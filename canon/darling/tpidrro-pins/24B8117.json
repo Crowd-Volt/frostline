@@ -1,0 +1,41 @@
+{
+ "build": "24B8117",
+ "images": [
+  {
+   "name": "dyld_sim@24B8117",
+   "root_path": "usr/lib/dyld_sim",
+   "sha256": "fddea40733c1bcf35ce9b2cf58e6c3a7a99ac553c670490eb7ac011d7e46ade4",
+   "uuid": "D753CBA8-F4ED-3813-B91C-C6F04918FCF4",
+   "filetype": 7
+  },
+  {
+   "name": "libdyld@24B8117",
+   "root_path": "@cache/usr/lib/system/libdyld.dylib",
+   "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+   "uuid": "02E79905-4B4A-3AC0-8176-EC7621947044",
+   "filetype": 6,
+   "cache_uuid": "C54AD6FA-9FF2-3EDB-9C8A-53A82682D342",
+   "cache_file": "dyld_sim_shared_cache_arm64"
+  }
+ ],
+ "sites": [
+  {
+   "role": "assert_owner",
+   "image": 0,
+   "first": 187332,
+   "named_by": "symbols"
+  },
+  {
+   "role": "assert_not_owner",
+   "image": 0,
+   "first": 187376,
+   "named_by": "symbols"
+  },
+  {
+   "role": "tlv_get_addr",
+   "image": 1,
+   "first": 11016,
+   "named_by": "shape"
+  }
+ ]
+}

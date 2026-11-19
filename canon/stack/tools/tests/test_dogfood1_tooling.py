@@ -182,7 +182,7 @@ class Service(unittest.TestCase):
     def test_ui_tree_text_rows(self):   # item 22: the rows a terminal gets, for a caller whose stdout is a pipe
         nodes = [{'label': 'Settings', 'c': [201, 425.5], 'vis': True, 'button': True}, {'label': 'hidden', 'c': [1, 1], 'vis': False}]
         buf = io.StringIO()
-        with mock.patch.object(F, 'live_session', lambda *a, **k: {'id': 's'}), mock.patch.object(F, 'get_tree', lambda s, al: {'nodes': nodes}), \
+        with mock.patch.object(F, 'live_session', lambda *a, **k: {'id': 's'}), mock.patch.object(F, 'get_tree', lambda s, al, extra='': {'nodes': nodes}), \
                 mock.patch.object(F, 'scene_orientation', lambda s: 1), redirect_stdout(buf), self.assertRaises(SystemExit) as c:
             F.cmd_ui_tree(F.parser().parse_args(['ui-tree', '--text']))
         self.assertEqual(c.exception.code, 0)

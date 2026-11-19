@@ -89,6 +89,7 @@ static void CVGCAPublishOrientation(long long o) {
     if(w==n && rename("/frames/scene-orientation.tmp","/frames/scene-orientation")==0)last=o;
 }
 #include "sw_secure_display.h"   /* lab 2 C94 */
+#include "sw_ignore_alpha.h"   /* lab 2 t146 */
 /* L4-0071: BGRA->RGBA in 64-byte-aligned chunks on the raster pool (inline when it is off) */
 typedef struct { unsigned char *q; const unsigned char *p; NSUInteger n, chunk; } cvsw_swz_job;
 static void cvsw_swz_chunk(void *c,size_t i){cvsw_swz_job *j=c;NSUInteger o=i*j->chunk,l=o+j->chunk>j->n?j->n-o:j->chunk;cvSwizzleBGRA(j->q+o,j->p+o,l);}
@@ -805,6 +806,7 @@ static int cvNativeRecording(void) {
     (void)cvsdf_install(_base);   /* L4-0071: same policy */
     (void)cvhid_install(_base);   /* lab 2 C93: a refused pin leaves QuartzCore unchanged (logged, not fatal) */
     (void)cvsec_install(_base);   /* lab 2 C94: same policy */
+    (void)cvia_install(_base);   /* lab 2 t146: same policy */
     {int de=cvdmg_install(_base,_image);if(de){cvdmg.mode=0;fprintf(stderr,"frostline-damage refused: %d (full renders)\n",de);}}   /* L4-0081 */
     {int ce=cvclk_install(_base,_image);if(ce){cvclk.on=0;fprintf(stderr,"frostline-animclock refused: %d (1 s fallback)\n",ce);}}   /* L4-0094 */
     if(_api.isRunning() || [(id)ws serverIfRunning])return fail(error,EBUSY,@"Existing CA owner refused.");

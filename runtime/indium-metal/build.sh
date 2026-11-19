@@ -14,7 +14,8 @@ set -e
 HERE=$(cd "$(dirname "$0")" && pwd); V=/run/ios-linux-lab-1000/lab3-c46/v41; V40=/run/ios-linux-lab-1000/lab3-c46/v40
 I=${INDIUM:-$V/ext/indium}; O=${OUT:-$V/build-macho}; mkdir -p $O/obj
 T=/home/user/work/ios-linux-lab/native-build; SDK=$T/.local/apple/sdk/iPhoneSimulator.sdk; CL=$T/tools/swift-6.3.3-RELEASE-ubuntu24.04-aarch64/usr/bin/clang
-INC="-I$I/include -I$I/private-include -I${VKINC:-$V40/src/vkinc} -I${ELFINC:-$V40/build-macho/inc} -isystem ${LLVMINC:-$V40/build-macho/llvminc}"
+ASTC=${ASTCENC:-$HERE/third_party/astcenc}   # lab 3 v145: ARM astc-encoder (Apache-2.0), Indium 0066 decodes ASTC with it
+INC="-I$ASTC -I$I/include -I$I/private-include -I${VKINC:-$V40/src/vkinc} -I${ELFINC:-$V40/build-macho/inc} -isystem ${LLVMINC:-$V40/build-macho/llvminc}"
 FL="-target arm64-apple-ios15.1-simulator -isysroot $SDK -O2 -DDARLING=1 -D_elfcalls=fl_elfcalls -DHOST_LLVM_LIBNAME=\"libLLVM.so.19.1\" $INC -Wno-deprecated-declarations"
 CXX="-std=c++17 -stdlib=libc++"
 OBJC="-fobjc-arc -fblocks -Wno-protocol -Wno-objc-protocol-property-synthesis -Wno-incomplete-implementation -Wno-nullability-completeness"
@@ -50,6 +51,9 @@ compile() {
 compile $O/obj/fl_elfcalls.o $HERE/fl_elfcalls.c $CL $FL
 for s in $I/src/indium/*.cpp $I/src/iridium/*.cpp; do
   compile $O/obj/$(basename $(dirname $s))-$(basename $s .cpp).o $s $CL++ $FL $CXX
+done
+for s in $ASTC/astcenc_*.cpp; do   # its library files; C++20 (std::bit_cast)
+  compile $O/obj/astcenc-$(basename $s .cpp).o $s $CL++ $FL -std=c++20 -stdlib=libc++
 done
 compile $O/obj/FLIndiumMetal.o $HERE/FLIndiumMetal.mm $CL++ $FL $CXX $OBJC
 fail=0

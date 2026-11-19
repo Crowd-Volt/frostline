@@ -375,6 +375,30 @@ class Gate(unittest.TestCase):
             assert v['gate'] == 'FAIL' and [c['check'] for c in v['checks'] if not c['ok']] == [failing], (failing, v['checks'])
 
 
+  def test_gate_known_step_false_pass_requires_exact_app_step_and_index(self):
+    import json
+    import tempfile
+    with tempfile.TemporaryDirectory() as t:
+        for app, step, index, expected in (
+                ('y', '00-first', 'a' * 64, 'PASS'),
+                ('y', '01-next', 'a' * 64, 'FAIL'),
+                ('z', '00-first', 'a' * 64, 'FAIL'),
+                ('y', '00-first', 'b' * 64, 'FAIL')):
+            steps = [('x', 's1', 'agree', None), ('y', 'present', 'diverge', None), (app, step, 'false_pass', None)]
+            majority, baseline, known = _gate_fixture(t, steps, index=index)
+            data = json.loads(baseline.read_text())
+            data['index_sha256'] = index
+            baseline.write_text(json.dumps(data))
+            known.write_text(json.dumps({'rows': [{
+                'id': 'invalid-reference',
+                'step_false_pass': [{'app': 'y', 'step': '00-first', 'index_sha256': 'a' * 64,
+                                     'reason': 'reference shows the Home screen'}],
+            }]}))
+            verdict = P.gate(majority, baseline, known)
+            self.assertEqual(verdict['gate'], expected)
+            self.assertEqual(verdict['compared'], 3)
+            self.assertEqual(len(verdict['step_false_pass']['known']), int(expected == 'PASS'))
+
   def test_gate_refuses_another_scale(self):
     import json as _j, tempfile as _t
     with _t.TemporaryDirectory() as t:
@@ -396,3 +420,14 @@ class Gate(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SumsKeepDotfiles(__import__('unittest').TestCase):   # lab 4 t102: lstrip('./') turned './.t0' into 't0' (78/78 apps refused)
+    def test_dot_file_listed_as_dot_slash(self):
+        import tempfile
+        from pathlib import Path
+        d = Path(tempfile.mkdtemp())
+        (d / '.t0').write_text('')
+        (d / 'SHA256SUMS').write_text('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  ./.t0\n')
+        self.assertEqual(list(P._sums(d)), ['.t0'])
+        self.assertEqual(P.verify_app(d), [])

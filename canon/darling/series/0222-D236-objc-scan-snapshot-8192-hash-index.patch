@@ -1,0 +1,121 @@
+From d6b3e6857eb29ece8e42a73a20eb10fa898e1195 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Wed, 18 Nov 2026 09:20:48 +0000
+Subject: [PATCH 221/225] fix(libsystem_kernel): the objc thread-scan snapshot
+ holds 8,192 threads with a hash index (D236)
+
+L3-0295 answers libobjc cache collection thread_get_state queries in process, but its snapshot held 512 thread names
+with a linear lookup: a process with more threads (the D233 probe: 1,100+) sent every query for an unlisted thread to
+darlingserver, 1,100+ RPCs per collection, and its main thread stayed in _collecting_in_critical. Now 8,192 names, an
+open-addressing index, and static settle lists (64 KiB was stack).
+
+(cherry picked from commit c4d2b0ba7ededb6f2a1422bf50d820f31831583c)
+---
+ .../src/xnu_syscall/mach/impl/mach_traps.c    | 42 ++++++++++++++++---
+ 1 file changed, 36 insertions(+), 6 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index dd57be7..6cd6883 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -422,7 +422,11 @@ mach_msg_return_t mach_msg_trap_impl(
+ #endif
+ __attribute__((visibility("hidden"))) int __lab3_irq_depth;   /* threads of this process between interrupt_enter and interrupt_exit (sigexc.c, sigaction.c) */
+ #ifdef LAB3_TGS
+-#define LAB3_TGS_MAX 512
++/* D236 (lab 3 v136): 512 -> 8,192 names with a hash index. A process with more threads than the snapshot holds sent every
++ * query for an unlisted thread to the server: the D233 probe (1,100+ threads) made 1,100+ RPCs per cache collection and
++ * kept its main thread in _collecting_in_critical. Lookups were linear (n^2 per scan at that size). */
++#define LAB3_TGS_MAX 8192
++#define LAB3_TGS_IDX 16384   /* power of two, 2 x LAB3_TGS_MAX: open addressing, position + 1, 0 = empty */
+ #define LAB3_TGS_HOLD_MAX 64
+ #define LAB3_MSGID_TASK_THREADS 3402
+ #define LAB3_MSGID_THREAD_GET_STATE 3603
+@@ -432,6 +436,9 @@ __attribute__((visibility("hidden"))) int __lab3_irq_depth;   /* threads of this
+ #define LAB3_ARM_THREAD_STATE64_COUNT 68
+ struct lab3_tgs_ent { mach_port_name_t name; uint32_t gen; uint32_t held; };
+ static struct lab3_tgs_ent lab3_tgs[LAB3_TGS_MAX];
++static uint16_t lab3_tgs_idx[LAB3_TGS_IDX];
++static mach_port_name_t lab3_tgs_gone[LAB3_TGS_MAX]; static uint32_t lab3_tgs_gone_held[LAB3_TGS_MAX];   /* D236: under lab3_tgs_snaplock */
++static int lab3_tgs_snaplockv;
+ static unsigned int lab3_tgs_n;
+ static uint32_t lab3_tgs_gen;
+ static int lab3_tgs_lockv;
+@@ -442,11 +449,25 @@ static unsigned long lab3_tgs_cnt[5];   /* snapshots, local answers, deferred de
+ 
+ static void lab3_tgs_lock(void) { while (__atomic_exchange_n(&lab3_tgs_lockv, 1, __ATOMIC_ACQUIRE)) { while (__atomic_load_n(&lab3_tgs_lockv, __ATOMIC_RELAXED)) {} } }
+ static void lab3_tgs_unlock(void) { __atomic_store_n(&lab3_tgs_lockv, 0, __ATOMIC_RELEASE); }
+-static struct lab3_tgs_ent* lab3_tgs_find(mach_port_name_t name)
++static unsigned int lab3_tgs_hash(mach_port_name_t name) { return (unsigned int)((name * 2654435761u) >> 18) & (LAB3_TGS_IDX - 1); }
++static void lab3_tgs_index(unsigned int pos)
++{
++	unsigned int h = lab3_tgs_hash(lab3_tgs[pos].name);
++	while (lab3_tgs_idx[h])
++		h = (h + 1) & (LAB3_TGS_IDX - 1);
++	lab3_tgs_idx[h] = (uint16_t)(pos + 1);
++}
++static void lab3_tgs_reindex(void)
+ {
++	__builtin_memset(lab3_tgs_idx, 0, sizeof(lab3_tgs_idx));
+ 	for (unsigned int i = 0; i < lab3_tgs_n; i++)
+-		if (lab3_tgs[i].name == name)
+-			return &lab3_tgs[i];
++		lab3_tgs_index(i);
++}
++static struct lab3_tgs_ent* lab3_tgs_find(mach_port_name_t name)
++{
++	for (unsigned int h = lab3_tgs_hash(name); lab3_tgs_idx[h]; h = (h + 1) & (LAB3_TGS_IDX - 1))
++		if (lab3_tgs[lab3_tgs_idx[h] - 1].name == name)
++			return &lab3_tgs[lab3_tgs_idx[h] - 1];
+ 	return NULL;
+ }
+ 
+@@ -474,7 +495,9 @@ static void lab3_tgs_snapshot(const mach_msg_header_t* out)
+ 		return;
+ 	const mach_port_name_t* names = (const mach_port_name_t*)d->address;
+ 	unsigned int count = d->count;
+-	mach_port_name_t gone[LAB3_TGS_MAX]; uint32_t gone_held[LAB3_TGS_MAX]; unsigned int ngone = 0;
++	mach_port_name_t* gone = lab3_tgs_gone; uint32_t* gone_held = lab3_tgs_gone_held; unsigned int ngone = 0;
++	/* D236: the settle lists are static (64 KiB was too much stack); one snapshot at a time */
++	while (__atomic_exchange_n(&lab3_tgs_snaplockv, 1, __ATOMIC_ACQUIRE)) { while (__atomic_load_n(&lab3_tgs_snaplockv, __ATOMIC_RELAXED)) {} }
+ 	lab3_tgs_lock();
+ 	uint32_t gen = ++lab3_tgs_gen;
+ 	if (gen == 0)
+@@ -487,6 +510,7 @@ static void lab3_tgs_snapshot(const mach_msg_header_t* out)
+ 		if (!e && lab3_tgs_n < LAB3_TGS_MAX) {
+ 			e = &lab3_tgs[lab3_tgs_n++];
+ 			e->name = names[i]; e->held = 0;
++			lab3_tgs_index(lab3_tgs_n - 1);
+ 		}
+ 		if (e) {
+ 			e->gen = gen;
+@@ -502,10 +526,14 @@ static void lab3_tgs_snapshot(const mach_msg_header_t* out)
+ 			gone[ngone] = lab3_tgs[i].name; gone_held[ngone++] = lab3_tgs[i].held;
+ 		}
+ 	}
+-	lab3_tgs_n = w;
++	if (w != lab3_tgs_n) {
++		lab3_tgs_n = w;
++		lab3_tgs_reindex();
++	}
+ 	lab3_tgs_unlock();
+ 	for (unsigned int i = 0; i < ngone; i++)
+ 		lab3_tgs_settle(gone[i], gone_held[i]);
++	__atomic_store_n(&lab3_tgs_snaplockv, 0, __ATOMIC_RELEASE);
+ 	unsigned long n = __atomic_add_fetch(&lab3_tgs_cnt[0], 1, __ATOMIC_RELAXED);
+ 	if (lab3_tgs_log && !(n & (n - 1)))
+ 		__simple_fprintf(2, "darling: lab3-0295 pid=%d snapshots=%lu threads=%u local_tgs=%lu deferred=%lu settles=%lu fallbacks=%lu\n",
+@@ -598,8 +626,10 @@ __attribute__((visibility("hidden"))) void __lab3_0295_init(const char* mode, co
+ __attribute__((visibility("hidden"))) void __lab3_0295_postfork(void)
+ {
+ 	lab3_tgs_lockv = 0;
++	lab3_tgs_snaplockv = 0;
+ 	lab3_tgs_n = 0;
+ 	lab3_tgs_gen = 0;
++	__builtin_memset(lab3_tgs_idx, 0, sizeof(lab3_tgs_idx));
+ 	__lab3_irq_depth = 0;
+ }
+ #endif /* LAB3_TGS */
+-- 
+2.43.0
+

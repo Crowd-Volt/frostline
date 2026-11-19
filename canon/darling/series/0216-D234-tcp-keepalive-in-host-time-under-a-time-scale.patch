@@ -1,0 +1,53 @@
+From ab15dcc610d60122f7b7fbb88e7bd602976e4585 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Wed, 18 Nov 2026 04:11:04 +0000
+Subject: [PATCH] fix(libsystem_kernel): TCP keepalive in host time on a device
+ with a time scale (D234)
+
+---
+ .../src/xnu_syscall/bsd/impl/network/socket.c | 22 +++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c
+index 2d6e042..294bdea 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c
+@@ -19,6 +19,25 @@ __attribute__((weak, visibility("hidden"))) void darling_nosigpipe_forget(int fd
+ __attribute__((weak, visibility("hidden"))) void darling_nosigpipe_adopt(int fd) { (void)fd; }
+ __attribute__((weak, visibility("hidden"))) void darling_nosigpipe_inherit(int listener, int fd) { (void)listener; (void)fd; }
+ 
++/* lab 3 v134 D234: TCP keepalive in host time on a device with a time scale. Under `frostline up --time-scale N` an app's
++ * kept-alive connection that idles 20 app seconds idles 20*N host seconds, and a NATed host (Azure default outbound, most
++ * home routers) forgets a flow after about 5 idle host minutes without a reset: the app's next request on it is
++ * retransmitted into nothing until its own timer gives up (MEASURED lab 5 r8, scale 16: 7 of 42 requests stalled, all on
++ * connections idle 319-1035 host s; scale 1: 0 of 160). With a scale > 1 every TCP socket the device creates (AF_INET/INET6,
++ * SOCK_STREAM) gets SO_KEEPALIVE with idle 60 s, interval 20 s, count 3; these are Linux kernel timers, so host seconds:
++ * the flow stays alive, and a dead path errors within about 2 host minutes. An app's own keepalive setsockopt still applies
++ * on top. Scale 1 or unset: unchanged (no option set). Best effort: a failed setsockopt leaves the socket as it was. */
++extern long long __fl_ts_n;   /* clock_gettime.c L3-0331 */
++static void fl_ts_keepalive(int fd)
++{
++	int on = 1, idle = 60, intvl = 20, cnt = 3;
++	if (LINUX_SYSCALL(__NR_setsockopt, fd, 1 /* SOL_SOCKET */, 9 /* SO_KEEPALIVE */, &on, sizeof(on)))
++		return;
++	LINUX_SYSCALL(__NR_setsockopt, fd, 6 /* IPPROTO_TCP */, 4 /* TCP_KEEPIDLE */, &idle, sizeof(idle));
++	LINUX_SYSCALL(__NR_setsockopt, fd, 6, 5 /* TCP_KEEPINTVL */, &intvl, sizeof(intvl));
++	LINUX_SYSCALL(__NR_setsockopt, fd, 6, 6 /* TCP_KEEPCNT */, &cnt, sizeof(cnt));
++}
++
+ long sys_socket(int domain, int type, int protocol)
+ {
+ 	int ret;
+@@ -72,6 +91,9 @@ long sys_socket(int domain, int type, int protocol)
+ 
+ 	if (ret >= 0)
+ 		darling_nosigpipe_forget(ret);
++	if (ret >= 0 && __builtin_expect(__atomic_load_n(&__fl_ts_n, __ATOMIC_RELAXED) > 1, 0) &&
++	    (domain == PF_INET || domain == PF_INET6) && type == SOCK_STREAM && (protocol == 0 || protocol == 6 /* IPPROTO_TCP */))
++		fl_ts_keepalive(ret);   /* lab 3 v134 D234 */
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+ 	else if (domain == PF_ROUTE) {
+-- 
+2.43.0
+

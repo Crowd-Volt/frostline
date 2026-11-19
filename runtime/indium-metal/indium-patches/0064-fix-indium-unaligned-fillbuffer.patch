@@ -1,0 +1,100 @@
+From 9de9bde257131993cfefd40ed695b588da9450e6 Mon Sep 17 00:00:00 2001
+From: lab3 <lab3@frostline.invalid>
+Date: Wed, 18 Nov 2026 18:25:29 +0000
+Subject: [PATCH] fix(indium): fillBuffer takes any byte range like Metal:
+ aligned words by vkCmdFillBuffer, edge bytes copied from a value buffer
+ (0064)
+
+---
+ .../indium/blit-command-encoder.private.hpp   |  2 +
+ src/indium/blit-command-encoder.cpp           | 47 ++++++++++++++++---
+ 2 files changed, 43 insertions(+), 6 deletions(-)
+
+diff --git a/private-include/indium/blit-command-encoder.private.hpp b/private-include/indium/blit-command-encoder.private.hpp
+index 1f08f3d..b6c20a1 100644
+--- a/private-include/indium/blit-command-encoder.private.hpp
++++ b/private-include/indium/blit-command-encoder.private.hpp
+@@ -18,6 +18,8 @@ namespace Indium {
+ 		std::weak_ptr<PrivateCommandBuffer> _privateCommandBuffer;
+ 		std::shared_ptr<PrivateDevice> _privateDevice;
+ 		BlitPassDescriptor _descriptor;
++		// value-filled sources for the unaligned edges of fillBuffer ranges, kept until the encoder goes away
++		std::vector<std::shared_ptr<Buffer>> _fillStagingBuffers;
+ 
+ 		void copy(const std::shared_ptr<Texture>& source, size_t sourceSlice, size_t sourceLevel, Origin sourceOrigin, const std::shared_ptr<Texture>& destination, size_t destinationSlice, size_t destinationLevel, Origin destinationOrigin, size_t sliceCount, size_t levelCount, Size size);
+ 
+diff --git a/src/indium/blit-command-encoder.cpp b/src/indium/blit-command-encoder.cpp
+index d4dd0ce..808375b 100644
+--- a/src/indium/blit-command-encoder.cpp
++++ b/src/indium/blit-command-encoder.cpp
+@@ -3,8 +3,10 @@
+ #include <indium/command-buffer.private.hpp>
+ #include <indium/texture.private.hpp>
+ #include <indium/buffer.private.hpp>
++#include <indium/device.private.hpp>
+ #include <indium/dynamic-vk.hpp>
+ #include <algorithm>
++#include <iterator>
+ 
+ Indium::BlitCommandEncoder::~BlitCommandEncoder() {};
+ 
+@@ -316,17 +318,50 @@ void Indium::PrivateBlitCommandEncoder::fillBuffer(const std::shared_ptr<Buffer>
+ 		((uint32_t)value <<  0)
+ 		;
+ 
+-	if ((range.start & 3) != 0) {
+-		throw std::runtime_error("Misaligned fillBuffer offset");
++	// Metal fills any byte range; vkCmdFillBuffer needs a 4-byte-aligned offset and a length that is a multiple of 4.
++	// Fill the aligned words in the middle with vkCmdFillBuffer and copy the 1-3 edge bytes on each side (or the whole
++	// range when it holds no aligned word) from a small buffer of the fill value: vkCmdCopyBuffer has no alignment rule.
++	// The staging buffer lives as long as this encoder, which the command buffer keeps until it is done.
++	size_t start = range.start;
++	size_t end = range.start + range.length;
++	if (end <= start) {
++		return;
+ 	}
+-
+-	if ((range.length & 3) != 0) {
+-		throw std::runtime_error("Misaligned fillBuffer length");
++	size_t alignedStart = (start + 3) & ~static_cast<size_t>(3);
++	size_t alignedEnd = end & ~static_cast<size_t>(3);
++	if (alignedStart >= alignedEnd) {
++		alignedStart = alignedEnd = end;
+ 	}
+ 
+ 	// TODO: maybe we need a pipeline barrier here?
+ 
+-	DynamicVK::vkCmdFillBuffer(cmdbuf->commandBuffer(), privateBuffer->buffer(), range.start, range.length, value32);
++	if (alignedStart < alignedEnd) {
++		DynamicVK::vkCmdFillBuffer(cmdbuf->commandBuffer(), privateBuffer->buffer(), alignedStart, alignedEnd - alignedStart, value32);
++	}
++
++	VkBufferCopy edges[2] {};
++	uint32_t edgeCount = 0;
++	if (start < alignedStart) {
++		edges[edgeCount].srcOffset = 0;
++		edges[edgeCount].dstOffset = start;
++		edges[edgeCount].size = alignedStart - start;
++		++edgeCount;
++	}
++	if (alignedEnd < end) {
++		edges[edgeCount].srcOffset = 0;
++		edges[edgeCount].dstOffset = alignedEnd;
++		edges[edgeCount].size = end - alignedEnd;
++		++edgeCount;
++	}
++	if (edgeCount > 0) {
++		// at most 6 bytes (a range inside two words); 8 keeps the staging buffer word-sized
++		uint8_t bytes[8];
++		std::fill(std::begin(bytes), std::end(bytes), value);
++		auto staging = _privateDevice->newBuffer(bytes, sizeof(bytes), ResourceOptions::StorageModeShared);
++		auto privateStaging = std::dynamic_pointer_cast<PrivateBuffer>(staging);
++		_fillStagingBuffers.push_back(staging);
++		DynamicVK::vkCmdCopyBuffer(cmdbuf->commandBuffer(), privateStaging->buffer(), privateBuffer->buffer(), edgeCount, edges);
++	}
+ };
+ 
+ void Indium::PrivateBlitCommandEncoder::generateMipmapsForTexture(const std::shared_ptr<Texture>& texture) {
+-- 
+2.43.0
+

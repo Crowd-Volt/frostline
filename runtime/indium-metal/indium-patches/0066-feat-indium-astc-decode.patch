@@ -1,0 +1,337 @@
+From 5351fea5497ed2ee0deb3855d74e523144903a98 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Wed, 18 Nov 2026 20:39:52 +0000
+Subject: [PATCH] feat(indium): ASTC textures, decoded on upload (lavapipe has
+ no ASTC)
+
+An ASTC texture is an RGBA8 image (sRGB or UNORM; HDR: RGBA16F). replaceRegion and buffer-to-texture
+blits decode the blocks on the CPU with ARM astc-encoder (astcenc.h; the Frostline layer build compiles
+its library files) before the copy. One decompress-only codec context per profile and block size.
+---
+ private-include/indium/astc.private.hpp  |  19 ++++
+ private-include/indium/types.private.hpp |  84 +++++++--------
+ src/indium/astc.cpp                      | 128 +++++++++++++++++++++++
+ src/indium/blit-command-encoder.cpp      |  19 ++++
+ src/indium/texture.cpp                   |  10 ++
+ 5 files changed, 218 insertions(+), 42 deletions(-)
+ create mode 100644 private-include/indium/astc.private.hpp
+ create mode 100644 src/indium/astc.cpp
+
+diff --git a/private-include/indium/astc.private.hpp b/private-include/indium/astc.private.hpp
+new file mode 100644
+index 0000000..83b70fd
+--- /dev/null
++++ b/private-include/indium/astc.private.hpp
+@@ -0,0 +1,19 @@
++#pragma once
++
++#include <indium/types.hpp>
++
++#include <cstddef>
++#include <cstdint>
++#include <vector>
++
++namespace Indium {
++	// Frostline: lavapipe has no ASTC (textureCompressionASTC_LDR/HDR false), and iOS content (VectorKit's map
++	// textures, games, asset catalogs) uploads ASTC blocks. An ASTC texture is an RGBA8 image (sRGB or UNORM; HDR:
++	// RGBA16F) and every upload into it is decoded on the CPU (ARM astc-encoder, third_party/astcenc).
++	bool pixelFormatIsASTC(PixelFormat pixelFormat);
++
++	// Decodes width x height x depth texels of ASTC blocks laid out with bytesPerRow (one row of blocks; 0 = packed)
++	// and bytesPerImage (0 = packed) into tightly packed texels in `out`. Returns the output's bytes per texel
++	// (4, or 8 for HDR). Throws std::runtime_error with the codec's message on a bad block layout.
++	size_t decodeASTC(PixelFormat pixelFormat, const void* bytes, size_t bytesPerRow, size_t bytesPerImage, uint32_t width, uint32_t height, uint32_t depth, std::vector<uint8_t>& out);
++};
+diff --git a/private-include/indium/types.private.hpp b/private-include/indium/types.private.hpp
+index 2c6ddec..dedfaba 100644
+--- a/private-include/indium/types.private.hpp
++++ b/private-include/indium/types.private.hpp
+@@ -135,48 +135,48 @@ namespace Indium {
+ 			case PixelFormat::ETC2_RGB8_sRGB:        return VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK;
+ 			case PixelFormat::ETC2_RGB8A1:           return VK_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK;
+ 			case PixelFormat::ETC2_RGB8A1_sRGB:      return VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK;
+-			case PixelFormat::ASTC_4x4_sRGB:         return VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
+-			case PixelFormat::ASTC_5x4_sRGB:         return VK_FORMAT_ASTC_5x4_SRGB_BLOCK;
+-			case PixelFormat::ASTC_5x5_sRGB:         return VK_FORMAT_ASTC_5x5_SRGB_BLOCK;
+-			case PixelFormat::ASTC_6x5_sRGB:         return VK_FORMAT_ASTC_6x5_SRGB_BLOCK;
+-			case PixelFormat::ASTC_6x6_sRGB:         return VK_FORMAT_ASTC_6x6_SRGB_BLOCK;
+-			case PixelFormat::ASTC_8x5_sRGB:         return VK_FORMAT_ASTC_8x5_SRGB_BLOCK;
+-			case PixelFormat::ASTC_8x6_sRGB:         return VK_FORMAT_ASTC_8x6_SRGB_BLOCK;
+-			case PixelFormat::ASTC_8x8_sRGB:         return VK_FORMAT_ASTC_8x8_SRGB_BLOCK;
+-			case PixelFormat::ASTC_10x5_sRGB:        return VK_FORMAT_ASTC_10x5_SRGB_BLOCK;
+-			case PixelFormat::ASTC_10x6_sRGB:        return VK_FORMAT_ASTC_10x6_SRGB_BLOCK;
+-			case PixelFormat::ASTC_10x8_sRGB:        return VK_FORMAT_ASTC_10x8_SRGB_BLOCK;
+-			case PixelFormat::ASTC_10x10_sRGB:       return VK_FORMAT_ASTC_10x10_SRGB_BLOCK;
+-			case PixelFormat::ASTC_12x10_sRGB:       return VK_FORMAT_ASTC_12x10_SRGB_BLOCK;
+-			case PixelFormat::ASTC_12x12_sRGB:       return VK_FORMAT_ASTC_12x12_SRGB_BLOCK;
+-			case PixelFormat::ASTC_4x4_LDR:          return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+-			case PixelFormat::ASTC_5x4_LDR:          return VK_FORMAT_ASTC_5x4_UNORM_BLOCK;
+-			case PixelFormat::ASTC_5x5_LDR:          return VK_FORMAT_ASTC_5x5_UNORM_BLOCK;
+-			case PixelFormat::ASTC_6x5_LDR:          return VK_FORMAT_ASTC_6x5_UNORM_BLOCK;
+-			case PixelFormat::ASTC_6x6_LDR:          return VK_FORMAT_ASTC_6x6_UNORM_BLOCK;
+-			case PixelFormat::ASTC_8x5_LDR:          return VK_FORMAT_ASTC_8x5_UNORM_BLOCK;
+-			case PixelFormat::ASTC_8x6_LDR:          return VK_FORMAT_ASTC_8x6_UNORM_BLOCK;
+-			case PixelFormat::ASTC_8x8_LDR:          return VK_FORMAT_ASTC_8x8_UNORM_BLOCK;
+-			case PixelFormat::ASTC_10x5_LDR:         return VK_FORMAT_ASTC_10x5_UNORM_BLOCK;
+-			case PixelFormat::ASTC_10x6_LDR:         return VK_FORMAT_ASTC_10x6_UNORM_BLOCK;
+-			case PixelFormat::ASTC_10x8_LDR:         return VK_FORMAT_ASTC_10x8_UNORM_BLOCK;
+-			case PixelFormat::ASTC_10x10_LDR:        return VK_FORMAT_ASTC_10x10_UNORM_BLOCK;
+-			case PixelFormat::ASTC_12x10_LDR:        return VK_FORMAT_ASTC_12x10_UNORM_BLOCK;
+-			case PixelFormat::ASTC_12x12_LDR:        return VK_FORMAT_ASTC_12x12_UNORM_BLOCK;
+-			case PixelFormat::ASTC_4x4_HDR:          return VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK;
+-			case PixelFormat::ASTC_5x4_HDR:          return VK_FORMAT_ASTC_5x4_SFLOAT_BLOCK;
+-			case PixelFormat::ASTC_5x5_HDR:          return VK_FORMAT_ASTC_5x5_SFLOAT_BLOCK;
+-			case PixelFormat::ASTC_6x5_HDR:          return VK_FORMAT_ASTC_6x5_SFLOAT_BLOCK;
+-			case PixelFormat::ASTC_6x6_HDR:          return VK_FORMAT_ASTC_6x6_SFLOAT_BLOCK;
+-			case PixelFormat::ASTC_8x5_HDR:          return VK_FORMAT_ASTC_8x5_SFLOAT_BLOCK;
+-			case PixelFormat::ASTC_8x6_HDR:          return VK_FORMAT_ASTC_8x6_SFLOAT_BLOCK;
+-			case PixelFormat::ASTC_8x8_HDR:          return VK_FORMAT_ASTC_8x8_SFLOAT_BLOCK;
+-			case PixelFormat::ASTC_10x5_HDR:         return VK_FORMAT_ASTC_10x5_SFLOAT_BLOCK;
+-			case PixelFormat::ASTC_10x6_HDR:         return VK_FORMAT_ASTC_10x6_SFLOAT_BLOCK;
+-			case PixelFormat::ASTC_10x8_HDR:         return VK_FORMAT_ASTC_10x8_SFLOAT_BLOCK;
+-			case PixelFormat::ASTC_10x10_HDR:        return VK_FORMAT_ASTC_10x10_SFLOAT_BLOCK;
+-			case PixelFormat::ASTC_12x10_HDR:        return VK_FORMAT_ASTC_12x10_SFLOAT_BLOCK;
+-			case PixelFormat::ASTC_12x12_HDR:        return VK_FORMAT_ASTC_12x12_SFLOAT_BLOCK;
++			case PixelFormat::ASTC_4x4_sRGB:         return VK_FORMAT_R8G8B8A8_SRGB;       // Frostline: decoded on upload (astc.private.hpp)
++			case PixelFormat::ASTC_5x4_sRGB:         return VK_FORMAT_R8G8B8A8_SRGB;       // Frostline: decoded on upload (astc.private.hpp)
++			case PixelFormat::ASTC_5x5_sRGB:         return VK_FORMAT_R8G8B8A8_SRGB;       // Frostline: decoded on upload (astc.private.hpp)
++			case PixelFormat::ASTC_6x5_sRGB:         return VK_FORMAT_R8G8B8A8_SRGB;       // Frostline: decoded on upload (astc.private.hpp)
++			case PixelFormat::ASTC_6x6_sRGB:         return VK_FORMAT_R8G8B8A8_SRGB;       // Frostline: decoded on upload (astc.private.hpp)
++			case PixelFormat::ASTC_8x5_sRGB:         return VK_FORMAT_R8G8B8A8_SRGB;       // Frostline: decoded on upload (astc.private.hpp)
++			case PixelFormat::ASTC_8x6_sRGB:         return VK_FORMAT_R8G8B8A8_SRGB;       // Frostline: decoded on upload (astc.private.hpp)
++			case PixelFormat::ASTC_8x8_sRGB:         return VK_FORMAT_R8G8B8A8_SRGB;       // Frostline: decoded on upload (astc.private.hpp)
++			case PixelFormat::ASTC_10x5_sRGB:        return VK_FORMAT_R8G8B8A8_SRGB;       // Frostline: decoded on upload (astc.private.hpp)
++			case PixelFormat::ASTC_10x6_sRGB:        return VK_FORMAT_R8G8B8A8_SRGB;       // Frostline: decoded on upload (astc.private.hpp)
++			case PixelFormat::ASTC_10x8_sRGB:        return VK_FORMAT_R8G8B8A8_SRGB;       // Frostline: decoded on upload (astc.private.hpp)
++			case PixelFormat::ASTC_10x10_sRGB:       return VK_FORMAT_R8G8B8A8_SRGB;       // Frostline: decoded on upload (astc.private.hpp)
++			case PixelFormat::ASTC_12x10_sRGB:       return VK_FORMAT_R8G8B8A8_SRGB;       // Frostline: decoded on upload (astc.private.hpp)
++			case PixelFormat::ASTC_12x12_sRGB:       return VK_FORMAT_R8G8B8A8_SRGB;       // Frostline: decoded on upload (astc.private.hpp)
++			case PixelFormat::ASTC_4x4_LDR:          return VK_FORMAT_R8G8B8A8_UNORM;      // Frostline: decoded on upload
++			case PixelFormat::ASTC_5x4_LDR:          return VK_FORMAT_R8G8B8A8_UNORM;      // Frostline: decoded on upload
++			case PixelFormat::ASTC_5x5_LDR:          return VK_FORMAT_R8G8B8A8_UNORM;      // Frostline: decoded on upload
++			case PixelFormat::ASTC_6x5_LDR:          return VK_FORMAT_R8G8B8A8_UNORM;      // Frostline: decoded on upload
++			case PixelFormat::ASTC_6x6_LDR:          return VK_FORMAT_R8G8B8A8_UNORM;      // Frostline: decoded on upload
++			case PixelFormat::ASTC_8x5_LDR:          return VK_FORMAT_R8G8B8A8_UNORM;      // Frostline: decoded on upload
++			case PixelFormat::ASTC_8x6_LDR:          return VK_FORMAT_R8G8B8A8_UNORM;      // Frostline: decoded on upload
++			case PixelFormat::ASTC_8x8_LDR:          return VK_FORMAT_R8G8B8A8_UNORM;      // Frostline: decoded on upload
++			case PixelFormat::ASTC_10x5_LDR:         return VK_FORMAT_R8G8B8A8_UNORM;      // Frostline: decoded on upload
++			case PixelFormat::ASTC_10x6_LDR:         return VK_FORMAT_R8G8B8A8_UNORM;      // Frostline: decoded on upload
++			case PixelFormat::ASTC_10x8_LDR:         return VK_FORMAT_R8G8B8A8_UNORM;      // Frostline: decoded on upload
++			case PixelFormat::ASTC_10x10_LDR:        return VK_FORMAT_R8G8B8A8_UNORM;      // Frostline: decoded on upload
++			case PixelFormat::ASTC_12x10_LDR:        return VK_FORMAT_R8G8B8A8_UNORM;      // Frostline: decoded on upload
++			case PixelFormat::ASTC_12x12_LDR:        return VK_FORMAT_R8G8B8A8_UNORM;      // Frostline: decoded on upload
++			case PixelFormat::ASTC_4x4_HDR:          return VK_FORMAT_R16G16B16A16_SFLOAT; // Frostline: decoded on upload
++			case PixelFormat::ASTC_5x4_HDR:          return VK_FORMAT_R16G16B16A16_SFLOAT; // Frostline: decoded on upload
++			case PixelFormat::ASTC_5x5_HDR:          return VK_FORMAT_R16G16B16A16_SFLOAT; // Frostline: decoded on upload
++			case PixelFormat::ASTC_6x5_HDR:          return VK_FORMAT_R16G16B16A16_SFLOAT; // Frostline: decoded on upload
++			case PixelFormat::ASTC_6x6_HDR:          return VK_FORMAT_R16G16B16A16_SFLOAT; // Frostline: decoded on upload
++			case PixelFormat::ASTC_8x5_HDR:          return VK_FORMAT_R16G16B16A16_SFLOAT; // Frostline: decoded on upload
++			case PixelFormat::ASTC_8x6_HDR:          return VK_FORMAT_R16G16B16A16_SFLOAT; // Frostline: decoded on upload
++			case PixelFormat::ASTC_8x8_HDR:          return VK_FORMAT_R16G16B16A16_SFLOAT; // Frostline: decoded on upload
++			case PixelFormat::ASTC_10x5_HDR:         return VK_FORMAT_R16G16B16A16_SFLOAT; // Frostline: decoded on upload
++			case PixelFormat::ASTC_10x6_HDR:         return VK_FORMAT_R16G16B16A16_SFLOAT; // Frostline: decoded on upload
++			case PixelFormat::ASTC_10x8_HDR:         return VK_FORMAT_R16G16B16A16_SFLOAT; // Frostline: decoded on upload
++			case PixelFormat::ASTC_10x10_HDR:        return VK_FORMAT_R16G16B16A16_SFLOAT; // Frostline: decoded on upload
++			case PixelFormat::ASTC_12x10_HDR:        return VK_FORMAT_R16G16B16A16_SFLOAT; // Frostline: decoded on upload
++			case PixelFormat::ASTC_12x12_HDR:        return VK_FORMAT_R16G16B16A16_SFLOAT; // Frostline: decoded on upload
+ 			case PixelFormat::GBGR422:               return VK_FORMAT_G8B8G8R8_422_UNORM;
+ 			case PixelFormat::BGRG422:               return VK_FORMAT_B8G8R8G8_422_UNORM;
+ 			case PixelFormat::Depth16Unorm:          return VK_FORMAT_D16_UNORM;
+diff --git a/src/indium/astc.cpp b/src/indium/astc.cpp
+new file mode 100644
+index 0000000..93c6c63
+--- /dev/null
++++ b/src/indium/astc.cpp
+@@ -0,0 +1,128 @@
++#include <indium/astc.private.hpp>
++#include <indium/types.private.hpp>
++
++#include <astcenc.h>   // ARM astc-encoder, built with the layer (frostline runtime/indium-metal/third_party/astcenc)
++
++#include <atomic>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <stdexcept>
++#include <string>
++#include <tuple>
++
++namespace {
++	enum class ASTCKind { None, sRGB, LDR, HDR };
++
++	ASTCKind astcKind(Indium::PixelFormat f) {
++		auto v = static_cast<uint64_t>(f);
++		// MTLPixelFormat values: ASTC_*_sRGB 186-200, ASTC_*_LDR 204-218, ASTC_*_HDR 222-236
++		if (v >= 186 && v <= 200) return ASTCKind::sRGB;
++		if (v >= 204 && v <= 218) return ASTCKind::LDR;
++		if (v >= 222 && v <= 236) return ASTCKind::HDR;
++		return ASTCKind::None;
++	};
++
++	// One decompress-only context per (profile, block size); a context decodes one image at a time.
++	struct Codec {
++		astcenc_context* context = nullptr;
++		std::mutex mutex;
++	};
++
++	Codec& codecFor(astcenc_profile profile, unsigned bx, unsigned by) {
++		static std::mutex mapMutex;
++		static std::map<std::tuple<int, unsigned, unsigned>, std::unique_ptr<Codec>> codecs;
++		std::lock_guard<std::mutex> lock(mapMutex);
++		auto& slot = codecs[std::make_tuple(static_cast<int>(profile), bx, by)];
++		if (!slot) {
++			auto codec = std::make_unique<Codec>();
++			astcenc_config config {};
++			auto status = astcenc_config_init(profile, bx, by, 1, ASTCENC_PRE_FASTEST, ASTCENC_FLG_DECOMPRESS_ONLY, &config);
++			if (status == ASTCENC_SUCCESS) {
++				status = astcenc_context_alloc(&config, 1, &codec->context, nullptr);
++			}
++			if (status != ASTCENC_SUCCESS) {
++				throw std::runtime_error(std::string("ASTC decoder setup failed: ") + astcenc_get_error_string(status));
++			}
++			slot = std::move(codec);
++		}
++		return *slot;
++	};
++};
++
++bool Indium::pixelFormatIsASTC(PixelFormat pixelFormat) {
++	return astcKind(pixelFormat) != ASTCKind::None;
++};
++
++size_t Indium::decodeASTC(PixelFormat pixelFormat, const void* bytes, size_t bytesPerRow, size_t bytesPerImage, uint32_t width, uint32_t height, uint32_t depth, std::vector<uint8_t>& out) {
++	auto kind = astcKind(pixelFormat);
++	auto block = pixelFormatTexelBlock(pixelFormat);
++	if (kind == ASTCKind::None || block.width == 0 || block.height == 0 || block.bytes != 16) {
++		throw std::runtime_error("decodeASTC: not an ASTC pixel format");
++	}
++	if (width == 0 || height == 0 || depth == 0) {
++		out.clear();
++		return kind == ASTCKind::HDR ? 8 : 4;
++	}
++
++	const size_t blocksX = (width + block.width - 1) / block.width;
++	const size_t blocksY = (height + block.height - 1) / block.height;
++	const size_t packedRow = blocksX * 16;
++	const size_t rowPitch = bytesPerRow == 0 ? packedRow : bytesPerRow;
++	const size_t imagePitch = bytesPerImage == 0 ? rowPitch * blocksY : bytesPerImage;
++	if (rowPitch < packedRow) {
++		throw std::runtime_error("decodeASTC: bytesPerRow " + std::to_string(bytesPerRow) + " is less than one row of " + std::to_string(blocksX) + " blocks");
++	}
++
++	const size_t texelBytes = kind == ASTCKind::HDR ? 8 : 4;
++	const size_t sliceBytes = static_cast<size_t>(width) * height * texelBytes;
++	out.resize(sliceBytes * depth);
++
++	auto profile = kind == ASTCKind::sRGB ? ASTCENC_PRF_LDR_SRGB : kind == ASTCKind::LDR ? ASTCENC_PRF_LDR : ASTCENC_PRF_HDR;
++	auto& codec = codecFor(profile, block.width, block.height);
++
++	std::vector<uint8_t> packed;
++	const astcenc_swizzle swizzle { ASTCENC_SWZ_R, ASTCENC_SWZ_G, ASTCENC_SWZ_B, ASTCENC_SWZ_A };
++	for (uint32_t z = 0; z < depth; ++z) {
++		const uint8_t* slice = static_cast<const uint8_t*>(bytes) + z * imagePitch;
++		const uint8_t* data = slice;
++		if (rowPitch != packedRow) {
++			packed.resize(packedRow * blocksY);
++			for (size_t row = 0; row < blocksY; ++row) {
++				std::memcpy(packed.data() + row * packedRow, slice + row * rowPitch, packedRow);
++			}
++			data = packed.data();
++		}
++
++		void* texels = out.data() + z * sliceBytes;
++		astcenc_image image {};
++		image.dim_x = width;
++		image.dim_y = height;
++		image.dim_z = 1;
++		image.data_type = kind == ASTCKind::HDR ? ASTCENC_TYPE_F16 : ASTCENC_TYPE_U8;
++		image.data = &texels;
++
++		std::lock_guard<std::mutex> lock(codec.mutex);
++		auto status = astcenc_decompress_image(codec.context, data, packedRow * blocksY, &image, &swizzle, 0);
++		astcenc_decompress_reset(codec.context);
++		if (status != ASTCENC_SUCCESS) {
++			throw std::runtime_error(std::string("ASTC decode failed: ") + astcenc_get_error_string(status));
++		}
++	}
++	// FROSTLINE_INDIUM_ASTC_TRACE=1 (diagnostic): the first 64 decodes: format, size, pitches, first block, mean RGBA
++	static int trace = -1; if (trace < 0) { const char* v = getenv("FROSTLINE_INDIUM_ASTC_TRACE"); trace = v && v[0] == '1'; }
++	static std::atomic<int> traced { 0 };
++	if (trace && kind != ASTCKind::HDR && traced++ < 64) {
++		uint64_t sum[4] = { 0, 0, 0, 0 }; size_t n = static_cast<size_t>(width) * height;
++		for (size_t i = 0; i < n; ++i) for (int c = 0; c < 4; ++c) sum[c] += out[i * 4 + c];
++		char hex[33]; const uint8_t* b0 = static_cast<const uint8_t*>(bytes);
++		for (int i = 0; i < 16; ++i) snprintf(hex + i * 2, 3, "%02x", b0[i]);
++		fprintf(stderr, "Indium: ASTC decode fmt=%llu %ux%ux%u block=%ux%u bpr=%zu bpi=%zu first=%s mean=%llu,%llu,%llu,%llu\n",
++			(unsigned long long)pixelFormat, width, height, depth, block.width, block.height, bytesPerRow, bytesPerImage, hex,
++			(unsigned long long)(sum[0] / n), (unsigned long long)(sum[1] / n), (unsigned long long)(sum[2] / n), (unsigned long long)(sum[3] / n));
++	}
++	return texelBytes;
++};
+diff --git a/src/indium/blit-command-encoder.cpp b/src/indium/blit-command-encoder.cpp
+index 808375b..1347b1a 100644
+--- a/src/indium/blit-command-encoder.cpp
++++ b/src/indium/blit-command-encoder.cpp
+@@ -1,4 +1,5 @@
+ #include <indium/blit-command-encoder.private.hpp>
++#include <indium/astc.private.hpp>
+ #include <indium/command-encoder.private.hpp>
+ #include <indium/command-buffer.private.hpp>
+ #include <indium/texture.private.hpp>
+@@ -54,6 +55,24 @@ void Indium::PrivateBlitCommandEncoder::copy(const std::shared_ptr<Buffer>& sour
+ 		throw std::runtime_error("TODO: support blit options");
+ 	}
+ 
++	// Frostline: an ASTC destination holds RGBA texels (astc.private.hpp). Decode the source blocks now, from the
++	// buffer's CPU contents as they are when the copy is encoded, into a temporary buffer the command buffer keeps
++	// until it completes, and copy from that instead.
++	if (pixelFormatIsASTC(privateDest->pixelFormat())) {
++		auto mapped = static_cast<const uint8_t*>(privateSource->contents());
++		if (!mapped) {
++			throw std::runtime_error("ASTC upload from a buffer without CPU contents (private storage) is unsupported");
++		}
++		std::vector<uint8_t> texels;
++		size_t texelBytes = decodeASTC(privateDest->pixelFormat(), mapped + sourceOffset, sourceBytesPerRow, sourceBytesPerImage, sourceSize.width, sourceSize.height, sourceSize.depth, texels);
++		auto decoded = std::dynamic_pointer_cast<PrivateBuffer>(_privateDevice->newBuffer(texels.data(), texels.size() ? texels.size() : 1, ResourceOptions::StorageModeShared));
++		cmdbuf->addCompletedHandler([decoded](std::shared_ptr<CommandBuffer>) {});
++		privateSource = decoded;
++		sourceOffset = 0;
++		sourceBytesPerRow = sourceSize.width * texelBytes;
++		sourceBytesPerImage = sourceBytesPerRow * sourceSize.height;
++	}
++
+ 	auto aspect = pixelFormatToVkImageAspectFlags(privateDest->pixelFormat());
+ 
+ 	// first, transition the image to the optimal layout for transfer destinations
+diff --git a/src/indium/texture.cpp b/src/indium/texture.cpp
+index 86ddd3b..7c9e4d4 100644
+--- a/src/indium/texture.cpp
++++ b/src/indium/texture.cpp
+@@ -1,4 +1,5 @@
+ #include <indium/texture.private.hpp>
++#include <indium/astc.private.hpp>
+ #include <indium/device.private.hpp>
+ #include <indium/types.private.hpp>
+ #include <indium/buffer.private.hpp>
+@@ -828,6 +829,15 @@ void Indium::ConcreteTexture::replaceRegion(Indium::Region region, size_t mipmap
+ 
+ 	auto aspect = pixelFormatToVkImageAspectFlags(_descriptor.pixelFormat);
+ 
++	// Frostline: ASTC blocks become the RGBA texels the image holds (lavapipe has no ASTC; astc.private.hpp)
++	std::vector<uint8_t> astcTexels;
++	if (pixelFormatIsASTC(_descriptor.pixelFormat)) {
++		size_t texelBytes = decodeASTC(_descriptor.pixelFormat, bytes, bytesPerRow, bytesPerImage, region.size.width, region.size.height, region.size.depth, astcTexels);
++		bytes = astcTexels.data();
++		bytesPerRow = region.size.width * texelBytes;
++		bytesPerImage = bytesPerImage == 0 ? 0 : bytesPerRow * region.size.height;
++	}
++
+ 	// create a temporary buffer copy
+ 	// FIXME: this doesn't work for PVRTC textures
+ 	// actually, FIXME: this doesn't handle a few cases, particularly with array texture types (since i haven't seen those yet at all)
+-- 
+2.43.0
+

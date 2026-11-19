@@ -10,6 +10,9 @@
   {"id": "list-cell-buttons", "apple": "SwiftUI buttons inside a list cell are elements", "frostline": "only the cell's text (OutRun Terms/Privacy links)", "owner": "lab 4 ui-tree / lab 2 #612", "since": "2026-11-16", "fix": "PR #631 (automationElements parts)"},
   {"id": "gesture-magnitude", "apple": "pan/scroll distance as replayed", "frostline": "different distance (orbit, list scroll)", "owner": "lab 2 (HID drag)", "since": "2026-11-16"},
   {"id": "tinted-glass-buttons", "apple": "plain glass toolbar buttons", "frostline": "filled tinted circles; alert material opaque", "owner": "lab 2 (glass)", "since": "2026-11-16"},
+  {"id": "wikipedia-mac-b1-home-screen", "owner": "lab 4 (Mac capture)", "since": "2026-11-19",
+   "step_false_pass": [{"app": "wikipedia", "step": "00-first", "index_sha256": "9960fb9bbcd39eb7030c99a195dbd15d76dd9720fd375c5c358eed3bcd8e91d9",
+    "reason": "pinned Mac reference invalid: capture shows the Home screen, step record says app not foreground after 30 s, no app tree; r1 shows the app's first-run onboarding page in 3 of 3 runs"}]},
   {"id": "map-tiles", "apple": "MapKit tiles", "frostline": "grid placeholder", "owner": "lab 3 (MapKit)", "since": "2026-11-14"}
  ]
 }

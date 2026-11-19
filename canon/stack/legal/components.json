@@ -37,7 +37,7 @@
   },
   {
    "name": "Indium (with its Iridium shader translator)",
-   "version": "darlinghq/indium 15e3a7b + Frostline patches 0001-0034",
+   "version": "darlinghq/indium 15e3a7b + Frostline patches 0001-0067",
    "url": "https://github.com/darlinghq/indium",
    "licence": "0BSD",
    "paths": [
@@ -58,6 +58,18 @@
    "copyright": "Copyright (c) LLVM Project contributors",
    "text": "Apache-2.0",
    "note": "Iridium is compiled against LLVM 19's headers; the LLVM libraries themselves are the host's (libllvm19/libllvm20), not shipped. flmslc runs the host's clang-19."
+  },
+  {
+   "name": "ARM astc-encoder (library files)",
+   "version": "ARM-software/astc-encoder 116a064e, unmodified",
+   "url": "https://github.com/ARM-software/astc-encoder",
+   "licence": "Apache-2.0",
+   "paths": [
+    "./derive/additions*/files/resources/usr/lib/libFrostlineIndiumMetal.dylib"
+   ],
+   "copyright": "Copyright 2011-2026 Arm Limited",
+   "text": "Apache-2.0",
+   "note": "compiled into libFrostlineIndiumMetal.dylib (runtime/indium-metal/third_party/astcenc): ASTC textures are decoded on the CPU at upload"
   },
   {
    "name": "Skia (C++ headers)",

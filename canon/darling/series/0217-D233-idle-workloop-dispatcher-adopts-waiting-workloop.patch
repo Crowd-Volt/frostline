@@ -1,0 +1,59 @@
+From 445cb3a048b05f5528947bb5f11fb19838d997aa Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Wed, 18 Nov 2026 06:09:00 +0000
+Subject: [PATCH 216/225] fix(libsystem_kernel): an idle workloop dispatcher
+ adopts a waiting workloop instead of one thread per request (D233)
+
+(cherry picked from commit 27294dfb0ee787b6c8da619fe22695ebe400e0a9)
+---
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 28 +++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 58f3db7..d3bdf70 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -1330,12 +1330,40 @@ static int wl_native_change(uint64_t id,struct kevent_qos_s *e) {
+  * retires at once, by the same path as a timed-out one. Read and changed under wl_lock. */
+ #define WL_PARKED_DISPATCHER_LIMIT 16
+ static int wl_parked_dispatchers;
++static int wl_power_from(uint64_t n,uint64_t first);
++/* D233 (lab 3 v132/v135): one dispatcher thread per workloop request. An app that makes a new serial queue for every
++ * layout pass (PostHog's layoutSublayers swizzle, ~300/s) started a thread per queue faster than idle ones retired: the
++ * backlog reached 1,123 and the 1,024-record table filled (ENOSPC, then a trap). Darwin serves every workloop from one
++ * pool. So a dispatcher whose own workloop has nothing waiting adopts another workloop that is waiting for a dispatcher
++ * (present, enabled, pending, none started) before it parks or retires: it gives up its own record exactly as the retire
++ * path does (request_started cleared under wl_lock with no token outstanding) and takes the other's. Caller holds wl_lock.
++ * FROSTLINE_D233=0 = old behaviour (read once). */
++static int wl_adopt_off=-1;
++static uint64_t wl_adopted;
++static struct wl_record *wl_adopt_locked(struct wl_record *w) {
++    if(wl_adopt_off<0) {const char *v=getenv("FROSTLINE_D233");wl_adopt_off=v && v[0]=='0';}
++    if(wl_adopt_off || __atomic_load_n(&w->request_ready,__ATOMIC_ACQUIRE))return NULL;
++    for(int i=0;i<WL_LIMIT;i++) {
++        struct wl_record *c=&workloops[i];
++        if(c==w || !c->present || !c->enabled || !c->pending || c->request_started || c->native_created)continue;
++        w->request_started=0;
++        if(w->present && w->enabled && w->pending && !w->active && !w->owner)sem_up(&wl_ready);
++        else wl_release_if_unused(w);
++        c->request_started=1;
++        if(wl_power_from(++wl_adopted,1))__simple_fprintf(2,"darling: d233 wl-adopt n=%llu from=%llx to=%llx\n",
++            (unsigned long long)wl_adopted,(unsigned long long)w->id,(unsigned long long)c->id);
++        return c;
++    }
++    return NULL;
++}
+ static void *wl_request_pump(void *context) {
+     struct wl_record *w=context;
+     for(;;) {
+         /* A zero timeout only takes a request that is already waiting. */
+         if(!sem_down(&w->request_ready,0)) {
+             os_unfair_lock_lock(&wl_lock);
++            struct wl_record *adopted=wl_adopt_locked(w);   /* D233 */
++            if(adopted) {w=adopted;os_unfair_lock_unlock(&wl_lock);continue;}
+             int park=wl_parked_dispatchers<WL_PARKED_DISPATCHER_LIMIT;
+             wl_parked_dispatchers+=park;
+             os_unfair_lock_unlock(&wl_lock);
+-- 
+2.43.0
+

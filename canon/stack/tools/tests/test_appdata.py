@@ -26,6 +26,61 @@ def _runner_restore():
     return ns['app_data_restore']
 
 
+def _runner_geo_cache():
+    """lab 2 t147: the runner's geo_device_cache (and its GEO_CACHE_REL), from the same run.py source."""
+    cands = [HERE.parents[1] / 'runner/run.py', HERE.parents[3] / 'runtime/demoapp-launch/run.py',
+             HERE.parents[2] / 'frostline/runtime/demoapp-launch/run.py']
+    src = next((p for p in cands if p.is_file() and 'def geo_device_cache' in p.read_text()), None)
+    if src is None:
+        return None
+    tree = ast.parse(src.read_text())
+    body = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name == 'geo_device_cache')
+            or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'GEO_CACHE_REL' for t in n.targets))]
+    ns = {'os': os, 'shutil': shutil, 'time': time, 'Path': Path}
+    exec(compile(ast.Module(body=body, type_ignores=[]), str(src), 'exec'), ns)
+    return ns['geo_device_cache']
+
+
+class GeoDeviceCacheTest(unittest.TestCase):
+    """lab 2 t147: geod's GeoServices cache is kept per device, so a cleared app's first map launch has the tile group."""
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.geo = _runner_geo_cache()
+        if self.geo is None:
+            self.skipTest('run.py without geo_device_cache (older runner source)')
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+    def test_refresh_seed_current_none(self):
+        dev = self.d / 'appdata/default'
+        a, b = dev / 'org.example.maps', dev / 'org.example.other'
+        ua, ub = self.d / 'pa/Users/runner', self.d / 'pb/Users/runner'
+        ua.mkdir(parents=True)
+        ub.mkdir(parents=True)
+        geo = self.geo
+        self.geo = lambda users, store, **kw: geo(users, store.parent / '.frostline-geo', **kw)   # the device's cache directory
+        self.assertEqual(self.geo(ub, b)['action'], 'none')   # nothing anywhere yet
+        g = ua / 'Library/Caches/GeoServices'
+        (g / 'Resources').mkdir(parents=True)
+        (g / 'ActiveTileGroup.pbd').write_bytes(b'tg1')
+        (g / 'Resources/style.styl').write_bytes(b'st')
+        self.assertEqual(self.geo(ua, a)['action'], 'refreshed')
+        self.assertEqual((dev / '.frostline-geo/GeoServices/ActiveTileGroup.pbd').read_bytes(), b'tg1')
+        self.assertEqual(self.geo(ua, a)['action'], 'current')
+        self.assertEqual(self.geo(ub, b, seed=False)['action'], 'none')   # end of a launch: refresh only, never a copy in
+        self.assertFalse((ub / 'Library/Caches/GeoServices').exists())
+        r = self.geo(ub, b)   # a home without a tile group (a cleared or new app) gets the device's copy
+        self.assertEqual(r['action'], 'seeded')
+        self.assertEqual((ub / 'Library/Caches/GeoServices/Resources/style.styl').read_bytes(), b'st')
+        t = time.time() + 60   # geod wrote a newer tile group in b's home: the device copy follows it
+        (ub / 'Library/Caches/GeoServices/ActiveTileGroup.pbd').write_bytes(b'tg2')
+        os.utime(ub / 'Library/Caches/GeoServices/ActiveTileGroup.pbd', (t, t))
+        self.assertEqual(self.geo(ub, b)['action'], 'refreshed')
+        self.assertEqual((dev / '.frostline-geo/GeoServices/ActiveTileGroup.pbd').read_bytes(), b'tg2')
+        self.assertEqual(sorted(p.name for p in (dev / '.frostline-geo').iterdir()), ['GeoServices'])   # no .new/.old left
+
+
 class AppDataTest(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())

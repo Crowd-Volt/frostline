@@ -1481,15 +1481,32 @@ def lab2_verifier(m, bl_src, final, digest, box2):
     return lab2_verify
 
 
+def unpack_mode_asked(a):
+    """canon4.37.8: (mode, who asked) for the runtime unpack: ('stream-apfs' | 'dmg', the flag or variable, or 'default')."""
+    if getattr(a, 'no_stream_apfs', False):
+        return 'dmg', '--no-stream-apfs'
+    if os.environ.get('FROSTLINE_NO_STREAM_APFS'):
+        return 'dmg', 'FROSTLINE_NO_STREAM_APFS'
+    if os.environ.get('FROSTLINE_STREAM_APFS') == '0':
+        return 'dmg', 'FROSTLINE_STREAM_APFS=0'
+    if getattr(a, 'stream_apfs', False):
+        return 'stream-apfs', '--stream-apfs'
+    if os.environ.get('FROSTLINE_STREAM_APFS') == '1':
+        return 'stream-apfs', 'FROSTLINE_STREAM_APFS=1'
+    return 'stream-apfs', 'default'
+
+
 def apfs_layout(row, ui, a):
     """canon4.26 goal 4: (frostline_apfs module, Layout) for the stream-APFS install, or (None, reason)."""
-    # canon4.26 (canon's decision): opt-in. MEASURED on a fresh Standard_D4ps_v6 with a fast CDN the stream is disk-IOPS bound:
-    # download+unpack 347 s vs 70+298 s, but the later runtime check 98 vs 76 s (inode order), ~630 s vs 589 s overall; the win
-    # on a slow CDN is INFERRED. --stream-apfs / FROSTLINE_STREAM_APFS=1 = on.
-    if not (getattr(a, 'stream_apfs', False) or os.environ.get('FROSTLINE_STREAM_APFS') == '1'):
-        return None, 'off (opt-in: --stream-apfs)'
-    if getattr(a, 'no_stream_apfs', False) or os.environ.get('FROSTLINE_NO_STREAM_APFS'):
-        return None, 'off (--no-stream-apfs)'
+    # canon4.26: opt-in (first measurement, 4.26 kit: ~630 s vs 589 s overall on a fresh Standard_D4ps_v6).
+    # canon4.37.8: the DEFAULT. MEASURED on canon 4.37.7's install gate (one fresh Standard_D4ps_v6, three installs each
+    # way): 662.0 / 628.8 / 620.2 s against 675.6 / 657.5 / 690.2 s (median 628.8 vs 675.6), 25.3 GB written per install
+    # against 32.8; a 15 s reset of every HTTPS connection 63 s into the download was retried by range (16 retries) and the
+    # install ended rc 0 with every file matching Apple's manifest. --no-stream-apfs, FROSTLINE_NO_STREAM_APFS=1 or
+    # FROSTLINE_STREAM_APFS=0 = the DMG path; a layout disagreement still falls back to it by itself.
+    asked = unpack_mode_asked(a)
+    if asked[0] == 'dmg':
+        return None, 'off (%s)' % asked[1]
     rel = row.get('apfs_layout')
     if not rel:
         return None, 'no layout for this build'
@@ -1569,6 +1586,10 @@ def run_setup_stream(a, ui):
             st_.pop('stream', None)
         apfs, apfs_why = (None, 'resuming a DMG download') if st_.get('stream') else apfs_layout(row, ui, a)
         prov['stream_apfs'] = {'used': False, 'why_not': apfs_why}
+        # canon4.37.8: the record says which unpack mode was asked for, by whom, and which one ran (4.37.7's install
+        # gate could not tell the two kinds of install apart from the record)
+        _asked = unpack_mode_asked(a)
+        prov['unpack_mode'] = {'asked': _asked[0], 'asked_by': _asked[1], 'ran': 'dmg', 'why_dmg': apfs_why}
         try:
             tl = tools(cache, a.tools_dir)
             prov['tools'] = {n: {'path': str(p), 'sha256': sha_file(p)} for n, p in tl.items()}
@@ -1636,10 +1657,12 @@ def run_setup_stream(a, ui):
                         prov['verification'] = rep
                         prov['stream_apfs'] = {'used': True, 'layout_sha256': row['apfs_layout_sha256'],
                                                'layout_bytes': getattr(layout, 'blob_bytes', None), 'finish_seconds': r.get('apfs_finish_seconds')}
+                        prov['unpack_mode'].update(ran='stream-apfs', why_dmg=None)
                         stg.ok('%s in %s (%s/s) · {:,} files, all match Apple\'s manifest'.format(rep['files_sha256_checked'])
                                % (_hb(row['archive_bytes']), _ht(r['seconds']), _hb(r['bytes_transferred'] / max(r['seconds'], 1e-6))))
                 if fell_back is not None:
                     prov['stream_apfs'] = {'used': False, 'fell_back': fell_back[:500]}
+                    prov['unpack_mode'].update(ran='dmg', why_dmg='fell back: ' + fell_back[:300])
                     with ui.stage('Clean up the stream unpack'):
                         force_rmtree(staging)
                         if tools_apfs.exists():
@@ -2836,9 +2859,9 @@ def main(argv=None):
                     'once at the end of setup (its own verdicts and readahead record); repeatable')
     ap.add_argument('--prewarm-variant', default='', help='variant for the prewarm launches (the one later launches use)')
     ap.add_argument('--legacy', action='store_true', help=argparse.SUPPRESS)
-    ap.add_argument('--stream-apfs', action='store_true', help='canon4.26 (opt-in): unpack the runtime while it downloads, with no DMG '
-                    'on disk (falls back to the DMG path on any mismatch)')
-    ap.add_argument('--no-stream-apfs', action='store_true', help='canon4.26: the DMG path (the default)')
+    ap.add_argument('--stream-apfs', action='store_true', help='unpack the runtime while it downloads, with no DMG on disk (the default '
+                    'since canon4.37.8; falls back to the DMG path on any mismatch)')
+    ap.add_argument('--no-stream-apfs', action='store_true', help='download the DMG, then unpack it (the default before canon4.37.8)')
     ap.add_argument('--log', help='write the full log here (default $FROSTLINE_STATE/logs/setup-TIME.log)')
     ap.add_argument('--derive', action='store_true', help='only (re)build the launch inputs from the installed runtime')
     ap.add_argument('--xctest-platform', help='your Xcode (26.6 or later), copied from a Mac: Xcode.app, or its iPhoneSimulator.platform '

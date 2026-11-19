@@ -84,10 +84,11 @@
     "expect_any": [
      "Suggested",
      "Try searching for",
-     "Search names, types, habitats or abilities"
+     "Search names, types, habitats or abilities",
+     "Pikachu, ELECTRIC"
     ],
     "wait": 15,
-    "note": "L4-0147: back on the Search tab (SearchView's suggestions / prompt; MEASURED in t47-c424-w4a's end tree)"
+    "note": "L4-0147: back on the Search tab (SearchView's suggestions / prompt; MEASURED in t47-c424-w4a's end tree). lab 2 t115: or the search results, still filtered by 'pika' with the keyboard up, which is what iOS shows after back from a detail opened from the results (MEASURED lab 2 t115 with the hit rule: tap-label 'Pikachu' opens a hittable result, Pikachu-Libre, not one under the keyboard, and back returns to the results)"
    },
    {
     "tap_label": "Close",

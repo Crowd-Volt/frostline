@@ -1,0 +1,57 @@
+From 3732d01c5e9ee9ea9d9426b0cd2725d0427db118 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Wed, 18 Nov 2026 16:43:40 +0000
+Subject: [PATCH] fix(libsystem_kernel): a vm_remap alias keeps the source
+ execute permission, so Mono trampoline pages run (D247)
+
+---
+ .../src/xnu_syscall/mach/impl/mach_traps.c       | 16 +++++++++++-----
+ 1 file changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 1a06ddf..1a3568e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -2134,6 +2134,13 @@ int __darling_vm_remap_alias(mach_port_name_t target, unsigned long *address, un
+ 	/* D242: room first; its sweep reorders the table, so the source's entry is looked up after it */
+ 	if (fl_alias_room() < 0) { why = "fail-table"; goto out; }
+ 	for (i = 0; i < fl_alias_n; i++) if (fl_aliases[i].base == src) { e = i; break; }
++	/* Darling D247: the alias keeps the source's execute permission, as XNU's copy=FALSE remap does (its cur_protection is
++	 * the source's). Mono/.NET's trampoline pages (get_new_trampoline_from_page: VM_FLAGS_FIXED vm_remap of a __TEXT
++	 * trampoline page beside its data page) run from the alias; mapped rw- it faulted SEGV_ACCERR at launch (lab 4 board on
++	 * 4.37.6: N1-MAUI, N2-eShop, N3-Avalonia, pc in memfd:darling-vm-remap). ANYWHERE (JSC's writable view of its
++	 * executable pool) stays rw- as before. */
++	int sprot = fl_maps_prot(src);
++	int dprot = 3 /* PROT_READ|PROT_WRITE */ | (!anywhere && sprot > 0 ? (sprot & 4) : 0);
+ 	if (e >= 0) {
+ 		unsigned long ino = fl_fd_ino(fl_aliases[e].fd);
+ 		if (!ino || fl_maps_ino(src) != ino) { /* stale: the range was unmapped and reused since */
+@@ -2155,21 +2162,20 @@ int __darling_vm_remap_alias(mach_port_name_t target, unsigned long *address, un
+ 		why = "alias-new";
+ 		fd = (int)LINUX_SYSCALL6(__NR_memfd_create, (long)"darling-vm-remap", 1 /* MFD_CLOEXEC */, 0, 0, 0, 0);
+ 		if (fd < 0) { why = "fail-memfd"; goto out; }
+-		int sprot = fl_maps_prot(src);
+-		if (sprot < 0) sprot = 3;
+ 		if (LINUX_SYSCALL6(__NR_ftruncate, fd, size, 0, 0, 0, 0) < 0 ||
+ 		    (anywhere ? fl_fill_resident(fd, src, size, 0) : fl_fill(fd, src, size, 0)) < 0 ||
+-		    fl_map_fd_prot(src, size, fd, 0, sprot | (anywhere ? 0 : 3)) != (long)src) {
++		    fl_map_fd_prot(src, size, fd, 0, (sprot < 0 ? 3 : sprot) | (anywhere ? 0 : 3)) != (long)src) {
+ 			LINUX_SYSCALL6(__NR_close, fd, 0, 0, 0, 0, 0); why = "fail-new"; goto out;
+ 		}
+ 		fl_aliases[fl_alias_n++] = (struct fl_alias){ src, size, fd };
+ 	}
+-	if (fl_map_fd(dst, size, fd, 0) != (long)dst) { why = "fail-map-dst"; goto out; }
++	if (fl_map_fd_prot(dst, size, fd, 0, dprot) != (long)dst) { why = "fail-map-dst"; goto out; }
++	if (dprot & 4) why = e >= 0 ? "alias-reuse-x" : "alias-new-x";   /* D247 */
+ 	if (anywhere && address) *address = dst;
+ 	for (i = 0; i < fl_alias_n; i++) if (fl_aliases[i].base == dst) break;
+ 	if (i < fl_alias_n) fl_aliases[i] = (struct fl_alias){ dst, size, fd };
+ 	else fl_aliases[fl_alias_n++] = (struct fl_alias){ dst, size, fd };
+-	if (cur) *cur = VM_PROT_READ | VM_PROT_WRITE;
++	if (cur) *cur = VM_PROT_READ | VM_PROT_WRITE | ((dprot & 4) ? VM_PROT_EXECUTE : 0);
+ 	if (max) *max = VM_PROT_ALL;
+ 	kr = KERN_SUCCESS;
+ out:
+-- 
+2.43.0
+

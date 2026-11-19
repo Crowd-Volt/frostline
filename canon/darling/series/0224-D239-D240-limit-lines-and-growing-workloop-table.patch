@@ -1,0 +1,384 @@
+From d2d26175ff41ee658fcffbfa7707f84b36afaeef Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Wed, 18 Nov 2026 10:34:49 +0000
+Subject: [PATCH 223/225] feat(libsystem_kernel): the workloop table grows
+ (D240) and fixed tables write frostline-limit-hit lines (D239)
+
+D240: records in chunks of 1,024 allocated on demand (never moved), a free hint and an id hash index; growth past
+8,192 is reported at each doubling. D239: one line format for every cap hit (census of fixed limits): workloop
+table, ulock waiter table, objc thread-scan snapshot, workqueue request queue, darlingserver D188 task cap / charge
+table / D200 budget (server.log).
+
+(cherry picked from commit 259a7eb3297933139cf20be122058f736c4055b9)
+---
+ .../darlingserver/duct-tape/src/memory.c      |   5 +
+ src/external/darlingserver/src/logging.cpp    |   7 ++
+ .../emulation/src/common/frostline_diag.h     |   8 ++
+ .../emulation/src/common/simple.c             |  47 ++++++++
+ .../bsd/impl/bsdthread/workq_kernreturn.c     |   6 ++
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 102 +++++++++++++-----
+ .../xnu_syscall/bsd/impl/psynch/ulock_wait.c  |   7 ++
+ .../src/xnu_syscall/mach/impl/mach_traps.c    |   6 ++
+ 8 files changed, 163 insertions(+), 25 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index c978efa..585307b 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -149,6 +149,8 @@ static void dtape_fd_unlock(void) { __atomic_store_n(&dtape_fd_charge_lock, 0, _
+ /* D230: darlingserver's stderr is the run's server.log; duct-tape's own log lines go only to the prefix's dserver.log, which no
+  * run record keeps, so the D188/D200 refusals were never seen (lab 2 t132: 3x text lost at a silent cap). These go to both. */
+ extern void dserver_frostline_fd_line(const char* event, int pid, unsigned live, unsigned limit, unsigned n, const char* why);
++extern void dserver_frostline_limit_hit(const char* name, int pid, unsigned long long value, unsigned long long limit,
++	const char* real, const char* action, unsigned long long n);
+ static long dtape_fd_soft_limit(void);
+ /* D230: with no DARLINGSERVER_TASK_FD_CAP the per-task cap follows darlingserver's soft RLIMIT_NOFILE: max(512, soft/16)
+  * (4,096 at canon's 65,536). The fixed 512 was half of the old 1,024 limit and stayed when 4.35.3 raised the limit, so one
+@@ -205,6 +207,9 @@ static unsigned dtape_fd_refused(const char* why, int pid, unsigned live, unsign
+ 		dtape_log_error("d200-fd-refused why=%s pid=%d live=%u limit=%u refused=%u", why, pid, live, limit, r);
+ 		dserver_frostline_fd_line("d200-fd-refused", pid, live, limit, r, why);
+ 	}
++	if (!(r & (r - 1))) /* D239: first hit, then powers of two */
++		dserver_frostline_limit_hit(why[0] == 't' ? "d188-task-fd-cap" : why[0] == 'c' ? "d188-fd-charge-table" : "d200-server-fd-budget",
++			pid, live, limit, "unbounded", "refused", r);
+ 	return r;
+ }
+ /* returns the charged pid (0 = not charged: no cap or no task), or -1 when refused (task at its cap, or table full) */
+diff --git a/src/external/darlingserver/src/logging.cpp b/src/external/darlingserver/src/logging.cpp
+index 4eb1a57..0c9584f 100644
+--- a/src/external/darlingserver/src/logging.cpp
++++ b/src/external/darlingserver/src/logging.cpp
+@@ -206,6 +206,13 @@ extern "C" unsigned long long dserver_frostline_mono_us(void) {
+ 
+ /* D230: duct-tape's descriptor cap/budget events (memory.c) on darlingserver's stderr = the run's server.log. The callers
+  * rate-limit (refusals: the first 8, then powers of two; high-water marks: powers of two from 64; the cap: once). */
++/* D239 (lab 3 v137): the shared limit line (inbox/root/CENSUS-fixed-limits.md, "Make them loud"), on server.log. */
++extern "C" void dserver_frostline_limit_hit(const char* name, int pid, unsigned long long value, unsigned long long limit,
++		const char* real, const char* action, unsigned long long n) {
++	dprintf(2, "frostline-limit-hit name=%s lane=lab3 pid=%d proc=darlingserver value=%llu limit=%llu real=%s action=%s n=%llu t_us=%llu\n",
++		name, pid, value, limit, real, action, n, dserver_frostline_mono_us());
++}
++
+ extern "C" void dserver_frostline_fd_line(const char* event, int pid, unsigned live, unsigned limit, unsigned n, const char* why) {
+ 	dprintf(2, "darlingserver: %s why=%s pid=%d live=%u limit=%u n=%u mono_us=%llu\n",
+ 		event, why ? why : "", pid, live, limit, n, dserver_frostline_mono_us());
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/frostline_diag.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/frostline_diag.h
+index 8f09456..1b6c524 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/frostline_diag.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/frostline_diag.h
+@@ -35,4 +35,12 @@ int __simple_backtrace(unsigned long long* out, int max);
+ const char* __simple_basename(const char* path);
+ void __simple_diag_site(int fd, const char* head);
+ 
++/* D239 (lab 3 v137, census of fixed limits): one line for every fixed table or cap that is hit, in the run record
++ * (the process's stderr.log through the diagnostics sink; daemons' frames-logs):
++ *   frostline-limit-hit name=<id> lane=lab3 pid=<n> proc=<name> value=<n> limit=<n> real=<n|unbounded> action=<...> n=<count> t_us=<mono>
++ * __frostline_limit_due() counts a hit and answers its count when a line is due (the 1st hit, then powers of two), else 0. */
++unsigned long long __frostline_limit_due(unsigned long long* counter);
++void __frostline_limit_hit(const char* name, unsigned long long value, unsigned long long limit, const char* real,
++	const char* action, unsigned long long n);
++
+ #endif
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c
+index 7a90a60..de8b367 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c
+@@ -372,6 +372,53 @@ int __simple_vsprintf(char* buf, const char* format, va_list vl)
+  * CLOCK_MONOTONIC stamp " mono_us=N" before their newline. The run's monitor records the matching
+  * wall/monotonic pair, so stdout-only lines get a time too. One clock_gettime per such line; these
+  * lines are already rate-limited at their sites. */
++/* D239: the process name for limit lines: argv[1]'s basename when argv[0] is mldr (Darling's loader), else argv[0]'s.
++ * Read once per pid from /proc/self/cmdline. */
++static char frostline_proc_name[64];
++static int frostline_proc_pid;
++static const char* frostline_proc(void)
++{
++	int pid = (int) LINUX_SYSCALL(__NR_getpid);
++	if (frostline_proc_pid == pid)
++		return frostline_proc_name;
++	char buf[512];
++	int fd = (int) LINUX_SYSCALL(__NR_openat, -100, "/proc/self/cmdline", 0 /* O_RDONLY */, 0);
++	int n = fd < 0 ? 0 : (int) LINUX_SYSCALL(__NR_read, fd, buf, sizeof(buf) - 1);
++	if (fd >= 0)
++		LINUX_SYSCALL(__NR_close, fd);
++	if (n < 0)
++		n = 0;
++	buf[n] = 0;
++	const char* a0 = buf;
++	const char* a1 = buf + __simple_strlen(buf) + 1;
++	const char* pick = a0;
++	const char* b0 = __simple_basename(a0);
++	if (b0[0] == 'm' && b0[1] == 'l' && b0[2] == 'd' && b0[3] == 'r' && b0[4] == 0 && a1 < buf + n)
++		pick = a1;
++	pick = __simple_basename(pick);
++	int i = 0;
++	for (; pick[i] && i < (int) sizeof(frostline_proc_name) - 1; i++)
++		frostline_proc_name[i] = (pick[i] == ' ' || pick[i] == '=') ? '_' : pick[i];
++	frostline_proc_name[i] = 0;
++	if (!i)
++		frostline_proc_name[0] = '?', frostline_proc_name[1] = 0;
++	frostline_proc_pid = pid;
++	return frostline_proc_name;
++}
++
++unsigned long long __frostline_limit_due(unsigned long long* counter)
++{
++	unsigned long long n = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);
++	return (n & (n - 1)) == 0 ? n : 0;
++}
++
++void __frostline_limit_hit(const char* name, unsigned long long value, unsigned long long limit, const char* real,
++	const char* action, unsigned long long n)
++{
++	__simple_fprintf(2, "frostline-limit-hit name=%s lane=lab3 pid=%d proc=%s value=%llu limit=%llu real=%s action=%s n=%llu t_us=%llu\n",
++		name, (int) LINUX_SYSCALL(__NR_getpid), frostline_proc(), value, limit, real, action, n, __simple_mono_us());
++}
++
+ __attribute__ ((visibility ("default")))
+ unsigned long long __simple_mono_us(void)
+ {
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+index a1283ad..c904505 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+@@ -372,6 +372,12 @@ resume_thread: // we want the thread to resume, but it might be just to die
+ 							continue;
+ 						}
+ 						os_unfair_lock_unlock(&workq_parked_lock);
++						{
++							static unsigned long long full_hits;
++							unsigned long long n = __frostline_limit_due(&full_hits);
++							if (n)
++								__frostline_limit_hit("workqueue-request-queue", WQ_PENDING_MAX, WQ_PENDING_MAX, "unbounded", "blocked", n);
++						}
+ 						sem_down(&workq_sem, -1);   // queue full: the old wait
+ 						os_unfair_lock_lock(&workq_parked_lock);
+ 					}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index bc68407..09dcf96 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -232,7 +232,16 @@ static long measured_kevent_qos(int kq,const struct kevent_qos_s *changes,int nc
+  * d233probe: 300 queues/s, 200 ms each: libdispatch's _dispatch_event_loop_poke trapped on both the 4.37.x and 4.38 cores).
+  * XNU allocates workloops dynamically. 8,192 records (~1.4 MB of BSS, untouched pages cost nothing); every scan stops
+  * at the high-water mark (wl_hwm), so a normal app pays no more than before. A full table is logged (wl-table-full). */
+-#define WL_LIMIT 8192
++#define WL_LIMIT 8192   /* D240: no longer a size; the record count from which growth is reported */
++/* D240 (lab 3 v137): the table grows instead of filling. 8,192 records still filled under 300 new queues/s (lab 3 v136,
++ * d233probe): XNU allocates kqworkloops per id with no table. Records live in chunks of WL_CHUNK that are allocated on
++ * demand and never moved or freed, so a struct wl_record * stays valid for the process's life, as before; readers that
++ * scan up to wl_hwm see a chunk's pointer published before wl_hwm passes it. A free hint makes allocation O(1) after a
++ * release, and a hash index makes wl_find O(1) instead of a scan of every record ever used. Growth past WL_LIMIT is
++ * reported at each doubling (frostline-limit-hit name=workloop-table action=high-water), so a leak shows in the run. */
++#define WL_CHUNK 1024
++#define WL_CHUNKS 1024   /* 1,048,576 records: a guard against a runaway leak; refusals are reported */
++#define WL_HASH 65536
+ #define WL_FLAGS (KEVENT_FLAG_WORKLOOP|KEVENT_FLAG_IMMEDIATE|KEVENT_FLAG_ERROR_EVENTS)
+ #ifndef KEVENT_FLAG_DYNAMIC_KQ_MUST_EXIST
+ #define KEVENT_FLAG_DYNAMIC_KQ_MUST_EXIST 0x020000
+@@ -284,20 +293,57 @@ struct wl_record {
+     int native_kick_r,native_kick_w; /* lab 2 C25: the pump's wake-up pipe, fd + 1 (0: none); set and cleared under wl_lock */
+     int native_kick_pid;             /* lab 2 C25: the process that made it (a forked child never writes to it) */
+     int batch_out;                   /* D231: 1 while the delivered batch is with its worker (callback running, changelist not returned) */
++    int slot;                        /* D240: this record's index; kept across releases */
++    int hnext;                       /* D240: next record in its hash chain, index + 1 (0: end); under wl_lock */
+ };
+-static struct wl_record workloops[WL_LIMIT];
++static struct wl_record wl_chunk0[WL_CHUNK];
++static struct wl_record *wl_chunks[WL_CHUNKS]={wl_chunk0};
++#define WLR(i) (&__atomic_load_n(&wl_chunks[(i)/WL_CHUNK],__ATOMIC_ACQUIRE)[(i)%WL_CHUNK])
+ static int wl_hwm;   /* D233: 1 + the highest slot ever used; slots at or above it are unused. Grows under wl_lock. */
+-static uint64_t wl_full_n;
+-/* D233: take a free record for id (caller holds wl_lock); NULL and a bounded log line when the table is full. */
++static int wl_free_hint;   /* D240: no free record below it; under wl_lock */
++static int wl_hash[WL_HASH];   /* D240: id -> first record index + 1; chains through hnext; written under wl_lock */
++static unsigned long long wl_full_n;
++static unsigned wl_hash_of(uint64_t id) { return (unsigned)((id*0x9E3779B97F4A7C15ULL)>>48)&(WL_HASH-1); }
++static void wl_unhash_locked(struct wl_record *w) {
++    int *p=&wl_hash[wl_hash_of(w->id)];
++    for(int steps=0;*p && steps<=wl_hwm;steps++) {
++        struct wl_record *c=WLR(*p-1);
++        if(c==w) {*p=w->hnext;w->hnext=0;return;}
++        p=&c->hnext;
++    }
++}
++/* D240: a record left the table (it was zeroed, its slot kept): the next allocation may take it. Under wl_lock. */
++static void wl_freed_locked(struct wl_record *w) {
++    if(w->slot<wl_free_hint)wl_free_hint=w->slot;
++}
++/* D233/D240: take a free record for id (caller holds wl_lock); grows the table; NULL only past WL_CHUNKS chunks. */
+ static struct wl_record *wl_alloc_locked(uint64_t id) {
+-    for(int i=0;i<WL_LIMIT;i++)if(!workloops[i].used) {
+-        struct wl_record *w=&workloops[i];w->used=1;w->id=id;
+-        if(i>=wl_hwm)__atomic_store_n(&wl_hwm,i+1,__ATOMIC_RELEASE);
+-        return w;
++    int hwm=wl_hwm,i=wl_free_hint;
++    for(;i<hwm;i++)if(!WLR(i)->used)break;
++    if(i>=hwm) {
++        static unsigned long long grow_hits;
++        int room=hwm<WL_CHUNK*WL_CHUNKS;
++        if(room && !wl_chunks[hwm/WL_CHUNK]) {
++            struct wl_record *c=calloc(WL_CHUNK,sizeof *c);
++            if(c)__atomic_store_n(&wl_chunks[hwm/WL_CHUNK],c,__ATOMIC_RELEASE);
++            else room=0;
++        }
++        if(!room) {
++            unsigned long long n=__frostline_limit_due(&wl_full_n);
++            if(n)__frostline_limit_hit("workloop-table",hwm,(unsigned long long)WL_CHUNK*WL_CHUNKS,"unbounded","refused",n);
++            wl_free_hint=hwm;
++            return NULL;
++        }
++        i=hwm;
++        __atomic_store_n(&wl_hwm,hwm+1,__ATOMIC_RELEASE);
++        if(hwm+1>=WL_LIMIT && !((hwm+1)&hwm))
++            __frostline_limit_hit("workloop-table",hwm+1,(unsigned long long)WL_CHUNK*WL_CHUNKS,"unbounded","high-water",++grow_hits);
+     }
+-    if(++wl_full_n<=8 || !(wl_full_n&(wl_full_n-1)))
+-        __simple_fprintf(2,"darling: wl-table-full n=%llu limit=%d id=%llx (D233)\n",(unsigned long long)wl_full_n,WL_LIMIT,(unsigned long long)id);
+-    return NULL;
++    struct wl_record *w=WLR(i);
++    w->used=1;w->id=id;w->slot=i;
++    unsigned h=wl_hash_of(id);w->hnext=wl_hash[h];__atomic_store_n(&wl_hash[h],i+1,__ATOMIC_RELEASE);
++    wl_free_hint=i+1;
++    return w;
+ }
+ static os_unfair_lock wl_lock=OS_UNFAIR_LOCK_INIT;
+ static int wl_pump_started,wl_ready;
+@@ -324,7 +370,13 @@ static int wl_copy(void *local,void *remote,unsigned long bytes,int writing) {
+     return n==(long)bytes?0:EFAULT;
+ }
+ static struct wl_record *wl_find(uint64_t id) {
+-    for(int i=0;i<__atomic_load_n(&wl_hwm,__ATOMIC_ACQUIRE);i++)if(workloops[i].used && workloops[i].id==id)return &workloops[i];
++    /* D240: the hash chain; bounded by wl_hwm steps for a reader racing a writer outside wl_lock, as the old scan was */
++    int hwm=__atomic_load_n(&wl_hwm,__ATOMIC_ACQUIRE);
++    for(int k=__atomic_load_n(&wl_hash[wl_hash_of(id)],__ATOMIC_ACQUIRE),steps=0;k && k<=hwm && steps<=hwm;steps++) {
++        struct wl_record *w=WLR(k-1);
++        if(w->used && w->id==id)return w;
++        k=w->hnext;
++    }
+     return NULL;
+ }
+ static int wl_native_needed(const struct kevent_qos_s *input,int nchanges,
+@@ -600,7 +652,7 @@ static void wl_release_if_unused(struct wl_record *w) {
+     if(w->present || w->pending || w->active || w->owner || w->delivery || w->request_started)return;
+     for(int i=0;i<WL_SYNC_LIMIT;i++)if(wl_sync_notes[i].used && wl_sync_notes[i].id==w->id)return;
+     for(int i=0;i<WL_SYNC_IPC_LIMIT;i++)if(wl_sync_ipc_notes[i].used && wl_sync_ipc_notes[i].id==w->id)return;
+-    free(w->native_notes);*w=(struct wl_record){0};wl_released++;
++    free(w->native_notes);wl_unhash_locked(w);{int s=w->slot;*w=(struct wl_record){0};w->slot=s;}wl_freed_locked(w);wl_released++;
+ }
+ static void wl_release_id_if_unused(uint64_t id) {
+     struct wl_record *w=wl_find(id);
+@@ -846,7 +898,7 @@ static int wl_decode_events(struct wl_record *w,const struct kevent64_s *raw,
+  * after releasing it. os_unfair_lock is unfair: a kevent_id caller parked on the gate (MEASURED: the app's main thread
+  * registering an XPC reply port from a CA commit handler) is woken by the release only to find the gate taken again.
+  * With idle CPUs (8 on lab 4) the pump always won, and the caller starved for 1-24 s until it happened to win
+- * (MEASURED: main thread in __ulock_wait on workloops[7].native_gate, value 0x7002, every process asleep; gaps of
++ * (MEASURED: main thread in __ulock_wait on WLR(7)->native_gate, value 0x7002, every process asleep; gaps of
+  * 5.9-24.4 s in 4 of 6 cold launches; none with 4 CPUs, where the woken caller usually ran first). Callers that block
+  * on the gate now count themselves in gate_waiters first; the pump does not take the gate while any are counted, so a
+  * caller waits at most for the pump's current backend wait. (Waiting for readiness without the gate was tried and
+@@ -947,7 +999,7 @@ static void *wl_native_pump(void *context) {
+                 w->native_data=NULL;w->native_notes=NULL;
+                 w->present=w->enabled=w->pending=w->active=0;w->owner=0;w->delivery=NULL;
+                 w->event=(struct kevent_qos_s){0};w->delivery_ready=0;w->request_ready=0;w->request_started=0;
+-                w->id=0;w->used=0;
++                wl_unhash_locked(w);w->id=0;w->used=0;w->hnext=0;wl_freed_locked(w);
+                 uint64_t retired=++wl_native_retired;wl_released++;
+                 os_unfair_lock_unlock(&w->native_gate);
+                 os_unfair_lock_unlock(&wl_lock);
+@@ -1034,7 +1086,7 @@ __attribute__((visibility("hidden"))) void darling_workloop_fd_closed(int fd,uin
+     if(!before || fd<0)return;
+     os_unfair_lock_lock(&wl_lock);
+     for(int i=0;i<__atomic_load_n(&wl_hwm,__ATOMIC_ACQUIRE);i++) {
+-        struct wl_record *w=&workloops[i];
++        struct wl_record *w=WLR(i);
+         if(!w->used || !w->native_created)continue;
+         int closed=0;
+         for(int j=0;w->native_notes && j<WL_NATIVE_NOTES;j++) {
+@@ -1405,7 +1457,7 @@ static struct wl_record *wl_adopt_locked(struct wl_record *w) {
+     if(wl_adopt_off<0) {const char *v=getenv("FROSTLINE_D233");wl_adopt_off=v && v[0]=='0';}
+     if(wl_adopt_off || __atomic_load_n(&w->request_ready,__ATOMIC_ACQUIRE))return NULL;
+     for(int i=0;i<__atomic_load_n(&wl_hwm,__ATOMIC_ACQUIRE);i++) {
+-        struct wl_record *c=&workloops[i];
++        struct wl_record *c=WLR(i);
+         if(c==w || !c->present || !c->enabled || !c->pending || c->request_started || c->native_created)continue;
+         w->request_started=0;
+         if(w->present && w->enabled && w->pending && !w->active && !w->owner)sem_up(&wl_ready);
+@@ -1466,8 +1518,8 @@ static void wl_report_manager(const char *reason) {
+         __atomic_load_n(&wl_ready,__ATOMIC_RELAXED),(unsigned long long)wl_ready_ups,
+         (unsigned long long)wl_signal_sites[0],(unsigned long long)wl_signal_sites[1],(unsigned long long)wl_signal_sites[2]);
+     /* Only records that can still ask for a dispatcher, at most 32 lines. */
+-    for(int i=0,lines=0;i<__atomic_load_n(&wl_hwm,__ATOMIC_ACQUIRE) && lines<32;i++)if(workloops[i].used && (workloops[i].present || workloops[i].pending)) {
+-        struct wl_record *w=&workloops[i];lines++;
++    for(int i=0,lines=0;i<__atomic_load_n(&wl_hwm,__ATOMIC_ACQUIRE) && lines<32;i++)if(WLR(i)->used && (WLR(i)->present || WLR(i)->pending)) {
++        struct wl_record *w=WLR(i);lines++;
+         __simple_fprintf(2,"darling: wl-pump-loop id=%llx present=%d enabled=%d pending=%d active=%d owner=%x started=%d request-ready=%d delivery=%d fflags=%x qos=%x\n",
+             (unsigned long long)w->id,w->present,w->enabled,w->pending,w->active,w->owner,w->request_started,
+             __atomic_load_n(&w->request_ready,__ATOMIC_RELAXED),w->delivery!=NULL,w->event.fflags,w->event.qos);
+@@ -1486,13 +1538,13 @@ static void *wl_pump(void *unused) {
+              * another thread. No syscall caller waits with wl_lock/native_gate
+              * held and no successful registration is replayed. Native records
+              * are pinned for process life, so the selected pointer is stable. */
+-            for(int i=0;i<__atomic_load_n(&wl_hwm,__ATOMIC_ACQUIRE);i++)if(workloops[i].native_created &&
+-                workloops[i].native_started==2) {
+-                selected=&workloops[i];selected->native_started=1;native=1;break;
++            for(int i=0;i<__atomic_load_n(&wl_hwm,__ATOMIC_ACQUIRE);i++)if(WLR(i)->native_created &&
++                WLR(i)->native_started==2) {
++                selected=WLR(i);selected->native_started=1;native=1;break;
+             }
+-            if(!selected)for(int i=0;i<__atomic_load_n(&wl_hwm,__ATOMIC_ACQUIRE);i++)if(workloops[i].present && workloops[i].enabled &&
+-                workloops[i].pending && !workloops[i].request_started) {
+-                selected=&workloops[i];selected->request_started=1;
++            if(!selected)for(int i=0;i<__atomic_load_n(&wl_hwm,__ATOMIC_ACQUIRE);i++)if(WLR(i)->present && WLR(i)->enabled &&
++                WLR(i)->pending && !WLR(i)->request_started) {
++                selected=WLR(i);selected->request_started=1;
+                 if(wl_power_from(++wl_dispatchers,64))wl_report_manager("dispatchers");
+                 break;
+             }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
+index 8ecb879..9476346 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
+@@ -1,3 +1,4 @@
++#include "../../../../common/frostline_diag.h" /* Frostline D239 */
+ #include <darling/emulation/xnu_syscall/bsd/impl/psynch/ulock_wait.h>
+ 
+ #include <sys/errno.h>
+@@ -97,6 +98,12 @@ static int ulock_waiter_enter(void* addr)
+ 		ulock_waiters[slot].count++;
+ 	}
+ 	ulock_waiters_release();
++	if (slot < 0) {
++		static unsigned long long full_hits;
++		unsigned long long n = __frostline_limit_due(&full_hits);
++		if (n)
++			__frostline_limit_hit("ulock-waiter-table", ULOCK_WAITER_SLOTS, ULOCK_WAITER_SLOTS, "unbounded", "degraded", n);
++	}
+ 	return slot;
+ }
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 6cd6883..2c32a6e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -1,4 +1,5 @@
+ #define ioctl __real_ioctl
++#include "../../../common/frostline_diag.h" /* Frostline D239 */
+ #include <mach/mach_traps.h>
+ #include <mach/mach_port.h>
+ #include <mach/vm_statistics.h>
+@@ -511,6 +512,11 @@ static void lab3_tgs_snapshot(const mach_msg_header_t* out)
+ 			e = &lab3_tgs[lab3_tgs_n++];
+ 			e->name = names[i]; e->held = 0;
+ 			lab3_tgs_index(lab3_tgs_n - 1);
++		} else if (!e) {
++			static unsigned long long full_hits;
++			unsigned long long n = __frostline_limit_due(&full_hits);
++			if (n)
++				__frostline_limit_hit("objc-thread-scan-snapshot", count, LAB3_TGS_MAX, "unbounded", "degraded", n);
+ 		}
+ 		if (e) {
+ 			e->gen = gen;
+-- 
+2.43.0
+

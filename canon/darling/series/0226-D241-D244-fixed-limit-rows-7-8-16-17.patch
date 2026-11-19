@@ -1,0 +1,814 @@
+From 06166b791b980602cb6d1d8dd82f2279739d8c04 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Wed, 18 Nov 2026 12:21:20 +0000
+Subject: [PATCH 225/225] fix(darling): fixed-limit rows 7, 8, 16, 17 grow or
+ reach XNU, and say so (D241-D244)
+
+Census of fixed limits, "ten for this week":
+- D241 row 7: native registrations per workloop were 256 (raised from 32, not removed). Chunks of 256
+  behind a directory, added on demand under wl_lock + native_gate, never moved: 65,536 per workloop.
+  frostline-limit-hit name=workloop-native-notes: high-water at each doubling past 256, refused when full.
+- D242 row 8: vm_remap alias table was 64 entries refusing at 62 (~31 mirrored mappings), entries left
+  only when their own source was stale, and the vm-remap log stopped after 64 lines. Now 64 inline then an
+  mmap table doubling to 65,536; stale entries are swept before growing and a swept memfd is closed when
+  unused and /proc/self/fd still names it ours. Lines: first 64, then powers of two; failures first 64 then
+  powers of two. frostline-limit-hit name=vm-remap-aliases (high-water / refused).
+- D243 row 17: mach_msg2 inline send bound 1 MiB -> XNU ipc_kmsg_max_body_space (64 MiB * 3/4 - trailer,
+  the same as the duct-tape backend). A refusal writes frostline-limit-hit name=mach-msg-inline-size and
+  a mach-msg2-too-large line with size and msgh_id.
+- D244 row 16: first-N diagnostics end with "first N, then powers of two" and carry n: kevent_qos trace
+  lines (record dropped, fd closed, vanish, timer update, kevent refusal), kqueue-workloop-ctl (+ limit
+  line name=scheduled-workloops at the 256-id ENOMEM), vm-map-local, vm-remap-server, darlingserver
+  d185-shared-anon-alias-refused, duct-tape export-retired and d211, libkqueue knote_copyout "event
+  dropped" and udata-specific reports.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit 95f62134e51b225fbd0fda5af7fb36f44459e52c)
+---
+ .../darlingserver/duct-tape/src/memory.c      |  17 +-
+ src/external/darlingserver/src/server.cpp     |   9 +-
+ src/external/libkqueue/src/common/kevent.c    |  13 +-
+ src/external/libkqueue/src/linux/platform.c   |  15 +-
+ .../emulation/src/common/frostline_diag.h     |   7 +
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 224 ++++++++++--------
+ .../src/xnu_syscall/mach/impl/mach_traps.c    | 122 ++++++++--
+ 7 files changed, 271 insertions(+), 136 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 585307b..fea36af 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -1392,12 +1392,12 @@ static void dtape_export_refusal(const char* why, uint64_t start, uint64_t size,
+ };
+ 
+ static void dtape_export_retired(uint64_t start, uint64_t size, size_t count) {
+-	static int logged;
+-	if (logged >= 64) {
++	static unsigned long long logged;
++	unsigned long long n = __atomic_add_fetch(&logged, 1, __ATOMIC_RELAXED); /* D244: first 64, then powers of two */
++	if (n > 64 && (n & (n - 1))) {
+ 		return;
+ 	}
+-	++logged;
+-	dtape_log_error("memory-entry export retired %zu stale record(s) over private range=0x%llx+0x%llx", count, (unsigned long long)start, (unsigned long long)size);
++	dtape_log_error("memory-entry export retired %zu stale record(s) over private range=0x%llx+0x%llx n=%llu", count, (unsigned long long)start, (unsigned long long)size, n);
+ };
+ 
+ /* Darling D190 (lab 2 t70): true when the range is exactly one whole mapping of shared anonymous memory (D185's test: Linux's
+@@ -1581,10 +1581,11 @@ int dtape_memory_shanon_fd(dtape_task_t* task, uint64_t address, uint64_t size,
+ 		}
+ 	}
+ 	dtape_mutex_unlock(&map->shared_entry_lock);
+-	static unsigned logged;
+-	if (dtape_shanon_log() && logged++ < 64) {
+-		dtape_log_error("d211 alias source range=0x%llx+0x%llx records=%zu code=%d offset=0x%llx", (unsigned long long)address,
+-			(unsigned long long)size, count, code, (unsigned long long)*out_offset);
++	static unsigned long long logged;
++	unsigned long long n = dtape_shanon_log() ? __atomic_add_fetch(&logged, 1, __ATOMIC_RELAXED) : 0; /* D244 */
++	if (n && (n <= 64 || !(n & (n - 1)))) {
++		dtape_log_error("d211 alias source range=0x%llx+0x%llx records=%zu code=%d offset=0x%llx n=%llu", (unsigned long long)address,
++			(unsigned long long)size, count, code, (unsigned long long)*out_offset, n);
+ 	}
+ 	return code;
+ };
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 7275244..30d334e 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -496,10 +496,11 @@ struct DTapeHooks {
+ 		}
+ 		fclose(file);
+ 		if (result && mappings != 1) {
+-			static unsigned refused;
+-			if (refused++ < 64) {
+-				fprintf(stderr, "darlingserver: d185-shared-anon-alias-refused pid=%d address=0x%lx inode=%llu mappings=%u\n", (int)pid,
+-					(unsigned long)address, (unsigned long long)inode, mappings);
++			static std::atomic<unsigned long long> refused;
++			unsigned long long n = ++refused; /* D244: first 64, then powers of two, with the total */
++			if (n <= 64 || !(n & (n - 1))) {
++				fprintf(stderr, "darlingserver: d185-shared-anon-alias-refused pid=%d address=0x%lx inode=%llu mappings=%u n=%llu\n", (int)pid,
++					(unsigned long)address, (unsigned long long)inode, mappings, n);
+ 			}
+ 			return false;
+ 		}
+diff --git a/src/external/libkqueue/src/common/kevent.c b/src/external/libkqueue/src/common/kevent.c
+index cd50dc3..f00700e 100644
+--- a/src/external/libkqueue/src/common/kevent.c
++++ b/src/external/libkqueue/src/common/kevent.c
+@@ -163,15 +163,16 @@ extern ssize_t write(int, const void *, size_t);
+ static void
+ udata_ghost_report(const char *what, int filter, unsigned long long ident)
+ {
+-    static int reported;
+-    char buf[160], num[24];
++    static unsigned long long reported;
++    char buf[192], num[24];
+     int len = 0, k;
+-    const char *parts[] = { "libkqueue: udata-specific registration ", what, " filter=", NULL, " ident=", NULL, " (lab 3 0221)\n" };
+-    long long vals[2] = { filter, (long long)ident }, *v = vals;
++    const char *parts[] = { "libkqueue: udata-specific registration ", what, " filter=", NULL, " ident=", NULL, " n=", NULL, " (lab 3 0221)\n" };
++    unsigned long long n = __atomic_add_fetch(&reported, 1, __ATOMIC_RELAXED);
++    long long vals[3] = { filter, (long long)ident, (long long)n }, *v = vals;
+ 
+-    if (reported >= 32)
++    /* D244: the first 32, then every power of two, with the total */
++    if (n > 32 && (n & (n - 1)))
+         return;
+-    reported++;
+     for (unsigned i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
+         if (parts[i] == NULL) {
+             long long x = *v++; unsigned long long u = x < 0 ? -(unsigned long long)x : (unsigned long long)x;
+diff --git a/src/external/libkqueue/src/linux/platform.c b/src/external/libkqueue/src/linux/platform.c
+index 8093cbb..c3c173c 100644
+--- a/src/external/libkqueue/src/linux/platform.c
++++ b/src/external/libkqueue/src/linux/platform.c
+@@ -220,16 +220,17 @@ extern ssize_t write(int, const void *, size_t);
+ static void
+ kqfix3_report(int filter, unsigned long long ident, int err)
+ {
+-    static int reported;
+-    char buf[128], num[24];
+-    const char *parts[7] = { "libkqueue: knote_copyout failed filter=", 0, " ident=", 0, " errno=", 0, " (event dropped)\n" };
+-    long long vals[3] = { filter, (long long)ident, err };
++    static unsigned long long reported;
++    char buf[160], num[24];
++    const char *parts[9] = { "libkqueue: knote_copyout failed filter=", 0, " ident=", 0, " errno=", 0, " n=", 0, " (event dropped)\n" };
++    unsigned long long n = __atomic_add_fetch(&reported, 1, __ATOMIC_RELAXED);
++    long long vals[4] = { filter, (long long)ident, err, (long long)n };
+     int len = 0, k, i;
+ 
+-    if (reported >= 32)
++    /* D244: the first 32 drops, then every power of two, with the total (a long run's late drops used to be silent) */
++    if (n > 32 && (n & (n - 1)))
+         return;
+-    reported++;
+-    for (i = 0; i < 7; i++) {
++    for (i = 0; i < 9; i++) {
+         if (i & 1) {
+             long long v = vals[i / 2]; unsigned long long u = v < 0 ? -(unsigned long long)v : (unsigned long long)v;
+             k = 0;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/frostline_diag.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/frostline_diag.h
+index 1b6c524..f4e2a29 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/frostline_diag.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/frostline_diag.h
+@@ -40,6 +40,13 @@ void __simple_diag_site(int fd, const char* head);
+  *   frostline-limit-hit name=<id> lane=lab3 pid=<n> proc=<name> value=<n> limit=<n> real=<n|unbounded> action=<...> n=<count> t_us=<mono>
+  * __frostline_limit_due() counts a hit and answers its count when a line is due (the 1st hit, then powers of two), else 0. */
+ unsigned long long __frostline_limit_due(unsigned long long* counter);
++/* D244 (census of fixed limits row 16): a capped diagnostic is due for its first `first` events, then at every power of
++ * two, so the last line of a long run still shows the total (n). Answers n when due, else 0. */
++static inline unsigned long long __frostline_diag_due(unsigned long long* counter, unsigned long long first)
++{
++	unsigned long long n = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);
++	return (n <= first || !(n & (n - 1))) ? n : 0;
++}
+ void __frostline_limit_hit(const char* name, unsigned long long value, unsigned long long limit, const char* real,
+ 	const char* action, unsigned long long n);
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 9155765..21908f4 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -263,10 +263,16 @@ extern int darling_kqueue_event_metadata(const struct kevent64_s *,uint64_t[2])
+  * touch (filt_machporttouch) keeps a pending activation while knote_drop
+  * dequeues it. */
+ /* Native registrations per workloop. XNU has no per-workloop bound; 32 inline entries filled up on the app's
+- * networking workloop (every later socket read source got ENOSPC and never fired). The array is allocated at the
+- * workloop's first native change and never moved: a record with a native kqueue is never released, so readers
+- * under either wl_lock or native_gate see the same storage for the record's life. */
+-#define WL_NATIVE_NOTES 256
++ * networking workloop (every later socket read source got ENOSPC and never fired), and 256 was raised, not removed
++ * (census of fixed limits row 7). D241: notes live in chunks of WL_NATIVE_CHUNK entries behind a directory allocated at
++ * the workloop's first native change; a chunk is added only by the change path (wl_lock and native_gate both held) and
++ * never moved or freed before the record is released, so readers under either lock see stable storage. The directory
++ * bounds a workloop at 65,536 sources; growth past the old 256 is reported at each doubling and a full directory
++ * writes frostline-limit-hit name=workloop-native-notes action=refused. */
++#define WL_NATIVE_CHUNK 256
++#define WL_NATIVE_CHUNKS 256
++#define WL_NATIVE_MAX (WL_NATIVE_CHUNK*WL_NATIVE_CHUNKS)
++#define WL_NN(w,j) (&(w)->native_dir[(j)/WL_NATIVE_CHUNK][(j)%WL_NATIVE_CHUNK])
+ struct wl_native_note {
+     int used;
+     uint64_t ident,udata;
+@@ -290,7 +296,8 @@ struct wl_record {
+     int request_ready,request_started;
+     os_unfair_lock native_gate;
+     unsigned char *native_data;
+-    struct wl_native_note *native_notes; /* WL_NATIVE_NOTES entries from the first native change; stable */
++    struct wl_native_note **native_dir; /* D241: WL_NATIVE_CHUNKS chunk pointers from the first native change; stable */
++    int native_cap;                     /* D241: notes allocated (a multiple of WL_NATIVE_CHUNK); grows under both locks */
+     int native_retire; /* verdict21: set under wl_lock when the record is idle; its pump retires it */
+     int gate_waiters; /* L4-0079: kevent_id callers parked on native_gate; the pump hands the gate over to them */
+     int native_kick_r,native_kick_w; /* lab 2 C25: the pump's wake-up pipe, fd + 1 (0: none); set and cleared under wl_lock */
+@@ -628,6 +635,31 @@ static int wl_sync_ipc_change(uint64_t id,struct kevent_qos_s *e) {
+  * the table bounds the workloops live at once rather than every workloop the process ever created
+  * (the h77 app's 1025th workloop got ENOSPC). A record with a native kqueue keeps its pump thread,
+  * which holds the record, and is not released. */
++static inline int wl_ncap(struct wl_record *w) {
++    return w->native_dir?__atomic_load_n(&w->native_cap,__ATOMIC_ACQUIRE):0;
++}
++static void wl_native_dir_free(struct wl_native_note **dir) {
++    if(!dir)return;
++    for(int c=0;c<WL_NATIVE_CHUNKS && dir[c];c++)free(dir[c]);
++    free(dir);
++}
++/* D241: call from the change path (wl_lock and native_gate held) when every note is in use. Adds one chunk and
++ * answers the first new index, or -1 when the directory is full or calloc fails (the caller answers ENOSPC). */
++static uint64_t wl_native_full_n;
++static int wl_native_grow(struct wl_record *w) {
++    int cap=w->native_cap,c=cap/WL_NATIVE_CHUNK;
++    struct wl_native_note *chunk=c<WL_NATIVE_CHUNKS?calloc(WL_NATIVE_CHUNK,sizeof(struct wl_native_note)):NULL;
++    if(!chunk) {
++        uint64_t n=__frostline_limit_due(&wl_native_full_n);
++        if(n)__frostline_limit_hit("workloop-native-notes",cap,WL_NATIVE_MAX,"unbounded","refused",n);
++        return -1;
++    }
++    w->native_dir[c]=chunk;
++    __atomic_store_n(&w->native_cap,cap+WL_NATIVE_CHUNK,__ATOMIC_RELEASE);
++    int now=cap+WL_NATIVE_CHUNK;
++    if((now&(now-1))==0)__frostline_limit_hit("workloop-native-notes",now,WL_NATIVE_MAX,"unbounded","high-water",now/WL_NATIVE_CHUNK);
++    return cap;
++}
+ /* verdict21: a native-backed record used to be pinned for process life ("a record with a native kqueue
+  * ... is not released"), so every dynamic workloop that ever registered a Mach-port/timer/fd note kept its
+  * native kqueue (one epoll fd), its 10 ms-tick pump thread (with its stack, Mach ports and server RPC socket),
+@@ -639,8 +671,8 @@ static int wl_native_idle_locked(struct wl_record *w) {
+     if(w->present || w->pending || w->active || w->owner || w->delivery || w->request_started)return 0;
+     for(int i=0;i<WL_SYNC_LIMIT;i++)if(wl_sync_notes[i].used && wl_sync_notes[i].id==w->id)return 0;
+     for(int i=0;i<WL_SYNC_IPC_LIMIT;i++)if(wl_sync_ipc_notes[i].used && wl_sync_ipc_notes[i].id==w->id)return 0;
+-    for(int j=0;w->native_notes && j<WL_NATIVE_NOTES;j++)
+-        if((w->native_notes[j].used && !w->native_notes[j].closed) || w->native_notes[j].pending_generation)return 0;
++    for(int j=0;j<wl_ncap(w);j++)
++        if((WL_NN(w,j)->used && !WL_NN(w,j)->closed) || WL_NN(w,j)->pending_generation)return 0;
+     return 1;
+ }
+ static void wl_release_if_unused(struct wl_record *w) {
+@@ -654,7 +686,7 @@ static void wl_release_if_unused(struct wl_record *w) {
+     if(w->present || w->pending || w->active || w->owner || w->delivery || w->request_started)return;
+     for(int i=0;i<WL_SYNC_LIMIT;i++)if(wl_sync_notes[i].used && wl_sync_notes[i].id==w->id)return;
+     for(int i=0;i<WL_SYNC_IPC_LIMIT;i++)if(wl_sync_ipc_notes[i].used && wl_sync_ipc_notes[i].id==w->id)return;
+-    free(w->native_notes);wl_unhash_locked(w);{int s=w->slot;*w=(struct wl_record){0};w->slot=s;}wl_freed_locked(w);wl_released++;
++    wl_native_dir_free(w->native_dir);wl_unhash_locked(w);{int s=w->slot;*w=(struct wl_record){0};w->slot=s;}wl_freed_locked(w);wl_released++;
+ }
+ static void wl_release_id_if_unused(uint64_t id) {
+     struct wl_record *w=wl_find(id);
+@@ -727,37 +759,37 @@ static int wl_claim_events(struct wl_record *w,struct kevent_qos_s *events,
+         if(generations && (events[i].filter==EVFILT_TIMER || events[i].filter==EVFILT_READ ||
+            events[i].filter==EVFILT_WRITE)) {
+             valid=0;
+-            for(int j=0;w->native_notes && j<WL_NATIVE_NOTES;j++)
+-                if(w->native_notes[j].used && !w->native_notes[j].closed &&
+-                   w->native_notes[j].generation==generations[i]) {valid=1;break;}
++            for(int j=0;j<wl_ncap(w);j++)
++                if(WL_NN(w,j)->used && !WL_NN(w,j)->closed &&
++                   WL_NN(w,j)->generation==generations[i]) {valid=1;break;}
+             if(!valid) {
+-                static unsigned dropped;
+-                if(getenv("DARLING_TRACE_KEVENT") && __sync_fetch_and_add(&dropped,1)<32) {
++                static unsigned long long dropped;unsigned long long dropped_n;
++                if(getenv("DARLING_TRACE_KEVENT") && (dropped_n=__frostline_diag_due(&dropped,32))) {
+                     if(events[i].filter==EVFILT_TIMER)
+-                        __simple_fprintf(2,"darling: superseded-timer-record-dropped ident=%llx generation=%llx\n",
+-                            (unsigned long long)events[i].ident,(unsigned long long)generations[i]);
++                        __simple_fprintf(2,"darling: superseded-timer-record-dropped ident=%llx generation=%llx n=%llu\n",
++                            (unsigned long long)events[i].ident,(unsigned long long)generations[i],dropped_n);
+                     else
+-                        __simple_fprintf(2,"darling: superseded-fd-record-dropped ident=%llx filter=%d generation=%llx\n",
+-                            (unsigned long long)events[i].ident,events[i].filter,(unsigned long long)generations[i]);
++                        __simple_fprintf(2,"darling: superseded-fd-record-dropped ident=%llx filter=%d generation=%llx n=%llu\n",
++                            (unsigned long long)events[i].ident,events[i].filter,(unsigned long long)generations[i],dropped_n);
+                 }
+-                for(int j=0;w->native_notes && j<WL_NATIVE_NOTES;j++)
+-                    if(w->native_notes[j].pending_generation==generations[i])
+-                        w->native_notes[j].pending_generation=0;
++                for(int j=0;j<wl_ncap(w);j++)
++                    if(WL_NN(w,j)->pending_generation==generations[i])
++                        WL_NN(w,j)->pending_generation=0;
+             }
+         } else if(generations && events[i].filter==EVFILT_MACHPORT) {
+             valid=0;
+-            for(int j=0;w->native_notes && j<WL_NATIVE_NOTES;j++)
+-                if(w->native_notes[j].used && w->native_notes[j].filter==EVFILT_MACHPORT &&
+-                   w->native_notes[j].identity==generations[i]) {valid=1;break;}
++            for(int j=0;j<wl_ncap(w);j++)
++                if(WL_NN(w,j)->used && WL_NN(w,j)->filter==EVFILT_MACHPORT &&
++                   WL_NN(w,j)->identity==generations[i]) {valid=1;break;}
+             if(!valid) {
+                 int received=!(events[i].flags&EV_VANISHED) && events[i].fflags==MACH_MSG_SUCCESS &&
+                     events[i].ext[0] && events[i].ext[1]>=sizeof(mach_msg_header_t);
+                 if(received)mach_msg_destroy((mach_msg_header_t *)(uintptr_t)events[i].ext[0]);
+-                static unsigned dropped;
+-                if(getenv("DARLING_TRACE_KEVENT") && __sync_fetch_and_add(&dropped,1)<32)
+-                    __simple_fprintf(2,"darling: removed-machport-record-dropped ident=%llx flags=%x udata=%llx identity=%llx received-destroyed=%d\n",
++                static unsigned long long dropped;unsigned long long dropped_n;
++                if(getenv("DARLING_TRACE_KEVENT") && (dropped_n=__frostline_diag_due(&dropped,32)))
++                    __simple_fprintf(2,"darling: removed-machport-record-dropped ident=%llx flags=%x udata=%llx identity=%llx received-destroyed=%d n=%llu\n",
+                         (unsigned long long)events[i].ident,events[i].flags,(unsigned long long)events[i].udata,
+-                        (unsigned long long)generations[i],received);
++                        (unsigned long long)generations[i],received,dropped_n);
+             }
+         }
+         if(!valid)continue;
+@@ -773,8 +805,8 @@ static void wl_commit_events(struct wl_record *w,const struct kevent_qos_s *even
+         const uint64_t *generations,int n) {
+     if(!generations)return;
+     for(int i=0;i<n;i++) {
+-        for(int j=0;w->native_notes && j<WL_NATIVE_NOTES;j++) {
+-            struct wl_native_note *nn=&w->native_notes[j];
++        for(int j=0;j<wl_ncap(w);j++) {
++            struct wl_native_note *nn=WL_NN(w,j);
+             if(events[i].filter==EVFILT_TIMER && nn->pending_generation==generations[i])nn->pending_generation=0;
+             /* D231: this event now belongs to a worker; a delivered EV_DISPATCH knote is disabled (XNU knote_process). */
+             if(nn->used && (nn->regflags&EV_DISPATCH) && nn->filter==events[i].filter && nn->udata==events[i].udata &&
+@@ -870,8 +902,8 @@ static int wl_decode_events(struct wl_record *w,const struct kevent64_s *raw,
+     for(int i=0;i<n;i++) {
+         from64(&raw[i],&events[i]);int found=0;
+         if(generations)generations[i]=0;
+-        for(int j=0;w->native_notes && j<WL_NATIVE_NOTES;j++)if(w->native_notes[j].used && w->native_notes[j].ident==raw[i].ident && w->native_notes[j].filter==raw[i].filter && w->native_notes[j].udata==raw[i].udata) {
+-            events[i].qos=w->native_notes[j].qos;
++        for(int j=0;j<wl_ncap(w);j++)if(WL_NN(w,j)->used && WL_NN(w,j)->ident==raw[i].ident && WL_NN(w,j)->filter==raw[i].filter && WL_NN(w,j)->udata==raw[i].udata) {
++            events[i].qos=WL_NN(w,j)->qos;
+             /* Capture the registration generation with the real record while
+              * the shared native gate still excludes concurrent changes, and
+              * mark a timer expiry that has left the backend but is not yet in
+@@ -879,11 +911,11 @@ static int wl_decode_events(struct wl_record *w,const struct kevent64_s *raw,
+              * non-NULL) does this; a synchronous copyout hands its records to
+              * the caller under the same lock and needs no pending state. */
+             if(generations) {
+-                generations[i]=raw[i].filter==EVFILT_MACHPORT?w->native_notes[j].identity:
+-                    w->native_notes[j].generation;
++                generations[i]=raw[i].filter==EVFILT_MACHPORT?WL_NN(w,j)->identity:
++                    WL_NN(w,j)->generation;
+                 if(events[i].filter==EVFILT_TIMER)
+-                    w->native_notes[j].pending_generation=w->native_notes[j].generation;
+-            } else if(w->native_notes[j].regflags&EV_DISPATCH)w->native_notes[j].disabled=1; /* D231: copied out to its caller */
++                    WL_NN(w,j)->pending_generation=WL_NN(w,j)->generation;
++            } else if(WL_NN(w,j)->regflags&EV_DISPATCH)WL_NN(w,j)->disabled=1; /* D231: copied out to its caller */
+             found=1;break;
+         }
+         if(!found || (events[i].filter!=EVFILT_MACHPORT && events[i].filter!=EVFILT_TIMER &&
+@@ -994,11 +1026,11 @@ static void *wl_native_pump(void *context) {
+             os_unfair_lock_lock(&w->native_gate);
+             os_unfair_lock_lock(&wl_lock);
+             if(w->native_retire && w->native_created && wl_native_idle_locked(w)) {
+-                int kq=w->native_kq;unsigned char *data=w->native_data;struct wl_native_note *notes=w->native_notes;
++                int kq=w->native_kq;unsigned char *data=w->native_data;struct wl_native_note **notes=w->native_dir;
+                 int kick_r=w->native_kick_r,kick_w=w->native_kick_w; /* lab 2 C25 */
+                 w->native_kick_r=0;w->native_kick_w=0;w->native_kick_pid=0;
+                 w->native_retire=0;w->native_created=0;w->native_started=0;w->native_kq=0;
+-                w->native_data=NULL;w->native_notes=NULL;
++                w->native_data=NULL;w->native_dir=NULL;w->native_cap=0;
+                 w->present=w->enabled=w->pending=w->active=0;w->owner=0;w->delivery=NULL;
+                 w->event=(struct kevent_qos_s){0};w->delivery_ready=0;w->request_ready=0;w->request_started=0;
+                 wl_unhash_locked(w);w->id=0;w->used=0;w->hnext=0;wl_freed_locked(w);
+@@ -1015,7 +1047,7 @@ static void *wl_native_pump(void *context) {
+                     struct timespec dzero={0,0};
+                     (void)sys_kevent64(kq,&del,1,&dout,1,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&dzero);
+                 }
+-                sys_close(kq);free(data);free(notes);
++                sys_close(kq);free(data);wl_native_dir_free(notes);
+                 wl_native_kick_close(kick_r,kick_w); /* lab 2 C25 */
+                 if(!(retired&(retired-1)))__simple_fprintf(2,"darling: wl-native-retired n=%llu marks=%llu idle-marks=%llu\n",
+                     (unsigned long long)retired,(unsigned long long)wl_native_retire_marks,(unsigned long long)wl_native_idle_marks);
+@@ -1091,15 +1123,15 @@ __attribute__((visibility("hidden"))) void darling_workloop_fd_closed(int fd,uin
+         struct wl_record *w=WLR(i);
+         if(!w->used || !w->native_created)continue;
+         int closed=0;
+-        for(int j=0;w->native_notes && j<WL_NATIVE_NOTES;j++) {
+-            struct wl_native_note *n=&w->native_notes[j];
++        for(int j=0;j<wl_ncap(w);j++) {
++            struct wl_native_note *n=WL_NN(w,j);
+             if(!n->used || n->closed || n->ident!=(uint64_t)fd || n->generation>before ||
+                (n->filter!=EVFILT_READ && n->filter!=EVFILT_WRITE))continue;
+             n->closed=1;closed=1;
+-            static unsigned reports;
+-            if(getenv("DARLING_TRACE_KEVENT") && __sync_fetch_and_add(&reports,1)<32)
+-                __simple_fprintf(2,"darling: fd-closed-with-live-workloop-note id=%llx ident=%d filter=%d udata=%llx vanish-delivered=0\n",
+-                    (unsigned long long)w->id,fd,n->filter,(unsigned long long)n->udata);
++            static unsigned long long reports;unsigned long long reports_n;
++            if(getenv("DARLING_TRACE_KEVENT") && (reports_n=__frostline_diag_due(&reports,32)))
++                __simple_fprintf(2,"darling: fd-closed-with-live-workloop-note id=%llx ident=%d filter=%d udata=%llx vanish-delivered=0 n=%llu\n",
++                    (unsigned long long)w->id,fd,n->filter,(unsigned long long)n->udata,reports_n);
+         }
+         /* A parked delivery revalidates its claim against the closed record. */
+         if(closed)wl_notify_superseded(w);
+@@ -1114,10 +1146,10 @@ __attribute__((visibility("hidden"))) void darling_workloop_fd_closed(int fd,uin
+  * expiry may be cancelled this way and its captured record dropped. Missing
+  * or unrelated removals keep their real error. */
+ static int wl_pending_cancel(struct wl_record *w,int slot) {
+-    if(slot<0 || !w->native_notes[slot].used)return 0;
+-    uint64_t pending=w->native_notes[slot].pending_generation;
+-    if(!pending || pending!=w->native_notes[slot].generation)return 0;
+-    w->native_notes[slot]=(struct wl_native_note){0};
++    if(slot<0 || !WL_NN(w,slot)->used)return 0;
++    uint64_t pending=WL_NN(w,slot)->pending_generation;
++    if(!pending || pending!=WL_NN(w,slot)->generation)return 0;
++    *WL_NN(w,slot)=(struct wl_native_note){0};
+     return 1;
+ }
+ /* Call with wl_lock held after a change retired a captured timer generation.
+@@ -1140,9 +1172,9 @@ static int wl_native_delete_after_enoent(struct wl_record *w,int slot,const stru
+     plain.flags=EV_DELETE|(in->flags&EV_UDATA_SPECIFIC);
+     long ret=sys_kevent64(w->native_kq,&plain,1,&out,1,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&zero);
+     int removed=(ret==0) || (ret==1 && (out.flags&EV_ERROR) && out.data==0);
+-    int had_pending=w->native_notes[slot].pending_generation!=0;
+-    int16_t filter=w->native_notes[slot].filter;
+-    w->native_notes[slot]=(struct wl_native_note){0};
++    int had_pending=WL_NN(w,slot)->pending_generation!=0;
++    int16_t filter=WL_NN(w,slot)->filter;
++    *WL_NN(w,slot)=(struct wl_native_note){0};
+     if(had_pending || filter==EVFILT_MACHPORT)wl_notify_superseded(w);
+     uint64_t n=++wl_native_enoent_deletes[removed];
+     (void)n;
+@@ -1186,7 +1218,7 @@ static void wl_d231_line(const char *what,uint64_t n,uint64_t id,const struct ke
+ /* Call with wl_lock (and the native gate) held, for a change to an existing note. EINPROGRESS: defer, change nothing.
+  * 1: apply this change as a delete ack (EV_ENABLE on a deferred note). 0: proceed as before. */
+ static int wl_d231_deferred(uint64_t id,struct wl_record *w,int slot,const struct kevent_qos_s *e) {
+-    struct wl_native_note *nn=&w->native_notes[slot];
++    struct wl_native_note *nn=WL_NN(w,slot);
+     if((nn->regflags&(EV_DISPATCH|EV_UDATA_SPECIFIC))!=(EV_DISPATCH|EV_UDATA_SPECIFIC))return 0;
+     if((e->flags&(EV_DELETE|EV_ENABLE))==EV_DELETE && nn->disabled) {
+         nn->deferdelete=1;
+@@ -1296,10 +1328,10 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+         __atomic_store_n(&wl_fd_notes_seen,1,__ATOMIC_RELEASE);
+         if((e->fflags&NOTE_LOWAT) && e->data!=1)return ENOTSUP;
+         if(e->flags&EV_VANISHED) {
+-            static unsigned vanished;
+-            if(getenv("DARLING_TRACE_KEVENT") && __sync_fetch_and_add(&vanished,1)<32)
+-                __simple_fprintf(2,"darling: fd-vanish-request-accepted ident=%llx filter=%d delivery-unsupported-by-pinned-backend\n",
+-                    (unsigned long long)e->ident,e->filter);
++            static unsigned long long vanished;unsigned long long vanished_n;
++            if(getenv("DARLING_TRACE_KEVENT") && (vanished_n=__frostline_diag_due(&vanished,32)))
++                __simple_fprintf(2,"darling: fd-vanish-request-accepted ident=%llx filter=%d delivery-unsupported-by-pinned-backend n=%llu\n",
++                    (unsigned long long)e->ident,e->filter,vanished_n);
+         }
+     }
+     if(e->flags&~allowed)return EINVAL;
+@@ -1311,20 +1343,22 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+         w=wl_alloc_locked(id);
+         if(!w)return ENOSPC;
+     }
+-    if(!w->native_notes) {
+-        w->native_notes=calloc(WL_NATIVE_NOTES,sizeof(struct wl_native_note));
+-        if(!w->native_notes)return ENOMEM;
++    if(!w->native_dir) {
++        struct wl_native_note **dir=calloc(WL_NATIVE_CHUNKS,sizeof(*dir));
++        struct wl_native_note *c0=dir?calloc(WL_NATIVE_CHUNK,sizeof(struct wl_native_note)):NULL;
++        if(!c0) {free(dir);return ENOMEM;}
++        dir[0]=c0;w->native_dir=dir;__atomic_store_n(&w->native_cap,WL_NATIVE_CHUNK,__ATOMIC_RELEASE);
+     }
+     int slot=-1,empty=-1;
+-    for(int i=0;i<WL_NATIVE_NOTES;i++) {
+-        if((!w->native_notes[i].used || w->native_notes[i].closed) && empty<0)empty=i;
+-        if(w->native_notes[i].used && w->native_notes[i].ident==e->ident && w->native_notes[i].filter==e->filter)slot=i;
++    for(int i=0;i<wl_ncap(w);i++) {
++        if((!WL_NN(w,i)->used || WL_NN(w,i)->closed) && empty<0)empty=i;
++        if(WL_NN(w,i)->used && WL_NN(w,i)->ident==e->ident && WL_NN(w,i)->filter==e->filter)slot=i;
+     }
+-    if(slot>=0 && w->native_notes[slot].closed) {
++    if(slot>=0 && WL_NN(w,slot)->closed) {
+         /* close() already removed the backend knote; only an addition can
+          * register this number again, exactly as after Darwin's fdclose. */
+-        if(!(e->flags&EV_ADD)) {w->native_notes[slot]=(struct wl_native_note){0};return ENOENT;}
+-        w->native_notes[slot]=(struct wl_native_note){0};
++        if(!(e->flags&EV_ADD)) {*WL_NN(w,slot)=(struct wl_native_note){0};return ENOENT;}
++        *WL_NN(w,slot)=(struct wl_native_note){0};
+         if(empty<0)empty=slot;
+         slot=-1;
+     }
+@@ -1346,24 +1380,24 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+             return 0;
+         }
+         if(g)g->used=0;   /* added again: it becomes the live registration below */
+-        if(slot>=0 && w->native_notes[slot].udata!=e->udata && (e->flags&EV_ADD) && !(e->flags&EV_DELETE) && w->native_created) {
+-            struct kevent64_s del={.ident=e->ident,.filter=EVFILT_MACHPORT,.flags=EV_DELETE,.udata=w->native_notes[slot].udata},out;
++        if(slot>=0 && WL_NN(w,slot)->udata!=e->udata && (e->flags&EV_ADD) && !(e->flags&EV_DELETE) && w->native_created) {
++            struct kevent64_s del={.ident=e->ident,.filter=EVFILT_MACHPORT,.flags=EV_DELETE,.udata=WL_NN(w,slot)->udata},out;
+             struct timespec zero={0,0};
+             long dr=sys_kevent64(w->native_kq,&del,1,&out,1,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&zero);
+             uint64_t n=++wl_udata_superseded;
+             if(getenv("DARLING_TRACE_KEVENT") && (n<=8 || !(n&(n-1))))
+                 __simple_fprintf(2,"darling: udata-specific-mach-port-superseded id=%llx ident=%llx old-udata=%llx new-udata=%llx delete=%ld/%lld n=%llu (lab 3 0221)\n",
+-                    (unsigned long long)id,(unsigned long long)e->ident,(unsigned long long)w->native_notes[slot].udata,
++                    (unsigned long long)id,(unsigned long long)e->ident,(unsigned long long)WL_NN(w,slot)->udata,
+                     (unsigned long long)e->udata,dr,(long long)(dr==1?out.data:0),(unsigned long long)n);
+-            wl_udata_ghost_add(id,e->ident,w->native_notes[slot].udata,w->native_notes[slot].disabled);
+-            w->native_notes[slot]=(struct wl_native_note){0};
++            wl_udata_ghost_add(id,e->ident,WL_NN(w,slot)->udata,WL_NN(w,slot)->disabled);
++            *WL_NN(w,slot)=(struct wl_native_note){0};
+             /* A parked delivery may hold a capture of the removed registration (as after an EV_DELETE). */
+             wl_notify_superseded(w);
+             if(empty<0 || empty>slot)empty=slot;
+             slot=-1;
+         }
+     }
+-    if(slot>=0 && w->native_notes[slot].udata!=e->udata) {
++    if(slot>=0 && WL_NN(w,slot)->udata!=e->udata) {
+         if(is_fd) {
+             /* The pinned backend keys knotes by ident alone, so a second
+              * udata value for the same ident/filter cannot be represented.
+@@ -1372,16 +1406,17 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+             if(e->flags&EV_ADD)return ENOTSUP;
+         } else {
+             if(e->filter!=EVFILT_TIMER || !(e->flags&EV_ADD))return ENOTSUP;
+-            static unsigned updates;
+-            if(getenv("DARLING_TRACE_KEVENT") && __sync_fetch_and_add(&updates,1)<32)
+-                __simple_fprintf(2,"darling: ordinary-timer-update id=%llx ident=%llx old-udata=%llx new-udata=%llx\n",
++            static unsigned long long updates;unsigned long long updates_n;
++            if(getenv("DARLING_TRACE_KEVENT") && (updates_n=__frostline_diag_due(&updates,32)))
++                __simple_fprintf(2,"darling: ordinary-timer-update id=%llx ident=%llx old-udata=%llx new-udata=%llx n=%llu\n",
+                     (unsigned long long)id,(unsigned long long)e->ident,
+-                    (unsigned long long)w->native_notes[slot].udata,(unsigned long long)e->udata);
++                    (unsigned long long)WL_NN(w,slot)->udata,(unsigned long long)e->udata,updates_n);
+         }
+     }
+     int fresh=slot<0;
+     if(slot<0) {
+         if(!(e->flags&EV_ADD))return ENOENT;
++        if(empty<0)empty=wl_native_grow(w);
+         if(empty<0)return ENOSPC;slot=empty;
+     }
+     struct kevent_qos_s d231_ack;
+@@ -1423,21 +1458,21 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+         return (int)out.data;
+     }
+     if(e->flags&EV_DELETE) {
+-        int had_pending=w->native_notes[slot].pending_generation!=0;
+-        w->native_notes[slot]=(struct wl_native_note){0};
++        int had_pending=WL_NN(w,slot)->pending_generation!=0;
++        *WL_NN(w,slot)=(struct wl_native_note){0};
+         /* A parked delivery may hold a capture of this removed Mach port. */
+         if(had_pending || e->filter==EVFILT_MACHPORT)wl_notify_superseded(w);
+         return 0;
+     }
+-    uint32_t qos=pp?pp:(w->native_notes[slot].used?w->native_notes[slot].qos:0x8ff);
+-    uint64_t pending=w->native_notes[slot].pending_generation;
+-    uint64_t identity=fresh?generation:w->native_notes[slot].identity;
++    uint32_t qos=pp?pp:(WL_NN(w,slot)->used?WL_NN(w,slot)->qos:0x8ff);
++    uint64_t pending=WL_NN(w,slot)->pending_generation;
++    uint64_t identity=fresh?generation:WL_NN(w,slot)->identity;
+     /* A non-add fd change does not rewrite the registered udata. */
+-    uint64_t note_udata=(is_fd && !(e->flags&EV_ADD) && w->native_notes[slot].used)?
+-        w->native_notes[slot].udata:e->udata;
+-    struct wl_native_note old=w->native_notes[slot];
++    uint64_t note_udata=(is_fd && !(e->flags&EV_ADD) && WL_NN(w,slot)->used)?
++        WL_NN(w,slot)->udata:e->udata;
++    struct wl_native_note old=*WL_NN(w,slot);
+     int was=old.used && !fresh;
+-    w->native_notes[slot]=(struct wl_native_note){.used=1,.ident=e->ident,
++    *WL_NN(w,slot)=(struct wl_native_note){.used=1,.ident=e->ident,
+         .udata=note_udata,.qos=qos,.filter=e->filter,.generation=generation,
+         .pending_generation=pending,.identity=identity,
+         /* D231: XNU kevent_register touch: EV_ENABLE clears KN_DISABLED, EV_DISABLE sets it */
+@@ -1738,7 +1773,7 @@ static void trace_refused_kevent(const char *api,uint64_t id,
+         const struct kevent_qos_s *changes,int nchanges,
+         const struct kevent_qos_s *events,int nevents,
+         void *data_out,unsigned long *available,unsigned flags,long result) {
+-    static unsigned reports;
++    static unsigned long long reports;
+     if(!getenv("DARLING_TRACE_KEVENT"))return;
+     int returned_error=0;
+ #ifndef VARIANT_DYLD
+@@ -1748,9 +1783,11 @@ static void trace_refused_kevent(const char *api,uint64_t id,
+         if((e.flags&EV_ERROR) && e.data) {returned_error=1;break;}
+     }
+ #endif
+-    if((result>=0 && !returned_error) || __sync_fetch_and_add(&reports,1)>=32)return;
+-    __simple_fprintf(2,"darling: kevent-refusal api=%s id=%llx flags=%x changes=%d capacity=%d data=%p available=%p result=%ld\n",
+-        api,(unsigned long long)id,flags,nchanges,nevents,data_out,available,result);
++    if(result>=0 && !returned_error)return;
++    unsigned long long rn=__frostline_diag_due(&reports,32); /* D244: first 32, then powers of two */
++    if(!rn)return;
++    __simple_fprintf(2,"darling: kevent-refusal api=%s id=%llx flags=%x changes=%d capacity=%d data=%p available=%p result=%ld n=%llu\n",
++        api,(unsigned long long)id,flags,nchanges,nevents,data_out,available,result,rn);
+ #ifndef VARIANT_DYLD
+     unsigned long size;
+     if(available && !wl_copy(&size,available,sizeof(size),0))
+@@ -1819,7 +1856,7 @@ struct darling_kqueue_workloop_params {
+ #define DARLING_KQ_WORKLOOP_CREATED_MAX 256
+ #ifndef VARIANT_DYLD
+ static uint64_t wl_created_ids[DARLING_KQ_WORKLOOP_CREATED_MAX];
+-static int wl_ctl_reports;
++static unsigned long long wl_ctl_reports,wl_ctl_full;
+ #endif
+ 
+ long sys_kqueue_workloop_ctl(uint64_t cmd, uint64_t options, void *addr, uint64_t sz)
+@@ -1861,13 +1898,14 @@ long sys_kqueue_workloop_ctl(uint64_t cmd, uint64_t options, void *addr, uint64_
+         for(int i=0;i<DARLING_KQ_WORKLOOP_CREATED_MAX;i++)
+             if(p.kqwlp_id && wl_created_ids[i]==p.kqwlp_id) {wl_created_ids[i]=0;error=0;break;}
+     } else error=EINVAL;
+-    int report=wl_ctl_reports<16;
+-    if(report)wl_ctl_reports++;
++    unsigned long long report=__frostline_diag_due(&wl_ctl_reports,16); /* D244: first 16, then powers of two */
++    unsigned long long full=error==ENOMEM?__frostline_limit_due(&wl_ctl_full):0;
+     os_unfair_lock_unlock(&wl_lock);
+     if(report)
+-        __simple_fprintf(2,"darling: kqueue-workloop-ctl cmd=%llu id=%llx flags=%x pri=%d pol=%d cpu=%d/%d error=%d (scheduling attributes not applied)\n",
++        __simple_fprintf(2,"darling: kqueue-workloop-ctl cmd=%llu id=%llx flags=%x pri=%d pol=%d cpu=%d/%d error=%d (scheduling attributes not applied) n=%llu\n",
+             (unsigned long long)cmd,(unsigned long long)p.kqwlp_id,p.kqwlp_flags,p.kqwlp_sched_pri,p.kqwlp_sched_pol,
+-            p.kqwlp_cpu_percent,p.kqwlp_cpu_refillms,error);
++            p.kqwlp_cpu_percent,p.kqwlp_cpu_refillms,error,report);
++    if(full)__frostline_limit_hit("scheduled-workloops",DARLING_KQ_WORKLOOP_CREATED_MAX,DARLING_KQ_WORKLOOP_CREATED_MAX,"unbounded","refused",full);
+     return error?-error:0;
+ #endif
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 2c32a6e..1a06ddf 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -1604,6 +1604,7 @@ kern_return_t mk_timer_cancel_impl(mach_port_name_t name, uint64_t *result_time)
+ #define MSG2_VECTOR (1ULL << 32)
+ #define MSG2_MQ_CALL (1ULL << 34)
+ #define MSG2_INVALID_OPTIONS ((mach_msg_return_t)0x10000013)
++#define MSG2_MAX_BODY ((uint32_t)((64u*1024u*1024u)*3u/4u-MAX_TRAILER_SIZE))
+ struct msg2_vector { uint64_t data, receive; uint32_t send_size, receive_size; };
+ struct msg2_iovec { void *base; unsigned long length; };
+ static int msg2_copyin(void *local, const void *remote, unsigned long bytes)
+@@ -1658,7 +1659,20 @@ static mach_msg_return_t traced_msg2_implementation(void *data, uint64_t options
+     }
+     if (options&MACH_SEND_MSG) {
+         if (send_size<sizeof(mach_msg_header_t) || (send_size&3)) return MACH_SEND_MSG_TOO_SMALL;
+-        if (send_size>1024*1024) return MACH_SEND_TOO_LARGE;
++        /* D243 (census of fixed limits row 17): XNU's bound, not 1 MiB: ipc_kmsg_max_body_space = IPC_KMSG_MAX_SPACE
++         * (64 MiB) * 3/4 - MAX_TRAILER_SIZE (osfmk/ipc/ipc_init.c:125; darlingserver's duct-tape copy has the same).
++         * A refusal writes frostline-limit-hit name=mach-msg-inline-size with the size and msgh_id. */
++        if (send_size>MSG2_MAX_BODY) {
++            static unsigned long long hits;
++            unsigned long long n=__frostline_limit_due(&hits);
++            if (n) {
++                mach_msg_header_t h={0};
++                (void)msg2_copyin(&h,send,sizeof(h));
++                __simple_fprintf(2,"darling: mach-msg2-too-large size=%u id=%d n=%llu\n",send_size,h.msgh_id,n);
++                __frostline_limit_hit("mach-msg-inline-size",send_size,MSG2_MAX_BODY,"50331580","refused",n);
++            }
++            return MACH_SEND_TOO_LARGE;
++        }
+         mach_msg_header_t header;
+         if (!msg2_copyin(&header,send,sizeof(header))) return MACH_SEND_INVALID_DATA;
+         /* This subset requires a consistent in-memory and packed header;
+@@ -1801,12 +1815,24 @@ kern_return_t _kernelrpc_mach_vm_purgable_control_trap_impl(
+  * aligned, so the gate is 4 KiB. Syscalls use LINUX_SYSCALL6 (long result): __linux_syscall returns int, which
+  * truncates mmap's address (the first version of this helper failed every alias that way, lab 2 g80).
+  *
+- * Every copy=FALSE overwrite call is logged ("darling: vm-remap ..."; at most 64 lines per process) with its
++ * Every copy=FALSE overwrite call is logged ("darling: vm-remap ..."; the first 64 lines per process, then every call
++ * whose number is a power of two, and every failure while the failure count is <= 64 or a power of two) with its
+  * alignment, the decision and running counters; a call passed to darlingserver also logs its result
+  * ("darling: vm-remap-server ..."). -DDARLING_VM_REMAP_ALIAS_OFF keeps the logging but always passes the
+  * call to darlingserver (the unfixed behaviour, for A/B runs). */
+ struct fl_alias { unsigned long base, size; int fd; };
+-static struct fl_alias fl_aliases[64];
++/* D242 (census of fixed limits row 8): the table was 64 entries and refused at 62 (two entries per remap, so about 31
++ * mirrored mappings per process), and an entry left only when its own source was found stale. Now: 64 inline entries,
++ * then an mmap'd table that doubles up to FL_ALIAS_MAX; before growing, stale entries are swept (the range no longer
++ * shows that memfd) and the memfd of a swept entry is closed when no entry uses it and /proc/self/fd still names it
++ * ours. Growth past 64 writes frostline-limit-hit name=vm-remap-aliases action=high-water at each doubling; a full
++ * table, action=refused. All under fl_alias_lock. */
++#define FL_ALIAS_INLINE 64
++#define FL_ALIAS_MAX 65536
++static struct fl_alias fl_alias_inline[FL_ALIAS_INLINE];
++static struct fl_alias *fl_aliases = fl_alias_inline;
++static int fl_alias_cap = FL_ALIAS_INLINE;
++static unsigned long long fl_alias_full_hits;
+ static int fl_alias_n;
+ static volatile int fl_alias_lock;
+ static int fl_n_calls, fl_n_alias, fl_n_pass, fl_n_fail, fl_n_logs;
+@@ -1933,9 +1959,67 @@ static unsigned long fl_maps_ino(unsigned long addr)
+ 	return result;
+ }
+ 
++/* D242: is fd still our "darling-vm-remap" memfd? (an app's close-all sweep may have closed it and the number reused) */
++static int fl_fd_is_ours(int fd)
++{
++	char path[32], link[64];
++	int i = 0, d = fd, len = 0;
++	const char *pre = "/proc/self/fd/";
++	while (pre[i]) { path[i] = pre[i]; i++; }
++	char tmp[12]; int t = 0;
++	do { tmp[t++] = (char)('0' + d % 10); d /= 10; } while (d && t < 11);
++	while (t) path[i++] = tmp[--t];
++	path[i] = 0;
++	long r = LINUX_SYSCALL6(__NR_readlinkat, -100 /* AT_FDCWD */, (long)path, (long)link, sizeof(link) - 1, 0, 0);
++	if (r <= 0) return 0;
++	link[r] = 0;
++	const char *want = "/memfd:darling-vm-remap";
++	for (len = 0; want[len]; len++) if (link[len] != want[len]) return 0;
++	return 1;
++}
++
++/* D242: drop entry k (fl_alias_lock held); close its memfd when no other entry uses it. */
++static void fl_alias_drop(int k)
++{
++	int fd = fl_aliases[k].fd, j, shared = 0;
++	fl_aliases[k] = fl_aliases[--fl_alias_n];
++	for (j = 0; j < fl_alias_n; j++) if (fl_aliases[j].fd == fd) { shared = 1; break; }
++	if (!shared && fd >= 0 && fl_fd_is_ours(fd)) LINUX_SYSCALL6(__NR_close, fd, 0, 0, 0, 0, 0);
++}
++
++/* D242: make room for two more entries (fl_alias_lock held). 0 = room, -1 = the table is full (FL_ALIAS_MAX). */
++static int fl_alias_room(void)
++{
++	if (fl_alias_n + 2 <= fl_alias_cap) return 0;
++	for (int k = fl_alias_n - 1; k >= 0; k--) { /* sweep stale entries first */
++		unsigned long ino = fl_fd_ino(fl_aliases[k].fd);
++		if (!ino || fl_maps_ino(fl_aliases[k].base) != ino) fl_alias_drop(k);
++	}
++	if (fl_alias_n * 2 <= fl_alias_cap) return 0; /* the sweep freed half: no growth (a sweep reads /proc/self/maps per entry) */
++	int cap = fl_alias_cap * 2;
++	long m = cap <= FL_ALIAS_MAX ? LINUX_SYSCALL6(__NR_mmap, 0, (unsigned long)cap * sizeof(struct fl_alias),
++		3 /* PROT_READ|PROT_WRITE */, 0x22 /* MAP_PRIVATE|MAP_ANONYMOUS */, -1, 0) : -12;
++	if (m < 0 && m > -4096) {
++		if (fl_alias_n + 2 <= fl_alias_cap) return 0;
++		unsigned long long n = __frostline_limit_due(&fl_alias_full_hits);
++		if (n) __frostline_limit_hit("vm-remap-aliases", fl_alias_n, FL_ALIAS_MAX, "unbounded", "refused", n);
++		return -1;
++	}
++	struct fl_alias *t = (struct fl_alias *)m;
++	for (int k = 0; k < fl_alias_n; k++) t[k] = fl_aliases[k];
++	if (fl_aliases != fl_alias_inline)
++		LINUX_SYSCALL2(__NR_munmap, (long)fl_aliases, (unsigned long)fl_alias_cap * sizeof(struct fl_alias));
++	fl_aliases = t; fl_alias_cap = cap;
++	__frostline_limit_hit("vm-remap-aliases", fl_alias_n, FL_ALIAS_MAX, "unbounded", "high-water", cap / FL_ALIAS_INLINE);
++	return 0;
++}
++
+ static void fl_log(const char *what, unsigned long src, unsigned long dst, unsigned long size, int flags, int copy, int kr)
+ {
+-	if (fl_n_logs >= 64) return;
++	/* D242: first 64 lines, then powers of two of the call count; failures while their count is <= 64 or a power of two */
++	int fails = fl_n_fail, calls = fl_n_calls;
++	int due = fl_n_logs < 64 || !(calls & (calls - 1)) || (kr != KERN_SUCCESS && kr != -1 && (fails <= 64 || !(fails & (fails - 1))));
++	if (!due) return;
+ 	fl_n_logs++;
+ 	unsigned long a = src | dst | size;
+ 	__simple_printf("darling: vm-remap #%d %s src=%lx dst=%lx size=%lx flags=%x copy=%d align=%lx kr=%d alias=%d pass=%d fail=%d n=%d\n",
+@@ -1963,7 +2047,7 @@ int __darling_vm_remap_alias(mach_port_name_t target, unsigned long *address, un
+ 	int fixed = !copy && !(flags & (VM_FLAGS_ANYWHERE | VM_FLAGS_OVERWRITE));
+ 	int fixed_reserved = 0;
+ 	if (copy || (!(flags & VM_FLAGS_OVERWRITE) && !anywhere && !fixed) || ((flags & VM_FLAGS_ANYWHERE) && !anywhere)) {
+-		if (n <= 16) fl_log("pass-other", src, dst, size, flags, copy, -1);
++		if (n <= 16 || !(n & (n - 1))) fl_log("pass-other", src, dst, size, flags, copy, -1);
+ 		return -1;
+ 	}
+ 	if (anywhere && !(size & 0xfff) && !(src & 0xfff) && size && ((target == 0 || target == mach_task_self()) && (src_task == 0 || src_task == mach_task_self()))) {
+@@ -2047,14 +2131,15 @@ int __darling_vm_remap_alias(mach_port_name_t target, unsigned long *address, un
+ 	while (__sync_lock_test_and_set(&fl_alias_lock, 1)) { }
+ 	int kr = KERN_FAILURE, i, e = -1, fd = -1;
+ 	why = "fail";
++	/* D242: room first; its sweep reorders the table, so the source's entry is looked up after it */
++	if (fl_alias_room() < 0) { why = "fail-table"; goto out; }
+ 	for (i = 0; i < fl_alias_n; i++) if (fl_aliases[i].base == src) { e = i; break; }
+ 	if (e >= 0) {
+ 		unsigned long ino = fl_fd_ino(fl_aliases[e].fd);
+ 		if (!ino || fl_maps_ino(src) != ino) { /* stale: the range was unmapped and reused since */
+-			fl_aliases[e] = fl_aliases[--fl_alias_n]; e = -1;
++			fl_alias_drop(e); e = -1;
+ 		}
+ 	}
+-	if (fl_alias_n >= 62) { why = "fail-table"; goto out; }
+ 	if (e >= 0) {
+ 		fd = fl_aliases[e].fd;
+ 		why = "alias-reuse";
+@@ -2095,15 +2180,15 @@ out:
+ 	return kr;
+ }
+ /* Called by libsyscall after a copy=FALSE VM_FLAGS_OVERWRITE remap was passed to darlingserver: logs what came back
+- * (at most 16 lines; "MOVED" = success at another address than the one requested, which XNU never does with OVERWRITE). */
+-/* Darling D36: libsyscall mach_vm_map's local anonymous map below VM_PROT_ALL (first 32 calls per process). */
++ * (first 16 lines, then powers of two (D244); "MOVED" = success at another address than the one requested, which XNU never does with OVERWRITE). */
++/* Darling D36: libsyscall mach_vm_map's local anonymous map below VM_PROT_ALL (first 32 calls, then powers of two: D244). */
+ __attribute__((visibility("default")))
+ void __darling_vm_map_note(int flags, int cur, int max, unsigned long size, unsigned long address, int kr)
+ {
+-	static int n;
+-	if (n >= 32) return;
+-	n++;
+-	__simple_printf("darling: vm-map-local #%d flags=%x cur=%d max=%d size=%lx addr=%lx kr=%d\n", n, flags, cur, max, size,
++	static unsigned long long calls;
++	unsigned long long n = __frostline_diag_due(&calls, 32); /* D244: first 32, then powers of two */
++	if (!n) return;
++	__simple_printf("darling: vm-map-local #%llu flags=%x cur=%d max=%d size=%lx addr=%lx kr=%d\n", n, flags, cur, max, size,
+ 		address, kr);
+ }
+ 
+@@ -2111,11 +2196,12 @@ __attribute__((visibility("default")))
+ void __darling_vm_remap_note(int flags, int copy, unsigned long src, unsigned long size, unsigned long requested,
+ 		unsigned long returned, int kr)
+ {
+-	static int n;
+-	if (copy || !(flags & VM_FLAGS_OVERWRITE) || n >= 16) return;
+-	n++;
+-	__simple_printf("darling: vm-remap-server src=%lx size=%lx requested=%lx returned=%lx kr=%d%s\n", src, size, requested,
+-		returned, kr, (kr == 0 && returned != requested) ? " MOVED" : "");
++	static unsigned long long calls;
++	if (copy || !(flags & VM_FLAGS_OVERWRITE)) return;
++	unsigned long long n = __frostline_diag_due(&calls, 16); /* D244: first 16, then powers of two */
++	if (!n) return;
++	__simple_printf("darling: vm-remap-server src=%lx size=%lx requested=%lx returned=%lx kr=%d%s n=%llu\n", src, size, requested,
++		returned, kr, (kr == 0 && returned != requested) ? " MOVED" : "", n);
+ }
+ #endif
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,251 @@
+From d547ba7130e97e82ee93effe2f94efae8a44bd55 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Tue, 17 Nov 2026 10:13:03 +0000
+Subject: [PATCH 5/5] fix(darling): D228 rebased onto the 4.38 core train
+ (D224-D226)
+
+---
+ .../internal-include/darlingserver/kqchan.hpp |   5 +
+ src/external/darlingserver/src/kqchan.cpp     |  16 ++-
+ src/external/libkqueue/src/linux/machport.c   | 124 +++++++++++++++---
+ 3 files changed, 121 insertions(+), 24 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/kqchan.hpp b/src/external/darlingserver/internal-include/darlingserver/kqchan.hpp
+index 4e59f93..20c69ec 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/kqchan.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/kqchan.hpp
+@@ -45,6 +45,11 @@ namespace DarlingServer {
+ 		std::optional<Message> _deferredNotification = std::nullopt;
+ 		std::mutex _sendingMutex;
+ 		uint64_t _notificationCount = 0;
++		/* D228 (lab 3 v130): each notification carries its origin and sequence in the header's unused pid/tid (the client
++		 * prints them when a reply wait meets a notification). _d228LastAck: what last allowed a notification: 1 a read
++		 * request (the client took the previous one), 2 a modify request, 3 none yet. Guarded by _notificationMutex. */
++		uint32_t _d228Seq = 0;
++		uint32_t _d228LastAck = 3;
+ 
+ 		Kqchan(std::shared_ptr<DarlingServer::Process> process);
+ 
+diff --git a/src/external/darlingserver/src/kqchan.cpp b/src/external/darlingserver/src/kqchan.cpp
+index 04b1761..7ea352a 100644
+--- a/src/external/darlingserver/src/kqchan.cpp
++++ b/src/external/darlingserver/src/kqchan.cpp
+@@ -7,6 +7,7 @@
+ #include <sys/socket.h>
+ #include <fcntl.h>
+ #include <atomic>
++#include <algorithm>
+ 
+ static DarlingServer::Log kqchanLog("kqchan");
+ static DarlingServer::Log kqchanMachPortLog("kqchan:mach_port");
+@@ -165,8 +166,10 @@ void DarlingServer::Kqchan::_sendNotification() {
+ 
+ 	auto notification = reinterpret_cast<dserver_kqchan_call_notification_t*>(msg.data().data());
+ 	notification->header.number = dserver_kqchan_msgnum_notification;
+-	notification->header.pid = 0;
+-	notification->header.tid = 0;
++	/* D228: tag = 0x228 << 20 | queued requests (max 15) << 12 | request running << 8 | deferred << 4 | last ack */
++	notification->header.pid = static_cast<int>((0x228u << 20) | (static_cast<uint32_t>(std::min<size_t>(_requestQueue.size(), 15)) << 12) |
++		(_requestRunning ? 0x100u : 0u) | (_deferNotification ? 0x10u : 0u) | (_d228LastAck & 0xfu));
++	notification->header.tid = static_cast<int>(++_d228Seq);
+ 
+ 	if (_deferNotification) {
+ 		_deferredNotification = std::move(msg);
+@@ -306,7 +309,14 @@ void DarlingServer::Kqchan::_enqueueRequest(std::function<void()> job, bool ackn
+ 		if (acknowledgesNotification) {
+ 			kqchanLog.debug() << *this << ": received acknowledgement (implicitly via read) for notification " << _notificationCount++ << "; notifications may now be sent" << kqchanLog.endLog;
+ 		}
+-		_canSendNotification = true;
++		/* D228 (lab 3 v130): a notification that is still deferred (created, not yet sent) stays the client's outstanding one:
++		 * it reaches the client only after this request's reply, so this request cannot acknowledge it. A modify enqueued
++		 * while a read was finishing used to re-allow notifications here; the deferred one then followed the modify reply
++		 * (where the client's modify loop no longer looks), a second one was sent straight after it, and the client's next
++		 * read reply sat behind two notifications (MEASURED lab 3 v130: 9/9 mismatches = deferred-during-read, then
++		 * direct-after-modify, consecutive sequence numbers). */
++		_canSendNotification = !_deferredNotification.has_value();
++		_d228LastAck = acknowledgesNotification ? 1 : 2;
+ 		_deferNotification = true;
+ 		_requestQueue.push_back(std::move(job));
+ 		if (!_requestRunning) {
+diff --git a/src/external/libkqueue/src/linux/machport.c b/src/external/libkqueue/src/linux/machport.c
+index b6357fc..a6179a9 100644
+--- a/src/external/libkqueue/src/linux/machport.c
++++ b/src/external/libkqueue/src/linux/machport.c
+@@ -133,14 +133,71 @@ static void darling_d225(const char *filter, const char *what, unsigned long lon
+ 		fprintf(stderr, "darling: d225-%s-%s ident=%llx a=%lld b=%lld n=%u\n", filter, what, ident, a, b, k);
+ }
+ 
++/*
++ * Darling D228 (lab 3 v130): a kqchan copyout always takes the read reply it asked for, and both header mismatches log.
++ *
++ * The channel carries, in order, the server's readiness notifications and its replies to this side's modify/read requests.
++ * A copyout takes one notification, sends a read request, and the next reply is its read reply: darlingserver has already
++ * dequeued the Mach message into it. The old code took "the next message" as that reply; when a second notification sat
++ * ahead of it, that notification was taken as the reply ("invalid reply", drop 1) and the real reply was left in the channel,
++ * where the next copyout took it as its notification ("invalid notification", drop 2): a pair of
++ * "knote_copyout failed filter=-8 ... errno=0" lines, and the dequeued request was gone (notifyd never answered a client's
++ * synchronous notify call: the first-screen stall).
++ *
++ * Now: (1) the reply wait skips readiness notifications (they are hints; the read request itself acknowledges the server's
++ * notification state) and anything else that is not a read reply, logging each, until the read reply arrives, so no reply is
++ * ever left behind; (2) a read reply found where a notification belongs is delivered as this copyout's event when the
++ * buffer it names is still this knote's (kn_extra_buffer or the knote's own receive buffer), and only otherwise dropped;
++ * (3) both mismatch paths log through the D25-style raw write (no stdio: this runs inside libsystem_kernel, possibly in a
++ * signal-sensitive context). The server stamps each notification's unused pid/tid with its origin and sequence (D228 server
++ * half), printed here as tag/seq.
++ */
++extern ssize_t write(int, const void *, size_t);
++static void
++d228_report(const char *what, unsigned long long ident, long long got, long long size, unsigned tag, unsigned seq,
++    unsigned first_tag, unsigned first_seq)
++{
++    static unsigned n;
++    unsigned k = __sync_add_and_fetch(&n, 1);
++    if (k > 16 && (k & (k - 1)))
++        return;
++    char buf[256], num[24];
++    int len = 0;
++    const char *parts[] = { "darling: d228-kqchan-copyout-mismatch ", what, " ident=", NULL, " got=", NULL, " size=", NULL,
++        " tag=", NULL, " seq=", NULL, " first_tag=", NULL, " first_seq=", NULL, " n=", NULL, "\n" };
++    unsigned long long vals[] = { ident, (unsigned long long)got, (unsigned long long)size, tag, seq, first_tag, first_seq, k };
++    unsigned v = 0;
++    for (unsigned i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
++        if (parts[i] == NULL) {
++            unsigned long long u = vals[v++];
++            int neg = (v == 2 || v == 3) && (long long)u < 0, d = 0;
++            if (neg) u = -u;
++            if (v == 1 || v == 4 || v == 6) {   /* ident and tags in hex */
++                do { num[d++] = "0123456789abcdef"[u & 15]; u >>= 4; } while (u && d < 22);
++            } else {
++                do { num[d++] = (char)('0' + u % 10); u /= 10; } while (u && d < 22);
++            }
++            if (neg) num[d++] = '-';
++            while (d > 0 && len < (int)sizeof(buf)) buf[len++] = num[--d];
++        } else {
++            for (const char *t = parts[i]; *t && len < (int)sizeof(buf); t++) buf[len++] = *t;
++        }
++    }
++    (void)write(2, buf, (size_t)len);
++}
++
+ int
+ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ {
+     struct epoll_event * const ev = (struct epoll_event *) ptr;
+-	dserver_kqchan_call_notification_t notification;
++	union {
++		dserver_kqchan_call_notification_t notification;
++		dserver_kqchan_reply_mach_port_read_t reply;   /* D228: room for a whole read reply, so one is never truncated */
++	} in = {0};
+ 	dserver_kqchan_call_mach_port_read_t call;
+ 	dserver_kqchan_reply_mach_port_read_t reply = {0};
+ 	int rv;
++	unsigned first_tag = 0, first_seq = 0;
+ 
+     epoll_event_dump(ev);
+     kevent_int_to_64(&src->kev, dst);
+@@ -151,7 +208,7 @@ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ 	// found the channel empty and blocked here for good, holding the kqueue lock (MEASURED lab 3 v46: a DisplayHost pump in
+ 	// recv(12 bytes) in every RunningBoard-stub hang that had one; lab 4 TRIAGE #26). An empty channel is a spurious
+ 	// wakeup: drop the event; the server notifies again while the port has messages.
+-	do { rv = recv(src->kdata.kn_dupfd, &notification, sizeof(notification), MSG_DONTWAIT); } while (rv < 0 && errno == EINTR);
++	do { rv = recv(src->kdata.kn_dupfd, &in, sizeof(in), MSG_DONTWAIT); } while (rv < 0 && errno == EINTR);
+ 	if (rv == 0 || (rv < 0 && darling_kqchan_gone_errno(errno))) {
+ 		darling_kqchan_server_gone("evfilt_machport_copyout");   /* D224, D225 */
+ 	}
+@@ -164,16 +221,37 @@ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ 		return -1;
+ 	}
+ 
+-	if (notification.header.number != dserver_kqchan_msgnum_notification) {
+-		dbg_puts("evfilt_machport_copyout() read invalid notification");
++	int arena_default = 0;
++	if (rv == (int)sizeof(in.reply) && in.reply.header.number == dserver_kqchan_msgnum_mach_port_read) {
++		/* D228 (2): a read reply where a notification belongs. It carries a message the server already dequeued: deliver it
++		 * as this copyout's event when the buffer it was written to is still this knote's; an arena of an earlier kevent
++		 * call is gone, and only then is the event dropped (logged either way). */
++		uint64_t buffer = in.reply.kev.ext[0];
++		int owned = in.reply.header.code != 0 || in.reply.kev.ext[1] == 0 ||
++			buffer == (uint64_t)(uintptr_t)&src->kn_extra_buffer[0] || (src->kev.ext[1] != 0 && buffer == src->kev.ext[0]);
++		d228_report(owned ? "want=notification got=read-reply delivered" : "want=notification got=read-reply buffer-gone",
++			src->kev.ident, in.reply.header.number, rv, in.reply.header.code, (unsigned)in.reply.kev.ext[1], 0, 0);
++		if (!owned) {
++			errno = EPROTO;
++			return -1;
++		}
++		reply = in.reply;
++		goto have_reply;
++	}
++	if (rv != (int)sizeof(in.notification) || in.notification.header.number != dserver_kqchan_msgnum_notification) {
++		d228_report("want=notification", src->kev.ident, in.notification.header.number, rv,
++			(unsigned)in.notification.header.pid, (unsigned)in.notification.header.tid, 0, 0);
++		errno = EPROTO;
+ 		return -1;
+ 	}
++	first_tag = (unsigned)in.notification.header.pid;
++	first_seq = (unsigned)in.notification.header.tid;
+ 
+ 	// next, request the data
+ 	call.header.number = dserver_kqchan_msgnum_mach_port_read;
+ 	call.header.pid = getpid();
+ 	call.header.tid = THREAD_ID;
+-    int arena_default=data_arena.active && src->kev.ext[1]==0;
++    arena_default=data_arena.active && src->kev.ext[1]==0;
+ 	call.default_buffer = arena_default ? (uint64_t)(uintptr_t)data_arena.next : (uint64_t)&src->kn_extra_buffer[0];
+ 	call.default_buffer_size = arena_default ? data_arena.remaining : sizeof(src->kn_extra_buffer);
+ 	do { rv = send(src->kdata.kn_dupfd, &call, sizeof(call), 0); } while (rv < 0 && errno == EINTR);
+@@ -183,24 +261,26 @@ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ 		return -1;
+ 	}
+ 
+-	// now, read the reply
+-	do { rv = recv(src->kdata.kn_dupfd, &reply, sizeof(reply), 0); } while (rv < 0 && errno == EINTR);
+-	if (rv == 0 || (rv < 0 && darling_kqchan_gone_errno(errno))) darling_kqchan_server_gone("evfilt_machport_copyout reply");   /* D225 */
+-	if (rv < 0) {
+-		dbg_printf("evfilt_machport_copyout() reading reply failed: %d (%s)", errno, strerror(errno));
+-		return -1;
+-	}
+-	if (rv != (int)sizeof(reply)) {   /* D225: a short reply is a broken channel, not an event */
+-		darling_d225("machport", "short-reply", src->kev.ident, rv, (long long)sizeof(reply));
+-		errno = EIO;
+-		return -1;
+-	}
+-
+-	if (reply.header.number != dserver_kqchan_msgnum_mach_port_read) {
+-		dbg_puts("evfilt_machport_copyout() read invalid reply");
+-		return -1;
++	// now, read the reply. D228 (1): the server has already dequeued the message into it, so it is never left behind:
++	// notifications (or anything else) ahead of it are skipped and logged until it arrives.
++	for (;;) {
++		do { rv = recv(src->kdata.kn_dupfd, &in, sizeof(in), 0); } while (rv < 0 && errno == EINTR);
++		if (rv == 0 || (rv < 0 && darling_kqchan_gone_errno(errno))) darling_kqchan_server_gone("evfilt_machport_copyout reply");   /* D225 */
++		if (rv < 0) {
++			dbg_printf("evfilt_machport_copyout() reading reply failed: %d (%s)", errno, strerror(errno));
++			return -1;
++		}
++		if (rv == (int)sizeof(in.reply) && in.reply.header.number == dserver_kqchan_msgnum_mach_port_read) {
++			reply = in.reply;
++			break;
++		}
++		d228_report(rv == (int)sizeof(in.notification) && in.notification.header.number == dserver_kqchan_msgnum_notification ?
++			"want=read-reply got=notification skipped" : "want=read-reply got=other skipped",
++			src->kev.ident, in.notification.header.number, rv,
++			(unsigned)in.notification.header.pid, (unsigned)in.notification.header.tid, first_tag, first_seq);
+ 	}
+ 
++have_reply:
+ 	if (reply.header.code == 0xdead) {
+ 		// server indicated there was actually no event available to read right now;
+ 		// drop the event
+@@ -344,6 +424,8 @@ evfilt_machport_knote_modify(struct filter *filt, struct knote *kn,
+             continue;
+         }
+         if (rv != sizeof(incoming.reply) || incoming.reply.header.number != dserver_kqchan_msgnum_mach_port_modify) {
++            /* D228: logged, never silent */
++            d228_report("modify want=modify-reply", kn->kev.ident, incoming.reply.header.number, rv, 0, 0, 0, 0);
+             errno=EIO;return -1;
+         }
+         reply = incoming.reply;
+-- 
+2.43.0
+

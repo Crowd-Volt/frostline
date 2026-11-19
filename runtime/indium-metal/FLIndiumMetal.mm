@@ -286,6 +286,11 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
 - (void)replaceRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice withBytes:(const void *)src
           bytesPerRow:(NSUInteger)bpr bytesPerImage:(NSUInteger)bpi {
     FLHIT();
+    if (fl_plog_state.load() == 1 && self.pixelFormat == MTLPixelFormatRGBA32Float && r.size.height == 1) {   // lab 3 v147 diagnostic: matrix rows
+        const float *f = (const float *)src; NSMutableString *m = [NSMutableString string];
+        for (NSUInteger k = 0; k < r.size.width * 4 && k < 48; k++) [m appendFormat:@"%.4g,", f[k]];
+        fl_plog_line("replaceRegion tex=%p f125 %lux%lu x=%lu w=%lu bpr=%lu: %s", (__bridge void *)self, (unsigned long)self.width, (unsigned long)self.height, (unsigned long)r.origin.x, (unsigned long)r.size.width, (unsigned long)bpr, m.UTF8String);
+    }
     Indium::Region ir { { r.origin.x, r.origin.y, r.origin.z }, { r.size.width, r.size.height, r.size.depth } };
     if (_storage == MTLStorageModeShared && !_parent) {
         try { _t->replaceRegion(ir, level, slice, src, bpr, bpi ? bpi : bpr * r.size.height); return; }
@@ -434,12 +439,24 @@ static void fl_fcv_set_range(id self, SEL _cmd, const void *v, MTLDataType t, NS
     @synchronized (self) { for (NSUInteger k = 0; k < r.length; k++) [fl_consts(self) addObject:@[@(r.location + k), @"", [NSData dataWithBytes:(const uint8_t *)v + k * sz length:sz]]]; }
     fl_fcv_range(self, _cmd, v, t, r);
 }
+// lab 3 v147: a copy of the values carries the recorded constants. MTLFunctionDescriptor.constantValues is a copy property, so
+// constants set before the descriptor took them were lost and every function constant read false: VectorKit's label glyphs took
+// the raw-position vertex path (label-space coordinates as clip space: screen-sized triangles at alpha ~0, no visible text).
+static id (*fl_fcv_copy)(id, SEL, NSZone *);
+static id fl_fcv_copy_with_zone(id self, SEL _cmd, NSZone *z) {
+    id c = fl_fcv_copy(self, _cmd, z);
+    if (c && c != self) { NSArray *a = nil; @synchronized (self) { a = [objc_getAssociatedObject(self, kFLConstKey) copy]; }
+        if (a.count) @synchronized (c) { [fl_consts(c) addObjectsFromArray:a]; } }
+    return c;
+}
 static void fl_record_constants(void) {
     Class c = [[MTLFunctionConstantValues new] class];   // the concrete class of the cluster
     FLLOG("recording function constants on %s", class_getName(c));
     Method a = class_getInstanceMethod(c, @selector(setConstantValue:type:atIndex:)); if (a) fl_fcv_index = (void (*)(id, SEL, const void *, MTLDataType, NSUInteger))method_setImplementation(a, (IMP)fl_fcv_set_index);
     Method b = class_getInstanceMethod(c, @selector(setConstantValue:type:withName:)); if (b) fl_fcv_name = (void (*)(id, SEL, const void *, MTLDataType, NSString *))method_setImplementation(b, (IMP)fl_fcv_set_name);
     Method d = class_getInstanceMethod(c, @selector(setConstantValues:type:withRange:)); if (d) fl_fcv_range = (void (*)(id, SEL, const void *, MTLDataType, NSRange))method_setImplementation(d, (IMP)fl_fcv_set_range);
+    Method k = class_getInstanceMethod(c, @selector(copyWithZone:)); if (k) fl_fcv_copy = (id (*)(id, SEL, NSZone *))method_setImplementation(k, (IMP)fl_fcv_copy_with_zone);
+    else FLLOG("function constants: %s has no copyWithZone:", class_getName(c));
 }
 
 @interface FLILibrary : FLIObject <MTLLibrary>
@@ -522,9 +539,11 @@ static void fl_record_constants(void) {
             std::shared_ptr<Indium::Function> sf; double t0 = fl_now_ms();
             try { sf = _l->newFunction(name.UTF8String, values); } catch (const std::exception& ex) { FLLOG("specialise %s: %s", name.UTF8String, ex.what()); }
             if (sf) { f = [self fl_wrap:sf name:name]; ((FLIFunction *)f)->_consts = consts; @synchronized (self) { _specialised[key] = f; } }
+            if (fl_plog_path) FLLOG("specialised %s: %s", sf ? "ok" : "nil", key.UTF8String);   // lab 3 v147 diagnostic
             if (fl_trace) FLLOG("specialised %s with %lu constants: %s (%.0f ms)", name.UTF8String, (unsigned long)consts.count, sf ? "ok" : "nil", fl_now_ms() - t0);
         }
     } else {
+        if (v && fl_trace) FLLOG("newFunction %s: constant values with nothing recorded", name.UTF8String);
         f = [self newFunctionWithName:name];
     }
     if (!f && e) *e = fl_err(MTLLibraryErrorFunctionNotFound, [NSString stringWithFormat:@"function %@ was not translated", name]);
@@ -640,7 +659,7 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 
 @interface FLIRenderEncoder : FLIObject <MTLRenderCommandEncoder>
 @end
-@implementation FLIRenderEncoder { @public std::shared_ptr<Indium::RenderCommandEncoder> _e; FLICommandBuffer *_cb; NSMutableOrderedSet *_used; NSString *_desc, *_vp; long _nd; bool _plog; NSMutableString *_seq; long _pn; __unsafe_unretained id<MTLBuffer> _vb1, _vb0; NSUInteger _vb1o, _stride1, _vb0o; }
+@implementation FLIRenderEncoder { @public std::shared_ptr<Indium::RenderCommandEncoder> _e; FLICommandBuffer *_cb; NSMutableOrderedSet *_used; NSString *_desc, *_vp; long _nd; bool _plog; NSMutableString *_seq; long _pn; __unsafe_unretained id<MTLBuffer> _vb1, _vb0; NSUInteger _vb1o, _stride1, _vb0o; __unsafe_unretained id<MTLBuffer> _fb[32]; }
 + (Protocol *)fl_protocol { return @protocol(MTLRenderCommandEncoder); }
 - (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
 - (void)endEncoding {
@@ -670,6 +689,7 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
     if (!_vb0 || _seq.length >= fl_plog_seq) return; const uint8_t *b = (const uint8_t *)((FLIBuffer *)_vb0)->_b->contents();
     if (!b || _vb0o + 16 > ((FLIBuffer *)_vb0)->_length) { [_seq appendFormat:@" %@@%lu(?)", tag, (unsigned long)_vb0o]; return; }
     float f[4]; memcpy(f, b + _vb0o, 16); [_seq appendFormat:@" %@@%lu(%.4g,%.4g,%.4g,%.4g)", tag, (unsigned long)_vb0o, f[0], f[1], f[2], f[3]];
+    if (_vb0o + 80 <= ((FLIBuffer *)_vb0)->_length) { [_seq appendString:@"["]; for (int k = 0; k < 80; k++) [_seq appendFormat:@"%02x", b[_vb0o + k]]; [_seq appendString:@"]"]; }
 }
 - (void)setRenderPipelineState:(id<MTLRenderPipelineState>)s {
     // L3-0404: nil (MoltenVK binds its pipeline even when that pipeline failed to compile) clears the pipeline; the encoder's
@@ -681,19 +701,31 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
     REF(s); _e->setRenderPipelineState(((FLIRenderPipeline *)s)->_p);
 }
 - (void)setVertexBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i { FLHIT(); REF(b); if (_plog && i == 1) { _vb1 = b; _vb1o = o; }
-    if (_plog && i == 0) { _vb0 = b; _vb0o = o; [self fl_u0:@"vb0"]; } _e->setVertexBuffer(B(b), o, i); }
-- (void)setFragmentBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i { FLHIT(); REF(b); _e->setFragmentBuffer(B(b), o, i); }
+    if (_plog && i == 0) { _vb0 = b; _vb0o = o; [self fl_u0:@"vb0"]; }
+    if (_plog && i >= 2 && _seq.length < fl_plog_seq) [self fl_fb:@"vX" buffer:b offset:o index:i];
+    _e->setVertexBuffer(B(b), o, i); }
+- (void)fl_fb:(NSString *)tag buffer:(id<MTLBuffer>)b offset:(NSUInteger)o index:(NSUInteger)i {   // lab 3 v147 diagnostic: first 16 bytes of a fragment buffer
+    if (!b) { [_seq appendFormat:@" %@%lu=nil", tag, (unsigned long)i]; return; }
+    const uint8_t *c = (const uint8_t *)((FLIBuffer *)b)->_b->contents(); NSUInteger n = ((FLIBuffer *)b)->_length;
+    NSMutableString *m = [NSMutableString stringWithFormat:@" %@%lu=%p@%lu(", tag, (unsigned long)i, (__bridge void *)b, (unsigned long)o];
+    for (NSUInteger k = 0; c && k < 16 && o + k < n; k++) [m appendFormat:@"%02x", c[o + k]]; [m appendString:@")"]; [_seq appendString:m];
+}
+- (void)setFragmentBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i { FLHIT(); REF(b); if (_plog && _seq.length < fl_plog_seq) { _fb[i & 31] = b; [self fl_fb:@"fB" buffer:b offset:o index:i]; } _e->setFragmentBuffer(B(b), o, i); }
 // L3-0396: a visible function table binds as its id buffer
 - (void)setVertexVisibleFunctionTable:(id<MTLVisibleFunctionTable>)t atBufferIndex:(NSUInteger)i { FLHIT(); if (id<MTLBuffer> b = fl_vft_buffer(t)) [self setVertexBuffer:b offset:0 atIndex:i]; }
 - (void)setFragmentVisibleFunctionTable:(id<MTLVisibleFunctionTable>)t atBufferIndex:(NSUInteger)i { FLHIT(); if (id<MTLBuffer> b = fl_vft_buffer(t)) [self setFragmentBuffer:b offset:0 atIndex:i]; }
 - (void)setVertexVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __unsafe_unretained *)ts withBufferRange:(NSRange)r { for (NSUInteger k = 0; k < r.length; k++) [self setVertexVisibleFunctionTable:ts[k] atBufferIndex:r.location + k]; }
 - (void)setFragmentVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __unsafe_unretained *)ts withBufferRange:(NSRange)r { for (NSUInteger k = 0; k < r.length; k++) [self setFragmentVisibleFunctionTable:ts[k] atBufferIndex:r.location + k]; }
 - (void)setVertexBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { FLHIT(); if (_plog && i == 1) _vb1o = o; if (_plog && i == 0) { _vb0o = o; [self fl_u0:@"vo0"]; } _e->setVertexBufferOffset(o, i); }
-- (void)setFragmentBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { FLHIT(); _e->setFragmentBufferOffset(o, i); }
+- (void)setFragmentBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { FLHIT(); if (_plog && _seq.length < fl_plog_seq) [self fl_fb:@"fO" buffer:_fb[i & 31] offset:o index:i]; _e->setFragmentBufferOffset(o, i); }
 - (void)setVertexBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i { FLHIT();
-    if (_plog && _seq.length < fl_plog_seq) { const float *f = (const float *)b; if (l >= 16) [_seq appendFormat:@" vB%lu(%.4g,%.4g,%.4g,%.4g)", (unsigned long)i, f[0], f[1], f[2], f[3]]; else [_seq appendFormat:@" vB%lu(%lu bytes)", (unsigned long)i, (unsigned long)l]; } _e->setVertexBytes(b, l, i); }
-- (void)setFragmentBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i { FLHIT(); _e->setFragmentBytes(b, l, i); }
-- (void)setVertexTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { FLHIT(); REF(t); _e->setVertexTexture(T(t), i); }
+    if (_plog && _seq.length < fl_plog_seq) { const float *f = (const float *)b; if (l >= 16) [_seq appendFormat:@" vB%lu(%.4g,%.4g,%.4g,%.4g)", (unsigned long)i, f[0], f[1], f[2], f[3]]; else { NSMutableString *m = [NSMutableString stringWithFormat:@" vB%lu[%lu](", (unsigned long)i, (unsigned long)l]; for (NSUInteger k = 0; k < l; k++) [m appendFormat:@"%02x", ((const uint8_t *)b)[k]]; [m appendString:@")"]; [_seq appendString:m]; } } _e->setVertexBytes(b, l, i); }
+- (void)setFragmentBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i { FLHIT();
+    if (_plog && _seq.length < fl_plog_seq) { NSMutableString *m = [NSMutableString stringWithFormat:@" fb%lu[%lu](", (unsigned long)i, (unsigned long)l]; for (NSUInteger k = 0; k < l && k < 24; k++) [m appendFormat:@"%02x", ((const uint8_t *)b)[k]]; [m appendString:@")"]; [_seq appendString:m]; }
+    _e->setFragmentBytes(b, l, i); }
+- (void)setVertexTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { FLHIT(); REF(t);
+    if (_plog && _seq.length < fl_plog_seq) [_seq appendFormat:@" vt%lu=%p:f%lu:%lux%lu", (unsigned long)i, (__bridge void *)t, (unsigned long)t.pixelFormat, (unsigned long)t.width, (unsigned long)t.height];
+    _e->setVertexTexture(T(t), i); }
 - (void)setFragmentTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { FLHIT(); REF(t);
     if (_plog && _seq.length < fl_plog_seq) [_seq appendFormat:@" t%lu=%p:f%lu:%lux%lu:s%lu", (unsigned long)i, (__bridge void *)t, (unsigned long)t.pixelFormat, (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.sampleCount]; _e->setFragmentTexture(T(t), i); }
 - (void)setVertexSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { FLHIT(); REF(s); _e->setVertexSamplerState(S(s), i); }
@@ -775,6 +807,10 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
             sourceSize:(MTLSize)sz toTexture:(id<MTLTexture>)d destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)o {
     FLBLIT("blit buf(len=%lu off=%lu bpr=%lu bpi=%lu) -> tex fmt=%lu %lux%lu storage=%lu region %lu,%lu %lux%lu", (unsigned long)s.length, (unsigned long)so, (unsigned long)bpr, (unsigned long)bpi,
            (unsigned long)d.pixelFormat, (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.storageMode, (unsigned long)o.x, (unsigned long)o.y, (unsigned long)sz.width, (unsigned long)sz.height);
+    if (fl_plog_state.load() == 1) { const uint8_t *c = (const uint8_t *)((FLIBuffer *)s)->_b->contents(); size_t nz = 0, tot = 0, mx = 0;
+        size_t rowb = sz.width * (d.pixelFormat == MTLPixelFormatRG8Unorm ? 2 : d.pixelFormat == MTLPixelFormatR8Unorm || d.pixelFormat == MTLPixelFormatA8Unorm ? 1 : 4);
+        for (size_t y = 0; c && y < sz.height; y++) for (size_t x = 0; x < rowb && x < bpr; x++) { size_t at = so + y * bpr + x; if (at >= ((FLIBuffer *)s)->_length) break; tot++; if (c[at]) { nz++; if (c[at] > mx) mx = c[at]; } }
+        fl_plog_line("blit src nonzero %zu/%zu max=%zu", nz, tot, mx); }
     FLHIT(); REF(s); REF(d); FLWROTE(d); _e->copy(B(s), so, bpr, bpi ? bpi : bpr * sz.height, { sz.width, sz.height, sz.depth }, T(d), ds, dl, { o.x, o.y, o.z });
 }
 - (void)copyFromBuffer:(id<MTLBuffer>)s sourceOffset:(NSUInteger)so sourceBytesPerRow:(NSUInteger)bpr sourceBytesPerImage:(NSUInteger)bpi
@@ -1466,12 +1502,29 @@ static NSUInteger fl_texture_bytes(MTLTextureDescriptor *d) {
 }
 static id<MTLHeap> fl_new_heap(MTLHeapDescriptor *d);
 
+// lab 3 v144: -[MTLDevice architecture] (iOS 17+) answered nil, and MLX builds a std::string from its name (S14-fullmoon:
+// "basic_string(const char*) __s != nullptr"). The device answers an architecture named like an Apple GPU's
+// (applegpu_g<gen><class>; MLX reads the generation from the last three characters). FROSTLINE_INDIUM_ARCH overrides it.
+@interface FLIArchitecture : NSObject <NSCopying>
+@property (readonly, nonnull) NSString *name;
+@end
+@implementation FLIArchitecture
+- (instancetype)initWithName:(NSString *)n { if ((self = [super init])) _name = [n copy]; return self; }
+- (id)copyWithZone:(NSZone *)z { return self; }
+@end
+
 @interface FLIDevice : FLIObject <MTLDevice>
 @end
 @implementation FLIDevice
 + (Protocol *)fl_protocol { return @protocol(MTLDevice); }
 - (NSString *)name { return [NSString stringWithFormat:@"Frostline Indium (%s)", fl_idev->name().c_str()]; }
 - (uint64_t)registryID { return 0x46524f53544dULL; }
+- (MTLArchitecture *)architecture {
+    static FLIArchitecture *a; static dispatch_once_t once;
+    dispatch_once(&once, ^{ const char *v = getenv("FROSTLINE_INDIUM_ARCH");
+        a = [[FLIArchitecture alloc] initWithName:(v && *v) ? @(v) : @"applegpu_g13s"]; });
+    return (MTLArchitecture *)a;
+}
 - (BOOL)isLowPower { return NO; }
 - (BOOL)isHeadless { return NO; }
 - (BOOL)isRemovable { return NO; }
@@ -1495,7 +1548,11 @@ static id<MTLHeap> fl_new_heap(MTLHeapDescriptor *d);
 - (BOOL)supportsFamily:(MTLGPUFamily)f {
     FLHIT();
     static int apple = -1; if (apple < 0) { const char *v = getenv("FROSTLINE_INDIUM_APPLE_FAMILY"); apple = v ? atoi(v) : 0; }
-    BOOL yes = f == MTLGPUFamilyCommon1 || (f >= MTLGPUFamilyApple1 && f < MTLGPUFamilyApple1 + apple);
+    // lab 3 v145: Apple2 is the ASTC family. Indium decodes ASTC uploads (indium 0066: lavapipe has none), so Apple2 is
+    // answered YES on its own: VectorKit picks its ASTC map textures on it, and without it asks for MTLPixelFormatInvalid
+    // and aborts ("VectorKit received null texture from Metal"). FROSTLINE_INDIUM_ASTC=0: the old answer.
+    static int astc = -1; if (astc < 0) { const char *v = getenv("FROSTLINE_INDIUM_ASTC"); astc = !(v && v[0] == '0'); }
+    BOOL yes = f == MTLGPUFamilyCommon1 || (f >= MTLGPUFamilyApple1 && f < MTLGPUFamilyApple1 + apple) || (astc && f == MTLGPUFamilyApple2);
     static std::mutex m; static std::vector<long> asked;
     { std::lock_guard<std::mutex> g(m); if (std::find(asked.begin(), asked.end(), (long)f) == asked.end()) { asked.push_back((long)f); FLLOG("supportsFamily:%ld -> %s", (long)f, yes ? "YES" : "NO"); } }
     return yes;
@@ -1875,6 +1932,9 @@ static NSString *fl_msl_key(NSString *src, NSDictionary *macros) {
         MTLRenderPipelineColorAttachmentDescriptor *a = d.colorAttachments[i]; Indium::RenderPipelineColorAttachmentDescriptor c {};
         c.pixelFormat = fl_cast<Indium::PixelFormat>(a.pixelFormat); c.writeMask = fl_cast<Indium::ColorWriteMask>(a.writeMask);
         c.blendingEnabled = a.blendingEnabled;
+        // lab 3 v147 diagnostic: FROSTLINE_INDIUM_DIAG_NOBLEND=<substring of the fragment function name> writes that pipeline's colour unblended
+        static const char *nb = getenv("FROSTLINE_INDIUM_DIAG_NOBLEND");
+        if (nb && *nb && d.fragmentFunction && strstr(d.fragmentFunction.name.UTF8String ?: "", nb)) { c.blendingEnabled = false; FLLOG("diag: no blending for %s", d.fragmentFunction.name.UTF8String); }
         c.sourceRGBBlendFactor = fl_cast<Indium::BlendFactor>(a.sourceRGBBlendFactor); c.destinationRGBBlendFactor = fl_cast<Indium::BlendFactor>(a.destinationRGBBlendFactor);
         c.rgbBlendOperation = fl_cast<Indium::BlendOperation>(a.rgbBlendOperation);
         c.sourceAlphaBlendFactor = fl_cast<Indium::BlendFactor>(a.sourceAlphaBlendFactor); c.destinationAlphaBlendFactor = fl_cast<Indium::BlendFactor>(a.destinationAlphaBlendFactor);
@@ -1894,6 +1954,7 @@ static NSString *fl_msl_key(NSString *src, NSDictionary *macros) {
     if (!p) { fprintf(stderr, "frostline-metal-pipeline-failed\n"); if (e) *e = fl_err(MTLLibraryErrorCompileFailure, @"Frostline Indium: pipeline creation failed"); return nil; }
     if (fl_trace) FLLOG("pipeline %s + %s samples=%lu %.1f ms", d.vertexFunction.name.UTF8String, d.fragmentFunction.name.UTF8String, (unsigned long)pd.rasterSampleCount, fl_now_ms() - t0);
     FLIRenderPipeline *r = [FLIRenderPipeline new]; r->_p = p; r.label = d.label;
+    if (fl_plog_path && (d.alphaToCoverageEnabled || d.alphaToOneEnabled)) FLLOG("pipeline %s: alphaToCoverage=%d alphaToOne=%d samples=%lu", d.fragmentFunction.name.UTF8String, (int)d.alphaToCoverageEnabled, (int)d.alphaToOneEnabled, (unsigned long)pd.rasterSampleCount);
     r->_names = [NSString stringWithFormat:@"%@+%@", [d.vertexFunction.name stringByReplacingOccurrencesOfString:@"_vertex_main" withString:@""], [d.fragmentFunction.name stringByReplacingOccurrencesOfString:@"_fragment_main" withString:@""]];
     if (fl_plog_path) {   // L3-0392 diagnostic: colour attachments as f<fmt> w<mask> then blend src/dst/op rgb ; alpha
         NSMutableString *b = [NSMutableString stringWithFormat:@"s%lu", (unsigned long)pd.rasterSampleCount];

@@ -1,12 +1,12 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.37.7.1 (4.37.7 plus what is listed under "New in 4.37.7.1"; 4.37.7 is 4.37.6 plus what is listed under "New in 4.37.7"; 4.37.6 is 4.37.5 plus what is listed under "New in 4.37.6"; 4.37.5 is 4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
+For the private alpha, release 4.37.8 (4.37.7.2 plus what is listed under "New in 4.37.8"; 4.37.7.2 is 4.37.7.1 with newer tools and no runtime change: lean MCP results, the watch viewer and its control lease; 4.37.7.1 is 4.37.7 plus what is listed under "New in 4.37.7.1"; 4.37.7 is 4.37.6 plus what is listed under "New in 4.37.7"; 4.37.6 is 4.37.5 plus what is listed under "New in 4.37.6"; 4.37.5 is 4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
 ## Timings you can expect
 
-- **Install:** about 11 minutes (676 s, the median of three fresh installs of 4.37.7 on a 4-CPU cloud machine). Most of it is downloading and unpacking Apple's simulator runtime and checking it; a slower
+- **Install:** about 11 minutes (646 s, the median of three fresh installs of 4.37.8 on a 4-CPU cloud machine; 4.37.7.2 on the same machine, alternating: 675 s. Our goal is 600 s and it is not met). Most of it is downloading and unpacking Apple's simulator runtime and checking it; a slower
   download or disk makes it longer. The shader compiler (clang-19, llvm-19), ffmpeg and a C compiler (build-essential)
   install after that, in the background, for a minute or two; `frostline selftest` warns until they are in.
 - **First app after install:** about 14 s (13.6 s for an app that does not wait on the internet, 13.9 s for one that does; 11.4-15.7 s across
@@ -30,6 +30,75 @@ For the private alpha, release 4.37.7.1 (4.37.7 plus what is listed under "New i
   are not all owned by root and writable only by root, or that goes through a symlink (pass the resolved path). The default
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
+
+## New in 4.37.8
+
+A full release on top of 4.37.7.2: a new runtime core, a new Metal layer, UI-test fixes and a faster install. Every number
+below was measured on the installed kit with the shared cache in use, on our 8-CPU test machine unless it says otherwise.
+
+- **.NET apps start.** A memory alias made with `vm_remap` kept its source's execute permission on XNU and lost it here, so
+  .NET's trampoline pages faulted at launch. Two .NET samples that exited at launch on 4.37.7.2 (a MAUI task app and the
+  eShop client) now reach their first screen (22 s and 17 s). One Avalonia sample still does not start: it used to fault,
+  it now ends in a .NET abort before its first screen (see "Known in 4.37.8").
+- **Apps that ask the host for memory statistics get real answers** (`host_statistics64`, the memory sysctls): before, they
+  read zeros, and Finamp did not start on that; it does now (all six steps of our Finamp check pass).
+- **More of Metal.** `fillBuffer` takes any byte range (a whisper.cpp sample aborted at launch; it now loads its model).
+  ASTC textures are decoded when they are uploaded, so MapKit draws its ground, streets, labels and places (seen in a GPX
+  tracker app: Apple Park with its street names). RealityKit's PBR shader translates.
+  A shader function Frostline cannot translate yet is replaced by one that draws nothing instead of crashing the app: the
+  run's limits name each one (`metal-shader-untranslatable`, with the function and the reason; `frostline run show`). A
+  RealityKit sample that faulted at launch now starts with its controls and an empty 3D view (7 such functions).
+  `FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_STUB=0` brings the old behaviour back.
+- **Python apps that load MapKit at run time** (BeeWare/Toga `load_library("MapKit")`) get the Metal layer by themselves.
+- **When the runtime server dies, every process of the device ends with it** (within a second: 0 of 11 alive at +1 s, three
+  kills). Before, some kept running until `frostline down`.
+- **The UI tree follows Apple's "hittable".** `frostline ui-tree --hit` marks every element `hit` (a tap at its centre
+  reaches it) and, when it does not, `hit_by` (what receives the tap instead); a tap by label picks the hittable element
+  (`--strict-hit` refuses the others, as XCUITest does). What a sheet covers stays in the tree and is not hittable, as on
+  Apple's simulator; the 4.37 switch that removed covered elements is gone. On Settings' first screen: 33 elements, 31
+  hittable. `FROSTLINE_CHILD_ENV_FROSTLINE_TREE_HIT=0` turns the check off.
+- **Context-menu subtitles are drawn.** The second line of a UIKit context-menu item was a transparent box.
+- **A cleared app's first map has its "Legal" link.** `--clear-state` also wiped the map service's own cache, which the
+  simulator keeps with the device; it now lives with the device here too.
+- **UI tests (XCUITest):** the app under test gets the glass effects and one English QWERTY keyboard; it also gets its app
+  group containers, so apps that open one at launch (Wikipedia, NetNewsWire) no longer exit one second into every UI test
+  (`FROSTLINE_CHILD_ENV_FROSTLINE_UITARGET_APP_GROUPS=0` is the off switch). A test run starts the location daemon only when
+  the app asks for location (app launches start it up front, as before).
+- **Install is faster and unpacks while it downloads.** Three fresh installs each on one new 4-CPU machine, alternating:
+  4.37.8 646 / 640 / 654 s, 4.37.7.2 675 / 682 / 646 s (median 646 s against 675 s). There is no DMG on disk any more
+  (about 7 GB less written). `sudo bash ./install-canon4.37.8.sh --yes --no-stream-apfs` (or `frostline setup
+  --no-stream-apfs`) takes the old route; a mismatch during the unpack falls back to it by itself. The setup record
+  (`cache/runtimes/*.setup.json`, `unpack_mode`) says which one ran.
+- **The laptop client is in the kit.** `frostline client` on the box prints the one command that installs the client on a
+  laptop and points it at this box; `--script` prints a self-checking installer.
+- **This update rebuilds the shared cache once** (the runtime core changed). Measured: the update itself 187 s, the new
+  cache ready 132 s after the first app started, that first app in 13.7 s. With the cache in use an app's first launch on
+  the new core costs nothing extra (the eShop sample: 17.4 s, then 17.3 s). Launch times against 4.37.7.2, eight apps, one
+  after another: +0.3 s median (-0.5 to +1.4 s). Rollback and forward take 25 s each.
+
+- **On our boards:** the 27-app board: all 27 usable, 25 of 26 core flows pass first time (as on 4.37.7.1). The 34-app
+  start bar on one machine: 32 start, against 29 on 4.37.7.2. The 78-app parity board against Apple's simulator, run on
+  two machines: 382 of 583 and 379 of 582 steps agree (4.37.7: 304 of 578 and 295 of 565); 70 steps are fixed on both
+  machines, none is worse on both. The 9-app parity gate: 49 of 60 steps agree (4.37.7: 46 of 59); one step is excused by
+  name, because Apple's reference capture of it is a picture of the Home screen.
+
+### Known in 4.37.8
+
+- **DuckDuckGo exits on about 2 launches in 100** (3 of 146 launches on 4.37.8) with a fault in the speech-recognition
+  availability callback; relaunch works. An earlier count of 0 of 58 launches on older kits is from our notes (those run
+  records were pruned), and at this rate it would not be enough to say the fault is new.
+- **`sudo -u frostline frostline up --app PATH` is refused** with "input needs a member-produced snapshot" (since
+  4.37.7.2: a call that carries sudo's caller name counts as a team member's, and a member's path must be staged by the
+  `frostline` command). Use `frostline` from your own account, which stages the path. A script that must act as the
+  service user itself drops the caller name: `sudo -u frostline env -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND
+  FROSTLINE_STATE=... /opt/frostline/bin/frostline up --app PATH`.
+- **An Avalonia sample (ControlCatalog) does not reach its first screen**: a .NET abort, no native fault (one launch on our
+  8-CPU machine; on 4.37.7.2 it exits with a native fault).
+- **`frostline wait --for cache-ready` right after a fresh install answers "no build" (exit 1) although the cache is built**
+  and the next launch uses it (measured on 4.37.8 and on 4.37.7.2: the cache is done about 4 minutes after the installer
+  returns; the next app starts in 9.8 s with it). Launch any app once and the answer is right. A fix is on its way as 4.37.8.1.
+- **Install takes 646 s on a 4-CPU machine**; the goal is 600 s.
+- **In-process psynch is still off by default** (`FROSTLINE_CHILD_ENV_DARLING_PSYNCH_INPROC=1` turns it on for a device).
 
 ## New in 4.37.7.1
 
@@ -441,13 +510,12 @@ else changes (same runtime core, same compiled parts).
 - **Writing movie files** (AVAssetWriter and export sessions) no longer fails with "function not implemented".
 - **SceneKit ambient occlusion on the Metal layer:** SceneKit's SSAO kernels now compile and run (they used to stop the
   frame from ever finishing).
-- **`ui-tree` can leave out what a modal presentation covers, opt-in:**
-  `FROSTLINE_CHILD_ENV_FROSTLINE_TREE_MODAL=1 frostline up ...` hides the screen under a sheet or cover for that device,
-  so `tap --label` does not find a covered control with the same name. It is off by default because it differs from
-  Apple's simulator (measured with XCUITest on Xcode 27.2, iOS 26.5): there, covered elements leave the tree only under
-  a full-screen presentation; under form and page sheets they stay in the tree (not hittable), and a small view an app
-  marks as modal (a tooltip, a first-use hint) hides nothing. With the option on, Frostline removes them in all three
-  cases. It is being reworked to Apple's rule for 4.37.1.
+- **`ui-tree` and taps follow Apple's "hittable" (4.37.1):** what a form or page sheet covers stays in the tree, as on
+  Apple's simulator (measured with XCUITest on Xcode 27.2, iOS 26.5), and is marked `"hit": false` with `hit_by`, the
+  element that would receive a touch there. `tap --label`, `find` and flow `tapOn` prefer elements that are not covered,
+  so a control under a sheet no longer wins over the sheet's own control with the same name. `frostline ui-tree --hit`
+  marks every element. When every match is covered, `tap --label` waits up to 2 s, then taps and reports `occluded_tap`
+  (`--strict-hit` refuses instead, as XCUITest does). The 4.37 opt-in `FROSTLINE_TREE_MODAL` is gone.
 - **For tools that drive the CLI (behaviour since 4.36):** a plain `frostline up` while only a tool device is up (the one
   `frostline exec` starts) puts the app on a free device, usually `d1`, not in the default session. The result of `up`
   says so (`"device": "d1"`, `"moved": ...`). Later commands without `--device` still look at the default session:

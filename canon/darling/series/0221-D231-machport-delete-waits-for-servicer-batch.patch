@@ -1,0 +1,118 @@
+From 5fdc3345984a4f404d621382ef3a36ca2a40908d Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Wed, 18 Nov 2026 09:18:49 +0000
+Subject: [PATCH 220/225] fix(libsystem_kernel): a Mach-port EV_DELETE waits
+ until the servicer returns a batch that holds its event (D231)
+
+Lab 2 t137 (diagnostic kit): DisplayHost SIGSEGV on a freed libdispatch unote 82 us after a Mach-port EV_DELETE from a
+thread that was not the servicer, while the servicer batch held that port event (in-batch=1); the faulting thread held
+that udata and workloop id. XNU serializes a workloop delivery and its drains on one servicer. The delete now waits until
+the worker has returned the batch, bounded by FROSTLINE_D231_HOLD_MS (default 2000, 0 = old behaviour), with bounded
+d231-delete-held lines (waited_us, timed_out).
+
+(cherry picked from commit 132e467ecfc0a688ebeb23be7dd1ddc2cfcccd95)
+---
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 51 ++++++++++++++++++-
+ 1 file changed, 50 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index ff08444..bc68407 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -283,6 +283,7 @@ struct wl_record {
+     int gate_waiters; /* L4-0079: kevent_id callers parked on native_gate; the pump hands the gate over to them */
+     int native_kick_r,native_kick_w; /* lab 2 C25: the pump's wake-up pipe, fd + 1 (0: none); set and cleared under wl_lock */
+     int native_kick_pid;             /* lab 2 C25: the process that made it (a forked child never writes to it) */
++    int batch_out;                   /* D231: 1 while the delivered batch is with its worker (callback running, changelist not returned) */
+ };
+ static struct wl_record workloops[WL_LIMIT];
+ static int wl_hwm;   /* D233: 1 + the highest slot ever used; slots at or above it are unused. Grows under wl_lock. */
+@@ -774,11 +775,13 @@ static void wl_deliver(struct wl_record *w,struct kevent_qos_s *events,uint64_t
+         long rc;
+         if(round==0) {
+             __atomic_store_n(&dp->servicer,0,__ATOMIC_RELEASE);
++            __atomic_store_n(&w->batch_out,1,__ATOMIC_RELEASE);   /* D231 */
+             for(unsigned attempt=0;(rc=sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT,dp,0,priority))==-EAGAIN;attempt++)
+                 wl_eagain_backoff(1,attempt);
+             if(rc<0) {__simple_printf("workloop worker request failed: %ld\n",rc);__simple_abort();}
+         }
+         sem_down(&dp->sem,-1);
++        __atomic_store_n(&w->batch_out,0,__ATOMIC_RELEASE);   /* D231: the worker returned its changelist */
+         struct wq_kevent_ack *ack=sync_delivery.ack;sync_delivery.ack=NULL;
+         if(!ack) {__simple_printf("workloop return without acknowledgement slot\n");__simple_abort();}
+         if(!dp->nevents) {ack->redeliver=0;sem_up(&ack->sem);break;}
+@@ -800,10 +803,11 @@ static void wl_deliver(struct wl_record *w,struct kevent_qos_s *events,uint64_t
+                     errors[i].fflags,(long long)errors[i].data,(unsigned long long)errors[i].ext[3],round);
+         }
+         dp->nevents=(int)rc;
++        __atomic_store_n(&w->batch_out,1,__ATOMIC_RELEASE);   /* D231: the errors go back to the same worker */
+         ack->redeliver=1;sem_up(&ack->sem);
+     }
+     os_unfair_lock_lock(&wl_lock);
+-    w->delivery=NULL;w->active=0;
++    w->delivery=NULL;w->active=0;w->batch_out=0;
+     if(w->pending)wl_request_signal(w,2);
+     os_unfair_lock_unlock(&wl_lock);sem_up(&w->delivery_ready);
+ }
+@@ -1117,6 +1121,50 @@ static void wl_udata_ghost_add(uint64_t id,uint64_t ident,uint64_t udata) {
+     if(!g)g=&wl_udata_ghosts[wl_udata_ghost_next++%WL_UDATA_GHOSTS];
+     *g=(struct wl_udata_ghost){.used=1,.id=id,.ident=ident,.udata=udata};
+ }
++/* D231 (lab 2 t131/t137, DisplayHost SIGSEGV on a freed unote): a Mach-port EV_DELETE from a thread that is not the
++ * servicer, while the servicer's delivered batch still holds an event for that port, let libdispatch free the unote under
++ * the servicer (lab 2 t137: in-batch=1 82 us before the fault; the faulting thread held that udata and workloop id). XNU
++ * serializes a workloop's event delivery and its drains on one servicer, and a delivered EV_DISPATCH2 knote stays
++ * disabled until its servicer is done with it, so such a delete cannot overtake the merge there. Here the delete waits
++ * until the worker has returned the batch (its changelist is back), bounded at FROSTLINE_D231_HOLD_MS (default 2000;
++ * 0 = old behaviour), so a servicer that itself waits on the deleting thread cannot deadlock it. Bounded log lines. */
++static int wl_d231_ms=-1;
++static uint64_t wl_d231_held,wl_d231_timeouts;
++static int wl_d231_batch_has(struct wl_record *w,uint64_t ident) {
++    struct wq_kevent_data *dp=w->delivery;
++    if(!w->active || !dp || !__atomic_load_n(&w->batch_out,__ATOMIC_ACQUIRE))return 0;
++    uint32_t servicer=__atomic_load_n(&dp->servicer,__ATOMIC_ACQUIRE);
++    if(!servicer || servicer==(uint32_t)pthread_mach_thread_np(pthread_self()))return 0;
++    for(int i=0;i<dp->nevents && i<DARLING_WQ_KEVENT_MAX;i++)
++        if(dp->events[i].filter==EVFILT_MACHPORT && dp->events[i].ident==ident)return 1;
++    return 0;
++}
++static void wl_d231_hold(uint64_t id,const struct kevent_qos_s *input,int nchanges) {
++    if(wl_d231_ms<0) {const char *e=getenv("FROSTLINE_D231_HOLD_MS");wl_d231_ms=e?(int)__simple_atoi(e,NULL):2000;}
++    if(!wl_d231_ms)return;
++    for(int i=0;i<nchanges;i++) {
++        if(input[i].filter!=EVFILT_MACHPORT || !(input[i].flags&EV_DELETE))continue;
++        uint64_t t0=__simple_mono_us(),waited=0;int held=0,timed_out=0;
++        for(;;) {
++            os_unfair_lock_lock(&wl_lock);
++            struct wl_record *w=wl_find(id);
++            int busy=w && wl_d231_batch_has(w,input[i].ident);
++            os_unfair_lock_unlock(&wl_lock);
++            if(!busy)break;
++            held=1;waited=__simple_mono_us()-t0;
++            if(waited>=(uint64_t)wl_d231_ms*1000) {timed_out=1;break;}
++            struct timespec ts={0,waited<1000?20000:200000};
++            __linux_syscall(__NR_nanosleep,(long)&ts,0,0,0,0,0);
++        }
++        if(!held)continue;
++        uint64_t n=__atomic_add_fetch(&wl_d231_held,1,__ATOMIC_RELAXED);
++        uint64_t nt=timed_out?__atomic_add_fetch(&wl_d231_timeouts,1,__ATOMIC_RELAXED):__atomic_load_n(&wl_d231_timeouts,__ATOMIC_RELAXED);
++        if(timed_out || n<=8 || !(n&(n-1)))
++            __simple_fprintf(2,"darling: d231-delete-held id=%llx ident=%llx flags=%x waited_us=%llu timed_out=%d n=%llu timeouts=%llu\n",
++                (unsigned long long)id,(unsigned long long)input[i].ident,input[i].flags,(unsigned long long)waited,timed_out,
++                (unsigned long long)n,(unsigned long long)nt);
++    }
++}
+ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+     const unsigned allowed=EV_ADD|EV_DELETE|EV_ENABLE|EV_DISABLE|EV_RECEIPT|
+         EV_DISPATCH|EV_UDATA_SPECIFIC|EV_VANISHED|EV_CLEAR|EV_ONESHOT;
+@@ -1493,6 +1541,7 @@ static long measured_kevent_id(uint64_t id,const struct kevent_qos_s *changes,in
+         (input[i].fflags&NOTE_WL_SYNC_WAIT) && !(input[i].flags&EV_DELETE) && i!=nchanges-1)return -ENOTSUP;
+     /* The helper is created before either the shared or native pump exists. */
+     wl_s2c_helper_ensure();
++    wl_d231_hold(id,input,nchanges);   /* D231: before any workloop lock */
+     struct wl_sync_record *waiter=NULL;
+     int count=0,failure=0;
+     unsigned long left=data_size;
+-- 
+2.43.0
+

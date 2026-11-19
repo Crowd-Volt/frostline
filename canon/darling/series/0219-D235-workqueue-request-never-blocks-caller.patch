@@ -1,0 +1,107 @@
+From 095ef5589ca013370bae036af6d2fff8df879c35 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Wed, 18 Nov 2026 08:13:01 +0000
+Subject: [PATCH 218/225] fix(libsystem_kernel): a workqueue thread request
+ never blocks its caller; it is queued for the next returning worker (D235)
+
+(cherry picked from commit 6c6fa223209e341191c7e202dd0dd79ed12bcee6)
+---
+ .../bsd/impl/bsdthread/workq_kernreturn.c     | 68 ++++++++++++++++++-
+ 1 file changed, 65 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+index 9cf169d..3f7fca2 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+@@ -71,6 +71,28 @@ static int workq_parked_prio[WQ_MAX_THREADS];
+ 
+ TAILQ_HEAD(tailhead, parked_thread) workq_parked_head = TAILQ_HEAD_INITIALIZER(workq_parked_head);
+ 
++/* D235 (lab 3 v135): WQOPS_QUEUE_REQTHREADS blocked its caller in sem_down(&workq_sem) once WQ_MAX_THREADS workers were
++ * busy. XNU never blocks a thread request (workq_reqthreads records it; a returning thread takes it). Under an app that
++ * hops 300 new serial queues/s to the main queue with dispatch_sync (lab 3 d233probe; PostHog's layoutSublayers pattern),
++ * 64 workers waited for the main thread while the main thread waited in dispatch_async -> _pthread_workqueue_addthreads
++ * for a 65th worker: 0 blocks ran, threads climbed to ~2,000 (workloop dispatchers), the workloop table filled and
++ * libdispatch trapped in _dispatch_event_loop_poke. Now a plain request (no kevent payload) that finds no token is queued
++ * here and returns at once; a returning thread takes the oldest pending request instead of parking (it keeps its token).
++ * Both sides hold workq_parked_lock, so a token freed between the try and the queueing is never lost. Requests that carry
++ * a kevent delivery keep the old wait (their caller owns the event until a thread takes it). FROSTLINE_D235=0 = old wait. */
++extern char* getenv(const char*);
++#define WQ_PENDING_MAX 4096
++static struct { int flags; } wq_pending[WQ_PENDING_MAX];
++static int wq_pending_head, wq_pending_n, wq_nonblock = -1;
++static unsigned long long wq_pending_total, wq_pending_taken;
++static int wq_sem_trydown(int* sem)
++{
++	int value = __atomic_load_n(sem, __ATOMIC_ACQUIRE);
++	while (value > 0)
++		if (__atomic_compare_exchange_n(sem, &value, value - 1, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 1;
++	return 0;
++}
++
+ struct parked_thread
+ {
+ 	int sem, flags;
+@@ -220,6 +242,18 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
+ 			// like i said before, the only case where we actually need these flags to be set here is when the thread is going to die immediately after creation
+ 			me.flags = extract_wq_flags(prio);
+ 
++			// D235: a request queued while every worker was busy: serve it now (this thread keeps its running token)
++			if (wq_pending_n > 0)
++			{
++				me.flags = wq_pending[wq_pending_head].flags;
++				me.event = NULL;
++				wq_pending_head = (wq_pending_head + 1) % WQ_PENDING_MAX;
++				wq_pending_n--;
++				wq_pending_taken++;
++				os_unfair_lock_unlock(&workq_parked_lock);
++				goto wakeup;
++			}
++
+ 			// Enqueue for future WQOPS_QUEUE_REQTHREADS
+ 			TAILQ_INSERT_HEAD(&workq_parked_head, &me, entries);
+ 
+@@ -307,9 +341,37 @@ resume_thread: // we want the thread to resume, but it might be just to die
+ 			for (i = 0; i < affinity; i++)
+ 			{
+ 				// Increase the amount of running threads
+-				sem_down(&workq_sem, -1);
+-
+-				os_unfair_lock_lock(&workq_parked_lock);
++				if (wq_nonblock < 0)
++				{
++					const char* v = getenv("FROSTLINE_D235");
++					wq_nonblock = !(v && v[0] == '0');
++				}
++				if (!wq_nonblock || wq_event != NULL)
++				{
++					sem_down(&workq_sem, -1);
++					os_unfair_lock_lock(&workq_parked_lock);
++				}
++				else
++				{
++					// D235: take a token without waiting, else queue the request for the next returning thread
++					os_unfair_lock_lock(&workq_parked_lock);
++					if (!wq_sem_trydown(&workq_sem))
++					{
++						if (wq_pending_n < WQ_PENDING_MAX)
++						{
++							wq_pending[(wq_pending_head + wq_pending_n) % WQ_PENDING_MAX].flags = flags;
++							wq_pending_n++;
++							unsigned long long n = ++wq_pending_total;
++							os_unfair_lock_unlock(&workq_parked_lock);
++							if (n <= 8 || !(n & (n - 1)))
++								__simple_fprintf(2, "darling: d235 wq-request-queued n=%llu pending=%d taken=%llu\n", n, wq_pending_n, wq_pending_taken);
++							continue;
++						}
++						os_unfair_lock_unlock(&workq_parked_lock);
++						sem_down(&workq_sem, -1);   // queue full: the old wait
++						os_unfair_lock_lock(&workq_parked_lock);
++					}
++				}
+ 
+ 				if (workq_parked_head.tqh_first != NULL)
+ 				{
+-- 
+2.43.0
+

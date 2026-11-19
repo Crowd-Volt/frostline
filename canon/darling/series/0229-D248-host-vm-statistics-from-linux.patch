@@ -1,0 +1,271 @@
+From 7968c12c1aa7dd82a4cd3e0c289055fecaa59208 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Wed, 18 Nov 2026 21:43:34 +0000
+Subject: [PATCH] fix(darling): host VM statistics and
+ hw.physmem/usermem/vm.page_free_count from the host (D248)
+
+---
+ .../darlingserver/duct-tape/src/host.c        | 102 +++++++++++++++++-
+ .../xnu_syscall/bsd/helper/misc/sysctl_hw.c   |  46 ++++++++
+ .../xnu_syscall/bsd/helper/misc/sysctl_vm.c   |  20 ++++
+ 3 files changed, 164 insertions(+), 4 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/host.c b/src/external/darlingserver/duct-tape/src/host.c
+index 6656c39..120b714 100644
+--- a/src/external/darlingserver/duct-tape/src/host.c
++++ b/src/external/darlingserver/duct-tape/src/host.c
+@@ -222,6 +222,82 @@ kern_return_t host_virtual_physical_table_info(host_t host, hash_info_bucket_arr
+ 	dtape_stub_unsupported_kr();
+ };
+ 
++// lab 3 v146 (D248): host VM statistics from Linux. Darling returned HOST_VM_INFO / HOST_VM_INFO64 with every count 0, so
++// software that sizes itself from free + inactive memory (libmdbx's dirty-page limit: Isar, Finamp) saw no memory at all.
++// Pages are host pages of the duct-tape page size: free = MemFree, active = Active, inactive = Inactive,
++// wire = the rest of MemTotal (kernel, slab, unevictable), internal = anon, external = file; event counters from /proc/vmstat.
++// The host libc is reached by asm names so no XNU prototype of open/read/close is involved.
++extern int dtape_linux_open(const char* path, int flags) __asm__("open");
++extern long dtape_linux_read(int fd, void* buf, unsigned long len) __asm__("read");
++extern int dtape_linux_close(int fd) __asm__("close");
++
++static int dtape_read_proc(const char* path, char* buf, unsigned long size) {
++	int fd = dtape_linux_open(path, 0 /* O_RDONLY */);
++	if (fd < 0) return -1;
++	unsigned long got = 0;
++	while (got + 1 < size) {
++		long r = dtape_linux_read(fd, buf + got, size - 1 - got);
++		if (r <= 0) break;
++		got += (unsigned long)r;
++	}
++	dtape_linux_close(fd);
++	buf[got] = '\0';
++	return got > 0 ? 0 : -1;
++}
++
++// the value after "key" (which ends in ':' for meminfo, ' ' for vmstat) at the start of a line, or 0
++static uint64_t dtape_proc_value(const char* text, const char* key) {
++	unsigned long klen = strlen(key);
++	for (const char* line = text; line && *line; ) {
++		if (strncmp(line, key, klen) == 0) {
++			const char* v = line + klen;
++			while (*v == ' ' || *v == '\t') v++;
++			uint64_t n = 0;
++			while (*v >= '0' && *v <= '9') n = n * 10 + (uint64_t)(*v++ - '0');
++			return n;
++		}
++		line = strchr(line, '\n');
++		if (line) line++;
++	}
++	return 0;
++}
++
++static bool dtape_host_vm_stats(vm_statistics64_t stat) {
++	static char mem[8192], vms[16384];
++	static libsimple_lock_t proc_lock = LIBSIMPLE_LOCK_INITIALIZER;
++	bool ok = false;
++	memset(stat, 0, sizeof(*stat));
++	libsimple_lock_lock(&proc_lock);
++	if (dtape_read_proc("/proc/meminfo", mem, sizeof(mem)) == 0) {
++		const uint64_t kib_per_page = PAGE_SIZE / 1024;
++		uint64_t total = dtape_proc_value(mem, "MemTotal:") / kib_per_page;
++		uint64_t free_pages = dtape_proc_value(mem, "MemFree:") / kib_per_page;
++		uint64_t active = dtape_proc_value(mem, "Active:") / kib_per_page;
++		uint64_t inactive = dtape_proc_value(mem, "Inactive:") / kib_per_page;
++		uint64_t anon = (dtape_proc_value(mem, "Active(anon):") + dtape_proc_value(mem, "Inactive(anon):")) / kib_per_page;
++		uint64_t file = (dtape_proc_value(mem, "Active(file):") + dtape_proc_value(mem, "Inactive(file):")) / kib_per_page;
++		uint64_t used = free_pages + active + inactive;
++		stat->free_count = (natural_t)free_pages;
++		stat->active_count = (natural_t)active;
++		stat->inactive_count = (natural_t)inactive;
++		stat->wire_count = (natural_t)(total > used ? total - used : 0);
++		stat->internal_page_count = (natural_t)anon;
++		stat->external_page_count = (natural_t)file;
++		stat->total_uncompressed_pages_in_compressor = 0;
++		ok = total > 0;
++	}
++	if (dtape_read_proc("/proc/vmstat", vms, sizeof(vms)) == 0) {
++		stat->faults = dtape_proc_value(vms, "pgfault ");
++		stat->pageins = dtape_proc_value(vms, "pgmajfault ");
++		stat->swapins = dtape_proc_value(vms, "pswpin ");
++		stat->swapouts = dtape_proc_value(vms, "pswpout ");
++		stat->lookups = stat->faults;
++		stat->hits = stat->faults > stat->pageins ? stat->faults - stat->pageins : 0;
++	}
++	libsimple_lock_unlock(&proc_lock);
++	return ok;
++}
++
+ kern_return_t host_statistics(host_t host, host_flavor_t flavor, host_info_t info, mach_msg_type_number_t* count) {
+ 	switch (flavor) {
+ 		// we can get away with not implementing it
+@@ -232,8 +308,26 @@ kern_return_t host_statistics(host_t host, host_flavor_t flavor, host_info_t inf
+ 				return KERN_FAILURE;
+ 			}
+ 
+-			dtape_stub_safe("HOST_VM_INFO");
++			vm_statistics64_data_t s64;
+ 			memset(stat32, 0, (*count) * sizeof(integer_t));
++			if (!dtape_host_vm_stats(&s64)) {
++				dtape_stub_safe("HOST_VM_INFO: /proc/meminfo unreadable");
++			}
++			stat32->free_count = s64.free_count;
++			stat32->active_count = s64.active_count;
++			stat32->inactive_count = s64.inactive_count;
++			stat32->wire_count = s64.wire_count;
++			stat32->zero_fill_count = (natural_t)s64.zero_fill_count;
++			stat32->reactivations = (natural_t)s64.reactivations;
++			stat32->pageins = (natural_t)s64.pageins;
++			stat32->pageouts = (natural_t)s64.pageouts;
++			stat32->faults = (natural_t)s64.faults;
++			stat32->cow_faults = (natural_t)s64.cow_faults;
++			stat32->lookups = (natural_t)s64.lookups;
++			stat32->hits = (natural_t)s64.hits;
++			if (*count > HOST_VM_INFO_REV2_COUNT) {
++				*count = HOST_VM_INFO_REV2_COUNT;   // purgeable (rev1) and speculative (rev2) stay 0
++			}
+ 
+ 			return KERN_SUCCESS;
+ 		}
+@@ -253,9 +347,9 @@ kern_return_t vm_stats(void* info, unsigned int* count) {
+ 	if (*count < HOST_VM_INFO64_COUNT)
+ 		return (KERN_FAILURE);
+ 
+-	memset(stat, 0, sizeof(*stat));
+-
+-	dtape_stub("TODO: actually fill in the values with something useful");
++	if (!dtape_host_vm_stats(stat)) {
++		dtape_stub_safe("HOST_VM_INFO64: /proc/meminfo unreadable");
++	}
+ 
+ 	*count = HOST_VM_INFO64_COUNT;
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
+index d84c56f..6f65f55 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
+@@ -1,6 +1,7 @@
+ #include <darling/emulation/xnu_syscall/bsd/helper/misc/sysctl_hw.h>
+ 
+ #include <mach/host_info.h>
++#include <mach/vm_statistics.h>
+ #include <mach/machine.h>
+ #include <mach/mach_init.h>
+ #include <sys/errno.h>
+@@ -28,6 +29,15 @@ enum {
+ 	_HW_ACTIVE_CPU = 1100,   // canon4.15 D110: hw.activecpu
+ };
+ 
++// lab 3 v146 (D248): hw.physmem and hw.usermem. XNU keeps both as 32-bit compat values (physmem is mem_size as a uint,
++// usermem physmem less wired memory as an int); Darling had neither, so sysctlbyname failed. physmem is the host memory
++// clamped to 2 GiB (a 32-bit value that is never a truncated small number), usermem physmem less the wired pages that
++// darlingserver reports (HOST_VM_INFO64, from the host's /proc/meminfo; a device cannot read the host's /proc itself).
++extern kern_return_t host_statistics64(mach_port_name_t host, int flavor, void* info, mach_msg_type_number_t* count);
++int darling_host_vm64(vm_statistics64_data_t* out);
++static sysctl_handler(handle_physmem);
++static sysctl_handler(handle_usermem);
++
+ static sysctl_handler(handle_availcpu);
+ static sysctl_handler(handle_ncpu);
+ static sysctl_handler(handle_physicalcpu);
+@@ -54,6 +64,8 @@ const struct known_sysctl sysctls_hw[] = {
+ 	{ .oid = _HW_LOGICAL_CPU, .type = CTLTYPE_INT, .exttype = "", .name = "logicalcpu", .handler = handle_logicalcpu },
+ 	{ .oid = _HW_LOGICAL_CPU_MAX, .type = CTLTYPE_INT, .exttype = "", .name = "logicalcpu_max", .handler = handle_logicalcpu_max },
+ 	{ .oid = HW_MEMSIZE, .type = CTLTYPE_QUAD, .exttype = "U", .name = "memsize", .handler = handle_memsize },
++	{ .oid = HW_PHYSMEM, .type = CTLTYPE_INT, .exttype = "IU", .name = "physmem", .handler = handle_physmem },   // D248
++	{ .oid = HW_USERMEM, .type = CTLTYPE_INT, .exttype = "I", .name = "usermem", .handler = handle_usermem },   // D248
+ 	{ .oid = HW_PAGESIZE, .type = CTLTYPE_INT, .exttype = "I", .name = "pagesize", .handler = handle_pagesize },
+ 	{ .oid = _HW_CPUTYPE, .type = CTLTYPE_INT, .exttype = "", .name = "cputype", .handler = handle_cputype },
+ 	{ .oid = _HW_CPUSUBTYPE, .type = CTLTYPE_INT, .exttype = "", .name = "cpusubtype", .handler = handle_cpusubtype },
+@@ -133,6 +145,40 @@ sysctl_handler(handle_memsize)
+ 	return 0;
+ }
+ 
++// D248: the host VM statistics darlingserver answers HOST_VM_INFO64 with; also used by vm.page_free_count (sysctl_vm.c)
++int darling_host_vm64(vm_statistics64_data_t* out)
++{
++	mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
++	mach_port_t hself = mach_host_self();
++	kern_return_t kr = host_statistics64(hself, HOST_VM_INFO64, out, &count);
++	mach_port_deallocate(mach_task_self(), hself);
++	return kr == KERN_SUCCESS ? 0 : -1;
++}
++
++static uint32_t physmem_compat(void)
++{
++	unsigned long long mem = gethostinfo()->max_mem;
++	return (uint32_t)(mem > 0x80000000ULL ? 0x80000000ULL : mem);
++}
++
++sysctl_handler(handle_physmem)
++{
++	sysctl_handle_size(sizeof(uint32_t));
++	*((uint32_t*) old) = physmem_compat();
++	return 0;
++}
++
++sysctl_handler(handle_usermem)
++{
++	vm_statistics64_data_t vm;
++	unsigned long long phys = physmem_compat(), wired = 0;
++	sysctl_handle_size(sizeof(int));
++	if (darling_host_vm64(&vm) == 0) wired = (unsigned long long)vm.wire_count * 4096ULL;
++	phys = wired < phys ? phys - wired : 0;
++	*((int*) old) = (int)(phys > 0x7fffffffULL ? 0x7fffffffULL : phys);
++	return 0;
++}
++
+ sysctl_handler(handle_pagesize)
+ {
+ 	if (old == NULL)
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_vm.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_vm.c
+index fbd3263..98de6a0 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_vm.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_vm.c
+@@ -1,6 +1,7 @@
+ #include <darling/emulation/xnu_syscall/bsd/helper/misc/sysctl_vm.h>
+ 
+ #include <errno.h>
++#include <mach/vm_statistics.h>
+ 
+ #include <darling/emulation/xnu_syscall/bsd/helper/misc/readline.h>
+ #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
+@@ -16,14 +17,17 @@ enum {
+ 	// the OID for this sysctl is OID_AUTO, so we can assign anything to it
+ 	_VM_PAGE_PURGEABLE_COUNT = 1000,
+ 	_VM_PAGE_PAGEABLE_INTERNAL_COUNT,
++	_VM_PAGE_FREE_COUNT,   // lab 3 v146 (D248)
+ };
+ 
+ static sysctl_handler(handle_page_purgeable_count);
+ static sysctl_handler(handle_page_pageable_internal_count);
++static sysctl_handler(handle_page_free_count);
+ 
+ const struct known_sysctl sysctls_vm[] = {
+ 	{ .oid = _VM_PAGE_PURGEABLE_COUNT, .type = CTLTYPE_INT, .exttype = "I", .name = "page_purgeable_count", .handler = handle_page_purgeable_count },
+ 	{ .oid = _VM_PAGE_PAGEABLE_INTERNAL_COUNT, .type = CTLTYPE_INT, .exttype = "IU", .name = "page_pageable_internal_count", .handler = handle_page_pageable_internal_count },
++	{ .oid = _VM_PAGE_FREE_COUNT, .type = CTLTYPE_INT, .exttype = "IU", .name = "page_free_count", .handler = handle_page_free_count },
+ 	{ .oid = -1 },
+ };
+ 
+@@ -143,3 +147,19 @@ static sysctl_handler(handle_page_pageable_internal_count) {
+ 
+ 	return 0;
+ };
++
++// lab 3 v146 (D248): vm.page_free_count, the free count darlingserver answers HOST_VM_INFO64 with (from the host's
++// /proc/meminfo; the device's own /proc is not the host's). Darling had no such sysctl, so sysctlbyname failed.
++extern int darling_host_vm64(vm_statistics64_data_t* out);
++
++static sysctl_handler(handle_page_free_count) {
++	vm_statistics64_data_t vm;
++	uint32_t result = darling_host_vm64(&vm) == 0 ? vm.free_count : 0;
++	if (old && oldlen && *oldlen >= sizeof(uint32_t)) {
++		*(uint32_t*)old = result;
++	}
++	if (oldlen) {
++		*oldlen = sizeof(uint32_t);
++	}
++	return 0;
++};
+-- 
+2.43.0
+

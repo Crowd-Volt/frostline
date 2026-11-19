@@ -1,0 +1,233 @@
+e3b89e5 fix(libkqueue): kqchan filters never lose a received message and never spin or hang on a dead server (D225)
+6988cc2 fix(libkqueue): a Darling process whose kqchan socket is at EOF (darlingserver gone) exits instead of spinning (D224)
+42fb5eb D223: fixed vm remap into free range alias
+From e3b89e50be8d362957156497c9eb0f6ddad9b070 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Mon, 16 Nov 2026 18:34:59 +0000
+Subject: [PATCH] fix(libkqueue): kqchan filters never lose a received message
+ and never spin or hang on a dead server (D225)
+
+---
+ src/external/libkqueue/src/linux/machport.c | 47 +++++++++++++---
+ src/external/libkqueue/src/linux/proc.c     | 61 +++++++++++++++++----
+ 2 files changed, 89 insertions(+), 19 deletions(-)
+
+diff --git a/src/external/libkqueue/src/linux/machport.c b/src/external/libkqueue/src/linux/machport.c
+index ba495c6..b6357fc 100644
+--- a/src/external/libkqueue/src/linux/machport.c
++++ b/src/external/libkqueue/src/linux/machport.c
+@@ -123,6 +123,16 @@ static void darling_kqchan_server_gone(const char* where)
+ 	write(2, msg, sizeof(msg) - 1);
+ 	_exit(70);
+ }
++/* Darling D225 (lab 3 v124): a dead server shows up as EOF (D224), or as ECONNRESET / EPIPE / ENOTCONN on the next send or
++ * recv; all of them mean the same thing and end the process. Anything else unexpected on a channel is logged (bounded). */
++static int darling_kqchan_gone_errno(int e) { return e == ECONNRESET || e == EPIPE || e == ENOTCONN || e == ECONNREFUSED; }
++static void darling_d225(const char *filter, const char *what, unsigned long long ident, long long a, long long b)
++{
++	static unsigned n; unsigned k = __sync_add_and_fetch(&n, 1);
++	if (k <= 16 || !(k & (k - 1)))
++		fprintf(stderr, "darling: d225-%s-%s ident=%llx a=%lld b=%lld n=%u\n", filter, what, ident, a, b, k);
++}
++
+ int
+ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ {
+@@ -142,8 +152,8 @@ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ 	// recv(12 bytes) in every RunningBoard-stub hang that had one; lab 4 TRIAGE #26). An empty channel is a spurious
+ 	// wakeup: drop the event; the server notifies again while the port has messages.
+ 	do { rv = recv(src->kdata.kn_dupfd, &notification, sizeof(notification), MSG_DONTWAIT); } while (rv < 0 && errno == EINTR);
+-	if (rv == 0) {
+-		darling_kqchan_server_gone("evfilt_machport_copyout");   /* D224 */
++	if (rv == 0 || (rv < 0 && darling_kqchan_gone_errno(errno))) {
++		darling_kqchan_server_gone("evfilt_machport_copyout");   /* D224, D225 */
+ 	}
+ 	if (rv < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+ 		dst->filter = EVFILT_DROP;
+@@ -167,6 +177,7 @@ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ 	call.default_buffer = arena_default ? (uint64_t)(uintptr_t)data_arena.next : (uint64_t)&src->kn_extra_buffer[0];
+ 	call.default_buffer_size = arena_default ? data_arena.remaining : sizeof(src->kn_extra_buffer);
+ 	do { rv = send(src->kdata.kn_dupfd, &call, sizeof(call), 0); } while (rv < 0 && errno == EINTR);
++	if (rv < 0 && darling_kqchan_gone_errno(errno)) darling_kqchan_server_gone("evfilt_machport_copyout send");   /* D225 */
+ 	if (rv < 0) {
+ 		dbg_printf("evfilt_machport_copyout() sending request failed: %d (%s)", errno, strerror(errno));
+ 		return -1;
+@@ -174,10 +185,16 @@ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ 
+ 	// now, read the reply
+ 	do { rv = recv(src->kdata.kn_dupfd, &reply, sizeof(reply), 0); } while (rv < 0 && errno == EINTR);
++	if (rv == 0 || (rv < 0 && darling_kqchan_gone_errno(errno))) darling_kqchan_server_gone("evfilt_machport_copyout reply");   /* D225 */
+ 	if (rv < 0) {
+ 		dbg_printf("evfilt_machport_copyout() reading reply failed: %d (%s)", errno, strerror(errno));
+ 		return -1;
+ 	}
++	if (rv != (int)sizeof(reply)) {   /* D225: a short reply is a broken channel, not an event */
++		darling_d225("machport", "short-reply", src->kev.ident, rv, (long long)sizeof(reply));
++		errno = EIO;
++		return -1;
++	}
+ 
+ 	if (reply.header.number != dserver_kqchan_msgnum_mach_port_read) {
+ 		dbg_puts("evfilt_machport_copyout() read invalid reply");
+@@ -212,17 +229,29 @@ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+         uint64_t consumed=reply.kev.ext[1]+reply.kev.ext[3];
+         if (consumed<reply.kev.ext[1] ||
+             reply.kev.ext[0]!=(uint64_t)(uintptr_t)data_arena.next ||
+-            consumed>data_arena.remaining) { errno=EIO; return -1; }
+-        data_arena.next+=consumed;
+-        data_arena.remaining-=consumed;
++            consumed>data_arena.remaining) {
++            /* D225: the server has already received this message into ext[0]; dropping the event lost it for good (a
++             * request whose sender then waits forever: lab 2's FeedFlow/notifyd). Deliver it where it is; only the arena
++             * bookkeeping is skipped. */
++            darling_d225("machport", "arena-mismatch", src->kev.ident, (long long)(reply.kev.ext[0]-(uint64_t)(uintptr_t)data_arena.next),
++                         (long long)consumed-(long long)data_arena.remaining);
++        } else {
++            data_arena.next+=consumed;
++            data_arena.remaining-=consumed;
++        }
+     }
+     /* MACH_RCV_TOO_LARGE retains the real message and consumes no arena bytes.
+      * Explicit per-knote receive buffers are separate and leave this arena alone. */
+ 
+     if(data_arena.active) {
+-        if(data_arena.count>=64) {errno=EOVERFLOW;return -1;}
+-        struct darling_event_metadata *m=&data_arena.metadata[data_arena.count++];
+-        m->event=*dst;m->ext[0]=reply.kev.ext[2];m->ext[1]=reply.kev.ext[3];m->used=0;
++        if(data_arena.count>=64) {
++            /* D225: platform.c checks darling_kqueue_arena_full() before this copyout, so this is unreachable; if it is
++             * ever reached the message is already received: deliver it without the extra metadata, never drop it */
++            darling_d225("machport", "metadata-full", src->kev.ident, data_arena.count, 64);
++        } else {
++            struct darling_event_metadata *m=&data_arena.metadata[data_arena.count++];
++            m->event=*dst;m->ext[0]=reply.kev.ext[2];m->ext[1]=reply.kev.ext[3];m->used=0;
++        }
+     }
+     if(trace_machport("copyout",dst,src->kev.flags))trace_received_header(dst);
+     if((dst->fflags!=MACH_MSG_SUCCESS && dst->fflags!=MACH_RCV_TOO_LARGE) || (dst->flags&(EV_EOF|EV_ERROR))) {
+@@ -294,6 +323,7 @@ evfilt_machport_knote_modify(struct filter *filt, struct knote *kn,
+ 	call.saved_filter_flags = kev->fflags;
+ 
+ 	do { rv = send(kn->kdata.kn_dupfd, &call, sizeof(call), 0); } while (rv < 0 && errno == EINTR);
++	if (rv < 0 && darling_kqchan_gone_errno(errno)) darling_kqchan_server_gone("evfilt_machport_knote_modify send");   /* D225 */
+ 	if (rv < 0) {
+ 		dbg_printf("evfilt_machport_knote_modify send failed: %d (%s)", errno, strerror(errno));
+ 		return -1;
+@@ -306,6 +336,7 @@ evfilt_machport_knote_modify(struct filter *filt, struct knote *kn,
+     for (;;) {
+         do { rv = recv(kn->kdata.kn_dupfd, &incoming, sizeof(incoming), 0); }
+         while (rv < 0 && errno == EINTR);
++        if (rv == 0 || (rv < 0 && darling_kqchan_gone_errno(errno))) darling_kqchan_server_gone("evfilt_machport_knote_modify");   /* D225 */
+         if (rv < 0) return -1;
+         if (rv < (int)sizeof(incoming.reply.header)) { errno=EIO; return -1; }
+         if (incoming.notification.header.number == dserver_kqchan_msgnum_notification) {
+diff --git a/src/external/libkqueue/src/linux/proc.c b/src/external/libkqueue/src/linux/proc.c
+index 89eb7eb..965f076 100644
+--- a/src/external/libkqueue/src/linux/proc.c
++++ b/src/external/libkqueue/src/linux/proc.c
+@@ -43,6 +43,16 @@ static void darling_kqchan_server_gone(const char* where)
+ 	write(2, msg, sizeof(msg) - 1);
+ 	_exit(70);
+ }
++/* Darling D225 (lab 3 v124): a dead server shows up as EOF (D224), or as ECONNRESET / EPIPE / ENOTCONN on the next send or
++ * recv; all of them mean the same thing and end the process. Anything else unexpected on a channel is logged (bounded). */
++static int darling_kqchan_gone_errno(int e) { return e == ECONNRESET || e == EPIPE || e == ENOTCONN || e == ECONNREFUSED; }
++static void darling_d225(const char *filter, const char *what, unsigned long long ident, long long a, long long b)
++{
++	static unsigned n; unsigned k = __sync_add_and_fetch(&n, 1);
++	if (k <= 16 || !(k & (k - 1)))
++		fprintf(stderr, "darling: d225-%s-%s ident=%llx a=%lld b=%lld n=%u\n", filter, what, ident, a, b, k);
++}
++
+ int
+ evfilt_proc_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ {
+@@ -70,10 +80,16 @@ evfilt_proc_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ 	epoll_event_dump(ev);
+ 	kevent_int_to_64(&src->kev, dst);
+ 
+-	// first, read the notification
+-	rv = recv(src->kdata.kn_dupfd, &notification, sizeof(notification), 0);
+-	if (rv == 0) {
+-		darling_kqchan_server_gone("evfilt_proc_copyout");   /* D224 */
++	// first, read the notification. D225: without waiting, as the Mach-port filter does since L3-0266: epoll_wait runs
++	// outside the kqueue lock, so a second waiter can find the notification already taken; a blocking recv here then held
++	// the kqueue lock for good. An empty channel is a spurious wakeup: drop the event (the server notifies again).
++	do { rv = recv(src->kdata.kn_dupfd, &notification, sizeof(notification), MSG_DONTWAIT); } while (rv < 0 && errno == EINTR);
++	if (rv == 0 || (rv < 0 && darling_kqchan_gone_errno(errno))) {
++		darling_kqchan_server_gone("evfilt_proc_copyout");   /* D224, D225 */
++	}
++	if (rv < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
++		dst->filter = EVFILT_DROP;
++		return 0;
+ 	}
+ 	if (rv < 0) {
+ 		dbg_printf("evfilt_proc_copyout() reading notification failed: %d (%s)", errno, strerror(errno));
+@@ -89,17 +105,24 @@ evfilt_proc_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ 	call.header.number = dserver_kqchan_msgnum_proc_read;
+ 	call.header.pid = getpid();
+ 	call.header.tid = THREAD_ID;
+-	rv = send(src->kdata.kn_dupfd, &call, sizeof(call), 0);
++	do { rv = send(src->kdata.kn_dupfd, &call, sizeof(call), 0); } while (rv < 0 && errno == EINTR);
++	if (rv < 0 && darling_kqchan_gone_errno(errno)) darling_kqchan_server_gone("evfilt_proc_copyout send");   /* D225 */
+ 	if (rv < 0) {
+ 		dbg_printf("evfilt_proc_copyout() sending request failed: %d (%s)", errno, strerror(errno));
+ 		return -1;
+ 	}
+ 
+-	rv = recvmsg(src->kdata.kn_dupfd, &reply_msg, 0);
++	do { rv = recvmsg(src->kdata.kn_dupfd, &reply_msg, 0); } while (rv < 0 && errno == EINTR);
++	if (rv == 0 || (rv < 0 && darling_kqchan_gone_errno(errno))) darling_kqchan_server_gone("evfilt_proc_copyout reply");   /* D225 */
+ 	if (rv < 0) {
+ 		dbg_printf("evfilt_proc_copyout() reading reply failed: %d (%s)", errno, strerror(errno));
+ 		return -1;
+ 	}
++	if (rv != (int)sizeof(reply)) {   /* D225 */
++		darling_d225("proc", "short-reply", src->kev.ident, rv, (long long)sizeof(reply));
++		errno = EIO;
++		return -1;
++	}
+ 
+ 	if (reply.header.number != dserver_kqchan_msgnum_proc_read) {
+ 		dbg_puts("evfilt_proc_copyout() read invalid reply");
+@@ -239,16 +262,32 @@ evfilt_proc_knote_modify(struct filter *filt, struct knote *kn,
+ 	call.header.tid = THREAD_ID;
+ 	call.flags = kn->data.events;
+ 
+-	rv = send(kn->kdata.kn_dupfd, &call, sizeof(call), 0);
++	do { rv = send(kn->kdata.kn_dupfd, &call, sizeof(call), 0); } while (rv < 0 && errno == EINTR);
++	if (rv < 0 && darling_kqchan_gone_errno(errno)) darling_kqchan_server_gone("evfilt_proc_knote_modify send");   /* D225 */
+ 	if (rv < 0) {
+ 		dbg_printf("evfilt_proc_knote_modify send failed: %d (%s)", errno, strerror(errno));
+ 		return -1;
+ 	}
+ 
+-	rv = recv(kn->kdata.kn_dupfd, &reply, sizeof(reply), 0);
+-	if (rv < 0) {
+-		dbg_printf("evfilt_proc_knote_modify recv failed: %d (%s)", errno, strerror(errno));
+-		return -1;
++	/* D225: a readiness notification can arrive before the modify reply (as on the Mach-port filter); it is not the reply.
++	 * Reading it as one desynchronised the channel: the real reply was later taken for a notification. Skip notifications
++	 * (bounded); the server notifies again while there is something to read. */
++	union { dserver_kqchan_reply_proc_modify_t reply; dserver_kqchan_call_notification_t notification; } incoming;
++	unsigned notifications = 0;
++	for (;;) {
++		do { rv = recv(kn->kdata.kn_dupfd, &incoming, sizeof(incoming), 0); } while (rv < 0 && errno == EINTR);
++		if (rv == 0 || (rv < 0 && darling_kqchan_gone_errno(errno))) darling_kqchan_server_gone("evfilt_proc_knote_modify");
++		if (rv < 0) {
++			dbg_printf("evfilt_proc_knote_modify recv failed: %d (%s)", errno, strerror(errno));
++			return -1;
++		}
++		if (rv >= (int)sizeof(incoming.notification.header) && incoming.notification.header.number == dserver_kqchan_msgnum_notification) {
++			if (++notifications > 64) { errno = EIO; return -1; }
++			continue;
++		}
++		if (rv != (int)sizeof(incoming.reply)) { darling_d225("proc", "short-modify-reply", kn->kev.ident, rv, (long long)sizeof(incoming.reply)); errno = EIO; return -1; }
++		reply = incoming.reply;
++		break;
+ 	}
+ 
+ 	if (reply.header.number != dserver_kqchan_msgnum_proc_modify) {
+-- 
+2.43.0
+

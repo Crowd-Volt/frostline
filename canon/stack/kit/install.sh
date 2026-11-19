@@ -11,6 +11,8 @@
 #   --state DIR       state root, FROSTLINE_STATE (default /var/lib/frostline; never under /run or /tmp)
 #   --user NAME       service user (default frostline)
 #   --no-setup        skip `frostline setup` (the iOS runtime from Apple, about 12 min) at the end
+#   --no-stream-apfs  canon4.37.8: setup unpacks the runtime while it downloads (no DMG on disk; the default). This flag
+#                     takes the older route: download the DMG, then unpack it
 #   --image FILE      canon4.26 (CI): set the runtime up from a kit-pinned runtime image (`frostline setup --export-image`
 #                     on a set-up machine) instead of downloading it: about 13 GB of disk instead of 80, mounted read-only;
 #                     - reads it from stdin (curl URL | sudo ./install.sh --yes --image -), so it is on disk only once
@@ -37,7 +39,7 @@
 # `frostline` command and the daily cleanup timer, then runs `frostline setup` and `frostline selftest`.
 set -euo pipefail
 
-LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=/var/lib/frostline; SVC_USER=frostline; KIT=""; RUN_SETUP=1; FORCE=0
+LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=/var/lib/frostline; SVC_USER=frostline; KIT=""; RUN_SETUP=1; FORCE=0; NO_STREAM_APFS=0
 VERBOSE=0; ADMIN_RULE=1; ASK=0; IMAGE=""; PREWARM=1; KEEP_PREV=0; TEAM=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -48,6 +50,7 @@ while [ $# -gt 0 ]; do
     --user) SVC_USER="$2"; shift ;;
     --kit) KIT="$2"; shift ;;
     --no-setup) RUN_SETUP=0 ;;
+    --no-stream-apfs) NO_STREAM_APFS=1 ;;
     --image) IMAGE="$2"; shift ;;
     --no-prewarm) PREWARM=0 ;;
     --keep-prev) KEEP_PREV=1 ;;   # canon4.34: frostline update keeps the previous kit for --rollback
@@ -56,7 +59,7 @@ while [ $# -gt 0 ]; do
     --force) FORCE=1 ;;
     -v|--verbose) VERBOSE=1 ;;
     --lab-validation) LABVAL=1 ;;
-    -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "install.sh: unknown option $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -507,7 +510,7 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
     [ "$PREWARM" = 1 ] || sud+=(--no-prewarm); [ "$VERBOSE" = 1 ] && sud+=(-v)
     if [ "$IMAGE" = - ]; then setup_ok(){ "${sud[@]}" <&3; }; else setup_ok(){ "${sud[@]}" < "$IMAGE"; }; fi   # - : streamed in (CI)
   else
-    setup_ok(){ sudo -u "$SVC_USER" -H env FROSTLINE_OUTPUT=human ${FROSTLINE_SETUP_CACHE:+FROSTLINE_SETUP_CACHE=$FROSTLINE_SETUP_CACHE} "$WRAP" setup --cache-dir "$STATE/cache" --min-free-gb 30 $([ "$PREWARM" = 1 ] || echo --no-prewarm) $([ "$VERBOSE" = 1 ] && echo -v); }
+    setup_ok(){ sudo -u "$SVC_USER" -H env FROSTLINE_OUTPUT=human ${FROSTLINE_SETUP_CACHE:+FROSTLINE_SETUP_CACHE=$FROSTLINE_SETUP_CACHE} "$WRAP" setup --cache-dir "$STATE/cache" --min-free-gb 30 $([ "$PREWARM" = 1 ] || echo --no-prewarm) $([ "$VERBOSE" = 1 ] && echo -v) $([ "$NO_STREAM_APFS" = 1 ] && echo --no-stream-apfs); }
   fi
   if ! setup_ok; then
     [ -n "$PKG_PID" ] && wait "$PKG_PID"
@@ -529,7 +532,6 @@ if [ "$MODE" = check ]; then
 fi
 if [ "$UPGRADE" = 1 ] && [ "$RUN_SETUP" = 1 ] && [ "$KEEP_PREV" = 0 ]; then rm -rf "$PREFIX.prev"; log "upgrade: removed $PREFIX.prev"; fi   # canon4.23 (canon4.34: unless --keep-prev)
 ELAPSED=$(( $(date +%s) - T0 ))
-HOSTIP=$(hostname -I 2>/dev/null | awk '{print $1}')
 newver=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("release") or "")' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
 [ "$UPGRADE" = 1 ] && echo "${G}${OKM}${N} ${B}Upgraded from ${curver:-the previous kit}${newver:+ to $newver}${N}  ${D}(your apps and their data are kept)${N}"
 echo "${G}${OKM}${N} ${B}Frostline is installed${N}  ${D}($((ELAPSED/60))m $(printf %02d $((ELAPSED%60)))s)${N}"
@@ -541,7 +543,8 @@ cat <<EOF
     frostline up MyApp           ${D}launch it and wait for its first screen${N}
     frostline up settings        ${D}no app handy? open iOS Settings${N}
 
-  Agents:  claude mcp add frostline -- ssh ${ADMIN:-you}@${HOSTIP:-this-host} frostline mcp
+  Agents:  run frostline client on this box for the laptop setup.
+           On the laptop: frostline mcp install --client claude --device ${ADMIN:-you}
 EOF
 # canon4.37.6 (DOGFOOD-2 N4): the team block is for a box that has a team: --team in this run, or more than one member
 TEAM_MEMBERS=$(getent group frostline-users 2>/dev/null | cut -d: -f4 | tr ',' '\n' | grep -c . || true)

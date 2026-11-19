@@ -1,0 +1,106 @@
+From 2f23e7c89a7818fe43fd7033e162a2f03aa5baf2 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Wed, 18 Nov 2026 09:45:55 +0000
+Subject: [PATCH 222/225] fix(libsystem_kernel): the ulock waiter table holds
+ 8,192 addresses with a hash index (D238)
+
+Every thread blocked in dispatch_sync waits on its own thread event. The 256-slot table filled with 256 such threads;
+the next got the full table answer of 1, and the iOS 26 libdispatch main-queue event wait traps on it
+(_dispatch_thread_main_event_wait_slow.cold.1; lab 3 v136 D233 probe, 300 new queues/s each dispatch_sync(main),
+SIGTRAP at ~920 threads). Now 8,192 slots, open addressing by address hash, tombstones cleared when a chain ends or no
+waiter is left. Host model (random enter/leave, pools of 300, 7,000 and 20,000 addresses): counts exact, table empty after.
+
+(cherry picked from commit 3c1cf05fb24217f202f6744d50001ff8618c4a35)
+---
+ .../xnu_syscall/bsd/impl/psynch/ulock_wait.c  | 41 ++++++++++++++++---
+ 1 file changed, 36 insertions(+), 5 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
+index 961d55c..8ecb879 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
+@@ -3,6 +3,7 @@
+ #include <sys/errno.h>
+ #include <stdbool.h>
+ #include <stddef.h>
++#include <stdint.h>
+ 
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+@@ -22,9 +23,16 @@ struct timespec
+  * report waiters, so count this process's ulock waiters per address. A full
+  * table keeps the old conservative 1 for that wait. The table is reset in a
+  * forked child, which has no waiters. */
+-#define ULOCK_WAITER_SLOTS 256
++/* D238 (lab 3 v136): 256 -> 8,192 slots, hashed by address. Every thread blocked in dispatch_sync waits on its own
++ * thread event, so 256 slots filled with 256 such threads; the 257th got the full table's 1, and the iOS 26 libdispatch
++ * main-queue event wait traps on that (_dispatch_thread_main_event_wait_slow.cold.1, MEASURED lab 3 v136: the D233 probe,
++ * 300 new queues/s each dispatch_sync(main), SIGTRAP at ~920 threads). Lookups were a linear scan of the table under the
++ * spinlock. Open addressing, linear probing; a freed slot is a tombstone until the next reset. */
++#define ULOCK_WAITER_SLOTS 8192
++#define ULOCK_TOMB ((void*)1)
+ static struct { void* addr; int32_t count; } ulock_waiters[ULOCK_WAITER_SLOTS];
+ static int ulock_waiters_lock;
++static int ulock_waiters_live, ulock_waiters_tombs;   /* D238: under the spinlock */
+ static int ulock_waiters_pid;
+ 
+ /* Frostline D54 (canon4.9): the table reset (first use in this process, or a forked child, whose copy of the table and
+@@ -47,6 +55,7 @@ static void ulock_waiters_acquire(void)
+ 		{
+ 			for (int i = 0; i < ULOCK_WAITER_SLOTS; i++)
+ 				ulock_waiters[i].addr = NULL, ulock_waiters[i].count = 0;
++			ulock_waiters_live = ulock_waiters_tombs = 0;
+ 			__atomic_store_n(&ulock_waiters_lock, 0, __ATOMIC_RELEASE);
+ 			__atomic_store_n(&ulock_waiters_pid, pid, __ATOMIC_RELEASE);
+ 			break;
+@@ -68,13 +77,22 @@ static int ulock_waiter_enter(void* addr)
+ {
+ 	int slot = -1;
+ 	ulock_waiters_acquire();
+-	for (int i = 0; i < ULOCK_WAITER_SLOTS; i++)
++	unsigned int h = (unsigned int)(((uintptr_t)addr >> 2) * 2654435761u) & (ULOCK_WAITER_SLOTS - 1);
++	for (int n = 0; n < ULOCK_WAITER_SLOTS; n++, h = (h + 1) & (ULOCK_WAITER_SLOTS - 1))
+ 	{
+-		if (ulock_waiters[i].addr == addr) { slot = i; break; }
+-		if (slot < 0 && ulock_waiters[i].addr == NULL) slot = i;
++		void* a = ulock_waiters[h].addr;
++		if (a == addr) { slot = h; break; }
++		if (a == ULOCK_TOMB) { if (slot < 0) slot = h; continue; }
++		if (a == NULL) { if (slot < 0) slot = h; break; }
+ 	}
+ 	if (slot >= 0)
+ 	{
++		if (ulock_waiters[slot].addr != addr)
++		{
++			if (ulock_waiters[slot].addr == ULOCK_TOMB)
++				ulock_waiters_tombs--;
++			ulock_waiters_live++;
++		}
+ 		ulock_waiters[slot].addr = addr;
+ 		ulock_waiters[slot].count++;
+ 	}
+@@ -91,7 +109,20 @@ static int ulock_waiter_leave(int slot)
+ 	int remaining = --ulock_waiters[slot].count;
+ 	if (remaining <= 0)
+ 	{
+-		ulock_waiters[slot].addr = NULL;
++		/* D238: a tombstone keeps the probe chains of later entries intact; when the next slot is empty no chain runs
++		 * through this one, so it and the tombstones right before it become empty again (tombstones do not pile up) */
++		ulock_waiters[slot].addr = ULOCK_TOMB;
++		ulock_waiters_live--; ulock_waiters_tombs++;
++		if (ulock_waiters_live == 0)
++		{
++			/* no waiter left: every slot can be empty again */
++			for (int i = 0; i < ULOCK_WAITER_SLOTS && ulock_waiters_tombs > 0; i++)
++				if (ulock_waiters[i].addr == ULOCK_TOMB)
++					ulock_waiters[i].addr = NULL, ulock_waiters_tombs--;
++		}
++		else if (ulock_waiters[(slot + 1) & (ULOCK_WAITER_SLOTS - 1)].addr == NULL)
++			for (int i = slot, n = 0; n < ULOCK_WAITER_SLOTS && ulock_waiters[i].addr == ULOCK_TOMB; n++, i = (i - 1) & (ULOCK_WAITER_SLOTS - 1))
++				ulock_waiters[i].addr = NULL, ulock_waiters_tombs--;
+ 		/* lab 3 0216: an underflow (a lost count) must not reach the caller: a negative result is a
+ 		 * plain -1 from __ulock_wait, on which libplatform and libdispatch crash. Answer the full
+ 		 * table's conservative 1 (the lock keeps its waiters bit; its unlock wakes once more). */
+-- 
+2.43.0
+

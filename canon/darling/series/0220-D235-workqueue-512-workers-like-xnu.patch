@@ -1,0 +1,41 @@
+From 0171a028fab1239189356ff303941248973e7c1a Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Wed, 18 Nov 2026 08:34:20 +0000
+Subject: [PATCH 219/225] fix(libsystem_kernel): the workqueue allows 512
+ workers like XNU, so workers blocked on the main thread cannot starve it
+ (D235)
+
+(cherry picked from commit 54605af5fff6b52b46339fde109e00e053492988)
+---
+ .../src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+index 3f7fca2..a1283ad 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+@@ -28,7 +28,11 @@
+ // much easier to include than libpthread's `internal.h`
+ #include <darling/mldr/elfcalls/dthreads.h>
+ 
+-#define WQ_MAX_THREADS	64
++/* D235 (lab 3 v135): XNU caps a process at wq_max_threads (512) and does not count a worker blocked in the kernel against
++ * its constrained pool. Darling counts every running worker, blocked or not, so 64 workers parked in dispatch_sync(main)
++ * left no thread for the work the main thread itself was waiting on (dispatch_group_wait): a deadlock XNU cannot have.
++ * 512 is XNU's process cap; together with the non-blocking request queue below it approximates XNU's admission. */
++#define WQ_MAX_THREADS	512
+ 
+ #define WQOPS_QUEUE_ADD 1
+ #define WQOPS_QUEUE_REMOVE 2
+@@ -63,7 +67,7 @@
+ 
+ #define WORKQ_EXIT_THREAD_NKEVENT (-1)
+ 
+-static int workq_sem = WQ_MAX_THREADS; // max 64 threads in use
++static int workq_sem = WQ_MAX_THREADS; // max WQ_MAX_THREADS (512, D235) threads in use
+ static os_unfair_lock workq_parked_lock = OS_UNFAIR_LOCK_INIT;
+ // static int workq_parked_threads = 0; // num spawned, but unused threads
+ static int workq_parked[WQ_MAX_THREADS];
+-- 
+2.43.0
+

@@ -91,7 +91,7 @@ TOOLS = ['frostline.py', 'frostline_shutdown.py', 'frostline_mcp.py', 'frostline
          'stallsnap.py', 'sigtrace.sh', 'sample.sh', 'monitor.py', 'metro-ws-front.py', 'make_additions_xct49.py', 'trust_roots.py',
          'frostline_config.py', 'frostline_gc.py', 'frostline_stats.py', 'frostline_look.py', 'frostline_ps.py', 'frostline_wait.py', 'frostline_bench.py', 'frostline_runs.py', 'frostline_errors.py', 'frostline_guard.py', 'frostline_cliux.py', 'verdict_store.py', 'readahead.py', 'dnssd_reuse.py', 'frostline_mount.py', 'frostline_ui.py', 'frostline_stream.py', 'frostline_apfs.py', 'frostline_extract.py', 'frostline_human.py', 'frostline_hostcheck.py', 'frostline_client.py', 'nsprune.py', 'kit_native_prebuilt.py', 'frostline_ocr.py', 'frostline_exec.py', 'appdata.py', 'frostline_record.py', 'frostline_audio.py', 'frostline_framelogs.py', 'frostline_report.py', 'frostline_update.py', 'frostline_views.py', 'frostline_skill.py',
          'frostline_users.py', 'frostline_motion.py', 'frostline_maestro.py', 'frostline_view.py', 'frostline_watch.html',
-         'frostline_explore.py', 'frostline_nsguard.py', 'frostline_mcp_member.py']   # canon4.37.7.1: lab 3 v143 #792's F1 helper (sudoers entry in install.sh)   # canon4.37.7: lab 5 #766 frostline explore (the take left it out of the kit; found by the import check below)   # canon4.34: lab 4 #312 report, #314 update, the view GC   # canon4.29: lab 2 C109 frostline audio (#226 left it out of the kit)   # canon4.25 goal 1 (run.sh saves app data)   # canon4.22: lab 3 v48 frostline exec (#43)   # canon4.16 lab 4 L4-0109 (OCR engine fetched on first use)   # canon4.15 lab 3 v34 0223   # canon4.12 r18 lab 4 L4-0095   # canon4.12 devx DX-0001..0006   # canon4.11 lab 4 L4-0050/0051/0054   # canon4.11 H13: one resolver. stack/harness (lab app fixtures) is never shipped
+         'frostline_explore.py', 'frostline_nsguard.py', 'frostline_mcp_member.py', 'frostline_laptop.py']   # canon4.37.7.1: lab 3 v143 #792's F1 helper (sudoers entry in install.sh)   # canon4.37.7: lab 5 #766 frostline explore (the take left it out of the kit; found by the import check below)   # canon4.34: lab 4 #312 report, #314 update, the view GC   # canon4.29: lab 2 C109 frostline audio (#226 left it out of the kit)   # canon4.25 goal 1 (run.sh saves app data)   # canon4.22: lab 3 v48 frostline exec (#43)   # canon4.16 lab 4 L4-0109 (OCR engine fetched on first use)   # canon4.15 lab 3 v34 0223   # canon4.12 r18 lab 4 L4-0095   # canon4.12 devx DX-0001..0006   # canon4.11 lab 4 L4-0050/0051/0054   # canon4.11 H13: one resolver. stack/harness (lab app fixtures) is never shipped
 for t in TOOLS:
     put('stack/tools/' + t, S / 'tools' / t, mode=0o755 if t.endswith('.sh') else 0o644)
 for t in ('kit_verify.py', 'frostline_derive.py'):
@@ -121,6 +121,10 @@ for _f in [S / 'tools' / t for t in sorted(_shipped) if t.endswith('.py')]:
                     _missing.add('%s (imported by %s)' % (_t, _f.name))
 if _missing:
     raise SystemExit('make_kit: the kit misses canon tools that shipped code loads: ' + ', '.join(sorted(_missing)))
+# lab 4 (4.37.7+): the laptop client (canon/remote/frostline), handed out by `frostline client --script`
+if not (S.parent / 'remote/frostline').is_file():
+    raise SystemExit('make_kit: canon/remote/frostline (the laptop client) is missing')
+put('stack/remote/frostline', S.parent / 'remote/frostline', mode=0o755)
 put('stack/runner/launch.py', S / 'runner/launch.py')
 put('stack/runner/run.sh', S / 'runner/run.sh', mode=0o755)
 lab_runner = (S / 'runner/run.py').read_text()

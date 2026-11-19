@@ -34,7 +34,9 @@ def default_dest():
 
 def run(argv, root=None, json_out=True):
     ap = argparse.ArgumentParser(prog='frostline skill', description='the agent cheat sheet shipped with this kit')
-    ap.add_argument('--install', action='store_true', help='copy SKILL.md into a skills folder (default ~/.claude/skills/frostline)')
+    action = ap.add_mutually_exclusive_group()
+    action.add_argument('--print', action='store_true', help='write the shipped skill to stdout')
+    action.add_argument('--install', action='store_true', help='copy SKILL.md into a skills folder (default ~/.claude/skills/frostline)')
     ap.add_argument('--dir', help='with --install: the folder to copy SKILL.md into')
     try:
         a = ap.parse_args(argv)
@@ -49,6 +51,9 @@ def run(argv, root=None, json_out=True):
     if a.dir and not a.install:
         out.update(ok=False, error='usage', message='--dir goes with --install', next='frostline skill --install --dir %s' % a.dir)
         return _emit(out, json_out, 2)
+    if a.print:
+        sys.stdout.buffer.write(p['skill'].read_bytes())
+        return 0
     if a.install:
         dest = Path(a.dir).expanduser() if a.dir else default_dest()
         try:

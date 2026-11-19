@@ -204,6 +204,7 @@ EXTRA_VERBS = {
     'mcp': 'the tools over MCP stdio   (frostline mcp --connect prints the line for Claude Code)',
     'view': 'watch and touch the devices in a browser',
     'skill': 'the agent cheat sheet (docs/agent/SKILL.md); --install for Claude Code',
+    'client': 'the laptop client in one command: frostline client prints it, --script is the installer   (no repo checkout)',
     'version': 'the kit version and source offer (also --version)',
 }
 
@@ -235,6 +236,7 @@ EXAMPLES = {
     'mcp': ['frostline mcp --connect', 'claude mcp add frostline -- ssh USER@BOX frostline mcp'],
     'view': ['frostline view', 'frostline view --new-token'],
     'skill': ['frostline skill', 'frostline skill --install'],
+    'client': ['frostline client', 'ssh you@box frostline client --script | sh -s ssh://you@box'],
     'version': ['frostline --version'],
 }
 
@@ -272,6 +274,11 @@ FIRST_HOUR = [
     {'goal': 'afterwards: what the run was and how it ended', 'cli': 'frostline run show --json', 'tool': 'run_show',
      'arguments': {'run': 'last'}, 'ok_when': 'state is ended and end.cause is down; logs with run "last" has its lines'},
 ]
+# Before step 1, on a laptop (Mac or Linux): the client, so every step below runs from there with laptop paths (no ssh, no
+# scp in your hands). `frostline client` on the box prints this line with your account and the box's name filled in.
+FIRST_HOUR_LAPTOP = {'goal': 'from a laptop: install the client once (python3 + your ssh access; no repo checkout)',
+                     'cli': 'ssh you@box frostline client --script | sh -s ssh://you@box',
+                     'then': 'every step below runs on the laptop; add and up take a local .app (uploaded, resumable)'}
 FIRST_HOUR_RULES = [
     'Wait on a condition (wait-for, find --wait, tap-label --wait, wait-stable, wait --for ...), never on a clock and never '
     'in a loop around ui-tree, status or a process list.',
@@ -286,9 +293,9 @@ def session_limit_line(limit):
     return 'Session length: --minutes 1 to %d, or exactly %s; %s.' % (limit['max'], ' or '.join(str(x) for x in limit['also']), limit['why'])
 
 
-def first_hour(version=None, limit=None):
+def first_hour(version=None, limit=None, *, mcp_install='frostline mcp install --client claude --device you'):
     """the first-hour path as one object (frostline help first-hour --json; MCP first_hour). limit = session_limit()"""
-    out = {'ok': True, 'cmd': 'help', 'topic': 'first-hour', 'version': version,
+    out = {'ok': True, 'cmd': 'help', 'topic': 'first-hour', 'version': version, 'laptop': dict(FIRST_HOUR_LAPTOP, mcp_install=mcp_install),
            'steps': [dict(step=i + 1, **st) for i, st in enumerate(FIRST_HOUR)], 'rules': list(FIRST_HOUR_RULES),
            'more': 'frostline help --json   (every verb, option and example; over MCP: the help tool)'}
     if limit:   # tooling r8: say the limit where an agent reads first, not at the failed launch
@@ -297,9 +304,10 @@ def first_hour(version=None, limit=None):
     return out
 
 
-def first_hour_lines(limit=None):
+def first_hour_lines(limit=None, *, mcp_install='frostline mcp install --client claude --device you'):
     w = max(len(st['cli']) for st in FIRST_HOUR)
-    out = ['The first hour, in order:', '']
+    out = ['From a laptop, once: %s' % FIRST_HOUR_LAPTOP['cli'], '  (%s)' % FIRST_HOUR_LAPTOP['then'],
+           'Add Claude Code and the Frostline skill: %s' % mcp_install, '', 'The first hour, in order:', '']
     out += ['  %2d  %s   %s' % (i + 1, st['cli'].ljust(w), st['goal']) for i, st in enumerate(FIRST_HOUR)]
     out += ['', 'Three rules:'] + ['  - ' + r for r in FIRST_HOUR_RULES]
     if limit:
@@ -309,6 +317,7 @@ def first_hour_lines(limit=None):
 
 
 SINCE = {
+    'client': '4.37.7',
     'expect': '4.37.5', 'help': '4.37.5',
     'wait': '4.37.6', 'look': '4.37.6', 'stats': '4.37.6', 'ps': '4.37.6', 'gc': '4.37.6', 'run': '4.37.6',
     'capture': '4.37.6',
@@ -353,7 +362,9 @@ MCP_HELP = """usage: frostline mcp [--connect] [--device NAME] [--tools core|all
 The Frostline tools over MCP (stdio). An MCP client starts this command; it then speaks JSON-RPC on stdin/stdout.
 
   frostline mcp                    serve the tools on stdio (what the client runs)
-  frostline mcp --connect          print the one line that adds this box to Claude Code, and exit
+  frostline mcp --connect          print the laptop command that adds this box to Claude Code
+  frostline mcp install --client claude --device NAME
+                                   on the laptop client, register MCP and install the Frostline skill
   frostline mcp --tools all       list all tools, including compatibility tools
   frostline mcp --device NAME      every tool call goes to this device unless the call names another
                                    (the same as FROSTLINE_DEVICE=NAME)
@@ -452,8 +463,6 @@ def _verb(name, sp, summary):
         v['examples'] = [l.strip() for l in sp.epilog.splitlines()[1:] if l.strip()]
     elif name in EXAMPLES:
         v['examples'] = list(EXAMPLES[name])
-    if name in SINCE:
-        v['since'] = SINCE[name]
     for d in args:
         for fl in d.get('flags', ()):
             if (name, fl) in SINCE_FLAGS:
@@ -472,6 +481,9 @@ def help_json(p, exit_codes=None, version=None, only=None, limit=None):
     verbs = [_verb(n, sp, summaries.get(n)) for n, sp in public_verbs(p).items()]
     verbs += [{'name': n, 'summary': s, 'args': [], 'own_parser': True, 'examples': list(EXAMPLES.get(n, []))}
               for n, s in EXTRA_VERBS.items()]
+    for verb in verbs:
+        if verb['name'] in SINCE:
+            verb['since'] = SINCE[verb['name']]
     if only:
         only = ALIASES.get(only, only)
         verbs = [v for v in verbs if v['name'] == only]

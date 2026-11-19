@@ -344,6 +344,12 @@ static long daemon_spawn(int idx) {
       if(usb&&!*usb)usb=NULL;
       if(usb&&strcmp(usb,"/bin/FrostlineStatusBar.dylib")){goto env_fail;}
       if(usb&&denv_set(&e,"LINUX_UI_OBSERVER_STATUS_BAR","1")){goto env_fail;}
+      /* lab 2 t151: app group containers (app_groups.m, $HOME/Library/Group Containers/<id>) in the same job, which runs no observer
+       * (FrostlineAppGroups.dylib, run.py LINUX_DISPLAY_UITARGET_APP_GROUPS): without it Wikipedia and NetNewsWire died at launch
+       * under XCUITest (nil group container URL) */
+      const char *uag=(!sp->ext&&strncmp(tag,"vs_",3)&&wkjob&&!strncmp(wkjob,"UIKitApplication:",17))?denv_get(&e,"LINUX_DISPLAY_UITARGET_APP_GROUPS"):NULL;
+      if(uag&&!*uag)uag=NULL;
+      if(uag&&strcmp(uag,"/bin/FrostlineAppGroups.dylib")){goto env_fail;}
       /* lab 2 C180: the Indium Metal layer (lab 3 0249) in a top-level UIKitApplication job (a UI test's app under test) when the
        * launch has it for that job (LINUX_DISPLAY_UITARGET_INDIUM_METAL, run.py --uitarget-indium-metal; launch.py applies the layer
        * rule to the target's own images). The app child's FROSTLINE_CHILD_ENV_DYLD_INSERT_LIBRARIES reaches the XCTest runner only,
@@ -366,7 +372,16 @@ static long daemon_spawn(int idx) {
       if(top_ui&&denv_set(&e,"OS_ACTIVITY_MODE","disable")){goto env_fail;}
       const char *vtree=(!strncmp(tag,"vs_",3)||top_ui)?denv_get(&e,"LINUX_DISPLAY_VIEW_SERVICE_TREE"):NULL;
       if(vtree && strcmp(vtree,"/bin/FrostlineHostedTree.dylib")){goto env_fail;}
-      if(!strncmp(tag,"vs_",3)&&!top_ui&&denv_set(&e,"FROSTLINE_GLASS_VS_TOKEN",cv_glass_vs_token())){goto env_fail;}   /* lab 2 t65 */
+      /* lab 2 t122: and a UI test's app under test (top_ui), unless LINUX_DISPLAY_UITEST_GLASS=0 (run.py FROSTLINE_UITEST_GLASS=0). That app
+       * is the app: its glass hints are what the app child's observer writes in a normal launch. Without them DisplayHost drew no glass
+       * for it: no keyboard backdrop or key caps, no glass buttons (MEASURED lab 4 t93 preview 41d68afd + lab 2 t121a, Ice Cubes: the
+       * target pid never installed the hinter, its keyboard was see-through). */
+      { const char *ug=denv_get(&e,"LINUX_DISPLAY_UITEST_GLASS"); int tg=top_ui&&!(ug&&!strcmp(ug,"0"));
+        if(((!strncmp(tag,"vs_",3)&&!top_ui)||tg)&&denv_set(&e,"FROSTLINE_GLASS_VS_TOKEN",cv_glass_vs_token())){goto env_fail;}   /* lab 2 t65 */
+        /* lab 2 t128: the token alone does not say "app under test": view services launched as UIKitApplication jobs (SafariViewService's
+         * Save Password sheet) hold it too, and with t122's hinter change they started running the hinter, which left that sheet
+         * undrawn while it still took the next tap (Streamyfin 8/29 vs 8/8). glass_hint.m runs in a UIKitApplication job only with this. */
+        if(tg&&denv_set(&e,"FROSTLINE_GLASS_UITEST_TARGET","1")){goto env_fail;} }
       /* lab 2 C105: launchd's UserName. A job listed in LINUX_DISPLAY_JOB_USERS=<tag>=<uid>,... (run.py: plist UserName other
        * than root) sees that uid/gid from getuid/geteuid/getgid/getegid (FrostlineJobIdentity.dylib, FROSTLINE_JOB_UID). */
       const char *jid=NULL; { const char *ju=denv_get(&e,"LINUX_DISPLAY_JOB_USERS"); size_t tl=strlen(tag); char uidv[16]={0};
@@ -391,9 +406,9 @@ static long daemon_spawn(int idx) {
       const char *nst=!strcmp(tag,"configd_sim")?denv_get(&e,"LINUX_DISPLAY_CONFIGD_INSERT"):NULL;
       if(nst&&!*nst)nst=NULL;
       if(nst&&strcmp(nst,"/bin/FrostlineNetState.dylib")){goto env_fail;}
-      if(uind||add_insert||diag||extreg||xsrole||tlsg||ukm||vwk||axc||vtree||jid||tdiag||usb||nst){ char ins[1024]; const char *parts[14]={uind,add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk,axc,vtree,jid,tdiag,usb,nst};
+      if(uind||add_insert||diag||extreg||xsrole||tlsg||ukm||vwk||axc||vtree||jid||tdiag||usb||uag||nst){ char ins[1024]; const char *parts[15]={uind,add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk,axc,vtree,jid,tdiag,usb,uag,nst};
         size_t used=0; ins[0]=0;
-        for(int k=0;k<14;k++){ if(!parts[k])continue;
+        for(int k=0;k<15;k++){ if(!parts[k])continue;
           int w=snprintf(ins+used,sizeof(ins)-used,"%s%s",used?":":"",parts[k]);
           if(w<0||(size_t)w>=sizeof(ins)-used){goto env_fail;} used+=(size_t)w; }
         if(denv_set(&e,"DYLD_INSERT_LIBRARIES",ins)){goto env_fail;} }

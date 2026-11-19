@@ -56,6 +56,10 @@ class Up(unittest.TestCase):
         self.assertEqual(argv('up', app='settings', scale=3), ['up', 'settings', '--scale=3'])
         self.assertEqual(argv('up', app='settings'), ['up', 'settings'])
 
+    def test_ui_tree_hit(self):
+        self.assertEqual(argv('ui_tree', hit=True), ['ui-tree', '--compact', '--hit'])
+        self.assertEqual(argv('ui_tree'), ['ui-tree', '--compact'])
+
     def test_time_scale(self):
         self.assertEqual(argv('up', app='settings', time_scale=10), ['up', 'settings', '--time-scale=10'])
         self.assertEqual(argv('up', app='settings', time_scale=1), ['up', 'settings'])

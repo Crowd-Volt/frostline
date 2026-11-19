@@ -1,0 +1,80 @@
+From 8eced92e7368202f7a42e74a413d2c50d7cd388a Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Mon, 16 Nov 2026 10:02:43 +0000
+Subject: [PATCH] fix(libkqueue): a Darling process whose kqchan socket is at
+ EOF (darlingserver gone) exits instead of spinning (D224)
+
+---
+ src/external/libkqueue/src/linux/machport.c | 15 +++++++++++++++
+ src/external/libkqueue/src/linux/proc.c     | 15 +++++++++++++++
+ 2 files changed, 30 insertions(+)
+
+diff --git a/src/external/libkqueue/src/linux/machport.c b/src/external/libkqueue/src/linux/machport.c
+index a565b39..ba495c6 100644
+--- a/src/external/libkqueue/src/linux/machport.c
++++ b/src/external/libkqueue/src/linux/machport.c
+@@ -111,6 +111,18 @@ static void trace_received_header(const struct kevent64_s *event) {
+     fprintf(stderr,"\n");
+ }
+ 
++
++/* Darling D224 (lab 3 v120; canon 4.37 relaunch orphans): EOF on a kqchan socket means darlingserver is gone, so this
++ * process belongs to an ended generation. Nothing a Darling process does works without its server, and the socket stays
++ * readable at EOF: epoll reports EPOLLIN|EPOLLHUP forever and every kqueue/workloop thread looped ~10,000 times a second
++ * (MEASURED canon main lab: cfprefsd, containermanagerd, trustd at ~100% CPU each, reparented to systemd). Exit instead. */
++static void darling_kqchan_server_gone(const char* where)
++{
++	static const char msg[] = "darling: kqchan EOF (darlingserver gone); exiting\n";
++	(void)where;
++	write(2, msg, sizeof(msg) - 1);
++	_exit(70);
++}
+ int
+ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ {
+@@ -130,6 +142,9 @@ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ 	// recv(12 bytes) in every RunningBoard-stub hang that had one; lab 4 TRIAGE #26). An empty channel is a spurious
+ 	// wakeup: drop the event; the server notifies again while the port has messages.
+ 	do { rv = recv(src->kdata.kn_dupfd, &notification, sizeof(notification), MSG_DONTWAIT); } while (rv < 0 && errno == EINTR);
++	if (rv == 0) {
++		darling_kqchan_server_gone("evfilt_machport_copyout");   /* D224 */
++	}
+ 	if (rv < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+ 		dst->filter = EVFILT_DROP;
+ 		return 0;
+diff --git a/src/external/libkqueue/src/linux/proc.c b/src/external/libkqueue/src/linux/proc.c
+index 8ffdadd..89eb7eb 100644
+--- a/src/external/libkqueue/src/linux/proc.c
++++ b/src/external/libkqueue/src/linux/proc.c
+@@ -31,6 +31,18 @@
+ 
+ #define NOTE_PASSINGFD 0x100000
+ 
++
++/* Darling D224 (lab 3 v120; canon 4.37 relaunch orphans): EOF on a kqchan socket means darlingserver is gone, so this
++ * process belongs to an ended generation. Nothing a Darling process does works without its server, and the socket stays
++ * readable at EOF: epoll reports EPOLLIN|EPOLLHUP forever and every kqueue/workloop thread looped ~10,000 times a second
++ * (MEASURED canon main lab: cfprefsd, containermanagerd, trustd at ~100% CPU each, reparented to systemd). Exit instead. */
++static void darling_kqchan_server_gone(const char* where)
++{
++	static const char msg[] = "darling: kqchan EOF (darlingserver gone); exiting\n";
++	(void)where;
++	write(2, msg, sizeof(msg) - 1);
++	_exit(70);
++}
+ int
+ evfilt_proc_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ {
+@@ -60,6 +72,9 @@ evfilt_proc_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ 
+ 	// first, read the notification
+ 	rv = recv(src->kdata.kn_dupfd, &notification, sizeof(notification), 0);
++	if (rv == 0) {
++		darling_kqchan_server_gone("evfilt_proc_copyout");   /* D224 */
++	}
+ 	if (rv < 0) {
+ 		dbg_printf("evfilt_proc_copyout() reading notification failed: %d (%s)", errno, strerror(errno));
+ 		return -1;
+-- 
+2.43.0
+

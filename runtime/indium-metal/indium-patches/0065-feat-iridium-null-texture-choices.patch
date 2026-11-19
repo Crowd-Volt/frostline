@@ -1,0 +1,319 @@
+From 7c57a08a2fb660c5e320c3b54d9353ea989b67b5 Mon Sep 17 00:00:00 2001
+From: lab3 <lab3@frostline.invalid>
+Date: Wed, 18 Nov 2026 18:36:47 +0000
+Subject: [PATCH] feat(iridium): a choice between textures and the null
+ texture, and a texture read from an argument buffer as a pointer, translate
+ (RealityKit fsRealityPbr; depth texture size queries; texture trace) (0065)
+
+---
+ private-include/iridium/dynamic-llvm.hpp |   5 +-
+ src/iridium/air.cpp                      | 248 ++++++++++++++++++++++-
+ 2 files changed, 250 insertions(+), 3 deletions(-)
+
+diff --git a/private-include/iridium/dynamic-llvm.hpp b/private-include/iridium/dynamic-llvm.hpp
+index 817d4eb..5e6bbfc 100644
+--- a/private-include/iridium/dynamic-llvm.hpp
++++ b/private-include/iridium/dynamic-llvm.hpp
+@@ -208,7 +208,10 @@ namespace Iridium {
+ 			_macro(LLVMABISizeOfType) \
+ 			_macro(LLVMInt32TypeInContext) \
+ 			_macro(LLVMGetTypeContext) \
+-			_macro(LLVMInt8TypeInContext)
++			_macro(LLVMInt8TypeInContext) \
++			_macro(LLVMBuildExtractValue) \
++			_macro(LLVMGetUndef) \
++			_macro(LLVMBuildIntToPtr)
+ 
+ 		#define IRIDIUM_DYNAMICLLVM_FUNCTION_DECL(_name) \
+ 			extern DynamicFunction<decltype(_name)> _name;
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 82ed105..7503835 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -1,6 +1,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <optional>
++#include <map>
+ #include <set>
+ #include <unordered_map>
+ #include <iridium/air.hpp>
+@@ -259,6 +260,241 @@ static unsigned lowerLocalZeroMemsets(LLVMModuleRef module, LLVMValueRef functio
+ 	return lowered;
+ }
+ 
++// lab 3 v144 (Iridium 0065): a texture read from an argument buffer as a pointer (RealityKit's fsRealityPbr: a texturecube<half> in
++// re::VirtualEnvironmentProbeLighting::TextureArgumentBuffer, `load ptr addrspace(1), ptr addrspace(2) %slot`) is the same 64-bit
++// handle Iridium 0063 reads as `load i64` + `inttoptr`. Such a load whose every user is an AIR texture call on it (as the
++// first operand) becomes that form, so the bindless texture array takes it. Kill switch FROSTLINE_IRIDIUM_TEXTURE_PHI=0.
++static unsigned lowerTexturePointerLoads(LLVMValueRef function) {
++	static const bool on = [] { const char* v = getenv("FROSTLINE_IRIDIUM_TEXTURE_PHI"); return !(v && !strcmp(v, "0")); }();
++	if (!on || !function) return 0;
++	std::vector<LLVMValueRef> loads;
++	for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(function); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb))
++		for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
++			if (DynamicLLVM::LLVMGetInstructionOpcode(inst) != LLVMLoad) continue;
++			auto t = DynamicLLVM::LLVMTypeOf(inst);
++			if (DynamicLLVM::LLVMGetTypeKind(t) != LLVMPointerTypeKind || DynamicLLVM::LLVMGetPointerAddressSpace(t) != 1) continue;
++			bool ok = DynamicLLVM::LLVMGetFirstUse(inst) != nullptr;
++			for (auto use = DynamicLLVM::LLVMGetFirstUse(inst); use && ok; use = DynamicLLVM::LLVMGetNextUse(use)) {
++				auto user = DynamicLLVM::LLVMGetUser(use);
++				if (!DynamicLLVM::LLVMIsACallInst(user) || DynamicLLVM::LLVMGetOperand(user, 0) != inst) { ok = false; break; }
++				size_t len = 0;
++				const char* name = DynamicLLVM::LLVMGetValueName2(DynamicLLVM::LLVMGetCalledValue(user), &len);
++				std::string_view n = name ? std::string_view(name, len) : std::string_view();
++				bool texture = n.rfind("air.sample_texture_", 0) == 0 || n.rfind("air.read_texture_", 0) == 0 ||
++					(n.rfind("air.get_", 0) == 0 && n.find("_texture_") != std::string_view::npos);
++				if (!texture) { ok = false; break; }
++				unsigned count = DynamicLLVM::LLVMGetNumOperands(user) - 1;
++				for (unsigned i = 1; i < count; ++i) if (DynamicLLVM::LLVMGetOperand(user, i) == inst) ok = false;
++			}
++			if (ok) loads.push_back(inst);
++		}
++	if (loads.empty()) return 0;
++	auto context = DynamicLLVM::LLVMGetTypeContext(DynamicLLVM::LLVMTypeOf(function));
++	auto i64 = DynamicLLVM::LLVMInt64TypeInContext(context);
++	auto builder = DynamicLLVM::LLVMCreateBuilderInContext(context);
++	for (auto load: loads) {
++		DynamicLLVM::LLVMPositionBuilderBefore(builder, load);
++		auto handle = DynamicLLVM::LLVMBuildLoad2(builder, i64, DynamicLLVM::LLVMGetOperand(load, 0), "");
++		DynamicLLVM::LLVMSetAlignment(handle, 8);
++		auto texture = DynamicLLVM::LLVMBuildIntToPtr(builder, handle, DynamicLLVM::LLVMTypeOf(load), "");
++		DynamicLLVM::LLVMReplaceAllUsesWith(load, texture);
++		DynamicLLVM::LLVMInstructionEraseFromParent(load);
++	}
++	DynamicLLVM::LLVMDisposeBuilder(builder);
++	if (getenv("FROSTLINE_IRIDIUM_SELECT_TRACE")) fprintf(stderr, "Iridium: %zu texture pointer loads read as handles\n", loads.size());
++	return (unsigned)loads.size();
++}
++
++// lab 3 v144 (Iridium 0065): a phi or select between textures and air.get_null_texture_<dim>() (RealityKit's fsRealityPbr:
++//   %t = phi ptr addrspace(1) [ air.get_null_texture_2d(), %debug ], [ %46 (a texture argument), %material ]
++// used by nine air.sample_texture_2d calls; VRMKit's materials stop at "pointer phi over a pointer that is not a buffer address").
++// SPIR-V has no pointer phi over image variables. The choice becomes an i32 phi/select of the same shape (0 = the null texture,
++// k = the k-th distinct texture argument); each texture call on the chosen value is made on every texture argument and the
++// results selected by that index, with zero for the null texture (what Metal's texture calls give for one). air.is_null_texture
++// becomes index == 0. Only groups whose leaves are texture arguments and null textures, with at least one null texture, and whose
++// other users are air.* calls taking the value as their first operand only, are rewritten; anything else is left (refused by
++// name as before). Kill switch FROSTLINE_IRIDIUM_TEXTURE_PHI=0.
++static unsigned lowerNullTextureChoices(LLVMValueRef function) {
++	static const bool on = [] { const char* v = getenv("FROSTLINE_IRIDIUM_TEXTURE_PHI"); return !(v && !strcmp(v, "0")); }();
++	if (!on || !function) return 0;
++	auto calleeName = [](LLVMValueRef call) -> std::string_view {
++		if (!DynamicLLVM::LLVMIsACallInst(call)) return {};
++		size_t len = 0;
++		const char* name = DynamicLLVM::LLVMGetValueName2(DynamicLLVM::LLVMGetCalledValue(call), &len);
++		return name ? std::string_view(name, len) : std::string_view();
++	};
++	auto isNullTexture = [&](LLVMValueRef v) { return calleeName(v).rfind("air.get_null_texture_", 0) == 0; };
++	auto isTexturePointer = [](LLVMValueRef v) {
++		auto t = DynamicLLVM::LLVMTypeOf(v);
++		return DynamicLLVM::LLVMGetTypeKind(t) == LLVMPointerTypeKind && DynamicLLVM::LLVMGetPointerAddressSpace(t) == 1;
++	};
++	auto choiceInputs = [](LLVMValueRef inst) {
++		std::vector<LLVMValueRef> in;
++		if (DynamicLLVM::LLVMGetInstructionOpcode(inst) == LLVMPHI) {
++			for (unsigned k = 0; k < DynamicLLVM::LLVMCountIncoming(inst); ++k) in.push_back(DynamicLLVM::LLVMGetIncomingValue(inst, k));
++		} else {
++			in.push_back(DynamicLLVM::LLVMGetOperand(inst, 1)); in.push_back(DynamicLLVM::LLVMGetOperand(inst, 2));
++		}
++		return in;
++	};
++	// candidates: pointer phis/selects in address space 1 whose inputs are arguments, null textures or other candidates
++	std::set<LLVMValueRef> cands;
++	for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(function); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb))
++		for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
++			auto op = DynamicLLVM::LLVMGetInstructionOpcode(inst);
++			if ((op == LLVMPHI || op == LLVMSelect) && isTexturePointer(inst)) cands.insert(inst);
++		}
++	for (bool changed = true; changed; ) {
++		changed = false;
++		for (auto it = cands.begin(); it != cands.end(); ) {
++			bool ok = true;
++			for (auto v: choiceInputs(*it))
++				if (!(isNullTexture(v) || DynamicLLVM::LLVMGetValueKind(v) == LLVMArgumentValueKind || cands.count(v))) ok = false;
++			if (!ok) { it = cands.erase(it); changed = true; } else ++it;
++		}
++	}
++	if (cands.empty()) return 0;
++	// group the candidates (connected through each other), check leaves and users per group
++	std::map<LLVMValueRef, int> group; int groups = 0;
++	for (auto c: cands) {
++		if (group.count(c)) continue;
++		std::vector<LLVMValueRef> stack { c }; group[c] = groups;
++		while (!stack.empty()) {
++			auto x = stack.back(); stack.pop_back();
++			std::vector<LLVMValueRef> next = choiceInputs(x);
++			for (auto use = DynamicLLVM::LLVMGetFirstUse(x); use; use = DynamicLLVM::LLVMGetNextUse(use)) next.push_back(DynamicLLVM::LLVMGetUser(use));
++			for (auto n: next) if (cands.count(n) && !group.count(n)) { group[n] = groups; stack.push_back(n); }
++		}
++		++groups;
++	}
++	unsigned rewritten = 0;
++	auto context = DynamicLLVM::LLVMGetTypeContext(DynamicLLVM::LLVMTypeOf(function));
++	auto i32 = DynamicLLVM::LLVMInt32TypeInContext(context);
++	for (int g = 0; g < groups; ++g) {
++		std::vector<LLVMValueRef> members, leaves, calls; bool hasNull = false, ok = true;
++		for (auto& [v, k]: group) if (k == g) members.push_back(v);
++		for (auto m: members) {
++			for (auto v: choiceInputs(m)) {
++				if (isNullTexture(v)) hasNull = true;
++				else if (DynamicLLVM::LLVMGetValueKind(v) == LLVMArgumentValueKind && std::find(leaves.begin(), leaves.end(), v) == leaves.end()) leaves.push_back(v);
++			}
++			for (auto use = DynamicLLVM::LLVMGetFirstUse(m); use; use = DynamicLLVM::LLVMGetNextUse(use)) {
++				auto user = DynamicLLVM::LLVMGetUser(use);
++				if (cands.count(user)) {
++					if (DynamicLLVM::LLVMGetInstructionOpcode(user) == LLVMSelect && DynamicLLVM::LLVMGetOperand(user, 0) == m) ok = false;
++					continue;
++				}
++				auto name = calleeName(user);
++				if (name.rfind("air.", 0) != 0 || name.rfind("air.write_texture_", 0) == 0) { ok = false; break; }
++				unsigned n = DynamicLLVM::LLVMGetNumOperands(user) - 1;
++				for (unsigned i = 1; i < n; ++i) if (DynamicLLVM::LLVMGetOperand(user, i) == m) ok = false;
++				if (DynamicLLVM::LLVMGetOperand(user, 0) != m) ok = false;
++				// a struct result is taken apart by extractvalue only
++				if (DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMTypeOf(user)) == LLVMStructTypeKind)
++					for (auto u2 = DynamicLLVM::LLVMGetFirstUse(user); u2; u2 = DynamicLLVM::LLVMGetNextUse(u2)) {
++						auto e = DynamicLLVM::LLVMGetUser(u2);
++						if (!DynamicLLVM::LLVMIsAInstruction(e) || DynamicLLVM::LLVMGetInstructionOpcode(e) != LLVMExtractValue || DynamicLLVM::LLVMGetNumIndices(e) != 1) ok = false;
++					}
++				if (std::find(calls.begin(), calls.end(), user) == calls.end()) calls.push_back(user);
++			}
++			if (!ok) break;
++		}
++		if (!ok || !hasNull || leaves.empty()) continue;
++		// the index of each member: same shape, 0 for a null texture, k for leaves[k - 1]
++		auto builder = DynamicLLVM::LLVMCreateBuilderInContext(context);
++		std::map<LLVMValueRef, LLVMValueRef> index;
++		auto leafIndex = [&](LLVMValueRef v) -> LLVMValueRef {
++			if (isNullTexture(v)) return DynamicLLVM::LLVMConstInt(i32, 0, false);
++			auto it = std::find(leaves.begin(), leaves.end(), v);
++			if (it != leaves.end()) return DynamicLLVM::LLVMConstInt(i32, (unsigned long long)(it - leaves.begin() + 1), false);
++			return index.at(v);
++		};
++		for (auto m: members) if (DynamicLLVM::LLVMGetInstructionOpcode(m) == LLVMPHI) {
++			DynamicLLVM::LLVMPositionBuilderBefore(builder, m);
++			index[m] = DynamicLLVM::LLVMBuildPhi(builder, i32, "");
++		}
++		// selects in dominance order: a select's operands are defined before it, so build each once its inputs have indices
++		for (bool progress = true; progress; ) {
++			progress = false;
++			for (auto m: members) {
++				if (index.count(m)) continue;
++				auto in = choiceInputs(m); bool ready = true;
++				for (auto v: in) if (cands.count(v) && !index.count(v)) ready = false;
++				if (!ready) continue;
++				DynamicLLVM::LLVMPositionBuilderBefore(builder, m);
++				index[m] = DynamicLLVM::LLVMBuildSelect(builder, DynamicLLVM::LLVMGetOperand(m, 0), leafIndex(in[0]), leafIndex(in[1]), "");
++				progress = true;
++			}
++		}
++		for (auto m: members) if (DynamicLLVM::LLVMGetInstructionOpcode(m) == LLVMPHI)
++			for (unsigned k = 0; k < DynamicLLVM::LLVMCountIncoming(m); ++k) {
++				LLVMValueRef v = leafIndex(DynamicLLVM::LLVMGetIncomingValue(m, k));
++				LLVMBasicBlockRef b = DynamicLLVM::LLVMGetIncomingBlock(m, k);
++				DynamicLLVM::LLVMAddIncoming(index[m], &v, &b, 1);
++			}
++		// each call: made on every leaf, the results chosen by the index (zero for the null texture)
++		for (auto call: calls) {
++			auto chosenBy = index.at(DynamicLLVM::LLVMGetOperand(call, 0));
++			DynamicLLVM::LLVMPositionBuilderBefore(builder, call);
++			auto name = calleeName(call);
++			if (name.rfind("air.is_null_texture", 0) == 0) {
++				auto isNull = DynamicLLVM::LLVMBuildICmp(builder, LLVMIntEQ, chosenBy, DynamicLLVM::LLVMConstInt(i32, 0, false), "");
++				DynamicLLVM::LLVMReplaceAllUsesWith(call, isNull);
++				DynamicLLVM::LLVMInstructionEraseFromParent(call);
++				continue;
++			}
++			unsigned n = DynamicLLVM::LLVMGetNumOperands(call) - 1;
++			auto fnType = DynamicLLVM::LLVMGetCalledFunctionType(call);
++			auto callee = DynamicLLVM::LLVMGetCalledValue(call);
++			std::vector<LLVMValueRef> made;
++			for (auto leaf: leaves) {
++				std::vector<LLVMValueRef> args;
++				for (unsigned i = 0; i < n; ++i) args.push_back(i == 0 ? leaf : DynamicLLVM::LLVMGetOperand(call, i));
++				made.push_back(DynamicLLVM::LLVMBuildCall2(builder, fnType, callee, args.data(), (unsigned)args.size(), ""));
++			}
++			auto choose = [&](std::vector<LLVMValueRef> values, LLVMTypeRef type, LLVMValueRef before) {
++				DynamicLLVM::LLVMPositionBuilderBefore(builder, before);
++				LLVMValueRef r = DynamicLLVM::LLVMConstNull(type);
++				for (size_t k = 0; k < values.size(); ++k) {
++					auto is = DynamicLLVM::LLVMBuildICmp(builder, LLVMIntEQ, chosenBy, DynamicLLVM::LLVMConstInt(i32, (unsigned long long)(k + 1), false), "");
++					r = DynamicLLVM::LLVMBuildSelect(builder, is, values[k], r, "");
++				}
++				return r;
++			};
++			if (DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMTypeOf(call)) == LLVMStructTypeKind) {
++				std::vector<LLVMValueRef> extracts;
++				for (auto use = DynamicLLVM::LLVMGetFirstUse(call); use; use = DynamicLLVM::LLVMGetNextUse(use)) extracts.push_back(DynamicLLVM::LLVMGetUser(use));
++				for (auto e: extracts) {
++					unsigned idx = DynamicLLVM::LLVMGetIndices(e)[0];
++					DynamicLLVM::LLVMPositionBuilderBefore(builder, e);
++					std::vector<LLVMValueRef> parts;
++					for (auto c: made) parts.push_back(DynamicLLVM::LLVMBuildExtractValue(builder, c, idx, ""));
++					auto r = choose(parts, DynamicLLVM::LLVMTypeOf(e), e);
++					DynamicLLVM::LLVMReplaceAllUsesWith(e, r);
++					DynamicLLVM::LLVMInstructionEraseFromParent(e);
++				}
++			} else if (DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMTypeOf(call)) != LLVMVoidTypeKind) {
++				auto r = choose(made, DynamicLLVM::LLVMTypeOf(call), call);
++				DynamicLLVM::LLVMReplaceAllUsesWith(call, r);
++			}
++			DynamicLLVM::LLVMInstructionEraseFromParent(call);
++		}
++		// the members and the null textures are now unused
++		for (auto m: members) DynamicLLVM::LLVMReplaceAllUsesWith(m, DynamicLLVM::LLVMGetUndef(DynamicLLVM::LLVMTypeOf(m)));
++		for (auto m: members) {
++			for (auto v: choiceInputs(m)) (void)v;
++		}
++		std::vector<LLVMValueRef> nulls;
++		for (auto m: members) for (auto v: choiceInputs(m)) if (isNullTexture(v) && std::find(nulls.begin(), nulls.end(), v) == nulls.end()) nulls.push_back(v);
++		for (auto m: members) DynamicLLVM::LLVMInstructionEraseFromParent(m);
++		for (auto v: nulls) if (!DynamicLLVM::LLVMGetFirstUse(v)) DynamicLLVM::LLVMInstructionEraseFromParent(v);
++		DynamicLLVM::LLVMDisposeBuilder(builder);
++		rewritten += (unsigned)members.size();
++	}
++	if (rewritten && getenv("FROSTLINE_IRIDIUM_SELECT_TRACE")) fprintf(stderr, "Iridium: %u null-texture choices lowered\n", rewritten);
++	return rewritten;
++}
++
+ // lab 3 v82 (Iridium 0049): llvm.memcpy of a constant length into a local object (an alloca, directly or through a constant i8
+ // GEP) from any pointer: one typed load from the source at each copied scalar leaf's byte offset, stored into that leaf
+ // (MEASURED: Bevy's PBR fragment copies 24 bytes of its View constant buffer into a local { float, float, float, [12 x i8] }).
+@@ -851,6 +1087,8 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	foldHandleIntegerRoundTrips(moduleRef, _function);   // lab 3 v82 (Iridium 0048)
+ 	lowerLocalZeroMemsets(moduleRef, _function);   // lab 3 v82 (Iridium 0049)
+ 	lowerLocalMemcpys(moduleRef, _function);   // lab 3 v82 (Iridium 0049)
++	lowerNullTextureChoices(_function);   // lab 3 v144 (Iridium 0065)
++	lowerTexturePointerLoads(_function);   // lab 3 v144 (Iridium 0065)
+ 	// lab 3 v79 (indium 0036): a select between two constant or device pointers whose every user is a load becomes a select of
+ 	// the two loads; SPIR-V cannot select between pointers of different storage classes. Both loads run, so only selects whose
+ 	// sides are globals or pointers the function never compares (with null or otherwise) are rewritten; RealityKit's
+@@ -2902,9 +3140,12 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	// lab 3 v118 (Iridium 0052): and of a cube texture (SceneKit air.get_width_texture_cube(texture, i32 lod), Fox 2)
+ 	// lab 3 v131 (Iridium 0059): and of a 3D texture, with its depth (DemoApp's venue-pack look reads a 3D light volume's size)
+ 	bool width = name == "air.get_width_texture_2d" || name == "air.get_width_texture_2d_array" || name == "air.get_width_texture_cube" ||
+-		name == "air.get_width_texture_3d";
++		name == "air.get_width_texture_3d" ||
++		// lab 3 v144 (Iridium 0065): and of a depth texture (RealityKit fsRealityPbr: air.get_width_depth_2d(texture, i32 lod))
++		name == "air.get_width_depth_2d" || name == "air.get_width_depth_2d_array" || name == "air.get_width_depth_cube";
+ 	bool height = name == "air.get_height_texture_2d" || name == "air.get_height_texture_2d_array" || name == "air.get_height_texture_cube" ||
+-		name == "air.get_height_texture_3d";
++		name == "air.get_height_texture_3d" ||
++		name == "air.get_height_depth_2d" || name == "air.get_height_depth_2d_array" || name == "air.get_height_depth_cube";
+ 	bool depthSize = name == "air.get_depth_texture_3d";
+ 	// lab 3 v79: air.get_num_mip_levels_texture_<dim>(texture): OpImageQueryLevels (RealityKit's fsRealityPbr)
+ 	bool levels = name.rfind("air.get_num_mip_levels_texture_", 0) == 0;
+@@ -2928,6 +3169,9 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		return llvmValueToResultID(builder, DynamicLLVM::LLVMGetOperand(inst, i));
+ 	};
+ 
++	if (getenv("FROSTLINE_IRIDIUM_TEXTURE_TRACE")) {   // lab 3 v144 diagnostic: each texture call as it is translated
++		if (auto printed = DynamicLLVM::LLVMPrintValueToString(inst)) { fprintf(stderr, "Iridium: texture call %.300s\n", printed); DynamicLLVM::LLVMDisposeMessage(printed); }
++	}
+ 	auto texturePointer = operand(0);
+ 	auto pointerType = builder.reverseLookupType(builder.lookupResultType(texturePointer));
+ 	if (!pointerType || pointerType->backingType != Type::BackingType::Pointer) {
+-- 
+2.43.0
+

@@ -346,7 +346,9 @@ TOOLS = [
       if cli_has('appearance') else []),
     ('ui_tree', 'The app\'s view tree: labelled/texted/identified views with frames and tap centres.',
      obj({'all': {'type': 'boolean', 'description': 'every view, not only labelled ones'},
-          'compact': {'type': 'boolean', 'description': 'short rows (default true)'}})),
+          'compact': {'type': 'boolean', 'description': 'short rows (default true)'},
+          'hit': {'type': 'boolean', 'description': 'also test every visible node for hittable (XCUITest isHittable): a covered node '
+                  'gets hit=false and hit_by, the node that receives a touch at its centre (costs ~30 ms per read)'}})),
     ('find', 'Like tap_label without the tap: is a visible element with this label/text on screen, and where.',
      obj({'label': {'type': 'string'}, 'contains': {'type': 'boolean'}, 'wait': tdur('seconds to keep looking')}, ('label',))),
     ('wait_stable', 'Wait until the screen settles or motion is confined to a region or repeats. Reports still_region, '
@@ -1169,6 +1171,7 @@ def _argv_for(name, a):
         args = ['ui-tree']
         flag(args, 'all', bool(a.get('all')))
         flag(args, 'compact', a.get('compact', True) is not False)
+        flag(args, 'hit', bool(a.get('hit')))   # lab 2 t143: the CLI's --hit (lab 5's crawler, the census)
         return args
     if name == 'wait_stable':
         args = ['wait-stable', a.get('ms', 1000)]

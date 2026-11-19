@@ -338,10 +338,11 @@ def diff_pct(a, b, region=None, rgb=False):
 
 
 # ---- tree -----------------------------------------------------------------------------------------------------
-def tree(dev, adir=None, tag=None, timeout=60, raw=False, all_nodes=False):
+def tree(dev, adir=None, tag=None, timeout=60, raw=False, all_nodes=False, hit=False):
     # lab 4 L4-0145: a diagnostic {"ui_tree": TAG, "raw": true[, "all": true]} keeps the observer's own node records (class,
     # frame, traits, ax) instead of the compact form, and "all" also the unnamed and hidden nodes
-    r = fl(dev, ['ui-tree'] + ([] if raw or all_nodes else ['--compact']) + (['--all'] if all_nodes else []), timeout)
+    r = fl(dev, ['ui-tree'] + ([] if raw or all_nodes else ['--compact']) + (['--all'] if all_nodes else []) +
+           (['--hit'] if hit else []), timeout)   # lab 2 t115: --hit for pick_label's hit preference
     if r.get('ok') and adir and tag:
         (adir / ('%s.tree.json' % tag)).write_text(json.dumps(r.get('nodes'), indent=1))
     return r
@@ -389,6 +390,7 @@ def pick_label(nodes, want, contains=False):
         hits = [n for n in nodes if n.get('c') and w in fold_label(n.get('label') or '')]
     if not hits:
         return None
+    hits = [n for n in hits if n.get('hit') is not False] or hits   # lab 2 t115: as tap-label, a covered match last
     buttons = [n for n in hits if n.get('button')]
     return (buttons or hits)[-1]
 
@@ -1025,7 +1027,7 @@ def _run_step(dev, st, adir, remaining):
         end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
         drawn = None
         while True:
-            t = tree(dev, None, None, min(60, remaining))
+            t = tree(dev, None, None, min(60, remaining), hit=True)
             n = pick_label(t.get('nodes') or [], v, contains=False)   # L4-0148: as tap-label picks (was the first match)
             # canon4.27 r1: the drawn check is polled with the node, up to "wait" (it was judged once, on the first frame that had
             # the node). MEASURED main lab, Ice Cubes step 19: the composer's Send is in the tree right after typing while the

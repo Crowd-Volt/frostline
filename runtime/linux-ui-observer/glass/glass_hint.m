@@ -1369,7 +1369,12 @@ __attribute__((constructor)) static void frostline_glass_hint_install(void) {
 #ifdef FROSTLINE_GLASS_HINT_HOSTED
     /* lab 2 C174: built into FrostlineHostedTree.dylib for view-service jobs. The same library is inserted into a UI test's
      * top-level app under test (launchd UIKitApplication:<id>), which is not a view service: unchanged there. */
-    { const char *role = getenv("XPC_SERVICE_NAME"); if (role && !strncmp(role, "UIKitApplication:", 17)) return; }
+    /* lab 2 t122: unless DisplayHost's launcher gave it the glass token (launcher.c: a UI test's app under test gets it, so its glass
+     * draws as the app child's does in a normal launch) */
+    /* lab 2 t128: the app under test only (FROSTLINE_GLASS_UITEST_TARGET, launcher.c), not every UIKitApplication job holding the
+     * service token: SafariViewService is one, and the hinter in it hid the Save Password sheet (Streamyfin) */
+    { const char *role = getenv("XPC_SERVICE_NAME"); int tgt = getenv("FROSTLINE_GLASS_UITEST_TARGET") != NULL; unsetenv("FROSTLINE_GLASS_UITEST_TARGET");
+      if (role && !strncmp(role, "UIKitApplication:", 17) && !tgt) return; }
 #endif
     gh_catcolor_install();
     gh_tab_guard_install();

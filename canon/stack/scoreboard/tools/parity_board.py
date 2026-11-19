@@ -73,7 +73,8 @@ def _sums(app_dir):
     for line in (Path(app_dir) / 'SHA256SUMS').read_text().splitlines():
         m = re.match(r'([0-9a-f]{64})\s+\*?(.+)$', line.strip())
         if m:
-            out[m.group(2).lstrip('./')] = m.group(1)
+            name = m.group(2)
+            out[name[2:] if name.startswith('./') else name] = m.group(1)   # lab 4 t102: lstrip('./') ate the dot of './.t0'
     return out
 
 
@@ -996,21 +997,20 @@ def majority(run_dirs, out, kit, store=None, capture_set=None):
 GATE_DOC = 'canon/valtools/lab4-parity/board-v2/GATE.md'
 
 
-def _known_elements(known_path):
-    """parity-known.json rows that cover element false passes: row["element_false_pass"] = [{app, step, element}] (regexes)"""
+def _known_rows(known_path):
     p = Path(known_path) if known_path else Path(__file__).resolve().parents[1] / 'parity-known.json'
-    rows = json.loads(p.read_text()).get('rows', []) if p.exists() else []
-    return [(r['id'], m) for r in rows for m in r.get('element_false_pass') or []]
+    return json.loads(p.read_text()).get('rows', []) if p.exists() else []
 
 
 def gate(majority_path, baseline_path, known=None, kit_hash=None):
     """lab 4 t92: the release gate root accepted on 11-17 (board v2, majority of N runs on the pinned capture set):
-    0 step false passes; 0 element false passes outside parity-known.json; no app with fewer agreeing steps than the last
+    0 step or element false passes outside parity-known.json; no app with fewer agreeing steps than the last
     sealed kit (baseline); at most baseline["max_flaky"] (3) flaky steps; the board's INDEX is the baseline's."""
     doc = json.loads(Path(majority_path).read_text())
     sm, apps = doc['summary'], doc['apps']
     base = json.loads(Path(baseline_path).read_text())
-    kel = _known_elements(known)
+    known_rows = _known_rows(known)
+    kel = [(row['id'], item) for row in known_rows for item in (row.get('element_false_pass') or [])]
     checks = []
     def chk(name, ok, detail):
         checks.append({'check': name, 'ok': bool(ok), 'detail': detail})
@@ -1025,8 +1025,17 @@ def gate(majority_path, baseline_path, known=None, kit_hash=None):
         'runs scored under parity-masks %s%s' % ('/'.join(x[:12] for x in rs), '' if len(rs) == 1 else ' (mixed: rescore every run)')
         + ('' if not base.get('rules_sha256') or rs == [base['rules_sha256']] else ', baseline under %s: rescore' % base['rules_sha256'][:12]))
     chk('runs', len(sm.get('runs') or []) >= base.get('min_runs', 3), '%d runs (need %d)' % (len(sm.get('runs') or []), base.get('min_runs', 3)))
+    known_steps = {
+        (item['app'], item['step']): {'known': row['id'], 'reason': item['reason']}
+        for row in known_rows for item in (row.get('step_false_pass') or [])
+        if idx and item['index_sha256'] == idx
+    }
     fps = [(r['app'], st['step']) for r in apps for st in r['steps'] if st['majority'] == 'false_pass']
-    chk('step_false_pass', not fps, '%d step false passes %s' % (len(fps), fps[:5]))
+    unknown_steps = [key for key in fps if key not in known_steps]
+    covered_steps = [{'app': app, 'step': step, **known_steps[(app, step)]}
+                     for app, step in fps if (app, step) in known_steps]
+    chk('step_false_pass', not unknown_steps, '%d step false passes outside parity-known %s (%d known: %s)' % (
+        len(unknown_steps), unknown_steps[:5], len(covered_steps), [item['known'] for item in covered_steps]))
     unknown, covered = [], []
     for r in apps:
         for st in r['steps']:
@@ -1050,6 +1059,7 @@ def gate(majority_path, baseline_path, known=None, kit_hash=None):
     return {'gate': 'PASS' if ok else 'FAIL', 'kit': sm.get('kit'), 'kit_hash': kit_hash, 'index_sha256': idx,
             'capture_set': sm.get('capture_set'), 'baseline': {k: base.get(k) for k in ('seal', 'index_sha256')},
             'agree': sm.get('agree'), 'compared': sm.get('compared'), 'checks': checks,
+            'step_false_pass': {'unknown': unknown_steps, 'known': covered_steps},
             'element_false_pass': {'unknown': unknown, 'known': covered}, 'doc': GATE_DOC}
 
 

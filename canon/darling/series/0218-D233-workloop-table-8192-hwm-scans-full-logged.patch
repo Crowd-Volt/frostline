@@ -1,0 +1,132 @@
+From f208077a1e3c7b1b3b2fe03be3e6133d2f31f5be Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Wed, 18 Nov 2026 07:44:33 +0000
+Subject: [PATCH 217/225] fix(libsystem_kernel): the workloop table holds 8,192
+ records, scans stop at the high-water mark, a full table is logged (D233)
+
+(cherry picked from commit ca7769f023070cee10d964bcb7e7da2a1da065da)
+---
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 41 ++++++++++++-------
+ 1 file changed, 27 insertions(+), 14 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index d3bdf70..ff08444 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -228,7 +228,11 @@ static long measured_kevent_qos(int kq,const struct kevent_qos_s *changes,int nc
+ /* Stable per-process workloop IDs: a deleted request note does not retire
+  * the dynamic workloop record. Keep a finite pool large enough for the real
+  * app workload; this is capacity, not reclamation or scheduler parity. */
+-#define WL_LIMIT 1024
++/* D233 (lab 3 v135): 1,024 filled under an app that makes a new serial queue per layout pass and blocks in each (lab 3
++ * d233probe: 300 queues/s, 200 ms each: libdispatch's _dispatch_event_loop_poke trapped on both the 4.37.x and 4.38 cores).
++ * XNU allocates workloops dynamically. 8,192 records (~1.4 MB of BSS, untouched pages cost nothing); every scan stops
++ * at the high-water mark (wl_hwm), so a normal app pays no more than before. A full table is logged (wl-table-full). */
++#define WL_LIMIT 8192
+ #define WL_FLAGS (KEVENT_FLAG_WORKLOOP|KEVENT_FLAG_IMMEDIATE|KEVENT_FLAG_ERROR_EVENTS)
+ #ifndef KEVENT_FLAG_DYNAMIC_KQ_MUST_EXIST
+ #define KEVENT_FLAG_DYNAMIC_KQ_MUST_EXIST 0x020000
+@@ -281,6 +285,19 @@ struct wl_record {
+     int native_kick_pid;             /* lab 2 C25: the process that made it (a forked child never writes to it) */
+ };
+ static struct wl_record workloops[WL_LIMIT];
++static int wl_hwm;   /* D233: 1 + the highest slot ever used; slots at or above it are unused. Grows under wl_lock. */
++static uint64_t wl_full_n;
++/* D233: take a free record for id (caller holds wl_lock); NULL and a bounded log line when the table is full. */
++static struct wl_record *wl_alloc_locked(uint64_t id) {
++    for(int i=0;i<WL_LIMIT;i++)if(!workloops[i].used) {
++        struct wl_record *w=&workloops[i];w->used=1;w->id=id;
++        if(i>=wl_hwm)__atomic_store_n(&wl_hwm,i+1,__ATOMIC_RELEASE);
++        return w;
++    }
++    if(++wl_full_n<=8 || !(wl_full_n&(wl_full_n-1)))
++        __simple_fprintf(2,"darling: wl-table-full n=%llu limit=%d id=%llx (D233)\n",(unsigned long long)wl_full_n,WL_LIMIT,(unsigned long long)id);
++    return NULL;
++}
+ static os_unfair_lock wl_lock=OS_UNFAIR_LOCK_INIT;
+ static int wl_pump_started,wl_ready;
+ static uint64_t wl_next_generation;
+@@ -306,7 +323,7 @@ static int wl_copy(void *local,void *remote,unsigned long bytes,int writing) {
+     return n==(long)bytes?0:EFAULT;
+ }
+ static struct wl_record *wl_find(uint64_t id) {
+-    for(int i=0;i<WL_LIMIT;i++)if(workloops[i].used && workloops[i].id==id)return &workloops[i];
++    for(int i=0;i<__atomic_load_n(&wl_hwm,__ATOMIC_ACQUIRE);i++)if(workloops[i].used && workloops[i].id==id)return &workloops[i];
+     return NULL;
+ }
+ static int wl_native_needed(const struct kevent_qos_s *input,int nchanges,
+@@ -360,9 +377,7 @@ static int wl_owner_update(struct wl_record *w,struct kevent_qos_s *e) {
+ }
+ static struct wl_record *wl_get(uint64_t id) {
+     struct wl_record *w=wl_find(id);
+-    if(!w)for(int i=0;i<WL_LIMIT;i++)if(!workloops[i].used) {
+-        w=&workloops[i];w->used=1;w->id=id;break;
+-    }
++    if(!w)w=wl_alloc_locked(id);
+     return w;
+ }
+ /* Sync notes are distinct from the async thread-request note. A wake is
+@@ -616,9 +631,7 @@ static int wl_change(uint64_t id,struct kevent_qos_s *e,struct wl_sync_record **
+     if(state)return state==ESTALE && (e->fflags&NOTE_WL_IGNORE_ESTALE)?0:state;
+     if(!w || !w->present) {
+         if(!(e->flags&EV_ADD))return ENOENT;
+-        if(!w)for(int i=0;i<WL_LIMIT;i++)if(!workloops[i].used) {
+-            w=&workloops[i];w->used=1;w->id=id;break;
+-        }
++        if(!w)w=wl_alloc_locked(id);
+         if(!w)return ENOSPC;
+         w->present=1;w->enabled=1;
+     }
+@@ -1016,7 +1029,7 @@ __attribute__((visibility("hidden"))) uint64_t darling_workloop_fd_close_begin(v
+ __attribute__((visibility("hidden"))) void darling_workloop_fd_closed(int fd,uint64_t before) {
+     if(!before || fd<0)return;
+     os_unfair_lock_lock(&wl_lock);
+-    for(int i=0;i<WL_LIMIT;i++) {
++    for(int i=0;i<__atomic_load_n(&wl_hwm,__ATOMIC_ACQUIRE);i++) {
+         struct wl_record *w=&workloops[i];
+         if(!w->used || !w->native_created)continue;
+         int closed=0;
+@@ -1181,7 +1194,7 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+     struct wl_record *w=wl_find(id);
+     if(!w) {
+         if(!(e->flags&EV_ADD))return ENOENT;
+-        for(int i=0;i<WL_LIMIT;i++)if(!workloops[i].used) {w=&workloops[i];w->used=1;w->id=id;break;}
++        w=wl_alloc_locked(id);
+         if(!w)return ENOSPC;
+     }
+     if(!w->native_notes) {
+@@ -1343,7 +1356,7 @@ static uint64_t wl_adopted;
+ static struct wl_record *wl_adopt_locked(struct wl_record *w) {
+     if(wl_adopt_off<0) {const char *v=getenv("FROSTLINE_D233");wl_adopt_off=v && v[0]=='0';}
+     if(wl_adopt_off || __atomic_load_n(&w->request_ready,__ATOMIC_ACQUIRE))return NULL;
+-    for(int i=0;i<WL_LIMIT;i++) {
++    for(int i=0;i<__atomic_load_n(&wl_hwm,__ATOMIC_ACQUIRE);i++) {
+         struct wl_record *c=&workloops[i];
+         if(c==w || !c->present || !c->enabled || !c->pending || c->request_started || c->native_created)continue;
+         w->request_started=0;
+@@ -1405,7 +1418,7 @@ static void wl_report_manager(const char *reason) {
+         __atomic_load_n(&wl_ready,__ATOMIC_RELAXED),(unsigned long long)wl_ready_ups,
+         (unsigned long long)wl_signal_sites[0],(unsigned long long)wl_signal_sites[1],(unsigned long long)wl_signal_sites[2]);
+     /* Only records that can still ask for a dispatcher, at most 32 lines. */
+-    for(int i=0,lines=0;i<WL_LIMIT && lines<32;i++)if(workloops[i].used && (workloops[i].present || workloops[i].pending)) {
++    for(int i=0,lines=0;i<__atomic_load_n(&wl_hwm,__ATOMIC_ACQUIRE) && lines<32;i++)if(workloops[i].used && (workloops[i].present || workloops[i].pending)) {
+         struct wl_record *w=&workloops[i];lines++;
+         __simple_fprintf(2,"darling: wl-pump-loop id=%llx present=%d enabled=%d pending=%d active=%d owner=%x started=%d request-ready=%d delivery=%d fflags=%x qos=%x\n",
+             (unsigned long long)w->id,w->present,w->enabled,w->pending,w->active,w->owner,w->request_started,
+@@ -1425,11 +1438,11 @@ static void *wl_pump(void *unused) {
+              * another thread. No syscall caller waits with wl_lock/native_gate
+              * held and no successful registration is replayed. Native records
+              * are pinned for process life, so the selected pointer is stable. */
+-            for(int i=0;i<WL_LIMIT;i++)if(workloops[i].native_created &&
++            for(int i=0;i<__atomic_load_n(&wl_hwm,__ATOMIC_ACQUIRE);i++)if(workloops[i].native_created &&
+                 workloops[i].native_started==2) {
+                 selected=&workloops[i];selected->native_started=1;native=1;break;
+             }
+-            if(!selected)for(int i=0;i<WL_LIMIT;i++)if(workloops[i].present && workloops[i].enabled &&
++            if(!selected)for(int i=0;i<__atomic_load_n(&wl_hwm,__ATOMIC_ACQUIRE);i++)if(workloops[i].present && workloops[i].enabled &&
+                 workloops[i].pending && !workloops[i].request_started) {
+                 selected=&workloops[i];selected->request_started=1;
+                 if(wl_power_from(++wl_dispatchers,64))wl_report_manager("dispatchers");
+-- 
+2.43.0
+

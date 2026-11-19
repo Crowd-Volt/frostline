@@ -1,0 +1,46 @@
+From 7574e24460d522bc9530f01e71b70e0a290b000a Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Mon, 16 Nov 2026 20:46:53 +0000
+Subject: [PATCH] fix(libsystem_kernel): bsdthread_register reports the main
+ thread QoS as XNU does (D226)
+
+XNU's _bsdthread_register writes main_qos back into the registration data:
+an unspecified main thread gets THREAD_QOS_LEGACY, so qos_class_main()
+answers QOS_CLASS_DEFAULT. Darling only copied the data in, libpthread kept
+_main_qos at 0 and qos_class_main() answered QOS_CLASS_UNSPECIFIED in every
+process. BoardServices' +[BSServiceQuality main] traps on qos 0 ("unknown
+qos=0", brk at BoardServices+0x44518), which killed liveactivitiesd about
+3 s after start, at its first client.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../bsd/impl/bsdthread/bsdthread_register.c         | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.c
+index 9f65c67..3622c61 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.c
+@@ -47,6 +47,19 @@ long sys_bsdthread_register(void* thread_start, void* wqthread, int pthsize,
+ 	wqueue_entry_point = (bsdwqthread_entry_t) wqthread;
+ 	g_pth_regdata = *pth_regdata;
+ 
++	/* D226: report the main thread's QoS back, as XNU's _bsdthread_register does (pthread
++	 * kern_support.c): an unspecified main thread gets THREAD_QOS_LEGACY and the reply carries
++	 * _pthread_priority_make_from_thread_qos(LEGACY, 0, 0). Without it libpthread keeps _main_qos at 0,
++	 * so qos_class_main() answers QOS_CLASS_UNSPECIFIED in every Darling process where Darwin answers
++	 * QOS_CLASS_DEFAULT. BoardServices +[BSServiceQuality main] traps on that ("unknown qos=0"),
++	 * which killed liveactivitiesd at its first client. */
++	if (pth_regdata_len >= __builtin_offsetof(struct _pthread_registration_data, main_qos) + sizeof(uint64_t)) {
++		((struct _pthread_registration_data*) pth_regdata)->main_qos =
++			(1u << (8 /* _PTHREAD_PRIORITY_QOS_CLASS_SHIFT */ + 4 /* THREAD_QOS_LEGACY */ - 1)) |
++			0xff /* relative priority 0 */;
++		g_pth_regdata.main_qos = pth_regdata->main_qos;
++	}
++
+ 	uintptr_t pthread_handle = _pthread_getspecific_direct(_PTHREAD_TSD_SLOT_PTHREAD_SELF);
+ 	uintptr_t dispatch_qaddr = pthread_handle + g_pth_regdata.tsd_offset + g_pth_regdata.dispatch_queue_offset;
+ 	if (dserver_rpc_set_thread_handles(pthread_handle, dispatch_qaddr) < 0) {
+-- 
+2.43.0
+

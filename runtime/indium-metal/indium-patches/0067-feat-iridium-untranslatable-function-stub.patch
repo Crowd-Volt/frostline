@@ -1,0 +1,173 @@
+From b64725bab9e26826a1560d803dce81bcfb11948b Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 19 Nov 2026 01:19:16 +0000
+Subject: [PATCH] feat(iridium): a function that cannot be translated gets a
+ stub that draws nothing
+
+translateFunction returned nil for a function Iridium cannot translate, and apps that do not check (RealityKit material
+definitions: NULL+0x2E8 in VRMKit) crashed. Now it returns a module of the same stage (from the MTLB function list TYPE tag,
+no bitcode parsed) that draws or computes nothing: fragment OpKill, vertex Position = 0 (clipped), kernel an empty
+LocalSize 1 1 1. One frostline-limit-hit name=metal-shader-untranslatable line per function names it, its stage and the
+reason. Never stored in the translation cache. FROSTLINE_INDIUM_STUB=0 gives nil as before.
+---
+ src/iridium/iridium.cpp | 124 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 124 insertions(+)
+
+diff --git a/src/iridium/iridium.cpp b/src/iridium/iridium.cpp
+index fd79113..427a6d8 100644
+--- a/src/iridium/iridium.cpp
++++ b/src/iridium/iridium.cpp
+@@ -6,6 +6,10 @@
+ #include <llvm-c/Core.h>
+ 
+ #include <cstdio>
++#include <cstring>
++#include <ctime>
++#include <set>
++#include <unistd.h>
+ #include <cstdlib>
+ #include <mutex>
+ #include <stdexcept>
+@@ -70,6 +74,117 @@ static void* translateUncached(const void* inputData, size_t inputSize, size_t&
+ 	}
+ };
+ 
++
++// lab 3 v148 (stub on failure): a function Iridium cannot translate used to come back nil, and an app that does not check
++// (RealityKit's material definitions: NULL+0x2E8 in VRMKit) crashed. Now it gets a stub of the same stage that draws (or
++// computes) nothing, and one `frostline-limit-hit name=metal-shader-untranslatable` line per function says which one and why.
++// FROSTLINE_INDIUM_STUB=0 gives nil again. The stub is never stored in the translation cache (a later Iridium translates it).
++static bool stubEnabled() {
++	const char* v = getenv("FROSTLINE_INDIUM_STUB");
++	return !(v && strcmp(v, "0") == 0);
++}
++
++// the stage of `name` from the MTLB function list's TYPE tag (no bitcode parsed): 0 vertex, 1 fragment, 2 kernel, -1 unknown
++static int headerStage(const void* data, size_t size, const std::string& name) {
++	const uint8_t* b = static_cast<const uint8_t*>(data);
++	auto u16 = [&](size_t o) { uint16_t v; memcpy(&v, b + o, 2); return v; };
++	auto u32 = [&](size_t o) { uint32_t v; memcpy(&v, b + o, 4); return v; };
++	auto u64 = [&](size_t o) { uint64_t v; memcpy(&v, b + o, 8); return v; };
++	if (size < 88 || memcmp(b, "MTLB", 4) != 0) return -1;
++	uint64_t off = u64(24);
++	if (off + 4 > size) return -1;
++	uint32_t count = u32(off);
++	off += 4;
++	for (uint32_t i = 0; i < count; ++i) {
++		if (off + 4 > size) return -1;
++		uint32_t group = u32(off);
++		if (group < 4 || off + group > size) return -1;
++		size_t end = off + group, t = off + 4;
++		std::string fname;
++		int type = -1;
++		while (t + 4 <= end) {
++			if (memcmp(b + t, "ENDT", 4) == 0) break;
++			if (t + 6 > end) return -1;
++			uint16_t len = u16(t + 4);
++			size_t v = t + 6;
++			if (v + len > end) return -1;
++			if (memcmp(b + t, "NAME", 4) == 0) fname.assign(reinterpret_cast<const char*>(b + v), strnlen(reinterpret_cast<const char*>(b + v), len));
++			else if (memcmp(b + t, "TYPE", 4) == 0 && len >= 1) type = b[v];
++			t = v + len;
++		}
++		if (fname == name) return (type >= 0 && type <= 2) ? type : -1;
++		off = end;
++	}
++	return -1;
++}
++
++static void* stubFunction(int stage, const std::string& name, size_t& outputSize, Iridium::OutputInfo& outputInfo) {
++	std::vector<uint32_t> w = { 0x07230203u, 0x00010500u, 0u, 0u /* bound */, 0u };
++	auto op = [&](uint32_t code, std::initializer_list<uint32_t> args) {
++		w.push_back(uint32_t((args.size() + 1) << 16) | code);
++		w.insert(w.end(), args);
++	};
++	auto str = [](const std::string& s) {
++		std::vector<uint32_t> out((s.size() + 4) / 4, 0u);
++		memcpy(out.data(), s.data(), s.size());
++		return out;
++	};
++	// ids: 1 void, 2 fn type, 3 main, 4 label, 5 float, 6 vec4, 7 ptr Output vec4, 8 position var, 9 null vec4
++	const uint32_t model = stage == 0 ? 0u : stage == 1 ? 4u : 5u;   // Vertex, Fragment, GLCompute
++	op(17, { 1 });                // OpCapability Shader
++	op(14, { 0, 1 });             // OpMemoryModel Logical GLSL450
++	{
++		auto n = str(name);
++		std::vector<uint32_t> args = { model, 3 };
++		args.insert(args.end(), n.begin(), n.end());
++		if (stage == 0) args.push_back(8);
++		w.push_back(uint32_t((args.size() + 1) << 16) | 15u);   // OpEntryPoint
++		w.insert(w.end(), args.begin(), args.end());
++	}
++	if (stage == 1) op(16, { 3, 7 });              // OpExecutionMode OriginUpperLeft
++	if (stage == 2) op(16, { 3, 17, 1, 1, 1 });    // OpExecutionMode LocalSize 1 1 1
++	if (stage == 0) op(71, { 8, 11, 0 });          // OpDecorate %8 BuiltIn Position
++	op(19, { 1 });                // OpTypeVoid
++	op(33, { 2, 1 });             // OpTypeFunction
++	if (stage == 0) {
++		op(22, { 5, 32 });        // OpTypeFloat 32
++		op(23, { 6, 5, 4 });      // OpTypeVector
++		op(32, { 7, 3, 6 });      // OpTypePointer Output
++		op(59, { 7, 8, 3 });      // OpVariable Output
++		op(46, { 6, 9 });         // OpConstantNull vec4: w = 0, every primitive is clipped
++	}
++	op(54, { 1, 3, 0, 2 });       // OpFunction
++	op(248, { 4 });               // OpLabel
++	if (stage == 0) op(62, { 8, 9 });   // OpStore
++	if (stage == 1) w.push_back((1u << 16) | 252u);   // OpKill
++	else w.push_back((1u << 16) | 253u);              // OpReturn
++	w.push_back((1u << 16) | 56u);                    // OpFunctionEnd
++	w[3] = 10;
++	outputSize = w.size() * 4;
++	void* out = malloc(outputSize);
++	if (!out) { outputSize = 0; return nullptr; }
++	memcpy(out, w.data(), outputSize);
++	Iridium::FunctionInfo info;
++	info.type = stage == 0 ? Iridium::FunctionType::Vertex : stage == 1 ? Iridium::FunctionType::Fragment : Iridium::FunctionType::Kernel;
++	outputInfo.functionInfos[name] = info;
++	return out;
++}
++
++static thread_local std::string lastFailure;
++
++static void reportStub(const std::string& name, int stage) {
++	static std::set<std::string> seen;
++	if (!seen.insert(name).second) return;
++	std::string why = lastFailure.substr(0, 160);
++	for (auto& c: why) if (c == ' ' || c == '\t' || c == '\n' || c == '=') c = '_';
++	struct timespec ts;
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	const char* stages[] = { "vertex", "fragment", "kernel" };
++	fprintf(stderr, "frostline-limit-hit name=metal-shader-untranslatable lane=lab3 pid=%d proc=%s value=%zu limit=0 real=unbounded "
++		"action=stub n=%zu t_us=%lld function=%s stage=%s reason=%s\n", (int)getpid(), getprogname(), seen.size(), seen.size(),
++		(long long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000, name.c_str(), stages[stage], why.c_str());
++}
++
+ static void* translateFunctionUncached(const void* inputData, size_t inputSize, const std::string& name, const std::vector<Iridium::FunctionConstant>& constants, size_t& outputSize, Iridium::OutputInfo& outputInfo) {
+ 	using namespace Iridium;
+ 	try {
+@@ -83,6 +198,7 @@ static void* translateFunctionUncached(const void* inputData, size_t inputSize,
+ 		return builder.finalize(outputSize);
+ 	} catch (const std::exception& e) {
+ 		fprintf(stderr, "Iridium: translating %s%s failed: %s\n", name.c_str(), constants.empty() ? "" : " with function constants", e.what());
++		lastFailure = e.what();
+ 		outputSize = 0;
+ 		return nullptr;
+ 	}
+@@ -106,5 +222,13 @@ void* Iridium::translateFunction(const void* inputData, size_t inputSize, const
+ 	if (void* hit = cachedTranslation(inputData, inputSize, request, outputSize, outputInfo)) return hit;
+ 	void* out = translateFunctionUncached(inputData, inputSize, name, constants, outputSize, outputInfo);
+ 	if (out) storeTranslation(inputData, inputSize, request, out, outputSize, outputInfo);
++	else if (stubEnabled()) {   // lab 3 v148: a stub of the same stage, never cached
++		int stage = headerStage(inputData, inputSize, name);
++		if (stage >= 0) {
++			outputInfo = OutputInfo();
++			out = stubFunction(stage, name, outputSize, outputInfo);
++			if (out) reportStub(name, stage);
++		}
++	}
+ 	return out;
+ };
+-- 
+2.43.0
+

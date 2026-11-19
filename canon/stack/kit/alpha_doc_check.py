@@ -94,14 +94,15 @@ def tokens(cmd):
             break
     t = t[1:]   # 'frostline'
     out, k = [], 0
+    device_is_local_option = t[:2] == ['mcp', 'install']
     while k < len(t):   # global flags are accepted anywhere (frostline_human.strip_global_flags), --device takes a value
         if t[k] in GLOBAL_FLAGS:
             k += 1
             continue
-        if t[k] == '--device':
+        if not device_is_local_option and t[k] == '--device':
             k += 2
             continue
-        if t[k].startswith('--device='):
+        if not device_is_local_option and t[k].startswith('--device='):
             k += 1
             continue
         out.append(t[k])
@@ -166,7 +167,7 @@ class CLI:
         cmd = toks[0]
         if set(toks[1:]) & {'--help', '-h', '--help-all'}:   # help after any verb, anywhere on the line
             toks = [cmd]
-            return None if cmd in set(self.parser._subparsers._group_actions[0].choices) | {'setup', 'update', 'exec', 'view', 'mcp', 'skill'} \
+            return None if cmd in set(self.parser._subparsers._group_actions[0].choices) | {'setup', 'update', 'exec', 'view', 'mcp', 'skill', 'client'} \
                 else 'no such verb: %s' % cmd
         if cmd == 'help':   # answered before the parser: a verb (or alias), time, --all, --json
             import frostline_cliux as CU
@@ -193,7 +194,14 @@ class CLI:
             return self._guarded(lambda: m.run(toks[1:] + ['--dir', self.tmp.name] if '--install' in toks and '--dir' not in toks
                                                else toks[1:]))
         if cmd == 'mcp':
-            return None if toks[1:] in ([], ['--connect']) else 'mcp takes only --connect'
+            if toks[1:] in ([], ['--connect']):
+                return None
+            if len(toks) == 6 and toks[1:5] == ['install', '--client', 'claude', '--device'] and re.fullmatch(
+                    r'[A-Za-z0-9][A-Za-z0-9-]*', toks[5]):
+                return None
+            return 'use mcp --connect or mcp install --client claude --device NAME'
+        if toks[0] == 'client':
+            return None if toks[1:] in ([], ['--file'], ['--script']) else 'client takes --file or --script'
         if cmd == 'view':   # lab 4 L4-0227: frostline_view.py's own options (it starts a server, so not run here)
             opts = {'--listen', '--i-understand-public', '--fps', '--quality', '--max-viewers', '--slots', '--show-token', '--new-token'}
             bad = [t for t in toks[1:] if t.startswith('-') and t.split('=', 1)[0] not in opts]

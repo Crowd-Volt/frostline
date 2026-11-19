@@ -1,0 +1,287 @@
+From 3a0a67331293a350856fd468934c52a976fe6e2b Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Wed, 18 Nov 2026 11:47:17 +0000
+Subject: [PATCH 224/225] fix(libsystem_kernel): XNU deferred delete for a
+ delivered EV_DISPATCH2 workloop note (D231c)
+
+An EV_DELETE without EV_ENABLE on a udata-specific EV_DISPATCH note whose event is
+already with a worker now returns EINPROGRESS and keeps the note until the delete
+ack (EV_DELETE|EV_ENABLE), as kern_event.c kevent_register does. libdispatch then
+keeps a cancelled Mach reply on its list instead of freeing it under the worker.
+Replaces the D231/D231b hold (removed; the worker can wait on the deleter).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit d1e092787901a27a9053c0329ae848a7c3b0e756)
+---
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 151 +++++++++++-------
+ 1 file changed, 91 insertions(+), 60 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 09dcf96..9155765 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -276,6 +276,9 @@ struct wl_native_note {
+     uint64_t pending_generation;
+     uint64_t identity;
+     int closed;
++    uint16_t regflags;   /* D231: the flags of the registering EV_ADD (EV_DISPATCH/EV_UDATA_SPECIFIC/EV_ONESHOT) */
++    int disabled;        /* D231: XNU KN_DISABLED: its event went to a caller (EV_DISPATCH) or EV_DISABLE; EV_ENABLE clears it */
++    int deferdelete;     /* D231: XNU KN_DEFERDELETE: an EV_DELETE without EV_ENABLE got EINPROGRESS; the ack drops it */
+ };
+ struct wl_record {
+     uint64_t id;
+@@ -292,7 +295,6 @@ struct wl_record {
+     int gate_waiters; /* L4-0079: kevent_id callers parked on native_gate; the pump hands the gate over to them */
+     int native_kick_r,native_kick_w; /* lab 2 C25: the pump's wake-up pipe, fd + 1 (0: none); set and cleared under wl_lock */
+     int native_kick_pid;             /* lab 2 C25: the process that made it (a forked child never writes to it) */
+-    int batch_out;                   /* D231: 1 while the delivered batch is with its worker (callback running, changelist not returned) */
+     int slot;                        /* D240: this record's index; kept across releases */
+     int hnext;                       /* D240: next record in its hash chain, index + 1 (0: end); under wl_lock */
+ };
+@@ -771,10 +773,13 @@ static void wl_commit_events(struct wl_record *w,const struct kevent_qos_s *even
+         const uint64_t *generations,int n) {
+     if(!generations)return;
+     for(int i=0;i<n;i++) {
+-        if(events[i].filter!=EVFILT_TIMER)continue;
+-        for(int j=0;w->native_notes && j<WL_NATIVE_NOTES;j++)
+-            if(w->native_notes[j].pending_generation==generations[i])
+-                w->native_notes[j].pending_generation=0;
++        for(int j=0;w->native_notes && j<WL_NATIVE_NOTES;j++) {
++            struct wl_native_note *nn=&w->native_notes[j];
++            if(events[i].filter==EVFILT_TIMER && nn->pending_generation==generations[i])nn->pending_generation=0;
++            /* D231: this event now belongs to a worker; a delivered EV_DISPATCH knote is disabled (XNU knote_process). */
++            if(nn->used && (nn->regflags&EV_DISPATCH) && nn->filter==events[i].filter && nn->udata==events[i].udata &&
++               (events[i].filter==EVFILT_MACHPORT?nn->identity:nn->generation)==generations[i])nn->disabled=1;
++        }
+     }
+ }
+ /* Every event is obtained from a real Mach-port or bounded timer filter. A workloop has
+@@ -827,13 +832,11 @@ static void wl_deliver(struct wl_record *w,struct kevent_qos_s *events,uint64_t
+         long rc;
+         if(round==0) {
+             __atomic_store_n(&dp->servicer,0,__ATOMIC_RELEASE);
+-            __atomic_store_n(&w->batch_out,1,__ATOMIC_RELEASE);   /* D231 */
+             for(unsigned attempt=0;(rc=sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT,dp,0,priority))==-EAGAIN;attempt++)
+                 wl_eagain_backoff(1,attempt);
+             if(rc<0) {__simple_printf("workloop worker request failed: %ld\n",rc);__simple_abort();}
+         }
+         sem_down(&dp->sem,-1);
+-        __atomic_store_n(&w->batch_out,0,__ATOMIC_RELEASE);   /* D231: the worker returned its changelist */
+         struct wq_kevent_ack *ack=sync_delivery.ack;sync_delivery.ack=NULL;
+         if(!ack) {__simple_printf("workloop return without acknowledgement slot\n");__simple_abort();}
+         if(!dp->nevents) {ack->redeliver=0;sem_up(&ack->sem);break;}
+@@ -855,11 +858,10 @@ static void wl_deliver(struct wl_record *w,struct kevent_qos_s *events,uint64_t
+                     errors[i].fflags,(long long)errors[i].data,(unsigned long long)errors[i].ext[3],round);
+         }
+         dp->nevents=(int)rc;
+-        __atomic_store_n(&w->batch_out,1,__ATOMIC_RELEASE);   /* D231: the errors go back to the same worker */
+         ack->redeliver=1;sem_up(&ack->sem);
+     }
+     os_unfair_lock_lock(&wl_lock);
+-    w->delivery=NULL;w->active=0;w->batch_out=0;
++    w->delivery=NULL;w->active=0;
+     if(w->pending)wl_request_signal(w,2);
+     os_unfair_lock_unlock(&wl_lock);sem_up(&w->delivery_ready);
+ }
+@@ -881,7 +883,7 @@ static int wl_decode_events(struct wl_record *w,const struct kevent64_s *raw,
+                     w->native_notes[j].generation;
+                 if(events[i].filter==EVFILT_TIMER)
+                     w->native_notes[j].pending_generation=w->native_notes[j].generation;
+-            }
++            } else if(w->native_notes[j].regflags&EV_DISPATCH)w->native_notes[j].disabled=1; /* D231: copied out to its caller */
+             found=1;break;
+         }
+         if(!found || (events[i].filter!=EVFILT_MACHPORT && events[i].filter!=EVFILT_TIMER &&
+@@ -1146,6 +1148,62 @@ static int wl_native_delete_after_enoent(struct wl_record *w,int slot,const stru
+     (void)n;
+     return removed?0:ENOENT;
+ }
++/* D231 (lab 2 t131-t139, DisplayHost SIGSEGV when an app under UI test dies): XNU's deferred delete.
++ * Contract (checked against apple-oss-distributions xnu bsd/kern/kern_event.c and libdispatch src/event/event_kevent.c,
++ * src/mach.c, main branches fetched 2026-11-18):
++ *  1. libdispatch registers direct unotes (Mach reply ports, sources on a workloop) EV_DISPATCH2 = EV_DISPATCH|
++ *     EV_UDATA_SPECIFIC; replies also EV_ONESHOT (flags 0x395 in lab 2's dumps).
++ *  2. knote_process: once an EV_DISPATCH knote's event is handed out it is KN_DISABLED (a ONESHOT DISPATCH2 knote also
++ *     KN_DEFERDELETE), under the kq lock, before any thread sees the event.
++ *  3. kevent_register EV_DELETE without EV_ENABLE on a DISPATCH2 knote that is KN_DISABLED: no drop; KN_DEFERDELETE,
++ *     per-change error EINPROGRESS. EV_DELETE|EV_ENABLE ("delete ack") drops it at once; a knote not disabled drops at once.
++ *  4. EV_ENABLE alone on a KN_DEFERDELETE knote activates it; the next scan hands out a synthetic
++ *     EV_DELETE|EV_ONESHOT|EV_DISPATCH2 event and drops it.
++ *  5. _dispatch_kq_unote_update: EV_DELETE that returns EINPROGRESS leaves the unote registered and returns false;
++ *     _dispatch_kevent_print_error ignores EINPROGRESS on EV_DELETE|EV_UDATA_SPECIFIC.
++ *  6. _dispatch_unote_unregister_direct adds EV_ENABLE (must succeed) when the caller services that workloop or the unote
++ *     is no longer armed; only a delete from another thread while the event is in flight sends a bare EV_DELETE.
++ *  7. _dispatch_mach_disconnect/cancel unregisters every pending reply (DMRU_CANCEL); a failed (EINPROGRESS) unregister
++ *     puts the reply back on the list instead of freeing it.
++ *  8. The worker's _dispatch_mach_reply_merge_msg then unregisters it with DMRU_DELETE_ACK (EV_DELETE|EV_ENABLE) and
++ *     frees it, and the disconnect completes when the list empties.
++ * This shim returned 0 for (3) and dropped the note, so the cancelling thread freed the reply while the worker was still
++ * merging its message (lab 2 t139 split: the delete 56-84 us after the delivery to another thread, the fault 43-44 us
++ * later on that udata). The D231/D231b hold is removed: the worker can wait on the deleting thread (v137b: 2 s timeouts).
++ * Here a delivered note is marked disabled when its event is committed to a worker (wl_commit_events) or copied out
++ * (wl_decode_events, sync path), and an EV_ENABLE change clears it. (4) is not synthesized: an EV_ENABLE on a deferred
++ * note is applied as the delete ack and counted (enable=); libdispatch is not expected to send it. Bounded lines:
++ * first 8, then powers of two, each with the running counts. */
++static uint64_t wl_d231_deferred_n,wl_d231_acked_n,wl_d231_enable_n;
++static void wl_d231_line(const char *what,uint64_t n,uint64_t id,const struct kevent_qos_s *e) {
++    if(n>8 && (n&(n-1)))return;
++    __simple_fprintf(2,"darling: d231-%s id=%llx ident=%llx filter=%d flags=%x udata=%llx deferred=%llu acked=%llu enable=%llu\n",
++        what,(unsigned long long)id,(unsigned long long)e->ident,e->filter,e->flags,(unsigned long long)e->udata,
++        (unsigned long long)__atomic_load_n(&wl_d231_deferred_n,__ATOMIC_RELAXED),
++        (unsigned long long)__atomic_load_n(&wl_d231_acked_n,__ATOMIC_RELAXED),
++        (unsigned long long)__atomic_load_n(&wl_d231_enable_n,__ATOMIC_RELAXED));
++}
++/* Call with wl_lock (and the native gate) held, for a change to an existing note. EINPROGRESS: defer, change nothing.
++ * 1: apply this change as a delete ack (EV_ENABLE on a deferred note). 0: proceed as before. */
++static int wl_d231_deferred(uint64_t id,struct wl_record *w,int slot,const struct kevent_qos_s *e) {
++    struct wl_native_note *nn=&w->native_notes[slot];
++    if((nn->regflags&(EV_DISPATCH|EV_UDATA_SPECIFIC))!=(EV_DISPATCH|EV_UDATA_SPECIFIC))return 0;
++    if((e->flags&(EV_DELETE|EV_ENABLE))==EV_DELETE && nn->disabled) {
++        nn->deferdelete=1;
++        wl_d231_line("deferred-delete",__atomic_add_fetch(&wl_d231_deferred_n,1,__ATOMIC_RELAXED),id,e);
++        return EINPROGRESS;
++    }
++    if(!nn->deferdelete)return 0;
++    if(e->flags&EV_DELETE) {
++        wl_d231_line("delete-ack",__atomic_add_fetch(&wl_d231_acked_n,1,__ATOMIC_RELAXED),id,e);
++        return 0;
++    }
++    if(e->flags&EV_ENABLE) {
++        wl_d231_line("enable-on-deferred",__atomic_add_fetch(&wl_d231_enable_n,1,__ATOMIC_RELAXED),id,e);
++        return 1;
++    }
++    return 0;
++}
+ /* lab 3 0221: udata-specific Mach-port registrations on a workloop.
+  * XNU keys an EV_UDATA_SPECIFIC knote by (ident, filter, udata). libdispatch cancels a source asynchronously, so when an app
+  * cancels a MACH_RECV source and creates another for the same port, the new source's EV_ADD often arrives while the old
+@@ -1158,7 +1216,7 @@ static int wl_native_delete_after_enoent(struct wl_record *w,int slot,const stru
+  * own later EV_DELETE/EV_ENABLE/EV_DISABLE succeed without touching the new registration (EV_DELETE forgets it). Difference
+  * from XNU: while both exist only the newest receives events. Call with wl_lock held. */
+ #define WL_UDATA_GHOSTS 128
+-static struct wl_udata_ghost {int used;uint64_t id,ident,udata;} wl_udata_ghosts[WL_UDATA_GHOSTS];
++static struct wl_udata_ghost {int used,disabled;uint64_t id,ident,udata;} wl_udata_ghosts[WL_UDATA_GHOSTS]; /* D231: disabled */
+ static unsigned wl_udata_ghost_next;
+ static uint64_t wl_udata_superseded,wl_udata_absorbed;
+ static struct wl_udata_ghost *wl_udata_ghost_find(uint64_t id,uint64_t ident,uint64_t udata) {
+@@ -1167,55 +1225,11 @@ static struct wl_udata_ghost *wl_udata_ghost_find(uint64_t id,uint64_t ident,uin
+             return &wl_udata_ghosts[i];
+     return NULL;
+ }
+-static void wl_udata_ghost_add(uint64_t id,uint64_t ident,uint64_t udata) {
++static void wl_udata_ghost_add(uint64_t id,uint64_t ident,uint64_t udata,int disabled) {
+     struct wl_udata_ghost *g=NULL;
+     for(int i=0;i<WL_UDATA_GHOSTS && !g;i++)if(!wl_udata_ghosts[i].used)g=&wl_udata_ghosts[i];
+     if(!g)g=&wl_udata_ghosts[wl_udata_ghost_next++%WL_UDATA_GHOSTS];
+-    *g=(struct wl_udata_ghost){.used=1,.id=id,.ident=ident,.udata=udata};
+-}
+-/* D231 (lab 2 t131/t137, DisplayHost SIGSEGV on a freed unote): a Mach-port EV_DELETE from a thread that is not the
+- * servicer, while the servicer's delivered batch still holds an event for that port, let libdispatch free the unote under
+- * the servicer (lab 2 t137: in-batch=1 82 us before the fault; the faulting thread held that udata and workloop id). XNU
+- * serializes a workloop's event delivery and its drains on one servicer, and a delivered EV_DISPATCH2 knote stays
+- * disabled until its servicer is done with it, so such a delete cannot overtake the merge there. Here the delete waits
+- * until the worker has returned the batch (its changelist is back), bounded at FROSTLINE_D231_HOLD_MS (default 2000;
+- * 0 = old behaviour), so a servicer that itself waits on the deleting thread cannot deadlock it. Bounded log lines. */
+-static int wl_d231_ms=-1;
+-static uint64_t wl_d231_held,wl_d231_timeouts;
+-static int wl_d231_batch_has(struct wl_record *w,uint64_t ident) {
+-    struct wq_kevent_data *dp=w->delivery;
+-    if(!w->active || !dp || !__atomic_load_n(&w->batch_out,__ATOMIC_ACQUIRE))return 0;
+-    uint32_t servicer=__atomic_load_n(&dp->servicer,__ATOMIC_ACQUIRE);
+-    if(!servicer || servicer==(uint32_t)pthread_mach_thread_np(pthread_self()))return 0;
+-    for(int i=0;i<dp->nevents && i<DARLING_WQ_KEVENT_MAX;i++)
+-        if(dp->events[i].filter==EVFILT_MACHPORT && dp->events[i].ident==ident)return 1;
+-    return 0;
+-}
+-static void wl_d231_hold(uint64_t id,const struct kevent_qos_s *input,int nchanges) {
+-    if(wl_d231_ms<0) {const char *e=getenv("FROSTLINE_D231_HOLD_MS");wl_d231_ms=e?(int)__simple_atoi(e,NULL):2000;}
+-    if(!wl_d231_ms)return;
+-    for(int i=0;i<nchanges;i++) {
+-        if(input[i].filter!=EVFILT_MACHPORT || !(input[i].flags&EV_DELETE))continue;
+-        uint64_t t0=__simple_mono_us(),waited=0;int held=0,timed_out=0;
+-        for(;;) {
+-            os_unfair_lock_lock(&wl_lock);
+-            struct wl_record *w=wl_find(id);
+-            int busy=w && wl_d231_batch_has(w,input[i].ident);
+-            os_unfair_lock_unlock(&wl_lock);
+-            if(!busy)break;
+-            held=1;waited=__simple_mono_us()-t0;
+-            if(waited>=(uint64_t)wl_d231_ms*1000) {timed_out=1;break;}
+-            struct timespec ts={0,waited<1000?20000:200000};
+-            __linux_syscall(__NR_nanosleep,(long)&ts,0,0,0,0,0);
+-        }
+-        if(!held)continue;
+-        uint64_t n=__atomic_add_fetch(&wl_d231_held,1,__ATOMIC_RELAXED);
+-        uint64_t nt=timed_out?__atomic_add_fetch(&wl_d231_timeouts,1,__ATOMIC_RELAXED):__atomic_load_n(&wl_d231_timeouts,__ATOMIC_RELAXED);
+-        if(timed_out || n<=8 || !(n&(n-1)))
+-            __simple_fprintf(2,"darling: d231-delete-held id=%llx ident=%llx flags=%x waited_us=%llu timed_out=%d n=%llu timeouts=%llu\n",
+-                (unsigned long long)id,(unsigned long long)input[i].ident,input[i].flags,(unsigned long long)waited,timed_out,
+-                (unsigned long long)n,(unsigned long long)nt);
+-    }
++    *g=(struct wl_udata_ghost){.used=1,.disabled=disabled,.id=id,.ident=ident,.udata=udata};
+ }
+ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+     const unsigned allowed=EV_ADD|EV_DELETE|EV_ENABLE|EV_DISABLE|EV_RECEIPT|
+@@ -1318,6 +1332,12 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+     if(e->filter==EVFILT_MACHPORT && (e->flags&EV_UDATA_SPECIFIC)) {
+         struct wl_udata_ghost *g=wl_udata_ghost_find(id,e->ident,e->udata);
+         if(g && !(e->flags&EV_ADD)) {
++            /* D231: the superseded registration's event may still be with a worker: defer its bare delete as XNU would */
++            if((e->flags&(EV_DELETE|EV_ENABLE))==EV_DELETE && g->disabled) {
++                wl_d231_line("deferred-delete",__atomic_add_fetch(&wl_d231_deferred_n,1,__ATOMIC_RELAXED),id,e);
++                return EINPROGRESS;
++            }
++            if(e->flags&EV_ENABLE)g->disabled=0;
+             if(e->flags&EV_DELETE)g->used=0;
+             uint64_t n=++wl_udata_absorbed;
+             if(getenv("DARLING_TRACE_KEVENT") && (n<=8 || !(n&(n-1))))
+@@ -1335,7 +1355,7 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+                 __simple_fprintf(2,"darling: udata-specific-mach-port-superseded id=%llx ident=%llx old-udata=%llx new-udata=%llx delete=%ld/%lld n=%llu (lab 3 0221)\n",
+                     (unsigned long long)id,(unsigned long long)e->ident,(unsigned long long)w->native_notes[slot].udata,
+                     (unsigned long long)e->udata,dr,(long long)(dr==1?out.data:0),(unsigned long long)n);
+-            wl_udata_ghost_add(id,e->ident,w->native_notes[slot].udata);
++            wl_udata_ghost_add(id,e->ident,w->native_notes[slot].udata,w->native_notes[slot].disabled);
+             w->native_notes[slot]=(struct wl_native_note){0};
+             /* A parked delivery may hold a capture of the removed registration (as after an EV_DELETE). */
+             wl_notify_superseded(w);
+@@ -1364,6 +1384,12 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+         if(!(e->flags&EV_ADD))return ENOENT;
+         if(empty<0)return ENOSPC;slot=empty;
+     }
++    struct kevent_qos_s d231_ack;
++    if(!fresh) {
++        int d=wl_d231_deferred(id,w,slot,e);
++        if(d==EINPROGRESS)return EINPROGRESS;
++        if(d==1) {d231_ack=*e;d231_ack.flags=EV_DELETE|EV_ENABLE|(e->flags&(EV_DISPATCH|EV_UDATA_SPECIFIC));e=&d231_ack;}
++    }
+     /* Reserve the fresh registration identity before any further mutation. */
+     uint64_t generation=0;
+     if(!(e->flags&EV_DELETE)) {
+@@ -1409,9 +1435,15 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+     /* A non-add fd change does not rewrite the registered udata. */
+     uint64_t note_udata=(is_fd && !(e->flags&EV_ADD) && w->native_notes[slot].used)?
+         w->native_notes[slot].udata:e->udata;
++    struct wl_native_note old=w->native_notes[slot];
++    int was=old.used && !fresh;
+     w->native_notes[slot]=(struct wl_native_note){.used=1,.ident=e->ident,
+         .udata=note_udata,.qos=qos,.filter=e->filter,.generation=generation,
+-        .pending_generation=pending,.identity=identity};
++        .pending_generation=pending,.identity=identity,
++        /* D231: XNU kevent_register touch: EV_ENABLE clears KN_DISABLED, EV_DISABLE sets it */
++        .regflags=(e->flags&EV_ADD)||!was?e->flags:old.regflags,
++        .disabled=(e->flags&EV_ENABLE)?0:((e->flags&EV_DISABLE)?1:(was?old.disabled:0)),
++        .deferdelete=was?old.deferdelete:0};
+     /* A successful addition retires any earlier captured-but-undelivered
+      * expiry of this registration; wake a parked delivery to revalidate. */
+     if(pending)wl_notify_superseded(w);
+@@ -1593,7 +1625,6 @@ static long measured_kevent_id(uint64_t id,const struct kevent_qos_s *changes,in
+         (input[i].fflags&NOTE_WL_SYNC_WAIT) && !(input[i].flags&EV_DELETE) && i!=nchanges-1)return -ENOTSUP;
+     /* The helper is created before either the shared or native pump exists. */
+     wl_s2c_helper_ensure();
+-    wl_d231_hold(id,input,nchanges);   /* D231: before any workloop lock */
+     struct wl_sync_record *waiter=NULL;
+     int count=0,failure=0;
+     unsigned long left=data_size;
+-- 
+2.43.0
+

@@ -407,6 +407,10 @@ if 'tpidrro_set_shared_cache' in (T / 'src/startup/mldr/elfcalls/tpidrro.c').rea
 # canon4.12 r5 (lab 4 L4-0079 = D72): app CPUs are capped at 4 only for cores without the workloop gate handoff
 if 'wl_gate_handoff' in (T / 'src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c').read_text(errors='replace'):
     core['capabilities'] = sorted(set(core.get('capabilities') or []) | {'workloop-gate-handoff'})
+# canon 4.38 (lab 3 D224): a process whose darlingserver is gone exits (libkqueue kqchan EOF), so the runner may turn
+# in-process psynch (D218) on by default again
+if all('darling_kqchan_server_gone' in (T / LIBKQ / 'src/linux' / f).read_text(errors='replace') for f in ('machport.c', 'proc.c')):
+    core['capabilities'] = sorted(set(core.get('capabilities') or []) | {'kqchan-eof-exit'})
 if (owner / 'system-link-inputs.json').is_file():
     core['system_link_inputs'] = json.loads((owner / 'system-link-inputs.json').read_text())
 (owner / 'core.json').write_text(json.dumps(core, indent=2))

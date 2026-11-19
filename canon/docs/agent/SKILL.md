@@ -28,8 +28,6 @@ frostline run show --json                      #   afterwards: what the run was 
 
 The same path from the tool itself: `frostline help first-hour` (as JSON with `--json`; over MCP the tool `first_hour`, which names the tool and arguments of each step).
 
-Three rules that replace most helper scripts:
-
 - **Wait on a condition.** On screen: `wait-for LABEL` / `wait-for LABEL --gone`, `find LABEL --wait S`, `tap-label LABEL --wait S`,
   `wait-stable`. Everything else: `frostline wait --for ready | device-gone | cache-ready | background-idle | run-done NAME |
   file PATH` (4.37.6). Never `sleep`, never a loop around `ui-tree`, `status` or `pgrep`.
@@ -200,7 +198,7 @@ frostline --version
 
 ## 12. MCP (an agent on a laptop, the device on the Linux machine)
 
-- `frostline mcp --connect` prints the `claude mcp add ...` line to run on the laptop. Every tool takes `device`; each tool's
+- After installing the laptop client, run the command printed by `frostline mcp --connect`: `frostline mcp install --client claude --device NAME`. It registers the MCP server and installs this skill in Claude Code. Every tool takes `device`; each tool's
   description ends with one working example. The tools mirror the verbs: `up`, `ui_tree`, `tap_label`, `wait_for`, `expect`
   (4.37.5), `record`, `logs`, `doctor`, `report`, `down`, and `help` (the whole CLI as JSON, or `verb: "time"`).
   Start with `first_hour` (4.37.6): the first-hour path as tool calls.
@@ -232,6 +230,7 @@ ssh -L 7447:127.0.0.1:7447 BOX     # on the laptop; open http://127.0.0.1:7447/ 
 
 | Since | Verbs and options |
 |---|---|
+| 4.37.7 | `client` installs the laptop CLI on kits that include it. `mcp install` registers Claude Code and copies the skill. |
 | 4.37.6 | `wait --for`; `look`; `stats` and `up --framestats`; `ps`; `down --all --wait`; `run show` / `run list`; `logs --run`, `--service`, `--launcher`; `gc`; `ui-tree --text`; `doctor --host` lists the disk floor and host tools; MCP `look`, `wait`, `stats`, `ps`, `down_all`, `run_show`, `run_list`, `gc_plan`; `--deadline` on every verb; `status` `progress` during a launch; a flow result says when it left its device up; `help first-hour` and MCP `first_hour`; `report` hides typed text and `--app-arg` values in the call record; `capture`; `record --status`, `--start-on-motion`, `--min-frames`, `pace_line` in a native take's summary, `--stop` on an ended take; `--strict` / `--no-wait` / `--settle-timeout` on input verbs and `effect` in their result; `wait-stable --or-after`, `--region`, `--ignore`, `--whole`; `expect --pixel`; `flow --strict`; `up --timezone`; `ready_by: system-alert`; exit 17 `still`, 18 `no-effect` |
 | 4.37.5 | `expect`; `--expect-visible` / `--expect-gone` / `--expect-change` / `--expect-navigated` on input verbs; time units and `help time`; `help VERB`, `help --all`, `help --json`; `--timeout` on every verb; `up --minutes N` (1 to 1440); `record --native`; MCP `expect` and `help` |
 | earlier | everything else on this page |

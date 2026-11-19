@@ -48,6 +48,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'nosearchd', 'pwsearchd',   # lab 2 C172: no hosted searchd / searchd prewarmed after the first UI
                       'nonetstate',   # lab 2 t143: no hosted configd_sim network state
                       'nopwkbd',   # lab 2 C182: no @ui prewarm of the keyboard daemon kbd
+                      'pwloc', 'nopwloc',   # lab 2 t150: locationd prewarm at arming on test runs too / on app launches neither
                       'device', 'nodevice',   # lab 2 C55
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
                       'nodevenv', 'axrt', 'nosysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
@@ -749,6 +750,14 @@ def main():
         for j in ('com.apple.locationd', 'com.apple.nanoregistryd', 'com.apple.systemstatusd'):
             flags += ['--launchd-demand-job', j]
         flags += ['--simulated-location', sim_location]
+        # lab 2 t150: the C50 prewarm (locationd at arming, for an app with a location usage key) only where something starts
+        # locationd anyway. On an app launch sharingd (prewarmed after the first UI) looks up com.apple.locationd.registration
+        # at its boot, so locationd, geod, nanoregistryd and systemstatusd run in every such launch whatever we do, and the
+        # prewarm keeps the app's first CLLocationManager call at 94 ms instead of 3300 ms (MEASURED lab 2 t150, FSNotes +
+        # locprobe2, frostline mcp). A test run hosts no sharingd: there locationd now starts at the first lookup of its names,
+        # and a test whose app never asks runs none of the four (FSNotes board, testparity: peak device PSS 2299 -> 2177 MB).
+        # pwloc = the prewarm on test runs too; nopwloc = no prewarm on app launches either.
+        flags += ['--location-prewarm'] if ('pwloc' in tokens or (not args.xct and 'nopwloc' not in tokens)) else []
     if 'assistant' in tokens:   # lab 2 C53 (a demand job whatever its plist says: assistantd is RunAtLoad on a device)
         flags += ['--launchd-demand-job', 'com.apple.assistantd']
     # canon4.26 goal 2 (frostline photos add): the Photos library daemon (assetsd, PhotoKit's peer) as a demand job; opt-in while
@@ -962,6 +971,9 @@ def main():
     app_data = os.environ.get('FROSTLINE_APP_DATA_STORE')
     if app_data and args.app_directory and not args.xct:
         flags += ['--app-data-store', app_data]
+    geo = os.environ.get('FROSTLINE_GEO_CACHE_DIR')   # lab 2 t147: the device's geod cache (up and test alike)
+    if geo:
+        flags += ['--geo-cache-dir', geo]
     secrets = os.environ.get('FROSTLINE_LAUNCH_SECRETS')   # canon4.26 goal 2: up --secrets (the runner reads and deletes the file)
     if secrets and os.path.isfile(secrets):
         flags += ['--launch-secrets', secrets]
@@ -1143,7 +1155,34 @@ def metal_device_users(app):
                     users.append(im.name + ' (Metal.framework)')
         except (OSError, ValueError):
             continue
+    if not users and os.environ.get('FROSTLINE_METAL_RULE') != 'nomap':
+        users += _python_mapkit_users(app)
     return users
+
+
+# lab 3 v146: a Python app (BeeWare/Toga, rubicon-objc) loads MapKit at run time with load_library("MapKit"), so no image of
+# the bundle links it and the layer stayed off: MKMapView then drew only its beige plane (MEASURED lab 3 v146, Toga
+# MapView Demo: 0 Indium lines; with the layer on, VectorKit draws its grid). The scan reads only .py files under the
+# bundle's app_packages/ and app/ trees, at most 4000 files and 256 KB each.
+_PY_DYNAMIC_MAPKIT = (b'load_library("MapKit")', b"load_library('MapKit')", b'/MapKit.framework/MapKit')
+
+
+def _python_mapkit_users(app):
+    seen = 0
+    for top in ('app_packages', 'app'):
+        root = app / top
+        if not root.is_dir():
+            continue
+        for p in root.rglob('*.py'):
+            seen += 1
+            if seen > 4000:
+                return []
+            try:
+                if p.stat().st_size <= 262144 and any(s in p.read_bytes() for s in _PY_DYNAMIC_MAPKIT):
+                    return ['%s/%s (MapKit, loaded by Python)' % (top, p.relative_to(root))]
+            except OSError:
+                continue
+    return []
 
 
 GAME_CANVAS_LINKS = (b'/SpriteKit.framework/', b'/GLKit.framework/', b'/OpenGLES.framework/')
