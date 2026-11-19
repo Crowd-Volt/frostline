@@ -42,7 +42,7 @@ if OUT.name == 'run' and os.environ.get('FROSTLINE_DEVICE') != 'bgcache':
 
 CLK = os.sysconf('SC_CLK_TCK')
 BTIME = next(int(l.split()[1]) for l in open('/proc/stat') if l.startswith('btime '))
-# canon4.2 H04: copy of /run/ios-linux-lab-1000/lab2-waitfix3/monitor.py (shared, unchanged) for the canon4.2 screen:
+# canon4.2 H04: copy of lab 2's waitfix3 monitor.py (shared, unchanged) for the canon4.2 screen:
 # FRAME_BYTES = 402 x 874 x 4 (frostline runtime/arm-display/screen_geometry.h); KNOWN gains the 402x874 splash frames.
 FRAME_BYTES = 402 * 874 * 4
 # canon4.11 H13: only the generic blank frame here; an app fixture (the lab DemoApp product: run.sh FROSTLINE_FIXTURE)

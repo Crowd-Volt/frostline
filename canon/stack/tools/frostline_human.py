@@ -82,7 +82,7 @@ def mcp_line(cfg):
 
 
 def connect_host():
-    """lab 4 DOGFOOD-1 #19: a name the laptop knows, not this box's private address (it printed ssh dogfood@192.0.2.28):
+    """lab 4 DOGFOOD-1 #19: a name the laptop knows, not this box's private address (it printed ssh dogfood@ followed by a private 10.x address):
     FROSTLINE_CONNECT_HOST or /etc/frostline/connect-host (the admin's choice), else the box's Tailscale name, else its
     host name"""
     v = os.environ.get('FROSTLINE_CONNECT_HOST', '').strip()

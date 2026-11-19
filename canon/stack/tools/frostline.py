@@ -298,7 +298,7 @@ def session_time_scale(s=None):
 
 # ------------------------------------------------------------------------------------------------ time units (lab 5 r5)
 # Every duration and timeout an agent gives to a live device is APP time: what the app's own clock measures. On a device
-# started with --time-scale N that lasts N times longer on the host (MEASURED lab-lab5, 4.37.2, N=8: swipe 1000 ms = 8.1 s
+# started with --time-scale N that lasts N times longer on the host (MEASURED on a lab box, 4.37.2, N=8: swipe 1000 ms = 8.1 s
 # wall, wait-for --timeout 2 = 16.6 s). A value may say so: "app:4s" (the default, same as "4s") or "wall:64s" (host time,
 # divided by N). Limits are checked in app time and the message gives both. Every duration a command resolved is echoed in
 # its result as time.durations.NAME = {app_ms, wall_ms, given} with time.scale and time.base, so nobody converts by hand.
@@ -893,7 +893,7 @@ class ReadyWatch:
     FROSTLINE_READY_QUIET_S / FROSTLINE_READY_CAP_S (0 = off: the canon4.20 behaviour).
     lab 5 r9: an app that asks for a permission while it launches gets a system alert before it has ever been active, and
     since 4.37.5 the alert deactivates its scene as on a device, so ui-ready (which needs an active app) cannot come until
-    someone answers the alert. `up` then waited out EARLY_S (MEASURED lab-lab5, NetNewsWire: 10.4 s on 4.37.4, 18.8 s on
+    someone answers the alert. `up` then waited out EARLY_S (MEASURED on a lab box, NetNewsWire: 10.4 s on 4.37.4, 18.8 s on
     4.37.5, ready_by settled). The alert on screen IS the app's first state: ready ALERT_S after the alert was shown, once
     there is a first UI (ready_by "system-alert", the title in ready_reason). FROSTLINE_READY_ALERT_S=0: off."""
     ALERT_S = float(os.environ.get('FROSTLINE_READY_ALERT_S', '0.5'))
@@ -15377,7 +15377,7 @@ def cmd_apps(a):
 
 
 def apps_with_up_names(apps, caller):
-    """DOGFOOD-2 #17: one name per app. On a team box `apps` listed T3Code (shared) next to rowan/T3Code (the caller's) and
+    """DOGFOOD-2 #17: one name per app. On a team box `apps` listed T3Code (shared) next to amelia/T3Code (the caller's) and
     agents picked either. Each row now carries `up`: what to pass to `frostline up` to start exactly that app (the caller's own
     apps by their short name, which `up` looks up first; a shared app that one of them hides: none, with a note)."""
     if caller is None:

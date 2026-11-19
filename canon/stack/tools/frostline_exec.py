@@ -61,7 +61,7 @@ def say(msg):
     sys.stderr.flush()
 
 
-# lab 4 t86: a tool that never returns held its device for 72 min and blocked `down` (CI runner lab-run, 4.36: the mldr main
+# lab 4 t86: a tool that never returns held its device for 72 min and blocked `down` (a CI runner, 4.36: the mldr main
 # thread sat in recvmsg). Every exec now ends by default; long builds pass --timeout or FROSTLINE_EXEC_TIMEOUT, 0 = none.
 DEFAULT_TIMEOUT_S = 1800
 

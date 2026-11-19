@@ -10,7 +10,7 @@ viewer decodes at once from the cached group of pictures), named free slots inst
 rotate / back on the input socket and the page (L4-0216). T3 Code's Device panel drives this server as a remote host.
 
   frostline view                         serve on 127.0.0.1:7447 (loopback); watch over  ssh -L 7447:127.0.0.1:7447 BOX
-  frostline view --listen 192.0.2.5:7447   another address (a Tailscale IP): explicit, token still required
+  frostline view --listen 100.x.y.z:7447   another address (a Tailscale IP): explicit, token still required
   frostline view --new-token             a new token, printed once on a terminal (only its hash is kept)
   frostline view --new-token --token-file F   the same, into a new mode-600 file (no terminal needed)
   frostline view --public-origin https://live.example.com --public-page https://example.com/ --trust-proxy cloudflare

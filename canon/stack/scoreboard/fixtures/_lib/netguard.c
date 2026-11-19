@@ -91,7 +91,7 @@ ssize_t sendmsg(int fd, const struct msghdr *m, int flags) {
 }
 
 /* lab 4 L4-0144 (opt-in, FROSTLINE_FIXTURE_LOOPBACK_BIND=1): refuse a bind to any non-loopback address, the wildcard included,
-   counted as "bind:ADDR:PORT". Home Assistant's mDNS bound *:5353 and 192.0.2.7:5353 under the guard (MEASURED turn 45) and the
+   counted as "bind:ADDR:PORT". Home Assistant's mDNS bound *:5353 and :5353 on a private 10.x address under the guard (MEASURED turn 45) and the
    kit's private DNS-SD daemon then refused every app launch on the host ("existing host UDP5353 listeners"). Off by default, so
    the turn-29b..31 fixtures keep their measured behaviour. */
 static int bind_refused(const struct sockaddr *sa, socklen_t len) {
