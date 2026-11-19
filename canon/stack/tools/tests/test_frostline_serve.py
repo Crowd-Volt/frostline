@@ -1165,7 +1165,7 @@ class ToolingVerbs(unittest.TestCase):
         with Box() as b:
             t = b.token('p', ['drive'], ['d1'])
             area = str(S.SPOOL / 'p')
-            for argv in (['ps'], ['stats', '--seconds', '5'], ['look', '--labels', '10'], ['wait', '--for', 'ready', '--timeout', '30'],
+            for argv in (['ps'], ['stats', '--seconds', '5'], ['look', '--labels', '10'], ['look', '--all-labels'], ['wait', '--for', 'ready', '--timeout', '30'],
                          ['wait', '--for', 'file', 'out/done.json'],
                          ['expect', '--visible', 'Done', '--visible', 'Saved', '--gone', 'Loading', '--timeout', 'wall:5', '--step', 's1'],
                          ['tap', '1', '2', '--expect-visible', 'A', '--expect-visible', 'B', '--expect-change', '--step', 'open'],

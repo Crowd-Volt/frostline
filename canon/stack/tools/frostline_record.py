@@ -50,12 +50,16 @@ QUEUE_FRAMES = 240   # ~340 MB of 402x874 frames waiting for the PNG writers
 
 
 def png(raw, w, h, level=1):
-    row = w * 4
-    rows = b''.join(b'\x00' + raw[y * row:(y + 1) * row] for y in range(h))
+    """Encode a captured RGBA frame as RGB, preserving color even when its alpha is zero."""
+    rgba = raw[:w * h * 4]
+    rgb = bytearray(w * h * 3)
+    rgb[0::3], rgb[1::3], rgb[2::3] = rgba[0::4], rgba[1::4], rgba[2::4]
+    row = w * 3
+    rows = b''.join(b'\x00' + rgb[y * row:(y + 1) * row] for y in range(h))
 
     def chunk(tag, data):
         return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
-    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0)) +
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) +
             chunk(b'IDAT', zlib.compress(rows, level)) + chunk(b'IEND', b''))
 
 

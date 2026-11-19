@@ -80,6 +80,23 @@ class R3Inputs(StageCase):
         self.refused(['up', str(self.bob_app)])
         self.refused(['relaunch', '--app', str(self.bob_app)])
 
+    def test_service_user_can_pass_a_private_app_path(self):
+        self.bob_app.chmod(0o700)
+        args = ['up', '--app', str(self.bob_app)]
+        with mock.patch.dict(os.environ, SUDO_USER='flalice'):
+            _, service, output = self.run_cli(args, caller=None)
+        # The fixture has no runtime. The path passes staging and reaches launch.
+        self.assertIn('FileNotFoundError', service.get('message', ''), output)
+        self.refused(args)
+
+    def test_sudo_member_without_snapshot_gets_identity_hint(self):
+        app = self.stage / 'Staged.app'
+        app.mkdir()
+        _, result, output = self.run_cli(['up', '--app', str(app)])
+        self.assertEqual(result.get('error'), 'permission', output)
+        self.assertIn('input needs a member-produced snapshot', result.get('message', ''))
+        self.assertIn('sudo preserved your member identity', result.get('message', ''))
+
     def test_test_target_and_xctestrun(self):
         self.refused(['test', str(self.bob_app)])
         ok = self.stage / 'T.xctest'

@@ -8,6 +8,9 @@ Pure helpers: they take the raw 402x874 RGBA frame the CLI already reads."""
 import hashlib
 
 BYTES_PER_PX = 4
+DEFAULT_LABEL_LIMIT = 50
+BAR_CLASSES = ('NavigationBar', 'TabBar', 'Toolbar', 'ToolBar', 'AlertController')
+BAR_BUTTON_CLASSES = ('TabButton', 'ToolbarButton', 'BarButton', 'AlertAction')
 
 
 def blank_pct(raw, w, h, skip_rows=0, step=3):
@@ -60,10 +63,18 @@ def hosted_owner(node):
     return {'process': process} if node.get('synthetic') == 'hosted' and isinstance(process, str) and process else {}
 
 
-def screen_nodes(nodes, limit=20, w=402, h=874, *, verbose=False):
+def screen_nodes(nodes, limit=DEFAULT_LABEL_LIMIT, w=402, h=874, *, verbose=False):
     """Summarize the tree without making unlabelled or hidden nodes actionable."""
     rows, seen, hidden, sample = [], set(), {}, []
+    control_rows, in_bar = set(), set()
+    sample_limit = DEFAULT_LABEL_LIMIT if limit is None else limit
     for n in nodes:
+        cls = n.get('cls') or ''
+        bar = n.get('p') in in_bar or any(part in cls for part in BAR_CLASSES)
+        if bar and n.get('i') is not None:
+            in_bar.add(n['i'])
+        control = any(part in cls for part in BAR_BUTTON_CLASSES) or bool(
+            n.get('button') and (bar or n.get('synthetic') == 'system-alert'))
         name = n.get('label') or n.get('text') or n.get('id')
         center = n.get('c')
         reason = None
@@ -79,11 +90,13 @@ def screen_nodes(nodes, limit=20, w=402, h=874, *, verbose=False):
                 reason = 'offscreen'
             else:
                 key = (name, int(x), int(y))
+                if control:
+                    control_rows.add(key)
                 if key in seen:
                     reason = 'duplicate'
         if reason:
             hidden[reason] = hidden.get(reason, 0) + 1
-            if len(sample) < limit:
+            if len(sample) < sample_limit:
                 sample.append((n, reason))
             continue
         seen.add(key)
@@ -94,11 +107,15 @@ def screen_nodes(nodes, limit=20, w=402, h=874, *, verbose=False):
             row['w'], row['h'] = round(float(f[2]), 1), round(float(f[3]), 1)
         if verbose:
             row.update(hosted_owner(n))
-        rows.append(row)
-    rows.sort(key=lambda r: (round(r['y'] / 8.0), r['x']))
-    result = {'labels': rows[:limit], 'labels_total': len(rows), 'nodes_total': len(nodes)}
-    if len(rows) > limit:
+        rows.append((key, row))
+    rows.sort(key=lambda pair: (round(pair[1]['y'] / 8.0), pair[1]['x']))
+    selected = rows
+    if limit is not None and len(rows) > limit:
+        # Reserve space for controls in bars and alerts, then display the chosen rows in screen order.
+        first = sorted(range(len(rows)), key=lambda index: rows[index][0] not in control_rows)[:limit]
+        selected = [rows[index] for index in sorted(first)]
         hidden['over_limit'] = len(rows) - limit
+    result = {'labels': [row for _, row in selected], 'labels_total': len(rows), 'nodes_total': len(nodes)}
     if hidden:
         result['nodes_hidden'] = hidden
     if not rows and sample:

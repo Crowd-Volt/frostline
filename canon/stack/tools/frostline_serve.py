@@ -148,7 +148,7 @@ VERBS = {
     # records of every device), down --all / --wait (#700: every device of the account), capture (#706: runs flow files,
     # whose takeScreenshot / startRecording paths and runFlow files serve cannot confine), flow and test as before.
     'ps': ('drive', [], {}),                                    # output: the token's own devices only (pinned)
-    'look': ('drive', ['PO'], {'--native': 'F', '--scale': 'W', '--labels': 'N:200', '--inline-png': 'F'}),
+    'look': ('drive', ['PO'], {'--native': 'F', '--scale': 'W', '--labels': 'N:200', '--all-labels': 'F', '--inline-png': 'F'}),
     'stats': ('drive', [], {'--seconds': 'N:600'}),
     'wait': ('drive', [], {'--for': 'COND', '--timeout': 'N'}),
     'expect': ('drive', [], {'--visible': 'T+', '--gone': 'T+', '--change': 'F', '--navigated': 'F', '--contains': 'F',
@@ -1231,7 +1231,8 @@ def mcp_check(sess, msg):
         argv = ['devices']
     elif tool == 'look':   # the MCP server runs look itself (an image block): the same argv, checked here
         argv = ['look', '--inline-png'] + (['--native'] if check.get('native') else []) + \
-            (['--labels', str(check['labels'])] if check.get('labels') is not None else [])
+            (['--labels', str(check['labels'])] if check.get('labels') is not None else []) + \
+            (['--all-labels'] if check.get('all_labels') else [])
     elif tool == 'wait' and check.get('condition') == 'file' and isinstance(check.get('arg'), str) and \
             not check['arg'].startswith(('/', '~')):
         check['arg'] = args['arg'] = os.path.join(str(a), check['arg'])

@@ -822,12 +822,8 @@ def app_executable(s):
 
 
 def png_bytes(raw, level=1, w=SCREEN_W, h=SCREEN_H):
-    rows = b''.join(b'\x00' + raw[y * w * 4:(y + 1) * w * 4] for y in range(h))
-
-    def chunk(tag, data):
-        return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
-    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0)) +
-            chunk(b'IDAT', zlib.compress(rows, level)) + chunk(b'IEND', b''))
+    from frostline_record import png
+    return png(raw, w, h, level)
 
 
 def wait_home(s, timeout, poll=0.5, settle=3, tabbar_grace=120.0):
@@ -4480,6 +4476,7 @@ def cmd_test(a):
             log.close()
             raise Fail('launch-failed', 'the test launch stopped before the runner started: %s' % blocked[:900], why='launch-blocked',
                        test_dir=str(out), iteration=i, waited_s=round(time.time() - t0, 1),
+                       failed_step='test launch', failure_text=blocked[:900], evidence=str(out / 'test.log'),
                        next='frostline logs --run %s --launcher   (correct the launch error, then rerun the test%s)'
                             % (iname, ' with --replace' if a.name else ''))
         st = ft.started(app_run) if app_run else []
@@ -4531,6 +4528,7 @@ def cmd_test(a):
                 note('iteration %s started no new test (%s): retrying (%d left)' % (iname, stop, retries))
                 continue
             break
+    log.close()
     summary = ft.aggregate(iterations)
     summary.update(skipped_classes=[it['skipped_class'] for it in iterations if it.get('skipped_class')])
     if plan:   # C173
@@ -4553,12 +4551,16 @@ def cmd_test(a):
     jpath = Path(a.junit).resolve() if a.junit else out / 'junit.xml'
     jpath.write_text(ft.junit(summary, cfg['blueprint']))
     counts = {k: summary[k] for k in ('run', 'passed', 'failed', 'skipped', 'crashed', 'iterations')}
-    sk = [it['skipped_class'] for it in iterations if it.get('skipped_class')]
-    # lab 3 v58 (L3-0321): 'run' is the count of tests that ran (the test directory overwrote it); the directory is test_dir
-    return {'ok': summary['run'] > 0 and summary['failed'] == 0 and summary['crashed'] == 0 and summary['finished'] and not sk,
-            'target': cfg['blueprint'], 'mode': cfg['mode'], **counts, 'finished': summary['finished'], 'seconds': summary['seconds'],
-            'skipped_classes': sk, 'device': dev or DEVICE, 'same_paths': same,
-            'summary': str(out / 'summary.json'), 'junit': str(jpath), 'test_dir': str(out)}
+    sk = summary['skipped_classes']
+    ok = summary['run'] > 0 and summary['failed'] == 0 and summary['crashed'] == 0 and summary['finished'] and not sk
+    # 'run' is the count of tests that ran. The directory is test_dir.
+    result = {'ok': ok, 'target': cfg['blueprint'], 'mode': cfg['mode'], **counts,
+              'finished': summary['finished'], 'seconds': summary['seconds'],
+              'skipped_classes': sk, 'device': dev or DEVICE, 'same_paths': same,
+              'summary': str(out / 'summary.json'), 'junit': str(jpath), 'test_dir': str(out)}
+    if not ok:
+        result.update(ft.failure_result(summary, out))
+    return result
 
 
 def _test_session_plan(a, ft, xr, cfg, skip, note):
@@ -6231,7 +6233,8 @@ def cmd_look(a):
     """tooling lane (audit row 9): screenshot + what is on it, in one call (frostline_look.py)"""
     import base64
     import frostline_look as LK
-    if a.labels < 0:
+    limit = None if getattr(a, 'all_labels', False) else a.labels
+    if limit is not None and limit < 0:
         raise Fail('usage', '--labels takes a nonnegative count')
     s = live_session(need_ready=False)
     raw = frame_bytes(s)
@@ -6286,20 +6289,23 @@ def cmd_look(a):
     except OSError:
         pass
     n_labels = 0
-    if a.labels and s.get('state') == 'ready':
+    if limit != 0 and s.get('state') == 'ready':
         try:
             r = get_tree(s, False)
             nodes = r.get('nodes', [])
             o = scene_orientation(s)
             if o != 1:
                 nodes = nodes_to_interface(o, nodes)
-            out.update(LK.screen_nodes(nodes, a.labels, *interface_size(o), verbose=GFLAGS['verbose']))
+            out.update(LK.screen_nodes(nodes, limit, *interface_size(o), verbose=GFLAGS['verbose']))
             n_labels = out['labels_total']
+            shown = len(out['labels'])
+            if shown < n_labels:
+                out['labels_note'] = '%d of %d labels shown. Pass --all-labels to see all.' % (shown, n_labels)
             if r.get('system_alert'):
                 out['system_alert'] = r['system_alert']
         except Fail as e:
             out['labels'], out['labels_error'] = [], e.message
-    elif a.labels:
+    elif limit != 0:
         out['labels'], out['labels_error'] = [], 'session is %s: labels need a ready screen' % s.get('state')
     out['verdict'] = LK.verdict(blank, out.get('changed_vs_last'), n_labels)
     if out['verdict'] == 'blank':
@@ -6310,7 +6316,7 @@ def cmd_look(a):
     return out
 
 
-def cmd_screenshot(a):
+def cmd_screenshot(a, *, on_frame=None):
     s = live_session(need_ready=False)   # L4-0183: a stuck "launching" session's frame is the most useful evidence
     if getattr(a, 'native', False) or getattr(a, 'scale', None):   # lab 3 v126: an Nx render (Apple's @3x size at N = 3)
         if s.get('state') != 'ready':
@@ -6319,6 +6325,8 @@ def cmd_screenshot(a):
         raw, w, h, info = native_frame(s, scale=int(getattr(a, 'scale', None) or 0))
         o = scene_orientation(s)
         raw, w, h = rotate_upright(raw, w, h, o)
+        if on_frame:
+            on_frame(raw, w, h)
         png = png_bytes(raw, w=w, h=h)
         out = {'ok': True, 'w': w, 'h': h, 'scale': info.get('scale'), 'native': True, 'render_ms': info.get('render_ms'),
                'total_ms': round((time.time() - t0) * 1000), 'png_bytes': len(png)}
@@ -6342,6 +6350,8 @@ def cmd_screenshot(a):
         raise Fail('gone', 'no framebuffer')
     o = scene_orientation(s)   # lab 2 C119: upright in the interface orientation
     up, w, h = interface_frame(raw, o)
+    if on_frame:
+        on_frame(up, w, h)
     png = png_bytes(up, w=w, h=h)
     out = {'ok': True, 'w': w, 'h': h, 'sha256': hashlib.sha256(raw).hexdigest(), 'png_bytes': len(png)}
     if s.get('state') != 'ready':
@@ -7526,6 +7536,17 @@ def cmd_explore(a):
     me = [sys.executable, '-B', str(Path(__file__).resolve())] + (['--device', _DEV_ARG] if _DEV_ARG and _DEV_ARG != 'auto' else [])
 
     def call(argv, timeout=120):
+        if argv[:2] == ['screenshot', '--native']:
+            # Analyze the very frame we save. Keep compositor alpha in memory for the holes detector.
+            frame = []
+            try:
+                result = cmd_screenshot(argparse.Namespace(path=argv[2], native=True),
+                                        on_frame=lambda raw, w, h: frame.append((w, h, raw)))
+            except Fail as e:
+                return {'ok': False, 'error': e.kind, 'message': e.message}
+            except OSError as e:
+                return {'ok': False, 'error': 'error', 'message': str(e)}
+            return dict(result, _frame=frame[0])
         try:
             p = subprocess.run(me + argv, capture_output=True, text=True, timeout=timeout + 60, stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
@@ -9756,7 +9777,7 @@ def cmd_ui_tree(a):
                 out['diff'] = tree_diff(prev, nodes)
                 out['nodes_total'] = len(nodes)
                 return out
-    out['nodes'] = compact(nodes) if a.compact else nodes
+    out['nodes'] = sorted(compact(nodes), key=H.tree_label_order) if a.compact else nodes
     return out
 
 
@@ -13362,7 +13383,10 @@ def parser():
     lk.add_argument('path', nargs='?', help='where to save the PNG (default: a new file; the result names it)')
     lk.add_argument('--native', action='store_true', help='save the picture at the scale the app sees (1206x2622: 3x is the default; up --scale 1 gives 402x874) instead of the presented 402x874 frame')
     lk.add_argument('--scale', type=int, choices=(1, 2, 3), help='with --native: render at this scale')
-    lk.add_argument('--labels', type=int, default=20, metavar='N', help='how many labels to list, top to bottom (default 20; 0 = none, saves the ui-tree read)')
+    from frostline_look import DEFAULT_LABEL_LIMIT
+    lk.add_argument('--labels', type=int, default=DEFAULT_LABEL_LIMIT, metavar='N',
+                    help='label limit (default %(default)s, prioritizes controls; 0 skips the tree read)')
+    lk.add_argument('--all-labels', action='store_true', help='show every visible label in the tree')
     lk.add_argument('--inline-png', action='store_true', help=argparse.SUPPRESS)
     t = sub.add_parser('tap', **ex('frostline tap 200 400', 'frostline tap 200 400 --hold 600   (long press)',
                                    'frostline tap --text "Continue"   (a ui-tree label, else OCR of the frame; L4-0109)'))
@@ -13557,7 +13581,7 @@ def parser():
                         **ex('frostline ui-tree', 'frostline ui-tree --text   (readable rows also in a pipe: an agent\'s shell)',
                              "frostline ui-tree --json | jq '.nodes[] | .label'"))
     tr.add_argument('--all', action='store_true', help='every view, not only labelled ones')
-    tr.add_argument('--compact', action='store_true', help='JSON: short rows (label, centre, frame, class, button)')
+    tr.add_argument('--compact', action='store_true', help='JSON: short rows in screen order (label, centre, frame, button)')
     tr.add_argument('--text', action='store_true', help='readable rows (label, button, tap centre) even when stdout is not a terminal')
     tr.add_argument('--hit', action='store_true', help='lab 2 t115: every visible node also gets hit (XCUITest isHittable) and '
                     'hit_by / hit_by_cls (what receives a touch at its centre); costs a hit test per node')
@@ -15923,7 +15947,7 @@ def main():
         if not extra.get('next') and default_next(f.kind, a.cmd):   # lab 4 L4-0197: every error says what to do next
             extra['next'] = default_next(f.kind, a.cmd)
         message, hidden = ERR.caller_readable(f.message)   # DJ trace audit: never point at a file the caller cannot open
-        for key in ('next', 'reason'):
+        for key in ('next', 'reason', 'failure_text'):
             if isinstance(extra.get(key), str):
                 extra[key], more = ERR.caller_readable(extra[key])
                 hidden += more

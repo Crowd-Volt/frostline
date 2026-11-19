@@ -142,6 +142,53 @@ class Cli(unittest.TestCase):
                         self.assertNotIn('pid', row)
                         self.assertNotIn('hi', row)
 
+    def test_picker_labels_on_the_cli_and_mcp(self):
+        # Lab 2 t153, c3-s1/t-open.json. The hosted tab bar is at y=822.
+        picker = json.loads((Path(__file__).with_name('fixtures') / 'document-picker-tree.json').read_text())
+        tabs = {'Recents', 'Shared', 'Browse'}
+        with mock.patch.object(F, 'get_tree', return_value={'nodes': picker}):
+            normal = self.look()
+            self.assertEqual(len(normal['labels']), 34)
+            self.assertNotIn('labels_note', normal)
+            capped = self.look('--labels', '20')
+            self.assertEqual(len(capped['labels']), 20)
+            self.assertEqual({r['label'] for r in capped['labels'] if r['y'] == 822}, tabs)
+            self.assertIn('20 of 34 labels shown', capped['labels_note'])
+            self.assertTrue(any('--all-labels' in line for line in F.H.render(F.UIO, 'look', capped)))
+            full = self.look('--all-labels')
+            self.assertEqual(normal['labels'], full['labels'])
+            self.assertIn('Browse', [row['label'] for row in full['labels']])
+
+            def cli(argv, timeout):
+                return 0, json.dumps(self.look(*argv[1:])), ''
+
+            def mcp_look(**params):
+                reply = M.call_look([], params, False)
+                return json.loads(reply['content'][-1]['text'])
+
+            with mock.patch.object(M, 'cli', side_effect=cli):
+                limited = mcp_look(labels=20, changed_since=normal['content_sha256'])
+                self.assertIn('all_labels', limited['labels_note'])
+                self.assertEqual(limited['next'], {'tool': 'look', 'arguments': {'all_labels': True}})
+                self.assertEqual(mcp_look(all_labels=True)['labels'], full['labels'])
+
+    def test_tree_summary_surfaces_the_sheet_before_the_feeds(self):
+        # NetNewsWire walks the feeds before the Feedbin sheet in the same window.
+        nodes = [{'i': i, 'p': -1, 'label': f'Feed {i}', 'vis': True, 'c': [180, 200 + i]}
+                 for i in range(70)]
+        nodes += [{'i': 70, 'p': -1, 'label': 'Feedbin', 'vis': True, 'c': [200, 110]},
+                  {'i': 71, 'p': 70, 'label': 'Cancel', 'vis': True, 'c': [58, 110], 'button': True}]
+        with mock.patch.object(F, 'get_tree', return_value={'nodes': nodes}):
+            tree = F.cmd_ui_tree(F.parser().parse_args(['ui-tree']))
+            self.assertEqual(tree['nodes'], nodes)
+            compact = F.cmd_ui_tree(F.parser().parse_args(['ui-tree', '--compact']))
+            look = self.look()['labels']
+            self.assertEqual([row['label'] for row in compact['nodes'][:2]], ['Cancel', 'Feedbin'])
+            self.assertEqual([row['label'] for row in look[:2]], ['Cancel', 'Feedbin'])
+            lines = F.H.r_tree(F.UIO, tree, F.CFG)
+            self.assertIn('Cancel', lines[1])
+            self.assertIn('Feedbin', lines[2])
+
     def test_first_look_then_unchanged_then_changed(self):
         o = self.look()
         self.assertEqual((o['w'], o['h'], o['scale'], o['app_scale'], o['native']), (W, H, 1, 3, False))
@@ -190,6 +237,56 @@ class Cli(unittest.TestCase):
         self.assertEqual(row['nodes_total'], 1)
         self.assertEqual(row['nodes_hidden'], {'unlabelled': 1})
         self.assertEqual(row['nodes'], [dict(node, reason='unlabelled')])
+
+    def test_alpha_zero_capture_preserves_rgb(self):
+        import argparse
+        import io
+
+        from PIL import Image
+        from frostline_record import Recorder
+        from frostline_report import _frame_to_png
+        from frostline_view import jpeg_encoder
+
+        color = (38, 87, 175)
+        self.raw = bytes((*color, 0)) * (W * H)
+
+        def cli(argv, timeout):
+            return 0, json.dumps(self.look(*argv[1:])), ''
+
+        def check_png(data, size):
+            with Image.open(io.BytesIO(data)) as png:
+                self.assertEqual((png.mode, png.size, png.getpixel((0, 0))), ('RGB', size, color))
+
+        with mock.patch.object(M, 'cli', side_effect=cli):
+            reply = M.call_look([], {'image': True}, False)
+        check_png(base64.b64decode(reply['content'][0]['data']), (W, H))
+
+        path = Path(self.tmp.name) / 'shot.png'
+        self.assertTrue(F.cmd_screenshot(argparse.Namespace(path=str(path)))['ok'])
+        check_png(path.read_bytes(), (W, H))
+
+        native = (bytes((*color, 0)) * 16, 4, 4, {'scale': 3})
+        frames = []
+        with mock.patch.object(F, 'native_frame', return_value=native):
+            args = argparse.Namespace(path=str(path), native=True)
+            F.cmd_screenshot(args, on_frame=lambda *frame: frames.append(frame))
+        self.assertEqual(frames, [native[:3]])
+        check_png(path.read_bytes(), (4, 4))
+
+        root = Path(self.tmp.name)
+        (root / 'frames').mkdir()
+        rec = Recorder(root, root, seconds=1, size=(4, 4))
+        rec.w, rec.h = 4, 4
+        rec.q.put((0, native[0]))
+        rec.q.put(None)
+        rec._writer()
+        check_png((root / 'frames/000000.png').read_bytes(), (4, 4))
+        check_png(_frame_to_png(self.raw), (W, H))
+
+        enc = jpeg_encoder()
+        with Image.open(io.BytesIO(enc(native[0], 4, 4, 95))) as jpg:
+            self.assertEqual(jpg.mode, 'RGB')
+            self.assertTrue(all(abs(actual - expected) <= 3 for actual, expected in zip(jpg.getpixel((0, 0)), color)))
 
     def test_unchanged_mcp_look_returns_a_nonempty_fallback_tree(self):
         raw = dict(ok=True, labels=[], content_sha256='1' * 64,

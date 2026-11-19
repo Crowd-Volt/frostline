@@ -50,24 +50,30 @@ DETECTORS = ('holes', 'text-not-drawn', 'blurred-text', 'empty-button', 'error-t
 
 # ------------------------------------------------------------------------------------------------------------------ pixels
 def png_read(path):
-    """(w, h, rgba) of an 8-bit RGBA PNG written by the CLI (filter 0 rows); None when it is anything else"""
+    """(w, h, rgba) of an 8-bit RGB or RGBA PNG written by the CLI (filter 0 rows); None when it is anything else"""
     b = Path(path).read_bytes()
-    pos, w, h, idat = 8, 0, 0, []
+    pos, w, h, bpp, idat = 8, 0, 0, 4, []
     while pos < len(b):
         ln, tag = struct.unpack('>I4s', b[pos:pos + 8])
         data = b[pos + 8:pos + 8 + ln]
         if tag == b'IHDR':
             w, h, bd, ct = struct.unpack('>IIBB', data[:10])
-            if bd != 8 or ct != 6:
+            if bd != 8 or ct not in (2, 6):
                 return None
+            bpp = 3 if ct == 2 else 4
         elif tag == b'IDAT':
             idat.append(data)
         pos += 12 + ln
     raw = zlib.decompress(b''.join(idat))
-    stride = w * 4 + 1
+    stride = w * bpp + 1
     if len(raw) != stride * h or any(raw[y * stride] for y in range(0, h, 97)):
         return None
-    return w, h, b''.join(raw[y * stride + 1:(y + 1) * stride] for y in range(h))
+    pixels = b''.join(raw[y * stride + 1:(y + 1) * stride] for y in range(h))
+    if bpp == 3:
+        rgba = bytearray(b'\xff' * (w * h * 4))
+        rgba[0::4], rgba[1::4], rgba[2::4] = pixels[0::3], pixels[1::3], pixels[2::3]
+        pixels = bytes(rgba)
+    return w, h, pixels
 
 
 class Image:
@@ -130,12 +136,9 @@ class Image:
     def crop_png(self, r, path):
         x0, y0, x1, y1 = r
         w, h = x1 - x0, y1 - y0
-        rows = b''.join(b'\x00' + self.px[(y * self.w + x0) * 4:(y * self.w + x1) * 4] for y in range(y0, y1))
-
-        def chunk(tag, data):
-            return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
-        Path(path).write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0)) +
-                               chunk(b'IDAT', zlib.compress(rows, 1)) + chunk(b'IEND', b''))
+        from frostline_record import png
+        raw = b''.join(self.px[(y * self.w + x0) * 4:(y * self.w + x1) * 4] for y in range(y0, y1))
+        Path(path).write_bytes(png(raw, w, h))
 
 
 # -------------------------------------------------------------------------------------------------------------------- tree
@@ -581,7 +584,7 @@ class Explorer:
             self.findings.append(dict(f, screen=sid))
         img = None
         try:
-            got = png_read(shot) if r.get('ok') else None
+            got = (r.get('_frame') or png_read(shot)) if r.get('ok') else None
             img = Image(*got) if got else None
         except (OSError, ValueError, zlib.error, struct.error):
             img = None

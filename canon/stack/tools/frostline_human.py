@@ -711,8 +711,29 @@ def r_type(ui, o, cfg):
     return [_ok(ui, 'Typed %s' % json.dumps(o.get('text') or o.get('typed') or ''))]
 
 
+def r_look(ui, o, cfg):
+    lines = [_ok(ui, 'Screen %s' % o.get('verdict', 'ready'))]
+    if o.get('path'):
+        lines.append('  Screenshot  %s' % o['path'])
+    for label in o.get('labels', []):
+        lines.append('  %s  (%g,%g)' % (label['label'], label['x'], label['y']))
+    for key in ('labels_note', 'labels_error'):
+        if o.get(key):
+            lines.append('  ' + o[key])
+    return lines
+
+
+def tree_label_order(row):
+    """Reading order in interface points, matching look's 8-point rows."""
+    center = row.get('c')
+    if not center:
+        return (float('inf'), 0)
+    x, y = center[:2]
+    return (round(round(y, 1) / 8), round(x, 1))
+
+
 def r_tree(ui, o, cfg):
-    nodes = o.get('nodes') or []
+    nodes = sorted(o.get('nodes') or [], key=tree_label_order)
     rows, seen = [], set()
     for n in nodes:
         name = n.get('label') or n.get('text') or n.get('id')
@@ -868,7 +889,7 @@ def r_control(ui, o, cfg):
 
 RENDER = {'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'control': r_control, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
           'swipe': lambda ui, o, c: [_ok(ui, 'Swiped')], 'type': r_type, 'key': lambda ui, o, c: [_ok(ui, 'Pressed %s' % o.get('key', ''))],
-          'ui-tree': r_tree, 'find': r_find, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
+          'look': r_look, 'ui-tree': r_tree, 'find': r_find, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
           'back': lambda ui, o, c: [_ok(ui, 'Went back')], 'wait-stable': lambda ui, o, c: [_ok(ui, 'Screen is still' if o.get('still', True) else _sentence(o.get('note') or 'still animating'))],
           'relaunch': lambda ui, o, c: [_ok(ui, 'Relaunched  %s' % _dim(ui, '(%s)' % U.human_time(o.get('relaunch_s') or 0)))],
           'report': r_report, 'gc': r_gc}
@@ -907,6 +928,8 @@ def failure(ui, cmd, kind, message, extra=None):
             lines.append('  %s  %s' % (_dim(ui, 'Or:  '), alt))
     if extra and extra.get('log'):
         lines.append('  %s  %s' % (_dim(ui, 'Log: '), extra['log']))
+    if cmd == 'test' and extra and extra.get('evidence'):
+        lines.append('  %s  %s' % (_dim(ui, 'Evidence:'), extra['evidence']))
     if kind == 'expectation' and extra:   # lab 5 r9: the failure told you to open a screenshot it never named
         if extra.get('visible'):
             lines.append('  %s  %s' % (_dim(ui, 'On screen:'), ', '.join('"%s"' % x for x in extra['visible'][:12]) +

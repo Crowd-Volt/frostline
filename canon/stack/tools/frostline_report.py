@@ -32,13 +32,11 @@ import json
 import os
 import re
 import shutil
-import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
-import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -758,7 +756,7 @@ def _downscale_png(data):
     try:
         from PIL import Image
         import io
-        im = Image.open(io.BytesIO(data))
+        im = Image.open(io.BytesIO(data)).convert('RGB')
         if im.width > SHOT_WIDTH:
             h = max(1, int(im.height * SHOT_WIDTH / im.width))
             im = im.resize((SHOT_WIDTH, h), Image.LANCZOS)
@@ -770,13 +768,8 @@ def _downscale_png(data):
 
 
 def _frame_to_png(raw):
-    """frames/display.rgba (FRAME_W x FRAME_H RGBA) -> PNG bytes (row filter 0, colour type 6), as frostline.png_bytes."""
-    rows = b''.join(b'\x00' + raw[y * FRAME_W * 4:(y + 1) * FRAME_W * 4] for y in range(FRAME_H))
-
-    def chunk(tag, data):
-        return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
-    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', FRAME_W, FRAME_H, 8, 6, 0, 0, 0)) +
-            chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+    from frostline_record import png
+    return png(raw, FRAME_W, FRAME_H)
 
 
 def collect_live_frame(session, shots_dir):

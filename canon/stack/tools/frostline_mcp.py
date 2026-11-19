@@ -347,7 +347,7 @@ TOOLS = [
       if cli_has('appearance') else []),
     ('ui_tree', 'The app\'s view tree: labelled/texted/identified views with frames and tap centres.',
      obj({'all': {'type': 'boolean', 'description': 'every view, not only labelled ones'},
-          'compact': {'type': 'boolean', 'description': 'short rows (default true)'},
+          'compact': {'type': 'boolean', 'description': 'short rows in screen order (default true)'},
           'hit': {'type': 'boolean', 'description': 'also test every visible node for hittable (XCUITest isHittable): a covered node '
                   'gets hit=false and hit_by, the node that receives a touch at its centre (costs ~30 ms per read)'}})),
     ('find', 'Like tap_label without the tap: is a visible element with this label/text on screen, and where.',
@@ -368,7 +368,8 @@ TOOLS = [
           'keep': {'type': 'integer', 'description': 'always keep the newest N of each kind (default 20)'}})),
     ('look', 'See visible labels and whether the screen changed. The picture is attached for sparse labels or with image: true. '
              'A saved picture path, when available, is on the Frostline box. Example: {"labels": 20}',
-     obj({'labels': {'type': 'integer', 'description': 'how many labels to list (default 20; 0 = none)'},
+     obj({'labels': {'type': 'integer', 'description': 'label limit (default 50, prioritizes controls; 0 skips the tree read)'},
+          'all_labels': {'type': 'boolean', 'description': 'show every visible label in the tree'},
           'image': {'type': 'boolean', 'description': 'include the screenshot even when labels describe the screen'},
           'changed_since': {'type': 'string', 'description': 'an earlier look content_sha256 (available with verbose)'},
           'native': {'type': 'boolean', 'description': 'include the screenshot at the scale the app renders'}})),
@@ -426,8 +427,8 @@ TOOLS = [
                      'the app with default options, then one option at a time; up to 8 short launches, each ended again)'}})),
     ('test', 'Run an XCTest bundle from an .xctestrun (xcodebuild test-without-building on Linux): hosted bundles in '
              'their test host app, logic bundles in the xctest agent; relaunches after a crash or hang, skipping tests that already '
-             'started. Returns run/passed/failed/skipped/crashed and the paths of summary.json and the JUnit XML. Holds the device '
-             'like up (one session at a time); minutes per iteration.',
+             'started. Returns test counts, summary and JUnit paths. A failed run includes the failing step, framework failure '
+             'text when recorded, and evidence path. Holds the device like up (one session at a time); minutes per iteration.',
      obj({'target': {'type': 'string', 'description': 'test products directory on the Frostline box (with the .xctestrun), or the .app/.xctest in it'},
           'xctestrun': {'type': 'string', 'description': 'the .xctestrun path (default: the only one next to target)'},
           'test_target': {'type': 'string', 'description': 'TestTarget BlueprintName when the .xctestrun has several'},
@@ -1634,7 +1635,7 @@ def then_look(pre, action_text, *, mcp_output=False):
             if step == 'settle':
                 settled = record.get('still') is True
         else:
-            diagnostics = {key: record[key] for key in ('labels_error', 'nodes_total', 'nodes_hidden', 'nodes') if key in record}
+            diagnostics = {key: record[key] for key in ('labels_error', 'labels_note', 'labels_total', 'nodes_total', 'nodes_hidden', 'nodes') if key in record}
             record = {'ok': True, 'labels': record.get('labels', []), 'settled': settled, **diagnostics}
     except subprocess.TimeoutExpired:
         record = {'ok': False, 'error': 'timeout', 'message': 'screen follow-up timed out',
@@ -1643,6 +1644,7 @@ def then_look(pre, action_text, *, mcp_output=False):
         record = {'ok': False, 'error': 'invalid-result', 'message': 'screen follow-up returned no JSON record',
                   'failed_at': stage, 'action_completed': True}
     if mcp_output:
+        mcp_label_note(record)
         format_next(record, pre[-1] if pre else None)
     return {'content': [{'type': 'text', 'text': dumps(record)}], 'isError': not record['ok']}
 
@@ -1756,7 +1758,7 @@ RESULT_FIELDS = {
     'down': {'state': 'string', 'reason': 'string', 'down_s': 'number'},
     'look': {'labels': 'array', 'changed_vs_last': ['boolean', 'null'], 'changed': 'boolean',
              'verdict': 'string', 'path': 'string', 'content_sha256': 'string',
-             'labels_total': 'integer', 'nodes_total': 'integer', 'nodes_hidden': 'object', 'nodes': 'array'},
+             'labels_total': 'integer', 'labels_note': 'string', 'nodes_total': 'integer', 'nodes_hidden': 'object', 'nodes': 'array'},
     'wait_stable': {'still': 'boolean', 'stable': 'boolean', 'still_region': 'array',
                     'moving_labels': 'array', 'covers_last_target': ['boolean', 'null']},
     'wait_for': {'label': 'string', 'gone': 'boolean', 'labels': 'array', 'near_matches': 'array'},
@@ -1776,6 +1778,13 @@ def result_schema(verb):
             'properties': {name: {'type': kind} for name, kind in fields.items()}, 'additionalProperties': True}}
 
 
+def mcp_label_note(record):
+    if record.get('labels_note'):
+        record['labels_note'] = '%d of %d labels shown. Set all_labels to true to see all.' % (
+            len(record['labels']), record['labels_total'])
+        record['next'] = {'tool': 'look', 'arguments': {'all_labels': True}}
+
+
 def call_look(pre, a, verbose):
     previous = a.get('changed_since')
     if previous is not None and not (isinstance(previous, str) and len(previous) == 64
@@ -1786,6 +1795,7 @@ def call_look(pre, a, verbose):
         args.insert(0, '--verbose')
     if a.get('labels') is not None:
         flag(args, 'labels', numeric(a['labels']))
+    flag(args, 'all-labels', bool(a.get('all_labels')))
     flag(args, 'native', bool(a.get('native')))
     code, out, err = cli(pre + args, timeout=120)
     try:
@@ -1801,9 +1811,11 @@ def call_look(pre, a, verbose):
     if previous is not None:
         current = record.get('content_sha256')
         changed = previous.lower() != current
-        if not changed and not (a.get('image') or a.get('native') or verbose or record.get('nodes') or record.get('labels_error')):
+        if not changed and not (a.get('image') or a.get('native') or a.get('all_labels') or verbose
+                                or record.get('nodes') or record.get('labels_error') or record.get('labels_note')):
             return {'content': [{'type': 'text', 'text': dumps({'ok': True, 'changed': False})}]}
         record['changed'] = changed
+    mcp_label_note(record)
     path = look_path(record.pop('path', None), png)
     if path:
         record.update(path=path, where='box')

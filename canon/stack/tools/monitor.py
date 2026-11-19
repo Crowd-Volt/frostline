@@ -70,15 +70,8 @@ FRAME_FILES = os.environ.get('FROSTLINE_MONITOR_FRAMES') or ('raw' if 'monframes
 
 
 def png_bytes(raw, width=402, height=874):
-    import struct
-    import zlib
-    row = width * 4
-    rows = b''.join(b'\x00' + raw[y * row:(y + 1) * row] for y in range(height))
-
-    def chunk(tag, data):
-        return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
-    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0)) +
-            chunk(b'IDAT', zlib.compress(rows, 1)) + chunk(b'IEND', b''))
+    from frostline_record import png
+    return png(raw, width, height)
 
 
 def keep_frame(idx, raw):

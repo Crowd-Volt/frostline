@@ -1,6 +1,6 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.37.8.1 (4.37.8 with newer tools and no runtime change, listed under "New in 4.37.8.1"; 4.37.8 is 4.37.7.2 plus what is listed under "New in 4.37.8"; 4.37.7.2 is 4.37.7.1 with newer tools and no runtime change: lean MCP results, the watch viewer and its control lease; 4.37.7.1 is 4.37.7 plus what is listed under "New in 4.37.7.1"; 4.37.7 is 4.37.6 plus what is listed under "New in 4.37.7"; 4.37.6 is 4.37.5 plus what is listed under "New in 4.37.6"; 4.37.5 is 4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
+For the private alpha, release 4.37.8.2 (4.37.8.1 with newer tools and no runtime change, listed under "New in 4.37.8.2"; 4.37.8.1 is 4.37.8 with newer tools and no runtime change, listed under "New in 4.37.8.1"; 4.37.8 is 4.37.7.2 plus what is listed under "New in 4.37.8"; 4.37.7.2 is 4.37.7.1 with newer tools and no runtime change: lean MCP results, the watch viewer and its control lease; 4.37.7.1 is 4.37.7 plus what is listed under "New in 4.37.7.1"; 4.37.7 is 4.37.6 plus what is listed under "New in 4.37.7"; 4.37.6 is 4.37.5 plus what is listed under "New in 4.37.6"; 4.37.5 is 4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
@@ -31,6 +31,29 @@ For the private alpha, release 4.37.8.1 (4.37.8 with newer tools and no runtime 
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
 
+## New in 4.37.8.2
+
+Newer tools again on the 4.37.8 runtime: the core, the prebuilt files and the launcher are byte-identical to 4.37.8.1 and
+4.37.8, so an update keeps the shared cache and takes seconds.
+
+- **A failed `frostline test` says why.** The result, on the command line and through MCP, names the first failing test
+  (`failed_test`) and step (`failed_step`) and carries XCTest's own failure text (`failure_text`, also in `message`).
+  `evidence` is the path of the run's summary in the run record; the record belongs to the service account, so from your
+  own account pass `--junit PATH` for a copy of the results. Before, a failed run could say `ok: false` and nothing else.
+- **`look` lists up to 50 labels (it was 20) and never drops labels silently.** On a screen with more than the limit it
+  keeps the buttons of navigation bars, tab bars, toolbars and alerts, says "N of M labels shown" (`labels_note`), and
+  `look --all-labels` (MCP: `all_labels: true`) lists every one.
+- **`ui-tree --compact` and the terminal tree read in screen order**, top to bottom, so the controls of a presented sheet
+  come where they are on screen and not after everything under the sheet. `ui-tree` without `--compact` keeps the tree's
+  own order in JSON.
+- **Screenshots are opaque.** `screenshot`, the picture of `look`, `record` stills and report pictures are RGB PNG files
+  without an alpha channel. A capture of some Metal apps had the colours with alpha 0, and viewers showed it blank.
+- **`frostline add` takes your own private archive.** An app archive that only you can read (mode 0600) is accepted when
+  you name it. Somebody else's private archive is refused with "Ask the owner for a copy your account can read, then add
+  that copy."
+- **A refused `sudo -u frostline frostline up --app PATH` says why** (see "Known in 4.37.8": the refusal itself is by
+  design).
+
 ## New in 4.37.8.1
 
 Newer tools on the 4.37.8 runtime: the core, the prebuilt files and the launcher are byte-identical to 4.37.8, so an update
@@ -43,8 +66,9 @@ keeps the shared cache and takes seconds. What changed is what the `frostline` c
 - **A wait that fails helps you retry.** `wait-for` names close visible labels (`near_matches`) and a command to try;
   `wait-stable DURATION --whole` wants every pixel still for the whole duration, the status bar included; a flow can wait
   for a label to appear before it checks that it went away.
-- **An app that exited is reported as such.** `status` and `run show` carry the time, the signal or exit status and the
-  last log lines, and an action such as `tap` fails before it sends input.
+- **An app that exited is reported as such.** `status` and `run show` report when the exit was observed and show the
+  last log lines. They include the signal or exit status when the runtime recorded it. An action such as `tap` fails
+  before it sends input.
 - **`look` keeps what it saw when a screen has no labels** (the unlabelled nodes and why they were left out), and labels
   that belong to another process's sheet say who owns them. `tap-label` prefers the match you can act on over covered text.
 - **One MCP tool from the shell:** `frostline mcp` takes `call TOOL '{...}'` and runs that one tool the same way an
@@ -110,13 +134,17 @@ below was measured on the installed kit with the shared cache in use, on our 8-C
 ### Known in 4.37.8
 
 - **DuckDuckGo exits on about 2 launches in 100** (3 of 146 launches on 4.37.8) with a fault in the speech-recognition
-  availability callback; relaunch works. An earlier count of 0 of 58 launches on older kits is from our notes (those run
-  records were pruned), and at this rate it would not be enough to say the fault is new.
-- **`sudo -u frostline frostline up --app PATH` is refused** with "input needs a member-produced snapshot" (since
-  4.37.7.2: a call that carries sudo's caller name counts as a team member's, and a member's path must be staged by the
-  `frostline` command). Use `frostline` from your own account, which stages the path. A script that must act as the
-  service user itself drops the caller name: `sudo -u frostline env -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND
-  FROSTLINE_STATE=... /opt/frostline/bin/frostline up --app PATH`.
+  availability callback; relaunch works. It is also seen on 4.37.7.2 (1 of 150 launches, the same fault value), so it is
+  not new in 4.37.8.
+- **`sudo -u frostline frostline up --app PATH` is refused, by design** (since 4.37.7.2). A call under `sudo` carries
+  your account's name, so it counts as yours, and a path you name must be staged by the `frostline` command: otherwise
+  the service account would open files for you that your account may not read. From 4.37.8.2 the refusal says so: "input
+  needs a member-produced snapshot; sudo preserved your member identity. Run the frostline client from your account to
+  stage the input". (A path your own account cannot read is refused one step earlier: "an input must be in your own
+  stage or readable by you".) What works: `frostline up --app PATH` from your own account; and a job that runs as the service
+  account itself, with no caller name (its own cron or unit, or a script that drops the name: `sudo -u frostline env -u
+  SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND FROSTLINE_STATE=... /opt/frostline/bin/frostline up --app PATH`),
+  launches from any path that account can read.
 - **An Avalonia sample (ControlCatalog) does not reach its first screen**: a .NET abort, no native fault (one launch on our
   8-CPU machine; on 4.37.7.2 it exits with a native fault).
 - **Install takes 646 s on a 4-CPU machine**; the goal is 600 s.

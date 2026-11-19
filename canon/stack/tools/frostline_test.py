@@ -28,6 +28,8 @@ DARWIN = '/Volumes/SystemRoot'       # host path as the Darwin side sees it (lab
 SUITE_DONE = re.compile(r"^Test Suite '(All tests|Selected tests)' (passed|failed) at", re.M)
 CASE = re.compile(r"Test Case '-\[(\S+) (\S+)\]' (started|passed|failed|skipped)(?: \((\d+(?:\.\d+)?) seconds\))?")
 FAILURE = re.compile(r"^(\S+:\d+): error: -\[(\S+) (\S+)\] : (.*)$", re.M)
+# Match top-level XCTest activities. Nested diagnostics are indented further after the timestamp.
+XCT_EVENT = re.compile('|'.join((CASE.pattern, FAILURE.pattern, r'^ +t = +[0-9.]+s (\S.*)$')), re.M)
 ST_RUN = re.compile(r'Test run with (\d+) tests? (?:in \d+ suites? )?(passed|failed) after')
 # Swift Testing console lines (swift-testing ConsoleOutputRecorder): "<sym> Test name() passed after 0.004 seconds.",
 # "... failed after ...", "... skipped", "... recorded an issue at File.swift:12:3: ...", "Test run started."
@@ -708,18 +710,34 @@ def started_all(iterations):
     return [x for it in iterations if it.get('app_run') for x in started(it['app_run'])]
 
 
+def xctest_failures(txt):
+    """Pair each assertion with its enclosing test and current activity, when the console records one."""
+    active, step = None, None
+    for event in XCT_EVENT.finditer(txt):
+        c, m, result, _, loc, failed_class, failed_method, message, activity = event.groups()
+        if c:
+            active = (c, m) if result == 'started' else None
+            step = None
+        elif activity:
+            step = activity
+        else:
+            case = (failed_class, failed_method)
+            yield case, '%s: %s' % (loc, message), step if case == active else None
+
+
 def aggregate(iterations):
     """iterations: [{'name', 'app_run', 'stop'}...] in order -> summary (lab 3 xct_agg semantics)."""
     seen, res = {}, {'passed': 0, 'failed': 0, 'skipped': 0, 'crashed': 0}
-    failures, st_runs, nf, st_incomplete_its = {}, [], 0, []
+    failures, steps, st_runs, nf, st_incomplete_its = {}, {}, [], 0, []
     for it in iterations:
         txt = logs(it['app_run']) if it.get('app_run') else ''
         done, secs = {}, {}
         for c, m, r, s in CASE.findall(txt):
             if r != 'started':
                 done[(c, m)] = r; secs[(c, m)] = float(s) if s else None
-        for loc, c, m, msg in FAILURE.findall(txt):
-            failures.setdefault((c, m), []).append('%s: %s' % (loc, msg))
+        for case, message, step in xctest_failures(txt):
+            failures.setdefault(case, []).append(message)
+            steps.setdefault(case, step)
         for c, m, r, _ in CASE.findall(txt):
             if r != 'started' or (c, m) in seen:
                 continue
@@ -762,11 +780,38 @@ def aggregate(iterations):
     for k, v in seen.items():
         if k in failures:
             v['failures'] = failures[k][:8]
+            if steps[k]:
+                v['failed_step'] = steps[k]
     return {'tests': list(seen.values()), 'run': len(seen), **res, 'iterations': len(iterations),
             'stops': [it.get('stop') for it in iterations], 'swift_testing_runs': st_runs, 'native_fault_lines': nf,
             # lab 3 v46: iterations whose Swift Testing run never printed its "Test run with N tests" line; the Swift tests
             # that did not start there are not counted anywhere (run is a lower bound)
             'swift_testing_incomplete': st_incomplete_its}
+
+
+def failure_result(summary, out):
+    """The first failed case and its evidence, or the runner stage when no case reported a failure."""
+    first = next((t for t in summary['tests'] if t['result'] in ('failed', 'crashed')), None)
+    if first:
+        case = '%s/%s' % (first['class'], first['name'])
+        step = first.get('failed_step') or case
+        detail = next(iter(first.get('failures', ())), None)
+        reason = detail or ('runner stopped (%s)' % first['stop'] if first['result'] == 'crashed'
+                            else 'the framework reported a failure without an assertion message')
+        return dict(error='test-failed', message='%s: %s' % (step, reason), failed_test=case, failed_step=step,
+                    failure_text=reason, evidence=str(out / 'summary.json'))
+    skipped = summary['skipped_classes']
+    missing = summary.get('sessions', {}).get('not_started', [])
+    stop = summary['stops'][-1] if summary['stops'] else 'no iteration'
+    if skipped:
+        step, reason = skipped[0], 'test class stopped outside a test case'
+    elif missing:
+        step, reason = missing[0], 'selected test did not start (%s)' % stop
+    else:
+        step = 'test runner'
+        reason = 'no tests ran (%s)' % stop if not summary['run'] else 'suite did not finish (%s)' % stop
+    return dict(error='test-failed', message='%s: %s' % (step, reason), failed_step=step,
+                failure_text=reason, evidence=str(out / 'test.log'))
 
 
 def junit(summary, suite_name):

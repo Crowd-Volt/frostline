@@ -884,20 +884,34 @@ def write_input_tar(root_fd, name, stream, *, preserve_links, wire_limit=None):
         add(root_fd, Path(name))
 
 
-def write_app_source(src, stream, *, wire_limit=None):
-    """Stream a member-selected app or archive without following bundle links."""
+def write_app_source(src, stream, *, wire_limit=None, sign=True):
+    """Stage a member-selected app or archive and return its signature for add's unchanged check."""
+    import errno
+    import hashlib
     import stat
     import frostline_human as H
 
-    fd = open_source(src.absolute())
+    try:
+        fd = open_source(src.absolute())
+    except PermissionError:
+        raise H.AddError('Ask the owner for a copy your account can read, then add that copy.') from None
+    except OSError as e:
+        if e.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise H.AddError('Select the physical app or archive using a path without symbolic links.') from None
+        raise
     try:
         st = os.fstat(fd)
         if stat.S_ISDIR(st.st_mode):
             no_home(src)
+            signature = H.source_sig(src) if sign else None
             write_input_tar(fd, src.name, stream, preserve_links=True, wire_limit=wire_limit)
-        elif stat.S_ISREG(st.st_mode):
-            if not st.st_mode & 0o044:
-                raise H.AddError('App archive is readable only by its owner. Make the build readable before adding it.')
+            return signature
+        if stat.S_ISREG(st.st_mode):
+            # This explicitly selected archive was opened by the caller and is streamed from the same fd.
+            # Directory walks still refuse owner-only files that the caller did not select individually.
+            if not st.st_mode & 0o044 and st.st_uid != os.geteuid():
+                raise H.AddError('This private app archive belongs to another user. Add an archive you own or ask them for a readable copy.')
+            digest = hashlib.sha256() if sign else None
             with os.fdopen(os.dup(fd), 'rb') as body:
                 size = 0
                 while block := body.read(1 << 20):
@@ -906,9 +920,12 @@ def write_app_source(src, stream, *, wire_limit=None):
                     if wire_limit is not None and size > wire_limit:
                         raise H.AddError('The account has no remaining app staging space for this archive')
                     stream.write(block)
+                    if digest is not None:
+                        digest.update(block)
             after = os.fstat(fd)
             if (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (st.st_size, st.st_mtime_ns, st.st_ctime_ns):
                 raise H.AddError('The app archive changed during staging')
+            return 'archive:' + digest.hexdigest()[:32] if digest is not None else None
         else:
             raise H.AddError('App input must be a regular file or directory')
     finally:
@@ -2101,24 +2118,23 @@ def main():
             H.add_metro_settings(metro)
         except (argparse.ArgumentError, H.AddError) as e:
             sys.exit(_out_fail(cmd, json_out, str(e), 'frostline help add', code=2, error='usage'))
-        if not caller_can_see(src):
-            msg = {'ok': False, 'cmd': 'add', 'error': 'usage', 'message': 'no file or folder at %s' % src, 'next': 'frostline add path/to/MyApp.app'}
-            print(json.dumps(msg)) if json_out else sys.stderr.write('x No file or folder at %s.\n  Next:  frostline add path/to/MyApp.app\n' % src)
-            sys.exit(2)
         name = None
         if not any(x == '--name' or x.startswith('--name=') for x in rest):
             name = src.name.split('.app')[0] if src.suffix == '.app' else None
-        sig = None if '--force' in rest else H.source_sig(src)   # lab 4 L4-0136: an unchanged build is kept without streaming it
-        argv2 = ['add', '-', '--from-name', src.name] + rest + (['--name', name] if name else []) + (['--source-sig', sig] if sig else []) + \
-            (['--json'] if flags['json'] else []) + (['-q'] if flags['quiet'] else []) + (['-v'] if flags['verbose'] else [])
         import tempfile
         with tempfile.TemporaryFile() as staged:
             try:
                 root = stage_root()
                 reserve_app_input(root)
-                write_app_source(src, staged, wire_limit=app_stage_remaining(root))
+                sig = write_app_source(src, staged, wire_limit=app_stage_remaining(root), sign='--force' not in rest)
+            except FileNotFoundError:
+                sys.exit(_out_fail(cmd, json_out, 'no file or folder at %s' % src, 'frostline add path/to/MyApp.app',
+                                   code=2, error='usage'))
             except (H.AddError, OSError) as e:
-                sys.exit(_out_fail('add', json_out, str(e), 'frostline add PATH', code=125, error='stage'))
+                sys.exit(_out_fail(cmd, json_out, str(e), 'frostline add PATH', code=125, error='stage'))
+            argv2 = ['add', '-', '--from-name', src.name] + rest + (['--name', name] if name else []) + \
+                (['--source-sig', sig] if sig else []) + (['--json'] if flags['json'] else []) + \
+                (['-q'] if flags['quiet'] else []) + (['-v'] if flags['verbose'] else [])
             staged.seek(0)
             done = subprocess.run(sudo_argv(argv2 + ['--json'], False), stdin=staged, stdout=subprocess.PIPE, env=env_for(True))
         out, rc = done.stdout.decode(errors='replace').strip().splitlines(), done.returncode

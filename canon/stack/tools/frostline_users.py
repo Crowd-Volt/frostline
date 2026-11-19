@@ -547,7 +547,8 @@ def snapshot_input(user, path, scratch, cache=None):
         except OSError:
             root = root.parent
     if fd is None:
-        raise StageError(13, 'input needs a member-produced snapshot; retry through the frostline command', str(path))
+        raise StageError(13, 'input needs a member-produced snapshot; sudo preserved your member identity. '
+                         'Run the frostline client from your account to stage the input', str(path))
     if cache is not None and str(root) in cache:
         os.close(fd)
         return cache[str(root)] / source.relative_to(root)
