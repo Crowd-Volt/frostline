@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""scrub_check.py: how far is the tree (and a kit) from publishable? Counts by class. REPORT ONLY: it exits 0 with hits.
+
+  scrub_check.py [--ref REF] [--git-dir DIR] [--kit KIT.tar] [--words FILE] [--json] [--top N]
+
+It reads the files of REF (default HEAD) straight from the object store, so a work tree is not needed and an edited or
+untracked file is never counted. Step 0 of a private note: a later release makes it a gate; until then
+it only measures.
+
+What it looks for is NOT in this file. The word list (the private app's names and hosts, home and lab paths, lab host
+names) and the scope (which folders the public tree will hold) are in a private file, by default
+canon/valtools/common/scrub-words.json, so this tool can be public and the list cannot. Without the list it exits 2.
+
+Classes (the design note's):
+  R  runner rename   the runner's directory name and the app's name in files that ship
+  P  paths and hosts home paths, lab paths, lab host names, network names, the handle, in files that ship
+  T  tests           any hit in a test or fixture file (rewritten to a neutral sample app, or dropped)
+  N  notes           any hit in a file that will not ship (it leaves the kit and the export unedited)
+  names              files whose own path carries a word (renamed or dropped)
+Files outside the scope are not read at all. Exit 0 = measured, 2 = could not run."""
+import argparse
+import collections
+import fnmatch
+import json
+import re
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+WORDS = REPO / 'canon/valtools/common/scrub-words.json'
+R_KINDS = ('runner_path', 'app_name', 'app_host')   # every other kind is class P
+
+
+class CannotRun(Exception):
+    pass
+
+
+def load_words(path):
+    try:
+        d = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as e:
+        raise CannotRun('no usable word list at %s (%s). The list is private: canon/valtools/common/scrub-words.json' % (path, e))
+    names = list(d.get('kinds') or {})
+    if not names:
+        raise CannotRun('%s has no kinds' % path)
+    # One pass: the kinds are alternatives in the file's order, so where two could start at the same byte the earlier
+    # one owns the span, and matches never overlap (a home path is not also counted as the handle inside it).
+    rx = re.compile(b'|'.join(b'(?P<k%d>%s)' % (i, d['kinds'][k].encode()) for i, k in enumerate(names)), re.I)
+    return d, (names, rx)
+
+
+def in_any(path, globs):
+    """A rule ending in / is a folder, one with * is a pattern (* crosses /), anything else is one file."""
+    for g in globs:
+        if g.endswith('/') or g == '':
+            if path.startswith(g):
+                return True
+        elif '*' in g:
+            if fnmatch.fnmatch(path, g):
+                return True
+        elif path == g:
+            return True
+    return False
+
+
+def file_class(path, cfg):
+    """None = outside the scope (not read); else 'N', 'T' or 'S' (ships)."""
+    if not in_any(path, cfg['scope']) or in_any(path, cfg.get('self', [])):
+        return None
+    if in_any(path, cfg.get('notes', [])):
+        return 'N'
+    if in_any(path, cfg.get('tests', [])):
+        return 'T'
+    return 'S'
+
+
+def scan(files, cfg, kinds):
+    """files: iterable of (path, bytes). Returns the report dict."""
+    cls = {c: {'files': 0, 'hits': 0, 'kinds': collections.Counter(), 'folders': collections.Counter()} for c in 'RPTN'}
+    names, seen, per_file = [], 0, {}
+    kind_names, rx = kinds
+    for path, data in files:
+        fc = file_class(path, cfg)
+        if fc is None:
+            continue
+        seen += 1
+        if rx.search(path.encode()):
+            names.append(path)
+        found = collections.Counter(kind_names[int(m.lastgroup[1:])] for m in rx.finditer(data))
+        if not found:
+            continue
+        folder = '/'.join(path.split('/')[:3 if path.startswith(('canon/', 'runtime/')) else 2])
+        split = {'N': {'N': found}, 'T': {'T': found}}.get(fc) or {
+            'R': collections.Counter({k: n for k, n in found.items() if k in R_KINDS}),
+            'P': collections.Counter({k: n for k, n in found.items() if k not in R_KINDS})}
+        for c, cnt in split.items():
+            if cnt:
+                cls[c]['files'] += 1
+                cls[c]['hits'] += sum(cnt.values())
+                cls[c]['kinds'].update(cnt)
+                cls[c]['folders'][folder] += sum(cnt.values())
+        per_file[path] = dict(found)
+    return {'files_in_scope': seen, 'classes': cls, 'names': sorted(names), 'per_file': per_file}
+
+
+def tree_files(ref, git_dir):
+    git = ['git'] + (['--git-dir', str(git_dir)] if git_dir else ['-C', str(REPO)])
+    ls = subprocess.run(git + ['ls-tree', '-r', '-z', ref], capture_output=True)
+    if ls.returncode:
+        raise CannotRun('cannot read %s: %s' % (ref, ls.stderr.decode()[:200].strip()))
+    rows = [r.split(b'\t', 1) for r in ls.stdout.split(b'\0') if r]
+    rows = [(meta.split()[2], name.decode('utf-8', 'surrogateescape')) for meta, name in rows if meta.split()[1] == b'blob']
+
+    def gen():
+        p = subprocess.Popen(git + ['cat-file', '--batch'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            for sha, name in wanted:
+                p.stdin.write(sha + b'\n')
+                p.stdin.flush()
+                size = int(p.stdout.readline().split()[2])
+                data = p.stdout.read(size)
+                p.stdout.read(1)
+                yield name, data
+        finally:
+            p.stdin.close()
+            p.wait()
+    wanted = rows
+    return rows, gen
+
+
+def kit_files(kit):
+    try:
+        t = tarfile.open(kit)
+    except (OSError, tarfile.TarError) as e:
+        raise CannotRun('cannot read the kit %s: %s' % (kit, e))
+    with t:
+        for m in t:
+            if m.isfile():
+                yield m.name[2:] if m.name.startswith('./') else m.name, t.extractfile(m).read()
+
+
+def summary(label, rep):
+    c = rep['classes']
+    return 'SCRUB-DISTANCE %s: files=%d | %s | names=%d' % (label, rep['files_in_scope'], ' | '.join(
+        '%s files=%d hits=%d' % (k, c[k]['files'], c[k]['hits']) for k in 'RPTN'), len(rep['names']))
+
+
+def show(label, rep, top):
+    print(summary(label, rep))
+    for k, title in (('R', 'runner rename and the app\'s name, in files that ship'), ('P', 'paths and hosts, in files that ship'),
+                     ('T', 'tests and fixtures'), ('N', 'notes that will not ship')):
+        c = rep['classes'][k]
+        if not c['hits']:
+            continue
+        print('  %s  %s: %d files, %d hits' % (k, title, c['files'], c['hits']))
+        print('     by kind:   ' + ', '.join('%s %d' % kv for kv in c['kinds'].most_common()))
+        print('     by folder: ' + ', '.join('%s %d' % kv for kv in c['folders'].most_common(top)))
+    if rep['names']:
+        print('  names: %d files carry a word in their own path, e.g. %s' % (len(rep['names']), ', '.join(rep['names'][:3])))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    ap.add_argument('--ref', default='HEAD')
+    ap.add_argument('--git-dir', help='a repository to read REF from (default: the one this file is in)')
+    ap.add_argument('--kit', help='also scan this kit tar (every file in it is in scope)')
+    ap.add_argument('--words', default=str(WORDS))
+    ap.add_argument('--json', action='store_true')
+    ap.add_argument('--top', type=int, default=6, help='folders to list per class')
+    a = ap.parse_args(argv)
+    try:
+        cfg, kinds = load_words(a.words)
+        out = {}
+        rows, gen = tree_files(a.ref, a.git_dir)
+        scoped = [r for r in rows if file_class(r[1], cfg) is not None]
+        rows[:] = scoped   # only files in the scope are read from the object store
+        out['tree'] = scan(gen(), cfg, kinds)
+        if a.kit:
+            kcfg = dict(cfg, scope=[''], notes=cfg.get('kit_notes', []), tests=cfg.get('kit_tests', []), self=[])
+            out['kit'] = scan(kit_files(a.kit), kcfg, kinds)
+    except CannotRun as e:
+        print('SCRUB-CHECK CANNOT RUN: %s' % e, file=sys.stderr)
+        return 2
+    if a.json:
+        for rep in out.values():
+            for c in rep['classes'].values():
+                c['kinds'], c['folders'] = dict(c['kinds']), dict(c['folders'].most_common(a.top))
+        print(json.dumps({'ref': a.ref, 'kit': a.kit, **out}, sort_keys=True))
+    else:
+        show('tree %s' % a.ref, out['tree'], a.top)
+        if 'kit' in out:
+            show('kit %s' % Path(a.kit).name, out['kit'], a.top)
+        print('report only: exit 0 whatever the counts (it becomes a gate with the release that takes the rename)')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
