@@ -34,7 +34,7 @@ DAEMON_LINE = "serve.py: error: argument --seconds: invalid choice: 10820 (choos
 
 def session(run, minutes, ok, app_run=None):
     s = {'id': 'x', 'state': 'ready', 'run': str(run), 'variant': 'indiummetal', 'app_seconds': minutes * 60, 'recipe_sha256': 'k1',
-         'timezone': 'America/New_York', 'app': {'bundle_id': 'com.demoapp.dev', 'metro': False, 'metro_url': None}}
+         'timezone': 'America/New_York', 'app': {'bundle_id': 'com.example.sampleapp', 'metro': False, 'metro_url': None}}
     if ok:
         s.update(ui=True, ready_at=1.0)
     else:

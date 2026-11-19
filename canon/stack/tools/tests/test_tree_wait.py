@@ -1,5 +1,5 @@
 """lab 5 r5: wait loops read the ui-tree only when the display presented since the last read (TreeWait).
-Numbers behind it (lab-lab5, sealed 4.37.2): a read of DemoApp's home (833 views) takes 36-43 ms of the app's main thread;
+Numbers behind it (a lab box, sealed 4.37.2): a read of a busy app's home (833 views) takes 36-43 ms of the app's main thread;
 the idle screen presents 0.2 frames a second."""
 import argparse
 import importlib.util

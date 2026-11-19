@@ -15,7 +15,7 @@ sys.dont_write_bytecode = True
 import frostline_runs as FRU   # noqa: E402
 
 
-def line(name, n=1, pid=41, proc='DemoApp', value=7, limit=6, action='dropped', lane='lab3', real='unbounded', t_us=1000):
+def line(name, n=1, pid=41, proc='SampleApp', value=7, limit=6, action='dropped', lane='lab3', real='unbounded', t_us=1000):
     return 'frostline-limit-hit name=%s lane=%s pid=%d proc=%s value=%d limit=%d real=%s action=%s n=%d t_us=%d\n' % (
         name, lane, pid, proc, value, limit, real, action, n, t_us)
 

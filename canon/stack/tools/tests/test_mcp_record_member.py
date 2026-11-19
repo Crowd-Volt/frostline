@@ -1,4 +1,4 @@
-"""lab 4 t95: MCP `record` for a member of a shared box. Before (MEASURED, team box 4.37.1, as member rowan through `frostline mcp`):
+"""lab 4 t95: MCP `record` for a member of a shared box. Before (MEASURED, team box 4.37.1, as member amelia through `frostline mcp`):
 `record` start with the MCP's own default folder was refused ("a member path must be inside your own stage"), any folder in the
 member's home was refused, and the default folder (the member area under the service user's 700 state) was unreadable to the
 member. Now the frostline command makes the member's own /var/tmp/frostline-stage-UID/mcp/records and names it to the server
@@ -29,7 +29,7 @@ OUT = STAGE + '/mcp'
 
 class RecordDir(unittest.TestCase):
     def setUp(self):
-        self.p = [mock.patch.object(M, 'member', lambda: 'rowan'), mock.patch.object(M, 'MEMBER_OUT', OUT),
+        self.p = [mock.patch.object(M, 'member', lambda: 'amelia'), mock.patch.object(M, 'MEMBER_OUT', OUT),
                   mock.patch.object(USERS, 'stage_open', lambda user, path, flags: os.open('/', os.O_PATH)),
                   mock.patch.object(USERS, 'stage_roots', lambda user: [Path(STAGE), Path('/var/tmp/frostline-exec-1001')])]
         for x in self.p:
@@ -50,7 +50,7 @@ class RecordDir(unittest.TestCase):
 
     def test_a_home_path_is_refused_with_the_working_way(self):
         with self.assertRaises(ValueError) as e:
-            M.record_dir('/home/user/recs/take1')
+            M.record_dir('/home/amelia/recs/take1')
         self.assertIn(OUT + '/records', str(e.exception))
         self.assertIn('omit dir', str(e.exception))
 
@@ -72,8 +72,8 @@ class Outputs(unittest.TestCase):
     def test_background_recording_in_the_member_area_is_written_as_is(self):
         with tempfile.TemporaryDirectory() as t:
             agent = Path(t)
-            req = str(USERS.member_area(agent.parent if False else Path(os.environ['FROSTLINE_STATE']), 'rowan') / 'mcp-records' / 'rec-1')
-            o = USERS.Outputs('rowan', agent / 'outputs', agent)
+            req = str(USERS.member_area(agent.parent if False else Path(os.environ['FROSTLINE_STATE']), 'amelia') / 'mcp-records' / 'rec-1')
+            o = USERS.Outputs('amelia', agent / 'outputs', agent)
             with mock.patch.object(USERS, 'in_member_area', lambda root, who, p: True):
                 self.assertEqual(o.dir(req, key=True), req)
                 self.assertEqual(o.dir(req, key=True, existing=True), req)
@@ -83,8 +83,8 @@ class Client(unittest.TestCase):
     def test_mcp_gets_the_members_folder(self):
         with tempfile.TemporaryDirectory() as t, mock.patch.object(C, 'stage_root', lambda: Path(t)), \
                 mock.patch.object(C, 'share', lambda p, w=True: True):
-            out = C.mcp_member_out(['--device', 'rowan', 'mcp'])
-            self.assertEqual(out, ['--device', 'rowan', 'mcp', '--member-out', str(Path(t) / 'mcp')])
+            out = C.mcp_member_out(['--device', 'amelia', 'mcp'])
+            self.assertEqual(out, ['--device', 'amelia', 'mcp', '--member-out', str(Path(t) / 'mcp')])
             self.assertTrue((Path(t) / 'mcp' / 'records').is_dir())
             self.assertEqual(oct(os.stat(Path(t) / 'mcp').st_mode & 0o777), '0o700')
 

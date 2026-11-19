@@ -18,8 +18,8 @@ spec.loader.exec_module(U)
 class OwnDevices(unittest.TestCase):
     def setUp(self):
         self.p = [mock.patch.object(U, 'is_admin', lambda u: u in (None, 'root', 'carol')),
-                  mock.patch.object(U, 'members', lambda: ['dogfood', 'rowan', 'carol', 'a-sixteen-chars-x']),
-                  mock.patch.object(U.pwd, 'getpwnam', lambda n: SimpleNamespace(pw_uid={'dogfood': 1004, 'rowan': 1001}.get(n, 1100)))]
+                  mock.patch.object(U, 'members', lambda: ['dogfood', 'amelia', 'carol', 'a-sixteen-chars-x']),
+                  mock.patch.object(U.pwd, 'getpwnam', lambda n: SimpleNamespace(pw_uid={'dogfood': 1004, 'amelia': 1001}.get(n, 1100)))]
         for x in self.p:
             x.start()
         self.td = tempfile.TemporaryDirectory()
@@ -43,7 +43,7 @@ class OwnDevices(unittest.TestCase):
         self.assertEqual(len(set(U.own_devices('a-sixteen-chars-x'))), 16)
 
     def test_member_refused_shared_and_others_names(self):
-        for name in ('d1', 'd16', 'shared', 'rowan-2'):
+        for name in ('d1', 'd16', 'shared', 'amelia-2'):
             r = U.device_check('up', name, self.dev(name), 'dogfood', False, False)
             self.assertIsNotNone(r, name)
             self.assertNotIn('--device auto`', r[0])

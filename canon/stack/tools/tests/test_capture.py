@@ -21,8 +21,8 @@ class Capture(unittest.TestCase):
         # a 60 Hz slot is 16.7 ms x N; a frame may use 70 % of it
         self.assertEqual(F.capture_pick_scale(5.0), 1)
         self.assertEqual(F.capture_pick_scale(12.0), 2)
-        self.assertEqual(F.capture_pick_scale(65.2), 8)     # MEASURED lab-lab5, DemoApp map at 3x
-        self.assertEqual(F.capture_pick_scale(188.0), 32)   # MEASURED lab-lab5, Wikipedia at 3x, time scale 1
+        self.assertEqual(F.capture_pick_scale(65.2), 8)     # MEASURED on a lab box, a map app at 3x
+        self.assertEqual(F.capture_pick_scale(188.0), 32)   # MEASURED on a lab box, Wikipedia at 3x, time scale 1
         self.assertIsNone(F.capture_pick_scale(400.0))
 
     def test_cost_is_the_p90_of_render_plus_write(self):

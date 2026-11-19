@@ -39,10 +39,10 @@ RECORDS = {
                   'retention_policy': 'runner retains stable simulator root across launches',
                   'ownership': 'shared; receipt proves use, not an exclusive lease'}], 'errors': [], 'cleanup_verified': True},
              'darling_procs_on_host': 0, 'leftover': [], 'reaped': [], 'ms': 4310.0},
-    'up': {'ok': True, 'cmd': 'up', 'session': '20261118T163254Z-1a2b', 'device': 'rowan', 'state': 'ready', 'ready_by': 'ui-ready',
-           'up_s': 55.1, 'moved': False, 'app': {'display': 'DemoApp Dev', 'source': '/var/lib/frostline/apps/rowan/DJ.app',
+    'up': {'ok': True, 'cmd': 'up', 'session': '20261118T163254Z-1a2b', 'device': 'amelia', 'state': 'ready', 'ready_by': 'ui-ready',
+           'up_s': 55.1, 'moved': False, 'app': {'display': 'Sample App', 'source': '/var/lib/frostline/apps/amelia/DJ.app',
                                                  'dir': '/var/lib/frostline/frostline-apps/%s' % HEX, 'receipt_sha256': HEX,
-                                                 'bundle_id': 'com.demoapp.dev', 'executable': 'DemoAppDev', 'app_name': 'DJ.app'},
+                                                 'bundle_id': 'com.example.sampleapp', 'executable': 'SampleApp', 'app_name': 'DJ.app'},
            'boot': {'t0': 'frostline up', 'dns_build_start': 1.28, 'darlingserver': None, 'milestones': {}}, 'ms': 55120.0},
 }
 # bytes: the session's median for the tool (section 1 of the measurement) -> the limit a default result must stay under
@@ -75,7 +75,7 @@ class Kept(unittest.TestCase):
         self.assertEqual(r, {'ok': True, 'label': 'Enter URL manually', 'tap': [201.0, 297.0], 'settled': True,
                              'effect': {'screen_changed': True, 'covered': False}})
         self.assertEqual(json.loads(shaped('look', RECORDS['look'])), {'ok': True, 'blank_pct': 61.2, 'changed_vs_last': True, 'verdict': 'changed', 'state': 'ready'})
-        self.assertEqual(json.loads(shaped('up', RECORDS['up']))['app'], {'display': 'DemoApp Dev', 'bundle_id': 'com.demoapp.dev'})
+        self.assertEqual(json.loads(shaped('up', RECORDS['up']))['app'], {'display': 'Sample App', 'bundle_id': 'com.example.sampleapp'})
         self.assertNotIn('where', json.loads(shaped('up', RECORDS['up'])))   # no path left to say "on the box" about
 
     def test_a_target_that_was_not_hittable_and_a_slowed_device_are_still_said(self):

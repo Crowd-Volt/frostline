@@ -30,7 +30,7 @@ def _read_capped(who, p, limit):
 class RecordFolder(unittest.TestCase):
     def test_admin_and_no_group_callers_get_their_folder(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(M, 'MEMBER_OUT', d), \
-                mock.patch.object(U, 'caller', lambda *a: 'rowan'), mock.patch.object(U, 'multi_user', lambda: False), \
+                mock.patch.object(U, 'caller', lambda *a: 'amelia'), mock.patch.object(U, 'multi_user', lambda: False), \
                 mock.patch.object(U, 'stage_open', lambda who, p, fl: os.open(p, os.O_RDONLY)):
             self.assertIsNone(M.member())          # not a member: an admin / a box without the group
             self.assertEqual(M.member_out(), d)
@@ -55,7 +55,7 @@ class RecordFolder(unittest.TestCase):
 class Fetch(unittest.TestCase):
     def test_strip_and_video_come_back(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(M, 'MEMBER_OUT', d), \
-                mock.patch.object(U, 'caller', lambda *a: 'rowan'), mock.patch.object(U, 'multi_user', lambda: False), \
+                mock.patch.object(U, 'caller', lambda *a: 'amelia'), mock.patch.object(U, 'multi_user', lambda: False), \
                 mock.patch.object(U, 'stage_open', lambda who, p, fl: os.open(p, os.O_RDONLY)), \
                 mock.patch.object(U, 'read_stage_file', _read_capped):
             rec = Path(d) / 'records' / 'r1'; rec.mkdir(parents=True)

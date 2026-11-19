@@ -81,14 +81,14 @@ class ReportPacksTheCallersRun(unittest.TestCase):
     def test_last_is_never_one_of_the_kits_own_launches(self):
         with tempfile.TemporaryDirectory() as d:
             runs = Path(d)
-            for i, n in enumerate(('agent-20261118T042745-x-rowan', 'prewarm-20261118T012251-089f53')):
+            for i, n in enumerate(('agent-20261118T042745-x-amelia', 'prewarm-20261118T012251-089f53')):
                 (runs / n).mkdir()
                 os.utime(runs / n, (1000 + i, 1000 + i))
             stale = {'run': str(runs / 'prewarm-20261118T012251-089f53')}   # the shared session file after a kit launch
             got, how = FRU.resolve('last', runs, stale)
-            self.assertEqual(got.name, 'agent-20261118T042745-x-rowan')
-            got, _ = FRU.resolve('last', runs, {'run': str(runs / 'agent-20261118T042745-x-rowan')})
-            self.assertEqual(got.name, 'agent-20261118T042745-x-rowan')
+            self.assertEqual(got.name, 'agent-20261118T042745-x-amelia')
+            got, _ = FRU.resolve('last', runs, {'run': str(runs / 'agent-20261118T042745-x-amelia')})
+            self.assertEqual(got.name, 'agent-20261118T042745-x-amelia')
 
     def test_report_without_run_asks_for_the_callers_last(self):
         src = (HERE / 'frostline.py').read_text()

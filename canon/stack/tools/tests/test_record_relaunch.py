@@ -1,6 +1,6 @@
 """lab 4 t86: a take that is running when the app is relaunched natively follows the new generation: the runner keeps the
 old frames/ as frames.g<N> and DisplayHost starts again on a fresh frames/ (count from 1). Before, the take kept its maps on
-the renamed files and recorded nothing after the relaunch (DemoApp buy flow, 4.36: 33 frames in 82 s, restarts 0)."""
+the renamed files and recorded nothing after the relaunch (a ticket-buying flow, 4.36: 33 frames in 82 s, restarts 0)."""
 import json
 import sys
 import tempfile

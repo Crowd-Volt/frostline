@@ -61,8 +61,8 @@ class Rules(unittest.TestCase):
                 self.assertEqual(B.load_budgets(CENSUS, app, scale), mine, (app, scale))
 
     def test_profiles(self):
-        self.assertEqual([B.profile_of(x) for x in ('settings', 'PerfHello', 'Hello', 'PerfT3', 'DemoApp')], ['Settings', 'Hello', 'Hello', 'T3Code', None])
-        self.assertEqual(B.profile_of('DemoApp', 'T3Code'), 'T3Code')
+        self.assertEqual([B.profile_of(x) for x in ('settings', 'PerfHello', 'Hello', 'PerfT3', 'SampleApp')], ['Settings', 'Hello', 'Hello', 'T3Code', None])
+        self.assertEqual(B.profile_of('SampleApp', 'T3Code'), 'T3Code')
 
     def test_judge(self):
         m, failed = B.judge({'tree_ms': [700, 800, 720, 760, 740], 'launch_wall_s': [8, 9, 10, 16, 9], 'screenshot_ms': [], 'tap_ms': [5000]},
@@ -97,7 +97,7 @@ class Run(unittest.TestCase):
         self.assertIn('a first look', r['note'])
 
     def test_an_app_without_a_budget_row(self):
-        r = bench(FakeBox(), app='DemoApp', reps=1)
+        r = bench(FakeBox(), app='SampleApp', reps=1)
         self.assertEqual((r['ok'], r['metrics']['tree_ms']['pass'], r['metrics']['screenshot_ms']['pass']), (True, None, True))
         self.assertEqual(r['metrics']['tap_ms']['n'], 0)
         self.assertIn('--as Hello', r['note'])

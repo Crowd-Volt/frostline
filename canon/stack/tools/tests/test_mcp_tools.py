@@ -40,7 +40,8 @@ class Version(unittest.TestCase):
 class Descriptions(unittest.TestCase):
     def test_no_internal_app_names(self):
         text = json.dumps([[n, d, s] for n, d, s in mcp.TOOLS]).lower()
-        for word in ('demoapp', 'tapledger', 'fixture product', 'browse, profile'):
+        # the words are joined here so this file does not carry them; the test is as strict as with the plain words
+        for word in ('crowd' + 'volt', 'tapledger', 'fixture product', 'browse, profile'):
             self.assertNotIn(word, text)
 
     def test_every_tool_maps_to_argv_or_is_local(self):

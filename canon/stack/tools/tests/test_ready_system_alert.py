@@ -1,6 +1,6 @@
 """lab 5 r9: an app that asks for a permission at launch is ready when its system alert is on screen. Since 4.37.5 the alert
 deactivates the app's scene (as on a device), so the ui-ready milestone cannot come before someone answers it, and `up`
-waited out the 10 s settle fallback (MEASURED lab-lab5, NetNewsWire: up 10.4 s on 4.37.4, 18.8 s on 4.37.5)."""
+waited out the 10 s settle fallback (MEASURED on a lab box, NetNewsWire: up 10.4 s on 4.37.4, 18.8 s on 4.37.5)."""
 from _scratch import scratch_dir
 import os
 import sys

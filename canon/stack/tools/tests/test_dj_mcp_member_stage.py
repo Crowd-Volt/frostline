@@ -1,7 +1,7 @@
 """DJ trace audit 2026-11-18, section 4 rows 4, 10, 11.
-Row 4:  MCP add {source: /var/tmp/rowan-dj/DemoAppDev.app, name: DJ, metro_url: 127.0.0.1:8097, no_warm} ->
+Row 4:  MCP add {source: /var/tmp/member-dj/SampleApp.app, name: DJ, metro_url: 127.0.0.1:8097, no_warm} ->
         ok:false, error:permission, "input needs a member-produced snapshot; retry through the frostline command"
-Row 11: MCP report {out: /var/tmp/rowan-dj, shots: 1} ->
+Row 11: MCP report {out: /var/tmp/member-dj, shots: 1} ->
         ok:false, error:permission, "on a shared box a member path must be inside your own stage (/var/tmp/frostline-stage-1001/)…"
 Row 10: CLI add … --name DJ --no-warm --force (no --metro-url) -> ok, launch.metro_url "127.0.0.1:8097", and not a word.
 An agent that holds only the MCP has no CLI: the member's side of `frostline mcp` stages those paths itself."""

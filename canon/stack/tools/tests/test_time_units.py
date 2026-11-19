@@ -1,5 +1,5 @@
 """lab 5 r5: durations are app time, accept app:/wall: units, limits apply in app time, results echo both.
-MEASURED before the change (lab-lab5, sealed 4.37.2, --time-scale 8): swipe 1000 = 8.1 s on the host, wait-for --timeout 2 =
+MEASURED before the change (a lab box, sealed 4.37.2, --time-scale 8): swipe 1000 = 8.1 s on the host, wait-for --timeout 2 =
 16.6 s, record --seconds 2 = 16.2 s: app time already, but nothing said so, and lab 3 lost a take converting by hand."""
 import argparse
 import importlib.util
