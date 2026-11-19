@@ -8,7 +8,8 @@ Run it before you push, from anywhere in the repo:
     python3 canon/ci/pr_check.py --tests    # tests only
     python3 canon/ci/pr_check.py --suite canon/stack/tools   # one suite
 
-`.github/workflows/pr-check.yml` runs exactly this on every pull request. Several copies may run on one box at the same
+`.github/workflows/pr-check.yml` runs exactly this when it is started by hand (no GitHub-hosted run per pull request
+since 2026-11-19; this local run is the check of record). Several copies may run on one box at the same
 time (each lane its own; there is no queue). Exit 0 = pass, 1 = a check failed,
 2 = the check could not run (a tool is missing; the message says which and how to get it).
 
