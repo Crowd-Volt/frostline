@@ -9,9 +9,22 @@ Run it before you push, from anywhere in the repo:
     python3 canon/ci/pr_check.py --suite canon/stack/tools   # one suite
 
 `.github/workflows/pr-check.yml` runs exactly this when it is started by hand (no GitHub-hosted run per pull request
-since 2026-11-19; this local run is the check of record). Several copies may run on one box at the same
-time (each lane its own; there is no queue). Exit 0 = pass, 1 = a check failed,
-2 = the check could not run (a tool is missing; the message says which and how to get it).
+since 2026-11-19; this local run is the check of record). Exit 0 = pass, 1 = a check failed,
+2 = the check could not run (a tool is missing, or no slot came free; the message says which and what to do).
+
+Three things it does so that a busy box does not decide the result (2026-11-19):
+- One slot of two. A run that executes tests first takes one of two machine-wide slots (flock files under
+  /tmp/frostline-pr-check-slots) and prints its place in the queue while it waits. The kernel frees a slot when its
+  holder dies, however it dies. Do not wait by hand for a quiet box: start the check, it queues.
+- Its own temporary folder. Every suite gets a private TMPDIR inside one folder per run. That folder is removed when the
+  run ends: pass, fail, Ctrl-C, SIGTERM, a suite's timeout. A run killed with SIGKILL cannot clean up; the next run
+  removes its folder. What a suite left behind is listed before removal with the test that made it, and fails the run.
+- Reruns are named. A test that fails is run once more, alone, after its suite. If it passes then, the run can still
+  pass, and the test's name is printed at the end as RERUN-PASSED: a test that needs a second try is a bug to report.
+
+One test file without the whole check: `pr_check.py --suite DIR --only test_name` (same private TMPDIR, no slot, and
+its last line says it is not the check of record). Use it instead of `python3 -m unittest`, which leaves its temporary
+folders in /tmp when it is interrupted.
 
 What it runs
 - Lint: ruff on the Python the CLI, the runners, the scoreboard and the lane tools are made of, with the rules that only
@@ -22,7 +35,9 @@ What it runs
 Add a suite: put its folder in SUITES. Add a lint root: put it in LINT_ROOTS.
 """
 import argparse
+import fcntl
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -31,7 +46,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import nullcontext
+import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -65,6 +80,12 @@ HOST_TOOLS = {'zstd': 'sudo apt-get install -y zstd'}
 HOST_MODULES = {'PIL': 'sudo apt-get install -y python3-pil', 'numpy': 'sudo apt-get install -y python3-numpy'}
 
 SUITE_TIMEOUT = 900
+
+# The machine-wide slots (see the docstring). The folder is fixed, not under TMPDIR: every lane on the box must meet in it.
+SLOTS = 2
+SLOT_DIR = Path(os.environ.get('FROSTLINE_PR_CHECK_SLOT_DIR') or '/tmp/frostline-pr-check-slots')   # the variable is for this file's tests
+SLOT_WAIT = 3600
+RUN_PREFIX = 'frostline-pr-check-'
 
 # These legacy fixtures sit outside the tools-only lane. Scope their scratch
 # to the test subprocess until the scoreboard owns the fixture cleanup.
@@ -116,108 +137,320 @@ def split_tests(tests_dir):
     return units, scripts
 
 
+def force_rmtree(path):
+    """Remove a folder whatever the tests did to its permissions. Never follows a link out of it."""
+    def retry(fn, p, _exc):
+        try:
+            os.chmod(os.path.dirname(p), 0o700)
+            os.chmod(p, 0o700)
+            fn(p)
+        except OSError:
+            pass
+    if os.path.islink(path):
+        os.unlink(path)
+    elif os.path.isdir(path):
+        shutil.rmtree(path, onerror=retry)
+
+
 def test_process(argv, *, base, env, timeout, legacy=False):
-    scope = (tempfile.TemporaryDirectory(prefix='scoreboard-fixtures-', dir=env['TMPDIR'])
-             if legacy else nullcontext(env['TMPDIR']))
-    with scope as scratch:
-        return subprocess.run(argv, cwd=base, env=dict(env, TMPDIR=scratch), timeout=timeout,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+    """Run one test process in its own session; on a timeout or any way out of this function its whole group is killed."""
+    scratch = tempfile.mkdtemp(prefix='scoreboard-fixtures-', dir=env['TMPDIR']) if legacy else env['TMPDIR']
+    p = subprocess.Popen(argv, cwd=base, env=dict(env, TMPDIR=scratch, TEMP=scratch, TMP=scratch), start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+    try:
+        out, _ = p.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(argv, p.returncode, out)
+    except subprocess.TimeoutExpired:
+        kill_group(p)
+        out, _ = p.communicate()
+        raise subprocess.TimeoutExpired(argv, timeout, output=out)
+    finally:
+        kill_group(p)      # a test's own children do not outlive the suite (and cannot keep writing into the folder)
+        if legacy:
+            force_rmtree(scratch)
 
 
-def run_suite(suite, env):
-    """Returns (failed: bool, line: str)."""
+def kill_group(p):
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+# ---- the unit runner: `python -m unittest NAMES` plus two records (who failed, who left what in TMPDIR) -----------------
+
+def run_units(result_path, names):
+    """Runs in the test process (this file started with --_units). Same loader, runner and output as `python -m unittest`."""
+    sys.path[0] = os.getcwd()            # as `python -m unittest` in the suite folder, and never this file's folder
+    sys.argv = ['python -m unittest'] + list(names)
+    tmp = os.environ.get('TMPDIR') or tempfile.gettempdir()
+    made = {}
+
+    def ls():
+        try:
+            return set(os.listdir(tmp))
+        except OSError:
+            return set()
+
+    class Tracking(unittest.TextTestResult):
+        def startTest(self, test):
+            self._fl_before = ls()
+            super().startTest(test)
+
+        def stopTest(self, test):
+            for n in ls() - getattr(self, '_fl_before', set()):
+                made.setdefault(n, test.id())
+            super().stopTest(test)
+
+    class Runner(unittest.TextTestRunner):
+        resultclass = Tracking
+
+    prog = unittest.main(module=None, argv=sys.argv, testRunner=Runner, exit=False)
+    res = prog.result
+    failed, not_rerunnable = [], 0
+    for test, _tb in res.failures + res.errors + [(t, None) for t in res.unexpectedSuccesses]:
+        case = getattr(test, 'test_case', test)          # a failing subTest names its test
+        if isinstance(case, unittest.TestCase) and type(case).__module__ != 'unittest.loader':
+            if case.id() not in failed:
+                failed.append(case.id())
+        else:
+            not_rerunnable += 1                          # setUpClass, setUpModule, a module that does not import
+    Path(result_path).write_text(json.dumps({'ran': res.testsRun, 'failed': failed, 'not_rerunnable': not_rerunnable,
+                                             'made': {n: t for n, t in made.items() if os.path.lexists(os.path.join(tmp, n))}}))
+    return 0 if res.wasSuccessful() else 1
+
+
+def units_process(names, *, base, env, result, legacy=False):
+    """-> (output, exit code, record or None). The record is missing when the process timed out or died."""
+    result.unlink(missing_ok=True)
+    try:
+        r = test_process([sys.executable, str(Path(__file__).resolve()), '--_units', str(result)] + names, base=base, env=env,
+                         timeout=SUITE_TIMEOUT, legacy=legacy)
+        out, rc = r.stdout, r.returncode
+    except subprocess.TimeoutExpired as e:
+        out, rc = e.output or '', 124
+    try:
+        rec = json.loads(result.read_text())
+    except (OSError, ValueError):
+        rec = None
+    return out, rc, rec
+
+
+def run_suite(suite, env, work, only=None):
+    """Returns (failed: bool, line: str, rerun_passed: [names], leftovers: [(entry, test or None)])."""
     base = REPO / suite
     tests_dir = base / 'tests'
     if not tests_dir.is_dir():
-        return True, f'PR-CHECK tests FAIL suite={suite}: no tests folder at {tests_dir}'
+        return True, f'PR-CHECK tests FAIL suite={suite}: no tests folder at {tests_dir}', [], []
     units, scripts = split_tests(tests_dir)
-    env = dict(env)
+    if only:
+        units = [u for u in units if u in only]
+        scripts = [f for f in scripts if f.stem in only]
+        if not units and not scripts:
+            return True, f'PR-CHECK tests FAIL suite={suite}: --only names no test file in {tests_dir}', [], []
+    work.mkdir(parents=True)
+    tmp, retry_tmp = work / 'tmp', work / 'rerun-tmp'
+    tmp.mkdir()
+    retry_tmp.mkdir()
+    env = dict(env, TMPDIR=str(tmp), TEMP=str(tmp), TMP=str(tmp))
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     env['PYTHONPATH'] = str(tests_dir) + (os.pathsep + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
+    retry_env = dict(env, TMPDIR=str(retry_tmp), TEMP=str(retry_tmp), TMP=str(retry_tmp))
     t0 = time.time()
-    bad = []
+    bad, rerun_passed, made = [], [], {}
     ran = 0
     groups = [(units, False)]
     if suite == SCOREBOARD_SUITE:
         groups = [([name for name in units if name not in LEGACY_SCOREBOARD_UNITS], False),
                   ([name for name in units if name in LEGACY_SCOREBOARD_UNITS], True)]
-    for units, legacy in groups:
+    for n, (units, legacy) in enumerate(groups):
         if not units:
             continue
         # Same shape as `python3 -m unittest discover -s tests` run in the suite folder, without the script tests.
-        try:
-            r = test_process([sys.executable, '-m', 'unittest'] + units, base=base, env=env,
-                             timeout=SUITE_TIMEOUT, legacy=legacy)
-            out, rc = r.stdout, r.returncode
-        except subprocess.TimeoutExpired as e:
-            out = (e.stdout or b'').decode(errors='replace') if isinstance(e.stdout, bytes) else (e.stdout or '')
-            rc = 124
+        out, rc, rec = units_process(units, base=base, env=env, result=work / f'units-{n}.json', legacy=legacy)
         m = re.search(r'^Ran (\d+) tests? in', out, re.M)
         count = int(m.group(1)) if m else 0
         ran += count
+        made.update((rec or {}).get('made', {}))
         if rc != 0:
             heads = re.findall(r'^(?:ERROR|FAIL): .*$', out, re.M)
             say(out[-12000:])
-            if rc == 124:
-                bad.append(f'unittest timed out after {SUITE_TIMEOUT}s')
-            else:
-                bad.append(f'unittest {len(heads)} failed or errored')
             for h in heads[:40]:
                 say('  ' + h)
+            failed = (rec or {}).get('failed', [])
+            if rc == 124:
+                bad.append(f'unittest timed out after {SUITE_TIMEOUT}s')
+            elif rec is None or rec.get('not_rerunnable') or not failed:
+                bad.append(f'unittest {len(heads)} failed or errored')
+            else:
+                # Once more, these tests alone. A test that passes now is named at the end of the run; one that fails again fails.
+                say(f'PR-CHECK rerun suite={suite}: {len(failed)} failed, running them once more, alone')
+                out2, rc2, rec2 = units_process(failed, base=base, env=retry_env, result=work / f'rerun-{n}.json', legacy=legacy)
+                again = (rec2 or {}).get('failed', failed) if rc2 != 0 else []
+                if rc2 != 0:
+                    say(out2[-8000:])
+                    bad.append(f'unittest {len(again)} failed twice' + (' (and the rerun did not finish)' if rec2 is None else ''))
+                rerun_passed += [t for t in failed if t not in again]
         elif count == 0:
             bad.append('unittest ran 0 tests')
     for f in scripts:
-        try:
-            r = test_process([sys.executable, str(f)], base=base, env=env, timeout=300,
-                             legacy=suite == SCOREBOARD_SUITE and f.stem in LEGACY_SCOREBOARD_SCRIPTS)
-            out, rc = r.stdout, r.returncode
-        except subprocess.TimeoutExpired:
-            out, rc = '', 124
-        if rc != 0:
+        legacy = suite == SCOREBOARD_SUITE and f.stem in LEGACY_SCOREBOARD_SCRIPTS
+        before = set(os.listdir(tmp))
+        rc, out = 0, ''
+        for attempt, e in ((1, env), (2, retry_env)):
+            try:
+                r = test_process([sys.executable, str(f)], base=base, env=e, timeout=300, legacy=legacy)
+                out, rc = r.stdout, r.returncode
+            except subprocess.TimeoutExpired:
+                out, rc = '', 124
+            if rc == 0:
+                if attempt == 2:
+                    rerun_passed.append(f'script {f.name}')
+                break
             say(out[-6000:])
-            bad.append(f'script {f.name} exit {rc}')
+        for name in set(os.listdir(tmp)) - before:
+            made.setdefault(name, f'script {f.name}')
+        if rc != 0:
+            bad.append(f'script {f.name} exit {rc} twice')
+    # What is still in the suite's TMPDIR. A test that failed its first try may have skipped its own clean-up: its entries are
+    # listed with the rerun, not counted as a leak.
+    excused = set(rerun_passed)
+    leftovers = [(name, made.get(name)) for name in sorted(os.listdir(tmp)) if made.get(name) not in excused]
     dt = time.time() - t0
     what = f'suite={suite} unittest={ran} scripts={len(scripts)} {dt:.0f}s'
+    if rerun_passed:
+        what += f' rerun_passed={len(rerun_passed)}'
     if bad:
         return True, (f'PR-CHECK tests FAIL {what}: ' + '; '.join(bad)
-                      + f' (same run locally: python3 canon/ci/pr_check.py --suite {suite})')
-    return False, f'PR-CHECK tests PASS {what}'
+                      + f' (same run locally: python3 canon/ci/pr_check.py --suite {suite})'), rerun_passed, leftovers
+    return False, f'PR-CHECK tests PASS {what}', rerun_passed, leftovers
 
 
-def tests(suites, env):
+def tests(suites, env, run_dir, only=None):
+    """-> (rc, rerun_passed: [(suite, name)], leftovers: [(suite, entry, test)])."""
     missing = [f'{t} (get it: {how})' for t, how in HOST_TOOLS.items() if not shutil.which(t)]
     missing += [f'python module {m} (get it: {how})' for m, how in HOST_MODULES.items()
                 if importlib.util.find_spec(m) is None]
     if missing:
         say('PR-CHECK tests CANNOT RUN: missing on this box: ' + ', '.join(missing))
-        return 2
+        return 2, [], []
     rc = 0
-    lines = []
-    for s in suites:
-        failed, line = run_suite(s, env)
+    reruns, left = [], []
+    for n, s in enumerate(suites):
+        failed, line, rerun_passed, leftovers = run_suite(s, env, Path(run_dir) / f'suite-{n}', only)
         say(line)
-        lines.append(line)
+        reruns += [(s, t) for t in rerun_passed]
+        left += [(s, name, test) for name, test in leftovers]
         if failed:
             rc = 1
-    return rc
+    return rc, reruns, left
 
 
-# There is no box lock any more (tooling lane, 2026-11-18). Until then one copy ran per box, because two copies failed each
-# other: flwait's pattern test started a `sleep 0.917` in every run and the pattern resolved to both. The tests that could
-# see another run, and the ones that failed on a loaded box, were found with 2 and 3 overlapping copies on a test VM and
-# fixed; 5 passes of 2 and 5 passes of 3 overlapping copies then passed. A test that reads the box's process list must
-# match something only its own run has (its pid in a name, its own temporary folder).
+# ---- the machine-wide slots ------------------------------------------------------------------------------------------
+# Until 2026-11-18 one copy ran per box (a lock); then none (tooling made the tests safe beside each other). On 2026-11-19
+# twelve lanes ran up to eight copies on eight CPUs and the timing-sensitive tests failed for load alone, so there are two
+# slots now. A test that reads the box's process list must still match something only its own run has.
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
-def main():
+def shared_dir(path):
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path, 0o1777)        # every account on the box queues here; only the creator can set the mode
+    except OSError:
+        pass
+
+
+def take_slot(wait_s, note=say):
+    """-> (open file holding the lock, slot number, seconds waited), or None when no slot came free in wait_s.
+    The lock is a flock: it ends with this process, whatever ends it. Arrival order is kept by tickets in queue/."""
+    shared_dir(SLOT_DIR)
+    queue = SLOT_DIR / 'queue'
+    shared_dir(queue)
+    ticket = queue / ('%020d-%d' % (time.time_ns(), os.getpid()))
+    ticket.write_text(str(REPO) + '\n')
+    t0, last = time.time(), None
+    try:
+        while True:
+            # a ticket counts while its process lives; one older than two hours is a killed waiter whose pid was reused
+            fresh = time.time_ns() - 7200 * 10**9
+            names = sorted(n for n in os.listdir(queue) if re.fullmatch(r'\d{20}-\d+', n)
+                           and int(n[:20]) > fresh and alive(int(n.rsplit('-', 1)[1])))
+            pos = names.index(ticket.name) if ticket.name in names else 0
+            holders = []
+            for i in range(SLOTS):
+                f = open(SLOT_DIR / f'slot-{i}', 'a+')
+                try:
+                    os.chmod(f.fileno(), 0o666)
+                except OSError:
+                    pass
+                try:
+                    if pos < SLOTS:               # only the first in the queue reach for a free slot
+                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        f.seek(0)
+                        f.truncate()
+                        f.write('%d %s\n' % (os.getpid(), REPO))
+                        f.flush()
+                        return f, i + 1, time.time() - t0
+                except OSError:
+                    pass
+                f.seek(0)
+                holders.append((f.read().split() or ['?'])[0])
+                f.close()
+            waited = time.time() - t0
+            if waited >= wait_s:
+                return None
+            state = (pos, len(names), tuple(holders))
+            if state != last:
+                note(f'PR-CHECK slot WAIT: place {pos + 1} of {len(names)} in the queue; both slots are taken '
+                     f'(pids {", ".join(holders)}); waited {waited:.0f}s. It starts by itself: do not wait by hand')
+                last = state
+            time.sleep(2)
+    finally:
+        ticket.unlink(missing_ok=True)
+
+
+def sweep_stale(parent):
+    """Remove run folders of this account whose run is dead (it was killed with SIGKILL and could not clean up)."""
+    removed = 0
+    for d in Path(parent).glob(RUN_PREFIX + '*'):
+        try:
+            if d.is_symlink() or not d.is_dir() or d.stat().st_uid != os.getuid():
+                continue
+            pid = int((d / 'owner.pid').read_text().split()[0])
+        except (OSError, ValueError, IndexError):
+            continue
+        if not alive(pid):
+            force_rmtree(d)
+            removed += 1
+    return removed
+
+
+def main(argv=None):
     ap = argparse.ArgumentParser(description='Pull-request check: lint and the CLI unit tests.')
     ap.add_argument('--lint', action='store_true', help='lint only')
     ap.add_argument('--tests', action='store_true', help='tests only')
     ap.add_argument('--suite', action='append', metavar='DIR',
                     help='run only this suite (a folder holding tests/, relative to the repo root); repeatable')
+    ap.add_argument('--only', action='append', metavar='TEST_FILE',
+                    help='with --suite: only this test file (test_name, no .py); repeatable. Takes no slot and is not the check of record')
     ap.add_argument('--lock-wait', type=int, default=0, metavar='S',
-                    help='accepted and ignored: copies no longer wait for each other (scripts written for the old box lock still run)')
-    a = ap.parse_args()
+                    help=f'how long to wait for one of the {SLOTS} slots (default {SLOT_WAIT} s)')
+    ap.add_argument('--_units', nargs='+', metavar='X', help=argparse.SUPPRESS)   # RESULT.json NAMES...: the test process
+    a = ap.parse_args(argv)
+    if a._units:
+        return run_units(a._units[0], a._units[1:])
+    if a.only and not a.suite:
+        say('PR-CHECK CANNOT RUN: --only needs --suite DIR')
+        return 2
     do_lint = a.lint or not (a.tests or a.suite)
     do_tests = a.tests or bool(a.suite) or not a.lint
     suites = a.suite or SUITES
@@ -225,23 +458,62 @@ def main():
     if unknown:
         say('PR-CHECK CANNOT RUN: no tests folder in: ' + ', '.join(unknown) + '. Known suites: ' + ', '.join(SUITES))
         return 2
+    only = [re.sub(r'\.py$', '', os.path.basename(o)) for o in a.only or []]
     rc = 0
+    t_all = time.time()
+    slot = None
+    if do_tests and not only:
+        if os.environ.get('FROSTLINE_PR_CHECK_SLOT_HELD'):
+            say('PR-CHECK slot: held by the run that started this one')
+        else:
+            slot = take_slot(a.lock_wait or SLOT_WAIT)
+            if slot is None:
+                say(f'PR-CHECK CANNOT RUN: no slot came free in {a.lock_wait or SLOT_WAIT} s ({SLOTS} runs at a time on this box). '
+                    f'Run it again; it queues. Nothing was tested.')
+                return 2
+            say(f'PR-CHECK slot {slot[1]} of {SLOTS} taken after {slot[2]:.0f}s in the queue')
     t0 = time.time()
-    with tempfile.TemporaryDirectory(prefix='frostline-pr-check-') as scratch:
-        env = dict(os.environ, TMPDIR=scratch, TEMP=scratch, TMP=scratch)
+    parent = tempfile.gettempdir()
+    stale = sweep_stale(parent)
+    if stale:
+        say(f'PR-CHECK temp: removed {stale} folders of earlier runs that were killed before they could clean up')
+    scratch = tempfile.mkdtemp(prefix=RUN_PREFIX, dir=parent)
+    reruns, left = [], []
+    try:
+        (Path(scratch) / 'owner.pid').write_text('%d\n' % os.getpid())
+        lint_tmp = Path(scratch) / 'lint'
+        lint_tmp.mkdir()
+        env = dict(os.environ, TMPDIR=str(lint_tmp), TEMP=str(lint_tmp), TMP=str(lint_tmp), FROSTLINE_PR_CHECK_SLOT_HELD='1')
         if do_lint:
             rc = max(rc, lint(env))
         if do_tests:
-            rc = max(rc, tests(suites, env))
-        leftovers = sorted(path.name for path in Path(scratch).iterdir())
-        if leftovers:
-            say(f'PR-CHECK temp FAIL: {len(leftovers)} leftover entries: ' + ', '.join(leftovers[:20]))
-            if rc == 0:
-                rc = 1
-        else:
-            say('PR-CHECK temp PASS: 0 leftover entries')
+            trc, reruns, left = tests(suites, env, scratch, only)
+            rc = max(rc, trc)
+            if left:
+                say(f'PR-CHECK temp FAIL: {len(left)} entries left in the suites\' temporary folders (they are removed now; '
+                    f'the test must remove its own):')
+                by = {}
+                for suite, name, test in left:
+                    by.setdefault((suite, test or 'not seen during a test (made at import, in setUpClass, or by a child that outlived its test)'), []).append(name)
+                for (suite, test), names in sorted(by.items()):
+                    say(f'  {suite}: {test}: {len(names)} ({", ".join(names[:4])}{", ..." if len(names) > 4 else ""})')
+                rc = max(rc, 1)
+            else:
+                say('PR-CHECK temp PASS: 0 leftover entries')
+    finally:
+        force_rmtree(scratch)      # every way out: pass, fail, Ctrl-C, SIGTERM or SIGHUP (raised as SystemExit below)
+        if slot:
+            slot[0].close()
+    if reruns:
+        say(f'PR-CHECK RERUN-PASSED: {len(reruns)} tests failed, then passed when run again alone. Each is a bug to report '
+            f'to the lane that owns the test (a test must not depend on how busy the box is):')
+        for suite, name in reruns:
+            say(f'  RERUN-PASSED {suite}: {name}')
     verdict = {0: 'PASS', 1: 'FAIL', 2: 'CANNOT RUN'}[rc]
-    say(f'PR-CHECK {verdict} {time.time() - t0:.0f}s')
+    tail = f' rerun_passed={len(reruns)}' if reruns else ''
+    if only:
+        tail += ' (--only: not the check of record)'
+    say(f'PR-CHECK {verdict} {time.time() - t0:.0f}s{tail}' + (f' (+{t0 - t_all:.0f}s in the queue)' if t0 - t_all >= 1 else ''))
     return rc
 
 
