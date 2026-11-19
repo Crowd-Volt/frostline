@@ -16,10 +16,14 @@ FROSTLINE_DEVICE); without one, tools act on the solo session as before.
 import base64
 import json
 import os
+import secrets
+import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from collections import deque
 from pathlib import Path
 
 CLI = Path(__file__).resolve().with_name('frostline.py')
@@ -28,6 +32,124 @@ import frostline_config as FC   # noqa: E402  canon4.11 H13: one resolver
 STATE = FC.resolve().agent
 STATE_ROOT = FC.resolve().state   # lab 5 r9: run directories (RUN/expect) live under the state root, not the agent folder
 KIT_HOME = Path(os.environ.get('FROSTLINE_HOME') or Path(__file__).resolve().parents[2])
+
+
+READ_TOOLS = frozenset(('look', 'status', 'logs', 'find', 'ui_tree', 'screenshot', 'ocr', 'doctor', 'stats', 'ps',
+                        'apps', 'devices', 'run_show', 'run_list', 'gc_plan', 'help', 'first_hour', 'skill', 'view_url'))
+READ_VERBS = {tool.replace('_', '-') for tool in READ_TOOLS} | {'run', 'history'}
+QUEUE_LIMIT = 256
+
+
+def tool_args(request):
+    params = request.get('params')
+    if not isinstance(params, dict):
+        return None, {}
+    tool, args = params.get('name'), params.get('arguments')
+    return tool if isinstance(tool, str) else None, args if isinstance(args, dict) else {}
+
+
+def independent(tool, args):
+    if args.get('independent') is True or args.get('force') is True or tool in READ_TOOLS or tool == 'control':
+        return True
+    argv = args.get('argv')
+    return tool == 'cli' and isinstance(argv, list) and bool(argv) and isinstance(argv[0], str) and argv[0] in (READ_VERBS | {'control'})
+
+
+def action_failure(record):
+    if not isinstance(record, dict):
+        return None
+    if record.get('ok') is False:
+        error = record.get('error')
+        return error if isinstance(error, str) and error.isascii() and error.replace('-', '').isalnum() and len(error) <= 48 else 'failed'
+    effect = record.get('effect')
+    if isinstance(effect, dict):
+        if effect.get('covered') is True:
+            return 'covered'
+        if effect.get('target_hittable') is False:
+            return 'not-hittable'
+        if effect.get('screen_changed') is False and effect.get('tree_changed') is not True:
+            return 'no-effect'
+    return None
+
+
+def tool_failure(result):
+    for block in result.get('content', ()):
+        if block.get('type') == 'text':
+            try:
+                reason = action_failure(json.loads(block['text']))
+            except (KeyError, ValueError, TypeError):
+                continue
+            if reason:
+                return reason
+    return 'failed' if result.get('isError') else None
+
+
+def error_result(error, device=None, **fields):
+    arguments = {'device': device} if device and device != 'auto' else {}
+    fields.setdefault('next', {'tool': 'look', 'arguments': arguments})
+    return {'isError': True, 'content': [{'type': 'text', 'text': json.dumps(
+        {'ok': False, 'error': error, **fields}, separators=(',', ':'))}]}
+
+
+class Calls:
+    def __init__(self, execute, reply, default_device=None):
+        self.execute, self.reply = execute, reply
+        self.default_device = default_device
+        self.pending = deque()
+        self.cv = threading.Condition()
+        self.closed = False
+        self.worker = threading.Thread(target=self.run, name='frostline-mcp-calls')
+        self.worker.start()
+
+    def admit(self, requests):
+        rejected = []
+        with self.cv:
+            for request in requests:
+                tool, args = tool_args(request)
+                device = args.get('device') or self.default_device
+                device = device if isinstance(device, str) else None
+                if len(self.pending) >= QUEUE_LIMIT:
+                    rejected.append(request)
+                    continue
+                self.pending.append((request, tool, device, independent(tool, args)))
+            self.cv.notify()
+        for request in rejected:
+            self.reply(request['id'], error_result('busy', message='the MCP queue is full'))
+
+    def run(self):
+        while True:
+            with self.cv:
+                self.cv.wait_for(lambda: self.pending or self.closed)
+                if not self.pending:
+                    return
+                request, tool, device, exempt = self.pending.popleft()
+            try:
+                _, args = tool_args(request)
+                result = self.execute(tool, args)
+                reason = None if exempt else tool_failure(result)
+            except Exception:
+                result = error_result('internal', device=device, message='the MCP call could not be completed')
+                reason = None if exempt else 'internal'
+            skipped = []
+            if reason:
+                with self.cv:
+                    remaining = deque()
+                    while self.pending:
+                        queued = self.pending.popleft()
+                        if queued[2] == device and not queued[3]:
+                            skipped.append(queued[0])
+                        else:
+                            remaining.append(queued)
+                    self.pending = remaining
+            self.reply(request['id'], result)
+            for queued in skipped:
+                self.reply(queued['id'], error_result('skipped', device=device, after={'id': request['id'], 'tool': tool, 'reason': reason}))
+
+    def close(self):
+        with self.cv:
+            self.closed = True
+            self.cv.notify()
+        self.worker.join()
 
 
 def server_version(home=KIT_HOME):
@@ -69,6 +191,40 @@ def obj(props=None, required=()):
     return {'type': 'object', 'properties': props or {}, 'required': list(required), 'additionalProperties': False}
 
 
+THEN_LOOK_TOOLS = ('tap_label', 'tap', 'type', 'swipe', 'key', 'back', 'wait_for')
+DO_STEP = obj({
+    'tool': {'type': 'string', 'enum': list(THEN_LOOK_TOOLS)},
+    'arguments': {'type': 'object', 'description': 'arguments for this tool'},
+    'expect': obj({'visible': {'type': 'array', 'items': {'type': 'string'}},
+                   'gone': {'type': 'array', 'items': {'type': 'string'}},
+                   'contains': {'type': 'boolean'}, 'timeout': tdur('wait for the labels')}),
+}, ('tool',))
+CORE_TOOLS = ('up', 'down', 'status', 'add', 'look', 'tap_label', 'tap', 'type', 'swipe', 'key', 'back',
+              'wait_for', 'wait_stable', 'logs', 'do', 'help', 'cli')
+DEPENDENT_HINT = ' For dependent steps use do; it stops on failure and returns the last screen.'
+CORE_FIELDS = {
+    'up': 'app name minutes metro clear_state timeout device verbose',
+    'wait_stable': 'ms timeout or_after region ignore whole allow_moving device verbose',
+    'logs': 'source tail grep cursor page service run device verbose',
+    'swipe': 'x1 y1 x2 y2 ms then device verbose',
+    'add': 'source name no_warm metro_url device verbose',
+}
+CORE_DESCRIPTIONS = {
+    'up': 'Launch an app and wait for its first screen. Use cli for extra launch options.',
+    'key': 'Send a key or key combination to the foreground app.',
+    'back': 'Navigate back and report whether the screen changed.',
+    'swipe': 'Swipe between two points on the screen.',
+    'wait_stable': 'Wait for stillness, or return the still region and moving labels. Use whole to include all motion.',
+    'logs': 'Read app, launcher or service logs. Pass more as page for the next page, or cursor for new lines.',
+    'help': 'List verb options and MCP result schemas.',
+    'look': 'Read labels and screen changes. Use image for a PNG.',
+    'do': 'Run actions and expect checks in order. Stop at the first failure.',
+}
+TOOLS_MODE = 'all' if '--tools' in sys.argv[1:-1] and sys.argv[sys.argv.index('--tools') + 1] == 'all' else 'core'
+DO_STEPS = {'type': 'array', 'items': {'type': ['object', 'string']}, 'minItems': 1, 'maxItems': 20}
+DO_TOOLS = THEN_LOOK_TOOLS + ('tap_text', 'hold', 'double_tap', 'pinch', 'multitouch', 'wait_stable', 'find', 'expect')
+
+
 TOOLS = [
     ('up', 'Launch an iOS simulator app on the Frostline box and return at its first screen (about 30-80 s). app = an added app\'s name '
            '(see apps), "settings" for iOS Settings, or a .app path on the Frostline box. One launch at a time per device: refuses (busy) '
@@ -84,6 +240,7 @@ TOOLS = [
           'minutes': {'type': 'integer', 'minimum': 1, 'maximum': 1440, 'description': 'how long the session may live: any whole number of wall-clock minutes (default 23). At time_scale N that is N times less app time'},
           'variant': {'type': 'string', 'description': 'diagnostic launch variant tokens joined by "+" (default: the standard launch)'},
           'timeout': num('seconds to wait for home (default 240)'),
+          'take_over_data': {'type': 'string', 'description': 'end the exact session named in the saved-data busy result'},
           'clear_state': {'type': 'boolean', 'description': 'erase the app\'s saved data first (a fresh install, keychain included; keep_keychain keeps it)'},
           'keychain': {'type': 'boolean', 'description': 'with clear_state: also delete the app\'s keychain items (the default)'},
           'keep_keychain': {'type': 'boolean', 'description': 'with clear_state: keep the app\'s keychain items'},
@@ -111,7 +268,8 @@ TOOLS = [
           'locale': {'type': 'string', 'description': 'the device region format, e.g. fr_FR (default: from language, else en_US)'},
           'timezone': {'type': 'string', 'description': 'the device time zone, e.g. America/New_York (default: the caller\'s TZ, else '
                        'the host\'s zone); the status bar clock and the app\'s dates follow it'}})),
-    ('apps', 'List the apps added on the Frostline box (frostline add): name, version, bundle id. Pass a name as up\'s app.', obj()),
+    ('apps', 'List your added apps on a shared Frostline box. Set all: true to include other and shared apps.',
+     obj({'all': {'type': 'boolean', 'description': 'include all registered apps'}})),
     ('down', 'End the session: PID-scoped teardown of this launch only; reports leftover processes (should be []).', obj()),
     ('relaunch', 'Native app relaunch: kill and restart the app process (with its system host processes) while DNS-SD, the Metro front, the app data and the caches stay warm. Returns when home shows data, '
                  'with relaunch_s and per-phase times. Also recovers an app that died within the last 60 s.',
@@ -120,6 +278,8 @@ TOOLS = [
           'keychain': {'type': 'boolean', 'description': 'with clear_state: also delete the app\'s keychain items (the default)'},
           'keep_keychain': {'type': 'boolean', 'description': 'with clear_state: keep the app\'s keychain items'},
           'force': {'type': 'boolean', 'description': 'with clear_state: also delete a shared group container'}})),
+    ('control', 'Check who is driving, explicitly take control back, or give it to a watching viewer.',
+     obj({'action': {'type': 'string', 'enum': ['take', 'give', 'status']}}, ('action',))),
     ('status', 'Session state, app pid, uptime, remaining launch time (details: true adds the boot timeline and receipts).',
      obj({'details': {'type': 'boolean', 'description': 'the full record (boot timeline, mounts, receipts; a few KB)'}})),
     ('screenshot', 'The current screen as a PNG: the presented 402x874 frame (1 px = 1 pt) by default; native: true renders it at '
@@ -130,10 +290,12 @@ TOOLS = [
      obj({'x': num('x in points'), 'y': num('y in points'), 'hold_ms': {'type': 'integer', 'description': 'press duration (default 80)'}},
          ('x', 'y'))),
     ('tap_label', 'Tap the visible element whose accessibility label or text matches (from the view tree); tab bar buttons '
-                  'are matched by their titles.',
+                  'are matched by their titles. Use expect to verify this tap or do to run checked sequences.',
      obj({'label': {'type': 'string'}, 'contains': {'type': 'boolean', 'description': 'substring match (default exact)'},
           'index': {'type': 'integer', 'description': 'pick the k-th match (0-based)'},
-          'wait': num('seconds to keep looking (default 0)')}, ('label',))),
+          'wait': num('seconds to keep looking (default 0)'),
+          'expect': obj({'navigated': {'type': 'boolean'}, 'visible': {'type': 'array', 'items': {'type': 'string'}},
+                         'timeout': tdur('app seconds')})}, ('label',))),
     ('tap_text', 'Tap visible text when no label fits: unlabelled buttons, canvas and game UIs. Looks for a '
                  'ui-tree label first (as tap_label), else reads the current frame with on-box OCR and taps the centre of the '
                  'matching words. Refuses when several places show the text unless nth picks one. Order: tap_label, then '
@@ -187,28 +349,26 @@ TOOLS = [
           'compact': {'type': 'boolean', 'description': 'short rows (default true)'}})),
     ('find', 'Like tap_label without the tap: is a visible element with this label/text on screen, and where.',
      obj({'label': {'type': 'string'}, 'contains': {'type': 'boolean'}, 'wait': tdur('seconds to keep looking')}, ('label',))),
-    ('wait_stable', 'Wait until the screen stops changing for ms milliseconds; a spinner or a blinking caret does not count. On a '
-                    'screen that never stops (a game menu, a map, a video) pass or_after: the call then returns ok with still: '
-                    'false, the moving rectangle (animating), its share of the screen (moving_pct), the labels inside it and '
-                    'loop_ms when the same frames repeat, instead of failing at timeout. region / ignore choose what is '
-                    'watched.',
+    ('wait_stable', 'Wait until the screen settles or motion is confined to a region or repeats. Reports still_region, '
+                    'moving_labels and covers_last_target when motion continues. whole requires every pixel to settle. '
+                    'Use region and ignore to limit the area, or or_after to get motion evidence at a deadline.',
      obj({'ms': tdur('stable time in ms (default 1000)'), 'timeout': tdur('seconds (default 15)'),
           'or_after': tdur('seconds: answer still: false with what is moving after this long, instead of a timeout'),
           'region': {'type': 'array', 'items': {'type': 'string'}, 'description': 'watch only these rectangles, each "X,Y,W,H" in points'},
           'ignore': {'type': 'array', 'items': {'type': 'string'}, 'description': 'do not watch these rectangles, each "X,Y,W,H" in points'},
           'allow_moving': num('percent of the screen that may keep moving (default 12)'),
           'whole': {'type': 'boolean', 'description': 'every pixel must be still, spinners too'}})),
-    ('gc_plan', 'Disk: free space against the floor launches refuse below, and what Frostline keeps that can go (old run records) '
-                'with sizes. Read-only (a dry run): removing is `frostline gc --yes` in a shell. Never lists a pinned or live run. Example: {}',
+    ('gc_plan', 'Disk: free space against the floor launches refuse below, and what Frostline keeps that can go (old run and launch records) '
+                'with sizes, and what each record folder holds (`records`). Read-only (a dry run): removing is `frostline gc --yes` in a shell. Never lists a pinned or live run. Example: {}',
      obj({'older_than': num('only records older than this many hours (default 72)'),
+          'free_to': num('beyond the age rule, also list the oldest of the remaining records until this many GB would be free'),
           'keep': {'type': 'integer', 'description': 'always keep the newest N of each kind (default 20)'}})),
-    ('look', 'Look at the screen in one call: returns the screenshot as an image plus one object with its size, scale, hash, '
-             'changed_vs_last (did the screen change since your last look: null on the first), changed_share, blank_pct (the '
-             'share that is one colour; near 100 with no labels = a blank screen), verdict (ok / unchanged / blank) and labels: '
-             'the visible labelled elements top to bottom with their centres in points and whether each is a button. Use it '
-             'after an action to check that it had an effect, instead of screenshot + ui_tree. Example: {"labels": 20}',
+    ('look', 'See visible labels and whether the screen changed. The picture is attached for sparse labels or with image: true. '
+             'A saved picture path, when available, is on the Frostline box. Example: {"labels": 20}',
      obj({'labels': {'type': 'integer', 'description': 'how many labels to list (default 20; 0 = none)'},
-          'native': {'type': 'boolean', 'description': 'the picture at the scale the app renders (3x for a device started with scale 3) instead of the presented frame'}})),
+          'image': {'type': 'boolean', 'description': 'include the screenshot even when labels describe the screen'},
+          'changed_since': {'type': 'string', 'description': 'an earlier look content_sha256 (available with verbose)'},
+          'native': {'type': 'boolean', 'description': 'include the screenshot at the scale the app renders'}})),
     ('stats', 'Measure the running app for a window of wall seconds: app_fps (the app\'s own frame rate, from the Metal '
               'layer\'s frame statistics: only for apps that draw with Metal on a device started with framestats; otherwise '
               'fps is null and why/how say what to do), display (changed frames the screen showed and frames the compositor '
@@ -257,7 +417,10 @@ TOOLS = [
                'instead: free disk against the floor launches refuse below, every host tool a verb needs with one install '
                'line, runtime, kit.',
      obj({'run': {'type': 'string', 'description': 'run directory on the Frostline box (default: the session run)'},
-          'host': {'type': 'boolean', 'description': 'check the machine, not a run'}})),
+          'host': {'type': 'boolean', 'description': 'check the machine, not a run'},
+          'last': {'type': 'boolean', 'description': 'check the last run'},
+          'bisect': {'type': 'boolean', 'description': 'after a failed launch: find which launch option it was by launching (Settings, '
+                     'the app with default options, then one option at a time; up to 8 short launches, each ended again)'}})),
     ('test', 'Run an XCTest bundle from an .xctestrun (xcodebuild test-without-building on Linux): hosted bundles in '
              'their test host app, logic bundles in the xctest agent; relaunches after a crash or hang, skipping tests that already '
              'started. Returns run/passed/failed/skipped/crashed and the paths of summary.json and the JUnit XML. Holds the device '
@@ -289,13 +452,13 @@ TOOLS = [
      obj({'timeout': num('seconds (default 90)')})),
     ('record', 'Screen capture of every presented frame with its present time (evidence clips, animations). action run (default): '
                'record for seconds and return the summary; start: return at once, end it with action stop and the same dir; status: '
-               'what a started take is doing (state, frames_written, last_present_age_app_s). The first frame is always kept; '
+               'what a started take is doing (state, frames_written, last_present_age_app_s). Fetch retrieves the files from a finished take. The first frame is always kept; '
                'a take in which nothing moved returns error still. slowmo N '
                '(the session must be up with time_scale N) also writes strip.png and the per-frame motion export (see motion, strip). '
                'Returns the directory with frames/, frames.json and summary.json (video.mkv with video).',
-     obj({'action': {'type': 'string', 'enum': ['run', 'start', 'stop', 'status']},
-          'dir': {'type': 'string', 'description': 'output directory on the Frostline box (default: a new one under the state\'s mcp-records; '
-                  'stop and status: the dir start returned)'},
+     obj({'action': {'type': 'string', 'enum': ['run', 'start', 'stop', 'status', 'fetch']},
+          'dir': {'type': 'string', 'description': 'output directory on the Frostline box (omit or give a short name on a shared box to use your member stage; '
+                  'stop, status and fetch use the dir the recording returned)'},
           'native': {'type': 'boolean', 'description': 'every frame at the app\'s scale (3x on a 3x device), rendered by the display'},
           'start_on_motion': {'type': 'boolean', 'description': 'keep the still first frame, start the seconds clock at the first '
                               'new frame (start the take, then do the action)'},
@@ -305,6 +468,8 @@ TOOLS = [
           'seconds': tdur('run/start: at most this many seconds (default 10; at most 600 s on the host)'),
           'region': {'type': 'string', 'description': 'x,y,w,h in points: count frames whose pixels changed there'},
           'video': {'type': 'boolean', 'description': 'also encode video.mkv (VFR H.264) when ffmpeg is present'},
+          'video_format': {'type': 'string', 'enum': ['mkv', 'mp4'], 'description': 'encode in this format'},
+          'trim_idle': tdur('cap still holds in the encoded video, in app seconds'),
           'raw': {'type': 'boolean', 'description': 'frames.raw instead of PNGs (fastest, largest)'},
           'native': {'type': 'boolean', 'description': 'frames at the scale the app sees (3x: 1206x2622) instead of the presented '
                      '402x874 frame'},
@@ -314,13 +479,14 @@ TOOLS = [
           'strip': {'type': 'boolean', 'description': 'also write strip.png, a contact sheet at fixed app-time steps'},
           'motion': {'type': 'boolean', 'description': 'also export every frame\'s layer values to DIR/motion'},
           'fetch': {'type': 'boolean', 'description': 'run/stop: also return the results in the reply: strip.png as an image, '
-                    'video.mkv (with video) as an embedded file when at most 8 MB'}})),
+                    'the video as an embedded file when at most 8 MiB'}})),
     ('add', 'Install a simulator build on the Frostline box once (an arm64 iOS simulator .app, or a .zip/.tar.gz holding one, by its path '
             'on the Frostline box); returns its name for up. Re-adding an unchanged build is a no-op.',
      obj({'source': {'type': 'string', 'description': 'path on the Frostline box'},
           'name': {'type': 'string', 'description': 'the name to launch it by (default: the .app name)'},
           'no_warm': {'type': 'boolean', 'description': 'skip the warm-up launch'},
           'metro_url': {'type': 'string', 'description': 'React Native dev client: its Metro at HOST:PORT (kept with the app)'},
+          'no_metro': {'type': 'boolean', 'description': 'remove the Metro URL an earlier add stored (a re-add keeps it and says so)'},
           'force': {'type': 'boolean', 'description': 'copy it again even when unchanged'}}, ('source',))),
     ('push_file', 'Put a file or folder (a path on the Frostline box) into an app\'s home on this device: its Documents (default), '
                   'On My iPhone (to files) or its home directory (to home).',
@@ -329,13 +495,21 @@ TOOLS = [
           'dest': {'type': 'string', 'description': 'name or relative path inside the place (end with / for a folder)'},
           'to': {'type': 'string', 'enum': ['documents', 'files', 'home']}}, ('app', 'source'))),
     ('wait_for', 'Wait until an element with this label/text is on screen (or, with gone, until none is); returns its node. '
-                 'timeout is app seconds (it follows time_scale).',
+                 'timeout is app seconds (it follows time_scale). It stops early, with error "expectation" and the text on '
+                 'screen, when an alert or error label appears, or the screen stays still with the target absent. '
+                 'Pass fail_if for app-specific errors.',
      obj({'label': {'type': 'string'}, 'gone': {'type': 'boolean'}, 'contains': {'type': 'boolean'},
+          'fail_if': {'type': 'array', 'items': {'type': 'string'}, 'description': 'stop at once when a visible label '
+                      'contains one of these (e.g. "Error loading app")'},
+          'new': {'type': 'boolean', 'description': 'require a new node since the last action, excluding typed text'},
+          'appear_within': tdur('with gone, require the label to appear before this duration'),
+          'ignore_alerts': {'type': 'boolean', 'description': 'wait through alerts and built-in error labels'},
+          'still_for': tdur('stop after this long with a still screen and no target (default 10; 0 disables)'),
           'timeout': tdur('seconds (default 10)')}, ('label',))),
     ('expect', 'Stop here unless the screen is what the next step assumes: every visible label is on screen, every gone label is '
                'not, the screen changes (change) or shows another screen (navigated), within timeout app seconds. On failure the '
                'result has error "expectation", the step name, what was not met, what is on screen instead, the screenshot '
-               'as an image, and a screenshot and tree file. Use it after an action instead of a fixed wait.',
+               'as an image, and a screenshot and tree file. Use it after an action, or put a check in do.',
      obj({'visible': {'type': 'array', 'items': {'type': 'string'}}, 'gone': {'type': 'array', 'items': {'type': 'string'}},
           'pixel': {'type': 'array', 'items': {'type': 'string'}, 'description': 'colour tests for screens without labels, in '
                     'points: "X,Y=RRGGBB" (that point is that colour) or "X,Y,W,H=RRGGBB~T@P" (at least P % of the region is '
@@ -345,7 +519,7 @@ TOOLS = [
     ('report', 'Write one scrubbed, audited .tar.gz bug bundle for the last session (never uploads); returns its path on the '
                'Frostline box. Attach it when giving up on a failure.',
      obj({'run': {'type': 'string', 'description': 'a run directory or session id (default: the last session)'},
-          'out': {'type': 'string', 'description': 'directory for the bundle (default: the state\'s mcp-reports)'},
+          'out': {'type': 'string', 'description': 'directory for the bundle on the Frostline box (default: your own folder there)'},
           'max_mb': num('bundle size cap in MB (default 25)'), 'shots': {'type': 'integer', 'description': 'screenshots to include (default 6)'}})),
     ('motion', 'Per-element motion from the app\'s per-frame layer export: start, then drive the UI, stop DIR writes the export; '
                'list (what moved), timeline (per-frame values of one element), analyze (curve fit: duration, easing or spring; '
@@ -390,10 +564,17 @@ TOOLS = [
           'cols': {'type': 'integer'}, 'crop': {'type': 'string', 'description': 'x,y,w,h in points'},
           'element': {'type': 'string', 'description': 'crop to this element over the window (needs a motion export)'},
           'motion': {'type': 'string', 'description': 'the motion export (default: RECORDING/motion)'}}, ('recording',))),
+    ('cli', 'Run a Frostline command as a list of arguments. Put the verb first, with no shell syntax. '
+            'Use help with a verb for its options. The device is a separate argument.',
+     obj({'argv': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1, 'maxItems': 100}}, ('argv',))),
+    ('do', 'Run dependent steps as tool objects (tool, arguments, expect) or inline Maestro flow steps. '
+           'Stops at the first failure and returns the last screen.',
+     obj({'steps': DO_STEPS}, ('steps',))),
     ('help', 'The whole Frostline CLI surface as one JSON object, to read once: every verb with its options (type, default, '
              'choices, unit), examples, global flags, units (points, app-time milliseconds, wall minutes), exit codes and '
              'aliases. Pass verb for one verb. Use it instead of guessing a flag.',
-     obj({'verb': {'type': 'string', 'description': 'one verb (up, tap, record, ...); omit for all of them'}})),
+     obj({'verb': {'type': 'string', 'description': 'one verb (up, tap, record, ...); omit for all of them'},
+          'schema': {'type': 'boolean', 'description': 'return the verb’s MCP result schema'}})),
     ('first_hour', 'Call this first. The first-hour path in order: check the machine, add a build, launch, see the screen, act, '
                    'wait on a condition, check the step, measure, record, clean up, read what the run was. Each step names '
                    'the tool to call with arguments that fit it, the same command for a shell, and how to tell it worked; '
@@ -413,6 +594,43 @@ for _t in TOOLS:
         _t[2]['properties'].update(
             strict={'type': 'boolean', 'description': 'fail with error no-effect when neither the screen nor the tree changed'},
             no_wait={'type': 'boolean', 'description': 'return as soon as the input is delivered (no effect, no settle time)'})
+    if _t[0] in THEN_LOOK_TOOLS:
+        _t[2]['properties']['then'] = {'type': 'string', 'enum': ['look'],
+                                      'description': 'wait for the screen to settle and return its labels'}
+    if _t[0] == 'logs':
+        _t[2]['properties']['page'] = {'type': 'string', 'description': 'the last logs result’s more token'}
+# DOGFOOD-3: the in-call checks of the CLI's input verbs (frostline.py EXPECT_ACTIONS: --expect-*), so an agent on MCP
+# checks a step in the call that makes it instead of a second `expect` call. tests/test_mcp_schema_vs_cli.py tries each.
+EXPECT_TOOLS = ('tap', 'tap_label', 'tap_text', 'double_tap', 'swipe', 'hold', 'key', 'type', 'back', 'pinch')
+EXPECT_ARGS = {
+    'expect_visible': {'type': 'array', 'items': {'type': 'string'}, 'description': 'these labels are on screen after the action, else the call fails with error "expectation" and what is on screen instead'},
+    'expect_gone': {'type': 'array', 'items': {'type': 'string'}, 'description': 'these labels are no longer on screen after the action'},
+    'expect_change': {'type': 'boolean', 'description': 'the screen changed (pixels) after the action'},
+    'expect_navigated': {'type': 'boolean', 'description': 'another screen: most visible labels are different'},
+    'expect_contains': {'type': 'boolean', 'description': 'expect_visible / expect_gone match as substrings'},
+    'expect_timeout': {'type': ['number', 'string'], 'description': 'app seconds to wait for the expectation (default 10); "wall:8" = host seconds'},
+    'step': {'type': 'string', 'description': 'a name for this step in the failure'},
+}
+for _t in TOOLS:
+    if _t[0] in EXPECT_TOOLS:
+        _t[2]['properties'].update(EXPECT_ARGS)
+
+
+def expect_flags(a):
+    """the --expect-* options of one input call"""
+    out = []
+    for key in ('expect_visible', 'expect_gone'):
+        v = a.get(key)
+        for label in ([v] if isinstance(v, str) else v or []):
+            out.append('--%s=%s' % (key.replace('_', '-'), label))
+    out += ['--' + k.replace('_', '-') for k in ('expect_change', 'expect_navigated', 'expect_contains') if a.get(k)]
+    if a.get('expect_timeout') is not None:
+        out.append('--expect-timeout=%s' % a['expect_timeout'])
+    if a.get('step'):
+        out.append('--step=%s' % a['step'])
+    return out
+
+
 # lab 4 L4-0097: every tool may target one device
 DEVICE_PROP = {'type': 'string', 'description': 'Usually omit it: your own device. On a shared (team) box your devices are named '
                                                 'after you (bob, bob-2, ... bob-16) and other names are refused; "auto" for up = '
@@ -420,6 +638,13 @@ DEVICE_PROP = {'type': 'string', 'description': 'Usually omit it: your own devic
                                                 '[0-9A-Za-z-] name; "auto" for up = the first free d1..d16.'}
 for _t in TOOLS:
     _t[2]['properties']['device'] = DEVICE_PROP
+# lean results: every tool answers with what the next decision needs; verbose = all of it
+VERBOSE_PROP = {'type': 'boolean'}   # explained once, in INSTRUCTIONS: a description on each of 50 tools cost 3.6 KB (MEASURED)
+for _t in TOOLS:
+    _t[2]['properties']['verbose'] = VERBOSE_PROP
+    if _t[0] not in READ_TOOLS:
+        _t[2]['properties']['independent'] = {'type': 'boolean'}
+        _t[2]['properties'].setdefault('force', {'type': 'boolean'})
 # lab 4 DOGFOOD-1 #11: an agent passed its own laptop scratch path as record.dir; every path argument says whose disk it is
 WHERE = ' (a path on the Frostline box, not the machine you are running on)'
 PATH_ARGS = {'dir', 'file', 'target', 'xctestrun', 'junit', 'run', 'source', 'dest', 'secrets_file', 'out', 'plot', 'recording'}
@@ -432,7 +657,7 @@ for _t in TOOLS:
 # tooling lane r3: one call that works, for every tool. tools/list shows it at the end of the description; test_surface.py
 # checks each against its schema and parses the command line it makes with the CLI's own parser.
 EXAMPLES = {
-    'up': {'app': 'MyApp', 'minutes': 60}, 'apps': {}, 'down': {}, 'relaunch': {'clear_state': True}, 'status': {},
+    'up': {'app': 'MyApp', 'minutes': 60}, 'apps': {}, 'down': {}, 'relaunch': {'clear_state': True}, 'control': {'action': 'status'}, 'status': {},
     'screenshot': {}, 'tap': {'x': 201, 'y': 437}, 'tap_label': {'label': 'Sign in', 'wait': 5},
     'tap_text': {'text': 'Continue', 'wait': 5}, 'ocr': {}, 'swipe': {'x1': 200, 'y1': 700, 'x2': 200, 'y2': 200, 'ms': 300},
     'pinch': {'x': 201, 'y': 437, 'scale': 1.5},
@@ -446,6 +671,9 @@ EXAMPLES = {
     'push_file': {'app': 'MyApp', 'source': '/home/me/photo.jpg', 'to': 'documents'},
     'wait_for': {'label': 'Loading', 'gone': True, 'timeout': 20},
     'expect': {'visible': ['Welcome'], 'timeout': 10, 'step': 'signed-in'}, 'report': {'out': '/tmp'},
+    'cli': {'argv': ['find', 'General']},
+    'do': {'steps': [{'tool': 'tap_label', 'arguments': {'label': 'General'}},
+                     {'tool': 'wait_for', 'arguments': {'label': 'About'}}]},
     'motion': {'action': 'start'}, 'strip': {'recording': '/tmp/take', 'every': 100}, 'explore': {'app': 'Wikipedia', 'out': '/tmp/explore-wikipedia', 'minutes': 10}, 'explore_diff': {'a': '/tmp/x3', 'b': '/tmp/x1', 'names': '3x,1x'}, 'help': {'verb': 'up'}, 'first_hour': {}, 'view_url': {},
     'skill': {'section': 'first'},
 }
@@ -454,6 +682,8 @@ for _n, _d, _s in TOOLS:   # a tool may carry its example at the end of its own 
         EXAMPLES[_n] = json.loads(_d.rsplit(' Example: ', 1)[1])
 TOOLS = [(_n, _d if ' Example: ' in _d or _n not in EXAMPLES else '%s Example: %s' % (_d.rstrip(), json.dumps(EXAMPLES[_n])), _s)
          for _n, _d, _s in TOOLS]
+if any(name == 'control' for name, _, _ in TOOLS):
+    CORE_TOOLS = (*CORE_TOOLS, 'control')
 DEFAULT_DEVICE = None
 if '--device' in sys.argv[1:-1]:
     DEFAULT_DEVICE = sys.argv[sys.argv.index('--device') + 1]
@@ -663,10 +893,11 @@ def duration(value):
 
 
 def argv_for(name, a):
-    if name in SETTLE_TOOLS and (a.get('strict') or a.get('no_wait')):   # lab 5 r7
-        rest = {k: v for k, v in a.items() if k not in ('strict', 'no_wait')}
+    checks = expect_flags(a) if name in EXPECT_TOOLS else []
+    if (name in SETTLE_TOOLS and (a.get('strict') or a.get('no_wait'))) or checks:   # lab 5 r7; DOGFOOD-3 in-call checks
+        rest = {k: v for k, v in a.items() if k not in ('strict', 'no_wait') and not (name in EXPECT_TOOLS and k in EXPECT_ARGS)}
         argv = _argv_for(name, rest)
-        flags = (['--strict'] if a.get('strict') else []) + (['--no-wait'] if a.get('no_wait') else [])
+        flags = (['--strict'] if a.get('strict') else []) + (['--no-wait'] if a.get('no_wait') else []) + checks
         # DOGFOOD-3 F2: tap_label and type end in `-- TEXT`; an option after that separator is text to the parser
         # ("unrecognized arguments: --strict"), so the two go before it
         k = argv.index('--') if '--' in argv else len(argv)
@@ -689,6 +920,8 @@ def _argv_for(name, a):
     if name == 'multitouch':
         a['fingers'] = [[[numeric(v) for v in sample] for sample in finger] for finger in a['fingers']]
 
+    if name == 'control':
+        return ['control', pos(a['action'], 'action')]
     if name == 'up':
         args = ['up']
         app = a.get('app')
@@ -730,6 +963,7 @@ def _argv_for(name, a):
         flag(args, 'location', a.get('location'))
         flag(args, 'language', a.get('language'))   # lab 4 t92
         flag(args, 'locale', a.get('locale'))
+        flag(args, 'take-over-data', a.get('take_over_data'))
         flag(args, 'timezone', a.get('timezone'))   # lab 5 r11
         return args
     if name == 'double_tap':
@@ -743,13 +977,13 @@ def _argv_for(name, a):
         return args
     if name == 'record':
         act = a.get('action') or 'run'
-        if act not in ('run', 'start', 'stop', 'status'):
-            raise ValueError('record action is run, start, stop or status')
+        if act not in ('run', 'start', 'stop', 'status', 'fetch'):
+            raise ValueError('record action is run, start, stop, status or fetch')
         d = a.get('dir')
-        if act == 'status':
+        if act in ('status', 'fetch'):
             if not d:
-                raise ValueError('record status needs the dir that start returned')
-            return ['record', pos(d, 'dir'), '--status']
+                raise ValueError('record %s needs the dir the recording returned' % act)
+            return ['record', pos(record_dir(d), 'dir'), '--status']
         if act == 'stop':
             if not d:
                 raise ValueError('record stop needs the dir that start returned')
@@ -766,6 +1000,11 @@ def _argv_for(name, a):
             flag(args, 'scale', str(a['scale']))
         for k in ('video', 'raw', 'native', 'strip', 'motion'):
             flag(args, k, bool(a.get(k)))
+        if a.get('video_format') is not None:
+            if a['video_format'] not in ('mkv', 'mp4'):
+                raise ValueError('record video_format is mkv or mp4')
+            flag(args, 'video-format', a['video_format'])
+        flag(args, 'trim-idle', a.get('trim_idle'))
         flag(args, 'start-on-motion', bool(a.get('start_on_motion')))   # lab 5 r6
         flag(args, 'motion-timeout', a.get('motion_timeout'))
         flag(args, 'min-frames', a.get('min_frames'))
@@ -776,6 +1015,7 @@ def _argv_for(name, a):
         flag(args, 'name', a.get('name'))
         flag(args, 'no-warm', bool(a.get('no_warm')))
         flag(args, 'metro-url', a.get('metro_url'))
+        flag(args, 'no-metro', bool(a.get('no_metro')))
         flag(args, 'force', bool(a.get('force')))
         return args
     if name == 'push_file':
@@ -799,6 +1039,12 @@ def _argv_for(name, a):
         args = ['wait-for']
         flag(args, 'gone', bool(a.get('gone')))
         flag(args, 'contains', bool(a.get('contains')))
+        for label in a.get('fail_if') or []:
+            args.append('--fail-if=%s' % label)   # one argv word: a label can never be read as an option
+        flag(args, 'ignore-alerts', bool(a.get('ignore_alerts')))
+        flag(args, 'new', bool(a.get('new')))
+        flag(args, 'appear-within', a.get('appear_within'))
+        flag(args, 'still-for', a.get('still_for'))
         flag(args, 'timeout', a.get('timeout'))
         return tail(args, a['label'])
     if name == 'report':
@@ -865,6 +1111,12 @@ def _argv_for(name, a):
         flag(args, 'contains', bool(a.get('contains')))
         flag(args, 'index', a.get('index'))
         flag(args, 'wait', a.get('wait'))
+        if name == 'tap_label' and a.get('expect'):
+            expect = a['expect']
+            flag(args, 'expect-navigated', bool(expect.get('navigated')))
+            for label in expect.get('visible') or ():
+                flag(args, 'expect-visible', label)
+            flag(args, 'expect-timeout', expect.get('timeout'))
         return tail(args, a['label'])
     if name == 'swipe':
         return ['swipe', a['x1'], a['y1'], a['x2'], a['y2'], a.get('ms', 300)]
@@ -943,6 +1195,7 @@ def _argv_for(name, a):
         args = ['gc', '--dry-run']
         flag(args, 'older-than', a.get('older_than'))
         flag(args, 'keep', a.get('keep'))
+        flag(args, 'free-to', a.get('free_to'))
         return args
     if name == 'ps':   # tooling lane (audit row 7)
         return ['ps']
@@ -969,7 +1222,9 @@ def _argv_for(name, a):
     if name == 'doctor':
         if a.get('host'):   # tooling lane (audit rows 12, 15)
             return ['doctor', '--host']
-        return ['doctor'] + ([pos(a['run'], 'run')] if a.get('run') else [])
+        args = ['doctor'] + (['--bisect'] if a.get('bisect') else []) + ([pos(a['run'], 'run')] if a.get('run') else [])
+        flag(args, 'last', bool(a.get('last')))
+        return args
     if name == 'snapshot':
         return ['snapshot']
     if name == 'test':
@@ -1002,17 +1257,29 @@ def _argv_for(name, a):
 
 
 def call_tool(name, a):
+    return finish_tool_result(name, a, _call_tool(name, a))
+
+
+def _call_tool(name, a):
     known = {t[0] for t in TOOLS}
     if name not in known:
         return {'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': 'unknown tool %s' % name})}], 'isError': True}
     a = dict(a)
+    a.pop('independent', None)
     STDIN[:] = []
+    verbose = bool(a.pop('verbose', False))   # L1: the full record instead of the lean one
     dev = a.pop('device', None) or DEFAULT_DEVICE   # lab 4 L4-0097
     if dev and not (isinstance(dev, str) and DEVICE_ARG.fullmatch(dev)):   # L4-0252: a device is a name, never an option
         return {'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': 'usage', 'message': 'device must match '
                                                                  '[0-9A-Za-z][0-9A-Za-z-]* or be "auto"'})}], 'isError': True}
     pre = ['--device', dev] if dev else []
     try:
+        then = a.pop('then', None)
+        if then is not None:
+            if name not in THEN_LOOK_TOOLS or then != 'look':
+                raise ValueError('then must be "look" on an action that supports it')
+            if a.get('no_wait'):
+                raise ValueError('then: "look" waits for the screen; omit no_wait')
         if name == 'screenshot':
             extra = ['--native'] if a.get('native') else []
             if a.get('scale') is not None:
@@ -1024,20 +1291,25 @@ def call_tool(name, a):
                 return {'content': [{'type': 'image', 'data': base64.b64encode(png).decode(), 'mimeType': 'image/png'},
                                     {'type': 'text', 'text': meta}]}
             return {'content': [{'type': 'text', 'text': meta or png.decode('utf-8', 'replace')[-2000:]}], 'isError': True}
-        if name == 'look':   # tooling lane (audit row 9): the picture as an image block, the facts as text
-            args = ['look', '--inline-png']
-            flag(args, 'labels', a.get('labels'))
-            flag(args, 'native', bool(a.get('native')))
-            code, out, err = cli(pre + args, timeout=120)
-            try:
-                o = json.loads(out.splitlines()[-1])
-            except (ValueError, IndexError):
-                o = None
-            if code == 0 and o and o.get('png_b64'):
-                png = o.pop('png_b64')
-                o.pop('path', None)   # a path in the service user's run record is no use to the caller
-                return {'content': [{'type': 'image', 'data': png, 'mimeType': 'image/png'}, {'type': 'text', 'text': json.dumps(o)}]}
-            return {'content': [{'type': 'text', 'text': out or err[-2000:]}], 'isError': True}
+        if name == 'help' and a.get('schema'):
+            r = result_schema(a.get('verb'))
+            return {'content': [{'type': 'text', 'text': dumps(r)}]}
+        if name == 'logs' and a.get('page') is not None:
+            r = resume_logs(pre, a)
+            return {'content': [{'type': 'text', 'text': dumps(r)}], 'isError': not r['ok']}
+        if name == 'cli':
+            argv = passthrough_argv(a.get('argv'))
+            code, out, err = cli(pre + argv, timeout=1800)
+            text = shape_result(argv[0].replace('-', '_'), dict(a, verbose=verbose, device=dev),
+                                out or err[-2000:] or dumps({'ok': code == 0, 'exit': code}), code)
+            return {'content': [{'type': 'text', 'text': text}], 'isError': code != 0}
+        if name == 'do':
+            steps = a.get('steps')
+            r = run_inline_flow(pre, steps) if uses_flow_steps(steps) else run_steps(pre, steps)
+            format_next(r, dev)
+            return {'content': [{'type': 'text', 'text': dumps(r)}], 'isError': not r['ok']}
+        if name == 'look':
+            return call_look(pre, a, verbose)
         if name == 'skill':
             r = skill_text(a.get('section'))
             return {'content': [{'type': 'text', 'text': r.pop('text', '') or json.dumps(r)}], 'isError': not r.get('ok')}
@@ -1045,6 +1317,8 @@ def call_tool(name, a):
             r = view_url()
             return {'content': [{'type': 'text', 'text': json.dumps(r)}], 'isError': not r.get('ok')}
         code, out, err = cli(pre + (['devices', '--all'] if name == 'devices' else argv_for(name, a)), timeout=4 * 3600 if name == 'test' else 1800)
+        if then == 'look' and code == 0:
+            return then_look(pre, out, mcp_output=True)
     except KeyError as e:   # DOGFOOD-2: `KeyError('x1')` told an agent nothing
         req = [k for k in (next((sc for n, _d, sc in TOOLS if n == name), {}) or {}).get('required', ())]
         return {'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': 'usage', 'message': '%s needs the argument %s'
@@ -1056,9 +1330,17 @@ def call_tool(name, a):
         return {'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': 'timeout', 'message': 'CLI call timed out'})}],
                 'isError': True}
     text = out or err[-2000:] or json.dumps({'ok': code == 0, 'exit': code})
+    if name == 'first_hour' and code == 0:
+        guide = json.loads(text)
+        for step in guide['steps']:
+            if step['tool'] == 'look':
+                step['ok_when'] += '. Use image: true for a picture; sparse labels attach it automatically.'
+        text = dumps(guide)
     if name == 'help' and code == 0:
-        text = help_for_mcp(a, text)   # DOGFOOD-2 N1: the help an MCP agent reads names the arguments MCP takes
-    text = shape_result(name, a, text, code)   # DOGFOOD-1 #11 / #18
+        text = help_for_mcp(dict(a, verbose=verbose), text)   # DOGFOOD-2 N1: the help an MCP agent reads names the arguments MCP takes
+    text = shape_result(name, dict(a, verbose=verbose, device=dev), text, code)   # DOGFOOD-1 #11 / #18; L1: lean unless verbose
+    if name == 'logs' and not code and not verbose:
+        text = start_logs(pre, text)
     res = {'content': [{'type': 'text', 'text': text}], 'isError': code != 0}
     if code != 0:   # lab 5 r9: an unmet expectation's screenshot is part of the answer, not a path in the service user's state
         res['content'][0]['text'], blocks = expect_evidence(text)
@@ -1069,9 +1351,434 @@ def call_tool(name, a):
             res['content'].insert(0, {'type': 'image', 'data': base64.b64encode(png).decode(), 'mimeType': 'image/png'})
     if code == 0 and name == 'record' and (a.get('action') or 'run') == 'start':
         res['content'][0]['text'] = mcp_stop_hint(text)   # DOGFOOD-1 #1: the way to stop, as this tool (not a shell command)
-    if code == 0 and name == 'record' and a.get('fetch') and (a.get('action') or 'run') != 'start':
-        res['content'][:0] = record_fetch(out)   # lab 4 DOGFOOD-1 #2: the deliverable itself, not only a path on the box
+    if code == 0 and name == 'record':
+        action = a.get('action') or 'run'
+        if action == 'fetch':
+            blocks = record_fetch(out, finished_only=True)
+            if not blocks:
+                result = {'ok': False, 'error': 'recording-not-ready', 'message': 'No completed video or contact sheet is available.',
+                          'next': 'call record with action status and the same dir, or record a take with video or strip'}
+                res = {'content': [{'type': 'text', 'text': json.dumps(result)}], 'isError': True}
+            else:
+                res['content'][:0] = blocks
+        elif a.get('fetch') and action in ('run', 'stop'):
+            res['content'][:0] = record_fetch(out)   # lab 4 DOGFOOD-1 #2: the deliverable itself, not only a path on the box
     return res
+
+
+# Local passthrough invokes the installed CLI as its authenticated OS caller.
+# Scoped HTTP validates its own device and argument policy before forwarding.
+PASSTHROUGH_VERBS = frozenset((
+    'add appearance apps audio back bench capture control data devices doctor double-tap down expect find '
+    'flow gc help hold key logs look ls-prep motion multitouch ocr pinch prewarm ps push-file record '
+    'relaunch remove report restart-app rotate run screenshot selftest skill snapshot stats status strip '
+    'swipe tap tap-label test trust type ui-tree up version wait wait-for wait-home wait-stable '
+).split())
+
+
+def passthrough_argv(argv):
+    if not isinstance(argv, list) or not 1 <= len(argv) <= 100 or any(
+            not isinstance(arg, str) or '\0' in arg or len(arg) > 4096 for arg in argv):
+        raise ValueError('argv must be a nonempty list of strings')
+    if argv[0] not in PASSTHROUGH_VERBS:
+        raise ValueError('verb %r is not available through cli' % argv[0])
+    if any(arg == '--device' or arg.startswith('--device=') for arg in argv):
+        raise ValueError('pass the device as the device field')
+    return argv
+
+
+def next_call(hint):
+    if not isinstance(hint, str) or not hint.startswith('frostline '):
+        return None
+    command = hint.split('   ', 1)[0].split(', or ', 1)[0].split(' (', 1)[0]
+    try:
+        words = shlex.split(command)[1:]
+    except ValueError:
+        words = []
+    if words in (['status'], ['look'], ['screenshot']):
+        return {'tool': 'look', 'arguments': {'image': True}} if words == ['screenshot'] else {
+            'tool': words[0], 'arguments': {}}
+    if TOOLS_MODE == 'all' and words in (['doctor'], ['doctor', '--last']):
+        return {'tool': 'doctor', 'arguments': {'last': True} if len(words) == 2 else {}}
+    if len(words) == 2 and words[0] == 'help' and not words[1].startswith('-'):
+        return {'tool': 'help', 'arguments': {'verb': words[1]}}
+    if words and words[0] == 'add':
+        return {'tool': 'add', 'arguments': {'source': words[1]}} if len(words) == 2 and words[1].startswith('/') else {
+            'tool': 'help', 'arguments': {'verb': 'add'}}
+    try:
+        if any(word in ('...', '|', ';', '&&', '||', '<', '>') or (word.isupper() and word.isalpha()) for word in words):
+            raise ValueError('example command')
+        return {'tool': 'cli', 'arguments': {'argv': passthrough_argv(words)}}
+    except ValueError:
+        return {'tool': 'help', 'arguments': {'verb': words[0]} if words else {}}
+
+
+def format_next(record, device=None):
+    if record.get('error') == 'human-has-control':
+        if not any(name == 'control' for name, _, _ in TOOLS):
+            return
+        following = {'tool': 'control', 'arguments': {'action': 'take'}}
+    else:
+        following = next_call(record.get('next'))
+    if following:
+        if device and device != 'auto':
+            following['arguments']['device'] = device
+        record['next'] = following
+
+
+def finish_tool_result(name, args, result):
+    """Give every MCP tool response one callable follow-up, including binary and non-JSON outputs."""
+    content = result.setdefault('content', [])
+    device = args.get('device') or DEFAULT_DEVICE
+    if not isinstance(device, str) or not DEVICE_ARG.fullmatch(device) or device == 'auto':
+        device = None
+    block = next((item for item in reversed(content) if item.get('type') == 'text'), None)
+    lines = block['text'].rstrip('\n').split('\n') if block else []
+    try:
+        record = json.loads(lines[-1])
+    except (ValueError, IndexError):
+        record = None
+    failed = bool(result.get('isError')) or (isinstance(record, dict) and record.get('ok') is False)
+    if not isinstance(record, dict):
+        record = {'ok': not failed}
+        block = {'type': 'text'}
+        content.append(block)
+        lines = ['']
+    format_next(record, device)
+    following = record.get('next')
+    tools = CORE_TOOLS if TOOLS_MODE != 'all' else {tool for tool, _, _ in TOOLS}
+    if not (isinstance(following, dict) and isinstance(following.get('tool'), str)
+            and following['tool'] in tools and isinstance(following.get('arguments'), dict)):
+        if isinstance(following, str) and failed:
+            record['next_note'] = following
+        if name == 'record' and not failed and record.get('out') and (args or {}).get('action') == 'start':
+            tool, call = ('record', {'action': 'stop', 'dir': record['out']}) if 'record' in tools else (
+                'cli', {'argv': ['record', '--stop', record['out']]})
+        elif name == 'logs' and record.get('more'):
+            tool, call = 'logs', {'page': record['more']}
+        elif failed and str(record.get('error', '')).startswith(('usage', 'unknown tool')):
+            verb = name.replace('_', '-') if name in tools and name not in ('help', 'cli') else None
+            tool, call = 'help', {'verb': verb} if verb else {}
+        elif name == 'down' or (failed and record.get('error') in ('gone', 'no-session', 'not-ready')):
+            tool, call = 'status', {}
+        elif not failed and name == 'status' and record.get('state') != 'ready':
+            tool, call = 'help', {'verb': 'up'}
+        elif name == 'look' and not failed:
+            tool, call = 'help', {'verb': 'do'}
+        elif name == 'help' and not failed:
+            tool, call = 'status', {}
+        else:
+            tool, call = 'look', {}
+        if device:
+            call['device'] = device
+        record['next'] = {'tool': tool, 'arguments': call}
+    elif device and 'device' not in following['arguments']:
+        following['arguments']['device'] = device
+    lines[-1] = dumps(record)
+    block['text'] = '\n'.join(lines)
+    return result
+
+
+def uses_flow_steps(steps):
+    if not isinstance(steps, list) or not 1 <= len(steps) <= DO_STEPS['maxItems']:
+        raise ValueError('do needs between 1 and 20 steps')
+    native = [isinstance(step, dict) and 'tool' in step for step in steps]
+    if any(native) and not all(native):
+        raise ValueError('use tool steps or Maestro steps for a sequence')
+    return not any(native)
+
+
+def run_inline_flow(pre, steps):
+    body = dumps({'steps': steps}).encode()
+    if len(body) > 1 << 20:
+        raise ValueError('do reads at most 1 MiB of JSON')
+    STDIN[:] = [body]
+    code, out, _ = cli(pre + ['do', '-'], timeout=1800)
+    try:
+        result = json.loads(out.splitlines()[-1])
+    except (ValueError, IndexError):
+        result = None
+    if not isinstance(result, dict):
+        return {'ok': False, 'error': 'invalid-result', 'message': 'inline flow returned no JSON record'}
+    if code:
+        result['ok'] = False
+    return result
+
+
+def last_labels(pre):
+    try:
+        code, out, _ = cli(pre + ['look'], timeout=5)
+        result = json.loads(out.splitlines()[-1])
+        return result.get('labels', []) if not code and isinstance(result, dict) else []
+    except (ValueError, IndexError, OSError, subprocess.TimeoutExpired):
+        return []
+
+
+def step_plan(steps, device=None):
+    uses_flow_steps(steps)
+    schemas = {tool: schema for tool, _, schema in TOOLS}
+    plan = []
+    for index, step in enumerate(steps, 1):
+        try:
+            if not isinstance(step, dict) or set(step) - set(DO_STEP['properties']):
+                raise ValueError('use tool, arguments and expect')
+            tool = step.get('tool')
+            if tool not in DO_TOOLS:
+                raise ValueError('tool must be one of ' + ', '.join(DO_TOOLS))
+            a = step.get('arguments', {})
+            schema = schemas[tool]
+            if not isinstance(a, dict):
+                raise ValueError('arguments must be an object')
+            if set(a) - set(schema['properties']) or set(schema['required']) - set(a):
+                raise ValueError('%s argument names must match tools/list' % tool)
+            if a.get('device', device) != device:
+                raise ValueError('steps use the device selected on do')
+            if a.get('then') not in (None, 'look') or a.get('then') and a.get('no_wait'):
+                raise ValueError('then must be "look" and requires waiting')
+            expect = step.get('expect')
+            if expect is not None:
+                allowed = DO_STEP['properties']['expect']['properties']
+                if not isinstance(expect, dict) or set(expect) - set(allowed):
+                    raise ValueError('expect supports visible, gone, contains and timeout')
+                lists = [expect.get(key, []) for key in ('visible', 'gone')]
+                if any(not isinstance(v, list) or any(not isinstance(label, str) or not label for label in v) for v in lists):
+                    raise ValueError('visible and gone are lists of labels')
+                if not any(lists):
+                    raise ValueError('expect needs at least one visible or gone label')
+            plan.append((argv_for(tool, a), argv_for('expect', expect) if expect else None))
+        except (TypeError, ValueError, KeyError) as e:
+            raise ValueError('do step %d: %s' % (index, e)) from e
+    return plan
+
+
+def run_steps(pre, steps):
+    plan = step_plan(steps, pre[-1] if pre else DEFAULT_DEVICE)
+    for index, (action, expectation) in enumerate(plan, 1):
+        for stage, argv in [('action', action), ('expect', expectation)]:
+            if argv is None:
+                continue
+            try:
+                code, out, err = cli(pre + argv, timeout=1800)
+                record = json.loads(out.splitlines()[-1])
+                if not isinstance(record, dict):
+                    raise ValueError('result is not an object')
+            except subprocess.TimeoutExpired:
+                code, record = 5, {'error': 'timeout', 'message': 'step timed out'}
+            except (ValueError, IndexError):
+                code, record = 1, {'error': 'invalid-result', 'message': 'step returned no JSON record'}
+            reason = action_failure(record) if stage == 'action' else None
+            if code or record.get('ok') is not True or reason:
+                if reason:
+                    record.setdefault('error', reason)
+                context = {} if record.get('error') == 'human-has-control' else {'labels': last_labels(pre)}
+                return dict(record, ok=False, steps_done=index - 1, failed_step=index, failed_at=stage, **context)
+            if stage == 'action':
+                action_text = out
+    result = then_look(pre, action_text)
+    return dict(json.loads(result['content'][0]['text']), steps_done=len(plan))
+
+
+def then_look(pre, action_text, *, mcp_output=False):
+    """The action already ran. If a follow-up fails, identify it so the client knows whether to retry the action."""
+    stage = 'settle'
+    try:
+        action = json.loads(action_text.splitlines()[-1])
+        reason = action_failure(action)
+        if reason:
+            return {'content': [{'type': 'text', 'text': dumps(dict(action, ok=False, error=reason, failed_at='action'))}],
+                    'isError': True}
+        settled = action.get('settled') is True
+        for step, argv in [('settle', ['wait-stable', '500', '--or-after', 'wall:5s']), ('look', ['look'])]:
+            stage = step
+            if step == 'settle' and settled:
+                continue
+            code, out, err = cli(pre + argv, timeout=120)
+            record = json.loads(out.splitlines()[-1])
+            if code or record.get('ok') is not True:
+                record.update(ok=False, failed_at=stage, action_completed=True)
+                break
+            if step == 'settle':
+                settled = record.get('still') is True
+        else:
+            record = {'ok': True, 'labels': record.get('labels', []), 'settled': settled}
+    except subprocess.TimeoutExpired:
+        record = {'ok': False, 'error': 'timeout', 'message': 'screen follow-up timed out',
+                  'failed_at': stage, 'action_completed': True}
+    except (ValueError, IndexError, AttributeError):
+        record = {'ok': False, 'error': 'invalid-result', 'message': 'screen follow-up returned no JSON record',
+                  'failed_at': stage, 'action_completed': True}
+    if mcp_output:
+        format_next(record, pre[-1] if pre else None)
+    return {'content': [{'type': 'text', 'text': dumps(record)}], 'isError': not record['ok']}
+
+
+def look_path(original, png):
+    if '--no-look-path' in sys.argv[1:]:
+        return None
+    who = caller()
+    if who is None:
+        return original
+    dest = member_out()
+    if dest is None:
+        return None
+    import frostline_users as USERS
+    name = 'look-%s.png' % secrets.token_hex(8)
+    try:
+        directory = USERS.stage_open(who, dest, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+            try:
+                with os.fdopen(fd, 'wb') as stream:
+                    stream.write(base64.b64decode(png))
+                    USERS.grant(stream.fileno(), USERS.user_uid(who), False, strict=True, read_only=True)
+            except (OSError, ValueError):
+                os.unlink(name, dir_fd=directory)
+                raise
+        finally:
+            os.close(directory)
+    except (OSError, ValueError):
+        return None
+    return os.path.join(dest, name)
+
+
+LOG_PAGE_BYTES = 4096
+LOG_PAGE = None
+
+
+def pack_logs():
+    state = LOG_PAGE
+    lines, base = state['lines'], state['base']
+    token = secrets.token_urlsafe(12)
+    call = {'page': token, **({'device': state['device'][-1]} if state['device'] else {})}
+    record = dict(base, lines=[], count=0, more=token, next={'tool': 'logs', 'arguments': call})
+    while lines:
+        line = lines[0]
+        record['lines'].append(line)
+        record['count'] = len(record['lines'])
+        if len(dumps(record).encode()) <= LOG_PAGE_BYTES:
+            lines.popleft()
+            continue
+        record['lines'].pop()
+        record['count'] = len(record['lines'])
+        if record['lines']:
+            break
+
+        if isinstance(line, dict) and set(line) == {'fragment', 'continued', 'encoding'}:
+            body, encoding = line['fragment'], line['encoding']
+        else:
+            body, encoding = (line, 'text') if isinstance(line, str) else (dumps(line), 'json')
+        lo, hi = 1, min(len(body), LOG_PAGE_BYTES)
+        record['count'] = 1
+        while lo <= hi:
+            end = (lo + hi) // 2
+            record['lines'] = [{'fragment': body[:end], 'continued': end < len(body), 'encoding': encoding}]
+            if len(dumps(record).encode()) <= LOG_PAGE_BYTES:
+                lo = end + 1
+            else:
+                hi = end - 1
+        record['lines'] = [{'fragment': body[:hi], 'continued': hi < len(body), 'encoding': encoding}]
+        lines.popleft()
+        if hi < len(body):
+            lines.appendleft({'fragment': body[hi:], 'continued': False, 'encoding': encoding})
+        break
+    if not lines:
+        record.pop('more')
+        record.pop('next')
+    state['token'] = token if lines else None
+    return record
+
+
+def start_logs(pre, text):
+    global LOG_PAGE
+    LOG_PAGE = None
+    try:
+        original = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(original, dict) or not isinstance(original.get('lines'), list):
+        return text
+    # The last record will still carry a structured follow-up.
+    shaped = finish_tool_result('logs', {'device': pre[-1]} if pre else {},
+                                {'content': [{'type': 'text', 'text': text}]})
+    if len(shaped['content'][-1]['text'].encode()) <= LOG_PAGE_BYTES:
+        return text
+    base = {k: v for k, v in original.items() if k not in ('lines', 'count')}
+    if len(dumps(base).encode()) > 512:
+        base = {k: v for k, v in base.items() if k in ('ok', 'cursor', 'start', 'size', 'truncated')}
+    LOG_PAGE = {'device': pre, 'token': None, 'base': base, 'lines': deque(original['lines'])}
+    return dumps(pack_logs())
+
+
+def resume_logs(pre, a):
+    if (set(a) == {'page'} and isinstance(a['page'], str) and LOG_PAGE is not None and LOG_PAGE['device'] == pre
+            and LOG_PAGE['token'] == a['page']):
+        return pack_logs()
+    return {'ok': False, 'error': 'usage', 'message': 'pass the current more token on the same device, without other filters'}
+
+
+RESULT_FIELDS = {
+    'up': {'state': 'string', 'app': 'object', 'up_s': 'number'},
+    'down': {'state': 'string', 'reason': 'string', 'down_s': 'number'},
+    'look': {'labels': 'array', 'changed_vs_last': ['boolean', 'null'], 'changed': 'boolean',
+             'verdict': 'string', 'path': 'string', 'content_sha256': 'string'},
+    'wait_stable': {'still': 'boolean', 'stable': 'boolean', 'still_region': 'array',
+                    'moving_labels': 'array', 'covers_last_target': ['boolean', 'null']},
+    'wait_for': {'label': 'string', 'gone': 'boolean', 'labels': 'array'},
+    'logs': {'lines': 'array', 'more': 'string', 'cursor': 'number'},
+    'do': {'steps_done': 'number', 'failed_step': 'number', 'labels': 'array'},
+}
+
+
+def result_schema(verb):
+    if not isinstance(verb, str) or (tool := verb.replace('-', '_')) not in {n for n, _, _ in TOOLS}:
+        raise ValueError('provide an MCP tool name as verb to read its result schema')
+    fields = {'ok': 'boolean', 'error': 'string', 'message': 'string', 'next': 'object'}
+    fields.update(RESULT_FIELDS.get(tool, {}))
+    if tool in THEN_LOOK_TOOLS:
+        fields.update(settled='boolean', effect='object', labels='array')
+    return {'ok': True, 'tool': tool, 'schema': {'type': 'object', 'required': ['ok'],
+            'properties': {name: {'type': kind} for name, kind in fields.items()}, 'additionalProperties': True}}
+
+
+def call_look(pre, a, verbose):
+    previous = a.get('changed_since')
+    if previous is not None and not (isinstance(previous, str) and len(previous) == 64
+                                     and all(c in '0123456789abcdefABCDEF' for c in previous)):
+        raise ValueError('changed_since must be a content_sha256 from look')
+    args = ['look', '--inline-png']
+    if a.get('labels') is not None:
+        flag(args, 'labels', numeric(a['labels']))
+    flag(args, 'native', bool(a.get('native')))
+    code, out, err = cli(pre + args, timeout=120)
+    try:
+        record = json.loads(out.splitlines()[-1])
+    except (ValueError, IndexError):
+        record = None
+    if code or not isinstance(record, dict) or not record.get('png_b64'):
+        if isinstance(record, dict):
+            format_next(record, pre[-1] if pre else None)
+            out = dumps(record)
+        return {'content': [{'type': 'text', 'text': out or err[-2000:]}], 'isError': True}
+    png = record.pop('png_b64')
+    if previous is not None:
+        current = record.get('content_sha256')
+        changed = previous.lower() != current
+        if not changed and not (a.get('image') or a.get('native') or verbose):
+            return {'content': [{'type': 'text', 'text': dumps({'ok': True, 'changed': False})}]}
+        record['changed'] = changed
+    path = look_path(record.pop('path', None), png)
+    if path:
+        record.update(path=path, where='box')
+    format_next(record, pre[-1] if pre else None)
+    labels = record.get('labels') or []
+    content = []
+    if a.get('image') or a.get('native') or len(labels) < 3:
+        content.append({'type': 'image', 'data': png, 'mimeType': 'image/png'})
+    shaped = record if verbose else lean('look', record)
+    if previous is not None and 'content_sha256' in record:
+        shaped['content_sha256'] = record['content_sha256']
+    content.append({'type': 'text', 'text': dumps(shaped)})
+    return {'content': content}
 
 
 def _evidence_bytes(path, cap):
@@ -1132,15 +1839,6 @@ def expect_evidence(text, cap=4 << 20):
         r['evidence'] = 'the screenshot is the image in this result'
     lines[-1] = json.dumps(r)
     return '\n'.join(lines), blocks
-def mcp_tool_args():
-    """{tool: {argument: description}} from TOOLS (the MCP side of every verb)"""
-    out = {}
-    for n, _d, schema in TOOLS:
-        props = (schema or {}).get('properties') or {}
-        out[n] = {k: (v.get('description') or v.get('type') or '') for k, v in props.items()}
-    return out
-
-
 def help_for_mcp(a, text):
     """DOGFOOD-2 N1: `help` prints the CLI surface; over MCP each verb also says which tool runs it and the arguments that tool
     takes, so an agent does not reach for a CLI flag the tool has no argument for"""
@@ -1151,14 +1849,26 @@ def help_for_mcp(a, text):
         return text
     if not isinstance(r, dict):
         return text
-    args = mcp_tool_args()
+    if a.get('verb') and not a.get('verbose') and 'verbs' in r:
+        for key in ('global_flags', 'units', 'exit_codes'):
+            r.pop(key, None)
+    schemas = {tool['name']: tool['inputSchema']['properties'] for tool in listed_tools()}
     for v in r.get('verbs') or []:
-        if isinstance(v, dict) and v.get('name'):
-            tool = v['name'].replace('-', '_')
-            v['mcp'] = ({'tool': tool, 'arguments': sorted(set(args[tool]) | {'device'})} if tool in args else
-                        {'tool': None, 'note': 'not available over MCP'})
-    r['mcp_note'] = ('Over MCP call the tool named in each verb\'s "mcp" with the arguments listed there (snake_case); '
-                     'CLI flags without an argument there are not available over MCP. tools/list has each argument\'s description.')
+        if not isinstance(v, dict) or not v.get('name'):
+            continue
+        verb = v['name']
+        tool = verb.replace('-', '_')
+        if tool in schemas:
+            v['mcp'] = {'tool': tool, 'arguments': sorted(schemas[tool])}
+        else:
+            try:
+                passthrough_argv([verb])
+            except ValueError:
+                v['mcp'] = {'tool': None, 'note': 'not available over MCP'}
+            else:
+                v['mcp'] = {'tool': 'cli', 'arguments': ['argv', 'device']}
+    r['mcp_note'] = ('Use the named MCP tool with its listed arguments. For other CLI options or a verb exposed as cli, '
+                     'pass a string array starting with the verb to cli.argv. tools/list describes the named tools.')
     lines[-1] = json.dumps(r)
     return '\n'.join(lines)
 
@@ -1205,20 +1915,21 @@ def mcp_stop_hint(text):
 def read_output(path, cap):
     """bytes of an output file the server wrote (a caller's own folder: read through their stage fd), or None"""
     who = member() or caller()
-    mo = member_out()
-    if who is not None and mo and (path + '/').startswith(mo.rstrip('/') + '/'):
+    if who is not None:
         import frostline_users as USERS
-        try:
-            return USERS.read_stage_file(who, path, limit=cap)
-        except (OSError, ValueError):
-            return None
+        normalized = os.path.normpath(path)
+        if any(normalized.startswith(str(root) + '/') for root in USERS.stage_roots(who)):
+            try:
+                return USERS.read_stage_file(who, path, limit=cap)
+            except (OSError, ValueError):
+                return None
     if member() is None and os.path.isfile(path) and not os.path.islink(path) and os.path.getsize(path) <= cap:
         with open(path, 'rb') as f:
             return f.read()
     return None
 
 
-def record_fetch(out, cap=8 << 20):
+def record_fetch(out, cap=8 << 20, finished_only=False):
     """lab 4 DOGFOOD-1 #2: record ... fetch: strip.png as an image block, video.mkv as an embedded file (both when present and
     small enough), so an agent with only the MCP can hand the recording to its user"""
     try:
@@ -1228,26 +1939,37 @@ def record_fetch(out, cap=8 << 20):
     d = r.get('out') or r.get('dir')
     if not isinstance(d, str):
         return []
+    if finished_only:
+        if not read_output(os.path.join(d, 'recording-complete.json'), 16384):
+            return []
+        try:
+            r = json.loads(read_output(os.path.join(d, 'summary.json'), 256 << 10) or b'{}')
+        except (ValueError, TypeError):
+            return []
     blocks, skipped = [], []
     png = read_output(os.path.join(d, 'strip.png'), 4 << 20)
     if png and png.startswith(b'\x89PNG'):
         blocks.append({'type': 'image', 'data': base64.b64encode(png).decode(), 'mimeType': 'image/png'})
-    vp = os.path.join(d, 'video.mkv')
+    extension = 'mp4' if str(r.get('video') or '').endswith('/video.mp4') else 'mkv'
+    mime = 'video/mp4' if extension == 'mp4' else 'video/x-matroska'
+    container = 'MP4' if extension == 'mp4' else 'Matroska'
+    vp = os.path.join(d, 'video.' + extension)
     vid = read_output(vp, cap)
     if vid:
-        fname = '%s.mkv' % (os.path.basename(os.path.normpath(d)) or 'recording')   # DOGFOOD-2 #16: a real name, not blob .bin
+        fname = '%s.%s' % (os.path.basename(os.path.normpath(d)) or 'recording', extension)
         blocks.append({'type': 'resource', 'resource': {'uri': 'file://' + vp, 'name': fname, 'title': fname,
-                                                        'mimeType': 'video/x-matroska', 'blob': base64.b64encode(vid).decode()}})
-        blocks.append({'type': 'text', 'text': json.dumps({'video': {'name': fname, 'format': 'Matroska (.mkv), H.264, variable '
-                                                                     'frame rate', 'save_as': fname}})})
+                                                        'mimeType': mime, 'blob': base64.b64encode(vid).decode()}})
+        blocks.append({'type': 'text', 'text': json.dumps({'video': {'name': fname, 'format': container +
+                                                                     ', H.264, variable frame rate', 'save_as': fname}})})
     elif r.get('video') or os.path.basename(vp) in str(r):
-        skipped.append('video.mkv not returned (missing, unreadable, or over %d MB)' % (cap >> 20))
+        skipped.append('%s could not be returned (missing, unreadable, or over %d MiB)' % (os.path.basename(vp), cap >> 20))
     if skipped:
-        blocks.append({'type': 'text', 'text': json.dumps({'fetch': skipped})})
+        blocks.append({'type': 'text', 'text': json.dumps({'fetch': skipped,
+                       'next': 'copy the video from the recording directory on the box'})})
     return blocks
 
 
-SHORT_KEYS = ('ok', 'cmd', 'session', 'device', 'owner', 'state', 'app', 'app_pid', 'ready_by', 'up_s', 'uptime_s', 'remaining_s',
+SHORT_KEYS = ('ok', 'stale', 'cmd', 'session', 'device', 'owner', 'state', 'app', 'app_pid', 'ready_by', 'up_s', 'uptime_s', 'remaining_s',
               'ends_by', 'reason', 'supervisor_alive', 'moved', 'warnings', 'error', 'message', 'why', 'next', 'holders', 'ms')
 
 
@@ -1262,6 +1984,84 @@ def has_abs_path(v, depth=0):
     return False
 
 
+# L1 of DESIGN-mcp-lean.md. MEASURED on the DJ session of 2026-11-18: of 139,664 B of
+# result text, 30,932 B were fields no next step used (the `time` block on every action at time scale 1, two sha256 per
+# look, plan / injector / settle internals on every tap, cmd and ms everywhere), 5,040 B were `shutdown_resources` on nine
+# `down` calls and 4,345 B the full app record on every `up`. A default result leaves them out; verbose: true (or the
+# older details: true on up and status) returns the record as the CLI printed it. The CLI's own JSON is unchanged.
+ACTION_TOOLS = ('tap', 'tap_label', 'double_tap', 'hold', 'type', 'swipe', 'pinch', 'key', 'back', 'multitouch', 'restart_app', 'view_url')
+LEAN_DROP_ALWAYS = ('cmd', 'ms', 'app_ms')
+LEAN_DROP = {
+    'look': ('w', 'h', 'scale', 'native', 'app_scale', 'png_bytes', 'sha256', 'content_sha256', 'dominant_colour'),   # blank_pct stays: it says a blank screen
+    'wait_stable': ('sha256', 'waited_ms', 'stable_ms', 'changes', 'checks', 'polls'),
+    'wait_for': ('polls', 'checks'),
+    'find': ('polls', 'checks'),
+    'down': ('reaped', 'order_records'),
+    'up': ('boot', 'ns_prune', 'app_cpus', 'details'),
+    'status': ('details',),
+}
+for _n in ACTION_TOOLS:
+    LEAN_DROP[_n] = ('plan', 'injector', 'settle', 'settle_ms', 'frame', 'cls', 'candidates', 'polls', 'checks')
+LEAN_KEEP_ON_FAILURE = ('error', 'message', 'next', 'why', 'reason')   # never dropped
+
+
+def lean(name, r, failed=False):
+    """the default MCP result of tool NAME from the CLI's record R (a dict; not changed)"""
+    # a failure keeps its whole record (DOGFOOD-1: the agent needs it to see why); only the fields every result repeats go
+    drop = set(LEAN_DROP_ALWAYS) | (set() if failed else set(LEAN_DROP.get(name, ())))
+    out = {k: v for k, v in r.items() if k not in drop or k in LEAN_KEEP_ON_FAILURE}
+    t = out.get('time')
+    if isinstance(t, dict) and t.get('scale') in (1, None):   # app time = host time: the block repeats itself
+        out.pop('time')
+    if out.get('time_scale') == 1:
+        out.pop('time_scale')
+    e = out.get('effect')
+    if isinstance(e, dict):   # did it do anything, and was the target reachable
+        out['effect'] = {k: e[k] for k in ('screen_changed', 'covered', 'navigated', 'target_animating') if k in e}
+        if e.get('screen_changed') is False and e.get('tree_changed') is True:
+            out['effect']['tree_changed'] = True
+        if e.get('target_hittable') is False:
+            out['effect']['target_hittable'] = False
+    node = out.get('node')
+    if isinstance(node, dict) and name in ('wait_for', 'find', 'tap_label'):
+        out['node'] = {k: node[k] for k in ('label', 'c', 'button') if k in node}
+    if name == 'down':   # one line unless something was left behind
+        sr = out.get('shutdown_resources')
+        if isinstance(sr, dict) and not sr.get('errors') and sr.get('cleanup_verified', True):
+            out.pop('shutdown_resources')
+        for k in ('leftover', 'darling_procs_on_host'):
+            if not out.get(k):
+                out.pop(k, None)
+    app = out.get('app')
+    if name in ('up', 'status') and isinstance(app, dict):   # which app, not where its files are
+        out['app'] = {k: app[k] for k in ('display', 'bundle_id') if app.get(k)}
+    if name == 'up':
+        if not out.get('moved'):
+            out.pop('moved', None)
+        if not failed and out.get('ready_by') == 'ui-ready':
+            out.pop('ready_by')
+    return out
+
+
+def dumps(r):
+    return json.dumps(r, ensure_ascii=False, separators=(',', ':'))
+
+
+def app_owner():
+    import frostline_users as USERS
+    return caller() if USERS.multi_user() else None
+
+
+def stale_status(record):
+    resources = record.get('shutdown_resources')
+    if record.get('state') == 'orphaned':
+        return 'The session lost its supervisor.'
+    if record.get('state') in ('ended', 'failed') and isinstance(resources, dict) and (
+            resources.get('errors') or resources.get('cleanup_verified') is False):
+        return 'The last session left resources that could not be verified clean.'
+    return None
+
+
 def shape_result(name, a, text, code):
     """lab 4 DOGFOOD-1: what an agent reads. #18: `devices` lists live devices (all: true for every record) and a successful
     `up`/`status` returns a short result (details: true for the full record: it carried a few KB of boot timings and mount
@@ -1274,6 +2074,18 @@ def shape_result(name, a, text, code):
         return text
     if not isinstance(r, dict):
         return text
+    full = bool(a.get('verbose') or a.get('details'))
+    if name == 'apps' and not a.get('all') and isinstance(r.get('apps'), list):
+        owner = app_owner()
+        if owner:
+            apps = r['apps']
+            r['apps'] = [app for app in apps if isinstance(app, dict) and app.get('owner') == owner]
+            r['hidden'] = len(apps) - len(r['apps'])
+    if name == 'status' and code == 0 and not full:
+        stale = stale_status(r)
+        if stale:
+            arguments = {'device': a.get('device') or r['device']} if a.get('device') or r.get('device') else {}
+            r.update(stale=stale, next={'tool': 'down', 'arguments': arguments})
     if name == 'devices' and not a.get('all') and isinstance(r.get('devices'), list):
         n = len(r['devices'])
         r['devices'] = [{k: d.get(k) for k in ('device', 'owner', 'state', 'app', 'session') if k in d}
@@ -1282,12 +2094,14 @@ def shape_result(name, a, text, code):
         r['not_listed'] = '%d ended or internal (all: true lists them)' % (n - len(r['devices']))
         if 'live' in r:   # DOGFOOD-2 #13: the box's own background jobs (bgcache) are not anyone's live device
             r['live'] = len(r['devices'])
-    elif name in ('up', 'status') and code == 0 and not a.get('details'):
+    elif name in ('up', 'status') and code == 0 and not full:
         r = {k: r[k] for k in SHORT_KEYS if k in r}
-        r['details'] = 'details: true returns the full record'
+    if not full:
+        r = lean(name, r, failed=code != 0)
+    format_next(r, a.get('device'))
     if has_abs_path(r):   # DOGFOOD-2 #11: nested paths too (record takes, test summaries, devices' run dirs)
         r['where'] = 'box'
-    lines[-1] = json.dumps(r)
+    lines[-1] = dumps(r)
     return '\n'.join(lines)
 
 
@@ -1312,33 +2126,68 @@ def image_path(name, a, out, cap=4 << 20):
     return None
 
 
+REPLY_LOCK = threading.Lock()
+
+
 def reply(mid, result=None, error=None):
     msg = {'jsonrpc': '2.0', 'id': mid}
     if error is not None:
         msg['error'] = error
     else:
         msg['result'] = result
-    sys.stdout.write(json.dumps(msg, separators=(',', ':')) + '\n')
-    sys.stdout.flush()
+    with REPLY_LOCK:
+        sys.stdout.write(json.dumps(msg, separators=(',', ':')) + '\n')
+        sys.stdout.flush()
 
 
 # What a client shows its model before the first call: the order of work, and which tool answers which question.
 INSTRUCTIONS = (
     'Frostline runs iOS simulator apps on this ARM64 Linux machine. Call first_hour once: it returns the steps below with '
     'the arguments of each. First hour: doctor (is the machine ready), add (install a '
-    'build), up (launch; returns at the first screen), look (the screen in one call: picture, labels, did it change) or '
+    'build), up (launch; returns at the first screen), look (labels and screen changes; image: true attaches a picture) or '
     'ui_tree (the screen as text), tap_label / tap / type / swipe / back to drive, expect to check that a step did what you '
     'assumed, record for a clip, stats for frame rate, memory and CPU, report for a bug bundle, down_all when done (it '
     'also checks nothing is left; ps shows what is up). '
     'Wait on a condition, never on a clock: wait (ready, device-gone, cache-ready, background-idle, run-done, file), '
     'wait_for (a label appears or goes), find with wait, tap_label with wait, wait_stable (the screen is still). '
     'Durations are app time; the help tool with verb "time" explains units on a slowed device. '
+    'Results are short by default; any tool takes verbose: true for the full record (timings, hashes, internals). '
     'Every result has ok; a failure carries error, message and next (what to call next). status says how long the session '
     'has left; run_show says what a run was and how it ended; logs (run "last" for a finished run) and doctor explain a '
     'failure: never read files under the state folder. gc_plan shows disk and what can be removed. '
     'Paths in arguments are paths on this machine, not yours. '
     'The help tool lists every verb, option and example (each verb names its MCP tool and arguments); the skill tool returns '
     'the agent guide; view_url says where a human can watch.')
+
+
+CORE_INSTRUCTIONS = (
+    'Frostline runs iOS simulator apps on this ARM64 Linux machine. Start with up and look, then act and check what changed. '
+    'Use image: true when you need pixels. Use do for sequences and tap_label with expect to verify navigation or labels. '
+    'Actions accept then: "look" and do runs a short sequence with checks. Use logs and status to diagnose a failure, '
+    'and down when finished. help with a verb lists its options. Use cli with argv for other commands or options, '
+    'for example {"argv":["doctor","--host"]}. A failure names a next tool when available. '
+    'Queued dependent calls stop after a failed step. independent: true or force: true opts a call out. '
+    'Use verbose: true for diagnostic fields. Paths are on the Frostline machine. Durations follow the app clock unless marked wall.'
+)
+
+
+def listed_tools():
+    if TOOLS_MODE == 'all':
+        return [{'name': n, 'description': d + (DEPENDENT_HINT if n not in READ_TOOLS and n not in ('do', 'control') else ''),
+                 'inputSchema': s} for n, d, s in TOOLS]
+    table = {n: (d, s) for n, d, s in TOOLS}
+    result = []
+    for name in CORE_TOOLS:
+        description, schema = table[name]
+        props = schema['properties']
+        keep = CORE_FIELDS.get(name, '').split()
+        props = {key: {k: v for k, v in spec.items() if k != 'description'} for key, spec in props.items()
+                 if not keep or key in keep or key in ('force', 'independent')}
+        description = CORE_DESCRIPTIONS.get(name, description.split(' Example: ', 1)[0])
+        if name not in READ_TOOLS and name not in ('do', 'control'):
+            description += DEPENDENT_HINT
+        result.append({'name': name, 'description': description, 'inputSchema': dict(schema, properties=props)})
+    return result
 
 
 def handle(msg):
@@ -1348,11 +2197,11 @@ def handle(msg):
         reply(mid, {'protocolVersion': want if want in PROTOCOLS else PROTOCOLS[0],
                     'capabilities': {'tools': {'listChanged': False}},
                     'serverInfo': SERVER,
-                    'instructions': INSTRUCTIONS})
+                    'instructions': INSTRUCTIONS if TOOLS_MODE == 'all' else CORE_INSTRUCTIONS})
     elif method == 'ping':
         reply(mid, {})
     elif method == 'tools/list':
-        reply(mid, {'tools': [{'name': n, 'description': d, 'inputSchema': s} for n, d, s in TOOLS]})
+        reply(mid, {'tools': listed_tools()})
     elif method == 'tools/call':
         t0 = time.time()
         res = call_tool(params.get('name'), params.get('arguments') or {})
@@ -1366,22 +2215,34 @@ def handle(msg):
 
 def main():
     log('ready', SERVER['version'], 'cli', CLI)
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            reply(None, error={'code': -32700, 'message': 'parse error'})
-            continue
-        for m in (msg if isinstance(msg, list) else [msg]):
+    import frostline_users as USERS
+    device = DEFAULT_DEVICE or os.environ.get('FROSTLINE_DEVICE')
+    who = caller()
+    if not device and who is not None and USERS.multi_user():
+        device = USERS.default_device(who)
+    calls = Calls(call_tool, reply, device)
+    try:
+        for line in sys.stdin:
+            if not line.strip():
+                continue
             try:
-                handle(m)
-            except Exception as e:   # never die on one bad request
-                log('error', repr(e))
-                if isinstance(m, dict) and m.get('id') is not None:
-                    reply(m['id'], error={'code': -32603, 'message': repr(e)[:500]})
+                msg = json.loads(line)
+            except ValueError:
+                reply(None, error={'code': -32700, 'message': 'parse error'})
+                continue
+            requests = msg if isinstance(msg, list) else [msg]
+            calls.admit([m for m in requests if isinstance(m, dict) and m.get('method') == 'tools/call' and m.get('id') is not None])
+            for m in requests:
+                if isinstance(m, dict) and m.get('method') == 'tools/call':
+                    continue
+                try:
+                    handle(m)
+                except Exception as e:
+                    log('error', repr(e))
+                    if isinstance(m, dict) and m.get('id') is not None:
+                        reply(m['id'], error={'code': -32603, 'message': repr(e)[:500]})
+    finally:
+        calls.close()
 
 
 if __name__ == '__main__':

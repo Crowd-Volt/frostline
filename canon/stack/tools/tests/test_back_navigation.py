@@ -68,6 +68,29 @@ class Back(unittest.TestCase):
         r = run_back([level3, level3, level2], [FRAME_A, FRAME_B])
         self.assertEqual(r['changed_by'], 'navigation')
 
+    def test_nothing_to_go_back_to_is_not_navigated(self):
+        """DOGFOOD-3 F5: an app's only screen (no back control): one edge swipe, nothing changes -> not-navigated, exit 15"""
+        root = [TITLE_GENERAL] + ROWS
+        with mock.patch.object(F, 'plan_swipe', lambda *a, **k: b''), mock.patch.object(F, 'scene_orientation', lambda s: 1):
+            with self.assertRaises(F.Fail) as e:
+                run_back([root] * 400, [FRAME_A] * 400)
+        self.assertEqual(e.exception.kind, 'not-navigated')
+        self.assertEqual(e.exception.extra['how'], 'edge-swipe')
+        self.assertFalse(e.exception.extra['screen_changed'])
+        self.assertFalse(e.exception.extra['navigated'])
+        self.assertIn('nothing to go back to', e.exception.message)
+
+    def test_status_clock_reformat_is_not_a_back_step(self):
+        clock = {'label': '9:13', 'vis': True, 'c': [73, 32], 'f': [50, 22, 46, 21]}
+        hello = [dict(TITLE_GENERAL, label='Hello from Linux (SwiftUI)', c=[201, 330]),
+                 dict(ROWS[0], label='Tapped 0×', c=[201, 390])]
+        localized_clock = dict(clock, label='9:13\u202fPM')
+        with mock.patch.object(F, 'plan_swipe', lambda *a, **k: b''), mock.patch.object(F, 'scene_orientation', lambda s: 1):
+            with self.assertRaises(F.Fail) as result:
+                run_back([[clock] + hello, [localized_clock] + hello], [FRAME_A])
+        self.assertEqual(result.exception.kind, 'not-navigated')
+        self.assertFalse(result.exception.extra['navigated'])
+
     def test_nothing_changed_is_a_timeout(self):
         screen = [BACK, TITLE_ABOUT] + ROWS
         with self.assertRaises(F.Fail) as e:

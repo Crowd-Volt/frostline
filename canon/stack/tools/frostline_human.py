@@ -20,6 +20,7 @@ import sys
 import tarfile
 import time
 import zipfile
+from collections import deque
 from pathlib import Path
 
 import frostline_ui as U
@@ -197,11 +198,96 @@ class AddError(Exception):
         self.what, self.why, self.nxt = what, why, nxt
 
 
-def _safe_members(names):
-    for n in names:
-        p = Path(n)
-        if p.is_absolute() or '..' in p.parts:
-            raise AddError('The archive has an unsafe path: %s' % n, 'Frostline refuses archives that write outside their folder.')
+def add_metro_settings(args):
+    url, digest = args.metro_url, args.metro_bundle_sha256
+    if getattr(args, 'no_metro', False) and (url or digest):
+        raise AddError('--no-metro removes the stored Metro URL; it cannot be combined with Metro settings')
+    if url and not re.fullmatch(r'[0-9A-Za-z.-]+:[0-9]{1,5}', url):
+        raise AddError('--metro-url takes HOST:PORT, for example 127.0.0.1:8081')
+    if digest and not re.fullmatch(r'[0-9a-f]{64}', digest):
+        raise AddError('--metro-bundle-sha256 takes a 64-digit hex sha256')
+    return {'metro_url': url or '127.0.0.1:8081', 'metro_bundle_sha256': digest} if url or digest else None
+
+
+APP_ARCHIVE_BYTES = 4 << 30
+APP_ARCHIVE_ENTRIES = 50000
+APP_ARCHIVE_DEPTH = 48
+APP_ARCHIVE_METADATA_BYTES = 64 << 20
+
+
+def check_archive_entry(name, entries, size):
+    p = Path(name)
+    if p.is_absolute() or '..' in p.parts or len(p.parts) > APP_ARCHIVE_DEPTH:
+        raise AddError('The archive has an unsafe path: %s' % name, 'Use a path inside the unpacked app.')
+    if entries > APP_ARCHIVE_ENTRIES:
+        raise AddError('The app exceeds the archive entry limit (%d)' % APP_ARCHIVE_ENTRIES)
+    if size > APP_ARCHIVE_BYTES:
+        raise AddError('The app exceeds the expanded byte limit (%d bytes)' % APP_ARCHIVE_BYTES)
+
+
+def bundle_path(root, relative):
+    """Resolve each link under the bundle, even when an intermediate component is a link."""
+    relative = Path(relative)
+    path, pending, links = root, deque(relative.parts), 0
+    if relative.is_absolute():
+        raise ValueError('expected a bundle-relative path')
+    while pending:
+        part = pending.popleft()
+        if part == '..':
+            if path == root:
+                raise ValueError('the path leaves the bundle')
+            path = path.parent
+            continue
+        child = path / part
+        if child.is_symlink():
+            target = Path(os.readlink(child))
+            links += 1
+            if target.is_absolute() or links > 40:
+                raise ValueError('invalid bundle link')
+            pending.extendleft(reversed(target.parts))
+        else:
+            path = child
+    return path
+
+
+def check_bundle_links(app):
+    app = Path(app)
+    if app.is_symlink() or not app.is_dir():
+        raise AddError('The app bundle root must be a physical directory.')
+    root = app.resolve()
+    for directory, folders, files in os.walk(root, followlinks=False):
+        for name in folders + files:
+            path = Path(directory) / name
+            if path.is_symlink():
+                try:
+                    bundle_path(root, path.relative_to(root))
+                except (ValueError, OSError) as e:
+                    raise AddError('The bundle link %s must stay inside the app.' % path.relative_to(root)) from e
+
+
+class AppTarInfo(tarfile.TarInfo):
+    def _proc_member(self, archive):
+        metadata = (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE,
+                    tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK)
+        archive.fl_entries = getattr(archive, 'fl_entries', 0) + 1
+        check_archive_entry(self.name, archive.fl_entries, self.size)
+        if self.type in metadata:
+            archive.fl_metadata = getattr(archive, 'fl_metadata', 0) + self.size
+            archive.fl_headers = getattr(archive, 'fl_headers', 0) + 1
+            if self.size > 1 << 20 or archive.fl_metadata > APP_ARCHIVE_METADATA_BYTES or archive.fl_headers > 8:
+                raise AddError('The app exceeds the archive metadata limit')
+        else:
+            archive.fl_headers = 0
+        if self.size < 0:
+            raise AddError('The app archive has an invalid tar entry size')
+        if self.type == tarfile.GNUTYPE_SPARSE:
+            raise AddError('Sparse entries are not supported in app archives')
+        return super()._proc_member(archive)
+
+    def _reject_sparse(self, *args):
+        raise AddError('Sparse entries are not supported in app archives')
+
+    _proc_gnusparse_00 = _proc_gnusparse_01 = _proc_gnusparse_10 = _reject_sparse
 
 
 def unpack_source(src, work, shown=None):
@@ -215,29 +301,46 @@ def unpack_source(src, work, shown=None):
                 raise AddError('%s is not an .app folder.' % src, 'Point at the simulator build itself, for example MyApp.app.',
                                'frostline add path/to/MyApp.app')
             src = inner[0]
+        if src.is_symlink():
+            raise AddError('The app bundle root must be a physical directory.')
         dst = work / src.name
         shutil.copytree(src, dst, symlinks=True, ignore=shutil.ignore_patterns('._*', '.DS_Store'))
+        check_bundle_links(dst)
         return dst
     shown = shown or src.name
     name = src.name.lower()
     if name.endswith('.zip') or zipfile.is_zipfile(src):
-        with zipfile.ZipFile(src) as z:
-            names = [n for n in z.namelist() if not Path(n).name.startswith('._') and '__MACOSX' not in Path(n).parts]
-            _safe_members(names)
-            for n in names:
-                z.extract(n, work)
-    elif name.endswith(('.tar', '.tar.gz', '.tgz', '.tar.xz', '.tar.zst')) or tarfile.is_tarfile(src):
-        with tarfile.open(src) as t:
-            members = [m for m in t.getmembers() if not Path(m.name).name.startswith('._') and Path(m.name).name != '.DS_Store']
-            _safe_members([m.name for m in members])
-            for m in members:   # Mac tar headers (LIBARCHIVE.xattr.*) are ignored quietly
-                if m.isdev() or m.isfifo():
-                    continue
-                t.extract(m, work, filter='data')
+        with src.open('rb') as stream:
+            # Check central-directory bounds before ZipFile allocates its index.
+            end = zipfile._EndRecData(stream)
+            if not end:
+                raise AddError('Cannot read the ZIP directory')
+            check_archive_entry('.', end[zipfile._ECD_ENTRIES_TOTAL], 0)
+            if end[zipfile._ECD_SIZE] > APP_ARCHIVE_METADATA_BYTES:
+                raise AddError('The app exceeds the archive metadata limit')
+            with zipfile.ZipFile(stream) as z:
+                size = 0
+                for index, entry in enumerate(z.infolist(), 1):
+                    size += entry.file_size
+                    check_archive_entry(entry.filename, index, size)
+                    if not Path(entry.filename).name.startswith('._') and '__MACOSX' not in Path(entry.filename).parts:
+                        z.extract(entry, work)
     else:
-        raise AddError("%s isn't an app Frostline can read." % shown,
-                       'Give it MyApp.app, or a .zip / .tar.gz with one .app inside (an iOS simulator build).',
-                       'frostline add path/to/MyApp.app')
+        try:
+            archive = tarfile.open(src, 'r|*', tarinfo=AppTarInfo)
+        except tarfile.ReadError as e:
+            raise AddError("%s isn't an app Frostline can read." % shown,
+                           'Give it MyApp.app, or a .zip / .tar.gz with one .app inside (an iOS simulator build).',
+                           'frostline add path/to/MyApp.app') from e
+        with archive as t:
+            size = 0
+            for index, entry in enumerate(t, 1):
+                size += entry.size
+                check_archive_entry(entry.name, index, size)
+                if entry.sparse:
+                    raise AddError('Sparse entries are not supported in app archives')
+                if not entry.isdev() and not entry.isfifo() and not Path(entry.name).name.startswith('._') and Path(entry.name).name != '.DS_Store':
+                    t.extract(entry, work, filter='data')
     found = [p for p in work.rglob('*.app') if p.is_dir() and (p / 'Info.plist').is_file() and '.app' not in str(p.parent)]
     if not found:
         raise AddError('No .app inside %s.' % shown, 'It needs an iOS simulator build (a folder ending in .app).',
@@ -247,12 +350,18 @@ def unpack_source(src, work, shown=None):
     if len(top) != 1:   # e.g. an app and a test host side by side: ask which
         raise AddError('%s holds %d apps: %s.' % (shown, len(top), ', '.join(str(p.relative_to(work)) for p in top[:4])),
                        'Frostline adds one app at a time.', 'unpack it and run: frostline add path/to/the/one.app')
+    check_bundle_links(top[0])
     return top[0]   # deeper copies (test hosts under tests/, embedded apps) are left out
 
 
 def check_build(app):
     i = app_info(app)
-    if not i or not i.get('bundle_id') or not i.get('executable') or not (Path(app) / i['executable']).is_file():
+    name = i.get('executable') if i else None
+    try:
+        executable = bundle_path(Path(app).resolve(), name) if isinstance(name, str) and name else None
+    except (ValueError, OSError):
+        executable = None
+    if not i or not i.get('bundle_id') or not executable or not executable.is_file():
         raise AddError("%s doesn't look like a complete app." % Path(app).name,
                        'Its Info.plist needs CFBundleIdentifier and CFBundleExecutable, and the executable must be inside.')
     plats = i.get('platforms') or []
@@ -261,6 +370,82 @@ def check_build(app):
                        'Frostline runs iOS simulator builds for arm64.',
                        'xcodebuild -sdk iphonesimulator -arch arm64 ... then frostline add the .app from Build/Products')
     return i
+
+
+def signature_overrun(path):
+    """tooling r8: how many bytes a Mach-O file runs past the end its own code signature states, per arm64 or thin slice:
+    [(slice offset, signed end, real end)] for each slice that is longer; [] for a file that is fine, unsigned, or no Mach-O.
+    The signature is the last thing in a signed Mach-O, so bytes after it (or inserted before it) mean the file was changed
+    after signing; dyld then refuses it ("code signature invalid", errno 85: MEASURED lab 4 t102, Bitwarden's framework was
+    234 bytes longer). Reads the headers only."""
+    import struct
+    out = []
+    try:
+        size = os.path.getsize(path)
+        with open(path, 'rb') as f:
+            head = f.read(4096)
+            if len(head) < 32:
+                return []
+            magic = struct.unpack('>I', head[:4])[0]
+            slices = []
+            if magic in (0xcafebabe, 0xcafebabf):
+                n, wide = struct.unpack('>I', head[4:8])[0], magic == 0xcafebabf
+                if n > 16:   # a Java class file shares the magic
+                    return []
+                for i in range(n):
+                    if wide:
+                        _cpu, _sub, off, ln = struct.unpack('>iiQQ', head[8 + 32 * i:8 + 32 * i + 24])
+                    else:
+                        _cpu, _sub, off, ln = struct.unpack('>iiII', head[8 + 20 * i:8 + 20 * i + 16])
+                    slices.append((off, ln))
+            elif struct.unpack('<I', head[:4])[0] == 0xfeedfacf:
+                slices.append((0, size))
+            for off, ln in slices:
+                f.seek(off)
+                h = f.read(32)
+                if len(h) < 32 or struct.unpack('<I', h[:4])[0] != 0xfeedfacf:
+                    continue
+                ncmds, sizeofcmds = struct.unpack('<II', h[16:24])
+                if ncmds > 4096 or sizeofcmds > 1 << 22:
+                    continue
+                cmds = f.read(sizeofcmds)
+                o = 0
+                for _ in range(ncmds):
+                    if o + 8 > len(cmds):
+                        break
+                    cmd, csize = struct.unpack('<II', cmds[o:o + 8])
+                    if csize < 8:
+                        break
+                    if cmd == 0x1d and o + 16 <= len(cmds):   # LC_CODE_SIGNATURE: dataoff, datasize (of the slice)
+                        doff, dsize = struct.unpack('<II', cmds[o + 8:o + 16])
+                        if doff and dsize and ln > doff + dsize:
+                            out.append((off, doff + dsize, ln))
+                    o += csize
+    except (OSError, struct.error):
+        return []
+    return out
+
+
+def check_signatures(app, limit=20000):
+    """tooling r8: refuse a build with a Mach-O file longer than its code signature says, naming the file. `add` took such a
+    copy and every `up` of it then died in the loader with a message only the native log held."""
+    bad, n = [], 0
+    for dp, dn, fn in os.walk(app):
+        for name in fn:
+            q = os.path.join(dp, name)
+            n += 1
+            if n > limit or os.path.islink(q):
+                continue
+            for _off, signed, real in signature_overrun(q):
+                bad.append((os.path.relpath(q, app), real - signed, signed, real))
+                break
+    if bad:
+        rel, extra, signed, real = bad[0]
+        raise AddError('%s: %s is %d bytes longer than its code signature says (%d bytes on disk, the signature ends at %d)%s.'
+                       % (Path(app).name, rel, extra, real, signed, '; %d more files like it' % (len(bad) - 1) if len(bad) > 1 else ''),
+                       'The file was changed or damaged after it was signed (a copy or archive step that pads or rewrites files); '
+                       'the loader refuses it ("code signature invalid") and the app exits before its first screen.',
+                       'export the build again from Xcode or flb and add that copy (compare sizes: stat -c %%s %s)' % rel)
 
 
 def launch_settings(path):
@@ -276,6 +461,7 @@ def launch_settings(path):
 def _tree_rows(app):
     """lab 4 L4-0136: (relpath, size, mtime_ns, mode, link) of every entry of an .app tree, as `add` copies it (no ._*, .DS_Store)"""
     rows = []
+    total = 0
     for dp, dn, fn in os.walk(app):
         dn[:] = sorted(d for d in dn if not d.startswith('._') and d != '.DS_Store')
         for f in sorted(dn + fn):
@@ -283,7 +469,10 @@ def _tree_rows(app):
                 continue
             q = os.path.join(dp, f)
             st = os.lstat(q)
-            rows.append([os.path.relpath(q, app), st.st_size if not stat.S_ISDIR(st.st_mode) else 0,
+            rel = os.path.relpath(q, app)
+            total += st.st_size if stat.S_ISREG(st.st_mode) else 0
+            check_archive_entry(rel, len(rows) + 1, total)
+            rows.append([rel, st.st_size if not stat.S_ISDIR(st.st_mode) else 0,
                          st.st_mtime_ns if not stat.S_ISDIR(st.st_mode) else 0, st.st_mode & 0o7777 if stat.S_ISREG(st.st_mode) else 0,
                          os.readlink(q) if stat.S_ISLNK(st.st_mode) else None])
     return rows
@@ -305,15 +494,18 @@ def source_sig(src):
                     return None
                 src = inner[0]
             return 'tree:' + _digest([src.name, _tree_rows(src)])
-        st = src.stat()
-        h = hashlib.sha256(b'%d %d ' % (st.st_size, st.st_mtime_ns))
-        with open(src, 'rb') as f:
+        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, 'rb') as f:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            h = hashlib.sha256(b'%d %d ' % (st.st_size, st.st_mtime_ns))
             h.update(f.read(1 << 20))
             if st.st_size > 2 << 20:
                 f.seek(-(1 << 20), 2)
                 h.update(f.read(1 << 20))
         return 'file:' + h.hexdigest()[:32]
-    except OSError:
+    except (OSError, AddError):
         return None
 
 
@@ -333,7 +525,7 @@ def added_unchanged(cfg, name, sig):
     try:
         if _digest(_tree_rows(dest)) != rec.get('copy'):
             return None
-    except OSError:
+    except (OSError, AddError):
         return None
     info = app_info(dest)
     if info and launch_settings(dest):
@@ -350,8 +542,12 @@ def add_app(cfg, src, name=None, replace=True, shown=None, launch=None, sig=None
     (cfg.state / 'tmp').mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='add-', dir=str(cfg.state / 'tmp')))
     try:
-        app = unpack_source(src, work, shown)
+        try:
+            app = unpack_source(src, work, shown)
+        except (tarfile.TarError, zipfile.BadZipFile) as e:
+            raise AddError('Cannot unpack the app archive: %s' % e) from e
         info = check_build(app)
+        check_signatures(app)
         dest = apps_dir(cfg) / ((name_fn or (lambda n: n))(name or app.stem) + '.app')
         dest.parent.mkdir(parents=True, exist_ok=True)
         if dest.exists() and check:
@@ -611,6 +807,11 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
     k = o.get('kept') or {}
     lines.append('kept: %d pinned, %d in use (live or a device\'s last run), %d newest, %d too recent' % (
         len(k.get('pinned') or []), len(k.get('in_use') or []), k.get('newest') or 0, k.get('recent') or 0))
+    for r in o.get('records') or []:   # tooling r8: what each folder holds, listed above or not
+        lines.append('  %-7s %5d records, %s%.2f GB  %s' % (r.get('kind'), r.get('records') or 0, '' if r.get('bytes_complete', True) else 'at least ',
+                                                           r.get('gb') or 0, _dim(ui, r.get('path') or '')))
+    if o.get('warning'):
+        lines.append('%s %s' % (ui.mark('warn'), o['warning']))
     for x in (o.get('caller_stages') or [])[:10]:
         lines.append('  left-over caller folder: %s  %s' % (x['path'], gb(x.get('bytes'))))
     if o.get('next'):
@@ -618,7 +819,13 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
     return lines
 
 
-RENDER = {'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
+def r_control(ui, o, cfg):
+    if o.get('holder') == 'viewer':
+        return [_ok(ui, '%s has control.' % o['name'])]
+    return [_ok(ui, 'Agent is driving.')]
+
+
+RENDER = {'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'control': r_control, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
           'swipe': lambda ui, o, c: [_ok(ui, 'Swiped')], 'type': r_type, 'key': lambda ui, o, c: [_ok(ui, 'Pressed %s' % o.get('key', ''))],
           'ui-tree': r_tree, 'find': r_find, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
           'back': lambda ui, o, c: [_ok(ui, 'Went back')], 'wait-stable': lambda ui, o, c: [_ok(ui, 'Screen is still' if o.get('still', True) else _sentence(o.get('note') or 'still animating'))],

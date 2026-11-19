@@ -21,7 +21,7 @@ frostline tap-label "Sign in" --wait 5 --expect-visible "Welcome" --step sign-in
 frostline wait-for "Loading" --gone --timeout 20        # 5 check: wait on a condition, never on a clock
 frostline expect --visible "Welcome" --step signed-in   #   exit 16 with a screenshot and the tree if it did not happen
 frostline stats --seconds 5 --json             #   one measured window: frame rate, memory, CPU
-frostline record /tmp/take --seconds 5 --video # 6 record: frames, times and video.mkv
+frostline record /tmp/take --seconds 5 --video --min-frames 1 # 6 record: frames, times and video.mkv (also of a still screen)
 frostline down --all --wait                    # 7 clean up: every device of yours, and proof that nothing is left
 frostline run show --json                      #   afterwards: what the run was and how it ended
 ```
@@ -82,7 +82,7 @@ frostline ui-tree --compact --json            # visible labelled nodes: label, c
 frostline ui-tree --text                      # the same as readable rows, also in a pipe
 frostline find "Sign in" --contains --json    # locate without tapping; not-found lists visible labels
 frostline screenshot ./shot.png               # only when you need pixels (layout, colour, blank canvas)
-frostline screenshot ./shot3x.png --native    # at the app's own scale (1206x2622 after up --scale 3)
+frostline screenshot ./shot3x.png --native    # at the app's own scale (1206x2622: 3x is the default)
 frostline ocr --json                          # text drawn without accessibility labels
 ```
 
@@ -119,7 +119,7 @@ frostline expect --navigated --step open-detail   # another screen than before; 
 
 ```sh
 frostline record /tmp/take --seconds 5 --video                # every presented frame, its time, video.mkv
-frostline record /tmp/take3x --native --seconds 5 --video     # at the app's own scale (3x after up --scale 3), 4.37.5
+frostline record /tmp/take3x --native --seconds 5 --video     # at the app's own scale (3x by default), 4.37.5
 frostline down; frostline up MyApp --time-scale 8 --json      # device clocks at 1/8; set at up only
 frostline record /tmp/anim1 --seconds 2 --background --slowmo 8   # refuses (with next) unless the session runs at 8
 frostline tap-label "Open" --no-settle                        # trigger the animation
@@ -127,7 +127,7 @@ frostline record --stop /tmp/anim1                            # frames/, strip.p
 ```
 
 - Drawing is on the CPU, so frames can drop at real speed; `--time-scale N` (2..1000, 3..8 typical) lets every frame render.
-- `--slowmo N` captures strip + motion and requires matching `--time-scale N`. Write recordings under `/tmp` or your home. `frostline record /tmp/take2 --seconds 5 --start-on-motion --background` starts the clock at the first new frame; `frostline record --status /tmp/take2` says state, frames written and last present age; a take in which the screen never changed is the error `still` (exit 17, the take is kept, `--min-frames 1` allows it); `record --stop DIR` on a take that has already ended prints its result again with `already_ended: true` (4.37.6).
+- `--slowmo N` captures strip + motion and requires matching `--time-scale N`. The installed CLI writes recordings where you have access. On a shared box, use MCP `record` with a short name or omit `dir` to use `/var/tmp/frostline-stage-UID/mcp/records`. Pass `fetch: true` when recording or stopping, or call `record` again with `action: fetch` and the returned directory to retrieve a clip up to 8 MiB and its contact sheet. `frostline record /tmp/take2 --seconds 5 --start-on-motion --background` starts the clock at the first new frame; `frostline record --status /tmp/take2` says state, frames written and last present age; a take in which the screen never changed is the error `still` (exit 17, the take is kept, `--min-frames 1` allows it); `record --stop DIR` on a take that has already ended prints its result again with `already_ended: true` (4.37.6). To share MP4, add `--video-format mp4`. Add `--trim-idle 1.5` to cap individual still holds in the encoded video at 1.5 app seconds. The take keeps its original frame timings. MCP takes `video_format` and `trim_idle`.
 - `frostline strip DIR --every 100 --from 0 --to 800 --element "Card"` recuts or crops a recording (element crops need motion). A `--native` take's summary has `pace` and `pace_line`: frames presented against a 60 fps motion, the longest hold, and the `--time-scale` to try. One command from a flow to a clip: `frostline capture /tmp/clip --app MyApp --flow pan.yaml --fps 60` (rehearses, picks the time scale, records, encodes; `--setup FLOW --check "visible:Search"` reaches a screen first), 4.37.6.
 - Audio: `frostline audio --window 1 --json` (stats); `audio --mux DIR --out take.mp4`. No sound = nothing captured.
 - Frame rate, memory and CPU: `frostline stats --seconds 5` (4.37.6). The app's own frame rate needs a Metal app started with `frostline up Game --framestats`; the `display` numbers are what the screen showed, not the app's rate.
@@ -216,7 +216,7 @@ frostline view                     # http://127.0.0.1:7447, loopback only; the t
 ssh -L 7447:127.0.0.1:7447 BOX     # on the laptop; open http://127.0.0.1:7447/ and paste it (lost it: frostline view --new-token)
 ```
 
-- Pick a live device or a free slot; Open starts an app, Shut down ends it. Drag, click and type on the picture.
+- The default page is watch only. It shows the agent’s last action, stream health and the last frame after the session ends. Open `/classic` for the existing interactive viewer, where you can select a device, click, drag and type.
 - `--listen IP:PORT` changes the bind; a wildcard also needs `--i-understand-public`. No exec, file or install routes.
 
 ## 14. A shared box (several people)

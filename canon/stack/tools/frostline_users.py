@@ -298,7 +298,7 @@ class StageError(PermissionError):
     """a member path that is not inside the caller's own stage (or goes through a link)"""
 
 
-def _openat2(dirfd, rel, flags, mode=0):
+def _openat2(dirfd, rel, flags, mode=0, *, follow_links=False):
     """openat2(2) with every link refused and no escape from DIRFD; None when the kernel has no openat2"""
     if _OPENAT2 == [False]:
         return None
@@ -314,7 +314,8 @@ def _openat2(dirfd, rel, flags, mode=0):
             return None
     libc = _OPENAT2[0]
     how = ctypes.create_string_buffer(struct.pack('=QQQ', flags | os.O_CLOEXEC, mode if flags & os.O_CREAT else 0,
-                                                  RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS))
+                                                  RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS |
+                                                  (0 if follow_links else RESOLVE_NO_SYMLINKS)))
     fd = libc.syscall(ctypes.c_long(437), ctypes.c_int(dirfd), ctypes.c_char_p(os.fsencode(rel)), how, ctypes.c_size_t(24))
     if fd < 0:
         err = ctypes.get_errno()
@@ -325,14 +326,15 @@ def _openat2(dirfd, rel, flags, mode=0):
     return fd
 
 
-def open_beneath(dirfd, rel, flags, mode=0o600):
-    """an fd for REL under the directory DIRFD, never through a link and never outside it (ELOOP/EXDEV/EACCES otherwise)"""
+def open_beneath(dirfd, rel, flags, mode=0o600, *, follow_links=False):
+    """Open inside DIRFD. Only follow links when the kernel can enforce containment."""
     parts = [x for x in str(rel).split('/') if x not in ('', '.')]
     if any(x == '..' for x in parts):
         raise OSError(18, 'a path with .. is refused', rel)
     if not parts:
         return os.open('.', (flags & ~os.O_CREAT) | os.O_CLOEXEC, dir_fd=dirfd)
-    fd = _openat2(dirfd, '/'.join(parts), flags, mode)
+    fd = (_openat2(dirfd, '/'.join(parts), flags, mode, follow_links=True)
+          if follow_links else _openat2(dirfd, '/'.join(parts), flags, mode))
     if fd is not None:
         return fd
     cur = dirfd   # no openat2: one O_NOFOLLOW openat per component
@@ -910,6 +912,22 @@ class Outputs:
             if not sfd_is_file:
                 os.close(src)
 
+    def _publish_copy(self, sfd, sname, tfd, name, uid, *, source_fd=False):
+        try:
+            os.unlink(name, dir_fd=tfd)
+        except FileNotFoundError:
+            pass
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=tfd)
+        try:
+            self._copy_file(sfd, sname, tfd, name, sfd_is_file=source_fd, destination_fd=fd)
+            st = os.fstat(fd)
+            current = os.stat(name, dir_fd=tfd, follow_symlinks=False)
+            if st.st_uid != os.geteuid() or st.st_nlink != 1 or (st.st_dev, st.st_ino) != (current.st_dev, current.st_ino):
+                raise OSError(116, 'output file identity changed during publication')
+            self._grant(fd, uid, False)
+        finally:
+            os.close(fd)
+
     def _move(self, sfd, name, tfd, uid):
         import stat as st_
         try:
@@ -935,12 +953,7 @@ class Outputs:
                 os.close(s2)
                 os.close(t2)
         else:
-            self._copy_file(sfd, name, tfd, name)
-            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=tfd)
-            try:
-                self._grant(fd, uid, False)
-            finally:
-                os.close(fd)
+            self._publish_copy(sfd, name, tfd, name, uid)
 
     def finish(self):
         """move every result into the member's stage; returns a list of problems (empty: all done)"""
@@ -964,14 +977,9 @@ class Outputs:
                             try:
                                 if os.fstat(fd).st_nlink != 1:
                                     raise OSError(31, 'the file has other names (a hard link): not copied', str(s))
-                                self._copy_file(fd, None, tfd, leaf, sfd_is_file=True)
+                                self._publish_copy(fd, None, tfd, leaf, self.uid, source_fd=True)
                             finally:
                                 os.close(fd)
-                            out = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=tfd)
-                            try:
-                                self._grant(out, self.uid, False)
-                            finally:
-                                os.close(out)
                         else:
                             sfd = os.open(str(s.parent), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
                             try:

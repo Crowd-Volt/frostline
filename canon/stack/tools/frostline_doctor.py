@@ -3322,7 +3322,135 @@ def analyze_perf(run):
 LIVE_APP_GONE = None   # set by `frostline doctor` for the live session's own run only (a pulled copy has no live process)
 
 
+# DJ trace audit 2026-11-18 (section 4 row 6): right after five `up` calls failed with launch-failed, `doctor` answered ok,
+# outcome "alive at end of logs", findings 0: the device never started, so no log held a fault. The run's own session
+# record (RUN/session.json) says the launch failed and why; doctor reads it, and compares the launch with the last one on
+# this box that reached its first UI (the agent found "180 minutes fails, 60 works" by hand in 5.25 minutes).
+LAUNCH_KEYS = (('minutes', lambda s: (round(s['app_seconds'] / 60) if s.get('app_seconds') else None)),
+               ('variant', lambda s: s.get('variant') or ''),
+               ('time_scale', lambda s: s.get('time_scale') or 1),
+               ('timezone', lambda s: s.get('timezone') or s.get('tz')),
+               ('metro', lambda s: bool((s.get('app') or {}).get('metro'))),
+               ('metro_url', lambda s: (s.get('app') or {}).get('metro_url')),
+               ('app', lambda s: (s.get('app') or {}).get('bundle_id')))
+LAUNCH_FLAG = {'minutes': '--minutes %s', 'variant': '--variant %s', 'time_scale': '--time-scale %s', 'timezone': '--timezone %s',
+               'metro_url': '--metro-url %s'}
+
+
+def _session_of(run_dir):
+    try:
+        with open(os.path.join(run_dir, 'session.json')) as f:
+            s = json.load(f)
+        return s if isinstance(s, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def session_failed(s):
+    """the launch failure a session record holds: its reason, or None when the launch reached a UI (or is still booting)"""
+    if not s:
+        return None
+    if s.get('ui') is False:
+        return s.get('reason_ui') or ('app exited before first UI' if s.get('app_exited_before_ui') else 'no first UI')
+    if s.get('state') == 'failed':
+        return s.get('reason') or 'the launch failed with no reason recorded'
+    return None
+
+
+def launch_params(s):
+    return {k: fn(s) for k, fn in LAUNCH_KEYS}
+
+
+def last_good_launch(run_dir, me, limit=60):
+    """the newest other run beside RUN whose launch reached its first UI: (name, session), same app first; else (None, None)"""
+    parent = os.path.dirname(os.path.abspath(run_dir).rstrip('/'))
+    rows = []
+    try:
+        names = [n for n in os.listdir(parent) if n != os.path.basename(os.path.abspath(run_dir).rstrip('/'))]
+    except OSError:
+        return None, None
+    stamped = []
+    for n in names:
+        try:
+            stamped.append((os.stat(os.path.join(parent, n, 'session.json')).st_mtime, n))
+        except OSError:
+            continue
+    for _, n in sorted(stamped, reverse=True)[:limit]:
+        s = _session_of(os.path.join(parent, n))
+        if not s or session_failed(s) or not s.get('ready_at') or s.get('ui') is False:
+            continue
+        if s.get('recipe_sha256') and me.get('recipe_sha256') and s['recipe_sha256'] != me['recipe_sha256']:
+            continue   # another kit: its launches say nothing about this one
+        rows.append((n, s))
+    same = [r for r in rows if launch_params(r[1])['app'] == launch_params(me)['app']]
+    return (same or rows or [(None, None)])[0]
+
+
+def launch_compare(run_dir, me):
+    """-> {good_run, differs: {key: [failed, good]}, sentence, try} against the last good launch, or None"""
+    name, good = last_good_launch(run_dir, me)
+    if not good:
+        return None
+    a, b = launch_params(me), launch_params(good)
+    differs = {k: [a[k], b[k]] for k in a if a[k] != b[k]}
+    out = {'good_run': name, 'differs': differs}
+    if not differs:
+        out['sentence'] = 'the last launch that reached its first UI (%s) used the same settings: this is not a setting' % name
+        return out
+    parts = ['%s %s (ok at %s)' % (k, v[0] if v[0] not in (None, '') else 'not set', v[1] if v[1] not in (None, '') else 'not set')
+             for k, v in differs.items()]
+    out['sentence'] = 'failed with %s; the last launch that reached its first UI is %s. %s' % (
+        ', '.join(parts), name, 'One difference: change that first.' if len(differs) == 1 else
+        '%d differences: change one at a time, the cheapest first.' % len(differs))
+    flags = [LAUNCH_FLAG[k] % v[1] for k, v in differs.items() if k in LAUNCH_FLAG and v[1] not in (None, '')]
+    if flags:
+        out['try'] = 'frostline down; frostline up NAME ' + ' '.join(flags[:1 if len(differs) > 1 else None]) + \
+            '   (the value of the launch that worked)'
+    return out
+
+
+def launch_failure(run):
+    """a failed launch as the run's first finding and its outcome"""
+    me = _session_of(run.root)
+    why = session_failed(me)
+    if not why:
+        return
+    try:   # device proof 2026-11-18: doctor repeated "see /var/lib/frostline/arm-dnssd/runs/.../stderr.log", which a member cannot open
+        import frostline_errors as _ERR
+        why, hidden = _ERR.caller_readable(why)
+    except Exception:   # noqa: BLE001 - a pulled copy without the module keeps the text
+        hidden = []
+    run.launch_failed = why
+    f = Finding('launch:failed', 'signature', 'the launch failed: %s' % why[:300], 'frostline', 5)
+    f.count, f.first_src = 1, 'session.json'
+    f.examples = [why[:900]]
+    f.details = {'launch': launch_params(me), **({'admin_only': hidden} if hidden else {'runner_error': me.get('runner_error')})}
+    steps = []
+    try:
+        cmp_ = launch_compare(run.root, me)
+    except Exception as e:   # noqa: BLE001 - the comparison is a convenience
+        cmp_ = None
+        run.notes.append('launch comparison failed: %s: %s' % (type(e).__name__, e))
+    if cmp_:
+        f.details['compared'] = cmp_
+        f.evidence.append(cmp_['sentence'])
+        if cmp_.get('try'):
+            steps.append(cmp_['try'])
+    kept = sorted(n[:-len('.stderr')] for n in (os.listdir(os.path.join(run.root, 'frames-logs'))
+                                                 if os.path.isdir(os.path.join(run.root, 'frames-logs')) else []) if n.endswith('.stderr'))
+    if kept:
+        f.details['service_logs'] = kept
+        steps.append('frostline logs --run %s --service %s   (that helper\'s own log)' % (run.label, kept[0]))
+    steps.append('frostline doctor --bisect   (finds which launch option it is by launching: Settings, the app with default '
+                 'options, then one option at a time)')
+    steps.append('frostline report --run %s   (a bundle for the administrator)' % run.label)
+    f.next = '; '.join(steps)
+    run.findings[f.key] = f
+
+
 def outcome(run):
+    if getattr(run, 'launch_failed', None):
+        return 'launch failed: %s' % run.launch_failed[:400]
     gens = run.perf.get('generations') or []
     suffix = ''
     if len(gens) > 1:
@@ -3406,6 +3534,7 @@ def analyze(path, extras=(), siblings=True, symbolizer=None, label=None, max_byt
             run.notes.append('%s: parser %s failed: %s: %s' % (p, name, type(e).__name__, e))
     limits = limits_of(run, files)
     correlate(run)
+    launch_failure(run)
     res = report_json(run)
     res = dict({'limits_hit': limits}, **res) if limits else res   # first: a bound of ours explains what follows it
     res['parse_s'] = round(time.time() - t_start, 2)
@@ -3870,6 +3999,8 @@ def main(argv=None):
         return 1
     print(json.dumps({'ok': True, 'cmd': 'doctor', 'ms': int((time.time() - t0) * 1000), 'runs': [
         dict({'limits_hit': [_limit_text(e) for e in r['limits_hit'] if e['hit']]} if any(e['hit'] for e in r.get('limits_hit') or []) else {},
+             **({'launch_failed': True, 'next': lf[0]['next_step'], 'compared': (lf[0].get('details') or {}).get('compared')}
+                if (lf := [f for f in r['findings'] if f['key'] == 'launch:failed']) else {}),
              run=r['run'], outcome=r['outcome'], report=o, findings=len(r['findings']),
              top=[f['title'] for f in r['findings'] if f['key'].startswith('limit:')][:3] +
              [f['title'] for f in r['findings'] if not f['key'].startswith('limit:')][:3]) for r, o in zip(results, outs)]}))

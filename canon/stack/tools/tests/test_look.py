@@ -133,7 +133,7 @@ class Cli(unittest.TestCase):
         self.assertIn('look', {n for n, _, _ in M.TOOLS})
         fake = json.dumps({'ok': True, 'cmd': 'look', 'w': 402, 'h': 874, 'blank_pct': 80.0, 'path': '/var/lib/x.png',
                            'png_b64': base64.b64encode(b'\x89PNG..').decode()})
-        with mock.patch.object(M, 'cli', lambda args, **k: (0, fake, '')) as _:
+        with mock.patch.object(M, 'cli', return_value=(0, fake, '')),                 mock.patch.object(M.sys, 'argv', ['frostline_mcp.py', '--no-look-path']):
             r = M.call_tool('look', {'labels': 5})
         self.assertEqual(r['content'][0]['type'], 'image')
         text = json.loads(r['content'][1]['text'])

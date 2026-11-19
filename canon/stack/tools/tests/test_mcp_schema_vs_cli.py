@@ -34,6 +34,8 @@ NO_COMMAND = {'skill', 'view_url'}
 
 
 def candidates(name, sch, tmp):
+    if name == 'changed_since':
+        return ['a' * 64]
     if name == 'secrets_file':
         return [tmp['secrets']]
     if name in ('file', 'path', 'out', 'app') or name.endswith(('_file', '_path', '_dir')):
@@ -77,6 +79,8 @@ class SchemaVsParser(unittest.TestCase):
 
         def cli(argv, binary=False, timeout=0):
             ran.append([str(x) for x in argv])
+            if argv[-3:] == ['help', 'first-hour', '--json']:
+                return 0, '{"ok": true, "steps": []}', ''
             return (0, b'', '{"ok": true}') if binary else (0, '{"ok": true}', '')
         with mock.patch.object(M, 'cli', cli):
             try:
@@ -127,7 +131,8 @@ class SchemaVsParser(unittest.TestCase):
                 bad.append('%s (its own example %s): %s' % (name, json.dumps(base), why))
                 continue
             for k, sch in props.items():
-                if k in base or k == 'device':
+                # This continuation uses server memory and invokes no CLI parser.
+                if k in base or k == 'device' or (name, k) == ('logs', 'page'):
                     continue
                 extra = {w: candidates(w, props[w], self.tmp)[0] for w in WITH.get(k, ()) if w in props}
                 last = None

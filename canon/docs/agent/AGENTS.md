@@ -16,7 +16,7 @@ frostline look --json                     # the screen in one call: picture, lab
 frostline tap-label "Sign in" --wait 5 --expect-visible "Welcome"   # act and check in one call (exit 16 if it did not happen)
 frostline type "hello"                    # type into the focused field; secrets: type --secret < FILE
 frostline wait-for "Loading" --gone --timeout 20   # wait on a condition
-frostline record /tmp/take --seconds 5 --video     # a clip as evidence
+frostline record /tmp/take --seconds 5 --video --min-frames 1   # a clip as evidence (also of a still screen)
 frostline down --all --wait               # end: every device of yours, and proof that nothing is left
 ```
 

@@ -46,18 +46,19 @@ class Admission(unittest.TestCase):
     def test_input_connections_count_and_release(self):
         import threading
         from unittest import mock
-        view = mock.Mock(lock=threading.Lock(), viewers={'d': 1}, max_viewers=1)
+        view = mock.Mock(lock=threading.Lock(), viewers={'d': 1}, inputs={'d': 1}, max_viewers=1)
         h = object.__new__(V.make_handler(view))
         h._err = mock.Mock()
         h._input_open = mock.Mock()
         h._input('d', {})
         h._err.assert_called_once_with(429, 'too-many-inputs')
         h._input_open.assert_not_called()
-        view.viewers['d'] = 0
+        view.inputs['d'] = 0
         h._input_open.side_effect = OSError('gone')
         with self.assertRaises(OSError):
             h._input('d', {})
-        self.assertEqual(view.viewers['d'], 0)
+        self.assertEqual(view.inputs['d'], 0)
+        self.assertEqual(view.viewers['d'], 1)
 
     def test_semaphore_admission_precedes_thread_and_sets_deadline(self):
         import threading

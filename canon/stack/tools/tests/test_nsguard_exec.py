@@ -63,6 +63,19 @@ class FailClosed(unittest.TestCase):
         ex.assert_not_called()
 
 
+class ReRunNeverStartsADevice(unittest.TestCase):
+    """lab 3 v148: a device gone by the guarded re-run is reported, and no `up` (sudo, refused under no_new_privs) is tried"""
+
+    def test_inside_no_up_is_attempted(self):
+        import types
+        fl = types.SimpleNamespace(DEVICE='t1', read_session=lambda: None, supervisor_alive=lambda s: False)
+        with mock.patch.dict(os.environ, {'FROSTLINE_NSGUARD': '1'}), \
+                mock.patch.object(X.subprocess, 'run', side_effect=AssertionError('up attempted inside the helper')):
+            with self.assertRaises(X.ExecError) as c:
+                X.device_session(fl, 'settings')
+        self.assertIn('run the same command again', str(c.exception))
+
+
 class UpBeforeTheReRun(unittest.TestCase):
     """canon4.37.7.1: inside the helper sudo is refused (no_new_privs) and a device's launch tree starts through sudo, so
     `exec --up` / `test --headless --up` must start the device before the re-run, and not again inside it"""

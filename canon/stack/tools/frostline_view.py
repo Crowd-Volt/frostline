@@ -24,7 +24,7 @@ Routes (every /v1 route needs the token: `Authorization: Bearer TOKEN`, or the c
   POST /v1/visit                          {key} -> a visitor cookie for the key's one device (lab 4 t89): only that device's
                                           screenshot, streams, input and attach, /v1/host and its /v1/devices row; one
                                           browser per key at a time (409 until --visitor-idle passes); 429 after 10 failures
-  GET  /v1/host                           name, version, contract 1, stream and input capabilities
+  GET  /v1/host                           name, version, contract 2, stream and input capabilities
   GET  /v1/devices                        the devices (sessions on this host, plus a free slot to open)
   POST /v1/devices/{id}/open              {app?, appearance?} -> 202 {opId}; GET /v1/ops/{opId} for progress
   POST /v1/devices/{id}/attach            200 when the session is live
@@ -52,6 +52,7 @@ STATE/input.lock, the session's plan counter, frostline-input-plan-N.bin), so th
 and the session transcript; the plans and results are deleted once the injector has run them.
 """
 import argparse
+import contextlib
 import base64
 import hashlib
 import hmac
@@ -73,6 +74,7 @@ import threading
 import tempfile
 import time
 import uuid
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -82,7 +84,7 @@ CLI = HERE / 'frostline.py'
 sys.path.insert(0, str(HERE))
 import frostline_config as FC   # noqa: E402
 
-CONTRACT = 1
+CONTRACT = 2
 DEFAULT_LISTEN = '127.0.0.1:7447'
 SCREEN = (402, 874)
 MAGIC = 0x52504c46   # 'FLPR' (frostline_record.HDR)
@@ -94,6 +96,10 @@ LIVE_MOVE_MS = 8          # live finger: at most one move plan per 8 ms (the inj
 LIVE_MIN_HOLD_MS = 40     # a begin+end with no moves becomes a press of at least this long
 AVCC_FPS = 60
 KEEPALIVE_S = 1.0
+WATCH_RETENTION_S = 3600
+WATCH_INTERVAL_S = 0.5
+FRAME_META = 5
+WATCH_SNAPSHOT = 'viewer-last-frame.bin'
 REOPEN_CHECK_S = 0.25   # how often a waiting FrameSource looks for frame files a relaunch replaced
 AVCC_GOP = 300            # L4-0214: a keyframe at least every 300 frames, so a joining viewer's cache stays short
 AVCC_SUB_QUEUE = 400      # envelopes a viewer may lag before it is dropped (it reconnects from the cache)
@@ -124,6 +130,12 @@ def kit_version():
 
 # ------------------------------------------------------------------------------------------------ token and listen rules
 
+def control_name(tab):
+    import frostline_users as USERS
+    user = USERS.caller()
+    return ('Viewer ' + tab[:6]) if not user else ('%s (viewer %s)' % (user, tab[:6]))
+
+
 def view_dir(state):
     """lab 4 L4-0224: STATE/view; on a multi-user box each member's own STATE/view/users/<caller>/ (their own token: the
     shared token would let a member drive every device through a viewer an admin started)"""
@@ -152,7 +164,7 @@ def input_refused(state, dev):
     if who is None or not USERS.multi_user():
         return None
     name = None if dev == 'solo' else dev
-    return USERS.device_check('input', name, Path(state) / 'devices' / dev if name else None, who, True, False)
+    return USERS.device_check('input', name, Path(state) / 'devices' / dev if name else None, who, True, USERS.is_admin(who))
 
 
 def member_port_range(n=20):
@@ -438,7 +450,7 @@ class Visitors:
                 cur['last'] = time.time()
 
 
-VISITOR_LEAVES = ('screenshot.png', 'stream.mjpeg', 'stream.avcc', 'input')
+VISITOR_LEAVES = ('screenshot.png', 'stream.mjpeg', 'stream.avcc', 'input', 'events', 'last-frame.jpg')
 
 
 def cookie_value(cred):
@@ -471,8 +483,15 @@ def same_origin(headers):
 
 # ------------------------------------------------------------------------------------------------ CLI calls
 
-def cli(args, binary=False, timeout=600):
+def cli(args, binary=False, timeout=600, generation=None, private_clip=False):
     env = dict(os.environ, OS_ACTIVITY_MODE='disable', FROSTLINE_OUTPUT='json')
+    env.pop(CONTROL_ENV, None)
+    if generation:
+        env[CONTROL_ENV] = generation
+    if private_clip:
+        # This route accepts no caller-supplied paths. The viewer provides a
+        # private service-owned output directory after its device-owner check.
+        env.pop('SUDO_USER', None)
     env.pop('FROSTLINE_GATED', None)   # lab 4 L4-0224: each call is checked for the account that started the viewer
     p = subprocess.run([sys.executable, '-B', str(CLI)] + [str(x) for x in args], capture_output=True, timeout=timeout, env=env,
                        stdin=subprocess.DEVNULL)
@@ -572,38 +591,49 @@ class FrameSource:
     returns (count, raw, w, h) for a frame newer than `after`, or None at the deadline. Kits without the present record:
     the framebuffer is hashed at the poll rate (every distinct frame is new)."""
 
-    def __init__(self, frames_dir):
+    def __init__(self, frames_dir, clock=None):
         self.fr = Path(frames_dir)
+        self.clock = clock
         self._open()
         self._last_hash = None
         self._fake = 0
         self._checked = time.monotonic()
         self._reopened = False
+        self.presented_at = None
 
     def _open(self):
         hp = self.fr / 'display.present'
-        self.hm = None
-        first = None
-        try:
-            with open(hp, 'rb') as f:
-                b = f.read(HDR.size)
-            if len(b) == HDR.size:
-                v = HDR.unpack(b)
-                if v[0] == MAGIC and v[1] == 1:
-                    first = v
-        except OSError:
-            pass
-        self.w, self.h = (first[7], first[8]) if first else SCREEN
-        n = self.w * self.h * 4
-        self.n = n
-        self._fbf = open(self.fr / 'display.rgba', 'rb')
-        self.fb = mmap.mmap(self._fbf.fileno(), n, prot=mmap.PROT_READ)
-        self._hf = None
-        if first:
-            self._hf = open(hp, 'rb')
-            self.hm = mmap.mmap(self._hf.fileno(), HDR.size, prot=mmap.PROT_READ)
-        st = os.fstat(self._fbf.fileno())
-        self._ident = (st.st_dev, st.st_ino)
+        with contextlib.ExitStack() as opened:
+            hf = hm = first = None
+            with contextlib.suppress(OSError, ValueError):
+                hfile = opened.enter_context(hp.open('rb'))
+                raw = hfile.read(HDR.size)
+                if len(raw) == HDR.size:
+                    header = HDR.unpack(raw)
+                    if header[:2] == (MAGIC, 1) and header[7] and header[8]:
+                        hm = opened.enter_context(mmap.mmap(hfile.fileno(), HDR.size, prot=mmap.PROT_READ))
+                        hf, first = hfile, header
+                if hf is None:
+                    hfile.close()
+            w, h = (first[7], first[8]) if first else SCREEN
+            n = w * h * 4
+            fbf = opened.enter_context((self.fr / 'display.rgba').open('rb'))
+            fb = opened.enter_context(mmap.mmap(fbf.fileno(), n, prot=mmap.PROT_READ))
+            st = os.fstat(fbf.fileno())
+            self.fb, self._fbf, self.hm, self._hf = fb, fbf, hm, hf
+            self.w, self.h, self.n, self._ident = w, h, n, (st.st_dev, st.st_ino)
+            opened.pop_all()
+
+    def _present_header_ready(self):
+        if self.hm is not None:
+            return False
+        with contextlib.suppress(OSError):
+            with (self.fr / 'display.present').open('rb') as f:
+                raw = f.read(HDR.size)
+            if len(raw) == HDR.size:
+                header = HDR.unpack(raw)
+                return header[:2] == (MAGIC, 1) and bool(header[7] and header[8])
+        return False
 
     def _replaced(self):
         """lab 4 t3-laptop: `frostline relaunch` archives the frame files and the new DisplayHost writes new ones under the
@@ -617,7 +647,7 @@ class FrameSource:
             st = os.stat(self.fr / 'display.rgba')
         except OSError:   # between the archive and the new DisplayHost: keep the old picture
             return False
-        return (st.st_dev, st.st_ino) != self._ident
+        return (st.st_dev, st.st_ino) != self._ident or self._present_header_ready()
 
     def _reopen(self):
         old = (self.fb, self._fbf, self.hm, self._hf, self.w, self.h, self.n, self._ident)
@@ -649,23 +679,219 @@ class FrameSource:
             if self._replaced():
                 self._reopen()
             if self.hm is not None:
-                s1, c = struct.unpack_from('<QQ', self.hm, 8)
-                if s1 & 1 or (c == after and not self._reopened):
+                s1, c, present_ns = struct.unpack_from('<QQQ', self.hm, 8)
+                if not c or s1 & 1 or (c == after and not self._reopened):
                     time.sleep(poll)
                     continue
                 data = self.fb[:self.n]
                 if struct.unpack_from('<Q', self.hm, 8)[0] != s1:
                     continue   # torn
                 self._reopened = False   # the new process's first frame goes out even when its count equals the old one
+                self.presented_at = wall_present_time(present_ns, self.clock)
                 return c, data, self.w, self.h
             data = self.fb[:self.n]
             hsh = hashlib.blake2b(data, digest_size=8).digest()
             if hsh != self._last_hash:
                 self._last_hash = hsh
                 self._fake += 1
+                self.presented_at = None
                 return self._fake, data, self.w, self.h
             time.sleep(0.03)
         return None
+
+
+WATCH_ACTIONS = frozenset(('up', 'down', 'tap', 'tap-label', 'double-tap', 'hold', 'swipe', 'pinch', 'scroll', 'key',
+                           'type', 'clear-text', 'back', 'rotate', 'appearance', 'relaunch', 'flow', 'test'))
+POINT_ACTIONS = frozenset(('tap', 'tap-label', 'double-tap'))
+WATCH_BOOT = ('launch_start', 'darlingserver', 'app_proc', 'first_frame', 'home_ready')
+
+
+def _number(n):
+    return isinstance(n, (int, float)) and not isinstance(n, bool) and math.isfinite(n)
+
+
+def _coords(v, count):
+    if isinstance(v, (list, tuple)) and len(v) == count and all(_number(n) for n in v):
+        return v
+    return None
+
+
+def watch_action(line, seq):
+    """Project the transcript onto an allowlist. Never send argv, typed values, field contents or raw errors."""
+    try:
+        row = json.loads(line)
+        r = row['result']
+        verb, t = r.get('cmd'), row.get('t')
+    except (KeyError, ValueError, AttributeError, TypeError):
+        return None
+    if not isinstance(verb, str) or verb not in WATCH_ACTIONS or not _number(t):
+        return None
+    point = None
+    label = None
+    orientation = row.get('orientation') or r.get('orientation')
+    orientation = orientation if orientation in (1, 2, 3, 4) else None
+    if verb in POINT_ACTIONS:
+        raw_point = _coords(r.get('tap'), 2)
+        point = _coords([r.get('x'), r.get('y')], 2)
+        if raw_point:
+            x, y = raw_point
+            point = {2: (SCREEN[0] - x, SCREEN[1] - y), 3: (y, SCREEN[0] - x),
+                     4: (SCREEN[1] - y, x)}.get(orientation, raw_point)
+        # Only a label returned by a resolved-target result. Do not echo the caller's search or a secure field.
+        value = r.get('text') if r.get('via') == 'label' else r.get('label')
+        if isinstance(value, str) and not r.get('secure'):
+            from frostline_report import scrub_text
+            label = scrub_text(value)[:160]
+    error = r.get('error')
+    return {'seq': seq, 't': t, 'verb': verb, 'label': label, 'point': point,
+            'frame': _coords(r.get('frame'), 4) if verb in POINT_ACTIONS else None,
+            'orientation': orientation, 'ok': r.get('ok', True) is True,
+            'ms': r.get('ms') if _number(r.get('ms')) else None,
+            'error': error if isinstance(error, str) and re.fullmatch(r'[a-z][a-z0-9-]{0,47}', error) else None,
+            'by': 'agent'}
+
+
+class ActionTail:
+    def __init__(self):
+        self.path, self.offset, self.last = None, 0, None
+
+    def read(self, run):
+        if not run:
+            return None
+        path = Path(run) / 'agent-calls.jsonl'
+        try:
+            with path.open('rb') as fh:
+                size = os.fstat(fh.fileno()).st_size
+                if self.path != path or size < self.offset:
+                    self.path, self.offset, self.last = path, 0, None
+                # Initial attach and a burst of commands are bounded. Skip a partial row at the start of the window.
+                if size - self.offset > 256 * 1024:
+                    fh.seek(size - 256 * 1024 - 1)
+                    if fh.read(1) != b'\n':
+                        fh.readline(256 * 1024)
+                    self.offset = fh.tell()
+                fh.seek(self.offset)
+                for line in fh.read(size - self.offset).splitlines(keepends=True):
+                    if not line.endswith(b'\n'):
+                        break
+                    self.offset += len(line)
+                    action = watch_action(line, self.offset)
+                    if action:
+                        self.last = action
+        except OSError:
+            pass
+        return self.last
+
+
+def watch_clock(session):
+    """The runtime presents in device monotonic time. Scaled sessions publish a host/device epoch."""
+    n = (session.get('time_scale') or {}).get('n', 1)
+    if n <= 1:
+        return None
+    epoch = None
+    if session.get('app_run'):
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            launch = json.loads((Path(session['app_run']) / 'result.json').read_text())
+            epoch = int(launch['time_scale']['epoch_monotonic_ns'])
+    return n, epoch
+
+
+def wall_present_time(present_ns, clock):
+    if not present_ns:
+        return None
+    if clock:
+        n, epoch = clock
+        if epoch is None:
+            return None
+        present_ns = epoch + (present_ns - epoch) * n
+    age = time.monotonic() - present_ns / 1e9
+    return time.time() - max(0, age) if age >= -0.1 else None
+
+
+def watch_frame_meta(seq, presented_at):
+    return {'seq': seq, 'presentedAt': presented_at, 'sentAt': time.time()}
+
+
+def frame_jpeg(frames, encode, quality, clock=None):
+    if not frames or not encode:
+        return None
+    with contextlib.suppress(OSError, ValueError):
+        src = FrameSource(frames, clock)
+        try:
+            frame = src.next(None, time.monotonic() + 0.05)
+            if frame:
+                seq, raw, w, h = frame
+                data, width, height = upright(raw, w, h, orientation_at(frames))
+                return watch_frame_meta(seq, src.presented_at), encode(data, width, height, quality)
+        finally:
+            src.close()
+    return None
+
+
+def save_watch_frame(frames, run):
+    """Keep one private, atomically replaced JPEG before the runtime removes the device's frame directory."""
+    session = {}
+    with contextlib.suppress(OSError, ValueError):
+        session = json.loads((Path(run) / 'session.json').read_text())
+    frame = frame_jpeg(frames, jpeg_encoder(), 70, watch_clock(session))
+    if frame:
+        with tempfile.NamedTemporaryFile(dir=run, prefix='.viewer-frame-', delete=False) as out:
+            tmp = Path(out.name)
+            try:
+                out.write(json.dumps(frame[0]).encode() + b'\n' + frame[1])
+                out.flush()
+                os.replace(tmp, Path(run) / WATCH_SNAPSHOT)
+            finally:
+                tmp.unlink(missing_ok=True)
+
+
+def read_watch_frame(run):
+    if run:
+        with contextlib.suppress(OSError, ValueError):
+            with (Path(run) / WATCH_SNAPSHOT).open('rb') as saved:
+                meta = json.loads(saved.readline(1024))
+                jpg = saved.read(16 * 1024 * 1024 + 1)
+            if jpg.startswith(b'\xff\xd8') and len(jpg) <= 16 * 1024 * 1024:
+                return meta, jpg
+    return None
+
+
+def watch_boot(s, app, frame_exists):
+    boot = {k: s['boot'][k] for k in WATCH_BOOT if _number((s.get('boot') or {}).get(k))}
+    if s.get('state') in ('starting', 'launching', 'relaunching') and s.get('run') and s.get('t_up'):
+        marks = F().phases(Path(s['run']) / 'run')
+        t = marks.get('launch-start')
+        if t:
+            boot['launch_start'] = round(t - s['t_up'], 2)
+            simulator = F().timeline(Path(s['run']) / 'run').get('darlingserver')
+            if simulator:
+                boot['darlingserver'] = round(simulator - s['t_up'], 2)
+        if app.get('alive') and 'app_proc' not in boot:
+            boot['app_proc'] = round(app['t'] - s['t_up'], 2)
+    return dict(boot, has_frame=frame_exists)
+
+
+class WatchApp:
+    def __init__(self):
+        self.last = None
+
+    def read(self, s, now):
+        if not s.get('frames'):
+            return self.last
+        pid = None
+        with contextlib.suppress(OSError, ValueError):
+            pid = int((Path(s['frames']) / 'client-pid.txt').read_text())
+        last = self.last or {}
+        pid = pid or last.get('pid')
+        alive = bool(pid and F()._pid_running(pid))
+        if pid is None:
+            return {'pid': None, 'alive': False, 't': now, 'exit': None, 'restarted': False}
+        if pid == last.get('pid') and alive == last.get('alive'):
+            return last
+        restarted = bool(alive and last and (pid != last['pid'] or not last['alive']))
+        self.last = {'pid': pid, 'alive': alive, 't': now, 'exit': None if alive and not restarted else 'exited',
+                     'restarted': restarted}
+        return self.last
 
 
 # ------------------------------------------------------------------------------------------------ live input (phase 2)
@@ -680,6 +906,273 @@ def F():
         import importlib
         _F = importlib.import_module('frostline')
     return _F
+
+
+CONTROL_IDLE_S = 60
+CONTROL_VIEWER = re.compile(r'[a-f0-9]{32}')
+CONTROL_ENV = 'FROSTLINE_VIEW_LEASE'
+
+
+class ControlRefused(Exception):
+    def __init__(self, error, message, **details):
+        super().__init__(message)
+        self.result = dict(ok=False, error=error, message=message, **details)
+
+
+class ControlLease:
+    """Session-scoped control, shared by the viewer and separate CLI processes.
+
+    The control lock precedes the native input lock. A transfer releases any
+    open touch or HID keys on the same native FIFO before admitting new input.
+    Status readers use an atomic snapshot and never wait for an input command.
+    """
+
+    def __init__(self, directory, session, device=None, clock=time.time):
+        self.directory, self.session, self.device = Path(directory), session, device
+        self.path, self.clock = self.directory / 'control.json', clock
+
+    def _agent(self, now, reason):
+        return {'holder': 'agent', 'since': now, 'reason': reason}
+
+    def _load(self):
+        try:
+            data = json.loads(self.path.read_text())
+        except FileNotFoundError:
+            data = {}
+        if data.get('session') == self.session['id']:
+            return data
+        return {'session': self.session['id'], 'lease': self._agent(self.session.get('t_up') or self.clock(), 'default'),
+                'watchers': {}}
+
+    def _save(self, data):
+        with tempfile.NamedTemporaryFile(mode='w', dir=self.directory, prefix='.control-', delete=False) as tmp:
+            path = Path(tmp.name)
+            try:
+                json.dump(data, tmp, separators=(',', ':'))
+                tmp.close()
+                path.replace(self.path)
+            finally:
+                path.unlink(missing_ok=True)
+
+    @contextlib.contextmanager
+    def _lock(self, blocking=True):
+        import fcntl
+        self.directory.mkdir(parents=True, exist_ok=True)
+        with (self.directory / 'control.lock').open('a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            except BlockingIOError:
+                yield False
+                return
+            # A delayed WebSocket or CLI from a previous launch cannot write
+            # over the next launch's lease in the same slot.
+            session_file = self.directory / 'session.json'
+            if session_file.is_file():
+                current = json.loads(session_file.read_text())
+                if current.get('id') != self.session['id'] or current.get('state') in ('ended', 'failed', 'stopping'):
+                    if blocking:
+                        raise ControlRefused('no-session', 'The device session ended or changed.')
+                    yield False
+                    return
+            yield True
+
+    def _current(self, data, now):
+        lease = data['lease']
+        if lease['holder'] == 'viewer' and lease['idleExpiresAt'] <= now:
+            return self._agent(lease['idleExpiresAt'], 'idle')
+        return lease
+
+    def _release(self, old):
+        if not old.get('touch') and not old.get('keys'):
+            return
+        f = F()
+        steps = [f.step(f.STEP_UP, *old['touch'])] if old.get('touch') else []
+        for usage in old.get('keys', []):
+            steps.extend(key_plan(usage, False))
+        try:
+            write_live_plan(self.directory, self.session, steps)
+        except FileNotFoundError:
+            if Path(self.session['frames']).is_dir():
+                raise
+
+    def _transfer(self, data, lease):
+        self._release(data['lease'])
+        data['lease'] = lease
+        self._save(data)
+
+    def _fresh(self, data, now):
+        lease = self._current(data, now)
+        if lease is not data['lease']:
+            self._transfer(data, lease)
+        return lease
+
+    @staticmethod
+    def _viewer(tab, name, now, reason):
+        return {'holder': 'viewer', 'viewer': tab, 'name': name, 'since': now, 'reason': reason,
+                'lastInput': None, 'idleExpiresAt': now + CONTROL_IDLE_S, 'generation': uuid.uuid4().hex}
+
+    def _public(self, lease, tab, now, allowed):
+        keys = ('holder', 'name', 'since', 'reason', 'lastInput', 'idleExpiresAt')
+        return dict({k: lease[k] for k in keys if k in lease}, session=self.session['id'],
+                    yours=bool(tab and tab == lease.get('viewer')), canTake=allowed and not self.session.get('xct'), serverNow=now)
+
+    def status(self, tab=None, allowed=False):
+        now, data = self.clock(), self._load()
+        lease = self._current(data, now)
+        if lease is not data['lease']:
+            with self._lock(blocking=False) as locked:
+                if locked:
+                    now, data = self.clock(), self._load()
+                    lease = self._fresh(data, now)
+        return self._public(lease, tab, now, allowed)
+
+    def presence(self, tab, name, connection, connected=True):
+        with self._lock(blocking=False) as locked:
+            if not locked:
+                return
+            data, now = self._load(), self.clock()
+            watchers = {key: value for key, value in data['watchers'].items() if value['until'] > now}
+            if connected:
+                if len(watchers) >= 32 and tab not in watchers:
+                    return
+                watchers[tab] = {'name': name, 'connection': connection, 'until': now + 12}
+            elif watchers.get(tab, {}).get('connection') == connection:
+                del watchers[tab]
+            if watchers != data['watchers']:
+                data['watchers'] = watchers
+                self._save(data)
+
+    def change(self, action, tab=None, name=None, replace=False):
+        if action == ('take' if tab else 'give') and self.session.get('xct'):
+            raise ControlRefused('test-has-control', 'XCTest is driving this device. Control becomes available after the test.')
+        with self._lock():
+            data, now = self._load(), self.clock()
+            lease = self._fresh(data, now)
+            yours = tab and tab == lease.get('viewer')
+            if tab and action == 'take' and not yours:
+                occupied = lease['holder'] == 'viewer'
+                if occupied and not replace:
+                    raise ControlRefused('viewer-has-control', 'Another viewer has control.')
+                self._transfer(data, self._viewer(tab, name, now, 'viewer-override' if occupied else 'taken'))
+            elif tab and action in ('give', 'renew'):
+                if not yours:
+                    raise ControlRefused('agent-has-control', 'This viewer no longer has control.')
+                if action == 'give':
+                    self._transfer(data, self._agent(now, 'given'))
+                else:
+                    lease['idleExpiresAt'] = now + CONTROL_IDLE_S
+                    self._save(data)
+            elif not tab and action == 'take' and lease['holder'] == 'viewer':
+                self._transfer(data, self._agent(now, 'override'))
+            elif not tab and action == 'give' and lease['holder'] == 'agent':
+                watching = [(key, val) for key, val in data['watchers'].items() if val['until'] > now]
+                if not watching:
+                    raise ControlRefused('no-viewer', 'Nobody who can drive is watching this device. Open its viewer first.')
+                target, info = max(watching, key=lambda item: item[1]['until'])
+                self._transfer(data, self._viewer(target, info['name'], now, 'offered'))
+            return self._public(data['lease'], tab, now, bool(tab))
+
+    def _admit(self, lease, now, generation):
+        if generation:
+            if generation != lease.get('generation'):
+                raise ControlRefused('agent-has-control', 'This viewer no longer has control.')
+        elif lease['holder'] == 'viewer':
+            remaining = max(0, math.ceil(lease['idleExpiresAt'] - now))
+            since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(lease['since']))
+            command = 'frostline' + (' --device ' + self.device if self.device and self.device != 'solo' else '') + ' control take'
+            raise ControlRefused('human-has-control',
+                                 '%s has control since %s. Idle hand-back in %d s. To take it back, run %s.' %
+                                 (lease['name'], since, remaining, command),
+                                 holder=lease['name'], since=since, idle_remaining_s=remaining, next=command)
+
+    def check(self, generation=None):
+        now = self.clock()
+        self._admit(self._current(self._load(), now), now, generation)
+
+    def viewer_generation(self, tab, implicit_name=None):
+        now = self.clock()
+        lease = self._current(self._load(), now)
+        if tab == lease.get('viewer'):
+            return lease['generation']
+        if implicit_name and lease['holder'] == 'agent':
+            self.change('take', tab, implicit_name)
+            lease = self._current(self._load(), self.clock())
+            if tab == lease.get('viewer'):
+                return lease['generation']
+        raise ControlRefused('agent-has-control', 'Take control before sending input.')
+
+    @contextlib.contextmanager
+    def input(self, generation=None, steps=None):
+        self.check(generation)
+        with self._lock():
+            data, now = self._load(), self.clock()
+            lease = self._fresh(data, now)
+            self._admit(lease, now, generation)
+            if generation:
+                lease['lastInput'] = now
+                lease['idleExpiresAt'] = now + CONTROL_IDLE_S
+                if steps:
+                    self._held(lease, steps)
+                self._save(data)
+            yield
+
+    @staticmethod
+    def _held(lease, steps):
+        f = F()
+        keys = set(lease.get('keys', []))
+        for packet in steps:
+            kind, _, x, y, _, usage = struct.unpack('<IIddII', packet)
+            if kind in (f.STEP_DOWN, f.STEP_MOVE):
+                lease['touch'] = [x, y]
+            elif kind == f.STEP_UP:
+                lease.pop('touch', None)
+            elif kind == f.STEP_KEY_DOWN:
+                keys.add(usage)
+            elif kind == f.STEP_KEY_UP:
+                keys.discard(usage)
+        lease['keys'] = sorted(keys)
+
+
+def live_plan_context(directory, session):
+    fr = Path(session['frames'])
+    try:
+        ctx = int((directory / ('context-%s.n' % session['id'])).read_text())
+    except (OSError, ValueError):
+        ctx = session.get('context') or F().context_id(fr)
+        if not ctx:
+            raise OSError('no CA context id yet')
+        ctx = int(ctx)
+    return ctx
+
+
+def write_live_plan(directory, session, steps, ctx=None):
+    import fcntl
+    fr = Path(session['frames'])
+    ctx = live_plan_context(directory, session) if ctx is None else ctx
+    payload = struct.pack('<IIII', F().PLAN_MAGIC, 2, ctx, len(steps)) + b''.join(steps)
+    cp = directory / ('plan-%s.n' % session['id'])
+    fd = os.open(directory / 'input.lock', os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            n = int(cp.read_text())
+        except (OSError, ValueError):
+            n = 1
+        while (fr / ('frostline-input-plan-%d.bin' % n)).exists():
+            n += 1
+        if not 1 <= n <= 2147483646:
+            raise OSError('plan sequence exhausted; start a new session')
+        pf = os.open(fr / ('frostline-input-plan-%d.bin' % n), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(pf, payload)
+        finally:
+            os.close(pf)
+        tmp = cp.with_suffix('.tmp')
+        tmp.write_text(str(n + 1))
+        os.rename(tmp, cp)
+    finally:
+        os.close(fd)
+    return n
 
 
 class PlanWriter:
@@ -719,16 +1212,8 @@ class PlanWriter:
         self.written = self.done = self.aborts = 0
         self.closed = False
         self.on_limit = None
+        self.lease = self.generation = None
         threading.Thread(target=self._reap, daemon=True).start()
-
-    def _ctx(self):
-        try:
-            return int((self.dir / ('context-%s.n' % self.s['id'])).read_text())
-        except (OSError, ValueError):
-            c = self.s.get('context') or F().context_id(self.fr)
-            if not c:
-                raise OSError('no CA context id yet')
-            return int(c)
 
     def write(self, steps):
         with self._budget_lock:
@@ -741,31 +1226,13 @@ class PlanWriter:
             pending[n] = time.monotonic()
             return n
 
+    def _ctx(self):
+        return live_plan_context(self.dir, self.s)
+
     def _write(self, steps):
-        import fcntl
-        payload = struct.pack('<IIII', F().PLAN_MAGIC, 2, self._ctx(), len(steps)) + b''.join(steps)
-        cp = self.dir / ('plan-%s.n' % self.s['id'])
-        fd = os.open(self.dir / 'input.lock', os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            try:
-                n = int(cp.read_text())
-            except (OSError, ValueError):
-                n = 1
-            while (self.fr / ('frostline-input-plan-%d.bin' % n)).exists():
-                n += 1
-            if not 1 <= n <= 2147483646:
-                raise OSError('plan sequence exhausted; start a new session')
-            pf = os.open(self.fr / ('frostline-input-plan-%d.bin' % n), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            try:
-                os.write(pf, payload)
-            finally:
-                os.close(pf)
-            tmp = cp.with_suffix('.tmp')
-            tmp.write_text(str(n + 1))
-            os.rename(tmp, cp)
-        finally:
-            os.close(fd)
+        guard = self.lease.input(self.generation, steps) if self.lease else contextlib.nullcontext()
+        with guard:
+            n = write_live_plan(self.dir, self.s, steps, self._ctx())
         with self.lock:
             self.pending.append((n, time.monotonic()))
             self.written += 1
@@ -869,7 +1336,7 @@ class LiveFinger:
                 if self.latest is not None and self.down_at is not None:
                     try:
                         self._flush()
-                    except OSError as e:
+                    except (OSError, ControlRefused) as e:
                         log('live move failed', type(e).__name__)
                     sent = time.monotonic()
 
@@ -897,7 +1364,7 @@ class LiveFinger:
                 try:
                     f = F()
                     self.w.write([f.step(f.STEP_UP, self.last[0], self.last[1], 0)])
-                except OSError:
+                except (OSError, ControlRefused):
                     pass
             self.down_at, self.alive = None, False
             self.cv.notify()
@@ -1088,6 +1555,20 @@ class InputBudget:
                 self.begin = None
 
 
+def valid_input_message(tag, msg):
+    if tag == 0x03:
+        return msg.get('type') in ('begin', 'move', 'end') and 'x' in msg and 'y' in msg
+    if tag == 0x04:
+        return isinstance(msg.get('button'), str) and msg['button'] in BUTTONS
+    if tag == 0x06:
+        return msg.get('type') in ('down', 'up') and type(msg.get('usage')) is int and 0 < msg['usage'] < 0xe8
+    if tag == 0x07:
+        return isinstance(msg.get('orientation'), str) and msg['orientation'] in ORIENTATIONS
+    if tag == 0x10:
+        return isinstance(msg.get('text'), str) and 0 < len(msg['text']) <= 2000
+    return tag == 0x11 and isinstance(msg.get('down'), bool)
+
+
 class InputQueue(queue.Queue):
     """A per-device backlog; stale actions are never replayed after a stalled injector."""
     def _purge(self):
@@ -1270,9 +1751,11 @@ class AvccEncoder:
     def __init__(self, view, dev, session, fps, crf):
         self.view, self.dev, self.session, self.fps, self.crf = view, dev, session, fps, crf
         self.id = uuid.uuid4().hex[:6]
-        self.src = FrameSource(session['frames'])
+        self.src = FrameSource(session['frames'], watch_clock(session))
         self.subs, self.lock = [], threading.Lock()
         self.config, self.gop, self.raw_last, self.want_idr = None, [], None, False
+        self.raw_meta = None
+        self.watch = False
         self.done = threading.Event()
         self.stats = {'id': self.id, 'device': dev, 'fps_cap': fps, 'crf': crf, 'frames': 0, 'repeats': 0, 'packets': 0,
                       'keyframes': 0, 'encode_ms': 0.0, 'viewers_max': 0, 'joins': 0, 'mid_joins': 0, 'idr_requests': 0, 'drops': 0,
@@ -1285,9 +1768,9 @@ class AvccEncoder:
             if self.config is not None:
                 raw = self.raw_last
                 if raw is not None and self.view.enc:   # paints at once, before any decode
-                    sub.q.put_nowait((4, self.view.enc(raw[0], raw[1], raw[2], self.view.quality)))
+                    sub.q.put_nowait((4, self.view.enc(raw[0], raw[1], raw[2], self.view.quality), self.raw_meta))
                 if len(self.gop) <= AVCC_JOIN_GOP:   # a short cache: the avcC, the keyframe and the deltas since
-                    sub.q.put_nowait((1, self.config))
+                    sub.q.put_nowait((1, self.config, None))
                     for item in self.gop:
                         sub.q.put_nowait(item)
                 else:   # a long one would arrive as a burst a browser decoder resets on: ask the encoder for a new IDR
@@ -1304,17 +1787,17 @@ class AvccEncoder:
             if sub in self.subs:
                 self.subs.remove(sub)
 
-    def _out(self, tag, payload):
+    def _out(self, tag, payload, meta=None):
         with self.lock:
             if tag == 1:
                 self.config, self.gop = payload, []
             elif tag == 2:
-                self.gop = [(2, payload)]
+                self.gop = [(2, payload, meta)]
             elif tag == 3 and self.gop:
-                self.gop.append((3, payload))
+                self.gop.append((3, payload, meta))
             for sub in list(self.subs):
                 try:
-                    sub.q.put_nowait((tag, payload))
+                    sub.q.put_nowait((tag, payload, meta))
                 except queue.Full:   # too far behind: drop it rather than stall everyone
                     self.subs.remove(sub)
                     sub.dropped = True
@@ -1327,7 +1810,7 @@ class AvccEncoder:
 
     def run(self):
         st, view = self.stats, self.view
-        procs, sent_at, replaced = [], [], set()
+        procs, sent_at, replaced = [], deque(), set()
 
         def start(w, h):
             p = subprocess.Popen(x264_argv(view.ff, w, h, self.crf, gop=AVCC_GOP), stdin=subprocess.PIPE,
@@ -1342,12 +1825,12 @@ class AvccEncoder:
                     if kind == 'config':
                         self._out(1, payload)
                         continue
-                    t = sent_at.pop(0) if sent_at else None
+                    t, meta = sent_at.popleft() if sent_at else (None, None)
                     if t is not None:
                         st['encode_ms'] += (time.monotonic() - t) * 1000
                     st['packets'] += 1
                     st['keyframes'] += kind == 'key'
-                    self._out(2 if kind == 'key' else 3, payload)
+                    self._out(2 if kind == 'key' else 3, payload, meta)
             except (OSError, ValueError):
                 pass
             if p not in replaced:   # a replaced encoder (rotation, IDR request) ends quietly
@@ -1377,11 +1860,13 @@ class AvccEncoder:
                     wait = interval - (time.monotonic() - last_push)
                     if wait > 0:
                         time.sleep(wait)
-                        more = self.src.next(last, time.monotonic())
+                        more = self.src.next(last, time.monotonic() + 0.001)
                         if more:
                             last, raw, w, h = more
                     raw, w, h = upright(raw, w, h, orientation_at(self.session['frames']))
-                    self.raw_last = (raw, w, h)
+                    with self.lock:
+                        self.raw_last = (raw, w, h)
+                        self.raw_meta = (last, self.src.presented_at)
                     st['frames'] += 1
                 if dims != (w, h) or idr:   # first frame, a rotation, or a joiner's IDR request: a new encoder (avcC + keyframe)
                     if proc:
@@ -1390,11 +1875,11 @@ class AvccEncoder:
                         proc.wait(5)
                         pumper.join(2)   # its last packets go out before the new avcC
                     if dims is None and view.enc:
-                        self._out(4, view.enc(raw, w, h, view.quality))   # seed, painted before the first decode
+                        self._out(4, view.enc(raw, w, h, view.quality), self.raw_meta)   # seed, painted before the first decode
                     proc, dims = start(w, h), (w, h)
                     pumper = threading.Thread(target=pump, args=(proc,), daemon=True)
                     pumper.start()
-                sent_at.append(time.monotonic())
+                sent_at.append((time.monotonic(), self.raw_meta))
                 proc.stdin.write(raw)
                 last_push = time.monotonic()
         except OSError:   # the encoder went away
@@ -1412,6 +1897,13 @@ class AvccEncoder:
                         pass
                 self.subs = []
             self.src.close()
+            if self.watch and self.raw_last and view.enc:
+                raw, w, h = self.raw_last
+                try:
+                    view.remember_watch_frame(self.dev, self.session['id'], watch_frame_meta(*self.raw_meta),
+                                              view.enc(raw, w, h, view.quality))
+                except (OSError, ValueError):
+                    pass
             for p in procs:   # this encoder's own ffmpeg, by its Popen handle (exact PID)
                 try:
                     p.stdin.close()
@@ -1434,7 +1926,12 @@ class View:
         self.token = token if isinstance(token, Credential) else Credential(token=token)   # L4-0233: a hash and a process key
         self.fps, self.quality, self.max_viewers, self.cli = fps, quality, max_viewers, cli_fn
         self.ops, self.lock = {}, threading.Lock()
+        self.watch_last = {}
+        self.watch_active = {}
+        self.watch_orphans = {}
+        self.hostname = socket.gethostname()
         self.viewers = {}   # device -> count
+        self.inputs = {}    # device -> count
         self.gen = {}       # device -> generation (close drops viewers)
         self.stats = {}     # stream id -> {device, frames, bytes, started}
         self.workers = {}   # device -> input queue
@@ -1475,18 +1972,47 @@ class View:
     def dev_state(self, dev):
         return self.state if dev == 'solo' else self.state / 'devices' / dev
 
+    def control(self, dev, session=None):
+        s = session if session is not None else self.live(dev)
+        return ControlLease(self.dev_state(dev), s, dev) if s and s.get('id') else None
+
+    def control_cli(self, dev, args, generation, timeout=120, private_clip=False):
+        if generation and self.cli is cli:
+            # The viewer has already checked membership; the CLI repeats it.
+            import frostline_users as USERS
+            who = USERS.caller()
+            if who and USERS.multi_user() and USERS.is_admin(who):
+                args = [*args, '--force']
+            return self.cli(pre(dev) + args, timeout=timeout, generation=generation, private_clip=private_clip)
+        return self.cli(pre(dev) + args, timeout=timeout)
+
     def live(self, dev):
         s = self.session(dev)
         return s if s and s.get('state') not in ('ended', 'failed') and s.get('frames') else None
 
-    def devices(self):
+    def devices(self, watch=False):
         """lab 4 L4-0213: the live sessions, then the free slots d1..dN (--slots, default 2) as stopped devices to open. Ended
         and failed records are not listed (a host that ran many sessions listed every old one), and every device has its own
         name, since a client such as T3 Code shows the name as the title."""
-        code, r = self.cli(['devices'])
+        code, r = self.cli(['devices', '--all'] if watch else ['devices'])
         rows = []
         for d in (r.get('devices') or []) if code == 0 else []:
             did = d.get('device') or 'solo'
+            if watch:
+                if d.get('internal') or not VALID_DEV.fullmatch(did):
+                    continue
+                status, _ = self.watch_session(did)
+                if status['state'] != 'none':
+                    status['app'] = status.get('app') or d.get('app')
+                    row = self._row(did, status['state'] not in ('ended', 'failed'), d.get('app'), status['state'])
+                    row.update(status)
+                    prior = self.archived_session(did)
+                    if prior and prior['id'] != status['session']:
+                        history, _ = self.watch_session(did, prior['id'])
+                        if history.get('endedAt'):
+                            row['lastEnded'] = history
+                    rows.append(row)
+                continue
             if d.get('internal') or d.get('state') in ('ended', 'failed', 'orphaned', None):
                 continue
             rows.append(self._row(did, True, d.get('app'), d.get('state')))
@@ -1494,6 +2020,101 @@ class View:
             if not any(x['id'] == name for x in rows):
                 rows.append(self._row(name, False, None, 'free'))
         return rows
+
+    def archived_session(self, dev):
+        from frostline_users import read_owner
+        folder = self.dev_state(dev)
+        try:
+            ref = json.loads((folder / 'viewer-ended.json').read_text())
+            if ref.get('owner') != (read_owner(folder) if dev != 'solo' else None):
+                return None
+            run = json.loads((Path(ref['run']) / 'session.json').read_text())
+            if run.get('id') == ref.get('session') and run.get('state') in ('ended', 'failed'):
+                return run
+        except (OSError, KeyError, ValueError):
+            pass
+        return None
+
+    def watch_session(self, dev, selected=None):
+        now = time.time()
+        s = self.session(dev) if dev != 'bgcache' else None
+        if selected and (s or {}).get('id') != selected and dev != 'bgcache':
+            s = self.archived_session(dev)
+        if not s or not s.get('id') or (selected and s['id'] != selected):
+            return {'state': 'none'}, None
+        sid, state = s['id'], s.get('state')
+        from frostline_runs import server_death
+        death = server_death(s.get('app_run'))
+        ended = s.get('ended')
+        reason = s.get('reason') or ''
+        bound = s.get('bound_end')
+        if death:
+            state, reason = 'failed', 'server-died'
+            ended = ended or death.get('wall') or self.watch_end_time(dev, s)
+        elif state in ('ended', 'failed'):
+            if s.get('app_exited_before_ui') or 'app exited' in reason:
+                reason = 'app-exited'
+            if reason == 'app bound reached' and bound and (ended or now) < bound - 2:
+                reason = 'simulator-stopped'
+            if reason.startswith('app bound') or reason == 'bound':
+                reason = 'bound'
+            elif reason not in ('down', 'app-exited', 'server-died'):
+                reason = 'simulator-stopped'
+            ended = ended or self.watch_end_time(dev, s)
+        elif ((s.get('supervisor_pid') and not F().supervisor_alive(s))
+              or (not s.get('supervisor_pid') and now - (s.get('t_up') or now) > 600)):
+            state, reason, ended = 'failed', 'simulator-stopped', self.watch_end_time(dev, s)
+        if not ended:
+            with self.lock:
+                self.watch_active[dev] = sid
+        if ended and now - ended >= WATCH_RETENTION_S:
+            with self.lock:
+                if self.watch_last.get(dev, (None,))[0] == sid:
+                    self.watch_last.pop(dev, None)
+                if self.watch_active.get(dev) == sid:
+                    self.watch_active.pop(dev, None)
+            return {'state': 'none'}, None
+        if state not in ('ended', 'failed', 'ready', 'stopping'):
+            state = 'starting'
+        return {'session': sid, 'app': (s.get('app') or {}).get('app_name'),
+                'state': state, 'reason': reason if ended else ('down' if state == 'stopping' else None),
+                'endedAt': ended, 'startedAt': s.get('t_up'), 'boundEnd': bound,
+                'remaining_s': max(0, round(bound - now, 1)) if bound and not ended else None,
+                'lastFrame': ('/v1/devices/%s/last-frame.jpg?session=%s' % (dev, sid)) if ended and self.has_watch_frame(dev, s) else None}, s
+
+    def watch_end_time(self, dev, s):
+        # If the runner could not record an end time, prefer when this viewer first noticed the loss.
+        with self.lock:
+            record = self.watch_orphans.get(dev)
+            if not record or record[0] != s['id']:
+                path = self.dev_state(dev) / 'session.json'
+                try:
+                    seen = path.stat().st_mtime
+                except OSError:
+                    seen = time.time()
+                if self.watch_active.get(dev) == s['id']:
+                    seen = time.time()
+                record = self.watch_orphans[dev] = (s['id'], seen)
+            return record[1]
+
+    def remember_watch_frame(self, dev, sid, meta, jpeg):
+        with self.lock:
+            prev = self.watch_last.get(dev)
+            if prev and prev[0] != sid and (self.session(dev) or {}).get('id') != sid:
+                return
+            if not prev or prev[0] != sid or (prev[1].get('presentedAt') or 0) <= (meta.get('presentedAt') or 0):
+                self.watch_last[dev] = sid, meta, jpeg
+
+    def has_watch_frame(self, dev, s):
+        cached = self.watch_last.get(dev)
+        return bool((cached and cached[0] == s['id']) or (s.get('run') and (Path(s['run']) / WATCH_SNAPSHOT).is_file())
+                    or (s.get('frames') and (Path(s['frames']) / 'display.rgba').is_file()))
+
+    def watch_frame(self, dev, s):
+        cached = self.watch_last.get(dev)
+        frames = [read_watch_frame(s.get('run')), frame_jpeg(s.get('frames'), self.enc, self.quality, watch_clock(s)),
+                  cached[1:] if cached and cached[0] == s['id'] else None]
+        return max((frame for frame in frames if frame), key=lambda frame: frame[0].get('presentedAt') or 0, default=None)
 
     @staticmethod
     def _row(did, booted, app, state):
@@ -1506,7 +2127,7 @@ class View:
                 'stream': {'avcc': self.avcc, 'mjpeg': bool(self.enc), 'webrtc': False},
                 'input': {'touch': True, 'keys': 'hid', 'text': True, 'buttons': list(BUTTONS), 'rotate': self.rotate,
                           'touchMode': 'live'},
-                'agent': {'kind': 'cli'}}
+                'agent': {'kind': 'cli'}, 'control': True, 'events': True, 'frameMeta': True}
 
     # ops
     def open(self, dev, body):
@@ -1566,7 +2187,9 @@ class View:
 
     def _input_worker(self, dev, q):
         while True:
-            argv, plan, reply = q.get()
+            item = q.get()
+            argv, plan, reply = item[:3]
+            generation = item[3] if len(item) == 4 else None
             path = None
             t0 = time.monotonic()
             try:
@@ -1576,14 +2199,17 @@ class View:
                     path = d / ('mt-%s.json' % uuid.uuid4().hex[:8])
                     path.write_text(json.dumps(plan))
                     argv = argv + [str(path)]
-                code, r = self.cli(pre(dev) + argv, timeout=120)
+                code, r = self.control_cli(dev, argv, generation)
             except Exception as e:   # never kill the worker
                 code, r = 1, {'error': repr(e)[:200]}
             finally:
                 if path:
                     path.unlink(missing_ok=True)
             if reply:
-                reply({'ok': code == 0, 'cmd': argv[0], 'ms': round((time.monotonic() - t0) * 1000), 'error': r.get('error')})
+                result = {'ok': code == 0, 'cmd': argv[0], 'ms': round((time.monotonic() - t0) * 1000), 'error': r.get('error')}
+                if argv[0] == 'back' and r.get('message'):
+                    result['message'] = r['message']
+                reply(result)
 
 
 def make_handler(view):
@@ -1650,7 +2276,9 @@ def make_handler(view):
                         view.visitors.hold(rec['id'], rec['sid'], +1)
                     return 'visitor'
             if not how:
-                self._err(401, 'unauthorized', 'Authorization: Bearer TOKEN (frostline view --new-token on a terminal), or POST /v1/login')
+                watch = 'watch=1' in self.path or urlsplit(self.path).path.endswith(('/events', '/last-frame.jpg'))
+                code = 410 if watch and 'flvisit=' in (self.headers.get('Cookie') or '') else 401
+                self._err(code, 'expired' if code == 410 else 'unauthorized', 'Authorization: Bearer TOKEN (frostline view --new-token on a terminal), or POST /v1/login')
                 return None
             if state_changing and how == 'cookie' and not same_origin(self.headers):
                 self._err(403, 'cross-origin')
@@ -1673,12 +2301,13 @@ def make_handler(view):
 
         def do_GET(self):
             parts, q = self._route()
-            if not parts or parts == ['visit']:
+            if not parts or parts in (['visit'], ['classic']):
                 if not host_ok(self.headers.get('Host'), view.port, view.loopback, view.public):
                     return self._err(421, 'bad-host')
                 # lab 4 t89: the owner page is never framed (clickjacking); /visit only by the demo page (--public-page)
                 anc = view.page_origin if parts == ['visit'] and view.page_origin else "'none'"
-                return self._send(200, PAGE, 'text/html; charset=utf-8',
+                return self._send(200, PAGE if parts == ['classic'] else (HERE / 'frostline_watch.html').read_bytes(),
+                                  'text/html; charset=utf-8',
                                   [('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; style-src 'unsafe-inline'; "
                                     "script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors %s" % anc),
                                    ('Referrer-Policy', 'no-referrer')])
@@ -1688,11 +2317,15 @@ def make_handler(view):
             if not self._gate(state_changing=ws):
                 return
             if parts[1:] == ['host']:
-                return self._send(200, view.host_info())
+                host = view.host_info()
+                if q.get('watch') == '1':
+                    host.update(hostname=view.hostname, serverNow=time.time(), visitor=bool(self.visitor))
+                return self._send(200, host)
             if parts[1:] == ['devices']:
-                devs = view.devices()
+                devs = view.devices(watch=q.get('watch') == '1')
                 if self.visitor:   # lab 4 t89: a visitor sees only its own device
-                    devs = [d for d in devs if d.get('id') == self.visitor['device']]
+                    devs = [{k: v for k, v in d.items() if k != 'lastEnded'}
+                            for d in devs if d.get('id') == self.visitor['device']]
                 return self._send(200, {'devices': devs})
             if self.visitor and not (len(parts) == 4 and parts[1] == 'devices' and parts[2] == self.visitor['device']
                                      and parts[3] in VISITOR_LEAVES):
@@ -1707,6 +2340,25 @@ def make_handler(view):
                 dev, leaf = parts[2], parts[3]
                 if not VALID_DEV.fullmatch(dev):
                     return self._err(400, 'bad-device')
+                if (self.visitor and leaf in ('events', 'last-frame.jpg') and q.get('session')
+                        and q['session'] != (view.session(dev) or {}).get('id')):
+                    return self._err(403, 'visitor-scope', 'an invited visitor only sees the current session')
+                if leaf == 'events':
+                    return self._events(dev, q.get('session'), q.get('viewer'))
+                if leaf == 'control':
+                    lease = view.control(dev)
+                    if not lease:
+                        return self._err(404, 'no-session')
+                    tab = q.get('viewer')
+                    allowed = not input_refused(view.state, dev)
+                    return self._send(200, lease.status(tab if allowed else None, allowed))
+                if leaf == 'last-frame.jpg':
+                    status, s = view.watch_session(dev, q.get('session'))
+                    frame = view.watch_frame(dev, s) if status.get('lastFrame') else None
+                    if not frame:
+                        return self._err(404, 'no-frame')
+                    return self._send(200, frame[1], 'image/jpeg',
+                                      [('X-Frostline-Frame', json.dumps(frame[0], separators=(',', ':')))])
                 if leaf == 'screenshot.png':
                     code, png, err = view.cli(pre(dev) + ['screenshot', '-'], binary=True, timeout=60)
                     if code == 0 and png.startswith(b'\x89PNG'):
@@ -1765,8 +2417,12 @@ def make_handler(view):
                 body = self._body()
             except ValueError as e:
                 return self._err(400, 'bad-body', str(e))
+            if not isinstance(body, dict):
+                return self._err(400, 'bad-body', 'Expected a JSON object.')
             if len(parts) == 4 and parts[:2] == ['v1', 'devices'] and VALID_DEV.fullmatch(parts[2]):
                 dev, leaf = parts[2], parts[3]
+                if leaf in ('control', 'appearance', 'relaunch', 'record'):
+                    return self._viewer_action(dev, leaf, body)
                 if leaf == 'open':
                     try:
                         return self._send(202, {'opId': view.open(dev, body)})
@@ -1778,6 +2434,124 @@ def make_handler(view):
                     ok, r = view.close(dev, bool(body.get('shutdown')))
                     return self._send(200 if ok else 500, r)
             return self._err(404, 'not-found')
+
+        def _viewer_action(self, dev, leaf, body):
+            if input_refused(view.state, dev):
+                return self._err(403, 'permission', 'Only the device owner or a box admin can drive.')
+            tab, action = body.get('viewer'), body.get('action')
+            if not isinstance(tab, str) or not CONTROL_VIEWER.fullmatch(tab):
+                return self._err(400, 'bad-viewer')
+            lease = view.control(dev)
+            if not lease or lease.session['id'] != body.get('session'):
+                return self._err(409, 'no-session', 'The device session ended or changed.')
+            try:
+                if leaf == 'control':
+                    if action not in ('take', 'give', 'renew'):
+                        return self._err(400, 'usage', 'Choose take, give or renew.')
+                    return self._send(200, dict(lease.change(action, tab, control_name(tab),
+                                                          replace=authorized(self.headers, view.token) == 'bearer'), ok=True))
+                generation = lease.viewer_generation(tab)
+                if leaf == 'appearance':
+                    if action not in ('light', 'dark'):
+                        return self._err(400, 'usage', 'Choose light or dark.')
+                    args = ['appearance', action]
+                elif leaf == 'relaunch':
+                    args = ['relaunch']
+                else:
+                    return self._record_clip(dev, lease, generation)
+                code, result = view.control_cli(dev, args, generation)
+                return self._send(200 if code == 0 else 409, result)
+            except ControlRefused as error:
+                return self._send(409, error.result)
+
+        def _record_clip(self, dev, lease, generation):
+            with tempfile.TemporaryDirectory(prefix='frostline-view-clip-') as folder:
+                with lease.input(generation):
+                    pass
+                code, result = view.control_cli(dev, ['record', folder, '--seconds', 'wall:5s', '--video',
+                                                      '--min-frames', '1', '--max-mb', '32'], generation, private_clip=True)
+                video = Path(folder) / 'video.mkv'
+                if code or not video.is_file() or video.stat().st_size > 32 * 1024 * 1024:
+                    return self._err(409, 'record-failed', result.get('message') or 'The recorder did not produce a clip.')
+                return self._send(200, video.read_bytes(), 'video/x-matroska')
+
+        def _watch_authorized(self):
+            if self.visitor:
+                return view.visitors.session(self.headers) is not None
+            return bool(authorized(self.headers, view.token))
+
+        def _events(self, dev, selected=None, tab=None):
+            if self.command == 'HEAD':
+                return self._send(200, ctype='text/event-stream')
+            self.close_connection = True
+            self.connection.settimeout(4)
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Cache-Control', 'no-store, no-transform')
+            self.send_header('X-Accel-Buffering', 'no')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            tail, app = ActionTail(), WatchApp()
+            previous, sent_app, seq, sid = None, None, None, None
+            last_control, presence, presence_at = None, None, 0
+            connection = uuid.uuid4().hex
+            tab = tab if tab and CONTROL_VIEWER.fullmatch(tab) else None
+            allowed = not self.visitor and not input_refused(view.state, dev)
+            try:
+                self.wfile.write(b'retry: 1000\n\n')
+                while not self._peer_gone() and self._watch_authorized():
+                    now = time.time()
+                    if self.visitor and selected and selected != (view.session(dev) or {}).get('id'):
+                        break
+                    status, s = view.watch_session(dev, selected)
+                    if status.get('session') != sid:
+                        sid, tail, app = status.get('session'), ActionTail(), WatchApp()
+                        sent_app, seq = None, None
+                    process = None
+                    if s:
+                        active = status['state'] in ('ready', 'starting')
+                        process = app.read(s, now) if active else None
+                        status['boot'] = watch_boot(s, process or {}, bool(s.get('frames')
+                                                    and (Path(s['frames']) / 'display.rgba').exists()))
+                        if self.visitor and process and process.get('pid'):
+                            status['appState'] = {k: process[k] for k in ('alive', 'restarted', 't')}
+                    changed = status != previous
+                    if changed:
+                        self._event('session', status)
+                        previous = status
+                    if process and process.get('pid') and process != sent_app:
+                        if not self.visitor:
+                            self._event('app', process)
+                        sent_app = process
+                    if s and status['state'] in ('ready', 'starting') and not self.visitor:
+                        lease = view.control(dev, s)
+                        if lease and tab and allowed and (now >= presence_at or not presence or presence.session['id'] != s['id']):
+                            lease.presence(tab, control_name(tab), connection)
+                            presence, presence_at = lease, now + 5
+                        control = lease.status(tab if allowed else None, allowed) if lease else None
+                        if control:
+                            key = {k: v for k, v in control.items() if k != 'serverNow'}
+                            if key != last_control:
+                                self._event('control', control)
+                                last_control = key
+                    action = tail.read(s.get('run')) if s and not input_refused(view.state, dev) else None
+                    if action and action['seq'] != seq:
+                        self._event('action', action)
+                        seq = action['seq']
+                    elif not changed:
+                        self.wfile.write(b': ping\n\n')
+                    self.wfile.flush()
+                    time.sleep(WATCH_INTERVAL_S)
+            except OSError:
+                pass
+
+            finally:
+                if presence:
+                    presence.presence(tab, None, connection, connected=False)
+
+        def _event(self, kind, payload):
+            self.wfile.write(('event: %s\ndata: %s\n\n' % (
+                kind, json.dumps(payload, ensure_ascii=True, separators=(',', ':')))).encode())
 
         # ---------------------------------------------------------------- stream bookkeeping
         def _stream_open(self, dev, kind, fps):
@@ -1805,7 +2579,7 @@ def make_handler(view):
             if not view.avcc:
                 return self._err(501, 'no-encoder', 'stream.avcc needs ffmpeg with libx264 (FROSTLINE_FFMPEG); use stream.mjpeg')
             s = view.live(dev)
-            if not s:
+            if not s or (q.get('session') and q['session'] != s.get('id')):
                 return self._err(404, 'no-session', 'open the device first')
             try:
                 fps = min(60.0, max(1.0, float(q.get('fps') or AVCC_FPS)))
@@ -1830,7 +2604,16 @@ def make_handler(view):
                 self.end_headers()
                 self.close_connection = True
                 log('stream', dev, st['id'], 'avcc fps<=%g crf %d, encoder %s (%d viewers)' % (fps, crf, enc.id, len(enc.subs)))
+                watch = q.get('meta') == '1'
+                next_auth = 0
+                if watch:
+                    enc.watch = True
+                    self.connection.settimeout(4)
                 while True:
+                    if watch and time.monotonic() >= next_auth:
+                        if not self._watch_authorized():
+                            break
+                        next_auth = time.monotonic() + 1
                     try:
                         item = sub.q.get(timeout=0.25)
                     except queue.Empty:
@@ -1839,7 +2622,9 @@ def make_handler(view):
                         continue
                     if item is None:   # the encoder ended, or this viewer fell too far behind (it reconnects: GOP cache)
                         break
-                    tag, payload = item
+                    tag, payload, meta = item
+                    if meta and watch:
+                        self.wfile.write(envelope(FRAME_META, json.dumps(watch_frame_meta(*meta)).encode()))
                     self.wfile.write(envelope(tag, payload))
                     self.wfile.flush()
                     st['bytes'] += len(payload) + 5
@@ -1864,7 +2649,7 @@ def make_handler(view):
             if not view.enc:
                 return self._err(501, 'no-encoder', 'MJPEG needs Pillow (python3-pil)')
             s = view.live(dev)
-            if not s:
+            if not s or (q.get('session') and q['session'] != s.get('id')):
                 return self._err(404, 'no-session', 'open the device first')
             try:
                 fps = min(60.0, max(1.0, float(q.get('fps') or view.fps)))
@@ -1872,7 +2657,7 @@ def make_handler(view):
             except ValueError:
                 return self._err(400, 'usage', 'fps and q are numbers')
             try:
-                src = FrameSource(s['frames'])
+                src = FrameSource(s['frames'], watch_clock(s))
             except (OSError, ValueError) as e:
                 return self._err(409, 'no-frames', 'the session has no readable frames yet (%s)' % type(e).__name__)
             st = self._stream_open(dev, 'mjpeg', fps)
@@ -1880,9 +2665,17 @@ def make_handler(view):
                 src.close()
                 return self._err(429, 'too-many-viewers')
             gen, sid = view.gen.get(dev, 0), st['id']
+            meta_enabled = q.get('meta') == '1'
+
+            def part(jpeg, frame):
+                if not meta_enabled:
+                    return self._part(jpeg)
+                self.wfile.write(envelope(FRAME_META, json.dumps(watch_frame_meta(*frame)).encode()) + envelope(4, jpeg))
+
             try:
                 self.send_response(200)
-                self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
+                self.send_header('Content-Type', 'application/octet-stream' if meta_enabled
+                                 else 'multipart/x-mixed-replace; boundary=frame')
                 self.send_header('Cache-Control', 'no-store')
                 self.send_header('Connection', 'close')
                 self.end_headers()
@@ -1890,20 +2683,25 @@ def make_handler(view):
                 log('stream', dev, sid, 'fps<=%g' % fps)
                 last, jpg, last_sent, repeated = None, None, 0.0, True
                 interval = 1.0 / fps
+                frame = None
+                if meta_enabled:
+                    self.connection.settimeout(4)
                 while view.gen.get(dev, 0) == gen:
+                    if meta_enabled and (self._peer_gone() or not self._watch_authorized()):
+                        break
                     wait_until = time.monotonic() + (0.12 if not repeated else 1.0)
                     got = src.next(last, wait_until)
                     now = time.monotonic()
                     if got is None:
                         if jpg is None:
-                            if not view.live(dev):
+                            if (view.live(dev) or {}).get('id') != s['id']:
                                 break
                             continue
-                        if not view.live(dev):
+                        if (view.live(dev) or {}).get('id') != s['id']:
                             break
                         # a browser paints a part when the next one starts: resend the newest frame once after 120 ms of quiet,
                         # then once a second (keepalive)
-                        self._part(jpg)
+                        part(jpg, frame)
                         st['repeats'] += 1
                         st['bytes'] += len(jpg)
                         repeated = True
@@ -1913,14 +2711,17 @@ def make_handler(view):
                     if wait > 0:
                         time.sleep(wait)
                         # the newest presented frame after the cap's wait, not the one that woke us
-                        more = src.next(last, time.monotonic())
+                        more = src.next(last, time.monotonic() + 0.001)
                         if more:
                             last, raw, w, h = more
                     t0 = time.monotonic()
                     data, uw, uh = upright(raw, w, h, orientation_at(s['frames']))
                     jpg = view.enc(data, uw, uh, quality)
                     st['encode_ms'] += (time.monotonic() - t0) * 1000
-                    self._part(jpg)
+                    frame = (last, src.presented_at)
+                    if meta_enabled:
+                        view.remember_watch_frame(dev, s['id'], watch_frame_meta(*frame), jpg)
+                    part(jpg, frame)
                     last_sent = time.monotonic()
                     repeated = False
                     st['frames'] += 1
@@ -1938,9 +2739,9 @@ def make_handler(view):
         # ---------------------------------------------------------------- input WebSocket
         def _input(self, dev, q):
             with view.lock:
-                count = view.viewers.get(dev, 0)
+                count = view.inputs.get(dev, 0)
                 if count < view.max_viewers:
-                    view.viewers[dev] = count + 1
+                    view.inputs[dev] = count + 1
             if count >= view.max_viewers:
                 return self._err(429, 'too-many-inputs')
             try:
@@ -1952,7 +2753,7 @@ def make_handler(view):
                 if getattr(self, '_ws_sender', None):
                     self._ws_sender.stop()
                 with view.lock:
-                    view.viewers[dev] = max(0, view.viewers.get(dev, 1) - 1)
+                    view.inputs[dev] = max(0, view.inputs.get(dev, 1) - 1)
 
         def _input_open(self, dev, q):
             s = view.live(dev)
@@ -1979,6 +2780,12 @@ def make_handler(view):
                 return
             o, size = screen_config(s, send)
             send(tagged(0x83))
+            requested_tab = q.get('viewer')
+            if requested_tab and not CONTROL_VIEWER.fullmatch(requested_tab):
+                send(struct.pack('>H', 1008) + b'invalid viewer id', 8)
+                return
+            lease = view.control(dev, s)
+            tab = requested_tab or uuid.uuid4().hex
             ack = q.get('ack') == '1'
             reply = (lambda r: send(tagged(0x90, r))) if ack else None
             iq = view.input_queue(dev)
@@ -2008,10 +2815,15 @@ def make_handler(view):
                     fn(*args)
                     if reply and what != 'move':
                         reply({'ok': True, 'cmd': what, 'ms': round((time.monotonic() - t0) * 1000, 1), 'live': True})
+                except ControlRefused as e:
+                    send(tagged(0x90, e.result))
                 except (OSError, ValueError, KeyError, TypeError) as e:
                     if reply:
                         reply({'ok': False, 'cmd': what, 'error': type(e).__name__, 'live': True})
-            ctx = {'size': size, 'finger': finger, 'session': s}
+            ctx = {'size': size, 'finger': finger, 'session': s, 'lease': lease, 'tab': tab,
+                   'legacy': not requested_tab, 'generation': None}
+            if writer:
+                writer.lease = lease
             try:
                 self._input_loop(dev, gen, send, reply, iq, ctx, mode, writer, live_call, touch)
             finally:
@@ -2026,7 +2838,7 @@ def make_handler(view):
             """L4-0216: 0x07 -> `frostline rotate` (waits for the interface to turn), then the new 0x82 screen config, so
             the client maps touches to the turned screen"""
             t0 = time.monotonic()
-            code, r = view.cli(pre(dev) + ['rotate', name, '--wait', '3'], timeout=30)
+            code, r = view.control_cli(dev, ['rotate', name, '--wait', '3'], ctx['generation'], timeout=30)
             o, ctx['size'] = screen_config(ctx['session'], send)
             if ctx['finger'] is not None:   # a finger in the new orientation (the old one lifts if it was down)
                 old = ctx['finger']
@@ -2036,7 +2848,7 @@ def make_handler(view):
             log('input', dev, 'rotate', name, 'ok' if code == 0 else 'failed', r.get('interface'))
             if reply:
                 reply({'ok': code == 0, 'cmd': 'rotate', 'ms': round((time.monotonic() - t0) * 1000), 'interface': r.get('interface'),
-                       'error': r.get('error')})
+                       'error': r.get('error'), 'followed': r.get('followed')})
 
         def _input_loop(self, dev, gen, send, reply, iq, ctx, mode, writer, live_call, touch):
             budget = InputBudget()
@@ -2068,7 +2880,34 @@ def make_handler(view):
                     code = 1007 if str(e).startswith('touch coordinates') else 1008
                     send(struct.pack('>H', code) + str(e).encode(), 8)
                     break
-                if tag == 0x03:
+                if not valid_input_message(tag, msg):
+                    if tag == 0x04 and reply:
+                        reply({'ok': False, 'cmd': 'button', 'error': 'unsupported', 'button': str(msg.get('button'))[:20]})
+                    continue
+                lease = ctx['lease']
+                if lease:
+                    current = view.live(dev)
+                    if not current or current.get('id') != lease.session['id'] or current.get('frames') != lease.session['frames']:
+                        break
+                    try:
+                        previous = ctx['generation']
+                        first_action = tag not in (3, 6) or msg.get('type') in ('begin', 'down')
+                        implicit = control_name(ctx['tab']) if ctx['legacy'] and not previous and first_action else None
+                        ctx['generation'] = lease.viewer_generation(ctx['tab'], implicit)
+                        if writer:
+                            writer.generation = ctx['generation']
+                    except ControlRefused as e:
+                        send(tagged(0x90, e.result))
+                        if ctx['generation']:
+                            break
+                        continue
+                generation = ctx['generation']
+                if tag == 0x11 and writer:
+                    f = F()
+                    start = f.to_display(orientation_at(ctx['session']['frames']), size[0] / 2, size[1] * 0.5)
+                    end = f.to_display(orientation_at(ctx['session']['frames']), size[0] / 2, size[1] * (0.2 if msg['down'] else 0.8))
+                    live_call(lambda: writer.write(f.plan_swipe(*start, *end, 200)), what='scroll')
+                elif tag == 0x03:
                     kind = msg.get('type')
                     try:
                         pt = (time.monotonic(), float(msg['x']), float(msg['y']))
@@ -2088,7 +2927,7 @@ def make_handler(view):
                         touch = []
                         if argv:
                             try:
-                                iq.put_nowait((argv, plan, reply))
+                                iq.put_nowait((argv, plan, reply, generation))
                             except queue.Full:
                                 raise
                 elif tag == 0x06 and msg.get('type') in ('down', 'up'):
@@ -2100,7 +2939,7 @@ def make_handler(view):
                         continue
                     name = HID_NAMES.get(usage)
                     if name and msg['type'] == 'down':
-                        iq.put_nowait((['key', name], None, reply))
+                        iq.put_nowait((['key', name], None, reply, generation))
                 elif tag == 0x07 and msg.get('orientation') in ORIENTATIONS:
                     if not view.rotate:
                         if reply:
@@ -2115,7 +2954,7 @@ def make_handler(view):
                             reply({'ok': False, 'cmd': 'button', 'error': 'unsupported', 'button': msg['button'][:20]})
                         continue
                     try:
-                        iq.put_nowait((list(argv), None, reply))
+                        iq.put_nowait((list(argv), None, reply, generation))
                     except queue.Full:
                         pass
                 elif tag == 0x10 and isinstance(msg.get('text'), str) and 0 < len(msg['text']) <= 2000:
@@ -2125,7 +2964,7 @@ def make_handler(view):
                                                   for i in range(0, len(k), 100)], what='type')
                     else:
                         try:
-                            iq.put_nowait((['type', msg['text']], None, reply))
+                            iq.put_nowait((['type', msg['text']], None, reply, generation))
                         except queue.Full:
                             raise
     H.auth_token = view.token if view is not None else None

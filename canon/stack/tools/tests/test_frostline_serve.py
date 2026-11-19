@@ -227,7 +227,7 @@ class C1Mcp(unittest.TestCase):
 
 DRIVE_VERBS = ['up', 'down', 'relaunch', 'tap', 'double-tap', 'swipe', 'pinch', 'multitouch', 'hold', 'type', 'key', 'back',
                'restart-app', 'snapshot', 'rotate', 'screenshot', 'record', 'ui-tree', 'find', 'tap-label', 'wait-for', 'wait-stable',
-               'ocr', 'status', 'devices', 'logs', 'motion', 'strip', 'report', 'doctor', 'audio', 'apps', 'version',
+               'ocr', 'status', 'control', 'devices', 'logs', 'motion', 'strip', 'report', 'doctor', 'audio', 'apps', 'version',
                'ps', 'look', 'stats', 'wait', 'expect', 'run', 'appearance']
 INSTALL_VERBS = ['add', 'remove', 'push-file', 'data']
 

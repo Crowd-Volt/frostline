@@ -160,6 +160,11 @@ def device_session(fl, up_app):
             fl.set_device(td)
             s = fl.read_session()
     if (not s or s.get('state') != 'ready' or not fl.supervisor_alive(s)) and up_app:
+        # lab 3 v148: inside the namespace helper sudo is refused (no_new_privs), so a device cannot start here. The first
+        # call started it (nsguard, fc7769cd); if it is gone by the re-run, say so instead of failing on sudo's line.
+        if os.environ.get('FROSTLINE_NSGUARD') == '1':
+            raise ExecError(EXIT_EXEC, 'the device exec --up started is not ready any more (it ended between the start and '
+                            'the guarded re-run); run the same command again')
         t0 = time.time()
         # L4-0232 (team decision c): with no --device, exec --up starts its own tool device (a free slot, exec-host: it ends
         # when idle), not the solo session, which held the whole box and made every other up fail busy for its lifetime

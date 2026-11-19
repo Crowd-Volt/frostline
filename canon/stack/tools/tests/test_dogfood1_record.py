@@ -63,7 +63,7 @@ class Fetch(unittest.TestCase):
             self.assertEqual([b['type'] for b in blocks], ['image', 'resource', 'text'])   # DOGFOOD-2 #16: + the name to save it as
             self.assertEqual(base64.b64decode(blocks[1]['resource']['blob']), b'\x1aE\xdf\xa3mkv')
             big = M.record_fetch(json.dumps({'ok': True, 'out': str(rec), 'video': str(rec / 'video.mkv')}), cap=3)
-            self.assertIn('not returned', big[-1]['text'])
+            self.assertIn('could not be returned', big[-1]['text'])   # canon4.37.7.2: #846 reworded the line; its test still read the old words
 
     def test_start_reply_says_how_to_stop_with_the_tool(self):
         out = M.mcp_stop_hint(json.dumps({'ok': True, 'out': '/s/r', 'stop': 'frostline record --stop /s/r'}))

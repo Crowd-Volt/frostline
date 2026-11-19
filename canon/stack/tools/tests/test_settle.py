@@ -28,9 +28,9 @@ def tiles(**changed):
 
 
 class Watch(unittest.TestCase):
-    def run_watch(self, frames, quiet=0.25, base=None, loops=True, step=0.05):
+    def run_watch(self, frames, quiet=0.25, base=None, loops=True, step=0.05, early_regions=False):
         """frames: a function of app time -> tiles; returns (result, time)"""
-        w = F.ScreenWatch(base, quiet, loops)
+        w = F.ScreenWatch(base, quiet, loops, early_regions=early_regions)
         t = 0.0
         while t < 20:
             r = w.feed(t, frames(t))
@@ -76,6 +76,44 @@ class Watch(unittest.TestCase):
     def test_a_large_moving_area_is_not_a_loop(self):
         r, t, w = self.run_watch(lambda t: [int(t * 100)] * 30 + [0] * (NT - 30))
         self.assertIsNone(r)
+
+    def test_wait_stable_reports_a_confined_loader_before_the_full_window(self):
+        # Masked DJ: [0,740,402,134] kept changing while the rest of the UI was safe to read.
+        moving = F.tiles_in([0, 740, 402, 134])
+        frames = lambda t: [int(t * 100) if i in moving else 0 for i in range(NT)]
+        r, t, _ = self.run_watch(frames, quiet=3, early_regions=True)
+        self.assertTrue(r['still'])
+        self.assertEqual(r['animating'], [0, 740, 402, 134])
+        self.assertLess(t, 1.2)
+        self.assertEqual(F.still_rectangles(r['animating'], None), [[0, 100, 402, 640]])
+
+    def test_wait_stable_reports_a_wide_repeating_animation(self):
+        # Masked DJ 21:04:45: feed shimmer filled 56.9% of the content even after the or_after budget.
+        moving = F.tiles_in([0, 164, 402, 448])
+        frames = lambda t: [int(t * 20) % 3 if i in moving else 0 for i in range(NT)]
+        r, t, _ = self.run_watch(frames, quiet=3, early_regions=True)
+        self.assertTrue(r['still'])
+        self.assertGreater(r['moving']['pct'], 50)
+        self.assertIsNotNone(r['loop_ms'])
+        self.assertLess(t, 1.2)
+        self.assertIsNone(self.run_watch(frames, quiet=3, loops=False, early_regions=True)[0])
+
+    def test_slow_caret_loop_returns_before_a_long_stability_window(self):
+        r, t, _ = self.run_watch(lambda t: tiles(t10=int(t / 0.5) % 2), quiet=6, early_regions=True)
+        self.assertEqual(r['animating'], F._tiles_rect([10]))
+        self.assertLess(t, 4)
+        self.assertTrue(r['regional'])
+
+    def test_regional_evidence_names_labels_and_last_action_target(self):
+        rect = [0, 740, 402, 134]
+        nodes = [{'i': 1, 'label': 'Checking prices', 'vis': True, 'c': [210, 760]}]
+        with mock.patch.object(F, 'get_tree', return_value={'nodes': nodes}), \
+                mock.patch.object(F, 'read_action_evidence', return_value={'target': [210, 760]}):
+            report = F._moving_report({}, {'settled': True, 'animating': rect,
+                                          'moving': {'tiles': sorted(F.tiles_in(rect)), 'pct': 16.7}})
+        self.assertEqual(report['still_region'], [[0, 100, 402, 640]])
+        self.assertEqual(report['moving_labels'], ['Checking prices'])
+        self.assertTrue(report['covers_last_target'])
 
     def test_a_blinking_caret_is_still_between_blinks(self):
         r, t, w = self.run_watch(lambda t: tiles(t10=int(t / 0.5)), base=tiles())
@@ -131,7 +169,7 @@ class Effect(unittest.TestCase):
     def test_tap_with_effect(self):
         w = {'settled': True, 'changed': True, 'changes': 9, 'app_ms': 640, 'wall_ms': 640, 'animating': None}
         out = self.settle('tap', {'ok': True, 'x': 60, 'y': 720}, w, after_nodes=self.NODES[:2], x=60, y=720, text=None)
-        self.assertEqual(out['effect'], {'screen_changed': True, 'tree_changed': True, 'target_hittable': True, 'covered': False,
+        self.assertEqual(out['effect'], {'screen_changed': True, 'tree_changed': True, 'navigated': False, 'target_hittable': True, 'covered': False,
                                          'target': 'Sell'})
         self.assertEqual((out['settled'], out['settle_ms']), (True, 640))
 
@@ -150,18 +188,31 @@ class Effect(unittest.TestCase):
         self.assertIn('no movement recognised', out['effect']['note'])
         self.assertIn('long press', out['effect']['note'])
 
-    def test_type_with_no_focused_field_and_no_change_fails_without_strict(self):
-        """lab 5 r8: Wikipedia's Search tab does not focus the field; `type` after it said ok"""
-        w = {'settled': True, 'changed': False, 'changes': 0, 'app_ms': 700, 'wall_ms': 700, 'animating': None}
-        typed = {'ok': True, 'text': 'hello', 'responder': '<none>', 'warning': 'no focused text input'}
-        with self.assertRaises(F.Fail) as e:
-            self.settle('type', dict(typed), w)
-        self.assertEqual(e.exception.kind, 'no-effect')
-        self.assertIn('Tap the field first', str(e.exception))
-        changed = dict(w, changed=True)   # a field the app cannot see (a hosted view) still changes the screen: ok
-        self.assertTrue(self.settle('type', dict(typed), changed)['ok'])
-        focused = {'ok': True, 'text': 'hello', 'responder': 'UITextField'}   # focused, nothing drawn: a note, not a failure
-        self.assertIn('no effect', self.settle('type', focused, w)['effect']['note'])
+    def test_dj_tap_is_not_navigation_when_only_the_banner_moves(self):
+        # Masked DJ seq 776: a true pixel change in the moving banner, while the same feed stays visible.
+        banner = [335, 100, 67, 64]
+        base = bytes(F.FB_BYTES)
+        frame = bytearray(base)
+        frame[100 * F.ROW + 4 * 336] = 255
+        w = {'settled': True, 'changed': True, 'changes': 4, 'app_ms': 1010, 'wall_ms': 1010, 'animating': banner}
+        with mock.patch.object(F, 'frame_bytes', side_effect=[base, bytes(frame)]), \
+                mock.patch.object(F, 'session_time_scale', return_value=1):
+            a = argparse.Namespace(cmd='tap-label', strict=False)
+            with mock.patch.object(F, 'watch_screen', return_value=w), mock.patch.object(
+                    F, 'get_tree', return_value={'nodes': self.NODES}), mock.patch.object(F, 'scene_orientation', return_value=1):
+                out = F.Settle({}, a).arm().finish({'ok': True, 'tap': [352, 120]})
+        self.assertFalse(out['effect']['screen_changed'])
+        self.assertFalse(out['effect']['navigated'])
+        self.assertTrue(out['effect']['target_animating'])
+
+    def test_type_with_no_focused_field_sends_no_plan(self):
+        # Masked DJ seq 545: the HID path sent hardware shortcuts from the home feed.
+        a = argparse.Namespace(text='2 for ely oaks this friday', secret=False, via=None, verify=True)
+        with mock.patch.object(F, 'live_session', return_value={}), mock.patch.object(
+                F, 'text_cmd', return_value={'status': 'no-first-responder'}), mock.patch.object(F, 'send_plan') as inject:
+            with self.assertRaisesRegex(F.Fail, 'no focused text input'):
+                F.cmd_type(a)
+            inject.assert_not_called()
 
     def test_no_wait_and_failed_actions_are_left_alone(self):
         a = argparse.Namespace(cmd='tap', no_wait=True, x=1, y=1, text=None)

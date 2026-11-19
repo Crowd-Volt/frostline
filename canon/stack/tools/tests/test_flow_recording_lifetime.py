@@ -25,9 +25,15 @@ def ready(path):
         raise AssertionError('worker did not start')
 
 
+def publish(path, value):
+    pending = path.with_suffix('.tmp')
+    pending.write_text(value)
+    pending.replace(path)
+
+
 def worker(a, **kw):
     child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(6)'])
-    (Path(a.out) / 'pids').write_text(json.dumps([os.getpid(), child.pid]))
+    publish(Path(a.out) / 'pids', json.dumps([os.getpid(), child.pid]))
     child.wait()
     return {'ok': True}
 
@@ -68,7 +74,7 @@ class Lifetime(unittest.TestCase):
 import ctypes, os, signal, tempfile, time, json
 from pathlib import Path
 from unittest.mock import patch
-from test_flow_recording_lifetime import F, worker, ready
+from test_flow_recording_lifetime import F, worker, ready, publish
 ctypes.CDLL(None).prctl(36,1,0,0,0)
 with tempfile.TemporaryDirectory() as td:
     t=Path(td)
@@ -76,7 +82,7 @@ with tempfile.TemporaryDirectory() as td:
     if parent==0:
         with patch.object(F,'read_session',return_value={'id':'owned'}), patch.object(F,'cmd_record',side_effect=worker):
             r=F._FlowRecorder(t/'take',{'id':'owned'},lambda v:v)
-            (t/'guardian').write_text(str(r.pid))
+            publish(t/'guardian',str(r.pid))
             time.sleep(8)
         os._exit(0)
     ready(t/'guardian'); ready(t/'take'/'pids')

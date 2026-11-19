@@ -17,7 +17,7 @@ frostline tap-label "Sign in" --wait 5 --expect-visible "Welcome" --step sign-in
 frostline wait-for "Loading" --gone --timeout 20        # 5 check: wait on a condition, never on a clock
 frostline expect --visible "Welcome" --step signed-in   #   exit 16 with a screenshot and the tree if it did not happen
 frostline stats --seconds 5              #   one measured window: frame rate, memory, CPU
-frostline record /tmp/take --seconds 5 --video          # 6 record: frames, times and video.mkv
+frostline record /tmp/take --seconds 5 --video --min-frames 1   # 6 record: frames, times and video.mkv (also of a still screen)
 frostline down --all --wait              # 7 clean up: every device of yours, and proof that nothing is left
 frostline run show                       #   afterwards: what the run was and how it ended
 ```

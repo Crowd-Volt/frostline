@@ -586,7 +586,77 @@ def ffmpeg():
     return p if p and os.access(p, os.X_OK) else None
 
 
-def encode(out, scale_to, native, audio_dir=None, redact=lambda value: value):
+def trim_concat(text, limit, frame_key=None):
+    """Cut unchanged intervals and return the retained spans on the original timeline."""
+    lines = text.splitlines()
+    edited, spans = lines[:1], []
+    pictures, entry, key = [], [], None
+    for line in lines[1:]:
+        if line.startswith('file '):
+            entry = [line]
+            key = frame_key(line[5:]) if frame_key else None
+        elif line.startswith('duration '):
+            duration = float(line.split()[1])
+            if pictures and key is not None and key == pictures[-1][2]:
+                pictures[-1][1] += duration
+            else:
+                pictures.append([entry, duration, key])
+            entry = []
+        else:
+            entry.append(line)
+    cursor = start = 0.0
+    for header, duration, _ in pictures:
+        edited.extend(header)
+        edited.append('duration %.6f' % min(duration, limit))
+        if duration > limit:
+            spans.append((start, cursor + limit))
+            start = cursor + duration
+        cursor += duration
+    if start < cursor:
+        spans.append((start, cursor))
+    edited.extend(entry)   # the final repeat is needed for the concat demuxer to keep the last duration
+    return '\n'.join(edited) + '\n', spans, cursor - sum(end - start for start, end in spans)
+
+
+def recording_picture_key(out, name):
+    path = Path(name)
+    if path.is_absolute() or '..' in path.parts:
+        return None
+    try:
+        with (Path(out) / path).open('rb') as png:
+            digest = hashlib.sha256()
+            for block in iter(lambda: png.read(1 << 20), b''):
+                digest.update(block)
+            return digest.digest()
+    except OSError:
+        return None
+
+
+def trim_record_audio(source, target, spans, offset):
+    """Apply the same present-time cuts to the WAV. A gap before or after audio capture is silence."""
+    import wave
+
+    with wave.open(str(source), 'rb') as raw, wave.open(str(target), 'wb') as out:
+        out.setparams(raw.getparams())
+        rate, length = raw.getframerate(), raw.getnframes()
+        stride = raw.getsampwidth() * raw.getnchannels()
+
+        def silence(frames):
+            for at in range(0, frames, rate):
+                out.writeframesraw(b'\0' * (stride * min(frames - at, rate)))
+
+        for start, end in spans:
+            lo, hi = round((start - offset) * rate), round((end - offset) * rate)
+            first, last = max(0, lo), min(length, hi)
+            silence(max(0, min(hi, 0) - lo))
+            if last > first:
+                raw.setpos(first)
+                for at in range(first, last, rate):
+                    out.writeframesraw(raw.readframes(min(last - at, rate)))
+            silence(max(0, hi - max(length, lo)))
+
+
+def encode(out, scale_to, native, audio_dir=None, redact=lambda value: value, video_format='mkv', trim_idle=None):
     """VFR H.264 from frames.ffconcat: one video frame per kept frame at its own time (no grid). Returns a dict for the summary.
     lab 4 L4-0155: with audio_dir (the session's device audio capture, lab 2 C109) the device's mixed output is muxed in as
     a second track, placed by the capture's epoch against the first kept frame's present time: both are the device's
@@ -594,6 +664,18 @@ def encode(out, scale_to, native, audio_dir=None, redact=lambda value: value):
     ff = ffmpeg()
     if not ff:
         return {'video': None, 'encode_status': 'unavailable', 'why': 'no ffmpeg on PATH (or FROSTLINE_FFMPEG); frames.ffconcat is ready to encode'}
+    concat, spans, removed = 'frames.ffconcat', [], 0
+    if video_format not in ('mkv', 'mp4'):
+        raise ValueError('video format is mkv or mp4')
+    output_name = 'video.' + video_format
+    if trim_idle is not None:
+        edited, spans, removed = trim_concat((Path(out) / concat).read_text(), trim_idle,
+                                            lambda name: recording_picture_key(out, name))
+        if removed > 0.000001:
+            concat = 'frames-trimmed.ffconcat'
+            with (Path(out) / concat).open('x') as stream:
+                stream.write(edited)
+    audio_codec = 'aac' if video_format == 'mp4' else 'flac'
     k = max(1, int(scale_to or native) // max(1, native))
     vf = ['-vf', 'scale=iw*%d:ih*%d:flags=neighbor' % (k, k)] if k > 1 else []
     audio, ain, amap = None, [], []
@@ -609,25 +691,40 @@ def encode(out, scale_to, native, audio_dir=None, redact=lambda value: value):
             dur = (fj['window_ms'] if fj.get('window_ms') else ts[-1] + ((ts[-1] - ts[-2]) if len(ts) > 1 else 16.667)) / 1000.0
             off = (epoch - t0) / 1e9   # audio frame 0 at this video time
             cp = FA.copy(audio_dir, Path(out) / 'audio.wav')
-            af = ('adelay=%d:all=1,' % round(off * 1000)) if off >= 0 else ('atrim=start=%.6f,asetpts=PTS-STARTPTS,' % -off)
-            af += 'atrim=end=%.6f' % dur
-            ain = ['-i', 'audio.wav']
-            amap = ['-filter_complex', '[1:a]%s[a]' % af, '-map', '0:v', '-map', '[a]', '-c:a', 'flac']
-            audio = {'track': 'flac', 'offset_s': round(off, 6), 'wav_s': cp.get('seconds'), 'clock': 'device CLOCK_MONOTONIC'}
+            if concat == 'frames-trimmed.ffconcat':
+                trim_record_audio(Path(out) / 'audio.wav', Path(out) / 'audio-trimmed.wav', spans, off)
+                ain = ['-i', 'audio-trimmed.wav']
+                amap = ['-map', '0:v', '-map', '1:a', '-c:a', audio_codec]
+            else:
+                af = ('adelay=%d:all=1,' % round(off * 1000)) if off >= 0 else ('atrim=start=%.6f,asetpts=PTS-STARTPTS,' % -off)
+                af += 'atrim=end=%.6f' % dur
+                ain = ['-i', 'audio.wav']
+                amap = ['-filter_complex', '[1:a]%s[a]' % af, '-map', '0:v', '-map', '[a]', '-c:a', audio_codec]
+            audio = {'track': audio_codec, 'offset_s': round(off, 6), 'wav_s': cp.get('seconds'), 'clock': 'device CLOCK_MONOTONIC'}
         except (LookupError, KeyError, IndexError, ValueError, TypeError, OSError) as e:
             audio = {'track': None, 'why': 'audio not muxed: %s' % e}
             ain, amap = [], []
-    # Matroska keeps every frame at its millisecond (MEASURED t53: 441/441, 0 ms error); MP4 from the same input lost frames
-    argv = [ff, '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', 'frames.ffconcat'] + ain + vf + amap + [
-        '-fps_mode', 'passthrough', '-c:v', 'libx264', '-crf', '12', '-preset', 'medium', '-pix_fmt', 'yuv420p', 'video.mkv']
-    p = subprocess.run(argv, cwd=str(out), capture_output=True, text=True, timeout=1800)
+    container = ['-video_track_timescale', '1000', '-movflags', '+faststart'] if video_format == 'mp4' else []
+    argv = [ff, '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', concat] + ain + vf + amap + [
+        '-fps_mode', 'passthrough', '-c:v', 'libx264', '-crf', '12', '-preset', 'medium', '-pix_fmt', 'yuv420p'] + container + [output_name]
     try:
-        (Path(out) / 'audio.wav').unlink()
-    except OSError:
-        pass
-    res = {'video': str(Path(out) / 'video.mkv') if p.returncode == 0 else None, 'upscaled': k > 1, 'video_scale': native * k,
+        p = subprocess.run(argv, cwd=str(out), capture_output=True, text=True, timeout=1800)
+    finally:
+        files = ['audio.wav'] if audio_dir else []
+        if removed > 0.000001:
+            files.append(concat)
+            if audio_dir:
+                files.append('audio-trimmed.wav')
+        for name in files:
+            try:
+                (Path(out) / name).unlink()
+            except OSError:
+                pass
+    res = {'video': str(Path(out) / output_name) if p.returncode == 0 else None, 'upscaled': k > 1, 'video_scale': native * k,
            'encode_status': 'complete' if p.returncode == 0 else 'failed',
            'why': None if p.returncode == 0 else str(redact(p.stderr))[-300:]}
+    if trim_idle is not None:
+        res.update(trim_idle_s=trim_idle, removed_idle_s=round(max(0, removed), 3))
     if audio_dir:
         res['audio'] = redact(audio)
     return res

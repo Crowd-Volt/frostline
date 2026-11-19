@@ -88,7 +88,10 @@ class FocusWait(unittest.TestCase):
         F.text_cmd, F.live_session, F.TYPE_FOCUS_WAIT_S = fake_text_cmd, (lambda: {}), wait
         try:
             a = type('A', (), {'text': 'http://x:1', 'secret': False, 'via': 'text', 'verify': False})()
-            return F.cmd_type(a), calls
+            try:
+                return F.cmd_type(a), calls
+            except F.Fail as e:
+                return {'ok': False, 'error': e.kind}, calls
         finally:
             F.text_cmd, F.live_session, F.TYPE_FOCUS_WAIT_S = saved
 
@@ -100,7 +103,7 @@ class FocusWait(unittest.TestCase):
 
     def test_never_focused_gives_up(self):
         out, calls = self._run(['no-first-responder'], 0.6)
-        self.assertFalse(out['ok'])
+        self.assertEqual(out, {'ok': False, 'error': 'no-effect'})
         self.assertLessEqual(len(calls), 5)
 
     def test_typed_first_time_no_wait(self):

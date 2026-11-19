@@ -94,6 +94,48 @@ class TakeOver(unittest.TestCase):
         self.assertIn('frostline --device flbtest2-3 down', e.exception.extra['next'])
         self.assertEqual(self.downs, [])
 
+    def test_saved_data_busy_names_holder_and_requires_exact_owned_session(self):
+        import json
+        import time
+
+        self.sess.pop('exec_host')
+        self.sess.update(t_up=time.time() - 100, run=str(self.root))
+        (self.root / 'agent-calls.jsonl').write_text(json.dumps({
+            't': time.time() - 20, 'result': {'cmd': 'type', 'via': 'text', 'ok': True}}) + '\n')
+        with patch.object(F, 'stop_saved_data_holder', return_value=True) as stop:
+            with self.assertRaises(F.Fail) as e:
+                F.app_data_holder(self.store, 'new', 'com.apple.Preferences', 'stale-selection')
+            self.assertEqual(e.exception.extra['holder']['owner'], 'flbtest2')
+            self.assertEqual(e.exception.extra['holder']['device'], 'flb-u1005')
+            self.assertAlmostEqual(e.exception.extra['holder']['age_s'], 100, delta=1)
+            self.assertAlmostEqual(e.exception.extra['holder']['last_input_age_s'], 20, delta=1)
+            self.assertIn('--take-over-data helper', e.exception.extra['next'])
+            stop.assert_not_called()
+            result = F.app_data_holder(self.store, 'new', 'com.apple.Preferences', 'helper')
+            self.assertTrue(result['ended'])
+            stop.assert_called_once()
+            self.owner = 'different-owner'
+            with self.assertRaises(F.Fail) as refused:
+                F.app_data_holder(self.store, 'new', 'com.apple.Preferences', 'helper')
+            self.assertNotIn('--take-over-data', refused.exception.extra['next'])
+            self.assertEqual(stop.call_count, 1)
+
+    def test_the_stop_file_is_named_for_the_selected_session(self):
+        import json
+
+        path = self.helper / 'session.json'
+        info = {'session': 'helper', 'device': 'flb-u1005', 'owner': self.owner}
+        path.write_text(json.dumps(dict(self.sess, id='replacement')))
+        self.assertFalse(F.stop_saved_data_holder(path, info, self.store))
+        self.assertFalse((self.helper / 'stop-helper').exists())
+        (self.root / 'run').mkdir()
+        (self.root / 'run/appdata-save.json').write_text('{"saved":true}')
+        path.write_text(json.dumps(dict(self.sess, run=str(self.root))))
+        with patch.object(F, 'supervisor_alive', side_effect=[True, False, False]):
+            self.assertTrue(F.stop_saved_data_holder(path, info, self.store))
+        self.assertTrue((self.helper / 'stop-helper').exists())
+        self.assertFalse((self.helper / 'stop-replacement').exists())
+
     def test_other_stores_and_own_session_are_left_alone(self):
         self.assertIsNone(F.app_data_holder(self.root / 'other', 'new', 'x'))
         self.assertIsNone(F.app_data_holder(self.store, 'helper', 'x'))   # the session itself

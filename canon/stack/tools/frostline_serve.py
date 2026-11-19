@@ -121,10 +121,11 @@ VERBS = {
     'ui-tree': ('drive', [], {'--all': 'F', '--compact': 'F', '--diff': 'F'}),
     'find': ('drive', ['T'], {'--contains': 'F', '--index': 'N', '--wait': 'N', '--hold': 'N', '--no-settle': 'F', '--drawn': 'F'}),
     'tap-label': ('drive', ['T'], {'--contains': 'F', '--index': 'N', '--wait': 'N', '--hold': 'N', '--no-settle': 'F', '--drawn': 'F'}),
-    'wait-for': ('drive', ['T'], {'--gone': 'F', '--contains': 'F', '--timeout': 'N'}),
+    'wait-for': ('drive', ['T'], {'--gone': 'F', '--contains': 'F', '--timeout': 'N', '--fail-if': 'T+', '--ignore-alerts': 'F', '--appear-within': 'N', '--still-for': 'N', '--new': 'F'}),
     'wait-stable': ('drive', ['N'], {'--timeout': 'N'}),
     'ocr': ('drive', [], {'--text': 'T', '--contains': 'F'}),
     'status': ('drive', [], {}),
+    'control': ('drive', ['W'], {}),
     'devices': ('drive', [], {}),
     'logs': ('drive', [], {'--since': 'N', '--cursor': 'N', '--tail': 'N', '--grep': 'T', '--level': 'W', '--js': 'F', '--native': 'F',
                            '--app-stdout': 'F'}),
@@ -135,11 +136,11 @@ VERBS = {
     # review 2 N1: no --run / run positional: a session id names any device's run (screenshots, logs); the default is the
     # forced device's last session
     'report': ('drive', [], {'--out': 'PO', '--max-mb': 'N:200', '--shots': 'N:50'}),
-    'doctor': ('drive', [], {'--last': 'F', '--out': 'PO'}),
+    'doctor': ('drive', [], {'--last': 'F', '--bisect': 'F', '--max-launches': 'N', '--out': 'PO'}),
     'audio': ('drive', [], {'--out': 'PO', '--fps': 'N', '--window': 'N', '--per-window': 'F'}),
     'apps': (('drive', 'install'), [], {}),
     'version': (('drive', 'install'), [], {}),
-    'add': ('install', ['PI'], {'--name': 'W', '--no-warm': 'F', '--metro-url': 'W', '--replace': 'F'}),
+    'add': ('install', ['PI'], {'--name': 'W', '--no-warm': 'F', '--metro-url': 'W', '--no-metro': 'F', '--replace': 'F'}),
     'remove': ('install', ['A'], {}),
     'push-file': ('install', ['A', 'PI', 'T'], {'--to': 'W'}),
     'data': ('install', ['W', 'A'], {'--all': 'F', '--keychain': 'F', '--keep-keychain': 'F'}),
@@ -1069,10 +1070,11 @@ class McpSession:
         self.rec, self.token_hash = rec, token_hash
         devs = rec.get('devices') or []
         self.device = devs[0] if len(devs) == 1 and not is_admin(rec) else None
-        self.p = subprocess.Popen(['frostline'] + (['--device', self.device] if self.device else []) + ['mcp'],
+        self.p = subprocess.Popen(['frostline'] + (['--device', self.device] if self.device else []) + ['mcp', '--no-look-path'],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(area(rec)),
                                   start_new_session=True)   # review 4 (L3 on MCP): close ends its CLI children too
         self.answers, self.cv, self.last = {}, threading.Condition(), time.time()
+        self.writer = threading.Lock()
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
@@ -1093,8 +1095,10 @@ class McpSession:
                     self.cv.notify_all()
 
     def send(self, msg, wait=True, timeout=1800):
-        self.last = time.time()
-        self.p.stdin.write((json.dumps(msg) + '\n').encode()); self.p.stdin.flush()
+        with self.writer:
+            self.last = time.time()
+            self.p.stdin.write((json.dumps(msg) + '\n').encode())
+            self.p.stdin.flush()
         if not wait:
             return None
         key, end = json.dumps(msg.get('id')), time.time() + timeout
@@ -1113,7 +1117,7 @@ MCP_LOCK = threading.Lock()
 MCP_METHODS = {'initialize', 'ping', 'tools/list', 'tools/call'}                     # requests forwarded (with an id)
 MCP_NOTIFICATIONS = {'notifications/initialized', 'notifications/cancelled'}        # forwarded without an answer
 # tools whose CLI argv the table decides (through the MCP server's own argv_for); every other tool is admin only
-MCP_TOOLS = {'up', 'down', 'relaunch', 'status', 'screenshot', 'tap', 'tap_label', 'tap_text', 'ocr', 'swipe', 'pinch', 'multitouch',
+MCP_TOOLS = {'up', 'down', 'relaunch', 'status', 'control', 'screenshot', 'tap', 'tap_label', 'tap_text', 'ocr', 'swipe', 'pinch', 'multitouch',
              'type', 'hold', 'key', 'back', 'rotate', 'ui_tree', 'find', 'wait_stable', 'wait_for', 'logs', 'doctor', 'snapshot',
              'devices', 'apps', 'double_tap', 'restart_app', 'record', 'add', 'push_file', 'report', 'motion', 'strip',
              # tooling verbs (#695 #697 #700 #701 #714, lab 5 #685); gc_plan and down_all stay admin only
@@ -1162,6 +1166,17 @@ def mcp_check(sess, msg):
     else:
         args.pop('device', None)
     prm['arguments'] = args
+    if tool == 'cli':
+        try:
+            argv = mcp_module().passthrough_argv(args.get('argv'))
+        except ValueError as e:
+            raise Refused(400, 'usage', str(e)) from e
+        argv = default_outputs(sess.rec, checked_argv(sess.rec, argv, BUILT.get(sess.token_hash, ())))
+        argv, _ = own_runs(sess.rec, dev, argv, area(sess.rec))
+        output_reserve(sess.rec, argv)  # insert the same recording size cap as the CLI route
+        args['argv'] = argv
+        (area(sess.rec) / 'out').mkdir(mode=0o700, exist_ok=True)
+        return tool, dev, argv
     if is_admin(sess.rec):
         return tool, dev, None
     if tool not in MCP_TOOLS:
@@ -1731,7 +1746,8 @@ class H(BaseHTTPRequestHandler):
             except Refused as e:
                 self._verb = 'mcp:' + str((msg.get('params') or {}).get('name') if isinstance(msg.get('params'), dict) else '')[:60]
                 return self.mcp_answer(sid, {'jsonrpc': '2.0', 'id': msg.get('id'), 'result': {
-                    'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': e.error, 'message': e.message})}],
+                    'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': e.error, 'message': e.message,
+                                                                 'next': {'tool': 'help', 'arguments': {}}})}],
                     'isError': True}}, refused=True)
         reserve = (output_reserve(rec, margv) + source_bytes(rec, margv)) if margv else 0
         try:
@@ -1741,7 +1757,8 @@ class H(BaseHTTPRequestHandler):
                 ans = sess.send(msg)
         except Refused as e:   # an MCP client reads it as a tool error
             return self.mcp_answer(sid, {'jsonrpc': '2.0', 'id': msg.get('id'), 'result': {
-                'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': e.error, 'message': e.message})}],
+                'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': e.error, 'message': e.message,
+                                                                 'next': {'tool': 'help', 'arguments': {}}})}],
                 'isError': True}}, refused=True)
         if margv and margv[0] in ('add', 'remove') and not is_admin(rec):
             note_app(rec, margv, not (ans.get('result') or {}).get('isError'))

@@ -5,6 +5,7 @@ Why: in 7 days of agent traces 103 usage refusals named nothing to do next. The 
 tap-text and version; the guessed flags --exact, --ms, --text, --focus, --out, --session and `update --json`; `--minutes`
 other than 10/23/60 was refused 14 times. Everything here is pure (no device, no state), so the unit tests cover it."""
 import argparse
+import os
 import difflib
 
 # A guessed verb that means exactly one existing verb and takes the same arguments runs as that verb.
@@ -48,6 +49,43 @@ FLAG_HINTS = {
 MINUTES_MAX = 1440
 MINUTES_WHY = ('--minutes takes a whole number of wall-clock minutes from 1 to %d (24 h); the session ends then. '
                'At --time-scale N that is minutes/N of app time: at scale 8, 60 wall minutes are 7.5 app minutes' % MINUTES_MAX)
+
+
+# tooling r8: until the fix for the per-device DNS daemon (#793) is in the kit, a session of 61..1439 minutes fails at start
+# ("actual private DNS-SD socket startup failed"): its daemon takes --seconds 1..3620 or 86420 only. The limit is read from
+# the kit's own daemon script, so the text and the refusal go away with the kit that fixes it, with no change here.
+SESSION_OLD_RANGE = 'range(1, 3621)'
+_SESSION_LIMIT = {}
+
+
+def session_limit(stack):
+    """{'max': 60, 'also': [1440], 'why': ...} while this kit's DNS daemon refuses longer sessions, else None. STACK = the
+    kit's stack folder (CFG.stack): the script is KIT/frostline/runtime/arm-dnssd/serve.py (in a checkout: runtime/...)."""
+    key = str(stack)
+    if key not in _SESSION_LIMIT:
+        out = None
+        base = os.path.dirname(key.rstrip('/'))
+        for cand in (os.path.join(base, 'frostline/runtime/arm-dnssd/serve.py'),
+                     os.path.join(os.path.dirname(base), 'runtime/arm-dnssd/serve.py')):
+            try:
+                with open(cand, encoding='utf-8', errors='replace') as f:
+                    text = f.read(200000)
+            except OSError:
+                continue
+            if "'--seconds'" in text and SESSION_OLD_RANGE in text:
+                out = {'max': 60, 'also': [MINUTES_MAX],
+                       'why': 'on this kit a session of 61 to %d minutes fails at start: the per-device DNS daemon takes up to 60 '
+                              'minutes, or exactly %d (24 h). A later kit lifts this (frostline update)' % (MINUTES_MAX - 1, MINUTES_MAX)}
+            break
+        _SESSION_LIMIT[key] = out
+    return _SESSION_LIMIT[key]
+
+
+def session_minutes_refusal(value, limit):
+    """(message, next minutes) when --minutes VALUE cannot start on this kit, else None"""
+    if not limit or value <= limit['max'] or value in limit['also']:
+        return None
+    return ('--minutes %d cannot start on this kit: %s' % (value, limit['why']), limit['max'] if value < 6 * 60 else limit['also'][0])
 
 
 def minutes(value):
@@ -177,6 +215,7 @@ EXAMPLES = {
     'selftest': ['frostline selftest --json'],
     'snapshot': ['frostline snapshot'],
     'status': ['frostline status --json'],
+    'control': ['frostline control status', 'frostline control take', 'frostline control give'],
     'devices': ['frostline devices', 'frostline --device d2 up MyApp'],
     'audio': ['frostline audio --window 0.5 --per-window', 'frostline audio --out sound.wav'],
     'ocr': ['frostline ocr --json', 'frostline ocr --text "Continue" --contains'],
@@ -216,14 +255,18 @@ FIRST_HOUR = [
     {'goal': 'act on a label', 'cli': 'frostline tap-label "Sign in" --wait 5', 'tool': 'tap_label',
      'arguments': {'label': 'Sign in', 'wait': 5}, 'ok_when': 'ok is true; a missing label fails with what is visible instead'},
     {'goal': 'wait on a condition, never on a clock', 'cli': 'frostline wait-for "Loading" --gone --timeout 20', 'tool': 'wait_for',
-     'arguments': {'label': 'Loading', 'gone': True, 'timeout': 20}, 'ok_when': 'ok is true before the timeout'},
+     'arguments': {'label': 'Loading', 'gone': True, 'timeout': 20}, 'ok_when': 'ok is true before the timeout; error '
+     '"expectation" = it stopped early for an error alert or a fail_if label (--fail-if "Error loading app"): read alerts'},
     {'goal': 'check that the step did what you assumed', 'cli': 'frostline expect --visible "Welcome" --step signed-in', 'tool': 'expect',
      'arguments': {'visible': ['Welcome'], 'step': 'signed-in'},
      'ok_when': 'ok is true; a failure (exit 16) names the step and says what is on screen instead'},
     {'goal': 'measure: frame rate, memory, CPU', 'cli': 'frostline stats --seconds 5 --json', 'tool': 'stats', 'arguments': {'seconds': 5},
      'ok_when': 'the numbers are there; app_fps is null with a reason for apps that do not draw with Metal'},
-    {'goal': 'record a clip', 'cli': 'frostline record /tmp/take --seconds 5 --video', 'tool': 'record',
-     'arguments': {'action': 'run', 'seconds': 5, 'video': True}, 'ok_when': 'the summary counts frames and names the video'},
+    # DOGFOOD-3: on a screen that is not moving the plain take fails (exit 17, error "still"); --min-frames 1 keeps it, so
+    # the step works whatever the app shows. The same line as the page's.
+    {'goal': 'record a clip', 'cli': 'frostline record /tmp/take --seconds 5 --video --min-frames 1', 'tool': 'record',
+     'arguments': {'action': 'run', 'seconds': 5, 'video': True, 'min_frames': 1},
+     'ok_when': 'the summary counts frames and names the video; still: true means nothing moved while it recorded'},
     {'goal': 'clean up', 'cli': 'frostline down --all --wait', 'tool': 'down_all', 'arguments': {},
      'ok_when': 'every device of yours is stopped and nothing is left over'},
     {'goal': 'afterwards: what the run was and how it ended', 'cli': 'frostline run show --json', 'tool': 'run_show',
@@ -239,18 +282,28 @@ FIRST_HOUR_RULES = [
 ]
 
 
-def first_hour(version=None):
-    """the first-hour path as one object (frostline help first-hour --json; MCP first_hour)"""
-    return {'ok': True, 'cmd': 'help', 'topic': 'first-hour', 'version': version,
-            'steps': [dict(step=i + 1, **st) for i, st in enumerate(FIRST_HOUR)], 'rules': list(FIRST_HOUR_RULES),
-            'more': 'frostline help --json   (every verb, option and example; over MCP: the help tool)'}
+def session_limit_line(limit):
+    return 'Session length: --minutes 1 to %d, or exactly %s; %s.' % (limit['max'], ' or '.join(str(x) for x in limit['also']), limit['why'])
 
 
-def first_hour_lines():
+def first_hour(version=None, limit=None):
+    """the first-hour path as one object (frostline help first-hour --json; MCP first_hour). limit = session_limit()"""
+    out = {'ok': True, 'cmd': 'help', 'topic': 'first-hour', 'version': version,
+           'steps': [dict(step=i + 1, **st) for i, st in enumerate(FIRST_HOUR)], 'rules': list(FIRST_HOUR_RULES),
+           'more': 'frostline help --json   (every verb, option and example; over MCP: the help tool)'}
+    if limit:   # tooling r8: say the limit where an agent reads first, not at the failed launch
+        out['limits'] = {'session_minutes': {'max': limit['max'], 'also': limit['also'], 'why': limit['why']}}
+        out['rules'].append(session_limit_line(limit))
+    return out
+
+
+def first_hour_lines(limit=None):
     w = max(len(st['cli']) for st in FIRST_HOUR)
     out = ['The first hour, in order:', '']
     out += ['  %2d  %s   %s' % (i + 1, st['cli'].ljust(w), st['goal']) for i, st in enumerate(FIRST_HOUR)]
     out += ['', 'Three rules:'] + ['  - ' + r for r in FIRST_HOUR_RULES]
+    if limit:
+        out += ['', session_limit_line(limit)]
     out += ['', 'As JSON, with the MCP tool and arguments of each step: frostline help first-hour --json']
     return out
 
@@ -295,12 +348,13 @@ SUMMARIES = {
     'relaunch': 'restart the app process on the running device', 'doctor': 'check this machine, or explain the last launch',
 }
 
-MCP_HELP = """usage: frostline mcp [--connect] [--device NAME]
+MCP_HELP = """usage: frostline mcp [--connect] [--device NAME] [--tools core|all]
 
 The Frostline tools over MCP (stdio). An MCP client starts this command; it then speaks JSON-RPC on stdin/stdout.
 
   frostline mcp                    serve the tools on stdio (what the client runs)
   frostline mcp --connect          print the one line that adds this box to Claude Code, and exit
+  frostline mcp --tools all       list all tools, including compatibility tools
   frostline mcp --device NAME      every tool call goes to this device unless the call names another
                                    (the same as FROSTLINE_DEVICE=NAME)
 
@@ -410,7 +464,7 @@ def _verb(name, sp, summary):
     return v
 
 
-def help_json(p, exit_codes=None, version=None, only=None):
+def help_json(p, exit_codes=None, version=None, only=None, limit=None):
     """the whole CLI surface as one object: verbs with their options (type, default, choices, unit), examples, global flags,
     units, exit codes and aliases. `only` = one verb."""
     sub = _sub(p)
@@ -428,4 +482,7 @@ def help_json(p, exit_codes=None, version=None, only=None):
         out['exit_codes'] = {k: v for k, v in sorted(exit_codes.items(), key=lambda kv: kv[1])}
     if version:
         out['version'] = version
+    if limit:   # tooling r8
+        out['limits'] = {'session_minutes': {'max': limit['max'], 'also': limit['also'], 'why': limit['why']}}
+        out['units'] = dict(UNITS, minutes=UNITS['minutes'] + '; ' + session_limit_line(limit))
     return out

@@ -100,6 +100,26 @@ class ClientOutputs(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(list(self.stages.iterdir()), [])
 
+    def test_maestro_readable_files_stage_under_restrictive_umask(self):
+        root = self.t / 'flows'
+        root.mkdir()
+        flow = root / 'test.yaml'
+        flow.write_text('appId: example.app\n---\n- launchApp\n')
+        flow.chmod(0o644)
+        private = root / 'private.env'
+        private.write_text('fixture')
+        private.chmod(0o600)
+        old = os.umask(0o077)
+        try:
+            with mock.patch.object(FCL, 'team_member', return_value=True):
+                staged, _ = FCL.stage_copy(root, skip_private=True)
+        finally:
+            os.umask(old)
+        import tarfile
+        with tarfile.open(staged.with_name('flows.fl-input.tar')) as archive:
+            self.assertIn('flows/test.yaml', archive.getnames())
+            self.assertNotIn('flows/private.env', archive.getnames())
+
     def test_yaml_app_path_is_staged_as_caller(self):
         app = self.t / 'Example.app'
         app.mkdir()
@@ -109,11 +129,14 @@ class ClientOutputs(unittest.TestCase):
         self.fake.write_text("import sys,json,os\nfrom pathlib import Path\na=sys.argv[1:]\np=Path(a[a.index('--app')+1])\nassert p.name == 'Example.app'\nassert (p/'Info.plist').read_text() == 'synthetic metadata'\nPath(os.environ['FAKE_SEEN']).write_text(json.dumps(a))\nprint('{}')\n")
         out = io.StringIO()
         out.buffer = io.BytesIO()
-        raw = ['flow', str(flow), '--app', str(app), '--variant', 'device']
+        ignored = self.t / 'Unused.app'
+        ignored.mkdir()
+        raw = ['flow', str(flow), '--app=' + str(ignored), '--app', str(app), '--variant', 'device']
         with mock.patch.object(FCL, 'must_stage', side_effect=lambda p: str(p) == str(app)), redirect_stdout(out):
             self.assertEqual(FCL.yaml_flow_as_caller(raw, raw, True, False), 0)
         sent = json.loads(self.seen.read_text())
         self.assertNotEqual(sent[sent.index('--app') + 1], str(app))
+        self.assertNotIn('--app=' + str(ignored), sent)
         self.assertEqual(sent[sent.index('--variant') + 1], 'device')
         self.assertEqual(list(self.stages.iterdir()), [])
 

@@ -120,6 +120,17 @@ def mirror_session(s):
         pass
 
 
+def remember_viewer_end(session, folder, owner):
+    """Keep the last ended run addressable while a new session uses this slot."""
+    run = session.get('run')
+    if not run:
+        return
+    index = Path(folder) / 'viewer-ended.json'
+    tmp = index.with_suffix('.tmp.%d' % os.getpid())
+    tmp.write_text(json.dumps({'run': run, 'session': session['id'], 'owner': owner}))
+    os.replace(tmp, index)
+
+
 def _first_call(run_dir):
     try:
         with open(Path(run_dir) / 'agent-calls.jsonl', 'rb') as f:
@@ -563,10 +574,46 @@ def run_limits(run_dir, app_run=None, frames=None, cache=None):
 
 # ---------------------------------------------------------------------------------------------------- logs
 
-def services(run_dir, frames=None):
+HELPER_LOG_SKIP = ('stderr.log', 'app.stderr')   # the app's own log is `logs --native`
+HELPER_LOG_CAP = 256 << 10
+
+
+def helper_logs(app_run):
+    """the launch helpers' own stderr files in an app run (dns-sd.stderr, ...): {name: path}, empty ones left out"""
+    out = {}
+    try:
+        for p in Path(app_run).iterdir():
+            if p.name.endswith('.stderr') and p.name not in HELPER_LOG_SKIP and p.is_file() and not p.is_symlink() \
+                    and SERVICE_NAME.fullmatch(p.name[:-len('.stderr')]) and p.stat().st_size:
+                out[p.name[:-len('.stderr')]] = p
+    except (OSError, TypeError):
+        pass
+    return out
+
+
+def keep_helper_logs(app_run, dest):
+    """copy the last HELPER_LOG_CAP bytes of each helper log into DEST (RUN/frames-logs), 0600 -> the names kept"""
+    kept = []
+    for name, p in sorted(helper_logs(app_run).items()):
+        try:
+            with open(p, 'rb') as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - HELPER_LOG_CAP))
+                data = f.read()
+            Path(dest).mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(Path(dest) / (name + '.stderr')), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'wb') as f:
+                f.write(data)
+            kept.append(name)
+        except OSError:
+            continue
+    return kept
+
+
+def services(run_dir, frames=None, app_run=None):
     """the device's service logs a run has: {name: path}. Live device: PREFIX/frames/NAME.stderr; after down:
     RUN/frames-logs/NAME.stderr (kept by the supervisor; kits before that keep none)"""
-    out = {}
+    out = dict(helper_logs(app_run)) if app_run else {}   # a launch helper that failed: its log in the app run
     for d in ([Path(run_dir) / 'frames-logs'] if run_dir else []) + ([Path(frames)] if frames else []):
         try:
             for p in d.iterdir():
@@ -753,7 +800,7 @@ def logs(run_dir, session, source, service=None, tail=None, grep=None, secrets=(
     run_dir = Path(run_dir)
     s = session or {}
     frames = s.get('frames') if s.get('state') not in ('ended', 'failed') else None
-    sv = services(run_dir, frames)
+    sv = services(run_dir, frames, s.get('app_run'))
     scrub = (lambda b: scrub_bytes(b, secrets, redact_ip_email=False)) if scrub_bytes else None
     if service is not None:
         if service == 'list':

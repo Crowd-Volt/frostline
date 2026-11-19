@@ -1,0 +1,1000 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Frostline View</title>
+<style>
+html, body { margin:0; }
+[hidden] { display:none !important; }
+.vw { --bg:#F2F3F5; --surface:#FFFFFF; --surface-2:#E9EBEF; --surface-3:#DDE1E6; --ink:#14161A; --ink-2:#555C67; --ink-3:#868D98; --accent:#0A6CFF; --accent-ink:#FFFFFF; --accent-soft:rgba(10,108,255,.12); --live:#1C9A55; --live-soft:rgba(28,154,85,.14); --warn:#A96400; --warn-soft:rgba(214,138,0,.16); --bad:#CC3529; --bad-soft:rgba(204,53,41,.12); --bezel:#1B1C1F; --btn:#14161A; --btn-ink:#FFFFFF; --scrim:rgba(242,243,245,.72); --shadow:0 1px 2px rgba(0,0,0,.05),0 10px 30px rgba(0,0,0,.08); --code-k:#B4301F; --code-s:#16794A; --code-f:#0A5AD6; --code-n:#8A5A00; --code-p:#555C67; }
+@media(prefers-color-scheme: dark) { .vw { --bg:#0B0C0E; --surface:#17191C; --surface-2:#202327; --surface-3:#2B2F34; --ink:#ECEEF1; --ink-2:#A0A7B2; --ink-3:#6E7580; --accent:#3D8BFF; --accent-soft:rgba(61,139,255,.2); --live:#3FCB82; --live-soft:rgba(63,203,130,.16); --warn:#F2A63B; --warn-soft:rgba(242,166,59,.16); --bad:#FF6B5E; --bad-soft:rgba(255,107,94,.16); --bezel:#2C2E33; --btn:#ECEEF1; --btn-ink:#0B0C0E; --scrim:rgba(11,12,14,.7); --shadow:0 1px 2px rgba(0,0,0,.4),0 12px 34px rgba(0,0,0,.45); --code-k:#FF8A7A; --code-s:#6FDCA0; --code-f:#7DB2FF; --code-n:#F2C46B; --code-p:#A0A7B2; } }
+.vw { position:relative; width:100%; height:100dvh; min-height:300px; overflow:hidden; background:var(--bg); color:var(--ink); font-family:-apple-system,"SF Pro Text","Inter",system-ui,sans-serif; font-size:14px; line-height:20px; font-weight:460; letter-spacing:-0.09px; font-synthesis:none; -webkit-font-smoothing:antialiased; font-variant-numeric:tabular-nums; }
+.vw * { box-sizing:border-box; }
+.vw .top { position:absolute; left:0; right:0; top:0; height:56px; padding:0 16px 0 14px; display:flex; align-items:center; justify-content:space-between; gap:12px; z-index:5; }
+.vw .who { display:flex; align-items:center; gap:10px; padding:6px 10px 6px 6px; border-radius:12px; min-width:0; }
+.vw .tile { width:30px; height:30px; border-radius:8px; flex:none; display:grid; place-items:center; font-size:13px; font-weight:600; color:#fff; background:linear-gradient(160deg,#3C4350,#1D2128); }
+.vw .tile.t3 { background:linear-gradient(160deg,#2F6BFF,#1747C9); }
+.vw .tile.hi { background:linear-gradient(160deg,#25A7FF,#0A6CFF); }
+.vw .who b { display:block; font-size:15px; line-height:20px; font-weight:600; letter-spacing:-0.13px; white-space:nowrap; }
+.vw .who small { display:block; font-size:12px; line-height:16px; font-weight:520; color:var(--ink-2); letter-spacing:0; white-space:nowrap; }
+.vw .who svg { width:16px; height:16px; color:var(--ink-3); flex:none; }
+.vw .mode { display:inline-flex; align-items:center; gap:7px; height:32px; padding:0 12px 0 10px; border-radius:16px; font-size:13px; line-height:16px; font-weight:520; color:var(--ink-2); background:var(--surface-2); white-space:nowrap; }
+.vw .mode svg { width:15px; height:15px; }
+.vw .mode .ring { width:16px; height:16px; }
+.vw .btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; height:32px; padding:0 14px; border-radius:16px; font-size:13px; line-height:16px; font-weight:560; letter-spacing:-0.04px; white-space:nowrap; cursor:pointer; background:var(--btn); color:var(--btn-ink); }
+.vw .btn.lg { height:40px; border-radius:20px; padding:0 18px; font-size:14px; }
+.vw .btn svg { width:15px; height:15px; }
+.vw .stage { position:absolute; left:0; right:0; top:56px; bottom:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; padding-bottom:12px; }
+.vw .devwrap { position:relative; }
+.vw .dev { position:relative; padding:9px; border-radius:51px; background:var(--bezel); box-shadow:var(--shadow); }
+.vw .scr { position:relative; width:var(--screen-w); aspect-ratio:var(--ratio); border-radius:42px; overflow:hidden; background:#fff; }
+.vw .scr > img { position:absolute; inset:0; width:100%; height:100%; display:block; object-fit:cover; }
+.vw .breath { position:absolute; inset:0; display:flex; flex-direction:column; gap:14px; padding:70px 28px; }
+.vw .breath i { display:block; height:12px; border-radius:6px; background:var(--surface-3); animation:vwBreath 1.6s ease-in-out infinite; }
+.vw .breath i:nth-child(2) { width:70%; animation-delay:.15s; }
+.vw .breath i:nth-child(3) { width:84%; animation-delay:.3s; }
+.vw .breath i:nth-child(4) { width:46%; animation-delay:.45s; }
+@keyframes vwBreath { 0%,100% { opacity:.45; } 50% { opacity:1; } }
+.vw .tap { position:absolute; width:40px; height:40px; margin:-20px 0 0 -20px; border-radius:50%; background:rgba(10,108,255,.22); box-shadow:0 0 0 2px rgba(10,108,255,.9); pointer-events:none; }
+.vw .tap::after { content:""; position:absolute; inset:-2px; border-radius:50%; box-shadow:0 0 0 2px rgba(10,108,255,.6); animation:vwRipple 1s cubic-bezier(.2,.8,.2,1) both; }
+@keyframes vwRipple { 0% { transform:scale(1); opacity:.9; } 100% { transform:scale(2.1); opacity:0; } }
+.vw .cap { display:flex; align-items:center; gap:4px; height:38px; padding:0 4px 0 6px; border-radius:19px; background:var(--surface); box-shadow:var(--shadow); max-width:640px; }
+.vw .cap .say { display:flex; align-items:center; gap:8px; padding:0 10px 0 8px; height:30px; border-radius:15px; font-size:13px; line-height:16px; font-weight:490; color:var(--ink); white-space:nowrap; overflow:hidden; min-width:0; }
+.vw .cap .say:hover { background:var(--surface-2); }
+.vw .cap .say span { overflow:hidden; text-overflow:ellipsis; }
+.vw .cap .say em { font-style:normal; color:var(--ink-3); font-weight:520; }
+.vw .cap .say svg { width:15px; height:15px; color:var(--accent); flex:none; }
+.vw .cap .say.warn svg { color:var(--warn); }
+.vw .cap .say.bad svg { color:var(--bad); }
+.vw .cap .say.you svg { color:var(--accent); }
+.vw .conn { display:inline-flex; align-items:center; gap:6px; height:30px; padding:0 12px; border-radius:15px; font-size:12px; line-height:16px; font-weight:560; color:var(--ink-2); background:var(--surface-2); white-space:nowrap; flex:none; }
+.vw .conn i { width:7px; height:7px; border-radius:50%; background:var(--live); flex:none; }
+.vw .conn.stale { color:var(--warn); background:var(--warn-soft); }
+.vw .conn.stale i { background:var(--warn); }
+.vw .conn.off { color:var(--bad); background:var(--bad-soft); }
+.vw .conn.off i { background:var(--bad); }
+.vw .conn.end { color:var(--ink-2); }
+.vw .conn.end i { background:var(--ink-3); }
+.vw .cap .btn { height:30px; border-radius:15px; padding:0 12px; }
+.vw .over { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; gap:6px; padding:0 26px; }
+.vw .over b { font-size:15px; line-height:20px; font-weight:600; letter-spacing:-0.13px; color:var(--ink); }
+.vw .over small { font-size:12px; line-height:16px; font-weight:520; color:var(--ink-2); }
+.vw .over .btn { margin-top:10px; }
+.vw .over.glass { background:var(--scrim); }
+.vw .phases { display:flex; flex-direction:column; gap:10px; margin-top:6px; text-align:left; }
+.vw .ph { display:flex; align-items:center; gap:10px; font-size:13px; line-height:18px; font-weight:520; color:var(--ink-3); }
+.vw .ph i { width:18px; height:18px; border-radius:50%; flex:none; display:grid; place-items:center; background:var(--surface-3); }
+.vw .ph.done { color:var(--ink); }
+.vw .ph.done i { background:var(--live); color:#fff; }
+.vw .ph.now { color:var(--ink); }
+.vw .ph.now i { background:transparent; box-shadow:inset 0 0 0 2px var(--accent); animation:vwBreath 1.2s ease-in-out infinite; }
+.vw .ph i svg { width:11px; height:11px; }
+.vw .ph em { font-style:normal; color:var(--ink-3); margin-left:auto; padding-left:12px; }
+.vw .over .note h3 { font-size:15px; line-height:20px; }
+.vw .over .note p { font-size:13px; line-height:18px; }
+.vw .over .note .acts { flex-wrap:wrap; justify-content:center; }
+.vw .over.glass { background:var(--scrim); }
+.vw .who div:last-child { min-width:0; }
+.vw .who b, .vw .who small { overflow:hidden; text-overflow:ellipsis; }
+.vw .stage { --ratio:402/874; --screen-w:min(calc((100dvh - 140px) * 402 / 874), calc(100vw - 36px)); }
+.vw.zoomed { overflow:auto; }
+.vw.zoomed .stage { position:relative; top:auto; margin-top:56px; min-height:calc(100dvh - 56px); }
+.vw.zoomed .stage .scr { width:var(--zoom-width); }
+.vw .stage.land { --screen-w:min(calc((100dvh - 140px) * 874 / 402), calc(100vw - 36px)); }
+.vw .dev.ghost .scr, .vw .dev.ended .scr { background:var(--surface-2); }
+.vw .scr canvas { display:block; width:100%; height:100%; }
+.vw .dev.stale canvas { filter:saturate(.5) brightness(.92); }
+.vw .dev.ended canvas { filter:grayscale(1) brightness(.9) contrast(.9); opacity:.75; }
+.vw .cap { max-width:min(640px, calc(100vw - 24px)); }
+.vw .cap .say { flex:1; }
+.vw .cap em { padding-left:4px; white-space:nowrap; }
+.vw .over { padding:24px 14px; gap:6px; }
+.vw .over p { max-width:240px; margin:0; color:var(--ink-2); }
+.vw .over .phases { text-align:left; }
+.vw .breath { pointer-events:none; }
+.vw .signin { position:absolute; inset:56px 0 0; display:grid; place-items:center; padding:16px; }
+.vw .box { background:var(--surface); box-shadow:var(--shadow); border-radius:24px; padding:24px; width:min(100%,380px); }
+.vw .box h1 { font-size:19px; line-height:28px; font-weight:600; margin:0; }
+.vw .box p { margin:6px 0 14px; color:var(--ink-2); }
+.vw .box label { display:block; margin:16px 0 6px; }
+.vw code { display:inline-block; padding:5px 8px; border-radius:6px; background:var(--surface-2); }
+.vw input { display:block; width:100%; height:40px; border:0; border-radius:10px; padding:0 12px; font:inherit; color:var(--ink); background:var(--surface-2); }
+.vw button { font:inherit; border:0; }
+.vw .box .btn { width:100%; margin-top:12px; }
+.vw #auth-error { color:var(--bad); margin-top:10px; }
+.vw :focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+@media (max-width:719px) {
+  .vw .top { height:52px; padding:0 10px 0 8px; gap:6px; }
+  .vw .stage { top:52px; gap:12px; --screen-w:min(calc((100dvh - 128px) * 402 / 874), calc(100vw - 28px)); }
+  .vw .stage.land { --screen-w:min(calc((100dvh - 128px) * 874 / 402), calc(100vw - 28px)); }
+  .vw .dev { padding:7px; border-radius:40px; }
+  .vw .scr { border-radius:33px; }
+  .vw .cap { height:36px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vw .tap::after, .vw .breath i { animation:none; }
+}
+.vw .driver { display:flex; align-items:center; gap:8px; flex:none; }
+.vw .driver button, .vw .rail button, .vw .tray .secondary, .vw #keep-control { background:var(--surface-2); color:var(--ink); }
+.vw .driver #give-control, .vw .tray .confirm { background:var(--accent); color:var(--accent-ink); }
+.vw #mode.you { background:var(--accent-soft); color:var(--accent); }
+.vw .stage.land.driving { --screen-w:min(calc((100dvh - 140px) * 874 / 402), calc(100vw - 288px)); }
+.vw .dev.controlled { box-shadow:0 0 0 3px var(--accent), var(--shadow); }
+.vw .controlled canvas { touch-action:none; cursor:crosshair; }
+.vw .rail { position:absolute; left:calc(100% + 14px); top:50%; transform:translateY(-50%); z-index:2; display:grid; gap:4px; padding:5px; border-radius:18px; background:var(--surface); box-shadow:var(--shadow); animation:rail-in 320ms cubic-bezier(.2,.8,.2,1) both; }
+.vw .rail button { width:104px; height:36px; border-radius:13px; font-size:12px; line-height:14px; cursor:pointer; }
+.vw .rail button:disabled { opacity:.5; cursor:wait; }
+.vw .tray { width:min(360px, calc(100% - 32px)); padding:18px; border:0; border-radius:20px; background:var(--surface); color:var(--ink); box-shadow:var(--shadow); margin:0; right:16px; left:auto; top:59px; transform-origin:top right; }
+.vw .tray[open] { animation:tray-in 320ms cubic-bezier(.2,.8,.2,1) both; }
+.vw .tray::backdrop { background:rgba(0,0,0,.18); }
+.vw .tray h2 { font-size:15px; line-height:20px; margin:0 0 6px; }
+.vw .tray p { color:var(--ink-2); margin:0 0 14px; }
+.vw .tray footer { display:flex; justify-content:flex-end; gap:6px; }
+.vw .tray textarea { width:100%; min-height:84px; resize:vertical; border:0; border-radius:10px; padding:10px; background:var(--surface-2); color:var(--ink); font:inherit; margin-bottom:10px; }
+@keyframes rail-in { from { opacity:0; transform:translate(-6px,-50%); } to { opacity:1; transform:translate(0,-50%); } }
+@keyframes tray-in { from { opacity:0; transform:translateY(-4px) scale(.97); } to { opacity:1; transform:none; } }
+@media (max-width:970px) {
+  .vw .rail { left:50%; top:calc(100% + 8px); transform:translateX(-50%); grid-template-columns:repeat(4, max-content); animation:none; }
+  .vw .rail button { width:auto; padding:0 8px; height:32px; }
+  .vw .stage.driving .devwrap { margin-bottom:80px; }
+  .vw .stage.driving { --screen-w:min(calc((100dvh - 214px) * 402 / 874), calc(100vw - 32px)); }
+  .vw .stage.land.driving { --screen-w:min(calc((100dvh - 214px) * 874 / 402), calc(100vw - 32px)); }
+  .vw .cap.counting .conn { display:none; }
+}
+@media (max-width:500px) {
+  .vw .driver { gap:4px; }
+  .vw .driver .mode, .vw .driver .btn { padding:0 8px; font-size:12px; }
+  .vw .cap.counting .say { white-space:normal; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vw .rail, .vw .tray[open] { animation:none; }
+}
+</style>
+</head>
+<body>
+<div class="vw">
+<header class="top">
+  <div class="who"><span class="tile" id="tile" aria-hidden="true">F</span><div><b id="title">Frostline</b><small id="subtitle"></small></div></div>
+  <div class="driver">
+    <span class="mode" id="mode" hidden>Watch only</span>
+    <button class="btn" id="take-control" hidden>Take control</button>
+    <button class="btn" id="give-control" hidden>Give back</button>
+  </div>
+</header>
+<main class="stage" id="stage" data-state="connecting">
+  <div class="devwrap">
+    <div class="dev ghost" id="device">
+      <div class="scr">
+        <canvas id="picture" width="402" height="874" role="img" aria-label="Device screen" hidden></canvas>
+        <div class="breath" id="breath" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        <div class="over" id="notice"><b id="notice-title">Connecting</b><p id="notice-detail"></p><div class="phases" id="phases" hidden></div></div>
+        <span class="tap" id="marker" aria-hidden="true" hidden></span>
+      </div>
+    </div>
+    <div class="rail" id="rail" role="group" aria-label="Device controls" hidden>
+      <button id="device-back">Back</button>
+      <button id="device-rotate">Rotate</button>
+      <button id="device-appearance">Light or dark</button>
+      <button id="device-keyboard">Keyboard</button>
+      <button id="device-relaunch">Relaunch app</button>
+      <button id="device-shot">Screenshot</button>
+      <button id="device-record" title="Record a five-second clip">Record clip</button>
+    </div>
+  </div>
+  <div class="cap" id="cap" role="status">
+    <span class="say"><span id="caption">Connecting</span><em id="action-age" aria-hidden="true"></em></span>
+    <button class="btn" id="keep-control" hidden>Keep control</button>
+    <span class="conn end" id="connection"><i aria-hidden="true"></i><span id="connection-label">No frames yet</span></span>
+  </div>
+</main>
+<dialog class="tray" id="take-tray" aria-labelledby="take-title">
+  <h2 id="take-title">Take control?</h2>
+  <p>The agent can’t act while you have control. Give it back when you’re done. It returns to the agent after a minute without input.</p>
+  <form method="dialog"><footer>
+    <button class="btn secondary" autofocus>Cancel</button>
+    <button class="btn confirm" id="take-confirm" type="button">Take control</button>
+  </footer></form>
+</dialog>
+<dialog class="tray" id="keyboard-tray" aria-labelledby="keyboard-title">
+  <h2 id="keyboard-title">Keyboard and paste</h2>
+  <p>Click the device to use your keyboard, or send text to the focused field.</p>
+  <textarea id="device-text" aria-label="Text to send" maxlength="2000"></textarea>
+  <form method="dialog"><footer>
+    <button class="btn secondary">Cancel</button>
+    <button class="btn confirm" id="send-text" type="button">Send text</button>
+  </footer></form>
+</dialog>
+<section class="signin" id="signin" hidden>
+  <form class="box" id="login">
+    <h1>Watch a Frostline device</h1>
+    <p>Paste the viewer token from the box. To make a new one, run this there.</p>
+    <code>frostline view --new-token</code>
+    <label for="token">Viewer token</label>
+    <input id="token" type="password" autocomplete="off" required>
+    <button class="btn lg" type="submit">Connect</button>
+    <p role="alert" id="auth-error" hidden></p>
+  </form>
+</section>
+</div>
+<script>
+'use strict';
+
+const id = name => document.getElementById(name);
+const picture = id('picture');
+const context = picture.getContext('2d', {alpha: false});
+const query = new URLSearchParams(location.search);
+const requested = query.get('device');
+const requestedSession = query.get('session');
+let fit = query.get('fit') || 'fit';
+const visitPage = location.pathname.split('/').includes('visit');
+const STALE_MS = 2500;
+const OFFLINE_MS = 30000;
+const FRAME_LIMIT = 16 * 1024 * 1024;
+const formatTime = t => new Date(t * 1000).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+const actionTime = a => a.t + (a.ms || 0) / 1000;
+const hostSeconds = () => (Date.now() + clockOffset) / 1000;
+const appName = () => (session?.app || device?.app || '').replace(/\.app$/i, '');
+
+let host, device, session, action, app, frame, events, media, historyRequest;
+let clockOffset = 0, rtt = null, lastContact = performance.now(), lastFrame = 0;
+let hasFrame = false, access = '', accessDetail = '', missing = false, foreign = false;
+let eventFailed = false, preferJpeg = !('VideoDecoder' in window);
+let retryAfter = 0, retryDelay = 250, checking = false, nextCheck = 0;
+
+const verbs = {
+  up:'Started the device', down:'Stopped the device', tap:'Tapped', 'tap-label':'Tapped',
+  'double-tap':'Double-tapped', hold:'Held the screen', swipe:'Swiped', pinch:'Pinched', scroll:'Scrolled',
+  key:'Pressed a key', type:'Typed into a field', 'clear-text':'Cleared a field', back:'Went back',
+  rotate:'Rotated the device', appearance:'Changed appearance', relaunch:'Relaunched the app',
+  flow:'Ran a flow', test:'Ran a test'
+};
+
+function text(node, value) {
+  if (node.textContent !== value) node.textContent = value;
+}
+
+function age(t) {
+  if (!Number.isFinite(t)) return '';
+  const s = Math.max(0, Math.floor(hostSeconds() - t));
+  return s < 60 ? s + ' s ago' : Math.floor(s / 60) + ' min ago';
+}
+
+function status() {
+  const box = host?.hostname || 'the box';
+  const disconnected = performance.now() - lastContact;
+  const frameAge = Number.isFinite(frame?.presentedAt) ? 'Last frame ' + age(frame.presentedAt) : 'Frame age unavailable';
+  if (access) {
+    const titles = {expired:'This link has expired', 'in-use':'This link is open in another browser',
+                    permission:'No permission', invalid:'This link is unavailable'};
+    return [access, 'end', '', '', titles[access], accessDetail];
+  }
+  if (session?.endedAt) {
+    const ended = {
+      down:['Session ended at ' + formatTime(session.endedAt), 'The agent stopped it with frostline down.'],
+      bound:['Time limit reached', 'The session ran out of time and stopped.'],
+      'app-exited':['The app quit', 'The session ended after the app exited.'],
+      'server-died':['The simulator stopped', 'Its server exited.'],
+      'simulator-stopped':['The simulator stopped', 'The session ended unexpectedly.']
+    };
+    const [title, detail] = ended[session.reason] || ended['simulator-stopped'];
+    return ['ended', 'end', 'Ended', frameAge, title, detail];
+  }
+  if (disconnected >= OFFLINE_MS) {
+    return ['offline', 'off', 'Offline ' + Math.floor(disconnected / 1000) + ' s', hasFrame ? frameAge : '',
+            "Can't reach " + box, 'Check the viewer process and your connection to the box.'];
+  }
+  if (session?.state === 'stopping') {
+    return ['stopping', 'end', 'Stopping', 'The agent stopped the device'];
+  }
+  if (app && !app.alive && session?.state === 'ready') {
+    return ['app-exited', 'off', 'App exited', hasFrame ? frameAge : '', (appName() || 'The app') + ' quit',
+            'The device is still up.'];
+  }
+  if (session?.state === 'starting' && !eventFailed) {
+    return ['starting', 'end', 'Starting', 'The agent is starting the device', 'Starting ' + (appName() || 'the device')];
+  }
+  if (eventFailed || (hasFrame && performance.now() - lastFrame >= STALE_MS)) {
+    return ['reconnecting', 'stale', 'Reconnecting', hasFrame ? frameAge : 'Waiting for the connection'];
+  }
+  if (foreign) return ['permission', 'end', 'No permission', '', 'No permission', 'This link only opens its shared device.'];
+  if (missing) return ['no-device', 'end', 'No device', '', 'Nothing is running on ' + box, 'Start a device with frostline up.'];
+  if (!hasFrame) return ['connecting', 'end', 'No frames yet', 'Connecting', 'Connecting to ' + box];
+  const caption = app?.restarted && (!action || app.t > actionTime(action)) ? (appName() || 'The app') + ' quit and restarted' :
+                  action ? (action.ok ? '' : 'Failed: ') + (verbs[action.verb] || action.verb) +
+                  (action.label ? ' “' + action.label + '”' : '') : 'Watching the device';
+  const remaining = session?.boundEnd ? Math.max(0, Math.ceil(session.boundEnd - hostSeconds())) : session?.remaining_s;
+  const ending = Number.isFinite(remaining) && remaining < 300;
+  if (ending) {
+    return ['ending-soon', 'stale', 'Ends in ' + Math.floor(remaining / 60) + ':' +
+            String(remaining % 60).padStart(2, '0'), caption];
+  }
+  return ['live', 'live', rtt === null ? 'Live' : 'Live · ' + Math.round(rtt) + ' ms RTT', caption];
+}
+
+function phases(state) {
+  if (state === 'connecting') {
+    return [['Signed in', !!host], ['Found the device', !!device], ['Waiting for the first frame', false]];
+  }
+  const boot = session?.boot || {};
+  return [['Simulator', boot.darlingserver ?? false], ['App process', boot.app_proc ?? false],
+          ['First frame', boot.first_frame ?? !!hasFrame], ['Ready', false]];
+}
+
+function render() {
+  const [state, tone, connection, caption, title, detail] = status();
+  const boot = state === 'starting' || state === 'connecting';
+  const name = appName() || host?.hostname || 'Frostline';
+  const active = state === 'live' || state === 'ending-soon';
+  const faded = state === 'ended' || state === 'offline' || state === 'app-exited';
+  const signIn = access === 'sign-in';
+  id('signin').hidden = !signIn;
+  id('stage').hidden = signIn;
+  id('mode').hidden = !device || !!access || foreign || session?.state === 'none';
+  text(id('title'), name);
+  text(id('tile'), /^t3/i.test(name) ? 'T3' : name.slice(0, 1).toUpperCase());
+  id('tile').className = 'tile' + (/^hello$/i.test(name) ? ' hi' : /^t3/i.test(name) ? ' t3' : '');
+  text(id('subtitle'), device ? [device.name, device.version ? 'iOS ' + device.version : '', host?.hostname].filter(Boolean).join(' · ') : '');
+  id('device').className = 'dev' + (!hasFrame ? ' ghost' : faded ? ' ended' : active ? '' : ' stale');
+  picture.hidden = !hasFrame;
+  id('notice').hidden = !title;
+  id('notice').className = 'over' + (hasFrame ? ' glass' : '');
+  id('breath').hidden = !boot || hasFrame;
+  text(id('notice-title'), title || '');
+  text(id('notice-detail'), detail || '');
+  id('notice-detail').hidden = !detail;
+  id('phases').hidden = !boot;
+  const steps = boot ? phases(state) : [];
+  const key = JSON.stringify(steps);
+  if (id('phases').dataset.steps !== key) {
+    id('phases').dataset.steps = key;
+    const current = steps.findIndex(([, done]) => done === false);
+    id('phases').replaceChildren(...steps.map(([label, done], index) => {
+      const row = document.createElement('div');
+      row.className = 'ph ' + (done !== false ? 'done' : index === current ? 'now' : '');
+      const mark = document.createElement('i');
+      if (done !== false) mark.textContent = '✓';
+      const timing = document.createElement('em');
+      timing.textContent = typeof done === 'number' ? done.toFixed(1) + ' s' : '';
+      row.append(mark, label, timing);
+      return row;
+    }));
+  }
+  text(id('caption'), renderControl(active || state === 'app-exited', caption) || '');
+  text(id('action-age'), active && !owns() && !controlNotice && action && (!app?.restarted || actionTime(action) >= app.t) ? age(actionTime(action)) : '');
+  id('connection').hidden = !connection;
+  id('connection').className = 'conn ' + tone;
+  id('connection').title = hasFrame && frame?.presentedAt ? 'Last frame ' + age(frame.presentedAt) : '';
+  text(id('connection-label'), connection);
+  id('stage').dataset.state = state;
+  const marker = id('marker');
+  if (active && action?.ok && action.point && hostSeconds() - actionTime(action) < 4 &&
+      (!app?.restarted || actionTime(action) >= app.t)) {
+    const [x, y] = action.point;
+    const landscape = picture.width > picture.height;
+    marker.style.left = (x * 100 / (landscape ? 874 : 402)) + '%';
+    marker.style.top = (y * 100 / (landscape ? 402 : 874)) + '%';
+    marker.hidden = false;
+  } else {
+    marker.hidden = true;
+  }
+}
+
+function resizePicture() {
+  const zoomed = fit === 'points' || fit === 'pixels';
+  const width = fit === 'points' ? (picture.width > picture.height ? 874 : 402) : picture.width / devicePixelRatio;
+  document.querySelector('.vw').classList.toggle('zoomed', zoomed);
+  id('stage').style.setProperty('--zoom-width', width + 'px');
+}
+
+function painted(image, meta) {
+  const w = image.displayWidth || image.width;
+  const h = image.displayHeight || image.height;
+  if (picture.width !== w || picture.height !== h || !hasFrame) {
+    picture.width = w;
+    picture.height = h;
+    id('stage').style.setProperty('--ratio', w + '/' + h);
+    id('stage').classList.toggle('land', w > h);
+    resizePicture();
+  }
+  context.drawImage(image, 0, 0);
+  frame = meta;
+  hasFrame = true;
+  lastFrame = lastContact = performance.now();
+  retryDelay = 250;
+}
+
+function api(path, options = {}) {
+  return fetch(path, {cache:'no-store', ...options});
+}
+
+function path(leaf) {
+  return '/v1/devices/' + encodeURIComponent(device.id) + '/' + leaf;
+}
+
+function cancelMedia() {
+  media?.abort();
+  media = null;
+}
+
+function clearSession() {
+  cancelMedia();
+  historyRequest?.abort();
+  historyRequest = null;
+  closeInput();
+  lease = controlNotice = inputNotice = null;
+  session = action = app = frame = null;
+  hasFrame = false;
+  lastFrame = retryAfter = 0;
+}
+
+async function retained(url) {
+  const ac = new AbortController();
+  historyRequest = ac;
+  try {
+    const response = await api(url, {signal:ac.signal});
+    if (!response.ok) return;
+    const image = await createImageBitmap(await response.blob());
+    if (!ac.signal.aborted) painted(image, JSON.parse(response.headers.get('X-Frostline-Frame') || 'null'));
+    image.close();
+    render();
+  } catch {}
+}
+
+function bind(row) {
+  if (device?.id === row?.id && events) return;
+  events?.close();
+  clearSession();
+  device = row;
+  eventFailed = false;
+  if (!row) {
+    events = null;
+    return;
+  }
+  const params = new URLSearchParams();
+  if (requestedSession) params.set('session', requestedSession);
+  if (tabId && !host?.visitor) params.set('viewer', tabId);
+  const stream = 'events?' + params;
+  events = new EventSource(path(stream));
+  events.onopen = () => {
+    lastContact = performance.now();
+    eventFailed = false;
+  };
+  events.onerror = () => {
+    eventFailed = true;
+    nextCheck = 0;
+  };
+  events.addEventListener('session', event => {
+    lastContact = performance.now();
+    const next = JSON.parse(event.data);
+    if (session && session.session !== next.session) clearSession();
+    session = next;
+    if (host?.visitor) app = next.appState;
+    if (next.state === 'none') {
+      clearSession();
+      missing = true;
+      nextCheck = 0;
+    } else {
+      missing = false;
+      if (next.endedAt) {
+        cancelMedia();
+        if (next.lastFrame && !historyRequest) retained(next.lastFrame);
+      }
+    }
+    render();
+  });
+  events.addEventListener('action', event => {
+    const next = JSON.parse(event.data);
+    if (action?.seq !== next.seq) id('marker').hidden = true;
+    action = next;
+    render();
+  });
+  events.addEventListener('control', event => setLease(JSON.parse(event.data)));
+  events.addEventListener('app', event => {
+    app = JSON.parse(event.data);
+    render();
+  });
+}
+
+async function receive(video) {
+  if (media) return;
+  const ac = new AbortController();
+  media = ac;
+  const decodeText = new TextDecoder();
+  const pending = new Map();
+  let decoder, decoderFailed = false, timestamp = 0, meta, waitingForKey = true;
+  try {
+    const stream = video ? 'stream.avcc?meta=1' : 'stream.mjpeg?meta=1&fps=15';
+    const response = await api(path(stream + '&session=' + encodeURIComponent(session.session)), {signal:ac.signal});
+    if (!response.ok) throw new Error(String(response.status));
+    const reader = response.body.getReader();
+    let buffer = new Uint8Array(0);
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done || ac.signal.aborted) break;
+      const data = new Uint8Array(buffer.length + value.length);
+      data.set(buffer);
+      data.set(value, buffer.length);
+      const view = new DataView(data.buffer);
+      let offset = 0;
+      while (offset + 4 <= data.length) {
+        const size = view.getUint32(offset);
+        if (size < 1 || size > FRAME_LIMIT) throw new Error('Invalid frame length');
+        if (offset + 4 + size > data.length) break;
+        const tag = data[offset + 4];
+        const payload = data.subarray(offset + 5, offset + 4 + size);
+        offset += 4 + size;
+        if (tag === 5) {
+          meta = JSON.parse(decodeText.decode(payload));
+        } else if (tag === 4) {
+          if (!video || timestamp === 0) {
+            const image = await createImageBitmap(new Blob([payload], {type:'image/jpeg'}));
+            if (!ac.signal.aborted) painted(image, meta);
+            image.close();
+          }
+          meta = null;
+        } else if (video && tag === 1) {
+          if (decoder && decoder.state !== 'closed') decoder.close();
+          pending.clear();
+          const hex = n => n.toString(16).padStart(2, '0');
+          const config = {codec:'avc1.' + [...payload.subarray(1, 4)].map(hex).join(''), description:payload, optimizeForLatency:true};
+          decoder = new VideoDecoder({
+            output(image) {
+              if (!ac.signal.aborted) painted(image, pending.get(image.timestamp));
+              pending.delete(image.timestamp);
+              image.close();
+            },
+            error() { decoderFailed = true; ac.abort(); }
+          });
+          decoder.configure(config);
+          waitingForKey = true;
+        } else if (video && decoder?.state === 'configured' && (tag === 2 || (tag === 3 && !waitingForKey))) {
+          waitingForKey = false;
+          if (decoder.decodeQueueSize > 30) throw new Error('Decoder falling behind');
+          pending.set(timestamp, meta);
+          decoder.decode(new EncodedVideoChunk({type:tag === 2 ? 'key' : 'delta', timestamp, data:payload}));
+          timestamp += 16667;
+          meta = null;
+        }
+      }
+      buffer = data.slice(offset);
+    }
+  } catch (error) {
+    if (video && responseIsDecoderError(error)) preferJpeg = true;
+  } finally {
+    if (decoder && decoder.state !== 'closed') decoder.close();
+    ac.abort();
+    if (decoderFailed) preferJpeg = true;
+    if (media === ac) {
+      media = null;
+      retryAfter = performance.now() + retryDelay;
+      retryDelay = Math.min(4000, retryDelay * 2);
+    }
+  }
+}
+
+function responseIsDecoderError(error) {
+  return error.name !== 'AbortError' && !['404', '409', '429'].includes(error.message);
+}
+
+async function discover() {
+  if (checking || access || performance.now() < nextCheck) return;
+  checking = true;
+  nextCheck = performance.now() + (!device || eventFailed || missing ? 1000 : 8000);
+  try {
+    const before = Date.now();
+    const response = await api('/v1/host?watch=1', {signal:AbortSignal.timeout(2400)});
+    if ([401, 403, 410].includes(response.status)) {
+      access = response.status === 410 || visitPage ? 'expired' : response.status === 403 ? 'permission' : 'sign-in';
+      accessDetail = 'Ask the person who sent it for a new link.';
+      bind(null);
+      render();
+      return;
+    }
+    if (!response.ok) return;
+    host = await response.json();
+    rtt = Date.now() - before;
+    clockOffset = host.serverNow * 1000 - (before + rtt / 2);
+    lastContact = performance.now();
+    if (device && !missing && !eventFailed) return;
+    const catalog = await api('/v1/devices?watch=1', {signal:AbortSignal.timeout(2400)});
+    if (!catalog.ok) return;
+    const {devices} = await catalog.json();
+    const current = devices.flatMap(d => {
+      if (!requestedSession) return d.booted || d.endedAt ? [d] : [];
+      if (d.session === requestedSession) return [d];
+      return d.lastEnded?.session === requestedSession ? [{...d, ...d.lastEnded, booted:false}] : [];
+    });
+    const chosen = requested ? current.find(d => d.id === requested) :
+                   current.find(d => d.id === device?.id) || current.find(d => d.booted) ||
+                   current.sort((a,b) => b.endedAt - a.endedAt)[0];
+    foreign = !!(requested && host.visitor && !devices.some(d => d.id === requested));
+    missing = !chosen;
+    bind(chosen);
+  } catch {} finally {
+    checking = false;
+    render();
+  }
+}
+
+function tick() {
+  discover();
+  if (!access && device && session && !session.endedAt && session.state !== 'stopping' &&
+      (session.state === 'ready' || session.boot?.has_frame)) {
+    if (media && performance.now() - Math.max(lastFrame, media.started) >= STALE_MS) {
+      cancelMedia();
+      retryAfter = performance.now();
+    }
+    if (!media && performance.now() >= retryAfter) {
+      receive(!preferJpeg && !!host?.stream?.avcc);
+      if (media) media.started = performance.now();
+    }
+  }
+  render();
+}
+
+async function login(token) {
+  const response = await api('/v1/login', {method:'POST', headers:{Authorization:'Bearer ' + token}, signal:AbortSignal.timeout(4000)});
+  if (!response.ok) throw new Error(response.status === 429 ? 'Too many attempts. Try again in a few minutes.' :
+                                    'That token was refused. Get a new one from the box.');
+  access = '';
+  nextCheck = 0;
+}
+
+function showLoginError(message) {
+  access = 'sign-in';
+  text(id('auth-error'), message);
+  id('auth-error').hidden = false;
+  render();
+  id('token').focus();
+}
+
+id('login').addEventListener('submit', async event => {
+  event.preventDefault();
+  const input = id('token');
+  const token = input.value.trim();
+  const button = event.submitter;
+  button.disabled = true;
+  input.value = '';
+  try {
+    await login(token);
+    tick();
+  } catch (error) {
+    showLoginError(error instanceof TypeError || error.name === 'TimeoutError' ? "Can't reach the box. Try again." : error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.addEventListener('keydown', event => {
+  const selected = {'1':'fit', '2':'points', '3':'pixels'}[event.key];
+  if (hasFrame && selected && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+    event.preventDefault();
+    fit = selected;
+    resizePicture();
+  }
+});
+
+function viewerId() {
+  const next = Array.from(globalThis.crypto?.getRandomValues(new Uint8Array(16)) || [],
+                          n => n.toString(16).padStart(2, '0')).join('');
+  try {
+    const key = 'frostline-viewer';
+    const previous = sessionStorage.getItem(key);
+    if (performance.getEntriesByType('navigation')[0]?.type === 'reload' && previous) return previous;
+    sessionStorage.setItem(key, next);
+  } catch {}
+  return next;
+}
+
+const tabId = viewerId();
+let lease, input, pointer, controlNotice, orientation = 'portrait', inputNotice;
+const pendingActions = new Set();
+const heldKeys = new Set();
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const owns = () => lease?.yours && lease.idleExpiresAt > hostSeconds();
+const idleSeconds = () => Math.max(0, Math.ceil(lease?.idleExpiresAt - hostSeconds()));
+const canSend = () => owns() && input?.readyState === WebSocket.OPEN;
+const appearance = new Map();
+
+function setLease(next) {
+  if (next.session !== session?.session) return;
+  if (lease && next.serverNow < lease.serverNow) return;
+  if (next.since !== lease?.since && hostSeconds() - next.since < 12) {
+    const notices = {override:'The agent took control back.', given:'Control returned to the agent.',
+                     idle:'Control returned to the agent after no input.', offered:'The agent handed you control.',
+                     'viewer-override':'Another viewer took control.'};
+    if (notices[next.reason] && (next.reason !== 'offered' || next.yours)) {
+      controlNotice = {text:notices[next.reason], until:next.since + 12};
+    } else {
+      controlNotice = null;
+    }
+  }
+  lease = next;
+  render();
+}
+
+function closeInput() {
+  if (input) {
+    const socket = input;
+    input = null;
+    socket.close();
+  }
+  pointer = null;
+  heldKeys.clear();
+}
+
+function openInput() {
+  if (input || pendingActions.has('relaunch') || !device) return;
+  const url = new URL(path('input?ack=1&viewer=' + tabId), location.href);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  const socket = new WebSocket(url);
+  input = socket;
+  socket.binaryType = 'arraybuffer';
+  socket.onopen = render;
+  socket.onmessage = event => {
+    if (input !== socket) return;
+    const bytes = new Uint8Array(event.data);
+    if (![0x82, 0x90].includes(bytes[0])) return;
+    const message = JSON.parse(decoder.decode(bytes.subarray(1)));
+    if (bytes[0] === 0x82) orientation = message.orientation;
+    if (message.ok === false) showControlMessage(message.message || message.error);
+    if (message.cmd === 'rotate' && message.followed === false) showControlMessage('The app kept its current orientation.');
+  };
+  socket.onclose = () => {
+    if (input === socket) {
+      input = null;
+      pointer = null;
+      heldKeys.clear();
+    }
+  };
+}
+
+function sendInput(tag, value) {
+  if (!canSend()) return false;
+  const content = encoder.encode(JSON.stringify(value));
+  const bytes = new Uint8Array(content.length + 1);
+  bytes[0] = tag;
+  bytes.set(content, 1);
+  input.send(bytes);
+  return true;
+}
+
+function showControlMessage(message) {
+  inputNotice = {text:message, until:hostSeconds() + 8};
+  render();
+}
+
+function renderControl(active, caption) {
+  const allowed = active && host?.control && !host.visitor && lease?.canTake;
+  const driving = !!allowed && owns();
+  const seconds = driving ? idleSeconds() : 0;
+  const countdown = seconds > 0 && seconds <= 15;
+  const mode = id('mode');
+  text(mode, session?.endedAt ? 'Ended' : driving ? 'You have control' : lease?.holder === 'viewer' ? 'Another viewer has control' :
+       host?.visitor ? 'Watch only' : 'Agent is driving');
+  mode.classList.toggle('you', driving);
+  id('take-control').hidden = !allowed || lease.holder !== 'agent';
+  id('give-control').hidden = !driving;
+  id('keep-control').hidden = !countdown;
+  id('rail').hidden = !driving;
+  id('cap').classList.toggle('counting', countdown);
+  id('stage').classList.toggle('driving', driving);
+  id('device').classList.toggle('controlled', driving);
+  picture.tabIndex = driving ? 0 : -1;
+  for (const name of ['device-back', 'device-rotate', 'device-keyboard']) id(name).disabled = !canSend();
+  if (driving) {
+    openInput();
+  } else {
+    closeInput();
+    if (id('keyboard-tray').open) id('keyboard-tray').close();
+    if (id('take-tray').open && !allowed) id('take-tray').close();
+  }
+  if (!active) return caption;
+  if (countdown) return 'Handing back in ' + seconds + ' s without input.';
+  if (inputNotice?.until > hostSeconds()) return inputNotice.text;
+  if (controlNotice?.until > hostSeconds()) return controlNotice.text;
+  if (driving && action?.error === 'human-has-control' && action.t >= lease.since) return 'The agent is waiting for control.';
+  if (driving) return seconds + ' s left without input.';
+  if (action?.error === 'human-has-control') return 'Watching the device';
+  return caption;
+}
+
+async function viewerAction(leaf, action) {
+  if (pendingActions.has(leaf) || !session || !device) return;
+  pendingActions.add(leaf);
+  const selected = session.session;
+  try {
+    const response = await api(path(leaf), {method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({viewer:tabId, session:selected, action}), signal:AbortSignal.timeout(125000)});
+    if (session?.session !== selected) return;
+    if (leaf === 'record' && response.ok) {
+      download(await response.blob(), 'frostline-clip.mkv');
+      showControlMessage('Clip downloaded.');
+      return;
+    }
+    const result = await response.json();
+    if (!response.ok) throw Error(result.message || result.error);
+    if (leaf === 'control') setLease(result);
+    if (leaf === 'relaunch') {
+      closeInput();
+      cancelMedia();
+    }
+    return result;
+  } catch (error) {
+    showControlMessage(error.message || 'Connection lost. Try again.');
+  } finally {
+    pendingActions.delete(leaf);
+    render();
+  }
+}
+
+function download(blob, filename) {
+  const href = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
+
+function point(event, type) {
+  const bounds = picture.getBoundingClientRect();
+  return sendInput(3, {type, x:(event.clientX - bounds.x) / bounds.width, y:(event.clientY - bounds.y) / bounds.height});
+}
+
+picture.addEventListener('pointerdown', event => {
+  if (pointer !== null && pointer !== undefined || event.button !== 0) return;
+  if (point(event, 'begin')) {
+    pointer = event.pointerId;
+    picture.setPointerCapture(pointer);
+    picture.focus({preventScroll:true});
+  }
+});
+picture.addEventListener('pointermove', event => {
+  if (event.pointerId === pointer) point(event, 'move');
+});
+for (const eventName of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  picture.addEventListener(eventName, event => {
+    if (event.pointerId === pointer) {
+      point(event, 'end');
+      pointer = null;
+    }
+  });
+}
+let scrollAt = -Infinity;
+picture.addEventListener('wheel', event => {
+  if (!canSend()) return;
+  event.preventDefault();
+  if (event.deltaY && performance.now() - scrollAt >= 200) {
+    scrollAt = performance.now();
+    sendInput(0x11, {down:event.deltaY > 0});
+  }
+}, {passive:false});
+
+function hidUsage(code) {
+  if (/^Key[A-Z]$/.test(code)) return code.charCodeAt(3) - 61;
+  if (/^Digit[0-9]$/.test(code)) return 30 + (Number(code[5]) + 9) % 10;
+  if (/^F([1-9]|1[0-2])$/.test(code)) return 57 + Number(code.slice(1));
+  return {Enter:40, Escape:41, Backspace:42, Tab:43, Space:44, Minus:45, Equal:46, BracketLeft:47,
+          BracketRight:48, Backslash:49, Semicolon:51, Quote:52, Backquote:53, Comma:54, Period:55,
+          Slash:56, CapsLock:57, Home:74, PageUp:75, Delete:76, End:77, PageDown:78, ArrowRight:79,
+          ArrowLeft:80, ArrowDown:81, ArrowUp:82, ControlLeft:224, ShiftLeft:225, AltLeft:226,
+          MetaLeft:227, ControlRight:228, ShiftRight:229, AltRight:230, MetaRight:231}[code];
+}
+
+picture.addEventListener('keydown', event => {
+  if (!canSend() || ((event.metaKey || event.ctrlKey) && event.code === 'KeyV')) return;
+  const usage = hidUsage(event.code);
+  if (!usage) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!heldKeys.has(usage) && sendInput(6, {type:'down', usage})) heldKeys.add(usage);
+});
+picture.addEventListener('keyup', event => {
+  const usage = hidUsage(event.code);
+  if (heldKeys.delete(usage)) {
+    event.preventDefault();
+    sendInput(6, {type:'up', usage});
+  }
+});
+function liftKeys() {
+  for (const usage of heldKeys) sendInput(6, {type:'up', usage});
+  heldKeys.clear();
+}
+picture.addEventListener('blur', liftKeys);
+picture.addEventListener('paste', event => {
+  if (!canSend()) return;
+  event.preventDefault();
+  liftKeys();
+  pasteText(event.clipboardData.getData('text/plain'));
+});
+
+function pasteText(value) {
+  if (value.length > 2000) {
+    showControlMessage('Paste up to 2,000 characters at a time.');
+    return false;
+  }
+  return value && sendInput(0x10, {text:value});
+}
+
+id('take-control').addEventListener('click', () => id('take-tray').showModal());
+id('take-confirm').addEventListener('click', () => {
+  id('take-tray').close();
+  viewerAction('control', 'take');
+});
+id('give-control').addEventListener('click', () => viewerAction('control', 'give'));
+id('keep-control').addEventListener('click', () => viewerAction('control', 'renew'));
+id('device-back').addEventListener('click', () => sendInput(4, {button:'back'}));
+id('device-rotate').addEventListener('click', () => sendInput(7, {orientation:orientation.startsWith('landscape') ? 'portrait' : 'landscape_left'}));
+id('device-appearance').addEventListener('click', async () => {
+  const style = appearance.get(session?.session) ||
+                (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  const next = style === 'dark' ? 'light' : 'dark';
+  const result = await viewerAction('appearance', next);
+  if (result) appearance.set(session?.session, next);
+});
+id('device-relaunch').addEventListener('click', () => viewerAction('relaunch'));
+id('device-keyboard').addEventListener('click', () => id('keyboard-tray').showModal());
+id('keyboard-tray').addEventListener('close', () => { id('device-text').value = ''; });
+id('send-text').addEventListener('click', () => {
+  if (pasteText(id('device-text').value)) {
+    id('keyboard-tray').close();
+    picture.focus({preventScroll:true});
+  }
+});
+id('device-shot').addEventListener('click', async () => {
+  try {
+    const response = await api(path('screenshot.png'));
+    if (!response.ok) throw Error('The screenshot is unavailable.');
+    download(await response.blob(), 'frostline-screen.png');
+  } catch (error) { showControlMessage(error.message); }
+});
+id('device-record').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  text(button, 'Recording…');
+  try { await viewerAction('record'); }
+  finally { button.disabled = false; text(button, 'Record clip'); }
+});
+
+async function authorizeFragment() {
+  if (!location.hash) return;
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, '', location.pathname + location.search);
+  if (fragment.has('k')) {
+    try {
+      const response = await api('/v1/visit', {method:'POST', headers:{'Content-Type':'application/json'},
+                                 body:JSON.stringify({key:fragment.get('k')}), signal:AbortSignal.timeout(4000)});
+      if (response.ok) {
+        access = '';
+        nextCheck = 0;
+        bind(null);
+      } else {
+        access = response.status === 410 ? 'expired' : response.status === 409 ? 'in-use' : 'invalid';
+        accessDetail = response.status === 429 ? 'Too many attempts. Try again in a few minutes.' :
+                                                   'Ask the person who sent it for a new link.';
+      }
+    } catch {}
+  } else if (fragment.has('t')) {
+    try { await login(fragment.get('t')); }
+    catch (error) { showLoginError(error.message); }
+  }
+}
+
+window.addEventListener('hashchange', async () => {
+  await authorizeFragment();
+  tick();
+});
+
+async function start() {
+  await authorizeFragment();
+  tick();
+  setInterval(tick, 250);
+}
+
+start();
+</script>
+</body>
+</html>

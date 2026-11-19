@@ -6,9 +6,11 @@ output directory. UI detection starts only after the app logs
 evaluateJavaScript: an unknown (non-launcher/non-splash) frame that then stays
 unchanged for 15 s ends the monitor.
 """
+import atexit
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -23,6 +25,21 @@ BOUND = float(sys.argv[3]) if len(sys.argv) > 3 else 600.0
 OUT.mkdir(parents=True, exist_ok=True)
 T0 = time.time()
 LOG = (OUT / 'timeline.jsonl').open('a')
+
+
+def save_viewer_snapshot():
+    # The parent waits for this monitor before it removes the prefix. Keep one frame per run, including unwatched runs.
+    try:
+        from frostline_view import save_watch_frame
+        save_watch_frame(PREFIX / 'frames', OUT.parent)
+    except (OSError, ValueError):
+        pass
+
+
+if OUT.name == 'run' and os.environ.get('FROSTLINE_DEVICE') != 'bgcache':
+    atexit.register(save_viewer_snapshot)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+
 CLK = os.sysconf('SC_CLK_TCK')
 BTIME = next(int(l.split()[1]) for l in open('/proc/stat') if l.startswith('btime '))
 # canon4.2 H04: copy of /run/ios-linux-lab-1000/lab2-waitfix3/monitor.py (shared, unchanged) for the canon4.2 screen:

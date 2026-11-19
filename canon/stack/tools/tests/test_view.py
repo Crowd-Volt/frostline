@@ -21,6 +21,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 _kit = tempfile.TemporaryDirectory()
 os.environ['FROSTLINE_HOME'] = _kit.name
@@ -32,6 +33,25 @@ spec.loader.exec_module(V)
 
 
 class Rules(unittest.TestCase):
+    def test_watch_action_omits_secure_labels_and_maps_display_points(self):
+        row = {'t': 100, 'orientation': 3, 'argv': ['tap-label', 'private'],
+               'result': {'cmd': 'tap-label', 'tap': [40, 52], 'label': 'private', 'secure': True}}
+        action = V.watch_action(json.dumps(row), 5)
+        self.assertEqual(action['point'], (52, 362))
+        self.assertIsNone(action['label'])
+        self.assertNotIn('private', json.dumps(action))
+
+    def test_visitor_device_flag_is_left_for_the_visitor_command(self):
+        import frostline_client as client
+
+        visitor = ['view', 'visitor', 'add', '--device', 'd1', '--json']
+        self.assertEqual(client.take_device(visitor), (visitor, None))
+        self.assertEqual(client.take_device(['--device', 'd2', *visitor]), (visitor, 'd2'))
+        cli = V.F()
+        with mock.patch.object(sys, 'argv', ['frostline', *visitor]), mock.patch.dict(os.environ, {'FROSTLINE_DEVICE': ''}):
+            self.assertIsNone(cli._device_from_argv())
+            self.assertEqual(sys.argv[1:], visitor)
+
     def test_listen(self):
         self.assertEqual(V.parse_listen('127.0.0.1:7447'), ('127.0.0.1', 7447, True))
         self.assertEqual(V.parse_listen('localhost:7447'), ('127.0.0.1', 7447, True))
@@ -187,6 +207,215 @@ class Live(unittest.TestCase):
             h['Authorization'] = 'Bearer ' + self.tok
         return urllib.request.urlopen(urllib.request.Request(self.base + path, headers=h), timeout=10)
 
+    def test_control_http_uses_owner_gate_and_session_id(self):
+        _, _, session, _ = self.new_watch_fixture()
+        path = self.base + '/v1/devices/watched/control'
+        viewer = 'a' * 32
+        headers = {'Authorization': 'Bearer ' + self.tok, 'Content-Type': 'application/json'}
+
+        def post(action, sid):
+            body = json.dumps({'viewer': viewer, 'session': sid, 'action': action}).encode()
+            return urllib.request.urlopen(urllib.request.Request(path, body, headers), timeout=10)
+
+        with mock.patch.object(V, 'input_refused', return_value=('another member owns it', None)):
+            with self.get('/v1/devices/watched/control?viewer=' + viewer) as r:
+                self.assertFalse(json.load(r)['canTake'])
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                post('take', session['id'])
+            self.assertEqual(refused.exception.code, 403)
+        with mock.patch.object(V, 'input_refused', return_value=None):
+            with self.assertRaises(urllib.error.HTTPError) as stale:
+                post('take', '__ended_session__')
+            self.assertEqual(stale.exception.code, 409)
+            with post('take', session['id']) as r:
+                got = json.load(r)
+            self.assertTrue(got['yours'])
+            self.assertNotIn('generation', got)
+            with post('give', session['id']) as r:
+                self.assertEqual(json.load(r)['holder'], 'agent')
+
+    def new_watch_fixture(self):
+        temp = tempfile.TemporaryDirectory(dir=self.state)
+        self.addCleanup(temp.cleanup)
+        run = Path(temp.name)
+        frames = run / 'frames'
+        fake_frames(frames)
+        with (frames / 'display.present').open('r+b') as fh:
+            fh.seek(24)
+            fh.write(struct.pack('<Q', time.monotonic_ns()))
+        now = time.time()
+        state = {'id': 'watch-test', 'state': 'ready', 'frames': str(frames), 'run': str(run),
+                 'bound_end': now + 180, 't_up': now - 10, 'app': {'app_name': 'Hello'}}
+        path = self.state / 'devices' / 'watched' / 'session.json'
+        path.parent.mkdir(exist_ok=True)
+
+        def update(**kw):
+            state.update(kw)
+            tmp = path.with_suffix('.tmp')
+            tmp.write_text(json.dumps(state))
+            tmp.replace(path)
+
+        update()
+        self.addCleanup(path.unlink)
+        return run, frames, state, update
+
+    def test_default_is_watch_only_and_classic_is_interactive(self):
+        with self.get('/', auth=False) as f:
+            page = f.read()
+        self.assertIn(b'Watch only', page)
+        self.assertIn(b'if (driving) {', page)
+        self.assertIn(b'id="take-control" hidden', page)
+        self.assertNotIn(b'https://', page)
+        with self.get('/classic', auth=False) as f:
+            self.assertIn(b'new WebSocket', f.read())
+
+    def test_event_stream_tracks_boot_action_app_and_down(self):
+        run, frames, s, update = self.new_watch_fixture()
+        calls = run / 'agent-calls.jsonl'
+        calls.write_text(json.dumps({'t': time.time(), 'argv': ['type', 'plain-secret'],
+                                     'result': {'cmd': 'type', 'ok': True, 'text': 'plain-secret'}}) + '\n')
+        pidfile = frames / 'client-pid.txt'
+        pidfile.write_text(str(os.getpid()))
+        update(state='launching', boot={'darlingserver': 1.2, 'private': 'omit this'})
+        with self.assertRaises(urllib.error.HTTPError) as unauthorized:
+            self.get('/v1/devices/watched/events', auth=False)
+        self.assertEqual(unauthorized.exception.code, 401)
+        with self.get('/v1/devices/watched/events') as stream:
+            self.assertEqual(stream.headers.get_content_type(), 'text/event-stream')
+
+            def event(kind, until=lambda data: True):
+                for _ in range(32):
+                    line = stream.readline().strip()
+                    if line == ('event: ' + kind).encode():
+                        entry = stream.readline().removeprefix(b'data: ')
+                        self.assertNotIn(b'plain-secret', entry)
+                        data = json.loads(entry)
+                        if until(data):
+                            return data
+                self.fail('missing event ' + kind)
+
+            first = event('session')
+            self.assertEqual(first['state'], 'starting')
+            self.assertEqual(first['boot']['darlingserver'], 1.2)
+            self.assertTrue(first['boot']['has_frame'])
+            self.assertNotIn('private', first['boot'])
+            self.assertGreater(first['remaining_s'], 0)
+            self.assertTrue(event('app')['alive'])
+            self.assertEqual(event('action')['verb'], 'type')
+            update(state='ready')
+            self.assertEqual(event('session')['state'], 'ready')
+            with calls.open('a') as f:
+                f.write(json.dumps({'t': time.time(), 'argv': ['tap-label', 'Tap me'],
+                                    'result': {'cmd': 'tap-label', 'ok': True, 'label': 'Tap me',
+                                               'tap': [40, 52], 'frame': [20, 32, 40, 40]}}) + '\n')
+            action = event('action')
+            self.assertEqual((action['label'], action['point'], action['frame']), ('Tap me', [40, 52], [20, 32, 40, 40]))
+            pidfile.write_text('2147483647')
+            self.assertFalse(event('app')['alive'])
+            pidfile.write_text(str(os.getpid()))
+            self.assertTrue(event('app')['restarted'])
+            V.save_watch_frame(frames, run)
+            update(state='ended', ended=time.time(), reason='down')
+            ended = event('session', lambda data: data['state'] == 'ended')
+            self.assertEqual(ended['reason'], 'down')
+            self.assertIsNone(ended['remaining_s'])
+            self.assertEqual(ended['session'], s['id'])
+        with self.get(ended['lastFrame']) as still:
+            self.assertTrue(still.read().startswith(b'\xff\xd8'))
+            self.assertGreater(json.loads(still.headers['X-Frostline-Frame'])['presentedAt'], s['t_up'])
+
+    def test_session_end_reason_history_and_expiry(self):
+        run, frames, s, update = self.new_watch_fixture()
+        now = time.time()
+        V.save_watch_frame(frames, run)
+        (frames / 'display.rgba').unlink()
+        cli = lambda _, **kw: (0, {'devices': [{'device': 'watched', 'state': 'ended', 'app': 'Hello'}]})
+        with mock.patch.object(self.view, 'cli', side_effect=cli):
+            update(state='ended', ended=now, bound_end=now, reason='app bound reached')
+            rows = self.view.devices(watch=True)
+            row = next(r for r in rows if r['id'] == 'watched')
+            self.assertFalse(row['booted'])
+            self.assertEqual(row['reason'], 'bound')
+            self.assertNotIn('watched', [r['id'] for r in self.view.devices()])
+            for reason in ('app-exited', 'server-died', 'down'):
+                update(reason=reason)
+                self.assertEqual(self.view.watch_session('watched')[0]['reason'], reason)
+            with self.assertRaises(urllib.error.HTTPError) as old_session:
+                self.get('/v1/devices/watched/last-frame.jpg?session=older')
+            self.assertEqual(old_session.exception.code, 404)
+            update(ended=now - V.WATCH_RETENTION_S - 1)
+            self.assertEqual(self.view.watch_session('watched')[0]['state'], 'none')
+            with self.assertRaises(urllib.error.HTTPError) as expired:
+                self.get(row['lastFrame'])
+            self.assertEqual(expired.exception.code, 404)
+
+    def test_last_ended_frame_can_be_reopened_after_slot_is_reused(self):
+        from frostline_runs import remember_viewer_end
+
+        run, frames, old, update = self.new_watch_fixture()
+        V.save_watch_frame(frames, run)
+        update(state='ended', ended=time.time(), reason='down')
+        archive = dict(old)
+        (run / 'session.json').write_text(json.dumps(archive))
+        folder = self.view.dev_state('watched')
+        remember_viewer_end(archive, folder, None)
+        self.addCleanup((folder / 'viewer-ended.json').unlink)
+        update(id='new-live', state='ready', ended=None, reason=None)
+        cli = lambda _, **kw: (0, {'devices': [{'device': 'watched', 'state': 'ready', 'app': 'Hello'}]})
+        with mock.patch.object(self.view, 'cli', side_effect=cli):
+            row = next(r for r in self.view.devices(watch=True) if r['id'] == 'watched')
+        self.assertEqual(row['session'], 'new-live')
+        self.assertEqual(row['lastEnded']['session'], archive['id'])
+        with self.get(row['lastEnded']['lastFrame']) as response:
+            self.assertTrue(response.read().startswith(b'\xff\xd8'))
+        with mock.patch('frostline_users.read_owner', return_value='replacement-owner'):
+            self.assertIsNone(self.view.archived_session('watched'))
+
+    def test_framed_jpeg_keepalive_keeps_the_original_present_time(self):
+        _, _, _, _ = self.new_watch_fixture()
+        with self.get('/v1/devices/watched/stream.mjpeg?meta=1') as stream:
+            self.assertEqual(stream.headers.get_content_type(), 'application/octet-stream')
+
+            def envelope():
+                size, = struct.unpack('>I', stream.read(4))
+                block = stream.read(size)
+                return block[0], block[1:]
+
+            tag, body = envelope()
+            first = json.loads(body)
+            self.assertEqual(tag, V.FRAME_META)
+            jpeg_tag, jpeg = envelope()
+            self.assertEqual(jpeg_tag, 4)
+            self.assertTrue(jpeg.startswith(b'\xff\xd8'))
+            tag, body = envelope()
+            again = json.loads(body)
+            self.assertEqual(tag, V.FRAME_META)
+            self.assertEqual(again['seq'], first['seq'])
+            self.assertEqual(again['presentedAt'], first['presentedAt'])
+            self.assertGreater(again['sentAt'], first['sentAt'])
+
+    def test_source_can_acquire_a_late_present_header(self):
+        _, frames, _, _ = self.new_watch_fixture()
+        header = (frames / 'display.present').read_bytes()
+        (frames / 'display.present').unlink()
+        src = V.FrameSource(frames)
+        try:
+            first = src.next(None, time.monotonic() + 0.2)
+            self.assertIsNotNone(first)
+            self.assertIsNone(src.presented_at)
+            (frames / 'display.present').write_bytes(header)
+            second = src.next(first[0], time.monotonic() + 1.0)
+            self.assertIsNotNone(second)
+            self.assertGreater(src.presented_at, time.time() - 2)
+        finally:
+            src.close()
+
+    def test_scaled_present_time_uses_host_epoch(self):
+        epoch = time.monotonic_ns() - 12_000_000_000
+        t = V.wall_present_time(epoch + 2_000_000_000, (4, epoch))
+        self.assertAlmostEqual(time.time() - t, 4, delta=0.05)
+        self.assertIsNone(V.wall_present_time(epoch, (4, None)))
+
     def test_routes_need_token(self):
         with self.assertRaises(urllib.error.HTTPError) as e:
             self.get('/v1/host', auth=False)
@@ -198,7 +427,7 @@ class Live(unittest.TestCase):
 
     def test_host_devices_agent(self):
         h = json.load(self.get('/v1/host'))
-        self.assertEqual(h['contract'], 1)
+        self.assertEqual(h['contract'], 2)
         self.assertTrue(h['stream']['mjpeg'])
         self.assertFalse(h['input']['rotate'])
         d = json.load(self.get('/v1/devices'))['devices']
@@ -278,6 +507,7 @@ class Live(unittest.TestCase):
         return h[0] & 0x0f, f.read(n)
 
     def test_input_tap_and_key(self):
+        (self.state / 'devices' / 'd1' / 'control.json').unlink(missing_ok=True)
         s, f, status = self.ws('/v1/devices/d1/input?ack=1&touch=buffered')
         self.assertIn(b'101', status)
         op, cfg = self.recv(f)
@@ -306,6 +536,7 @@ class Live(unittest.TestCase):
         return out
 
     def test_live_touch_keys_text(self):
+        (self.state / 'devices' / 'd1' / 'control.json').unlink(missing_ok=True)
         for p in self.frames.glob('frostline-input-plan-*.bin'):
             p.unlink()
         s, f, status = self.ws('/v1/devices/d1/input?ack=1')
@@ -397,6 +628,28 @@ class Live(unittest.TestCase):
         self.assertTrue(enc.get('ended'))
         pid = enc['pid']
         self.assertFalse(os.path.exists('/proc/%d' % pid) and b'ffmpeg' in open('/proc/%d/cmdline' % pid, 'rb').read())
+
+    @unittest.skipUnless(V.ffmpeg_path() and V.ffmpeg_has_x264(V.ffmpeg_path()), 'no ffmpeg with libx264')
+    def test_avcc_metadata_precedes_each_picture(self):
+        self.new_watch_fixture()
+        with self.get('/v1/devices/watched/stream.avcc?meta=1') as stream:
+            last = None
+            kinds = set()
+            for _ in range(10):
+                n, = struct.unpack('>I', stream.read(4))
+                data = stream.read(n)
+                tag = data[0]
+                if tag == V.FRAME_META:
+                    last = json.loads(data[1:])
+                    self.assertIsInstance(last['presentedAt'], float)
+                elif tag in (2, 3, 4):
+                    self.assertIsNotNone(last)
+                    self.assertEqual(last['seq'], 1)
+                    last = None
+                    kinds.add(tag)
+                if {2, 4} <= kinds:
+                    break
+            self.assertTrue({2, 4} <= kinds)
 
     @unittest.skipUnless(V.ffmpeg_path() and V.ffmpeg_has_x264(V.ffmpeg_path()), 'no ffmpeg with libx264 (FROSTLINE_FFMPEG)')
     def test_avcc_shared_encoder(self):

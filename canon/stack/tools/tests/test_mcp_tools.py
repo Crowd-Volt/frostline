@@ -114,6 +114,10 @@ class NewTools(unittest.TestCase):
         with self.assertRaises(ValueError):
             argv('push_file', app='App', source='-')
 
+    def test_tap_label_expect_uses_cli_postconditions(self):
+        self.assertEqual(argv('tap_label', label='DJ', expect={'navigated': True, 'visible': ['Message DJ'], 'timeout': 3}),
+                         ['tap-label', '--expect-navigated', '--expect-visible=Message DJ', '--expect-timeout=3', '--', 'DJ'])
+
     def test_wait_for_report(self):
         self.assertEqual(argv('wait_for', label='Done', gone=True, timeout=5), ['wait-for', '--gone', '--timeout=5', '--', 'Done'])
         self.assertEqual(argv('report', run='/r', out='/o', max_mb=10), ['report', '--run=/r', '--out=/o', '--max-mb=10'])
@@ -149,6 +153,26 @@ class CallTool(unittest.TestCase):
             with mock.patch.object(mcp, 'cli', return_value=(0, json.dumps({'ok': True, 'out': str(png)}), '')):
                 r = mcp.call_tool('strip', {'recording': d})
         self.assertEqual(r['content'][0]['type'], 'image')
+
+    def test_fetch_returns_completed_mp4_with_its_mime_type(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            video = root / 'video.mp4'
+            video.write_bytes(b'video fixture')
+            (root / 'summary.json').write_text(json.dumps({'video': str(video)}))
+            status = json.dumps({'ok': True, 'out': d})
+            with mock.patch.object(mcp, 'cli', return_value=(0, status, '')):
+                self.assertTrue(mcp.call_tool('record', {'action': 'fetch', 'dir': d})['isError'])
+                (root / 'recording-complete.json').write_text('{}')
+                result = mcp.call_tool('record', {'action': 'fetch', 'dir': d})
+            self.assertFalse(result['isError'])
+            self.assertEqual(result['content'][0]['resource']['mimeType'], 'video/mp4')
+            self.assertTrue(result['content'][0]['resource']['name'].endswith('.mp4'))
+
+    def test_record_video_options_reach_the_cli(self):
+        args = argv('record', dir='/tmp/take', video_format='mp4', trim_idle=1.5)
+        self.assertIn('--video-format=mp4', args)
+        self.assertIn('--trim-idle=1.5', args)
 
     def test_usage_error_is_tool_error(self):
         r = mcp.call_tool('record', {'action': 'stop'})

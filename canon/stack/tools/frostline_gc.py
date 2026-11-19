@@ -109,14 +109,41 @@ def _children(root):
         return []
 
 
-def plan(runs_dir, launch_r, protected, pin_names, older_than_h=OLDER_THAN_H, keep=KEEP_NEWEST, now=None, sizes=True):
-    """-> {'remove': [{kind, path, name, age_h, bytes}], 'kept': {...}}. protected = paths (run and launch records) of live
-    sessions and of every device's last session."""
+def launch_roots(state):
+    """every folder of launch records under a state root, each once: STATE/demoapp-launch/r and STATE/launch/r (on most
+    boxes one is a link to the other; where both are real folders both are scanned: tooling r8, lab 3's 52 GB)"""
+    out, seen = [], set()
+    for name in ('demoapp-launch', 'launch'):
+        p = Path(state) / name / 'r'
+        try:
+            if not p.is_dir():
+                continue
+            real = str(p.resolve())
+        except OSError:
+            continue
+        if real not in seen:
+            seen.add(real)
+            out.append(p)
+    return out or [Path(state) / 'demoapp-launch' / 'r']
+
+
+def plan(runs_dir, launch_r, protected, pin_names, older_than_h=OLDER_THAN_H, keep=KEEP_NEWEST, now=None, sizes=True,
+         need_bytes=0, budget_s=20.0, clock=time.time):
+    """-> {'remove': [{kind, path, name, age_h, bytes}], 'kept': {...}, 'roots': [...]}. protected = paths (run and launch
+    records) of live sessions and of every device's last session. launch_r = one folder or a list of them.
+    tooling r8: `roots` says what each folder holds (records, and bytes as far as BUDGET_S of measuring got), so "nothing old
+    enough" can no longer hide 52 GB of records younger than the age rule. need_bytes > 0 (--free-to): beyond the age rule,
+    the oldest of the remaining records (never the newest KEEP of a folder, never under 15 minutes old, pinned or in use) are
+    added, oldest first, until the list frees that much."""
     now = now or time.time()
     older_than_h = max(float(older_than_h), MIN_AGE_H)
     protected = _real(protected)
     remove, kept = [], {'pinned': [], 'in_use': [], 'recent': 0, 'newest': 0}
-    for kind, root in (('run', runs_dir), ('launch', launch_r)):
+    launch_list = [launch_r] if isinstance(launch_r, (str, os.PathLike)) else list(launch_r)
+    young, roots, t_end = [], [], clock() + budget_s
+    for kind, root in [('run', runs_dir)] + [('launch', r) for r in launch_list]:
+        info = {'kind': kind, 'path': str(root), 'records': 0, 'candidates': 0, 'bytes': 0, 'bytes_complete': True}
+        roots.append(info)
         rows = []
         for p in _children(root):
             try:
@@ -136,11 +163,44 @@ def plan(runs_dir, launch_r, protected, pin_names, older_than_h=OLDER_THAN_H, ke
                 kept['newest'] += 1
             elif age_h < older_than_h:
                 kept['recent'] += 1
+                if age_h >= MIN_AGE_H:
+                    young.append((mt, kind, p, info))
             else:
                 size, complete = tree_bytes(p) if sizes else (None, True)
+                info['candidates'] += 1
+                info['bytes'] += size or 0
                 remove.append({'kind': kind, 'name': p.name, 'path': str(p), 'age_h': round(age_h, 1), 'bytes': size,
                                **({} if complete else {'bytes_partial': True})})
-    return {'remove': remove, 'kept': kept}
+        info['records'] = len(rows)
+    young.sort(key=lambda x: x[0])   # oldest first
+    got = sum(x['bytes'] or 0 for x in remove)
+    sized = set()
+    if need_bytes and sizes:
+        for mt, kind, p, info in young:
+            if got >= need_bytes:
+                break
+            size, complete = tree_bytes(p)
+            sized.add(str(p))
+            info['candidates'] += 1
+            info['bytes'] += size
+            kept['recent'] -= 1
+            got += size
+            remove.append({'kind': kind, 'name': p.name, 'path': str(p), 'age_h': round((now - mt) / 3600.0, 1), 'bytes': size,
+                           'by': 'free-to', **({} if complete else {'bytes_partial': True})})
+    if sizes:   # what the kept young records hold, as far as the time budget goes (oldest first: the next ones to go)
+        for mt, kind, p, info in young:
+            if str(p) in sized:
+                continue
+            if clock() >= t_end:
+                info['bytes_complete'] = False
+                continue
+            size, complete = tree_bytes(p, 50000)
+            info['bytes'] += size
+            if not complete:
+                info['bytes_complete'] = False
+    for info in roots:
+        info['gb'] = round(info['bytes'] / 1e9, 2)
+    return {'remove': remove, 'kept': kept, 'roots': roots, 'short_bytes': max(0, need_bytes - got) if need_bytes else 0}
 
 
 def stages(tmp='/var/tmp', older_than_h=OLDER_THAN_H, now=None):
@@ -166,13 +226,14 @@ def stages(tmp='/var/tmp', older_than_h=OLDER_THAN_H, now=None):
 def remove(items, runs_dir, launch_r, pin_names, protected):
     """delete exactly the planned items, each checked again: a direct child of RUNS or LAUNCH/r, not a link, not pinned,
     not in use. -> (removed, refused)"""
-    roots = {'run': Path(runs_dir).resolve(), 'launch': Path(launch_r).resolve()}
+    launch_list = [launch_r] if isinstance(launch_r, (str, os.PathLike)) else list(launch_r)
+    roots = {'run': {Path(runs_dir).resolve()}, 'launch': {Path(r).resolve() for r in launch_list}}
     protected = _real(protected)
     done, refused = [], []
     for it in items:
         p = Path(it['path'])
         try:
-            ok = (not p.is_symlink() and p.is_dir() and p.resolve().parent == roots.get(it['kind']) and p.parent.resolve() == roots.get(it['kind'])
+            ok = (not p.is_symlink() and p.is_dir() and p.resolve().parent in roots.get(it['kind'], ()) and p.parent.resolve() in roots.get(it['kind'], ())
                   and not is_pinned(p, pin_names) and str(p) not in protected and str(p.resolve()) not in protected)
         except OSError:
             ok = False
