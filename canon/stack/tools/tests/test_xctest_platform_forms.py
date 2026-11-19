@@ -2,6 +2,7 @@
 Contents or Contents/Developer, the iPhoneSimulator.platform, or that platform's Developer folder; anything else is refused
 with every place it looked at, and setup's hint table turns that into one line with the Xcode.app form.
 Run: python3 -m unittest canon/stack/tools/tests/test_xctest_platform_forms.py"""
+from _scratch import scratch_dir
 import importlib.util
 import sys
 import tempfile
@@ -19,7 +20,7 @@ PLAT = 'Contents/Developer/Platforms/iPhoneSimulator.platform/Developer'
 
 class PlatformForms(unittest.TestCase):
     def setUp(self):
-        self.t = Path(tempfile.mkdtemp())
+        self.t = Path(scratch_dir(self.addCleanup))
         self.xcode = self.t / 'Xcode.app'
         self.dev = self.xcode / PLAT
         (self.dev / 'Library/Frameworks/XCTest.framework').mkdir(parents=True)

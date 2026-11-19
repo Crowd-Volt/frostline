@@ -15,6 +15,7 @@ leaves this process. Nothing here writes into a run record."""
 import json
 import os
 import re
+import signal
 import time
 from pathlib import Path
 
@@ -256,7 +257,60 @@ def server_death_line(d):
                                            ' into generation %s' % d['generation'] if d.get('generation') is not None else '')
 
 
-def app_gone(s, alive=None):
+REAL_CHILD_EXIT = re.compile(rb'^linux-display real-child pid=(\d+) waited=(\d+) status=([0-9a-f]+)$', re.M)
+
+
+def dead_app_pid(s):
+    if not s.get('frames'):
+        return None
+    try:
+        pid = int((Path(s['frames']) / 'client-pid.txt').read_text())
+    except (OSError, ValueError):
+        return None
+    if pid < 1:
+        return None
+    try:
+        state = Path('/proc/%d/stat' % pid).read_text().rsplit(')', 1)[-1].split()[:1]
+    except FileNotFoundError:
+        return pid
+    except OSError:
+        return None
+    return pid if state in (['Z'], ['X']) else None
+
+
+def app_exit(s, pid, scrub=None):
+    """Read bounded evidence for this PID. Only the waitpid receipt gives an exit status."""
+    exit_ = dict(s.get('app_exit') or {})
+    if exit_.get('pid') != pid:
+        exit_ = {'pid': pid, 'observed_at': _iso(time.time())}
+    if not s.get('app_run') or 'exit_status' in exit_ or 'exit_signal' in exit_:
+        return exit_
+    try:
+        with (Path(s['app_run']) / 'stderr.log').open('rb') as log:
+            log.seek(max(0, os.fstat(log.fileno()).st_size - (128 << 10)))
+            raw = log.read(128 << 10)
+    except OSError:
+        return exit_
+    for receipt in reversed(list(REAL_CHILD_EXIT.finditer(raw))):
+        if receipt[1] != str(pid).encode() or receipt[1] != receipt[2]:
+            continue
+        status = int(receipt[3], 16)
+        if os.WIFSIGNALED(status):
+            number = os.WTERMSIG(status)
+            try:
+                exit_['exit_signal'] = signal.Signals(number).name
+            except ValueError:
+                exit_['exit_signal'] = 'signal %d' % number
+        elif os.WIFEXITED(status):
+            exit_['exit_status'] = os.WEXITSTATUS(status)
+        break
+    if scrub:
+        lines = scrub(raw).decode('utf-8', 'replace').splitlines()
+        exit_['log_tail'] = [line[:300] for line in lines if line.strip()][-4:]
+    return exit_
+
+
+def app_gone(s, alive=None, scrub=None):
     """DOGFOOD-3 F4: the one answer to "is this session's app gone, and why", for status, run show and doctor. None while
     the app runs, was never up, is being relaunched or went down with its session. Else {why, what, next}:
     why server-died (the runner's server_death record) or app-exited (the session is ready, its app process is not there)."""
@@ -265,15 +319,19 @@ def app_gone(s, alive=None):
     if death:
         return {'why': 'server-died', 'what': server_death_line(death),
                 'next': 'frostline run show   (what died and its last lines); frostline down   (then up again)'}
-    if s.get('state') != 'ready' or alive is False or not s.get('frames'):
+    if s.get('state') == 'ended' and s.get('reason') == 'app exited' and s.get('app_exit'):
+        exit_ = s['app_exit']
+        pid = exit_['pid']
+    elif s.get('state') == 'ready' and alive is not False and (pid := dead_app_pid(s)) is not None:
+        exit_ = app_exit(s, pid, scrub)
+    else:
         return None
-    try:
-        pid = int((Path(s['frames']) / 'client-pid.txt').read_text().strip())
-    except (OSError, ValueError):
-        return None
-    if os.path.exists('/proc/%d' % pid):
-        return None
-    return {'why': 'app-exited', 'pid': pid, 'what': 'the app (pid %d) exited while the session stayed up' % pid,
+    how = exit_.get('exit_signal')
+    if 'exit_status' in exit_:
+        how = 'exit status %d' % exit_['exit_status']
+    detail = ' (%s)' % how if how else ''
+    return {'why': 'app-exited', 'pid': pid, 'what': 'the app (pid %d) exited while the session stayed up%s' % (pid, detail),
+            'app_exit': exit_,
             'next': 'frostline doctor --last   (why it exited; frostline logs --native --tail 40 shows its last lines), '
                     'then frostline relaunch'}
 
@@ -343,11 +401,14 @@ def show(run_dir, session, how, kit, route, cli, device=None, alive=None, now=No
                        'session file): state, times and end cause are not known; boot and calls come from the run\'s own files')
     out['next'] = ('frostline logs --run %s --native --tail 40   (the app\'s last lines); frostline doctor %s   (what went wrong)'
                    % (run_dir.name, run_dir.name))
-    gone = app_gone(s, alive) if state == 'ready' else None
+    if s.get('app_exit'):
+        out['app_exit'] = s['app_exit']
+    gone = app_gone(s, alive, scrub) if state == 'ready' else None
     if gone:   # DOGFOOD-3 F4: the same answer status and doctor give; a dead server keeps its own first place (above)
         out['state'] = 'ended' if gone['why'] == 'server-died' else 'app-exited'
         out['end'] = {'cause': gone['what'], 'why': gone['why'], 'session_up': gone['why'] == 'app-exited'}
         if gone['why'] == 'app-exited':
+            out['app_exit'] = gone['app_exit']
             out['times']['remaining_s'] = None
             out['next'] = gone['next']
     if any(e['hit'] for e in limits):

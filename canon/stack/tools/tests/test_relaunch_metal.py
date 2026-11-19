@@ -2,6 +2,7 @@
 the rule would turn on, switched into a device that started without Metal, is refused with metal-mismatch + a next; the
 reverse (a Metal device, a non-Metal app) is fine. _session_metal_on reads the running session's decision; _metal_mismatch is
 the pure decision; _new_app_metal_on reuses launch.py's flutter_metal_auto through the staged probe layout."""
+from _scratch import scratch_dir
 import ast
 import os
 import shutil
@@ -39,7 +40,7 @@ class FakeLaunch:
 
 class SessionMetalTest(unittest.TestCase):
     def setUp(self):
-        self.d = Path(tempfile.mkdtemp())
+        self.d = Path(scratch_dir(self.addCleanup))
         self.ns = _load({'_session_metal_on'})
 
     def tearDown(self):
@@ -69,7 +70,7 @@ class SessionMetalTest(unittest.TestCase):
 
 class MetalMismatchTest(unittest.TestCase):
     def setUp(self):
-        self.d = Path(tempfile.mkdtemp())
+        self.d = Path(scratch_dir(self.addCleanup))
         self.ns = _load({'_metal_mismatch'})
 
     def tearDown(self):
@@ -88,7 +89,7 @@ class MetalMismatchTest(unittest.TestCase):
 
 class NewAppMetalTest(unittest.TestCase):
     def setUp(self):
-        self.d = Path(tempfile.mkdtemp())
+        self.d = Path(scratch_dir(self.addCleanup))
         self.ns = _load({'_new_app_metal_on'})
         self.ns['APPS'] = self.d / 'frostline-apps'
         app = self.d / 'X.app'

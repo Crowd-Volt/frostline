@@ -1,5 +1,6 @@
 """lab 5 r5: a drive step states what it expects; when that does not happen the run stops with a named failure, a
 screenshot and the tree (lab 3 ft2: a search result came later than a fixed wait and the take recorded nothing)."""
+from _scratch import scratch_dir
 import argparse
 import importlib.util
 import json
@@ -31,7 +32,7 @@ class Device:
         self.t, self.scale = 1000.0, scale
         self.labels, self.pixels = ['Home', 'Search'], b'A'
         self.events = []   # (at host time, labels or None, pixels or None)
-        self.run = tempfile.mkdtemp(prefix='fl-expect-')
+        self.run = scratch_dir(prefix='fl-expect-')
 
     def tick(self, d):
         self.t += d

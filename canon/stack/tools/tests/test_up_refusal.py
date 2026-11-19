@@ -1,4 +1,5 @@
 """Actual preboot refusals must survive cleanup of a claimed run."""
+from _scratch import scratch_dir
 import contextlib
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ['FROSTLINE_HOME'] = str(Path(__file__).resolve().parents[2])
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='up-refusal-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='up-refusal-'))
 sys.argv = ['frostline']
 import frostline as F
 

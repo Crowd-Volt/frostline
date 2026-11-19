@@ -7,6 +7,7 @@ CLI's readiness budget must reach at least ui_timeout. Before this fix, `--ui-ti
 
 Run: python3 -m unittest canon/stack/tools/tests/test_up_timeout.py
 """
+from _scratch import scratch_dir
 import os
 import sys
 import tempfile
@@ -16,7 +17,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-upto-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-upto-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402

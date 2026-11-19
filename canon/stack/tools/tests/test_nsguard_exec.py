@@ -1,4 +1,5 @@
 """lab 3 v143 (REVIEW-7 N1/N2): exec's side of the namespace helper. No sudo, no device."""
+from _scratch import scratch_dir
 import os
 import sys
 import tempfile
@@ -9,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault('FROSTLINE_HOME', str(Path(__file__).resolve().parents[2]))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='nsguard-exec-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='nsguard-exec-'))
 import frostline_exec as X
 
 

@@ -1,6 +1,6 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.37.8 (4.37.7.2 plus what is listed under "New in 4.37.8"; 4.37.7.2 is 4.37.7.1 with newer tools and no runtime change: lean MCP results, the watch viewer and its control lease; 4.37.7.1 is 4.37.7 plus what is listed under "New in 4.37.7.1"; 4.37.7 is 4.37.6 plus what is listed under "New in 4.37.7"; 4.37.6 is 4.37.5 plus what is listed under "New in 4.37.6"; 4.37.5 is 4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
+For the private alpha, release 4.37.8.1 (4.37.8 with newer tools and no runtime change, listed under "New in 4.37.8.1"; 4.37.8 is 4.37.7.2 plus what is listed under "New in 4.37.8"; 4.37.7.2 is 4.37.7.1 with newer tools and no runtime change: lean MCP results, the watch viewer and its control lease; 4.37.7.1 is 4.37.7 plus what is listed under "New in 4.37.7.1"; 4.37.7 is 4.37.6 plus what is listed under "New in 4.37.7"; 4.37.6 is 4.37.5 plus what is listed under "New in 4.37.6"; 4.37.5 is 4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
@@ -30,6 +30,31 @@ For the private alpha, release 4.37.8 (4.37.7.2 plus what is listed under "New i
   are not all owned by root and writable only by root, or that goes through a symlink (pass the resolved path). The default
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
+
+## New in 4.37.8.1
+
+Newer tools on the 4.37.8 runtime: the core, the prebuilt files and the launcher are byte-identical to 4.37.8, so an update
+keeps the shared cache and takes seconds. What changed is what the `frostline` command and its MCP server tell you.
+
+- **`frostline wait --for cache-ready` is right after a fresh install.** It answers when the cache of the installed kit and
+  runtime is admitted, without a launch first, and it no longer takes an older kit's cache for the current one.
+- **A cache build that fails says so.** `status`, `doctor --host` and a launch name the reason and the command that fixes
+  it, and `wait --for cache-ready` stops at once instead of waiting out its timeout.
+- **A wait that fails helps you retry.** `wait-for` names close visible labels (`near_matches`) and a command to try;
+  `wait-stable DURATION --whole` wants every pixel still for the whole duration, the status bar included; a flow can wait
+  for a label to appear before it checks that it went away.
+- **An app that exited is reported as such.** `status` and `run show` carry the time, the signal or exit status and the
+  last log lines, and an action such as `tap` fails before it sends input.
+- **`look` keeps what it saw when a screen has no labels** (the unlabelled nodes and why they were left out), and labels
+  that belong to another process's sheet say who owns them. `tap-label` prefers the match you can act on over covered text.
+- **One MCP tool from the shell:** `frostline mcp` takes `call TOOL '{...}'` and runs that one tool the same way an
+  agent's client would (for example `call status '{}'`).
+- **XCTest:** a test whose launch stage or controller exits stops with that reason instead of waiting out its bound; MCP
+  `test` takes `same_path` mappings.
+- **`frostline add`** refuses a name that is too long before it stages anything; `doctor` names the namespace permission
+  when a launch failed for lack of it.
+- **The viewer** has session details, replay of saved frames, sharing permissions and zoom.
+- The tools clean up their temporary folders.
 
 ## New in 4.37.8
 
@@ -94,9 +119,6 @@ below was measured on the installed kit with the shared cache in use, on our 8-C
   FROSTLINE_STATE=... /opt/frostline/bin/frostline up --app PATH`.
 - **An Avalonia sample (ControlCatalog) does not reach its first screen**: a .NET abort, no native fault (one launch on our
   8-CPU machine; on 4.37.7.2 it exits with a native fault).
-- **`frostline wait --for cache-ready` right after a fresh install answers "no build" (exit 1) although the cache is built**
-  and the next launch uses it (measured on 4.37.8 and on 4.37.7.2: the cache is done about 4 minutes after the installer
-  returns; the next app starts in 9.8 s with it). Launch any app once and the answer is right. A fix is on its way as 4.37.8.1.
 - **Install takes 646 s on a 4-CPU machine**; the goal is 600 s.
 - **In-process psynch is still off by default** (`FROSTLINE_CHILD_ENV_DARLING_PSYNCH_INPROC=1` turns it on for a device).
 

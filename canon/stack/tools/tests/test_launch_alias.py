@@ -2,6 +2,7 @@
 STATE/demoapp-launch, which stays where it is: lab records live there), every printed path is rewritten to it, and both
 spellings resolve to the same files. Also: `record --video` without ffmpeg says so and names the install command.
 Run: python3 -m unittest canon/stack/tools/tests/test_launch_alias.py"""
+from _scratch import scratch_dir
 import importlib.util
 import os
 import sys
@@ -21,7 +22,7 @@ spec.loader.exec_module(fl)
 
 class LaunchAlias(unittest.TestCase):
     def setUp(self):
-        self.r = Path(tempfile.mkdtemp())
+        self.r = Path(scratch_dir(self.addCleanup))
         self.run = self.r / 'demoapp-launch/r/20261031T113315Z-9c74'
         self.run.mkdir(parents=True)
         (self.run / 'stderr.log').write_text('x')
@@ -54,7 +55,7 @@ class LaunchAlias(unittest.TestCase):
         self.assertTrue((self.r / 'launch').is_dir() and not (self.r / 'launch').is_symlink())
 
     def test_no_internal_dir_no_alias(self):
-        self.assertIsNone(fl.launch_alias(Path(tempfile.mkdtemp())))
+        self.assertIsNone(fl.launch_alias(Path(scratch_dir(self.addCleanup))))
 
 
 class RecordVideoMessage(unittest.TestCase):

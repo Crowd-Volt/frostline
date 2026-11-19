@@ -2,6 +2,7 @@
 JSON; error "busy" and exit code 4 are unchanged. Before: "a solo launch holds LAUNCH.lock (devices wait for it to end)" and
 "another launch is live (mldr pid N)" (the build stream met both on the team box and could not tell what to do).
 Run: python3 -m unittest canon/stack/tools/tests/test_busy_messages.py"""
+from _scratch import scratch_dir
 import json
 import os
 import subprocess
@@ -15,7 +16,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-busy-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-busy-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402

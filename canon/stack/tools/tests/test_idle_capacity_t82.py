@@ -1,6 +1,7 @@
 """lab 4 t82: L4-0242 (the frame monitor tracks only its own launch's processes; idle cadence after first UI) and L4-0245 (`up`
 refuses at once when the box is full, naming who holds which device; re-pinning keeps a device's CPUs where it can and locks
 the session file it rewrites). Run: python3 -m unittest canon/stack/tools/tests/test_idle_capacity_t82.py"""
+from _scratch import scratch_dir
 import ctypes
 import json
 import os
@@ -16,7 +17,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.dont_write_bytecode = True
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-t82-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-t82-'))
 
 
 class MonitorOwnProcesses(unittest.TestCase):

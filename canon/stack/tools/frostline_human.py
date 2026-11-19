@@ -24,6 +24,7 @@ from collections import deque
 from pathlib import Path
 
 import frostline_ui as U
+import frostline_users as USERS
 
 SETTINGS_APP = 'Applications/Preferences.app'   # Apple's Settings, from the user's own runtime (frostline up settings)
 
@@ -555,9 +556,12 @@ def add_app(cfg, src, name=None, replace=True, shown=None, launch=None, sig=None
             app = unpack_source(src, work, shown)
         except (tarfile.TarError, zipfile.BadZipFile) as e:
             raise AddError('Cannot unpack the app archive: %s' % e) from e
+        alias = name if name is not None else app.stem
+        if problem := USERS.app_name_error(alias):
+            raise AddError(problem, nxt='frostline add PATH --name ALIAS')
         info = check_build(app)
         check_signatures(app)
-        dest = apps_dir(cfg) / ((name_fn or (lambda n: n))(name or app.stem) + '.app')
+        dest = apps_dir(cfg) / ((name_fn or (lambda n: n))(alias) + '.app')
         dest.parent.mkdir(parents=True, exist_ok=True)
         if dest.exists() and check:
             check(dest)
@@ -608,6 +612,14 @@ def _dim(ui, text):
 
 def render(ui, cmd, o, cfg=None):
     """Human lines for a successful result object (None: print nothing)."""
+    if cmd == 'wait' and o.get('for') == 'cache-ready':
+        lines = [_ok(ui, 'Shared cache is admitted after %g s' % o['waited_s'])]
+        seen = o.get('seen') or {}
+        if seen.get('background_running') or seen.get('background_queued'):
+            lines.append('  Background  %s' % seen['background'])
+        return lines
+    if cmd == 'run' and o.get('app_exit'):
+        return [_ok(ui, 'Run %s · %s' % (o['run'], o['state'])), *_app_exit_lines(o['app_exit'])]
     f = RENDER.get(cmd)
     if f:
         return f(ui, o, cfg)
@@ -640,7 +652,27 @@ def r_down(ui, o, cfg):
     return [_ok(ui, 'Stopped  %s' % _dim(ui, '(%s)' % U.human_time(o.get('down_s') or 0)))]
 
 
+def _app_exit_lines(event):
+    if not event:
+        return []
+    reason = event.get('exit_signal')
+    if 'exit_status' in event:
+        reason = 'exit status %d' % event['exit_status']
+    detail = ' (%s)' % reason if reason else ''
+    lines = ['  App exit observed %s%s' % (event['observed_at'], detail)]
+    lines.extend('  ' + line for line in event.get('log_tail') or [])
+    return lines
+
+
 def r_status(ui, o, cfg):
+    lines = _status_lines(ui, o)
+    cache = o.get('shared_cache') or {}
+    if cache.get('background') == 'failed' and not cache.get('ready'):
+        lines.extend(['  ' + cache['note'], '  Next  ' + cache['next']])
+    return lines
+
+
+def _status_lines(ui, o):
     st = o.get('state')
     if st in ('none', None) or not o.get('session'):
         return ['No app is running.  Start one: frostline up NAME   (frostline apps lists them)']
@@ -650,7 +682,7 @@ def r_status(ui, o, cfg):
             o['session'], U.human_time(o.get('uptime_s') or 0), (', %s left' % U.human_time(rem)) if rem else '')))]
     if o.get('app_gone') or o.get('server_died'):   # DOGFOOD-3 F4
         return ['%s The app is gone: %s  %s' % (ui.mark('warn'), o.get('app_gone') or o.get('server_died'), _dim(ui, '(session %s)' % o['session'])),
-                '  Next  %s' % o.get('next')]
+                *_app_exit_lines(o.get('app_exit')), '  Next  %s' % o.get('next')]
     if st in ('ended', 'failed'):
         return ['No app is running.  Last session %s %s%s.' % (o['session'], st, (': ' + o['reason']) if o.get('reason') else '')]
     return ['%s %s  %s' % (ui.mark('dot'), st.capitalize(), _dim(ui, '(session %s)' % o['session']))]

@@ -1,6 +1,7 @@
 """lab 5 r9: an unmet expectation's screenshot and tree reach the caller. They are saved in the run directory, which is the
 service user's, so on the installed route the failure named two paths its caller could not open, and an agent on MCP got
 no picture at all (canon on 4.37.5 r1; DOGFOOD-2 #11)."""
+from _scratch import scratch_dir
 import argparse
 import base64
 import importlib.util
@@ -34,7 +35,7 @@ TREE = json.dumps([{'label': 'Home'}]).encode()
 
 
 def run_dir():
-    d = Path(tempfile.mkdtemp(prefix='fl-evid-'))
+    d = Path(scratch_dir(prefix='fl-evid-'))
     (d / 'expect').mkdir()
     (d / 'expect' / '101500-search.png').write_bytes(PNG)
     (d / 'expect' / '101500-search.tree.json').write_bytes(TREE)
@@ -66,7 +67,7 @@ class Service(unittest.TestCase):
         self.assertNotIn('_evidence', USERS.NO_DEVICE)
 
     def test_what_expect_writes_is_what_the_command_serves(self):
-        run = tempfile.mkdtemp(prefix='fl-evid-')
+        run = scratch_dir(self.addCleanup, prefix='fl-evid-')
         with mock.patch.object(fl, 'frame_bytes', lambda s: b'A'), mock.patch.object(fl, 'png_bytes', lambda b: PNG), \
                 mock.patch.object(fl, 'get_tree', lambda s: {'nodes': []}), mock.patch.object(fl, 'session_time_scale', lambda s=None: 1):
             ev = fl.Expect({'run': run}, visible=['x'], step='a step / with: odd chars')._evidence([])
@@ -99,7 +100,7 @@ class Client(unittest.TestCase):
         return calls, run
 
     def test_copies_land_next_to_the_caller_and_the_result_names_them(self):
-        d = tempfile.mkdtemp(prefix='fl-evid-cwd-')
+        d = scratch_dir(self.addCleanup, prefix='fl-evid-cwd-')
         calls, run = self.fake_sudo({'101500-search.png': PNG, '101500-search.tree.json': TREE})
         out = io.StringIO()
         with mock.patch.object(C.subprocess, 'run', run), mock.patch.object(C, 'evidence_dir', lambda: Path(d)), \
@@ -115,7 +116,7 @@ class Client(unittest.TestCase):
                          ['101500-search.png', '101500-search.tree.json'])
 
     def test_a_file_that_cannot_be_copied_leaves_no_unreadable_path(self):
-        d = tempfile.mkdtemp(prefix='fl-evid-cwd-')
+        d = scratch_dir(self.addCleanup, prefix='fl-evid-cwd-')
         calls, run = self.fake_sudo({'101500-search.png': PNG})
         with mock.patch.object(C.subprocess, 'run', run):
             o = C.fetch_evidence(dict(self.FAIL), False, d)
@@ -124,7 +125,7 @@ class Client(unittest.TestCase):
         self.assertIn('tree not copied', o['evidence_error'])
 
     def test_plain_output_names_the_screenshot_and_what_is_on_screen(self):
-        d = tempfile.mkdtemp(prefix='fl-evid-cwd-')
+        d = scratch_dir(self.addCleanup, prefix='fl-evid-cwd-')
         calls, run = self.fake_sudo({'101500-search.png': PNG, '101500-search.tree.json': TREE})
         err = io.StringIO()
         with mock.patch.object(C.subprocess, 'run', run), mock.patch.object(C, 'evidence_dir', lambda: Path(d)), \
@@ -149,7 +150,7 @@ class Client(unittest.TestCase):
 
 class Mcp(unittest.TestCase):
     def setUp(self):
-        self.state = Path(tempfile.mkdtemp(prefix='fl-evid-state-'))
+        self.state = Path(scratch_dir(self.addCleanup, prefix='fl-evid-state-'))
         run = self.state / 'runs' / 'r1' / 'expect'
         run.mkdir(parents=True)
         (run / '101500-search.png').write_bytes(PNG)
@@ -166,7 +167,7 @@ class Mcp(unittest.TestCase):
         self.assertEqual(json.loads(text)['screenshot'], self.fail['screenshot'])
 
     def test_a_caller_gets_copies_in_their_own_folder(self):
-        out = tempfile.mkdtemp(prefix='fl-evid-out-')
+        out = scratch_dir(self.addCleanup, prefix='fl-evid-out-')
 
         def stage_open(who, path, flags, mode=0o600):
             self.assertEqual((who, os.path.dirname(path), mode), ('alice', out, 0o660))
@@ -191,7 +192,7 @@ class Mcp(unittest.TestCase):
         self.assertIn('image in this result', r['evidence'])
 
     def test_only_files_in_an_expect_folder_of_this_state_are_read(self):
-        other = Path(tempfile.mkdtemp(prefix='fl-evid-other-')) / 'expect'
+        other = Path(scratch_dir(self.addCleanup, prefix='fl-evid-other-')) / 'expect'
         other.mkdir()
         (other / 'a.png').write_bytes(PNG)
         (self.state / 'runs' / 'r1' / 'secret.png').write_bytes(PNG)

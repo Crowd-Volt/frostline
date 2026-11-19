@@ -1,6 +1,7 @@
 """lab 5 r9 (DOGFOOD-2 N5): a take says how many frames it holds against the frames a 60 fps motion of that length would
 show, the longest hold, and what to try. A slow-motion take of a transition kept 4 frames (0, 90, 98, 131 ms) and its
 summary said "composed None fps and None new fps": nothing an agent could act on."""
+from _scratch import scratch_dir
 import os
 import sys
 import tempfile
@@ -11,7 +12,7 @@ sys.dont_write_bytecode = True
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-pace-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-pace-'))
 import frostline_human as H   # noqa: E402
 import frostline_record as R   # noqa: E402
 import frostline_ui as U   # noqa: E402

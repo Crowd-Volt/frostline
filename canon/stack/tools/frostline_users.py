@@ -34,10 +34,15 @@ from pathlib import Path
 
 USERS_GROUP = 'frostline-users'
 ADMIN_GROUP = 'frostline-admin'
-DEVICE_RE = r'[0-9A-Za-z][0-9A-Za-z-]{0,15}'
+DEVICE_NAME_LIMIT = 16
+DEVICE_RE = r'[0-9A-Za-z][0-9A-Za-z-]{0,%d}' % (DEVICE_NAME_LIMIT - 1)
 SLOT_RE = r'[dt][0-9]{1,2}'          # `up --device auto` / `test` slots: claimed by whoever starts a session on them
 RESERVED = {'bgcache', 'bgls', 'auto', 'default'}
-OWNER_RE = r'[A-Za-z0-9_][A-Za-z0-9._-]{0,63}'
+MEMBER_NAME_LIMIT = 64
+OWNER_RE = r'[A-Za-z0-9_][A-Za-z0-9._-]{0,%d}' % (MEMBER_NAME_LIMIT - 1)
+APP_ALIAS_LIMIT = 200
+# Reserve room in a 255-byte Linux basename for .source.json.<pid> (up to 10 decimal digits).
+APP_ALIAS_BYTES = 255 - len('.source.json.') - 10
 # commands any caller may run on any device: they only look (the view of another member's screen is part of a shared box)
 READ_ONLY = {'status', 'devices', 'screenshot', 'ui-tree', 'ocr', 'find', 'wait-for', 'wait-stable', 'wait-home', 'wait', 'ps', 'look', 'stats', 'apps',
              'help', 'selftest', 'version', 'skill', '_shot'}
@@ -47,6 +52,27 @@ NO_DEVICE = {'apps', 'add', 'remove', 'help', 'selftest', 'version', 'skill', 's
 # the runtime's own commands (spawned by the CLI itself; never reached directly: the gate marker is not passed by sudo)
 INTERNAL = {'prewarm', 'ls-prep'}
 GATE_ENV = 'FROSTLINE_GATED'   # set by the top-level CLI for its children; not in the sudoers env_keep, so callers cannot set it
+
+
+def device_name_error(name, *, allow_auto=True):
+    if name is None or name == '':
+        return None
+    if name == 'auto':
+        return None if allow_auto else '--device auto is for up; name the device'
+    if not isinstance(name, str):
+        return 'device must be a name or auto'
+    if not re.fullmatch(DEVICE_RE, name):
+        return ('device must match %s: at most %d characters (got %d), starting with an ASCII letter or digit; '
+                'the rest may also include hyphens' % (DEVICE_RE, DEVICE_NAME_LIMIT, len(name)))
+    return None
+
+
+def member_name_error(name):
+    if len(name) > MEMBER_NAME_LIMIT:
+        return 'member name allows at most %d characters (got %d)' % (MEMBER_NAME_LIMIT, len(name))
+    if not re.fullmatch(OWNER_RE, name):
+        return 'member name must match %s' % OWNER_RE
+    return None
 
 
 def _group(name):
@@ -1075,7 +1101,22 @@ def namespaced(name, user, shared):
     return '%s/%s' % (user, name)
 
 
-def valid_app_name(name):
+def app_name_error(name):
     parts = name.split('/')
-    return 1 <= len(parts) <= 2 and all(re.fullmatch(r'[^/\x00]{1,200}', x) and x not in ('.', '..') and not x.startswith('.')
-                                        for x in parts) and (len(parts) == 1 or re.fullmatch(OWNER_RE, parts[0]))
+    if len(parts) > 2:
+        return '--name takes an app alias or MEMBER/ALIAS'
+    if len(parts) == 2 and (problem := member_name_error(parts[0])):
+        return problem
+    alias = parts[-1]
+    if len(alias) > APP_ALIAS_LIMIT:
+        return 'app alias allows at most %d characters (got %d)' % (APP_ALIAS_LIMIT, len(alias))
+    size = len(os.fsencode(alias))
+    if size > APP_ALIAS_BYTES:
+        return 'app alias allows at most %d filename bytes (got %d)' % (APP_ALIAS_BYTES, size)
+    if not alias or alias.startswith('.') or '\x00' in alias:
+        return 'app alias must be nonempty and cannot start with a dot or contain a NUL'
+    return None
+
+
+def valid_app_name(name):
+    return app_name_error(name) is None

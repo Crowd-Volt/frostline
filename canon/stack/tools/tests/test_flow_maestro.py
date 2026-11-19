@@ -2,6 +2,8 @@
 subset, relative selectors, the recursive parser (runFlow file relative to the caller, inline commands, env, when,
 retry, openLink, stopApp; cycle and depth guards), the executor's control flow (env passing, when, retry, optional,
 assertTrue with copyTextFrom) on a mocked step runner, and the mode-600 env file with redaction."""
+import collections
+from _scratch import scratch_dir
 import json
 import os
 import sys
@@ -9,11 +11,12 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-maestro-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-maestro-'))
 sys.argv = ['frostline']
 import frostline as F   # noqa: E402
 import frostline_maestro as M   # noqa: E402
@@ -86,11 +89,58 @@ class Expressions(unittest.TestCase):
         self.assertEqual(M.names_used([{'openLink': {'link': 'app://x?t=${TOKEN}&r=${ROUTE}'}}]), {'TOKEN', 'ROUTE'})
 
 
+class AppearanceDeadline(unittest.TestCase):
+    def parse(self, arg):
+        path = Path('flow.yaml')
+        return F.flow_parse([{'extendedWaitUntil': arg}], path, [path], {},
+                            {'commands': collections.Counter()}, {'appId': APP})[0]
+
+    def run_wait(self, arg, tree_rows):
+        now = 0
+        nodes = iter(tree_rows)
+        current = None
+
+        def read():
+            nonlocal current
+            current = next(nodes, current)
+            return {'nodes': current}
+
+        def pause():
+            nonlocal now
+            now += 0.5
+
+        tree_wait = mock.Mock(read=read, last=lambda: {'nodes': current}, pause=pause)
+        with mock.patch.object(F, 'TreeWait', return_value=tree_wait), mock.patch.object(F.time, 'time', side_effect=lambda: now), \
+                mock.patch.object(F, 'session_time_scale', return_value=1), mock.patch.dict(F.DUR_ECHO):
+            return F._flow_step({}, self.parse(arg), None, {'session': {'id': 'fixture'}}), now
+
+    def test_transition_waits_for_appearance_then_disappearance(self):
+        node = {'i': 1, 'label': 'Loading', 'vis': True, 'c': [1, 1]}
+        result, elapsed = self.run_wait({'notVisible': 'Loading', 'appearWithin': 2000}, [[], [node], []])
+        self.assertEqual(result, {'absent': True, 'seen': True})
+        self.assertEqual(elapsed, 1)
+
+    def test_always_absent_fails_at_the_appearance_deadline(self):
+        with self.assertRaisesRegex(F.StepFailed, 'did not appear within 1.0 app s'):
+            self.run_wait({'notVisible': 'Loading', 'appearWithin': 1000, 'timeout': 10000}, [[]])
+
+    def test_regular_disappearance_wait_can_still_pass_immediately(self):
+        self.assertEqual(self.run_wait({'notVisible': 'Loading'}, [[]]), ({'absent': True}, 0))
+
+    def test_visible_wait_does_not_accept_an_appearance_deadline(self):
+        with self.assertRaisesRegex(F.FlowSpecError, 'appearWithin requires notVisible'):
+            self.parse({'visible': 'Loading', 'appearWithin': 1000})
+
+    def test_appearance_deadline_requires_a_positive_duration(self):
+        with self.assertRaisesRegex(F.FlowSpecError, 'positive duration'):
+            self.parse({'notVisible': 'Loading', 'appearWithin': 0})
+
+
 class Parse(unittest.TestCase):
     tearDown = staticmethod(restore)
 
     def setUp(self):
-        self.d = tempfile.mkdtemp()
+        self.d = scratch_dir(self.addCleanup)
         F.read_session = lambda: {'app': {'bundle_id': APP + '.dev'}}
         F.fixture = lambda cur: None
 
@@ -178,7 +228,7 @@ class Run(unittest.TestCase):
     tearDown = staticmethod(restore)
 
     def setUp(self):
-        self.d = tempfile.mkdtemp()
+        self.d = scratch_dir(self.addCleanup)
         F.read_session = lambda: {'app': {'bundle_id': APP}}
         F.fixture = lambda cur: None
         self.calls, self.fail_times = [], {}
@@ -269,7 +319,7 @@ class Run(unittest.TestCase):
 
 class EnvFile(unittest.TestCase):
     def test_mode_600_only(self):
-        d = tempfile.mkdtemp()
+        d = scratch_dir(self.addCleanup)
         p = Path(d) / 'flow.env'
         p.write_text('# secrets\nTOKEN="abc def"\nPHONE=555\n')
         os.chmod(p, 0o644)

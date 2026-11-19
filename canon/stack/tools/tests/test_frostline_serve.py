@@ -2,6 +2,7 @@
 a loopback socket with a fake `frostline`/`flb` on PATH that logs the argv it got (and, for `frostline mcp`, every MCP message).
 The review's exploit inputs are the test inputs; each test fails on the serve before the fix (head 9d9aa591).
 Run: python3 -m unittest canon/stack/tools/tests/test_frostline_serve.py"""
+from _scratch import scratch_dir
 import gzip
 import hashlib
 import http.client
@@ -23,7 +24,7 @@ from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-serve-test-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-serve-test-'))
 spec = importlib.util.spec_from_file_location('frostline_serve', TOOLS / 'frostline_serve.py')
 S = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(S)

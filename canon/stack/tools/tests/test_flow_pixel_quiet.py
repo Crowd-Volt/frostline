@@ -1,4 +1,5 @@
 """Offline production detector tests. No device or runtime commands."""
+from _scratch import scratch_dir
 import os
 import sys
 import tempfile
@@ -8,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault('FROSTLINE_HOME', str(Path(__file__).resolve().parents[2]))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='quiet-test-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='quiet-test-'))
 import frostline as F
 
 

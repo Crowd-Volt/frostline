@@ -1,5 +1,6 @@
 """lab 4 L4-0251 (review #6, #459 b): `frostline test --headless` runs a member's bundle from the private snapshot of the
 member-made archive, never from the live staged tree that a link can be added to after the readability check."""
+from _scratch import scratch_dir
 import argparse
 import json
 import os
@@ -13,7 +14,7 @@ from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 os.environ['FROSTLINE_HOME'] = str(TOOLS.parent)                     # frostline_test resolves the kit at import
-os.environ['FROSTLINE_STATE'] = tempfile.mkdtemp(prefix='lab-l4-0251-')
+os.environ['FROSTLINE_STATE'] = scratch_dir(prefix='lab-l4-0251-')
 os.environ['FROSTLINE_NSGUARD'] = '1'   # canon4.37.7.1 (#792): as inside the namespace helper (no sudo re-run in a unit test)
 import frostline_users as U   # noqa: E402
 import frostline_exec as E    # noqa: E402

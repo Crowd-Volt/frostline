@@ -38,6 +38,8 @@ def candidates(name, sch, tmp):
         return ['a' * 64]
     if name == 'secrets_file':
         return [tmp['secrets']]
+    if name == 'same_path':
+        return [[tmp['dir']]]
     if name in ('file', 'path', 'out', 'app') or name.endswith(('_file', '_path', '_dir')):
         return [tmp['file'], tmp['dir']] + list(STRINGS)
     if 'enum' in sch:
@@ -96,7 +98,7 @@ class SchemaVsParser(unittest.TestCase):
         err = io.StringIO()
         try:
             with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-                PARSER.parse_args(argv)
+                PARSER.parse_args(F.H.strip_global_flags(argv)[0])
             return None
         except SystemExit as e:
             if e.code in (0, None):   # --help

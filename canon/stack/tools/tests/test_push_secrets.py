@@ -1,6 +1,7 @@
 """canon4.26 goal 2: `frostline push-file` (into an app's saved home and the running one) and `up --secrets` (fixture secrets
 as launch environment / arguments: a 0600 file, names only in the session, values redacted from the runner's record).
 Run: python3 -m unittest canon/stack/tools/tests/test_push_secrets.py"""
+from _scratch import scratch_dir
 import argparse
 import importlib.util
 import io
@@ -25,7 +26,7 @@ spec.loader.exec_module(fl)
 
 class PushFile(unittest.TestCase):
     def setUp(self):
-        self.d = Path(tempfile.mkdtemp())
+        self.d = Path(scratch_dir(self.addCleanup))
         self.app = self.d / 'Demo.app'
         self.app.mkdir()
         import plistlib
@@ -107,7 +108,7 @@ class PushFile(unittest.TestCase):
 
 class Secrets(unittest.TestCase):
     def setUp(self):
-        self.d = Path(tempfile.mkdtemp())
+        self.d = Path(scratch_dir(self.addCleanup))
         self.p = mock.patch.object(fl, 'SECRETS_DIR', self.d / 'secrets')
         self.p.start()
         self.sec = self.d / 'secrets.json'

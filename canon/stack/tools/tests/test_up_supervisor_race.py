@@ -6,6 +6,7 @@ to failed because /proc/<pid>/cmdline did not show the supervise command at that
 
 Run: python3 -m unittest canon/stack/tools/tests/test_up_supervisor_race.py
 """
+from _scratch import scratch_dir
 import json
 import os
 import signal
@@ -18,7 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ['FROSTLINE_HOME'] = str(HERE.parent)
-os.environ['FROSTLINE_STATE'] = tempfile.mkdtemp(prefix='lab-l4-0250-')
+os.environ['FROSTLINE_STATE'] = scratch_dir(prefix='lab-l4-0250-')
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402
@@ -41,7 +42,7 @@ READ_SESSION = F.read_session
 
 class SupervisorGrace(unittest.TestCase):
     def setUp(self):
-        self.d = tempfile.mkdtemp(prefix='lab-l4-0250-s-')
+        self.d = scratch_dir(self.addCleanup, prefix='lab-l4-0250-s-')
         self._session = F.SESSION
         F.SESSION = Path(self.d) / 'session.json'
 
@@ -136,7 +137,7 @@ class UpPoll(unittest.TestCase):
 
 class SupervisorWritesScoped(unittest.TestCase):
     def setUp(self):
-        self.d = tempfile.mkdtemp(prefix='lab-l4-0250-w-')
+        self.d = scratch_dir(self.addCleanup, prefix='lab-l4-0250-w-')
         self._session, self._state = F.SESSION, F.STATE
         F.STATE = Path(self.d)
         F.SESSION = F.STATE / 'session.json'

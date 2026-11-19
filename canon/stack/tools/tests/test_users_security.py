@@ -2,6 +2,7 @@
 review's PoCs (test_poc.py) is here inverted: it must now fail to work. CLI-level checks run frostline.py in a child with
 multi-user mode switched on (frostline_users patched in the child) and SUDO_USER naming a member, as sudo would.
 Run: python3 -m unittest canon/stack/tools/tests/test_users_security.py"""
+from _scratch import scratch_dir
 import importlib.util
 import json
 import os
@@ -150,7 +151,7 @@ class C3ExecPaths(StateCase):
         mine.mkdir(mode=0o711, exist_ok=True)
         inside = None
         try:
-            inside = Path(tempfile.mkdtemp(dir=str(mine)))
+            inside = Path(scratch_dir(self.addCleanup, dir=str(mine)))
             fl = mock.Mock(MULTI=True, CALLER=ME, USERS=mock.Mock(is_admin=lambda u: False,
                                                                      path_allowed=lambda p, u: U.path_allowed(p, u)))
             with mock.patch.object(U, 'is_admin', lambda u: False):

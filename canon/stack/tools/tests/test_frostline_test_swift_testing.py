@@ -8,6 +8,7 @@
 3. a hung Swift test is stopped by the hang stop (v45: the iteration waited for the session bound) and counted as crashed,
    and the iteration is reported in swift_testing_incomplete;
 4. a hung XCTest case is still stopped."""
+from _scratch import scratch_dir
 import sys, tempfile, threading, time, types
 from pathlib import Path
 sys.modules.setdefault('frostline_config', types.SimpleNamespace(resolve=lambda: types.SimpleNamespace(apps=Path(tempfile.gettempdir()))))
@@ -27,7 +28,7 @@ ST_PARAM = ("◇ Test run started.\n◇ Test p(x:) started.\n◇ Test case passi
 
 
 def run(chunks, test_hang=3, bound=20):
-    d = Path(tempfile.mkdtemp()); f = d / 'stderr.log'; f.write_text('')
+    d = Path(scratch_dir()); f = d / 'stderr.log'; f.write_text('')
 
     def feed():
         for delay, txt in chunks:

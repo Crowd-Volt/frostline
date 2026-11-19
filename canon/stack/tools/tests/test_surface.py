@@ -9,6 +9,7 @@
 
 A verb or tool added without an example, or a doc line for a verb this release does not have, fails here (pr_check runs it).
 """
+from _scratch import scratch_dir
 import importlib.util
 import json
 import os
@@ -22,7 +23,7 @@ TOOLS_DIR = Path(__file__).resolve().parents[1]
 KIT = TOOLS_DIR.parent / 'kit'
 sys.path.insert(0, str(TOOLS_DIR))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS_DIR.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-surface-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-surface-'))
 sys.dont_write_bytecode = True
 _spec = importlib.util.spec_from_file_location('alpha_doc_check_surface', KIT / 'alpha_doc_check.py')
 DC = importlib.util.module_from_spec(_spec)
@@ -189,7 +190,7 @@ class ShippedDocs(unittest.TestCase):
             self.assertIn(flag, rows[rel], '%s %s is not on the %s row' % (name, flag, rel))
 
     def test_the_check_catches_a_later_verb_and_an_internal_word(self):
-        d = Path(tempfile.mkdtemp())
+        d = Path(scratch_dir(self.addCleanup))
         (d / 'SKILL.md').write_text('```sh\nfrostline nosuchverb --for ready\nfrostline up MyApp; frostline down --nosuchflag\n```\n'
                                     'Fixed in lab 2 (C170) on canon4.36; see `canon 4.37.5` and install-canon4.37.5.sh.\n')
         rows = DC.run(d, ('SKILL.md',))

@@ -1,6 +1,7 @@
 """tooling lane (TOOLING-GAP-AUDIT row 9): `frostline look`: screenshot path, size, scale, hash, changed_vs_last, blank_pct
 and the top labels in one call.
 Run: python3 -m unittest canon/stack/tools/tests/test_look.py"""
+from _scratch import scratch_dir
 import base64
 import json
 import os
@@ -13,7 +14,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-look-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-look-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402
@@ -58,12 +59,33 @@ class Pure(unittest.TestCase):
         self.assertNotEqual(LK.content_hash(a, W, 100), LK.content_hash(b, W, 100))
 
     def test_labels(self):
-        rows, total = LK.labels(NODES)
+        summary = LK.screen_nodes(NODES)
+        rows, total = summary['labels'], summary['labels_total']
         self.assertEqual([r['label'] for r in rows], ['11:07', 'Hello from Linux (SwiftUI)', 'Tapped 0', '<secure field>'])
         self.assertEqual(total, 4)
         self.assertEqual(rows[2], {'label': 'Tapped 0', 'x': 201.0, 'y': 476.5, 'button': True, 'w': 106.0, 'h': 35.0})
         self.assertNotIn('hunter2', json.dumps(rows))
-        self.assertEqual(len(LK.labels(NODES, 2)[0]), 2)
+        self.assertEqual(summary['nodes_hidden'], {'duplicate': 1, 'not_visible': 1, 'offscreen': 1, 'unlabelled': 1})
+        capped = LK.screen_nodes(NODES, 2)
+        self.assertEqual(len(capped['labels']), 2)
+        self.assertEqual(capped['nodes_hidden']['over_limit'], 2)
+
+    def test_fallback_describes_filtered_nodes_without_exposing_their_label(self):
+        tree = [
+            {'i': 0, 'cls': 'UIControl', 'vis': True, 'c': [50, 50], 'button': True},
+            {'i': 1, 'cls': 'UIButton', 'vis': False, 'label': 'Behind the modal', 'occluded': 'app'},
+            {'i': 2, 'cls': 'UITextField', 'label': 'private', 'secure': True},
+        ]
+        summary = LK.screen_nodes(tree)
+        self.assertEqual(summary['labels'], [])
+        self.assertEqual(summary['nodes_total'], 3)
+        self.assertEqual([row['reason'] for row in summary['nodes']], ['unlabelled', 'occluded', 'no_center'])
+        self.assertNotIn('Behind the modal', json.dumps(summary))
+        self.assertNotIn('private', json.dumps(summary))
+
+    def test_landscape_uses_interface_point_bounds(self):
+        node = {'i': 4, 'label': 'On the right', 'c': [740, 200], 'vis': True}
+        self.assertEqual(LK.screen_nodes([node], w=874, h=402)['labels'][0]['label'], 'On the right')
 
     def test_verdict(self):
         self.assertEqual(LK.verdict(100.0, None, 0), 'blank')
@@ -94,6 +116,31 @@ class Cli(unittest.TestCase):
 
     def look(self, *argv):
         return F.cmd_look(F.parser().parse_args(['look'] + list(argv)))
+
+    def test_hosted_owner_and_coordinates_in_look_wait_and_tap(self):
+        import argparse
+
+        # Lab 2's picker contract: the hosted tree is already in display points.
+        process = 'com.apple.DocumentManager.Service'
+        hosted = {'i': 4, 'p': 1, 'hi': 2, 'pid': 4242, 'cls': 'UIButton', 'label': 'Cancel',
+                  'synthetic': 'hosted', 'process': process, 'c': [42, 160], 'f': [22, 142, 40, 36],
+                  'vis': True, 'button': True}
+        nodes = [hosted]
+        tid = mock.Mock(read=lambda: {'nodes': nodes}, reads=1, checks=1)
+        with mock.patch.object(F, 'get_tree', return_value={'nodes': nodes}), \
+                mock.patch.object(F, 'TreeWait', return_value=tid), mock.patch.object(F, 'find_nodes', return_value=(nodes, nodes)), \
+                mock.patch.object(F, 'send_plan', return_value=(1, {'status': 'done'})):
+            for verbose in (False, True):
+                with mock.patch.dict(F.GFLAGS, verbose=verbose):
+                    look = self.look()['labels'][0]
+                    wait = F.cmd_wait_for(F.parser().parse_args(['wait-for', 'Cancel']))['node']
+                    tap = F.cmd_tap_label(argparse.Namespace(label='Cancel', index=None, hold=0, no_settle=True))
+                    self.assertEqual([look['x'], look['y']], [42, 160])
+                    self.assertEqual(wait['c'], tap['tap'])
+                    for row in (look, wait, tap):
+                        self.assertEqual(row.get('process'), process if verbose else None)
+                        self.assertNotIn('pid', row)
+                        self.assertNotIn('hi', row)
 
     def test_first_look_then_unchanged_then_changed(self):
         o = self.look()
@@ -128,6 +175,32 @@ class Cli(unittest.TestCase):
         o = self.look()
         self.assertEqual((o['state'], o['labels']), ('launching', []))
         self.assertIn('labels need a ready screen', o['labels_error'])
+
+    def test_rotated_look_still_displays_labels_on_the_right(self):
+        node = {'i': 4, 'label': 'Right edge', 'vis': True, 'hit': False, 'c': [200, 134]}
+        with mock.patch.object(F, 'get_tree', return_value={'nodes': [node]}), mock.patch.object(F, 'scene_orientation', return_value=4):
+            row = self.look()
+        self.assertEqual([(label['label'], label['x'], label['y']) for label in row['labels']], [('Right edge', 740.0, 200.0)])
+
+    def test_look_reports_structural_nodes_on_a_modal_without_labels(self):
+        node = {'i': 4, 'cls': 'UIControl', 'vis': True, 'c': [100, 200]}
+        with mock.patch.object(F, 'get_tree', return_value={'nodes': [node]}):
+            row = self.look()
+        self.assertEqual(row['labels'], [])
+        self.assertEqual(row['nodes_total'], 1)
+        self.assertEqual(row['nodes_hidden'], {'unlabelled': 1})
+        self.assertEqual(row['nodes'], [dict(node, reason='unlabelled')])
+
+    def test_unchanged_mcp_look_returns_a_nonempty_fallback_tree(self):
+        raw = dict(ok=True, labels=[], content_sha256='1' * 64,
+                   png_b64=base64.b64encode(b'png').decode(),
+                   nodes_total=1, nodes_hidden={'unlabelled': 1}, nodes=[{'i': 0, 'reason': 'unlabelled'}])
+        with mock.patch.object(M, 'cli', return_value=(0, json.dumps(raw), '')):
+            reply = M.call_tool('look', {'changed_since': raw['content_sha256']})
+        row = json.loads(next(block['text'] for block in reply['content'] if block['type'] == 'text'))
+        self.assertFalse(row['changed'])
+        self.assertEqual(row['nodes_hidden'], {'unlabelled': 1})
+        self.assertEqual(row['nodes'], raw['nodes'])
 
     def test_mcp_tool(self):
         self.assertIn('look', {n for n, _, _ in M.TOOLS})

@@ -42,10 +42,10 @@ New in 4.37.5 on this page: `expect` and the `--expect-*` options, time units (`
 `help --all` / `help --json`, `--timeout` on every verb, `up --minutes N` for any N from 1 to 1440, `record --native`.
 
 Everything below assumes the machine is set up. If not, run the installer you downloaded next to the kit first:
-`sudo bash ./install-canon4.37.8.sh --yes` (the name carries the release; one line per step; the full log is
+`sudo bash ./install-canon4.37.8.1.sh --yes` (the name carries the release; one line per step; the full log is
 `/var/log/frostline-install.log`). Use `bash`: a downloaded installer is not executable, so `sudo ./install-...sh` answers
 "command not found". Use `--yes`: without it the installer stops and asks one question, and an agent has no terminal to
-answer on. `frostline --version` names the release you are on (for example `canon 4.37.8`) and the kit's content hash.
+answer on. `frostline --version` names the release you are on (for example `canon 4.37.8.1`) and the kit's content hash.
 
 What needs more than the installer:
 
@@ -213,7 +213,7 @@ other launches. Setup and update are for admins.
 ```sh
 frostline update --from ./frostline-kit.tar --sha256 HEX   # from your admin account, WITHOUT sudo; apps and data are kept
 frostline update --rollback                                # back to the kit you came from
-frostline --version                                        # the release (canon 4.37.8) and kit hash, and where its source is
+frostline --version                                        # the release (canon 4.37.8.1) and kit hash, and where its source is
 ```
 
 The first app after an update builds the new kit's runtime view (about 30 s). See ALPHA-UPDATE.md.

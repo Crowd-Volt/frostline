@@ -1,4 +1,5 @@
 """lab 5 r15: explore returns through the screen graph (no relaunch), hit test, error text, bars-only pixel checks."""
+from _scratch import scratch_dir
 import tempfile
 import unittest
 from pathlib import Path
@@ -71,7 +72,7 @@ class TabApp:
 class Graph(unittest.TestCase):
     def crawl(self, hit=True):
         app = TabApp(hit)
-        out = X.Explorer(app, tempfile.mkdtemp(), 'Tabs', screens=12, minutes=5).run()
+        out = X.Explorer(app, scratch_dir(), 'Tabs', screens=12, minutes=5).run()
         return app, out
 
     def test_reaches_depth_three_without_a_relaunch(self):

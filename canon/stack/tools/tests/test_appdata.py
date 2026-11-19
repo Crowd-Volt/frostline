@@ -1,5 +1,6 @@
 """canon4.25 goal 1: app data saved at the end of a launch (tools/appdata.py) and restored over the next launch's seed
 (the runner's app_data_restore, loaded from the provider's run.py source or the generated stack/runner/run.py)."""
+from _scratch import scratch_dir
 import ast
 import json
 import os
@@ -83,7 +84,7 @@ class GeoDeviceCacheTest(unittest.TestCase):
 
 class AppDataTest(unittest.TestCase):
     def setUp(self):
-        self.d = Path(tempfile.mkdtemp())
+        self.d = Path(scratch_dir(self.addCleanup))
         self.restore = _runner_restore()
 
     def tearDown(self):
@@ -142,7 +143,7 @@ class AppDataTest(unittest.TestCase):
 class PeriodicSave(unittest.TestCase):
     """canon4.26: a periodic (live) save tolerates files that vanish mid-copy and says it was periodic"""
     def test_vanished_and_flag(self):
-        d = Path(tempfile.mkdtemp())
+        d = Path(scratch_dir(self.addCleanup))
         try:
             prefix, store = d / 'p', d / 's'
             home = prefix / 'Users/runner'
@@ -172,7 +173,7 @@ class PeriodicSave(unittest.TestCase):
 class StoreSafety(unittest.TestCase):
     """canon4.36 (lab 2 t104): a crash mid-save, a late periodic save, writers outside the save"""
     def setUp(self):
-        self.d = Path(tempfile.mkdtemp())
+        self.d = Path(scratch_dir(self.addCleanup))
         self.prefix, self.store = self.d / 'p', self.d / 'appdata/default/org.example.app'
         (self.prefix / 'Users/runner/Documents').mkdir(parents=True)
         (self.prefix / '.frostline-appdata.json').write_text('{"restore": "restored"}')

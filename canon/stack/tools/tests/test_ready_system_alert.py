@@ -1,6 +1,7 @@
 """lab 5 r9: an app that asks for a permission at launch is ready when its system alert is on screen. Since 4.37.5 the alert
 deactivates the app's scene (as on a device), so the ui-ready milestone cannot come before someone answers it, and `up`
 waited out the 10 s settle fallback (MEASURED lab-lab5, NetNewsWire: up 10.4 s on 4.37.4, 18.8 s on 4.37.5)."""
+from _scratch import scratch_dir
 import os
 import sys
 import tempfile
@@ -14,7 +15,7 @@ sys.dont_write_bytecode = True
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-ready-alert-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-ready-alert-'))
 sys.argv = ['frostline']
 import frostline as F   # noqa: E402
 
@@ -27,7 +28,7 @@ READY = b'frostline-milestone name=ui-ready checks=1 held=inactive:0 mono_us=3\n
 
 class Watch(unittest.TestCase):
     def setUp(self):
-        self.run = Path(tempfile.mkdtemp(prefix='fl-ready-run-'))
+        self.run = Path(scratch_dir(self.addCleanup, prefix='fl-ready-run-'))
         self.log = self.run / 'stderr.log'
         self.log.write_bytes(BOOT)
         self.now = [1000.0]

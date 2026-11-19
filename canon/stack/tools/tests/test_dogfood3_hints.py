@@ -1,5 +1,6 @@
 """DOGFOOD-3 (F10, F18, F19): a `next` hint is derived from the call's own arguments, never from what ran here before.
 Run: python3 -m unittest canon/stack/tools/tests/test_dogfood3_hints.py"""
+from _scratch import scratch_dir
 import json
 import os
 import subprocess
@@ -12,7 +13,7 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-d3-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-d3-'))
 sys.argv = ['frostline']
 import frostline_errors as ERR   # noqa: E402
 
@@ -84,7 +85,7 @@ class Points(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-        os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-d3-'))
+        os.environ.setdefault('FROSTLINE_STATE', scratch_dir(cls.addClassCleanup, prefix='fl-d3-'))
         import frostline as F
         cls.F = F
 

@@ -6,6 +6,7 @@
 1. two `✔ Test daringFireball() passed` lines in one run -> two cases (`daringFireball()`, `daringFireball() #2`), 3 passed;
 2. a relaunch whose log repeats the same lines adds nothing;
 3. JUnit has one <testcase> per run."""
+from _scratch import scratch_dir
 import sys, tempfile, types
 from pathlib import Path
 sys.modules.setdefault('frostline_config', types.SimpleNamespace(resolve=lambda: types.SimpleNamespace(apps=Path(tempfile.gettempdir()))))
@@ -19,7 +20,7 @@ LOG = ("◇ Test run started.\n◇ Test daringFireball() started.\n✔ Test dari
 
 
 def it(name, txt):
-    d = Path(tempfile.mkdtemp()); (d / 'stderr.log').write_text(txt)
+    d = Path(scratch_dir()); (d / 'stderr.log').write_text(txt)
     return {'name': name, 'app_run': str(d), 'stop': 'suite'}
 
 

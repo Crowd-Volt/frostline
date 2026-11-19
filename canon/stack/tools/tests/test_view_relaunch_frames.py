@@ -3,6 +3,7 @@ writes new files under the same names. frostline view's FrameSource kept its mma
 Code's Device panel, the view page) froze on the old process's last picture after a rebuild. It now reopens when the files
 under its names are new ones, and sends the new process's first frame even when its present count equals the old one.
 """
+from _scratch import scratch_dir
 import os
 import struct
 import sys
@@ -14,7 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 os.environ['FROSTLINE_HOME'] = str(HERE.parent)
-os.environ['FROSTLINE_STATE'] = tempfile.mkdtemp(prefix='lab-l4-view-relaunch-')
+os.environ['FROSTLINE_STATE'] = scratch_dir(prefix='lab-l4-view-relaunch-')
 import frostline_view as V   # noqa: E402
 
 W, H = 4, 2
@@ -33,7 +34,7 @@ def archive(d, gen):
 
 class RelaunchFrames(unittest.TestCase):
     def setUp(self):
-        self.d = Path(tempfile.mkdtemp(prefix='frames-'))
+        self.d = Path(scratch_dir(self.addCleanup, prefix='frames-'))
         write_frames(self.d, 0x11, 5)
         self.src = V.FrameSource(self.d)
         self.addCleanup(self.src.close)

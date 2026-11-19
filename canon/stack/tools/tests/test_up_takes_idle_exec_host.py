@@ -2,6 +2,7 @@
 exec-host device of the caller's own holds ends that helper and goes on; a helper running a tool, another user's helper or a
 plain session is refused with what to run. Fails before t96 (no take_over_exec_host / app_data_holder; the refusal said
 "in use by another session" and "frostline down")."""
+from _scratch import scratch_dir
 import fcntl
 import json
 import os
@@ -15,7 +16,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ['FROSTLINE_HOME'] = str(Path(__file__).resolve().parents[2])
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='exec-takeover-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='exec-takeover-'))
 sys.argv = ['frostline']
 import frostline as F  # noqa: E402
 

@@ -1,5 +1,6 @@
 """tooling lane round 6: lab 4's two CLI bugs (screenshot argument order, up --app NAME) and lab 3 v141's server death.
 Run: python3 -m unittest canon/stack/tools/tests/test_wishlist_r6.py"""
+from _scratch import scratch_dir
 import json
 import os
 import subprocess
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -54,7 +56,7 @@ class ServerDeath(unittest.TestCase):
              'teardown': False, 'log': '/x/server.log', 'log_tail': ['a', 'b', 'c', 'd'], 'dserver_log_tail': ['w', 'x', 'y', 'z']}
 
     def run_with(self, death):
-        d = tempfile.mkdtemp()
+        d = scratch_dir()
         app_run = Path(d, 'app')
         app_run.mkdir()
         (app_run / 'result.json').write_text(json.dumps(dict({'time_scale': 1}, **({'server_death': death} if death else {}))))
@@ -83,7 +85,7 @@ class AppGone(unittest.TestCase):
     """DOGFOOD-3 F4: status, run show and doctor ask one function"""
 
     def session(self, pid, state='ready', death=None):
-        d = str(Path(tempfile.mkdtemp(), 'run'))   # a folder of its own: doctor also reads the run's neighbours
+        d = str(Path(scratch_dir(), 'run'))   # a folder of its own: doctor also reads the run's neighbours
         app_run, frames = Path(d, 'app'), Path(d, 'frames')
         app_run.mkdir(parents=True)
         frames.mkdir()
@@ -113,6 +115,26 @@ class AppGone(unittest.TestCase):
         self.assertEqual(R.app_gone(self.session(os.getpid(), death=ServerDeath.DEATH)[1], True)['why'], 'server-died')
         self.assertIsNone(R.app_gone(None))
 
+    def test_dead_app_reports_the_matching_waitpid_receipt_and_scrubbed_tail(self):
+        pid = self.dead_pid()
+        d, s = self.session(pid)
+        stderr = Path(s['app_run']) / 'stderr.log'
+        stderr.write_text(f'last line secret-value\nlinux-display real-child pid={pid} waited={pid} status=9\n'
+                          'linux-display real-child pid=9999 waited=9999 status=b\n')
+        scrub = lambda b: b.replace(b'secret-value', b'[redacted]')
+        out = R.show(d, s, 'last', None, 'lab', 'frostline', alive=True, scrub=scrub)
+        self.assertEqual(out['app_exit']['exit_signal'], 'SIGKILL')
+        self.assertIn('SIGKILL', out['end']['cause'])
+        self.assertTrue(out['app_exit']['observed_at'])
+        self.assertIn('last line [redacted]', out['app_exit']['log_tail'])
+
+        import frostline as F
+        with mock.patch.object(F, 'app_exit_scrubber', return_value=scrub), mock.patch.object(F, '_control_input') as control:
+            with self.assertRaises(F.Fail) as refused:
+                F.send_plan(s, [])
+            self.assertIn('SIGKILL', refused.exception.message)
+            control.assert_not_called()
+
     def test_run_show_says_the_app_exited(self):
         d, s = self.session(self.dead_pid())
         out = R.show(d, s, 'last', None, 'lab', 'frostline', alive=True, now=10.0)
@@ -130,7 +152,7 @@ class AppGone(unittest.TestCase):
 
     def test_status_and_doctor_agree_with_run_show(self):
         import importlib
-        os.environ['FROSTLINE_STATE'] = tempfile.mkdtemp()
+        os.environ['FROSTLINE_STATE'] = scratch_dir(self.addCleanup)
         F = importlib.import_module('frostline')
         for pid, death, want in ((self.dead_pid(), None, ('app-exited', 'app-exited')), (os.getpid(), None, ('ready', None)),
                                  (os.getpid(), ServerDeath.DEATH, ('ended', 'server-died'))):
@@ -151,7 +173,7 @@ class AppGone(unittest.TestCase):
     def test_the_doctor_command_asks_too(self):
         """the whole command on a live session (the device proof of this test's first version found an import error here)"""
         import time
-        state = tempfile.mkdtemp()
+        state = scratch_dir(self.addCleanup)
         for pid, want in ((self.dead_pid(), 'app gone: the app (pid %d) exited while the session stayed up'), (os.getpid(), 'alive at end of logs')):
             d, s = self.session(pid)
             s.update(supervisor_pid=os.getpid(), supervisor_t=time.time(), t_up=time.time())

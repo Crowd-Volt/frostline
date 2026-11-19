@@ -3,6 +3,7 @@ files. The CLI (as the service user) writes into a private stage; the client cop
 and removes the stage. A directory the caller cannot write is refused up front, naming it, with a next step.
 The sudo hand-over is replaced by a stand-in CLI (no sudo, no service user); the ownership itself follows from the copy being
 made by this process. Run: python3 -m unittest canon/stack/tools/tests/test_client_outputs.py"""
+from _scratch import scratch_dir
 import importlib.util
 import io
 import json
@@ -57,7 +58,7 @@ FAKE = textwrap.dedent('''
 
 class ClientOutputs(unittest.TestCase):
     def setUp(self):
-        self.t = Path(tempfile.mkdtemp())
+        self.t = Path(scratch_dir(self.addCleanup))
         self.fake = self.t / 'fake_cli.py'
         self.fake.write_text(FAKE)
         self.seen = self.t / 'seen.json'

@@ -578,7 +578,11 @@ def private_stage(prefix='out-'):
     """a fresh stage folder (yours, the service user may write it)"""
     import tempfile
     d = Path(tempfile.mkdtemp(prefix=prefix, dir=str(stage_root())))
-    share(d, True)
+    try:
+        share(d, True)
+    except BaseException:
+        shutil.rmtree(d, ignore_errors=True)
+        raise
     return d
 
 
@@ -1432,6 +1436,7 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
     this client, as you, copies it into the directory you named and removes the stage: the files are yours. A directory you
     cannot write is refused up front with the path and a next step. `record --background` keeps its stage until
     `record --stop DIR` (DIR/.frostline-stage says where it is). Returns the exit status, or None to hand the command over as is."""
+    from contextlib import ExitStack
     import signal
     import tempfile
     i = raw.index(cmd)
@@ -1482,6 +1487,7 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
     except OSError as e:
         return _out_fail(cmd, json_out, 'cannot pin output directory: %s' % e, nxt)
     stage = None
+    prep = resources.enter_context(ExitStack())
     if stop:
         mark = target / STAGE_MARK
         try:
@@ -1505,6 +1511,7 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
             return _out_fail(cmd, json_out, 'cannot write into %s as you (permission denied)' % probe, nxt)
         try:
             stage = private_stage()
+            prep.callback(shutil.rmtree, stage, ignore_errors=True)
         except OSError as e:
             return _out_fail(cmd, json_out, 'cannot make a staging dir under /var/tmp: %s' % e, nxt, code=125, error='stage')
     stage_stat = stage.lstat()
@@ -1516,12 +1523,12 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
         rk, rv = pos[0]
         rp = Path(rv).expanduser()
         if not caller_can_see(rp):
-            shutil.rmtree(stage, ignore_errors=True)
             return _out_fail(cmd, json_out, 'no recording at %s' % rp, 'frostline record /tmp/take --seconds 5, then frostline strip /tmp/take',
                              error='usage')
         if rp.is_dir() and must_stage(rp):
             try:
                 staged, in_stage = stage_copy(rp)
+                resources.callback(shutil.rmtree, in_stage, ignore_errors=True)
                 new_rest = _set_value(new_rest, rk, None, str(staged))
             except OSError as e:
                 return _out_fail(cmd, json_out, 'cannot read %s as you (%s)' % (rp, e.strerror or e), 'frostline strip', code=125)
@@ -1541,6 +1548,7 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
         sys.stdout.flush()
         return done.returncode
     child = subprocess.Popen(sudo_argv(head + new_rest, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
+    prep.pop_all()  # from here, an unfinished output is a recovery artifact
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):   # the child ends the recording; this process copies back after
         signal.signal(sig, lambda n, _f: child.send_signal(n))
     data = child.stdout.read()
@@ -1614,96 +1622,97 @@ def motion_read_as_caller(head, rest, pos, opts, json_out, interactive):
     stage = staged = None
     new_rest = list(rest)
     try:
-        if caller_can_see(dp) and must_stage(dp):
-            staged, stage = stage_copy(dp)
-            new_rest = _set_value(new_rest, k, None, str(staged))
-        if plot is not None:
-            if not os.access(plot.parent, os.W_OK | os.X_OK):
-                return _out_fail('motion', json_out, 'cannot write into %s as you (permission denied)' % plot.parent, 'frostline motion analyze DIR --plot /tmp/curve.png')
-            if stage is None:
-                stage = private_stage()
-            share(stage, True)   # L4-0228: the service user writes the plot here (was 0777)
-            new_rest = _set_value(new_rest, opts['--plot'][0], '--plot', str(stage / plot.name))
-    except OSError as e:
-        if stage:
-            shutil.rmtree(stage, ignore_errors=True)
-        return _out_fail('motion', json_out, 'could not stage a path as you: %s' % e, 'frostline motion', code=125, error='stage')
-    p = subprocess.run(sudo_argv(head + new_rest, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
-    data = p.stdout
-    if plot is not None and os.path.lexists(stage / plot.name):
         try:
-            tmp = plot.with_name('.%s.frostline-out' % plot.name)
-            _copy_nofollow(stage / plot.name, tmp)   # L4-0228 (#438 review M1): never through a link planted in the stage
-            os.chmod(tmp, 0o666 & ~CALLER_UMASK)
-            os.replace(tmp, plot)
+            if caller_can_see(dp) and must_stage(dp):
+                staged, stage = stage_copy(dp)
+                new_rest = _set_value(new_rest, k, None, str(staged))
+            if plot is not None:
+                if not os.access(plot.parent, os.W_OK | os.X_OK):
+                    return _out_fail('motion', json_out, 'cannot write into %s as you (permission denied)' % plot.parent, 'frostline motion analyze DIR --plot /tmp/curve.png')
+                if stage is None:
+                    stage = private_stage()
+                share(stage, True)   # L4-0228: the service user writes the plot here (was 0777)
+                new_rest = _set_value(new_rest, opts['--plot'][0], '--plot', str(stage / plot.name))
         except OSError as e:
-            sys.stderr.write('frostline motion: could not copy %s (%s)\n' % (plot, e.strerror or e))
-        data = translate_output(data, stage / plot.name, plot)
-    if stage is not None:
-        # lab 5 r6 (dogfood 1 item 14): the staged copy is STAGE/<name>; mapping STAGE alone onto DIR printed DIR/<name>
-        # ("no motion export in ~/takes/anim1/anim1")
-        if staged is not None:
-            data = translate_output(data, staged, dp)
-        data = translate_output(data, stage, dp)
-        shutil.rmtree(stage, ignore_errors=True)
-    sys.stdout.buffer.write(data)
-    sys.stdout.flush()
-    return p.returncode
+            return _out_fail('motion', json_out, 'could not stage a path as you: %s' % e, 'frostline motion', code=125, error='stage')
+        p = subprocess.run(sudo_argv(head + new_rest, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
+        data = p.stdout
+        if plot is not None and os.path.lexists(stage / plot.name):
+            try:
+                tmp = plot.with_name('.%s.frostline-out' % plot.name)
+                _copy_nofollow(stage / plot.name, tmp)   # L4-0228 (#438 review M1): never through a link planted in the stage
+                os.chmod(tmp, 0o666 & ~CALLER_UMASK)
+                os.replace(tmp, plot)
+            except OSError as e:
+                sys.stderr.write('frostline motion: could not copy %s (%s)\n' % (plot, e.strerror or e))
+            data = translate_output(data, stage / plot.name, plot)
+        if stage is not None:
+            # lab 5 r6 (dogfood 1 item 14): the staged copy is STAGE/<name>; mapping STAGE alone onto DIR printed DIR/<name>
+            # ("no motion export in ~/takes/anim1/anim1")
+            if staged is not None:
+                data = translate_output(data, staged, dp)
+            data = translate_output(data, stage, dp)
+        sys.stdout.buffer.write(data)
+        sys.stdout.flush()
+        return p.returncode
+    finally:
+        if stage is not None:
+            shutil.rmtree(stage, ignore_errors=True)
 
 
 def audio_as_caller(head, rest, opts, json_out, interactive):
     """L4-0189: `audio --out FILE` (the WAV, or with --mux the MP4) is written into a stage and copied to FILE by you;
     a --mux frame capture the service user cannot read (your home) is staged as you first."""
-    import tempfile
     if '--out' not in opts and '--mux' not in opts:
         return None
     stage = None
     new_rest = list(rest)
     dst = None
     try:
-        if '--mux' in opts:
-            k, mv = opts['--mux']
-            mp = Path(mv).expanduser()
-            if caller_can_see(mp) and must_stage(mp):
-                staged, d = stage_copy(mp)
-                stage = d
-                new_rest = _set_value(new_rest, k, '--mux', str(staged))
-        if '--out' in opts:
-            k, ov = opts['--out']
-            dst = Path(ov).expanduser().absolute()
-            if not os.access(dst.parent, os.W_OK | os.X_OK):
-                return _out_fail('audio', json_out, 'cannot write into %s as you (permission denied)' % dst.parent,
-                                 'frostline audio --out /tmp/%s' % dst.name)
-            if stage is None:
-                stage = private_stage()
-            share(stage, True)   # L4-0228 (was 0777)
-            new_rest = _set_value(new_rest, k, '--out', str(stage / dst.name))
-    except OSError as e:
-        if stage:
+        try:
+            if '--mux' in opts:
+                k, mv = opts['--mux']
+                mp = Path(mv).expanduser()
+                if caller_can_see(mp) and must_stage(mp):
+                    staged, d = stage_copy(mp)
+                    stage = d
+                    new_rest = _set_value(new_rest, k, '--mux', str(staged))
+            if '--out' in opts:
+                k, ov = opts['--out']
+                dst = Path(ov).expanduser().absolute()
+                if not os.access(dst.parent, os.W_OK | os.X_OK):
+                    return _out_fail('audio', json_out, 'cannot write into %s as you (permission denied)' % dst.parent,
+                                     'frostline audio --out /tmp/%s' % dst.name)
+                if stage is None:
+                    stage = private_stage()
+                share(stage, True)   # L4-0228 (was 0777)
+                new_rest = _set_value(new_rest, k, '--out', str(stage / dst.name))
+        except OSError as e:
+            return _out_fail('audio', json_out, 'could not stage a path as you: %s' % e, 'frostline audio', code=125, error='stage')
+        p = subprocess.run(sudo_argv(head + new_rest, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
+        data = p.stdout
+        problems = []
+        if dst is not None:
+            src = stage / dst.name
+            data = translate_output(data, src, dst)
+            if os.path.lexists(src):
+                try:
+                    tmp = dst.with_name('.%s.frostline-out' % dst.name)
+                    _copy_nofollow(src, tmp)
+                    os.chmod(tmp, 0o666 & ~CALLER_UMASK)
+                    os.replace(tmp, dst)
+                except OSError as e:
+                    problems.append('%s: %s' % (dst, e.strerror or e))
+        sys.stdout.buffer.write(data)
+        sys.stdout.flush()
+        if problems:
+            sys.stderr.write('frostline audio: could not copy %s (it is still in %s)\n' % (problems[0], stage))
+            stage = None   # the caller was given the recovery path
+            return p.returncode or 125
+        return p.returncode
+    finally:
+        if stage is not None:
             shutil.rmtree(stage, ignore_errors=True)
-        return _out_fail('audio', json_out, 'could not stage a path as you: %s' % e, 'frostline audio', code=125, error='stage')
-    p = subprocess.run(sudo_argv(head + new_rest, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
-    data = p.stdout
-    problems = []
-    if dst is not None:
-        src = stage / dst.name
-        rep = (json.dumps(str(dst))[1:-1] if json_out else str(dst)).encode()
-        data = translate_output(data, src, dst)
-        if os.path.lexists(src):
-            try:
-                tmp = dst.with_name('.%s.frostline-out' % dst.name)
-                _copy_nofollow(src, tmp)
-                os.chmod(tmp, 0o666 & ~CALLER_UMASK)
-                os.replace(tmp, dst)
-            except OSError as e:
-                problems.append('%s: %s' % (dst, e.strerror or e))
-    sys.stdout.buffer.write(data)
-    sys.stdout.flush()
-    if problems:
-        sys.stderr.write('frostline audio: could not copy %s (it is still in %s)\n' % (problems[0], stage))
-        return p.returncode or 125
-    shutil.rmtree(stage, ignore_errors=True)
-    return p.returncode
 
 
 def secrets_over_stdin(raw, interactive, json_out):
@@ -1918,6 +1927,10 @@ def main():
         os.environ['FROSTLINE_DEVICE'] = DEVICE_ARG
     argv, flags = H.strip_global_flags(sys.argv[1:])
     json_out = H.wants_json(flags['json'])
+    import frostline_users as USERS
+    cmd = argv[0] if argv else ''
+    if problem := USERS.device_name_error(DEVICE_ARG, allow_auto=cmd != 'add'):
+        sys.exit(_out_fail(cmd, json_out, problem, 'frostline help ' + cmd, error='usage'))
     interactive = sys.stdin.isatty()
     passthrough = list(sys.argv[1:])
     import frostline_guard as G
@@ -1925,6 +1938,11 @@ def main():
     if argv and argv[0] in CU.ALIASES:   # tooling lane (audit row 14): `frostline list` = `frostline apps`
         k = passthrough.index(argv[0])
         passthrough[k] = argv[0] = CU.ALIASES[argv[0]]
+    if argv[:2] == ['mcp', 'call'] and not CU.help_requested(argv[2:]):
+        from frostline_mcp_member import one_shot
+
+        server = [sys.executable, '-B', __file__, 'mcp']
+        sys.exit(one_shot(server, env_for(True), argv[2:], sys.stdout.buffer))
     if argv and argv[0] not in ('exec', 'mcp', 'view') and CU.help_requested(argv[1:]):
         # --help wins over positionals: `frostline add --help` was staged as a path ("no file or folder at --help")
         handover(passthrough, interactive, env_for(json_out))
@@ -1956,6 +1974,11 @@ def main():
                   'first look' if o.get('changed_vs_last') is None else 'changed' if o['changed_vs_last'] else 'unchanged since the last look'))
             for l in o.get('labels') or []:
                 print('  %-40s %-6s %g,%g' % (l['label'][:40], 'button' if l.get('button') else '', l['x'], l['y']))
+            if hidden := o.get('nodes_hidden'):
+                reasons = ', '.join('%d %s' % (count, reason.replace('_', ' ')) for reason, count in hidden.items())
+                print('  %d of %d tree nodes omitted from labels (%s)' % (sum(hidden.values()), o['nodes_total'], reasons))
+            if o.get('nodes'):
+                print('  frostline ui-tree lists these nodes and their geometry')
         else:
             sys.stderr.write('x %s\n  Next:  %s\n' % (o.get('message') or o.get('error'), o.get('next') or 'frostline status'))
         sys.exit(p.returncode or (0 if o.get('ok') else 2))
@@ -2066,11 +2089,15 @@ def main():
                 raise argparse.ArgumentError(None, message)
 
         options = MetroOptions(prog='frostline add', add_help=False, allow_abbrev=True, exit_on_error=False)
+        options.add_argument('--name')
         options.add_argument('--metro-url')
         options.add_argument('--metro-bundle-sha256')
         options.add_argument('--no-metro', action='store_true')
         try:
             metro, _ = options.parse_known_args(rest)
+            alias = src.name.split('.app')[0] if metro.name is None and src.suffix == '.app' else metro.name
+            if alias is not None and (problem := USERS.app_name_error(alias)):
+                raise H.AddError(problem)
             H.add_metro_settings(metro)
         except (argparse.ArgumentError, H.AddError) as e:
             sys.exit(_out_fail(cmd, json_out, str(e), 'frostline help add', code=2, error='usage'))

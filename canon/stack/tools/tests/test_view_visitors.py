@@ -6,6 +6,7 @@ other devices, agent or stats); a second browser gets 409 while the first is act
 rate-limited per client (CF-Connecting-IP only from a loopback peer with --trust-proxy cloudflare); /visit may be framed only by
 --public-page; --new-token --token-file hands a token over in a new mode-600 file.
 Run (from canon/stack/tools): python3 -m unittest tests/test_view_visitors.py"""
+from _scratch import scratch_dir
 import io
 import json
 import os
@@ -105,7 +106,7 @@ class Rules(unittest.TestCase):
 class Live(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.state = Path(tempfile.mkdtemp())
+        cls.state = Path(scratch_dir(cls.addClassCleanup))
         frames = cls.state / 'frames'
         fake_frames(frames)
         (cls.state / 'devices' / 'd1').mkdir(parents=True)
@@ -229,7 +230,7 @@ class Live(unittest.TestCase):
 
 class Cli(unittest.TestCase):
     def setUp(self):
-        self.d = tempfile.mkdtemp()
+        self.d = scratch_dir(self.addCleanup)
         self.res = mock.patch.object(V.FC, 'resolve', return_value=mock.Mock(agent=self.d))
         self.res.start()
         self.addCleanup(self.res.stop)

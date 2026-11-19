@@ -1,6 +1,7 @@
 """tooling lane (TOOLING-GAP-AUDIT row 14): --help after any verb, any --minutes, aliases and did-you-mean for the verbs and
 flags agents guessed, `frostline help --json`, `update --json`.
 Run: python3 -m unittest canon/stack/tools/tests/test_cliux.py"""
+from _scratch import scratch_dir
 import json
 import os
 import subprocess
@@ -12,7 +13,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-cliux-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-cliux-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402

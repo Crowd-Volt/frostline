@@ -1,6 +1,7 @@
 """lab 3 v142 (F1): frostline_nsguard.py refuses everything outside its one shape. Unprivileged unit tests of each refusal;
 the root-only end-to-end case runs when the tests run as root (sudo python3 -m unittest ...) and is skipped otherwise.
 Run: python3 -m unittest canon/stack/tools/tests/test_nsguard.py"""
+from _scratch import scratch_dir
 import importlib.util
 import json
 import os
@@ -87,7 +88,7 @@ class Caller(unittest.TestCase):
 class EnvFile(unittest.TestCase):
     """REVIEW-7 N1: env files only from <runtime>/<uid>/frostline-nsguard (0700), deleted the moment they are open."""
     def setUp(self):
-        self.rt = tempfile.mkdtemp()
+        self.rt = scratch_dir(self.addCleanup)
         self.uid = os.getuid()
         os.mkdir(os.path.join(self.rt, str(self.uid)), 0o700)
         self.d = os.path.join(self.rt, str(self.uid), ns.ENV_DIR)
@@ -114,7 +115,7 @@ class EnvFile(unittest.TestCase):
             self.assertFalse(os.path.exists(p), kw)
 
     def test_only_its_directory_and_name(self):
-        other = tempfile.mkdtemp()
+        other = scratch_dir(self.addCleanup)
         self.refused(env_file(other), 'env file must be')
         self.refused(env_file(self.d, name='env.json'), 'env file must be')
         self.refused(os.path.join(self.d, '..', ns.ENV_DIR, os.path.basename(env_file(self.d))), 'env file must be')

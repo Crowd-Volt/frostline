@@ -1,6 +1,7 @@
 """tooling lane (TOOLING-GAP-AUDIT row 14): the first-hour path exists once (frostline_cliux.FIRST_HOUR) and what an agent is
 handed over MCP (tool first_hour), what a shell prints (frostline help first-hour) and what the agent docs show agree.
 Run: python3 -m unittest canon/stack/tools/tests/test_first_hour.py"""
+from _scratch import scratch_dir
 import importlib.util
 import json
 import os
@@ -13,7 +14,7 @@ from pathlib import Path
 TOOLS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS_DIR.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-fh-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-fh-'))
 sys.dont_write_bytecode = True
 _spec = importlib.util.spec_from_file_location('alpha_doc_check_fh', TOOLS_DIR.parent / 'kit' / 'alpha_doc_check.py')
 DC = importlib.util.module_from_spec(_spec)

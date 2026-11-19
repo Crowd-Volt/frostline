@@ -3935,6 +3935,9 @@ LIVE_SPEC = {
 
 
 # ---------------------------------------------------------------------------------------------
+HOST_CHECKS = []
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     t0 = time.time()
@@ -3976,6 +3979,8 @@ def main(argv=None):
                 return 1
             r = analyze(rd, a.extra, not a.no_siblings, sym, max_bytes=a.max_bytes)
             if a.stdout:
+                if HOST_CHECKS:
+                    r['host_checks'] = HOST_CHECKS
                 print(json.dumps(r, default=str))
                 continue
             out = a.out if (a.out and len(a.runs) == 1) else os.path.join(a.out or 'doctor-out', r['run'])
@@ -3997,7 +4002,7 @@ def main(argv=None):
     except Exception as e:
         print(json.dumps({'ok': False, 'cmd': 'doctor', 'error': '%s: %s' % (type(e).__name__, e)}))
         return 1
-    print(json.dumps({'ok': True, 'cmd': 'doctor', 'ms': int((time.time() - t0) * 1000), 'runs': [
+    print(json.dumps({**({'host_checks': HOST_CHECKS} if HOST_CHECKS else {}), 'ok': True, 'cmd': 'doctor', 'ms': int((time.time() - t0) * 1000), 'runs': [
         dict({'limits_hit': [_limit_text(e) for e in r['limits_hit'] if e['hit']]} if any(e['hit'] for e in r.get('limits_hit') or []) else {},
              **({'launch_failed': True, 'next': lf[0]['next_step'], 'compared': (lf[0].get('details') or {}).get('compared')}
                 if (lf := [f for f in r['findings'] if f['key'] == 'launch:failed']) else {}),

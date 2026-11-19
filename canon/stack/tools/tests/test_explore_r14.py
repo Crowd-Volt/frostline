@@ -1,4 +1,5 @@
 """lab 5 r14: frostline explore with a fake device: order, safety list, return, detectors, diff."""
+from _scratch import scratch_dir
 import json
 import re
 import tempfile
@@ -78,7 +79,7 @@ def png(w, h, px):
 class Crawl(unittest.TestCase):
     def crawl(self):
         app = FakeApp()
-        d = tempfile.mkdtemp()
+        d = scratch_dir()
         out = X.Explorer(app, d, 'Fake', screens=5, minutes=5).run()
         return app, Path(d), out
 

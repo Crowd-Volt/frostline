@@ -23,7 +23,7 @@ class TeamLayout(unittest.TestCase):
 
         def fixture_lstat(path):
             info = original_lstat(path)
-            if path == self.t.parent:
+            if path in self.t.parents:
                 return types.SimpleNamespace(st_mode=info.st_mode & ~0o022, st_uid=0)
             return info
 

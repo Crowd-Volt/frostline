@@ -1,5 +1,6 @@
 """`frostline skill`: prints where the agent cheat sheet is, installs it only where asked, and the skill stays in shape
 (frontmatter, under 240 lines, every `frostline <cmd>` it shows is a real command or one it marks as a later release)."""
+from _scratch import scratch_dir
 import contextlib
 import io
 import json
@@ -90,7 +91,7 @@ class SkillFile(unittest.TestCase):
         """Every `frostline WORD` in a code block is a CLI command (rotate is marked as a later release; motion ships in 4.36, lab 4 L4-0196)."""
         sys.argv = ['frostline']
         os.environ.setdefault('FROSTLINE_HOME', str(KIT))
-        os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-skill-'))
+        os.environ.setdefault('FROSTLINE_STATE', scratch_dir(self.addCleanup, prefix='fl-skill-'))
         import frostline as F
         sub = next(a for a in F.parser()._subparsers._group_actions)
         known = set(sub.choices) | {'setup', 'update', 'mcp', 'exec', 'skill', 'view'}   # dispatched before argparse (view: L4-0202)

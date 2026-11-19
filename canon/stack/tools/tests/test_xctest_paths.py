@@ -1,4 +1,5 @@
 """lab 2 t120: multitouch --semantics xctest plays pointer paths as testmanagerd + Recap do on Apple's simulator."""
+from _scratch import scratch_dir
 import os
 import struct
 import sys
@@ -10,7 +11,7 @@ sys.dont_write_bytecode = True
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-xct-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-xct-'))
 sys.argv = ['frostline']
 import frostline as F   # noqa: E402
 

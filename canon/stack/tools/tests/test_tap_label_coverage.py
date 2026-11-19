@@ -1,0 +1,52 @@
+"""A duplicate tapped through a sheet and a tappable switch in the same tree."""
+import argparse
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+state = tempfile.TemporaryDirectory()
+os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
+os.environ.setdefault('FROSTLINE_STATE', state.name)
+import frostline as F  # noqa: E402
+
+
+class TapLabelCoverage(unittest.TestCase):
+    def setUp(self):
+        self.args = argparse.Namespace(label='Show Borders', wait=0, index=None, hold=0, no_settle=False)
+        self.covered = {'i': 1, 'label': 'Show Borders', 'cls': 'UILabel', 'c': [40, 100], 'f': [10, 80, 60, 40],
+                        'vis': True, 'hit': False, 'hit_by': 3}
+        self.switch = {'i': 2, 'label': 'Show Borders', 'cls': 'UISwitch', 'c': [330, 100], 'f': [310, 80, 40, 40],
+                       'vis': True, 'hit': True}
+        self.overlay = {'i': 3, 'cls': 'SheetBackdrop', 'c': [40, 100], 'f': [0, 0, 200, 874], 'vis': True}
+
+    def test_refresh_prefers_actionable_control_and_names_covering_view(self):
+        initial = [dict(self.covered, hit=True)]
+        final = [self.covered, self.switch]
+        with mock.patch.object(F, 'live_session', return_value={}), \
+                mock.patch.object(F, 'find_nodes', side_effect=[(initial, initial), (final, [*final, self.overlay])]), \
+                mock.patch.object(F, 'watch_screen', return_value={'wall_ms': 300, 'settled': True}), \
+                mock.patch.object(F, 'send_plan', return_value=(1, {'status': 'done'})):
+            result = F.cmd_tap_label(self.args)
+        self.assertEqual(result['tap'], [330, 100])
+        self.assertEqual(result['cls'], 'UISwitch')
+        self.assertEqual(result['covered_by'], [{'cls': 'SheetBackdrop', 'frame': self.overlay['f']}])
+        self.assertNotIn('occluded_tap', result)
+
+    def test_strict_hit_reports_the_receiver_without_dispatching_the_tap(self):
+        self.args.strict_hit = self.args.no_settle = True
+        with mock.patch.object(F, 'live_session', return_value={}), \
+                mock.patch.object(F, 'find_nodes', return_value=([self.covered], [self.covered, self.overlay])), \
+                mock.patch.object(F.time, 'time', side_effect=[0, 3]), mock.patch.object(F, 'send_plan') as send:
+            with self.assertRaises(F.Fail) as result:
+                F.cmd_tap_label(self.args)
+        send.assert_not_called()
+        self.assertEqual(result.exception.extra['covered_by'][0]['cls'], 'SheetBackdrop')
+
+
+if __name__ == '__main__':
+    unittest.main()

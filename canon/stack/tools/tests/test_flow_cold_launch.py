@@ -1,4 +1,5 @@
 """Cold flow dispatch uses the public launch defaults and stops on boot failure."""
+from _scratch import scratch_dir
 import os
 import sys
 import tempfile
@@ -8,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ['FROSTLINE_HOME'] = str(Path(__file__).resolve().parents[2])
-os.environ['FROSTLINE_STATE'] = tempfile.mkdtemp(prefix='flow-cold-')
+os.environ['FROSTLINE_STATE'] = scratch_dir(prefix='flow-cold-')
 sys.argv = ['frostline']
 import frostline as F
 

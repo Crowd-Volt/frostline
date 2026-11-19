@@ -2,6 +2,7 @@
 N6 a flow says it left its device up and the busy error names `frostline down`; N7 --deadline is the command's wall limit;
 N10 report packs the caller's last run, not one of the kit's own launches; run-1 21 a slow launch says where it is.
 Run: python3 -m unittest canon/stack/tools/tests/test_dogfood2_tooling.py"""
+from _scratch import scratch_dir
 import io
 import json
 import os
@@ -15,7 +16,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-df2-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-df2-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402
@@ -98,7 +99,7 @@ class ReportPacksTheCallersRun(unittest.TestCase):
 
 class ASlowLaunchSaysWhereItIs(unittest.TestCase):
     def test_silent_at_first_then_a_line_every_ten_seconds(self):
-        run = Path(tempfile.mkdtemp())
+        run = Path(scratch_dir(self.addCleanup))
         s = {'t_up': F.T_START}
         err = io.StringIO()
         self.assertEqual(F.up_progress_line(s, run, 0.0, now=F.T_START + 5, stream=err), 0.0)
@@ -112,10 +113,10 @@ class ASlowLaunchSaysWhereItIs(unittest.TestCase):
         self.assertNotIn('longer than', err.getvalue().splitlines()[1])   # the reason is said once
 
     def test_status_has_progress_while_a_launch_is_on_its_way(self):
-        o = F.up_progress({'t_up': time.time() - 40}, Path(tempfile.mkdtemp()))
+        o = F.up_progress({'t_up': time.time() - 40}, Path(scratch_dir(self.addCleanup)))
         self.assertEqual(sorted(o), ['elapsed_s', 'note', 'phase'])
         self.assertGreaterEqual(o['elapsed_s'], 40)
-        self.assertNotIn('note', F.up_progress({'t_up': time.time() - 3}, Path(tempfile.mkdtemp())))
+        self.assertNotIn('note', F.up_progress({'t_up': time.time() - 3}, Path(scratch_dir(self.addCleanup))))
         src = (HERE / 'frostline.py').read_text()
         body = src[src.index('def cmd_status(a):'):src.index('def native_frame(')]
         self.assertIn("out['progress'] = up_progress(s, Path(s['run']))", body)

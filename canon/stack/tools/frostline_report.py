@@ -619,9 +619,14 @@ def build_report(run_dir, out_dir, secrets=(), max_mb=DEFAULT_MAX_MB, shots=SHOT
     """Build the bundle. Returns a result dict. Raises RuntimeError when the audit is not 0 (the archive is removed).
     lab 4 t86 (`frostline doctor --bundle`): RUN_DIR may be None (a machine that never launched: host facts only), and EXTRA
     maps file names to text written, scrubbed, under doctor/ (the host check and the run's doctor report)."""
+    with tempfile.TemporaryDirectory(prefix='frostline-report-') as scratch:
+        return _build_report(run_dir, out_dir, Path(scratch), secrets, max_mb, shots, extra)
+
+
+def _build_report(run_dir, out_dir, scratch, secrets, max_mb, shots, extra):
     cfg = FC.resolve(export=False) if FC else None
     if run_dir is None:
-        run_dir = Path(tempfile.mkdtemp(prefix='frostline-norun-')) / 'no-run'
+        run_dir = scratch / 'no-run'
         run_dir.mkdir()
         session = None
     else:
@@ -630,8 +635,8 @@ def build_report(run_dir, out_dir, secrets=(), max_mb=DEFAULT_MAX_MB, shots=SHOT
     sid = run_dir.name
     stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
     bundle = Path(out_dir) / ('frostline-report-%s-%s.tar.gz' % (sid, stamp))
-
-    work = Path(tempfile.mkdtemp(prefix='frostline-report-'))
+    work = scratch / 'payload'
+    work.mkdir()
 
     collected = {}
     try:
@@ -726,7 +731,6 @@ def build_report(run_dir, out_dir, secrets=(), max_mb=DEFAULT_MAX_MB, shots=SHOT
         neutralize_dir(work)
         audit = audit_dir(work, secrets)
         if audit['files_with_values']:
-            shutil.rmtree(work, ignore_errors=True)
             raise RuntimeError('audit found %d file(s) with secret values/shapes: %s' %
                                (audit['files_with_values'], ', '.join(audit['paths'][:5])))
 
@@ -735,7 +739,6 @@ def build_report(run_dir, out_dir, secrets=(), max_mb=DEFAULT_MAX_MB, shots=SHOT
             tf.add(work, arcname=sid)
         size = bundle.stat().st_size
         if size > max_mb * (1 << 20):
-            shutil.rmtree(work, ignore_errors=True)
             bundle.unlink()
             raise RuntimeError('bundle is %.1f MB (cap %.1f MB); reduce with --max-mb or fewer logs' %
                                (size / (1 << 20), max_mb))
@@ -748,8 +751,6 @@ def build_report(run_dir, out_dir, secrets=(), max_mb=DEFAULT_MAX_MB, shots=SHOT
         if bundle.exists():
             bundle.unlink()
         raise
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
 
 
 def _downscale_png(data):

@@ -9,6 +9,7 @@ class declaring test methods in an extension, and two categories that must NOT c
 a category attached to an external class). `bundle_tests` must list only the test* methods of the class and its
 extension category.
 """
+from _scratch import scratch_dir
 import struct
 import sys, types, tempfile   # noqa: E402
 from pathlib import Path
@@ -127,7 +128,7 @@ def _macho():
 
 
 raw = _macho()
-tmp = Path(tempfile.mkdtemp()) / 'MyTests'
+tmp = Path(scratch_dir()) / 'MyTests'
 tmp.write_bytes(raw)
 found = ft.bundle_tests(tmp)
 assert found == {'MyTests': ['testAnotherExtension', 'testExtension', 'testInline']}, found

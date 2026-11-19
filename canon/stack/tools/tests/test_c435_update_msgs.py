@@ -10,6 +10,7 @@ Run: cd canon/stack/tools && python3 -B -m unittest tests.test_c435_update_msgs
 
 The kits are tiny throwaway fixtures; sudo is never called (the module's _root and warm-up are replaced).
 """
+from _scratch import scratch_dir
 import argparse
 import contextlib
 import importlib.util
@@ -47,7 +48,7 @@ def make_home(parent, content, release=None, version='4.12.0'):
 
 
 def make_tar(dest, content, installer, release=None, version='4.12.0'):
-    src = Path(tempfile.mkdtemp()) / 'kit'
+    src = Path(scratch_dir()) / 'kit'
     for rel in ('bin/frostline', 'stack/tools/frostline.py', 'stack/tools/frostline_derive.py'):
         (src / rel).parent.mkdir(parents=True, exist_ok=True)
         (src / rel).write_text('#\n')
@@ -68,7 +69,7 @@ def args(**kw):
 
 class Fixture(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
+        self.tmp = Path(scratch_dir(self.addCleanup))
         self.home = make_home(self.tmp / 'frostline', 'a' * 64, release='canon 4.34', version='4.12.0')
         self.prev = Path(str(self.home) + '.prev')
         self.calls = []

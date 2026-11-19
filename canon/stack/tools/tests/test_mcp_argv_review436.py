@@ -5,6 +5,7 @@ option value or typed text starting with "-" was parsed as a flag. Now names and
 option values travel as one `--name=value` token, free text goes after `--`, and the device must be a device name. Every
 argv below is parsed by the real CLI parser.
 """
+from _scratch import scratch_dir
 import os
 import sys
 import tempfile
@@ -15,7 +16,7 @@ from unittest import mock
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ['FROSTLINE_HOME'] = str(TOOLS.parents[1])
-os.environ['FROSTLINE_STATE'] = tempfile.mkdtemp(prefix='lab-l4-0252-')
+os.environ['FROSTLINE_STATE'] = scratch_dir(prefix='lab-l4-0252-')
 sys.argv = ['frostline']
 import frostline_mcp as mcp   # noqa: E402
 import frostline as F         # noqa: E402
@@ -71,6 +72,17 @@ class ParsedByTheCli(unittest.TestCase):
                          ('settings', '--clear-state', '-33.8,151.2', False))
         got = parsed(mcp.argv_for('tap_text', {'text': '-1 item'}))
         self.assertEqual(got['text'], '-1 item')
+
+    def test_xctest_same_path_reaches_the_cli(self):
+        mappings = ['/var/tmp/test inputs', '/var/tmp/results=/test/results', '-folder=/test/fixtures']
+        args = {'target': '/var/tmp/Products', 'same_path': mappings}
+        self.assertEqual(parsed(mcp.argv_for('test', args))['same_path'], mappings)
+        self.assertEqual(parsed(mcp.argv_for('test', {'target': args['target']}))['same_path'], [])
+        schema = next(schema for name, _, schema in mcp.TOOLS if name == 'test')
+        self.assertEqual(schema['properties']['same_path']['items'], {'type': 'string'})
+        for invalid in ('/var/tmp', {}, [False], [''], None):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'same_path'):
+                mcp.argv_for('test', dict(args, same_path=invalid))
 
 
 class NumericReview(unittest.TestCase):

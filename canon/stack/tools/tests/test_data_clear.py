@@ -2,6 +2,7 @@
 `simctl uninstall` + install on a Mac — everything except the keychain; --keychain also deletes the keychain; a group
 container another installed app on the device also uses is kept (warned) unless --force. Frostline keeps each app's saved
 data in <state>/appdata/<device>/<bundle id>/home (its /Users/runner home), so this tests app_data_clear on that layout."""
+from _scratch import scratch_dir
 import ast
 import os
 import shutil
@@ -47,7 +48,7 @@ def _seed_home(store, groups=(), keychain=True):
 
 class DataClearTest(unittest.TestCase):
     def setUp(self):
-        self.d = Path(tempfile.mkdtemp())
+        self.d = Path(scratch_dir(self.addCleanup))
         self.ns = _load({'app_data_clear', '_home_group_ids', '_shared_group_ids'})
 
     def tearDown(self):

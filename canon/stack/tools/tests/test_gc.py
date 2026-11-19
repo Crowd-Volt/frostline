@@ -1,6 +1,7 @@
 """tooling lane (TOOLING-GAP-AUDIT rows 12 and 15): `frostline gc` (plan, pins, safe removal), the disk floor and the host
 tools in `frostline doctor --host`.
 Run: python3 -m unittest canon/stack/tools/tests/test_gc.py"""
+from _scratch import scratch_dir
 import json
 import os
 import sys
@@ -13,7 +14,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-gc-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-gc-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402

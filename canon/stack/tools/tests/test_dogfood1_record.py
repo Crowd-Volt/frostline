@@ -1,6 +1,7 @@
 """lab 4 DOGFOOD-1 #2 (S1): MCP `record` saved where the caller cannot read (an admin on a shared box, or anyone on a box
 without the users group: /var/lib/frostline/... is the service user's 700 state). Every caller other than the service user
 now records into their own stage folder, and `fetch` returns the strip and a small video in the reply."""
+from _scratch import scratch_dir
 import base64
 import json
 import os
@@ -13,7 +14,7 @@ from unittest import mock
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-df1rec-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-df1rec-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_mcp as M   # noqa: E402

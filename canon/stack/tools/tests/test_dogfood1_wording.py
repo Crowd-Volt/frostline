@@ -1,5 +1,6 @@
 """lab 4 DOGFOOD-1 wording findings: #11 paths say they are on the box, #17 no internal words in tool text, #18 short devices /
 up / status results, #19 `mcp --connect` names a host the laptop knows."""
+from _scratch import scratch_dir
 import json
 import os
 import re
@@ -12,7 +13,7 @@ from unittest import mock
 TOOLS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS_DIR.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-df1w-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-df1w-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_mcp as M   # noqa: E402

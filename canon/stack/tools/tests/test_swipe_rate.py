@@ -1,4 +1,5 @@
 """lab 3 v122 (L3-0434): swipes move on the 8 ms schedule at any length; swipes up to 960 ms keep their exact plans."""
+from _scratch import scratch_dir
 import os
 import sys
 import unittest
@@ -11,7 +12,7 @@ sys.dont_write_bytecode = True
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-swipe-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-swipe-'))
 sys.argv = ['frostline']
 import frostline as F   # noqa: E402
 

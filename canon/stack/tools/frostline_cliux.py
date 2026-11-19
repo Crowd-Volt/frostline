@@ -358,6 +358,7 @@ SUMMARIES = {
 }
 
 MCP_HELP = """usage: frostline mcp [--connect] [--device NAME] [--tools core|all]
+       frostline mcp call TOOL [JSON-OBJECT]
 
 The Frostline tools over MCP (stdio). An MCP client starts this command; it then speaks JSON-RPC on stdin/stdout.
 
@@ -369,7 +370,11 @@ The Frostline tools over MCP (stdio). An MCP client starts this command; it then
   frostline mcp --device NAME      every tool call goes to this device unless the call names another
                                    (the same as FROSTLINE_DEVICE=NAME)
 
+A shell call prints one JSON MCP tool result with content blocks and exits 1
+if the tool reports an error. Arguments default to {}.
+
 examples:
+  frostline mcp call status '{"device":"sim-2"}'
   claude mcp add frostline -- frostline mcp
   claude mcp add frostline -- ssh USER@BOX frostline mcp
 The tools mirror the CLI verbs (up, tap, screenshot, ui_tree, ...); the `help` tool lists every verb and option."""

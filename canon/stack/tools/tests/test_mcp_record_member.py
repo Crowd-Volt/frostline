@@ -5,6 +5,7 @@ member. Now the frostline command makes the member's own /var/tmp/frostline-stag
 (--member-out); recordings go there (the member's to read, copy, scp), a background recording in the member area is allowed,
 and a folder outside the stage is refused with the way that works.
 Run: python3 -m unittest canon/stack/tools/tests/test_mcp_record_member.py"""
+from _scratch import scratch_dir
 import os
 import sys
 import tempfile
@@ -15,7 +16,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-mcprec-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-mcprec-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_mcp as M   # noqa: E402

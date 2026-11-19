@@ -54,31 +54,57 @@ def content_hash(raw, w, skip_rows=0):
     return hashlib.sha256(raw[skip_rows * w * BYTES_PER_PX:]).hexdigest() if raw else None
 
 
-def labels(nodes, limit=20, w=402, h=874):
-    """the visible labelled elements, top to bottom then left to right: [{label, x, y, button, w, h}] (centres in points).
-    A control and its own label at one point are listed once; off-screen and hidden nodes are left out."""
-    rows, seen = [], set()
-    for n in nodes or []:
+def hosted_owner(node):
+    """Expose the view service's name without its routing identifiers."""
+    process = node.get('process')
+    return {'process': process} if node.get('synthetic') == 'hosted' and isinstance(process, str) and process else {}
+
+
+def screen_nodes(nodes, limit=20, w=402, h=874, *, verbose=False):
+    """Summarize the tree without making unlabelled or hidden nodes actionable."""
+    rows, seen, hidden, sample = [], set(), {}, []
+    for n in nodes:
         name = n.get('label') or n.get('text') or n.get('id')
-        c = n.get('c') or None
-        if not name or not c or n.get('vis') is False:
-            continue
-        x, y = float(c[0]), float(c[1])
-        if not (0 <= x <= w and 0 <= y <= h):
-            continue
-        key = (name, int(x), int(y))
-        if key in seen:
+        center = n.get('c')
+        reason = None
+        if n.get('vis') is False:
+            reason = 'occluded' if n.get('occluded') else 'not_visible'
+        elif not name:
+            reason = 'unlabelled'
+        elif not center:
+            reason = 'no_center'
+        else:
+            x, y = map(float, center[:2])
+            if not (0 <= x <= w and 0 <= y <= h):
+                reason = 'offscreen'
+            else:
+                key = (name, int(x), int(y))
+                if key in seen:
+                    reason = 'duplicate'
+        if reason:
+            hidden[reason] = hidden.get(reason, 0) + 1
+            if len(sample) < limit:
+                sample.append((n, reason))
             continue
         seen.add(key)
         f = n.get('f') or [None, None, None, None]
-        row = {'label': str(name)[:120], 'x': round(x, 1), 'y': round(y, 1), 'button': bool(n.get('button'))}
+        label = '<secure field>' if n.get('secure') or n.get('isSecure') else str(name)[:120]
+        row = {'label': label, 'x': round(x, 1), 'y': round(y, 1), 'button': bool(n.get('button'))}
         if f[2] is not None:
             row['w'], row['h'] = round(float(f[2]), 1), round(float(f[3]), 1)
-        if n.get('secure') or n.get('isSecure'):
-            row['label'] = '<secure field>'
+        if verbose:
+            row.update(hosted_owner(n))
         rows.append(row)
     rows.sort(key=lambda r: (round(r['y'] / 8.0), r['x']))
-    return rows[:limit], len(rows)
+    result = {'labels': rows[:limit], 'labels_total': len(rows), 'nodes_total': len(nodes)}
+    if len(rows) > limit:
+        hidden['over_limit'] = len(rows) - limit
+    if hidden:
+        result['nodes_hidden'] = hidden
+    if not rows and sample:
+        result['nodes'] = [dict({k: node[k] for k in ('i', 'p', 'cls', 'c', 'f', 'vis') if k in node}, reason=reason)
+                           for node, reason in sample]
+    return result
 
 
 def verdict(blank, changed, n_labels):

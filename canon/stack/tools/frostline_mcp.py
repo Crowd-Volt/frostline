@@ -29,6 +29,7 @@ from pathlib import Path
 CLI = Path(__file__).resolve().with_name('frostline.py')
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frostline_config as FC   # noqa: E402  canon4.11 H13: one resolver
+import frostline_users as USERS   # noqa: E402
 STATE = FC.resolve().agent
 STATE_ROOT = FC.resolve().state   # lab 5 r9: run directories (RUN/expect) live under the state root, not the agent folder
 KIT_HOME = Path(os.environ.get('FROSTLINE_HOME') or Path(__file__).resolve().parents[2])
@@ -214,7 +215,7 @@ CORE_DESCRIPTIONS = {
     'key': 'Send a key or key combination to the foreground app.',
     'back': 'Navigate back and report whether the screen changed.',
     'swipe': 'Swipe between two points on the screen.',
-    'wait_stable': 'Wait for stillness, or return the still region and moving labels. Use whole to include all motion.',
+    'wait_stable': 'Wait for stillness, or return the still region and moving labels. Use whole to include all pixels, including the status bar.',
     'logs': 'Read app, launcher or service logs. Pass more as page for the next page, or cursor for new lines.',
     'help': 'List verb options and MCP result schemas.',
     'look': 'Read labels and screen changes. Use image for a PNG.',
@@ -386,7 +387,7 @@ TOOLS = [
      obj({'timeout': num('seconds per device and for the leftover check (default 240)')})),
     ('wait', 'Block until something is true, then return what happened (never poll with sleeps). condition: first-ui (the app '
              'drew its first frame), ready (first screen settled), device-gone (nothing of this device is left after down), '
-             'cache-ready (the shared cache is built: launches are several times faster), background-idle (no background '
+             'cache-ready (the shared cache is built, fails immediately if no build can finish), background-idle (no background '
              'job holds the box: safe to measure), run-done (run arg ended: state and cause), file (path arg exists and is '
              'not empty, on the Frostline box). On timeout the result is an error with the last thing seen and what to run next. Example: {"condition": "ready", "timeout": 120}',
      obj({'condition': {'type': 'string', 'enum': ['first-ui', 'ready', 'device-gone', 'cache-ready', 'background-idle', 'run-done', 'file']},
@@ -436,6 +437,8 @@ TOOLS = [
           'clear_state': {'type': 'boolean', 'description': 'erase the test host app\'s saved data first (a fresh target app)'},
           'keychain': {'type': 'boolean', 'description': 'with clear_state: also delete the host app\'s keychain items (the default)'},
           'keep_keychain': {'type': 'boolean', 'description': 'with clear_state: keep the host app\'s keychain items'},
+          'same_path': {'type': 'array', 'items': {'type': 'string'}, 'description': 'directories on the Frostline box '
+                        'to expose inside the device as HOST or HOST=GUEST, like test --same-path'},
           'junit': {'type': 'string', 'description': 'JUnit XML output path on the Frostline box'}}, ('target',))),
     ('snapshot', 'Thread snapshot of the running session (app and runtime) (for a hang: which threads wait '
                  'where). Also taken automatically on the first input timeout and when first UI is missing at +90 s.',
@@ -734,9 +737,6 @@ def tail(args, text):
     return args + ['--', str(text)]
 
 
-DEVICE_ARG = __import__('re').compile(r'auto|[0-9A-Za-z][0-9A-Za-z-]{0,31}')
-
-
 def member():
     """lab 4 L4-0233: the member this server runs for on a shared box (None: an admin, the service user, a single-user box)"""
     import frostline_users as USERS
@@ -1013,7 +1013,15 @@ def _argv_for(name, a):
         flag(args, 'quiet', True)   # the server reads DIR/live.json (action status), not stderr
         return args
     if name == 'add':
-        args = ['add', pos(a['source'], 'source')]
+        source = pos(a['source'], 'source')
+        alias = a.get('name')
+        if alias is not None and not isinstance(alias, str):
+            raise ValueError('name must be an app alias or MEMBER/ALIAS')
+        if alias is None and Path(source).suffix == '.app':
+            alias = Path(source).stem
+        if alias is not None and (problem := USERS.app_name_error(alias)):
+            raise ValueError(problem)
+        args = ['add', source]
         flag(args, 'name', a.get('name'))
         flag(args, 'no-warm', bool(a.get('no_warm')))
         flag(args, 'metro-url', a.get('metro_url'))
@@ -1128,9 +1136,8 @@ def _argv_for(name, a):
         flag(args, 'angle', a.get('angle'))
         return args
     if name == 'multitouch':
-        fd, path = tempfile.mkstemp(prefix='frostline-mt-', suffix='.json')
-        with os.fdopen(fd, 'w') as f: json.dump({'fingers': a['fingers'], 'frame_ms': a.get('frame_ms', 16)}, f)
-        return ['multitouch', path]
+        STDIN[:] = [dumps({'fingers': a['fingers'], 'frame_ms': a.get('frame_ms', 16)}).encode()]
+        return ['multitouch', '-']
     if name == 'type':
         args = ['type']
         flag(args, 'via', a.get('via'))
@@ -1238,6 +1245,11 @@ def _argv_for(name, a):
         flag(args, 'clear-state', bool(a.get('clear_state')))
         flag(args, 'keychain', bool(a.get('keychain')))
         flag(args, 'keep-keychain', bool(a.get('keep_keychain')))
+        same_path = a.get('same_path', [])
+        if not isinstance(same_path, list) or any(not isinstance(path, str) or not path for path in same_path):
+            raise ValueError('same_path must be a list of HOST or HOST=GUEST strings')
+        for path in same_path:
+            flag(args, 'same-path', path)
         return args
     if name == 'flow':
         if bool(a.get('yaml')) == bool(a.get('file')):
@@ -1272,9 +1284,8 @@ def _call_tool(name, a):
     STDIN[:] = []
     verbose = bool(a.pop('verbose', False))   # L1: the full record instead of the lean one
     dev = a.pop('device', None) or DEFAULT_DEVICE   # lab 4 L4-0097
-    if dev and not (isinstance(dev, str) and DEVICE_ARG.fullmatch(dev)):   # L4-0252: a device is a name, never an option
-        return {'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': 'usage', 'message': 'device must match '
-                                                                 '[0-9A-Za-z][0-9A-Za-z-]* or be "auto"'})}], 'isError': True}
+    if problem := USERS.device_name_error(dev, allow_auto=name != 'add'):
+        return error_result('usage', message=problem, next={'tool': 'help', 'arguments': {'verb': name.replace('_', '-')}})
     pre = ['--device', dev] if dev else []
     try:
         then = a.pop('then', None)
@@ -1319,7 +1330,17 @@ def _call_tool(name, a):
         if name == 'view_url':
             r = view_url()
             return {'content': [{'type': 'text', 'text': json.dumps(r)}], 'isError': not r.get('ok')}
-        code, out, err = cli(pre + (['devices', '--all'] if name == 'devices' else argv_for(name, a)), timeout=4 * 3600 if name == 'test' else 1800)
+        args = ['devices', '--all'] if name == 'devices' else argv_for(name, a)
+        if verbose and name in ('tap_label', 'wait_for'):
+            args.insert(0, '--verbose')
+        timeout = 4 * 3600 if name == 'test' else 1800
+        if name == 'wait':
+            import math
+            seconds = float(a.get('timeout', 300))
+            if not math.isfinite(seconds) or seconds < 0:
+                raise ValueError('timeout must be a finite number of seconds, 0 or greater')
+            timeout = seconds + 5  # CLI owns the wait budget. Allow time for its structured result.
+        code, out, err = cli(pre + args, timeout=timeout)
         if then == 'look' and code == 0:
             return then_look(pre, out, mcp_output=True)
     except KeyError as e:   # DOGFOOD-2: `KeyError('x1')` told an agent nothing
@@ -1332,6 +1353,16 @@ def _call_tool(name, a):
     except subprocess.TimeoutExpired:
         return {'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': 'timeout', 'message': 'CLI call timed out'})}],
                 'isError': True}
+    if name in ('up', 'test') and out and 'frostline: launching uncached (' in err:
+        warnings = list(dict.fromkeys(line for line in err.splitlines() if line.startswith('frostline: launching uncached (')))
+        lines = out.splitlines()
+        try:
+            record = json.loads(lines[-1])
+            record['warnings'] = list(dict.fromkeys(record.get('warnings', []) + warnings))
+            lines[-1] = dumps(record)
+            out = '\n'.join(lines)
+        except (IndexError, TypeError, ValueError):
+            pass
     text = out or err[-2000:] or json.dumps({'ok': code == 0, 'exit': code})
     if name == 'first_hour' and code == 0:
         guide = json.loads(text)
@@ -1433,7 +1464,7 @@ def finish_tool_result(name, args, result):
     """Give every MCP tool response one callable follow-up, including binary and non-JSON outputs."""
     content = result.setdefault('content', [])
     device = args.get('device') or DEFAULT_DEVICE
-    if not isinstance(device, str) or not DEVICE_ARG.fullmatch(device) or device == 'auto':
+    if not isinstance(device, str) or USERS.device_name_error(device) or device == 'auto':
         device = None
     block = next((item for item in reversed(content) if item.get('type') == 'text'), None)
     lines = block['text'].rstrip('\n').split('\n') if block else []
@@ -1603,7 +1634,8 @@ def then_look(pre, action_text, *, mcp_output=False):
             if step == 'settle':
                 settled = record.get('still') is True
         else:
-            record = {'ok': True, 'labels': record.get('labels', []), 'settled': settled}
+            diagnostics = {key: record[key] for key in ('labels_error', 'nodes_total', 'nodes_hidden', 'nodes') if key in record}
+            record = {'ok': True, 'labels': record.get('labels', []), 'settled': settled, **diagnostics}
     except subprocess.TimeoutExpired:
         record = {'ok': False, 'error': 'timeout', 'message': 'screen follow-up timed out',
                   'failed_at': stage, 'action_completed': True}
@@ -1723,10 +1755,11 @@ RESULT_FIELDS = {
     'up': {'state': 'string', 'app': 'object', 'up_s': 'number'},
     'down': {'state': 'string', 'reason': 'string', 'down_s': 'number'},
     'look': {'labels': 'array', 'changed_vs_last': ['boolean', 'null'], 'changed': 'boolean',
-             'verdict': 'string', 'path': 'string', 'content_sha256': 'string'},
+             'verdict': 'string', 'path': 'string', 'content_sha256': 'string',
+             'labels_total': 'integer', 'nodes_total': 'integer', 'nodes_hidden': 'object', 'nodes': 'array'},
     'wait_stable': {'still': 'boolean', 'stable': 'boolean', 'still_region': 'array',
                     'moving_labels': 'array', 'covers_last_target': ['boolean', 'null']},
-    'wait_for': {'label': 'string', 'gone': 'boolean', 'labels': 'array'},
+    'wait_for': {'label': 'string', 'gone': 'boolean', 'labels': 'array', 'near_matches': 'array'},
     'logs': {'lines': 'array', 'more': 'string', 'cursor': 'number'},
     'do': {'steps_done': 'number', 'failed_step': 'number', 'labels': 'array'},
 }
@@ -1749,6 +1782,8 @@ def call_look(pre, a, verbose):
                                      and all(c in '0123456789abcdefABCDEF' for c in previous)):
         raise ValueError('changed_since must be a content_sha256 from look')
     args = ['look', '--inline-png']
+    if verbose:
+        args.insert(0, '--verbose')
     if a.get('labels') is not None:
         flag(args, 'labels', numeric(a['labels']))
     flag(args, 'native', bool(a.get('native')))
@@ -1766,7 +1801,7 @@ def call_look(pre, a, verbose):
     if previous is not None:
         current = record.get('content_sha256')
         changed = previous.lower() != current
-        if not changed and not (a.get('image') or a.get('native') or verbose):
+        if not changed and not (a.get('image') or a.get('native') or verbose or record.get('nodes') or record.get('labels_error')):
             return {'content': [{'type': 'text', 'text': dumps({'ok': True, 'changed': False})}]}
         record['changed'] = changed
     path = look_path(record.pop('path', None), png)
@@ -1973,7 +2008,7 @@ def record_fetch(out, cap=8 << 20, finished_only=False):
 
 
 SHORT_KEYS = ('ok', 'stale', 'cmd', 'session', 'device', 'owner', 'state', 'app', 'app_pid', 'ready_by', 'up_s', 'uptime_s', 'remaining_s',
-              'ends_by', 'reason', 'supervisor_alive', 'moved', 'warnings', 'error', 'message', 'why', 'next', 'holders', 'ms')
+              'ends_by', 'reason', 'app_gone', 'app_exit', 'server_died', 'supervisor_alive', 'moved', 'warnings', 'error', 'message', 'why', 'next', 'holders', 'ms')
 
 
 def has_abs_path(v, depth=0):
@@ -2098,7 +2133,13 @@ def shape_result(name, a, text, code):
         if 'live' in r:   # DOGFOOD-2 #13: the box's own background jobs (bgcache) are not anyone's live device
             r['live'] = len(r['devices'])
     elif name in ('up', 'status') and code == 0 and not full:
+        cache = r.get('shared_cache') or {}
         r = {k: r[k] for k in SHORT_KEYS if k in r}
+        if name == 'status' and cache.get('ready'):
+            r['shared_cache'] = {k: cache[k] for k in ('ready', 'admitted_key') if k in cache}
+        elif name == 'status' and cache.get('background') == 'failed':
+            r['shared_cache'] = {k: cache[k] for k in ('background', 'reason', 'note', 'next') if k in cache}
+            r.setdefault('next', cache.get('next'))
     if not full:
         r = lean(name, r, failed=code != 0)
     format_next(r, a.get('device'))

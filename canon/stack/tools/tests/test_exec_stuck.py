@@ -1,4 +1,5 @@
 """lab 4 t86: exec's default timeout, and `down` ending a stuck exec by exact PID (real processes, no device)."""
+from _scratch import scratch_dir
 import json
 import os
 import subprocess
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault('FROSTLINE_HOME', str(Path(__file__).resolve().parents[2]))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='exec-stuck-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='exec-stuck-'))
 import frostline as F
 import frostline_exec as X
 
@@ -35,7 +36,7 @@ HOLDER = textwrap.dedent('''
 
 class StuckExec(unittest.TestCase):
     def setUp(self):
-        self.state = Path(tempfile.mkdtemp(prefix='exec-stuck-'))
+        self.state = Path(scratch_dir(self.addCleanup, prefix='exec-stuck-'))
         self.tools = str(Path(__file__).resolve().parents[1])
 
     def start_holder(self):

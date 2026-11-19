@@ -1,6 +1,7 @@
 """lab 4 t102 + review 6 (#786): drive the real frostline_exec.run() on a fake team layout up to the Popen that starts mldr,
 and check whether a member snapshot is asked for and which file mldr is handed. Based on the reviewer's harness
 (inbox/root/REVIEW-6-member-exec-786-harness.py); F1 cases now take the snapshot path."""
+from _scratch import scratch_dir
 import json
 import os
 import sys
@@ -49,7 +50,7 @@ class FakeOuts:
         self.d, self.items = Path(d), []
 
     def _scratch(self):
-        w = Path(tempfile.mkdtemp(dir=str(self.d)))
+        w = Path(scratch_dir(dir=str(self.d)))
         return w
 
 
@@ -62,7 +63,7 @@ class Layout(unittest.TestCase):
 
         def fixture_lstat(path):
             info = original_lstat(path)
-            if path == self.t.parent:
+            if path in self.t.parents:
                 return types.SimpleNamespace(st_mode=info.st_mode & ~0o022, st_uid=0)
             return info
 

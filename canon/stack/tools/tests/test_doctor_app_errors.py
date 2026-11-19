@@ -2,6 +2,7 @@
 On the dogfood RN Skia bundle doctor's top five were notification_center/runningboard bootstrap misses and accessibility
 dlopen failures; the 400+ "[skia] ** ERROR **" lines were not mentioned. Fixture: fixtures/doctor-dogfood-434 (README).
 Run: python3 -m unittest canon/stack/tools/tests/test_doctor_app_errors.py"""
+from _scratch import scratch_dir
 import importlib.util
 import json
 import shutil
@@ -17,7 +18,7 @@ FIX = Path(__file__).resolve().parent / 'fixtures/doctor-dogfood-434'
 
 class DoctorAppErrors(unittest.TestCase):
     def doctor(self, layout='app'):
-        t = Path(tempfile.mkdtemp())
+        t = Path(scratch_dir())
         run = t / 'run'
         shutil.copytree(FIX / 'app', run / layout)
         out = t / 'out'

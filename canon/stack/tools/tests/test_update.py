@@ -6,6 +6,7 @@ The kits and tarballs here are tiny throwaway fixtures (no Apple file, no runtim
 computed from those fixture bytes. The module is loaded directly (not through frostline.py) with a throwaway
 FROSTLINE_HOME/STATE so the update helpers run without the iOS runtime or a live session.
 """
+from _scratch import scratch_dir
 import hashlib
 import importlib.util
 import json
@@ -49,7 +50,7 @@ def pin_dir(kit):
 
 
 def make_kit(version):
-    d = Path(tempfile.mkdtemp()) / 'kit'      # under a unique parent so sibling kit dirs never collide across tests
+    d = Path(scratch_dir()) / 'kit'      # under a unique parent so sibling kit dirs never collide across tests
     (d / 'bin').mkdir(parents=True)
     (d / 'stack/tools').mkdir(parents=True)
     (d / 'bin/frostline').write_text('#!/bin/sh\nexit 0\n')
@@ -81,13 +82,13 @@ def make_cfg(kit):
 
 class ShaRefusal(unittest.TestCase):
     def test_url_requires_sha256(self):
-        work = Path(tempfile.mkdtemp())
+        work = Path(scratch_dir(self.addCleanup))
         with self.assertRaises(FU.UpdateError) as e:
             FU.fetch_tarball('https://example.invalid/kit.tar', None, work)
         self.assertIn('--sha256', str(e.exception))
 
     def test_path_mismatch_is_refused(self):
-        work = Path(tempfile.mkdtemp())
+        work = Path(scratch_dir(self.addCleanup))
         p = work / 'kit.tar'
         p.write_bytes(b'not a real kit')
         with self.assertRaises(FU.UpdateError) as e:
@@ -95,7 +96,7 @@ class ShaRefusal(unittest.TestCase):
         self.assertIn('sha256', str(e.exception))
 
     def test_path_match_returns_the_tarball(self):
-        work = Path(tempfile.mkdtemp())
+        work = Path(scratch_dir(self.addCleanup))
         p = work / 'kit.tar'
         p.write_bytes(b'not a real kit')
         self.assertEqual(FU.fetch_tarball(str(p), sha_file(p), work), p)

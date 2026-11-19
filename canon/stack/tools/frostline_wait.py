@@ -7,7 +7,7 @@ file), and a `pgrep -f` loop that matched its own text cost two hours. One verb,
   frostline wait --for first-ui            the app drew its first frame (fails at once if the launch failed)
   frostline wait --for ready               the session is ready (first screen settled)
   frostline wait --for device-gone         nothing of this device is left: no session, no supervisor, no app process
-  frostline wait --for cache-ready         the shared cache is built and the last launch used it
+  frostline wait --for cache-ready         the active kit and runtime have an admitted shared cache
   frostline wait --for background-idle     no background job (cache build, order pass) holds the box
   frostline wait --for run-done NAME       run NAME ended (state and end cause are printed)
   frostline wait --for file PATH           PATH exists and is not empty (checked as you, not as the service user)
@@ -90,7 +90,7 @@ NEXT = {
 }
 
 
-def wait(cond, arg, probe, timeout=DEFAULT_TIMEOUT_S, period=PERIOD_S, clock=time.time, sleep=time.sleep):
+def wait(cond, arg, probe, timeout=DEFAULT_TIMEOUT_S, period=PERIOD_S, clock=time.monotonic, sleep=time.sleep):
     """poll probe(cond, arg) -> (done, seen dict) until done or timeout. Returns the result dict (ok True/False).
     probe may raise Stop when the condition cannot come true any more."""
     t0 = clock()
@@ -111,7 +111,7 @@ def wait(cond, arg, probe, timeout=DEFAULT_TIMEOUT_S, period=PERIOD_S, clock=tim
             return dict(ok=False, error='timeout', **{'for': cond}, waited_s=round(waited, 2), timeout_s=timeout, seen=seen,
                         message='%s did not happen within %s s (wall time); last seen: %s' % (what, ('%g' % timeout), _brief(seen)),
                         next=NEXT[cond] % {'arg': arg or ''}, **({'arg': arg} if arg else {}))
-        sleep(min(period * (1 if polls < 40 else 4), max(0.01, timeout - waited)))
+        sleep(min(period * (1 if polls < 40 else 4), timeout - waited))
 
 
 def _brief(seen):

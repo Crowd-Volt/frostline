@@ -1,4 +1,5 @@
 """canon4.35: frostline_views.sweep_dead_cache_builds removes protected/dyld/<key>.staging-<pid> only when that pid is gone."""
+from _scratch import scratch_dir
 import importlib.util
 import os
 import shutil
@@ -17,7 +18,7 @@ spec.loader.exec_module(V)
 
 class Sweep(unittest.TestCase):
     def setUp(self):
-        self.d = Path(tempfile.mkdtemp())
+        self.d = Path(scratch_dir(self.addCleanup))
 
     def tearDown(self):
         shutil.rmtree(self.d)

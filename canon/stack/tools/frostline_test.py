@@ -641,14 +641,19 @@ def _proc_start(pid):
     return None if rest[0] in ('Z', 'X', 'x') else rest[19]
 
 
-def watch(app_run, alive, bound, test_hang=150, stall=240, log=None):
-    """drive4's watchdog. Returns the stop reason: suite | test-hang | stall | exit | bound."""
+def watch(app_run, alive, bound, test_hang=150, stall=240, log=None, *, launch_failed=None):
+    """Watch until the suite ends or its launch, process, or deadline stops it."""
     app_run = Path(app_run); last, last_t, launched = None, time.time(), None
     child, child_start, gone = None, None, None
     while time.time() < bound:
+        txt = logs(app_run)
+        if launched is None and 'launched actual-child' in txt:
+            launched = time.time()
+        if launch_failed and launched is None and not (CASE.search(txt) or ST_START.search(txt) or SUITE_DONE.search(txt)):
+            if launch_failed():
+                return 'launch-failed'
         if not alive():
             return 'exit'
-        txt = logs(app_run)
         if SUITE_DONE.search(txt) and (not ST_START.search(txt) or ST_RUN.search(txt)):
             time.sleep(8)
             # lab 3 v46: a hosted bundle's Swift Testing run starts right after the XCTest suite line (MEASURED: 12 lines later
@@ -688,8 +693,6 @@ def watch(app_run, alive, bound, test_hang=150, stall=240, log=None):
                 (app_run / 'xct-stop').touch()
                 if log: log('test-hang-stop after %ds: %s' % (test_hang, hung or 'Swift Testing run, open: ' + (', '.join(open_st[:4]) or '-')))
                 return 'test-hang'
-        if launched is None and 'launched actual-child' in txt:
-            launched = time.time()
         if launched and time.time() - launched > stall and not lines and not acts:
             (app_run / 'xct-stop').touch(); return 'stall'
         time.sleep(2)

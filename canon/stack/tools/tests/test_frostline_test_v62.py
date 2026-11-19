@@ -8,6 +8,7 @@
 3. st_seen() sees started and reported Swift Testing tests (relaunch progress);
 4. --same-path refuses a missing or unreadable directory (Wikipedia: silently dropped);
 5. the compiled-path scan never maps Apple test frameworks or a platform directory."""
+from _scratch import scratch_dir
 import os, sys, tempfile, types
 from pathlib import Path
 sys.modules.setdefault('frostline_config', types.SimpleNamespace(resolve=lambda: types.SimpleNamespace(apps=Path(tempfile.gettempdir()))))
@@ -25,7 +26,7 @@ def check(name, cond, detail=''):
 
 
 def it(txt):
-    d = Path(tempfile.mkdtemp())
+    d = Path(scratch_dir())
     (d / 'stderr.log').write_text(txt)
     return {'name': 'it0', 'app_run': str(d), 'stop': 'suite'}
 
@@ -65,7 +66,7 @@ check('st-seen', ft.st_seen(ft.logs(it(QUOTED)['app_run'])) == {'"Pinned HMAC-SH
 NA = '◇ Test "日本 Test case" started.\n✔ Test "日本 Test case" passed after 0.001 seconds.\n'
 check('no-split-in-name', ft.unglue(NA) == NA)
 
-root = Path(tempfile.mkdtemp())
+root = Path(scratch_dir())
 (root / 'ok').mkdir()
 specs = fx.same_path_specs(root, root, [], [str(root / 'ok') + '=/src/project'])
 check('same-path-ok', '%s=/src/project' % (root / 'ok') in specs, repr(specs))

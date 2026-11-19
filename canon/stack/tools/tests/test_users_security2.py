@@ -2,6 +2,7 @@
 here as a test that it no longer works. CLI-level checks reuse test_users_security's child runner (multi-user mode switched on,
 SUDO_USER naming a member, the member's stage roots given by T_STAGE).
 Run: python3 -m unittest canon/stack/tools/tests/test_users_security2.py"""
+from _scratch import scratch_dir
 import ctypes
 import importlib.util
 import json
@@ -434,7 +435,7 @@ class N8Cleanup(StateCase):
         self.root = Path('/var/tmp/frostline-exec-%d' % self.uid)
         self.made = not self.root.exists()
         self.root.mkdir(mode=0o711, exist_ok=True)
-        self.st = Path(tempfile.mkdtemp(dir=str(self.root)))
+        self.st = Path(scratch_dir(self.addCleanup, dir=str(self.root)))
 
     def tearDown(self):
         shutil.rmtree(self.st, ignore_errors=True)

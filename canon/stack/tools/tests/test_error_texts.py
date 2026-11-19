@@ -1,5 +1,6 @@
 """tooling lane (TOOLING-GAP-AUDIT section 7): the error messages agents met most now say why and what to run next.
 Run: python3 -m unittest canon/stack/tools/tests/test_error_texts.py"""
+from _scratch import scratch_dir
 import json
 import os
 import subprocess
@@ -13,7 +14,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-err-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-err-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402
@@ -182,6 +183,55 @@ class WishlistRound5(unittest.TestCase):
             self.assertIn('status blocked', got)
             (run / 'result.json').write_text(json.dumps({'status': 'ok'}))
             self.assertIsNone(F._test_launch_blocked({'id': 't1', 'state': 'ready'}, 't1', run))
+
+    def test_test_launch_detects_a_bootstrap_exit_after_the_run_exists(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            (run / 'result.json').write_text(json.dumps({'launch': {'exit': 13}}))
+            result = F._test_launch_blocked({'id': 't1', 'state': 'launching'}, 't1', run)
+            self.assertIn('device launch exited with status 13', result)
+            self.assertIn(str(run / 'result.json'), result)
+            self.assertIsNone(F._test_launch_blocked({'id': 'previous', 'state': 'launching'}, 't1', run))
+
+    def test_current_controller_is_checked_even_with_a_partial_run_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = root / 'run'
+            files.mkdir()
+            ctl = root / 'worker'
+            ctl.mkdir()
+            app_run = root / 'app'
+            app_run.mkdir()
+            (files / 'launch.stdout').write_text(json.dumps({'controller': str(ctl)}) + '\n')
+            (ctl / 'completion.json').write_text(json.dumps({'app_run': str(app_run), 'actual_native_exit': 2}))
+            expected = 'xct-run.py: error: --late-ui-observer requires --seconds 600'
+            (ctl / 'app.stderr').write_text('usage: xct-run.py…\n' + expected + '\ncontroller cleanup\n')
+            result = F._test_launch_blocked({'id': 't1', 'state': 'launching', 'run': str(root)}, 't1', app_run)
+            self.assertIn('runner exited with status 2', result)
+            self.assertIn(expected, result)
+            self.assertNotIn('controller cleanup', result)
+            (ctl / 'app.stderr').unlink()
+            self.assertIn('completion.json', F.launch_controller_done(root))
+
+    def test_test_watch_detects_a_late_controller_exit_before_the_runner_starts(self):
+        import frostline_test as FT
+
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(FT.time, 'sleep'), mock.patch.object(FT, 'logs', return_value=''):
+            failed = mock.Mock(side_effect=[False, True])
+            result = FT.watch(directory, lambda: True, time.time() + 60, launch_failed=failed)
+        self.assertEqual(result, 'launch-failed')
+        self.assertEqual(failed.call_count, 2)
+
+    def test_test_watch_does_not_reclassify_an_existing_test_result(self):
+        import frostline_test as FT
+
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(FT, 'logs', return_value="Test Case '-[Demo testWorks]' started.\n"):
+            failed = mock.Mock(return_value=True)
+            result = FT.watch(directory, lambda: False, time.time() + 60, launch_failed=failed)
+        self.assertEqual(result, 'exit')
+        failed.assert_not_called()
 
     def test_a_used_test_name_says_how_to_go_on(self):   # lab 4: "usage: test directory exists" with next `frostline test --help`
         src = (HERE / 'frostline.py').read_text()

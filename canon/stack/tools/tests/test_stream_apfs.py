@@ -3,6 +3,7 @@
 A synthetic UDIF image (raw, zlib and zero chunks; plist block map and koly trailer at the end like Apple's) holds a tiny
 "container"; the layout names where each file's bytes are. No Apple bytes.
 """
+from _scratch import scratch_dir
 import hashlib
 import os
 import plistlib
@@ -128,7 +129,7 @@ class StreamApfsTest(unittest.TestCase):
     def run_sink(self, man, objects, links, chunks, header, dmg, seed=1):
         blob = FA.encode_layout(header, chunks, objects, links)
         L = FA.Layout(blob)
-        d = Path(tempfile.mkdtemp())
+        d = Path(scratch_dir())
         root = d / 'RuntimeRoot'
         root.mkdir()
         sink = FA.ApfsSink(L, root, d / 'tools', lambda: man, jobs=2, writers=2)
@@ -219,7 +220,7 @@ class StreamApfsTest(unittest.TestCase):
     def test_abort_mid_stream(self):
         man, objects, links, chunks, header, dmg, tool = self.build()
         L = FA.Layout(FA.encode_layout(header, chunks, objects, links))
-        d = Path(tempfile.mkdtemp())
+        d = Path(scratch_dir(self.addCleanup))
         (d / 'RuntimeRoot').mkdir()
         sink = FA.ApfsSink(L, d / 'RuntimeRoot', d / 'tools', lambda: man, jobs=2, writers=2)
         sink.feed(dmg[:len(dmg) // 2])

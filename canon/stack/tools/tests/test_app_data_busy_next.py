@@ -1,5 +1,6 @@
 """DOGFOOD-2 #14: the app-data busy error must not suggest the --device flag the caller already passed, and on a team box
 (data per account) must say that another --device does not help. Run: python3 -m unittest canon/stack/tools/tests/test_app_data_busy_next.py"""
+from _scratch import scratch_dir
 import os
 import sys
 import unittest
@@ -10,7 +11,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-adbusy-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-adbusy-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F  # noqa: E402

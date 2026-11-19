@@ -1,6 +1,7 @@
 """lab 4 L4-0189 (dogfood 4.34 #6): every `frostline ...` command in the alpha docs the kit ships parses with the CLI's own
 argparse (stack/kit/alpha_doc_check.py), the kit carries ALPHA-KNOWN-ISSUES.md, and canon/docs and the kit's copies agree.
 Run: python3 -m unittest canon/stack/tools/tests/test_alpha_doc_check.py"""
+from _scratch import scratch_dir
 import importlib.util
 import sys
 import tempfile
@@ -26,7 +27,7 @@ class AlphaDocCheck(unittest.TestCase):
             self.assertTrue((KIT / 'docs' / name).is_file(), name)
 
     def test_the_434_mistakes_are_caught(self):
-        d = Path(tempfile.mkdtemp())
+        d = Path(scratch_dir(self.addCleanup))
         (d / 'ALPHA-QUICKSTART.md').write_text(
             '```sh\nfrostline data --erase MyApp              # erase\nfrostline audio --stats\n'
             'frostline data clear MyApp\nfrostline up MyApp --minutes 60\nfrostline type --secret < pw.txt\n```\n'

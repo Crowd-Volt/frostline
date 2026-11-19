@@ -3,6 +3,7 @@ its generation has a staging directory; and a stopped build does not use up one 
 MEASURED before (3 fresh 4-vCPU VMs, 4.37.3 + verdict flush): the installer's build got 'stop requested' 4 s after the user's
 first `frostline add`, every lazy retry was stopped the same way, and no shared cache existed 31 min after the install.
 Run: python3 -m unittest canon/stack/tools/tests/test_bg_build_survives_add.py"""
+from _scratch import scratch_dir
 import json
 import os
 import sys
@@ -14,7 +15,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-bgadd-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-bgadd-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402

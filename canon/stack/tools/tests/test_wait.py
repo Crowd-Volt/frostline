@@ -1,5 +1,7 @@
 """tooling lane (TOOLING-GAP-AUDIT rows 3 and 11): `frostline wait --for ...` and the background job / cache readiness in status.
 Run: python3 -m unittest canon/stack/tools/tests/test_wait.py"""
+from _scratch import scratch_dir
+import hashlib
 import json
 import os
 import subprocess
@@ -13,7 +15,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-wait-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-wait-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402
@@ -137,13 +139,10 @@ class Background(unittest.TestCase):
         self.assertIn('pid 7) is gone', p.stalled(dead))
         self.assertIsNone(p.stalled({'job': None, 'running': False}))
 
-    def test_cache_ready(self):
-        idle = {'job': None, 'running': False, 'queued': False}
-        self.assertTrue(F._cache_ready({'last_launch': 'admitted', 'background': 'done', 'build_queued': False}, idle))
-        self.assertFalse(F._cache_ready({'last_launch': 'not-admitted', 'background': 'done', 'uncached': True}, idle))
-        self.assertFalse(F._cache_ready({'last_launch': 'admitted', 'background': 'done'}, {'job': 'shared-cache build', 'running': True, 'queued': False}))
-        self.assertTrue(F._cache_ready({'last_launch': 'admitted', 'background': 'done'}, {'job': 'load-order pass', 'running': True, 'queued': False}))
-        self.assertIsNone(F._cache_ready({'state': 'lab route'}, idle))
+    def test_cache_ready_requires_a_current_admission(self):
+        self.assertTrue(F._cache_ready({'admitted_key': 'current', 'last_launch': 'not-admitted'}))
+        self.assertFalse(F._cache_ready({'last_launch': 'admitted', 'background': 'done'}))
+        self.assertIsNone(F._cache_ready({'state': 'lab route'}))
 
 
 class Cli(unittest.TestCase):
@@ -195,7 +194,7 @@ class Cli(unittest.TestCase):
 
     def test_cache_and_background(self):
         idle = {'job': None, 'running': False, 'queued': False}
-        ok = {'last_launch': 'admitted', 'background': 'done', 'build_queued': False}
+        ok = {'admitted_key': 'current', 'last_launch': 'admitted', 'background': 'done', 'build_queued': False}
         self.assertTrue(self.wait('--for', 'cache-ready', _background_state=lambda: idle, _shared_cache_state=lambda s=None: ok)['ok'])
         self.assertTrue(self.wait('--for', 'background-idle', _background_state=lambda: idle, _shared_cache_state=lambda s=None: ok)['ok'])
         with self.assertRaises(F.Fail) as c:   # uncached and nothing building: waiting cannot help
@@ -206,6 +205,47 @@ class Cli(unittest.TestCase):
         with self.assertRaises(F.Fail) as c:
             self.wait('--for', 'background-idle', '--timeout', '0.3', _background_state=lambda: busy, _shared_cache_state=lambda s=None: ok)
         self.assertEqual((c.exception.kind, c.exception.extra['seen']['eta_s']), ('timeout', 400.0))
+
+    def test_fresh_install_is_ready_during_background_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            root = home / 'protected/dyld'
+            manifest = b'current kit'
+            (home / 'KIT-MANIFEST.sha256').write_bytes(manifest)
+            recipe = home / 'recipe.json'
+            recipe.write_text(json.dumps({'kit': {'recipe_content_sha256': 'recipe'}}))
+            machine = {'kit_recipe_sha256': 'recipe', 'derived': {'runtime': {'receipt_sha256': 'runtime'}},
+                       'runtime_base': {'receipt_sha256': 'base'}}
+            machine_path = home / 'machine.json'
+            machine_path.write_text(json.dumps(machine))
+            generation = {'runtime_receipts': ['runtime', 'base'], 'generator': 'fixture'}
+            key = hashlib.sha256(json.dumps(generation, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+            directory = root / key
+            directory.mkdir(parents=True)
+            cache = directory / 'dyld_sim_shared_cache_arm64'
+            cache.write_bytes(b'x')
+            (directory / 'receipt.json').write_text(json.dumps({'kind': 'frostline-derived-dyld-cache',
+                'generation': generation, 'files': [{'name': cache.name, 'bytes': 1}]}))
+            index = root / 'kit-generations.json'
+            index.write_text(json.dumps({'manifest:' + hashlib.sha256(manifest).hexdigest(): {'key': key}}))
+            cfg = mock.Mock(home=home, protected=home / 'protected')
+            bg = {'job': 'load-order pass', 'running': True, 'queued': False}
+            with mock.patch.multiple(F, INSTALLED=True, CFG=cfg, R=home, RECIPE=recipe, _cache_tools_problem=lambda: None,
+                                     _bg_record=lambda: {'state': 'done'}, session_files=lambda: [],
+                                     _launch_caches=lambda r: {'dyld_cache': {'state': 'not-admitted'}},
+                                     own_app_run=lambda s: None):
+                state = F._shared_cache_state({'t_up': 1})
+                self.assertEqual(state['last_launch'], 'not-admitted')
+                result = self.wait('--for', 'cache-ready', '--timeout', '0', _background_state=lambda: bg,
+                                   _shared_cache_state=lambda: state)
+                self.assertEqual(result['seen']['admitted_key'], key)
+                self.assertTrue(result['seen']['background_running'])
+                (home / 'KIT-MANIFEST.sha256').write_bytes(b'different kit')
+                self.assertFalse(F._cache_ready(F._shared_cache_state()))
+                (home / 'KIT-MANIFEST.sha256').write_bytes(manifest)
+                machine['runtime_base']['receipt_sha256'] = 'different runtime'
+                machine_path.write_text(json.dumps(machine))
+                self.assertFalse(F._cache_ready(F._shared_cache_state()))
 
     def test_usage_and_mcp(self):
         with self.assertRaises(F.Fail) as c:

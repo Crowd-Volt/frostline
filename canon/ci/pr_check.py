@@ -25,9 +25,12 @@ import importlib.util
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -61,6 +64,12 @@ HOST_MODULES = {'PIL': 'sudo apt-get install -y python3-pil', 'numpy': 'sudo apt
 
 SUITE_TIMEOUT = 900
 
+# These legacy fixtures sit outside the tools-only lane. Scope their scratch
+# to the test subprocess until the scoreboard owns the fixture cleanup.
+SCOREBOARD_SUITE = 'canon/stack/scoreboard/tools'
+LEGACY_SCOREBOARD_UNITS = {'test_audio_peak', 'test_flow_and_scrub_installed', 'test_parity_board', 'test_secret_audit'}
+LEGACY_SCOREBOARD_SCRIPTS = {'test_drawn'}
+
 
 def say(msg):
     print(msg, flush=True)
@@ -74,7 +83,7 @@ def ruff_cmd():
     return None
 
 
-def lint():
+def lint(env):
     cmd = ruff_cmd()
     if cmd is None:
         say(f'PR-CHECK lint CANNOT RUN: ruff is missing. Get it with `pipx install ruff=={RUFF_VERSION}` '
@@ -83,7 +92,7 @@ def lint():
     roots = [r for r in LINT_ROOTS if (REPO / r).exists()]
     t0 = time.time()
     r = subprocess.run(cmd + ['check', '--select', LINT_RULES, '--no-cache', '--output-format', 'concise'] + roots,
-                       cwd=REPO)
+                       cwd=REPO, env=env)
     dt = time.time() - t0
     if r.returncode == 0:
         say(f'PR-CHECK lint PASS rules={LINT_RULES} roots={len(roots)} {dt:.0f}s')
@@ -105,30 +114,45 @@ def split_tests(tests_dir):
     return units, scripts
 
 
-def run_suite(suite):
+def test_process(argv, *, base, env, timeout, legacy=False):
+    scope = (tempfile.TemporaryDirectory(prefix='scoreboard-fixtures-', dir=env['TMPDIR'])
+             if legacy else nullcontext(env['TMPDIR']))
+    with scope as scratch:
+        return subprocess.run(argv, cwd=base, env=dict(env, TMPDIR=scratch), timeout=timeout,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+
+
+def run_suite(suite, env):
     """Returns (failed: bool, line: str)."""
     base = REPO / suite
     tests_dir = base / 'tests'
     if not tests_dir.is_dir():
         return True, f'PR-CHECK tests FAIL suite={suite}: no tests folder at {tests_dir}'
     units, scripts = split_tests(tests_dir)
-    env = dict(os.environ)
+    env = dict(env)
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     env['PYTHONPATH'] = str(tests_dir) + (os.pathsep + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
     t0 = time.time()
     bad = []
     ran = 0
-    if units:
+    groups = [(units, False)]
+    if suite == SCOREBOARD_SUITE:
+        groups = [([name for name in units if name not in LEGACY_SCOREBOARD_UNITS], False),
+                  ([name for name in units if name in LEGACY_SCOREBOARD_UNITS], True)]
+    for units, legacy in groups:
+        if not units:
+            continue
         # Same shape as `python3 -m unittest discover -s tests` run in the suite folder, without the script tests.
         try:
-            r = subprocess.run([sys.executable, '-m', 'unittest'] + units, cwd=base, env=env, timeout=SUITE_TIMEOUT,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+            r = test_process([sys.executable, '-m', 'unittest'] + units, base=base, env=env,
+                             timeout=SUITE_TIMEOUT, legacy=legacy)
             out, rc = r.stdout, r.returncode
         except subprocess.TimeoutExpired as e:
             out = (e.stdout or b'').decode(errors='replace') if isinstance(e.stdout, bytes) else (e.stdout or '')
             rc = 124
         m = re.search(r'^Ran (\d+) tests? in', out, re.M)
-        ran = int(m.group(1)) if m else 0
+        count = int(m.group(1)) if m else 0
+        ran += count
         if rc != 0:
             heads = re.findall(r'^(?:ERROR|FAIL): .*$', out, re.M)
             say(out[-12000:])
@@ -138,12 +162,12 @@ def run_suite(suite):
                 bad.append(f'unittest {len(heads)} failed or errored')
             for h in heads[:40]:
                 say('  ' + h)
-        elif ran == 0:
+        elif count == 0:
             bad.append('unittest ran 0 tests')
     for f in scripts:
         try:
-            r = subprocess.run([sys.executable, str(f)], cwd=base, env=env, timeout=300,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+            r = test_process([sys.executable, str(f)], base=base, env=env, timeout=300,
+                             legacy=suite == SCOREBOARD_SUITE and f.stem in LEGACY_SCOREBOARD_SCRIPTS)
             out, rc = r.stdout, r.returncode
         except subprocess.TimeoutExpired:
             out, rc = '', 124
@@ -158,7 +182,7 @@ def run_suite(suite):
     return False, f'PR-CHECK tests PASS {what}'
 
 
-def tests(suites):
+def tests(suites, env):
     missing = [f'{t} (get it: {how})' for t, how in HOST_TOOLS.items() if not shutil.which(t)]
     missing += [f'python module {m} (get it: {how})' for m, how in HOST_MODULES.items()
                 if importlib.util.find_spec(m) is None]
@@ -168,7 +192,7 @@ def tests(suites):
     rc = 0
     lines = []
     for s in suites:
-        failed, line = run_suite(s)
+        failed, line = run_suite(s, env)
         say(line)
         lines.append(line)
         if failed:
@@ -201,14 +225,29 @@ def main():
         return 2
     rc = 0
     t0 = time.time()
-    if do_lint:
-        rc = max(rc, lint())
-    if do_tests:
-        rc = max(rc, tests(suites))
+    with tempfile.TemporaryDirectory(prefix='frostline-pr-check-') as scratch:
+        env = dict(os.environ, TMPDIR=scratch, TEMP=scratch, TMP=scratch)
+        if do_lint:
+            rc = max(rc, lint(env))
+        if do_tests:
+            rc = max(rc, tests(suites, env))
+        leftovers = sorted(path.name for path in Path(scratch).iterdir())
+        if leftovers:
+            say(f'PR-CHECK temp FAIL: {len(leftovers)} leftover entries: ' + ', '.join(leftovers[:20]))
+            if rc == 0:
+                rc = 1
+        else:
+            say('PR-CHECK temp PASS: 0 leftover entries')
     verdict = {0: 'PASS', 1: 'FAIL', 2: 'CANNOT RUN'}[rc]
     say(f'PR-CHECK {verdict} {time.time() - t0:.0f}s')
     return rc
 
 
+def terminate(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, terminate)
+    signal.signal(signal.SIGHUP, terminate)
     sys.exit(main())

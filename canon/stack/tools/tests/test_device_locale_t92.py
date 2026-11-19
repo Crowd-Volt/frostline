@@ -1,6 +1,7 @@
 """lab 4 t92: the device language and region format (board v2 cause 4: en_001 instead of en_US).
 frostline up/test --language/--locale become launch.py tokens lang.<L>/locale.<R>; run.py seeds the device global domain.
 Run: python3 -m unittest canon/stack/tools/tests/test_device_locale_t92.py"""
+from _scratch import scratch_dir
 import argparse
 import os
 import plistlib
@@ -14,7 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-locale-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-locale-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402

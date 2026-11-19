@@ -1,19 +1,21 @@
 """lab 5 r9 (DOGFOOD-2 run-1 item 12; lab 4: 67 fixed waits left on screens that never settle): wait-stable on a screen
 that keeps moving. --or-after answers ok with still: false and what moves, --region / --ignore choose what is watched,
 --allow-moving sets how much may keep moving, and the timeout failure says what kept moving."""
+from _scratch import scratch_dir
 import argparse
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.dont_write_bytecode = True
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-wsm-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-wsm-'))
 sys.argv = ['frostline']
 import frostline as F   # noqa: E402
 import frostline_human as H   # noqa: E402
@@ -84,6 +86,32 @@ class Watch(unittest.TestCase):
         r, t, w = feed(looping, step=0.1)
         self.assertIsNone(r)
         self.assertEqual(w.loop_ms(), 400)
+
+    def test_whole_frame_hold_restarts_after_status_bar_change_and_missing_frame(self):
+        clock = [0.0]
+        base = bytes(F.FB_BYTES)
+        changed = bytes([1]) + base[1:]
+
+        def frame(_session):
+            if clock[0] < 0.2:
+                return base
+            if clock[0] < 0.4:
+                return changed
+            if clock[0] < 0.55:
+                return None
+            return changed
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        fake_time = SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)
+        with mock.patch.object(F, 'time', fake_time), mock.patch.object(F, 'frame_bytes', side_effect=frame):
+            out = F.watch_screen({}, 0.5, 2, loops=False, full_frame=True)
+        self.assertTrue(out['settled'])
+        self.assertEqual(out['changes'], 1)
+        self.assertGreaterEqual(out['wall_ms'], 1050)
+        self.assertEqual(F.tile_hashes(base), F.tile_hashes(changed))
+        self.assertNotEqual(F.tile_hashes(base, full_frame=True), F.tile_hashes(changed, full_frame=True))
 
     def test_tiles_in_a_rectangle(self):
         self.assertEqual(F.tiles_in([0, 0, F.SCREEN_W, F.SCREEN_H]), set(range(NT)))

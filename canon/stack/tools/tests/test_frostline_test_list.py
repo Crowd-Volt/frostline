@@ -9,6 +9,7 @@
 4. a file that is not a 64-bit Mach-O is refused (ValueError), never a traceback from struct.
 Measured on lab 2 (t56) against real products: Wikipedia's WikipediaUITests lists 84 tests in 6 classes (the source has 84
 `func test` in the same 6 files), the Xcode-built and the Linux-built counter fixtures list FixtureUITests/testTapIncrements."""
+from _scratch import scratch_dir
 import plistlib, sys, tempfile, types
 from pathlib import Path
 sys.modules.setdefault('frostline_config', types.SimpleNamespace(resolve=lambda: types.SimpleNamespace(apps=Path(tempfile.gettempdir()))))
@@ -19,7 +20,7 @@ assert ft._swift_class_name('_TtC16WikipediaUITests11HomeUITests') == 'HomeUITes
 assert ft._swift_class_name('Keys55') == 'Keys55'
 assert ft._swift_class_name('_TtC3Foo') == '_TtC3Foo'   # malformed: unchanged
 
-root = Path(tempfile.mkdtemp())
+root = Path(scratch_dir())
 (root / 'S.xctest').mkdir()
 (root / 'S.xctest/Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': 'S'}))
 (root / 'S.xctest/S').write_bytes(b'not a mach-o')

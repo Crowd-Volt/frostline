@@ -1,4 +1,5 @@
 """L4-0256: image replies use the member's fd-confined stage reader."""
+from _scratch import scratch_dir
 import sys
 import os
 import tempfile
@@ -7,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault('FROSTLINE_HOME', str(Path(__file__).resolve().parents[3]))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp())
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir())
 import frostline_mcp as m
 import frostline_users as USERS
 

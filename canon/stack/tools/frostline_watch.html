@@ -75,7 +75,7 @@ html, body { margin:0; }
 .vw .over .note p { font-size:13px; line-height:18px; }
 .vw .over .note .acts { flex-wrap:wrap; justify-content:center; }
 .vw .over.glass { background:var(--scrim); }
-.vw .who div:last-child { min-width:0; }
+.vw .who > span:last-child { min-width:0; }
 .vw .who b, .vw .who small { overflow:hidden; text-overflow:ellipsis; }
 .vw .stage { --ratio:402/874; --screen-w:min(calc((100dvh - 140px) * 402 / 874), calc(100vw - 36px)); }
 .vw.zoomed { overflow:auto; }
@@ -150,16 +150,86 @@ html, body { margin:0; }
 @media (prefers-reduced-motion: reduce) {
   .vw .rail, .vw .tray[open] { animation:none; }
 }
+.vw .who { background:transparent; color:var(--ink); text-align:left; }
+.vw .who:enabled:hover, .vw .quiet:hover { background:var(--surface-3); }
+.vw .who:enabled { cursor:pointer; }
+.vw .quiet { background:var(--surface-2); color:var(--ink); }
+.vw .cap .say { border:0; background:transparent; text-align:left; }
+.vw .cap .say:enabled { cursor:pointer; }
+.vw .cap .say:disabled:hover { background:transparent; }
+.vw .details {
+  position:absolute; z-index:6; top:62px; right:12px; bottom:12px; width:min(372px, calc(100% - 24px));
+  display:flex; flex-direction:column; overflow:hidden;
+  border-radius:22px; background:var(--surface); box-shadow:var(--shadow);
+  animation:tray-in 320ms cubic-bezier(.2,.8,.2,1) both;
+}
+.vw .details-head { display:flex; justify-content:space-between; align-items:center; padding:12px 12px 6px; gap:8px; }
+.vw .tabs { display:flex; gap:2px; min-width:0; padding:3px; border-radius:16px; background:var(--surface-2); }
+.vw .tabs button { color:var(--ink-2); background:transparent; font-size:13px; font-weight:560; border-radius:13px; padding:5px 10px; cursor:pointer; }
+.vw .tabs [aria-selected="true"] { color:var(--ink); background:var(--surface); }
+.vw .details-scroll { min-height:0; overflow:auto; padding:8px 14px 16px; }
+.vw .details-scroll p { color:var(--ink-2); margin:6px 0 12px; }
+.vw .detail-list, .vw .catalog { display:grid; gap:4px; }
+.vw .detail-row { width:100%; min-width:0; display:flex; align-items:center; gap:10px; padding:9px 10px; border-radius:12px; text-align:left; color:var(--ink); background:transparent; }
+.vw button.detail-row { cursor:pointer; }
+.vw .detail-row:nth-child(odd) { background:var(--surface-2); }
+.vw button.detail-row:hover, .vw .detail-row[aria-current="true"] { background:var(--accent-soft); }
+.vw .detail-row img { width:26px; height:40px; object-fit:contain; flex:none; border-radius:4px; }
+.vw .detail-row span { min-width:0; overflow-wrap:anywhere; }
+.vw .detail-row small { display:block; color:var(--ink-2); font-size:12px; }
+.vw .detail-row time { flex:none; margin-left:auto; font-size:12px; color:var(--ink-2); }
+.vw .detail-row.bad span { color:var(--bad); }
+.vw .details-actions { position:sticky; top:0; display:flex; align-items:center; gap:6px; padding:2px 0 9px; background:var(--surface); }
+.vw .details-actions span { margin-right:auto; color:var(--ink-2); font-size:12px; }
+.vw .details button:disabled { opacity:.55; cursor:default; }
+.vw .detail-log { overflow-wrap:anywhere; white-space:pre-wrap; font:12px/18px "SF Mono", Menlo, monospace; padding:6px 8px; border-radius:8px; margin:0; }
+.vw .detail-log:nth-child(odd) { background:var(--surface-2); }
+.vw .detail-log.bad { color:var(--bad); }
+.vw .run-value { display:flex; justify-content:space-between; gap:14px; padding:7px 2px; }
+.vw .run-value dt { color:var(--ink-2); }
+.vw .run-value dd { margin:0; text-align:right; overflow-wrap:anywhere; min-width:0; }
+.vw #run-clock { margin:0; font-weight:600; font-size:19px; line-height:28px; color:var(--ink); }
+.vw .details dl { margin:0; }
+.vw .field-highlight { position:absolute; z-index:1; pointer-events:none; box-shadow:inset 0 0 0 2px var(--accent); border-radius:6px; background:var(--accent-soft); }
+.vw #review-marker::after { animation:none; }
+.vw #still, .vw #replay-frame { z-index:1; object-fit:contain; background:var(--bezel); }
+.vw #review-marker { z-index:2; }
+.vw .zoom-bar { position:sticky; bottom:10px; z-index:4; display:flex; gap:6px; padding:4px; border-radius:18px; background:var(--surface); box-shadow:var(--shadow); }
+.vw .zoom-bar .btn { height:28px; }
+.vw:not(.zoomed) .zoom-bar { position:absolute; bottom:56px; }
+.vw.zoomed .stage { width:max-content; min-width:100%; justify-content:flex-start; padding:8px 16px 16px; }
+.vw .tray label { display:block; margin-bottom:8px; }
+.vw .tray select { width:100%; min-height:36px; border:0; border-radius:10px; padding:0 8px; color:var(--ink); background:var(--surface-2); font:inherit; margin-bottom:12px; }
+.vw .tray input[type="checkbox"] { width:auto; height:auto; display:inline-block; margin:0 4px 0 0; }
+.vw .tray input[readonly] { font-size:12px; margin-bottom:10px; }
+.vw #switch-tray { left:14px; right:auto; transform-origin:top left; }
+.vw .catalog { max-height:min(400px, 65dvh); overflow:auto; }
+.vw #catalog-note, .vw #share-note { margin:0 0 10px; }
+@media (min-width:900px) {
+  .vw.details-open:not(.zoomed) .stage { right:388px; }
+  .vw.details-open:not(.zoomed) .scr { width:min(var(--screen-w), calc(100vw - 424px)); }
+  .vw.details-open:not(.zoomed) .cap { max-width:min(640px, calc(100vw - 408px)); }
+}
+@media (max-width:899px) {
+  .vw .details { top:auto; right:8px; bottom:8px; width:calc(100% - 16px); max-height:min(45dvh, 420px); transform-origin:bottom center; }
+  .vw.details-open:not(.zoomed) .stage { bottom:min(45dvh, 420px); --screen-w:min(calc((55dvh - 116px) * 402 / 874), calc(100vw - 32px)); }
+  .vw.details-open:not(.zoomed) .stage.land { --screen-w:min(calc((55dvh - 116px) * 874 / 402), calc(100vw - 32px)); }
+  .vw.details-open:not(.zoomed) .stage.driving { bottom:0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vw .details { animation:none; }
+}
 </style>
 </head>
 <body>
 <div class="vw">
 <header class="top">
-  <div class="who"><span class="tile" id="tile" aria-hidden="true">F</span><div><b id="title">Frostline</b><small id="subtitle"></small></div></div>
+  <button class="who" id="switch-device" aria-haspopup="dialog" aria-label="Switch device" disabled><span class="tile" id="tile" aria-hidden="true">F</span><span><b id="title">Frostline</b><small id="subtitle"></small></span></button>
   <div class="driver">
     <span class="mode" id="mode" hidden>Watch only</span>
     <button class="btn" id="take-control" hidden>Take control</button>
     <button class="btn" id="give-control" hidden>Give back</button>
+    <button class="btn quiet" id="show-share" aria-haspopup="dialog" hidden>Share</button>
   </div>
 </header>
 <main class="stage" id="stage" data-state="connecting">
@@ -167,8 +237,12 @@ html, body { margin:0; }
     <div class="dev ghost" id="device">
       <div class="scr">
         <canvas id="picture" width="402" height="874" role="img" aria-label="Device screen" hidden></canvas>
+        <img id="still" alt="Native still of the device" hidden>
+        <img id="replay-frame" alt="Screen near the selected step" hidden>
+        <span id="review-marker" class="tap" aria-hidden="true" hidden></span>
+        <span id="field-highlight" class="field-highlight" aria-hidden="true" hidden></span>
         <div class="breath" id="breath" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-        <div class="over" id="notice"><b id="notice-title">Connecting</b><p id="notice-detail"></p><div class="phases" id="phases" hidden></div></div>
+        <div class="over" id="notice"><b id="notice-title">Connecting</b><p id="notice-detail"></p><div class="phases" id="phases" hidden></div><button class="btn" id="start-device" hidden>Start a device</button></div>
         <span class="tap" id="marker" aria-hidden="true" hidden></span>
       </div>
     </div>
@@ -183,11 +257,61 @@ html, body { margin:0; }
     </div>
   </div>
   <div class="cap" id="cap" role="status">
-    <span class="say"><span id="caption">Connecting</span><em id="action-age" aria-hidden="true"></em></span>
+    <button class="say" id="show-steps" aria-controls="details" aria-expanded="false" disabled><span id="caption">Connecting</span><em id="action-age" aria-hidden="true"></em></button>
     <button class="btn" id="keep-control" hidden>Keep control</button>
+    <button class="btn quiet" id="show-zoom" aria-controls="zoom-bar" aria-expanded="false" hidden>Zoom</button>
     <span class="conn end" id="connection"><i aria-hidden="true"></i><span id="connection-label">No frames yet</span></span>
   </div>
+  <div class="zoom-bar" id="zoom-bar" aria-label="Screen size" hidden>
+    <button class="btn quiet" data-fit="fit" aria-pressed="true">Fit</button>
+    <button class="btn quiet" data-fit="points" aria-pressed="false">Point accurate</button>
+    <button class="btn quiet" data-fit="pixels" aria-pressed="false">Pixel accurate</button>
+    <button class="btn quiet" id="refresh-still" hidden>Refresh still</button>
+  </div>
 </main>
+<aside class="details" id="details" aria-label="Session details" hidden>
+  <div class="details-head">
+    <div class="tabs" role="tablist" aria-label="Session details" id="detail-tabs">
+      <button id="tab-steps" role="tab" aria-selected="true" aria-controls="detail-pane" data-tab="steps">Steps</button>
+      <button id="tab-tree" role="tab" aria-selected="false" aria-controls="detail-pane" data-tab="tree" tabindex="-1">Screen</button>
+      <button id="tab-logs" role="tab" aria-selected="false" aria-controls="detail-pane" data-tab="logs" tabindex="-1">Logs</button>
+      <button id="tab-session" role="tab" aria-selected="false" aria-controls="detail-pane" data-tab="session" tabindex="-1">Run</button>
+    </div>
+    <button class="btn quiet" id="hide-details" aria-label="Close session details">Close</button>
+  </div>
+  <section class="details-scroll" id="detail-pane" role="tabpanel" aria-labelledby="tab-steps" tabindex="0">
+    <p id="detail-note" role="status"></p>
+    <div id="detail-body"></div>
+  </section>
+</aside>
+<dialog class="tray" id="switch-tray" aria-labelledby="switch-title">
+  <h2 id="switch-title">Devices</h2>
+  <p id="catalog-note" role="status"></p>
+  <div id="device-catalog" class="catalog"></div>
+  <form method="dialog"><footer><button class="btn quiet">Close</button></footer></form>
+</dialog>
+<dialog class="tray" id="apps-tray" aria-labelledby="apps-title">
+  <h2 id="apps-title">Start a device</h2>
+  <p id="apps-note" role="status"></p>
+  <label for="app-select">App</label>
+  <select id="app-select" disabled></select>
+  <form method="dialog"><footer>
+    <button class="btn secondary">Cancel</button>
+    <button class="btn confirm" id="open-app" type="button" disabled>Start</button>
+  </footer></form>
+</dialog>
+<dialog class="tray" id="share-tray" aria-labelledby="share-title">
+  <h2 id="share-title">Share this device</h2>
+  <p id="share-note" role="status"></p>
+  <label for="share-expiry">Expires</label>
+  <select id="share-expiry"><option value="3600">1 hour</option><option value="86400" selected>1 day</option><option value="259200">3 days</option></select>
+  <label><input id="share-control" type="checkbox"> Let them take control</label>
+  <input id="share-link" aria-label="Invitation link" readonly hidden>
+  <form method="dialog"><footer>
+    <button class="btn secondary">Close</button>
+    <button class="btn confirm" id="copy-share" type="button">Copy link</button>
+  </footer></form>
+</dialog>
 <dialog class="tray" id="take-tray" aria-labelledby="take-title">
   <h2 id="take-title">Take control?</h2>
   <p>The agent can’t act while you have control. Give it back when you’re done. It returns to the agent after a minute without input.</p>
@@ -224,9 +348,12 @@ const id = name => document.getElementById(name);
 const picture = id('picture');
 const context = picture.getContext('2d', {alpha: false});
 const query = new URLSearchParams(location.search);
-const requested = query.get('device');
-const requestedSession = query.get('session');
-let fit = query.get('fit') || 'fit';
+let requested = query.get('device');
+let requestedSession = query.get('session');
+const fitModes = ['fit', 'points', 'pixels'];
+const savedFit = () => { try { return localStorage.getItem('frostline-screen-fit'); } catch { return null; } };
+let fit = query.get('fit') || savedFit() || 'fit';
+if (!fitModes.includes(fit)) fit = 'fit';
 const visitPage = location.pathname.split('/').includes('visit');
 const STALE_MS = 2500;
 const OFFLINE_MS = 30000;
@@ -236,7 +363,12 @@ const actionTime = a => a.t + (a.ms || 0) / 1000;
 const hostSeconds = () => (Date.now() + clockOffset) / 1000;
 const appName = () => (session?.app || device?.app || '').replace(/\.app$/i, '');
 
-let host, device, session, action, app, frame, events, media, historyRequest;
+let host, device, session, action, app, frame, events, media, historyRequest, boundSelection;
+let catalog = [];
+let stillUrl, stillRequest, stillWidth, stillHeight, zoomMenu = false;
+let startingOp;
+let selectedTab = 'steps', drawer = false, detailRequest, detailDirty = false;
+let detailData = {}, replay = null, logSource = 'js';
 let clockOffset = 0, rtt = null, lastContact = performance.now(), lastFrame = 0;
 let hasFrame = false, access = '', accessDetail = '', missing = false, foreign = false;
 let eventFailed = false, preferJpeg = !('VideoDecoder' in window);
@@ -334,10 +466,11 @@ function render() {
   text(id('title'), name);
   text(id('tile'), /^t3/i.test(name) ? 'T3' : name.slice(0, 1).toUpperCase());
   id('tile').className = 'tile' + (/^hello$/i.test(name) ? ' hi' : /^t3/i.test(name) ? ' t3' : '');
-  text(id('subtitle'), device ? [device.name, device.version ? 'iOS ' + device.version : '', host?.hostname].filter(Boolean).join(' · ') : '');
+  const expiry = host?.visitor && host.visitExpires ? 'Shared until ' + formatTime(host.visitExpires) : '';
+  text(id('subtitle'), device ? [device.name, expiry || (device.version ? 'iOS ' + device.version : ''), host?.hostname].filter(Boolean).join(' · ') : '');
   id('device').className = 'dev' + (!hasFrame ? ' ghost' : faded ? ' ended' : active ? '' : ' stale');
   picture.hidden = !hasFrame;
-  id('notice').hidden = !title;
+  id('notice').hidden = !title || !!replay;
   id('notice').className = 'over' + (hasFrame ? ' glass' : '');
   id('breath').hidden = !boot || hasFrame;
   text(id('notice-title'), title || '');
@@ -360,7 +493,8 @@ function render() {
       return row;
     }));
   }
-  text(id('caption'), renderControl(active || state === 'app-exited', caption) || '');
+  const line = renderControl(active || state === 'app-exited', caption);
+  text(id('caption'), replay ? stepLabel(replay) : stillUrl && fit === 'pixels' ? 'Native still' : line || '');
   text(id('action-age'), active && !owns() && !controlNotice && action && (!app?.restarted || actionTime(action) >= app.t) ? age(actionTime(action)) : '');
   id('connection').hidden = !connection;
   id('connection').className = 'conn ' + tone;
@@ -378,13 +512,19 @@ function render() {
   } else {
     marker.hidden = true;
   }
+  renderDetailControls(state);
 }
 
 function resizePicture() {
   const zoomed = fit === 'points' || fit === 'pixels';
-  const width = fit === 'points' ? (picture.width > picture.height ? 874 : 402) : picture.width / devicePixelRatio;
+  const width = fit === 'points' ? (picture.width > picture.height ? 874 : 402) : (stillWidth || picture.width) / devicePixelRatio;
   document.querySelector('.vw').classList.toggle('zoomed', zoomed);
-  id('stage').style.setProperty('--zoom-width', width + 'px');
+  const stage = id('stage');
+  stage.style.setProperty('--zoom-width', width + 'px');
+  const landscape = replay?.thumbnail ? [3, 4].includes(replay.orientation) :
+    stillUrl && fit === 'pixels' ? stillWidth > stillHeight : picture.width > picture.height;
+  stage.classList.toggle('land', landscape);
+  stage.style.setProperty('--ratio', landscape ? '874/402' : '402/874');
 }
 
 function painted(image, meta) {
@@ -393,8 +533,6 @@ function painted(image, meta) {
   if (picture.width !== w || picture.height !== h || !hasFrame) {
     picture.width = w;
     picture.height = h;
-    id('stage').style.setProperty('--ratio', w + '/' + h);
-    id('stage').classList.toggle('land', w > h);
     resizePicture();
   }
   context.drawImage(image, 0, 0);
@@ -419,6 +557,11 @@ function cancelMedia() {
 
 function clearSession() {
   cancelMedia();
+  clearStill();
+  clearDetails();
+  for (const name of ['share-tray', 'keyboard-tray', 'take-tray']) {
+    if (id(name).open) id(name).close();
+  }
   historyRequest?.abort();
   historyRequest = null;
   closeInput();
@@ -442,7 +585,8 @@ async function retained(url) {
 }
 
 function bind(row) {
-  if (device?.id === row?.id && events) return;
+  if (device?.id === row?.id && boundSelection === requestedSession && events) return;
+  boundSelection = requestedSession;
   events?.close();
   clearSession();
   device = row;
@@ -453,7 +597,7 @@ function bind(row) {
   }
   const params = new URLSearchParams();
   if (requestedSession) params.set('session', requestedSession);
-  if (tabId && !host?.visitor) params.set('viewer', tabId);
+  if (tabId && (!host?.visitor || host.visitorControl)) params.set('viewer', tabId);
   const stream = 'events?' + params;
   events = new EventSource(path(stream));
   events.onopen = () => {
@@ -467,8 +611,17 @@ function bind(row) {
   events.addEventListener('session', event => {
     lastContact = performance.now();
     const next = JSON.parse(event.data);
+    const justEnded = !session?.endedAt && !!next.endedAt;
     if (session && session.session !== next.session) clearSession();
     session = next;
+    if (justEnded) {
+      clearStill();
+      detailData.logs = null;
+      updateDetails();
+    }
+    if (next.state === 'ready' && fit === 'pixels' && !stillUrl && !stillRequest && canInspect()) {
+      loadStill();
+    }
     if (host?.visitor) app = next.appState;
     if (next.state === 'none') {
       clearSession();
@@ -487,6 +640,7 @@ function bind(row) {
     const next = JSON.parse(event.data);
     if (action?.seq !== next.seq) id('marker').hidden = true;
     action = next;
+    if (selectedTab !== 'session') updateDetails();
     render();
   });
   events.addEventListener('control', event => setLease(JSON.parse(event.data)));
@@ -600,6 +754,7 @@ async function discover() {
     const catalog = await api('/v1/devices?watch=1', {signal:AbortSignal.timeout(2400)});
     if (!catalog.ok) return;
     const {devices} = await catalog.json();
+    setCatalog(devices);
     const current = devices.flatMap(d => {
       if (!requestedSession) return d.booted || d.endedAt ? [d] : [];
       if (d.session === requestedSession) return [d];
@@ -670,8 +825,7 @@ document.addEventListener('keydown', event => {
   const selected = {'1':'fit', '2':'points', '3':'pixels'}[event.key];
   if (hasFrame && selected && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
     event.preventDefault();
-    fit = selected;
-    resizePicture();
+    setFit(selected);
   }
 });
 
@@ -695,7 +849,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const owns = () => lease?.yours && lease.idleExpiresAt > hostSeconds();
 const idleSeconds = () => Math.max(0, Math.ceil(lease?.idleExpiresAt - hostSeconds()));
-const canSend = () => owns() && input?.readyState === WebSocket.OPEN;
+const canSend = () => owns() && !stillUrl && !replay && input?.readyState === WebSocket.OPEN;
 const appearance = new Map();
 
 function setLease(next) {
@@ -767,7 +921,7 @@ function showControlMessage(message) {
 }
 
 function renderControl(active, caption) {
-  const allowed = active && host?.control && !host.visitor && lease?.canTake;
+  const allowed = active && host?.control && (!host.visitor || host.visitorControl) && lease?.canTake;
   const driving = !!allowed && owns();
   const seconds = driving ? idleSeconds() : 0;
   const countdown = seconds > 0 && seconds <= 15;
@@ -779,6 +933,7 @@ function renderControl(active, caption) {
   id('give-control').hidden = !driving;
   id('keep-control').hidden = !countdown;
   id('rail').hidden = !driving;
+  id('device-record').hidden = !!host?.visitor;
   id('cap').classList.toggle('counting', countdown);
   id('stage').classList.toggle('driving', driving);
   id('device').classList.toggle('controlled', driving);
@@ -957,6 +1112,590 @@ id('device-record').addEventListener('click', async event => {
   text(button, 'Recording…');
   try { await viewerAction('record'); }
   finally { button.disabled = false; text(button, 'Record clip'); }
+});
+
+const canInspect = () => !!(host?.details && !host.visitor && device?.canManage && session?.session && !access);
+const sessionPath = (leaf, more = {}) => path(leaf + '?' + new URLSearchParams({session:session.session, ...more}));
+
+async function fetchJSON(url, options = {}) {
+  const response = await api(url, {signal:AbortSignal.timeout(12000), ...options});
+  const data = await response.json();
+  if (!response.ok) throw Error(data.message || 'The device did not answer. Try again.');
+  return data;
+}
+
+function button(label, action) {
+  const node = document.createElement('button');
+  node.type = 'button';
+  node.className = 'btn quiet';
+  node.textContent = label;
+  node.addEventListener('click', action);
+  return node;
+}
+
+function renderDetailControls(state) {
+  const inspect = canInspect();
+  const ready = state === 'live' || state === 'ending-soon';
+  id('show-steps').disabled = !inspect;
+  id('show-steps').setAttribute('aria-expanded', String(drawer));
+  id('show-share').hidden = !inspect || !ready;
+  id('switch-device').disabled = !host?.details || !!host?.visitor || !!access;
+  id('start-device').hidden = !host?.details || !!host?.visitor || !!access ||
+    !(state === 'no-device' || (state === 'ended' && inspect));
+  text(id('start-device'), state === 'ended' ? 'Start again' : 'Start a device');
+  const zoomAvailable = hasFrame && !host?.visitor && !access;
+  const zoomOptions = zoomAvailable && (zoomMenu || fit !== 'fit');
+  id('show-zoom').hidden = !zoomAvailable;
+  id('show-zoom').setAttribute('aria-expanded', String(zoomOptions));
+  id('zoom-bar').hidden = !zoomOptions;
+  id('refresh-still').hidden = fit !== 'pixels' || !inspect || !ready;
+  id('refresh-still').disabled = !!stillRequest;
+  for (const item of id('zoom-bar').querySelectorAll('[data-fit]')) {
+    item.setAttribute('aria-pressed', String(item.dataset.fit === fit));
+    item.disabled = item.dataset.fit === 'pixels' && (!inspect || !ready);
+  }
+  const clock = id('run-clock');
+  if (drawer && clock && selectedTab === 'session') {
+    const seconds = Math.max(0, Math.ceil(session.boundEnd - hostSeconds()));
+    text(clock, session.endedAt ? 'Ended at ' + formatTime(session.endedAt) :
+      Number.isFinite(seconds) ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') + ' left' : 'Starting');
+  }
+}
+
+function clearStill() {
+  stillRequest?.abort();
+  stillRequest = null;
+  if (stillUrl) URL.revokeObjectURL(stillUrl);
+  stillUrl = stillWidth = stillHeight = null;
+  id('still').hidden = true;
+  id('still').removeAttribute('src');
+  resizePicture();
+}
+
+async function loadStill() {
+  if (!canInspect() || session?.state !== 'ready' || stillRequest || fit !== 'pixels') return;
+  const request = new AbortController();
+  stillRequest = request;
+  try {
+    const response = await api(sessionPath('screenshot.png', {native:'1'}), {signal:request.signal});
+    if (!response.ok) throw Error('The native still is unavailable.');
+    const blob = await response.blob();
+    const image = await createImageBitmap(blob);
+    if (!request.signal.aborted) {
+      if (stillUrl) URL.revokeObjectURL(stillUrl);
+      stillWidth = image.width;
+      stillHeight = image.height;
+      stillUrl = URL.createObjectURL(blob);
+      id('still').src = stillUrl;
+      id('still').hidden = false;
+      resizePicture();
+    }
+    image.close();
+  } catch (error) {
+    if (!request.signal.aborted) {
+      setFit('fit');
+      showControlMessage(error.message);
+    }
+  } finally {
+    if (stillRequest === request) stillRequest = null;
+    render();
+  }
+}
+
+function setFit(mode) {
+  if (mode === 'pixels' && (!canInspect() || session?.state !== 'ready')) return;
+  fit = mode;
+  zoomMenu = false;
+  try { localStorage.setItem('frostline-screen-fit', mode); } catch {}
+  if (mode === 'pixels') {
+    liftKeys();
+    if (pointer !== null && pointer !== undefined && picture.hasPointerCapture(pointer)) picture.releasePointerCapture(pointer);
+    loadStill();
+  } else {
+    clearStill();
+  }
+  resizePicture();
+  render();
+}
+
+function setCatalog(devices) {
+  catalog = devices;
+}
+
+function selectDevice(row, history = null) {
+  if (id('switch-tray').open) id('switch-tray').close();
+  requested = row.id;
+  requestedSession = history?.session || null;
+  const url = new URL(location.href);
+  url.searchParams.set('device', row.id);
+  if (requestedSession) url.searchParams.set('session', requestedSession);
+  else url.searchParams.delete('session');
+  window.history.replaceState(null, '', url);
+  missing = row.state === 'free';
+  bind(history ? {...row, ...history, booted:false} : row);
+  render();
+}
+
+async function showSwitcher() {
+  const tray = id('switch-tray');
+  id('device-catalog').replaceChildren();
+  text(id('catalog-note'), 'Finding devices…');
+  tray.showModal();
+  try {
+    const data = await fetchJSON('/v1/devices?watch=1');
+    if (!tray.open) return;
+    setCatalog(data.devices);
+    const cards = [];
+    for (const row of catalog) {
+      const entries = row.lastEnded ? [row, {...row, ...row.lastEnded, booted:false}] : [row];
+      for (const entry of entries) {
+        const card = button('', () => {
+          if (entry.state === 'free') {
+            tray.close();
+            showApps(row.id);
+          } else {
+            selectDevice(row, entry.endedAt ? entry : null);
+          }
+        });
+        card.className = 'detail-row';
+        const label = document.createElement('span');
+        const title = document.createElement('b');
+        const detail = document.createElement('small');
+        title.textContent = entry.state === 'free' ? 'Start a device' : (entry.app || 'Device').replace(/\.app$/i, '');
+        const holder = entry.holder === 'viewer' ? row.id === device?.id && owns() ? 'You have control' : 'Viewer has control' : 'Agent has control';
+        detail.textContent = [row.id, entry.endedAt ? 'Ended at ' + formatTime(entry.endedAt) :
+          entry.state === 'free' ? 'Available' : row.canManage ? holder : 'Watch only'].join(' · ');
+        label.append(title, detail);
+        card.append(label);
+        cards.push(card);
+      }
+    }
+    id('device-catalog').replaceChildren(...cards);
+    text(id('catalog-note'), cards.length ? '' : 'No device slots are available.');
+  } catch (error) {
+    text(id('catalog-note'), error.message);
+  }
+}
+
+let launchSlot;
+async function showApps(slot = null) {
+  const picker = id('app-select');
+  const tray = id('apps-tray');
+  const previousApp = appName().toLowerCase();
+  picker.disabled = id('open-app').disabled = true;
+  text(id('apps-note'), 'Finding apps…');
+  tray.showModal();
+  try {
+    if (!slot && !session?.endedAt) {
+      setCatalog((await fetchJSON('/v1/devices?watch=1')).devices);
+    }
+    launchSlot = slot || (session?.endedAt ? device.id : catalog.find(row => row.state === 'free')?.id);
+    if (!launchSlot) throw Error('No device slot is available.');
+    const {apps} = await fetchJSON('/v1/apps');
+    if (!tray.open) return;
+    picker.replaceChildren(...apps.map(app => new Option(app.display, app.name)));
+    const previous = apps.find(app => [app.name, app.display].some(label => label.toLowerCase() === previousApp));
+    if (previous) picker.value = previous.name;
+    picker.disabled = id('open-app').disabled = !apps.length;
+    text(id('apps-note'), apps.length ? '' : 'No apps are available.');
+  } catch (error) {
+    text(id('apps-note'), error.message);
+  }
+}
+
+async function openApp() {
+  const dialog = id('apps-tray');
+  const cmd = id('open-app');
+  const slot = launchSlot;
+  cmd.disabled = true;
+  text(id('apps-note'), 'Starting the device…');
+  try {
+    const route = '/v1/devices/' + encodeURIComponent(slot) + '/open';
+    const result = await fetchJSON(route, {method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({app:id('app-select').value})});
+    startingOp = result.opId;
+    dialog.close();
+    const row = catalog.find(item => item.id === slot) || {id:slot, name:slot, canManage:true};
+    selectDevice({...row, canManage:true, state:'starting'});
+    pollOpen(startingOp);
+  } catch (error) {
+    cmd.disabled = false;
+    text(id('apps-note'), error.message);
+  }
+}
+
+async function pollOpen(op) {
+  if (op !== startingOp) return;
+  try {
+    const state = await fetchJSON('/v1/ops/' + encodeURIComponent(op));
+    if (state.state === 'starting') {
+      setTimeout(() => pollOpen(op), 1500);
+      return;
+    }
+    startingOp = null;
+    nextCheck = 0;
+    if (state.state === 'failed') showControlMessage(state.result?.message || 'The device could not start.');
+  } catch {
+    startingOp = null;
+  }
+}
+
+function clearDetails() {
+  hideDetails(false);
+  detailData = {};
+}
+
+function hideDetails(focus = true) {
+  detailRequest?.abort();
+  detailRequest = null;
+  detailDirty = false;
+  drawer = false;
+  id('details').hidden = true;
+  document.querySelector('.vw').classList.remove('details-open');
+  id('field-highlight').hidden = true;
+  setReplay(null);
+  if (focus) id('show-steps').focus();
+}
+
+function openDetails(tab) {
+  if (!canInspect()) return;
+  const first = !drawer;
+  selectedTab = tab;
+  drawer = true;
+  id('details').hidden = false;
+  document.querySelector('.vw').classList.add('details-open');
+  for (const item of id('detail-tabs').querySelectorAll('[data-tab]')) {
+    const selected = item.dataset.tab === tab;
+    item.setAttribute('aria-selected', String(selected));
+    item.tabIndex = selected ? 0 : -1;
+    if (selected && first) item.focus();
+  }
+  id('detail-pane').setAttribute('aria-labelledby', 'tab-' + tab);
+  id('field-highlight').hidden = true;
+  if (tab !== 'steps') setReplay(null);
+  detailRequest?.abort();
+  detailRequest = null;
+  detailDirty = false;
+  detailData[tab] = null;
+  id('detail-body').replaceChildren();
+  text(id('detail-note'), 'Loading…');
+  updateDetails();
+  render();
+}
+
+async function updateDetails() {
+  if (!drawer || !canInspect()) return;
+  if (detailRequest) {
+    detailDirty = true;
+    return;
+  }
+  const tab = selectedTab;
+  const request = new AbortController();
+  detailRequest = request;
+  const old = detailData[tab];
+  const more = tab === 'steps' && old?.steps.length ? {after:old.steps.at(-1).seq} :
+    tab === 'logs' && Number.isFinite(old?.cursor) ? {cursor:old.cursor} : {};
+  if (tab === 'logs') more.source = session.endedAt ? 'native' : logSource;
+  try {
+    const data = await fetchJSON(sessionPath(tab, more), {signal:request.signal});
+    if (request.signal.aborted) return;
+    if (tab === 'steps' && old) data.steps = [...old.steps, ...data.steps].slice(-80);
+    if (tab === 'logs' && old?.cursor != null) data.lines = [...old.lines, ...data.lines].slice(-160);
+    if (tab === 'session' && !session.endedAt && session.state === 'ready') {
+      data.stats = await fetchJSON(sessionPath('stats'), {signal:request.signal}).catch(() => null);
+    }
+    if (request.signal.aborted) return;
+    const pane = id('detail-pane');
+    const atEnd = !old || pane.scrollHeight - pane.scrollTop - pane.clientHeight < 32;
+    const scroll = pane.scrollTop;
+    detailData[tab] = data;
+    if (!old || JSON.stringify(old) !== JSON.stringify(data)) {
+      renderDetails(data);
+      pane.scrollTop = atEnd && ['steps', 'logs'].includes(tab) ? pane.scrollHeight : scroll;
+    }
+  } catch (error) {
+    if (!request.signal.aborted) text(id('detail-note'), error.message);
+  } finally {
+    if (detailRequest === request) {
+      detailRequest = null;
+      if (detailDirty) {
+        detailDirty = false;
+        updateDetails();
+      }
+    }
+  }
+}
+
+function stepLabel(step) {
+  return (step.ok ? '' : 'Failed · ') + (verbs[step.verb] || step.verb) + (step.label ? ' “' + step.label + '”' : '');
+}
+
+function setReplay(step) {
+  replay = step;
+  const image = id('replay-frame');
+  const marker = id('review-marker');
+  if (step?.thumbnail) {
+    image.src = sessionPath('step-frame.jpg', {seq:step.seq});
+    image.hidden = false;
+  } else {
+    image.removeAttribute('src');
+    image.hidden = true;
+  }
+  if (step?.thumbnail && step.point) {
+    const landscape = [3, 4].includes(step.orientation);
+    marker.style.left = step.point[0] * 100 / (landscape ? 874 : 402) + '%';
+    marker.style.top = step.point[1] * 100 / (landscape ? 402 : 874) + '%';
+    marker.hidden = false;
+  } else marker.hidden = true;
+  resizePicture();
+}
+
+function moveReplay(delta) {
+  const data = detailData.steps;
+  if (!data) return;
+  const index = data.steps.findIndex(step => step.seq === replay?.seq);
+  const row = data.steps[index + delta];
+  if (row) {
+    setReplay(row);
+    renderDetails(data);
+    render();
+  }
+}
+
+function renderSteps(data, body) {
+  const rows = document.createElement('div');
+  rows.className = 'detail-list';
+  for (const step of data.steps) {
+    const clickable = !!session?.endedAt;
+    const row = clickable ? button('', () => {
+      setReplay(step);
+      renderDetails(data);
+      id('detail-pane').focus({preventScroll:true});
+      render();
+    }) : document.createElement('div');
+    row.className = 'detail-row' + (step.ok ? '' : ' bad');
+    if (step.seq === replay?.seq) row.setAttribute('aria-current', 'true');
+    if (step.thumbnail) {
+      const image = document.createElement('img');
+      image.alt = '';
+      image.loading = 'lazy';
+      image.src = sessionPath('step-frame.jpg', {seq:step.seq});
+      row.append(image);
+    }
+    const label = document.createElement('span');
+    label.textContent = stepLabel(step);
+    const time = document.createElement('time');
+    time.textContent = formatTime(step.t);
+    row.append(label, time);
+    rows.append(row);
+  }
+  if (session?.endedAt && (data.steps.length || data.clip)) {
+    const controls = document.createElement('div');
+    controls.className = 'details-actions';
+    if (data.steps.length) {
+      const index = data.steps.findIndex(step => step.seq === replay?.seq);
+      const cue = document.createElement('span');
+      cue.textContent = index < 0 ? 'Choose a step' : 'Step ' + (index + 1) + ' of ' + data.steps.length;
+      const prev = button('Previous', () => moveReplay(-1));
+      const next = button('Next', () => moveReplay(1));
+      prev.disabled = index <= 0;
+      next.disabled = index >= data.steps.length - 1;
+      controls.append(cue, prev, next);
+    }
+    if (data.clip) controls.append(button('Download clip', async () => {
+      try {
+        const response = await api(sessionPath('clip'));
+        if (!response.ok) throw Error('The clip is unavailable.');
+        download(await response.blob(), 'frostline-clip.mkv');
+      } catch (error) { text(id('detail-note'), error.message); }
+    }));
+    body.append(controls);
+  }
+  body.append(rows);
+  text(id('detail-note'), replay && !replay.thumbnail ? 'No frame was saved for this step.' : data.steps.length ? '' : 'No steps recorded.');
+}
+
+function showHighlight(frame, orientation, visible) {
+  const mark = id('field-highlight');
+  if (!visible || !frame) {
+    mark.hidden = true;
+    return;
+  }
+  const [left, top, width, height] = frame;
+  const landscape = orientation === 3 || orientation === 4;
+  const base = landscape ? [874, 402] : [402, 874];
+  mark.style.left = left * 100 / base[0] + '%';
+  mark.style.top = top * 100 / base[1] + '%';
+  mark.style.width = width * 100 / base[0] + '%';
+  mark.style.height = height * 100 / base[1] + '%';
+  mark.hidden = false;
+}
+
+function renderTree(data, body) {
+  for (const node of data.nodes) {
+    const row = button('', () => showHighlight(node.frame, data.orientation, true));
+    row.className = 'detail-row';
+    const label = document.createElement('span');
+    label.textContent = node.label;
+    if (node.role) {
+      const role = document.createElement('small');
+      role.textContent = node.role;
+      label.append(role);
+    }
+    row.append(label);
+    row.addEventListener('pointerenter', () => showHighlight(node.frame, data.orientation, true));
+    row.addEventListener('pointerleave', () => showHighlight(null, null, false));
+    row.addEventListener('focus', () => showHighlight(node.frame, data.orientation, true));
+    row.addEventListener('blur', () => showHighlight(null, null, false));
+    body.append(row);
+  }
+  text(id('detail-note'), data.nodes.length ? '' : 'No readable elements on this screen.');
+}
+
+function renderLogs(data, body) {
+  const controls = document.createElement('div');
+  controls.className = 'details-actions';
+  if (!session.endedAt) controls.append(button(logSource === 'js' ? 'Show native log' : 'Show console', () => {
+    logSource = logSource === 'js' ? 'native' : 'js';
+    openDetails('logs');
+  }));
+  controls.append(button('Refresh', updateDetails));
+  body.append(controls);
+  for (const line of data.lines) {
+    const row = document.createElement('pre');
+    row.className = /\b(error|failed|fatal)\b/i.test(line) ? 'detail-log bad' : 'detail-log';
+    row.textContent = line;
+    body.append(row);
+  }
+  text(id('detail-note'), data.lines.length ? '' : 'No app log lines.');
+}
+
+function renderRun(data, body) {
+  const clock = document.createElement('p');
+  clock.id = 'run-clock';
+  const values = document.createElement('dl');
+  const stats = data.stats || {};
+  const rows = [
+    ['Started', data.startedAt && formatTime(data.startedAt)], ['Ends', !data.endedAt && data.boundEnd && formatTime(data.boundEnd)],
+    ['Ready in', data.up_s != null && data.up_s + ' s'], ['First frame', data.first_frame != null && data.first_frame + ' s'],
+    ['Kit', data.kit], ['Run', data.run], ['Screen changes', stats.screenChanges != null && stats.screenChanges + ' per second'],
+    ['App frame rate', stats.appFps != null && stats.appFps + ' fps'],
+    ['App CPU', stats.cpu != null && stats.cpu + '%'], ['App memory', stats.memory != null && stats.memory + ' MB'],
+    ['Connection', rtt != null && Math.round(rtt) + ' ms']
+  ];
+  for (const [label, value] of rows) {
+    if (!value) continue;
+    const row = document.createElement('div');
+    row.className = 'run-value';
+    const name = document.createElement('dt');
+    const detail = document.createElement('dd');
+    name.textContent = label;
+    detail.textContent = value;
+    row.append(name, detail);
+    values.append(row);
+  }
+  body.append(clock, values);
+  body.append(button('Refresh', updateDetails));
+}
+
+function renderDetails(data) {
+  const fragment = document.createDocumentFragment();
+  text(id('detail-note'), '');
+  ({steps:renderSteps, tree:renderTree, logs:renderLogs, session:renderRun})[selectedTab](data, fragment);
+  id('detail-body').replaceChildren(fragment);
+  if (selectedTab === 'session') renderDetailControls(id('stage').dataset.state);
+}
+
+let invite = null;
+function showShare() {
+  invite = null;
+  id('share-link').hidden = true;
+  id('share-link').value = '';
+  id('share-control').checked = false;
+  id('share-expiry').value = '86400';
+  text(id('share-note'), ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) ?
+    'This viewer is open on loopback. Your teammate needs their own connection to this viewer.' :
+    'The link opens this session on a box your teammate can reach.');
+  id('share-tray').showModal();
+}
+
+function shareChanged() {
+  invite = null;
+  id('share-link').hidden = true;
+  id('share-link').value = '';
+  if (id('share-tray').open) text(id('share-note'), 'Copy a new link with these settings.');
+}
+
+async function copyShare() {
+  if (!canInspect()) return;
+  const current = session.session;
+  const tray = id('share-tray');
+  const copy = id('copy-share');
+  copy.disabled = id('share-expiry').disabled = id('share-control').disabled = true;
+  try {
+    if (!invite) {
+      const data = await fetchJSON(path('share'), {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({session:current, expires_s:Number(id('share-expiry').value), control:id('share-control').checked})});
+      if (!tray.open || current !== session?.session) return;
+      invite = new URL(data.url, location.origin).href;
+    }
+    const line = id('share-link');
+    try {
+      await navigator.clipboard.writeText(invite);
+      text(id('share-note'), 'Link copied.');
+    } catch {
+      line.value = invite;
+      line.hidden = false;
+      line.select();
+      text(id('share-note'), 'Copy the selected link.');
+    }
+  } catch (error) {
+    text(id('share-note'), error.message);
+  } finally {
+    copy.disabled = id('share-expiry').disabled = id('share-control').disabled = false;
+  }
+}
+
+id('show-steps').addEventListener('click', () => drawer ? hideDetails() : openDetails('steps'));
+id('hide-details').addEventListener('click', () => hideDetails());
+id('detail-tabs').addEventListener('click', event => {
+  if (event.target.dataset.tab) openDetails(event.target.dataset.tab);
+});
+id('detail-tabs').addEventListener('keydown', event => {
+  const tabs = ['steps', 'tree', 'logs', 'session'];
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const tab = event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs.at(-1) :
+    tabs[(tabs.indexOf(selectedTab) + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+  openDetails(tab);
+  id('tab-' + tab).focus();
+});
+id('show-zoom').addEventListener('click', () => {
+  if (fit !== 'fit') setFit('fit');
+  else {
+    zoomMenu = !zoomMenu;
+    render();
+  }
+});
+id('zoom-bar').addEventListener('click', event => {
+  if (event.target.dataset.fit) setFit(event.target.dataset.fit);
+});
+id('refresh-still').addEventListener('click', loadStill);
+id('switch-device').addEventListener('click', showSwitcher);
+id('start-device').addEventListener('click', () => showApps());
+id('open-app').addEventListener('click', openApp);
+id('show-share').addEventListener('click', showShare);
+id('copy-share').addEventListener('click', copyShare);
+id('share-expiry').addEventListener('change', shareChanged);
+id('share-control').addEventListener('change', shareChanged);
+id('share-tray').addEventListener('close', shareChanged);
+document.addEventListener('keydown', event => {
+  if (!drawer || !session?.endedAt || selectedTab !== 'steps' || event.target.closest('input, select, textarea')) return;
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    event.preventDefault();
+    moveReplay(event.key === 'ArrowRight' ? 1 : -1);
+  }
 });
 
 async function authorizeFragment() {

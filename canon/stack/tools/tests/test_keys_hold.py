@@ -1,4 +1,5 @@
 """lab 4 L4-0155: key chords/timelines, hold plans that fit the injector, the recorder's time-scale clock mapping."""
+from _scratch import scratch_dir
 import os
 import struct
 import sys
@@ -9,7 +10,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-keys-'))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-keys-'))
 sys.argv = ['frostline']
 import frostline as F   # noqa: E402
 import frostline_record as REC   # noqa: E402
@@ -70,9 +71,9 @@ class BackOrientation(unittest.TestCase):
 
 class RecordTimeScale(unittest.TestCase):
     def test_host_to_device(self):
-        r = REC.Recorder('/nonexistent', tempfile.mkdtemp(), 1, time_scale=(4, 1000))
+        r = REC.Recorder('/nonexistent', scratch_dir(self.addCleanup), 1, time_scale=(4, 1000))
         self.assertEqual(r.dev_ns(5000), 2000)   # E + (h - E) / N
-        r1 = REC.Recorder('/nonexistent', tempfile.mkdtemp(), 1)
+        r1 = REC.Recorder('/nonexistent', scratch_dir(self.addCleanup), 1)
         self.assertEqual(r1.dev_ns(5000), 5000)
 
 

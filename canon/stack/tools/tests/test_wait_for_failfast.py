@@ -7,6 +7,7 @@ while the dev launcher's alert "Error loading app" / "Failed to connect to http:
 These tests fail on that code: the wait must stop for the alert, say what it reads, and never suggest a longer wait."""
 import argparse
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -169,6 +170,36 @@ class TraceRow12(unittest.TestCase):
         self.assertEqual(e.exception.message, "'Development Build' is still on screen after 180.0 s")   # the trace's line
         self.assertEqual(e.exception.extra['next'], TRACE_NEXT)
         self.assertNotIn('alerts', e.exception.extra)
+
+    def test_positive_timeout_names_a_visible_label_extension(self):
+        node = {'i': 0, 'label': 'Big bundle r18 edit3', 'vis': True, 'c': [200, 90]}
+        hidden = dict(node, i=1, label='Big bundle r18 edit1', vis=False)
+        secure = dict(node, i=2, label='Big bundle r18 private', secure=True)
+        tree = [node, hidden, secure]
+        with self.assertRaises(fl.Fail) as failure:
+            Dev((tree, tree)).run(label='Big bundle r18', gone=False, timeout=2.0)
+        error = failure.exception
+        self.assertEqual(error.kind, 'timeout')
+        self.assertEqual(error.extra['near_matches'], ['Big bundle r18 edit3'])
+        self.assertIn('Did you mean', error.message)
+        self.assertEqual(error.extra['next'], 'frostline wait-for "Big bundle r18" --contains')
+
+    def test_mcp_keeps_hints_and_builds_a_callable_retry(self):
+        raw = {'ok': False, 'error': 'timeout', 'near_matches': ['Big bundle r18 edit3'],
+               'next': 'frostline wait-for "Big bundle r18" --contains'}
+        response = json.loads(mcp.shape_result('wait_for', {'device': 'tool-test'}, json.dumps(raw), 5))
+        self.assertEqual(response['near_matches'], raw['near_matches'])
+        self.assertEqual(response['next'], {'tool': 'cli', 'arguments': {
+            'argv': ['wait-for', 'Big bundle r18', '--contains'], 'device': 'tool-test'}})
+
+    def test_still_screen_names_the_visible_spelling_without_matching_it(self):
+        node = {'i': 0, 'label': 'Development Build', 'vis': True, 'c': [200, 90]}
+        with self.assertRaises(fl.Fail) as failure:
+            Dev(([node], [node])).run(label='Developement Build', gone=False, timeout=30.0)
+        error = failure.exception
+        self.assertTrue(error.extra['stopped_early'])
+        self.assertEqual(error.extra['near_matches'], ['Development Build'])
+        self.assertEqual(error.extra['next'], 'frostline wait-for "Development Build"')
 
     def test_gone_distinguishes_initial_absence_from_a_seen_transition(self):
         absent = ([], [])

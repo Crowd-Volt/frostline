@@ -2,6 +2,7 @@
 Identity comes from SUDO_USER only; a caller's default device is their own; another caller's device and apps are refused
 for changes unless an admin passes --force; read-only commands work everywhere; the service user and root keep the
 single-user behaviour. Run: python3 -m unittest canon/stack/tools/tests/test_users.py"""
+from _scratch import scratch_dir
 import importlib.util
 import json
 import os
@@ -55,7 +56,7 @@ class Identity(unittest.TestCase):
 
 class Devices(unittest.TestCase):
     def setUp(self):
-        self.t = Path(tempfile.mkdtemp())
+        self.t = Path(scratch_dir(self.addCleanup))
         self.p = mock.patch.object(U, 'is_admin', lambda u: u in (None, 'root', 'carol'))
         self.p.start()
 
@@ -126,7 +127,7 @@ class Devices(unittest.TestCase):
 
 class Apps(unittest.TestCase):
     def setUp(self):
-        self.t = Path(tempfile.mkdtemp())
+        self.t = Path(scratch_dir(self.addCleanup))
         (self.t / 'alice' / 'Foo.app').mkdir(parents=True)
         (self.t / 'Shared.app').mkdir()
         (self.t / 'Shared.added.json').write_text('{"by": "alice"}')

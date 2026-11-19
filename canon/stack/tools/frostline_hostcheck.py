@@ -6,6 +6,7 @@ Nothing is changed. Read-only and fast (about 1 s; the kit check hashes the kit'
 import json
 import os
 import platform
+import shlex
 import shutil
 import socket
 import subprocess
@@ -74,6 +75,29 @@ def cpu_check(cpuinfo='/proc/cpuinfo'):
                 'fix': 'apps built by Xcode for Apple-silicon simulators may use these instructions and would stop with an illegal instruction',
                 'missing_required': [], 'missing_expected': exp, 'model': model}
     return {'status': 'ok', 'saw': '%s (Apple M1 feature level)' % model, 'fix': None, 'missing_required': [], 'missing_expected': [], 'model': model}
+
+
+def launch_namespace_check(cfg):
+    nsg = Path(cfg.stack) / 'tools/frostline_nsguard.py'
+    if not cfg.installed or not nsg.is_file():
+        return None
+    import pwd
+    svc = pwd.getpwuid(os.geteuid()).pw_name
+    try:
+        probe = subprocess.run(['/usr/bin/sudo', '-n', '-l', '/usr/bin/python3', '-B', str(nsg),
+                                'run', '--', '/usr/bin/env', 'true'], capture_output=True, text=True, timeout=10)
+        if probe.returncode == 0:
+            return _check('launch namespace', 'ok', 'helper allowed through sudo')
+        saw = 'sudo does not allow stack/tools/frostline_nsguard.py for %s' % svc
+    except (OSError, subprocess.TimeoutExpired):
+        saw = 'could not check the namespace helper through sudo for %s' % svc
+    args = ['sudo', 'bash', str(Path(cfg.home) / 'install/install.sh'), '--yes',
+            '--kit', '/path/to/frostline-kit.tar', '--no-setup']
+    for option, path, default in (('--prefix', cfg.home, '/opt/frostline'), ('--state', cfg.state, '/var/lib/frostline'),
+                                  ('--user', svc, 'frostline')):
+        if str(path) != default:
+            args.extend([option, str(path)])
+    return _check('launch namespace', 'fail', saw, shlex.join(args))
 
 
 def run(cfg, read_session=None):
@@ -164,18 +188,9 @@ def run(cfg, read_session=None):
         ok = False
     out.append(_check('systemd --user', 'ok' if ok else 'fail', 'reachable' if ok else 'not reachable for %s' % svc,
                       None if ok else 'sudo loginctl enable-linger %s' % svc))
-    # lab 3 v142 (F1): launches and exec run their tree through the namespace helper (sudo, install.sh's entry)
-    nsg = Path(cfg.stack) / 'tools/frostline_nsguard.py'
-    if cfg.installed and nsg.is_file():
-        try:
-            p = subprocess.run(['sudo', '-n', '-l', '/usr/bin/python3', '-B', str(nsg), 'run', '--', '/usr/bin/env', 'true'],
-                               capture_output=True, text=True, timeout=10)
-            ok = p.returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            ok = False
-        out.append(_check('launch namespace', 'ok' if ok else 'fail', 'helper allowed through sudo' if ok else
-                          'stack/tools/frostline_nsguard.py is not in the sudoers entry for %s' % svc,
-                          None if ok else 'sudo ./install.sh --yes --kit KIT.tar (adds the entry)'))
+    namespace = launch_namespace_check(cfg)
+    if namespace:
+        out.append(namespace)
     # canon4.35.1 (root: team box doctor FAILED "no gcc" on a fresh 4.34 install while launches worked): since canon4.15 the kit
     # carries the DNS-SD daemon prebuilt (prebuilt-dnssd, dnssd_reuse.py --kit-store) and launches use it with no compiler; gcc
     # is only the fallback when the kit template does not fit. The installer adds build-essential after the install.

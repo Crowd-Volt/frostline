@@ -1,6 +1,7 @@
 """lab 4 t86: `frostline doctor --bundle` redaction. Every planted secret is a fake FAKE-… value, never printed.
 The bundle is built through frostline_report.build_report, the path `doctor --bundle` uses (host check + run doctor as
 EXTRA, optional run), and every member of the finished .tar.gz is searched for the planted values."""
+from _scratch import scratch_dir
 import importlib.util
 import json
 import os
@@ -48,14 +49,14 @@ class TextCmdLines(unittest.TestCase):
 
 class Bundle(unittest.TestCase):
     def build(self, run, extra, secrets=()):
-        out = Path(tempfile.mkdtemp())
+        out = Path(scratch_dir())
         res = FR.build_report(run, out, secrets, extra=extra)
         self.assertTrue(res['ok'])
         self.assertEqual(res['audit_files_with_values'], 0)
         return members(res['path'])
 
     def test_planted_secrets_never_reach_the_bundle(self):
-        run = Path(tempfile.mkdtemp()) / '20261116T050000Z-ab12'
+        run = Path(scratch_dir(self.addCleanup)) / '20261116T050000Z-ab12'
         (run / 'run').mkdir(parents=True)
         (run / 'run' / 'launch.stderr').write_bytes(
             b'frostline-text-cmd n=4 verb=type status=ok responder=UITextField after=' + SECURE + b' queued_ms=2\n'
@@ -82,9 +83,9 @@ class Bundle(unittest.TestCase):
 
     def test_a_raw_copy_with_a_known_secret_refuses_the_bundle(self):
         # a collector that copied a file without scrubbing it: the audit over the staging tree refuses the whole bundle
-        run = Path(tempfile.mkdtemp()) / '20261116T050100Z-cd34'
+        run = Path(scratch_dir(self.addCleanup)) / '20261116T050100Z-cd34'
         run.mkdir()
-        out = Path(tempfile.mkdtemp())
+        out = Path(scratch_dir(self.addCleanup))
         orig = FR.neutralize_dir
 
         def leaky(root):

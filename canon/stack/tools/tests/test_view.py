@@ -5,6 +5,7 @@ Phase 2 (lab 4 t76, L4-0207): the FLV -> AVCC envelope parser, live touch as ord
 UP, the minimum press, a dropped viewer lifts the finger), HID keys and text as direct plans, and stream.avcc with a real
 ffmpeg + libx264 when FROSTLINE_FFMPEG has one (skipped otherwise).
 Run: python3 -m unittest canon/stack/tools/tests/test_view.py"""
+from _scratch import scratch_dir
 import base64
 import importlib.util
 import io
@@ -169,7 +170,7 @@ def present(d, count, fill):
 class Live(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.state = Path(tempfile.mkdtemp())
+        cls.state = Path(scratch_dir(cls.addClassCleanup))
         cls.frames = cls.state / 'frames'
         fake_frames(cls.frames)
         (cls.state / 'devices' / 'd1').mkdir(parents=True)
@@ -258,6 +259,118 @@ class Live(unittest.TestCase):
         update()
         self.addCleanup(path.unlink)
         return run, frames, state, update
+
+    def test_detail_routes_are_session_scoped_and_return_cli_projections(self):
+        run, _, session, update = self.new_watch_fixture()
+        path = '/v1/devices/watched/'
+        query = '?session=' + session['id']
+        responses = {
+            'apps': {'apps': [{'name': 'Hello', 'up': 'Hello', 'path': '/private/app'}]},
+            'ui-tree': {'nodes': [{'label': 'Hello', 'cls': 'Button', 'f': [10, 20, 30, 40]},
+                                  {'label': 'private', 'secure': True}]},
+            'logs': {'lines': [{'level': 'error', 'message': 'Test line'}], 'cursor': 388},
+            'run': {'run': run.name, 'kit': {'release': '4.37.7.2'}, 'times': {'up_s': 9}, 'boot': {'first_frame': 7}},
+            'stats': {'display': {'screen_changes_per_s': 0}, 'app': {'cpu_pct': 3, 'rss_mb': 60}},
+        }
+
+        def inspect(args, binary=False, timeout=None):
+            cmd = args[2] if args[0] == '--device' else args[0]
+            if binary:
+                self.assertEqual(args[-4:], ['-', '--native', '--scale', '3'])
+                return 0, b'\x89PNG...', ''
+            return 0, responses[cmd]
+
+        with mock.patch.object(self.view, 'cli', side_effect=inspect):
+            with self.get('/v1/apps') as r:
+                self.assertIn({'name': 'Hello', 'display': 'Hello'}, json.load(r)['apps'])
+            with self.get(path + 'tree' + query) as r:
+                self.assertEqual(json.load(r)['nodes'], [{'label': 'Hello', 'role': 'Button', 'frame': [10, 20, 30, 40]}])
+            with self.get(path + 'logs' + query + '&source=js&cursor=12') as r:
+                self.assertEqual(json.load(r)['lines'], ['error · Test line'])
+            with self.get(path + 'stats' + query) as r:
+                self.assertEqual(json.load(r)['screenChanges'], 0)
+            with self.get(path + 'session' + query) as r:
+                self.assertEqual(json.load(r)['up_s'], 9)
+            with self.get(path + 'screenshot.png' + query + '&native=1') as r:
+                self.assertEqual(r.headers['Content-Type'], 'image/png')
+            with self.assertRaises(urllib.error.HTTPError) as malformed:
+                self.get(path + 'logs' + query + '&cursor=-1')
+            self.assertEqual(malformed.exception.code, 400)
+            update(state='ended', reason='down', ended=time.time())
+            for leaf, expected in [('tree' + query, 409), ('stats?session=old', 404)]:
+                with self.subTest(leaf=leaf), self.assertRaises(urllib.error.HTTPError) as error:
+                    self.get(path + leaf)
+                self.assertEqual(error.exception.code, expected)
+
+    def test_ended_steps_use_captured_frame_and_hide_secure_labels(self):
+        run, _, session, update = self.new_watch_fixture()
+        result = {'cmd': 'tap-label', 'label': 'secure label', 'secure': True, 'tap': [30, 40], 'ok': True}
+        line = (json.dumps({'t': time.time() - 0.1, 'result': result}) + '\n').encode()
+        (run / 'agent-calls.jsonl').write_bytes(line)
+        step = V.watch_action(line, len(line))
+        self.view.remember_step('watched', session, step)
+        update(state='ended', reason='down', ended=time.time())
+        query = '?session=' + session['id']
+        path = '/v1/devices/watched/'
+        with self.get(path + 'steps' + query) as r:
+            data = json.load(r)
+            row, = data['steps']
+            self.assertTrue(row['thumbnail'])
+            self.assertIsNone(row['label'])
+            self.assertEqual(row['point'], [30, 40])
+            self.assertFalse(data['clip'])
+        with self.get(path + 'step-frame.jpg' + query + '&seq=' + str(row['seq'])) as r:
+            self.assertEqual(r.read(2), b'\xff\xd8')
+        with self.get(path + 'steps' + query + '&after=' + str(row['seq'])) as r:
+            self.assertEqual(json.load(r)['steps'], [])
+        with mock.patch.object(V, 'input_refused', return_value=('another member owns it', None)):
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                self.get(path + 'steps' + query)
+            self.assertEqual(refused.exception.code, 403)
+
+    def test_share_invites_watch_only_by_default_and_expires_on_session_reuse(self):
+        _, _, session, update = self.new_watch_fixture()
+        viewer = 'b' * 32
+        base = '/v1/devices/watched/'
+        control = {'session': session['id'], 'viewer': viewer, 'action': 'take'}
+
+        def post(path, body, cookie=None):
+            headers = {'Content-Type': 'application/json', 'Origin': self.base}
+            if cookie:
+                headers['Cookie'] = cookie
+            else:
+                headers['Authorization'] = 'Bearer ' + self.tok
+            return urllib.request.urlopen(urllib.request.Request(self.base + path, json.dumps(body).encode(), headers), timeout=10)
+
+        for allowed in (False, True):
+            with self.subTest(allowed=allowed):
+                body = {'session': session['id'], 'expires_s': 3600}
+                if allowed:
+                    body['control'] = True
+                with post(base + 'share', body) as response:
+                    invite = json.load(response)
+                self.assertIs(invite['control'], allowed)
+                self.assertEqual(set(invite), {'url', 'expires', 'control'})
+                self.assertTrue(invite['url'].startswith('/visit#k='))
+                with post('/v1/visit', {'key': invite['url'].split('#k=')[1]}) as response:
+                    cookie = response.headers['Set-Cookie'].split(';')[0]
+                with self.get('/v1/host?watch=1', auth=False, headers={'Cookie': cookie}) as response:
+                    self.assertIs(json.load(response)['visitorControl'], allowed)
+                for leaf in ('steps', 'logs', 'tree', 'stats', 'clip'):
+                    with self.assertRaises(urllib.error.HTTPError) as denied:
+                        self.get(base + leaf, auth=False, headers={'Cookie': cookie})
+                    self.assertEqual(denied.exception.code, 403)
+                if allowed:
+                    with post(base + 'control', control, cookie) as response:
+                        self.assertTrue(json.load(response)['yours'])
+                else:
+                    with self.assertRaises(urllib.error.HTTPError) as denied:
+                        post(base + 'control', control, cookie)
+                    self.assertEqual(denied.exception.code, 403)
+        update(id='replacement')
+        with self.assertRaises(urllib.error.HTTPError) as expired:
+            self.get('/v1/host?watch=1', auth=False, headers={'Cookie': cookie})
+        self.assertEqual(expired.exception.code, 410)
 
     def test_default_is_watch_only_and_classic_is_interactive(self):
         with self.get('/', auth=False) as f:

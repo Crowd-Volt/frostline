@@ -1,4 +1,5 @@
 """canon4.27 r1: `up --clear-state` forgets the app's learned services row (canon4.19 goal 4), and only that app's."""
+from _scratch import scratch_dir
 import ast
 import json
 import os
@@ -22,7 +23,7 @@ def _load(names):
 
 class LearnedClearTest(unittest.TestCase):
     def setUp(self):
-        self.d = Path(tempfile.mkdtemp())
+        self.d = Path(scratch_dir(self.addCleanup))
         self.ns = _load({'_learned_all', '_learned_put', '_learned_forget'})
         self.ns['AGENT_ROOT'] = self.d
         self.ns['SERVICES_LEARNED'] = self.d / 'services-learned.json'
