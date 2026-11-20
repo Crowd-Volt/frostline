@@ -64,6 +64,7 @@ class PrCheck(unittest.TestCase):
         self.repo = self.root / 'repo'
         (self.repo / 'canon/ci').mkdir(parents=True)
         shutil.copy(SRC, self.repo / 'canon/ci/pr_check.py')
+        (self.repo / 'canon/ci/suites.json').write_text('{"public": {"suites": [], "lint_roots": []}}')   # pr_check reads its suites from this file
         self.tmp = self.root / 'tmp'       # the "system" temporary folder of the runs under test
         self.tmp.mkdir()
         self.mark = self.root / 'mark'

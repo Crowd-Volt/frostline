@@ -53,6 +53,7 @@ HERE = Path(__file__).resolve().parent
 FORMAT = 1
 MANIFEST = 'EXPORT-MANIFEST.json'
 WHITELIST_PATH = 'canon/ci/export/WHITELIST'
+SUITES_PATH = 'canon/ci/suites.json'   # the one GENERATED file of an export: the private file's `public` section only
 NEUTRAL = {'GIT_AUTHOR_NAME': 'export', 'GIT_AUTHOR_EMAIL': 'export@invalid', 'GIT_COMMITTER_NAME': 'export',
            'GIT_COMMITTER_EMAIL': 'export@invalid', 'GIT_AUTHOR_DATE': '2000-01-01T00:00:00Z',
            'GIT_COMMITTER_DATE': '2000-01-01T00:00:00Z'}
@@ -98,6 +99,23 @@ def cat_file(git, ref, path):
 
 def blob_sha1(data):
     return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
+
+
+# ---------------------------------------------------------------------------------------------------------- generated
+
+def generated_files(git, ref):
+    """{path: bytes} of the files an export writes itself instead of copying. Today one: canon/ci/suites.json with only its
+    `public` section, so no private suite or lint root is named in the export. Absent from REF = nothing generated."""
+    raw = cat_file(git, ref, SUITES_PATH)
+    if raw is None:
+        return {}
+    try:
+        pub = json.loads(raw)['public']
+        pub['suites'], pub['lint_roots']
+    except (ValueError, KeyError, TypeError) as e:
+        raise Refuse('%s at %s has no usable public section (%s)' % (SUITES_PATH, ref, e))
+    doc = 'The suites and lint roots canon/ci/pr_check.py runs in this tree. Written by canon/ci/export.py from the source tree\'s file: only the public section.'
+    return {SUITES_PATH: (json.dumps({'_doc': doc, 'public': pub}, indent=1, sort_keys=True) + '\n').encode()}
 
 
 # ---------------------------------------------------------------------------------------------------------- whitelist
@@ -195,6 +213,14 @@ def write_export(git, ref, selected, out):
     return got
 
 
+def write_generated(out, generated):
+    for path, data in generated.items():
+        dest = out / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+        os.chmod(dest, 0o644)
+
+
 def walk(out):
     """{path: bytes} of every file in out (not .git)."""
     files = {}
@@ -231,17 +257,21 @@ def result(name, status, summary, findings=None, extra=None):
 
 # 1 paths ------------------------------------------------------------------------------------------------------------
 
-def check_paths(out, selected, refused, unused, files, git_ref_sha=None):
+def check_paths(out, selected, refused, unused, files, generated=None):
+    generated = generated or {}
     want = {p: (m, sha) for m, _, sha, p in selected}
     findings = []
     for rule in unused:
         findings.append({'path': rule, 'what': 'whitelist rule matches no tracked file'})
     for _, kind, _, p in refused:
         findings.append({'path': p, 'what': 'covered by the whitelist but is a %s' % ('submodule' if kind == 'commit' else 'symlink or non-file; not exported')})
-    for p in sorted(set(files) - set(want) - {MANIFEST}):
+    for p in sorted(set(files) - set(want) - {MANIFEST} - set(generated)):
         findings.append({'path': p, 'what': 'in the export folder but not covered by the whitelist'})
     for p in sorted(set(want) - set(files)):
         findings.append({'path': p, 'what': 'covered by the whitelist but missing from the export folder'})
+    for p, data in generated.items():
+        if files.get(p) != data:
+            findings.append({'path': p, 'what': 'a generated file is missing or differs from what the tool writes'})
     for p, data in files.items():
         if p in want and data is not None:
             if blob_sha1(data) != want[p][1]:
@@ -508,6 +538,15 @@ def parse_counts(text):
     return {m.group(2): (int(m.group(3)), int(m.group(4)), m.group(1)) for m in LINE.finditer(text)}
 
 
+def read_suites_file(out):
+    """(suites, lint_roots) from the export's own canon/ci/suites.json (its public section), or None when there is none."""
+    f = Path(out) / SUITES_PATH
+    if not f.is_file():
+        return None
+    d = json.loads(f.read_text())['public']
+    return list(d['suites']), list(d['lint_roots'])
+
+
 def read_suites(pr_check_py):
     """SUITES and LINT_ROOTS of an exported pr_check.py, read without running it."""
     import ast
@@ -576,7 +615,7 @@ def check_pr_check(out, private_counts, isolate, log_dir, only=None, slot=True):
     pr = out / 'canon/ci/pr_check.py'
     if not pr.is_file():
         return result('pr_check', 'FAIL', 'canon/ci/pr_check.py is not in the export (add it to the whitelist)')
-    suites, lint_roots = read_suites(pr.read_text())
+    suites, lint_roots = read_suites_file(out) or read_suites(pr.read_text())
     present = [s for s in suites if (out / s / 'tests').is_dir() and (not only or s in only)]
     absent = [s for s in suites if not (out / s / 'tests').is_dir()]
     box, how = sandbox_argv(isolate, out, None)
@@ -589,6 +628,7 @@ def check_pr_check(out, private_counts, isolate, log_dir, only=None, slot=True):
 
 
 def _check_pr_check(out, private_counts, isolate, log_dir, only, suites, lint_roots, present, absent, box, how, slot_note, held):
+    own_suites_file = (out / SUITES_PATH).is_file()   # defined here: this function, not check_pr_check, uses it
     findings, counts, t0 = [], {}, time.time()
     child_env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', FROSTLINE_PR_CHECK_SLOT_DIR=str(machine_slot_dir()))
     if held:
@@ -602,12 +642,15 @@ def _check_pr_check(out, private_counts, isolate, log_dir, only, suites, lint_ro
         (log_dir / ('pr_check-export-%s.log' % label)).write_text(text)
         return r.returncode, text
 
-    # `pr_check.py --lint` refuses to start when SUITES names a folder that is not exported (design step 3, suites.json,
-    # fixes that). Until then the lint function of the exported file is called directly: the same ruff, the same roots.
-    r = run(box + [sys.executable, '-B', '-c',
-                   "import importlib.util, os, sys; s = importlib.util.spec_from_file_location('pr_check', 'canon/ci/pr_check.py'); "
-                   "m = importlib.util.module_from_spec(s); s.loader.exec_module(m); sys.exit(m.lint(dict(os.environ)))"],
-            cwd=out, env=child_env)
+    # An older ref has no suites.json: its `pr_check.py --lint` refuses to start when SUITES names a folder that is not exported,
+    # so the lint function of the exported file is called directly (the same ruff, the same roots).
+    if own_suites_file:   # the export carries its own suites.json: its pr_check starts as it is
+        r = run(box + [sys.executable, '-B', 'canon/ci/pr_check.py', '--lint'], cwd=out, env=child_env)
+    else:
+        r = run(box + [sys.executable, '-B', '-c',
+                       "import importlib.util, os, sys; s = importlib.util.spec_from_file_location('pr_check', 'canon/ci/pr_check.py'); "
+                       "m = importlib.util.module_from_spec(s); s.loader.exec_module(m); sys.exit(m.lint(dict(os.environ)))"],
+                cwd=out, env=child_env)
     text = (r.stdout + r.stderr).decode(errors='replace')
     (log_dir / 'pr_check-export-lint.log').write_text(text)
     rc = r.returncode
@@ -708,7 +751,7 @@ def check_kit(kit, rows, selected, files):
 
 # repo ---------------------------------------------------------------------------------------------------------------
 
-def check_repo(out, selected, env):
+def check_repo(out, selected, env, generated=None):
     """The export folder is a fresh repository: one commit, no remote, no alternates, only blobs the whitelist exported."""
     g = ['git', '-C', str(out)]
     findings = []
@@ -729,7 +772,7 @@ def check_repo(out, selected, env):
         findings.append({'path': '.git', 'what': 'more than one ref'})
     objs = run(g + ['cat-file', '--batch-all-objects', '--batch-check'], env=env).stdout.decode().splitlines()
     blobs = {l.split()[0] for l in objs if l.split()[1] == 'blob'}
-    allowed = {sha for _, _, sha, _ in selected}
+    allowed = {sha for _, _, sha, _ in selected} | {blob_sha1(d) for d in (generated or {}).values()}
     # the manifest blob and nothing else: any other blob is a file the whitelist did not export
     stray = blobs - allowed
     manifest = run(g + ['rev-parse', 'HEAD:' + MANIFEST], env=env).stdout.decode().strip()
@@ -742,11 +785,11 @@ def check_repo(out, selected, env):
 
 # ---------------------------------------------------------------------------------------------------------- manifest
 
-def write_manifest(out, label, files, whitelist_text):
+def write_manifest(out, label, files, whitelist_text, generated=()):
     paths = {p: hashlib.sha256(d).hexdigest() for p, d in sorted(files.items()) if d is not None}
     tree_hash = hashlib.sha256(''.join('%s %s\n' % (h, p) for p, h in paths.items()).encode()).hexdigest()
     m = {'format': FORMAT, 'source': label, 'files': len(paths), 'tree_sha256': tree_hash,
-         'whitelist_sha256': hashlib.sha256(whitelist_text.encode()).hexdigest(), 'generated': [MANIFEST],
+         'whitelist_sha256': hashlib.sha256(whitelist_text.encode()).hexdigest(), 'generated': sorted([MANIFEST, *generated]),
          'checks': 'not recorded (report mode)', 'paths': paths}
     (out / MANIFEST).write_text(json.dumps(m, indent=1, sort_keys=True) + '\n')
     return m
@@ -822,6 +865,9 @@ def main(argv=None):
         wl_text = wl_bytes.decode()
         rules = parse_whitelist(wl_text)
         selected, refused, unused = select(rows, rules)
+        generated = generated_files(git, a.ref)
+        # a rule that covers the private suites.json (a folder rule, a pattern) must not export it: the generated copy replaces it
+        selected = [r for r in selected if r[3] not in generated]
         allowed = load_allowed((cat_file(git, a.ref, 'canon/ci/export/FORMATS-ALLOWED') or b'').decode())
         emails_text = Path(a.emails).read_text() if a.emails else (cat_file(git, a.ref, 'canon/ci/export/EMAILS-REVIEWED') or b'').decode()
         private = None
@@ -839,8 +885,9 @@ def main(argv=None):
     created = not out.exists()
     try:
         write_export(git, a.ref, selected, out)
+        write_generated(out, generated)
         files = walk(out)
-        results.append(check_paths(out, selected, refused, unused, files))
+        results.append(check_paths(out, selected, refused, unused, files, generated))
         results.append(check_scrub(files, a.words))
         with tempfile.NamedTemporaryFile('w', suffix='.emails', delete=False) as tf:
             tf.write(emails_text)
@@ -849,9 +896,9 @@ def main(argv=None):
         finally:
             os.unlink(tf.name)
         results.append(check_formats(files, allowed))
-        write_manifest(out, label, files, wl_text)
+        write_manifest(out, label, files, wl_text, generated)
         env = git_init(out, 'export of %s' % label)
-        results.append(check_repo(out, selected, env))
+        results.append(check_repo(out, selected, env, generated))
         if a.skip_pr_check:
             results.append(result('pr_check', 'NOT RUN', '--skip-pr-check'))
         else:

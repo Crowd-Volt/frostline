@@ -1,0 +1,16 @@
+{
+ "_doc": "The suites and lint roots canon/ci/pr_check.py runs in this tree. Written by canon/ci/export.py from the source tree's file: only the public section.",
+ "public": {
+  "lint_roots": [
+   "canon/stack",
+   "canon/ci",
+   "runtime/demoapp-launch"
+  ],
+  "suites": [
+   "canon/stack/tools",
+   "canon/stack/scoreboard/tools",
+   "canon/stack/runner",
+   "canon/ci"
+  ]
+ }
+}

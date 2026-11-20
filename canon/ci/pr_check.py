@@ -32,7 +32,7 @@ What it runs
 - Tests: every `tests/test_*.py` in the suites below. A file that defines a `TestCase` runs under unittest; a file that
   does not is a script test and passes when it exits 0.
 
-Add a suite: put its folder in SUITES. Add a lint root: put it in LINT_ROOTS.
+Add a suite: put its folder in canon/ci/suites.json (`public` if it ships, else `private`). Add a lint root: the same file.
 """
 import argparse
 import fcntl
@@ -51,25 +51,25 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 
-# Folders that hold a `tests/` folder of test_*.py files. Paths are relative to the repo root.
-SUITES = [
-    'canon/stack/tools',
-    'canon/stack/scoreboard/tools',
-    'canon/stack/runner',
-    'canon/ci',
-    'canon/valtools/common',
-    'canon/valtools/agent_eval',
-    'canon/valtools/lab4-parity/board-v2',
-]
+# The suites and lint roots are in canon/ci/suites.json, in a `public` section (ships in the open-source tree) and a `private`
+# one (lab tooling). The private tree runs both; an export carries a copy with only `public`. Paths are relative to the repo root.
+SUITES_FILE = REPO / 'canon/ci/suites.json'
 
-LINT_ROOTS = [
-    'canon/stack',
-    'canon/valtools/common',
-    'canon/valtools/agent_eval',
-    'canon/valtools/lab4-parity/board-v2',
-    'canon/ci',
-    'runtime/demoapp-launch',
-]
+
+def load_suites(path=SUITES_FILE):
+    """-> (suites, lint_roots): public first, then private. A file that is unreadable or lacks a public section is an error."""
+    try:
+        d = json.loads(Path(path).read_text())
+        pub = d['public']
+        out = ([*pub['suites'], *d.get('private', {}).get('suites', [])],
+               [*pub['lint_roots'], *d.get('private', {}).get('lint_roots', [])])
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise SystemExit('PR-CHECK CANNOT RUN: %s is unreadable or has no public section (%s: %s)' % (path, type(e).__name__, e))
+    return out
+
+
+# Folders that hold a `tests/` folder of test_*.py files, and the roots ruff reads.
+SUITES, LINT_ROOTS = load_suites()
 
 # E9 = does not parse, F63 = comparison that is always wrong, F7 = statement in a place it cannot be,
 # F82 = undefined name. Nothing about style.

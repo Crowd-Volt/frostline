@@ -140,6 +140,37 @@ class TestExport(Fixture):
         rep = json.loads((self.root / 'out.json').read_text())
         self.assertEqual({c['check']: c['status'] for c in rep['checks']}['repo'], 'PASS')
 
+    def test_suites_json_is_generated_with_only_the_public_section(self):
+        both = {'_doc': 'private doc', 'public': {'suites': ['pub'], 'lint_roots': ['pub']},
+                'private': {'suites': ['private/labtools'], 'lint_roots': ['private/labtools']}}
+        self.write('canon/ci/suites.json', json.dumps(both))
+        self.write('canon/ci/other.py', 'x = 1\n')
+        self.commit('suites')
+        # a folder rule covers the private file: the generated copy must replace it, not sit beside it
+        self.assertEqual(self.export('canon/ci/\npub/a.txt\n', ['--report']), 0)
+        out = self.root / 'out'
+        got = json.loads((out / 'canon/ci/suites.json').read_text())
+        self.assertEqual(got['public'], both['public'])
+        self.assertNotIn('private', got)
+        self.assertNotIn('private/labtools', (out / 'canon/ci/suites.json').read_text())
+        self.assertTrue((out / 'canon/ci/other.py').exists())
+        rep = {c['check']: c for c in json.loads((self.root / 'out.json').read_text())['checks']}
+        self.assertEqual(rep['paths']['status'], 'PASS')
+        self.assertEqual(rep['repo']['status'], 'PASS')
+        man = json.loads((out / ex.MANIFEST).read_text())
+        self.assertEqual(man['generated'], sorted([ex.MANIFEST, 'canon/ci/suites.json']))
+        self.assertIn('canon/ci/suites.json', man['paths'])
+        # the private blob is not in the export repository
+        priv = git(self.repo, 'rev-parse', 'HEAD:canon/ci/suites.json').decode().strip()
+        r = subprocess.run(['git', '-C', str(out), 'cat-file', '-t', priv], capture_output=True, env=GENV)
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_a_suites_json_without_a_public_section_is_cannot_run(self):
+        self.write('canon/ci/suites.json', json.dumps({'private': {'suites': [], 'lint_roots': []}}))
+        self.commit('bad')
+        self.assertEqual(self.export('pub/a.txt\n', ['--report']), 2)
+        self.assertFalse((self.root / 'out').exists())
+
     def test_report_names_the_symlink_and_a_stale_rule(self):
         self.assertEqual(self.export('pub/\nnothere/\n', ['--report']), 0)
         rep = json.loads((self.root / 'out.json').read_text())
