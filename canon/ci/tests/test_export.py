@@ -38,7 +38,7 @@ def fake_key():
 
 
 def fake_mail():
-    return ''.join(['someone', '@', 'corp', '.example'])
+    return ''.join(['someone', '@', 'corp-sample', '.org'])
 
 
 class Fixture(unittest.TestCase):
@@ -80,6 +80,8 @@ class Fixture(unittest.TestCase):
         wl.write_text(whitelist)
         argv = ['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--out', str(self.root / out), '--whitelist', str(wl),
                 '--words', self.words(), '--skip-pr-check', '--report-file', str(self.root / (out + '.json')), '--isolate', 'none']
+        if not any(str(x).startswith('--label') for x in extra):
+            argv += ['--label', 'LABEL']
         return quiet_main(argv + list(extra))
 
 
@@ -263,10 +265,10 @@ class TestChecks(Fixture):
         self.assertEqual([f for f in self.result('secrets')['findings'] if f['tool'] == 'own'], [])
 
     def test_a_reviewed_address_and_a_reviewed_domain_pass(self):
-        self.write('pub/m.txt', 'mail %s and %s\n' % (fake_mail(), 'a' + '@' + 'upstream' + '.example'))
+        self.write('pub/m.txt', 'mail %s and %s\n' % (fake_mail(), 'a' + '@' + 'upstream-sample' + '.org'))
         self.commit('s')
         rev = self.root / 'rev'
-        rev.write_text('# reviewed\n%s\n*@upstream.example\n' % fake_mail())
+        rev.write_text('# reviewed\n%s\n*@upstream-sample.org\n' % fake_mail())
         self.export('pub/m.txt\n', ['--report', '--emails', str(rev)])
         self.assertEqual([f for f in self.result('secrets')['findings'] if f['tool'] == 'own'], [])
 
@@ -331,6 +333,237 @@ class TestChecks(Fixture):
         self.assertEqual(ex.file_format(b'RIFF\0\0\0\0WEBPxxxx'), 'riff-webp')
         self.assertEqual(ex.file_format(b'\0\0\0\x18ftypmp42'), 'iso-media')
         self.assertIsNone(ex.file_format('# BMP is a format\n'.encode()))
+
+
+class TestLabel(Fixture):
+    def manifest(self, out='out'):
+        return json.loads((self.root / out / ex.MANIFEST).read_text())
+
+    def test_report_mode_defaults_to_the_word_report_and_never_to_the_ref(self):
+        argv = ['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--out', str(self.root / 'o'), '--whitelist', str(self.root / 'wl.txt'),
+                '--words', self.words(), '--skip-pr-check', '--isolate', 'none', '--report', '--report-file', str(self.root / 'o.json')]
+        (self.root / 'wl.txt').write_text('top.md\n')
+        self.assertEqual(quiet_main(argv), 0)
+        self.assertEqual(self.manifest('o')['source'], 'report')
+        self.assertEqual(git(self.root / 'o', 'log', '-1', '--format=%s').decode().strip(), 'export of report')
+
+    def test_strict_mode_requires_a_label(self):
+        (self.root / 'wl.txt').write_text('top.md\n')
+        argv = ['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--out', str(self.root / 'o'), '--whitelist', str(self.root / 'wl.txt'),
+                '--words', self.words(), '--skip-pr-check', '--isolate', 'none']
+        self.assertEqual(quiet_main(argv), 2)
+        self.assertFalse((self.root / 'o').exists())
+
+    def test_a_bad_label_is_refused_and_nothing_is_written(self):
+        head = git(self.repo, 'rev-parse', 'HEAD').decode().strip()
+        for bad in (head, head[:7], 'ABCDEF1234', 'release/1', 'refs/heads/x', 'has space', '-lead', '', 'x' * 65, 'acmeapp-1'):
+            rc = self.export('top.md\n', ['--report', '--label=' + bad])
+            self.assertEqual(rc, 2, bad)
+            self.assertFalse((self.root / 'out').exists(), bad)
+        for good in ('LABEL', 'v0', 'a.b_c-d+e', 'release1'):
+            import shutil
+            rc = self.export('top.md\n', ['--report', '--label=' + good], out='ok-' + good)
+            self.assertEqual(rc, 0, good)
+            self.assertEqual(self.manifest('ok-' + good)['source'], good)
+            self.assertEqual(git(self.root / ('ok-' + good), 'log', '-1', '--format=%s').decode().strip(), 'export of ' + good)
+
+    def test_the_private_commit_id_is_in_neither_the_manifest_nor_the_message(self):
+        self.assertEqual(self.export('top.md\n', ['--report']), 0)
+        head = git(self.repo, 'rev-parse', 'HEAD').decode().strip()
+        out = self.root / 'out'
+        self.assertNotIn(head, (out / ex.MANIFEST).read_text())
+        self.assertNotIn(head, git(out, 'log', '-1', '--format=%B').decode())
+
+
+class TestStrictFinish(Fixture):
+    def test_strict_mode_makes_one_commit_with_the_final_manifest_and_checks_the_repository_last(self):
+        import unittest.mock as mock
+        ok = lambda name: (lambda *a, **k: ex.result(name, 'PASS', 'stub'))
+        with mock.patch.object(ex, 'check_secrets', ok('secrets')), mock.patch.object(ex, 'check_pr_check', ok('pr_check')):
+            wl = self.root / 'wl.txt'
+            wl.write_text('pub/a.txt\ntop.md\n')
+            rc = quiet_main(['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--out', str(self.root / 'out'), '--whitelist', str(wl),
+                             '--words', self.words(), '--isolate', 'none', '--label', 'LABEL', '--report-file', str(self.root / 'out.json')])
+        self.assertEqual(rc, 0)
+        out = self.root / 'out'
+        self.assertEqual(len(git(out, 'rev-list', '--all').split()), 1)
+        self.assertEqual(git(out, 'fsck', '--unreachable', '--no-reflogs').decode().strip(), '')      # no amended commit, no stray manifest blob
+        committed = git(out, 'show', 'HEAD:' + ex.MANIFEST).decode()
+        self.assertEqual(committed, (out / ex.MANIFEST).read_text())                                    # the manifest in the commit is the final one
+        man = json.loads(committed)
+        self.assertEqual(man['checks'], {n: 'PASS' for n in ('paths', 'scrub', 'secrets', 'formats', 'workflows', 'pr_check')})
+        rep = json.loads((self.root / 'out.json').read_text())
+        self.assertEqual([c['check'] for c in rep['checks']][-1], 'repo')                                 # the repository check ran last
+        self.assertTrue(rep['passed'])
+        self.assertEqual(git(out, 'status', '--porcelain').decode().strip(), '')
+
+    def test_an_unreachable_object_is_a_repository_finding(self):
+        self.assertEqual(self.export('top.md\n', ['--report']), 0)
+        out = self.root / 'out'
+        env = dict(GENV)
+        subprocess.run(['git', '-C', str(out), 'hash-object', '-w', '--stdin'], input=b'left behind\n', env=env, capture_output=True, check=True)
+        r = ex.check_repo(out, [], env)
+        self.assertEqual(r['status'], 'FAIL')
+        self.assertTrue(any('unreachable' in f['what'] for f in r['findings']))
+
+
+class TestFindingsAndEmails(Fixture):
+    def secrets(self, files, reviewed=None, emails=''):
+        e = self.root / 'emails'
+        e.write_text(emails)
+        return ex.check_secrets(self.root, files, str(e), str(self.root / 'no-scanners'), reviewed)
+
+    def test_reserved_names_need_no_entry_and_real_looking_ones_do(self):
+        body = b' '.join(a.encode() for a in ('a@example.com', 'b@sub.example.org', 'c@x.example.net', 'd@host.invalid', 'e@a.b.test',
+                                              'f@thing.example', 'g@localhost', fake_mail()))
+        r = self.secrets({'f.txt': body})
+        mails = [f for f in r['findings'] if f['rule'] == 'email-not-reviewed']
+        self.assertEqual(len(mails), 1)                                   # only the real-looking address is a finding
+        self.assertTrue(ex.is_reserved('X.Example.COM') and not ex.is_reserved('example.com.evil.org') and not ex.is_reserved('corp-sample.org'))
+
+    def test_a_finding_is_accepted_only_by_the_hash_of_its_value(self):
+        key = fake_key()
+        r = self.secrets({'k.txt': ('x\nkey = %s\n' % key).encode()})
+        f = next(f for f in r['findings'] if f['rule'] == 'github-token')
+        self.assertEqual(f['sha256'], __import__('hashlib').sha256(key.encode()).hexdigest())
+        self.assertNotIn(key, json.dumps(r))
+        reviewed = ex.load_reviewed('# a comment\nown github-token %s a test fixture, joined at run time\n' % f['sha256'])
+        r2 = self.secrets({'k.txt': ('x\nkey = %s\n' % key).encode()}, reviewed)
+        self.assertFalse([x for x in r2['findings'] if x['rule'] == 'github-token'])
+        self.assertEqual(r2['extra']['reviewed'], 1)
+        # the same line moved to another file or line is still accepted (it is the value that is reviewed) ...
+        r3 = self.secrets({'elsewhere/z.txt': ('\n\n%s' % key).encode()}, reviewed)
+        self.assertFalse([x for x in r3['findings'] if x['rule'] == 'github-token'])
+        # ... and a changed value is refused again
+        other = ''.join(['gh', 'p_', 'Z9y8X7w6' * 5])
+        r4 = self.secrets({'k.txt': other.encode()}, reviewed)
+        self.assertTrue([x for x in r4['findings'] if x['rule'] == 'github-token'])
+
+    def test_a_stale_review_line_is_a_finding_for_a_tool_that_ran(self):
+        reviewed = ex.load_reviewed('own github-token %s nothing has this value any more\n' % ('0' * 64))
+        r = self.secrets({'f.txt': b'nothing\n'}, reviewed)
+        self.assertTrue([f for f in r['findings'] if f['rule'] == 'stale-review'])
+        # a line for a scanner that did not run cannot be judged stale
+        reviewed = ex.load_reviewed('gitleaks generic-api-key %s a hash\n' % ('1' * 64))
+        r = self.secrets({'f.txt': b'nothing\n'}, reviewed)
+        self.assertFalse([f for f in r['findings'] if f['rule'] == 'stale-review'])
+
+    def test_a_malformed_review_line_is_refused(self):
+        for bad in ('own rule nothex reason\n', 'own rule\n', 'own github-token %s\n' % ('0' * 64)):
+            with self.assertRaises(ex.Refuse):
+                ex.load_reviewed(bad)
+
+
+class TestWaiting(Fixture):
+    def test_findings_are_annotated_with_who_clears_them_and_the_rest_is_actionable(self):
+        self.write('pub/c.txt', 'the AcmeApp launch\n')
+        self.write('pub/d.txt', 'AcmeApp again\n')
+        self.write('canon/ci/export/WAITING', '# owner | glob | reason\nrename | pub/c.txt | the runner rename\nheaders | nothing/* | matches nothing\n')
+        self.commit('w')
+        self.assertEqual(self.export('pub/c.txt\npub/d.txt\n', ['--report']), 0)
+        rep = json.loads((self.root / 'out.json').read_text())
+        scrub = {c['check']: c for c in rep['checks']}['scrub']
+        by = {f['path']: f.get('waiting') for f in scrub['findings']}
+        self.assertEqual(by, {'pub/c.txt': 'rename', 'pub/d.txt': None})
+        self.assertEqual(rep['waiting'], {'scrub:rename': 1})
+        self.assertEqual(rep['actionable_now'], {'scrub': 1})
+        self.assertEqual(rep['waiting_entries_matching_nothing'], [['headers', 'nothing/*', 'matches nothing']])
+        self.assertFalse(rep['passed'])                                   # waiting is information: it never turns a finding into a pass
+
+    def test_a_waiting_line_needs_a_known_owner(self):
+        for bad in ('someone | a/ | why\n', 'rename | | why\n', 'rename only two\n'):
+            with self.assertRaises(ex.Refuse):
+                ex.load_waiting(bad)
+        self.assertEqual(ex.load_waiting('founder | LICENSE | the licence is the founder\'s\n'), [('founder', 'LICENSE', "the licence is the founder's")])
+
+
+class TestKitByBlob(Fixture):
+    def test_every_kit_file_is_compared_by_content_with_every_tree_blob(self):
+        import tarfile
+        kit = self.root / 'kit.tar'
+        with tarfile.open(kit, 'w') as t:
+            for name, data in (('frostline/runtime/moved-copy.txt', b'hello\n'), ('infra/notes.txt', b'lab notes\n'), ('prebuilt/x/obj.o', b'built\n'),
+                               ('stack/core.json', b'{}'), ('KIT-MANIFEST.sha256', b'x')):
+                info = tarfile.TarInfo('./' + name)
+                info.size = len(data)
+                t.addfile(info, __import__('io').BytesIO(data))
+        rows = ex.ls_tree(['git', '-C', str(self.repo)], 'HEAD')
+        selected, _, _ = ex.select(rows, ['pub/a.txt'])
+        files = {'pub/a.txt': b'hello\n'}
+        r = ex.check_kit(str(kit), rows, selected, files)
+        self.assertEqual(r['extra']['counts'], {'equal to an exported tree file': 1, 'equal to a tree file that is NOT exported': 1,
+                                                'equal to no tree file': 1, 'generated by the kit builder': 2})
+        self.assertEqual([f['path'] for f in r['findings']], ['private/secret-notes.txt'])
+        self.assertEqual(r['extra']['not_in_tree_by_group'], {'prebuilt/x': 1})
+
+
+GOOD_WF = """name: PR check
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo hi   # a comment that says self-hosted and pull_request_target is not a finding
+"""
+
+
+class TestWorkflows(Fixture):
+    def check(self, text, path='.github/workflows/w.yml'):
+        return ex.check_workflows({path: text.encode(), 'README.md': b'x'})
+
+    def whats(self, text):
+        return [f['what'] for f in self.check(text)['findings']]
+
+    def test_a_plain_hosted_read_only_pull_request_workflow_passes(self):
+        r = self.check(GOOD_WF)
+        self.assertEqual((r['status'], r['findings']), ('PASS', []))
+        self.assertIn('workflow files=1', r['summary'])
+        self.assertEqual(ex.check_workflows({'README.md': b'x'})['status'], 'PASS')      # no workflow at all is fine
+
+    def test_self_hosted_in_every_spelling_is_refused(self):
+        for runs in ('runs-on: [self-hosted, linux, arm64]', 'runs-on: self-hosted', 'runs-on: my-arm-runner',
+                     'runs-on: ${{ matrix.os }}', 'runs-on:\n      group: big-runners', 'runs-on:\n      - ubuntu-24.04\n      - gpu',
+                     'runs-on: [ubuntu-24.04, custom-label]'):
+            wf = GOOD_WF.replace('runs-on: ubuntu-24.04', runs)
+            self.assertTrue([w for w in self.whats(wf) if 'runs-on' in w or 'self-hosted' in w], runs)
+        for ok in ('ubuntu-latest', 'ubuntu-24.04-arm', 'macos-14', 'windows-2022', '[ubuntu-24.04]'):
+            self.assertEqual(self.whats(GOOD_WF.replace('runs-on: ubuntu-24.04', 'runs-on: ' + ok)), [], ok)
+
+    def test_the_dangerous_triggers_are_refused(self):
+        for trig in ('pull_request_target', 'workflow_run'):
+            wf = GOOD_WF.replace('  pull_request:\n', '  %s:\n' % trig)
+            self.assertTrue([w for w in self.whats(wf) if trig in w], trig)
+
+    def test_permissions_must_be_declared_and_no_broader_than_read(self):
+        self.assertTrue([w for w in self.whats(GOOD_WF.replace('permissions:\n  contents: read\n', '')) if 'no workflow-level' in w])
+        for bad in ('permissions: write-all', 'permissions: read-all', 'permissions:\n  contents: write', 'permissions:\n  contents: read\n  id-token: write',
+                    'permissions:\n  contents: read\n  actions: read', 'permissions:\n  pull-requests: write'):
+            self.assertTrue([w for w in self.whats(GOOD_WF.replace('permissions:\n  contents: read', bad)) if 'permission' in w], bad)
+        for ok in ('permissions:\n  contents: read\n  pull-requests: read', 'permissions: {}', 'permissions:\n  contents: none'):
+            self.assertEqual(self.whats(GOOD_WF.replace('permissions:\n  contents: read', ok)), [], ok)
+        # a job-level grant is found too
+        job = GOOD_WF.replace('    runs-on: ubuntu-24.04\n', '    runs-on: ubuntu-24.04\n    permissions:\n      contents: write\n')
+        self.assertTrue([w for w in self.whats(job) if 'contents: write' in w])
+
+    def test_only_workflow_and_action_yaml_files_are_read(self):
+        r = ex.check_workflows({'docs/notes.yml': b'runs-on: self-hosted', '.github/workflows/readme.md': b'self-hosted'})
+        self.assertEqual(r['status'], 'PASS')
+        r = ex.check_workflows({'.github/actions/x/action.yaml': b'runs-on: self-hosted\npermissions:\n  contents: read\n'})
+        self.assertEqual(r['status'], 'FAIL')
+
+    def test_an_export_with_a_dangerous_workflow_fails_check_6_and_is_removed_in_strict_mode(self):
+        self.write('.github/workflows/bad.yml', GOOD_WF.replace('ubuntu-24.04', 'self-hosted'))
+        self.write('.github/workflows/good.yml', GOOD_WF)
+        self.commit('wf')
+        self.assertEqual(self.export('.github/workflows/bad.yml\n.github/workflows/good.yml\n', ['--report']), 0)
+        rep = {c['check']: c for c in json.loads((self.root / 'out.json').read_text())['checks']}
+        self.assertEqual(rep['workflows']['status'], 'FAIL')
+        self.assertEqual({f['path'] for f in rep['workflows']['findings']}, {'.github/workflows/bad.yml'})
+        self.assertFalse(json.loads((self.root / 'out.json').read_text())['passed'])
 
 
 class TestPrCheck(unittest.TestCase):

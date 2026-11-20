@@ -19,6 +19,9 @@ What it does
        3 secrets   our own rules, then gitleaks and trufflehog (offline, no verification) when installed
        4 formats   leading bytes: no Mach-O, ELF, archive, disk image, font, picture, binary plist, database that is not on
                    canon/ci/export/FORMATS-ALLOWED (path and sha256 per line)
+       6 workflows no exported workflow names a self-hosted runner (or any runner that is not a plain hosted label), uses
+                   pull_request_target or workflow_run, lacks workflow-level `permissions`, or grants more than read on
+                   contents and pull-requests (numbered 6: it was added after the first five)
        5 pr_check  `canon/ci/pr_check.py` inside DIR, suite by suite (the suites whose folder is exported), and the number of
                    tests per suite compared with a private run's log (--private-log); fewer in the export is a failure
   3. --report prints every failure and exits 0 (the mode to use today). Without it, one failed or not-run check exits 1 and
@@ -27,6 +30,16 @@ What it does
 The whitelist is `canon/ci/export/WHITELIST` read from REF (or --whitelist). One rule per line: a folder (ends in /), a
 pattern (has *), or one file. There is NO exclusion line: a path is exported only if a line names it, so a new folder is
 private until a reviewed PR adds it. A rule that matches no tracked file is an error (a stale line is a silent skip).
+
+Label. `--label NAME` is the only variable part of the manifest and of the export's one commit message. It is REQUIRED in strict
+mode (report mode uses the word `report`); it is refused when it looks like a commit id (7 to 40 hex characters), contains `/`
+(a branch name), has anything but letters, digits and . _ + -, or matches a scrub word. No default is taken from the ref.
+
+Findings. A secret finding is accepted only by the sha256 of its matched text, in canon/ci/export/FINDINGS-REVIEWED (`tool rule
+sha256 reason`): a changed value is refused again. E-mail addresses at reserved names (example.com/.org/.net, .invalid, .test,
+.example, .localhost) need no entry; others need one in EMAILS-REVIEWED. `canon/ci/export/WAITING` (owner | glob | reason,
+private, never exported) names who clears each remaining finding by path; the report separates what waits from what is
+actionable now. Strict mode ignores it: any finding fails.
 
 Exit 0 = report written (or every check passed), 1 = a check failed in strict mode, 2 = could not run (bad arguments,
 the output folder is not empty or is inside a git work tree, REF unreadable)."""
@@ -53,6 +66,9 @@ HERE = Path(__file__).resolve().parent
 FORMAT = 1
 MANIFEST = 'EXPORT-MANIFEST.json'
 WHITELIST_PATH = 'canon/ci/export/WHITELIST'
+FINDINGS_PATH = 'canon/ci/export/FINDINGS-REVIEWED'
+WAITING_PATH = 'canon/ci/export/WAITING'
+OWNERS = ('rename', 'recipe', 'headers', 'founder', 'release')
 SUITES_PATH = 'canon/ci/suites.json'   # the one GENERATED file of an export: the private file's `public` section only
 NEUTRAL = {'GIT_AUTHOR_NAME': 'export', 'GIT_AUTHOR_EMAIL': 'export@invalid', 'GIT_COMMITTER_NAME': 'export',
            'GIT_COMMITTER_EMAIL': 'export@invalid', 'GIT_AUTHOR_DATE': '2000-01-01T00:00:00Z',
@@ -99,6 +115,73 @@ def cat_file(git, ref, path):
 
 def blob_sha1(data):
     return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
+
+
+# ------------------------------------------------------------------------------------------------------------- label
+
+def check_label(label, words_file=None):
+    """Raises Refuse unless LABEL is safe to print in a public manifest and commit message."""
+    if re.fullmatch(r'[0-9a-fA-F]{7,40}', label):
+        raise Refuse('--label %r looks like a commit id: a public label never is one' % label)
+    if '/' in label:
+        raise Refuse('--label %r contains / (it looks like a branch name)' % label)
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,63}', label):
+        raise Refuse('--label %r: letters, digits and . _ + - only, 1 to 64 characters, starting with a letter or digit' % label)
+    if words_file and Path(words_file).is_file():
+        sc = load_scrub()
+        try:
+            _, (names, rx) = sc.load_words(words_file)
+        except sc.CannotRun:
+            return
+        if rx.search(label.encode()):
+            raise Refuse('--label %r matches a scrub word' % label)
+
+
+# ------------------------------------------------------------------------------------------ reviewed findings, waiting
+
+def load_reviewed(text):
+    """{(tool, rule, sha256): reason}. One finding per line: `tool rule sha256 reason`."""
+    out = {}
+    for n, line in enumerate(text.splitlines(), 1):
+        line = line.split('#', 1)[0].strip() if not line.lstrip().startswith('#') else ''
+        if not line:
+            continue
+        parts = line.split(None, 3)
+        if len(parts) < 4 or not re.fullmatch(r'[0-9a-f]{64}', parts[2]):
+            raise Refuse('FINDINGS-REVIEWED line %d: want `tool rule sha256(64 hex) reason`' % n)
+        out[(parts[0], parts[1], parts[2])] = parts[3]
+    return out
+
+
+def load_waiting(text):
+    """[(owner, glob, reason)] from `owner | glob | reason` lines."""
+    out = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        parts = [x.strip() for x in line.split('|', 2)]
+        if len(parts) != 3 or parts[0] not in OWNERS or not parts[1]:
+            raise Refuse('WAITING line %d: want `owner | glob | reason` with owner one of %s' % (n, ', '.join(OWNERS)))
+        out.append(tuple(parts))
+    return out
+
+
+def annotate_waiting(results, waiting):
+    """Marks each path-based finding of scrub, secrets and formats with the owner who clears it; -> (waiting by owner, actionable
+    count per check, entries that matched nothing)."""
+    used, by_owner, actionable = set(), collections.Counter(), collections.Counter()
+    for r in results:
+        if r['check'] not in ('scrub', 'secrets', 'formats'):
+            continue
+        for f in r['findings']:
+            hit = next((w for w in waiting if covers(w[1], f['path'])), None)
+            if hit:
+                f['waiting'] = hit[0]
+                used.add(hit)
+                by_owner[(r['check'], hit[0])] += 1
+            else:
+                actionable[r['check']] += 1
+    return by_owner, actionable, [w for w in waiting if w not in used]
 
 
 # ---------------------------------------------------------------------------------------------------------- generated
@@ -355,6 +438,16 @@ def load_emails(path):
     return exact, domains
 
 
+RESERVED_TLDS = {'invalid', 'test', 'example', 'localhost'}
+RESERVED_DOMAINS = ('example.com', 'example.org', 'example.net')
+
+
+def is_reserved(domain):
+    """RFC 2606 / 6761 names: nobody owns them, so an address there is never a person's."""
+    d = domain.lower().rstrip('.')
+    return d.rsplit('.', 1)[-1] in RESERVED_TLDS or any(d == r or d.endswith('.' + r) for r in RESERVED_DOMAINS)
+
+
 def own_scan(files, emails):
     rules = [(n, re.compile(rx)) for n, rx in OWN_RULES]
     exact, domains = emails
@@ -364,14 +457,16 @@ def own_scan(files, emails):
             continue
         for name, rx in rules:
             for m in rx.finditer(data):
-                out.append({'path': p, 'line': data.count(b'\n', 0, m.start()) + 1, 'rule': name})
+                out.append({'path': p, 'line': data.count(b'\n', 0, m.start()) + 1, 'rule': name,
+                            'sha256': hashlib.sha256(m.group(0)).hexdigest()})
         for m in EMAIL.finditer(data):
             addr = m.group(0).decode('ascii', 'replace').lower()
             if addr.rsplit('.', 1)[1] in FILE_TLDS:
                 continue
-            if addr in exact or addr.rsplit('@', 1)[1] in domains:
+            if addr in exact or addr.rsplit('@', 1)[1] in domains or is_reserved(addr.rsplit('@', 1)[1]):
                 continue
-            out.append({'path': p, 'line': data.count(b'\n', 0, m.start()) + 1, 'rule': 'email-not-reviewed'})
+            out.append({'path': p, 'line': data.count(b'\n', 0, m.start()) + 1, 'rule': 'email-not-reviewed',
+                        'sha256': hashlib.sha256(m.group(0)).hexdigest()})
     return out
 
 
@@ -405,13 +500,16 @@ def find_scanner(name, scanners_dir):
 
 def run_gitleaks(binary, out, scratch):
     rep = Path(scratch) / 'gitleaks.json'
-    argv = [str(binary), 'dir', str(out), '--no-banner', '--redact', '--exit-code', '0', '--report-format', 'json',
+    # not --redact: the matched text is needed once, to take its sha256 (FINDINGS-REVIEWED); the report file lives in the scan's
+    # scratch folder, which is removed when the scan ends, and no value is kept or printed
+    argv = [str(binary), 'dir', str(out), '--no-banner', '--exit-code', '0', '--report-format', 'json',
             '--report-path', str(rep), '--log-level', 'error']
     r = run(argv, env=dict(os.environ, HOME=scratch))
     if r.returncode or not rep.exists():
         return None, 'gitleaks exit %s: %s' % (r.returncode, r.stderr.decode(errors='replace')[:200])
     rows = json.loads(rep.read_text() or '[]') or []
-    return [{'path': os.path.relpath(x['File'], out), 'line': x.get('StartLine'), 'rule': x.get('RuleID')} for x in rows], None
+    return [{'path': os.path.relpath(x['File'], out), 'line': x.get('StartLine'), 'rule': x.get('RuleID'),
+             'sha256': hashlib.sha256((x.get('Secret') or x.get('Match') or '').encode()).hexdigest()} for x in rows], None
 
 
 def run_trufflehog(binary, out, scratch):
@@ -430,12 +528,14 @@ def run_trufflehog(binary, out, scratch):
             continue
         fs = ((d.get('SourceMetadata') or {}).get('Data') or {}).get('Filesystem') or {}
         if 'DetectorName' in d:
-            found.append({'path': os.path.relpath(fs.get('file', ''), out) if fs.get('file') else '?', 'line': fs.get('line'), 'rule': d.get('DetectorName')})
+            found.append({'path': os.path.relpath(fs.get('file', ''), out) if fs.get('file') else '?', 'line': fs.get('line'), 'rule': d.get('DetectorName'),
+                          'sha256': hashlib.sha256((d.get('Raw') or '').encode()).hexdigest()})
     return found, None
 
 
-def check_secrets(out, files, emails_file, scanners_dir):
+def check_secrets(out, files, emails_file, scanners_dir, reviewed=None):
     findings, tools, notrun = [], {}, []
+    reviewed = reviewed or {}
     own = own_scan(files, load_emails(emails_file))
     tools['own'] = {'ran': True, 'findings': len(own), 'rules': len(OWN_RULES) + 1}
     for f in own:
@@ -455,13 +555,26 @@ def check_secrets(out, files, emails_file, scanners_dir):
             tools[name] = {'ran': True, 'findings': len(got), 'version': scanner_pins()[name]['version']}
             for f in got:
                 findings.append(dict(f, tool=name))
+    # a finding is accepted only by the hash of its matched text; an entry that matches no current finding of a tool that ran is stale
+    kept, accepted, hit = [], 0, set()
+    for f in findings:
+        key = (f['tool'], f['rule'], f.get('sha256'))
+        if key in reviewed:
+            accepted += 1
+            hit.add(key)
+        else:
+            kept.append(f)
+    for key, why in sorted(reviewed.items()):
+        if key not in hit and tools.get(key[0], {}).get('ran'):
+            kept.append({'path': FINDINGS_PATH, 'tool': 'review', 'rule': 'stale-review', 'what': 'no current %s finding has this value hash (%s %s...): remove the line' % (key[0], key[1], key[2][:8])})
+    findings = kept
     by_rule = collections.Counter('%s:%s' % (f['tool'], f['rule']) for f in findings)
     status = 'FAIL' if findings else ('NOT RUN' if notrun else 'PASS')
     parts = ['%s=%s' % (n, ('%d' % t['findings']) if t['ran'] else 'not run') for n, t in tools.items()]
-    summary = 'findings=%d | %s' % (len(findings), ' '.join(parts))
+    summary = 'findings=%d reviewed=%d | %s' % (len(findings), accepted, ' '.join(parts))
     if status == 'FAIL' and notrun:
         summary += ' (and %s not run)' % ', '.join(notrun)
-    return result('secrets', status, summary, findings, {'tools': tools, 'by_rule': dict(by_rule.most_common())})
+    return result('secrets', status, summary, findings, {'tools': tools, 'by_rule': dict(by_rule.most_common()), 'reviewed': accepted})
 
 
 # 4 formats ----------------------------------------------------------------------------------------------------------
@@ -526,6 +639,73 @@ def check_formats(files, allowed):
                   'files=%d non_text=%d refused=%d%s' % (len(files), sum(seen.values()), len(findings),
                                                           (' (' + ', '.join('%s %d' % kv for kv in seen.most_common()) + ')') if seen else ''),
                   findings, {'by_format': dict(seen)})
+
+
+# 6 workflows --------------------------------------------------------------------------------------------------------
+
+HOSTED_LABEL = re.compile(r'^(ubuntu-(latest|\d\d\.\d\d)(-arm)?|windows-(latest|\d{4})|macos-(latest|\d+)(-(large|xlarge|intel))?)$')
+ALLOWED_PERMISSIONS = {'contents', 'pull-requests'}      # and only as `read` (or `none`)
+
+
+def _yaml_text(data):
+    """The workflow text without comments (a quoted # is rare in workflows and a miss here only makes the check stricter)."""
+    out = []
+    for line in data.decode('utf-8', 'replace').split('\n'):
+        out.append(re.sub(r'(^|\s)#.*$', '', line).rstrip())
+    return out
+
+
+def check_workflows(files):
+    """Check 6: no exported workflow can reach a self-hosted runner or hand a fork more than read access. Conservative: what it cannot
+    prove safe it refuses. Refused: a runner that is not a plain GitHub-hosted label (self-hosted, a custom label, a runner group, an
+    expression), the triggers pull_request_target and workflow_run, no workflow-level `permissions`, and any permission beyond `read`
+    on contents and pull-requests (write, write-all, read-all, another scope)."""
+    findings, n = [], 0
+    for path, data in sorted(files.items()):
+        if data is None or not re.match(r'^\.github/(workflows|actions)/.*\.ya?ml$', path):
+            continue
+        n += 1
+        lines = _yaml_text(data)
+        has_top_permissions = False
+        for i, line in enumerate(lines, 1):
+            def bad(what):
+                findings.append({'path': path, 'line': i, 'what': what})
+            if re.search(r'self-hosted', line, re.I):
+                bad('names a self-hosted runner')
+            if re.search(r'\bpull_request_target\b', line):
+                bad('uses the pull_request_target trigger (it runs fork-supplied code with the base repository\'s token)')
+            if re.search(r'\bworkflow_run\b', line):
+                bad('uses the workflow_run trigger (it runs with the base repository\'s token after a fork\'s run)')
+            m = re.match(r'^(\s*)runs-on:\s*(.*)$', line)
+            if m:
+                indent, value = len(m.group(1)), m.group(2).strip()
+                tokens = []
+                if value:
+                    tokens = [t.strip().strip('\'"') for t in re.split(r'[\[\],]', value) if t.strip()]
+                else:                                        # a block: list items, or `group:` / `labels:` keys
+                    for later in lines[i:]:
+                        if later.strip() and len(later) - len(later.lstrip()) <= indent:
+                            break
+                        tokens += [t.strip().strip('\'"') for t in re.split(r'[\[\],]', re.sub(r'^\s*-\s*', '', later)) if t.strip()]
+                for t in tokens:
+                    if not HOSTED_LABEL.match(t):
+                        bad('runs-on %r is not a plain GitHub-hosted label' % t[:40])
+            m = re.match(r'^(\s*)permissions:\s*(.*)$', line)
+            if m:
+                indent, value = len(m.group(1)), m.group(2).strip()
+                if indent == 0:
+                    has_top_permissions = True
+                if value and value not in ('{}',):
+                    bad('permissions %r: only a block of `contents`/`pull-requests` set to read (or {}) is allowed' % value[:20])
+                for later in ([] if value else lines[i:]):
+                    if later.strip() and len(later) - len(later.lstrip()) <= indent:
+                        break
+                    kv = re.match(r'^\s*([\w-]+):\s*([\w-]+)\s*$', later)
+                    if kv and not (kv.group(1) in ALLOWED_PERMISSIONS and kv.group(2) in ('read', 'none')):
+                        bad('permission %s: %s is broader than read access to contents and pull-requests' % (kv.group(1), kv.group(2)))
+        if not has_top_permissions:
+            findings.append({'path': path, 'line': 1, 'what': 'no workflow-level `permissions:` (the token default may be broad)'})
+    return result('workflows', 'FAIL' if findings else 'PASS', 'workflow files=%d findings=%d' % (n, len(findings)), findings)
 
 
 # 5 pr_check inside the export ---------------------------------------------------------------------------------------
@@ -710,43 +890,43 @@ def _check_pr_check(out, private_counts, isolate, log_dir, only, suites, lint_ro
 
 # extra: the kit ------------------------------------------------------------------------------------------------------
 
-KIT_MAP = (('frostline/runtime/', 'runtime/'), ('stack/', 'canon/stack/'), ('docs/', 'canon/docs/'),
-           ('LICENSE', 'LICENSE'), ('THIRD-PARTY-NOTICES', 'THIRD-PARTY-NOTICES'))
 KIT_GENERATED = {'stack/KIT-FILES.json', 'stack/core.json', 'stack/SOURCE-OFFER.json', 'KIT-MANIFEST.sha256'}
 
 
+def kit_group(name):
+    """The first two path parts of a kit file: what `not in the tree` is counted by (canon/stack/kit/KIT-ORIGINS.json will name the origin of each)."""
+    parts = name.split('/')
+    return '/'.join(parts[:2]) if len(parts) > 2 else parts[0]
+
+
 def check_kit(kit, rows, selected, files):
-    """Informational: which kit files have a source in the tree, and are they exported with the same bytes?"""
-    tree = {p: sha for _, _, sha, p in rows}
-    exported = {p: blob_sha1(d) for p, d in files.items() if d is not None}
-    cnt = collections.Counter()
-    findings = []
+    """Informational. Every kit file by content (blob id) against EVERY blob of the tree, not by a path map: byte-equal to a tree file
+    that is exported, byte-equal to one that is not (a finding), or equal to no tree file (counted by kit group)."""
+    byblob = collections.defaultdict(list)
+    for _, kind, sha, p in rows:
+        if kind == 'blob':
+            byblob[sha].append(p)
+    exported = {p for _, _, _, p in selected} | set(files)
+    cnt, not_in_tree, findings = collections.Counter(), collections.Counter(), []
     with tarfile.open(kit) as t:
         for m in t:
             if not m.isfile():
                 continue
             name = m.name[2:] if m.name.startswith('./') else m.name
             if name in KIT_GENERATED:
-                cnt['generated'] += 1
+                cnt['generated by the kit builder'] += 1
                 continue
-            src = next((dst + name[len(pre):] for pre, dst in KIT_MAP if name.startswith(pre) and (dst + name[len(pre):]) in tree), None)
-            if src is None:
-                cnt['no source in the tree (built or taken from a lab)'] += 1
-                continue
-            data = t.extractfile(m).read()
-            if blob_sha1(data) != tree[src]:
-                cnt['kit bytes differ from the tree'] += 1
-                continue
-            if src not in exported:
-                cnt['source in the tree, same bytes, NOT exported'] += 1
-                findings.append({'path': src, 'what': 'kit file (%s) has this source, same bytes, but it is not exported' % name})
-            elif exported[src] != tree[src]:
-                cnt['exported with other bytes'] += 1
-                findings.append({'path': src, 'what': 'exported bytes differ from the tree'})
+            paths = byblob.get(blob_sha1(t.extractfile(m).read()))
+            if not paths:
+                cnt['equal to no tree file'] += 1
+                not_in_tree[kit_group(name)] += 1
+            elif any(p in exported for p in paths):
+                cnt['equal to an exported tree file'] += 1
             else:
-                cnt['exported, same bytes'] += 1
+                cnt['equal to a tree file that is NOT exported'] += 1
+                findings.append({'path': paths[0], 'what': 'kit file %s has the same bytes as this tree file, which is not exported' % name})
     return result('kit', 'FAIL' if findings else 'PASS', ', '.join('%s=%d' % kv for kv in cnt.most_common()), findings,
-                  {'counts': dict(cnt)})
+                  {'counts': dict(cnt), 'not_in_tree_by_group': dict(not_in_tree.most_common(40))})
 
 
 # repo ---------------------------------------------------------------------------------------------------------------
@@ -770,6 +950,9 @@ def check_repo(out, selected, env, generated=None):
         findings.append({'path': '.git/objects/info/alternates', 'what': 'borrows objects from another repository'})
     if run(g + ['for-each-ref'], env=env).stdout.decode().count('\n') != 1:
         findings.append({'path': '.git', 'what': 'more than one ref'})
+    lost = [l for l in run(g + ['fsck', '--unreachable', '--no-reflogs', '--no-progress'], env=env).stdout.decode().splitlines() if l.startswith('unreachable')]
+    if lost:
+        findings.append({'path': '.git', 'what': '%d unreachable objects (an earlier commit or manifest was left behind)' % len(lost)})
     objs = run(g + ['cat-file', '--batch-all-objects', '--batch-check'], env=env).stdout.decode().splitlines()
     blobs = {l.split()[0] for l in objs if l.split()[1] == 'blob'}
     allowed = {sha for _, _, sha, _ in selected} | {blob_sha1(d) for d in (generated or {}).values()}
@@ -785,12 +968,12 @@ def check_repo(out, selected, env, generated=None):
 
 # ---------------------------------------------------------------------------------------------------------- manifest
 
-def write_manifest(out, label, files, whitelist_text, generated=()):
+def write_manifest(out, label, files, whitelist_text, generated=(), checks=None):
     paths = {p: hashlib.sha256(d).hexdigest() for p, d in sorted(files.items()) if d is not None}
     tree_hash = hashlib.sha256(''.join('%s %s\n' % (h, p) for p, h in paths.items()).encode()).hexdigest()
     m = {'format': FORMAT, 'source': label, 'files': len(paths), 'tree_sha256': tree_hash,
          'whitelist_sha256': hashlib.sha256(whitelist_text.encode()).hexdigest(), 'generated': sorted([MANIFEST, *generated]),
-         'checks': 'not recorded (report mode)', 'paths': paths}
+         'checks': checks if checks is not None else 'not yet run', 'paths': paths}
     (out / MANIFEST).write_text(json.dumps(m, indent=1, sort_keys=True) + '\n')
     return m
 
@@ -821,9 +1004,10 @@ def print_report(results, label):
     say('EXPORT-REPORT %s' % label)
     for r in results:
         say('CHECK %-9s %-7s %s' % (r['check'], r['status'], r['summary']))
-        for f in r['findings'][:SHOW]:
+        for f in sorted(r['findings'], key=lambda f: bool(f.get('waiting')))[:SHOW]:   # what nobody is named for comes first
             extra = ' %s' % f['kinds'] if 'kinds' in f else ''
-            say('    %s%s: %s%s' % (f['path'], (':%s' % f['line']) if f.get('line') else '', f.get('what') or f.get('rule'), extra))
+            wait = ' [waits: %s]' % f['waiting'] if f.get('waiting') else ''
+            say('    %s%s: %s%s%s' % (f['path'], (':%s' % f['line']) if f.get('line') else '', f.get('what') or f.get('rule'), extra, wait))
         if len(r['findings']) > SHOW:
             say('    ... %d more in the report file' % (len(r['findings']) - SHOW))
 
@@ -841,11 +1025,12 @@ def main(argv=None):
     ap.add_argument('--private-log', action='append', default=[], help='a private pr_check run to compare test counts with (repeatable)')
     ap.add_argument('--kit', help='also compare with this sealed kit tar (informational)')
     ap.add_argument('--isolate', choices=('auto', 'bwrap', 'none'), default='auto')
-    ap.add_argument('--label', help='the name recorded as the source in the manifest (default: REF as given)')
+    ap.add_argument('--label', help='the name recorded as the source in the manifest and in the one commit message: REQUIRED in strict mode '
+                    '(report mode: `report`); refused when it looks like a commit id, has a /, or matches a scrub word')
     ap.add_argument('--report-file', help='JSON report path (default: OUT.report.json, beside OUT)')
     ap.add_argument('--skip-pr-check', action='store_true')
     ap.add_argument('--suite', action='append', help='run only this pr_check suite in the export (repeatable; for iterating)')
-    ap.add_argument('--install-scanners', metavar='DIR')
+    ap.add_argument('--install-scanners', metavar='DIR', help='download the pinned gitleaks and trufflehog into DIR (no sudo); this is the ONLY thing in this tool that uses the network')
     a = ap.parse_args(argv)
     try:
         if a.install_scanners:
@@ -853,6 +1038,10 @@ def main(argv=None):
             return 0
         if not a.ref or not a.out:
             raise Refuse('--ref and --out are required')
+        if a.label is None and not a.report:
+            raise Refuse('--label is required in strict mode (there is no default taken from the ref)')
+        label = a.label if a.label is not None else 'report'
+        check_label(label, a.words)
         git = gitcmd(a.git_dir)
         out = check_out(a.out)
         rows = ls_tree(git, a.ref)
@@ -870,6 +1059,8 @@ def main(argv=None):
         selected = [r for r in selected if r[3] not in generated]
         allowed = load_allowed((cat_file(git, a.ref, 'canon/ci/export/FORMATS-ALLOWED') or b'').decode())
         emails_text = Path(a.emails).read_text() if a.emails else (cat_file(git, a.ref, 'canon/ci/export/EMAILS-REVIEWED') or b'').decode()
+        reviewed = load_reviewed((cat_file(git, a.ref, FINDINGS_PATH) or b'').decode())
+        waiting = load_waiting((cat_file(git, a.ref, WAITING_PATH) or b'').decode())
         private = None
         for lf in a.private_log:
             private = dict(private or {}, **parse_counts(Path(lf).read_text()))
@@ -880,7 +1071,6 @@ def main(argv=None):
         print('EXPORT CANNOT RUN: %s' % e, file=sys.stderr)
         return 2
 
-    label = a.label or a.ref
     results = []
     created = not out.exists()
     try:
@@ -892,13 +1082,14 @@ def main(argv=None):
         with tempfile.NamedTemporaryFile('w', suffix='.emails', delete=False) as tf:
             tf.write(emails_text)
         try:
-            results.append(check_secrets(out, files, tf.name, a.scanners))
+            results.append(check_secrets(out, files, tf.name, a.scanners, reviewed))
         finally:
             os.unlink(tf.name)
         results.append(check_formats(files, allowed))
+        results.append(check_workflows(files))
+        # A draft repository first: the inner pr_check should meet a git work tree, and a test that dirties the export is caught by it.
         write_manifest(out, label, files, wl_text, generated)
         env = git_init(out, 'export of %s' % label)
-        results.append(check_repo(out, selected, env, generated))
         if a.skip_pr_check:
             results.append(result('pr_check', 'NOT RUN', '--skip-pr-check'))
         else:
@@ -912,18 +1103,37 @@ def main(argv=None):
                 run(['git', '-C', str(out), 'checkout', '-q', '--', '.'], env=env)
         if a.kit:
             results.append(check_kit(a.kit, rows, selected, files))
+        # The real one: the final manifest (with the five results) is written FIRST, then the draft repository is thrown away and ONE
+        # commit is made, and the repository check runs LAST. No amended commit, no unreachable manifest blob left behind.
+        five_names = ('paths', 'scrub', 'secrets', 'formats', 'workflows', 'pr_check')
+        checks = {r['check']: r['status'] for r in results if r['check'] in five_names}
+        write_manifest(out, label, files, wl_text, generated, checks)
+        shutil.rmtree(out / '.git')
+        env = git_init(out, 'export of %s' % label)
+        results.append(check_repo(out, selected, env, generated))
     except Refuse as e:
         if created and out.exists():
             shutil.rmtree(out)
         print('EXPORT CANNOT RUN: %s' % e, file=sys.stderr)
         return 2
 
-    five = [r for r in results if r['check'] in ('paths', 'scrub', 'secrets', 'formats', 'pr_check', 'repo')]
+    five = [r for r in results if r['check'] in ('paths', 'scrub', 'secrets', 'formats', 'workflows', 'pr_check', 'repo')]
     ok = all(r['status'] == 'PASS' for r in five)
+    by_owner, actionable, unused_waiting = annotate_waiting(results, waiting)
     report = {'format': FORMAT, 'source': label, 'mode': 'report' if a.report else 'strict', 'files': len(files),
-              'whitelist_rules': len(rules), 'passed': ok, 'checks': results}
+              'whitelist_rules': len(rules), 'passed': ok, 'checks': results,
+              'waiting': {'%s:%s' % k: v for k, v in sorted(by_owner.items())}, 'actionable_now': dict(actionable),
+              'waiting_entries_matching_nothing': [list(w) for w in unused_waiting]}
     report_file.write_text(json.dumps(report, indent=1, sort_keys=True) + '\n')
     print_report(results, label)
+    if waiting:
+        owners = collections.Counter()
+        for (chk, owner), n in by_owner.items():
+            owners[owner] += n
+        say('WAITING on: %s' % (', '.join('%s %d' % kv for kv in sorted(owners.items())) or 'nobody'))
+        say('FAILING NOW (findings nobody is named for): %s' % (', '.join('%s %d' % kv for kv in sorted(actionable.items())) or 'none'))
+        if unused_waiting:
+            say('WAITING entries that match no finding (prune): %d' % len(unused_waiting))
     say('EXPORT %s: %d files in %s; report %s; whitelist rules %d' % ('PASS' if ok else 'NOT CLEAN', len(files), out, report_file, len(rules)))
     if a.report:
         return 0
@@ -931,10 +1141,6 @@ def main(argv=None):
         shutil.rmtree(out)
         say('strict mode: a check failed or did not run; the folder was removed')
         return 1
-    final = dict(json.loads((out / MANIFEST).read_text()), checks={r['check']: r['status'] for r in results})
-    (out / MANIFEST).write_text(json.dumps(final, indent=1, sort_keys=True) + '\n')
-    run(['git', '-C', str(out), 'add', '-A', '-f'], env=env)
-    run(['git', '-C', str(out), '-c', 'commit.gpgsign=false', 'commit', '-q', '--amend', '--no-verify', '-m', 'export of %s' % label], env=env)
     return 0
 
 
