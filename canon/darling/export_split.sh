@@ -18,4 +18,9 @@ for c in $(git -C $T rev-list --reverse base..HEAD); do
     git -C $T format-patch -q --zero-commit --no-signature -1 $c --start-number $n --relative=src/startup/mldr -o $OUT/mldr
   fi
 done
+# Open-source prep: every patch carries one project identity, no private commit id and no co-author trailer, and its diff
+# part is proven unchanged (normalize_headers.py). Without this a regeneration brings the lane names and commit ids back.
+for d in raw xnu darlingserver libkqueue libpthread mldr; do
+  if ls $OUT/$d/*.patch >/dev/null 2>&1; then python3 "$(dirname "$0")/normalize_headers.py" --write --quiet $OUT/$d; fi
+done
 ls $OUT/raw $OUT/xnu $OUT/darlingserver $OUT/libkqueue $OUT/libpthread $OUT/mldr

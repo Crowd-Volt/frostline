@@ -49,6 +49,7 @@ canon/darling/base.json
 canon/darling/build_canon3.py
 canon/darling/darling_series.py
 canon/darling/export_split.sh
+canon/darling/normalize_headers.py
 canon/darling/series/
 canon/darling/tests/
 canon/darling/tpidrro-pins/
