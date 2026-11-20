@@ -1,7 +1,7 @@
 """lab 4: frostline serve, after the security review. Every test runs a real serve on
 a loopback socket with a fake `frostline`/`flb` on PATH that logs the argv it got (and, for `frostline mcp`, every MCP message).
 The review's exploit inputs are the test inputs; each test fails on the serve before the fix (head 9d9aa591).
-Run: python3 -m unittest canon/stack/tools/tests/test_frostline_serve.py"""
+Run: python3 -m unittest discover -s canon/stack/tools/tests -p test_frostline_serve.py"""
 from _scratch import scratch_dir
 import gzip
 import hashlib
@@ -23,6 +23,7 @@ from pathlib import Path
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-serve-test-'))
 spec = importlib.util.spec_from_file_location('frostline_serve', TOOLS / 'frostline_serve.py')
@@ -293,6 +294,7 @@ class H1Devices(unittest.TestCase):
     def test_the_table_covers_the_listed_verbs(self):
         self.assertEqual(set(S.VERBS), set(DRIVE_VERBS + INSTALL_VERBS))
 
+    @mock.patch.object(S, 'MIN_FREE', 0)
     def test_every_scoped_verb_forces_the_pinned_device(self):
         with Box() as b:
             tok = {'drive': b.token('dr', ['drive'], ['d1']), 'install': b.token('in', ['install'], ['d1'])}
@@ -320,6 +322,7 @@ class H1Devices(unittest.TestCase):
 
 
 class H2Areas(unittest.TestCase):
+    @mock.patch.object(S, 'MIN_FREE', 0)
     def test_tokens_cannot_read_each_other(self):
         with Box() as b:
             a, c = b.token('a', ['install']), b.token('c', ['drive'], ['d1'])
@@ -364,6 +367,7 @@ class H4Framing(unittest.TestCase):
 
 
 class H5Sizes(unittest.TestCase):
+    @mock.patch.object(S, 'MIN_FREE', 0)
     def test_negative_length_and_compressed_sync(self):
         with Box() as b, mock.patch.object(S, 'AREA_QUOTA', 1 << 20, create=True), \
                 mock.patch.object(S, 'SPOOL_QUOTA', 1 << 20, create=True):
@@ -384,6 +388,7 @@ class H5Sizes(unittest.TestCase):
             self.assertEqual(st, 400)
             self.assertFalse((S.SPOOL / 'ad' / 'src' / 't' / 'big').exists())
 
+    @mock.patch.object(S, 'MIN_FREE', 0)
     def test_sparse_member_refused(self):
         with Box() as b:
             a = b.token('ad', ['admin'])
@@ -600,6 +605,7 @@ class EndToEndClient(unittest.TestCase):
             for s in (a, b):
                 s.shutdown(); s.server_close()
 
+    @mock.patch.object(S, 'MIN_FREE', 0)
     def test_client_sync_over_http(self):
         rc_src = Path(__file__).resolve().parents[3] / 'remote' / 'frostline'
         loader = importlib.machinery.SourceFileLoader('frostline_remote_e2e', str(rc_src))
@@ -663,6 +669,7 @@ class R2N2Names(unittest.TestCase):
 
 
 class R2N3Quota(unittest.TestCase):
+    @mock.patch.object(S, 'MIN_FREE', 0)
     def test_parallel_uploads_and_output_caps(self):
         with Box() as b, mock.patch.object(S, 'AREA_QUOTA', 1 << 20):
             i = b.token('in', ['install'])
@@ -681,6 +688,7 @@ class R2N3Quota(unittest.TestCase):
             self.assertEqual(b.cli(d, ['record', 'take', '--seconds', '5'])[0], 200)
             self.assertIn('--max-mb=512', b.argvs()[-1])
 
+    @mock.patch.object(S, 'MIN_FREE', 0)
     def test_multitouch_writes_nothing_in_the_daemon(self):
         with Box() as b, tempfile.TemporaryDirectory() as tmp, mock.patch.object(S.tempfile if hasattr(S, 'tempfile') else tempfile, 'tempdir', tmp):
             d = b.token('dr', ['drive'])
@@ -837,6 +845,7 @@ class R2N10Text(unittest.TestCase):
 
 
 class R2M1Exact(unittest.TestCase):
+    @mock.patch.object(S, 'MIN_FREE', 0)
     def test_composite_values_are_rebuilt_inside_the_area(self):
         with Box() as b:
             d = b.token('dr', ['drive'])
