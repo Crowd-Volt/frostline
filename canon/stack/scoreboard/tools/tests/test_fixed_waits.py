@@ -8,7 +8,13 @@ from pathlib import Path
 
 SB = Path(__file__).resolve().parents[2]
 FLOWS = SB / 'flows'
-BASE = json.loads((SB / 'fixed-waits.json').read_text())['flows']
+PUBLIC = json.loads((SB / 'fixed-waits.json').read_text())['flows']
+# Rows of flows that are not in the public tree live in fixed-waits.private.json, which is never exported. Where it exists
+# (the private tree) both files count; where it does not (a public tree) the public file is the whole list.
+PRIVATE_FILE = SB / 'fixed-waits.private.json'
+PRIVATE = json.loads(PRIVATE_FILE.read_text())['flows'] if PRIVATE_FILE.is_file() else {}
+BASE = {**PUBLIC, **PRIVATE}
+REPO = SB.parents[2]
 META = {'wait', 'note', 'optional', 'why'}
 
 
@@ -35,6 +41,17 @@ class FixedWaits(unittest.TestCase):
 
     def test_the_list_only_names_flows_that_exist(self):
         self.assertEqual([n for n in BASE if not (FLOWS / n).is_file()], [])
+        self.assertEqual(sorted(set(PUBLIC) & set(PRIVATE)), [], 'a flow may be named in fixed-waits.json or in fixed-waits.private.json, not both')
+        # every row of the PUBLIC file names a flow the export ships: a private flow's row in the public file would put its name in the export
+        wl = REPO / 'canon/ci/export/WHITELIST'
+        if wl.is_file():
+            import importlib.util
+            spec = importlib.util.spec_from_file_location('export_tool', REPO / 'canon/ci/export.py')
+            ex = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(ex)
+            rules = ex.parse_whitelist(wl.read_text())
+            unshipped = [n for n in PUBLIC if not any(ex.covers(r, 'canon/stack/scoreboard/flows/' + n) for r in rules)]
+            self.assertEqual(unshipped, [], 'fixed-waits.json names flows that are not on the export whitelist: move their rows to fixed-waits.private.json')
 
     def test_counting(self):
         self.assertEqual(bare_waits([{'wait': 2}, {'wait': 2, 'note': 'x'}, {'tap_label': 'A', 'wait': 5}, {'wait_stable': 600}]), 2)
