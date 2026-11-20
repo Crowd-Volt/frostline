@@ -22,6 +22,16 @@ Three things it does so that a busy box does not decide the result (2026-11-19):
 - Reruns are named. A test that fails is run once more, alone, after its suite. If it passes then, the run can still
   pass, and the test's name is printed at the end as RERUN-PASSED: a test that needs a second try is a bug to report.
 
+A memory budget (2026-11-21). On a box with a systemd user manager the tests run in a transient user scope
+(`frostline-pr-check-PID.scope`) with MemoryMax (RAM and tmpfs pages together, no swap) and the whole scope killed at once
+on an out-of-memory (OOMPolicy=kill); the run folder (the scratch; on dev-box TMPDIR=/dev/shm, which is RAM) has its own
+cap, watched every 2 s. The process you started stays outside the scope: it prints the limits first, stops the scope when
+the scratch passes its cap, removes the run folder however the check ended, and says which budget was exceeded:
+`PR-CHECK FAIL budget: ...`. Nothing outside the scope is touched. On 2026-11-20 checks and worktrees under /dev/shm took
+dev-box to 26 GB of 40 and the out-of-memory killer took other tenants' processes. Without a reachable user manager a
+check whose scratch is RAM does not start (exit 2); on disk it runs without a budget and says so.
+FROSTLINE_PR_CHECK_BUDGET=off runs without a budget (a box of your own, or the measurement); never on a shared box.
+
 `--wait` is the form for a lane that has nothing else to do while it runs (and for `run_in_background`): it queues, runs, keeps the
 whole output in a log file and prints at most 15 lines: PASS or FAIL with the time, the failing tests, the RERUN-PASSED names and the log
 path. Same exit status. Nothing needs polling: start it once, read it once (lane trace audit 1120, pattern 7).
@@ -49,6 +59,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -446,6 +457,176 @@ def sweep_stale(parent):
 
 WAIT_LINES = 15
 
+# ---- the memory budget (see the docstring) ------------------------------------------------------------------------------
+# MEASURED 2026-11-21 on dev-box, two full checks of main cfa52d50 under umask 002 with TMPDIR=/dev/shm, in an unlimited
+# scope sampled every second (canon/valtools/release-driver/budget/measure_check.py): memory.peak 849 and 808 MB (of it page
+# cache 123 MB; anon + shmem 741 and 688 MB), scratch 123 MB both times. MEM_MAX is 2.4 x the higher peak; with three slots
+# Frostline's checks hold at most 6 GB of the box's 40. SCRATCH_MAX is 8 x the scratch (and counts inside MEM_MAX too).
+MEM_MAX = '2G'
+SCRATCH_MAX = '1G'
+BUDGET_WATCH_S = 2
+
+
+def size_arg(text):
+    m = re.fullmatch(r'\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?)i?B?\s*', str(text), re.I)
+    if not m:
+        raise ValueError('not a size: %r' % text)
+    return int(float(m.group(1)) * 1024 ** ' KMGT'.index((m.group(2) or ' ').upper()))
+
+
+def human(n):
+    return '%.1f GB' % (n / 2**30) if n >= 2**30 else '%d MB' % round(n / 2**20)
+
+
+def fs_type(path):
+    """the file system type of the mount PATH is on ('tmpfs' = RAM)"""
+    best, kind = '', '?'
+    real = os.path.realpath(path)
+    try:
+        for line in open('/proc/self/mounts'):
+            parts = line.split()
+            mnt = parts[1].replace('\\040', ' ')
+            if (real == mnt or real.startswith(mnt.rstrip('/') + '/')) and len(mnt) >= len(best):
+                best, kind = mnt, parts[2]
+    except OSError:
+        pass
+    return kind
+
+
+def tree_bytes(path):
+    total = 0
+    for root, dirs, files in os.walk(path):
+        for f in files + dirs:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_blocks * 512
+            except OSError:
+                pass
+    return total
+
+
+def user_manager_env():
+    """-> (env for systemd-run --user, None) or (None, why not). A lane's shell may lack the bus variables: set them when the
+    user's runtime folder has the bus."""
+    env = dict(os.environ)
+    run = '/run/user/%d' % os.getuid()
+    env.setdefault('XDG_RUNTIME_DIR', run)
+    if 'DBUS_SESSION_BUS_ADDRESS' not in env and os.path.exists(run + '/bus'):
+        env['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=%s/bus' % run
+    tool = os.environ.get('FROSTLINE_PR_CHECK_SYSTEMD_RUN', 'systemd-run')   # the variable is for this file's tests
+    if not shutil.which(tool):
+        return None, '%s is not installed' % tool
+    try:
+        r = subprocess.run(['systemctl', '--user', 'is-system-running'], env=env, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, 'systemctl --user: %s' % e
+    if r.stdout.strip() not in ('running', 'degraded'):
+        return None, 'the systemd user manager is not reachable (%s)' % (r.stdout.strip() or r.stderr.strip())[:120]
+    return env, None
+
+
+def read_int(path):
+    try:
+        return int(Path(path).read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def budgeted(argv):
+    """Run this script again with ARGV inside a memory-capped scope; watch it; clean up; say what happened. -> exit status,
+    or None when there is no budget to run under and the check may run without one (it then runs in the caller)"""
+    mem = size_arg(os.environ.get('FROSTLINE_PR_CHECK_MEM_MAX') or MEM_MAX)
+    cap = size_arg(os.environ.get('FROSTLINE_PR_CHECK_SCRATCH_MAX') or SCRATCH_MAX)
+    parent = tempfile.gettempdir()
+    kind = fs_type(parent)
+    child_env = dict(os.environ, FROSTLINE_PR_CHECK_BUDGET_HELD='1')
+    off = os.environ.get('FROSTLINE_PR_CHECK_BUDGET', '').lower() == 'off'
+    senv, why = (None, 'FROSTLINE_PR_CHECK_BUDGET=off') if off else user_manager_env()
+    if senv is None:
+        if kind == 'tmpfs' and not off:
+            say(f'PR-CHECK CANNOT RUN: no memory budget here ({why}) and the scratch {parent} is RAM (tmpfs). Run it where '
+                f'`systemctl --user` answers, or with TMPDIR on disk. Nothing was tested.')
+            return 2
+        say(f'PR-CHECK budget: NONE ({why}): this run can use all of the box\'s memory; scratch {parent} ({kind})')
+        return None   # the check runs here, in this process, as before the budget
+    sweep_stale(parent)
+    run_dir = tempfile.mkdtemp(prefix=RUN_PREFIX, dir=parent)
+    (Path(run_dir) / 'owner.pid').write_text('%d\n' % os.getpid())
+    unit = 'frostline-pr-check-%d' % os.getpid()
+    say(f'PR-CHECK budget: MemoryMax {human(mem)} (RAM and tmpfs pages together, no swap; the whole check is stopped at once '
+        f'when it is reached), scratch at most {human(cap)} in {run_dir} ({kind}), scope {unit}.scope. Over either: '
+        f'PR-CHECK FAIL budget, and nothing outside the scope is touched')
+    child_env.update(senv, FROSTLINE_PR_CHECK_BUDGET_HELD='1', FROSTLINE_PR_CHECK_RUN_DIR=run_dir)
+    cmd = [os.environ.get('FROSTLINE_PR_CHECK_SYSTEMD_RUN', 'systemd-run'), '--user', '--scope', '--quiet', '--unit', unit,
+           '-p', 'MemoryMax=%d' % mem, '-p', 'MemorySwapMax=0', '-p', 'OOMPolicy=kill', '--',
+           sys.executable, str(Path(__file__).resolve())] + list(argv)
+    seen = {'peak': 0, 'scratch': 0, 'oom': 0, 'over': None, 'cg': None}
+    stop = threading.Event()
+
+    def kill_scope(sig='SIGKILL'):
+        subprocess.run(['systemctl', '--user', 'kill', '--signal=' + sig, unit + '.scope'], env=senv, capture_output=True, timeout=30)
+
+    def watch():
+        first = True
+        while not stop.wait(0.3 if first else BUDGET_WATCH_S):
+            first = False
+            if seen['cg'] is None:
+                r = subprocess.run(['systemctl', '--user', 'show', '-p', 'ControlGroup', '--value', unit + '.scope'], env=senv,
+                                   capture_output=True, text=True, timeout=30)
+                if r.stdout.strip():
+                    seen['cg'] = '/sys/fs/cgroup' + r.stdout.strip()
+            if seen['cg']:
+                seen['peak'] = max(seen['peak'], read_int(seen['cg'] + '/memory.peak') or 0)
+                try:
+                    ev = dict(l.split() for l in Path(seen['cg'] + '/memory.events').read_text().splitlines())
+                    seen['oom'] = max(seen['oom'], int(ev.get('oom_kill', 0)), int(ev.get('oom_group_kill', 0)))
+                except (OSError, ValueError):
+                    pass
+            seen['scratch'] = max(seen['scratch'], tree_bytes(run_dir))
+            if seen['scratch'] > cap and not seen['over']:
+                seen['over'] = 'scratch'
+                kill_scope()
+
+    p = subprocess.Popen(cmd, env=child_env)
+    th = threading.Thread(target=watch, daemon=True)
+    th.start()
+    try:
+        rc = p.wait()
+    except BaseException:   # SIGTERM / Ctrl-C reach here: the check gets SIGTERM and cleans up; a stuck scope is killed
+        p.terminate()
+        try:
+            p.wait(30)
+        except subprocess.TimeoutExpired:
+            kill_scope()
+            p.wait()
+        raise
+    finally:
+        stop.set()
+        th.join(10)
+        force_rmtree(run_dir)
+        # systemd keeps why the scope ended: Result=oom-kill when the kernel's out-of-memory killer stopped it at MemoryMax
+        # (an OOM can come and go between two samples). A failed scope stays loaded until reset; reset it either way.
+        res = subprocess.run(['systemctl', '--user', 'show', '-p', 'Result', '--value', unit + '.scope'], env=senv,
+                             capture_output=True, text=True, timeout=30).stdout.strip()
+        subprocess.run(['systemctl', '--user', 'reset-failed', unit + '.scope'], env=senv, capture_output=True, timeout=30)
+    if seen['over'] == 'scratch':
+        say(f'PR-CHECK FAIL budget: the scratch passed its cap ({human(seen["scratch"])} > {human(cap)} in {run_dir}); the whole '
+            f'check was stopped and its folder removed. A test writes more than a check may: find it in the output above. '
+            f'Raise SCRATCH_MAX in canon/ci/pr_check.py only with a measurement (canon/valtools/release-driver/budget/).')
+        return 1
+    if res == 'oom-kill' or seen['oom']:
+        say(f'PR-CHECK FAIL budget: the check reached MemoryMax {human(mem)} (RAM and tmpfs pages together; last sampled peak '
+            f'{human(seen["peak"])}) and the out-of-memory killer stopped the whole check, nothing else (scope Result=oom-kill); '
+            f'its folder is removed. Raise MEM_MAX in canon/ci/pr_check.py only with a measurement '
+            f'(canon/valtools/release-driver/budget/).')
+        return 1
+    if rc in (-9, 137):
+        say('PR-CHECK FAIL: the check was killed with SIGKILL from outside (not by its budget: scope Result=%s, sampled peak %s); '
+            'its folder is removed' % (res or '?', human(seen['peak'])))
+        return 1
+    say(f'PR-CHECK budget: peak memory {human(seen["peak"])} of {human(mem)}, peak scratch {human(seen["scratch"])} of {human(cap)} '
+        f'(sampled every {BUDGET_WATCH_S} s)')
+    return rc if rc >= 0 else 128 - rc
+
 
 def summarize(log_text, rc, log_path, limit=WAIT_LINES):
     """the lines `--wait` prints: the verdict, then what failed, in at most `limit` lines"""
@@ -541,6 +722,10 @@ def main(argv=None):
         say('PR-CHECK CANNOT RUN: no tests folder in: ' + ', '.join(unknown) + '. Known suites: ' + ', '.join(SUITES))
         return 2
     only = [re.sub(r'\.py$', '', os.path.basename(o)) for o in a.only or []]
+    if do_tests and not os.environ.get('FROSTLINE_PR_CHECK_BUDGET_HELD'):
+        brc = budgeted(sys.argv[1:] if argv is None else list(argv))
+        if brc is not None:
+            return brc
     rc = 0
     t_all = time.time()
     slot = None
@@ -559,13 +744,16 @@ def main(argv=None):
     stale = sweep_stale(parent)
     if stale:
         say(f'PR-CHECK temp: removed {stale} folders of earlier runs that were killed before they could clean up')
-    scratch = tempfile.mkdtemp(prefix=RUN_PREFIX, dir=parent)
+    given = os.environ.get('FROSTLINE_PR_CHECK_RUN_DIR')   # made by the budget's supervisor, which removes it after the scope
+    scratch = given if given and os.path.isdir(given) else tempfile.mkdtemp(prefix=RUN_PREFIX, dir=parent)
     reruns, left = [], []
     try:
-        (Path(scratch) / 'owner.pid').write_text('%d\n' % os.getpid())
+        if not given:
+            (Path(scratch) / 'owner.pid').write_text('%d\n' % os.getpid())
         lint_tmp = Path(scratch) / 'lint'
         lint_tmp.mkdir()
         env = dict(os.environ, TMPDIR=str(lint_tmp), TEMP=str(lint_tmp), TMP=str(lint_tmp), FROSTLINE_PR_CHECK_SLOT_HELD='1')
+        env.pop('FROSTLINE_PR_CHECK_RUN_DIR', None)   # this run's folder: a nested check a test starts makes its own (inside this budget)
         if do_lint:
             rc = max(rc, lint(env))
         if do_tests:

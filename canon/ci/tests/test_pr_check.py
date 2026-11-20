@@ -70,6 +70,9 @@ class PrCheck(unittest.TestCase):
         self.mark = self.root / 'mark'
         self.env = dict(os.environ, TMPDIR=str(self.tmp), FROSTLINE_PR_CHECK_SLOT_DIR=str(self.root / 'slots'), FL_TEST_MARK=str(self.mark))
         self.env.pop('FROSTLINE_PR_CHECK_SLOT_HELD', None)      # this test itself runs inside a pr_check that holds a slot
+        for k in ('FROSTLINE_PR_CHECK_BUDGET_HELD', 'FROSTLINE_PR_CHECK_RUN_DIR'):   # and inside its memory budget
+            self.env.pop(k, None)
+        self.env['FROSTLINE_PR_CHECK_BUDGET'] = 'off'           # these tests are about the folder and the slots; the budget has its own
         self.procs = []
 
     def tearDown(self):
@@ -204,6 +207,8 @@ class PrCheck(unittest.TestCase):
         self.wait_for(lambda: all((slots / n).exists() and (slots / n).read_text().strip() for n in ('slot-0', 'slot-1', 'slot-2')), 'all three slots taken')
         c = self.start('--suite', 'quick')
         first = c.stdout.readline()
+        while first.startswith('PR-CHECK budget'):   # the budget's line comes first (here: NONE, BUDGET=off)
+            first = c.stdout.readline()
         self.assertRegex(first, r'PR-CHECK slot WAIT: place 1 of 1 in the queue; all 3 slots are taken \(pids \d+, \d+, \d+\)')
         self.assertIsNone(c.poll())
         a.send_signal(signal.SIGKILL)          # however a holder dies, the kernel frees its slot
