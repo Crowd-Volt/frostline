@@ -522,18 +522,57 @@ def read_suites(pr_check_py):
     return got['SUITES'], got.get('LINT_ROOTS', [])
 
 
+def load_own_pr_check():
+    """canon/ci/pr_check.py next to this file (the private tree's own check), imported for its slot code; None when it cannot be."""
+    try:
+        spec = importlib.util.spec_from_file_location('own_pr_check', HERE / 'pr_check.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except (OSError, SystemExit, SyntaxError):
+        return None
+
+
+def machine_slot_dir():
+    """The folder the machine's pr_check slots live in (the same default and the same variable as pr_check.py)."""
+    return Path(os.environ.get('FROSTLINE_PR_CHECK_SLOT_DIR') or '/tmp/frostline-pr-check-slots')
+
+
+def take_machine_slot(note=say):
+    """One of the machine's pr_check slots, held for the whole inner run, so an export queues like any other check and the
+    two slots are never three. -> (lock file or None, text saying what happened). Not taken when this export already runs inside
+    a check that holds one, or when this tree's pr_check has no slots (a ref older than the slot change)."""
+    if os.environ.get('FROSTLINE_PR_CHECK_SLOT_HELD'):
+        return None, 'inside a check that holds a slot'
+    pc = load_own_pr_check()
+    if pc is None or not hasattr(pc, 'take_slot'):
+        return None, 'this pr_check has no slots'
+    got = pc.take_slot(getattr(pc, 'SLOT_WAIT', 3600), note)
+    if got is None:
+        raise Refuse('no pr_check slot came free in %ds (two runs at a time on this machine); nothing was tested' % getattr(pc, 'SLOT_WAIT', 3600))
+    return got[0], 'slot %s of %s taken after %ds in the queue' % (got[1], getattr(pc, 'SLOTS', 2), got[2])
+
+
 def sandbox_argv(mode, out, home):
-    """bwrap with the home folders hidden, so a test that reads a private path by absolute name fails instead of passing."""
+    """bwrap with the home folders hidden, so a test that reads a private path by absolute name fails instead of passing.
+    The machine's slot folder is bound in at the same path: /tmp is empty inside, so without it the inner check would queue
+    against its own private slot folder and never meet the machine's slots."""
     if mode == 'none' or (mode == 'auto' and not shutil.which('bwrap')):
         return [], 'none'
     if not shutil.which('bwrap'):
         raise Refuse('--isolate bwrap: bwrap is not installed')
+    slots = machine_slot_dir()
+    slots.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(slots, 0o1777)     # as pr_check.py makes it: every account on the box queues here
+    except OSError:
+        pass
     return ['bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/home', '--tmpfs', '/tmp', '--tmpfs', '/var/tmp',
-            '--bind', str(out), str(out), '--setenv', 'HOME', '/tmp/home', '--dir', '/tmp/home', '--die-with-parent',
-            '--chdir', str(out)], 'bwrap (home folders hidden, /tmp and /var/tmp empty, only the export visible)'
+            '--bind', str(out), str(out), '--bind', str(slots), str(slots), '--setenv', 'HOME', '/tmp/home', '--dir', '/tmp/home',
+            '--die-with-parent', '--chdir', str(out)], 'bwrap (home folders hidden, /tmp and /var/tmp empty, only the export and the slot folder visible)'
 
 
-def check_pr_check(out, private_counts, isolate, log_dir, only=None):
+def check_pr_check(out, private_counts, isolate, log_dir, only=None, slot=True):
     pr = out / 'canon/ci/pr_check.py'
     if not pr.is_file():
         return result('pr_check', 'FAIL', 'canon/ci/pr_check.py is not in the export (add it to the whitelist)')
@@ -541,12 +580,24 @@ def check_pr_check(out, private_counts, isolate, log_dir, only=None):
     present = [s for s in suites if (out / s / 'tests').is_dir() and (not only or s in only)]
     absent = [s for s in suites if not (out / s / 'tests').is_dir()]
     box, how = sandbox_argv(isolate, out, None)
+    lock, slot_note = take_machine_slot() if slot else (None, 'not asked for')
+    try:
+        return _check_pr_check(out, private_counts, isolate, log_dir, only, suites, lint_roots, present, absent, box, how, slot_note, lock is not None)
+    finally:
+        if lock is not None:
+            lock.close()
+
+
+def _check_pr_check(out, private_counts, isolate, log_dir, only, suites, lint_roots, present, absent, box, how, slot_note, held):
     findings, counts, t0 = [], {}, time.time()
+    child_env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', FROSTLINE_PR_CHECK_SLOT_DIR=str(machine_slot_dir()))
+    if held:
+        child_env['FROSTLINE_PR_CHECK_SLOT_HELD'] = '1'   # the inner runs use the slot this export holds
     log_dir = Path(log_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
 
     def go(args, label, boxed=True):
-        r = run((box if boxed else []) + [sys.executable, '-B', 'canon/ci/pr_check.py'] + args, cwd=out, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+        r = run((box if boxed else []) + [sys.executable, '-B', 'canon/ci/pr_check.py'] + args, cwd=out, env=child_env)
         text = (r.stdout + r.stderr).decode(errors='replace')
         (log_dir / ('pr_check-export-%s.log' % label)).write_text(text)
         return r.returncode, text
@@ -556,7 +607,7 @@ def check_pr_check(out, private_counts, isolate, log_dir, only=None):
     r = run(box + [sys.executable, '-B', '-c',
                    "import importlib.util, os, sys; s = importlib.util.spec_from_file_location('pr_check', 'canon/ci/pr_check.py'); "
                    "m = importlib.util.module_from_spec(s); s.loader.exec_module(m); sys.exit(m.lint(dict(os.environ)))"],
-            cwd=out, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+            cwd=out, env=child_env)
     text = (r.stdout + r.stderr).decode(errors='replace')
     (log_dir / 'pr_check-export-lint.log').write_text(text)
     rc = r.returncode
@@ -607,10 +658,10 @@ def check_pr_check(out, private_counts, isolate, log_dir, only=None):
         status = 'NOT RUN'
     n_sb = sum(len(v) for v in sandbox_only.values())
     total = sum(r['unittest'] + r['scripts'] for r in suite_rows.values())
-    summary = 'suites_run=%d of %d tests=%d suites_absent=%d lint_roots_absent=%d isolation=%s sandbox_only_failures=%d | %s | %ds' % (
-        len(present), len(suites), total, len(absent), len(absent_lint), how.split(' ')[0], n_sb, why, time.time() - t0)
+    summary = 'suites_run=%d of %d tests=%d suites_absent=%d lint_roots_absent=%d isolation=%s sandbox_only_failures=%d | %s | %s | %ds' % (
+        len(present), len(suites), total, len(absent), len(absent_lint), how.split(' ')[0], n_sb, why, slot_note, time.time() - t0)
     return result('pr_check', status, summary, findings, {'suites': suite_rows, 'absent_suites': absent, 'lint': lint,
-                                                          'isolation': how, 'private_only_suites': lost, 'sandbox_only': sandbox_only,
+                                                          'isolation': how, 'slot': slot_note, 'private_only_suites': lost, 'sandbox_only': sandbox_only,
                                                           'logs': str(log_dir)})
 
 

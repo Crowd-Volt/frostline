@@ -331,7 +331,7 @@ class TestPrCheck(unittest.TestCase):
     def test_fewer_tests_than_the_private_run_fails_and_absent_suites_are_listed(self):
         out, _ = self.make_export({'s/one': 8})
         with tempfile.TemporaryDirectory() as logs:
-            r = ex.check_pr_check(out, {'s/one': (10, 0, 'PASS'), 's/two': (5, 0, 'PASS')}, 'none', logs)
+            r = ex.check_pr_check(out, {'s/one': (10, 0, 'PASS'), 's/two': (5, 0, 'PASS')}, 'none', logs, slot=False)
         self.assertEqual(r['status'], 'FAIL')
         whats = [f['what'] for f in r['findings']]
         self.assertTrue(any('fewer tests' in w for w in whats))
@@ -352,15 +352,86 @@ class TestPrCheck(unittest.TestCase):
             "        print('FAIL: test_reads_a_private_path (m.T)'); print('PR-CHECK tests FAIL suite=%%s unittest=3 scripts=0 1s' %% suite); sys.exit(1)\n"
             "    print('PR-CHECK tests PASS" % marker.name))
         with tempfile.TemporaryDirectory() as logs:
-            r = ex.check_pr_check(out, {'s/one': (8, 0, 'PASS')}, 'bwrap', logs)
+            r = ex.check_pr_check(out, {'s/one': (8, 0, 'PASS')}, 'bwrap', logs, slot=False)
         self.assertEqual(r['status'], 'PASS')
         self.assertEqual(r['extra']['sandbox_only'], {'s/one': ['test_reads_a_private_path']})
+
+    SEEN_PR_CHECK = (
+        "import os, sys, fcntl\nSUITES = ['s/one']\nLINT_ROOTS = ['s']\ndef lint(env): return 0\n"
+        "if __name__ == '__main__':\n"
+        "    d = os.environ.get('FROSTLINE_PR_CHECK_SLOT_DIR'); locked = 0\n"
+        "    for i in range(2):\n"
+        "        f = open(os.path.join(d, 'slot-%d' % i), 'a+')\n"
+        "        try:\n            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); fcntl.flock(f, fcntl.LOCK_UN)\n"
+        "        except OSError:\n            locked += 1\n"
+        "    print('SEEN held=%s dir=%s locked=%d' % (os.environ.get('FROSTLINE_PR_CHECK_SLOT_HELD'), d, locked))\n"
+        "    print('PR-CHECK tests PASS suite=s/one unittest=1 scripts=0 1s')\n")
+
+    def run_seen(self, isolate, env_extra=None, drop=()):
+        import unittest.mock as mock
+        out, _ = self.make_export({'s/one': 1})
+        (out / 'canon/ci/pr_check.py').write_text(self.SEEN_PR_CHECK)
+        slots = tempfile.mkdtemp(prefix='export-slots-')
+        self.addCleanup(__import__('shutil').rmtree, slots, True)
+        env = dict(env_extra or {}, FROSTLINE_PR_CHECK_SLOT_DIR=slots)
+        with mock.patch.dict(os.environ, env), tempfile.TemporaryDirectory() as logs:
+            for k in drop:
+                os.environ.pop(k, None)
+            r = ex.check_pr_check(out, {'s/one': (1, 0, 'PASS')}, isolate, logs)
+            seen = (Path(logs) / 'pr_check-export-s_one.log').read_text()
+        return r, seen, slots
+
+    def test_the_inner_check_holds_one_machine_slot_and_the_others_cannot_take_it(self):
+        r, seen, slots = self.run_seen('none', drop=('FROSTLINE_PR_CHECK_SLOT_HELD',))
+        self.assertIn('held=1', seen)
+        self.assertIn('dir=' + slots, seen)
+        self.assertIn('locked=1', seen)                       # one of the two slots is held while the inner run executes
+        self.assertIn('slot ', r['extra']['slot'])
+        self.assertEqual(r['status'], 'PASS')
+        # and it is let go afterwards: both slots can be locked again
+        import fcntl
+        for i in range(2):
+            f = open(os.path.join(slots, 'slot-%d' % i), 'a+')
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            f.close()
+
+    def test_the_slot_folder_is_visible_inside_the_sandbox(self):
+        probe = subprocess.run(['bwrap', '--ro-bind', '/', '/', '--tmpfs', '/home', 'true'], capture_output=True) \
+            if __import__('shutil').which('bwrap') else None
+        if probe is None or probe.returncode:
+            self.skipTest('bwrap cannot run here')
+        r, seen, slots = self.run_seen('bwrap', drop=('FROSTLINE_PR_CHECK_SLOT_HELD',))
+        self.assertIn('locked=1', seen)                       # the sandboxed run sees the machine's slot folder, not an empty /tmp
+        self.assertIn('dir=' + slots, seen)
+
+    def test_inside_a_check_that_holds_a_slot_no_second_slot_is_taken(self):
+        r, seen, slots = self.run_seen('none', env_extra={'FROSTLINE_PR_CHECK_SLOT_HELD': '1'})
+        self.assertIn('held=1', seen)
+        self.assertIn('locked=0', seen)
+        self.assertIn('inside a check', r['extra']['slot'])
+
+    def test_no_slot_in_time_is_cannot_run_and_an_old_pr_check_without_slots_is_noted(self):
+        import unittest.mock as mock
+
+        class Full:
+            SLOT_WAIT = 1
+            take_slot = staticmethod(lambda wait, note=None: None)
+
+        class Old:
+            pass
+        with mock.patch.dict(os.environ, clear=False):
+            os.environ.pop('FROSTLINE_PR_CHECK_SLOT_HELD', None)
+            with mock.patch.object(ex, 'load_own_pr_check', lambda: Full):
+                with self.assertRaises(ex.Refuse):
+                    ex.take_machine_slot()
+            with mock.patch.object(ex, 'load_own_pr_check', lambda: Old):
+                self.assertEqual(ex.take_machine_slot(), (None, 'this pr_check has no slots'))
 
     def test_without_a_private_log_a_clean_run_is_not_run(self):
         out, _ = self.make_export({'s/one': 8})
         (out / 'canon/ci/pr_check.py').write_text((out / 'canon/ci/pr_check.py').read_text().replace("['s/one', 's/two']", "['s/one']"))
         with tempfile.TemporaryDirectory() as logs:
-            r = ex.check_pr_check(out, None, 'none', logs)
+            r = ex.check_pr_check(out, None, 'none', logs, slot=False)
         self.assertEqual(r['status'], 'NOT RUN')
 
 
