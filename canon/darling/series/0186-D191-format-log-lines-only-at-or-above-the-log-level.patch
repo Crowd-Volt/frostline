@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Sat, 14 Nov 2026 03:31:54 +0000
 Subject: [PATCH 185/202] perf(darlingserver): format log lines only at or
  above the log level (D191)
@@ -10,7 +10,6 @@ every line into 4 KiB first. Streams now carry an enabled flag and only enabled 
 buffer; duct-tape checks a level cutoff the server sets at start. DARLINGSERVER_LOG_EAGER=1
 restores eager formatting.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../darlingserver/duct-tape/src/misc.c        |  6 +++
  .../darlingserver/logging.hpp                 | 13 ++++-

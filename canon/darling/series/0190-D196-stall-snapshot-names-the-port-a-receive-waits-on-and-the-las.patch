@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: lab3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Sat, 14 Nov 2026 07:41:55 +0000
 Subject: [PATCH 189/202] feat(darlingserver): stall snapshot names the port a
  receive waits on and the last send (D196, diagnostic)
@@ -8,7 +8,6 @@ Every snapshot line of a thread in a Mach receive adds the waited port (address,
 every thread adds its last send (msgh_id, destination name and port, receiver pid, queue n/q at send, reply port).
 A full queue and its blocked senders and drainer correlate by port address across lines.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../include/darlingserver/duct-tape.h         |  1 +
  .../darlingserver/duct-tape/thread.h          |  5 ++

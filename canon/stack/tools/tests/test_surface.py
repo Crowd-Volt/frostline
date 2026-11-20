@@ -32,6 +32,7 @@ _argv = sys.argv
 sys.argv = ['frostline']
 import frostline_cliux as CU   # noqa: E402
 import frostline_mcp as M      # noqa: E402
+import frostline_skill as SK   # noqa: E402
 sys.argv = _argv
 
 INTERNAL_OK = set()   # (verb, flag) whose help may use an internal word; none today
@@ -178,9 +179,9 @@ class ShippedDocs(unittest.TestCase):
                 self.assertIn('frostline ' + verb, text, '%s: the first-hour path lacks %s' % (name, verb))
 
     def test_release_marks_match_the_cli(self):
-        """SKILL.md's release table names every verb the CLI marks with `since`, on the row of that release, and no release
+        """The release table (`help releases`) names every verb the CLI marks with `since`, on the row of that release, and no release
         the CLI does not know"""
-        text = (DC.AGENT_DOCS / 'SKILL.md').read_text()
+        text = SK.guide('releases')   # `frostline help releases`: moved out of SKILL.md (prefix pass)
         rows = dict(re.findall(r'^\| (\d+\.\d+\.\d+) \| (.*) \|$', text, re.M))
         releases = set(CU.SINCE.values()) | set(CU.SINCE_FLAGS.values())
         self.assertEqual(set(rows), releases)

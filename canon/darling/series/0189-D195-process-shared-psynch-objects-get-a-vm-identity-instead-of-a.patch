@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: lab3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Sat, 14 Nov 2026 07:30:09 +0000
 Subject: [PATCH 188/202] fix(darlingserver): process-shared psynch objects get
  a VM identity instead of a NULL callback (D195)
@@ -9,7 +9,6 @@ pthread_kern->vm_map_page_info, which darlingserver never set: the first contend
 object called NULL and the server died (SIGSEGV), taking every device with it. The identity now comes
 from the client /proc/PID/maps (shared mapping: device:inode + file offset; private: a per-process key).
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../darlingserver/duct-tape/src/psynch.c      | 21 ++++++++++
  src/external/darlingserver/src/call.cpp       | 38 +++++++++++++++++++

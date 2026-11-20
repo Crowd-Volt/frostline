@@ -474,6 +474,7 @@ MOTION_DT = 1 / 60
 PROBE_PREFIXES = ('env.', 'sheets.', 'alerts.', 'pickers.', 'kb.', 'late.', 'nav.', 'motion.')
 FOLDS = ()   # (regex, replacement) pairs applied to labels on both sides (dates, units); none by default
 RULES_PATH = Path(__file__).resolve().parents[1] / 'parity-masks.json'
+NO_VALID_MAC_REFERENCE = 'no_valid_mac_reference'
 LIVE_NUM = re.compile(r'\d[\d.,]*\s?[KMB]?(?![A-Za-z])')
 
 
@@ -492,7 +493,14 @@ def load_rules(path=None):
 
 
 def step_rules(rules, app, step):
-    return [r for r in rules or () if re.fullmatch(r.get('app', '.*'), app) and re.fullmatch(r.get('step', '.*'), step)]
+    return [r for r in rules or () if not r.get(NO_VALID_MAC_REFERENCE)
+            and re.fullmatch(r.get('app', '.*'), app) and re.fullmatch(r.get('step', '.*'), step)]
+
+
+def invalid_mac_references(rules, index_sha):
+    """Exact step identities tied to an audited pinned Mac index."""
+    return {(r['app'], r['step']): r['reason'] for r in rules or ()
+            if r.get(NO_VALID_MAC_REFERENCE) is True and index_sha and r['index_sha256'] == index_sha}
 
 
 def _in_regions(frame, regions):
@@ -726,18 +734,21 @@ def _black(png):
         return im.convert('L').getextrema()[1] == 0
 
 
-def score_xct_app(app, mac_dir, lin_dir, masks=(), fm=None, lin_shots=None, rules=()):
+def score_xct_app(app, mac_dir, lin_dir, masks=(), fm=None, lin_shots=None, rules=(), invalid_steps=None):
     """lin_shots: a dir of <step>.png taken by the host (frostline screenshot) when the harness wrote its own <step>.png;
     used instead of the harness PNG on Frostline (whose XCTest screenshot can be black)"""
     mac_dir, lin_dir = Path(mac_dir), Path(lin_dir)
     ms, ls = _steps_jsonl(mac_dir), _steps_jsonl(lin_dir)
-    counts = {'compared': 0, 'agree': 0, 'false_pass': 0, 'false_fail': 0, 'diverge': 0, 'both_fail': 0, 'lin_missing': 0}
+    counts = {'compared': 0, 'agree': 0, 'false_pass': 0, 'false_fail': 0, 'diverge': 0, 'both_fail': 0, 'lin_missing': 0, NO_VALID_MAC_REFERENCE: 0}
     fails = {'image': 0, 'image_black': 0, 'tree_missing': 0, 'frame': 0, 'hittable': 0, 'enabled': 0, 'behaviour': 0, 'motion': 0}
     rows = []
     for step, a in ms.items():
         b = ls.get(step)
         row = {'step': step, 'do': a.get('do'), 'mac_ok': a.get('ok'), 'lin_ok': None if b is None else b.get('ok')}
-        if b is None:
+        invalid_reason = (invalid_steps or {}).get((app, step))
+        if invalid_reason:
+            row.update(result=NO_VALID_MAC_REFERENCE, reason=invalid_reason)
+        elif b is None:
             row['result'] = 'false_fail' if a.get('ok') else 'both_fail'
             row['why'] = 'Frostline never reached this step'
             counts['lin_missing'] += 1
@@ -792,7 +803,7 @@ def score_xct_app(app, mac_dir, lin_dir, masks=(), fm=None, lin_shots=None, rule
             if bad:
                 row['failed'] = bad
         counts[row['result']] += 1
-        if row['result'] != 'both_fail':
+        if row['result'] not in ('both_fail', NO_VALID_MAC_REFERENCE):
             counts['compared'] += 1
         rows.append(row)
     extra = sorted(set(ls) - set(ms))
@@ -827,6 +838,9 @@ def score_xct(mac_root, lin_root, out, kit, masks_path=None, apps=None, store=No
     out = Path(out); out.mkdir(parents=True, exist_ok=True)
     masks = json.loads(Path(masks_path).read_text()) if masks_path else {}
     rules, rules_sha = load_rules(rules_path)
+    ip = Path(store) / index_name(capture_set) if store else None
+    index_sha = sha(ip) if ip and ip.exists() else None
+    invalid_steps = invalid_mac_references(rules, index_sha)
     fm = _motion_lib()
     rows = []
     for d in sorted(Path(mac_root).iterdir()):
@@ -836,25 +850,26 @@ def score_xct(mac_root, lin_root, out, kit, masks_path=None, apps=None, store=No
             continue
         SCALE = app_compare_scale(scale_mode, (Path(lin_shots) / d.name) if lin_shots else Path(lin_root) / d.name)
         r = score_xct_app(d.name, d, Path(lin_root) / d.name, (masks.get('*') or []) + (masks.get(d.name) or []), fm=fm,
-                          lin_shots=(Path(lin_shots) / d.name) if lin_shots else None, rules=rules)
+                          lin_shots=(Path(lin_shots) / d.name) if lin_shots else None, rules=rules, invalid_steps=invalid_steps)
         r['kit_label'] = kit
         r['compare_scale'] = SCALE
         (out / (d.name + '.xct-parity.json')).write_text(json.dumps(r, indent=1))
         rows.append(r)
-    tot = {k: sum(r[k] for r in rows) for k in ('compared', 'agree', 'false_pass', 'false_fail', 'diverge', 'both_fail', 'lin_missing')}
+    tot = {k: sum(r[k] for r in rows) for k in ('compared', 'agree', 'false_pass', 'false_fail', 'diverge', 'both_fail', 'lin_missing', NO_VALID_MAC_REFERENCE)}
     fails = {k: sum(r['failed_checks'][k] for r in rows) for k in (rows[0]['failed_checks'] if rows else {})}
     scored = [r['score'] for r in rows if r['score'] is not None]
-    ip = Path(store) / index_name(capture_set) if store else None
-    index_sha = sha(ip) if ip and ip.exists() else None
     summary = {'version': VERSION, 'board': 'v2-xct', 'kit': kit, 'capture_set': capture_set or '(unlabelled wave 6 en-GB)',
                'store_index': ip.name if ip else None, 'false_pass': tot['false_pass'],
                'hittable_false_pass_steps': sum(1 for r in rows for s in r['steps'] if s.get('hittable_false_pass')),
                'overall': round(sum(scored) / len(scored), 4) if scored else None, 'apps': len(rows), **tot,
                'failed_checks': fails, 'store_index_sha256': index_sha,
-               'per_app': [{k: r[k] for k in ('app', 'score', 'false_pass', 'false_fail', 'diverge', 'agree', 'compared')} for r in rows],
+               'per_app': [{k: r[k] for k in ('app', 'score', 'false_pass', 'false_fail', 'diverge', 'agree', 'compared', NO_VALID_MAC_REFERENCE)} for r in rows],
                'thresholds': {'IMG_T': IMG_T, 'PIX_D': PIX_D, 'PIX_FRAC': PIX_FRAC, 'FRAME_PT': FRAME_PT, 'MOTION_DT': MOTION_DT},
                'compare_scale': scale_mode, 'app_compare_scale': {r['app']: r['compare_scale'] for r in rows},
                'rules_sha256': rules_sha,
+               'no_valid_mac_reference_steps': [
+                   {'app': r['app'], 'step': step['step'], 'reason': step['reason']}
+                   for r in rows for step in r['steps'] if step['result'] == NO_VALID_MAC_REFERENCE],
                'masked_steps': [{'app': r['app'], 'step': s['step'], **s['masked']} for r in rows for s in r['steps'] if s.get('masked')]}
     SCALE = g_scale
     (out / 'summary.json').write_text(json.dumps(summary, indent=1))
@@ -869,6 +884,9 @@ def score_xct(mac_root, lin_root, out, kit, masks_path=None, apps=None, store=No
     for r in sorted(rows, key=lambda r: (-r['false_pass'], r['score'] if r['score'] is not None else 2, r['app'])):
         md.append('| %s | %s | %d | %d | %d | %d/%d |' % (r['app'], r['score'] if r['score'] is not None else '-', r['false_pass'],
                   r['false_fail'], r['diverge'], r['agree'], r['compared']))
+    if summary['no_valid_mac_reference_steps']:
+        md += ['', '## No valid Mac reference', '']
+        md += ['- {app} {step}: {reason}'.format(**row) for row in summary['no_valid_mac_reference_steps']]
     if summary['masked_steps']:
         rd = {ru['id']: ru.get('reason', '') for ru in rules}
         md += ['', '## Steps compared outside masked parts (parity-masks.json %s)' % (rules_sha or '')[:12], '']
@@ -919,6 +937,7 @@ def majority(run_dirs, out, kit, store=None, capture_set=None):
     (ties: the worse one); a step whose result differs between runs is listed as flaky with every run's result."""
     out = Path(out); out.mkdir(parents=True, exist_ok=True)
     order = ['false_pass', 'diverge', 'false_fail', 'both_fail', 'agree']   # tie-break: worse first
+    outcomes = [*order, NO_VALID_MAC_REFERENCE]
     apps = sorted({p.name[:-len('.xct-parity.json')] for d in run_dirs for p in Path(d).glob('*.xct-parity.json')})
     rows, tot_el, tot_mo = [], {}, {'moves': 0, 'class': 0, 'duration': 0, 'end': 0, 'found': 0}
     for app in apps:
@@ -929,10 +948,17 @@ def majority(run_dirs, out, kit, store=None, capture_set=None):
             for st in r['steps']:
                 steps.setdefault(st['step'], [None] * len(runs))[k] = st
         app_rows, flaky = [], []
-        counts = {x: 0 for x in order}
+        counts = {x: 0 for x in outcomes}
         checks = {}
         for name, per in steps.items():
             res = [p['result'] if p else 'false_fail' for p in per]
+            if NO_VALID_MAC_REFERENCE in res:
+                reasons = {p['reason'] for p in per if p and p['result'] == NO_VALID_MAC_REFERENCE}
+                if len(reasons) != 1 or set(res) != {NO_VALID_MAC_REFERENCE}:
+                    raise SystemExit(f'{app} {name}: mixed Mac reference validity across runs')
+                counts[NO_VALID_MAC_REFERENCE] += 1
+                app_rows.append({'step': name, 'majority': NO_VALID_MAC_REFERENCE, 'runs': res, 'reason': reasons.pop()})
+                continue
             cnt = {x: res.count(x) for x in order}
             best = max(order, key=lambda x: (cnt[x], -order.index(x)))
             counts[best] += 1
@@ -971,25 +997,35 @@ def majority(run_dirs, out, kit, store=None, capture_set=None):
         rows.append({'app': app, 'runs': len(runs), 'score': round(counts['agree'] / compared, 4) if compared else None,
                      'compared': compared, **counts, 'checks': checks, 'flaky_steps': flaky, 'steps': app_rows,
                      'compare_scale': sorted({r.get('compare_scale', 1) for r in runs})})
-    tot = {x: sum(r[x] for r in rows) for x in order}
+    tot = {x: sum(r[x] for r in rows) for x in outcomes}
     compared = sum(r['compared'] for r in rows)
     ck_tot = {}
     for r in rows:
         for k, v in r['checks'].items():
             c = ck_tot.setdefault(k, {'steps': 0, 'ok': 0}); c['steps'] += v['steps']; c['ok'] += v['ok']
     ip = Path(store) / index_name(capture_set) if store else None
+    index_sha = sha(ip) if ip and ip.exists() else None
+    run_summaries = [json.loads((Path(d) / 'summary.json').read_text()) if (Path(d) / 'summary.json').is_file() else {}
+                     for d in run_dirs]
+    if tot[NO_VALID_MAC_REFERENCE]:
+        source_indices = {run.get('store_index_sha256') for run in run_summaries}
+        if len(source_indices) != 1 or None in source_indices or (store and index_sha not in source_indices):
+            raise SystemExit('no valid Mac reference rows require the same scored Mac index; rescore each run')
+        index_sha = next(iter(source_indices))
     summary = {'version': VERSION, 'board': 'v2-xct-majority', 'kit': kit, 'runs': [str(d) for d in run_dirs],
                'capture_set': capture_set, 'store_index': ip.name if ip else None,
-               'store_index_sha256': sha(ip) if ip and ip.exists() else None,
+               'store_index_sha256': index_sha,
                'false_pass': tot['false_pass'], 'overall_steps': round(tot['agree'] / compared, 4) if compared else None,
                'overall_apps_mean': round(sum(r['score'] for r in rows if r['score'] is not None) / max(1, sum(1 for r in rows if r['score'] is not None)), 4),
                'compared': compared, **tot, 'checks': ck_tot, 'elements': tot_el, 'motion_parts': tot_mo,
                'flaky_steps': sum(len(r['flaky_steps']) for r in rows),
-               'rules_sha256': sorted({str(json.loads((Path(d) / 'summary.json').read_text()).get('rules_sha256'))
-                                       for d in run_dirs if (Path(d) / 'summary.json').is_file()}),
+               'no_valid_mac_reference_steps': [
+                   {'app': r['app'], 'step': step['step'], 'reason': step['reason']}
+                   for r in rows for step in r['steps'] if step['majority'] == NO_VALID_MAC_REFERENCE],
+               'rules_sha256': sorted({str(run.get('rules_sha256')) for run in run_summaries if run}),
                'compare_scale': sorted({str(json.loads((Path(d) / 'summary.json').read_text()).get('compare_scale', 1))
                                         for d in run_dirs if (Path(d) / 'summary.json').is_file()}) or ['1'],
-               'per_app': [{k: r[k] for k in ('app', 'runs', 'score', 'compared', *order)} for r in rows]}
+               'per_app': [{k: r[k] for k in ('app', 'runs', 'score', 'compared', *outcomes)} for r in rows]}
     (out / 'majority.json').write_text(json.dumps({'summary': summary, 'apps': rows}, indent=1))
     return summary, rows
 
@@ -1058,7 +1094,7 @@ def gate(majority_path, baseline_path, known=None, kit_hash=None):
     ok = all(c['ok'] for c in checks)
     return {'gate': 'PASS' if ok else 'FAIL', 'kit': sm.get('kit'), 'kit_hash': kit_hash, 'index_sha256': idx,
             'capture_set': sm.get('capture_set'), 'baseline': {k: base.get(k) for k in ('seal', 'index_sha256')},
-            'agree': sm.get('agree'), 'compared': sm.get('compared'), 'checks': checks,
+            'agree': sm.get('agree'), 'compared': sm.get('compared'), NO_VALID_MAC_REFERENCE: sm.get(NO_VALID_MAC_REFERENCE, 0), 'checks': checks,
             'step_false_pass': {'unknown': unknown_steps, 'known': covered_steps},
             'element_false_pass': {'unknown': unknown, 'known': covered}, 'doc': GATE_DOC}
 
@@ -1120,8 +1156,9 @@ def main(argv=None):
         if a.json:
             print(json.dumps(v, indent=1))
         else:
-            print('parity gate: %s  kit %s  INDEX %s (%s)  agree %s/%s' % (v['gate'], v['kit_hash'] or v['kit'], (v['index_sha256'] or 'none')[:12],
-                                                                     v['capture_set'], v['agree'], v['compared']))
+            print('parity gate: %s  kit %s  INDEX %s (%s)  agree %s/%s comparable, no valid Mac reference %s' % (
+                v['gate'], v['kit_hash'] or v['kit'], (v['index_sha256'] or 'none')[:12],
+                v['capture_set'], v['agree'], v['compared'], v[NO_VALID_MAC_REFERENCE]))
             for c in v['checks']:
                 print('  %-4s %-19s %s' % ('ok' if c['ok'] else 'FAIL', c['check'], c['detail']))
         return 0 if v['gate'] == 'PASS' else 1

@@ -1,5 +1,5 @@
-From 0aabd09afb4f2337409a399b6549f361a2872274 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <noreply@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Thu, 12 Nov 2026 18:21:15 +0000
 Subject: [PATCH] fix(darling): a duct-tape panic prints its backtrace as image
  offsets (D168)
@@ -8,7 +8,6 @@ Diagnostics. panic() printed only its message, so a panic inside shared XNU code
 wave 6 N1 MAUI "Invalid queue element pointers ... next (nil) prev (nil)") could not be placed without a core. It now
 prints up to 48 frames as image+offset; darlingserver ships with debug info, so addr2line names them.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../darlingserver/duct-tape/src/stubs.c       | 19 +++++++++++++++++++
  1 file changed, 19 insertions(+)

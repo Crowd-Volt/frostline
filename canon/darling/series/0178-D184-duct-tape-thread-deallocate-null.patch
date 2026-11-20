@@ -1,5 +1,5 @@
-From 8f279c6e4399065c45ea5e153a525019c5d979b5 Mon Sep 17 00:00:00 2001
-From: Frostline lab 2 <lab2@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Fri, 13 Nov 2026 21:55:49 +0000
 Subject: [PATCH] D184: duct tape thread deallocate null
 

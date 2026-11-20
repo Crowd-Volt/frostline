@@ -1,5 +1,5 @@
-From 252ba0dfe78adf964f6cdb74c1aa4a2d4161135a Mon Sep 17 00:00:00 2001
-From: frostline-lab3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Fri, 13 Nov 2026 12:49:32 +0000
 Subject: [PATCH] D174: read only file backed entry is a snapshot
 

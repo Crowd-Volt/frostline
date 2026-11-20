@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sat, 14 Nov 2026 16:49:09 +0000
+Subject: [PATCH 196/202] fix(darlingserver): count arm64 fds and fail closed
+ on census errors (D203)
+
+---
+ .../darlingserver/duct-tape/src/memory.c        | 17 ++++++++++++-----
+ 1 file changed, 12 insertions(+), 5 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index f557ba8..b3fe3d2 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -245,17 +245,19 @@ long syscall(long number, ...);
+ #define DT_NR_GETDENTS64 61
+ #define DT_NR_PRLIMIT64 261
+ #define DT_NR_CLOCK_GETTIME 113
++#define DT_O_DIRECTORY 040000   /* Linux arm64; 0200000 is O_DIRECT here (D203) */
+ #elif defined(__x86_64__)
+ #define DT_NR_OPENAT 257
+ #define DT_NR_CLOSE 3
+ #define DT_NR_GETDENTS64 217
+ #define DT_NR_PRLIMIT64 302
+ #define DT_NR_CLOCK_GETTIME 228
++#define DT_O_DIRECTORY 0200000   /* Linux x86_64 (D203) */
+ #else
+ #error "D200: syscall numbers for this architecture"
+ #endif
+ #define DT_AT_FDCWD (-100)
+-#define DT_O_DIRECTORY_CLOEXEC (0200000 | 02000000)   /* Linux O_DIRECTORY | O_CLOEXEC (asm-generic and x86_64 alike) */
++#define DT_O_DIRECTORY_CLOEXEC (DT_O_DIRECTORY | 02000000)   /* Linux O_DIRECTORY | O_CLOEXEC */
+ #define DT_RLIMIT_NOFILE 7
+ static long dtape_fd_now_ms(void) { struct { long s, ns; } t = { 0, 0 }; syscall(DT_NR_CLOCK_GETTIME, 1 /* CLOCK_MONOTONIC */, &t); return t.s * 1000 + t.ns / 1000000; }
+ /* darlingserver's open descriptors (every class), not counting the directory fd used to count them; -1 on failure */
+@@ -272,7 +274,7 @@ static long dtape_fd_count_open(void) {
+ 		}
+ 	}
+ 	syscall(DT_NR_CLOSE, dfd);
+-	return count > 0 ? count - 1 : count;
++	return n < 0 ? -1 : (count > 0 ? count - 1 : count);
+ }
+ static long dtape_fd_soft_limit(void) {
+ 	struct { unsigned long long cur, max; } r = { 0, 0 };
+@@ -299,11 +301,16 @@ static bool dtape_fd_budget_admits(long* live_out, long* budget_out) {
+ 		dtape_fd_limit = dtape_fd_soft_limit();
+ 		reserve = dtape_fd_reserve_for(dtape_fd_limit);
+ 		long c = dtape_fd_count_open();
+-		if (c >= 0) { dtape_fd_scanned = c; dtape_fd_since = 0; dtape_fd_scan_ms = now; }
++		if (c < 0) {
++            dtape_fd_sunlock();
++            *live_out = -1; *budget_out = dtape_fd_limit - reserve;
++            return reserve == 0;   /* D203: a failed census must not disable the budget */
++        }
++        dtape_fd_scanned = c; dtape_fd_since = 0; dtape_fd_scan_ms = now;
+ 		estimate = dtape_fd_scanned + dtape_fd_since;
+ 	}
+ 	long budget = dtape_fd_limit - reserve;
+-	bool ok = reserve == 0 || dtape_fd_scanned < 0 || estimate + 1 <= budget;
++	bool ok = reserve == 0 || estimate + 1 <= budget;
+ 	if (ok) dtape_fd_since++;
+ 	dtape_fd_sunlock();
+ 	*live_out = estimate; *budget_out = budget;
+@@ -318,7 +325,7 @@ static int dtape_fd_memfd_create(const char* name, unsigned int flags) {
+ 	}
+ 	long live, budget;
+ 	if (!dtape_fd_budget_admits(&live, &budget)) {
+-		dtape_fd_refused("server-budget", dtape_fd_charge_pid(), (unsigned)live, (unsigned)budget);
++		dtape_fd_refused(live < 0 ? "fd-census" : "server-budget", dtape_fd_charge_pid(), live < 0 ? 0 : (unsigned)live, (unsigned)budget);
+ 		return -1;
+ 	}
+ 	return memfd_create(name, flags);
+-- 
+2.43.0
+

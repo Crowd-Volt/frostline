@@ -57,6 +57,7 @@ import marshal
 import os
 import re
 import shutil
+import shlex
 import signal
 import struct
 import subprocess
@@ -65,6 +66,7 @@ import tempfile
 import time
 import math
 import zlib
+from decimal import Decimal
 from pathlib import Path
 
 # canon4.11 H13: paths, mode and host resources come from one resolver (tools/frostline_config.py): FROSTLINE_HOME = an
@@ -2081,8 +2083,11 @@ def _bg_unit():
 
 
 BG_FROZEN = AGENT_ROOT / 'bgcache.frozen'
-BG_HOLD_S = 300        # canon4.16: during its generation the build stays paused this long after the user's last launch or down
-BG_FROZEN_MAX_S = 420  # canon4.16: ... for at most this long in all per build (the builder's wall-clock limit is 900 s)
+# canon4.37.9 (root's decision of 2026-11-19, values from the runtime lane's measurement): 25 s and 120 s. With 300 s and 420 s four
+# launches of about 60 s in all kept one build paused for 376 s, and the shared cache landed 678 s after its start instead of
+# about 300 s. An uncached launch costs seconds (13.0 to 20.8 s against 10.1 to 17.7 s cached, 8 CPUs), a late cache costs minutes.
+BG_HOLD_S = 25         # canon4.16: during its generation the build stays paused this long after the user's last launch or down
+BG_FROZEN_MAX_S = 120  # canon4.16: ... for at most this long in all per build (the builder's wall-clock limit is 900 s)
 
 
 def _bg_frozen_rec():
@@ -2203,6 +2208,61 @@ def _bg_fg_live():
         if s.get('state') not in ('ended', 'failed') and supervisor_alive(s):
             return True
     return False
+
+
+def _bg_fg_booting():
+    """canon4.37.9 (setup 4c): True while a foreground session (solo, or a device other than the two internal ones) is before its
+    first screen: its record is written, it is not ready yet, and its supervisor is alive (or not started yet and under 10 min old)"""
+    paths = [AGENT_ROOT / 'session.json']
+    try:
+        paths += [d / 'session.json' for d in (AGENT_ROOT / 'devices').iterdir() if d.name not in (BG_DEVICE, 'bgls')]   # 'bgls' = LS_DEVICE (defined below)
+    except OSError:
+        pass
+    now = time.time()
+    for p in paths:
+        try:
+            s = json.loads(p.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(s, dict) or s.get('state') in ('ready', 'stopping', 'ended', 'failed'):
+            continue
+        if supervisor_alive(s) or (not s.get('supervisor_pid') and now - (s.get('t_up') or 0) < 600):
+            return True
+    return False
+
+
+def _bg_build_cpus(booting=None):
+    """canon4.37.9 (setup 4c, root's decision of 2026-11-19): the shared-cache BUILD's CPUs: every host CPU (its unit runs at
+    CPUWeight=idle, so anything else wins the CPU), the background quarter only while a foreground launch is before its first
+    screen. MEASURED by the runtime lane on 8 CPUs, one idle build per arm: 362.3 s on the quarter (2 CPUs), 255.0 s on all 8.
+    FROSTLINE_BG_CPUS=quarter keeps the canon4.15 rule (always the quarter)."""
+    host = host_cpus()
+    quarter = host[-max(1, len(host) // 4):]
+    if os.environ.get('FROSTLINE_BG_CPUS', 'auto') == 'quarter':
+        return quarter
+    return quarter if (_bg_fg_booting() if booting is None else booting) else host
+
+
+def _bg_retune(booting=None):
+    """canon4.37.9 (setup 4c): move the live build's processes (every thread: taskset -a) to the CPUs _bg_build_cpus names now.
+    Called every 5 s by the build's own watchdog, and by a foreground launch that could not pause the build. Only this user's
+    processes; a process that ended meanwhile is skipped. Returns the number moved (None: no live build, or the canon4.15 rule)."""
+    if os.environ.get('FROSTLINE_BG_CPUS', 'auto') == 'quarter':
+        return None
+    pids = _bg_processes()
+    if not pids:
+        return None
+    want = _bg_build_cpus(booting)
+    moved = 0
+    for pid in sorted(pids):
+        try:
+            if os.stat('/proc/%d' % pid).st_uid != os.getuid() or set(os.sched_getaffinity(pid)) == set(want):
+                continue
+            r = subprocess.run(['taskset', '-a', '-c', '-p', cpu_text(want), str(pid)], capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        moved += 0 if r.returncode else 1
+    return moved
 
 
 def _bg_hold():
@@ -3717,11 +3777,31 @@ def devmenu_launch_args(a):
     return devmenu_default_args(getattr(a, 'app', None))
 
 
+def _checked_member_app_path(a, path):
+    if not MULTI or USERS.is_admin(CALLER) or path == getattr(a, '_flow_app_selection', None):
+        return path
+    resolved = str(Path(path).expanduser().resolve())
+    if resolved != getattr(a, '_member_app_snapshot', None):
+        try:
+            USERS.member_may_read(CALLER, resolved)
+        except USERS.StageError as error:
+            raise Fail('permission', error.strerror, next='run Frostline from your account to stage the app') from None
+    return resolved
+
+
+def _resolve_caller_app(a, name):
+    if MULTI and not USERS.is_admin(CALLER):
+        return H.resolve_app(CFG, name, check_path=lambda path: _checked_member_app_path(a, path))
+    return H.resolve_app(CFG, name)
+
+
 def cmd_up(a):
     # Own refused-run cleanup here so it cannot replace the original startup error.
     try:
         return _cmd_up(a)
-    except Exception:
+    except Exception as error:
+        if isinstance(error, Fail):
+            error.extra.setdefault('phases', up_phase_times())
         pending = getattr(a, '_pending_run', None)
         if pending is not None:
             try:
@@ -3772,14 +3852,16 @@ def _cmd_up(a):
     if getattr(a, 'target', None):
         if a.app:
             raise Fail('usage', 'give the app once: frostline up NAME (or --app PATH)')
-        hit = H.resolve_app(CFG, a.target)
+        hit = _resolve_caller_app(a, a.target)
         if not hit:
             names = [x['name'] for x in H.list_apps(CFG)]
             raise Fail('not-found', 'no app called %r' % a.target, apps=names,
                        next=ERR.up_not_found_next(a.target, names),   # DOGFOOD-3 F18: from the name asked for
                        why=('Added apps: %s.' % ', '.join(names)) if names else 'No apps are added yet.')
         a.app = hit
-    if getattr(a, 'app', None) and not (getattr(a, 'metro', False) or getattr(a, 'metro_url', None)):
+    elif getattr(a, 'app', None):
+        a.app = _checked_member_app_path(a, a.app)
+    if getattr(a, 'app', None) and not getattr(a, 'metro_url', None):
         ls = H.launch_settings(a.app)   # canon4.16: the Metro an added dev-client build was added with
         if ls.get('metro_url'):
             a.metro_url = ls['metro_url']
@@ -3910,7 +3992,8 @@ def _cmd_up(a):
         else (getattr(a, 'app_arg', None) or [])   # with a --secret-arg every argument goes through the secrets file, in order
     auto_args = devmenu_launch_args(a)   # r27 (DJ ask): a Metro launch into a dev-menu app hides the overlay by default
     extra = (['uis' + a.appearance] if getattr(a, 'appearance', None) else []) + (['sb941'] if getattr(a, 'status_bar_941', False) else []) + \
-            ['arg.' + x.encode().hex() for x in auto_args + plain_args]
+            ['set.%s.%s' % (n, getattr(a, d)) for n, d in DEVICE_SETTING_FLAGS if getattr(a, d, None)] + \
+            ['arg.' + x.encode().hex() for x in auto_args + plain_args]   # lab 2 C188: device settings (--reduce-motion on|off, ...)
     if extra:
         a.variant = '+'.join(([a.variant] if a.variant else []) + extra)
     if getattr(a, 'scale', None):   # lab 3 v126: frostline up --scale N
@@ -4075,6 +4158,9 @@ def _cmd_up(a):
         s['bg_frozen'] = _bg_freeze()
         if bg_stopped:
             s['bg_stopped'] = bg_stopped
+    if DEVICE not in (BG_DEVICE, LS_DEVICE) and not s.get('bg_frozen'):
+        with contextlib.suppress(Exception):   # canon4.37.9 (setup 4c): not paused (--no-wait, FROSTLINE_BG_FREEZE=off): the quarter
+            _bg_retune(booting=True)
     xct = s.get('xct')
     cache_warning = _cache_launch_warning(s.get('variant'), xct=bool(xct),
                                          ui_test=bool(getattr(a, 'ui_test', False)), generic_app=bool(s.get('app') or xct))
@@ -4089,7 +4175,7 @@ def _cmd_up(a):
     write_session(s, fields=('supervisor_pid', 'bg_frozen', 'supervisor_t', 'bg_stopped'))
     if a.no_wait:
         return {'ok': True, 'session': sid, 'state': 'booting', 'run': str(run), 'disk_free_gb': round(free_gb, 1), 'device': DEVICE,
-                'moved': getattr(a, '_moved', None), 'cpu_budget': s.get('cpu_budget'),
+                'moved': getattr(a, '_moved', None), 'cpu_budget': s.get('cpu_budget'), 'phases': up_phase_times(),
                 **({'warnings': [cache_warning]} if cache_warning else {})}
     deadline = up_deadline
     stage = None
@@ -4131,6 +4217,7 @@ def _cmd_up(a):
         s = {'state': 'failed', 'reason': 'the session record now belongs to session %s' % s.get('id')}
     out = {'ok': s.get('state') == 'ready', 'session': sid, 'state': s.get('state'), 'run': str(run),
            'up_s': round(time.time() - T_START, 1), 'boot': s.get('boot'), 'context': s.get('context'),
+           'phases': up_phase_times(s, run),
            'app_seconds': app_seconds, 'lifetime': lifetime, 'disk_free_gb': round(free_gb, 1), 'app': s.get('app'), 'ui': s.get('ui', True),
            'ns_prune': s.get('ns_prune'), 'device': DEVICE, 'moved': getattr(a, '_moved', None), 'cpu_budget': s.get('cpu_budget'),
            'ready_by': s.get('ready_by'), 'ready_reason': s.get('ready_reason'),   # canon4.21 goal 2: how readiness was decided
@@ -4285,14 +4372,25 @@ def _run_created(p):
         return p.stat().st_mtime
 
 
+def launch_controller(run):
+    """The controller named by this launch's own stdout."""
+    try:
+        m = re.search(r'"controller": "([^"]+)"', (Path(run) / 'run/launch.stdout').read_text(errors='replace'))
+        return Path(m.group(1)) if m else None
+    except (OSError, TypeError):
+        return None
+
+
 def own_app_run(s):
     """lab 4 L4-0097: this session's native app run (run/launch.stdout names the controller, whose app.stdout names the
     run), or None. With concurrent devices "the newest run since t_up" may be another device's."""
+    ctl = launch_controller(s.get('run'))
+    if ctl is None:
+        return None
     try:
-        m = re.search(r'"controller": "([^"]+)"', (Path(s['run']) / 'run' / 'launch.stdout').read_text(errors='replace'))
-        p = Path((Path(m.group(1)) / 'app.stdout').read_text(errors='replace').splitlines()[0].strip())
+        p = Path((ctl / 'app.stdout').read_text(errors='replace').splitlines()[0].strip())
         return p if p.is_dir() else None
-    except (OSError, AttributeError, IndexError, KeyError, ValueError):
+    except (OSError, IndexError):
         return None
 
 
@@ -4481,6 +4579,7 @@ def cmd_test(a):
         t0 = time.time()
         cmd_up(argparse.Namespace(name=iname, ui_test=bool(cfg.get('ui_target')), minutes=a.minutes, variant=a.variant or '', timeout=60, no_wait=True, app=None, metro=False,
                                   language=getattr(a, 'language', None), locale=getattr(a, 'locale', None),   # lab 4 t92
+                                  **{d: getattr(a, d, None) for _, d in DEVICE_SETTING_FLAGS},   # lab 2 C188
                                   ui_timeout=60, doctor=False, sigtrace=False, cpus=getattr(a, 'cpus', None), slots=getattr(a, 'slots', None),
                                   time_scale=getattr(a, 'time_scale', 1) or 1,   # lab 3 v61 L3-0331
                                   xct={'xctestrun': str(xr), 'dir': str(d), 'receipt_sha256': cfg['app_receipt_sha256'],
@@ -4774,6 +4873,74 @@ def boot_breakdown(s, home_wall):
     return b
 
 
+def up_phase_times(s=None, run=None):
+    """Wall seconds spent in each measured phase. Missing marks leave their intervals unknown."""
+    result = dict(prepare_s=None, device_boot_s=None, install_s=None, launch_s=None, first_frame_s=None,
+                  settle_s=None, cache_admitted=None)
+    if not s or not s.get('t_up'):
+        return result
+    boot = s.get('boot')
+    if not boot:
+        try:
+            boot = boot_breakdown(s, s.get('home_wall'))
+        except (KeyError, ValueError):
+            boot = {}
+    ctl = launch_controller(run)
+    preparation = {}
+    if ctl is not None:
+        try:
+            with (ctl / 'app.stderr').open(errors='replace') as log:
+                for line in log.read(128 * 1024).splitlines():
+                    if line.startswith('frostline-preparation '):
+                        try:
+                            mark = json.loads(line.partition(' ')[2])
+                            preparation[mark['stage']] = float(mark['elapsed_s'])
+                        except (KeyError, TypeError, ValueError):
+                            continue
+        except OSError:
+            pass
+
+    def elapsed(start, end):
+        return round(end - start, 2) if start is not None and end is not None and end >= start else None
+
+    install = elapsed(preparation.get('prefix-created'), preparation.get('app-view-ready'))
+    startup = elapsed(boot.get('launch_start'), boot.get('app_proc'))
+    finished = (boot.get('milestones') or {}).get('did-finish-launching')
+    ready = s.get('ready_at')
+    result.update(prepare_s=boot.get('launch_start'), install_s=install,
+                  device_boot_s=elapsed(install, startup),
+                  launch_s=elapsed(boot.get('app_proc'), finished),
+                  first_frame_s=elapsed(finished, boot.get('first_frame')),
+                  settle_s=elapsed(boot.get('first_frame'), ready - s['t_up'] if ready and s.get('ui') else None))
+    cache = ((_launch_caches(own_app_run(s)) or {}).get('dyld_cache') or {}).get('state')
+    marks = ('dyld-cache-admitted', 'dyld-cache-not-admitted', 'dyld-cache-unavailable')
+    if cache:
+        result['cache_admitted'] = cache == 'admitted'
+    elif any(mark in preparation for mark in marks):
+        result['cache_admitted'] = marks[0] in preparation
+    return result
+
+
+def metro_upstream_refused(upstream):
+    """A refused Metro connection would leave only the dev launcher's UI."""
+    import socket
+
+    host, _, port = upstream.rpartition(':')
+    if not re.fullmatch(r'[0-9A-Za-z.-]+', host) or not re.fullmatch(r'[0-9]{1,5}', port):
+        return False
+    if not 0 < int(port) <= 65535:
+        return False
+    try:
+        with socket.create_connection((host, int(port)), timeout=1):
+            return False
+    except ConnectionRefusedError:
+        return True
+    except OSError:
+        # A timeout or resolution error is a different diagnosis. Leave the
+        # launch and the front's existing handling in charge of these cases.
+        return False
+
+
 def cmd_supervise(sid):
     s = read_session()
     assert s and s['id'] == sid, 'session mismatch'
@@ -4798,6 +4965,11 @@ def cmd_supervise(sid):
         if app.get('metro'):   # canon4.11 H13: the app's own packager (--metro-url), its digest only when given, no backend
             env.update(METRO_UPSTREAM=app.get('metro_url') or '127.0.0.1:8081', EXPECT_BUNDLE_SHA=app.get('metro_bundle_sha256') or '',
                        METRO_PRECHECK='none', BACKEND_PRECHECK_URL='')
+            upstream = env['METRO_UPSTREAM']
+            if metro_upstream_refused(upstream):
+                update(state='failed', ended=time.time(),
+                       reason='Metro upstream %s refused the connection. Start Metro there or set --metro-url HOST:PORT.' % upstream)
+                return 4
     else:   # canon4.11 H13: the lab's React Native product: its fixture names the Metro route, bundle digest and backend precheck
         f = fixture(s)
         if f:
@@ -6119,6 +6291,13 @@ def cmd_status(a):
         pid = app_pid(s)
         out['app_pid'] = pid
         out['app_alive'] = bool(pid)
+        from frostline_record import dev_clock_ns, frame_budget
+        scale, epoch = _record_time_scale(s) or (1, None)
+        if scale == 1 or epoch is not None:
+            now = dev_clock_ns(time.monotonic_ns(), scale, epoch)
+            budget = frame_budget(frames(s), 0, now, scale, running=bool(pid and alive))
+            if budget is not None:
+                out['frame_budget'] = budget
         # lab 3 v132 (lab 5's check of v131): the live session's CPUs from the runner's own record. config.resources.app_cpus
         # is the box's planning value (on an installed kit it can show the capped 2-5 while the app runs on 2-7).
         with contextlib.suppress(Exception):
@@ -6363,7 +6542,10 @@ def cmd_do(a):
                 step = (e.extra.get('failure') or {}).get('step')
                 return {'ok': False, 'error': e.kind, 'message': e.message, 'failed_step': step,
                         'steps_done': e.extra.get('passed', 0), 'labels': MCP.last_labels(pre)}
-            return {'ok': True, 'steps_done': report['passed'], 'labels': MCP.last_labels(pre)}
+            notes = [{'step': row['n'], 'message': FOCUSED_TAP_NOTE} for row in report.get('steps', [])
+                     if row.get('detail', {}).get('effect', {}).get('already_focused')]
+            return {'ok': True, 'steps_done': report['passed'], 'labels': MCP.last_labels(pre),
+                    **({'notes': notes} if notes else {})}
         return MCP.run_steps(pre, plan['steps'])
     except ValueError as e:
         raise Fail('usage', str(e)) from e
@@ -6970,7 +7152,7 @@ def record_frame_mb(s, a, frames_dir):
     h = None
     try:
         import frostline_record as REC
-        h = REC.read_header(Path(frames_dir) / 'display.present')
+        h = REC.read_header(Path(frames_dir) / 'display.present') if frames_dir else None
     except (OSError, ValueError):
         pass
     fb_scale = max(1, int((h or {}).get('scale') or 1))
@@ -7019,7 +7201,37 @@ def record_interval_ms(a):
     return None
 
 
-STREAM_OUT_MB_3X = {'fast': 0.0225, 'full': 0.201}   # MEASURED per native 3x frame: x264 ultrafast crf 23, PNG level 1 (inbox/root/TABLE-frame-formats.md)
+def native_pacing_rate(s):
+    """Configured app-clock display cadence, matching runner/launch.py's frame-pacing selection."""
+    tokens = set(((s or {}).get('variant') or '').split('+'))
+    if tokens & {'pace60', 'pacediag', 'nopace'}:
+        return 60
+    return 120 if 'pace120' in tokens or session_time_scale(s or {}) > 1 else 60
+
+
+def native_seconds_fit(max_mb, frame_mb, start_on_motion=False, *, rate=60):
+    # Reserve the initial render and the 100 ms poll that discovers the first present.
+    reserved = 1 + (rate // 10 if start_on_motion else 0)
+    frame_bytes = round(frame_mb * 1e6)
+    available = max(0, max_mb * 1_000_000 // frame_bytes - reserved)
+    return available * 1000 // rate / 1000, reserved
+
+
+def native_fit(seconds, flag, max_mb, frame_mb, scale, start_on_motion=False, *, rate=60):
+    fits, reserved = native_seconds_fit(max_mb, frame_mb, start_on_motion, rate=rate)
+    count = math.ceil(Decimal(str(seconds)) * rate) + reserved
+    frame_bytes = round(frame_mb * 1e6)
+    need = count * frame_bytes
+    if need > max_mb * 1_000_000:
+        suggestion = '%s %g' % (flag, fits) if fits else 'no positive duration at this budget'
+        message = ('native take is estimated to exceed --max-mb %d: %g app s × %d presents/s + %d reserved frames = %d frames '
+                   '× %s B at %dx = %.3f MB. --fps only thins kept frames. Fits: %s at this rate, or --max-mb %d'
+                   % (max_mb, seconds, rate, reserved, count, format(frame_bytes, ',d'), scale,
+                      need / 1e6, suggestion, math.ceil(need / 1e6)))
+        raise Fail('usage', message, counted='presents', estimated_frames=count, presents_per_app_s=rate,
+                   frame_bytes=frame_bytes, need_mb=math.ceil(need / 1e6), max_mb=max_mb, fits_seconds=fits)
+    return {'counted': 'presents', 'presents_per_app_s': rate, 'estimated_frames': count,
+            'estimated_mb': round(need / 1e6, 3), 'frame_bytes': frame_bytes, 'fits_seconds': fits}
 
 
 def record_fit(a, s, n, frames_dir, interval_ms, now=None, stream=None):
@@ -7049,35 +7261,25 @@ def record_fit(a, s, n, frames_dir, interval_ms, now=None, stream=None):
                        % (secs, n, host, max(0, round(left)), max(0, round(left / n, 1)), max(0, math.floor((left - 5) / n * 10) / 10)),
                        remaining_s=round(left, 1), host_s=round(host, 1))
         fit['session_remaining_s'] = round(left, 1)
-    # A native take: the device writes EVERY presented frame raw, whatever --fps asks (the tools thin the video, not the raw file), and --max-mb
-    # counts those bytes unless --release-raw frees them as they are consumed. So its arithmetic counts presents (60 a second at most), not the
-    # kept frames, and "Fits: --fps N" would be wrong (canon's 4.37.8.3 rehearsal).
-    raw_presents = bool(getattr(a, 'native', False)) and not (stream and stream.get('release'))
-    expect_rate = 60.0 if raw_presents else (1000.0 / interval_ms if interval_ms else 60.0)
+    if getattr(a, 'native', False):
+        fit.update(native_fit(secs, '--seconds', a.max_mb, frame_mb, sc, getattr(a, 'start_on_motion', False),
+                              rate=native_pacing_rate(s)))
+        fit['frame_mb'] = round(frame_mb, 3)
+        if stream and stream.get('release'):
+            fit['stream'] = stream['mode']
+        return fit
+
+    expect_rate = 1000.0 / interval_ms if interval_ms else 60.0
     frames = secs * expect_rate
-    if stream and stream.get('release'):   # encoded as they arrive and the raw bytes freed: what stays is the video (or PNGs)
-        frame_mb = STREAM_OUT_MB_3X[stream['mode']] * (sc / 3.0) ** 2
-        fit['stream'] = stream['mode']
     fit.update(frame_mb=round(frame_mb, 3), expected_frames_max=int(math.ceil(frames)), expected_mb_max=round(frames * frame_mb))
-    if interval_ms and not raw_presents and frames * frame_mb > a.max_mb:
+    if interval_ms and frames * frame_mb > a.max_mb:
         fits_s = a.max_mb / (frame_mb * expect_rate)
-        kind = 'raw' if not (stream and stream.get('release')) else ('encoded video' if stream['mode'] == 'fast' else 'PNG')
-        raise Fail('usage', 'this take cannot fit --max-mb: %g app s at %g frames/s = %d frames x %.3g MB (a %dx frame, %s) = %d MB, over --max-mb %d. '
+        raise Fail('usage', 'this take cannot fit --max-mb: %g app s at %g frames/s = %d frames x %.3g MB (a %dx raw frame) = %d MB, over --max-mb %d. '
                    'Fits: --max-mb %d, or --seconds %g, or --fps %g'
-                   % (secs, expect_rate, math.ceil(frames), frame_mb, sc, kind, round(frames * frame_mb), a.max_mb, math.ceil(frames * frame_mb),
+                   % (secs, expect_rate, math.ceil(frames), frame_mb, sc, round(frames * frame_mb), a.max_mb, math.ceil(frames * frame_mb),
                       math.floor(fits_s * 10) / 10, math.floor(a.max_mb / (frame_mb * secs) * 10) / 10),
                    expected_mb=round(frames * frame_mb), max_mb=a.max_mb)
-    if raw_presents:
-        fit['counted'] = 'presents'
-    if raw_presents and frames * frame_mb > a.max_mb:
-        sc2 = (' --scale 2 is %.1f MB a frame (%d MB per app second);' % (frame_mb * 4.0 / 9.0 if sc == 3 else frame_mb, round((frame_mb * 4.0 / 9.0 if sc == 3 else frame_mb) * 60))
-               if sc == 3 else '')
-        fit['warning'] = ('a native take counts PRESENTED frames, not the frames kept: the device writes every present raw (%.1f MB at %dx), and a '
-                          'screen that moves all the time presents 60 a second: %d MB per app second, so --max-mb %d is full after %.1f app s and '
-                          'the take ends there with the video it has.%s --fps thins the video, not the raw file, so it does not help here; '
-                          'raise --max-mb (%d MB for %g s of constant motion) or take presented frames without --native'
-                          % (frame_mb, sc, round(frame_mb * 60), a.max_mb, a.max_mb / (frame_mb * 60), sc2, math.ceil(frames * frame_mb), secs))
-    elif not raw_presents and not interval_ms and not (stream and stream.get('release')) and frames * frame_mb > a.max_mb:
+    if not interval_ms and frames * frame_mb > a.max_mb:
         fit['warning'] = ('a screen that moves all the time presents 60 frames a second: %.1f MB x 60 = %d MB per app second, so --max-mb %d is '
                           'full after %.1f app s and the take ends there with the frames kept. Cap it with --fps 15 (%d MB for %g s), or '
                           'raise --max-mb' % (frame_mb, round(frame_mb * 60), a.max_mb, a.max_mb / (frame_mb * 60), round(secs * 15 * frame_mb), secs))
@@ -7226,9 +7428,10 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
         except (ValueError, AssertionError):
             raise Fail('usage', '--region x,y,w,h (points)')
     # lab 5 r5: --seconds is app time (wall:S = host time); the recorder itself runs at most MAX_SECONDS on the host
-    a.seconds = dur(a.seconds, '--seconds', 's')
-    if not a.seconds > 0:
-        raise Fail('usage', '--seconds must be more than 0')   # the host cap, the session and --max-mb are checked with their arithmetic below
+    default_duration = a.seconds is None
+    a.seconds = 10.0 if default_duration else dur(a.seconds, '--seconds', 's')
+    if not 0 < a.seconds < math.inf:
+        raise Fail('usage', '--seconds must be more than 0')
     if a.scale not in ('native', '1', '2', '3'):
         raise Fail('usage', '--scale native|1|2|3')
     video_format = getattr(a, 'video_format', None)
@@ -7252,6 +7455,10 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
         raise Fail('usage', '--raw writes unencoded frames and --video encodes PNGs: drop --raw (PNG is the default; a 3x raw frame is 12.6 MB)')
     interval_ms = record_interval_ms(a)
     stream_cfg, quality_note = record_stream(a)
+    if default_duration and a.native:
+        frame_mb, _ = record_frame_mb(s, a, frames(s))
+        max_s, _ = native_seconds_fit(a.max_mb, frame_mb, start_on_motion, rate=native_pacing_rate(s))
+        a.seconds = min(a.seconds, max_s or 0.001)
     fit = record_fit(a, s, session_time_scale(s), frames(s), interval_ms, stream=stream_cfg) if not os.environ.get('FROSTLINE_RECORD_WORKER') else None
     if fit and fit.get('warning'):
         print('frostline record: %s' % fit['warning'], file=sys.stderr, flush=True)
@@ -7279,6 +7486,8 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
         raw = getattr(a, 'raw_out', None)   # L4-0233: a member's recorder writes the service user's scratch, not the stage
         argv = [sys.executable, '-B', str(Path(__file__).resolve())] + [str(out) if raw and x == raw else x
                                                                         for x in sys.argv[1:] if x != '--background']
+        if default_duration:
+            argv += ['--seconds', str(a.seconds)]
         with open(out / 'recorder.json', 'wb') as record_log:
             # the worker's progress lines would land in recorder.json (its stdout): it reports through DIR/live.json only
             p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=record_log, stderr=subprocess.STDOUT,
@@ -7541,6 +7750,12 @@ def cmd_capture(a):
                        next='frostline capture OUT --app NAME --flow /tmp/FLOW.yaml')
         return f
 
+    frame_mb, scale = record_frame_mb({}, argparse.Namespace(native=True, scale=str(a.scale)), None)
+    max_s, _ = native_seconds_fit(a.max_mb, frame_mb, start_on_motion=True)
+    seconds = min(120.0, max_s) if a.seconds is None else a.seconds
+    if not 0 < seconds < math.inf:
+        raise Fail('usage', 'capture needs a positive --seconds within its recording budget')
+    native_fit(seconds, '--seconds', a.max_mb, frame_mb, scale, start_on_motion=True)
     flow = flow_file(a.flow, 'flow')
     setup = flow_file(a.setup, 'setup flow') if a.setup else None
     check = capture_check_args(a.check, a.check_timeout) if a.check else None
@@ -7600,9 +7815,12 @@ def cmd_capture(a):
     # 1. rehearsal at time scale 1, native recorder on: does the flow pass, and what does a frame cost?
     rehearsal = None
     if not a.no_rehearse:
+        rehearsal_mb = 2048
         reach(1, 'rehearsal')
-        rc, r = _capture_child(['record', out / 'rehearsal', '--native', '--scale', a.scale, '--raw', '--background', '--seconds', 600,
-                                '--start-on-motion', '--motion-timeout', 300, '--max-mb', 2048], 60, log)
+        rehearsal_s, _ = native_seconds_fit(rehearsal_mb, frame_mb, start_on_motion=True,
+                                            rate=native_pacing_rate(read_session()))
+        rc, r = _capture_child(['record', out / 'rehearsal', '--native', '--scale', a.scale, '--raw', '--background', '--seconds', rehearsal_s,
+                                '--start-on-motion', '--motion-timeout', 300, '--max-mb', rehearsal_mb], 60, log)
         if rc:
             fail('error', 'rehearsal: the native recorder did not start: %s' % (r.get('message') or r.get('error')))
         rc_f, fo = run_flow(flow, 1, out / 'rehearsal-flow')
@@ -7638,7 +7856,16 @@ def cmd_capture(a):
         reach(n, 'take-ts%d' % n)
         # lab 5 r8: the recorder runs at most REC.MAX_SECONDS on the host, so at scale n the take is at most that / n app seconds.
         # The default 120 app s was refused at scale 16 ("--seconds must be ... at most 600 s on the host") after a 5 minute setup.
-        rc, r = _capture_child(['record', take, '--native', '--scale', a.scale, '--background', '--seconds', capture_take_seconds(a.seconds, n),
+        duration = capture_take_seconds(seconds, n)
+        rate = native_pacing_rate(read_session())
+        if a.seconds is None:
+            fits, _ = native_seconds_fit(a.max_mb, frame_mb, start_on_motion=True, rate=rate)
+            duration = min(duration, fits or 0.001)
+        try:
+            native_fit(duration, '--seconds', a.max_mb, frame_mb, scale, start_on_motion=True, rate=rate)
+        except Fail as e:
+            fail(e.kind, e.message, **e.extra)
+        rc, r = _capture_child(['record', take, '--native', '--scale', a.scale, '--background', '--seconds', duration,
                                 '--start-on-motion', '--motion-timeout', 600, '--max-mb', a.max_mb, '--quality', 'full'], 60 + 10 * n, log)   # capture encodes the PNGs itself
         if rc:
             fail('error', 'the native recorder did not start: %s' % (r.get('message') or r.get('error')))
@@ -7652,7 +7879,7 @@ def cmd_capture(a):
         if rc_s:
             fail(summ.get('error') or 'error', 'the take: %s' % (summ.get('message') or 'record --stop exit %d' % rc_s), time_scale=n,
                  take=str(take))
-        cut = capture_cut_short(summ, a.max_mb, capture_take_seconds(a.seconds, n))
+        cut = capture_cut_short(summ, a.max_mb, duration)
         if cut:   # lab 5 r8: a take that ended before its flow did is not a clip of the flow; it said ok with 9.7 s of 16.3
             fail('error', cut, time_scale=n, take=str(take), frames=summ.get('frames'), footage_s=summ.get('footage_s'))
         try:
@@ -7745,13 +7972,8 @@ def take_steps(a):
     return steps
 
 
-TAKE_NATIVE_PRESENTS = 23.0   # presents a second of a screen in motion at 3x (MEASURED lab-clean2: 325-329 frames in 14 s): what the raw file grows at
-
-
-def take_fit(a, n, frame_mb=None, native=None):
-    """refuse a take that cannot fit, with the arithmetic and what fits: the host cap (seconds x scale), and the bytes the recorder will count against
-    --max-mb. A presented-frame take writes the frames it keeps (at most --fps a second, else 60); a NATIVE take's raw file grows with every present
-    whatever --fps says (the device writes them all), at about TAKE_NATIVE_PRESENTS a second in motion."""
+def take_fit(a, n, frame_mb=None, native=None, *, native_rate=60):
+    """Check the host time and disk budgets before starting a take."""
     import frostline_record as REC
     host = a.max_s * n
     if host > REC.MAX_SECONDS:
@@ -7761,15 +7983,16 @@ def take_fit(a, n, frame_mb=None, native=None):
                                                        '; or a time scale of at most %d for %g s' % (max(1, int(REC.MAX_SECONDS // a.max_s)), a.max_s)
                                                        if n > max(1, int(REC.MAX_SECONDS // a.max_s)) else ''),
                    host_s=round(host, 1), host_cap_s=REC.MAX_SECONDS, fits_seconds=fits)
-    if frame_mb:
-        rate = TAKE_NATIVE_PRESENTS if native else min(60.0, float(a.fps)) if a.fps else 60.0
+    if native:
+        native_fit(a.max_s, '--max-s', a.max_mb, frame_mb, native, rate=native_rate)
+    elif frame_mb:
+        rate = min(60.0, float(a.fps)) if a.fps else 60.0
         need = a.max_s * rate * frame_mb
         if need > a.max_mb:
             fits_s = math.floor(a.max_mb / (rate * frame_mb) * 10) / 10
             raise Fail('usage', 'this take cannot fit --max-mb: --max-s %g x about %g %s a second x %.1f MB a frame = %d MB, over --max-mb %d. '
                        'Fits: --max-s %g, or --max-mb %d%s' % (
-                           a.max_s, rate, 'presents' if native else 'frames', frame_mb, need, a.max_mb, fits_s, math.ceil(need),
-                           ', or frames without --native (1.4 MB each, %d MB for %g s)' % (a.max_s * min(60.0, float(a.fps or 60)) * 1.41, a.max_s) if native else
+                           a.max_s, rate, 'frames', frame_mb, need, a.max_mb, fits_s, math.ceil(need),
                            ', or --fps 15 (%d MB)' % (a.max_s * 15 * frame_mb) if not a.fps else ''),
                        need_mb=math.ceil(need), max_mb=a.max_mb, fits_seconds=fits_s)
     return host
@@ -7809,9 +8032,9 @@ def take_element_namer(nodes):
 
 def take_native_scale(a):
     """None = the presented frames (402x874 at 1x: cheap, the default); 2 = the middle option; 3 = the app's own scale (opt-in)"""
-    if a.native:
-        return 3
-    return int(a.scale) if a.scale else None
+    if a.scale:
+        return int(a.scale)
+    return 3 if a.native else None
 
 
 def cmd_take(a):
@@ -7824,15 +8047,19 @@ def cmd_take(a):
                    (cur.get('state') or 'no session'), next='frostline up APP')
     n = session_time_scale(cur)
     steps = take_steps(a)
-    if not 0 < a.until_still <= 60000 or a.max_s <= 0 or not 1 <= a.tiles <= 24:
-        raise Fail('usage', '--until-still is 1..60000 ms, --max-s above 0, --tiles 1..24')
     native = take_native_scale(a)
-    frame_mb = (SCREEN_W * SCREEN_H * 4 * ((native or 1) ** 2)) / 1e6
+    frame_mb, _ = record_frame_mb(cur, argparse.Namespace(native=bool(native), scale=str(native)), cur.get('frames'))
+    native_rate = native_pacing_rate(cur)
+    if a.max_s is None:
+        limit, _ = native_seconds_fit(a.max_mb, frame_mb, rate=native_rate) if native else (30.0, 0)
+        a.max_s = min(30.0, limit or 0.001)
+    if not 0 < a.until_still <= 60000 or not 0 < a.max_s < math.inf or not 1 <= a.tiles <= 24:
+        raise Fail('usage', '--until-still is 1..60000 ms, --max-s above 0, --tiles 1..24')
     try:
         checks = MO.parse_assertions(a.assertion)   # a check that cannot be read is refused before anything starts: it must not pass by default
     except MO.MotionError as e:
         raise Fail('usage', str(e), next='frostline take --help')
-    take_fit(a, n, frame_mb, native)
+    take_fit(a, n, frame_mb, native, native_rate=native_rate)
     try:
         out.mkdir(parents=True, exist_ok=True)
         if any(out.iterdir()):
@@ -10297,6 +10524,10 @@ class Settle:
                 effect['target'] = out['label']
                 if out.get('selected_hittable'):
                     effect.update(covered=False, target_hittable=True)
+        if screen_changed is False and self.base is not None and w['settled'] and effect['tree_changed'] is True:
+            run = Path(self.s.get('run') or 'last').name
+            effect.update(screen_may_be_stale=True, note='Screen may be stale. The tree changed while the pixels stayed the same.',
+                          check="frostline logs --run %s --native --grep 'frostline-host-request throttled'" % shlex.quote(run))
         none = not screen_changed and not effect['tree_changed']
         if none:
             if self.cmd == 'swipe':
@@ -11414,6 +11645,7 @@ def _relaunch_stage(s, a):
         raise Fail('usage', 'relaunch --app needs the device host, and this session runs without it (its darlingserver and device '
                    'jobs restart each generation); start it with `frostline up APP --dev` (or --variant device / services)',
                    variant=s.get('variant'), next='frostline down; frostline up --dev --app %s' % a.app)
+    a.app = _checked_member_app_path(a, a.app)
     if not (Path(a.app) / 'Info.plist').is_file():
         why = unreadable_why(a.app)   # lab 3 v50 (hand-ported onto lab 4 L4-0140's _relaunch_stage)
         if why:
@@ -11928,7 +12160,7 @@ def _doctor_bundle(a):
 # files also run under real Maestro on a Mac or in CI. Selectors come from the observer's view tree (P65): text matches
 # accessibilityLabel / visible text, id matches accessibilityIdentifier (React Native testID). The whole file is checked
 # before the first step runs; anything outside the subset fails with exit 12 and names the command or key.
-FLOW_HEADER_KEYS = {'appId', 'name', 'tags', 'env', 'onFlowStart', 'onFlowComplete'}   # lab 4 L4-0220: env and hooks
+FLOW_HEADER_KEYS = {'appId', 'name', 'tags', 'env', 'onFlowStart', 'onFlowComplete', 'shard'}   # lab 4 L4-0220: env and hooks
 # lab 4 L4-0220: enabled (true skips AX-walk "disabled" nodes, lab 4 t85; false is not checked) and Maestro's relative selectors
 SELECTOR_KEYS = {'text', 'id', 'index', 'point', 'optional', 'label', 'enabled', 'below', 'above', 'leftOf', 'rightOf', 'childOf'}
 COMMAND_KEYS = {
@@ -12703,13 +12935,15 @@ def _blink_box(mask, bounds):
 def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False, clock=None, frame=None):
     """Return a bool for sampled raw-RGBA quiet; timeout remains nonfatal.
 
-    CLOCK (monotonic, time, sleep) and FRAME (the sampler) are injected by tests: a detector test that patched the module's `time`
-    was moved by any other thread in the process that slept through it, so it failed on a loaded box.
+    Clock and sampler overrides are local to this call. The cache-build
+    watchdog also uses the module clock, so replacing it in tests can advance
+    the detector's deadline from another thread.
     Optional evidence is filled in-place. Diagnostics retain no raw frames and
     cap at 128 records and 8 MiB serialized, including the final summary.
     """
-    time_, sample_ = clock or time, frame or flow_frame
-    start = time_.monotonic()
+    clock = time if clock is None else clock
+    sample = flow_frame if frame is None else frame
+    start = clock.monotonic()
     deadline = start + timeout
     last = since = previous = prior_source = None
     last_change = None
@@ -12720,11 +12954,11 @@ def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False, clock=Non
     settled = False
     use_mask = os.environ.get('FROSTLINE_PIXEL_QUIET_MASK', '1') != '0'
     mask, masked, prev_raw = None, 0, None
-    while time_.monotonic() < deadline:
-        begin = time_.monotonic()
-        wall_begin = time_.time() if trace else None
-        raw, meta = sample_(s)
-        now = time_.monotonic()
+    while clock.monotonic() < deadline:
+        begin = clock.monotonic()
+        wall_begin = clock.time() if trace else None
+        raw, meta = sample(s)
+        now = clock.monotonic()
         torn_attempts = meta.get('torn_attempts', 0)
         if torn_attempts:
             counts['torn'] += torn_attempts
@@ -12774,7 +13008,7 @@ def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False, clock=Non
                 if valid:
                     region = raw[STATUS_ROWS * ROW:]
                     rgb = hashlib.sha256(region[0::4] + region[1::4] + region[2::4]).hexdigest()
-                record = dict(begin=begin, end=now, wall_begin=wall_begin, wall_end=time_.time(), elapsed=now-start,
+                record = dict(begin=begin, end=now, wall_begin=wall_begin, wall_end=clock.time(), elapsed=now-start,
                               full_rgba_sha256=hashlib.sha256(raw).hexdigest() if valid else None,
                               status_rgba_sha256=hashlib.sha256(raw[:STATUS_ROWS*ROW]).hexdigest() if valid else None,
                               capture=meta, restart=restarted, rgba_sha256=cur, rgb_sha256=rgb,
@@ -12789,13 +13023,13 @@ def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False, clock=Non
                 dropped += 1
         if settled:
             break
-        time_.sleep(max(0, min(.05, deadline - time_.monotonic())))
+        clock.sleep(max(0, min(.05, deadline - clock.monotonic())))
     reason = ('quiet' if settled else 'capture-unavailable' if counts['missing'] or counts['torn'] or counts['restart']
               else 'content-changed' if counts['changes'] else 'deadline')
     if evidence is not None:
         evidence.update(reason=reason, achieved_quiet_ms=round(best*1000, 3),
                         final_quiet_ms=round(quiet*1000, 3), last_change_elapsed=last_change,
-                        elapsed=time_.monotonic()-start, counts=counts,
+                        elapsed=clock.monotonic()-start, counts=counts,
                         region=[0, STATUS_ROWS, SCREEN_W, SCREEN_H], source=meta,
                         quiet_ms=ms, timeout_ms=timeout*1000)
         if mask is not None:
@@ -12998,6 +13232,34 @@ def flow_stop_recording(state):
 FLOW_STRICT_ACTIONS = ('tapOn', 'doubleTapOn', 'longPressOn', 'swipe', 'twoFingerRotate', 'scroll', 'inputText', 'eraseText', 'pressKey', 'back')
 
 
+FOCUSED_TAP_NOTE = 'The selected text field already had focus.'
+
+
+def flow_field_already_focused(s, nd):
+    """Match the observer's first responder to the selected field in the full native tree."""
+    cls = nd.get('cls')
+    if not (cls and nd.get('field')) or nd.get('disabled') or nd.get('hit') is False or nd.get('synthetic'):
+        return False
+    try:
+        focus = text_cmd(s, 'query', timeout=0.5, forget=True)
+        if not (focus.get('still_first_responder') and focus.get('status') == 'ok'
+                and cls in (focus.get('responder'), focus.get('field_class'))):
+            return False
+        tree = get_tree(s, all_nodes=True, extra=' noweb', forget=True)
+    except Fail:
+        return False
+    if tree.get('truncated') or nd.get('f') is None:
+        return False
+    nodes = tree.get('nodes', [])
+    fields = [n for n in nodes if n.get('field') and n.get('cls') == cls and not n.get('synthetic')]
+    if len(fields) > 1:
+        # UIKit attaches the visible field editor to the active text field. When
+        # several fields share a responder class, require a unique editor owner.
+        editors = {n.get('p') for n in nodes if n.get('cls') == 'UIFieldEditor' and n.get('vis') and not n.get('synthetic')}
+        fields = [n for n in fields if n.get('i') in editors]
+    return len(fields) == 1 and fields[0].get('f') == nd['f']
+
+
 def flow_step(s, st, out_dir, state):
     """one step; with `flow --strict` (lab 5 r7) an input step after which the screen's pixels are the same fails as
     no-effect instead of passing: the tap that landed on nothing stops the flow at its own row, not three steps later"""
@@ -13012,10 +13274,14 @@ def flow_step(s, st, out_dir, state):
         after = frame_bytes(live_session(need_ready=False))
     except Fail:
         after = None
-    if before and after and _screen_unchanged(before, after):
+    unchanged = _screen_unchanged(before, after) if before and after else None
+    focused = out.pop('_already_focused', False) if isinstance(out, dict) else False
+    if unchanged and not focused:
         raise StepFailed('no effect: the screen is the same after %s (--strict); is the target there, uncovered and enabled?' % st['cmd'])
     if isinstance(out, dict):
-        out['effect'] = {'screen_changed': True if before and after else None}
+        out['effect'] = {'screen_changed': None if unchanged is None else not unchanged}
+        if unchanged and focused:
+            out['effect'].update(already_focused=True, note=FOCUSED_TAP_NOTE)
     return out
 
 
@@ -13043,7 +13309,10 @@ def _flow_step(s, st, out_dir, state):
             if a.get('clearState'):
                 argv.append('--clear-state')
             state['launch_failed'] = True
-            res = cmd_up(parser().parse_args(argv))
+            up_args = parser().parse_args(argv)
+            if selected and selected.get('app') and MULTI and not USERS.is_admin(CALLER):
+                up_args._flow_app_selection = selected['app']
+            res = cmd_up(up_args)
             if not res.get('ok', False):
                 raise StepFailed('launchApp: ' + flow_diagnostic(state, res.get('error') or 'launch failed'))
             state['session'] = live_session()
@@ -13145,11 +13414,15 @@ def _flow_step(s, st, out_dir, state):
                 nd = _refind(nodes, arg, nd)
         nd, nodes, uncovered_s = flow_uncovered(s, arg, nd, nodes, state)   # lab 5 r8: never the keyboard instead of the element
         x, y = nd['c']
-        retry = arg.get('retryTapIfNoChange', True) is not False
+        focused = (state.get('strict') and not arg.get('optional')
+                   and not arg.get('allowOccluded') and flow_field_already_focused(s, nd))
+        retry = not focused and arg.get('retryTapIfNoChange', True) is not False
         before = flow_frame(s)[0] if retry else None
         send_plan(s, plan_tap(x, y))
         flow_settle(s)
         out = {'tap': [x, y], 'element': describe(nd)}
+        if focused:
+            out['_already_focused'] = True
         if ready and ready['waited']:
             out['ready'] = ready
         if uncovered_s is not None:
@@ -13690,15 +13963,9 @@ def flow_selection(a):
     app = getattr(a, 'app', None)
     selected = None
     if app:
-        path = H.resolve_app(CFG, app)
+        path = _resolve_caller_app(a, app)
         if not path:
             raise Fail('usage', 'YAML --app is missing, ambiguous or unsupported; use an added app name or an authorized .app path')
-        if MULTI and not USERS.is_admin(CALLER) and path != getattr(a, '_member_app_snapshot', None) and H.resolve_registry_app(CFG, app) != path:
-            # A registry result is admitted: the registry answers a caller with the caller's own apps, the shared ones and the runtime's
-            # Settings app, as for `up NAME`. Any other resolved path needs the caller's own read access, unless it is the private copy
-            # _member_io made of a literal input. (Before canon4.37.8.4 a registry result was checked as a path too, and the app store is
-            # under the service state, which no member can search: a member's `flow --app NAME` was always refused.)
-            USERS.member_may_read(CALLER, path)
         info = H.app_info(path)
         if not info or not info.get('bundle_id'):
             raise Fail('usage', 'YAML --app has no readable bundle identity')
@@ -14125,6 +14392,24 @@ def _minutes_limit_help():
 _MINUTES_LIMIT_HELP = _minutes_limit_help()
 
 
+# lab 2 C188: device settings, as Settings on a simulator. Each flag is on|off (on when given alone), sets one preference of
+# the device and is kept for later launches until set again; unset = the device's current value. Token set.<name>.<on|off>.
+DEVICE_SETTING_FLAGS = (('reducemotion', 'reduce_motion'), ('nonblinkingcursor', 'non_blinking_cursor'),
+                        ('autocorrect', 'autocorrect'), ('prediction', 'prediction'))
+_DEVICE_SETTING_HELP = {
+    'reduce_motion': 'Settings > Accessibility > Motion > Reduce Motion',
+    'non_blinking_cursor': 'Settings > Accessibility > Motion > Prefer Non-Blinking Cursor',
+    'autocorrect': 'Settings > General > Keyboard > Auto-Correction (on by default; --autocorrect off turns it off)',
+    'prediction': 'Settings > General > Keyboard > Predictive Text (on by default; --prediction off turns it off)',
+}
+
+
+def _add_device_setting_flags(p):
+    for _, d in DEVICE_SETTING_FLAGS:
+        p.add_argument('--' + d.replace('_', '-'), dest=d, nargs='?', const='on', choices=('on', 'off'), default=None,
+                       help=_DEVICE_SETTING_HELP[d] + ' for this device; kept for later launches until set again, as on a simulator')
+
+
 def parser():
     p = JsonParser(prog='frostline', description=__doc__.split('\n\n')[0],
                    epilog='also: frostline setup [--status|--verify|--derive|--xctest-platform DIR] (the iOS runtime, once); '
@@ -14194,7 +14479,10 @@ def parser():
     bn.add_argument('--allow-busy', action='store_true', help='measure although other devices are up')
     hp = sub.add_parser('help', help='all commands')
     hp.add_argument('topic', nargs='?', help='a command (frostline help up), or time: durations on a --time-scale device')   # canon4.37.5: `help time` parses (main() answers it before the parser)
-    u = sub.add_parser('up', help='launch an app and wait for its first screen', **ex(
+    u = sub.add_parser('up', help='launch an app and wait for its first screen',
+                       description='Launch an app. The result includes wall seconds for preparation, device boot, '
+                                   'app install, launch, first frame and settling, plus this launch’s cache admission. '
+                                   'Unknown phases are null.', **ex(
         'frostline up "Ice Cubes"            an added app, by name', 'frostline up settings                iOS Settings (no app needed)',
         'frostline up --app /path/to/MyApp.app', 'frostline up MyApp --appearance dark', 'frostline up MyApp --json    (agents: one JSON object)',
         'frostline up --help-all           every option, including diagnostics'))
@@ -14214,7 +14502,7 @@ def parser():
     u.add_argument('--app', help='the path of a simulator .app (or give its name as NAME)')
     u.add_argument('--dev', action='store_true', help='edit loop: keep the device host up, so `frostline relaunch --app PATH` '
                    'swaps in a new build without a new session')
-    u.add_argument('--metro', action='store_true', help='React Native dev client: connect it to Metro on 127.0.0.1:8081')
+    u.add_argument('--metro', action='store_true', help='React Native dev client: use the app’s stored Metro URL, or 127.0.0.1:8081 if none is stored')
     u.add_argument('--metro-url', help='React Native dev client: your Metro at HOST:PORT')
     u.add_argument('--metro-bundle-sha256', help=adv('refuse the launch unless Metro serves this JS bundle'))
     u.add_argument('--ui-timeout', type=float, default=None, help='host seconds to wait for the first screen, independent of --time-scale (default 300)')
@@ -14232,6 +14520,7 @@ def parser():
     u.add_argument('--timezone', metavar='ZONE', help='the device time zone, e.g. America/New_York (default: your TZ, else this '
                    'machine\'s zone, as a simulator follows its Mac); the status bar clock and the app\'s dates follow it')
     u.add_argument('--status-bar-941', action='store_true', help='a tidy status bar: 9:41, full bars, full battery')
+    _add_device_setting_flags(u)   # lab 2 C188
     u.add_argument('--auto-allow-alerts', action='store_true', help='answer permission alerts with Allow at once (CI); default: they '
                    'appear and wait for a tap, as on the Mac')
     u.add_argument('--doctor', action='store_true', help='record extra diagnostics; frostline down writes a report')
@@ -14276,6 +14565,7 @@ def parser():
     te.add_argument('--stall', type=int, default=240, help='stop when the test process printed no suite line after this many seconds')
     te.add_argument('--junit', help='JUnit XML output path (default RUN.test/junit.xml)')
     te.add_argument('--variant', default='', help='diagnostic launch variant tokens (as up; e.g. a bisect core-<name>)')
+    _add_device_setting_flags(te)   # lab 2 C188: as frostline up
     te.add_argument('--language', help='the device language for the run, e.g. fr-FR (as frostline up --language; default en-US '
                     'on a new device). XCUIApplication launchArguments -AppleLanguages still win in the app, as on the Mac')
     te.add_argument('--locale', help='the device region format, e.g. fr_FR (as frostline up --locale)')
@@ -14401,8 +14691,8 @@ def parser():
                                        'frostline record /tmp/take --background ... frostline record --stop /tmp/take',
                                        'frostline record /tmp/game --seconds 5 --region 0,120,402,600 --video'))
     rc.add_argument('out', help='output directory (frames/, frames.json, timestamps.txt, frames.ffconcat, summary.json)')
-    rc.add_argument('--seconds', type=dur_syntax, default=10.0,
-                    help='at most this long, in APP seconds (wall:S = host seconds; at most 600 s on the host); DIR/stop or SIGTERM ends it sooner')
+    rc.add_argument('--seconds', type=dur_syntax,
+                    help='maximum app seconds (default up to 10 within the native raw budget; wall:S = host seconds; at most 600 s on the host)')
     rc.add_argument('--background', action='store_true', help='return at once; end with frostline record --stop DIR')
     rc.add_argument('--stop', action='store_true', help='end a --background recording in DIR and print its summary')
     rc.add_argument('--status', action='store_true',
@@ -14430,7 +14720,8 @@ def parser():
     rc.add_argument('--max-mb', type=int, default=4096, help='a safety stop: the take ends when what it has written passes this (default 4096; the raw frames the device writes count unless --release-raw frees them: 12.6 MB each at 3x). What a frame costs: '
                     'the 402x874 screen is 1.4 MB raw at 1x, 5.6 MB at 2x, 12.6 MB at 3x (PNG files are about a third of that; --native '
                     'writes every presented frame raw first). A screen that moves all the time presents 60 frames a second: 3x fills 4096 MB '
-                    'in 5 app seconds, 40000 MB in 53. Cap the rate with --fps')
+                    'in about 5 app seconds, 40000 MB in 53. Native preflight budgets the raw writes even with --release-raw. '
+                    '--fps reduces kept frames and video.')
     rc.add_argument('--quality', choices=('fast', 'full'), help='--native takes: fast (default) encodes video.mkv as the frames arrive (x264 ultrafast crf 23, '
                     'about 22 KB a frame; the raw frames the device writes meanwhile are removed when the take ends); full keeps every frame lossless as a PNG (about 200 KB a frame at 3x, '
                     'also made as they arrive) for strips, motion and a clip people will watch. --raw keeps the unencoded frames (12.6 MB each at 3x)')
@@ -14463,7 +14754,7 @@ def parser():
     cp.add_argument('--scale', default='3', choices=('1', '2', '3'), help='the screen scale the app sees and the clip has (default 3)')
     cp.add_argument('--fps', type=int, default=60, help='the clip\'s frame rate (default 60)')
     cp.add_argument('--time-scale', default='auto', help='auto (default: from the rehearsal\'s measured frame cost) or N')
-    cp.add_argument('--seconds', type=float, default=120.0, help='the longest take, app seconds (default 120)')
+    cp.add_argument('--seconds', type=float, help='the longest take in app seconds (default up to 120 within the raw frame budget)')
     cp.add_argument('--max-missed', type=int, default=0, help='presented frames the take may miss before capture fails (default 0)')
     cp.add_argument('--max-mb', type=int, default=24576,
                     help='the take fails when its frames pass this before the flow ends (default 24576: about 30 s of 3x at 60 fps)')
@@ -14478,7 +14769,7 @@ def parser():
     tk.add_argument('--step', action='append', metavar='CMD', help='a frostline command to run while recording, without the word frostline (repeatable, in order)')
     tk.add_argument('--flow', action='append', metavar='FILE', help='a flow file to run while recording (repeatable)')
     tk.add_argument('--until-still', type=int, default=800, metavar='MS', help='stop when the screen has been still this long, app ms (default 800)')
-    tk.add_argument('--max-s', type=float, default=30.0, metavar='S', help='the longest take, app seconds (default 30); at time scale N it costs S x N host seconds, at most 600')
+    tk.add_argument('--max-s', type=float, metavar='S', help='the longest take in app seconds (default up to 30 within the native raw budget); at time scale N it costs S x N host seconds, at most 600')
     tk.add_argument('--tail', type=int, default=400, metavar='MS', help='keep recording this long after the screen is still: a change in it is a late layout shift (default 400 app ms)')
     tk.add_argument('--assert', dest='assertion', action='append', metavar='CHECK', help='a check on the take, pass or fail per line, no picture needed (repeatable): still_at<=MS, '
                     'changes=N, late_frames<=N, no:flicker|gap|late-change|blank|missed|position-jump|never-still, moved:ELEMENT, duration:ELEMENT=LO..HI (ms), '
@@ -14487,7 +14778,7 @@ def parser():
     tk.add_argument('--tiles', type=int, default=TAKE_TILES, metavar='N', help='tiles in strip.png, chosen at the change points (default 12)')
     tk.add_argument('--motion', action='append', metavar='ELEMENT', help='time this element (needs the app to export layers: duration, curve, overshoot, stutter); repeatable')
     tk.add_argument('--video', action='store_true', help='also write video.mkv (a person will watch it: an agent does not need it)')
-    tk.add_argument('--fps', type=int, default=None, help='keep at most this many frames a second of app time (15 covers UI motion)')
+    tk.add_argument('--fps', type=int, default=None, help='keep at most this many frames per app second. Native recording budgets every raw present.')
     tk.add_argument('--scale', choices=('2', '3'), help='frames at this scale instead of the presented 402x874: 2 is the middle option (5.6 MB a frame, 27 ms of render), 3 the app\'s own scale')
     tk.add_argument('--native', action='store_true', help='frames at the app\'s own 3x: 12.6 MB and about 43 ms of render each, so a take stops at --max-mb after about 330 frames')
     tk.add_argument('--quality', choices=('fast', 'full'), default='fast', help='with --scale/--native: fast (video as the frames arrive) or full (lossless PNG)')
@@ -14761,6 +15052,12 @@ def parser():
     dv.add_argument('--no-recipe', action='store_true', help='stop at the app: no recipe')
     dv.add_argument('--minutes', metavar='N', help='session length for the app, like up --minutes')
     dv.add_argument('--dry-run', action='store_true', help='say what each stage would do and do nothing')
+    from frostline_dev import UP_VALUE_OPTIONS, UP_SWITCH_OPTIONS
+    for label in UP_VALUE_OPTIONS + UP_SWITCH_OPTIONS:
+        up_option = u._option_string_actions.get(label)
+        if up_option is not None:
+            options = {'action': 'store_true'} if label in UP_SWITCH_OPTIONS else {'metavar': up_option.metavar or 'VALUE'}
+            dv.add_argument(label, help='passed to up: ' + up_option.help, **options)
     pj = sub.add_parser('project', help='what exists in this project (.frostline/): the app and whether it is added, bundle, build command, recipes, services, baselines, the device; and what to run next', **ex(
         'frostline project status'))
     pj.add_argument('action', nargs='?', default='status', help='status')
@@ -15118,7 +15415,8 @@ def _cache_spawn(app, variant, why, reorder_only=False, ls_only=False, _after_re
             tmp = BG_STARTING.with_name('bgcache.starting.%d' % os.getpid())
             tmp.write_text(str(p.pid))
             os.replace(tmp, BG_STARTING)
-    return {'state': 'building', 'pid': p.pid, 'cpus': _bg_cpus(), 'log': str(AGENT_ROOT / 'bgcache.log')}
+    return {'state': 'building', 'pid': p.pid, 'log': str(AGENT_ROOT / 'bgcache.log'),
+            'cpus': _bg_cpus() if reorder_only or ls_only else cpu_text(_bg_build_cpus())}
 
 
 def _cache_lazy(s, a):
@@ -15280,13 +15578,19 @@ def cmd_cache_build(a):
         while True:
             time.sleep(5)
             _bg_release_if_due()
+            try:   # canon4.37.9 (setup 4c): every CPU, the quarter while a foreground launch is before its first screen
+                n = _bg_retune()
+                if n:
+                    print('%s build cpus: %d processes to %s' % (time.strftime('%H:%M:%S'), n, cpu_text(_bg_build_cpus())), flush=True)
+            except Exception as e:   # noqa: BLE001 - the CPU list never ends a build
+                print('%s build cpus: %r' % (time.strftime('%H:%M:%S'), e), flush=True)
     threading.Thread(target=watchdog, daemon=True).start()
     env.pop('FROSTLINE_DEVICE', None)
     t = time.time()
     name = 'bgcache-%s' % time.strftime('%Y%m%dT%H%M%S', time.gmtime())
     stdout, stderr, up_exit, error = _bg_launch(me + [
         'up', '--ephemeral', '--name', name, '--app', a.app, '--minutes', '23', '--ui-timeout', '1500',
-        '--timeout', '1500', '--cpus', _bg_cpus()] + (['--variant', a.variant] if a.variant else []), env, 1700)
+        '--timeout', '1500', '--cpus', cpu_text(_bg_build_cpus())] + (['--variant', a.variant] if a.variant else []), env, 1700)
     try:
         up = json.loads(stdout.strip().splitlines()[-1])
         if not isinstance(up, dict):
@@ -16242,7 +16546,7 @@ def cmd_data(a):
         if not a.target:
             raise Fail('usage', 'name the app (its name, bundle id or .app path), or --all')
         bid = a.target
-        hit = H.resolve_app(CFG, a.target)   # an added app's name, display name or bundle id, a .app path, or settings
+        hit = _resolve_caller_app(a, a.target)
         if hit:
             try:
                 import plistlib
@@ -16270,8 +16574,8 @@ PUSH_PLACES = {   # canon4.26 goal 2 (wave 5): where `frostline push-file` puts 
 }
 
 
-def _app_bundle_id(target):
-    hit = H.resolve_app(CFG, target)
+def _app_bundle_id(a, target):
+    hit = _resolve_caller_app(a, target)
     if not hit:
         raise Fail('usage', 'no added app %r' % target, next='frostline apps')
     try:
@@ -16341,7 +16645,7 @@ def cmd_push_file(a):
     this device (STATE/appdata/<device>/<bundle id>/home), which the next launch restores, and into the running app's home at
     once when the app is up on this device. --to documents (default): the app's Documents; files: On My iPhone's root (the
     local file provider's storage, what the document picker and Files list there); home: DEST relative to the home."""
-    app, bid = _app_bundle_id(a.app)
+    app, bid = _app_bundle_id(a, a.app)
     store = app_data_store(bid)
     if store is None:
         raise Fail('usage', 'bundle id %r cannot name a data store' % bid)
@@ -16392,7 +16696,7 @@ def shlex_quote(x):
 def cmd_remove(a):
     """lab 4 L4-0224: remove an added app: the copy under STATE/apps and its sidecar records (launch settings, source
     signature, owner). Refused while a live session runs it, and for another caller's app (unless an admin with --force)."""
-    hit = H.resolve_app(CFG, a.target)
+    hit = _resolve_caller_app(a, a.target)
     if not hit or not _is_added_app(hit):
         raise Fail('not-found', 'no added app called %r' % a.target, apps=[x['name'] for x in H.list_apps(CFG)], next='frostline apps')
     p = Path(hit)
@@ -16581,8 +16885,7 @@ def _member_io(a):
     the caller's own; secrets and push-file sources come on stdin (the client reads them as you). Admins, the service user and
     single-user boxes are unchanged. Verified admin flow stages use the same private publication boundary."""
     global OUTS
-    if a.cmd == 'flow':
-        a._member_app_snapshot = None   # service-only provenance; never a parser option
+    a._member_app_snapshot = None   # provenance from this invocation, never parsed from argv
     member_route = MULTI and not GATED and not USERS.is_admin(CALLER)
     staged_admin_flow = False
     if MULTI and not GATED and CALLER and not member_route and a.cmd == 'flow' and a.output:
@@ -16662,8 +16965,8 @@ def _member_io(a):
             OUTS.items.append(('temp', None, work / 'cleanup', False))
             snapshots = {}
             replacements = {str(x): str(USERS.snapshot_input(CALLER, x, work, snapshots)) for x in inputs}
-            if cmd == 'flow':
-                a._member_app_snapshot = replacements.get(getattr(a, 'app', None))
+            app_input = getattr(a, 'app', None) or getattr(a, 'target', None)
+            a._member_app_snapshot = replacements.get(app_input)
             for original, private in snapshots.items():
                 OUTS.map[str(private)] = original
             if getattr(a, 'path_alias', None):
@@ -16864,14 +17167,28 @@ def main():
         sys.exit(0)
     if argv[:1] == ['help'] and (GFLAGS['json'] or len(argv) > 1):   # tooling lane (audit row 14)
         topic = next((x for x in argv[1:] if not x.startswith('-')), None)
+        import frostline_skill as SK   # prefix pass: the reference guides moved out of SKILL.md (frostline_skill.GUIDES_MD)
+        text = SK.guide(topic) if topic in ('shared', 'releases', 'check', 'trouble') else None
+        if text:   # a topic that is not a verb
+            if GFLAGS['json']:
+                print(json.dumps({'ok': True, 'cmd': 'help', 'topic': topic, 'guide': text}), flush=True)
+            else:
+                print(text)
+            sys.exit(0)
         known = set(CU.public_verbs(parser())) | set(CU.EXTRA_VERBS)
         if topic and CU.ALIASES.get(topic, topic) not in known:
             msg, nxt = CU.suggest_verb(parser(), topic)
             emit({'ok': False, 'cmd': 'help', 'error': 'usage', 'message': msg, 'next': nxt})
             sys.exit(EXIT['usage'])
         if GFLAGS['json']:   # the whole surface (or one verb) for an agent to read once
-            print(json.dumps(CU.help_json(parser(), EXIT, kit_version().get('release'), topic, limit=CU.session_limit(CANON))), flush=True)
+            doc = CU.help_json(parser(), EXIT, kit_version().get('release'), topic, limit=CU.session_limit(CANON))
+            if topic and SK.guide(CU.ALIASES.get(topic, topic)):
+                for verb in doc['verbs']:
+                    verb['guide'] = SK.guide(CU.ALIASES.get(topic, topic))
+            print(json.dumps(doc), flush=True)
             sys.exit(0)
+        if SK.guide(CU.ALIASES.get(topic, topic)):   # the guide first, then the verb's own options
+            print(SK.guide(CU.ALIASES.get(topic, topic)) + '\n')
         if topic in CU.EXTRA_VERBS and topic not in ('setup', 'update', 'exec'):
             print('frostline %s: %s' % (topic, CU.EXTRA_VERBS[topic]))
             print('\nexamples:\n' + '\n'.join('  ' + l for l in CU.EXAMPLES.get(topic, [])))

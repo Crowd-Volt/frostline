@@ -52,7 +52,9 @@ class FlowAppAsMember(unittest.TestCase):
                 mock.patch.object(F.H, 'app_info', return_value={'bundle_id': 'dev.example.app'}):
             try:
                 return F.flow_selection(a), seen
-            except OSError as e:
+            except F.Fail as e:
+                if e.kind != 'permission':
+                    raise
                 return e, seen
 
     def test_a_registry_result_is_admitted_without_the_read_check(self):
@@ -71,24 +73,48 @@ class FlowAppAsMember(unittest.TestCase):
         outside.mkdir()
         for given in ('Local.app', './Local.app', str(outside)):
             got, seen = self.select(given)
-            self.assertIsInstance(got, OSError, given)
+            self.assertIsInstance(got, F.Fail, given)
             self.assertEqual(seen, [('bob', str(Path(given).resolve()))], given)
 
     def test_a_folder_here_named_like_a_registry_app_is_a_path_and_is_checked(self):
         (self.cwd / 'Hello.app').mkdir()   # resolve_app's path branch wins over the registry's Hello: the result is not the registry's
         got, seen = self.select('Hello.app')
-        self.assertIsInstance(got, OSError)
+        self.assertIsInstance(got, F.Fail)
         self.assertEqual(seen, [('bob', str((self.cwd / 'Hello.app').resolve()))])
         os.rmdir(self.cwd / 'Hello.app')
         got, seen = self.select('Hello.app')   # no such folder: the same string is the registry's Hello
         self.assertEqual((got['app'], seen), (STORE + '/Hello.app', []))
+
+    def test_all_member_entry_points_check_filesystem_results_before_use(self):
+        for name in ('Local.app', 'Hello.app'):
+            (self.cwd / name).mkdir()
+            target = str((self.cwd / name).resolve())
+            for argv, call in (
+                (['up', name], F.cmd_up),
+                (['up', '--app', name], F.cmd_up),
+                (['relaunch', '--app', name], lambda a: F._relaunch_stage({}, a)),
+                (['push-file', name, '-'], F.cmd_push_file),
+                (['data', 'clear', name], F.cmd_data),
+                (['remove', name], F.cmd_remove),
+            ):
+                with self.subTest(argv=argv), mock.patch.object(F, 'MULTI', True), \
+                        mock.patch.object(F, 'CALLER', 'bob'), mock.patch.object(F.USERS, 'is_admin', return_value=False), \
+                        mock.patch.object(F, 'APP_DATA', self.cwd / 'empty-data'), \
+                        mock.patch.object(F, 'app_data_device', return_value='bob'), \
+                        mock.patch.object(F, '_device_host', return_value=True), \
+                        mock.patch.object(F.H, 'list_apps', return_value=APPS), \
+                        mock.patch.object(F.USERS, 'member_may_read', side_effect=F.USERS.StageError(13, 'unreadable')) as check:
+                    with self.assertRaises(F.Fail) as refused:
+                        call(F.parser().parse_args(argv))
+                    self.assertEqual(refused.exception.kind, 'permission')
+                    check.assert_called_once_with('bob', target)
 
     def test_a_link_into_the_store_is_a_path_too(self):
         target = Path(scratch_dir(prefix='fl-flowapp-store-')) / 'alice' / 'Private.app'
         target.mkdir(parents=True)
         os.symlink(target, self.cwd / 'Trick.app')
         got, seen = self.select('Trick.app')
-        self.assertIsInstance(got, OSError)
+        self.assertIsInstance(got, F.Fail)
         self.assertEqual(seen, [('bob', str(target.resolve()))])
 
     def test_the_copy_the_member_process_made_and_an_admin_are_not_checked(self):

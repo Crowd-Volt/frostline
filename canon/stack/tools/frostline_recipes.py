@@ -93,9 +93,13 @@ CHECK_CMDS = ('assertVisible', 'assertNotVisible', 'assertTrue', 'assertWithAI',
 
 
 def _unchecked(report):
-    """a passed flow none of whose steps checks the screen"""
+    """Use command counts for a dry run and execution rows for a completed flow."""
+    if report.get('dry_run'):
+        commands = report.get('commands')
+        return isinstance(commands, dict) and bool(commands) and not any(commands.get(cmd) for cmd in CHECK_CMDS)
     steps = report.get('steps')
-    return bool(steps) and not any(str(st.get('cmd')) in CHECK_CMDS for st in steps if isinstance(st, dict))
+    return isinstance(steps, list) and bool(steps) and not any(
+        st.get('cmd') in CHECK_CMDS for st in steps if isinstance(st, dict))
 
 
 def _expected(report, step):
@@ -116,7 +120,8 @@ def shape(report, row, injected_app=None):
         info['app'] = injected_app
     out = dict(report, recipe=info)
     if report.get('ok') is not False:
-        out['next'] = out.get('next') or 'the recipe passed: look   (frostline look)'
+        out['next'] = out.get('next') or ('frostline recipe %s' % row['name'] if out.get('dry_run')
+                                          else 'the recipe passed: look   (frostline look)')
         if _unchecked(report):
             out['unchecked'] = True
             out['warning'] = 'no step of this recipe checks the screen (an assertVisible or an extendedWaitUntil): it passes on any screen. End it on an assert of the screen it reaches.'
@@ -170,6 +175,9 @@ def run_lines(out):
     """a `recipe NAME` answer as text"""
     rec = out.get('recipe') or {}
     if out.get('ok') is not False:
+        if out.get('dry_run'):
+            lines = ['+ recipe %s would run %d step%s' % (rec.get('name'), out['steps'], '' if out['steps'] == 1 else 's')]
+            return lines + (['  ! ' + out['warning']] if out.get('warning') else [])
         lines = ['+ recipe %s: %s step%s passed%s' % (rec.get('name'), out.get('passed'), '' if out.get('passed') == 1 else 's',
                                                       ' (%.1f s)' % out['flow_s'] if out.get('flow_s') else '')]
         return lines + (['  ! ' + out['warning']] if out.get('warning') else [])

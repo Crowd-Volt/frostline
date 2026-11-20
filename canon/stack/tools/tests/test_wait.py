@@ -175,12 +175,18 @@ class Cli(unittest.TestCase):
         self.assertEqual(c.exception.extra['seen']['state'], 'launching')
 
     def test_ready_on_a_failed_launch_stops_at_once(self):
-        t0 = time.time()
-        with self.assertRaises(F.Fail) as c:
-            self.wait('--for', 'ready', '--timeout', '60', session={'id': 's', 'state': 'failed', 'reason': 'no first UI'}, alive=False)
+        clock = Clock()
+        wait = FW.wait
+
+        def run_with_clock(*args):
+            return wait(*args, clock=clock.now, sleep=clock.sleep)
+
+        with mock.patch.object(time, 'time', clock.now), mock.patch.object(FW, 'wait', run_with_clock):
+            with self.assertRaises(F.Fail) as c:
+                self.wait('--for', 'ready', '--timeout', '60', session={'id': 's', 'state': 'failed', 'reason': 'no first UI'}, alive=False)
         self.assertEqual(c.exception.kind, 'no-session')
         self.assertIn('failed: no first UI', c.exception.message)
-        self.assertLess(time.time() - t0, 2)
+        self.assertEqual(c.exception.extra['waited_s'], 0.5)
 
     def test_up_started_beside_the_wait_gets_a_grace(self):   # MEASURED on lab-clean1
         states = [{'id': 'old', 'state': 'ended', 'reason': 'down'}] * 3 + [{'id': 'new', 'state': 'launching', 't_up': time.time()}] * 2 + \

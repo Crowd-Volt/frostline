@@ -14,9 +14,9 @@ SOURCE = Path(__file__).resolve().parents[1] / 'frostline.py'
 
 
 def functions(**extra):
-    names = {'read_session', '_boot_id', '_launch_lock', 'cmd_up', '_unique_sid', '_sessions_reserving'}
+    names = {'Fail', 'read_session', '_boot_id', '_launch_lock', 'cmd_up', '_unique_sid', '_sessions_reserving'}
     nodes = [n for n in ast.parse(SOURCE.read_text()).body
-             if isinstance(n, ast.FunctionDef) and n.name in names]
+             if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names]
     ns = dict(Path=Path, json=json, fcntl=fcntl, time=time, os=os, DEVICE=None)
     ns.update(extra)
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), 'exec'), ns)

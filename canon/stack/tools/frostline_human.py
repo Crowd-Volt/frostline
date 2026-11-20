@@ -166,18 +166,19 @@ def norm(s):
     return re.sub(r'[^0-9a-z]+', '', s.casefold())
 
 
-def resolve_app(cfg, name):
-    """`frostline up NAME`: a path, an added app (by name, display name or bundle id, any case/spacing), or 'settings'."""
+def resolve_app(cfg, name, *, check_path=None):
+    """Resolve a literal .app or a registry name. Check filesystem results at the point they are selected."""
     p = Path(name).expanduser()
     if p.suffix == '.app' and p.is_dir():
-        return str(p.resolve())
+        path = str(p.resolve())
+        return check_path(path) if check_path is not None else path
     return resolve_registry_app(cfg, name)
 
 
 def resolve_registry_app(cfg, name):
     """NAME among what the registry itself holds for this caller, never a path on disk: the runtime's Settings app, the caller's own apps,
     the shared ones, an exact OWNER/NAME. A result of this function is the registry's answer for the caller; any other path resolve_app
-    returns came from the file system (flow_selection admits the first and checks the second)."""
+    returns came from the file system."""
     if norm(name) in ('settings', 'preferences', 'iossettings'):
         layer = runtime_layer(cfg)
         if layer and (layer / 'RuntimeRoot' / SETTINGS_APP / 'Info.plist').is_file():
@@ -629,9 +630,14 @@ def render(ui, cmd, o, cfg=None):
         return [_ok(ui, 'Run %s · %s' % (o['run'], o['state'])), *_app_exit_lines(o['app_exit'])]
     f = RENDER.get(cmd)
     if f:
-        return f(ui, o, cfg)
-    keys = [k for k in o if k not in ('ok', 'cmd', 'ms')]
-    return [_ok(ui, cmd + (' · ' + ', '.join('%s %s' % (k, o[k]) for k in keys[:4] if not isinstance(o[k], (dict, list))) if keys else ''))]
+        lines = f(ui, o, cfg)
+    else:
+        keys = [k for k in o if k not in ('ok', 'cmd', 'ms')]
+        lines = [_ok(ui, cmd + (' · ' + ', '.join('%s %s' % (k, o[k]) for k in keys[:4] if not isinstance(o[k], (dict, list))) if keys else ''))]
+    effect = o.get('effect') or {}
+    if effect.get('screen_may_be_stale'):
+        lines = [*(lines or []), '  ' + effect['note'], '  Check  ' + effect['check']]
+    return lines
 
 
 def r_up(ui, o, cfg):
@@ -639,6 +645,15 @@ def r_up(ui, o, cfg):
     name = app.get('display') or Path(app.get('app_name') or 'the app').stem
     first = (o.get('boot') or {}).get('first_frame')
     lines = [_ok(ui, '%s is on screen  %s' % (name, _dim(ui, '(%s)' % U.human_time(first or o.get('up_s') or 0))))]
+    if o.get('state') == 'booting':
+        lines[0] = _ok(ui, 'Device is booting · frostline wait --for ready')
+    phases = o.get('phases')
+    if phases:
+        labels = (('prepare_s', 'prepare'), ('device_boot_s', 'boot'), ('install_s', 'install'),
+                  ('launch_s', 'launch'), ('first_frame_s', 'first frame'), ('settle_s', 'settle'))
+        times = ['%s %gs' % (label, phases[key]) for key, label in labels if phases[key] is not None]
+        cache = {True: 'admitted', False: 'uncached', None: 'unknown'}[phases['cache_admitted']]
+        lines.append('  Phases      ' + ' · '.join(times + ['cache ' + cache]))
     if o.get('screenshot'):
         lines.append('  Screenshot  %s' % o['screenshot'])
     if (o.get('metal') or {}).get('hint'):   # canon4.22: a Flutter app without the Metal layer (one line, never a failure)
@@ -677,6 +692,13 @@ def _app_exit_lines(event):
 
 def r_status(ui, o, cfg):
     lines = _status_lines(ui, o)
+    budget = o.get('frame_budget') or {}
+    if budget.get('active') or budget.get('throttled_ms'):
+        duration = budget['throttled_ms'] / 1000
+        if budget['active']:
+            lines.append('%s Frame sampling throttled (%.2f s total)' % (ui.mark('warn'), duration))
+        else:
+            lines.append('  Frame sampling was throttled for %.2f s' % duration)
     cache = o.get('shared_cache') or {}
     if cache.get('background') == 'failed' and not cache.get('ready'):
         lines.extend(['  ' + cache['note'], '  Next  ' + cache['next']])
@@ -854,6 +876,15 @@ def r_record(ui, o, cfg):
                                                    _dim(ui, '(%s)' % o.get('out', ''))))]
     if o.get('pace_line') and (o.get('pace') or {}).get('full') is False:   # lab 5 r9 (DOGFOOD-2 N5): why so few frames
         lines.append('  Pace   %s' % o['pace_line'])
+    budget = o.get('frame_budget') or {}
+    if budget.get('throttled_ms'):
+        rate = budget.get('recorded_fps_wall')
+        detail = '' if rate is None else ' (%.2f recorded fps)' % rate
+        lines.append('%s Frame sampling throttled for %.2f s%s' % (ui.mark('warn'), budget['throttled_ms'] / 1000, detail))
+    delivery = o.get('frame_delivery') or {}
+    if delivery.get('longest_gap_ms', 0) >= 1000:
+        lines.append('  Longest interval without a recorded frame %.2f %s s' % (
+            delivery['longest_gap_ms'] / 1000, delivery['time_base']))
     if o.get('video'):
         lines.append('  Video  %s' % o['video'])
     elif o.get('video_wanted'):

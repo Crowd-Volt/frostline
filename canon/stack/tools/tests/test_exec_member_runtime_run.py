@@ -56,6 +56,8 @@ class FakeOuts:
 
 class Layout(unittest.TestCase):
     def setUp(self):
+        old_umask = os.umask(0o022)   # the layout under test must not be group-writable, whatever the caller's umask (002 on the lab tree failed 3 tests)
+        self.addCleanup(os.umask, old_umask)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.t = Path(tmp.name).resolve()

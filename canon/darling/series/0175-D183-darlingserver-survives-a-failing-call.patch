@@ -1,5 +1,5 @@
-From 60a3d0f0ebe0eb1863f3adb91d39bb26ea2b6c8e Mon Sep 17 00:00:00 2001
-From: Frostline-lab-3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Fri, 13 Nov 2026 18:46:43 +0000
 Subject: [PATCH] D183: darlingserver survives a failing call
 

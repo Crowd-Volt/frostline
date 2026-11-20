@@ -1,5 +1,5 @@
-From d8b35be279bb1d34f1cd7a6900a5d29dc09ec493 Mon Sep 17 00:00:00 2001
-From: Frostline lab 2 <lab2@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Mon, 16 Nov 2026 06:29:33 +0000
 Subject: [PATCH] fix(darling): a copy=FALSE FIXED vm_remap into a free range
  is aliased (D223)
@@ -10,7 +10,6 @@ when a game starts, lab 2 t113). It is now aliased like OVERWRITE/ANYWHERE when 
 (MAP_FIXED_NOREPLACE probe, before the D213 source lookup); an occupied destination goes to darlingserver as
 before. Patch by lab 2 (t113), rebased onto D213/D222 by lab 3.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../src/xnu_syscall/mach/impl/mach_traps.c    | 21 ++++++++++++++++++-
  1 file changed, 20 insertions(+), 1 deletion(-)

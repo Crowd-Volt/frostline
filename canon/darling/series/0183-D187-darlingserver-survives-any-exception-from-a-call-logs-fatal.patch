@@ -1,11 +1,10 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: frostline-lab3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Fri, 13 Nov 2026 22:38:24 +0000
 Subject: [PATCH 182/202] fix(darling): darlingserver survives any exception
  from a call, logs fatal signals, checks the checkin size and answers a lost
  interrupted reply (D187, review 4.35 F1/F14)
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  src/external/darlingserver/src/call.cpp       | 19 +++++++++
  .../darlingserver/src/darlingserver.cpp       | 39 +++++++++++++++++++

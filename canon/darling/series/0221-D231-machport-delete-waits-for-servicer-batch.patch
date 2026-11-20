@@ -1,5 +1,5 @@
-From 5fdc3345984a4f404d621382ef3a36ca2a40908d Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Wed, 18 Nov 2026 09:18:49 +0000
 Subject: [PATCH 220/225] fix(libsystem_kernel): a Mach-port EV_DELETE waits
  until the servicer returns a batch that holds its event (D231)

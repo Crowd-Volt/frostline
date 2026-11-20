@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: frostline-lab3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Mon, 16 Nov 2026 01:50:07 +0000
 Subject: [PATCH 205/205] perf(darling): in-process psynch for process-private
  objects is on by default (D218)

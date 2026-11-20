@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Frostline canon <canon@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Thu, 12 Nov 2026 05:48:10 +0000
 Subject: [PATCH] C430: a default memory entry is shared only when it is
  writable anonymous memory

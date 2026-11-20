@@ -231,6 +231,38 @@ class Client(unittest.TestCase):
         o = json.loads(out.splitlines()[-1])
         self.assertEqual((o['ok'], o['cmd'], o['recipe']['name'], o['recipe']['app']), (True, 'recipe', 'open-add', 'T3Code'))
 
+    def test_dry_run_through_cli_and_mcp_for_named_default_and_list(self):
+        write(self.repo / '.frostline', 'project.yaml', 'app: T3Code\ndefault_recipe: open-add\n')
+
+        def invoke(argv):
+            rc, stdout, _ = self.run_recipe([arg for arg in argv[1:] if arg != '--json'])
+            return mock.Mock(returncode=rc, stdout=stdout.encode())
+
+        for checked in (True, False):
+            plan = {'ok': True, 'dry_run': True, 'steps': 2,
+                    'commands': {'tapOn': 1, 'assertVisible' if checked else 'inputText': 1}}
+            for target in (['open-add'], []):
+                for route in ('cli', 'terminal', 'mcp cli'):
+                    with self.subTest(checked=checked, target=target, route=route):
+                        args = target + ['--dry-run']
+                        self.answers = [(0, plan)]
+                        if route == 'mcp cli':
+                            report = MM.member_call('cli', {'argv': ['recipe'] + args}, None, invoke)
+                        else:
+                            rc, out, _ = self.run_recipe(args, json_out=route != 'terminal')
+                            self.assertEqual(rc, 0)
+                            if route == 'terminal':
+                                self.assertIn('would run 2 steps', out)
+                                self.assertEqual('no step of this recipe checks' in out, not checked)
+                                continue
+                            report = json.loads(out)
+                        self.assertEqual((report['ok'], report['dry_run'], report['steps']), (True, True, 2))
+                        self.assertEqual(report.get('unchecked', False), not checked)
+            self.assertEqual(self.answers, [])
+        args = ['recipe', 'list', '--dry-run']
+        self.assertTrue(json.loads(self.run_recipe(args[1:])[1])['ok'])
+        self.assertTrue(MM.member_call('cli', {'argv': args}, None, invoke)['ok'])
+
     def test_a_failed_recipe_keeps_the_flow_exit_status_and_explains_itself(self):
         self.answers = [(11, FAILED)]
         rc, out, _ = self.run_recipe(['open-add'])

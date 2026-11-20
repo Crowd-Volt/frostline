@@ -1,12 +1,11 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Sat, 14 Nov 2026 18:57:46 +0000
 Subject: [PATCH 201/202] fix(darling): refuse unrecorded shared aliases
  without copying (D213)
 
 Replay lab2 paired ENODATA protocol; retain existing map and memory-entry semantics.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../darlingserver/duct-tape/src/memory.c      |  7 ++--
  .../src/xnu_syscall/mach/impl/mach_traps.c    | 34 ++++++++++++-------

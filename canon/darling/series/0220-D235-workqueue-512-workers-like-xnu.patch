@@ -1,5 +1,5 @@
-From 0171a028fab1239189356ff303941248973e7c1a Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Wed, 18 Nov 2026 08:34:20 +0000
 Subject: [PATCH 219/225] fix(libsystem_kernel): the workqueue allows 512
  workers like XNU, so workers blocked on the main thread cannot starve it

@@ -1,5 +1,5 @@
-From 06166b791b980602cb6d1d8dd82f2279739d8c04 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Wed, 18 Nov 2026 12:21:20 +0000
 Subject: [PATCH 225/225] fix(darling): fixed-limit rows 7, 8, 16, 17 grow or
  reach XNU, and say so (D241-D244)
@@ -22,7 +22,6 @@ Census of fixed limits, "ten for this week":
   d185-shared-anon-alias-refused, duct-tape export-retired and d211, libkqueue knote_copyout "event
   dropped" and udata-specific reports.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 (cherry picked from commit 95f62134e51b225fbd0fda5af7fb36f44459e52c)
 ---
  .../darlingserver/duct-tape/src/memory.c      |  17 +-

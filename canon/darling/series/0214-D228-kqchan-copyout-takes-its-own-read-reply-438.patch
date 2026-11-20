@@ -1,5 +1,5 @@
-From d547ba7130e97e82ee93effe2f94efae8a44bd55 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Tue, 17 Nov 2026 10:13:03 +0000
 Subject: [PATCH 5/5] fix(darling): D228 rebased onto the 4.38 core train
  (D224-D226)

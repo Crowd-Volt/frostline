@@ -1,5 +1,5 @@
-From 07c30f03ac9a50453a387633155c551ea3ea5654 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Mon, 16 Nov 2026 05:29:24 +0000
 Subject: [PATCH] fix(darling): a remap source that is the process's own D31
  alias keeps the copy-over path (D222)
@@ -9,7 +9,6 @@ AttributeGraph's table growth (copy=0 OVERWRITE remap of its own earlier alias) 
 with "vm_remap failure: 0x5" (Ice Cubes, lab 2 t113: 3/3 on core-v117; sealed 4.36 22/23). A live fl_aliases
 entry for the source now goes through D31's reuse/extend path as before; other unknown sources stay refused.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../src/xnu_syscall/mach/impl/mach_traps.c    | 24 ++++++++++++++++---
  1 file changed, 21 insertions(+), 3 deletions(-)

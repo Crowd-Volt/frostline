@@ -1,5 +1,5 @@
-From 523c55db20f9ee365a261a7982725e20fb48e0f5 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <noreply@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Thu, 12 Nov 2026 22:45:24 +0000
 Subject: [PATCH] fix(darling): a peer's ECONNRESET no longer terminates
  darlingserver (D172)

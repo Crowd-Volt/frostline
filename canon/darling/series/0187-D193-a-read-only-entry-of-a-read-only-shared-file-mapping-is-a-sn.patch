@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Sat, 14 Nov 2026 05:24:52 +0000
 Subject: [PATCH 186/202] fix(darling): a read-only entry of a read-only shared
  file mapping is a snapshot (D193)
@@ -11,7 +11,6 @@ _xpc_retain(NULL) under xpc_array_create while encoding it (lab 3 v84: shm84 pro
 faults in one validation). Such entries now take D174's snapshot path; shared anonymous memory
 keeps D185's. DARLINGSERVER_RO_SHARED_FILE_SNAPSHOT=0 refuses as before.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../darlingserver/duct-tape/src/memory.c      | 21 +++++++++++++++++++
  1 file changed, 21 insertions(+)

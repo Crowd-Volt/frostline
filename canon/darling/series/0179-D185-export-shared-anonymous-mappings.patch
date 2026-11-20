@@ -1,5 +1,5 @@
-From 950ea5c9b7017aa13428797c41d30425326126fd Mon Sep 17 00:00:00 2001
-From: Frostline lab 2 <lab2@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Fri, 13 Nov 2026 22:07:31 +0000
 Subject: [PATCH] D185: export shared anonymous mappings (v2, review 4.36)
 

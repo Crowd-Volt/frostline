@@ -31,6 +31,18 @@ class ThenLook(unittest.TestCase):
                                   'next': {'tool': 'look', 'arguments': {'device': 'd2'}}})
         self.assertEqual(commands, [['--device', 'd2', 'tap', 10, 20], ['--device', 'd2', 'look']])
 
+    def test_stale_screen_receipt_survives_lean_and_followup(self):
+        effect = {
+            'screen_changed': False, 'tree_changed': True, 'screen_may_be_stale': True,
+            'note': 'Screen may be stale.',
+            'check': "frostline logs --run s --native --grep 'frostline-host-request throttled'",
+        }
+        action = reply(settled=True, effect=effect)
+        self.assertEqual(mcp.lean('swipe', json.loads(action[1]))['effect'], effect)
+        with patch.object(mcp, 'cli', side_effect=[action, reply(labels=[])]):
+            response = mcp.call_tool('swipe', {'x1': 10, 'y1': 200, 'x2': 10, 'y2': 100, 'then': 'look'})
+        self.assertEqual(json.loads(response['content'][-1]['text'])['effect'], effect)
+
     def test_wait_for_waits_for_stability_before_look(self):
         record, commands, failed = self.invoke('wait_for', {'label': 'General', 'then': 'look'},
                                                [reply(), reply(still=False), reply(labels=[])])

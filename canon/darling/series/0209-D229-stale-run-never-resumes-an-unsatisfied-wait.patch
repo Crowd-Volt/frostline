@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Tue, 17 Nov 2026 12:16:43 +0000
+Subject: [PATCH] fix(darlingserver): a run with no pending call never resumes
+ an unsatisfied wait, even under a pending call override (D229)
+
+An interrupt_enter that finds the interrupted call's wait already satisfied (D136/D146 keep the result) resumes the call on its
+saved stack with _pendingCallOverride set. The call can go on into a new wait (the receive half of the same mach_msg trap)
+while the run that the satisfied wait's thread_unblock scheduled is still queued. doWork's 0228 unsatisfied-wait guard skipped
+override runs, so that stale run resumed the new receive with THREAD_WAITING: ipc_mqueue_receive_results: strange wait_result,
+darlingserver panic (iSH: lab 2 4/1874 launches, lab 3 v131 1/32). The guard now covers override runs (logged d229-...), and
+the panic site logs the thread state and its wait-result ring first.
+---
+ .../darlingserver/duct-tape/src/thread.c         | 12 ++++++++++++
+ .../duct-tape/xnu/osfmk/ipc/ipc_mqueue.c         |  2 ++
+ src/external/darlingserver/src/thread.cpp        | 16 +++++++++++++++-
+ 3 files changed, 29 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index 23c0756..14cefd1 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -713,6 +713,18 @@ void dtape_lab3_wr_dump(thread_t xth, const char* why) {
+ 	}
+ }
+ 
++/* lab 3 v131 (DIAG): a wait result no waiter accepts (THREAD_WAITING, ...): who wrote it, and the thread's state */
++void dtape_lab3_strange_result(thread_t xth, int wr, const char* where) {
++	if (!xth)
++		return;
++	dtape_thread_t* t = dtape_thread_for_xnu_thread(xth);
++	dprintf(2, "darlingserver: lab3-v131 strange-wait-result where=%s tid=%llu wr=%d now_wr=%d state=0x%x ith_state=0x%x hint=%u unread=%d block_wait=%d sigexc_gen=%lu waitq=%p\n",
++		where, (unsigned long long)thread_tid(xth), wr, (int)xth->wait_result, (unsigned)xth->state, (unsigned)xth->ith_state,
++		(unsigned)xth->block_hint, (int)t->lab3_result_unread, (int)__atomic_load_n(&t->lab3_block_wait, __ATOMIC_ACQUIRE),
++		__atomic_load_n(&t->lab3_sigexc_gen, __ATOMIC_ACQUIRE), (void*)xth->waitq);
++	dtape_lab3_wr_dump(xth, "strange-wait-result");
++}
++
+ void dtape_thread_lab3_wr_dump(dtape_thread_t* thread, const char* why) {
+ 	dtape_lab3_wr_dump(&thread->xnu_thread, why);
+ }
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_mqueue.c b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_mqueue.c
+index 2b0a8dd..8d43cd3 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_mqueue.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_mqueue.c
+@@ -751,6 +751,7 @@ ipc_mqueue_release_msgcount(ipc_mqueue_t port_mq, ipc_mqueue_t set_mq)
+  *		If we need to queue, our space in the message queue is reserved.
+  */
+ extern void dtape_lab3_bsl_handoff(void* port, uint64_t tid);   /* lab 3 v49 L3-0275c (DIAG) */
++extern void dtape_lab3_strange_result(thread_t th, int wr, const char* where);   /* lab 3 v131 (DIAG) */
+ void
+ ipc_mqueue_post(
+ 	ipc_mqueue_t               mqueue,
+@@ -995,6 +996,7 @@ ipc_mqueue_receive_results(wait_result_t saved_wait_result)
+ 		}
+ 
+ 	default:
++		dtape_lab3_strange_result(self, saved_wait_result, "ipc_mqueue_receive_results");   /* lab 3 v131 (DIAG) */
+ 		panic("ipc_mqueue_receive_results: strange wait_result");
+ 	}
+ }
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index 19f2cef..58b29e1 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -842,8 +842,22 @@ void DarlingServer::Thread::doWork() {
+ 	// the wait still unsatisfied (a held interrupt's run, a rescheduled dropped run, a second scheduling of one wakeup) used
+ 	// to resume it anyway: the wait returned THREAD_WAITING ("semaphore_block" panic, or a semaphore taken without a signal).
+ 	// Checked before dtape_thread_entering(), which clears TH_WAIT.
+-	if (_suspended && !_pendingCall && !_pendingCallOverride && _dtapeThread && dtape_thread_block_wait_unsatisfied(_dtapeThread)) {
++	//
++	// D229 (lab 3 v131): with a pending call override too. An interrupt_enter that finds the interrupted call's wait already
++	// satisfied (a sender woken by the receiver's dequeue, D136/D146 keep that result) resumes the call on its saved stack
++	// with _pendingCallOverride set. The call can go on into a new wait before it returns (the receive half of the same
++	// mach_msg trap). The run that the satisfied wait's thread_unblock scheduled is still queued; it used to pass here because
++	// of the override and resumed the new, unsatisfied receive: its continuation read THREAD_WAITING and darlingserver
++	// panicked ("ipc_mqueue_receive_results: strange wait_result", iSH, lab 2 4/1874 launches, lab 3 v131 1/32). A run
++	// with no pending call never has anything else to do, override or not.
++	if (_suspended && !_pendingCall && _dtapeThread && dtape_thread_block_wait_unsatisfied(_dtapeThread)) {
+ 		lab3Count(2, (int)_tid);
++		if (_pendingCallOverride) {
++			static unsigned long d229 = 0;
++			unsigned long n = __atomic_add_fetch(&d229, 1, __ATOMIC_RELAXED);
++			if (n <= 64 || !(n & (n - 1)))
++				dprintf(2, "darlingserver: d229-stale-run-kept-waiting n=%lu tid=%d (a run under a pending call override found its wait unsatisfied)\n", n, (int)_tid);
++		}
+ 		_rwlock.unlock();
+ 		return;
+ 	}
+-- 
+2.43.0
+

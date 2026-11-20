@@ -1,10 +1,9 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: frostline-lab3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Sat, 14 Nov 2026 12:54:44 +0000
 Subject: [PATCH 193/202] fix(darlingserver): server-wide fd budget before
  every memfd, charge table reclaims and fails closed (D200)
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../darlingserver/duct-tape/src/memory.c      | 221 ++++++++++++++----
  1 file changed, 177 insertions(+), 44 deletions(-)

@@ -288,6 +288,9 @@ CORE_FIELDS = {
     'logs': 'source tail grep cursor page service run device verbose',
     'swipe': 'x1 y1 x2 y2 ms then device verbose',
     'add': 'source name no_warm metro_url device verbose',
+    # prefix pass: the options an agent used in run 1; the rest stay accepted (help VERB lists them) and are not listed here
+    'key': 'name count then', 'tap': 'x y hold_ms then', 'type': 'text via then', 'back': 'then timeout',
+    'wait_for': 'label gone contains timeout new then', 'tap_label': 'label contains index wait strict then',
 }
 CORE_DESCRIPTIONS = {
     'up': 'Launch an app and wait for its first screen. app_args adds launch arguments in order; use cli for the rest.',
@@ -295,7 +298,7 @@ CORE_DESCRIPTIONS = {
     'back': 'Navigate back and report whether the screen changed.',
     'swipe': 'Swipe between two points on the screen.',
     'wait_stable': 'Wait for stillness, or return the still region and moving labels. Use whole to include all pixels, including the status bar.',
-    'logs': 'Read app, launcher or service logs. Pass more as page for the next page, or cursor for new lines.',
+    'logs': 'Read logs. Continue with page, or use cursor for new lines.',
     'help': 'List verb options and MCP result schemas.',
     'look': 'Read labels and screen changes. Use image for a PNG.',
     'do': 'Run actions and expect checks in order. Stop at the first failure.',
@@ -682,7 +685,7 @@ TOOLS = [
      obj({'steps': DO_STEPS, 'flow': {'type': 'string', 'description': 'a flow file on the box, run while recording'},
           'dir': {'type': 'string', 'description': 'a name for the take (default: a new folder in your recordings)'},
           'until_still': {'type': 'integer', 'description': 'stop when the screen has been still this many app ms (default 800)'},
-          'max_s': num('the longest take in app seconds (default 30)'), 'tail': {'type': 'integer', 'description': 'ms to keep recording after still (default 400)'},
+          'max_s': num('the longest take in app seconds (default up to 30, within the native raw budget)'), 'tail': {'type': 'integer', 'description': 'ms to keep recording after still (default 400)'},
           'tiles': {'type': 'integer', 'description': 'tiles in the strip (default 12)'},
           'assert': {'type': 'array', 'items': {'type': 'string'}, 'description': 'checks, pass or fail per line: still_at<=1500, changes=1, no:flicker, duration:Card=250..350, curve:Card=spring (the element ones need motion)'},
           'motion': {'type': 'array', 'items': {'type': 'string'}, 'description': 'elements to time: duration, curve, overshoot, stutter'},
@@ -736,9 +739,31 @@ EXPECT_ARGS = {
     'expect_timeout': {'type': ['number', 'string'], 'description': 'app seconds to wait for the expectation (default 10); "wall:8" = host seconds'},
     'step': {'type': 'string', 'description': 'a name for this step in the failure'},
 }
+# prefix pass (eval run 1: the tool list is 5.6k tokens on every turn): ONE spelling in the listed schema, the `expect` object, the same
+# one `do` steps and tap_label already took. The flat expect_* spellings stay accepted for one release and stay in TOOLS (the CLI-parity
+# tests read them) but are hidden from tools/list (HIDDEN_SPELLINGS).
+EXPECT_OBJ = {'type': 'object', 'properties': {'visible': {'type': 'array'}, 'gone': {'type': 'array'}, 'contains': {'type': 'boolean'},
+                                              'navigated': {'type': 'boolean'}, 'change': {'type': 'boolean'}, 'timeout': {}, 'step': {}}}   # bare: the instructions say what each field is
+EXPECT_OBJ_KEYS = {'visible': 'expect_visible', 'gone': 'expect_gone', 'contains': 'expect_contains', 'navigated': 'expect_navigated',
+                   'change': 'expect_change', 'timeout': 'expect_timeout', 'step': 'step'}
+HIDDEN_SPELLINGS = frozenset(EXPECT_ARGS)
 for _t in TOOLS:
     if _t[0] in EXPECT_TOOLS:
         _t[2]['properties'].update(EXPECT_ARGS)
+        _t[2]['properties']['expect'] = EXPECT_OBJ
+
+
+def flat_expect(a):
+    """the `expect` object of an input call as the flat spellings the CLI mapping reads (an explicit flat spelling wins)"""
+    ex = a.get('expect')
+    if not isinstance(ex, dict):
+        return a
+    a = {k: v for k, v in a.items() if k != 'expect'}
+    for key, value in ex.items():
+        if key not in EXPECT_OBJ_KEYS:
+            raise ValueError('expect has no field %r (visible, gone, contains, navigated, change, timeout, step)' % key)
+        a.setdefault(EXPECT_OBJ_KEYS[key], value)
+    return a
 
 
 def expect_flags(a):
@@ -1046,6 +1071,8 @@ def duration(value):
 
 
 def argv_for(name, a):
+    if name in EXPECT_TOOLS and a.get('expect') is not None:
+        a = flat_expect(a)
     checks = expect_flags(a) if name in EXPECT_TOOLS else []
     if (name in SETTLE_TOOLS and (a.get('strict') or a.get('no_wait'))) or checks:   # lab 5 r7; DOGFOOD-3 in-call checks
         rest = {k: v for k, v in a.items() if k not in ('strict', 'no_wait') and not (name in EXPECT_TOOLS and k in EXPECT_ARGS)}
@@ -1297,12 +1324,6 @@ def _argv_for(name, a):
         flag(args, 'contains', bool(a.get('contains')))
         flag(args, 'index', a.get('index'))
         flag(args, 'wait', a.get('wait'))
-        if name == 'tap_label' and a.get('expect'):
-            expect = a['expect']
-            flag(args, 'expect-navigated', bool(expect.get('navigated')))
-            for label in expect.get('visible') or ():
-                flag(args, 'expect-visible', label)
-            flag(args, 'expect-timeout', expect.get('timeout'))
         return tail(args, a['label'])
     if name == 'swipe':
         return ['swipe', a['x1'], a['y1'], a['x2'], a['y2'], a.get('ms', 300)]
@@ -1916,8 +1937,12 @@ def run_steps(pre, steps):
 def then_look(pre, action_text, *, mcp_output=False):
     """The action already ran. If a follow-up fails, identify it so the client knows whether to retry the action."""
     stage = 'settle'
+    stale_effect = None
     try:
         action = json.loads(action_text.splitlines()[-1])
+        effect = action.get('effect') or {}
+        if effect.get('screen_may_be_stale'):
+            stale_effect = effect
         reason = action_failure(action)
         if reason:
             return {'content': [{'type': 'text', 'text': dumps(dict(action, ok=False, error=reason, failed_at='action'))}],
@@ -1943,6 +1968,8 @@ def then_look(pre, action_text, *, mcp_output=False):
     except (ValueError, IndexError, AttributeError):
         record = {'ok': False, 'error': 'invalid-result', 'message': 'screen follow-up returned no JSON record',
                   'failed_at': stage, 'action_completed': True}
+    if stale_effect:
+        record['effect'] = stale_effect
     if mcp_output:
         mcp_label_note(record)
         format_next(record, pre[-1] if pre else None)
@@ -2054,7 +2081,7 @@ def resume_logs(pre, a):
 
 
 RESULT_FIELDS = {
-    'up': {'state': 'string', 'app': 'object', 'up_s': 'number'},
+    'up': {'state': 'string', 'app': 'object', 'up_s': 'number', 'phases': 'object'},
     'down': {'state': 'string', 'reason': 'string', 'down_s': 'number'},
     'look': {'labels': 'array', 'changed_vs_last': ['boolean', 'null'], 'changed': 'boolean',
              'verdict': 'string', 'path': 'string', 'content_sha256': 'string',
@@ -2319,7 +2346,7 @@ def record_fetch(out, cap=8 << 20, finished_only=False):
     return blocks
 
 
-SHORT_KEYS = ('ok', 'stale', 'cmd', 'session', 'device', 'owner', 'state', 'app', 'app_pid', 'ready_by', 'up_s', 'uptime_s', 'remaining_s',
+SHORT_KEYS = ('ok', 'stale', 'cmd', 'session', 'device', 'owner', 'state', 'app', 'app_pid', 'ready_by', 'up_s', 'phases', 'uptime_s', 'remaining_s',
               'ends_by', 'limits', 'reason', 'app_gone', 'app_exit', 'server_died', 'supervisor_alive', 'moved', 'warnings', 'error', 'message', 'why', 'next', 'holders', 'ms',
               'project', 'recipes', 'recipes_cut')   # the recipes the folder keeps (frostline_project.py): up and status name them
 
@@ -2375,6 +2402,8 @@ def lean(name, r, failed=False):
             out['effect']['tree_changed'] = True
         if e.get('target_hittable') is False:
             out['effect']['target_hittable'] = False
+        if e.get('screen_may_be_stale'):
+            out['effect'].update({k: e[k] for k in ('screen_may_be_stale', 'note', 'check') if k in e})
     node = out.get('node')
     if isinstance(node, dict) and name in ('wait_for', 'find', 'tap_label'):
         out['node'] = {k: node[k] for k in ('label', 'c', 'button') if k in node}
@@ -2527,15 +2556,27 @@ CORE_INSTRUCTIONS = (
     'Actions accept then: "look" and do runs a short sequence with checks. Use logs and status to diagnose a failure, '
     'and down when finished. help with a verb lists its options. Use cli with argv for other commands or options, '
     'for example {"argv":["doctor","--host"]}. A failure names a next tool when available. '
-    'Queued dependent calls stop after a failed step. independent: true or force: true opts a call out. '
-    'Use verbose: true for diagnostic fields. Paths are on the Frostline machine. Durations follow the app clock unless marked wall.'
+    'Queued dependent calls stop after a failed step. Every tool also takes device, verbose (diagnostic fields), independent and force '
+    '(true opts a call out of the queue). Input tools take expect {visible, gone, contains, navigated, change, timeout} to check the step '
+    'in the same call. Paths are on the Frostline machine. Durations follow the app clock unless marked wall.'
 )
+
+
+ALL_TOOLS_OPTIONS = frozenset({'device', 'verbose', 'independent', 'force'})   # every tool takes them: said once in the instructions, never listed per tool
+
+
+def shown(schema, hide):
+    """the schema a client sees: without what the listing hides AND without `additionalProperties: false`: a client or SDK that validates a call against
+    the list must not refuse a spelling the server still accepts (device, verbose, the flat expect_*, an option an agent read in help)"""
+    out = dict(schema, properties={k: v for k, v in schema['properties'].items() if k not in hide})
+    out.pop('additionalProperties', None)
+    return out
 
 
 def listed_tools():
     if TOOLS_MODE == 'all':
         return [{'name': n, 'description': d + (DEPENDENT_HINT if n not in READ_TOOLS and n not in ('do', 'control') else ''),
-                 'inputSchema': s} for n, d, s in TOOLS]
+                 'inputSchema': shown(s, HIDDEN_SPELLINGS)} for n, d, s in TOOLS]
     table = {n: (d, s) for n, d, s in TOOLS}
     result = []
     for name in CORE_TOOLS:
@@ -2543,11 +2584,11 @@ def listed_tools():
         props = schema['properties']
         keep = CORE_FIELDS.get(name, '').split()
         props = {key: {k: v for k, v in spec.items() if k != 'description'} for key, spec in props.items()
-                 if not keep or key in keep or key in ('force', 'independent')}
+                 if (not keep or key in keep or key == 'expect') and key not in HIDDEN_SPELLINGS and key not in ALL_TOOLS_OPTIONS}
         description = CORE_DESCRIPTIONS.get(name, description.split(' Example: ', 1)[0])
         if name not in READ_TOOLS and name not in ('do', 'control'):
             description += DEPENDENT_HINT
-        result.append({'name': name, 'description': description, 'inputSchema': dict(schema, properties=props)})
+        result.append({'name': name, 'description': description, 'inputSchema': shown(dict(schema, properties=props), ())})
     return result
 
 

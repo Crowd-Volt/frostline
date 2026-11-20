@@ -1,5 +1,5 @@
-From 3732d01c5e9ee9ea9d9426b0cd2725d0427db118 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Wed, 18 Nov 2026 16:43:40 +0000
 Subject: [PATCH] fix(libsystem_kernel): a vm_remap alias keeps the source
  execute permission, so Mono trampoline pages run (D247)

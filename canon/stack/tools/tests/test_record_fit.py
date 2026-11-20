@@ -27,7 +27,7 @@ from test_record_live import FakeDisplayHost, shot, W, H   # noqa: E402
 
 def args(*argv):
     a = F.parser().parse_args(['record', '/tmp/x'] + list(argv))
-    a.seconds = F.dur(a.seconds, '--seconds', 's')
+    a.seconds = F.dur(a.seconds if a.seconds is not None else 10, '--seconds', 's')
     return a
 
 
@@ -76,27 +76,59 @@ class Fit(unittest.TestCase):
         self.assertIn('95 app s at 15 frames/s = 1425 frames', m)
         self.assertIn('--fps ', m)
 
-    def test_a_native_take_counts_presented_frames_and_says_fps_does_not_help(self):
-        """canon 4.37.8.3: the device writes every present raw, so --fps cannot make a native take fit --max-mb, and the hint must not say it can"""
-        a = args('--native', '--seconds', '95', '--max-mb', '4000', '--fps', '15')
-        fit = F.record_fit(a, {'variant': ''}, 1, frames_dir(1), F.record_interval_ms(a))   # a warning, not a refusal: most screens are still
-        self.assertEqual((fit['counted'], fit['expected_frames_max']), ('presents', 95 * 60))
-        self.assertAlmostEqual(fit['expected_mb_max'], 95 * 60 * fit['frame_mb'], delta=3)
-        w = fit['warning']
-        self.assertIn('counts PRESENTED frames, not the frames kept', w)
-        self.assertIn('does not help here', w)
-        self.assertNotIn('Cap it with --fps', w)
-        self.assertIn('--scale 2 is 5.6 MB a frame', w)
-        ok = args('--native', '--seconds', '95', '--max-mb', '80000', '--fps', '15')
-        self.assertNotIn('warning', F.record_fit(ok, {'variant': ''}, 1, frames_dir(1), F.record_interval_ms(ok)))
+    def test_native_refusal_uses_raw_bytes_at_the_selected_scale_even_with_release(self):
+        for scale, frame_bytes, fits in ((1, 1_405_392, 47.416), (2, 5_621_568, 11.833), (3, 12_648_528, 5.25)):
+            with self.subTest(scale=scale):
+                a = args('--native', '--scale', str(scale), '--seconds', '95', '--max-mb', '4000', '--fps', '15')
+                for stream in (None, {'mode': 'fast', 'release': True}):
+                    with self.assertRaises(F.Fail) as refused:
+                        F.record_fit(a, {}, 1, frames_dir(1), F.record_interval_ms(a), stream=stream)
+                    self.assertEqual(refused.exception.extra['frame_bytes'], frame_bytes)
+                    self.assertEqual(refused.exception.extra['estimated_frames'], 5701)
+                    self.assertEqual(refused.exception.extra['fits_seconds'], fits)
+                    self.assertIn('Fits: --seconds %g' % fits, refused.exception.message)
+                    self.assertNotIn('--fps', refused.exception.message.split('Fits:')[1])
 
-    def test_uncapped_is_a_warning_not_a_refusal(self):
-        a = args('--native', '--seconds', '95', '--max-mb', '4096')
-        fit = F.record_fit(a, {'variant': ''}, 1, frames_dir(1), None)
-        self.assertIn('presents 60 a second', fit['warning'])
-        self.assertIn('759 MB per app second', fit['warning'])
-        self.assertIn('--max-mb 4096 is full after 5.4 app s', fit['warning'])
-        self.assertNotIn('warning', F.record_fit(args('--native', '--seconds', '3', '--max-mb', '4096'), {'variant': ''}, 1, frames_dir(1), None))
+    def test_native_fit_uses_the_configured_device_pacing(self):
+        a = args('--native', '--scale', '3', '--seconds', '0.1', '--max-mb', '100', '--fps', '5')
+        for variant, n, rate in (('', 1, 60), ('pace120', 1, 120), ('', 6, 120), ('pace60', 6, 60),
+                                 ('pacediag', 6, 60), ('nopace', 6, 60)):
+            with self.subTest(variant=variant, time_scale=n):
+                session = {'variant': variant, 'time_scale': {'n': n}}
+                if rate == 60:
+                    fit = F.record_fit(a, session, n, frames_dir(1), None)
+                else:
+                    with self.assertRaises(F.Fail) as refused:
+                        F.record_fit(a, session, n, frames_dir(1), None)
+                    fit = refused.exception.extra
+                    self.assertEqual(fit['fits_seconds'], 0.05)
+                    self.assertIn('120 presents/s', refused.exception.message)
+                self.assertEqual(fit['presents_per_app_s'], rate)
+                self.assertEqual(fit['estimated_frames'], rate // 10 + 1)
+
+    def test_largest_native_duration_rounds_down_and_can_be_used_directly(self):
+        a = args('--native', '--seconds', '3', '--max-mb', '4096')
+        fit = F.record_fit(a, {}, 1, frames_dir(1), None)
+        self.assertEqual((fit['counted'], fit['estimated_frames']), ('presents', 181))
+        a.seconds = fit['fits_seconds']
+        self.assertLessEqual(F.record_fit(a, {}, 1, frames_dir(1), None)['estimated_mb'], 4096)
+        a.seconds += 0.001
+        with self.assertRaises(F.Fail):
+            F.record_fit(a, {}, 1, frames_dir(1), None)
+
+    def test_native_fit_accepts_the_exact_duration_it_prints(self):
+        for n, exact in ((1, 4.15), (6, 2.075)):
+            with self.subTest(time_scale=n):
+                a = args('--native', '--scale', '1', '--seconds', '5', '--max-mb', '352')
+                s = {'time_scale': {'n': n}}
+                with self.assertRaises(F.Fail) as refused:
+                    F.record_fit(a, s, n, frames_dir(1), None)
+                self.assertEqual(refused.exception.extra['fits_seconds'], exact)
+                a.seconds = exact
+                self.assertEqual(F.record_fit(a, s, n, frames_dir(1), None)['estimated_frames'], 250)
+                a.seconds += 0.001
+                with self.assertRaises(F.Fail):
+                    F.record_fit(a, s, n, frames_dir(1), None)
 
     def test_fps_and_every(self):
         self.assertAlmostEqual(F.record_interval_ms(args('--fps', '15')), 66.667, places=2)
@@ -133,21 +165,26 @@ class Cap(unittest.TestCase):
     def test_the_native_recorder_keeps_the_same_frames_in_the_raw_file(self):
         with tempfile.TemporaryDirectory() as d:
             fr, host, out = Path(d) / 'frames', Path(d) / 'host', Path(d) / 'out'
-            fr.mkdir()
-            FakeDisplayHost(fr, 120, 0.1).start()
-            summ = REC.NativeRecorder(fr, host, out, 2.5, raw=True, first_frame=shot, interval_ms=100).run()
-            meta = json.loads((out / 'frames.json').read_text())
-            rows = meta['frames']
-            self.assertGreater(summ['fps_cap']['dropped'], 20)
-            moving = [r for r in rows if not r.get('before_start')]
-            ns = [r['present_ns'] for r in moving]
-            self.assertTrue(all(b - a >= 99e6 for a, b in zip(ns, ns[1:])))
+            host.mkdir()
+            out.mkdir()
+            width = height = 2
+            frame = width * height * 4
+            start = 1_000_000_000
+            (host / REC.NATIVE_RAW).write_bytes(b''.join(bytes([i]) * frame for i in range(24)))
+            (host / REC.NATIVE_IDX).write_text('native-rec v1 w=2 h=2 scale=3\n' + ''.join(
+                '%d %d 0.0 0.4 0.3 1\n' % (i + 8, start + i * 10_000_000) for i in range(24)))
+            rec = REC.NativeRecorder(fr, host, out, 0.25, raw=True, interval_ms=100)
+            rec.started_ns, rec.ended_ns = start, start + 250_000_000
+            rec.first_note, rec.motion_wait_ms = 'fixture', None
+            first = b'\x10\x20\x30\xff' * (width * height), width, height, 3
+            rec._keep_first(first)
+            summ = rec.convert(first, (7, start - 10_000_000))
+            rows = json.loads((out / 'frames.json').read_text())['frames']
+            self.assertEqual(summ['fps_cap']['dropped'], 21)
+            self.assertEqual([row['count'] for row in rows], [7, 8, 18, 28])
             raw = (out / 'frames.raw').read_bytes()
-            frame = W * 3 * H * 3 * 4
-            self.assertEqual(len(raw), frame * len(rows))   # frame 0 + the kept frames, nothing else
-            for r in moving:   # the fake host fills frame i with byte i%256, and presents count 8+i: the right raw frame is behind each row
-                i = r['count'] - 8
-                self.assertEqual(raw[r['i'] * frame], i % 256)
+            self.assertEqual(len(raw), frame * len(rows))
+            self.assertEqual([raw[row['i'] * frame] for row in rows], [0x30, 0, 10, 20])
 
     def test_without_a_cap_nothing_changes(self):
         with tempfile.TemporaryDirectory() as d:

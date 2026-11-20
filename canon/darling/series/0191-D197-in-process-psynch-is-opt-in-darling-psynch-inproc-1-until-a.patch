@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: lab3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Sat, 14 Nov 2026 10:35:00 +0000
 Subject: [PATCH 190/202] fix(darling): in-process psynch is opt-in
  (DARLING_PSYNCH_INPROC=1) until a Release Bevy crash is understood (D197)
@@ -8,7 +8,6 @@ With D194 on, the Linux-built Release Bevy mobile example crashes 3/3 in wgpu dr
 (objc_msgSend on a freed MTLCommandBuffer); with it off, 0/2. Default off; =1 enables, and execve hands an
 explicit 1 on to programs started with a replaced environment.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../emulation/src/xnu_syscall/bsd/impl/process/execve.c   | 8 ++++----
  .../src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c       | 8 ++++++--

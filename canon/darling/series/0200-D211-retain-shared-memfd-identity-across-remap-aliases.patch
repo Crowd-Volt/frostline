@@ -1,12 +1,11 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Sat, 14 Nov 2026 18:57:33 +0000
 Subject: [PATCH 199/202] fix(darling): retain shared memfd identity across
  remap aliases (D211)
 
 Replay agreed lab2 69f242b paired protocol extension after D210.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../include/darlingserver/duct-tape.h         |  2 +
  .../darlingserver/duct-tape/src/memory.c      | 47 +++++++++++++++++++

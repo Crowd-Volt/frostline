@@ -1,5 +1,5 @@
-From bc40f72ae7c2af21af952eeeac87f0cdc2df4056 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <noreply@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Thu, 12 Nov 2026 20:31:20 +0000
 Subject: [PATCH 1/2] fix(darling): a microthread's mutex try-lock takes the
  owner's queue lock (D170)

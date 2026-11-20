@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: lab3 <noreply@anthropic.com>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Wed, 11 Nov 2026 19:58:49 +0000
 Subject: [PATCH] L3-0325: workloop timers accept the timer QoS hints and XNU's
  other units

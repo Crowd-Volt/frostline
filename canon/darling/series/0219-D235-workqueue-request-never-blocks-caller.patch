@@ -1,5 +1,5 @@
-From 095ef5589ca013370bae036af6d2fff8df879c35 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Wed, 18 Nov 2026 08:13:01 +0000
 Subject: [PATCH 218/225] fix(libsystem_kernel): a workqueue thread request
  never blocks its caller; it is queued for the next returning worker (D235)

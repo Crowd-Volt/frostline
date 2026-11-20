@@ -210,14 +210,15 @@ static const uint64_t CVLaterFrameOffsets[]={300,420,540};
 #define CV_LATER_FRAME_SAMPLES (sizeof(CVLaterFrameOffsets)/sizeof(*CVLaterFrameOffsets))
 /* Per-child request budget: back-pressure on hosted-frame sampling, never a permanent end. */
 #ifndef CV_HOST_REQUEST_BURST
-#define CV_HOST_REQUEST_BURST 64
+#define CV_HOST_REQUEST_BURST 128
 #endif
 #ifndef CV_HOST_REQUEST_REFILL_MS
-#define CV_HOST_REQUEST_REFILL_MS 1000
+#define CV_HOST_REQUEST_REFILL_MS 100
 #endif
 #ifndef CV_HOST_REQUEST_RESUME
 #define CV_HOST_REQUEST_RESUME 16
 #endif
+static const double CV_HOST_THROTTLED_SAMPLE_S=0.1;
 #ifdef ARM_GENUINE_CA_EARLY_CLOCKS
 /* F14 (lab 2): the early clock no longer ends with its table (first copy + 590 s). Sample i is due at the table's
  * first offset + i periods, unbounded in count; P07's chain schedules each from the previous one. */
@@ -611,6 +612,7 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     NSUInteger _events, _calls;
     double _callTokens; uint64_t _callRefillNS; BOOL _callThrottled;
     NSUInteger _callsOverBudget, _throttleEpisodes, _samplesThrottled;
+    BOOL _samplingThrottled;
     BOOL _handshake, _createSent, _closed, _diffObserved;
     /* lab 3 v55 L3-0306: launch activation */
     unsigned long long _launchDeactivation; BOOL _launchActivationArmed, _launchActivated;
@@ -621,6 +623,23 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
 }
 @end
 @implementation CVFrontBoardHostScene
+/* /frames is shared with the recorder. Append one line per transition and per
+ * paced sample, on the same clock as display.present. Multiple local scenes
+ * share the journal and are identified by their initial sampling timestamp. */
+- (void)recordSamplingBudget:(char)event {
+    int fd=open("/frames/frame-budget.events",O_WRONLY|O_CREAT|O_APPEND|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK,0644);
+    if (fd<0) return;
+    char line[80];
+    int size=snprintf(line,sizeof(line),"%llu %llu %c\n",(unsigned long long)_firstCopyNS,
+        (unsigned long long)hostNowNS(),event);
+    if (size>0 && size<(int)sizeof(line)) (void)write(fd,line,(size_t)size);
+    close(fd);
+}
+- (void)setSamplingThrottled:(BOOL)throttled {
+    if (_samplingThrottled==throttled) return;
+    _samplingThrottled=throttled;
+    [self recordSamplingBudget:throttled ? 'B' : 'E'];
+}
 - (void)record:(NSDictionary *)record {
     void (^evidence)(NSDictionary *);NSMutableDictionary *r;
     @synchronized(self) {
@@ -1053,18 +1072,10 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     _callRefillNS=now; _callTokens+=add; if (_callTokens>CV_HOST_REQUEST_BURST) _callTokens=CV_HOST_REQUEST_BURST;
     if (_callThrottled && _callTokens>=CV_HOST_REQUEST_RESUME) {
         _callThrottled=NO;
-        fprintf(stderr,"frostline-host-request recovered calls=%lu over_budget=%lu episode=%lu samples_skipped=%lu tokens=%.1f\n",
+        fprintf(stderr,"frostline-host-request recovered calls=%lu over_budget=%lu episode=%lu samples_paced=%lu tokens=%.1f\n",
             (unsigned long)_calls,(unsigned long)_callsOverBudget,(unsigned long)_throttleEpisodes,(unsigned long)_samplesThrottled,_callTokens);
         [self record:@{@"event":@"host-request-recovered",@"calls":@(_calls),@"over_budget":@(_callsOverBudget),
-            @"episode":@(_throttleEpisodes),@"samples_skipped":@(_samplesThrottled),@"tokens":@((int)_callTokens)}];
-    }
-}
-/* On the BS queue at each fired sample: YES while back-pressure holds (the sample is skipped, the clock continues). */
-- (BOOL)requestBudgetThrottled {
-    @synchronized(self) {
-        [self refillRequestBudget];
-        if (_callThrottled) _samplesThrottled++;
-        return _callThrottled;
+            @"episode":@(_throttleEpisodes),@"samples_paced":@(_samplesThrottled),@"tokens":@((int)_callTokens)}];
     }
 }
 - (NSError *)callError {
@@ -1076,7 +1087,7 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
      * settings stay exact); an empty bucket only applies back-pressure to the
      * hosted-frame clock until it refills. */
     [self refillRequestBudget];
-    if (!(_calls%16)) fprintf(stderr,"frostline-host-request calls=%lu tokens=%.1f over_budget=%lu throttled=%d episodes=%lu samples_skipped=%lu\n",
+    if (!(_calls%16)) fprintf(stderr,"frostline-host-request calls=%lu tokens=%.1f over_budget=%lu throttled=%d episodes=%lu samples_paced=%lu\n",
         (unsigned long)_calls,_callTokens,(unsigned long)_callsOverBudget,(int)_callThrottled,(unsigned long)_throttleEpisodes,(unsigned long)_samplesThrottled);
     if (_callTokens>=1.0) _callTokens-=1.0;
     else {
@@ -2270,6 +2281,7 @@ static uint32_t cvKeyboardContext(void) {
         [self endLaterSampling:@"same-BS-queue-timer-ABI-differs" error:fail(EPROTO,@"Need genuine serial BS performAfter.")];return;
     }
     _firstCopyNS=hostNowNS();
+    [self recordSamplingBudget:'S'];
     NSUInteger epoch=_laterEpoch; id queue=_queue;
     /* Chain the samples. Queuing every offset up front gives sample T a dispatch_after leeway of ~T/10, so
      * the timers coalesced into batches 8-24 s apart (lab 3 flow50/51: display refreshed every 8-24 s). Each
@@ -2277,8 +2289,16 @@ static uint32_t cvKeyboardContext(void) {
     [self chainLaterSample:0 epoch:epoch queue:queue];
 }
 - (void)chainLaterSample:(NSUInteger)i epoch:(NSUInteger)epoch queue:(id)queue {
-    if (CV_LATER_SAMPLES_EXHAUSTED(i)) return;
-    @synchronized(self) { if (_closed || _laterEnded || epoch!=_laterEpoch) return; }
+    BOOL throttled;
+    @synchronized(self) {
+        if (_closed || _laterEnded || epoch!=_laterEpoch || CV_LATER_SAMPLES_EXHAUSTED(i)) {
+            [self setSamplingThrottled:NO];
+            return;
+        }
+        [self refillRequestBudget];
+        throttled=_callThrottled;
+        [self setSamplingThrottled:throttled && !_followRenderEnded];
+    }
     double due=CV_LATER_OFFSET_S(i)-(double)(hostNowNS()-_firstCopyNS)/1e9;
     /* L4-0027: with damage pacing the genuine CA output's phase-locked clock picks the delay (looked up in this image) */
     static double (*pacedDelay)(void); static int pacedLooked;
@@ -2292,9 +2312,19 @@ static uint32_t cvKeyboardContext(void) {
         else if (i==0) due=CVLaterFramePeriodS();   /* the clock starts with the first paced render: one refresh period */
 #endif
     }
+    /* Keep presenting the accepted scene under P34 backpressure. Use a fresh
+     * delay on each link so an overdue damage grid cannot spin the BS queue. */
+    if (throttled) due=CV_HOST_THROTTLED_SAMPLE_S;
     __weak CVFrontBoardHostScene *weakSelf=self;
     [queue performAfter:(due>0 ? due : 0) withBlock:^{
         CVFrontBoardHostScene *strong=weakSelf; if (!strong) return;
+        if (throttled) @synchronized(strong) {
+            if (strong->_closed || strong->_laterEnded || epoch!=strong->_laterEpoch) return;
+            if (strong->_samplingThrottled) {
+                strong->_samplesThrottled++;
+                [strong recordSamplingBudget:'P'];
+            }
+        }
         [strong laterSample:i epoch:epoch];
         /* canon4.2 (lab 3 verdict16): missed presentation slots are dropped. Catch-up renders on this serial
          * scene queue would compete with pending input and settings changes. */
@@ -2317,9 +2347,6 @@ static uint32_t cvKeyboardContext(void) {
  * incoming message: callError/currentContext are not consulted or forged; the
  * host's own resource lease check and the bridge's lease/audit checks apply. */
 - (void)laterSample:(NSUInteger)index epoch:(NSUInteger)epoch {
-    /* reqfix (lab 2): while the request budget is empty this sample is skipped; chainLaterSample still schedules the
-     * next link, so sampling resumes when the bucket refills. */
-    if ([self requestBudgetThrottled]) return;
     if (_followScene) { [self followSample:index epoch:epoch];return; }
     CVHostFirstFrameConsumer consumer=nil; audit_token_t child={{0}};
     CVSceneLayerRecord records[CV_FIRST_FRAME_MAX_LAYERS]; NSUInteger count=0, sample=0;
@@ -2666,8 +2693,9 @@ static uint32_t cvKeyboardContext(void) {
     }
     return [out copy];
 }
-#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
 - (void)dealloc {
+    [self setSamplingThrottled:NO];
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
     if (_ownedAuthority) {
         cv_owned_scene_retire(_ownedAuthority);
         /* Quiescent: no consumer can still hold this host. A refusal leaks
@@ -2675,8 +2703,8 @@ static uint32_t cvKeyboardContext(void) {
         if (!cv_owned_scene_destroy_quiescent(_ownedAuthority)) free(_ownedAuthority);
         _ownedAuthority=NULL;
     }
-}
 #endif
+}
 - (NSDictionary *)snapshot {
     @synchronized(self) {return @{@"phase":_phase ?: @"new",@"handshake_received":@(_handshake),
         @"create_sent":@(_createSent),@"foreground_observed":@NO,@"presentation_observed":@NO,
@@ -2685,6 +2713,7 @@ static uint32_t cvKeyboardContext(void) {
 - (void)invalidate {
     @synchronized(self) {
         if (_closed) return; _closed=YES; _phase=@"invalidated";
+        [self setSamplingThrottled:NO];
         id connection=_connection; _connection=nil;
         if (signature(connection,@selector(invalidate),"v16@0:8")) [connection invalidate];
         [self record:@{@"event":@"host-invalidated"}];

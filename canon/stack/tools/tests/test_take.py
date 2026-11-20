@@ -286,10 +286,22 @@ class FitAndFlags(Orchestration):
         self.assertIn('presents', m)
         self.assertIn('Fits: --max-s', m)
         self.assertEqual(self.calls, [], 'nothing was started')
-        ok = F.parser().parse_args(['take', str(self.t / 'o7'), '--native', '--max-s', '10'])
         with mock.patch.object(F, 'read_session', return_value={'state': 'ready'}), mock.patch.object(F, 'session_time_scale', return_value=1), \
                 mock.patch.object(F, '_capture_child', self.child), mock.patch.object(F.time, 'sleep', lambda s: None):
-            self.assertTrue(F.cmd_take(F.parser().parse_args(['take', str(self.t / 'o8'), '--native', '--max-s', '10', '--max-mb', '4096']))['ok'] or True)
+            result = F.cmd_take(F.parser().parse_args(['take', str(self.t / 'o8'), '--native', '--scale', '2', '--max-s', '10']))
+            self.assertTrue(result['ok'])
+            self.assertIn('--scale', self.calls[0])
+            self.assertEqual(self.calls[0][self.calls[0].index('--scale') + 1], '2')
+
+    def test_a_slow_native_take_counts_the_launchers_120_hz_before_start(self):
+        with mock.patch.object(F, 'read_session', return_value={'state': 'ready', 'time_scale': {'n': 6}}), \
+                mock.patch.object(F, '_capture_child', self.child):
+            a = F.parser().parse_args(['take', str(self.t / 'o9'), '--native', '--max-s', '0.1', '--max-mb', '100'])
+            with self.assertRaises(F.Fail) as refused:
+                F.cmd_take(a)
+        self.assertEqual(refused.exception.extra['estimated_frames'], 13)
+        self.assertEqual(refused.exception.extra['fits_seconds'], 0.05)
+        self.assertEqual(self.calls, [])
 
     def test_the_default_presented_take_fits_the_default_max_mb(self):
         self.assertTrue(self.take()['ok'])   # 30 s x 60 x 1.4 MB = 2.5 GB < 4096

@@ -51,7 +51,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'pwloc', 'nopwloc',   # lab 2 t150: locationd prewarm at arming on test runs too / on app launches neither
                       'device', 'nodevice',   # lab 2 C55
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
-                      'nodevenv', 'axrt', 'nosysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
+                      'nodevenv', 'axrt', 'nosysd', 'nouisysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
                       'noguards', 'notls', 'nogotls', 'indiummetal', 'noindiummetal', 'noshadercache', 'noskiaraster', 'skiaraster', 'scenelaunchactive', 'noprefixdev', 'hostedtree', 'nohostedtree', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
                       'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'nocar', 'swkbd', 'l3v25', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs', 'kbhost',
                       'l3v27', 'nol3v27', 'notccd', 'nomcdef', 'nofbact', 'maphost',
@@ -63,6 +63,9 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'axswitch'})   # lab 4 L4-0132: lazy AX runtime without the bundles (L4-0130's default)
 SERVICE_TOKENS = frozenset({'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc', 'nofileprovider', 'nogeod'})
 
+
+# lab 2 C188: device settings (frostline up --reduce-motion etc.)
+DEVICE_SETTING_TOKEN = r'set\.(reducemotion|nonblinkingcursor|autocorrect|prediction)\.(on|off)'
 
 def check_variant(variant, recipe_path=None):
     """{'accepted': 'a+b', 'dropped': [...]}: the tokens of VARIANT this canon accepts, in order. core-<name> only when the
@@ -79,6 +82,7 @@ def check_variant(variant, recipe_path=None):
               or (tok.startswith('core-') and tok in cores)
               or (tok.startswith('arg.') and re.fullmatch(r'(?:[0-9a-f]{2})+', tok[4:]) is not None)
               or re.fullmatch(r'scr[0-9]{2}', tok) is not None
+              or re.fullmatch(DEVICE_SETTING_TOKEN, tok) is not None   # lab 2 C188
               or re.fullmatch(r'job\.[A-Za-z0-9._-]+|logs\.[a-z0-9_]+', tok) is not None
               or re.fullmatch(r'location\.-?[0-9]{1,2}(\.[0-9]{1,8})?_-?[0-9]{1,3}(\.[0-9]{1,8})?', tok) is not None
               or re.fullmatch(r'timescale\.[0-9]{1,4}', tok) is not None   # lab 3 v61 L3-0331
@@ -270,6 +274,10 @@ def main():
     tokens -= set(uis)
     sb941 = 'sb941' in tokens
     tokens -= {'sb941'}
+    # lab 2 C188: set.<name>.<on|off> = a device setting (run.py --device-setting name=on|off; the names are run.py's table)
+    dset = sorted(t for t in tokens if re.fullmatch(DEVICE_SETTING_TOKEN, t))
+    assert len({t.split('.')[1] for t in dset}) == len(dset), args.variant   # one value per setting
+    tokens -= set(dset)
     # lab 2 LS (L2-LS-0001, canon port C08): generic launchd-job tokens. job.<label> = --launchd-job <label> (a runtime LaunchDaemons
     # job from its own plist), logs.<tag> = that daemon tag's os_log mirrored to its stderr (diagnostic). Order of appearance is kept.
     order = args.variant.split('+') if args.variant else []
@@ -769,7 +777,12 @@ def main():
     # lookup answers 124: LAContext reports neither biometrics nor passcode (Mac: passcode available, biometrics not enrolled) and
     # WCSession activation never completes (Mac: activated, not paired) (MEASURED lab 2 t33, CompatProbe localauth.policies and
     # watchconnectivity.session flip to the Mac's PASS). Every launch with the runtime base layer; nosysd = off.
-    if '--runtime-base-layer' in flags and not args.xct and 'nosysd' not in tokens:
+    # lab 3 v152: and a UI test's app under test (the board's mode), which is a real app and looks these names up as one: with
+    # no geod a MapKit app under XCUITest asked for com.apple.geod 1000+ times, got 124 each time, and never drew a tile (Toga,
+    # every board step the loading grid, MEASURED lab 3 v152). Demand jobs, so a test whose app never asks starts none of
+    # them. Unit-test runs (no app under test) keep the old behaviour; nouisysd = off for UI tests only.
+    ui_sysd = bool(xct and xct.get('ui_target')) and 'nouisysd' not in tokens
+    if '--runtime-base-layer' in flags and (not args.xct or ui_sysd) and 'nosysd' not in tokens:
         for j in SYSTEM_DEMAND_JOBS:
             if j == 'com.apple.geod' and (no_geod or j in jobs):
                 continue
@@ -914,6 +927,8 @@ def main():
     flags += ['--software-keyboard'] if 'swkbd' in tokens else []   # canon4.9 P85: UIKit software keyboard (no forced HW mode)
     flags += ['--user-interface-style', uis[0][3:]] if uis else []   # canon4.10 P87 (lab 2 P80)
     flags += ['--status-bar-time', '9:41'] if sb941 and 'nostatusbar' not in tokens else []   # canon4.10 P87 (lab 2 P80)
+    for t in dset:   # lab 2 C188
+        flags += ['--device-setting', '%s=%s' % tuple(t.split('.')[1:])]
     for x in app_args:
         flags += ['--app-argument=' + x]   # canon4.10 P87 (lab 2 P80)
     flags += ['--device-language', device_language, '--device-locale', device_locale] + \

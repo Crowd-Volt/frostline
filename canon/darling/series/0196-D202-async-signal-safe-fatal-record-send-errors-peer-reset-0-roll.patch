@@ -1,11 +1,10 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: frostline-lab3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Sat, 14 Nov 2026 13:05:50 +0000
 Subject: [PATCH 195/202] fix(darlingserver): async-signal-safe fatal record;
  send errors: PEER_RESET=0 rollback, bounded retry on ENOBUFS/ENOMEM, logged
  drops by class (D202)
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../darlingserver/src/darlingserver.cpp       | 45 +++++++++---
  src/external/darlingserver/src/message.cpp    | 69 ++++++++++++++-----

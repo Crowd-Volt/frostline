@@ -1,5 +1,5 @@
-From 8eced92e7368202f7a42e74a413d2c50d7cd388a Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Mon, 16 Nov 2026 10:02:43 +0000
 Subject: [PATCH] fix(libkqueue): a Darling process whose kqchan socket is at
  EOF (darlingserver gone) exits instead of spinning (D224)

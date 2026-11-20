@@ -1,5 +1,5 @@
-From d2d26175ff41ee658fcffbfa7707f84b36afaeef Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Wed, 18 Nov 2026 10:34:49 +0000
 Subject: [PATCH 223/225] feat(libsystem_kernel): the workloop table grows
  (D240) and fixed tables write frostline-limit-hit lines (D239)

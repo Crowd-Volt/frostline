@@ -1,5 +1,5 @@
-From 5b34ff8744ee2107d9122bb2172d635779684119 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <noreply@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Thu, 12 Nov 2026 20:31:20 +0000
 Subject: [PATCH 2/2] fix(darling): ARM_THREAD_STATE uses XNU's unified layout
  (D171)

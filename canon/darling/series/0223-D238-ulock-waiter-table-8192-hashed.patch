@@ -1,5 +1,5 @@
-From 2f23e7c89a7818fe43fd7033e162a2f03aa5baf2 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Wed, 18 Nov 2026 09:45:55 +0000
 Subject: [PATCH 222/225] fix(libsystem_kernel): the ulock waiter table holds
  8,192 addresses with a hash index (D238)

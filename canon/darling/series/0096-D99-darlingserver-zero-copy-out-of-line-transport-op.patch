@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: frostline-canon3 <canon3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Sun, 8 Nov 2026 12:57:37 +0000
 Subject: [PATCH] D99: darlingserver zero copy out of line transport opt in
 

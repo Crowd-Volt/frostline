@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Frostline lab 2 <lab2@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Wed, 11 Nov 2026 23:15:00 +0000
 Subject: [PATCH] D156: a memory entry with no share/copy/create flag shares
  the range (AURemoteIO)

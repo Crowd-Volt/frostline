@@ -1,5 +1,5 @@
-From a1e6a7c3df8d5a8cc72666d6ed4e0bd7a57cb7c9 Mon Sep 17 00:00:00 2001
-From: lab2 <lab2@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Fri, 13 Nov 2026 04:53:35 +0000
 Subject: [PATCH] D175: proc name from executable path
 

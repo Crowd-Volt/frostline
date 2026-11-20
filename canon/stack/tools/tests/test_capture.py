@@ -111,12 +111,36 @@ class Pixel(unittest.TestCase):
 
 class FlowStrict(unittest.TestCase):
     """flow --strict: an input step that leaves the screen as it was fails at its own row"""
-    def run_step(self, strict, frames, cmd='tapOn', arg=None):
+    def run_step(self, strict, frames, cmd='tapOn', arg=None, focused=False):
         from unittest import mock
         seq = iter(frames)
-        with mock.patch.object(F, '_flow_step', return_value={'tap': [1, 2]}), mock.patch.object(F, 'live_session', return_value={}), \
+        result = {'tap': [1, 2], **({'_already_focused': True} if focused else {})}
+        with mock.patch.object(F, '_flow_step', return_value=result), mock.patch.object(F, 'live_session', return_value={}), \
                 mock.patch.object(F, 'frame_bytes', side_effect=lambda s: next(seq)):
             return F.flow_step(None, {'cmd': cmd, 'arg': arg if arg is not None else {'point': '1,2'}}, None, {'strict': strict})
+
+    def test_unchanged_focused_input_has_a_receipt(self):
+        raw = bytes(F.FB_BYTES)
+        result = self.run_step(True, [raw, raw], focused=True)
+        self.assertEqual(result['effect'], {
+            'screen_changed': False, 'already_focused': True, 'note': F.FOCUSED_TAP_NOTE,
+        })
+
+    def test_focus_requires_the_unique_native_field(self):
+        from unittest import mock
+        node = {'cls': 'UITextField', 'field': True, 'f': [1, 2, 3, 4], 'i': 1}
+        focus = {'status': 'ok', 'still_first_responder': True, 'responder': 'UITextField'}
+        with mock.patch.object(F, 'text_cmd', return_value=focus), mock.patch.object(F, 'get_tree') as tree:
+            tree.return_value = {'nodes': [node]}
+            self.assertTrue(F.flow_field_already_focused({}, node))
+            other = dict(node, f=[1, 12, 3, 4], i=2)
+            tree.return_value = {'nodes': [node, other]}
+            self.assertFalse(F.flow_field_already_focused({}, node))
+            editor = {'cls': 'UIFieldEditor', 'vis': True, 'p': 1}
+            tree.return_value['nodes'].append(editor)
+            self.assertTrue(F.flow_field_already_focused({}, node))
+            self.assertFalse(F.flow_field_already_focused({}, other))
+            self.assertFalse(F.flow_field_already_focused({}, dict(node, hit=False)))
 
     def test_unchanged_screen_fails_only_with_strict(self):
         a = bytes(F.FB_BYTES)

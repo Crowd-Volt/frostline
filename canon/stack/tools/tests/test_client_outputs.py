@@ -121,6 +121,12 @@ class ClientOutputs(unittest.TestCase):
             self.assertIn('flows/test.yaml', archive.getnames())
             self.assertNotIn('flows/private.env', archive.getnames())
 
+    def test_a_bare_app_name_survives_an_unsearchable_cwd(self):
+        with mock.patch.object(FCL, 'caller_can_see', side_effect=PermissionError(13, 'cannot search cwd')):
+            self.assertFalse(FCL.caller_app_exists('RegisteredHello'))
+            with self.assertRaises(PermissionError):
+                FCL.caller_app_exists('./Hello.app')
+
     def test_yaml_app_path_is_staged_as_caller(self):
         app = self.t / 'Example.app'
         app.mkdir()
@@ -242,6 +248,15 @@ class ClientOutputs(unittest.TestCase):
         self.assertEqual(os.stat(dest / 'frames').st_uid, os.getuid())
         self.assertEqual(json.loads(out.strip().splitlines()[-1])['out'], str(dest))
         self.assertEqual(list(self.stages.iterdir()), [])
+
+    def test_early_record_refusal_keeps_its_single_result_and_discards_the_empty_stage(self):
+        self.fake.write_text("import json, sys\nprint(json.dumps(dict(ok=False, error='usage', fits_seconds=0.1)))\nsys.exit(2)\n")
+        dest = self.t / 'refused-record'
+        rc, out, _ = self.run_client(['record', str(dest), '--background'], 'record')
+        self.assertEqual(rc, 2)
+        self.assertEqual(json.loads(out), {'ok': False, 'error': 'usage', 'fits_seconds': 0.1})
+        self.assertEqual(list(self.stages.iterdir()), [])
+        self.assertEqual(list(dest.iterdir()), [])
 
     def test_record_background_then_stop(self):
         dest = self.t / 'take2'

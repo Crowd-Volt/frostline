@@ -527,6 +527,25 @@ def _is_framework_plugins(rel):
 LS_HARDLINK_SUFFIXES = LS_BUNDLE_SUFFIXES + ('.framework', '.bundle')   # a framework that carries scanned bundles is scanned itself
 MODULE_DIRS_ON = os.environ.get('FROSTLINE_VIEW_MODULE_DIRS', '1') != '0'   # lab 2 C115 (framework bundle-module directories)
 ASSET_DATA_ON = os.environ.get('FROSTLINE_VIEW_ASSET_DATA', '1') != '0'   # lab 2 C171 (bundled MobileAsset AssetData directories)
+INROOT_LINKS_ON = os.environ.get('FROSTLINE_VIEW_INROOT_LINKS', '1') != '0'   # lab 2 C181 (composed links to merged bundles)
+
+
+def _inroot_link(here, target, merge):
+    """lab 2 C181 (t155): the composed runtime's relative symlink `here` -> `target` when it should be recreated in the view: its
+    target stays inside the runtime root and names a directory the view materialises (a base-layer merge directory). The 18
+    cryptex frameworks are such links in the composed runtime (System/Library/PrivateFrameworks/WebCore.framework ->
+    ../../../System/Cryptexes/OS/System/Library/PrivateFrameworks/WebCore.framework, as in Apple's RuntimeRoot). A view link to
+    the composed link instead resolved into the composed cryptex copy, which holds only the binary and Info.plist, so CFBundle
+    found no localizations there: WebCore's AX role names ("main", "navigation", "article", "web dialog") read "localized string
+    not found" in the XCUITest tree (MEASURED lab 2 t155: strace of the app and its WebContent, English.lproj/Base.lproj ENOENT
+    under derived/.../Cryptexes/OS/.../WebCore.framework; 36 steps of the 4.37.8 board). The view's own cryptex bundle carries
+    the base layer's .lproj, so the in-view link reaches them. Returns the link text or None."""
+    if not target or target.startswith('/'):
+        return None
+    resolved = os.path.normpath(os.path.join(here or '.', target))
+    if resolved in ('.', '..') or resolved.startswith('../') or os.path.isabs(resolved):
+        return None
+    return target if resolved in merge else None
 
 
 def _macho_identity(path):
@@ -875,6 +894,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     # with its path in the view. Different file system or no link permission: the old symlink, recorded as degraded.
     bundle_links, bundle_degraded = [], []
     ls_copies = []   # lab 2 L2-LS-0019
+    inroot_links = []   # lab 2 C181
     layer_exec_dirs = {}   # lab 2 C14: view framework directory -> its layer executable (decided when the directory is made)
 
     def layer_executable(destination, source):
@@ -1134,6 +1154,14 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         for p in sorted(source.iterdir()) if source.exists() else []:
             if p.name in selected:
                 continue
+            if plan is not None and INROOT_LINKS_ON and p.is_symlink():   # lab 2 C181
+                here = str(destination)[root_cut:] if destination != root else ''
+                target = _inroot_link(here, os.readlink(p), plan['merge'])
+                if target is not None:
+                    q = destination / p.name
+                    _symlink(q, target)   # lab 3 v73 (L3-0380)
+                    inroot_links.append({'relative': str(q)[root_cut:], 'target': target, 'composed': str(p)})
+                    continue
             if framework_executable(destination, p):   # canon4.11 P116
                 continue
             if plan is not None and plan.get('ls_bundles') and ls_bundle_file(destination, p):   # lab 2 L2-LS-0019
@@ -1235,6 +1263,8 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     r.update(bundle_executable_links=bundle_links, bundle_executable_degraded=bundle_degraded)   # canon4.11 P116
     if ls_copies:
         r.update(ls_info_plist_copies=ls_copies)   # lab 2 L2-LS-0019
+    if inroot_links:
+        r.update(inroot_links=inroot_links)   # lab 2 C181
     if nofollow_copies:
         r.update(nofollow_files=nofollow_copies)   # lab 2 C46
     r.update(view_root=str(root), base_runtime_root=str(base), symlinks=links,
@@ -1376,6 +1406,12 @@ def after(r):
         q, m = root / c['relative'], (root / c['relative']).lstat()
         assert stat.S_ISREG(m.st_mode) and m.st_size == c['size'] and _file_sha(q) == c['sha256'], 'scanner Info.plist copy changed'
     expected |= {x['relative'] for x in r.get('ls_info_plist_copies', [])}
+    for link in r.get('inroot_links', []):   # lab 2 C181: the composed link's own text, reaching a merged view bundle
+        q = root / link['relative']
+        assert q.is_symlink() and os.readlink(q) == link['target'], 'in-view link changed'
+        assert _inroot_link(_parent(link['relative']), link['target'], set(r.get('base_layer_merge_dirs', ()))) == link['target'], 'in-view link target is not a merged bundle'
+        assert os.readlink(link['composed']) == link['target'] and _within(link['composed'], str(base)), 'in-view link no longer the composed link'
+    expected |= {x['relative'] for x in r.get('inroot_links', [])}
     directories = _ancestor_directories(expected)
     actual = inventory(root)
     for copy in r.get('addition_copies', []):

@@ -11,6 +11,8 @@ import tempfile
 import textwrap
 import time
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -86,16 +88,32 @@ class Stream(unittest.TestCase):
         self.assertEqual(len(meta['frames']), 41)
         self.assertEqual(meta['encode']['frames_encoded'], 40)
 
-    def arrival_gaps(self):
-        t = [float(x) for x in (self.out / 'arrivals.txt').read_text().split()][1:]   # the first is the screen at the start
-        return [b - a for a, b in zip(t, t[1:])]
-
     def test_a_burst_read_at_once_keeps_its_spacing_in_the_video(self):
-        """the video takes a frame's time from when it is written: frames the reader found together are written at their real spacing"""
-        self.take(frames=80, seconds=3.0)
-        gaps = self.arrival_gaps()
-        self.assertGreater(len(gaps), 50)
-        self.assertLess(sum(1 for g in gaps if g < 0.002) / len(gaps), 0.1, sorted(gaps)[:10])
+        now = 1_080_000_000
+        written = []
+
+        def sleep(seconds):
+            nonlocal now
+            now += round(seconds * 1e9)
+
+        clock = SimpleNamespace(CLOCK_MONOTONIC=time.CLOCK_MONOTONIC,
+                                clock_gettime_ns=lambda _: now, monotonic=lambda: now / 1e9, sleep=sleep)
+        self.host.mkdir()
+        (self.host / REC.NATIVE_RAW).write_bytes(bytes(16))
+        stream = REC.FrameStream(self.host, self.out, 'fast', pace=lambda ns: ns)
+        stream.w = stream.h = 1
+        stream.reader_done = True
+        stamps = [1_000_000_000 + i * 16_000_000 for i in range(4)]
+        stream.pending = [(i, [str(i), str(ns)]) for i, ns in enumerate(stamps)]
+        stream.proc = SimpleNamespace(stdin=SimpleNamespace(write=lambda data: written.append(now), flush=lambda: None))
+        try:
+            with mock.patch.object(REC, 'time', clock):
+                stream._feed()
+        finally:
+            if getattr(stream, '_rawfd', -1) >= 0:
+                os.close(stream._rawfd)
+        self.assertIsNone(stream.error)
+        self.assertEqual(written, [ns + round(REC.PACE_DELAY_S * 1e9) for ns in stamps])
 
     def test_each_frame_is_written_a_fixed_delay_after_it_was_presented(self):
         self.take(frames=60, seconds=3.0)

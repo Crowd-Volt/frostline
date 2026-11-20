@@ -72,6 +72,40 @@ class Rules(unittest.TestCase):
             self.assertEqual(sm['rules_sha256'], P.load_rules(str(rules))[1])
             self.assertIn('Steps compared outside masked parts', (t / 'out-agree' / 'SUMMARY.md').read_text())
 
+    def test_invalid_mac_references_are_scoped_and_neutral_in_majority(self):
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            (t / 'mac/app').mkdir(parents=True)
+            (t / 'lin/app').mkdir(parents=True)
+            for route, outcomes in (('mac', [True, False, True, True]), ('lin', [True, False, True, True])):
+                rows = [{'step': name, 'ok': ok} for name, ok in zip(
+                    ('00-first', '01-next', '02-valid', '03-valid'), outcomes)]
+                (t / route / 'app/steps.jsonl').write_text('\n'.join(map(json.dumps, rows)))
+            index = t / 'INDEX.test.json'
+            index.write_text('original index')
+            reason = 'pinned screenshot shows Home after Mac app crash'
+            rules = t / 'rules.json'
+            rules.write_text(json.dumps({'rules': [{
+                'id': f'invalid-{step}', 'app': 'app', 'step': step, 'reason': reason,
+                'no_valid_mac_reference': True, 'index_sha256': P.sha(index),
+            } for step in ('00-first', '01-next')]}))
+            locations = [t / 'r1', t / 'r2']
+            for path in locations:
+                sm = P.score_xct(t / 'mac', t / 'lin', path, 'kit', store=t, capture_set='test', rules_path=rules)
+                self.assertEqual((sm['agree'], sm['compared'], sm['no_valid_mac_reference']), (2, 2, 2))
+                self.assertEqual([row['reason'] for row in sm['no_valid_mac_reference_steps']], [reason, reason])
+                self.assertIn('No valid Mac reference', (path / 'SUMMARY.md').read_text())
+            sm, rows = P.majority(locations, t / 'maj', 'kit', store=t, capture_set='test')
+            self.assertEqual((sm['agree'], sm['compared'], sm['no_valid_mac_reference'], sm['flaky_steps']), (2, 2, 2, 0))
+            self.assertEqual(rows[0]['steps'][0]['reason'], reason)
+            index.write_text('recaptured index')
+            with self.assertRaisesRegex(SystemExit, 'same scored Mac index'):
+                P.majority(locations, t / 'stale', 'kit', store=t, capture_set='test')
+            sm = P.score_xct(t / 'mac', t / 'lin', t / 'recaptured', 'kit', store=t, capture_set='test', rules_path=rules)
+            self.assertEqual((sm['agree'], sm['compared'], sm['no_valid_mac_reference']), (3, 3, 0))
+            with self.assertRaisesRegex(SystemExit, 'mixed Mac reference validity'):
+                P.majority([locations[0], t / 'recaptured'], t / 'mixed', 'kit', store=t, capture_set='test')
+
     def test_gate_refuses_mixed_rules(self):
         with tempfile.TemporaryDirectory() as td:
             t = Path(td)

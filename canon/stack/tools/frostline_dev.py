@@ -33,6 +33,35 @@ class DevError(Exception):
         self.kind, self.message, self.extra = kind, message, extra
 
 
+# Dev owns the project app and stage order. These up options select how that app launches.
+UP_VALUE_OPTIONS = ('--variant', '--metro-url', '--metro-bundle-sha256', '--time-scale', '--scale',
+                    '--appearance', '--language', '--locale', '--timezone', '--location', '--device-time',
+                    '--cpus', '--slots', '--timeout', '--ui-timeout')
+UP_SWITCH_OPTIONS = ('--metro', '--status-bar-941', '--auto-allow-alerts')
+
+
+def take_up_option(words, index, launch):
+    option, equals, value = words[index].partition('=')
+    if option in UP_SWITCH_OPTIONS:
+        if equals:
+            raise DevError('usage', '%s does not take a value' % option)
+        launch.append(option)
+        return index + 1
+    if option in UP_VALUE_OPTIONS:
+        if not equals:
+            index += 1
+            value = words[index] if index < len(words) else ''
+        if not value or (not equals and value.startswith('--')):
+            raise DevError('usage', '%s needs a value' % option)
+        launch.append('%s=%s' % (option, value))
+        return index + 1
+    return None
+
+
+def up_args(app, minutes, launch):
+    return ['up', app] + (['--minutes', str(minutes)] if minutes else []) + list(launch)
+
+
 # ------------------------------------------------------------------------------------------------ small facts
 
 def state_file(root):
@@ -206,7 +235,7 @@ def status_lines(out):
 
 # ------------------------------------------------------------------------------------------------ dev
 
-def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=False, minutes=None, dry_run=False, multi_user=False, say=None):
+def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=False, minutes=None, dry_run=False, multi_user=False, say=None, launch=()):
     """run the stages; returns (exit code, answer). A refusal before anything started is exit 2; a stage that failed exits with its own code"""
     t0 = time.time()
     stages = []
@@ -248,6 +277,10 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
     app_up = bool(st['up'] and name and st.get('bundle_id') == bundle_id)
     if st['up'] and not app_up:
         return refuse('device', 'a device is up on %s, not %s: dev never stops what you started' % (st.get('display') or st.get('bundle_id'), app),
+                      'frostline down   (then frostline dev)')
+    if app_up and launch:
+        wanted = ', '.join(word.partition('=')[0] for word in launch)
+        return refuse('device', 'the project app is already up: launch options require a new session (%s)' % wanted,
                       'frostline down   (then frostline dev)')
     done('device', True, 'the project app is already up' if app_up else 'no device is up', skipped=app_up)
     # ---- the bundle
@@ -336,10 +369,10 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
     if app_up:
         done('app', True, '%s is already up' % app, skipped=True)
     elif dry_run:
-        plan.append('up %s%s' % (app, ' --minutes %s' % minutes if minutes else ''))
+        plan.append(shlex.join(up_args(app, minutes, launch)))
     else:
         t = time.time()
-        rc, o = cli(['up', name or app] + (['--minutes', str(minutes)] if minutes else []))
+        rc, o = cli(up_args(name or app, minutes, launch))
         if rc or (o or {}).get('state') != 'ready':
             done('app', False, (o or {}).get('message') or 'up did not reach a ready screen (exit %s)' % rc)
             return result(False, rc or 1, stopped_at='app', next=(o or {}).get('next') or 'frostline doctor')

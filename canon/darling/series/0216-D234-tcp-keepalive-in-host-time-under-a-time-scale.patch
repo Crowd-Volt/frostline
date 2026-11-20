@@ -1,5 +1,5 @@
-From ab15dcc610d60122f7b7fbb88e7bd602976e4585 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Wed, 18 Nov 2026 04:11:04 +0000
 Subject: [PATCH] fix(libsystem_kernel): TCP keepalive in host time on a device
  with a time scale (D234)

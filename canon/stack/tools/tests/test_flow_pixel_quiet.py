@@ -46,7 +46,6 @@ class Regression(unittest.TestCase):
 class Detector(unittest.TestCase):
     def run_case(self, sample, timeout=5, jump=0, trace=False):
         clock, evidence = Clock(jump), {}
-        # the clock and the sampler are handed in: patching the module's `time` let any other thread that slept through it move this clock
         result = F.flow_settle({}, 1000, timeout, evidence=evidence, trace=trace, clock=clock, frame=lambda s: sample(clock.t))
         return result, clock.t, evidence
 

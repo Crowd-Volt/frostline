@@ -31,8 +31,8 @@
 # the service user's devices and background jobs, moves the old kit to PREFIX.prev, unpacks the new one, and keeps the state
 # (the iOS runtime, your apps, their data); setup then reuses the runtime and rebuilds only what the new kit changed.
 #
-# What it does: checks the machine (arm64 with ARMv8.4 RCPC2 and JSCVT, Ubuntu 24.04, kernel >= 6.8, 4 KiB pages, >= 2 CPUs, >= 15 GiB RAM,
-# >= 80 GB free), installs packages (python3, git, xz-utils, zstd, curl, ca-certificates, iproute2, util-linux,
+# What it does: checks the machine (arm64 with ARMv8.4 RCPC2 and JSCVT, Ubuntu 24.04, kernel >= 6.8, 4 KiB pages, >= 2 CPUs, an 8 GiB machine or larger,
+# >= 45 GB free for a first install: the floors are one block, FLOOR_MEM_MIB .. FLOOR_DISK_GB, below), installs packages (python3, git, xz-utils, zstd, curl, ca-certificates, iproute2, util-linux,
 # binutils; in the background, optional: mesa-vulkan-drivers libllvm19 for Metal; after the install: clang-19/llvm-19 for
 # Metal shaders, ffmpeg for record --video, build-essential for the DNS-SD fallback build), raises fs.inotify.max_user_watches, creates the service user (lingering on), adds one sudo
 # drop-in (PID-scoped teardown helpers for the service user; `frostline` for the admin), unpacks the kit, adds the
@@ -132,7 +132,7 @@ doit() { # doit "what" cmd...: in the install phase run it (output to the log) a
   if [ "$VERBOSE" = 1 ]; then "$@" 2>&1 | tee -a "$LOG"; rc=${PIPESTATUS[0]}; else "$@" >> "$LOG" 2>&1; rc=$?; fi
   if [ "$rc" = 0 ]; then printf '  %s%s%s %-30s %s%ss%s\n' "$G" "$OKM" "$N" "$d" "$D" "$(( $(date +%s) - t ))" "$N"
   else printf '  %s%s%s %s\n' "$R" "$BADM" "$N" "$d"; tail -n 8 "$LOG" | sed 's/^/      /'
-       printf '    %sLog:%s %s\n    %sNext:%s fix the error above, then run this installer again (it resumes)\n' "$D" "$N" "$LOG" "$D" "$N"; exit 1; fi
+       printf '    %sLog:%s %s\n    %sNext:%s %s\n' "$D" "$N" "$LOG" "$D" "$N" "${DOIT_NEXT:-fix the error above, then run this installer again (it resumes)}"; exit 1; fi
 }
 # canon4.35.2 (review): stop the background shared-cache job named in the service user's holder file. The file is read with
 # O_NOFOLLOW (a regular file only); the PID is pinned with a pidfd first, then checked (the service user's frostline.py
@@ -268,13 +268,27 @@ ncpu=$(nproc --all)
 if [ "$ncpu" -ge 4 ]; then ok "cpus" "$ncpu"
 elif [ "$ncpu" -ge 2 ]; then warn "cpus" "$ncpu (works; launches are faster with 4+)"
 else bad "cpus" "$ncpu (needs 2 or more)"; fi
-mem=$(awk '/MemTotal/{print int($2/1048576)}' /proc/meminfo); [ "$mem" -ge 15 ] && ok "memory" "${mem} GiB" || bad "memory" "${mem} GiB (needs 15 GiB)"
+# canon4.37.9 (setup 5): the machine floors, in this one block. frostline_hostcheck.py carries the same two memory numbers and
+# tools/tests/test_floors.py compares them with these lines. MEASURED on fresh VMs with 4.37.8.2: setup peaks at 6.0 GiB of
+# memory and 35 GB of disk; installs forced at 7.8 GiB and at 41 GB free completed and launched apps. Memory is compared in
+# MiB of MemTotal, because a machine sold as 8 GiB reports about 7.7 GiB and one sold as 12 GiB about 11.6 GiB.
+FLOOR_MEM_MIB=7400    # an 8 GiB machine: below this the install is refused
+WARN_MEM_MIB=11400    # below a 12 GiB machine: a warning, not a refusal
+FLOOR_DISK_GB=45      # free space for a first install (no runtime on this machine yet)
+SETUP_KEEP_FREE_GB=15 # what `frostline setup` must leave free on a first install. It was 30: with that, setup refused a machine
+                      # this block had just accepted ("setup needs 17.8 GB with 30.0 GB kept free; 42.7 GB free"). The largest ask of
+                      # setup is 26.3 GB (the disk image 8.5 GB + the runtime 17.8 GB, --no-stream-apfs); tests/test_floors.py checks
+                      # that this number and that ask fit under FLOOR_DISK_GB
+mem_mib=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo); mem=$(awk '/MemTotal/{printf "%.1f", $2/1048576}' /proc/meminfo)
+if [ "$mem_mib" -ge "$WARN_MEM_MIB" ]; then ok "memory" "${mem} GiB"
+elif [ "$mem_mib" -ge "$FLOOR_MEM_MIB" ]; then warn "memory" "${mem} GiB (works; 12 GiB or more is recommended, 16 GiB is the tested size)"
+else bad "memory" "${mem} GiB (needs an 8 GiB machine or larger)"; fi
 dfp="$STATE"; while [ ! -e "$dfp" ] && [ "$dfp" != / ]; do dfp=$(dirname "$dfp"); done   # canon4.26: STATE may be its own disk
 free_gb=$(df --output=avail -BG "$dfp" 2>/dev/null | tail -1 | tr -dc 0-9); free_gb=${free_gb:-0}
 if [ -n "$IMAGE" ] && [ "$IMAGE" != - ] && [ ! -r "$IMAGE" ]; then bad "image" "$IMAGE is not a readable file"; fi
 if [ -d "$STATE/cache/runtimes/ios-26.5-23F77-arm64" ]; then need_gb=20; why_gb="the runtime is already here; launches need about 5 GB each"
 elif [ -n "$IMAGE" ]; then need_gb=13; why_gb="the 8.7 GB runtime image, 3.2 GB derived inputs, plus a launch"
-else need_gb=80; why_gb="17 GB runtime, about 30 GB while setting up, plus launches"; fi
+else need_gb=$FLOOR_DISK_GB; why_gb="17 GB runtime, about 18 GB more while setting up, plus launches"; fi
 [ "$free_gb" -ge "$need_gb" ] && ok "disk" "${free_gb} GB free for $STATE" || bad "disk" "${free_gb} GB free for $STATE (needs $need_gb: $why_gb)"
 command -v systemctl >/dev/null && [ -d /run/systemd/system ] && ok "systemd" "$(systemctl --version | head -1)" || bad "systemd" "systemd must be PID 1 (launches are systemd --user units)"
 # lab 4 L4-0246 (review #5 N5): with user_allow_other, a FUSE mount in a launch folder can make the root helpers wait forever
@@ -322,7 +336,16 @@ export DEBIAN_FRONTEND=noninteractive
 LATE=(binutils python3-pil python3-numpy); early=(); late=()
 for p in "${missing[@]}"; do case " ${LATE[*]} " in (*" $p "*) late+=("$p");; (*) early+=("$p");; esac; done
 PKG_MARK=/run/frostline-install-packages.pending; PKG_RC=/run/frostline-install-packages.rc; PKG_PID=""
-[ ${#early[@]} -eq 0 ] || doit "Packages (${early[*]})" apt-get install -y -qq --no-install-recommends "${early[@]}"
+# canon4.37.9 (setup 6): refresh the package lists once before the first install, whenever a package is missing. MEASURED on a
+# fresh VM with zstd removed and stale lists: apt-get ended with "has no installation candidate" and no next step. A refresh
+# that fails does not stop the install (one unreachable extra source must not block packages the main archive serves): it is
+# said and logged, and the install goes on with the lists this machine has. A package step that fails names the command to run.
+pkg_next() { echo "sudo apt-get update && sudo apt-get install -y $*   then run this installer again (it resumes)"; }
+if [ ${#missing[@]} -gt 0 ] && [ "$PHASE" = apply ]; then
+  log "RUN Package lists: apt-get update -qq"
+  apt-get update -qq >> "$LOG" 2>&1 || { log "apt-get update failed; going on with the package lists this machine has"; warn "package lists" "could not be refreshed (apt-get update failed); going on with the lists this machine has"; }
+fi
+if [ ${#early[@]} -gt 0 ]; then DOIT_NEXT=$(pkg_next "${early[*]}"); doit "Packages (${early[*]})" apt-get install -y -qq --no-install-recommends "${early[@]}"; unset DOIT_NEXT; fi
 if [ ${#late[@]} -gt 0 ] && [ "$PHASE" = apply ] && [ "$RUN_SETUP" = 1 ]; then
   rm -f "$PKG_RC"; : > "$PKG_MARK"; log "RUN Packages (${late[*]}), in the background: apt-get install ${late[*]}"
   # canon4.37.2 r3: a new VM image's package index can name a version the archive no longer has (MEASURED on a pristine
@@ -332,7 +355,7 @@ if [ ${#late[@]} -gt 0 ] && [ "$PHASE" = apply ] && [ "$RUN_SETUP" = 1 ]; then
     echo $? > "$PKG_RC"; rm -f "$PKG_MARK" ) &
   PKG_PID=$!; PKG_T0=$(date +%s)
   printf '  %s%s%s %-30s %sin the background%s\n' "$G" "$OKM" "$N" "Packages (${late[*]})" "$D" "$N"
-elif [ ${#late[@]} -gt 0 ]; then doit "Packages (${late[*]})" sh -c 'apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=600 "$@" || { apt-get update -qq; apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=600 "$@"; }' sh "${late[@]}"
+elif [ ${#late[@]} -gt 0 ]; then DOIT_NEXT=$(pkg_next "${late[*]}"); doit "Packages (${late[*]})" sh -c 'apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=600 "$@" || { apt-get update -qq; apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=600 "$@"; }' sh "${late[@]}"; unset DOIT_NEXT
 fi
 [ ${#missing[@]} -eq 0 ] && ok "packages" "${PKGS[*]}"
 # canon4.22 goal 1: Flutter apps draw through the Indium Metal layer, which needs the host's Vulkan driver (lavapipe) and LLVM 19.
@@ -510,14 +533,14 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
     [ "$PREWARM" = 1 ] || sud+=(--no-prewarm); [ "$VERBOSE" = 1 ] && sud+=(-v)
     if [ "$IMAGE" = - ]; then setup_ok(){ "${sud[@]}" <&3; }; else setup_ok(){ "${sud[@]}" < "$IMAGE"; }; fi   # - : streamed in (CI)
   else
-    setup_ok(){ sudo -u "$SVC_USER" -H env FROSTLINE_OUTPUT=human ${FROSTLINE_SETUP_CACHE:+FROSTLINE_SETUP_CACHE=$FROSTLINE_SETUP_CACHE} "$WRAP" setup --cache-dir "$STATE/cache" --min-free-gb 30 $([ "$PREWARM" = 1 ] || echo --no-prewarm) $([ "$VERBOSE" = 1 ] && echo -v) $([ "$NO_STREAM_APFS" = 1 ] && echo --no-stream-apfs); }
+    setup_ok(){ sudo -u "$SVC_USER" -H env FROSTLINE_OUTPUT=human ${FROSTLINE_SETUP_CACHE:+FROSTLINE_SETUP_CACHE=$FROSTLINE_SETUP_CACHE} "$WRAP" setup --cache-dir "$STATE/cache" --min-free-gb $SETUP_KEEP_FREE_GB $([ "$PREWARM" = 1 ] || echo --no-prewarm) $([ "$VERBOSE" = 1 ] && echo -v) $([ "$NO_STREAM_APFS" = 1 ] && echo --no-stream-apfs); }
   fi
   if ! setup_ok; then
     [ -n "$PKG_PID" ] && wait "$PKG_PID"
     printf '\n  %sNext:%s fix the problem above, then: sudo %s   (it resumes)\n' "$D" "$N" "$0"; exit 1
   fi
   if [ -n "$PKG_PID" ]; then wait "$PKG_PID"; prc=$(cat "$PKG_RC" 2>/dev/null || echo 1); cat "$LOG.packages" >> "$LOG" 2>/dev/null; rm -f "$LOG.packages" "$PKG_MARK"
-    [ "$prc" = 0 ] || { printf '  %s%s%s Packages (%s) failed (apt-get rc %s)\n    %sLog:%s %s\n' "$R" "$BADM" "$N" "${late[*]}" "$prc" "$D" "$N" "$LOG"; exit 1; }; fi
+    [ "$prc" = 0 ] || { printf '  %s%s%s Packages (%s) failed (apt-get rc %s)\n    %sLog:%s %s\n    %sNext:%s %s\n' "$R" "$BADM" "$N" "${late[*]}" "$prc" "$D" "$N" "$LOG" "$D" "$N" "$(pkg_next "${late[*]}")"; exit 1; }; fi
   if [ -n "${METAL_PID:-}" ]; then wait "$METAL_PID"; cat "$LOG.metal" >> "$LOG" 2>/dev/null; rm -f "$LOG.metal"   # canon4.22 (optional)
     [ "$(cat "$LOG.metal.rc" 2>/dev/null)" = ok ] && ok "Metal libraries" "${mm[*]}" || warn "Metal libraries" "not installed (Flutter apps launch without Metal): sudo apt install ${mm[*]}"; rm -f "$LOG.metal.rc"; fi
   doit "Self-test" sudo -u "$SVC_USER" -H "$WRAP" selftest --json

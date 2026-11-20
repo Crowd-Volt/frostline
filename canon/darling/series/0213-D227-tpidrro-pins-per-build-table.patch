@@ -1,5 +1,5 @@
-From 55d81edace8981faa2b6fbe15358d9d0c59ae218 Mon Sep 17 00:00:00 2001
-From: lab3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Tue, 17 Nov 2026 00:07:43 +0000
 Subject: [PATCH 4/5] feat(tpidrro): runtime pins as a per-build table;
  cache-only images authenticate in the admitted cache (D227)

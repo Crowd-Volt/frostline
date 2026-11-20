@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: lab3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Sat, 14 Nov 2026 07:09:25 +0000
 Subject: [PATCH 187/202] perf(darling): in-process psynch for process-private
  objects (D194)
@@ -8,7 +8,6 @@ libsystem_kernel compiles darlingserver's kern_synch.c with a userspace shim (fu
 futex locks with signals blocked, __thread uthreads, CLOCK_MONOTONIC deadlines). Process-shared
 objects stay with darlingserver. Kill switch: DARLING_PSYNCH_INPROC=0.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../duct-tape/pthread/kern_synch.c            |  23 +-
  .../src/xnu_syscall/bsd/impl/process/execve.c |  26 +

@@ -1,5 +1,5 @@
-From d6b3e6857eb29ece8e42a73a20eb10fa898e1195 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Wed, 18 Nov 2026 09:20:48 +0000
 Subject: [PATCH 221/225] fix(libsystem_kernel): the objc thread-scan snapshot
  holds 8,192 threads with a hash index (D236)

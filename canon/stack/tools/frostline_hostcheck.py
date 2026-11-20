@@ -13,6 +13,12 @@ import subprocess
 from pathlib import Path
 
 
+# canon4.37.9 (setup 5): the memory floors of kit/install.sh (FLOOR_MEM_MIB, WARN_MEM_MIB there; tests/test_floors.py compares
+# the two files). In MiB of MemTotal: a machine sold as 8 GiB reports about 7.7 GiB, one sold as 12 GiB about 11.6 GiB.
+FLOOR_MEM_MIB = 7400    # an 8 GiB machine: below this, fail
+WARN_MEM_MIB = 11400    # below a 12 GiB machine: warn
+
+
 def _check(name, status, saw, fix=None):
     return {'name': name, 'status': status, 'saw': saw, 'fix': fix}
 
@@ -129,8 +135,9 @@ def run(cfg, read_session=None):
         mem = int(next(l for l in open('/proc/meminfo') if l.startswith('MemTotal')).split()[1]) / 1048576
     except (OSError, StopIteration, ValueError):
         mem = 0
-    out.append(_check('memory', 'ok' if mem >= 15 else 'warn' if mem >= 8 else 'fail', '%.1f GiB' % mem,
-                      None if mem >= 15 else 'setup and a launch together need about 6 GiB; 15+ GiB is the tested size'))
+    out.append(_check('memory', 'ok' if mem * 1024 >= WARN_MEM_MIB else 'warn' if mem * 1024 >= FLOOR_MEM_MIB else 'fail', '%.1f GiB' % mem,
+                      None if mem * 1024 >= WARN_MEM_MIB else 'setup and a launch together need about 6 GiB; an 8 GiB machine is the '
+                      'floor, 12 GiB or more is recommended, 16 GiB is the tested size'))
     try:
         free = shutil.disk_usage(state if state.exists() else '/').free / 1e9
     except OSError:

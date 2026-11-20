@@ -158,12 +158,12 @@ class Effect(unittest.TestCase):
         self.assertEqual((nd['label'], covered), ('Buy', True))
         self.assertEqual(F._point_target(self.NODES, 300, 300), (None, None))
 
-    def settle(self, cmd, out, watch, after_nodes=None, **args):
+    def settle(self, cmd, out, watch, after_nodes=None, raw=None, **args):
         a = argparse.Namespace(cmd=cmd, no_wait=False, settle_timeout=None, strict=args.pop('strict', False), **args)
         trees = [{'nodes': self.NODES}, {'nodes': after_nodes if after_nodes is not None else self.NODES}]
-        with mock.patch.object(F, 'live_session', return_value={'id': 's'}), mock.patch.object(F, 'session_time_scale', return_value=1), \
+        with mock.patch.object(F, 'live_session', return_value={'id': 's', 'run': '/runs/s'}), mock.patch.object(F, 'session_time_scale', return_value=1), \
                 mock.patch.object(F, 'scene_orientation', return_value=1), mock.patch.object(F, 'get_tree', side_effect=trees), \
-                mock.patch.object(F, 'frame_bytes', return_value=None), mock.patch.object(F, 'watch_screen', return_value=watch):
+                mock.patch.object(F, 'frame_bytes', return_value=raw), mock.patch.object(F, 'watch_screen', return_value=watch):
             st = F.Settle.from_args(a)
             return st.finish(out)
 
@@ -173,6 +173,20 @@ class Effect(unittest.TestCase):
         self.assertEqual(out['effect'], {'screen_changed': True, 'tree_changed': True, 'navigated': False, 'target_hittable': True, 'covered': False,
                                          'target': 'Sell'})
         self.assertEqual((out['settled'], out['settle_ms']), (True, 640))
+
+    def test_tree_change_with_identical_pixels_warns_without_failing_strict(self):
+        watch = {'settled': True, 'changed': False, 'changes': 0, 'app_ms': 700, 'wall_ms': 700, 'animating': None}
+        result = self.settle('swipe', {'ok': True, 'injector': 'done'}, watch, after_nodes=self.NODES[:2],
+                             raw=bytes(F.FB_BYTES), strict=True)
+        self.assertEqual(result['injector'], 'done')
+        effect = result['effect']
+        self.assertFalse(effect['screen_changed'])
+        self.assertTrue(effect['tree_changed'])
+        self.assertTrue(effect['screen_may_be_stale'])
+        self.assertEqual(effect['check'], "frostline logs --run s --native --grep 'frostline-host-request throttled'")
+        self.assertIn(effect['note'], '\n'.join(F.H.render(F.UIO, 'swipe', result)))
+        missing_pixels = self.settle('swipe', {'ok': True}, watch, after_nodes=self.NODES[:2])
+        self.assertNotIn('screen_may_be_stale', missing_pixels['effect'])
 
     def test_tap_on_a_covered_button_says_so_and_strict_fails(self):
         w = {'settled': True, 'changed': False, 'changes': 0, 'app_ms': 700, 'wall_ms': 700, 'animating': None}

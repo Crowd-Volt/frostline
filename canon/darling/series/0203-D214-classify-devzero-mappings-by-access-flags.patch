@@ -1,12 +1,11 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Sat, 14 Nov 2026 18:57:46 +0000
 Subject: [PATCH 202/202] fix(darling): classify devzero mappings by access
  flags (D214)
 
 Replay lab2 access-mode correction after paired shared-anon protocol.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../emulation/src/xnu_syscall/bsd/impl/mman/mman.c           | 5 ++++-
  1 file changed, 4 insertions(+), 1 deletion(-)

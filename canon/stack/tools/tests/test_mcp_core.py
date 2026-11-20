@@ -19,7 +19,8 @@ class Core(unittest.TestCase):
         if any(name == 'control' for name, _, _ in mcp.TOOLS):
             expected.append('control')
         self.assertEqual([item['name'] for item in listed], expected)
-        self.assertLessEqual(len(mcp.dumps(listed).encode()), 12000)
+        self.assertLess(len(mcp.dumps(reply.call_args.args[1]).encode()), 12_000,
+                        'Compact tools/list result must be under 12,000 UTF-8 bytes')
         with patch.object(mcp, 'reply') as reply, patch.object(mcp, 'TOOLS_MODE', 'all'):
             mcp.handle({'method': 'tools/list', 'id': 1})
         self.assertIn('first_hour', {item['name'] for item in reply.call_args.args[1]['tools']})

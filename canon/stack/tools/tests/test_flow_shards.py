@@ -1,0 +1,231 @@
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import unittest
+from unittest import mock
+import xml.etree.ElementTree as ET
+
+from _scratch import scratch_dir
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import frostline_flow_shards as shards
+
+
+class FlowShards(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(scratch_dir(self.addCleanup))
+
+    def test_duration_default_and_count_fallback_keep_pins(self):
+        flows = [shards.Flow(name, name + '.yaml', pin)
+                 for name, pin in [('a', None), ('b', 2), ('c', None), ('d', None)]]
+        times = {'a': 5, 'b': 3, 'c': 3, 'd': 1}
+        mode, assigned = shards.split(flows, 2, 'duration', times)
+        self.assertEqual(mode, 'duration')
+        self.assertEqual([[f.name for f in group] for group in assigned], [['a', 'd'], ['b', 'c']])
+        mode, assigned = shards.split(flows, 2, 'duration', {'a': 5})
+        self.assertEqual(mode, 'count')
+        self.assertEqual([len(group) for group in assigned], [2, 2])
+        self.assertIn(flows[1], assigned[1])
+        self.assertCountEqual([flow for group in assigned for flow in group], flows)
+        self.assertEqual(shards.split(flows, 2, 'all', {})[1], [[flows[0], flows[2], flows[3]], flows])
+
+    def test_refusal_has_capacity_arithmetic(self):
+        with mock.patch.object(shards, 'capacity', return_value={'admitted': 2, 'arithmetic': '4 CPUs / 2 = 2'}):
+            args = shards.parser().parse_args(['--devices', '3', str(self.root), '--app', 'Hello'])
+            with self.assertRaisesRegex(shards.ShardError, r'3 devices requested, 2 admitted.*4 CPUs / 2 = 2'):
+                shards.run(args, '/fake/cli', '/fake/sudo', shutil.copytree, self.root)
+
+    def test_artifact_import_refuses_path_escape(self):
+        packed = io.BytesIO()
+        with tarfile.open(fileobj=packed, mode='w') as archive:
+            archive.addfile(tarfile.TarInfo('../outside'), io.BytesIO())
+        packed.seek(0)
+        folder = self.root / 'results'
+        folder.mkdir()
+        with self.assertRaisesRegex(shards.ShardError, 'unsafe'):
+            shards.import_artifacts(packed, folder)
+        self.assertFalse((self.root / 'outside').exists())
+
+    def test_failed_device_preserves_pass_and_retries_pending_flows(self):
+        suite = self.root / 'suite'
+        suite.mkdir()
+        for name in ('a', 'b', 'c', 'd'):
+            (suite / f'{name}.yaml').write_text('appId: test.app\n---\n- assertTrue: true\n')
+        out = self.root / 'results'
+        args = shards.parser().parse_args(['--devices', '2', str(suite), '--app', 'Hello', '--out', str(out)])
+
+        def fake_flow(device, flow, assignment):
+            status = 'infra-failed' if device.index == 1 else 'passed'
+            row = shards.record(flow, assignment, device.name, device.sid, status)
+            device.flows.append(row)
+            return row
+
+        with mock.patch.object(shards.users, 'members', return_value=['fl-shard-1', 'fl-shard-2']), \
+                mock.patch.object(shards.Device, 'prepare'), mock.patch.object(shards.Device, 'up'), \
+                mock.patch.object(shards.Device, 'flow', fake_flow), mock.patch.object(shards.Device, 'close'), \
+                mock.patch.object(shards, 'capacity', return_value={'admitted': 2}):
+            summary, rc = shards.run(args, '/fake/cli', '/fake/sudo', shutil.copytree, self.root)
+        self.assertEqual(rc, 40)
+        self.assertFalse(summary['ok'])
+        self.assertEqual(summary['totals'], {'passed': 3, 'failed': 0, 'infra-failed': 1, 'not-run': 0})
+        self.assertEqual(len(summary['recovered']), 1)
+        for i in (1, 2):
+            self.assertTrue((out / f'shard-{i}' / 'summary.json').is_file())
+            self.assertTrue((out / f'shard-{i}' / 'junit.xml').is_file())
+        merged = ET.parse(out / 'junit.xml').getroot()
+        self.assertEqual(len(merged.findall('.//testcase')), 5)
+        self.assertEqual(len(merged.findall('.//error')), 1)
+        self.assertEqual(len(merged.findall('.//skipped')), 1)
+        self.assertEqual(len({(case.get('classname'), case.get('name')) for case in merged.findall('.//testcase')}), 5)
+        self.assertEqual(json.loads((out / 'summary.json').read_text())['totals'], summary['totals'])
+
+    def test_unattempted_recovery_moves_to_another_healthy_device(self):
+        suite = self.root / 'suite'
+        suite.mkdir()
+        for name in 'abcdefg':
+            (suite / f'{name}.yaml').write_text('appId: test.app\n---\n- assertTrue: true\n')
+        out = self.root / 'results'
+        args = shards.parser().parse_args(['--devices', '3', str(suite), '--app', 'Hello', '--out', str(out)])
+
+        def fake_flow(device, flow, assignment):
+            status = 'infra-failed' if (device.index, flow.name) in {(1, 'a'), (2, 'd')} else 'passed'
+            row = shards.record(flow, assignment, device.name, device.sid, status)
+            device.flows.append(row)
+            return row
+
+        with mock.patch.object(shards.users, 'members', return_value=['fl-shard-1', 'fl-shard-2', 'fl-shard-3']), \
+                mock.patch.object(shards.Device, 'prepare'), mock.patch.object(shards.Device, 'up'), \
+                mock.patch.object(shards.Device, 'flow', fake_flow), mock.patch.object(shards.Device, 'close'), \
+                mock.patch.object(shards, 'capacity', return_value={'admitted': 3}):
+            summary, rc = shards.run(args, '/fake/cli', '/fake/sudo', shutil.copytree, self.root)
+        self.assertEqual(rc, 40)
+        self.assertIn(('d', 'infra-failed'), [(r['flow'], r['status']) for r in summary['shards'][1]['flows']])
+        self.assertIn(('g', 'passed'), [(r['flow'], r['status']) for r in summary['shards'][2]['flows']])
+        self.assertNotIn('d', [r['flow'] for r in summary['shards'][2]['flows']])
+
+    def suite(self, names):
+        suite = self.root / 'suite'
+        suite.mkdir()
+        for name in names:
+            (suite / f'{name}.yaml').write_text('appId: test.app\n---\n- assertTrue: true\n')
+        return suite
+
+    def run_with(self, args, **patches):
+        with mock.patch.object(shards.users, 'members', return_value=['fl-shard-1', 'fl-shard-2']), \
+                mock.patch.object(shards.Device, 'prepare', lambda device, archive: setattr(device, 'stage', self.root / 'stage')), \
+                mock.patch.object(shards.Device, 'close'), \
+                mock.patch.object(shards, 'capacity', return_value={'admitted': 2}), \
+                mock.patch.multiple(shards.Device, **patches):
+            return shards.run(args, '/fake/cli', '/fake/sudo', shutil.copytree, self.root)
+
+    def test_start_failure_recovered_by_the_other_device_keeps_the_exit_code(self):
+        suite = self.suite('abcd')
+        args = shards.parser().parse_args(['--devices', '2', str(suite), '--app', 'Hello', '--out', str(self.root / 'o')])
+
+        def up(device):
+            if device.index == 1:
+                raise shards.ShardError('device start failed (internal)')
+
+        def flow(device, item, assignment):
+            row = shards.record(item, assignment, device.name, device.sid, 'failed' if item.name == 'd' else 'passed')
+            device.flows.append(row)
+            return row
+
+        summary, rc = self.run_with(args, up=up, flow=flow)
+        self.assertEqual(rc, 11)   # the one flow that really failed, not 40 for the lost device
+        self.assertEqual(summary['totals'], {'passed': 3, 'failed': 1, 'infra-failed': 0, 'not-run': 0})
+        self.assertEqual(sorted(r['flow'] for r in summary['recovered']), ['a', 'c'])
+        self.assertEqual(summary['shards'][0]['device_errors'], ['device start failed (internal)'])
+        merged = ET.parse(self.root / 'o' / 'junit.xml').getroot()
+        self.assertEqual((merged.get('errors'), merged.get('failures'), merged.get('skipped')), ('0', '1', '2'))
+        self.assertEqual(len(merged.findall('.//testcase')), int(merged.get('tests')))
+
+    def test_unrecovered_start_failure_still_exits_40(self):
+        suite = self.suite('ab')
+        args = shards.parser().parse_args(['--devices', '2', str(suite), '--app', 'Hello', '--out', str(self.root / 'o')])
+
+        def up(device):
+            raise shards.ShardError('device start failed (launch-failed)')
+
+        summary, rc = self.run_with(args, up=up)
+        self.assertEqual(rc, 40)
+        self.assertEqual((summary['totals']['infra-failed'], summary['recovered']), (2, []))
+
+    def test_cleanup_failure_is_not_hidden_by_recovery(self):
+        suite = self.suite('ab')
+        args = shards.parser().parse_args(['--devices', '2', str(suite), '--app', 'Hello', '--out', str(self.root / 'o')])
+
+        def flow(device, item, assignment):
+            row = shards.record(item, assignment, device.name, device.sid, 'passed')
+            device.flows.append(row)
+            device.errors.append('device cleanup failed')
+            return row
+
+        summary, rc = self.run_with(args, up=lambda device: None, flow=flow)
+        self.assertEqual((rc, summary['ok']), (40, False))
+
+    def command_script(self, flow_statuses, relaunch):
+        calls = []
+
+        def command(device, operation, args=(), **kwargs):
+            calls.append(operation)
+            if operation == 'status':
+                return {'ok': True, 'session': device.sid, 'state': 'ready', 'supervisor_alive': True}
+            if operation == 'relaunch':
+                return relaunch()
+            if operation == 'flow':
+                return {'ok': flow_statuses.pop(0), 'error': 'flow-failed'}
+            return {'ok': True}
+        return calls, command
+
+    def test_a_failed_flow_relaunches_the_app_before_the_next_flow(self):
+        suite = self.suite('abc')
+        args = shards.parser().parse_args(['--devices', '1', str(suite), '--app', 'Hello', '--out', str(self.root / 'o')])
+        calls, command = self.command_script([False, True, True], lambda: {'ok': True})
+        with mock.patch.object(shards.Device, 'command', command), \
+                mock.patch.object(shards.Device, 'artifacts'):
+            summary, rc = self.run_with(args, up=lambda device: None)
+        flows = [i for i, call in enumerate(calls) if call == 'flow']
+        self.assertEqual([call for call in calls if call in ('flow', 'relaunch')],
+                         ['flow', 'relaunch', 'flow', 'flow'])
+        self.assertEqual((rc, summary['totals']['failed'], summary['totals']['passed']), (11, 1, 2))
+        self.assertEqual(len(flows), 3)
+
+    def test_a_device_that_cannot_reset_stops_and_its_flows_move(self):
+        suite = self.suite('abcd')
+        args = shards.parser().parse_args(['--devices', '2', str(suite), '--app', 'Hello', '--out', str(self.root / 'o')])
+        calls, command = self.command_script([False, True, True, True],
+                                             lambda: {'ok': False, 'error': 'timeout', 'message': 'no\nhome'})
+        with mock.patch.object(shards.Device, 'command', command), \
+                mock.patch.object(shards.Device, 'artifacts'):
+            summary, rc = self.run_with(args, up=lambda device: None)
+        first = summary['shards'][0]
+        self.assertTrue(any('device reset after a failed flow failed (timeout: no home)' in e for e in first['device_errors']))
+        self.assertEqual([r['status'] for r in first['flows']], ['failed', 'not-run'])
+        self.assertEqual(rc, 11)
+        self.assertEqual(summary['totals']['infra-failed'] + summary['totals']['not-run'], 0)
+
+    def test_start_failure_names_the_command_message(self):
+        device = shards.Device(1, 'fl-shard-1', '/fake/cli', '/fake/sudo', mock.Mock(app='Hello', variant=None, ephemeral=False),
+                               'r', self.root, 0)
+        reply = {'ok': False, 'error': 'internal', 'message': 'KeyError: x\nsecond line'}
+        with mock.patch.object(shards.Device, 'command', return_value=reply):
+            with self.assertRaisesRegex(shards.ShardError, r'device start failed \(internal: KeyError: x second line\)'):
+                device.up()
+
+    def test_bundle_id_resolves_one_shared_app(self):
+        flows = [shards.Flow('check', 'check.yaml', None, 'test.app')]
+        apps = [{'name': 'Private', 'bundle_id': 'test.app', 'shared': False},
+                {'name': 'Shared', 'bundle_id': 'test.app', 'shared': True}]
+        with mock.patch.object(shards.subprocess, 'run') as call:
+            call.return_value = subprocess.CompletedProcess([], 0, json.dumps({'apps': apps}).encode())
+            self.assertEqual(shards.resolve_shared_app('/fake/cli', flows, None), 'Shared')
+            self.assertEqual(call.call_args.args[0], ['/fake/cli', 'apps', '--json'])
+            apps.append(dict(apps[1], name='Another'))
+            call.return_value.stdout = json.dumps({'apps': apps}).encode()
+            with self.assertRaisesRegex(shards.ShardError, 'one shared match'):
+                shards.resolve_shared_app('/fake/cli', flows, None)

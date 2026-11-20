@@ -1,5 +1,5 @@
-From 5acb6ba1b4c1340966296961bf9bac1ed990364c Mon Sep 17 00:00:00 2001
-From: lab3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Wed, 18 Nov 2026 00:07:17 +0000
 Subject: [PATCH] fix(darlingserver): the per-task descriptor cap follows
  RLIMIT_NOFILE, and cap events reach the run log (D230)

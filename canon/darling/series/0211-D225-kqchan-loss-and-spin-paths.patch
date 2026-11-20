@@ -1,8 +1,5 @@
-e3b89e5 fix(libkqueue): kqchan filters never lose a received message and never spin or hang on a dead server (D225)
-6988cc2 fix(libkqueue): a Darling process whose kqchan socket is at EOF (darlingserver gone) exits instead of spinning (D224)
-42fb5eb D223: fixed vm remap into free range alias
-From e3b89e50be8d362957156497c9eb0f6ddad9b070 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Mon, 16 Nov 2026 18:34:59 +0000
 Subject: [PATCH] fix(libkqueue): kqchan filters never lose a received message
  and never spin or hang on a dead server (D225)

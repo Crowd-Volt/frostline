@@ -1,12 +1,11 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Sat, 14 Nov 2026 18:57:21 +0000
 Subject: [PATCH 198/202] fix(darling): register shared anonymous memfds at
  mmap (D210)
 
 Replay 90a3f7e; retain D201 sweep timestamp and D194 psynch initializer when resolving context. RPCs append after existing psynch owner call.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../include/darlingserver/duct-tape.h         |   2 +
  .../darlingserver/duct-tape/memory.h          |   2 +

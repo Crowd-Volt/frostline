@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: frostline-canon3 <canon3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Fri, 6 Nov 2026 16:56:14 +0000
 Subject: [PATCH] D57: arm64 linux signal frame layout stops truncating x16
 

@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: frostline-lab3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Mon, 16 Nov 2026 01:48:09 +0000
 Subject: [PATCH 203/205] fix(darlingserver): duct-tape task_deallocate ignores
  TASK_NULL, as XNU does (D216)

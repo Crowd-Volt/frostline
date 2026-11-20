@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Fri, 13 Nov 2026 09:44:17 +0000
+Subject: [PATCH] D177: guarded write syscalls
+
+D177: guarded write syscalls
+---
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c   |  7 ++++
+ .../bsd/impl/guarded/guarded_close_np.c       | 39 +++++++++++++++++++
+ 2 files changed, 46 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index 2711300..79e7dbc 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -32,6 +32,10 @@ long sys_kqueue_workloop_ctl(uint64_t cmd, uint64_t options, void* addr, uint64_
+ #include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_close_np.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_kqueue_np.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_open_np.h>
++/* Darling D177 (guarded_close_np.c) */
++long sys_guarded_write_np(int fd, const uint64_t* guard, const void* buf, unsigned long nbyte);
++long sys_guarded_pwrite_np(int fd, const uint64_t* guard, const void* buf, unsigned long nbyte, long long offset);
++long sys_guarded_writev_np(int fd, const uint64_t* guard, struct iovec* iovp, int iovcnt);
+ #include <darling/emulation/xnu_syscall/bsd/impl/hfs/stub.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/ioctl/ioctl.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent.h>
+@@ -736,6 +740,9 @@ void* __bsd_syscall_table[600] = {
+ 	[478] = sys_bsdthread_ctl,
+ 	[482] = sys_thread_selfusage, /* lab 3 0238 */
+ 	[483] = sys_csrctl,
++	[485] = sys_guarded_write_np,   /* Darling D177 */
++	[486] = sys_guarded_pwrite_np,
++	[487] = sys_guarded_writev_np,
+ 	[488] = sys_renameatx_np,
+ 	[499] = sys_work_interval_ctl,
+ 	[500] = sys_getentropy,
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/guarded/guarded_close_np.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/guarded/guarded_close_np.c
+index 8980d77..ff66e25 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/guarded/guarded_close_np.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/guarded/guarded_close_np.c
+@@ -4,9 +4,48 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/write.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/pwrite.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/writev.h>
+ 
+ long sys_guarded_close_np(int fd, uint64_t* guardid)
+ {
+ 	*guardid = 0;
+ 	return sys_close(fd);
+ }
++
++/*
++ * Darling D177 (lab 2 t62): the guarded writes, Darwin 485 guarded_write_np, 486 guarded_pwrite_np and 487 guarded_writev_np. They
++ * were unimplemented (ENOSYS): Spotlight's index (MetadataUtilities fd_pwrite on a guarded descriptor: "pwrite(.. indexState ..)
++ * err:78", then "_CIMetaInfoSync write err: 78") was never fully created, so searchd answered every query
++ * CSSearchQueryErrorDomain -2000/-2001. Darling keeps no descriptor guards (guarded_open_np and guarded_close_np above ignore
++ * them), so these are the plain writes. DARLING_GUARDED_WRITE=0 = ENOSYS, as before.
++ */
++extern char *getenv(const char *);
++static int guarded_write_off(void)
++{
++	static int off = -1;
++	if (off < 0) {
++		const char *e = getenv("DARLING_GUARDED_WRITE");
++		off = e != (const char *) 0 && e[0] == '0' && e[1] == 0;
++	}
++	return off;
++}
++
++long sys_guarded_write_np(int fd, const uint64_t* guard, const void* buf, unsigned long nbyte)
++{
++	(void) guard;
++	return guarded_write_off() ? -78 /* BSD ENOSYS */ : sys_write(fd, buf, (int) nbyte);
++}
++
++long sys_guarded_pwrite_np(int fd, const uint64_t* guard, const void* buf, unsigned long nbyte, long long offset)
++{
++	(void) guard;
++	return guarded_write_off() ? -78 /* BSD ENOSYS */ : sys_pwrite(fd, buf, (int) nbyte, offset);
++}
++
++long sys_guarded_writev_np(int fd, const uint64_t* guard, struct iovec* iovp, int iovcnt)
++{
++	(void) guard;
++	return guarded_write_off() ? -78 /* BSD ENOSYS */ : sys_writev(fd, iovp, (unsigned int) iovcnt);
++}
+-- 
+2.43.0
+

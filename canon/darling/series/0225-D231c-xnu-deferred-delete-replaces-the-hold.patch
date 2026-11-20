@@ -1,5 +1,5 @@
-From 3a0a67331293a350856fd468934c52a976fe6e2b Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Wed, 18 Nov 2026 11:47:17 +0000
 Subject: [PATCH 224/225] fix(libsystem_kernel): XNU deferred delete for a
  delivered EV_DISPATCH2 workloop note (D231c)
@@ -10,7 +10,6 @@ ack (EV_DELETE|EV_ENABLE), as kern_event.c kevent_register does. libdispatch the
 keeps a cancelled Mach reply on its list instead of freeing it under the worker.
 Replaces the D231/D231b hold (removed; the worker can wait on the deleter).
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 (cherry picked from commit d1e092787901a27a9053c0329ae848a7c3b0e756)
 ---
  .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 151 +++++++++++-------

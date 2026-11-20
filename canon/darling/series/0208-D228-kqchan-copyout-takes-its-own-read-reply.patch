@@ -1,5 +1,5 @@
-From 93ad8c0000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Tue, 17 Nov 2026 10:00:00 +0000
 Subject: [PATCH] fix(darling): a kqchan request never re-allows notifications
  while one is deferred; a copyout always takes its own read reply (D228)

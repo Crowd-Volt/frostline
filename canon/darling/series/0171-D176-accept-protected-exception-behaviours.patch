@@ -1,0 +1,158 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Fri, 13 Nov 2026 09:35:48 +0000
+Subject: [PATCH] D176: accept protected exception behaviours
+
+D176: accept protected exception behaviours
+---
+ .../duct-tape/xnu/osfmk/kern/ipc_host.c       | 38 +++++++++++++++++
+ .../duct-tape/xnu/osfmk/kern/ipc_tt.c         | 42 +++++++++++++++++++
+ 2 files changed, 80 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_host.c b/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_host.c
+index 33612c5..7b5f496 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_host.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_host.c
+@@ -548,6 +548,40 @@ convert_port_to_host_security(
+  *					Illegal mask bit set.
+  *					Illegal exception behavior
+  */
++
++/*
++ * Darling D176 (lab 2 t62): iOS 16+ callers pass the protected exception behaviours EXCEPTION_IDENTITY_PROTECTED (4) and
++ * EXCEPTION_STATE_IDENTITY_PROTECTED (5), and the MACH_EXCEPTION_BACKTRACE_PREFERRED hint (0x20000000); this XNU predates them
++ * and answered KERN_INVALID_ARGUMENT (searchd: SpotlightIndex's ContentIndexExceptionHandler asserts krc == KERN_SUCCESS on
++ * thread_set_exception_ports(.., 0x22, port, 0x80000004, 7) and the indexer dies). They are accepted and stored as the
++ * unprotected form (4 -> EXCEPTION_DEFAULT, 5 -> EXCEPTION_STATE_IDENTITY, the CODES/ERRORS flags kept, the hint dropped), so
++ * exception delivery only ever sees behaviours it knows (an unknown one panics in exception_deliver). A protected handler that
++ * is sent the unprotected message answers MIG_BAD_ID and the exception takes its default path. DARLING_EXC_BEHAVIOR_COMPAT=0
++ * in darlingserver's environment = off (as before).
++ */
++extern char *getenv(const char *);
++static exception_behavior_t
++darling_exc_behavior_compat(exception_behavior_t behavior)
++{
++	static int off = -1;
++	if (off < 0) {
++		const char *e = getenv("DARLING_EXC_BEHAVIOR_COMPAT");
++		off = e != NULL && e[0] == '0' && e[1] == 0;
++	}
++	if (off) {
++		return behavior;
++	}
++	exception_behavior_t flags = behavior & MACH_EXCEPTION_MASK;
++	switch (behavior & ~(MACH_EXCEPTION_MASK | 0x20000000)) {
++	case 4:
++		return flags | EXCEPTION_DEFAULT;
++	case 5:
++		return flags | EXCEPTION_STATE_IDENTITY;
++	default:
++		return (behavior & 0x20000000) ? (behavior & ~0x20000000) : behavior;
++	}
++}
++
+ kern_return_t
+ host_set_exception_ports(
+ 	host_priv_t                     host_priv,
+@@ -568,6 +602,8 @@ host_set_exception_ports(
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+ 
++	new_behavior = darling_exc_behavior_compat(new_behavior);   /* Darling D176 */
++
+ 	if (exception_mask & ~EXC_MASK_VALID) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+@@ -761,6 +797,8 @@ host_swap_exception_ports(
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+ 
++	new_behavior = darling_exc_behavior_compat(new_behavior);   /* Darling D176 */
++
+ 	if (exception_mask & ~EXC_MASK_VALID) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_tt.c b/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_tt.c
+index 50fb64a..edcdb34 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_tt.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_tt.c
+@@ -3702,6 +3702,40 @@ space_inspect_deallocate(
+  *		KERN_FAILURE		The thread is dead.
+  */
+ 
++
++/*
++ * Darling D176 (lab 2 t62): iOS 16+ callers pass the protected exception behaviours EXCEPTION_IDENTITY_PROTECTED (4) and
++ * EXCEPTION_STATE_IDENTITY_PROTECTED (5), and the MACH_EXCEPTION_BACKTRACE_PREFERRED hint (0x20000000); this XNU predates them
++ * and answered KERN_INVALID_ARGUMENT (searchd: SpotlightIndex's ContentIndexExceptionHandler asserts krc == KERN_SUCCESS on
++ * thread_set_exception_ports(.., 0x22, port, 0x80000004, 7) and the indexer dies). They are accepted and stored as the
++ * unprotected form (4 -> EXCEPTION_DEFAULT, 5 -> EXCEPTION_STATE_IDENTITY, the CODES/ERRORS flags kept, the hint dropped), so
++ * exception delivery only ever sees behaviours it knows (an unknown one panics in exception_deliver). A protected handler that
++ * is sent the unprotected message answers MIG_BAD_ID and the exception takes its default path. DARLING_EXC_BEHAVIOR_COMPAT=0
++ * in darlingserver's environment = off (as before).
++ */
++extern char *getenv(const char *);
++static exception_behavior_t
++darling_exc_behavior_compat(exception_behavior_t behavior)
++{
++	static int off = -1;
++	if (off < 0) {
++		const char *e = getenv("DARLING_EXC_BEHAVIOR_COMPAT");
++		off = e != NULL && e[0] == '0' && e[1] == 0;
++	}
++	if (off) {
++		return behavior;
++	}
++	exception_behavior_t flags = behavior & MACH_EXCEPTION_MASK;
++	switch (behavior & ~(MACH_EXCEPTION_MASK | 0x20000000)) {
++	case 4:
++		return flags | EXCEPTION_DEFAULT;
++	case 5:
++		return flags | EXCEPTION_STATE_IDENTITY;
++	default:
++		return (behavior & 0x20000000) ? (behavior & ~0x20000000) : behavior;
++	}
++}
++
+ kern_return_t
+ thread_set_exception_ports(
+ 	thread_t                                thread,
+@@ -3722,6 +3756,8 @@ thread_set_exception_ports(
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+ 
++	new_behavior = darling_exc_behavior_compat(new_behavior);   /* Darling D176 */
++
+ 	if (exception_mask & ~EXC_MASK_VALID) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+@@ -3822,6 +3858,8 @@ task_set_exception_ports(
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+ 
++	new_behavior = darling_exc_behavior_compat(new_behavior);   /* Darling D176 */
++
+ 	if (exception_mask & ~EXC_MASK_VALID) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+@@ -3951,6 +3989,8 @@ thread_swap_exception_ports(
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+ 
++	new_behavior = darling_exc_behavior_compat(new_behavior);   /* Darling D176 */
++
+ 	if (exception_mask & ~EXC_MASK_VALID) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+@@ -4079,6 +4119,8 @@ task_swap_exception_ports(
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+ 
++	new_behavior = darling_exc_behavior_compat(new_behavior);   /* Darling D176 */
++
+ 	if (exception_mask & ~EXC_MASK_VALID) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+-- 
+2.43.0
+

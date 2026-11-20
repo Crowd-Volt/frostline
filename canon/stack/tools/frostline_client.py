@@ -468,6 +468,16 @@ ACL_ACCESS, ACL_DEFAULT = 'system.posix_acl_access', 'system.posix_acl_default'
 _ACL = {}
 
 
+def caller_app_exists(value):
+    """An inaccessible cwd cannot resolve a bare registry name. Explicit paths still require access."""
+    try:
+        return caller_can_see(value)
+    except PermissionError:
+        if '/' in value or value.startswith('~') or value in ('.', '..'):
+            raise
+        return False
+
+
 def _svc_uid():
     if 'svc' not in _ACL:
         try:
@@ -1001,7 +1011,7 @@ def stage_member_input_args(raw, argv):
     if index is None or len(argv) <= index:
         return raw
     value = argv[index]
-    if argv[0] != 'trust' and not caller_can_see(Path(value).expanduser()):
+    if argv[0] != 'trust' and not caller_app_exists(value):
         return raw  # an added app name, not an input path
     app_snapshot = argv[0] == 'push-file'
     if not app_snapshot and not team_member() and not must_stage(Path(value).expanduser()):
@@ -1041,6 +1051,7 @@ def staged_paths(raw, json_out, interactive):
     effective_app = max((k for k, opt, _ in _parse_rest(rest, value_opts) if opt == '--app'), default=None)
     k = 0
     target_done = False
+    see_path = caller_can_see if cmd == 'test' else caller_app_exists
     try:
         while k < len(rest):
             tok = rest[k]
@@ -1057,7 +1068,7 @@ def staged_paths(raw, json_out, interactive):
                     changed = True
                 elif opt == '--app' and k != effective_app:
                     pass   # argparse uses the last --app
-                elif caller_can_see(val) and (cmd in ('up', 'relaunch') or must_stage(os.path.expanduser(val))):
+                elif see_path(val) and (cmd in ('up', 'relaunch') or must_stage(os.path.expanduser(val))):
                     staged, d = stage_copy(os.path.expanduser(val), keep=(cmd == 'relaunch'), app_snapshot=cmd in ('up', 'relaunch'))
                     if d:
                         stages.append(d)
@@ -1066,7 +1077,7 @@ def staged_paths(raw, json_out, interactive):
                 else:
                     out += [opt, val] if not eq else [tok]
             elif (not tok.startswith('-') and not target_done and
-                  ((cmd == 'test') or (cmd == 'up' and effective_app is None and tok.endswith('.app'))) and caller_can_see(tok)):
+                  ((cmd == 'test') or (cmd == 'up' and effective_app is None and tok.endswith('.app'))) and see_path(tok)):
                 target_done = True
                 src = Path(tok).expanduser().absolute()
                 # L4-0228 (#438 review C3): on a shared box a test's products are always staged (exec maps only your stage)
@@ -1438,7 +1449,7 @@ def copy_back(stage, target, destination=None):
     return problems
 
 
-def cleanup_output_stage(stage, identity):
+def cleanup_output_stage(stage, identity, *, empty_only=False):
     """Remove only the stage inode created/opened for this invocation."""
     fd = None
     try:
@@ -1446,7 +1457,10 @@ def cleanup_output_stage(stage, identity):
         st = os.fstat(fd)
         if (st.st_dev, st.st_ino) != identity or st.st_uid != os.getuid():
             raise OSError(13, 'stage identity changed; cleanup refused')
-        for name in os.listdir(fd):
+        names = os.listdir(fd)
+        if empty_only and names:
+            return ['stage contains output']
+        for name in names:
             import stat
             if stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
                 shutil.rmtree(name, dir_fd=fd)
@@ -1608,6 +1622,11 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
     rep = (json.dumps(str(target))[1:-1] if json_out else str(target)).encode()
     data = translate_output(data, stage, target)
     (stage / '.redact.json').unlink(missing_ok=True)
+    if cmd == 'record' and not stop and rc == 2 and not cleanup_output_stage(stage, stage_identity, empty_only=True):
+        # A usage refusal before the recorder started has no output to recover.
+        sys.stdout.buffer.write(data)
+        sys.stdout.flush()
+        return rc
     if background and rc == 0:
         try:
             destination.validate()
@@ -1854,7 +1873,7 @@ def _yaml_flow_as_caller(raw, argv, json_out, interactive, resources):
             if not rest[k].startswith('--app='):
                 drop.add(k - 1)
         for k, o, v in apps[-1:]:
-            if caller_can_see(v):
+            if caller_app_exists(v):
                 staged, d = stage_copy(os.path.expanduser(v), app_snapshot=True)
                 if d:
                     stages.append(d)
@@ -2325,7 +2344,7 @@ def dev_as_caller(argv, json_out, interactive):
             out['cmd'] = 'project'
             rc = 0 if out.get('ok') else 2
         else:
-            opts = {'build': False, 'no_recipe': False, 'dry_run': False, 'recipe': None, 'minutes': None, 'build_timeout': 1800}
+            opts = {'build': False, 'no_recipe': False, 'dry_run': False, 'recipe': None, 'minutes': None, 'build_timeout': 1800, 'launch': []}
             k = 0
             while k < len(rest):
                 x = rest[k]
@@ -2338,7 +2357,11 @@ def dev_as_caller(argv, json_out, interactive):
                         val = rest[k] if k < len(rest) else ''
                     opts[name[2:].replace('-', '_')] = val
                 else:
-                    return _out_fail('dev', json_out, 'dev has no option %s' % x, 'frostline help dev', code=2, error='usage')
+                    next_index = DV.take_up_option(rest, k, opts['launch'])
+                    if next_index is None:
+                        return _out_fail('dev', json_out, 'dev has no option %s' % name, 'frostline help dev', code=2, error='usage')
+                    k = next_index
+                    continue
                 k += 1
             try:
                 opts['build_timeout'] = float(opts['build_timeout'])
@@ -2397,6 +2420,15 @@ def main():
 
         server = [sys.executable, '-B', __file__, 'mcp']
         sys.exit(one_shot(server, env_for(True), argv[2:], sys.stdout.buffer))
+    if cmd == 'flow':
+        import frostline_flow_shards as shards
+
+        if shards.requested(argv[1:]):
+            if DEVICE_ARG:
+                sys.exit(_out_fail(cmd, json_out, '--device cannot be combined with flow sharding',
+                                   'frostline flow --devices N DIR --app NAME', error='usage'))
+            sys.exit(shards.main(argv[1:], json_out, '/usr/local/bin/frostline', SUDO, _copy_flow_tree,
+                                 Path(os.environ.get('FROSTLINE_STATE') or '/var/lib/frostline')))
     if argv and argv[0] not in ('exec', 'mcp', 'view') and CU.help_requested(argv[1:]):
         # --help wins over positionals: `frostline add --help` was staged as a path ("no file or folder at --help")
         handover(passthrough, interactive, env_for(json_out))

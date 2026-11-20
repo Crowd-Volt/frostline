@@ -27,6 +27,7 @@ epoch. --seconds is app seconds (at most 600 s of wall time). The video plays at
 Scale: the device's native pixel scale is the framebuffer's (display.present "scale"; 1 on every kit so far, screen_geometry.h
 phase 1). --scale 2|3 on a 1x device upscales (nearest neighbour) the video only, and says so ("upscaled": true); the frames stay
 native. Native 2x/3x needs DisplayHost phase 2 (lab 3)."""
+import bisect
 import hashlib
 import json
 import mmap
@@ -34,6 +35,7 @@ import os
 import queue
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -134,6 +136,73 @@ def dev_clock_ns(host_ns, n, epoch):
     """a host CLOCK_MONOTONIC reading on the device clock of a --time-scale N session (identity without one, or without
     its epoch)"""
     return host_ns if n <= 1 or epoch is None else epoch + (host_ns - epoch) // n
+
+
+def frame_budget(frames_dir, start_ns, end_ns, time_scale=1, running=True, present_ns=None):
+    """Provider sampling throttle over a device-clock interval, in wall milliseconds."""
+    frames_dir = Path(frames_dir)
+    generations = [p for p in frames_dir.parent.glob(frames_dir.name + '.g*') if p.suffix[2:].isdigit()]
+    intervals = []
+    supported = active = False
+    samples = 0
+    for directory in generations + [frames_dir]:
+        open_intervals = {}
+        try:
+            fd = os.open(directory / 'frame-budget.events', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            with os.fdopen(fd, encoding='ascii', errors='replace') as events:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    continue
+                for line in events:
+                    try:
+                        identity, at_ns, action = line.split()
+                        at_ns = int(at_ns)
+                    except ValueError:
+                        continue
+                    if action not in ('S', 'B', 'P', 'E'):
+                        continue
+                    supported = True
+                    if action == 'B':
+                        open_intervals[identity] = (at_ns, at_ns)
+                    elif action == 'P' and identity in open_intervals:
+                        samples += int(start_ns <= at_ns < end_ns)
+                        open_intervals[identity] = (open_intervals[identity][0], at_ns)
+                    elif action == 'E' and identity in open_intervals:
+                        began, _ = open_intervals.pop(identity)
+                        intervals.append((began, at_ns))
+                        active |= began <= end_ns < at_ns
+        except OSError:
+            continue
+        for began, last in open_intervals.values():
+            still_running = directory == frames_dir and running
+            active |= still_running and began <= end_ns
+            intervals.append((began, end_ns if still_running else last))
+    if not supported:
+        return None
+
+    # Several hosted scenes can be paced at once. Count the samples from all
+    # scenes but count elapsed throttled time only once.
+    duration_ns, previous_end, recorded = 0, start_ns, 0
+    for began, ended in sorted(intervals):
+        left, right = max(previous_end, began), min(end_ns, ended)
+        if right > left:
+            duration_ns += right - left
+            previous_end = right
+            if present_ns is not None:
+                recorded += bisect.bisect_left(present_ns, right) - bisect.bisect_left(present_ns, left)
+    wall_ns = duration_ns * time_scale
+    result = {'throttled_samples': samples, 'throttled_ms': round(wall_ns / 1e6, 3), 'active': active}
+    if present_ns is not None and wall_ns > 0:
+        result.update(recorded_frames=recorded, recorded_fps_wall=round(recorded * 1e9 / wall_ns, 2))
+    return result
+
+
+def frame_delivery(present_ns, start_ns, end_ns, time_scale):
+    """Gaps in saved frames, including a quiet or stalled end of the take."""
+    points = [start_ns, *(t for t in present_ns if start_ns <= t < end_ns), max(start_ns, end_ns)]
+    gap, at = max((right - left, left) for left, right in zip(points, points[1:]))
+    return {'longest_gap_ms': round(gap / 1e6, 3), 'longest_gap_at_ms': round((at - start_ns) / 1e6, 3),
+            'tail_gap_ms': round((points[-1] - points[-2]) / 1e6, 3),
+            'time_base': 'app' if time_scale > 1 else 'wall'}
 
 
 class Live:
@@ -597,6 +666,11 @@ class Recorder:
         summary['footage_s'] = round(dur_s, 3)
         summary['still_lead_s'] = round(max(0, (moving[0]['present_ns'] - self.started_ns)) / 1e9, 3) if moving else None
         summary['window_ms'] = window_ms   # t_ms 0 = the recording's start; the take (and the video) last window_ms
+        present_ns = sorted(r['present_ns'] for r in all_rows if not r.get('before_start'))
+        summary['frame_delivery'] = frame_delivery(present_ns, self.started_ns, self.ended_ns, self.ts_n)
+        budget = frame_budget(self.fr, self.started_ns, self.ended_ns, self.ts_n, present_ns=present_ns)
+        if budget is not None:
+            summary['frame_budget'] = budget
         rows = all_rows
         iv = [b['t_ms'] - a['t_ms'] for a, b in zip(rows, rows[1:])]
         # This initial publication must be safe even if subsequent encoding raises.
@@ -1872,6 +1946,12 @@ class NativeRecorder:
                                   'note': 'DisplayHost still wrote every presented frame raw before this cap dropped the rest'}
         summary['pace'] = motion_pace([r['t_ms'] for r in frames[k:]] if good else [], self.ts_n)
         summary['pace_line'] = summary['pace']['line']   # one line for every route (CLI, background stop, MCP)
+        if self.clock_known:
+            present_ns = sorted(int(row[1]) for row in good)
+            summary['frame_delivery'] = frame_delivery(present_ns, origin, self.ended_ns, self.ts_n)
+            budget = frame_budget(self.fr, origin, self.ended_ns, self.ts_n, present_ns=present_ns)
+            if budget is not None:
+                summary['frame_budget'] = budget
         if self.ts_n > 1:
             summary['time_scale'] = {'n': self.ts_n, 'wall': 'wall = app x n (per frame: wall_ms)',
                                      'epoch_known': self.clock_known}

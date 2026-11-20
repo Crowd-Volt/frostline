@@ -1,6 +1,6 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.37.8.3 (4.37.8.2 with newer tools and no runtime change, listed under "New in 4.37.8.3"; 4.37.8.2 is 4.37.8.1 with newer tools and no runtime change, listed under "New in 4.37.8.2"; 4.37.8.1 is 4.37.8 with newer tools and no runtime change, listed under "New in 4.37.8.1"; 4.37.8 is 4.37.7.2 plus what is listed under "New in 4.37.8"; 4.37.7.2 is 4.37.7.1 with newer tools and no runtime change: lean MCP results, the watch viewer and its control lease; 4.37.7.1 is 4.37.7 plus what is listed under "New in 4.37.7.1"; 4.37.7 is 4.37.6 plus what is listed under "New in 4.37.7"; 4.37.6 is 4.37.5 plus what is listed under "New in 4.37.6"; 4.37.5 is 4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
+For the private alpha, release 4.37.9 (4.37.8.4 plus what is listed under "New in 4.37.9": a full release on the 4.37.8 core; 4.37.8.4 is 4.37.8.3 with newer tools and no runtime change, listed under "New in 4.37.8.4"; 4.37.8.3 is 4.37.8.2 with newer tools and no runtime change, listed under "New in 4.37.8.3"; 4.37.8.2 is 4.37.8.1 with newer tools and no runtime change, listed under "New in 4.37.8.2"; 4.37.8.1 is 4.37.8 with newer tools and no runtime change, listed under "New in 4.37.8.1"; 4.37.8 is 4.37.7.2 plus what is listed under "New in 4.37.8"; 4.37.7.2 is 4.37.7.1 with newer tools and no runtime change: lean MCP results, the watch viewer and its control lease; 4.37.7.1 is 4.37.7 plus what is listed under "New in 4.37.7.1"; 4.37.7 is 4.37.6 plus what is listed under "New in 4.37.7"; 4.37.6 is 4.37.5 plus what is listed under "New in 4.37.6"; 4.37.5 is 4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
@@ -20,6 +20,17 @@ For the private alpha, release 4.37.8.3 (4.37.8.2 with newer tools and no runtim
 - **`frostline update` from 4.34 to 4.35** changes the runtime core, so the first time takes about 2.5 minutes (155 s measured): it launches
   Settings once to build the new runtime view and LaunchServices' store. Your first app is then ready in about
   18 s, and later apps start in 12-16 s while the shared cache rebuilds in the background (about 12 minutes).
+- **`frostline update` to 4.37.9** changes the runtime view (web content gets its accessibility roles, see "New in
+  4.37.9"), so the shared cache is built again, once. What that one change costs, measured on an 8-CPU machine with a
+  test kit that differed from 4.37.8.4 by it alone: the update took 300 s (22 s for an update that keeps the cache); the
+  first app after it started in 18.9 s without the cache (12.3 s before the update); the new cache was built in the
+  background in about 652 s; an app then started in 13.4 s (13.0 s before).
+  The release kit, from 4.37.8.4 on our other 8-CPU machine: the update 157 s, the first app after it 18.4 s, the new
+  cache in 175 s later, the same app then 16.4 s (16.2 s before the update). On a 4-CPU machine, with an app started
+  every 30 s the whole time: the first start after the update took 116 s (it builds the new view), the next twenty 16
+  to 25 s each, and the first start with the new cache came 757 s after the update (12.4 s). `frostline wait --for
+  cache-ready` returns when the cache is in. Going back (`--rollback`) and forward again took 2 s each: both kits keep
+  their own cache.
 - **Updating to a kit this machine has set up before** (for example after a rollback) takes about 20 s, and apps start at
   their normal speed.
 - **`--rollback`** takes 16-25 s (24 s from 4.36 back to 4.35.3 on our 8-CPU shared box); the previous kit's apps start from
@@ -30,6 +41,75 @@ For the private alpha, release 4.37.8.3 (4.37.8.2 with newer tools and no runtim
   are not all owned by root and writable only by root, or that goes through a symlink (pass the resolved path). The default
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
+
+## New in 4.37.9
+
+A full release on the 4.37.8 core: the core is byte-identical to 4.37.8's; the launcher, one compiled runtime source, the
+tools and the installer changed. The update builds the shared cache again, once (see "Updates").
+
+- **Smaller machines.** The installer accepts a machine with 8 GiB of memory and 45 GB of free disk (before: 15 GiB and
+  80 GB). Under 12 GiB it warns and goes on; 16 GiB is still the size we test most. It refreshes the package lists once
+  before it installs a missing package, and when a package step fails it prints the command to run by hand.
+- **The picture keeps up with fast input.** A run of swipes or other fast actions used to leave screenshots, `look`
+  pictures and recordings on an old frame for up to half a minute while the app went on working ("Known in 4.37.8.3").
+  While an app is over its request budget the device now takes a frame every 100 ms. In our check, 200 swipes of a
+  Settings list one after the other, the picture changed with the list after every one of them.
+- **Web content has its accessibility roles.** System framework links that the runtime keeps in a separate image now
+  reach the app's view of the runtime, so WebKit pages answer with their roles (links, headings, text fields) in
+  `ui-tree` and in UI tests.
+- **Maps draw in UI tests.** The app under a UI test now gets the system's on-demand jobs (the map tile service among
+  them), as an app started with `frostline up` already did.
+- **Device settings at launch.** `frostline up APP --reduce-motion on`, `--non-blinking-cursor on`, `--autocorrect off`
+  and `--prediction off` set the matching iOS setting for that device before the app starts.
+- **The background cache build gets out of the way sooner.** After a launch it stays paused for 25 s (before: 300 s),
+  for at most 120 s per build (before: 420 s), and it uses every CPU while no app is starting (before: a quarter of
+  them). What that came to on a 4-CPU machine is under "Updates".
+- **An interrupted check of the runtime layer keeps its result.** A launch that ended during the check used to make the
+  next launch walk the whole layer again (2 to 40 s); now only a completed check that finds a difference does.
+- **`frostline up` says where the time went**: preparation, device boot, install, launch, first frame and settling, and
+  whether this launch had the shared cache.
+- **Over the laptop client's MCP server, `take` and `record` save into a folder on the laptop.** Give the `cli` tool a
+  laptop folder; `record --stop` with the same folder brings a background recording back. (From the laptop client's
+  command line `record` does the same and `take` does not yet: see "Known in 4.37.9".)
+- **A `--native` take that cannot fit is refused before it starts**, with the arithmetic (frames x bytes against
+  `--max-mb`) and the longest duration that fits (at 3x with the default `--max-mb`: 5.3 seconds).
+- **`frostline up --metro` uses the Metro URL the app has stored**, and a Metro address that refuses the connection
+  fails in half a second with the address instead of reporting a ready app.
+- **Flows on several devices at once.** The `flow` command takes `--devices N` with a folder of flows: it runs them on N
+  devices at once and merges the results (JSON and JUnit). It is for a CI machine: it needs the shard accounts (`fl-shard-1` to `fl-shard-4`) and enough CPUs, and says
+  so when they are missing. Measured on 8 CPUs, 20 flows: 75.6 s on one device, 33.9 s on three.
+- **A tap on a text field that already has the focus passes in a flow**, and an input command says when the screen it
+  acted on may be stale.
+- **The agent skill page is 11.7 KB (before: 26.4 KB) and the MCP tool list 8.4 KB (before: 12.0 KB)**; the reference
+  topics moved behind `frostline help TOPIC`.
+- **A member's `--app NAME` and a recipe's `app:` resolve only to apps that member may read**, from any folder.
+- **`frostline recipe NAME --dry-run` answers with the plan** (it crashed), and **`frostline dev` passes launch options
+  on** (`--variant`, `--metro`, `--metro-url`, `--time-scale` and the other options of `up` that choose how the app
+  starts); with the project app already up it says that they need a new session.
+- **With `--devices`, a failed flow no longer fails the flows after it**: the app is relaunched before the next flow,
+  and a flow that another device ran after its own device was lost is reported as recovered, not as a failure.
+- The source archive that goes with the kit is rebuilt: its patch headers changed, the source itself is 4.37.8's.
+
+### Known in 4.37.9
+
+What "Known in 4.37.8.4", "Known in 4.37.8.3" and "Known in 4.37.8" list still holds, with two changes: the line about
+the picture that stops updating is fixed (above), and a `--native` take that cannot fit (95 seconds at 3x among them) is
+now refused before it starts instead of ending early. Not measured again for this release: the T3 Code relaunch line,
+the DuckDuckGo and Avalonia lines.
+
+- **A native take under `--time-scale` can still lose the picture** (1 of 9 in our runs, cause not found); the take's
+  receipt shows the frame count against the app-time window. A take of presented frames can too: of two 95-second
+  takes at time scale 6 on this release, one had frames to the end and one had none after 36 seconds, with no throttle
+  line in the log.
+- **The first update to 4.37.9 takes minutes, not seconds**, and apps start without the shared cache until the
+  background build is in (see "Updates").
+- **`frostline take OUT` on the box still writes as the Frostline service account** ("Known in 4.37.8.4": a folder under
+  `/tmp`), and from the laptop client's command line `take` with a laptop folder is refused with that same advice. Over
+  the laptop client's MCP server it saves on the laptop.
+- **The journal is still complete over MCP and not from the command line** ("Known in 4.37.8.4").
+- **A machine with less than 12 GiB of memory installs and runs with a warning.** We measured one install and the
+  first app on a 4-CPU machine with 7.7 GiB and 45 GB free (614 s, as on 16 GiB); we have not measured how many devices
+  it runs at once.
 
 ## New in 4.37.8.4
 
@@ -298,7 +378,7 @@ below was measured on the installed kit with the shared cache in use, on our 8-C
   launches from any path that account can read.
 - **An Avalonia sample (ControlCatalog) does not reach its first screen**: a .NET abort, no native fault (one launch on our
   8-CPU machine; on 4.37.7.2 it exits with a native fault).
-- **Install takes 646 s on a 4-CPU machine**; the goal is 600 s.
+- **Install takes 646 s on a 4-CPU machine**; the goal is 600 s. (4.37.9: 614 s, one install, on a 4-CPU machine with 7.7 GiB.)
 - **In-process psynch is still off by default** (`FROSTLINE_CHILD_ENV_DARLING_PSYNCH_INPROC=1` turns it on for a device).
 
 ## New in 4.37.7.1

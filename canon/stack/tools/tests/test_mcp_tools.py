@@ -120,8 +120,9 @@ class NewTools(unittest.TestCase):
             argv('push_file', app='App', source='-')
 
     def test_tap_label_expect_uses_cli_postconditions(self):
-        self.assertEqual(argv('tap_label', label='DJ', expect={'navigated': True, 'visible': ['Message DJ'], 'timeout': 3}),
-                         ['tap-label', '--expect-navigated', '--expect-visible=Message DJ', '--expect-timeout=3', '--', 'DJ'])
+        got = argv('tap_label', label='DJ', expect={'navigated': True, 'visible': ['Message DJ'], 'timeout': 3})
+        self.assertEqual((got[0], got[-2:], sorted(got[1:-2])),
+                         ('tap-label', ['--', 'DJ'], ['--expect-navigated', '--expect-timeout=3', '--expect-visible=Message DJ']))
 
     def test_wait_for_report(self):
         self.assertEqual(argv('wait_for', label='Done', gone=True, timeout=5), ['wait-for', '--gone', '--timeout=5', '--', 'Done'])

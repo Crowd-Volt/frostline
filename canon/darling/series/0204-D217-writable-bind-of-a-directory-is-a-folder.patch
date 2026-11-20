@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: frostline-lab3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Mon, 16 Nov 2026 01:49:38 +0000
 Subject: [PATCH 204/205] fix(darling): a writable bind of a directory inside
  the prefix is a folder, not a volume (D217)

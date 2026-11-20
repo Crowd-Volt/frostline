@@ -1,5 +1,5 @@
-From 3cec08231f594fcf8723c111f44a3af387443932 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <noreply@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Fri, 13 Nov 2026 05:11:35 +0000
 Subject: [PATCH] D173: ipv6 bind retry beside own ipv4 listener
 

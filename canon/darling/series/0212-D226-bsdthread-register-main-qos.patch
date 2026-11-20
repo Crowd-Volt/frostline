@@ -1,5 +1,5 @@
-From 7574e24460d522bc9530f01e71b70e0a290b000a Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <noreply@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Mon, 16 Nov 2026 20:46:53 +0000
 Subject: [PATCH] fix(libsystem_kernel): bsdthread_register reports the main
  thread QoS as XNU does (D226)
@@ -12,7 +12,6 @@ process. BoardServices' +[BSServiceQuality main] traps on qos 0 ("unknown
 qos=0", brk at BoardServices+0x44518), which killed liveactivitiesd about
 3 s after start, at its first client.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../bsd/impl/bsdthread/bsdthread_register.c         | 13 +++++++++++++
  1 file changed, 13 insertions(+)

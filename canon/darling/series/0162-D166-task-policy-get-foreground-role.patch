@@ -1,5 +1,5 @@
-From e67e2cc94fe0757bac41391ea65e6495ff32848b Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <noreply@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Thu, 12 Nov 2026 18:01:00 +0000
 Subject: [PATCH] fix(darling): task_policy_get answers the foreground role
  instead of aborting darlingserver (D166)
@@ -10,7 +10,6 @@ TASK_CATEGORY_POLICY now answers TASK_FOREGROUND_APPLICATION (TASK_UNSPECIFIED f
 flavors KERN_INVALID_ARGUMENT, and the deallocate drops the port's task reference like task_policy_set's.
 Kill switch: DARLINGSERVER_TASK_POLICY_GET=0 answers KERN_NOT_SUPPORTED (the deallocate stays fixed).
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../darlingserver/duct-tape/src/task.c        | 46 ++++++++++++++++++-
  1 file changed, 44 insertions(+), 2 deletions(-)

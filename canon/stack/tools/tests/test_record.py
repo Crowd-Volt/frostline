@@ -57,6 +57,37 @@ class FakeCompositor(threading.Thread):
 
 
 class RecordTest(unittest.TestCase):
+    def test_frame_budget_counts_samples_and_clips_overlapping_intervals(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            frames = root / 'frames'
+            frames.mkdir()
+            old = root / 'frames.g1'
+            old.mkdir()
+            (old / 'frame-budget.events').write_text('1 100000000 B\n1 200000000 P\n1 300000000 E\n')
+            (frames / 'frame-budget.events').write_text(
+                '2 400000000 B\n2 500000000 P\n3 550000000 B\n2 600000000 P\n'
+                '3 650000000 P\n2 700000000 E\n3 750000000 P\npartial\n')
+            self.assertEqual(REC.frame_budget(frames, 250000000, 725000000, 2),
+                             {'throttled_samples': 3, 'throttled_ms': 750.0, 'active': True})
+            budget = REC.frame_budget(frames, 250000000, 725000000, 2, present_ns=[800000000])
+            self.assertEqual((budget['recorded_frames'], budget['recorded_fps_wall']), (0, 0.0))
+
+    def test_frame_budget_distinguishes_old_kit_from_no_throttle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            frames = root / 'frames'
+            frames.mkdir()
+            self.assertIsNone(REC.frame_budget(frames, 0, 1000000000))
+            (frames / 'frame-budget.events').write_text('1 100000000 S\n')
+            self.assertEqual(REC.frame_budget(frames, 0, 1000000000),
+                             {'throttled_samples': 0, 'throttled_ms': 0.0, 'active': False})
+
+    def test_frame_delivery_counts_a_quiet_end_in_app_time(self):
+        delivery = REC.frame_delivery([100000000, 8300000000], 0, 95000000000, 6)
+        self.assertEqual(delivery, {'longest_gap_ms': 86700.0, 'longest_gap_at_ms': 8300.0,
+                                    'tail_gap_ms': 86700.0, 'time_base': 'app'})
+
     def test_every_presented_frame_kept_with_its_time(self):
         with tempfile.TemporaryDirectory() as d:
             fr, out = Path(d) / 'frames', Path(d) / 'out'

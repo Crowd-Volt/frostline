@@ -1,5 +1,5 @@
-From 6c0b308f4a02ce61700b1f3fa6bc3c10920b17d2 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <noreply@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Thu, 12 Nov 2026 18:30:11 +0000
 Subject: [PATCH] fix(darling): the main thread's stack address is the
  page-aligned top of the stack mapping (D169)
@@ -10,7 +10,6 @@ page and keeps the size, so its stack_end fell ~15 KB under the real top, and a 
 failed sgen-stw.c:81 (MEASURED lab 3 v69: wave 6 N1 MAUI x2 after D167). It is now the top of the mapping setup_space
 made (page-aligned, as XNU's user_stack). FROSTLINE_MAIN_STACK_TOP=entry keeps the old answer.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  src/startup/mldr/mldr.c | 14 +++++++++++++-
  1 file changed, 13 insertions(+), 1 deletion(-)

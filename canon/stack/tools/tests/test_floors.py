@@ -1,0 +1,53 @@
+"""The machine floors are stated once: kit/install.sh's block and frostline_hostcheck.py's two memory numbers must agree,
+and the installer must refuse, warn and accept at the sizes the block says (setup 5 of canon4.37.9)."""
+import re
+import sys
+import unittest
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+import frostline_hostcheck as H   # noqa: E402
+
+INSTALL = (TOOLS.parent / 'kit/install.sh').read_text()
+
+
+def shell_number(name):
+    found = re.findall(r'^%s=(\d+)\b' % name, INSTALL, re.M)
+    assert len(found) == 1, (name, found)
+    return int(found[0])
+
+
+class Floors(unittest.TestCase):
+    def test_the_two_files_state_the_same_memory_floors(self):
+        self.assertEqual(shell_number('FLOOR_MEM_MIB'), H.FLOOR_MEM_MIB)
+        self.assertEqual(shell_number('WARN_MEM_MIB'), H.WARN_MEM_MIB)
+
+    def test_an_8_gib_machine_passes_with_a_warning_and_a_12_gib_machine_without(self):
+        # MemTotal of machines sold as 8, 12 and 16 GiB (about 3 % goes to the kernel and firmware), in MiB
+        self.assertLess(shell_number('FLOOR_MEM_MIB'), 7.7 * 1024)
+        self.assertGreater(shell_number('WARN_MEM_MIB'), 7.9 * 1024)
+        self.assertLess(shell_number('WARN_MEM_MIB'), 11.6 * 1024)
+        self.assertGreater(shell_number('FLOOR_MEM_MIB'), 6.0 * 1024)   # the measured peak of setup
+
+    def test_the_disk_floor_is_above_the_measured_peak_and_used_by_the_first_install_row(self):
+        self.assertGreaterEqual(shell_number('FLOOR_DISK_GB'), 41)
+        self.assertIn('need_gb=$FLOOR_DISK_GB', INSTALL)
+        self.assertNotIn('need_gb=80', INSTALL)
+        self.assertNotIn('needs 15 GiB', INSTALL)
+
+    def test_setup_does_not_refuse_a_machine_the_installer_accepted(self):
+        # the installer reads `df -BG` (GiB, rounded up): a reading of FLOOR_DISK_GB means more than FLOOR_DISK_GB - 1 GiB.
+        # setup's largest ask is the disk image plus the runtime (frostline_setup.py, the --no-stream-apfs path), in bytes,
+        # and it refuses when free - ask < the kept-free number the installer passes.
+        import frostline_setup as S
+        row = S.BUILDS[next(k for k in S.BUILDS if k.startswith('ios-26.5-23F77'))]
+        ask = row['dmg_bytes'] + row['runtime_bytes'] * 1.05
+        least_free = (shell_number('FLOOR_DISK_GB') - 1) * 1024 ** 3
+        self.assertGreaterEqual(least_free - ask, shell_number('SETUP_KEEP_FREE_GB') * 1e9)
+        self.assertIn('--min-free-gb $SETUP_KEEP_FREE_GB', INSTALL)
+        self.assertNotIn('--min-free-gb 30', INSTALL)
+
+
+if __name__ == '__main__':
+    unittest.main()

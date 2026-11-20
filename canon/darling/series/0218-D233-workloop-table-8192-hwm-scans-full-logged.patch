@@ -1,5 +1,5 @@
-From f208077a1e3c7b1b3b2fe03be3e6133d2f31f5be Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Wed, 18 Nov 2026 07:44:33 +0000
 Subject: [PATCH 217/225] fix(libsystem_kernel): the workloop table holds 8,192
  records, scans stop at the high-water mark, a full table is logged (D233)

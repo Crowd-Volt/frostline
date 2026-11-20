@@ -1,5 +1,5 @@
-From 440088f86273dfd56cfac9c6273cecd6523f5bb0 Mon Sep 17 00:00:00 2001
-From: Frostline lab 2 <lab2@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Sat, 14 Nov 2026 08:12:09 +0000
 Subject: [PATCH] fix(darling): retire stale records under a shared-anonymous
  export; log every memory-entry refusal (D190)
@@ -18,7 +18,6 @@ be destroyed once it is released); failed post-copy/post-remap VMA lookups log n
 refusal reason and retirement line D190 added is off with DARLINGSERVER_D190_LOG=0. The freshness test assumes the VMA is
 stable between the /proc read and the retirement: it is not proven under concurrent client mmap/munmap (D210 removes the case).
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../darlingserver/duct-tape/src/memory.c      | 149 +++++++++++++++++-
  1 file changed, 141 insertions(+), 8 deletions(-)

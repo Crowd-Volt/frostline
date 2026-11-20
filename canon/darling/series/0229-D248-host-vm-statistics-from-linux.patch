@@ -1,5 +1,5 @@
-From 7968c12c1aa7dd82a4cd3e0c289055fecaa59208 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
 Date: Wed, 18 Nov 2026 21:43:34 +0000
 Subject: [PATCH] fix(darling): host VM statistics and
  hw.physmem/usermem/vm.page_free_count from the host (D248)

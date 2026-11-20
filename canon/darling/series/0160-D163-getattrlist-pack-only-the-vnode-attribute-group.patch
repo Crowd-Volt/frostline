@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Thu, 12 Nov 2026 06:28:53 +0000
+Subject: [PATCH] fix(darling): omit attributes for the opposite vnode type
+ (D163; lab 2 numbered it D161, canon4.31 renumbered)
+
+MEASURED lab 2 t53 ar2: adding DIR_ENTRYCOUNT to a regular file request with PACK_INVAL shifts DATALENGTH by four bytes; 1637 reads as 7030861463552. Match XNU attr_pack_dir/attr_pack_file dispatch for the fixed size and payload.
+
+---
+ .../bsd/helper/xattr/getattrlist_generic.c          | 13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
+index 98b680d..79c44b7 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
+@@ -298,15 +298,20 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 			return -EINVAL;
+ 		/* layout */
+ 		__SIZE_TYPE__ fixed = 4, var = 0;
++		/* D161 / lab 2 C120: PACK_INVAL reserves unsupported fields within the
++		 * object's attribute group, not the opposite vnode type's entire group.
++		 * XNU calls attr_pack_dir only for directories and attr_pack_file otherwise.
++		 * Packing DIR_ENTRYCOUNT for a regular file shifted LocalStorage's
++		 * DATALENGTH by four bytes (1637 became 1637 << 32). */
+ 		const int packall = pack_inval;
+ 		for (unsigned i = 0; i < sizeof(cmn_tab) / sizeof(cmn_tab[0]); i++)
+ 			if ((req_cmn & cmn_tab[i].bit) && ((ret_cmn & cmn_tab[i].bit) || packall)) fixed += cmn_tab[i].size;
+ 		for (unsigned i = 0; i < sizeof(vol_tab) / sizeof(vol_tab[0]); i++)
+ 			if ((got_vol & vol_tab[i].bit) && ((ret_vol & vol_tab[i].bit) || packall)) fixed += vol_tab[i].size;
+ 		for (unsigned i = 0; i < sizeof(dir_tab) / sizeof(dir_tab[0]); i++)
+-			if ((req_dir & dir_tab[i].bit) && ((ret_dir & dir_tab[i].bit) || packall)) fixed += dir_tab[i].size;
++			if ((is_dir || legacy) && (req_dir & dir_tab[i].bit) && ((ret_dir & dir_tab[i].bit) || packall)) fixed += dir_tab[i].size;
+ 		for (unsigned i = 0; i < sizeof(file_tab) / sizeof(file_tab[0]); i++)
+-			if ((req_file & file_tab[i].bit) && ((ret_file & file_tab[i].bit) || packall)) fixed += file_tab[i].size;
++			if ((!is_dir || legacy) && (req_file & file_tab[i].bit) && ((ret_file & file_tab[i].bit) || packall)) fixed += file_tab[i].size;
+ 		if (extended)
+ 			for (unsigned i = 0; i < sizeof(ext_tab) / sizeof(ext_tab[0]); i++)
+ 				if ((req_fork & ext_tab[i].bit) && ((ret_ext & ext_tab[i].bit) || packall)) fixed += ext_tab[i].size;
+@@ -436,7 +441,7 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ #undef PUTREF
+ 		for (unsigned i = 0; i < sizeof(dir_tab) / sizeof(dir_tab[0]); i++) {
+ 			uint32_t bit = dir_tab[i].bit;
+-			if (!(req_dir & bit) || !((ret_dir & bit) || packall)) continue;
++			if (!(is_dir || legacy) || !(req_dir & bit) || !((ret_dir & bit) || packall)) continue;
+ 			if (ret_dir & bit) switch (bit) {
+ 			case 0x1: PUT32(st.st_nlink); break;
+ 			case 0x2: {
+@@ -469,7 +474,7 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 		}
+ 		for (unsigned i = 0; i < sizeof(file_tab) / sizeof(file_tab[0]); i++) {
+ 			uint32_t bit = file_tab[i].bit;
+-			if (!(req_file & bit) || !((ret_file & bit) || packall)) continue;
++			if (!(!is_dir || legacy) || !(req_file & bit) || !((ret_file & bit) || packall)) continue;
+ 			if (ret_file & bit) switch (bit) {
+ 			case 0x1: PUT32(st.st_nlink); break;
+ 			case 0x2: case 0x200: PUT64(st.st_size); break;
+-- 
+2.43.0
+

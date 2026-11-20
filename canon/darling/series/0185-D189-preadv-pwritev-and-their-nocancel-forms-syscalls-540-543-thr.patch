@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Sat, 14 Nov 2026 02:30:27 +0000
 Subject: [PATCH 184/202] fix(darling): preadv, pwritev and their nocancel
  forms (syscalls 540-543) through Linux preadv/pwritev (D189)
@@ -8,7 +8,6 @@ CoreMedia writes movie files with pwritev (541); it was an unknown syscall, so e
 run failed with ENOSYS (lab 2 t68, #427). The iovec array is passed as is; the 64-bit offset goes in Linux's low offset
 word; a negative offset is EINVAL, as on XNU.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../xnu_syscall/bsd/impl/unistd/pread.h       |  4 +++
  .../xnu_syscall/bsd/impl/unistd/pwrite.h      |  4 +++

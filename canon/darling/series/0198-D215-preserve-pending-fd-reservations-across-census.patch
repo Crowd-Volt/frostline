@@ -1,12 +1,11 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Frostline lab 3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Sat, 14 Nov 2026 18:56:40 +0000
 Subject: [PATCH 197/202] fix(darling): preserve pending fd reservations across
  census (D215 common)
 
 Apply lab2 t74 split common patch after exact D203; do not stack monolithic D215.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../darlingserver/duct-tape/src/memory.c      | 44 +++++++++++++++----
  1 file changed, 36 insertions(+), 8 deletions(-)

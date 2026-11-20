@@ -28,6 +28,183 @@ def skill_paths(root=None):
     return {'skill': root / 'docs/agent/SKILL.md', 'agents': root / 'docs/agent/AGENTS.md'}
 
 
+# The reference guides (`frostline help TOPIC`). They live here, in a tool the kit already ships, so a tools-only release carries them;
+# tests/test_help_guides.py runs the documentation checker over this text as it does over SKILL.md.
+GUIDES_MD = r'''# Frostline reference guides (read with `frostline help TOPIC`; the MCP `help` tool takes `verb: TOPIC`)
+
+Moved out of SKILL.md so the page an agent reads on every turn stays short. Each `## guide: NAME` is one topic.
+
+## guide: record
+
+_6. Record, and slow time down for animations_
+
+```sh
+frostline record /tmp/take --seconds 5 --video                # every presented frame, its time, video.mkv
+frostline record /tmp/take3x --native --seconds 5 --video     # at the app's own scale (3x by default), 4.37.5
+frostline down; frostline up MyApp --time-scale 8 --json      # device clocks at 1/8; set at up only
+frostline record /tmp/anim1 --seconds 2 --background --slowmo 8   # refuses (with next) unless the session runs at 8
+frostline tap-label "Open" --no-settle                        # trigger the animation
+frostline record --stop /tmp/anim1                            # frames/, strip.png, motion/, summary_line
+```
+
+- Drawing is on the CPU, so frames can drop at real speed; `--time-scale N` (2..1000, 3..8 typical) lets every frame render.
+- `--slowmo N` captures strip + motion and requires matching `--time-scale N`. The installed CLI writes recordings where you have access. On a shared box, use MCP `record` with a short name or omit `dir` to use `/var/tmp/frostline-stage-UID/mcp/records`. Pass `fetch: true` when recording or stopping, or call `record` again with `action: fetch` and the returned directory to retrieve a clip up to 8 MiB and its contact sheet. `frostline record /tmp/take2 --seconds 5 --start-on-motion --background` starts the clock at the first new frame; `frostline record --status /tmp/take2` says state, frames written and last present age; a take in which the screen never changed is the error `still` (exit 17, the take is kept, `--min-frames 1` allows it); `record --stop DIR` on a take that has already ended prints its result again with `already_ended: true` (4.37.6). To share MP4, add `--video-format mp4`. Add `--trim-idle 1.5` to cap individual still holds in the encoded video at 1.5 app seconds. The take keeps its original frame timings. MCP takes `video_format` and `trim_idle`.
+- `frostline strip DIR --every 100 --from 0 --to 800 --element "Card"` recuts or crops a recording (element crops need motion). A `--native` take's summary has `pace` and `pace_line`: frames presented against a 60 fps motion, the longest hold, and the `--time-scale` to try. One command from a flow to a clip: `frostline capture /tmp/clip --app MyApp --flow pan.yaml --fps 60` (rehearses, picks the time scale, records, encodes; `--setup FLOW --check "visible:Search"` reaches a screen first), 4.37.6.
+- Audio: `frostline audio --window 1 --json` (stats); `audio --mux DIR --out take.mp4`. No sound = nothing captured.
+- Frame rate, memory and CPU: `frostline stats --seconds 5` (4.37.6). The app's own frame rate needs a Metal app started with `frostline up Game --framestats`; the `display` numbers are what the screen showed, not the app's rate.
+
+## guide: motion
+
+_7. Motion: what moved, how, and whether it stuttered_
+
+```sh
+frostline motion start                           # or record --motion / --slowmo
+frostline tap-label "Show card"; frostline wait-stable
+frostline motion stop /tmp/m                     # moved[] labels and ids; next: analyze
+frostline motion analyze /tmp/m --element "Card" --plot /tmp/card.png
+frostline motion timeline /tmp/m --element "Card" --fields cx,cy,opacity
+frostline motion stutter /tmp/m                  # app-clock gaps during main-thread hitches
+```
+
+- `--element` takes an accessibility label, text or identifier, or a layer id from `motion list`. Unlabelled layers (React Native, SwiftUI) show `within`: the nearest labelled ancestor.
+- `analyze` cuts each changing channel (cx, cy, w, h, opacity, sx, sy, rot) into moves and fits each: `linear`, `cubic-bezier` (control points, named when close to a standard curve) or `spring` (damping_ratio, response_s, overshoot_pct), with `duration_s`, `settle_s`, `residual_rms`; `truncated` when the export ended mid-move.
+- Motion driven on the main thread (JS, SwiftUI state) is sampled once per app frame; a main-thread hitch leaves a gap, which is what `stutter` reports. Layers per frame are capped at 2000 (`motion start --layers N`).
+
+## guide: test
+
+_8. Tests (XCTest, XCUITest)_
+
+```sh
+frostline test path/to/test-products --list --json             # identifiers; works without Xcode files
+frostline test path/to/test-products --junit ./junit.xml --json # run the .xctestrun next to it
+frostline test path/to/test-products --target MyAppUITests --max-iterations 6
+frostline test --headless path/to/MyAppTests.xctest --only MyTests/testLogin   # logic bundle, no host app
+```
+
+- Running tests needs Xcode's XCTest files **once per machine**, copied from a Mac with Xcode 26.6 or later: `frostline setup --derive --xctest-platform DIR`, where DIR is a copy of `Xcode.app`. Without them, only `--list`.
+- Test products come from a Mac (`xcodebuild build-for-testing`) or a Linux build; you need the `.xctestrun`.
+- UI tests: first test ~2 min, later runs ~35 s. A UI session stops at 60 min, so split long suites: `--max-tests-per-session N|auto`. XCUITest sees and answers system alerts (4.37.5).
+- `--clear-state` works on `up`, `relaunch` and `test`; it also removes the app's keychain items (`--keep-keychain` keeps them).
+- Maestro: `frostline flow app.yaml --env-file secrets.env --app-id BUNDLE_ID` supports runFlow, retry, `${VAR}`, stopApp, copyTextFrom and assertTrue. Waits inside a flow are conditions (`extendedWaitUntil`, `assertVisible`), not sleeps. Env files are mode 600; values are redacted.
+  Frostline flows can require a label to appear before it disappears with `extendedWaitUntil: {notVisible: Loading, appearWithin: 2000, timeout: 10000}`. Durations are in app milliseconds.
+
+## guide: update
+
+_10. Update and roll back (run as the admin user, without sudo)_
+
+```sh
+frostline update --list                       # active kit and the kits kept
+frostline update --from ./frostline-kit.tar --sha256 HEX   # apps and their data are kept; ~2-2.5 min first time
+frostline update --rollback                   # back to the previous kit (only if update --list shows one)
+frostline --version
+```
+
+## guide: mcp
+
+_12. MCP (an agent on a laptop, the device on the Linux machine)_
+
+- After installing the laptop client, run the command printed by `frostline mcp --connect`: `frostline mcp install --client claude --device NAME`. It registers the MCP server and installs this skill in Claude Code. Every tool takes `device`; each tool's
+  description ends with one working example. The tools mirror the verbs: `up`, `ui_tree`, `tap_label`, `wait_for`, `expect`
+  (4.37.5), `record`, `logs`, `doctor`, `report`, `down`, and `help` (the whole CLI as JSON, or `verb: "time"`).
+  Start with `first_hour` (4.37.6): the first-hour path as tool calls.
+  4.37.6: `look`, `wait`, `stats`, `ps`, `down_all`, `run_show`, `run_list`, `gc_plan`, and `logs` with `run` / `service`; input tools take `strict` / `no_wait` and return `effect`, `wait_stable` takes `or_after`, `expect` takes `pixel`, `record` takes `start_on_motion`, `up` takes `timezone`.
+- Same rules as the CLI: wait with `wait` / `wait_for` / `find` + `wait`, check with `expect` and `look`, read `ok` / `error` / `next`.
+- Paths in arguments are paths on the Linux machine, not on yours. Secrets: `up secrets_file=` an absolute 0600 JSON path
+  there + `secret_env: ["VAR=NAME"]`. Never put a secret value in a tool argument (clients log them).
+
+## guide: view
+
+_13. Watch the device live: `frostline view`_
+
+```sh
+frostline view                     # http://127.0.0.1:7447, loopback only; the token is shown once, on the terminal
+ssh -L 7447:127.0.0.1:7447 BOX     # on the laptop; open http://127.0.0.1:7447/ and paste it (lost it: frostline view --new-token)
+```
+
+- The default page is watch only. It shows the agent’s last action, stream health and the last frame after the session ends. Open `/classic` for the existing interactive viewer, where you can select a device, click, drag and type.
+- `--listen IP:PORT` changes the bind; a wildcard also needs `--i-understand-public`. No exec, file or install routes.
+
+## guide: shared
+
+_14. A shared box (several people)_
+
+- **Team members are trusted.** Team mode keeps members from tripping over each other (own devices, own apps, refusals
+  on others' devices), but any member's app or tool code can read shared state. Only add people you'd give admin access.
+- You ssh in as yourself; your default device is yours (`devices` shows `owner`); `add` files `you/NAME`. Others' devices:
+  look only (exit 2 `permission`). Screenshots, recordings and reports are written as your own files.
+
+## guide: releases
+
+_15. What ships in which release_
+
+`frostline --version` names your release. Verbs and options newer than it are refused with a usage error and a hint.
+
+| Since | Verbs and options |
+|---|---|
+| 4.37.7 | `client` installs the laptop CLI on kits that include it. `mcp install` registers Claude Code and copies the skill. |
+| 4.37.6 | `wait --for`; `look`; `stats` and `up --framestats`; `ps`; `down --all --wait`; `run show` / `run list`; `logs --run`, `--service`, `--launcher`; `gc`; `ui-tree --text`; `doctor --host` lists the disk floor and host tools; MCP `look`, `wait`, `stats`, `ps`, `down_all`, `run_show`, `run_list`, `gc_plan`; `--deadline` on every verb; `status` `progress` during a launch; a flow result says when it left its device up; `help first-hour` and MCP `first_hour`; `report` hides typed text and `--app-arg` values in the call record; `capture`; `record --status`, `--start-on-motion`, `--min-frames`, `pace_line` in a native take's summary, `--stop` on an ended take; `--strict` / `--no-wait` / `--settle-timeout` on input verbs and `effect` in their result; `wait-stable --or-after`, `--region`, `--ignore`, `--whole`; `expect --pixel`; `flow --strict`; `up --timezone`; `ready_by: system-alert`; exit 17 `still`, 18 `no-effect` |
+| 4.37.5 | `expect`; `--expect-visible` / `--expect-gone` / `--expect-change` / `--expect-navigated` on input verbs; time units and `help time`; `help VERB`, `help --all`, `help --json`; `--timeout` on every verb; `up --minutes N` (1 to 1440); `record --native`; MCP `expect` and `help` |
+| earlier | everything else on this page |
+
+Flow secrets are redacted from text and reports. Screenshots and videos can still show secret pixels.
+
+## guide: check
+
+_Setup check_
+
+```sh
+frostline doctor --host --json      # this machine: CPU, disk floor, runtime, every host tool a verb needs
+frostline ps --json                 # what is up: devices, apps, time left, leftover processes
+frostline gc --dry-run              # disk: what can be removed (old run records); gc --yes removes exactly that list
+frostline setup --status --json     # iOS runtime installed?
+frostline status --json             # a session running? state, run dir, remaining_s
+frostline apps --json               # apps you can `up` by name
+frostline selftest --json           # deeper check; read nested *.usable fields, not only top-level ok
+```
+
+- Runtime missing: the admin runs the kit installer (`sudo bash ./install-canon4.NN.sh --yes`); you cannot fix it from the CLI.
+- `selftest` with `msl_source_compilation.usable: false`: apps that compile Metal shaders at run time draw blank. Fix is `sudo apt install clang-19 llvm-19 llvm-19-dev` (ask the user; it needs sudo).
+- `record --video` needs `ffmpeg` on PATH (`sudo apt install ffmpeg`). Without it `summary.video` is null.
+
+## guide: trouble
+
+_When something goes wrong_
+
+```sh
+frostline doctor --json                       # explain the last launch; --host checks the machine instead
+frostline run show --json                     # the last run as one object: how it started, how it ended, which logs it kept
+frostline logs --native --tail 40             # app stderr; --grep Error; --js for React Native
+frostline logs --run last --native --tail 40  # the same for a run that has ended (run list names older ones)
+frostline logs --service list                 # device services that logged; --launcher = what the launcher wrote
+frostline status --json                       # is the session still there, and for how long
+frostline report --out /tmp --json            # scrubbed .tar.gz bug bundle; prints its path
+```
+
+- Every error says why and what to run next (`next`). A failed launch says the launcher's own last line. An `error` without `next`: `frostline status`, then `doctor`.
+- `error: disk` (exit 9, free space is under the floor `doctor --host` shows): `frostline gc --dry-run`, then `frostline gc --yes` (`touch RUN/PINNED` keeps a run).
+- `doctor` lists the app's own errors first; known runtime noise comes last.
+- `report` writes the bundle where you are (or `--out DIR`) as your file. It never uploads; give the path to the user.
+- A command that hangs: every verb takes `--deadline S` (wall seconds) and fails with `timeout` (exit 5) instead. On verbs that wait for a condition (`wait-for`, `expect`, `wait`, `wait-stable`) `--timeout` is that condition's limit; on the others it is the same option as `--deadline`. To bound an `--expect-*` check use `--expect-timeout`, a label wait `--wait` (4.37.6; `--timeout` alone since 4.37.5).
+'''
+
+GUIDE_TOPICS = ('record', 'motion', 'test', 'update', 'mcp', 'view', 'shared', 'releases', 'check', 'trouble')
+
+
+def guide(topic, root=None):
+    """the text of one reference guide (SKILL.md keeps a line about each: the page an agent reads on every turn stays short), or None"""
+    if topic not in GUIDE_TOPICS:
+        return None
+    out, keep = [], False
+    for line in GUIDES_MD.splitlines():
+        if line.startswith('## guide: '):
+            keep = line[len('## guide: '):].strip() == topic
+            continue
+        if keep:
+            out.append(line)
+    text = '\n'.join(out).strip('\n')
+    return text or None
+
+
 def default_dest():
     return Path.home() / '.claude/skills/frostline'
 

@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: lab3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Sat, 14 Nov 2026 10:55:15 +0000
 Subject: [PATCH 191/202] fix(darling): reset the in-process psynch table once
  per fork child, not twice (D198)
@@ -8,7 +8,6 @@ A fork child ran __psynch_inproc_postfork twice (sys_fork, then mach_driver_init
 handling); psynch state created in between (an atfork unlock prepost) was wiped and a later lock could sleep for ever.
 The reset is now keyed by pid.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c | 13 ++++++++++++-
  1 file changed, 12 insertions(+), 1 deletion(-)

@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: lab3 <lab3@frostline.invalid>
+From: The Frostline authors <authors@frostline.invalid>
 Date: Sat, 14 Nov 2026 11:35:51 +0000
 Subject: [PATCH 192/202] fix(libkqueue): a freed kqueue deletes its knotes,
  and a knote delete always closes its descriptor (D199)
@@ -10,7 +10,6 @@ returned before closing when EPOLL_CTL_DEL failed. darlingserver reached 936-1,0
 sockets, all of live processes) during CompatProbe and refused the next Mach-port knote with EMFILE (canon 4.35 gate
 trap). Bounded diagnostics: d199-kqueue-free, d199-knote-delete-epoll-del-failed.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  src/external/libkqueue/src/common/filter.c  | 36 +++++++++++++++++++--
  src/external/libkqueue/src/linux/machport.c |  8 +++--

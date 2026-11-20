@@ -591,32 +591,86 @@ def custody_verify(module, module_path, directory, digest, cache_dir, verdict_di
     return rec, info
 
 
-def _background_check(directory, record, custody_path, revoke):
-    """full fingerprint after a delay, nice 19 with two processes; returns the status dict the thread updates."""
+# lab 3 v151: a background check that could not complete (the scan was killed when its launch ended, timed out, or its
+# walker exited with an error) is INCONCLUSIVE, not a difference. Before, it revoked custody like a real mismatch, so the next
+# launch walked all 727,771 layer entries again (MEASURED lab 3 11-19: the record read "fingerprint over the base layer failed: "
+# with no stderr, at the second a background launch was stopped; the next launch paid a 39.6 s walk; 18 of the last 400 lab 3
+# launches paid a 2-40 s walk). Now only a COMPLETED scan that finds a different fingerprint revokes. An inconclusive check keeps
+# the verified state and retries; a record whose checks stay inconclusive in CUSTODY_INCONCLUSIVE_MAX launches in a row is
+# dropped WITHOUT a revoke (no app stop), so the next launch verifies the layer in full instead of trusting custody forever
+# (a walker that can never finish, e.g. an unreadable directory deep in the layer, cannot keep custody alive).
+CUSTODY_RETRIES = 3              # attempts per launch
+CUSTODY_RETRY_S = 60.0           # between attempts (FROSTLINE_CUSTODY_RETRY_S)
+CUSTODY_INCONCLUSIVE_MAX = 3     # launches in a row with no completed check before custody is dropped
+
+
+def _note_inconclusive(custody_path, record, status):
+    """count one launch whose checks were all inconclusive on the record that still names this fingerprint; drop it at the max"""
+    try:
+        current = _load(custody_path)
+    except (OSError, EOFError, ValueError, TypeError):
+        status['record'] = 'gone'
+        return
+    if not isinstance(current, dict) or current.get('fingerprint') != record.get('fingerprint'):
+        status['record'] = 'replaced'
+        return
+    count = int(current.get('inconclusive', 0)) + 1
+    status['inconclusive_launches'] = count
+    try:
+        if count >= CUSTODY_INCONCLUSIVE_MAX:
+            os.unlink(custody_path)   # not a revoke: no .revoked file, no app stop; the next launch verifies in full
+            status['record'] = 'dropped'
+        else:
+            _store(custody_path, dict(current, inconclusive=count))
+            status['record'] = 'kept'
+    except OSError:
+        status['record'] = 'unwritable'
+
+
+def _background_check(directory, record, custody_path, revoke, fingerprint_fn=None):
+    """full fingerprint after a delay, nice 19 with two processes; returns the status dict the thread updates.
+    fingerprint_fn (tests) replaces the walk; it returns (fingerprint, entries) or raises when the scan cannot complete."""
     import threading
     # Priority choice, not a correctness bound: let the app's own first page-ins go first.
     delay_s = float(os.environ.get('FROSTLINE_CUSTODY_CHECK_DELAY_S', 20))
+    retry_s = float(os.environ.get('FROSTLINE_CUSTODY_RETRY_S', CUSTODY_RETRY_S))
     status = {'state': 'scheduled', 'delay_s': delay_s}
+    walk = fingerprint_fn or (lambda: fingerprint(directory, processes=2, nice=19))
+
+    def say(fields):
+        print('frostline-integrity base-layer-custody ' + json.dumps(fields), file=sys.stderr, flush=True)
 
     def run():
         time.sleep(delay_s)
-        status['state'] = 'running'
-        t0 = time.monotonic()
-        try:
-            fp, n = fingerprint(directory, processes=2, nice=19)
-        except BaseException as error:   # an unverifiable layer revokes custody too
-            fp, n = 'error: %r' % (error,), 0
-        status.update(seconds=round(time.monotonic() - t0, 2), entries=n)
-        print('frostline-integrity base-layer-custody ' + json.dumps({'confirmed': fp == record['fingerprint'], 'seconds': status['seconds'],
-              'entries': n}), file=sys.stderr, flush=True)
+        fp = None
+        for attempt in range(1, CUSTODY_RETRIES + 1):
+            status.update(state='running', attempt=attempt)
+            t0 = time.monotonic()
+            try:
+                fp, n = walk()
+            except BaseException as error:   # could not complete: inconclusive, never a difference
+                status.update(state='inconclusive', seconds=round(time.monotonic() - t0, 2), error=repr(error)[:300])
+                say({'inconclusive': True, 'attempt': attempt, 'seconds': status['seconds'], 'error': repr(error)[:200]})
+                fp = None
+                if attempt < CUSTODY_RETRIES:
+                    time.sleep(retry_s)
+                continue
+            status.update(seconds=round(time.monotonic() - t0, 2), entries=n)
+            break
+        if fp is None:
+            _note_inconclusive(custody_path, record, status)
+            status['done'] = True
+            return
+        say({'confirmed': fp == record['fingerprint'], 'seconds': status['seconds'], 'entries': n})
         if fp == record['fingerprint']:
             status['state'] = 'confirmed'
             try:
-                _store(custody_path, dict(record, established=time.time()))
+                _store(custody_path, dict({k: v for k, v in record.items() if k != 'inconclusive'}, established=time.time()))
             except OSError:
                 pass
+            status['done'] = True
             return
-        status.update(state='revoked', fingerprint=fp)
+        status.update(state='revoked', fingerprint=fp)   # a completed scan found a real difference
         try:
             os.unlink(custody_path)
         except OSError:
@@ -625,6 +679,7 @@ def _background_check(directory, record, custody_path, revoke):
             _store(custody_path.with_suffix('.revoked'), {'at': time.time(), 'expected': record['fingerprint'], 'found': fp})
         except OSError:
             pass
+        status['done'] = True
         if revoke is not None:
             revoke('base layer fingerprint differs from its custody record')
     threading.Thread(target=run, name='base-layer-custody-check', daemon=True).start()

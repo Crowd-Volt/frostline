@@ -429,6 +429,33 @@ class Client(Base):
         self.assertEqual((rc, json.loads(out)['ok']), (0, True))
         self.assertEqual(next(c for c in self.box.calls if c[0] == 'up')[-2:], ['--minutes', '30'])
 
+    def test_launch_options_reach_up_and_appear_in_the_plan(self):
+        self.project('app: MyApp\n')
+        self.box.apps['MyApp'] = 'com.x.app'
+        options = ['--variant', 'alertallow', '--metro-url=127.0.0.1:8200', '--time-scale', '4',
+                   '--device-time', '2026-11-19T09:41:00Z', '--status-bar-941']
+        expected = ['--variant=alertallow', '--metro-url=127.0.0.1:8200', '--time-scale=4',
+                    '--device-time=2026-11-19T09:41:00Z', '--status-bar-941']
+        rc, plan = self.run_client(['dev', '--dry-run', *options])
+        self.assertEqual(rc, 0, plan)
+        self.assertIn('up MyApp ' + ' '.join(expected), json.loads(plan)['would'])
+        self.assertNotIn('up', self.box.verbs())
+        rc, launched = self.run_client(['dev', *options])
+        self.assertEqual(rc, 0, launched)
+        self.assertIn(['up', 'MyApp', *expected], self.box.calls)
+        rc, refused = self.run_client(['dev', '--metro'])
+        self.assertEqual(rc, 2)
+        self.assertIn('--metro', json.loads(refused)['message'])
+
+    def test_launch_refusal_names_the_option_and_has_no_side_effects(self):
+        self.project(FULL)
+        for argv, expected in ((['--unknown=whatever'], '--unknown'), (['--metro=no'], '--metro'),
+                               (['--variant', '--metro'], '--variant')):
+            rc, out = self.run_client(['dev', *argv])
+            self.assertEqual(rc, 2)
+            self.assertIn(expected, json.loads(out)['message'])
+        self.assertEqual(self.box.calls, [])
+
     def test_bad_options_and_the_service_account_are_refused(self):
         self.project(FULL)
         for argv in (['dev', '--nope'], ['dev', '--minutes', 'x'], ['project', 'delete']):

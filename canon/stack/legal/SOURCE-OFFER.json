@@ -1,8 +1,8 @@
 {
  "what": "the complete corresponding source of this kit's Darling binaries (core/artifacts: darlingserver, mldr, dyld, libsystem_kernel.dylib, libsystem_kernel_firstpass.dylib, libsystem_platform.dylib, libsystem_pthread.dylib) and the scripts that build them",
- "tarball": "frostline-darling-source-canon4.37.8.tar.xz",
- "sha256": "b9a7bdc731a5a975f2e01495e2da7925205744c8b490579b08ed650ce3eabcdd",
- "bytes": 16768220,
+ "tarball": "frostline-darling-source-canon4.37.9.tar.xz",
+ "sha256": "707fc00fd57bddd8d03809620c1859db3a59e171d352a0a9f4180c634372182e",
+ "bytes": 16745132,
  "darling_base": "63a2cef292ed0e6e7d493a3bb5f5a9173a00bc45",
  "darling_head": "7b1d25adb16190ddfcd4b9c96e43caa0f2abc10f",
  "upstream": "kkHAIKE/darling b91f0948c47a2020245b501b87b8954c7fd2e643 (darlinghq/darling PR #1753)",

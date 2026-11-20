@@ -43,7 +43,9 @@ RECORDS = {
            'up_s': 55.1, 'moved': False, 'app': {'display': 'Sample App', 'source': '/var/lib/frostline/apps/amelia/DJ.app',
                                                  'dir': '/var/lib/frostline/frostline-apps/%s' % HEX, 'receipt_sha256': HEX,
                                                  'bundle_id': 'com.example.sampleapp', 'executable': 'SampleApp', 'app_name': 'DJ.app'},
-           'boot': {'t0': 'frostline up', 'dns_build_start': 1.28, 'darlingserver': None, 'milestones': {}}, 'ms': 55120.0},
+           'boot': {'t0': 'frostline up', 'dns_build_start': 1.28, 'darlingserver': None, 'milestones': {}},
+           'phases': {'prepare_s': 0.8, 'device_boot_s': 35.4, 'install_s': 0.12, 'launch_s': 17.1,
+                      'first_frame_s': 1.2, 'settle_s': 0.4, 'cache_admitted': False}, 'ms': 55120.0},
 }
 # bytes: the session's median for the tool (section 1 of the measurement) -> the limit a default result must stay under
 BUDGET = {'tap_label': (588, 160), 'tap': (377, 120), 'type': (430, 140), 'wait_stable': (622, 120), 'wait_for': (310, 140),
@@ -76,6 +78,7 @@ class Kept(unittest.TestCase):
                              'effect': {'screen_changed': True, 'covered': False}})
         self.assertEqual(json.loads(shaped('look', RECORDS['look'])), {'ok': True, 'blank_pct': 61.2, 'changed_vs_last': True, 'verdict': 'changed', 'state': 'ready'})
         self.assertEqual(json.loads(shaped('up', RECORDS['up']))['app'], {'display': 'Sample App', 'bundle_id': 'com.example.sampleapp'})
+        self.assertEqual(json.loads(shaped('up', RECORDS['up']))['phases'], RECORDS['up']['phases'])
         self.assertNotIn('where', json.loads(shaped('up', RECORDS['up'])))   # no path left to say "on the box" about
 
     def test_a_target_that_was_not_hittable_and_a_slowed_device_are_still_said(self):
