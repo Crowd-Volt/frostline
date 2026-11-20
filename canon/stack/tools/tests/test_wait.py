@@ -40,7 +40,7 @@ class Parse(unittest.TestCase):
         self.assertEqual(FW.parse(['run-done', 'agent-1']), ('run-done', 'agent-1'))
         self.assertEqual(FW.parse(['job:agent-1']), ('run-done', 'agent-1'))
         self.assertEqual(FW.parse(['file', '/tmp/x']), ('file', '/tmp/x'))
-        for alias, cond in (('home', 'ready'), ('up', 'ready'), ('down', 'device-gone'), ('cache', 'cache-ready'), ('quiet', 'background-idle')):
+        for alias, cond in (('home', 'ready'), ('up', 'ready'), ('down', 'device-gone'), ('cache', 'cache-ready'), ('idle', 'background-idle')):
             self.assertEqual(FW.parse([alias])[0], cond)
 
     def test_usage(self):

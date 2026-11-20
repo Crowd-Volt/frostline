@@ -999,7 +999,7 @@ HELP = [
                         ('type TEXT · key return', 'type into the focused field, press a key'),
                         ('swipe X1 Y1 X2 Y2 · back', 'swipe, go back'),
                         ('wait-stable', 'wait until the screen stops changing')]),
-    ('Wait and check', [('wait --for CONDITION', 'ready, device-gone, cache-ready, background-idle, run-done NAME, file PATH'),
+    ('Wait and check', [('wait --for CONDITION', 'ready, device-gone, cache-ready, background-idle, quiet [--hold S], run-done NAME, file PATH'),
                         ('wait-for LABEL [--gone]', 'wait until a label is on screen, or has left (no sleeps)'),
                         ('expect --visible LABEL', 'check a step did what you assumed; also --expect-* on tap, type, swipe'),
                         ('record DIR --seconds N', 'every frame, with --video a clip'),

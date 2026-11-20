@@ -474,3 +474,17 @@ def bisect_launch(failed, launch, max_launches=8, default_minutes=BISECT_DEFAULT
 
 def _bisect_sentence(tried):
     return '; '.join('%s: %s' % (t['what'], 'ok' if t['ok'] else 'failed') for t in tried)
+
+
+def unexpected(exc, cmd):
+    """(message, extra) for an exception no one expected: never the bare repr (`KeyError('still_region')` told an agent nothing: eval run
+    1, S4). Says which command, what went wrong in words, that it is a Frostline fault and not the caller's input, and how to report it."""
+    kind = type(exc).__name__
+    detail = str(exc.args[0]) if exc.args and isinstance(exc, KeyError) else str(exc)
+    detail = ' '.join(detail.split())[:240]
+    what = {'KeyError': 'a value was missing: %s' % (detail or 'unnamed'), 'AttributeError': 'an unexpected value: %s' % detail,
+            'TypeError': 'a value of the wrong kind: %s' % detail, 'IndexError': 'a list was shorter than expected: %s' % detail,
+            'ValueError': 'a value was not accepted: %s' % detail}.get(kind, '%s: %s' % (kind, detail) if detail else kind)
+    message = ('frostline %s hit an internal error (%s). This is a Frostline fault, not your input: nothing else was changed by it' % (
+        cmd or 'command', what))
+    return message, {'internal': kind, 'next': 'frostline report --out /tmp   (a bundle to attach), then repeat the call without the newest option if you can'}

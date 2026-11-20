@@ -217,6 +217,23 @@ class ClientOutputs(unittest.TestCase):
         self.assertFalse(self.seen.exists())   # never handed over
         self.assertEqual(list(self.stages.iterdir()), [])
 
+    @unittest.skipIf(os.geteuid() == 0, 'root can write anywhere')
+    def test_a_folder_of_the_agents_machine_says_paths_are_on_the_box(self):
+        """S1 (eval run 1, t18/t22): /Users/me/take does not exist here and cannot be made; the refusal names the box, not an exception"""
+        dest = self.t / 'ro2'
+        dest.mkdir(mode=0o555)
+        for target in (dest / 'sub' / 'take', Path('/Users/someone/take')):
+            rc, out, err = self.run_client(['record', str(target), '--seconds', '1'], 'record')
+            self.assertEqual(rc, 2)
+            o = json.loads(out.strip().splitlines()[-1])
+            self.assertEqual(o['error'], 'permission')
+            self.assertIn('on the Frostline machine', o['message'])
+            self.assertIn('Paths are on the machine that runs frostline', o['message'])
+            self.assertIn('MCP record tool', o['message'])
+            self.assertNotIn('Errno', o['message'])
+            self.assertNotIn('Permission denied', o['message'])
+            self.assertFalse(self.seen.exists())
+
     def test_record_foreground(self):
         dest = self.t / 'take1'
         rc, out, _ = self.run_client(['record', str(dest), '--seconds', '1'], 'record')

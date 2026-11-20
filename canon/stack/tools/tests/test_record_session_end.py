@@ -1,0 +1,207 @@
+"""The founder's agent (11-19): its session ended (the --minutes limit) just after a background record started. The recorder
+kept saying "recording" with presented 0, and every later `record --stop` ended in "Service failed; output stage retained" with
+an empty folder. Now a take notices that its session is over, ends with the frames it has and says why; a recorder that died
+without a summary is answered from what is on disk; a failed stop carries the service's own reason.
+Run: python3 -m unittest canon/stack/tools/tests/test_record_session_end.py"""
+from _scratch import scratch_dir
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-rse-'))
+sys.dont_write_bytecode = True
+import frostline_record as REC   # noqa: E402
+from test_record import FakeCompositor   # noqa: E402
+from test_record_live import FakeDisplayHost, shot   # noqa: E402
+
+GONE = {'state': 'ended', 'reason': 'its --minutes limit ran out', 'ended_unix': 1234.5}
+
+
+class EndsWhenTheSessionDoes(unittest.TestCase):
+    def after(self, seconds):
+        t0 = time.monotonic()
+        return lambda: GONE if time.monotonic() - t0 >= seconds else None
+
+    def test_the_composed_recorder_ends_with_its_frames(self):
+        with tempfile.TemporaryDirectory() as d:
+            fr, out = Path(d) / 'frames', Path(d) / 'out'
+            fr.mkdir()
+            FakeCompositor(fr, 400, 0.01).start()
+            t0 = time.monotonic()
+            summ = REC.Recorder(fr, out, 60.0, ended=self.after(1.2)).run()
+            self.assertLess(time.monotonic() - t0, 8)   # not the 60 s it was asked for
+            self.assertEqual((summ['ended_by'], summ['session_ended']), ('session-ended', GONE))
+            self.assertGreater(summ['frames'], 1)
+            self.assertEqual(len(list((out / 'frames').glob('*.png'))), summ['frames'])   # the frames it had are kept
+            live = json.loads((out / 'live.json').read_text())
+            self.assertEqual((live['state'], live['session_ended']), ('session-ended', GONE))
+
+    def test_the_native_recorder_ends_with_its_frames(self):
+        saved, REC.ffmpeg = REC.ffmpeg, lambda: None
+        self.addCleanup(lambda: setattr(REC, 'ffmpeg', saved))
+        with tempfile.TemporaryDirectory() as d:
+            fr, host, out = Path(d) / 'frames', Path(d) / 'host', Path(d) / 'out'
+            fr.mkdir()
+            FakeDisplayHost(fr, 300, 0.1).start()
+            t0 = time.monotonic()
+            summ = REC.NativeRecorder(fr, host, out, 60.0, first_frame=shot, ended=self.after(1.5)).run()
+            self.assertLess(time.monotonic() - t0, 12)
+            self.assertEqual((summ['ended_by'], summ['session_ended']), ('session-ended', GONE))
+            self.assertGreaterEqual(summ['frames'], 1)
+            self.assertEqual(json.loads((out / 'live.json').read_text())['state'], 'session-ended')
+
+    def test_no_frame_at_all_is_a_plain_statement_not_a_still_screen(self):
+        with tempfile.TemporaryDirectory() as d:
+            fr, host, out = Path(d) / 'frames', Path(d) / 'host', Path(d) / 'out'
+            fr.mkdir()
+            FakeDisplayHost(fr, 0, 0)
+            with self.assertRaises(REC.SessionEndedEmpty) as e:
+                REC.NativeRecorder(fr, host, out, 30.0, ended=self.after(0.0)).run()
+            self.assertEqual(e.exception.info, GONE)
+
+    def test_a_check_that_raises_never_ends_a_take(self):
+        def broken():
+            raise OSError('session file unreadable')
+        with tempfile.TemporaryDirectory() as d:
+            fr, out = Path(d) / 'frames', Path(d) / 'out'
+            fr.mkdir()
+            FakeCompositor(fr, 20, 0.01).start()
+            summ = REC.Recorder(fr, out, 0.5, ended=broken).run()
+            self.assertNotIn('session_ended', summ)
+
+
+class StopAnswersFromWhatExists(unittest.TestCase):
+    def make(self, d, frames):
+        out = Path(d) / 'take'
+        (out / 'frames').mkdir(parents=True)
+        for i in range(frames):
+            (out / 'frames' / ('%06d.png' % i)).write_bytes(b'\x89PNG')
+        (out / 'recorder.pid').write_text('2147483000')   # no such process
+        (out / 'live.json').write_text(json.dumps({'state': 'recording', 'frames_written': frames, 'host_s': 534.0}))
+        return out
+
+    def test_a_dead_recorder_without_a_summary_returns_the_frames_on_disk(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = self.make(d, 3)
+            t0 = time.monotonic()
+            summ = REC.stop(out, wait=30)
+            self.assertLess(time.monotonic() - t0, 10)   # not the whole wait, and no OwnershipError
+            self.assertEqual((summ['frames'], summ['kept'], summ['ended_by'], summ['recovered']), (3, 3, 'recorder-gone', True))
+            self.assertIn('3 frames are on disk', summ['note'])
+            self.assertEqual(summ['last_state']['state'], 'recording')
+
+    def test_no_frames_says_nothing_was_captured_and_why_they_are_gone(self):
+        with tempfile.TemporaryDirectory() as d:
+            summ = REC.stop(self.make(d, 0), wait=30)
+            self.assertEqual((summ['kept'], summ['ended_by']), (0, 'recorder-gone'))
+            self.assertIn('nothing was captured', summ['note'])
+            self.assertIn('are gone', summ['note'])
+
+    def test_a_live_recorder_that_never_answers_fails_with_what_it_was_doing(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = self.make(d, 1)
+            (out / 'recorder.pid').write_text(str(os.getpid()))   # alive, and never writes a summary
+            with self.assertRaises(REC.OwnershipError) as e:
+                REC.stop(out, wait=0.3)
+            self.assertIn('stop timed out after 0.3 s', str(e.exception))
+            self.assertIn('the recorder said recording, 1 frames written, 534.0 host s', str(e.exception))
+
+
+class Cli(unittest.TestCase):
+    def setUp(self):
+        import frostline as F
+        self.F = F
+
+    def sessions(self, rows, alive=True):
+        files = []
+        d = Path(tempfile.mkdtemp(prefix='fl-rse-s-'))
+        self.addCleanup(lambda: __import__('shutil').rmtree(d, ignore_errors=True))
+        for i, row in enumerate(rows):
+            (d / ('s%d.json' % i)).write_text(json.dumps(row))
+            files.append(d / ('s%d.json' % i))
+        return mock.patch.object(self.F, 'session_files', lambda: files), mock.patch.object(self.F, 'supervisor_alive', lambda s: alive)
+
+    def test_session_end_info(self):
+        F = self.F
+        for rows, alive, want in (
+                ([{'id': 'a', 'state': 'ready'}], True, None),
+                ([{'id': 'a', 'state': 'ended', 'reason': 'app bound reached', 'ended': 5.0}], False, ('ended', 'its --minutes limit ran out')),
+                ([{'id': 'a', 'state': 'ended', 'reason': 'down'}], False, ('ended', 'it was taken down (frostline down)')),
+                ([{'id': 'a', 'state': 'ready'}], False, ('orphaned', 'its supervisor stopped')),
+                ([{'id': 'other', 'state': 'ready'}], True, None)):   # a session no file holds cannot be watched
+            with self.subTest(rows=rows, alive=alive):
+                p1, p2 = self.sessions(rows, alive)
+                with p1, p2:
+                    got = F.session_end_info('a')
+                if want is None:
+                    self.assertIsNone(got)
+                else:
+                    self.assertEqual(got['state'], want[0])
+                    if want[1]:
+                        self.assertEqual(got['reason'], want[1])
+        self.assertIsNone(F.session_end_info(None))
+
+    def test_a_device_started_again_or_removed_ends_the_watch(self):
+        F = self.F
+        d = Path(tempfile.mkdtemp(prefix='fl-rse-w-'))
+        self.addCleanup(lambda: __import__('shutil').rmtree(d, ignore_errors=True))
+        f = d / 'session.json'
+        f.write_text(json.dumps({'id': 'a', 'state': 'ready'}))
+        with mock.patch.object(F, 'session_files', lambda: [f]), mock.patch.object(F, 'supervisor_alive', lambda s: True):
+            watch = F.session_watch('a')
+            self.assertIsNone(watch())
+            f.write_text(json.dumps({'id': 'b', 'state': 'ready'}))   # another up on the same device
+            self.assertEqual(watch()['state'], 'gone')
+            f.unlink()                                                  # the record removed
+            self.assertEqual(watch()['state'], 'gone')
+            self.assertIsNone(F.session_watch('never-held')())
+
+    def test_status_says_session_ended_while_the_worker_still_claims_to_record(self):
+        F = self.F
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            (out / 'live.json').write_text(json.dumps({'state': 'recording', 'frames_written': 1, 'presented': 0}))
+            (out / 'session.json').write_text(json.dumps({'session': 'a', 'run': '/x'}))
+            (out / 'recorder.pid').write_text(str(os.getpid()))
+            p1, p2 = self.sessions([{'id': 'a', 'state': 'ended', 'reason': 'app bound reached'}], False)
+            a = F.parser().parse_args(['record', str(out), '--status'])
+            with p1, p2:
+                r = F.cmd_record(a)
+            self.assertEqual((r['ok'], r['state']), (True, 'session-ended'))
+            self.assertEqual(r['session_ended']['reason'], 'its --minutes limit ran out')
+            self.assertIn('record --stop', r['note'])
+
+    def test_status_says_recorder_gone_when_the_process_is_gone(self):
+        F = self.F
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            (out / 'live.json').write_text(json.dumps({'state': 'recording', 'frames_written': 1}))
+            (out / 'recorder.pid').write_text('2147483000')
+            p1, p2 = self.sessions([{'id': 'a', 'state': 'ready'}], True)
+            with p1, p2:
+                r = F.cmd_record(F.parser().parse_args(['record', str(out), '--status']))
+            self.assertEqual(r['state'], 'recorder-gone')
+
+    def test_the_clients_failure_carries_the_services_reason(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('frostline_client_rse', HERE / 'frostline_client.py')
+        client = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(client)
+        data = b'{"ok": false, "cmd": "record", "error": "ownership", "message": "stop timed out after 60 s (the recorder said recording, 1 frames written, 534.0 host s); retain recording"}\n'
+        self.assertIn('(ownership: stop timed out after 60 s (the recorder said recording', client.service_reason(data))
+        self.assertEqual(client.service_reason(b'plain text\n'), '')
+        self.assertEqual(client.service_reason(b'{"ok": true}\n'), '')
+
+
+if __name__ == '__main__':
+    unittest.main()

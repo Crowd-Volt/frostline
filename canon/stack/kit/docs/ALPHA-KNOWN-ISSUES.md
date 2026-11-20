@@ -1,6 +1,6 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.37.8.2 (4.37.8.1 with newer tools and no runtime change, listed under "New in 4.37.8.2"; 4.37.8.1 is 4.37.8 with newer tools and no runtime change, listed under "New in 4.37.8.1"; 4.37.8 is 4.37.7.2 plus what is listed under "New in 4.37.8"; 4.37.7.2 is 4.37.7.1 with newer tools and no runtime change: lean MCP results, the watch viewer and its control lease; 4.37.7.1 is 4.37.7 plus what is listed under "New in 4.37.7.1"; 4.37.7 is 4.37.6 plus what is listed under "New in 4.37.7"; 4.37.6 is 4.37.5 plus what is listed under "New in 4.37.6"; 4.37.5 is 4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
+For the private alpha, release 4.37.8.3 (4.37.8.2 with newer tools and no runtime change, listed under "New in 4.37.8.3"; 4.37.8.2 is 4.37.8.1 with newer tools and no runtime change, listed under "New in 4.37.8.2"; 4.37.8.1 is 4.37.8 with newer tools and no runtime change, listed under "New in 4.37.8.1"; 4.37.8 is 4.37.7.2 plus what is listed under "New in 4.37.8"; 4.37.7.2 is 4.37.7.1 with newer tools and no runtime change: lean MCP results, the watch viewer and its control lease; 4.37.7.1 is 4.37.7 plus what is listed under "New in 4.37.7.1"; 4.37.7 is 4.37.6 plus what is listed under "New in 4.37.7"; 4.37.6 is 4.37.5 plus what is listed under "New in 4.37.6"; 4.37.5 is 4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
@@ -30,6 +30,77 @@ For the private alpha, release 4.37.8.2 (4.37.8.1 with newer tools and no runtim
   are not all owned by root and writable only by root, or that goes through a symlink (pass the resolved path). The default
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
+
+## New in 4.37.8.3
+
+Newer tools again on the 4.37.8 runtime: the core, the prebuilt files, the launcher and the installer are byte-identical to
+4.37.8.2, so an update keeps the shared cache and takes seconds. Most of it is about recordings ("takes").
+
+- **A take notices that its device session ended, and keeps what it has.** The recorder and `record --status` say
+  `session-ended` when the session is over (its `--minutes` ran out, `frostline down`, the app exited), and `record --stop`
+  returns the frames captured until then with the reason. Before, the recorder went on saying `recording` over a device
+  that was gone, and the stop could end with nothing.
+- **A take that cannot fit is refused before it starts, with the arithmetic**: seconds x time scale against the 600 s a
+  take may last on the host, against the time the session has left, and (with a frame-rate cap) frames x megabytes
+  against `--max-mb`. The message says what does fit. `--fps N` (or `--every MS`) keeps at most N frames per app second.
+- **A `--native` take is encoded while it records.** `record --native` writes `video.mkv` as the frames arrive; the
+  result's `encode` says how many frames were encoded, how many the encoder could not keep up with, and its CPU time per
+  frame. `record --stop` no longer waits for an encode, and a take that ends early for any reason has a finished video.
+  **This changes what a native take leaves behind: a video, not one PNG file per frame.** Pass `--quality full` for the
+  PNG frames. Takes that need the frames choose it themselves (`--strip`, `--slowmo`, `--trim-idle`, `--video-format`,
+  and `frostline capture`).
+- **An Expo dev-client app started with `--metro` or `--metro-url` loads its JavaScript from a current Metro again.**
+  The kit's Metro front made every request to the dev server take 6 seconds (it waited for Metro to close the
+  connection) and passed a rewritten manifest on with broken framing, so the dev launcher stayed on its home screen
+  ("No development servers found") while `up` reported `ok`. This was already so in 4.37.8.2 and 4.37.7.2. If a launch
+  still stops on the launcher's home screen: tap "Enter URL manually", type the address of your Metro (for example
+  `http://127.0.0.1:8081`) and tap Connect.
+- **`do` accepts the step shapes agents write**: `{"tap_label": "General"}` and `"tap-label General"` beside
+  `{"tool": ..., "arguments": ...}`; a step it does not know answers with a valid one to copy. Maestro steps you have in
+  hand go to `do` as they are; `cli` with `flow -` says so, and a flow file that is not there says "no such file".
+- **`tap-label "<secure field>"`** and `wait-for` accept the label that `look` prints for a password field.
+- **Errors are sentences.** An unexpected failure no longer reaches you as an exception text such as
+  `KeyError('still_region')`, and a record folder that is not on the Frostline machine says that paths are on that machine.
+- **`wait --for quiet [--hold S]`** waits until the whole machine is quiet: no background job, none queued and no device
+  up, for S seconds in a row. `quiet` used to be another name for `background-idle`: with a device up it now waits.
+- **MCP:** `flow` takes `app` (the app a cold `launchApp` starts) and `up` takes `app_args` (launch arguments, in order).
+- **A Metro launch of an app that carries the Expo dev menu** gets three launch arguments that switch the dev menu's
+  onboarding sheet and floating button off (`-EXDevMenuShowsAtLaunch NO`, `-EXDevMenuIsOnboardingFinished YES`,
+  `-EXDevMenuShowFloatingActionButton NO`), only when the bundle contains the dev menu and its Info.plist does not set
+  them; your own `--app-arg` still wins. The kit's launcher already passed the same values on its own Metro route, so
+  there nothing changes; what is new is that they are ordinary launch arguments you can see and override.
+- **The help topic `loop`** (`help loop`, a topic of `frostline help`; over MCP the help tool with verb `loop`) and a block on the agent page show the edit loop and the one-call form of the sequences
+  agents repeat. `up` and `status` name the recipes a project keeps in `.frostline/recipes/`.
+
+### Known in 4.37.8.3
+
+- **Relaunching the T3 Code sample stalls at "Connecting"** when the paired server advertises LAN or tailnet addresses
+  the box cannot reach (for example a server reached through an ssh tunnel). When a tunnel carries the server, start it
+  loopback-only (`t3 serve --host 127.0.0.1 --port 3774 ...`); the app then keeps the address it paired through instead
+  of dialing the advertised ones.
+- **A 95-second `--native` take at 3x still does not fit.** The device writes every presented frame uncompressed first
+  (12.6 MB each at 3x); the default `--max-mb 4096` is full after about 325 frames, and the take ends there with
+  `ended_by: max_mb` and a playable video of what it has. What does fit in 95 seconds: a take of presented frames (the
+  default, without `--native`). `--native --scale 2` holds four times as many frames as 3x (5.6 MB each, about 730):
+  that was 28 seconds of a screen that never stops moving and 45 seconds of a list scrolled by hand, so it fits a longer
+  take only when the screen is still most of the time. Raising `--max-mb` works as far as the disk goes: 95 seconds of
+  constant motion at 3x can be 15 GB. Bounding the raw frames needs a runtime change, planned for the
+  next full release.
+- **`--fps` does not shrink what a `--native` take writes to disk.** It caps the frames that are kept and encoded; the
+  device still writes every presented frame raw, and `--max-mb` counts those. The up-front arithmetic of a native take
+  with `--fps` counts the kept frames, so such a take can pass the check and still end at `--max-mb`.
+- **`--release-raw` is off by default; leave it off.** Freeing the raw frames while a take runs stalled the device's
+  frame writer in 5 of 5 takes on a test build of these tools.
+- **If the recorder of a `--native` take is killed** (killed, not stopped: for example by the out-of-memory killer), the
+  device goes on writing raw frames until its session ends, and the file stays behind in the state folder
+  (`/var/lib/frostline/tmp/native-rec-*`; 3.4 GB after 14 seconds in our check). `frostline gc` does not list it: after
+  `frostline down`, an admin removes that folder by hand. `record --stop` on such a take now answers within seconds with
+  what is left; before, it waited a minute and failed without a reason.
+- **Swipes can stop scrolling after many swipes in one session.** Seen on Settings: after about 20 `swipe --no-wait`
+  calls back to back, or about 40 swipes that wait, further swipes answer `ok` and the list no longer moves; taps and
+  `back` still work. The same on 4.37.8.2. A new session (`frostline down`, `frostline up`) scrolls again.
+- **A native take without `--quality full` has no PNG frames**, so `frostline strip DIR` on it afterwards has nothing to
+  cut. Record with `--strip`, or with `--quality full`, when you want a strip.
 
 ## New in 4.37.8.2
 

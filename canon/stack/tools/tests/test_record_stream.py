@@ -1,0 +1,235 @@
+"""Root's recording round, item 1 (11-19): encode as the frames arrive. DisplayHost appends every native frame raw (12.6 MB at 3x) to a
+disk file; the tools now follow it, hand each frame to an encoder child and punch a hole over the bytes they used, so the file never
+holds more than the frames that wait. These tests run the real recorder against the fake DisplayHost with a fake encoder (no ffmpeg
+needed); the real x264 path is proved on a device.
+Run: python3 -m unittest canon/stack/tools/tests/test_record_stream.py"""
+from _scratch import scratch_dir
+import json
+import os
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True
+os.environ.setdefault('FROSTLINE_HOME', str(Path(__file__).resolve().parents[2]))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-rstream-'))
+import frostline_record as REC   # noqa: E402
+from test_record_live import FakeDisplayHost, shot, W, H   # noqa: E402
+
+FRAME = W * 3 * H * 3 * 4
+FAKE = textwrap.dedent('''
+    import os, sys, time
+    out, frame, delay, die_after = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), int(sys.argv[4])
+    n, firsts, arrive = 0, [], []
+    while True:
+        b = sys.stdin.buffer.read(frame)
+        if len(b) < frame:
+            break
+        n += 1
+        arrive.append(time.monotonic())
+        firsts.append(b[0])
+        if delay:
+            time.sleep(delay)
+        if die_after and n >= die_after:
+            os._exit(3)
+    open(os.path.join(out, 'video.mkv'), 'w').write('frames=%d first_bytes=%s' % (n, ','.join(map(str, firsts[:200]))))
+    open(os.path.join(out, 'arrivals.txt'), 'w').write(chr(10).join('%.6f' % t for t in arrive))
+''')
+
+
+def fake_cmd(out, delay=0.0, die_after=0):
+    script = Path(out).parent / 'fake_encoder.py'
+    script.write_text(FAKE)
+    return lambda w, h: [sys.executable, '-B', str(script), str(out), str(w * h * 4), str(delay), str(die_after)]
+
+
+class Stream(unittest.TestCase):
+    def setUp(self):
+        self.saved, REC.ffmpeg = REC.ffmpeg, lambda: None
+        self.addCleanup(lambda: setattr(REC, 'ffmpeg', self.saved))
+        self.d = Path(tempfile.mkdtemp(prefix='fl-rs-'))
+        self.addCleanup(lambda: __import__('shutil').rmtree(self.d, ignore_errors=True))
+        self.fr, self.host, self.out = self.d / 'frames', self.d / 'host', self.d / 'out'
+        self.fr.mkdir()
+        self.out.mkdir()
+
+    def take(self, frames=40, seconds=3.0, delay=0.0, die_after=0, behind_limit=96, interval_ms=None, mode='fast', stop_after=None, release=True):
+        FakeDisplayHost(self.fr, frames, 0.1).start()
+        rec = REC.NativeRecorder(self.fr, self.host, self.out, seconds, first_frame=shot, interval_ms=interval_ms,
+                                 stream={'mode': mode, 'cmd': fake_cmd(self.out, delay, die_after), 'behind_limit': behind_limit, 'release': release})
+        if stop_after:
+            import threading
+            threading.Timer(stop_after, lambda: setattr(rec, 'stop', True)).start()
+        return rec.run()
+
+    def fed(self):
+        t = (self.out / 'video.mkv').read_text()
+        return int(t.split()[0].split('=')[1])
+
+    def test_every_frame_goes_to_the_encoder_and_the_raw_file_is_released(self):
+        summ = self.take(frames=40)
+        e = summ['encode']
+        self.assertEqual((e['mode'], e['frames_encoded'], e['frames_skipped_encoder_behind'], e['encoder_kept_up']), ('fast', 40, 0, True))
+        self.assertEqual(self.fed(), 41)   # the screen at the start is video frame 0, then the 40 presented frames
+        self.assertTrue(e['raw_released'])
+        self.assertLess(e['raw_disk_bytes_at_end'], 4 * FRAME)   # the file was 40 frames long (40 x 12.6 MB at 3x): almost none of it is on disk
+        self.assertEqual(summ['frames'], 41)
+        self.assertEqual(summ['video'], str(self.out / 'video.mkv'))
+        self.assertEqual(summ['encode_status'], 'ok')
+        self.assertFalse((self.out / 'frames.ffconcat').exists())   # no PNG list for a take with no PNGs
+        meta = json.loads((self.out / 'frames.json').read_text())
+        self.assertEqual(len(meta['frames']), 41)
+        self.assertEqual(meta['encode']['frames_encoded'], 40)
+
+    def arrival_gaps(self):
+        t = [float(x) for x in (self.out / 'arrivals.txt').read_text().split()][1:]   # the first is the screen at the start
+        return [b - a for a, b in zip(t, t[1:])]
+
+    def test_a_burst_read_at_once_keeps_its_spacing_in_the_video(self):
+        """the video takes a frame's time from when it is written: frames the reader found together are written at their real spacing"""
+        self.take(frames=80, seconds=3.0)
+        gaps = self.arrival_gaps()
+        self.assertGreater(len(gaps), 50)
+        self.assertLess(sum(1 for g in gaps if g < 0.002) / len(gaps), 0.1, sorted(gaps)[:10])
+
+    def test_each_frame_is_written_a_fixed_delay_after_it_was_presented(self):
+        self.take(frames=60, seconds=3.0)
+        rows = [r for r in json.loads((self.out / 'frames.json').read_text())['frames'] if not r.get('before_start')]
+        arrive = [float(x) for x in (self.out / 'arrivals.txt').read_text().split()][1:]
+        self.assertEqual(len(rows), len(arrive))
+        lags = [a - r['present_ns'] / 1e9 for a, r in zip(arrive, rows)]
+        self.assertGreater(min(lags), REC.PACE_DELAY_S - 0.01)   # never early: the delay is what keeps a burst's spacing
+        self.assertLess(max(lags), REC.PACE_DELAY_S + 1.0)
+
+    def test_released_only_when_asked_and_counted_against_max_mb_when_not(self):
+        summ = self.take(frames=30, release=False)
+        e = summ['encode']
+        self.assertFalse(e['raw_released'])   # off by default (RELEASE_NOTE: it stalled DisplayHost on one kit)
+        self.assertIn('raw_disk_bytes_at_end', e)   # reported either way (this file system may compress the fake frames to nothing)
+        fs = REC.FrameStream(self.host, self.out, 'fast')
+        self.assertEqual(fs.bytes_out(), 0)   # nothing written yet
+        (self.host).mkdir(exist_ok=True)
+        (self.host / REC.NATIVE_RAW).write_bytes(b'x' * 1000)
+        self.assertEqual(fs.bytes_out(), 1000)   # unreleased raw is what the safety stop counts
+        self.assertEqual(REC.FrameStream(self.host, self.out, 'fast', release=True).bytes_out(), (self.out / 'video.mkv').stat().st_size)   # released: the video counts
+
+    def test_frames_reach_the_encoder_in_present_order(self):
+        self.take(frames=30)
+        firsts = [int(x) for x in (self.out / 'video.mkv').read_text().split('first_bytes=')[1].split(',')]
+        self.assertEqual(firsts[1:], [i % 256 for i in range(30)])   # the fake host fills frame i with byte i
+
+    def test_fps_cap_keeps_one_frame_per_interval_and_releases_the_rest_unread(self):
+        summ = self.take(frames=120, seconds=3.0, interval_ms=100)
+        e = summ['encode']
+        self.assertGreater(e['frames_capped_by_fps'], 40)
+        self.assertEqual(self.fed(), e['frames_encoded'] + 1)
+        self.assertEqual(e['frames_encoded'] + e['frames_capped_by_fps'], 120)
+        self.assertEqual(summ['fps_cap']['every_ms'], 100.0)
+
+    def test_an_encoder_that_cannot_keep_up_is_reported_with_numbers_and_the_disk_stays_bounded(self):
+        summ = self.take(frames=150, seconds=4.0, delay=0.15, behind_limit=6)
+        e = summ['encode']
+        self.assertFalse(e['encoder_kept_up'])
+        self.assertGreater(e['frames_skipped_encoder_behind'], 20)
+        self.assertLessEqual(e['behind_max'], 6)
+        self.assertEqual(e['frames_encoded'] + e['frames_skipped_encoder_behind'], 150)   # nothing vanishes: every frame is one or the other
+        self.assertEqual(len(e['skipped_app_ns']), 2)
+        self.assertEqual(self.fed(), e['frames_encoded'] + 1)
+
+    def test_stopping_mid_take_leaves_a_finished_file_holding_every_frame_encoded_so_far(self):
+        summ = self.take(frames=400, seconds=60.0, stop_after=1.2)
+        self.assertEqual(summ['ended_by'], 'stop')
+        self.assertTrue((self.out / 'video.mkv').exists())   # the encoder was closed, not abandoned: the file is whole
+        self.assertEqual(self.fed(), summ['encode']['frames_encoded'] + 1)
+        self.assertGreater(summ['encode']['frames_encoded'], 5)
+
+    def test_a_dead_encoder_is_reported_and_the_take_still_returns(self):
+        t0 = time.monotonic()
+        summ = self.take(frames=60, seconds=3.0, die_after=5)
+        self.assertLess(time.monotonic() - t0, 30)
+        self.assertIn('encoder', summ['encode'].get('error', '') + str(summ['encode'].get('encoder_exit', '')))
+        self.assertEqual(summ['encode']['encoder_exit'], 3)
+
+    def test_cpu_of_the_encoder_is_reported(self):
+        summ = self.take(frames=20, delay=0.0)
+        self.assertIn('encode_cpu_ms_per_frame', summ['encode'])
+        self.assertGreaterEqual(summ['encode']['encode_cpu_ms_per_frame'], 0)
+
+    def test_full_mode_hands_the_encoder_every_frame_and_no_video_is_named(self):
+        summ = self.take(frames=15, mode='full')
+        self.assertEqual(summ['encode']['mode'], 'full')
+        self.assertNotIn('video', summ)
+        self.assertIn('lossless', summ['pixel_format'])
+        self.assertTrue((self.out / 'frames.ffconcat').exists())
+
+
+class Pieces(unittest.TestCase):
+    def test_punch_hole_releases_the_disk_and_keeps_the_size(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'raw'
+            fd = os.open(p, os.O_RDWR | os.O_CREAT)
+            os.write(fd, os.urandom(8 << 20))
+            os.fsync(fd)
+            before = os.fstat(fd).st_blocks * 512
+            ok = REC.punch_hole(fd, 0, 8 << 20)
+            st = os.fstat(fd)
+            os.close(fd)
+            if not ok or before < (8 << 20) // 2:
+                self.skipTest('this file system cannot punch holes, or does not account blocks at once')
+            self.assertEqual(st.st_size, 8 << 20)
+            self.assertLess(st.st_blocks * 512, before // 4)
+
+    def test_the_encoder_command_lines(self):
+        saved, REC.ffmpeg = REC.ffmpeg, lambda: '/usr/bin/ffmpeg'
+        try:
+            fast = REC.encoder_command('fast', 1206, 2622, '/o', ts_n=6)
+            self.assertIn('-use_wallclock_as_timestamps', fast)
+            self.assertIn('setpts=PTS/6', fast)
+            self.assertEqual(fast[fast.index('-crf') + 1], '23')
+            self.assertEqual(fast[fast.index('-preset') + 1], 'ultrafast')
+            self.assertEqual(fast[fast.index('-pix_fmt', fast.index('-crf')) + 1], 'yuv420p')
+            self.assertEqual(fast[-1], '/o/video.mkv')
+            full = REC.encoder_command('full', 1206, 2622, '/o', start_number=1)
+            self.assertEqual(full[-1], '/o/frames/%06d.png')
+            self.assertNotIn('libx264', full)
+            self.assertNotIn('setpts=PTS/1', REC.encoder_command('fast', 4, 4, '/o', ts_n=1))
+            REC.ffmpeg = lambda: None
+            self.assertIsNone(REC.encoder_command('fast', 4, 4, '/o'))
+        finally:
+            REC.ffmpeg = saved
+
+    def test_without_ffmpeg_a_take_stays_as_before_and_says_so(self):
+        import frostline as F
+        a = F.parser().parse_args(['record', '/tmp/x', '--native'])
+        saved, REC.ffmpeg = REC.ffmpeg, lambda: None
+        try:
+            cfg, note = F.record_stream(a)
+        finally:
+            REC.ffmpeg = saved
+        self.assertIsNone(cfg)
+        self.assertIn('ffmpeg is not installed', note)
+
+    def test_quality_selection(self):
+        import frostline as F
+        saved, REC.ffmpeg = REC.ffmpeg, lambda: '/usr/bin/ffmpeg'
+        try:
+            def cfg(*argv):
+                return F.record_stream(F.parser().parse_args(['record', '/tmp/x'] + list(argv)))
+            self.assertEqual(cfg('--native')[0], {'mode': 'fast', 'release': False})
+            self.assertEqual(cfg('--native', '--release-raw')[0], {'mode': 'fast', 'release': True})
+            self.assertEqual(cfg('--native', '--quality', 'full')[0], {'mode': 'full', 'release': False})
+            self.assertEqual(cfg('--native', '--strip')[0], {'mode': 'full', 'release': False})   # the strip reads frames
+            self.assertIn('--quality full', cfg('--native', '--strip')[1])
+            self.assertEqual(cfg('--native', '--raw'), (None, None))             # raw is its own opt-in
+            self.assertEqual(cfg('--seconds', '3'), (None, None))                # not --native: the composed recorder
+        finally:
+            REC.ffmpeg = saved
+
+
+if __name__ == '__main__':
+    unittest.main()

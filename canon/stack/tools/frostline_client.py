@@ -1502,7 +1502,12 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
         destination = OutputDirectory(target)
         resources.callback(destination.close)
     except OSError as e:
-        return _out_fail(cmd, json_out, 'cannot pin output directory: %s' % e, nxt)
+        # S1 (eval run 1, t18/t22): a folder of the agent's own machine does not exist here; say where paths are and what to do, not
+        # an exception text or a permission the caller does not have to ask for
+        what = 'is not a folder you can create' if isinstance(e, (PermissionError, FileNotFoundError)) else (e.strerror or 'is not usable')
+        return _out_fail(cmd, json_out, 'cannot use %s as the output folder on the Frostline machine (%s). Paths are on the machine that runs '
+                         'frostline, not on yours: pick a folder there (for example /tmp/take), or call the MCP record tool, which '
+                         'saves in your staging folder and returns the take' % (target, what), nxt)
     stage = None
     prep = resources.enter_context(ExitStack())
     if stop:
@@ -1608,8 +1613,8 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
     complete = rc == 0 or (cmd == 'record' and rc == STILL_EXIT)
     cleanup = input_cleanup + (cleanup_output_stage(stage, stage_identity) if complete else [])
     if not complete:
-        return _out_fail(cmd, json_out, 'service failed; output stage retained at %s%s' % (
-                             stage, '; ' + '; '.join(cleanup) if cleanup else ''),
+        return _out_fail(cmd, json_out, 'service failed%s; output stage retained at %s%s' % (
+                             service_reason(data), stage, '; ' + '; '.join(cleanup) if cleanup else ''),
                          'inspect partial destination and retained recovery sources before retrying', code=rc,
                          error='publication', recovery=recovery_records(data) + [
                              {'path': str(stage), 'role': 'client-stage', 'target': str(target),
@@ -1625,6 +1630,22 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
         except FileNotFoundError:
             pass
     return rc
+
+
+def service_reason(data):
+    """the service's own last error (error kind and message) from the output it printed: a failed command used to end in
+    "service failed" with the reason only in a line above it (the founder's agent saw "Service failed; output stage retained"
+    and an empty folder, with no cause)"""
+    try:
+        for line in reversed((data or b'').decode('utf-8', 'replace').strip().splitlines()):
+            if line.lstrip().startswith('{'):
+                o = json.loads(line)
+                if isinstance(o, dict) and o.get('ok') is False and (o.get('message') or o.get('error')):
+                    return ' (%s: %s)' % (o.get('error') or 'error', ' '.join(str(o.get('message') or '').split())[:300])
+                break
+    except (ValueError, TypeError):
+        pass
+    return ''
 
 
 def motion_read_as_caller(head, rest, pos, opts, json_out, interactive):
@@ -1934,6 +1955,41 @@ def _yaml_flow_as_caller(raw, argv, json_out, interactive, resources):
     return rc
 
 
+def project_note():
+    """agent-loop lane: what the folder you are in keeps for an agent (its recipes), read as you: the service user cannot
+    read a mode-750 home. None when there is nothing to tell. A note never stops a command."""
+    try:
+        import frostline_project as P
+        return P.summary()
+    except Exception:   # noqa: BLE001 - a missing module, an unreadable folder: say nothing
+        return None
+
+
+def run_with_project(passthrough, sm, json_out, interactive):
+    """run the command through the service user, then add the recipes line (text) or the `recipes` fields (JSON) to its answer.
+    The command's own output, errors and exit status are unchanged."""
+    import frostline_project as P
+    p = subprocess.run(sudo_argv(passthrough, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
+    text = p.stdout.decode(errors='replace')
+    if json_out:
+        lines = text.rstrip('\n').split('\n')
+        try:
+            o = json.loads(lines[-1])
+        except (ValueError, IndexError):
+            o = None
+        if isinstance(o, dict) and 'recipes' not in o:
+            lines[-1] = json.dumps(dict(o, **P.public(sm)))
+            text = '\n'.join(lines) + '\n'
+    else:
+        sys.stdout.write(text)
+        text = ''
+        if line := P.line(sm):
+            text = line + '\n'
+    sys.stdout.write(text)
+    sys.stdout.flush()
+    return p.returncode
+
+
 def main():
     global DEVICE_ARG
     import frostline_human as H
@@ -2043,6 +2099,8 @@ def main():
     if argv and argv[0] == 'skill':   # the agent cheat sheet: read from the kit and installed as you, not the service user
         import frostline_skill
         sys.exit(frostline_skill.run(argv[1:], json_out=json_out))
+    if argv and argv[0] == 'status' and (sm := project_note()):   # agent-loop lane: the recipes this project keeps
+        sys.exit(run_with_project(passthrough, sm, json_out, interactive))
     if argv and argv[0] == 'gc' and '--yes' in argv[1:] and '--dry-run' not in argv[1:]:
         removed = gc_caller_app_stages()
         if removed:
@@ -2193,9 +2251,13 @@ def main():
             o['screenshot'] = path
             o['mcp'] = H.mcp_line(None)
             print('\n'.join(H.render(ui, 'up', o)))
+            if (sm := project_note()) and (line := __import__('frostline_project').line(sm)):   # agent-loop lane
+                print(line)
         else:
             sys.stderr.write('\n'.join(H.failure(ui, 'up', o.get('error'), o.get('message'), o)) + '\n')
         sys.exit(p.returncode)
+    if cmd == 'up' and json_out and (sm := project_note()):   # agent-loop lane: `up --json` names the recipes too
+        sys.exit(run_with_project(passthrough, sm, json_out, interactive))
     handover(passthrough, interactive, env_for(json_out))
 
 

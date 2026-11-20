@@ -23,6 +23,14 @@ canon4.5 harness H07:
     {"version":2,"method":"reload"} as one WebSocket text frame on every held /message socket (expo-dev-launcher's
     /message?role=ios carries the reload; ?rn=1 = the RN socket only) and answers JSON with the count. The frostline agent CLI uses it for restart-app (JS reload with the native stack kept warm).
 
+canon4.37.8.3 (lab 5 r28, canon MEASURED): the upstream is asked with Connection: close, and a rewritten answer goes
+out de-chunked with a Content-Length. Before, every request through this front waited for Metro's keep-alive to run out
+(MEASURED 6.03 s /status, 6.09 s HEAD /, 6.06 s GET / including the front's hop) and the Expo dev launcher gives up on
+a server that slow; separately, Metro sends these answers chunked, and a rewritten body kept its chunked framing while
+its chunk sizes no longer matched the rewritten data (and a Content-Length was added beside Transfer-Encoding), so the
+Expo manifest reached the dev launcher cut short and it stayed on the launcher. The relay frames the answer by the
+upstream's close already, so these two are the whole fix.
+
 
 Lab-3 diagnostic front for the React Native packager host (RCT_jsLocation). The lab's Metro route
 (metro-cache-proxy on 127.0.0.1:18081) is plain HTTP with Connection: close and cannot carry a WebSocket
@@ -223,6 +231,42 @@ def gzip_body(body):
     return data, digest
 
 
+def dechunk(body):
+    """the payload of a COMPLETE chunked body, or None when the framing is not: every chunk's data is followed by its
+    CRLF, the terminating zero chunk is followed by the trailer section's blank line (trailers are consumed and not
+    replayed), and nothing is left over."""
+    out, off = [], 0
+    while True:
+        end = body.find(b'\r\n', off)
+        if end < 0:
+            return None
+        field = body[off:end].split(b';')[0].strip()
+        try:
+            size = int(field, 16)
+        except ValueError:
+            return None
+        off = end + 2
+        if size == 0:
+            while True:                       # the trailer section: header lines, then the blank line that ends it
+                end = body.find(b'\r\n', off)
+                if end < 0:
+                    return None
+                if end == off:
+                    return b''.join(out) if body[end + 2:] == b'' else None
+                off = end + 2
+        if size < 0 or off + size + 2 > len(body) or body[off + size:off + size + 2] != b'\r\n':
+            return None
+        out.append(body[off:off + size])
+        off += size + 2
+
+
+def request_head(head):
+    """the request as sent upstream: the same lines, with Connection: close (Metro then ends the answer by closing, so
+    nothing waits for its keep-alive)"""
+    lines = [l for l in head.split(b'\r\n') if not l.lower().startswith((b'connection:', b'keep-alive:', b'proxy-connection:'))]
+    return b'\r\n'.join(lines + [b'Connection: close']) + b'\r\n\r\n'
+
+
 def handle(conn):
     first = b'?'
     try:
@@ -259,8 +303,9 @@ def handle(conn):
             return
         log('http-start %s' % first.decode('latin-1')[:200])
         up = socket.create_connection((UPSTREAM_HOST, UPSTREAM), timeout=600)
-        up.sendall(head + b'\r\n\r\n' + rest)
-        counter = [len(head) + 4 + len(rest), 0]
+        rhead = request_head(head)
+        up.sendall(rhead + rest)
+        counter = [len(rhead) + len(rest), 0]
         t = threading.Thread(target=relay, args=(conn, up, counter, 0), daemon=True)
         t.start()
         chunks = []
@@ -296,11 +341,16 @@ def handle(conn):
                         note = ' gzip-skipped sha=%s' % digest[:16]
             elif any(k in ctype for k in (b'text/', b'json', b'multipart')):
                 old_host, new_host = b'%s:%d' % (UPSTREAM_HOST.encode(), UPSTREAM), b'127.0.0.1:%d' % LISTEN
-                rewritten = body.count(old_host)
+                chunked = any(l.lower().startswith(b'transfer-encoding:') and b'chunked' in l.lower() for l in hl[1:])
+                payload = dechunk(body) if chunked else body
+                rewritten = payload.count(old_host) if payload is not None else 0
                 if rewritten:
-                    body = body.replace(old_host, new_host)
-                    hl = [l for l in hl if not l.lower().startswith(b'content-length:')] + [b'Content-Length: %d' % len(body)]
+                    body = payload.replace(old_host, new_host)
+                    hl = [l for l in hl if not l.lower().startswith((b'content-length:', b'transfer-encoding:'))] + \
+                         [b'Content-Length: %d' % len(body)]
                     resp = b'\r\n'.join(hl) + b'\r\n\r\n' + body
+                elif chunked and payload is None:
+                    note += ' rewrite-skipped=incomplete-chunked'
         log('http-upstream %s bytes=%d' % (first.decode('latin-1')[:120], len(resp)))
         conn.sendall(resp)
         counter[1] = len(resp)

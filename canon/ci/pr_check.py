@@ -58,12 +58,14 @@ SUITES = [
     'canon/stack/runner',
     'canon/ci',
     'canon/valtools/common',
+    'canon/valtools/agent_eval',
     'canon/valtools/lab4-parity/board-v2',
 ]
 
 LINT_ROOTS = [
     'canon/stack',
     'canon/valtools/common',
+    'canon/valtools/agent_eval',
     'canon/valtools/lab4-parity/board-v2',
     'canon/ci',
     'runtime/demoapp-launch',

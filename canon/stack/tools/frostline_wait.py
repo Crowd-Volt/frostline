@@ -9,6 +9,8 @@ file), and a `pgrep -f` loop that matched its own text cost two hours. One verb,
   frostline wait --for device-gone         nothing of this device is left: no session, no supervisor, no app process
   frostline wait --for cache-ready         the active kit and runtime have an admitted shared cache
   frostline wait --for background-idle     no background job (cache build, order pass) holds the box
+  frostline wait --for quiet [--hold S]    the whole box is quiet: no background job (cache build, order pass, app registration), none
+                                           queued and no device up, continuously for S seconds (default 0); any activity restarts the hold
   frostline wait --for run-done NAME       run NAME ended (state and end cause are printed)
   frostline wait --for file PATH           PATH exists and is not empty (checked as you, not as the service user)
 
@@ -16,9 +18,9 @@ file), and a `pgrep -f` loop that matched its own text cost two hours. One verb,
 import os
 import time
 
-CONDITIONS = ('first-ui', 'ready', 'device-gone', 'cache-ready', 'background-idle', 'run-done', 'file')
+CONDITIONS = ('first-ui', 'ready', 'device-gone', 'cache-ready', 'background-idle', 'quiet', 'run-done', 'file')
 ALIASES = {'home': 'ready', 'up': 'ready', 'down': 'device-gone', 'gone': 'device-gone', 'cache': 'cache-ready',
-           'quiet': 'background-idle', 'idle': 'background-idle', 'job': 'run-done', 'run': 'run-done', 'first-frame': 'first-ui'}
+           'idle': 'background-idle', 'job': 'run-done', 'run': 'run-done', 'first-frame': 'first-ui'}
 NEEDS_ARG = {'run-done': 'NAME', 'file': 'PATH'}
 DEFAULT_TIMEOUT_S = 300.0
 PERIOD_S = 0.25
@@ -85,6 +87,7 @@ NEXT = {
     'device-gone': 'frostline down   (if nobody stopped it); frostline devices shows what is still up',
     'cache-ready': 'frostline status   (shared_cache and background); the build can take 30 minutes after an install or update',
     'background-idle': 'frostline status   (which background job runs and its eta)',
+    'quiet': 'frostline status   (which background job runs and its eta); frostline ps   (which devices are up)',
     'run-done': 'frostline run show %(arg)s   (its state now); frostline down ends a live session',
     'file': 'ls -la %(arg)s   (who writes it?)',
 }
@@ -112,6 +115,21 @@ def wait(cond, arg, probe, timeout=DEFAULT_TIMEOUT_S, period=PERIOD_S, clock=tim
                         message='%s did not happen within %s s (wall time); last seen: %s' % (what, ('%g' % timeout), _brief(seen)),
                         next=NEXT[cond] % {'arg': arg or ''}, **({'arg': arg} if arg else {}))
         sleep(min(period * (1 if polls < 40 else 4), timeout - waited))
+
+
+class Hold:
+    """a condition that must stay true for HOLD seconds in a row: any false poll restarts it. update(clear, now) -> (done, held_s)"""
+    def __init__(self, hold_s):
+        self.hold_s, self.since = float(hold_s), None
+
+    def update(self, clear, now):
+        if not clear:
+            self.since = None
+            return False, 0.0
+        if self.since is None:
+            self.since = now
+        held = now - self.since
+        return held >= self.hold_s, round(held, 1)
 
 
 def _brief(seen):

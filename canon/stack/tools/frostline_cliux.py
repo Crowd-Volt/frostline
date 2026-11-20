@@ -297,7 +297,8 @@ def first_hour(version=None, limit=None, *, mcp_install='frostline mcp install -
     """the first-hour path as one object (frostline help first-hour --json; MCP first_hour). limit = session_limit()"""
     out = {'ok': True, 'cmd': 'help', 'topic': 'first-hour', 'version': version, 'laptop': dict(FIRST_HOUR_LAPTOP, mcp_install=mcp_install),
            'steps': [dict(step=i + 1, **st) for i, st in enumerate(FIRST_HOUR)], 'rules': list(FIRST_HOUR_RULES),
-           'more': 'frostline help --json   (every verb, option and example; over MCP: the help tool)'}
+           'more': 'frostline help --json   (every verb, option and example; over MCP: the help tool)',
+           'then': 'help loop: the loop and the one-call form of the sequences you will repeat (over MCP: the help tool with verb "loop")'}
     if limit:   # tooling r8: say the limit where an agent reads first, not at the failed launch
         out['limits'] = {'session_minutes': {'max': limit['max'], 'also': limit['also'], 'why': limit['why']}}
         out['rules'].append(session_limit_line(limit))
@@ -312,8 +313,86 @@ def first_hour_lines(limit=None, *, mcp_install='frostline mcp install --client 
     out += ['', 'Three rules:'] + ['  - ' + r for r in FIRST_HOUR_RULES]
     if limit:
         out += ['', session_limit_line(limit)]
-    out += ['', 'As JSON, with the MCP tool and arguments of each step: frostline help first-hour --json']
+    out += ['', 'As JSON, with the MCP tool and arguments of each step: frostline help first-hour --json',
+            'Then the loop, and the one-call form of what you will repeat: frostline help loop']
     return out
+
+
+# The loop an agent repeats on an app, and the one-call form of the three sequences agents wrote by hand most (a measured
+# audit of real sessions: 8 to 12 times a day each, none of them through `do`, `flow` or `expect`). Kept once, like the first
+# hour: `frostline help loop` prints it, `help loop --json` and the MCP help tool (verb "loop") return it, and the agent page
+# shows the same commands (tests/test_loop.py holds the four together).
+LOOP = [
+    {'goal': 'put the build on the device and start it', 'cli': 'frostline up MyApp --minutes 60',
+     'note': 'edit loop: frostline up MyApp --dev, then frostline relaunch --app ./MyApp.app for each new build'},
+    {'goal': 'reach the screen you work on in one call, with the recipes this project keeps',
+     'cli': 'frostline flow .frostline/recipes/NAME.yaml',
+     'note': 'up and status list them: "recipes here: ...". It stops at the first step that no longer matches and says which step, '
+             'what it expected and what is on screen'},
+    {'goal': 'act and check in the same call, no wait and no second look',
+     'cli': 'frostline tap-label "Open" --expect-visible "Details"',
+     'note': 'an input waits until the screen has changed and is still again; exit 16 says what is on screen instead'},
+    {'goal': 'see what changed since your last look', 'cli': 'frostline look',
+     'note': 'changed_vs_last and changed_share say whether anything moved; ui-tree --diff lists labels added, removed and moved'},
+    {'goal': 'keep what you will do again as a recipe: a file in the app repository',
+     'cli': 'frostline flow .frostline/recipes/NAME.yaml --dry-run',
+     'note': 'first line "# what it does"; the next agent finds it in up and status. Steps in the next section'},
+]
+LOOP_FORMS = [
+    {'name': 'say: tap a field, type, send, check it arrived',
+     'cli': 'frostline do - <<\'EOF\'\n{"steps":[{"tapOn":"Message"},{"inputText":"hello"},{"pressKey":"Enter"},{"assertVisible":"hello"}]}\nEOF',
+     'tool': 'do', 'arguments': {'steps': [{'tapOn': 'Message'}, {'inputText': 'hello'}, {'pressKey': 'Enter'}, {'assertVisible': 'hello'}]},
+     'instead_of': 'tap-label, type, key, then look to see it'},
+    {'name': 'act, settle and look once',
+     'cli': 'frostline tap-label "Open" --expect-change && frostline look',
+     'tool': 'tap_label', 'arguments': {'label': 'Open', 'then': 'look'},
+     'instead_of': 'wait-stable, look, look; the first look already says changed_vs_last'},
+    {'name': 'reach a screen after launch: the dev launcher, a menu, sign-in',
+     'cli': 'frostline up MyApp && frostline flow .frostline/recipes/open-dev.yaml',
+     'tool': 'flow', 'instead_of': 'up, tap-label, wait-for, tap, wait-for and a shell script'},
+]
+LOOP_RECIPE = [
+    '# open the dev bundle and hide the dev overlay',
+    'appId: com.example.MyApp',
+    '---',
+    '- tapOn: "Enter URL manually"',
+    '- tapOn: "http://"',
+    '- inputText: "${DEV_URL}"',
+    '- tapOn: "Connect"',
+    '- extendedWaitUntil: {visible: "Home", timeout: 30000}',
+    '- assertVisible: "Home"',
+]
+LOOP_RULES = [
+    'A recipe lives in the app repository, `.frostline/recipes/NAME.yaml`, so the next agent has it: it is reviewed like code. '
+    'Scratch recipes of your own go in `~/.frostline/recipes/`.',
+    'Every recipe ends with an assert of the screen it reaches. A recipe that passes on the wrong screen is worse than none.',
+    'Never put a password, token or key in a recipe or on a command line: use ${NAME} with --env-file (mode 600).',
+]
+
+
+def loop(version=None):
+    """the loop as one object (frostline help loop --json; MCP help with verb "loop")"""
+    return {'ok': True, 'cmd': 'help', 'topic': 'loop', 'version': version, 'steps': [dict(step=i + 1, **st) for i, st in enumerate(LOOP)],
+            'one_call_forms': [dict(f) for f in LOOP_FORMS], 'recipe_example': list(LOOP_RECIPE), 'recipe_notes': list(LOOP_RECIPE_NOTES), 'rules': list(LOOP_RULES),
+            'more': 'frostline help first-hour   (the first hour)   frostline help --json   (every verb, option and example)'}
+
+
+LOOP_RECIPE_NOTES = ['appId is the bundle id of the app that is up; the first comment line is what up and status show next to the name',
+                     '${DEV_URL} is a value: frostline flow FILE -e DEV_URL=... (secrets: --env-file FILE, mode 600)',
+                     'wait on a condition (extendedWaitUntil), never a sleep; end on an assertVisible of the screen you reach']
+
+
+def loop_lines():
+    out = ['The loop: change code, get it on the device, reach the screen, act, check, repeat.',
+           'Do the repeated parts in one call, with no model turn between them.', '']
+    out += ['  %d  %s   %s' % (i + 1, st['cli'], st['goal']) for i, st in enumerate(LOOP)]
+    out += ['', 'Three sequences agents keep writing by hand, and their one-call form:']
+    for f in LOOP_FORMS:
+        out += ['', '  %s' % f['name'], '    (instead of %s)' % f['instead_of']] + ['    ' + l for l in f['cli'].splitlines()]
+    out += ['', 'A recipe file (.frostline/recipes/open-dev.yaml):'] + ['    ' + l for l in LOOP_RECIPE]
+    out += ['  (%s)' % n for n in LOOP_RECIPE_NOTES]
+    out += [''] + ['  - ' + r for r in LOOP_RULES]
+    return out + ['', 'First hour: frostline help first-hour    Every verb: frostline help --json']
 
 
 SINCE = {

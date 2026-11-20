@@ -24,7 +24,7 @@ frostline down --all --wait               # end: every device of yours, and proo
 
 - Piped output is one JSON object. Check `ok`; when an error has `next`, run it.
 - Never `sleep` and never loop around `ui-tree`, `status` or `pgrep`: `wait-for`, `find --wait`, `tap-label --wait`,
-  `wait-stable`, and `frostline wait --for ready|device-gone|cache-ready|background-idle|run-done NAME|file PATH`.
+  `wait-stable`, and `frostline wait --for ready|device-gone|cache-ready|background-idle|quiet [--hold S]|run-done NAME|file PATH`.
 - Do not read files under the state folder: `frostline run show`, `frostline logs --run last`, `frostline ps`, `frostline stats`.
 - Check a step with `--expect-*` on the action or `frostline expect` after it, not by reading a screenshot.
 - Add `--strict` when a tap must have an effect (exit 18 `no-effect` otherwise). On a screen that never stops moving

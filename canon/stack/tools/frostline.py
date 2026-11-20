@@ -255,6 +255,7 @@ NEXT_BY_KIND = {
     'timeout': 'frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)',
     'not-navigated': 'frostline ui-tree --compact   (where you are), then tap the screen\'s own close/back control (tap-label NAME)',
     'not-found': 'frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10',
+    'session-ended': 'frostline up NAME --minutes N   (a take records one session: start it with more --minutes; frostline status shows the time left)',
     'gone': 'frostline doctor --last   (why the app exited), then frostline up NAME',
     'usage': 'frostline %s --help',
     'error': 'frostline doctor --last',
@@ -3657,6 +3658,47 @@ def _timezone_variant(a):
     a.variant = '+'.join(x for x in (a.variant, 'tz.' + name.replace('/', '.')) if x)
 
 
+def devmenu_default_args(app):
+    """r27 (root's DJ ask): a Metro launch into an app that carries the expo dev-menu should land with the dev overlay
+    OFF - the menu's first-launch onboarding and the floating button cost a dev 3-4 menu actions per session. Returns
+    the launch arguments to add: -EXDevMenuShowsAtLaunch NO, -EXDevMenuIsOnboardingFinished YES,
+    -EXDevMenuShowFloatingActionButton NO. The app is recognised from its BUNDLE'S CONTENTS (the dev-menu's own files),
+    never from a bundle id or a name; a key the app's Info.plist sets itself keeps its own value (its argument is not
+    added). A caller can still override any of them with an explicit --app-arg (appended after these)."""
+    if not app or not os.path.isdir(app):
+        return []
+    import glob as _glob
+    named = ('EXDevMenu.bundle', 'EXDevMenu.framework', 'ExpoDevMenu.framework',
+             'Frameworks/EXDevMenu.framework', 'Frameworks/ExpoDevMenu.framework')
+    found = any(os.path.exists(os.path.join(app, n)) for n in named) or bool(
+        _glob.glob(os.path.join(app, '*DevMenu*')) + _glob.glob(os.path.join(app, 'Frameworks', '*DevMenu*')))
+    if not found:
+        return []
+    keys = (('EXDevMenuShowsAtLaunch', 'NO'), ('EXDevMenuIsOnboardingFinished', 'YES'),
+            ('EXDevMenuShowFloatingActionButton', 'NO'))
+    set_by_app = set()
+    try:
+        import plistlib
+        with open(os.path.join(app, 'Info.plist'), 'rb') as f:
+            pl = plistlib.load(f)
+        set_by_app = {k for k, _ in keys if k in pl}
+    except Exception:   # noqa: BLE001  (no Info.plist or unreadable: no key counts as set)
+        pass
+    out = []
+    for k, v in keys:
+        if k not in set_by_app:
+            out += ['-' + k, v]
+    return out
+
+
+def devmenu_launch_args(a):
+    """the dev-menu defaults, only for a Metro launch (--metro or --metro-url): a launch without Metro leaves every
+    default alone."""
+    if not (getattr(a, 'metro', False) or getattr(a, 'metro_url', None)):
+        return []
+    return devmenu_default_args(getattr(a, 'app', None))
+
+
 def cmd_up(a):
     # Own refused-run cleanup here so it cannot replace the original startup error.
     try:
@@ -3846,8 +3888,9 @@ def _cmd_up(a):
     # canon4.10 H12 (lab 2 H14): scene appearance, the Mac status-bar override and extra app arguments become variant tokens
     plain_args = [] if launch_secrets_file and any(isinstance(x, _SecretRef) for x in (getattr(a, 'app_arg', None) or [])) \
         else (getattr(a, 'app_arg', None) or [])   # with a --secret-arg every argument goes through the secrets file, in order
+    auto_args = devmenu_launch_args(a)   # r27 (DJ ask): a Metro launch into a dev-menu app hides the overlay by default
     extra = (['uis' + a.appearance] if getattr(a, 'appearance', None) else []) + (['sb941'] if getattr(a, 'status_bar_941', False) else []) + \
-            ['arg.' + x.encode().hex() for x in plain_args]
+            ['arg.' + x.encode().hex() for x in auto_args + plain_args]
     if extra:
         a.variant = '+'.join(([a.variant] if a.variant else []) + extra)
     if getattr(a, 'scale', None):   # lab 3 v126: frostline up --scale N
@@ -5895,11 +5938,15 @@ def cmd_wait(a):
         raise Fail('usage', '--timeout must be a finite number of seconds, 0 or greater')
     t_wait = time.time()
     progress = FW.Progress()
+    hold = getattr(a, 'hold', None)
+    if hold is not None and (cond != 'quiet' or not math.isfinite(hold) or hold < 0):
+        raise Fail('usage', '--hold S (seconds, 0 or more) goes with --for quiet', next='frostline wait --for quiet --hold 180')
+    quiet_hold = FW.Hold(hold or 0.0)
 
     def probe(cond, arg):
         if cond == 'file':
             return FW.check_file(arg)
-        if cond in ('cache-ready', 'background-idle'):
+        if cond in ('cache-ready', 'background-idle', 'quiet'):
             bg, sc = _background_state(), _shared_cache_state()
             seen = {'background': bg.get('job') or 'idle', 'eta_s': bg.get('eta_s'), 'shared_cache': sc.get('background'),
                     'last_launch': sc.get('last_launch')}
@@ -5926,6 +5973,18 @@ def cmd_wait(a):
                                    'A stuck pass ends with its process: kill %s as the service user' % bg.get('holder_pid'))
             if cond == 'background-idle':
                 return not bg.get('running') and not bg.get('queued'), seen
+            if cond == 'quiet':
+                # the whole box: every background job of the kit (build, order pass, app registration, queued ones) and every
+                # device (an order pass measures a box nobody else uses). A member sees counts, never another member's device.
+                up = len(_ps_sessions(include_internal=False))
+                busy = [x for x in (('background job: %s' % bg['job']) if bg.get('running') else None,
+                                    ('a background job is queued: %s' % bg['job']) if bg.get('queued') else None,
+                                    ('%d device(s) up' % up) if up else None) if x]
+                done, held = quiet_hold.update(not busy, time.monotonic())
+                seen.update(devices_up=up, quiet=not busy, held_s=held, hold_s=quiet_hold.hold_s)
+                if busy:
+                    seen['busy'] = '; '.join(busy)
+                return done, seen
             return False, seen
         if cond == 'run-done':
             FRU, d, how, s = _run_arg(arg)
@@ -6809,6 +6868,177 @@ def _record_publish_receipt(out):
         os.close(fd)
 
 
+SESSION_END_WORDS = {'app bound reached': 'its --minutes limit ran out', 'bound': 'its --minutes limit ran out',
+                     'down': 'it was taken down (frostline down)', 'app exited': 'the app exited and took the session with it'}
+
+
+def record_frame_mb(s, a, frames_dir):
+    """(raw megabytes of one frame of this take, the scale it is at): the recording scale x the 402x874-point screen, 4 bytes a pixel"""
+    h = None
+    try:
+        import frostline_record as REC
+        h = REC.read_header(Path(frames_dir) / 'display.present')
+    except (OSError, ValueError):
+        pass
+    fb_scale = max(1, int((h or {}).get('scale') or 1))
+    pts_w = max(1, int(((h or {}).get('width') or 402)) // fb_scale)
+    pts_h = max(1, int(((h or {}).get('height') or 874)) // fb_scale)
+    if getattr(a, 'native', False):
+        if a.scale in ('1', '2', '3'):
+            sc = int(a.scale)
+        else:
+            m = re.search(r'screenscale\.(\d)', (s or {}).get('variant') or '')
+            sc = int(m.group(1)) if m else 3
+    else:
+        sc = fb_scale
+    return pts_w * sc * pts_h * sc * 4 / 1e6, sc
+
+
+def record_stream(a):
+    """(config for the native recorder's encode-as-they-arrive stream, a note for the result): None for a take that keeps raw frames
+    (--raw), is not --native, or has no ffmpeg to encode with. fast needs no PNGs; --strip, --slowmo, --trim-idle and --video-format
+    work from the frames, so they make the take full (the note says so)."""
+    import frostline_record as REC
+    if not getattr(a, 'native', False) or a.raw:
+        return None, None
+    quality = getattr(a, 'quality', None) or 'fast'
+    note = None
+    if quality == 'fast' and (a.strip or a.slowmo or getattr(a, 'trim_idle', None) is not None or getattr(a, 'video_format', None)):
+        quality, note = 'full', '--strip, --slowmo, --trim-idle and --video-format read every frame: this take is --quality full (lossless PNG per frame)'
+    if not REC.ffmpeg():
+        return None, 'ffmpeg is not installed: the frames stay raw until the take ends and are converted then (install ffmpeg for encode-as-they-arrive)'
+    return {'mode': quality, 'release': bool(getattr(a, 'release_raw', False))}, note
+
+
+def record_interval_ms(a):
+    """the --fps / --every cap as app milliseconds between kept frames, or None"""
+    fps, every = getattr(a, 'fps', None), getattr(a, 'every', None)
+    if fps is not None and every is not None:
+        raise Fail('usage', '--fps and --every both cap the frame rate: give one')
+    if fps is not None:
+        if not math.isfinite(fps) or not (0 < fps <= 240):
+            raise Fail('usage', '--fps is a number above 0 and at most 240 (frames per app second)')
+        return 1000.0 / fps
+    if every is not None:
+        if not math.isfinite(every) or not every >= 1:
+            raise Fail('usage', '--every is at least 1 (milliseconds of app time between kept frames)')
+        return float(every)
+    return None
+
+
+STREAM_OUT_MB_3X = {'fast': 0.0225, 'full': 0.201}   # MEASURED per native 3x frame: x264 ultrafast crf 23, PNG level 1 (inbox/root/TABLE-frame-formats.md)
+
+
+def record_fit(a, s, n, frames_dir, interval_ms, now=None, stream=None):
+    """Refuse up front, with the arithmetic, a take that cannot fit; return what it costs. The three limits: the 600 s host cap
+    (seconds x time scale), the session's remaining host time, and (with a frame-rate cap, which fixes the frame count) frames x
+    bytes against --max-mb. An uncapped screen that moves all the time presents 60 frames a second: that is a warning, not a
+    refusal, because most screens are still most of the time."""
+    import frostline_record as REC
+    secs = a.seconds
+    host = secs * n
+    frame_mb, sc = record_frame_mb(s, a, frames_dir)
+    fit = {'frame_mb': round(frame_mb, 1), 'frame_scale': sc, 'host_s': round(host, 1), 'host_cap_s': REC.MAX_SECONDS,
+           'max_mb': a.max_mb, 'max_frames_in_max_mb': int(a.max_mb // frame_mb) if frame_mb else None}
+    if host > REC.MAX_SECONDS:
+        fits = REC.MAX_SECONDS / float(n)
+        lower = max(1, int(REC.MAX_SECONDS // secs)) if secs else 1
+        raise Fail('usage', 'this take cannot fit: --seconds %g x time scale %d = %g host seconds, over the %d s a take may last on the host. '
+                   'Fits: --seconds %g at this scale%s' % (secs, n, host, REC.MAX_SECONDS, math.floor(fits * 10) / 10,
+                                                          '; or a time scale of at most %d for %g s' % (lower, secs) if n > lower else ''),
+                   host_s=round(host, 1), host_cap_s=REC.MAX_SECONDS, fits_seconds=math.floor(fits * 10) / 10)
+    bound = (s or {}).get('bound_end')
+    if bound:
+        left = bound - (now or time.time())
+        if left < host + 5:
+            raise Fail('usage', 'this take cannot fit in the session: --seconds %g x time scale %d = %g host seconds, and the session has %g host '
+                       'seconds left (%g app s). Fits: --seconds %g now, or frostline down and up with more --minutes (host minutes)'
+                       % (secs, n, host, max(0, round(left)), max(0, round(left / n, 1)), max(0, math.floor((left - 5) / n * 10) / 10)),
+                       remaining_s=round(left, 1), host_s=round(host, 1))
+        fit['session_remaining_s'] = round(left, 1)
+    expect_rate = 1000.0 / interval_ms if interval_ms else 60.0
+    frames = secs * expect_rate
+    if stream and stream.get('release'):   # encoded as they arrive and the raw bytes freed: what stays is the video (or PNGs)
+        frame_mb = STREAM_OUT_MB_3X[stream['mode']] * (sc / 3.0) ** 2
+        fit['stream'] = stream['mode']
+    fit.update(frame_mb=round(frame_mb, 3), expected_frames_max=int(math.ceil(frames)), expected_mb_max=round(frames * frame_mb))
+    if interval_ms and frames * frame_mb > a.max_mb:
+        fits_s = a.max_mb / (frame_mb * expect_rate)
+        kind = 'raw' if not (stream and stream.get('release')) else ('encoded video' if stream['mode'] == 'fast' else 'PNG')
+        raise Fail('usage', 'this take cannot fit --max-mb: %g app s at %g frames/s = %d frames x %.3g MB (a %dx frame, %s) = %d MB, over --max-mb %d. '
+                   'Fits: --max-mb %d, or --seconds %g, or --fps %g'
+                   % (secs, expect_rate, math.ceil(frames), frame_mb, sc, kind, round(frames * frame_mb), a.max_mb, math.ceil(frames * frame_mb),
+                      math.floor(fits_s * 10) / 10, math.floor(a.max_mb / (frame_mb * secs) * 10) / 10),
+                   expected_mb=round(frames * frame_mb), max_mb=a.max_mb)
+    if not interval_ms and not (stream and stream.get('release')) and frames * frame_mb > a.max_mb:
+        fit['warning'] = ('a screen that moves all the time presents 60 frames a second: %.1f MB x 60 = %d MB per app second, so --max-mb %d is '
+                          'full after %.1f app s and the take ends there with the frames kept. Cap it with --fps 15 (%d MB for %g s), or '
+                          'raise --max-mb' % (frame_mb, round(frame_mb * 60), a.max_mb, a.max_mb / (frame_mb * 60), round(secs * 15 * frame_mb), secs))
+    return fit
+
+
+def _recorder_alive(out):
+    """True/False for the take's recorder process from DIR/recorder.pid; None when that is not known"""
+    try:
+        pid = int((Path(out) / 'recorder.pid').read_text())
+    except (OSError, ValueError):
+        return None
+    try:
+        state = Path('/proc/%d/stat' % pid).read_text().rsplit(')', 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state != 'Z'
+
+
+def session_end_info(session_id, home=None):
+    """None while the session SESSION_ID is up; else {state, reason, ended_unix}: it ended (the --minutes limit, down, a crash, the
+    supervisor gone) or the file that held it now holds another session or is gone (the device was started again, or removed).
+    HOME is the session file that held it (found by id when not given). A session no file ever held cannot be watched: None.
+    A take records one session; once that is over nothing more can be captured, and a recorder that kept saying "recording"
+    cost the founder's agent a whole take."""
+    if not session_id:
+        return None
+    path = home
+    if path is None:
+        for candidate in session_files():
+            try:
+                cur = json.loads(candidate.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(cur, dict) and cur.get('id') == session_id:
+                path = candidate
+                break
+        else:
+            return None
+    try:
+        cur = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        cur = None
+    if not isinstance(cur, dict) or cur.get('id') != session_id:
+        return {'state': 'gone', 'reason': "the device's session record is gone: it was taken down and started again, or removed",
+                'ended_unix': None}
+    state = cur.get('state')
+    if state in ('ended', 'failed') or not supervisor_alive(cur):
+        reason = cur.get('reason') or ''
+        return {'state': state if state in ('ended', 'failed') else 'orphaned',
+                'reason': SESSION_END_WORDS.get(reason, reason or 'its supervisor stopped'), 'ended_unix': cur.get('ended')}
+    return None
+
+
+def session_watch(session_id):
+    """a callable for a recorder: session_end_info for SESSION_ID against the file that holds it now (None when none does)"""
+    home = next((c for c in session_files() if _session_file_id(c) == session_id), None) if session_id else None
+    return (lambda: session_end_info(session_id, home)) if home is not None else (lambda: None)
+
+
+def _session_file_id(path):
+    try:
+        cur = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+    return cur.get('id') if isinstance(cur, dict) else None
+
+
 def cmd_record(a, *, session=None, redact=lambda value: value):
     """lab 4 L4-0152: every presented frame kept once with its present time (frostline_record.py). --stop DIR ends a
     --background recording and prints its summary."""
@@ -6819,6 +7049,21 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
         except (OSError, ValueError):
             raise Fail('not-found', 'no recording status at %s (live.json): not a recording directory, or the take has not '
                        'started' % a.out, next='frostline record DIR --background ..., then frostline record --status DIR')
+        live = dict(live)
+        if live.get('state') in ('recording', 'waiting-for-motion'):   # the worker says so while it can; this says it when it cannot
+            ident = {}
+            try:
+                ident = json.loads((Path(a.out) / 'session.json').read_text())
+            except (OSError, ValueError):
+                pass
+            gone = session_end_info(ident.get('session')) if isinstance(ident, dict) else None
+            alive = _recorder_alive(a.out)
+            if gone:
+                live.update(state='session-ended', session_ended=gone, note='the device session is over (%s): the take ends with the '
+                            'frames it has; frostline record --stop %s returns them' % (gone['reason'], a.out))
+            elif alive is False:
+                live.update(state='recorder-gone', note='the recorder process is no longer running and wrote no summary: frostline '
+                            'record --stop %s returns what is on disk' % a.out)
         return dict(live, ok=True, out=str(Path(a.out).resolve()))
     if a.stop:
         try:
@@ -6834,6 +7079,8 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
         if summ.get('failure'):   # lab 5 r6: the worker's verdict (a still take) is this command's result too
             return dict(summ, ok=False, error=summ['failure']['kind'], message=summ['failure']['message'],
                         next=NEXT_BY_KIND.get(summ['failure']['kind']), out=str(Path(a.out).resolve()))
+        if summ.get('recovered') and not summ.get('kept'):   # a recorder that died without frames: say so, never a bare failure
+            return dict(summ, ok=False, error='recorder-gone', message=summ['note'], out=str(Path(a.out).resolve()))
         return dict(summ, ok=not summ.get('error') and summ.get('encode_status') != 'failed' and summ.get('kept', 0) > 0,
                     out=str(Path(a.out).resolve()))
     region = None
@@ -6845,9 +7092,8 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
             raise Fail('usage', '--region x,y,w,h (points)')
     # lab 5 r5: --seconds is app time (wall:S = host time); the recorder itself runs at most MAX_SECONDS on the host
     a.seconds = dur(a.seconds, '--seconds', 's')
-    if not (0 < a.seconds * session_time_scale() <= REC.MAX_SECONDS):
-        raise Fail('usage', '--seconds must be more than 0 and at most %d s on the host (%g s of app time at time scale %d)' % (
-            REC.MAX_SECONDS, REC.MAX_SECONDS / float(session_time_scale()), session_time_scale()))
+    if not a.seconds > 0:
+        raise Fail('usage', '--seconds must be more than 0')   # the host cap, the session and --max-mb are checked with their arithmetic below
     if a.scale not in ('native', '1', '2', '3'):
         raise Fail('usage', '--scale native|1|2|3')
     video_format = getattr(a, 'video_format', None)
@@ -6867,6 +7113,13 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
     if not (0 < motion_timeout <= REC.MAX_SECONDS):
         raise Fail('usage', '--motion-timeout must be in (0, %d] app seconds' % REC.MAX_SECONDS)
     s = session if session is not None else live_session()
+    if a.raw and a.video:
+        raise Fail('usage', '--raw writes unencoded frames and --video encodes PNGs: drop --raw (PNG is the default; a 3x raw frame is 12.6 MB)')
+    interval_ms = record_interval_ms(a)
+    stream_cfg, quality_note = record_stream(a)
+    fit = record_fit(a, s, session_time_scale(s), frames(s), interval_ms, stream=stream_cfg) if not os.environ.get('FROSTLINE_RECORD_WORKER') else None
+    if fit and fit.get('warning'):
+        print('frostline record: %s' % fit['warning'], file=sys.stderr, flush=True)
     slowmo_check(a, s)   # lab 4 L4-0197
     out = Path(a.out).resolve()
     _stage_umask(out)
@@ -6938,17 +7191,26 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
             return rgba, w, h, info.get('scale')
         rec = REC.NativeRecorder(frames(s), host, out, a.seconds, scale=nscale, raw=a.raw,
                                  max_mb=a.max_mb, time_scale=_record_time_scale(s), redact=redact, first_frame=first_frame,
-                                 start_on_motion=start_on_motion, motion_timeout=motion_timeout, progress=progress)
+                                 start_on_motion=start_on_motion, motion_timeout=motion_timeout, progress=progress,
+                                 ended=session_watch(s.get('id')), interval_ms=interval_ms, stream=stream_cfg)
     else:
         rec = REC.Recorder(frames(s), out, a.seconds, region=region, raw=a.raw, max_mb=a.max_mb,
                            time_scale=_record_time_scale(s), redact=redact, start_on_motion=start_on_motion,
-                           motion_timeout=motion_timeout, progress=progress)
+                           motion_timeout=motion_timeout, progress=progress, ended=session_watch(s.get('id')), interval_ms=interval_ms)
     old = signal.signal(signal.SIGTERM, lambda *x: setattr(rec, 'stop', True))
     old_int = signal.signal(signal.SIGINT, lambda *x: setattr(rec, 'stop', True))
     try:
         summ = rec.run()
     except ValueError as e:
         raise Fail('usage', str(e))
+    except REC.SessionEndedEmpty as e:
+        msg = 'nothing was captured: the device session ended (%s) before the first frame was kept' % e.info['reason']
+        # a background take has no caller waiting: its verdict is its summary, which `record --stop` returns
+        (out / 'summary.json').write_text(json.dumps(redact({'frames': 0, 'kept': 0, 'ended_by': 'session-ended', 'session_ended': e.info,
+                                                             'failure': {'kind': 'session-ended', 'message': msg}}), indent=1))
+        REC.complete_identity(out)
+        _record_publish_receipt(out)
+        raise Fail('session-ended', msg, session_ended=e.info, next=NEXT_BY_KIND['session-ended'])
     except REC.NativeUnsupported as e:
         raise Fail('unsupported', str(e), next='frostline update   (record --native needs a kit with the native recorder, #678)')
     finally:
@@ -6957,7 +7219,10 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
     # lab 5 r6 (plan part C, audit row 6): a take in which nothing moved is a failure, said in one sentence, with the take kept.
     # Before, `record` returned ok with one frame (or, --native, "unsupported") and the caller found out at the encode.
     failure = None
-    if summ.get('frames', summ.get('kept', 0)) < min_frames or (summ.get('still') and min_frames > 1):
+    if summ.get('ended_by') == 'session-ended':   # cut short, not still: the take returns what it kept and says why it is short
+        summ['note'] = ('the device session ended after %.1f app s (%s): the take holds the %d frames captured until then' % (
+            summ.get('seconds') or 0.0, (summ.get('session_ended') or {}).get('reason'), summ.get('frames', 0)))
+    elif summ.get('frames', summ.get('kept', 0)) < min_frames or (summ.get('still') and min_frames > 1):
         waited = bool(start_on_motion and not (summ.get('start') or {}).get('motion_seen'))
         n = session_time_scale(s)
         if summ.get('still'):
@@ -6967,7 +7232,9 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
         failure = {'kind': 'still', 'message': msg}
         summ['failure'] = failure
         (out / 'summary.json').write_text(json.dumps(redact(summ), indent=1))
-    if a.video and not a.raw and not failure:
+    if quality_note:
+        summ['quality_note'] = quality_note
+    if a.video and not a.raw and not failure and not summ.get('video_live'):
         ad = None
         if not a.no_audio:   # lab 4 L4-0155: the device audio capture (lab 2 C109), when the session has one
             import frostline_audio as FA
@@ -7236,7 +7503,7 @@ def cmd_capture(a):
         # lab 5 r8: the recorder runs at most REC.MAX_SECONDS on the host, so at scale n the take is at most that / n app seconds.
         # The default 120 app s was refused at scale 16 ("--seconds must be ... at most 600 s on the host") after a 5 minute setup.
         rc, r = _capture_child(['record', take, '--native', '--scale', a.scale, '--background', '--seconds', capture_take_seconds(a.seconds, n),
-                                '--start-on-motion', '--motion-timeout', 600, '--max-mb', a.max_mb], 60 + 10 * n, log)
+                                '--start-on-motion', '--motion-timeout', 600, '--max-mb', a.max_mb, '--quality', 'full'], 60 + 10 * n, log)   # capture encodes the PNGs itself
         if rc:
             fail('error', 'the native recorder did not start: %s' % (r.get('message') or r.get('error')))
         rc_f, fo = run_flow(flow, n, out / ('flow-ts%d' % n))
@@ -8597,7 +8864,7 @@ def _moving_report(s, w, watch=None):
     """what kept a screen from settling: the moving rectangle, its share of the watched screen, the period when the same
     frames come back, and the visible labels inside it (so the caller can tell a spinner from a map from a video)"""
     mv = w.get('moving') or {'tiles': [], 'pct': 0.0}
-    out = {'moving_pct': mv['pct']}
+    out = {'moving_pct': mv['pct'], 'still_region': []}   # always present: an animating screen with no moving tile named raised KeyError('still_region') (eval run 1, S4)
     if mv['tiles']:
         out['animating'] = rect = w.get('animating') or _tiles_rect(mv['tiles'])
         out['still_region'] = still_rectangles(rect, watch) if w.get('settled') or w.get('regional') else []
@@ -9789,6 +10056,9 @@ LABEL_FOLD = str.maketrans({'\u2018': "'", '\u2019': "'", '\u201a': "'", '\u201b
                             '\u00a0': ' ', '\u2007': ' ', '\u2009': ' ', '\u202f': ' '})
 
 
+SECURE_LABEL = '<secure field>'   # what `look` prints for a secure field (frostline_look.py)
+
+
 def fold_label(x):
     """lab 4 L4-0135: the form labels are compared in (casefold, plain quotes and spaces, outer whitespace stripped)"""
     return str(x).translate(LABEL_FOLD).casefold().strip()
@@ -9799,6 +10069,11 @@ def match(nodes, label, contains):
     hits = []
     for n in nodes:
         if not n.get('vis') or not n.get('c'):
+            continue
+        # S5: `look` prints a secure field as SECURE_LABEL, so that is a label tap_label / wait_for accept (it names the
+        # field without ever reading its text); a field's own accessibility label still matches as before
+        if want == fold_label(SECURE_LABEL) and (n.get('secure') or n.get('isSecure')):
+            hits.append(n)
             continue
         names = [x for x in (n.get('label'), n.get('text'), n.get('id')) if x]
         for x in names:
@@ -11173,7 +11448,12 @@ def _flow_docs(path):
             text = Path(path).read_text()
         docs = [d for d in yaml.safe_load_all(text) if d is not None]
     except OSError as e:
-        raise FlowSpecError('cannot read flow %s: %s' % (Path(path).name, e.strerror or type(e).__name__))
+        # S2: a path the caller cannot see is not a missing permission to them: say where paths are and where inline steps go
+        raise FlowSpecError('cannot read flow %s: %s (a flow path is a file on the Frostline machine, in your own folder when the box is '
+                            'shared; for steps you have in hand use the do tool with Maestro steps, or the flow tool\'s yaml)'
+                            % (Path(path).name, 'no such file' if isinstance(e, FileNotFoundError)
+                               else 'no such file, or not readable by you' if getattr(e, 'errno', None) in (None, 1, 13)
+                               else e.strerror or type(e).__name__))
     except yaml.YAMLError as e:   # PyYAML's message quotes the offending line: only the place is reported
         mark = getattr(e, 'problem_mark', None)
         where = ' (line %d, column %d)' % (mark.line + 1, mark.column + 1) if mark is not None else ''
@@ -12829,7 +13109,8 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
             if st['cmd'] == 'launchApp' and selected is None:
                 cur = read_session() or {}
                 if not cur or cur.get('state') in ('ended', 'failed') or not supervisor_alive(cur):
-                    raise Fail('usage', 'YAML cold launch requires --app NAME or PATH; appId alone does not select an installed app')
+                    raise Fail('usage', 'YAML cold launch requires --app NAME or PATH; appId alone does not select an installed app',
+                               next='frostline flow FILE --app NAME   (an added app: frostline apps; over MCP: the flow tool\'s app argument)')
             if st['cmd'] in ('launchApp', 'stopApp') and st.get('flow_app_id') != header.get('appId'):
                 raise Fail('unsupported', 'nested flow appId conflicts with the selected flow')
             check_targets(st.get('sub') or [])
@@ -13468,11 +13749,24 @@ def parser():
     rc.add_argument('--video-format', choices=('mkv', 'mp4'), help='encode the take as this format (default with --video is mkv)')
     rc.add_argument('--trim-idle', help='cap still holds in the encoded video at this many app seconds, preserving the original frames')
     rc.add_argument('--no-audio', action='store_true', help='--video without the device audio track (muxed by default when the session captures audio)')
-    rc.add_argument('--raw', action='store_true', help='frames.raw (RGBA back to back) instead of PNGs: fastest, largest')
+    rc.add_argument('--raw', action='store_true', help='frames.raw (RGBA back to back) instead of PNGs: fastest, largest (a 3x frame is 12.6 MB), '
+                    'and no video: leave it off for a take you want to watch (PNG is the default)')
     rc.add_argument('--native', action='store_true',
                     help="every presented frame is rendered again at the app's scale (3x on a 3x device; --scale 1|2|3 "
-                         "to choose); --raw is then BGRA. Costs ~0.4 ms render + ~0.3 ms write per frame at 3x")
-    rc.add_argument('--max-mb', type=int, default=4096, help='stop when the frames written pass this (default 4096)')
+                         "to choose); --raw is then BGRA. Costs about 40 to 60 ms of render per frame at 3x and about 27 ms at 2x (measured), "
+                         "so a moving screen is recorded at 10 to 15 frames a second at 3x")
+    rc.add_argument('--max-mb', type=int, default=4096, help='a safety stop: the take ends when what it has written passes this (default 4096; the raw frames the device writes count unless --release-raw frees them: 12.6 MB each at 3x). What a frame costs: '
+                    'the 402x874 screen is 1.4 MB raw at 1x, 5.6 MB at 2x, 12.6 MB at 3x (PNG files are about a third of that; --native '
+                    'writes every presented frame raw first). A screen that moves all the time presents 60 frames a second: 3x fills 4096 MB '
+                    'in 5 app seconds, 40000 MB in 53. Cap the rate with --fps')
+    rc.add_argument('--quality', choices=('fast', 'full'), help='--native takes: fast (default) encodes video.mkv as the frames arrive (x264 ultrafast crf 23, '
+                    'about 22 KB a frame; the raw frames the device writes meanwhile are removed when the take ends); full keeps every frame lossless as a PNG (about 200 KB a frame at 3x, '
+                    'also made as they arrive) for strips, motion and a clip people will watch. --raw keeps the unencoded frames (12.6 MB each at 3x)')
+    rc.add_argument('--release-raw', action='store_true', help='advanced, --native: free the disk behind each raw frame once it is encoded (fallocate). '
+                    'MEASURED to stall the device frame writer on one kit, so off by default: the raw file keeps its size and --max-mb counts it')
+    rc.add_argument('--fps', type=float, metavar='N', help='keep at most N presented frames per APP second (one per 1000/N ms of app time, '
+                    'whatever the time scale): 15 fps for 95 s at 3x is 1425 frames. The rest are not kept or encoded (in a --native take the device still writes every presented frame raw first, and --max-mb counts those). Not with --every')
+    rc.add_argument('--every', type=float, metavar='MS', help='keep at most one presented frame per MS milliseconds of APP time (--fps 10 = --every 100)')
     rc.add_argument('--slowmo', type=int, metavar='N', help='the session must run at --time-scale N; implies --strip and --motion')
     rc.add_argument('--strip', action='store_true', help='also write DIR/strip.png, a contact sheet at fixed app-time steps')
     rc.add_argument('--strip-every', type=float, metavar='MS', help='with --strip: one tile every MS of app time (default: 12 tiles)')
@@ -13564,12 +13858,13 @@ def parser():
                     'says how many lines matched (matches) and how many it does not show (not_shown)')
     lg.add_argument('--level', choices=['trace', 'info', 'warn', 'error', 'fatal'],
                     help='js only: this level and above (L4-0170; boundary-caught React Native errors are error)')
-    wt = sub.add_parser('wait', help='block until something is true: first-ui, ready, device-gone, cache-ready, background-idle, run-done NAME, file PATH',
-                        **ex('frostline wait --for ready --timeout 120', 'frostline wait --for device-gone', 'frostline wait --for cache-ready --timeout 1800',
+    wt = sub.add_parser('wait', help='block until something is true: first-ui, ready, device-gone, cache-ready, background-idle, quiet, run-done NAME, file PATH',
+                        **ex('frostline wait --for ready --timeout 120', 'frostline wait --for device-gone', 'frostline wait --for cache-ready --timeout 1800', 'frostline wait --for quiet --hold 180 --timeout 1200',
                              'frostline wait --for run-done agent-20261117T224057-961439950', 'frostline wait --for file /var/tmp/out/done.json --timeout 600'))
     wt.add_argument('--for', dest='cond', nargs='+', required=True, metavar='CONDITION',
-                    help='first-ui | ready | device-gone | cache-ready | background-idle | run-done NAME | file PATH')
+                    help='first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH')
     wt.add_argument('--timeout', type=float, default=300.0, help='wall seconds (default 300); on timeout: exit 5 and the last thing seen')
+    wt.add_argument('--hold', type=float, help='with --for quiet: the box must stay quiet this many seconds in a row (the timeout covers the hold)')
     rn = sub.add_parser('run', help='what a run was and how it ended: kit, app, boot stages, shared cache, screen and time scale, end cause, the logs it kept',
                         **ex('frostline run show --json            the last run of this device', 'frostline run show NAME',
                              'frostline run list', 'frostline logs --run last --native --tail 40'))
@@ -15806,6 +16101,12 @@ def main():
         else:
             print(json.dumps(CU.first_hour(kit_version().get('release'), CU.session_limit(CANON), mcp_install=H.mcp_install_line())), flush=True)
         sys.exit(0)
+    if argv[:2] == ['help', 'loop']:   # agent-loop lane: the loop and the one-call forms of the sequences agents write by hand
+        if HUMAN:
+            print('\n'.join(CU.loop_lines()))
+        else:
+            print(json.dumps(CU.loop(kit_version().get('release'))), flush=True)
+        sys.exit(0)
     if argv[:2] == ['help', 'time']:   # lab 5 r5
         print(TIME_HELP.strip('\n'))
         sys.exit(0)
@@ -15974,9 +16275,10 @@ def main():
         msg, extra = ERR.helper_failed(e, a.cmd)
         emit(dict(extra, ok=False, cmd=a.cmd, error='error', message=msg))
         sys.exit(EXIT['error'])
-    except Exception as e:   # unexpected: still one JSON line
+    except Exception as e:   # unexpected: still one JSON line, and a sentence an agent can act on
         _member_io_finish()
-        emit({'ok': False, 'cmd': a.cmd, 'error': 'error', 'message': repr(e)[:500]})
+        msg, extra = ERR.unexpected(e, a.cmd)
+        emit(dict(extra, ok=False, cmd=a.cmd, error='error', message=msg))
         sys.exit(EXIT['error'])
     finally:
         disarm()

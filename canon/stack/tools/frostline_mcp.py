@@ -85,6 +85,14 @@ def tool_failure(result):
     return 'failed' if result.get('isError') else None
 
 
+def usage_message(tool, exc):
+    """the text of a refused call: the sentence the check wrote; a TypeError (a bug or a wrong argument kind) says which tool and how to see its arguments"""
+    text = ' '.join(str(exc).split())
+    if isinstance(exc, TypeError):
+        return '%s was given an argument of the wrong kind (%s); tools/list shows each tool\'s argument types' % (tool, text[:200])
+    return text[:600] or '%s was refused' % tool
+
+
 def error_result(error, device=None, **fields):
     arguments = {'device': device} if device and device != 'auto' else {}
     fields.setdefault('next', {'tool': 'look', 'arguments': arguments})
@@ -204,14 +212,14 @@ CORE_TOOLS = ('up', 'down', 'status', 'add', 'look', 'tap_label', 'tap', 'type',
               'wait_for', 'wait_stable', 'logs', 'do', 'help', 'cli')
 DEPENDENT_HINT = ' For dependent steps use do; it stops on failure and returns the last screen.'
 CORE_FIELDS = {
-    'up': 'app name minutes metro clear_state timeout device verbose',
+    'up': 'app name minutes metro app_args clear_state timeout device verbose',
     'wait_stable': 'ms timeout or_after region ignore whole allow_moving device verbose',
     'logs': 'source tail grep cursor page service run device verbose',
     'swipe': 'x1 y1 x2 y2 ms then device verbose',
     'add': 'source name no_warm metro_url device verbose',
 }
 CORE_DESCRIPTIONS = {
-    'up': 'Launch an app and wait for its first screen. Use cli for extra launch options.',
+    'up': 'Launch an app and wait for its first screen. app_args adds launch arguments in order; use cli for the rest.',
     'key': 'Send a key or key combination to the foreground app.',
     'back': 'Navigate back and report whether the screen changed.',
     'swipe': 'Swipe between two points on the screen.',
@@ -222,7 +230,9 @@ CORE_DESCRIPTIONS = {
     'do': 'Run actions and expect checks in order. Stop at the first failure.',
 }
 TOOLS_MODE = 'all' if '--tools' in sys.argv[1:-1] and sys.argv[sys.argv.index('--tools') + 1] == 'all' else 'core'
-DO_STEPS = {'type': 'array', 'items': {'type': ['object', 'string']}, 'minItems': 1, 'maxItems': 20}
+DO_STEPS = {'type': 'array', 'maxItems': 20, 'minItems': 1,
+            'items': {'type': ['object', 'string'], 'description': 'a tool step, for example {"tool": "tap_label", "arguments": {"label": "General"}, '
+                      '"expect": {"visible": ["About"]}} (also accepted: {"tap_label": "General"}), or a Maestro command'}}
 DO_TOOLS = THEN_LOOK_TOOLS + ('tap_text', 'hold', 'double_tap', 'pinch', 'multitouch', 'wait_stable', 'find', 'expect')
 
 
@@ -232,6 +242,9 @@ TOOLS = [
            'while another launch is starting.',
      obj({'app': {'type': 'string', 'description': 'an added app by name (see the apps tool), "settings" for iOS Settings, or the path of a simulator .app on the Frostline box'},
           'metro': {'type': 'boolean', 'description': 'with app: keep the per-run Metro front (dev-client apps)'},
+          'app_args': {'type': 'array', 'items': {'type': 'string'},
+                       'description': 'one more launch argument for the app, in order (repeatable). A leading dash is data, '
+                                      'not an option: values are passed with --app-arg= and reach the app as it starts'},
           'ui_timeout': num('seconds to wait for the first UI frame (default 300)'),
           'doctor': {'type': 'boolean', 'description': 'live doctor probes and a report at down'},
           'framestats': {'type': 'boolean', 'description': 'an app that draws with Metal logs its own frame statistics, so the stats tool can report the app\'s frame rate'},
@@ -389,10 +402,11 @@ TOOLS = [
     ('wait', 'Block until something is true, then return what happened (never poll with sleeps). condition: first-ui (the app '
              'drew its first frame), ready (first screen settled), device-gone (nothing of this device is left after down), '
              'cache-ready (the shared cache is built, fails immediately if no build can finish), background-idle (no background '
-             'job holds the box: safe to measure), run-done (run arg ended: state and cause), file (path arg exists and is '
+             'job holds the box: safe to measure), quiet (the whole box: no background job and no device up, held for hold seconds in a row; any activity restarts the hold), run-done (run arg ended: state and cause), file (path arg exists and is '
              'not empty, on the Frostline box). On timeout the result is an error with the last thing seen and what to run next. Example: {"condition": "ready", "timeout": 120}',
-     obj({'condition': {'type': 'string', 'enum': ['first-ui', 'ready', 'device-gone', 'cache-ready', 'background-idle', 'run-done', 'file']},
+     obj({'condition': {'type': 'string', 'enum': ['first-ui', 'ready', 'device-gone', 'cache-ready', 'background-idle', 'quiet', 'run-done', 'file']},
           'arg': {'type': 'string', 'description': 'run-done: the run name (or last); file: an absolute path on the Frostline box'},
+          'hold': num('quiet only: stay quiet this many seconds in a row (the timeout covers the hold)'),
           'timeout': num('wall seconds (default 300)')}, ('condition',))),
     ('run_show', 'What a run was and how it ended, as one object: kit and route, the app, how it was started, boot stages, '
                  'shared-cache state (a launch without the cache is several times slower), screen scale, time scale, renderer '
@@ -447,6 +461,9 @@ TOOLS = [
     ('flow', 'Run a Maestro-format flow (supported subset: docs/agent/SKILL.md). Pass `yaml` (the flow text) or `file` '
              '(a path on the Frostline box). Returns the per-step report; launchApp boots a session when none is up.',
      obj({'yaml': {'type': 'string', 'description': 'flow file contents'}, 'file': {'type': 'string', 'description': 'path on the Frostline box'},
+          'app': {'type': 'string', 'description': 'the app a cold launchApp starts: an added app\'s name (see apps), "settings", or a .app path on '
+                                                    'the Frostline box. A flow on an idle device needs it (appId alone selects nothing); not needed when a device is up'},
+          'live': {'type': 'boolean', 'description': 'a scoreboard .json flow: run on the app that is up now (no up, no down)'},
           'dry_run': {'type': 'boolean', 'description': 'only check the file against the supported subset'}})),
     ('devices', 'List the live devices on the Frostline box: device name, owner, state, app (all: true adds ended ones).',
      obj({'all': {'type': 'boolean', 'description': 'also list ended and failed devices'}})),
@@ -476,7 +493,12 @@ TOOLS = [
           'video': {'type': 'boolean', 'description': 'also encode video.mkv (VFR H.264) when ffmpeg is present'},
           'video_format': {'type': 'string', 'enum': ['mkv', 'mp4'], 'description': 'encode in this format'},
           'trim_idle': tdur('cap still holds in the encoded video, in app seconds'),
-          'raw': {'type': 'boolean', 'description': 'frames.raw instead of PNGs (fastest, largest)'},
+          'raw': {'type': 'boolean', 'description': 'frames.raw instead of PNGs (fastest, largest: 12.6 MB a frame at 3x; never with video)'},
+          'quality': {'type': 'string', 'enum': ['fast', 'full'], 'description': 'with native: fast (default) encodes video.mkv as frames arrive (about 22 KB a frame of video; '
+                      'the device still writes each frame raw first, 12.6 MB at 3x, and the size stop counts those: a 3x take ends by itself after about 325 frames, '
+                      'scale 2 holds four times as many); full keeps every frame as a lossless PNG (about 200 KB at 3x) for strip, motion and published clips'},
+          'fps': {'type': 'number', 'description': 'keep at most N presented frames per app second (15 is plenty for UI motion)'},
+          'every': {'type': 'number', 'description': 'keep at most one presented frame per this many app milliseconds (not with fps)'},
           'native': {'type': 'boolean', 'description': 'frames at the scale the app sees (3x: 1206x2622) instead of the presented '
                      '402x874 frame'},
           'scale': {'type': 'string', 'enum': ['native', '1', '2', '3'], 'description': 'frame scale: native (the framebuffer '
@@ -571,15 +593,15 @@ TOOLS = [
           'element': {'type': 'string', 'description': 'crop to this element over the window (needs a motion export)'},
           'motion': {'type': 'string', 'description': 'the motion export (default: RECORDING/motion)'}}, ('recording',))),
     ('cli', 'Run a Frostline command as a list of arguments. Put the verb first, with no shell syntax. '
-            'Use help with a verb for its options. The device is a separate argument.',
+            'Use help with a verb for its options. The device is a separate argument. Maestro steps you have in hand go to do, not to flow.',
      obj({'argv': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1, 'maxItems': 100}}, ('argv',))),
-    ('do', 'Run dependent steps as tool objects (tool, arguments, expect) or inline Maestro flow steps. '
+    ('do', 'Run dependent steps as tool objects ({"tool": "tap_label", "arguments": {"label": "General"}, "expect": {"visible": ["About"]}}) or inline Maestro flow steps. '
            'Stops at the first failure and returns the last screen.',
      obj({'steps': DO_STEPS}, ('steps',))),
     ('help', 'The whole Frostline CLI surface as one JSON object, to read once: every verb with its options (type, default, '
              'choices, unit), examples, global flags, units (points, app-time milliseconds, wall minutes), exit codes and '
              'aliases. Pass verb for one verb. Use it instead of guessing a flag.',
-     obj({'verb': {'type': 'string', 'description': 'one verb (up, tap, record, ...); omit for all of them'},
+     obj({'verb': {'type': 'string', 'description': 'one verb (up, tap, record, ...), or "loop" for the loop and its one-call forms; omit for all of them'},
           'schema': {'type': 'boolean', 'description': 'return the verb’s MCP result schema'}})),
     ('first_hour', 'Call this first. The first-hour path in order: check the machine, add a build, launch, see the screen, act, '
                    'wait on a condition, check the step, measure, record, clean up, read what the run was. Each step names '
@@ -936,6 +958,10 @@ def _argv_for(name, a):
             flag(args, k, v)
         flag(args, 'ui-timeout', a.get('ui_timeout'))
         flag(args, 'metro', bool(a.get('metro')))
+        for x in a.get('app_args') or []:   # r27 (DJ ask): the generic app-argument passthrough, '=' form so a leading
+            if not isinstance(x, str):      # dash stays data
+                raise ValueError('app_args entries are strings (one launch argument each)')
+            args.append('--app-arg=' + x)
         flag(args, 'doctor', bool(a.get('doctor')))
         flag(args, 'framestats', bool(a.get('framestats')))   # tooling lane (audit row 8)
         flag(args, 'clear-state', bool(a.get('clear_state')))
@@ -1008,6 +1034,8 @@ def _argv_for(name, a):
                 raise ValueError('record video_format is mkv or mp4')
             flag(args, 'video-format', a['video_format'])
         flag(args, 'trim-idle', a.get('trim_idle'))
+        for k in ('quality', 'fps', 'every'):
+            flag(args, k, a.get(k))
         flag(args, 'start-on-motion', bool(a.get('start_on_motion')))   # lab 5 r6
         flag(args, 'motion-timeout', a.get('motion_timeout'))
         flag(args, 'min-frames', a.get('min_frames'))
@@ -1222,6 +1250,7 @@ def _argv_for(name, a):
     if name == 'wait':   # tooling lane (audit row 3)
         args = ['wait']
         flag(args, 'timeout', a.get('timeout'))
+        flag(args, 'hold', a.get('hold'))
         return args + ['--for', pos(a['condition'], 'condition')] + ([pos(a['arg'], 'arg')] if a.get('arg') else [])
     if name == 'run_show':   # tooling lane (audit row 1)
         return ['run', 'show'] + ([pos(a['run'], 'run')] if a.get('run') else [])
@@ -1264,6 +1293,11 @@ def _argv_for(name, a):
                 f.write(a['yaml'])
         args = ['flow', pos(path, 'file')]
         flag(args, 'dry-run', bool(a.get('dry_run')))
+        if a.get('app') is not None:   # the CLI's own selector: cold launch needs it on an idle device (DOGFOOD-4: a 21.9 s detour through `up`)
+            if not isinstance(a['app'], str) or not a['app'].strip():
+                raise ValueError('app is an added app\'s name, "settings" or a .app path')
+            flag(args, 'app', a['app'])
+        flag(args, 'live', bool(a.get('live')))
         return args
     if name == 'first_hour':   # tooling lane (audit row 14): the path an agent takes before it has read anything
         return ['help', 'first-hour', '--json']
@@ -1321,6 +1355,10 @@ def _call_tool(name, a):
         if name == 'do':
             steps = a.get('steps')
             r = run_inline_flow(pre, steps) if uses_flow_steps(steps) else run_steps(pre, steps)
+            if not r.get('ok') and r.get('error') == 'unsupported':   # a step the flow runner does not know: say what a valid one looks like
+                r['valid_step'] = json.loads(DO_STEP_EXAMPLE)
+                r['message'] = '%s. A tool step is %s (tools: %s); other steps are Maestro commands.' % (
+                    str(r.get('message') or 'unsupported step').rstrip('.'), DO_STEP_EXAMPLE, ', '.join(THEN_LOOK_TOOLS))
             format_next(r, dev)
             return {'content': [{'type': 'text', 'text': dumps(r)}], 'isError': not r['ok']}
         if name == 'look':
@@ -1350,7 +1388,9 @@ def _call_tool(name, a):
                                                                  % (name, e.args[0] if e.args else '?'), 'required': req,
                                                                  'next': 'tools/list has %s\'s arguments' % name})}], 'isError': True}
     except (ValueError, TypeError) as e:
-        return {'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': 'usage', 'message': repr(e)})}], 'isError': True}
+        return {'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': 'usage', 'message': usage_message(name, e),
+                                                                 'next': {'tool': 'help', 'arguments': {'verb': name.replace('_', '-')}}})}],
+                'isError': True}
     except subprocess.TimeoutExpired:
         return {'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': 'timeout', 'message': 'CLI call timed out'})}],
                 'isError': True}
@@ -1416,7 +1456,12 @@ def passthrough_argv(argv):
             not isinstance(arg, str) or '\0' in arg or len(arg) > 4096 for arg in argv):
         raise ValueError('argv must be a nonempty list of strings')
     if argv[0] not in PASSTHROUGH_VERBS:
-        raise ValueError('verb %r is not available through cli' % argv[0])
+        raise ValueError('cli takes a Frostline verb first, then its options: %r is not a verb it runs. For a verb\'s options call the help tool '
+                         '(verb: "up", ...); to see the verbs, call help with no argument. Verbs include: look, tap, type, up, down, record, '
+                         'logs, doctor, report, wait, flow' % argv[0])
+    if argv[0] == 'flow' and '-' in argv[1:]:   # S2: no stdin through cli; the steps go to do
+        raise ValueError('flow reads a file on the Frostline machine, not standard input: run steps you have in hand with the do tool '
+                         '(Maestro steps such as {"tapOn": "Continue"}) or the flow tool with yaml')
     if any(arg == '--device' or arg.startswith('--device=') for arg in argv):
         raise ValueError('pass the device as the device field')
     return argv
@@ -1514,12 +1559,62 @@ def finish_tool_result(name, args, result):
     return result
 
 
+DO_STEP_EXAMPLE = '{"tool": "tap_label", "arguments": {"label": "General"}, "expect": {"visible": ["About"]}}'
+DO_PRIMARY_ARG = {'tap_label': 'label', 'type': 'text', 'key': 'name', 'wait_for': 'label'}   # the one argument a bare value stands for
+
+
+def normalize_do_step(step):
+    """The shapes an agent writes for a step, as the {tool, arguments, expect} step do runs (eval run 1, S3: seven runs sent
+    {"tap_label": "Username"} or "tap-label X" and were told only the Maestro command list). {tool: arguments} with the tool name as the
+    key, a bare value for the tool's one main argument, and a CLI-style string are accepted; anything else is returned unchanged."""
+    tools = set(DO_TOOLS)
+    if isinstance(step, str):
+        import shlex
+        try:
+            words = shlex.split(step)
+        except ValueError:
+            return step
+        name = words[0].replace('-', '_') if words else ''
+        rest = words[1:]
+        if name not in tools:
+            return step
+        if name in DO_PRIMARY_ARG and len(rest) >= 1:
+            return {'tool': name, 'arguments': {DO_PRIMARY_ARG[name]: ' '.join(rest)}}
+        if name == 'tap' and len(rest) == 2:
+            try:
+                return {'tool': 'tap', 'arguments': {'x': float(rest[0]), 'y': float(rest[1])}}
+            except ValueError:
+                return step
+        if name == 'back' and not rest:
+            return {'tool': 'back', 'arguments': {}}
+        return step
+    if not isinstance(step, dict) or 'tool' in step:
+        return step
+    keys = [k for k in step if k != 'expect']
+    if len(keys) != 1 or keys[0].replace('-', '_') not in tools:
+        return step
+    name, value = keys[0].replace('-', '_'), step[keys[0]]
+    if isinstance(value, dict):
+        arguments = dict(value)
+    elif name in DO_PRIMARY_ARG and isinstance(value, (str, int, float)) and not isinstance(value, bool):
+        arguments = {DO_PRIMARY_ARG[name]: value}
+    elif name == 'back' and value in (None, True, {}):
+        arguments = {}
+    else:
+        return step
+    out = {'tool': name, 'arguments': arguments}
+    if 'expect' in step:
+        out['expect'] = step['expect']
+    return out
+
+
 def uses_flow_steps(steps):
     if not isinstance(steps, list) or not 1 <= len(steps) <= DO_STEPS['maxItems']:
         raise ValueError('do needs between 1 and 20 steps')
+    steps[:] = [normalize_do_step(step) for step in steps]
     native = [isinstance(step, dict) and 'tool' in step for step in steps]
     if any(native) and not all(native):
-        raise ValueError('use tool steps or Maestro steps for a sequence')
+        raise ValueError('use tool steps or Maestro steps for a sequence, not both. A tool step is %s' % DO_STEP_EXAMPLE)
     return not any(native)
 
 
@@ -2020,7 +2115,8 @@ def record_fetch(out, cap=8 << 20, finished_only=False):
 
 
 SHORT_KEYS = ('ok', 'stale', 'cmd', 'session', 'device', 'owner', 'state', 'app', 'app_pid', 'ready_by', 'up_s', 'uptime_s', 'remaining_s',
-              'ends_by', 'reason', 'app_gone', 'app_exit', 'server_died', 'supervisor_alive', 'moved', 'warnings', 'error', 'message', 'why', 'next', 'holders', 'ms')
+              'ends_by', 'reason', 'app_gone', 'app_exit', 'server_died', 'supervisor_alive', 'moved', 'warnings', 'error', 'message', 'why', 'next', 'holders', 'ms',
+              'project', 'recipes', 'recipes_cut')   # the recipes the folder keeps (frostline_project.py): up and status name them
 
 
 def has_abs_path(v, depth=0):
@@ -2204,7 +2300,8 @@ INSTRUCTIONS = (
     'ui_tree (the screen as text), tap_label / tap / type / swipe / back to drive, expect to check that a step did what you '
     'assumed, record for a clip, stats for frame rate, memory and CPU, report for a bug bundle, down_all when done (it '
     'also checks nothing is left; ps shows what is up). '
-    'Wait on a condition, never on a clock: wait (ready, device-gone, cache-ready, background-idle, run-done, file), '
+    'Repeated sequences are one call: do (steps with checks), tap_label with then "look", flow (a recipe: .frostline/recipes/NAME.yaml in the app repository; up lists them); help with verb "loop" shows each. '
+    'Wait on a condition, never on a clock: wait (ready, device-gone, cache-ready, background-idle, quiet, run-done, file), '
     'wait_for (a label appears or goes), find with wait, tap_label with wait, wait_stable (the screen is still). '
     'Durations are app time; the help tool with verb "time" explains units on a slowed device. '
     'Results are short by default; any tool takes verbose: true for the full record (timings, hashes, internals). '
@@ -2296,7 +2393,8 @@ def main():
                 except Exception as e:
                     log('error', repr(e))
                     if isinstance(m, dict) and m.get('id') is not None:
-                        reply(m['id'], error={'code': -32603, 'message': repr(e)[:500]})
+                        reply(m['id'], error={'code': -32603, 'message': 'frostline mcp hit an internal error while handling %s (%s: %s)' % (
+                            m.get('method'), type(e).__name__, ' '.join(str(e).split())[:200])})
     finally:
         calls.close()
 
