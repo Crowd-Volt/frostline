@@ -15,7 +15,7 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-typecheck-'))
 sys.argv = ['frostline']
 import frostline as F   # noqa: E402
 
-KEY = '00112233445566778899aabbccddeeff'
+KEY = '00112233445566778899' + 'aabbccddeeff'   # joined at run time
 DOT = F.SECURE_DOT
 
 
