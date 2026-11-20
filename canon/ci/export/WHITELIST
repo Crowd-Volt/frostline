@@ -1,39 +1,9 @@
-# canon/ci/export/WHITELIST: the files the public tree is made of. FIRST HONEST DRAFT (2026-11-19, open-source lane).
-#
-# Rules (export.py): a line is a folder (ends in /), a pattern (has *), or one file. There is NO exclusion line: a path is
-# exported only if a line names it; a folder not listed here is private. A line that matches no tracked file is an error.
-#
-# What I was not sure about (each is a question for canon, not a decision):
-#  1. canon/stack/scoreboard/: tools/ (pr_check's second suite) plus what the public tests were found to read: run.py,
-#     fixed-waits.json, fixtures/, parity-gate/known/masks.json and the flows (65 of 66: one line per file, because there is no exclusion line; the one left out carries
-#     the founder's app's name and stays private). Found by running the suites in the export, not by reading the tests: the
-#     board's other files (nightly.py, fixtures/, apps.json, mac-refs.json, parity-*.json) are NOT listed until a test needs them.
-#  2. canon/infra/ is NOT listed. The design note counts 10 files as public "after the scrub", but both folders in it are class N
-#     (lab provenance) in the scrub word list. Nothing public reads them: the kit's copy is lab-sourced.
-#  3. canon/docs/: only user-facing documents are listed (setup, install contract, quickstarts, interface, time scale, the
-#     known-issues file the kit already ships). Not verdict, CHECKPOINT, PATCH-AUDIT, REBASE-LABS, ALPHA-PLAN, FRESH-VM-*.
-#     EXEC.md, FOOTPRINT.md, SLIM-PROFILE.md, TESTING.md, AGENT-INTERFACE.md, agent/: listed on a read of their titles only.
-#  4. canon/darling/: series/, tests/, tpidrro-pins/ and the generators. Not ORDER-*.md, b5/, round-4.37-plan.json (lab notes).
-#  5. runtime/: taken from the sealed 4.37.8.2 kit (every file under frostline/runtime/ is byte-equal to the tree). Whole folders
-#     where the kit takes the whole folder; one line per file for runtime/indium-metal/, of which the kit takes 129 of 412.
-#     The runner's source folder is listed under its name today; canon's scripted rename must change that one line too (a line
-#     that matches nothing is an error, so a forgotten line fails check 1 instead of silently dropping the runner).
-#  6. canon/ci/: the tools that make sense in a public tree. release.py and release_check.py name the release host layout; they
-#     are listed because a public contributor reads them, not because I checked them for private paths (the scrub check will).
-#  7. .github/workflows/pr-check.yml is listed; the two self-hosted workflows are not. CONTRIBUTING-AGENTS.md is not. The public
-#     CONTRIBUTING.md and SECURITY.md do not exist yet (audit item 9): add their lines when they do.
-# 10. canon/docs/agent/: only AGENTS.md and SKILL.md (what the kit ships); ERGONOMICS-PROPOSAL.md is an internal proposal.
-#  8. README.md and canon/README.md exist today and name the labs; the public README is a new file (audit item 9). They are
-#     listed so the report shows how far they are; remove them from here if the new README is not ready.
-#  9. canon/LABEL and canon/PINS.json are listed (the recipe's seal numbers); PINS.json carries lab provenance text.
-#
+# canon/ci/export/WHITELIST: the files the public tree is made of. A line is a folder (ends in /), a pattern (has *) or one file;
+# there is no exclusion line, so a path is exported only if a line names it, and a line that matches no tracked file is an error.
 LICENSE
 THIRD-PARTY-NOTICES
-README.md
 .github/workflows/pr-check.yml
-canon/README.md
 canon/LABEL
-canon/PINS.json
 canon/ci/FAST-LANE.md
 canon/ci/export.py
 canon/ci/export/
@@ -73,7 +43,16 @@ canon/stack/runtime-base.json
 canon/stack/runner-names.json
 canon/stack/seal.py
 canon/stack/variants.json
-canon/stack/kit/
+# canon/stack/kit: the current kit builder; make_kit410.py and make_kit411.py (superseded, lab paths) stay private
+canon/stack/kit/alpha_doc_check.py
+canon/stack/kit/build.sh
+canon/stack/kit/docs/ALPHA-KNOWN-ISSUES.md
+canon/stack/kit/docs/ALPHA-QUICKSTART.md
+canon/stack/kit/docs/ALPHA-UPDATE.md
+canon/stack/kit/docs/EXEC.md
+canon/stack/kit/install.sh
+canon/stack/kit/make_kit412.py
+canon/stack/kit/variants.txt
 canon/stack/legal/
 canon/stack/runner/
 canon/stack/scoreboard/tools/
@@ -151,10 +130,49 @@ canon/stack/scoreboard/flows/wordpress.json
 canon/stack/setup/
 canon/stack/tools/
 canon/stack/xct/
-# runtime/: folders the kit takes whole
 runtime/arm-ca-fixture/
-runtime/arm-cpu-query/
-runtime/arm-display/
+# runtime/arm-cpu-query: the folder without observed/ (recorded lab samples: recipe-pinned, not read by any public test)
+runtime/arm-cpu-query/build.py
+runtime/arm-cpu-query/configure_output.py
+runtime/arm-cpu-query/inputs.json
+runtime/arm-cpu-query/live_x1.S
+runtime/arm-cpu-query/patches/0001-match-linux-syscall-fixed-argument-abi.patch
+runtime/arm-cpu-query/probe.c
+runtime/arm-cpu-query/probe.py
+runtime/arm-cpu-query/source_guard.py
+runtime/arm-cpu-query/workspace.py
+# runtime/arm-display: the folder without observed/ (recorded lab samples: recipe-pinned, not read by any public test)
+runtime/arm-display/audio_server.c
+runtime/arm-display/bootstrap_wire.h
+runtime/arm-display/ca_display_info.h
+runtime/arm-display/ca_display_wire.h
+runtime/arm-display/display.c
+runtime/arm-display/glass/glass_ca.c
+runtime/arm-display/glass/glass_cpu.c
+runtime/arm-display/glass/glass_cpu.h
+runtime/arm-display/glass/glass_tool.c
+runtime/arm-display/iosurface_remote.c
+runtime/arm-display/keyboard_arbiter.m
+runtime/arm-display/launcher.c
+runtime/arm-display/linux_child.c
+runtime/arm-display/mc_seed.c
+runtime/arm-display/notification_settings.m
+runtime/arm-display/probe.m
+runtime/arm-display/run.py
+runtime/arm-display/runningboard_stub.m
+runtime/arm-display/screen_geometry.h
+runtime/arm-display/spawn_env.h
+runtime/arm-display/system_alert.m
+runtime/arm-display/tccd_stub.c
+runtime/arm-display/tests/bootstrap-lookup.hex
+runtime/arm-display/tests/diagnostic-lookup.hex
+runtime/arm-display/tests/test_bootstrap_wire.py
+runtime/arm-display/tests/test_ca_display_info.py
+runtime/arm-display/tests/test_ca_display_wire.py
+runtime/arm-display/tests/test_spawn_env.py
+runtime/arm-display/trace_linux.c
+runtime/arm-display/workloop_sync.c
+runtime/arm-display/xpc_sync.c
 runtime/arm-dnssd/
 runtime/arm-frontboard-provider/
 runtime/arm-genuine-ca/
@@ -162,7 +180,24 @@ runtime/arm-hid-delivery/
 runtime/arm-iohid-transport/
 runtime/arm-keyboard-service/
 runtime/arm-uis-initialization/
-runtime/demoapp-launch/
+# runtime/demoapp-launch: the folder without observed/ (recorded lab samples: recipe-pinned, not read by any public test)
+runtime/demoapp-launch/UI_TESTS.md
+runtime/demoapp-launch/ax_lookup_cache.m
+runtime/demoapp-launch/ax_systemwide.m
+runtime/demoapp-launch/diag_hooks.m
+runtime/demoapp-launch/glass_shim.m
+runtime/demoapp-launch/hid_receipts.m
+runtime/demoapp-launch/input_observer.m
+runtime/demoapp-launch/job_identity.c
+runtime/demoapp-launch/js_console.m
+runtime/demoapp-launch/network_state.c
+runtime/demoapp-launch/resume_transfer.py
+runtime/demoapp-launch/run.py
+runtime/demoapp-launch/skia_fallback.m
+runtime/demoapp-launch/skia_raster_bg.mm
+runtime/demoapp-launch/text_input.m
+runtime/demoapp-launch/transfer.py
+runtime/demoapp-launch/ui_observer.m
 runtime/linux-daemon-diag/
 runtime/linux-location-sim/
 runtime/linux-ls-register/
@@ -173,7 +208,6 @@ runtime/linux-xpc-service/
 runtime/map-host/
 runtime/sim-framebuffer-stub/
 runtime/ui-runtime-inputs/
-# runtime/indium-metal/: the 129 files the kit takes
 runtime/indium-metal/census/README.md
 runtime/indium-metal/census/flcensus_helper.metal
 runtime/indium-metal/census/nightly.sh
