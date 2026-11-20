@@ -29,6 +29,7 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-serve-test-'))
 spec = importlib.util.spec_from_file_location('frostline_serve', TOOLS / 'frostline_serve.py')
 S = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(S)
+S.MIN_FREE = 0   # the box's free space is not this file's subject (under 10 GiB free, 16 tests here answered 507); the tests of the floor set MIN_FREE themselves
 
 FAKE = r'''#!/usr/bin/env python3
 import json, os, sys

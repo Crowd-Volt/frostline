@@ -84,8 +84,8 @@ class R3Inputs(StageCase):
         self.bob_app.chmod(0o700)
         args = ['up', '--app', str(self.bob_app)]
         with mock.patch.dict(os.environ, SUDO_USER='flalice'):
-            _, service, output = self.run_cli(args, caller=None)
-        # The fixture has no runtime. The path passes staging and reaches launch.
+            _, service, output = self.run_cli(args, caller=None, extra_env={'FROSTLINE_MIN_FREE_GB': '0'})
+        # The fixture has no runtime (and the launch's free-space gate is off: the box's disk is not the subject). The path passes staging and reaches launch.
         self.assertIn('FileNotFoundError', service.get('message', ''), output)
         self.refused(args)
 

@@ -1,0 +1,385 @@
+"""frostline_dev.py (agent-loop lane): `frostline dev` and `frostline project status`.
+
+    frostline project status          what exists here (read only): the project file, the app and whether it is added, the bundle, the
+                                      build command (shown, never run), recipes, services and their state, baselines, the device; then `next`
+    frostline dev [--build] [--recipe NAME | --no-recipe] [--minutes N] [--build-timeout S] [--dry-run]
+                                      one call from a fresh session to "app running, services up, on the screen I work on"
+
+`dev` is a sequence of the verbs that already exist, each run through the installed client as you (`add`, `svc up`, `up`, `recipe`), so
+every gate, owner check and message stays theirs. It adds no privilege and starts nothing but what the project file names:
+`.frostline/project.yaml` keys `app`, `bundle`, `build`, `default_recipe` and the `services:` section. Nothing is detected or guessed
+(no package.json, Makefile or Xcode file is read). `build:` runs only when you pass --build.
+
+Order: project, device, bundle (build, add), services, app, recipe. It never stops what you started and never starts a second device.
+A start that stops half way says which stage failed, what is running, and leaves it running (the failing screen is the evidence);
+running `dev` again skips what is already satisfied.
+"""
+import hashlib
+import os
+import shlex
+import time
+from pathlib import Path
+
+import frostline_project as P
+import frostline_svc as S
+
+MAX_FILES = 20000
+BUILD_JOB = 'dev-build'
+
+
+class DevError(Exception):
+    def __init__(self, kind, message, **extra):
+        super().__init__(message)
+        self.kind, self.message, self.extra = kind, message, extra
+
+
+# ------------------------------------------------------------------------------------------------ small facts
+
+def state_file(root):
+    base = os.environ.get('XDG_STATE_HOME') or os.path.join(os.path.expanduser('~'), '.local', 'state')
+    return Path(base) / 'frostline' / 'dev' / (hashlib.sha256(str(root).encode()).hexdigest()[:12] + '.json')
+
+
+def read_state(root):
+    try:
+        import json
+        return json.loads(state_file(root).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def write_state(root, data):
+    import json
+    f = state_file(root)
+    os.makedirs(f.parent, mode=0o700, exist_ok=True)
+    tmp = '%s.%d' % (f, os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as out:
+        json.dump(data, out)
+    os.replace(tmp, f)
+
+
+def fingerprint(path):
+    """a hash of the names, sizes and mtimes of a bundle's files (bounded): it changes when a build changes the bundle. Links are not followed"""
+    h = hashlib.sha256()
+    path = Path(path)
+    if path.is_file():
+        st = path.stat()
+        h.update(('%s %d %d' % (path.name, st.st_size, st.st_mtime_ns)).encode())
+        return h.hexdigest()[:16]
+    n = 0
+    for dirpath, dirs, files in os.walk(path, followlinks=False):
+        dirs.sort()
+        for f in sorted(files):
+            n += 1
+            if n > MAX_FILES:
+                h.update(b'...more')
+                return h.hexdigest()[:16]
+            full = os.path.join(dirpath, f)
+            try:
+                st = os.lstat(full)
+            except OSError:
+                continue
+            h.update(('%s %d %d\n' % (os.path.relpath(full, path), st.st_size, st.st_mtime_ns)).encode())
+    return h.hexdigest()[:16]
+
+
+def inside(root, rel):
+    """the absolute path of REL under ROOT, or a DevError when it leaves the project (.., an absolute path, a link out)"""
+    base = os.path.realpath(root)
+    target = os.path.realpath(os.path.join(base, rel))
+    if target != base and not target.startswith(base + os.sep):
+        raise DevError('usage', '%s is outside the project (%s)' % (rel, base), next='frostline project status')
+    return target
+
+
+def apps_of(cli):
+    """{name: bundle_id} of the apps you can start"""
+    rc, o = cli(['apps'])
+    out = {}
+    for a in (o or {}).get('apps') or []:
+        if isinstance(a, dict) and a.get('name'):
+            out[a['name']] = a.get('bundle_id')
+    return out
+
+
+def find_app(apps, name):
+    for k, v in apps.items():
+        if k == name or k.endswith('/' + name):
+            return k, v
+    return None, None
+
+
+def session_of(cli):
+    rc, o = cli(['status'])
+    o = o or {}
+    if o.get('state') != 'ready':
+        return {'up': False, 'state': o.get('state')}
+    app = o.get('app') or {}
+    return {'up': True, 'state': 'ready', 'bundle_id': app.get('bundle_id'), 'display': app.get('display'), 'device': o.get('device'),
+            'remaining_s': o.get('remaining_s')}
+
+
+def live_jobs():
+    return [S.public(j) for n in S.names() for j in [S.current(n)] if j and j.get('state') not in S.TERMINAL]
+
+
+# ------------------------------------------------------------------------------------------------ project status
+
+def project_status(sm, cli):
+    """the answer of `frostline project status`: every fact with ok, detail and the command that fixes it; never changes anything"""
+    if not sm or not sm.get('project'):
+        return {'ok': False, 'error': 'no-project', 'message': 'no .frostline folder at or above this folder (or yours)',
+                'next': 'create .frostline/project.yaml with `app: NAME` (frostline help loop)', 'recipes': [r['name'] for r in (sm or {}).get('recipes', [])]}
+    root, settings = sm['project'], sm.get('settings') or {}
+    checks = []
+
+    def add(name, ok, detail, nxt=None, **extra):
+        checks.append(dict({'check': name, 'ok': ok, 'detail': detail}, **({'next': nxt} if nxt else {}), **extra))
+    problems = sm.get('settings_problems') or []
+    add('project file', not problems, '%s%s' % (os.path.join(root, '.frostline', 'project.yaml'), ('; ' + '; '.join(problems)) if problems else
+                                                  '' if settings else ' (none: only recipes and services are used)'),
+        'fix the line it names in .frostline/project.yaml' if problems else None)
+    app = settings.get('app')
+    apps = apps_of(cli)
+    name, bundle_id = find_app(apps, app) if app else (None, None)
+    if not app:
+        add('app', False, 'no `app:` in the project file', 'add `app: NAME` to .frostline/project.yaml')
+    elif name:
+        add('app', True, '%s is added (%s)' % (app, bundle_id))
+    else:
+        add('app', False, '%s is not added' % app, 'frostline dev' if settings.get('bundle') else 'frostline add PATH --name %s' % app)
+    bundle = settings.get('bundle')
+    if bundle:
+        try:
+            path = inside(root, bundle)
+            if os.path.exists(path):
+                fp = fingerprint(path)
+                rec = read_state(root)
+                changed = rec.get('bundle_fp') != fp
+                add('bundle', True, '%s exists%s' % (bundle, ' and changed since the last `dev` add' if rec.get('bundle_fp') and changed else
+                                                      ' (not added by `dev` yet)' if changed else ', as last added'),
+                    'frostline dev' if changed else None)
+            else:
+                add('bundle', False, '%s does not exist' % bundle, 'frostline dev --build' if settings.get('build') else 'build it, then frostline dev')
+        except DevError as e:
+            add('bundle', False, e.message)
+    if settings.get('build'):
+        add('build', True, 'would run: %s   (shown, not run; only `frostline dev --build` runs it)' % settings['build'])
+    names = [r['name'] for r in sm.get('recipes', [])]
+    default = settings.get('default_recipe')
+    if default and default not in names:
+        add('recipes', False, '%d recipes; default_recipe %s does not exist' % (len(names), default), 'frostline recipe list')
+    else:
+        add('recipes', True, '%d recipe%s%s' % (len(names), '' if len(names) == 1 else 's', (', default ' + default) if default else ''), recipes=names)
+    for sname, d in (sm.get('services') or {}).items():
+        cur = S.current(sname)
+        state = cur['state'] if cur else 'not started'
+        up = bool(cur and cur['state'] in ('ready', 'running'))
+        add('service ' + sname, up, '%s%s' % (state, ' on port %s' % cur['port'] if up and cur.get('port') else ''), None if up else 'frostline svc up %s' % sname)
+    base = Path(root) / '.frostline' / 'baselines'
+    bl = sorted(f[:-4] for f in (os.listdir(base) if base.is_dir() else []) if f.endswith('.png'))
+    add('baselines', True, ', '.join(bl) if bl else 'none', None, baselines=bl)
+    st = session_of(cli)
+    if st['up']:
+        same = bundle_id is not None and st.get('bundle_id') == bundle_id
+        add('device', same or not app, '%s is up%s%s' % (st.get('display') or st.get('bundle_id'), ' (the project app)' if same else '',
+                                                       ', %ss left' % int(st['remaining_s']) if st.get('remaining_s') else ''),
+            None if same or not app else 'a device is up on another app: frostline down')
+    else:
+        add('device', False, 'nothing is up', 'frostline dev')
+    first = next((c for c in checks if not c['ok'] and c.get('next')), None)
+    return {'ok': True, 'cmd': 'project', 'action': 'status', 'project': root, 'checks': checks, 'ready': all(c['ok'] for c in checks if c['check'] != 'baselines'),
+            'next': first['next'] if first else 'frostline look'}
+
+
+def status_lines(out):
+    if not out.get('checks'):
+        return [out.get('message', ''), 'Next: %s' % out.get('next', '')]
+    lines = ['project %s' % out['project']]
+    for c in out['checks']:
+        lines.append('  %s  %-16s %s' % ('+' if c['ok'] else '!', c['check'], c['detail']))
+        if not c['ok'] and c.get('next'):
+            lines.append('       -> %s' % c['next'])
+    return lines + ['Next: %s' % out['next']]
+
+
+# ------------------------------------------------------------------------------------------------ dev
+
+def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=False, minutes=None, dry_run=False, multi_user=False, say=None):
+    """run the stages; returns (exit code, answer). A refusal before anything started is exit 2; a stage that failed exits with its own code"""
+    t0 = time.time()
+    stages = []
+    plan = []
+
+    def done(stage, ok, detail, rc=0, skipped=False, **extra):
+        stages.append(dict({'stage': stage, 'ok': ok, 'took_s': round(time.time() - t0 - sum(s['took_s'] for s in stages), 2), 'detail': detail},
+                           **({'skipped': True} if skipped else {}), **extra))
+        return ok
+
+    def result(ok, rc=0, **extra):
+        out = dict({'ok': ok, 'cmd': 'dev', 'stages': stages, 'took_s': round(time.time() - t0, 2)}, **extra)
+        if not dry_run:
+            out['running'] = {'services': live_jobs(), 'device': session_of(cli)}
+        if not ok and 'error' not in out:
+            out['error'] = 'dev-partial'
+        return rc, out
+
+    def refuse(stage, message, nxt, **extra):
+        done(stage, False, message)
+        return result(False, 2, error='usage', message=message, next=nxt, stopped_at=stage, **extra)
+
+    if not sm or not sm.get('project'):
+        return 2, {'ok': False, 'cmd': 'dev', 'error': 'no-project', 'message': 'no .frostline folder here: dev reads .frostline/project.yaml',
+                   'next': 'frostline project status'}
+    root, settings = sm['project'], sm.get('settings') or {}
+    problems = sm.get('settings_problems') or []
+    app = settings.get('app')
+    if problems or not app:
+        return refuse('project', ('the project file has problems: ' + '; '.join(problems)) if problems else 'no `app:` in .frostline/project.yaml',
+                      'frostline project status')
+    if (sm.get('services') or {}) and not dry_run:   # the repository's commands start as you: only from a file nobody else can change
+        unsafe = P.unsafe_project_file(root)
+        if unsafe:
+            return refuse('project', 'dev will not start the services of this project: ' + unsafe, 'frostline project status')
+    done('project', True, '%s, app %s' % (root, app))
+    apps, st = apps_of(cli), session_of(cli)
+    name, bundle_id = find_app(apps, app)
+    app_up = bool(st['up'] and name and st.get('bundle_id') == bundle_id)
+    if st['up'] and not app_up:
+        return refuse('device', 'a device is up on %s, not %s: dev never stops what you started' % (st.get('display') or st.get('bundle_id'), app),
+                      'frostline down   (then frostline dev)')
+    done('device', True, 'the project app is already up' if app_up else 'no device is up', skipped=app_up)
+    # ---- the bundle
+    bundle = settings.get('bundle')
+    path = None
+    try:
+        path = inside(root, bundle) if bundle else None
+    except DevError as e:
+        return refuse('bundle', e.message, e.extra.get('next', 'frostline project status'))
+    if build and not settings.get('build'):
+        return refuse('build', '--build, but the project file has no `build:`', 'add `build: COMMAND` to .frostline/project.yaml')
+    if dry_run:
+        plan.append('build: run `%s` as a job' % settings['build'] if build else 'build: not run (no --build)')
+    elif build:
+        t = time.time()
+        try:
+            S.start(BUILD_JOB, shlex.split(settings['build']), kind='job', cwd=root, ttl_s=build_timeout + 60)
+            got = S.wait(BUILD_JOB, build_timeout)
+        except S.SvcError as e:
+            if e.kind == 'timeout':
+                S.stop(BUILD_JOB, 'build-timeout')
+            done('build', False, 'the build command %s: %s' % ('did not finish in %g s' % build_timeout if e.kind == 'timeout' else 'did not start', e.message),
+                 tail=(e.extra.get('job') or {}).get('tail'))
+            return result(False, 1, stopped_at='build', next='frostline job logs %s' % BUILD_JOB)
+        if not got['ok']:
+            done('build', False, 'the build command exited %s' % got.get('exit_code'), tail=got.get('tail'))
+            return result(False, 1, stopped_at='build', next='frostline job logs %s' % BUILD_JOB)
+        done('build', True, 'ran `%s` (%.0f s)' % (settings['build'], time.time() - t))
+    else:
+        done('build', True, 'not run (only --build runs the project\'s build command)', skipped=True)
+    need_add, reason = False, None
+    if path:
+        if os.path.exists(path):
+            fp = fingerprint(path)
+            rec = read_state(root)
+            need_add = not name or rec.get('bundle_fp') != fp or rec.get('app') != app
+            reason = 'not added yet' if not name else 'changed since the last add' if need_add else None
+        elif not name:
+            return refuse('bundle', '%s does not exist and %s is not added' % (bundle, app),
+                          'frostline dev --build' if settings.get('build') else 'build it, then frostline dev')
+    elif not name:
+        return refuse('bundle', '%s is not added and the project file names no bundle' % app, 'frostline add PATH --name %s' % app)
+    if dry_run:
+        plan.append('add %s as %s (%s)' % (bundle, app, reason) if need_add else 'bundle: nothing to add')
+    elif need_add:
+        if app_up:
+            return refuse('bundle', 'the bundle changed while %s is up: dev does not replace a running build' % app, 'frostline down   (then frostline dev)')
+        t = time.time()
+        rc, o = cli(['add', path, '--name', app])
+        if rc or not (o or {}).get('ok', rc == 0):
+            done('bundle', False, 'add failed: %s' % ((o or {}).get('message') or 'exit %s' % rc), rc=rc)
+            return result(False, rc or 1, stopped_at='bundle', next=(o or {}).get('next') or 'frostline help add')
+        write_state(root, dict(read_state(root), bundle_fp=fingerprint(path), app=app, added_at=time.time()))
+        done('bundle', True, 'added %s as %s (%s)' % (bundle, app, reason))
+    else:
+        done('bundle', True, 'nothing to add: %s is already added%s' % (app, ', bundle as last added' if path else ''), skipped=True)
+    # ---- the services
+    defs = sm.get('services') or {}
+    for sname, d in defs.items():
+        cur = S.current(sname)
+        if cur and cur['state'] in ('ready', 'running'):
+            want = shlex.split(d['run'])
+            have = [a.replace(str(cur.get('port')), '${PORT}') if cur.get('port') else a for a in cur.get('argv') or []]
+            if have != want and (cur.get('argv') or []) != want:
+                return refuse('service ' + sname, '%s is already running another command (%s): dev never takes over a process it did not start' %
+                              (sname, ' '.join(cur.get('argv') or [])), 'frostline svc down %s   (then frostline dev)' % sname)
+            done('service ' + sname, True, 'already %s%s' % (cur['state'], ' on port %s' % cur['port'] if cur.get('port') else ''), skipped=True)
+            continue
+        if dry_run:
+            plan.append('service %s: start `%s`%s' % (sname, d['run'], ', ready ' + d['ready'] if d.get('ready') else ''))
+            continue
+        t = time.time()
+        shown = {'command': d['run'], 'cwd': d.get('cwd_abs') or root}
+        if say:
+            say('dev: starting service %s: %s   (in %s, from %s)' % (sname, d['run'], shown['cwd'], Path(root).joinpath(*P.PROJECT_FILE)))
+        try:
+            out = S.run('svc', ['up', sname], project={'services': defs}, multi_user=multi_user)
+        except S.SvcError as e:
+            job = e.extra.get('job') or {}
+            done('service ' + sname, False, e.message, tail=job.get('tail'), **shown)
+            return result(False, 1, stopped_at='service ' + sname, next='frostline svc logs %s' % sname)
+        j = out['jobs'][0]
+        done('service ' + sname, True, '%s%s in %.1f s' % (j['state'], ' on port %s' % j['port'] if j.get('port') else '', time.time() - t),
+             **shown, **({'warnings': [j[k] for k in ('exposed', 'shared_port') if j.get(k)]} if j.get('exposed') or j.get('shared_port') else {}))
+    # ---- the app
+    if app_up:
+        done('app', True, '%s is already up' % app, skipped=True)
+    elif dry_run:
+        plan.append('up %s%s' % (app, ' --minutes %s' % minutes if minutes else ''))
+    else:
+        t = time.time()
+        rc, o = cli(['up', name or app] + (['--minutes', str(minutes)] if minutes else []))
+        if rc or (o or {}).get('state') != 'ready':
+            done('app', False, (o or {}).get('message') or 'up did not reach a ready screen (exit %s)' % rc)
+            return result(False, rc or 1, stopped_at='app', next=(o or {}).get('next') or 'frostline doctor')
+        done('app', True, '%s up in %.1f s' % (app, time.time() - t))
+    # ---- the recipe
+    rname = recipe or settings.get('default_recipe')
+    if no_recipe or not rname:
+        done('recipe', True, 'none asked for' if no_recipe else 'no default_recipe in the project file', skipped=True)
+    elif dry_run:
+        plan.append('recipe %s' % rname)
+    else:
+        t = time.time()
+        rc, o = cli(['recipe', rname])
+        o = o or {}
+        if rc or o.get('ok') is False:
+            rec = o.get('recipe') or {}
+            done('recipe', False, o.get('message') or 'recipe %s failed (exit %s)' % (rname, rc),
+                 **{k: rec[k] for k in ('step', 'command', 'expected', 'actual', 'screenshot') if rec.get(k) is not None})
+            return result(False, rc or 1, stopped_at='recipe', next=o.get('next') or 'frostline recipe list')
+        done('recipe', True, 'recipe %s passed%s' % (rname, ' (no step checks the screen)' if o.get('unchecked') else ''))
+    if dry_run:
+        return 0, {'ok': True, 'cmd': 'dev', 'action': 'dry-run', 'stages': stages, 'would': plan, 'next': 'the same command without --dry-run'}
+    return result(True, 0, next='frostline look')
+
+
+def lines_of(out):
+    if out.get('action') == 'dry-run':
+        return ['dev would (nothing was done):'] + ['  ' + p for p in out['would']]
+    lines = []
+    for s in out.get('stages', []):
+        lines.append('%s %-18s %s%s' % ('+' if s['ok'] else 'x', s['stage'], s['detail'], '   (%.1f s)' % s['took_s'] if s.get('took_s', 0) >= 0.1 and not s.get('skipped') else ''))
+        if s.get('command'):
+            lines.append('      $ %s   (in %s)' % (s['command'], s.get('cwd')))
+        for t in (s.get('tail') or [])[-6:] if not s['ok'] else []:
+            lines.append('      | %s' % t)
+        if not s['ok'] and s.get('expected'):
+            lines.append('      expected: %s   on screen: %s' % (s['expected'], ', '.join((s.get('actual') or {}).get('visible', [])[:12])))
+    if not out.get('ok'):
+        run = out.get('running') or {}
+        lines.append('stopped at %s. Still running: %s%s' % (out.get('stopped_at'), ', '.join(j['name'] for j in run.get('services', [])) or 'no services',
+                                                              '; %s on the device' % (run['device'].get('display') or run['device'].get('bundle_id')) if (run.get('device') or {}).get('up') else '; no device'))
+        lines.append('  to stop them: frostline svc down --all; frostline down')
+    return lines + ['Next: %s' % out.get('next', 'frostline look')]

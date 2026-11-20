@@ -211,7 +211,7 @@ KEYS.update({c: u for c, u in USAGES.items() if c.isalnum()})
 KEY_ALIASES = {'arrowleft': 'left', 'arrowright': 'right', 'arrowup': 'up', 'arrowdown': 'down', 'leftarrow': 'left',
                'rightarrow': 'right', 'uparrow': 'up', 'downarrow': 'down', 'spacebar': 'space', 'meta': 'cmd',
                'super': 'cmd', 'lctrl': 'ctrl', 'lshift': 'shift', 'lalt': 'alt', 'lcmd': 'cmd', 'ret': 'return'}
-EXIT = {'ok': 0, 'error': 1, 'usage': 2, 'no-session': 3, 'busy': 4, 'full': 4, 'timeout': 5, 'gone': 6, 'not-found': 7,
+EXIT = {'ok': 0, 'error': 1, 'session': 3, 'device-failed': 20, 'tool-failed': 21, 'internal': 22, 'usage': 2, 'no-session': 3, 'busy': 4, 'full': 4, 'timeout': 5, 'gone': 6, 'not-found': 7,
         'launch-failed': 8, 'disk': 9, 'verify': 10, 'flow-failed': 11, 'unsupported': 12, 'ambiguous': 13, 'audit': 14,
         'metal-mismatch': 1, 'not-navigated': 15,   # lab 4 t95: back changed the screen but did not navigate
         'expectation': 16,   # lab 5 r5: a step's expected result did not happen (frostline expect, --expect-*); canon4.37.5: 16, 15 is not-navigated
@@ -220,6 +220,11 @@ EXIT = {'ok': 0, 'error': 1, 'usage': 2, 'no-session': 3, 'busy': 4, 'full': 4, 
         'human-has-control': 19,
         'permission': 2}   # lab 4 L4-0189: an output path the CLI may not write (a usage problem: pick another path)
 T_START = time.time()
+# direction rule 8: THIS process writes the journal line of its own call (unless an MCP server or an outer CLI already counts it); the CLI children it starts
+# (flow, test, up spawning frostline) are told so, and write none: one line per call the caller made
+JOURNAL_MINE = bool(os.environ.get('FROSTLINE_JOURNAL')) and not os.environ.get('FROSTLINE_JOURNAL_VIA')
+if JOURNAL_MINE:
+    os.environ['FROSTLINE_JOURNAL_VIA'] = 'cli'
 CALL = {'argv': sys.argv[1:]}
 # devx DX-0004: TTY-aware output. JSON (the agent contract) when stdout is not a terminal or with --json; on a terminal
 # the same objects are rendered as a few plain lines by frostline_human.py. --json/-v/-q are accepted anywhere.
@@ -275,6 +280,9 @@ NEXT_BY_KIND = {
     'ownership': 'record into a new output directory (the existing take is kept as it is)',
     'publication': 'keep the recording named in the message and ask the administrator to check the outputs directory',
     'session': 'frostline status   (the session changed), then start the recording again',
+    'device-failed': 'frostline status   (is the app still up?), then repeat; frostline doctor --last if it repeats',
+    'tool-failed': 'frostline doctor --host   (a host tool failed or is missing)',
+    'internal': 'frostline report --out /tmp   (a bundle to attach)',
 }
 
 
@@ -463,6 +471,8 @@ def public_paths(obj, alias):
 
 
 def emit(obj, stream=None):
+    import frostline_errors as _GATE
+    obj = _GATE.check_result(obj)   # rule 2: one gate for every error result (a class on the list, a message that says something)
     if OUTS is not None and OUTS.map:   # lab 4 L4-0233: the member sees the paths they named, not the service user's scratch
         recovery = obj.get('recovery', []) + getattr(OUTS, 'recovery', [])
         recovery_message = any(r['path'] in obj.get('message', '') for r in recovery)
@@ -483,6 +493,14 @@ def emit(obj, stream=None):
     if DUR_ECHO and isinstance(obj, dict):   # lab 5 r5: every duration this command was given, in app and host time
         obj.setdefault('time', {'base': 'app', 'scale': n, 'durations': dict(DUR_ECHO)})
     transcript(obj)
+    if JOURNAL_MINE:   # direction rule 8 (the MCP server writes its own lines)
+        try:
+            import frostline_errors as ERR
+            took = (time.time() - T_START) * 1000.0
+            ERR.journal_write(ERR.journal_entry((CALL['argv'] or [''])[0], 'cli', time.monotonic() - took / 1000.0, T_START, took, obj,
+                                                result_bytes=len(json.dumps(obj, ensure_ascii=False).encode()), device=DEVICE))
+        except Exception:   # noqa: BLE001 - a journal never fails a call
+            pass
     if HUMAN and stream is None:
         if obj.get('ok', True) is False and obj.get('error'):
             lines = H.failure(UIO, obj.get('cmd'), obj.get('error'), obj.get('message'), obj)
@@ -1493,14 +1511,14 @@ def _send_plan(s, steps, timeout, retry, sensitive):
             while (fr / ('frostline-input-plan-%d.bin' % n)).exists():
                 n += 1
             if not 1 <= n <= 2147483646:
-                raise Fail('error', 'plan sequence exhausted; start a new session')
+                raise Fail('session', 'plan sequence exhausted (the input plan numbers ran out at %d); start a new session' % n, next='frostline down; frostline up APP')
             try:
                 ctx = int(counter_path(s, 'context').read_text())
             except (OSError, ValueError):
                 # lab 2 wave 1b (H13): a generic app may reach ready before its first uis-initialization row; resolve now
                 ctx = s.get('context') or context_id(fr)
                 if not ctx:
-                    raise Fail('error', 'no CA context id yet (no uis-initialization row with a level-0 context)')
+                    raise Fail('not-found', 'no CA context id yet (the app has not logged a uis-initialization row with a level-0 context)', next='frostline wait-stable, then repeat the call')
                 ctx = int(ctx)
             payload = struct.pack('<IIII', PLAN_MAGIC, 2, ctx, len(steps)) + b''.join(steps)
             fd = os.open(fr / ('frostline-input-plan-%d.bin' % n), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -2328,7 +2346,7 @@ def cmd_selftest(a):
                                        '(React Native Skia, some games) come up ready but draw blank',
                             'next': 'sudo apt install clang-19 llvm-19 llvm-19-dev'}]
     if not ok:
-        raise Fail('error', 'selftest failed: ' + ', '.join(k for k, c in checks.items() if not c.get('ok')), **out)
+        raise Fail('verify', 'selftest failed: ' + ', '.join(k for k, c in checks.items() if not c.get('ok')), next='frostline doctor --host   (each failed check names its fix)', **out)
     return out
 
 
@@ -3884,7 +3902,9 @@ def _cmd_up(a):
     if MULTI:
         USERS.claim(run, CALLER)   # L4-0228: the run is the caller's (their _scrub may redact it)
     a._pending_run = run
+    ts_life = int(getattr(a, 'time_scale', 1) or 1)
     app_seconds = EXEC_HOST_BOUND_S if getattr(a, 'exec_host', False) else a.minutes * 60
+    lifetime = None if getattr(a, 'exec_host', False) else session_lifetime(a.minutes, ts_life)
     # canon4.10 H12 (lab 2 H14): scene appearance, the Mac status-bar override and extra app arguments become variant tokens
     plain_args = [] if launch_secrets_file and any(isinstance(x, _SecretRef) for x in (getattr(a, 'app_arg', None) or [])) \
         else (getattr(a, 'app_arg', None) or [])   # with a --secret-arg every argument goes through the secrets file, in order
@@ -4111,7 +4131,7 @@ def _cmd_up(a):
         s = {'state': 'failed', 'reason': 'the session record now belongs to session %s' % s.get('id')}
     out = {'ok': s.get('state') == 'ready', 'session': sid, 'state': s.get('state'), 'run': str(run),
            'up_s': round(time.time() - T_START, 1), 'boot': s.get('boot'), 'context': s.get('context'),
-           'app_seconds': app_seconds, 'disk_free_gb': round(free_gb, 1), 'app': s.get('app'), 'ui': s.get('ui', True),
+           'app_seconds': app_seconds, 'lifetime': lifetime, 'disk_free_gb': round(free_gb, 1), 'app': s.get('app'), 'ui': s.get('ui', True),
            'ns_prune': s.get('ns_prune'), 'device': DEVICE, 'moved': getattr(a, '_moved', None), 'cpu_budget': s.get('cpu_budget'),
            'ready_by': s.get('ready_by'), 'ready_reason': s.get('ready_reason'),   # canon4.21 goal 2: how readiness was decided
            'app_data': s.get('app_data'), 'exec_host': s.get('exec_host')}   # canon4.25 goals 1 and 6
@@ -6028,19 +6048,63 @@ def cmd_wait(a):
     return out
 
 
+# render cost of a native frame, ms (typical for an 8-core arm64 box: lab 3 v152 measured 56-57 at 3x and 27 at 2x; tooling measured 41-43 at 3x on
+# lab-clean2, 2026-11-19; presented frames are the compositor's own, under 5): an agent plans a take with these before it starts one
+STATUS_RENDER_MS = {'presented': 5, 'native_2x': 27, 'native_3x': 43}
+
+
+def status_limits(s=None):
+    """rule 5 (direction note): what a take and the session can still do, as data the agent reads before it plans: time left (host and app
+    seconds), the take limit (the host cap, and what it is in app seconds at this scale), the size of a frame at each scale and the default
+    --max-mb, what a frame costs to render, and the kit release"""
+    import frostline_record as REC
+    n = session_time_scale(s) if s else 1
+    px = SCREEN_W * SCREEN_H * 4
+    out = {'take': {'max_host_s': REC.MAX_SECONDS, 'max_app_s': round(REC.MAX_SECONDS / float(n), 1), 'max_mb_default': 4096,
+                    'frame_mb': {'presented': round(px / 1e6, 2), 'native_2x': round(px * 4 / 1e6, 1), 'native_3x': round(px * 9 / 1e6, 1)},
+                    'render_ms_typical': dict(STATUS_RENDER_MS)},
+           'time_scale': n, 'kit': kit_version().get('release')}
+    bound = (s or {}).get('bound_end')
+    if bound and (s or {}).get('state') not in ('ended', 'failed'):
+        left = max(0.0, bound - time.time())
+        out['time_left'] = {'host_s': round(left, 1), 'app_s': round(left / float(n), 1)}
+    return out
+
+
 def cmd_status(a):
     s = read_session()
     if not s:
         bg = _background_state()
         sc = _shared_cache_state()
-        return {'ok': True, 'session': None, 'state': 'none', 'config': cmd_status_config(), 'shared_cache': dict(sc, ready=_cache_ready(sc)),
-                'background': bg,
-                'shutdown_resources': {'runtime_stopped': None, 'private_mounts': 'unknown',
-                    'retained_shared_caches': [], 'errors': ['no-session'], 'cleanup_verified': False}}
+        res = {'ok': True, 'session': None, 'state': 'none', 'config': cmd_status_config(), 'shared_cache': dict(sc, ready=_cache_ready(sc)),
+               'background': bg,
+               'shutdown_resources': {'runtime_stopped': None, 'private_mounts': 'unknown',
+                   'retained_shared_caches': [], 'errors': ['no-session'], 'cleanup_verified': False}}
+        try:   # raw frames a killed native take left behind (advisory: it never fails a status)
+            o = native_raw_orphans()
+            if o['count']:
+                res['orphaned_raw'] = {'count': o['count'], 'gb': o['gb'], 'next': 'frostline gc --yes'}
+        except Exception:   # noqa: BLE001
+            pass
+        try:   # advisory data: it never fails a status
+            res['limits'] = status_limits(None)
+        except Exception:   # noqa: BLE001
+            pass
+        return res
     alive = supervisor_alive(s)
     out = {'ok': True, 'session': s['id'], 'state': s.get('state') if alive or s.get('state') in ('ended', 'failed') else 'orphaned',
            'run': s['run'], 'variant': s.get('variant'), 'supervisor_alive': alive, 'reason': s.get('reason'),
            'ready_by': s.get('ready_by'), 'config': cmd_status_config(), 'device': DEVICE}
+    try:   # raw frames a killed native take left behind (advisory: it never fails a status)
+        o = native_raw_orphans()
+        if o['count']:
+            out['orphaned_raw'] = {'count': o['count'], 'gb': o['gb'], 'next': 'frostline gc --yes'}
+    except Exception:   # noqa: BLE001
+        pass
+    try:   # advisory data: it never fails a status
+        out['limits'] = status_limits(s)
+    except Exception:   # noqa: BLE001
+        pass
     try:   # DOGFOOD-3 F4 / lab 3 v141: a session whose app or darlingserver is gone is not ready, whatever its state file says
         import frostline_runs as _RUNS
         gone = _RUNS.app_gone(s, alive, app_exit_scrubber(s)) if out['state'] != 'orphaned' else None
@@ -6061,7 +6125,7 @@ def cmd_status(a):
             out['app_cpus'] = app_cpus_stated(s)
     if s.get('ready_at'):
         out['uptime_s'] = round(time.time() - s['ready_at'], 1)
-        out['remaining_s'] = round(s['bound_end'] - time.time(), 1) if s.get('bound_end') else None
+        out.update(remaining_fields(s))
         if s.get('exec_host'):   # canon4.25 goal 6
             left = exec_idle_left(s)
             out['exec_host'] = dict(s['exec_host'], busy=left is None, idle_left_s=None if left is None else round(max(0, left), 1))
@@ -6125,11 +6189,11 @@ def native_frame(s, scale=0, timeout=30.0):
     info = json.loads(js.read_text())
     try:
         if not info.get('ok'):
-            raise Fail('error', 'native screenshot failed: %s' % info.get('error'))
+            raise Fail('device-failed', 'native screenshot failed: the device answered %s' % info.get('error'), next='frostline status   (is the app still up?), then frostline screenshot without --native')
         raw = data.read_bytes()
         w, h = int(info['w']), int(info['h'])
         if len(raw) != w * h * 4:
-            raise Fail('error', 'native screenshot is %d bytes, not %dx%d' % (len(raw), w, h))
+            raise Fail('device-failed', 'native screenshot is %d bytes, not %dx%d (%d expected)' % (len(raw), w, h, w * h * 4), next='frostline screenshot without --native, then frostline doctor --last')
         rgba = bytearray(raw)
         rgba[0::4], rgba[2::4] = raw[2::4], raw[0::4]   # BGRA -> RGBA
         return bytes(rgba), w, h, info
@@ -6149,6 +6213,15 @@ def rotate_upright(raw, w, h, o):
     if o == 4:
         return b''.join(mv[iy::w][::-1].tobytes() for iy in range(w)), h, w
     return mv[::-1].tobytes(), w, h
+
+
+def native_raw_orphans(remove=False):
+    """the scratch folders (and switches) of native takes whose recorder is gone, from STATE/tmp: what gc lists and removes, status and
+    doctor count (inbox/tooling/FROM-root-killed-recorder-raw-leak.md)"""
+    import frostline_record as REC
+    found = REC.native_orphans(R / 'tmp', remove=remove)
+    return {'count': len(found), 'bytes': sum(f['bytes'] for f in found), 'gb': round(sum(f['bytes'] for f in found) / 1e9, 2),
+            'folders': found[:8], 'rule': 'a native take\'s scratch folder whose recorder process is gone (killed): nothing writes or reads it'}
 
 
 def cmd_gc(a):
@@ -6190,12 +6263,18 @@ def cmd_gc(a):
                               'run or launch records (frostline doctor --host; du -xh --max-depth=2 %s)' % (out['short_gb'], free_to, R))
     if out['caller_stages']:
         out['caller_stages_note'] = 'left by failed hand-overs; they belong to their callers: remove your own with rm -rf PATH'
+    orphans = native_raw_orphans(remove=bool(a.yes))
+    if orphans['count']:   # the raw frames of a killed native take: 12.6 MB a frame, written until the session ends
+        out['native_raw'] = orphans
     if a.yes:
         done, refused = GC.remove(pl['remove'], RUNS, launch_r, names, protected)
         st = os.statvfs(R if R.exists() else '/')
         out.update(removed=len(done), freed_gb=round(sum(x['bytes'] or 0 for x in done) / 1e9, 2), refused=refused,
                    free_gb=round(st.f_bavail * st.f_frsize / 1e9, 1), free_gb_before=round(free, 1))
         out.pop('would_free_gb')
+        if orphans['count']:
+            out['freed_gb'] = round(out['freed_gb'] + orphans['gb'], 2)
+            out['native_raw_removed'] = sum(1 for f in orphans['folders'] if f.get('removed'))
     else:
         held = sum(r['gb'] for r in pl['roots'])
         yes = 'frostline gc %s--yes   (removes exactly this list)' % ('--free-to %g ' % free_to if free_to else '')
@@ -6211,6 +6290,8 @@ def cmd_gc(a):
                                max(floor + 10, int(free) + 5), max(floor + 10, int(free) + 5)))
         else:
             out['next'] = 'nothing old enough: frostline gc --dry-run --older-than 24 --keep 5 looks further'
+        if orphans['count'] and not pl['remove']:
+            out['next'] = 'frostline gc --yes   (removes the %.1f GB of raw frames a killed native take left in %s)' % (orphans['gb'], R / 'tmp')
     return out
 
 
@@ -6292,6 +6373,9 @@ def cmd_look(a):
     """tooling lane (audit row 9): screenshot + what is on it, in one call (frostline_look.py)"""
     import base64
     import frostline_look as LK
+    if a.diff or a.save_baseline or a.mask:
+        raise Fail('usage', '--diff and --save-baseline read and write your own folders: they run through the installed frostline command, as you',
+                   next='frostline look --diff last')
     limit = None if getattr(a, 'all_labels', False) else a.labels
     if limit is not None and limit < 0:
         raise Fail('usage', '--labels takes a nonnegative count')
@@ -6335,16 +6419,25 @@ def cmd_look(a):
         pass
     if prev and prev.get('session') == s.get('id'):
         out['changed_vs_last'] = prev.get('content_sha256') != out['content_sha256']
-        try:
+        try:   # the pixels the meta names (a look in another thread may have written a newer pair since)
+            last_raw = STATE / prev.get('raw', 'look-last.rgba')
             out['changed_share'] = LK.changed_share(raw, last_raw.read_bytes(), SCREEN_W, SCREEN_H, STATUS_ROWS) if out['changed_vs_last'] else 0.0
         except OSError:
             out['changed_share'] = None
         out['last_look_s_ago'] = round(time.time() - prev.get('t', time.time()), 1)
     else:
         out['changed_vs_last'] = None   # the first look of this session: nothing to compare with
-    try:
-        last_raw.write_bytes(raw)
-        last_meta.write_text(json.dumps({'session': s.get('id'), 'content_sha256': out['content_sha256'], 't': time.time()}))
+    try:   # a read look and an action's `then: look` can overlap: each writes the pixels under a name of their own, then the meta (which names them) by rename
+        raw_name = 'look-last-%s.rgba' % out['content_sha256'][:16]
+        tmp = STATE / ('.look-%d-%s' % (os.getpid(), os.urandom(4).hex()))
+        tmp.write_bytes(raw)
+        os.replace(tmp, STATE / raw_name)
+        tmp = STATE / ('.look-%d-%s.json' % (os.getpid(), os.urandom(4).hex()))
+        tmp.write_text(json.dumps({'session': s.get('id'), 'content_sha256': out['content_sha256'], 't': time.time(), 'raw': raw_name}))
+        os.replace(tmp, last_meta)
+        for old in STATE.glob('look-last-*.rgba'):   # keep this one and the one the previous meta named
+            if old.name not in (raw_name, (prev or {}).get('raw')) and time.time() - old.stat().st_mtime > 5:
+                old.unlink(missing_ok=True)
     except OSError:
         pass
     n_labels = 0
@@ -6492,7 +6585,7 @@ def cmd_audio(a):
         try:
             win = _mux_window(FA, d, a.mux)
         except (LookupError, KeyError, ValueError, OSError, TypeError) as error:
-            raise Fail('error', 'mux failed: %s' % error)
+            raise Fail('tool-failed', 'mux failed: %s' % error, next='frostline doctor --host   (is ffmpeg installed?), then frostline audio --window 1')
         want = (ident or {}).get('audio_epoch_monotonic_ns')
         if want and win and win['epoch_monotonic_ns'] != want:
             raise Fail('mismatch', 'this audio capture is not the one the take was recorded with (capture epoch %s, take %s): '
@@ -6504,7 +6597,7 @@ def cmd_audio(a):
         try:
             out['mux'] = FA.mux(d, a.mux, a.out, fps=a.fps)
         except (LookupError, ValueError, OSError) as error:
-            raise Fail('error', 'mux failed: %s' % error)
+            raise Fail('tool-failed', 'mux failed: %s' % error, next='frostline doctor --host   (is ffmpeg installed?), then frostline audio --window 1')
         out['ok'] = out['mux']['ok']
         out['window'] = win
         if not ident:
@@ -6536,7 +6629,7 @@ def ocr_frame(s):
     except LookupError as e:   # canon4.16: fetched on first use into STATE/ocr (frostline_ocr.fetch)
         raise Fail('unsupported', str(e))
     except (RuntimeError, subprocess.TimeoutExpired) as e:
-        raise Fail('error', 'ocr failed: %s' % e)
+        raise Fail('tool-failed', 'ocr failed: %s' % e, next='frostline doctor --host   (the OCR helper), or read the screen with frostline ui-tree --compact')
 
 
 def _ocr_lines(r):
@@ -6821,7 +6914,7 @@ def cmd_swipe(a):
            'kick': {'pt': KICK_PT, 'ms': KICK_MS} if kicked else None, 'plan': n, 'injector': r.get('status')}
     if not out['ok']:   # DOGFOOD-3 F6: a refusal always says what happened and what to run
         end_out = '' if (0 <= a.x2 < iw and 0 <= a.y2 < ih) else ': its end point %g,%g is outside the %dx%d screen (points, not pixels)' % (a.x2, a.y2, iw, ih)
-        out.update(error='error', message='the device did not carry out the swipe (its input injector answered %r)%s' % (r.get('status'), end_out),
+        out.update(error='device-failed', message='the device did not carry out the swipe (its input injector answered %r)%s' % (r.get('status'), end_out),
                    next='frostline status   (is the app still up?), then the swipe again; frostline doctor --last if it repeats')
     return out
 
@@ -6956,13 +7049,17 @@ def record_fit(a, s, n, frames_dir, interval_ms, now=None, stream=None):
                        % (secs, n, host, max(0, round(left)), max(0, round(left / n, 1)), max(0, math.floor((left - 5) / n * 10) / 10)),
                        remaining_s=round(left, 1), host_s=round(host, 1))
         fit['session_remaining_s'] = round(left, 1)
-    expect_rate = 1000.0 / interval_ms if interval_ms else 60.0
+    # A native take: the device writes EVERY presented frame raw, whatever --fps asks (the tools thin the video, not the raw file), and --max-mb
+    # counts those bytes unless --release-raw frees them as they are consumed. So its arithmetic counts presents (60 a second at most), not the
+    # kept frames, and "Fits: --fps N" would be wrong (canon's 4.37.8.3 rehearsal).
+    raw_presents = bool(getattr(a, 'native', False)) and not (stream and stream.get('release'))
+    expect_rate = 60.0 if raw_presents else (1000.0 / interval_ms if interval_ms else 60.0)
     frames = secs * expect_rate
     if stream and stream.get('release'):   # encoded as they arrive and the raw bytes freed: what stays is the video (or PNGs)
         frame_mb = STREAM_OUT_MB_3X[stream['mode']] * (sc / 3.0) ** 2
         fit['stream'] = stream['mode']
     fit.update(frame_mb=round(frame_mb, 3), expected_frames_max=int(math.ceil(frames)), expected_mb_max=round(frames * frame_mb))
-    if interval_ms and frames * frame_mb > a.max_mb:
+    if interval_ms and not raw_presents and frames * frame_mb > a.max_mb:
         fits_s = a.max_mb / (frame_mb * expect_rate)
         kind = 'raw' if not (stream and stream.get('release')) else ('encoded video' if stream['mode'] == 'fast' else 'PNG')
         raise Fail('usage', 'this take cannot fit --max-mb: %g app s at %g frames/s = %d frames x %.3g MB (a %dx frame, %s) = %d MB, over --max-mb %d. '
@@ -6970,7 +7067,17 @@ def record_fit(a, s, n, frames_dir, interval_ms, now=None, stream=None):
                    % (secs, expect_rate, math.ceil(frames), frame_mb, sc, kind, round(frames * frame_mb), a.max_mb, math.ceil(frames * frame_mb),
                       math.floor(fits_s * 10) / 10, math.floor(a.max_mb / (frame_mb * secs) * 10) / 10),
                    expected_mb=round(frames * frame_mb), max_mb=a.max_mb)
-    if not interval_ms and not (stream and stream.get('release')) and frames * frame_mb > a.max_mb:
+    if raw_presents:
+        fit['counted'] = 'presents'
+    if raw_presents and frames * frame_mb > a.max_mb:
+        sc2 = (' --scale 2 is %.1f MB a frame (%d MB per app second);' % (frame_mb * 4.0 / 9.0 if sc == 3 else frame_mb, round((frame_mb * 4.0 / 9.0 if sc == 3 else frame_mb) * 60))
+               if sc == 3 else '')
+        fit['warning'] = ('a native take counts PRESENTED frames, not the frames kept: the device writes every present raw (%.1f MB at %dx), and a '
+                          'screen that moves all the time presents 60 a second: %d MB per app second, so --max-mb %d is full after %.1f app s and '
+                          'the take ends there with the video it has.%s --fps thins the video, not the raw file, so it does not help here; '
+                          'raise --max-mb (%d MB for %g s of constant motion) or take presented frames without --native'
+                          % (frame_mb, sc, round(frame_mb * 60), a.max_mb, a.max_mb / (frame_mb * 60), sc2, math.ceil(frames * frame_mb), secs))
+    elif not raw_presents and not interval_ms and not (stream and stream.get('release')) and frames * frame_mb > a.max_mb:
         fit['warning'] = ('a screen that moves all the time presents 60 frames a second: %.1f MB x 60 = %d MB per app second, so --max-mb %d is '
                           'full after %.1f app s and the take ends there with the frames kept. Cap it with --fps 15 (%d MB for %g s), or '
                           'raise --max-mb' % (frame_mb, round(frame_mb * 60), a.max_mb, a.max_mb / (frame_mb * 60), round(secs * 15 * frame_mb), secs))
@@ -7039,10 +7146,38 @@ def _session_file_id(path):
     return cur.get('id') if isinstance(cur, dict) else None
 
 
+def remaining_fields(s, now=None):
+    """how much of the session is left: remaining_s in HOST time and, under a time scale, remaining_app_s on the app's clock"""
+    left = round(s['bound_end'] - (now or time.time()), 1) if s.get('bound_end') else None
+    out = {'remaining_s': left}
+    n = session_time_scale(s)
+    if n > 1 and left is not None:
+        out['remaining_app_s'] = round(left / n, 1)
+        out['remaining_note'] = 'remaining_s is host time; the app clock (time scale %d) has remaining_app_s left' % n
+    return out
+
+
+def session_lifetime(minutes, n):
+    """what --minutes means for a session at time scale N, in both clocks (MEASURED lab-clean2 11-19: host minutes, always)"""
+    out = {'host_minutes': minutes, 'app_minutes': round(minutes / float(n), 2), 'time_scale': n,
+           'unit': '--minutes is host (wall-clock) minutes'}
+    if n > 1:
+        out['note'] = ('the session lives %d host minutes; the app clock runs at 1/%d, so the app gets %g minutes. For A app minutes ask '
+                       '--minutes A*%d; the most is %d host minutes = %g app minutes at this scale'
+                       % (minutes, n, out['app_minutes'], n, CU.MINUTES_MAX, CU.MINUTES_MAX / float(n)))
+    return out
+
+
 def cmd_record(a, *, session=None, redact=lambda value: value):
     """lab 4 L4-0152: every presented frame kept once with its present time (frostline_record.py). --stop DIR ends a
     --background recording and prints its summary."""
     import frostline_record as REC
+    try:   # a switch whose recorder was killed keeps the device writing raw frames: whoever looks first removes it
+        _s0 = read_session()
+        if _s0 and _s0.get('frames'):
+            REC.reap_switch(frames(_s0), own_pid=os.getpid())
+    except Exception:   # noqa: BLE001 - advisory
+        pass
     if getattr(a, 'status', False):   # lab 5 r6: what a running (or finished) take is doing, without stopping it
         try:
             live = json.loads((Path(a.out) / 'live.json').read_text())
@@ -7136,7 +7271,7 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
                    next='frostline record /tmp/take ...   (a directory you and Frostline can both write)')
     st = os.statvfs(str(out))
     if st.f_bavail * st.f_frsize < (a.max_mb + 2048) * 1e6:
-        raise Fail('error', 'less than --max-mb + 2 GB free under %s' % out)
+        raise Fail('disk', 'less than --max-mb + 2 GB free under %s (%.1f GB free, %.1f GB needed)' % (out, st.f_bavail * st.f_frsize / 1e9, (a.max_mb + 2048) / 1e3), next='frostline gc --dry-run, or a smaller --max-mb, or another directory')
     if any(os.path.lexists(out / x) for x in ('recorder.pid', 'session.json', 'recorder-identity.json',
             'recording-complete.json', 'summary.json', 'frames', 'frames.raw', 'frames.json')):
         raise Fail('ownership', 'recording evidence already exists; use a new output directory')
@@ -7181,9 +7316,9 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
             (R / 'tmp').mkdir(parents=True, exist_ok=True)
             hs = os.statvfs(str(R / 'tmp'))
         except OSError as e:
-            raise Fail('error', 'cannot use the state tmp dir for the native take: %s' % e)
+            raise Fail('permission', 'cannot use the state tmp dir for the native take: %s' % e, next='frostline doctor --host')
         if hs.f_bavail * hs.f_frsize < (a.max_mb + 2048) * 1e6:
-            raise Fail('error', 'less than --max-mb + 2 GB free under %s' % (R / 'tmp'))
+            raise Fail('disk', 'less than --max-mb + 2 GB free under %s (%.1f GB free, %.1f GB needed)' % (R / 'tmp', hs.f_bavail * hs.f_frsize / 1e9, (a.max_mb + 2048) / 1e3), next='frostline gc --yes   (raw frames of a killed native take), then a smaller --max-mb or --scale 2')
         nscale = 0 if a.scale == 'native' else int(a.scale)
 
         def first_frame():   # frame 0: the screen as it is, the same render as `screenshot --native` (not rotated: nor is the take)
@@ -7289,7 +7424,7 @@ def capture_cost(frames):
     return round(c[min(len(c) - 1, int(len(c) * 0.9))], 3) if c else None
 
 
-def _capture_child(args, timeout, log):
+def _capture_child(args, timeout, log, shown=None):
     """one frostline verb as a child of this CLI: (exit code, its JSON result or {})"""
     t0 = time.time()
     try:
@@ -7305,9 +7440,10 @@ def _capture_child(args, timeout, log):
             break
         except ValueError:
             continue
-    log.append({'verb': ' '.join(str(x) for x in args[:3]), 'rc': rc, 'wall_s': round(time.time() - t0, 2),
+    label = [str(x) for x in (shown if shown is not None else args)]   # what is written down: a step's typed text never is
+    log.append({'verb': ' '.join(label[:3]), 'rc': rc, 'wall_s': round(time.time() - t0, 2),
                 'error': out.get('error'), 'message': (out.get('message') or '')[:300] or None})
-    print('frostline capture: %s -> %s (%.1f s)' % (' '.join(str(x) for x in args[:2]), 'ok' if rc == 0 else 'exit %d' % rc,
+    print('frostline capture: %s -> %s (%.1f s)' % (' '.join(label[:2]), 'ok' if rc == 0 else 'exit %d' % rc,
                                                     time.time() - t0), file=sys.stderr, flush=True)
     return rc, out if isinstance(out, dict) else {}
 
@@ -7583,6 +7719,305 @@ def cmd_capture(a):
     return result
 
 
+# ------------------------------------------------------------------------------------------------------------ take (tooling lane)
+# One call from "the screen is as it is" to numbers, anomaly flags and one contact strip:
+# start the recorder, run the steps, wait until the screen has been still, stop, and say what happened as text. Video only on request. v1
+# applies the session's own time scale throughout (lab 3's live switch is not in the kit yet) and reads change points from the frame rows.
+TAKE_TILES = 12
+TAKE_PIXEL_TOKENS = 750.0   # about one token per this many pixels of a picture
+
+
+def take_steps(a):
+    import shlex
+    steps = []
+    for text in a.step or []:
+        words = shlex.split(text)
+        if words[:1] == ['frostline']:
+            words = words[1:]
+        if not words or words[0].startswith('-'):
+            raise Fail('usage', '--step takes a frostline command line without the word frostline, e.g. --step \'tap-label "General"\'')
+        if words[0] in ('up', 'down', 'take', 'record', 'relaunch'):
+            raise Fail('usage', '--step %s would change the session the take is recording: bring the app to its start first, then take' % words[0],
+                       next='frostline take OUT --step \'tap-label "General"\'')
+        steps.append(words)
+    for flow in a.flow or []:
+        steps.append(['flow', str(Path(flow).resolve())])
+    return steps
+
+
+TAKE_NATIVE_PRESENTS = 23.0   # presents a second of a screen in motion at 3x (MEASURED lab-clean2: 325-329 frames in 14 s): what the raw file grows at
+
+
+def take_fit(a, n, frame_mb=None, native=None):
+    """refuse a take that cannot fit, with the arithmetic and what fits: the host cap (seconds x scale), and the bytes the recorder will count against
+    --max-mb. A presented-frame take writes the frames it keeps (at most --fps a second, else 60); a NATIVE take's raw file grows with every present
+    whatever --fps says (the device writes them all), at about TAKE_NATIVE_PRESENTS a second in motion."""
+    import frostline_record as REC
+    host = a.max_s * n
+    if host > REC.MAX_SECONDS:
+        fits = math.floor(REC.MAX_SECONDS / float(n) * 10) / 10
+        raise Fail('usage', 'this take cannot fit: --max-s %g x time scale %d = %g host seconds, over the %d s a take may last on the host. '
+                   'Fits: --max-s %g at this scale%s' % (a.max_s, n, host, REC.MAX_SECONDS, fits,
+                                                       '; or a time scale of at most %d for %g s' % (max(1, int(REC.MAX_SECONDS // a.max_s)), a.max_s)
+                                                       if n > max(1, int(REC.MAX_SECONDS // a.max_s)) else ''),
+                   host_s=round(host, 1), host_cap_s=REC.MAX_SECONDS, fits_seconds=fits)
+    if frame_mb:
+        rate = TAKE_NATIVE_PRESENTS if native else min(60.0, float(a.fps)) if a.fps else 60.0
+        need = a.max_s * rate * frame_mb
+        if need > a.max_mb:
+            fits_s = math.floor(a.max_mb / (rate * frame_mb) * 10) / 10
+            raise Fail('usage', 'this take cannot fit --max-mb: --max-s %g x about %g %s a second x %.1f MB a frame = %d MB, over --max-mb %d. '
+                       'Fits: --max-s %g, or --max-mb %d%s' % (
+                           a.max_s, rate, 'presents' if native else 'frames', frame_mb, need, a.max_mb, fits_s, math.ceil(need),
+                           ', or frames without --native (1.4 MB each, %d MB for %g s)' % (a.max_s * min(60.0, float(a.fps or 60)) * 1.41, a.max_s) if native else
+                           ', or --fps 15 (%d MB)' % (a.max_s * 15 * frame_mb) if not a.fps else ''),
+                       need_mb=math.ceil(need), max_mb=a.max_mb, fits_seconds=fits_s)
+    return host
+
+
+def _take_recorder_alive(out):
+    """whether the take's background recorder process (DIR/recorder.pid) still runs; False when that is not known"""
+    try:
+        pid = int((Path(out) / 'recorder.pid').read_text())
+        return Path('/proc/%d/stat' % pid).read_text().rsplit(')', 1)[1].split()[0] not in ('Z', 'X')
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def take_element_namer(nodes):
+    """(x, y, w, h) in points -> the label of the smallest labelled on-screen element that holds that box's centre (the ui-tree names the change map's
+    regions), else the one it overlaps most, or None"""
+    cands = []
+    for n in nodes or ():
+        f, label = n.get('f'), n.get('label') or n.get('text')
+        if label and n.get('vis', True) and isinstance(f, (list, tuple)) and len(f) == 4 and f[2] > 0 and f[3] > 0:
+            cands.append((f[2] * f[3], label, f))
+
+    def name(x, y, w, h):
+        cx, cy = x + w / 2.0, y + h / 2.0
+        for area, label, (fx, fy, fw, fh) in sorted(cands, key=lambda c: c[0]):   # the smallest labelled element that holds the region's centre
+            if fx <= cx <= fx + fw and fy <= cy <= fy + fh:
+                return label
+        best, best_overlap = None, 0.0
+        for area, label, (fx, fy, fw, fh) in cands:   # none holds it: the one it overlaps most
+            ov = max(0.0, min(x + w, fx + fw) - max(x, fx)) * max(0.0, min(y + h, fy + fh) - max(y, fy))
+            if ov > best_overlap:
+                best, best_overlap = label, ov
+        return best
+    return name
+
+
+def take_native_scale(a):
+    """None = the presented frames (402x874 at 1x: cheap, the default); 2 = the middle option; 3 = the app's own scale (opt-in)"""
+    if a.native:
+        return 3
+    return int(a.scale) if a.scale else None
+
+
+def cmd_take(a):
+    import frostline_motion as MO
+    import frostline_look as LK
+    out = Path(a.out).resolve()
+    cur = read_session() or {}
+    if cur.get('state') != 'ready':
+        raise Fail('no-session', 'take records a running device, and none is ready (%s): bring the app to the screen the take starts from first' %
+                   (cur.get('state') or 'no session'), next='frostline up APP')
+    n = session_time_scale(cur)
+    steps = take_steps(a)
+    if not 0 < a.until_still <= 60000 or a.max_s <= 0 or not 1 <= a.tiles <= 24:
+        raise Fail('usage', '--until-still is 1..60000 ms, --max-s above 0, --tiles 1..24')
+    native = take_native_scale(a)
+    frame_mb = (SCREEN_W * SCREEN_H * 4 * ((native or 1) ** 2)) / 1e6
+    try:
+        checks = MO.parse_assertions(a.assertion)   # a check that cannot be read is refused before anything starts: it must not pass by default
+    except MO.MotionError as e:
+        raise Fail('usage', str(e), next='frostline take --help')
+    take_fit(a, n, frame_mb, native)
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        if any(out.iterdir()):
+            raise Fail('usage', '%s is not empty: take writes a new directory' % out)
+    except PermissionError:
+        raise Fail('permission', 'cannot write into %s' % out, next='frostline take /tmp/take1 --step \'tap-label "General"\'')
+    log, t0 = [], time.time()
+    rec = out / 'take'
+    rec_args = ['record', rec, '--seconds', a.max_s, '--background', '--min-frames', 1, '--max-mb', a.max_mb]
+    if native:
+        rec_args += ['--native', '--scale', native] + (['--quality', 'full'] if a.quality == 'full' else [])   # fast is the recorder's default (kits before it have no flag)
+    if a.video:
+        rec_args += ['--video']
+    if a.fps:
+        rec_args += ['--fps', a.fps]
+    rc, r = _capture_child(rec_args, 90, log)
+    if rc:   # the recorder's own refusal carries the arithmetic: pass it on, nothing was started
+        raise Fail(r.get('error') or 'error', r.get('message') or 'record did not start (exit %d)' % rc, next=r.get('next'), take=str(rec))
+    # From here a recorder (and maybe a motion capture) is running: every way out of this function stops them: a step that fails, a Ctrl-C, a SIGTERM
+    # (an MCP client's timeout), an exception. A SIGKILL cannot be caught: the recorder ends at --max-s by itself, and a native one's switch is removed
+    # by its watchdog.
+    state = {'motion': False, 'recorder_stopped': False, 'motion_stopped': False}
+    interrupted = None
+    summ, rc_s, still, moves = {}, 1, None, None
+    ran, failed = [], None
+
+    def _terminate(signum, _frame):
+        raise KeyboardInterrupt('signal %d' % signum)
+    old_term = signal.signal(signal.SIGTERM, _terminate)
+    try:
+        if a.motion:
+            rc, r = _capture_child(['motion', 'start'], 60, log)
+            state['motion'] = rc == 0
+        for words in steps:
+            t1 = time.time()
+            shown = ['type', '<text>'] if words[:1] == ['type'] else words   # typed text (a password) is never copied into the result or a log line
+            rc, r = _capture_child(words, 120 + 30 * n, log, shown=shown)
+            ran.append({'cmd': ' '.join(shown), 'ok': rc == 0, 'wall_s': round(time.time() - t1, 1)})
+            if rc:
+                failed = {'step': ran[-1]['cmd'], 'error': r.get('error') or 'error', 'message': r.get('message') or 'exit %d' % rc}
+                break
+        if not failed:
+            left = max(1.0, a.max_s - (time.time() - t0) / float(n))
+            rc, r = _capture_child(['wait-stable', a.until_still, '--timeout', round(left, 1), '--or-after', round(left, 1)], 60 + left * n, log)
+            still = bool(r.get('still', rc == 0)) if rc == 0 else False
+            if still and a.tail > 0:
+                time.sleep(a.tail / 1000.0 * n)   # the recorder keeps going a moment: a change after "still" is a late shift
+    except KeyboardInterrupt as e:
+        interrupted = str(e) or 'interrupted'
+    finally:
+        try:
+            rc_s, summ = _capture_child(['record', '--stop', rec], 300 + 20 * n, log)
+            state['recorder_stopped'] = rc_s == 0
+            if rc_s and _take_recorder_alive(rec):   # the stop failed and the recorder is still going: one more try, never a silent leak
+                rc_s, summ = _capture_child(['record', '--stop', rec], 120, log)
+                state['recorder_stopped'] = rc_s == 0 or not _take_recorder_alive(rec)
+        finally:
+            try:
+                if state['motion']:
+                    rc_m, _ = _capture_child(['motion', 'stop', out / 'motion'], 120, log)
+                    state['motion_stopped'] = rc_m == 0
+            finally:
+                signal.signal(signal.SIGTERM, old_term)
+    if interrupted:
+        failed = {'step': ran[-1]['cmd'] if ran else '(before the first step)', 'error': 'cancelled', 'message': 'the take was interrupted (%s)' % interrupted}
+    if state['motion']:
+        moves = []
+        try:
+            mo_all = MO.Motion(out / 'motion')
+        except (MO.MotionError, OSError):
+            mo_all = None
+        jumps = []
+        for element in a.motion:
+            if mo_all is not None:
+                try:
+                    for t_j, d_j in MO.position_jumps(mo_all, MO.resolve(mo_all, element)):
+                        jumps.append('position jump of %.0f pt at %.0f ms (%s: a snap or a missed frame, not an animation)' % (d_j, t_j, element))
+                except (MO.MotionError, KeyError, ValueError):
+                    pass
+            rc_a, ra = _capture_child(['motion', 'analyze', out / 'motion', '--element', element], 120, log)
+            if rc_a:
+                moves.append({'element': element, 'error': ra.get('error') or 'analyze failed', 'message': ra.get('message')})
+                continue
+            moves.append({'element': element, 'moves': [   # the numbers, not the fit's whole record
+                {'channel': m.get('channel'), 'from': m.get('from'), 'to': m.get('to'), 'curve': m.get('curve'),
+                 'duration_ms': None if m.get('duration_s') is None else round(m['duration_s'] * 1000.0), 'overshoot_pct': m.get('overshoot_pct'),
+                 'settle_ms': None if m.get('settle_s') is None else round(m['settle_s'] * 1000.0)} for m in (ra.get('moves') or [])][:8]})
+    try:
+        frames_doc = json.loads((rec / 'frames.json').read_text())
+        rows = frames_doc.get('frames', []) if isinstance(frames_doc, dict) else frames_doc
+    except (OSError, ValueError):
+        rows = []
+    an = MO.take_analysis(rows, a.until_still)
+    take_ms = float(summ.get('seconds') or 0) * 1000.0
+    flags = []
+    if still is False and not failed:
+        flags.append('never still: the screen was still changing after --max-s %g app s (--until-still %d ms)' % (a.max_s, a.until_still))
+    late = [sg for sg in an['changes'] if take_ms and still and sg['end_ms'] > take_ms - a.tail - 100]
+    if late and a.tail > 0 and an['change_source'] == 'pixels':   # a native take counts every present as a change: an app that keeps presenting (a cursor) would always "shift late"
+        flags.append('late change: the screen moved again at %.0f ms, after it had been still for %d ms (a late layout shift)' % (late[-1]['end_ms'], a.until_still))
+    for t in an['flicker_ms']:
+        flags.append('flicker at %.0f ms (two buffers alternating: A B A)' % t)
+    if an['gaps']:   # one line, not one per frame: how many, how long, where it started
+        gl = an['gaps']
+        flags.append('%d gaps of %.0f-%.0f ms between presents during motion (first at %.0f ms; a 60 Hz present is 17 ms)' % (
+            len(gl), min(g['gap_ms'] for g in gl), max(g['gap_ms'] for g in gl), gl[0]['t_ms']))
+    if summ.get('ended_by') == 'seconds' and not failed:
+        flags.append('the take ended at --max-s %g app s (ended_by: seconds), not because the screen was still: more may have happened after it' % a.max_s)
+    if (summ.get('missed') or 0) > 0:
+        flags.append('%d presented frames were not recorded (the recorder could not keep up)' % summ['missed'])
+    strip = None
+    cmap = None
+    blank = []
+    if len(rows) > 1 and (rec / 'frames').is_dir():
+        tiles = MO.take_tiles(an, a.tiles, first_ms=float(rows[0].get('t_ms') or 0.0))
+        try:
+            sr = MO.strip(rec, out / 'strip.png', times=tiles, cols=min(len(tiles), 6))
+            sw, sh, _px = MO.png_read(out / 'strip.png')
+            strip = {'path': str(out / 'strip.png'), 'tiles_ms': tiles, 'width': sw, 'height': sh, 'tile': sr.get('tile'),
+                     'image_tokens_estimate': int(sw * sh / TAKE_PIXEL_TOKENS)}
+        except MO.MotionError as e:
+            strip = {'error': str(e)}
+        for t in tiles:
+            j = max((k for k, r in enumerate(rows) if float(r.get('t_ms') or 0) <= t), default=0)
+            try:
+                w, h, px = MO.png_read(rec / 'frames' / ('%06d.png' % rows[j]['i']))
+                pct, _colour = LK.blank_pct(px, w, h)
+                if pct is not None and pct >= 99.9:
+                    blank.append(round(t, 1))
+            except (OSError, ValueError, KeyError, MO.MotionError):
+                pass
+    if getattr(a, 'map', False) and len(rows) > 1 and (rec / 'frames').is_dir():
+        try:
+            names = None
+            try:
+                cur2 = read_session() or {}
+                names = take_element_namer(get_tree(cur2, False).get('nodes', [])) if cur2.get('state') == 'ready' else None
+            except Exception:   # noqa: BLE001 - the device may be gone: the regions are then unnamed
+                names = None
+            cm = MO.change_map(rec, rows, out / 'change-map.png', cell_px=8 * (int(native) if native else 1), names=names)
+            if cm:
+                cm['image_tokens_estimate'] = int(cm['width'] * cm['height'] / TAKE_PIXEL_TOKENS)
+                cmap = cm
+        except (MO.MotionError, OSError, ValueError) as e:
+            cmap = {'error': 'the change map could not be made: %s' % e}
+    if blank:
+        flags.append('blank screen in the tile(s) at %s ms (one colour: it may be what the app shows)' % ', '.join('%.0f' % t for t in blank[:4]))
+    result = {'ok': not failed and rc_s == 0, 'out': str(out), 'seconds_app': summ.get('seconds'), 'seconds_host': round(time.time() - t0, 1),
+              'time_scale': n, 'time_scale_note': "the session's time scale (%d) applies throughout: a take of A app seconds costs A x %d host seconds" % (n, n),
+              'frames': {'kept': summ.get('frames'), 'presented': summ.get('presented'), 'missed': summ.get('missed'),
+                         'dropped_by_fps': (summ.get('fps_cap') or {}).get('dropped')},
+              'still_at_ms': an['still_at_ms'], 'ended_still': still, 'changes': an['changes'][:12], 'late_frames': an['late'],
+              'change_source': an['change_source'], 'flags': flags, 'blank_frames': blank, 'steps': ran, 'strip': strip,
+              'frame_size': {'scale': native or 1, 'quality': a.quality if native else None},
+              'paths': {'frames': str(rec / 'frames'), 'summary': str(rec / 'summary.json'),
+                        **({'video': str(rec / 'video.mkv')} if a.video and (rec / 'video.mkv').exists() else {})}}
+    if cmap is not None:
+        result['change_map'] = cmap
+    if moves is not None:
+        result['motion'] = moves
+    if state['motion'] and jumps:
+        flags.extend(jumps[:6])
+    if summ.get('ended_by') in ('max_mb', 'session-ended'):
+        result['stopped_by'] = summ['ended_by']
+        flags.append('the take ended early (%s) with the frames it had' % summ['ended_by'])
+    if checks:   # pass or fail per line: a check needs no picture to be read
+        result['assertions'] = MO.check_assertions(checks, result)
+        result['assertions_ok'] = all(r['ok'] for r in result['assertions'])
+    if failed:
+        if failed['error'] == 'cancelled':
+            result.update(error='cancelled', message='%s (at step "%s"): the recorder and the motion capture were stopped, and the take kept what it recorded' % (
+                failed['message'], failed['step']), failed_step=failed['step'])
+        else:
+            result.update(error='step-failed', message='step "%s" failed (%s): %s. The take kept what it recorded.' % (
+                failed['step'], failed['error'], failed['message']), failed_step=failed['step'])
+    elif rc_s:
+        result.update(error=summ.get('error') or 'device-failed', message='the take could not be stopped cleanly: %s' % (summ.get('message') or 'exit %d' % rc_s))
+    if checks and not result['assertions_ok'] and not result.get('error'):
+        bad = [r for r in result['assertions'] if not r['ok']]
+        result.update(ok=False, error='expectation', message='%d of %d assertions failed: %s' % (
+            len(bad), len(result['assertions']), '; '.join('%s (%s)' % (r['assert'], r.get('why') or 'failed') for r in bad[:4])))
+    (out / 'take.json').write_text(json.dumps(result, indent=1))
+    return result
+
+
 # ------------------------------------------------------------------------------------------- motion (lab 4 L4-0196, L4-0197)
 MOTION_LAST = 'motion-last.json'
 
@@ -7598,7 +8033,7 @@ def motion_start(s, layers=2000, frames_cap=36000, mb=64):
         if 'unknown' in str(r.get('status')) or r.get('status') is None or r.get('verb') != 'motion' or 'on' not in r:
             raise Fail('unsupported', "this kit's observer has no motion export (status %r)" % r.get('status'),
                        next='frostline update   (motion needs canon 4.36 or later)')
-        raise Fail('error', 'motion start: %s' % r.get('status'), next='frostline motion status')
+        raise Fail('device-failed', 'motion start: the observer answered %s' % r.get('status'), next='frostline motion status')
     tree = None
     try:
         tree = get_tree(s)
@@ -7619,7 +8054,7 @@ def motion_stop(s, out, max_mb=512):
         raise Fail('permission', 'cannot write the motion export into %s (permission denied)' % out, path=str(out),
                    next='frostline motion stop /tmp/motion')
     except M.MotionError as e:
-        raise Fail('error', str(e), next='frostline motion start, then the interaction, then frostline motion stop DIR')
+        raise Fail('usage', str(e), next='frostline motion start, then the interaction, then frostline motion stop DIR')
     live = {}
     try:
         live = json.loads(_motion_state(s).read_text())
@@ -7812,7 +8247,7 @@ def cmd_explore(a):
             except Fail as e:
                 return {'ok': False, 'error': e.kind, 'message': e.message}
             except OSError as e:
-                return {'ok': False, 'error': 'error', 'message': str(e)}
+                return {'ok': False, 'error': 'stage', 'message': str(e), 'next': 'frostline explore --help'}
             return dict(result, _frame=frame[0])
         try:
             p = subprocess.run(me + argv, capture_output=True, text=True, timeout=timeout + 60, stdin=subprocess.DEVNULL)
@@ -7824,7 +8259,7 @@ def cmd_explore(a):
                     return json.loads(line)
                 except ValueError:
                     break
-        return {'ok': False, 'error': 'error', 'message': (p.stderr or p.stdout)[-300:]}
+        return {'ok': False, 'error': 'invalid-result', 'message': (p.stderr or p.stdout)[-300:], 'next': 'frostline doctor --last'}
     note = (lambda m: (sys.stderr.write('explore: %s\n' % m), sys.stderr.flush())) if not a.quiet_progress else None
     ex = X.Explorer(call, out, a.app, screens=a.screens, minutes=a.minutes, per_screen=a.per_screen, scale=a.scale, skip=a.skip,
                     only=a.only, alerts=a.alerts, clear_state=a.clear_state, note=note, depth=a.depth)
@@ -8247,8 +8682,90 @@ def _stage_umask(out):
         os.umask(0)
 
 
+RETURN_KEY_NAMES = ('return', 'go', 'search', 'done', 'next', 'send', 'join', 'continue', 'enter', 'route', 'yahoo', 'google', 'emergency call')
+
+
+def _type_target(s, a):
+    """`type --into LABEL`: find the field (the label `look` prints, `<secure field>` included), tap it unless it is the field that
+    has focus now, and wait for the focus. Returns what was done."""
+    ns = parser().parse_args(['tap-label', a.into, '--wait', str(a.into_wait)] + (['--index', str(a.index)] if a.index is not None else []))
+    hits, nodes = find_nodes(s, ns)
+    if not hits:
+        raise Fail('not-found', 'no visible node labelled %r to type into' % a.into, visible=[x['label'] for x in compact(nodes)][:60],
+                   next='frostline look   (type --into takes a label it prints; a password field is "%s")' % SECURE_FIELD_LABEL)
+    fields = [n for n in hits if n.get('field') or n.get('secure') or n.get('isSecure') or 'TextField' in str(n.get('cls')) or 'TextView' in str(n.get('cls'))]
+    if not fields:
+        raise Fail('usage', '%r is on the screen but is not a text field (%s)' % (a.into, ', '.join(sorted({str(n.get('cls')) for n in hits})[:3])),
+                   next='frostline ui-tree   (the field has its own label, or use --index)')
+    if a.index is None and len(fields) > 1 and any(n.get('secure') or n.get('isSecure') for n in fields) and a.into.lower() == SECURE_FIELD_LABEL:
+        raise Fail('usage', '%d secure fields are on the screen: say which with --index N (0 is the first)' % len(fields), count=len(fields))
+    node = fields[a.index] if a.index is not None and a.index < len(fields) else fields[0]
+    secure = bool(node.get('secure') or node.get('isSecure'))
+    info = {'label': a.into, 'secure': secure, 'cls': node.get('cls'), 'c': node.get('c')}
+    focused = False
+    q = text_cmd(s, 'query', forget=True)
+    if q.get('status') == 'ok' and q.get('still_first_responder') and not secure:
+        have = q.get('after', q.get('field_text'))
+        want = node.get('value') if node.get('value') is not None else node.get('text')
+        same = [n for n in fields if (n.get('value') if n.get('value') is not None else n.get('text')) == want]
+        focused = have is not None and want is not None and str(have) == str(want) and len(same) == 1
+    info['tapped'] = not focused
+    if not focused:
+        r = cmd_tap_label(ns)
+        info['tap'] = {k: r.get(k) for k in ('ok', 'strategy') if k in r}
+        end = time.time() + TYPE_FOCUS_WAIT_S
+        while time.time() < end:   # the keyboard and the focus come a moment after the tap
+            q = text_cmd(s, 'query', forget=True)
+            if q.get('status') == 'ok' and q.get('still_first_responder'):
+                break
+            time.sleep(0.25)
+        else:
+            raise Fail('no-effect', 'tapped %r but no text input has focus' % a.into, next='frostline look')
+    return info
+
+
+def _submit_key(s, key):
+    """press KEY (default return) as a hardware key, and say whether the screen answered; a keyboard with no return key
+    (a number pad) is said, not guessed"""
+    try:
+        nodes = get_tree(s, False).get('nodes', [])
+    except Fail:
+        nodes = []
+    soft = [n for n in nodes if n.get('vis') and str(n.get('label') or '').strip().lower() in RETURN_KEY_NAMES and 'Key' in str(n.get('cls', '')) + str(n.get('trait', 'Key'))]
+    before = field_values(s)
+    r = cmd_key(argparse.Namespace(name=key, count=1, hold=None, gap=None, down=False, up=False, timeline=None))
+    time.sleep(0.4)
+    after = field_values(s)
+    out = {'key': key, 'ok': bool(r.get('ok')), 'return_key_on_keyboard': bool(soft)}
+    if r.get('ok') and key.lower() == 'return' and not soft and before == after:
+        out['note'] = 'the keyboard shows no return key and nothing changed: the app may not take a submit here'
+    return out
+
+
 @_control_command
 def cmd_type(a, *, secret_text=None):
+    """`type [TEXT] [--into LABEL] [--submit [KEY]]`: with --into the field is found by the label `look` prints and tapped first unless it
+    already has focus; with --submit a key (return) is pressed after the text. Without either it is the plain typing below."""
+    into, submit, replace = getattr(a, 'into', None), getattr(a, 'submit', None), getattr(a, 'replace', False)
+    if not into and not submit and not replace:
+        return _type_text(a, secret_text=secret_text)
+    s = live_session()
+    info = _type_target(s, a) if into else None
+    if replace:   # select everything in the field and delete it, so the text replaces what was there instead of following it
+        for chord in ('cmd+a', 'backspace'):
+            cmd_key(argparse.Namespace(name=chord, count=1, hold=None, gap=None, down=False, up=False, timeline=None))
+        time.sleep(0.2)
+    out = _type_text(a, secret_text=secret_text)
+    if replace:
+        out['replaced'] = True
+    if info:
+        out['into'] = info
+    if submit and out.get('ok', True):
+        out['submit'] = _submit_key(s, submit)
+    return out
+
+
+def _type_text(a, *, secret_text=None):
     """Secret text comes from stdin or an in-memory flow value, uses HID only,
     deletes sensitive plans on success/failure, and reports its length. Flows skip
     field checks so raw command/query/before-after files are never created.
@@ -9423,7 +9940,7 @@ def hit_annotate(s, nodes, cands):
 def get_tree(s, all_nodes=False, extra='', forget=False):
     r = text_cmd(s, 'tree', ('all' if all_nodes else '') + extra, forget=forget)
     if r.get('status') != 'ok':
-        raise Fail('error', 'observer tree failed: %s' % r.get('status'), observer=r)
+        raise Fail('device-failed', 'observer tree failed: the observer answered %s' % r.get('status'), next='frostline status   (is the app still up?), then repeat', observer=r)
     name_tabs(r.get('nodes', []), s)   # the fixture's synthetic tab-slot names (none for generic apps)
     # lab 2 C96 (W4-16): hosted sheets above the app, as nodes after the app's (topmost), each with its process and pid
     trees = hosted_trees(s, all_nodes, extra)
@@ -9958,7 +10475,8 @@ class Expect:
             out['tree'] = str(d / (stem + '.tree.json'))
             out['visible'] = [x['label'] for x in compact(nodes)][:40]
         except (OSError, Fail, KeyError) as e:   # the evidence must never hide the failure itself
-            out['evidence_error'] = str(e)[:200]
+            out['evidence_error'] = ('evidence not saved: ' + ERR.oserror_where(e, 'saving the failed step\'s screenshot and tree', locals().get('d'))[0]
+                                     if isinstance(e, OSError) else str(e)[:200])[:300]
         return out
 
 
@@ -10064,16 +10582,19 @@ def fold_label(x):
     return str(x).translate(LABEL_FOLD).casefold().strip()
 
 
+SECURE_FIELD_LABEL = '<secure field>'   # what `look` prints for a password field (its own label is hidden): a name that selects it
+
+
 def match(nodes, label, contains):
     want = fold_label(label)
     hits = []
+    secure_wanted = want == SECURE_FIELD_LABEL
     for n in nodes:
         if not n.get('vis') or not n.get('c'):
             continue
-        # S5: `look` prints a secure field as SECURE_LABEL, so that is a label tap_label / wait_for accept (it names the
-        # field without ever reading its text); a field's own accessibility label still matches as before
-        if want == fold_label(SECURE_LABEL) and (n.get('secure') or n.get('isSecure')):
-            hits.append(n)
+        if secure_wanted:   # `tap-label "<secure field>"`, `type --into "<secure field>"`: the secure fields on the screen
+            if n.get('secure') or n.get('isSecure'):
+                hits.append(n)
             continue
         names = [x for x in (n.get('label'), n.get('text'), n.get('id')) if x]
         for x in names:
@@ -10514,7 +11035,7 @@ def cmd_back(a):
         n, r = send_plan(s, plan_swipe(x0, y0, x1, y1, 200))
         how, target = 'edge-swipe', {'swipe': edge, 'orientation': o}
     if r.get('status') != 'done':
-        raise Fail('error', 'input not delivered: %s' % r.get('status'), how=how, **target)
+        raise Fail('device-failed', 'input not delivered: the device answered %s' % r.get('status'), how=how, next='frostline status   (is the app still up?), then repeat the input', **target)
 
     def changed():
         px = body_change(before_raw, frame_bytes(s))
@@ -10570,7 +11091,7 @@ def cmd_restart_app(a):
     s = live_session()
     port = (s.get('front') or {}).get('port')
     if not port:
-        raise Fail('error', 'no Metro front port recorded')
+        raise Fail('not-found', 'no Metro front port recorded for this session (it was not started with Metro)', next='frostline up APP --metro URL')
     import urllib.request
     # c4.5-a3: a second reload sent right after the first one reached home crashed the app inside React Native
     # (Scheduler::uiManagerDidFinishTransaction on the JS thread); spaced 30 s apart, 3 of 3 reloads passed (c4.5-a5).
@@ -10585,7 +11106,7 @@ def cmd_restart_app(a):
     with urllib.request.urlopen('http://127.0.0.1:%d/__frostline/reload' % port, timeout=5) as r:
         sent = json.loads(r.read())
     if not sent.get('reload_sent'):
-        raise Fail('error', 'no packager /message socket held by the front', front=sent)
+        raise Fail('not-found', 'no packager /message socket held by the front (Metro is not connected)', next='frostline restart-app', front=sent)
     # the reload has started when the app asks the front for the bundle again
     run_dir = Path(s['run']) / 'run'
     deadline = t0 + 30
@@ -10639,9 +11160,9 @@ def cmd_relaunch(a):
     if s.get('state') not in ('ready', 'relaunching') or not s.get('app_run'):
         raise Fail('no-session', 'session is %s, not ready' % s.get('state'), state=s.get('state'))
     if 'norelaunch' in (s.get('variant') or '').split('+'):
-        raise Fail('error', 'this session runs variant norelaunch (no P70 generations); use restart-app')
+        raise Fail('unsupported', 'this session runs variant norelaunch (no P70 generations)', next='frostline restart-app')
     if s.get('bound_end') and s['bound_end'] - time.time() < RELAUNCH_MIN_REMAINING_S:
-        raise Fail('error', 'the launch ends in %.0f s; run down + up instead' % (s['bound_end'] - time.time()))
+        raise Fail('session', 'the launch ends in %.0f s, too soon to relaunch' % (s['bound_end'] - time.time()), next='frostline down; frostline up APP --minutes 30')
     app_run, fr = Path(s['app_run']), frames(s)
     lock_fd = os.open(STATE / 'relaunch.lock', os.O_RDWR | os.O_CREAT, 0o600)
     try:
@@ -11202,6 +11723,15 @@ def cmd_doctor(a):
             r['checks'].append({'name': 'shared cache', 'status': 'warn', 'saw': sc['note'], 'fix': sc['next']})
             if r['status'] == 'ok':
                 r['status'] = 'warn'
+        try:   # raw frames a killed native take left behind
+            o = native_raw_orphans()
+            if o['count']:
+                r['checks'].append({'name': 'native recording scratch', 'status': 'warn', 'fix': 'frostline gc --yes',
+                                    'saw': '%d folder(s), %.1f GB of raw frames in %s: their recorder was killed and nothing reads them' % (o['count'], o['gb'], R / 'tmp')})
+                if r['status'] == 'ok':
+                    r['status'] = 'warn'
+        except Exception:   # noqa: BLE001
+            pass
         if HUMAN:
             print('\n'.join(HC.render(UIO, r)))
             sys.exit(0 if r['ok'] else EXIT['error'])
@@ -11236,6 +11766,10 @@ def cmd_doctor(a):
     sc = _shared_cache_state()
     try:
         report = json.loads(buf.getvalue().strip().splitlines()[-1])
+        try:
+            report['disk'] = doctor_disk(run, s)   # free space and inodes per file system the run wrote to
+        except Exception:   # noqa: BLE001 - advisory
+            pass
         if HUMAN and not a.stdout:
             r = report['runs'][0]
     except (ValueError, IndexError, KeyError):
@@ -11244,9 +11778,7 @@ def cmd_doctor(a):
     if not HUMAN or a.stdout:
         if sc.get('background') == 'failed':
             report['shared_cache'] = sc
-            print(json.dumps(report))
-        else:
-            print(buf.getvalue(), end='')
+        print(json.dumps(report))
         sys.exit(rc or 0)
     if sc.get('background') == 'failed':
         print('%s %s. Next: %s' % (UIO.mark('warn'), sc['note'], sc['next']))
@@ -11257,9 +11789,42 @@ def cmd_doctor(a):
     for f in (fs if isinstance(fs, list) else [])[:5]:
         t = f.get('title') or f.get('summary') or f.get('id') if isinstance(f, dict) else str(f)
         print('  · %s' % str(t)[:140])
+    for d in report.get('disk') or []:
+        print('  Disk    %s %s: %.2f GB free%s' % (d.get('what'), d.get('path'), d['free_gb'],
+                                                  ', %s%% of inodes' % d['inodes_free_pct'] if d.get('inodes_free_pct') is not None else ''))
     if r.get('report'):
         print('  Report  %s' % r['report'])
     sys.exit(rc or 0)
+
+
+def doctor_disk(run, s):
+    """free space and inodes of every file system the run wrote to (the run record, the device's prefix tmpfs, its frames folder, the state's tmp): lab 4 found a flow
+    that died with ENOSPC while the disk had 60 GB free: it was a tmpfs. One row per file system, tmpfs named as such."""
+    import frostline_errors as E
+    rows, seen = [], set()
+    for what, path in (('run record', run), ('device prefix', (s or {}).get('prefix')), ('device frames', (s or {}).get('frames')), ('state tmp', R / 'tmp')):
+        if not path:
+            continue
+        try:
+            dev = os.stat(str(path)).st_dev
+        except OSError:
+            continue
+        if dev in seen:
+            continue
+        seen.add(dev)
+        space = E.mount_space(path)
+        if space:
+            fstype = ''
+            try:
+                mp = space['path']
+                for line in Path('/proc/mounts').read_text().splitlines():
+                    f = line.split()
+                    if len(f) > 2 and mp.startswith(f[1]) and (not fstype or len(f[1]) >= len(fstype[0])):
+                        fstype = (f[1], f[2])
+            except OSError:
+                pass
+            rows.append(dict(space, what=what, fs=fstype[1] if fstype else None, mount=fstype[0] if fstype else None))
+    return rows
 
 
 def _doctor_bisect(a):
@@ -12135,13 +12700,16 @@ def _blink_box(mask, bounds):
     return bounds if min(w, h) <= BLINK_THIN and max(w, h) <= BLINK_LONG else None
 
 
-def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False):
+def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False, clock=None, frame=None):
     """Return a bool for sampled raw-RGBA quiet; timeout remains nonfatal.
 
+    CLOCK (monotonic, time, sleep) and FRAME (the sampler) are injected by tests: a detector test that patched the module's `time`
+    was moved by any other thread in the process that slept through it, so it failed on a loaded box.
     Optional evidence is filled in-place. Diagnostics retain no raw frames and
     cap at 128 records and 8 MiB serialized, including the final summary.
     """
-    start = time.monotonic()
+    time_, sample_ = clock or time, frame or flow_frame
+    start = time_.monotonic()
     deadline = start + timeout
     last = since = previous = prior_source = None
     last_change = None
@@ -12152,11 +12720,11 @@ def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False):
     settled = False
     use_mask = os.environ.get('FROSTLINE_PIXEL_QUIET_MASK', '1') != '0'
     mask, masked, prev_raw = None, 0, None
-    while time.monotonic() < deadline:
-        begin = time.monotonic()
-        wall_begin = time.time() if trace else None
-        raw, meta = flow_frame(s)
-        now = time.monotonic()
+    while time_.monotonic() < deadline:
+        begin = time_.monotonic()
+        wall_begin = time_.time() if trace else None
+        raw, meta = sample_(s)
+        now = time_.monotonic()
         torn_attempts = meta.get('torn_attempts', 0)
         if torn_attempts:
             counts['torn'] += torn_attempts
@@ -12206,7 +12774,7 @@ def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False):
                 if valid:
                     region = raw[STATUS_ROWS * ROW:]
                     rgb = hashlib.sha256(region[0::4] + region[1::4] + region[2::4]).hexdigest()
-                record = dict(begin=begin, end=now, wall_begin=wall_begin, wall_end=time.time(), elapsed=now-start,
+                record = dict(begin=begin, end=now, wall_begin=wall_begin, wall_end=time_.time(), elapsed=now-start,
                               full_rgba_sha256=hashlib.sha256(raw).hexdigest() if valid else None,
                               status_rgba_sha256=hashlib.sha256(raw[:STATUS_ROWS*ROW]).hexdigest() if valid else None,
                               capture=meta, restart=restarted, rgba_sha256=cur, rgb_sha256=rgb,
@@ -12221,13 +12789,13 @@ def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False):
                 dropped += 1
         if settled:
             break
-        time.sleep(max(0, min(.05, deadline - time.monotonic())))
+        time_.sleep(max(0, min(.05, deadline - time_.monotonic())))
     reason = ('quiet' if settled else 'capture-unavailable' if counts['missing'] or counts['torn'] or counts['restart']
               else 'content-changed' if counts['changes'] else 'deadline')
     if evidence is not None:
         evidence.update(reason=reason, achieved_quiet_ms=round(best*1000, 3),
                         final_quiet_ms=round(quiet*1000, 3), last_change_elapsed=last_change,
-                        elapsed=time.monotonic()-start, counts=counts,
+                        elapsed=time_.monotonic()-start, counts=counts,
                         region=[0, STATUS_ROWS, SCREEN_W, SCREEN_H], source=meta,
                         quiet_ms=ms, timeout_ms=timeout*1000)
         if mask is not None:
@@ -13006,6 +13574,87 @@ def flow_env_file(path):
     return out
 
 
+def save_evidence(path, data, failure, what):
+    """write a flow's evidence file; a full disk (or any OSError) must not replace the step's own failure: the reason, the path and the room left go into
+    FAILURE['evidence_error'] (lab 4: a flow died with "[Errno 28]" and no path), and False is returned"""
+    try:
+        Path(path).write_bytes(data)
+        return True
+    except OSError as e:
+        failure['evidence_error'] = 'evidence not saved: ' + ERR.oserror_where(e, 'writing ' + what, path)[0]
+        return False
+
+
+def cmd_recipe(a):
+    """agent-loop lane: `recipe list` and `recipe NAME` (frostline_recipes.py). The installed client does this as you, because
+    the service user cannot read your repository; this is the same thing for a process that can (the CLI run as yourself)."""
+    import frostline_project as PJ
+    import frostline_recipes as RC
+    if MULTI:   # a shared box: the installed client reads your repository as you and hands over `flow FILE`
+        raise Fail('usage', 'recipe on a shared box runs through the frostline command as yourself, not as the service user',
+                   next='frostline recipe list')
+    sm = PJ.summary()
+    try:
+        if a.name == 'list':
+            return RC.listing(sm)
+        row = RC.resolve(sm, a.name)
+    except RC.RecipeError as e:
+        raise Fail(e.kind, e.message, **{k: v for k, v in e.extra.items()}) from None
+    opts = []
+    for kv in a.env or []:
+        opts += ['-e', kv]
+    for f in a.env_file or []:
+        opts += ['--env-file', f]
+    for flag, value in (('--app', a.app), ('--app-id', a.app_id), ('--output', a.output), ('--variant', a.variant)):
+        if value:
+            opts += [flag, value]
+    opts += [f for f, on in (('--strict', a.strict), ('--dry-run', a.dry_run)) if on]
+    base, injected = RC.flow_args(row, opts, sm)
+
+    def run(app):
+        ns = parser().parse_args(base + (['--app', app] if app else []))
+        try:
+            return cmd_flow(ns)
+        except Fail as e:
+            return dict(e.extra, ok=False, error=e.kind, message=e.message)
+
+    report = run(injected)
+    if RC.wants_retry_without_app(report, injected):
+        report, injected = run(None), None
+    shaped = RC.shape(report, row, injected)
+    if shaped.get('ok') is False:
+        raise Fail(shaped.get('error') or 'flow-failed', shaped.get('message') or 'the recipe failed',
+                   **{k: v for k, v in shaped.items() if k not in ('ok', 'error', 'message', 'cmd')})
+    return shaped
+
+
+def cmd_svc(a, verb=None):
+    """agent-loop lane: `svc` and `job` (frostline_svc.py). The installed client runs them as you (your processes, your state folder);
+    this is the same thing for a CLI that is already you. Never as the service user: it would own your backend."""
+    import frostline_project as PJ
+    import frostline_svc as S
+    verb = verb or a.cmd
+    if INSTALLED or os.geteuid() == 0:   # the installed client answers svc and job as you before the service sees them; a call that reaches
+        # here is the service account's (or root's) own: never start a member's command there
+        raise Fail('usage', '%s runs as you, through the installed frostline command, never as the service account or root' % verb,
+                   next='frostline help %s' % verb)
+    sm = PJ.summary()
+    defs = PJ.read_services(sm['project'])[0] if sm and sm.get('project') else {}
+    try:
+        out = S.run(verb, [a.action] + ([a.name] if a.name else []) + list(a.rest or []), project={'services': defs})
+    except S.SvcError as e:
+        raise Fail(e.kind, e.message, **e.extra) from None
+    out['text'] = S.lines_of(out)
+    return out
+
+
+def cmd_dev(a):
+    """agent-loop lane: `dev` and `project status` read your repository and start your processes, so the installed client does them as you
+    (frostline_dev.py); a call that reaches the service side is the service account's or root's own and is refused"""
+    raise Fail('usage', '%s runs as you, through the installed frostline command, never as the service account or root' % a.cmd,
+               next='frostline help %s' % a.cmd)
+
+
 def cmd_flow(a, *, inline=None):
     cli_env = {}
     for path in getattr(a, 'env_file', None) or []:
@@ -13031,7 +13680,7 @@ def cmd_flow(a, *, inline=None):
     except Fail as e:
         raise Fail(e.kind, red(e.message), **red(e.extra)) from None
     except Exception as e:
-        raise Fail('error', red(str(e))) from None
+        raise Fail('internal', red(str(e)), next='frostline report --out /tmp   (a bundle to attach)') from None
 
 
 def flow_selection(a):
@@ -13044,9 +13693,11 @@ def flow_selection(a):
         path = H.resolve_app(CFG, app)
         if not path:
             raise Fail('usage', 'YAML --app is missing, ambiguous or unsupported; use an added app name or an authorized .app path')
-        if MULTI and not USERS.is_admin(CALLER) and path != getattr(a, '_member_app_snapshot', None):
-            # _member_io already authorized and privately copied a literal input.
-            # Registry results still need caller authorization; private scratch does not.
+        if MULTI and not USERS.is_admin(CALLER) and path != getattr(a, '_member_app_snapshot', None) and H.resolve_registry_app(CFG, app) != path:
+            # A registry result is admitted: the registry answers a caller with the caller's own apps, the shared ones and the runtime's
+            # Settings app, as for `up NAME`. Any other resolved path needs the caller's own read access, unless it is the private copy
+            # _member_io made of a literal input. (Before canon4.37.8.4 a registry result was checked as a path too, and the app store is
+            # under the service state, which no member can search: a member's `flow --app NAME` was always refused.)
             USERS.member_may_read(CALLER, path)
         info = H.app_info(path)
         if not info or not info.get('bundle_id'):
@@ -13179,7 +13830,8 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
             raw = frame_bytes(s1)
             if raw:
                 png = png_bytes(raw)
-                (out_dir / 'failure.png').write_bytes(png)
+                if not save_evidence(out_dir / 'failure.png', png, failure, 'the failure screenshot'):
+                    raise Fail('flow-failed', failure['evidence_error'])   # no picture: the labels below are still tried
                 failure['screenshot'] = str(out_dir / 'failure.png')
                 fc = getattr(a, 'failure_copy', None)
                 if fc and not a.output and (not MULTI or USERS.is_admin(CALLER)) and Path(fc).is_dir():
@@ -13228,8 +13880,11 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
             report['next'] = 'frostline down   (this flow left its device up: %s)' % left['note']
     report = red(report)
     # in the file the picture is named relative to it: the folder is copied to the caller, an absolute path would not follow
-    (out_dir / 'report.json').write_text(json.dumps(dict(report, screenshot='failure.png') if report.get('screenshot') else report,
-                                                    indent=1, ensure_ascii=False) + '\n')
+    try:
+        (out_dir / 'report.json').write_text(json.dumps(dict(report, screenshot='failure.png') if report.get('screenshot') else report,
+                                                        indent=1, ensure_ascii=False) + '\n')
+    except OSError as e:   # the report is evidence too: say where and how much, keep the real result
+        report['evidence_error'] = '; '.join(x for x in (report.get('evidence_error'), 'report.json not saved: ' + ERR.oserror_where(e, 'writing the flow report', out_dir / 'report.json')[0]) if x)
     if failed and not failure and not any(r.get('cmd') == 'launchApp' for r in rows) and str(failed.get('error', '')).startswith('no app is running'):
         # DOGFOOD-3 F10: nothing was up and the flow never launched anything: the hint is about this flow and its own app,
         # not `up` of whatever ran here last
@@ -13378,6 +14033,20 @@ def cmd_scrub(a):
 
 def cmd_report(a):
     """L4-0179: one scrubbed, audited .tar.gz bug bundle for the last session (or --run DIR/SID). Never uploads."""
+    if getattr(a, 'usage', False) or getattr(a, 'journal', None) or getattr(a, 'tag', None):
+        # `report --usage` sums the CALLER's journal (a 0600 file of theirs): the installed client answers it as the caller. This process holds the
+        # service account's permissions on a shared box, and must never read a path a member names, nor build a bug bundle when asked for usage.
+        if USERS.multi_user():
+            raise Fail('usage', 'report --usage is answered by the frostline command on your own account (it reads your own journal); '
+                       'this call reached the service account, which never reads a path you name', next='frostline report --usage --journal PATH')
+        import frostline_errors as ERR
+        path = a.journal or ERR.journal_path()
+        if not path:
+            raise Fail('usage', 'no journal: set FROSTLINE_JOURNAL (an absolute path) or pass --journal PATH', next='frostline report --usage --journal ~/frostline-journal.jsonl')
+        res = ERR.usage_report(path, a.tag or a.run)
+        if not res.get('ok'):
+            raise Fail(res['error'], res['message'])
+        return res
     import frostline_report as FR
     out = Path(a.out or '.').resolve()
     _stage_umask(out)
@@ -13397,7 +14066,7 @@ def cmd_report(a):
         raise Fail('permission', 'cannot write %s (permission denied)' % (e.filename or out), path=str(e.filename or out),
                    next='frostline report --out /tmp')
     except Exception as e:   # noqa: BLE001 - a failed collection still reports cleanly
-        raise Fail('error', 'report failed: %s' % repr(e)[:300])
+        raise Fail('internal', 'report failed: %s: %s' % (type(e).__name__, str(e)[:240]), next='frostline doctor --host, then frostline report --out /tmp again')
     if not res.get('ok'):
         raise Fail(res.get('error', 'error'), res.get('message', 'report failed'), path=res.get('path'))
     res.pop('_coll', None)
@@ -13531,7 +14200,7 @@ def parser():
         'frostline up --help-all           every option, including diagnostics'))
     u.add_argument('target', nargs='?', help='an added app by name (frostline apps), "settings", or a .app path')
     u.add_argument('--name', help=adv('session name ([0-9A-Za-z.-]+); default agent-<UTC time>'))
-    u.add_argument('--minutes', type=CU.minutes, default=23, metavar='N', help='how long the session may live: any whole number of wall-clock minutes, 1..1440 (default 23; `frostline status` shows remaining_s). At --time-scale N that is N times less app time' + _MINUTES_LIMIT_HELP)
+    u.add_argument('--minutes', type=CU.minutes, default=23, metavar='N', help='how long the session may live, in HOST (wall-clock) minutes whatever --time-scale is: any whole number 1..1440 (default 23; `frostline status` shows remaining_s). The app\'s clock runs at 1/N of that: --minutes 240 --time-scale 6 is 40 app minutes. For A app minutes ask --minutes A x N' + _MINUTES_LIMIT_HELP)
     u.add_argument('--variant', default='', help='launch variant tokens joined by + (ALPHA-KNOWN-ISSUES.md names the ones to try)')
     u.add_argument('--timeout', type=float, default=None, help=adv('host seconds to wait for ready, independent of --time-scale (default 240)'))
     u.add_argument('--framestats', action='store_true', help='an app that draws with Metal (games, Flutter, maps) logs its own frame '
@@ -13660,7 +14329,7 @@ def parser():
                         **ex("frostline do --json - < steps.json"))
     do.add_argument('source', choices=('-',), help='read the JSON step sequence from stdin')
     lk = sub.add_parser('look', help='the screen in one call: saves a screenshot and returns its path, size, scale, hash, whether it changed since the last look, how blank it is, and the top labels with their centres',
-                        **ex('frostline look --json', 'frostline look /tmp/home.png --labels 40', 'frostline look --native   (the picture at the app\'s own scale: 1206x2622, 3x is the default)'))
+                        **ex('frostline look --json', 'frostline look /tmp/home.png --labels 40', 'frostline look --diff   (what changed since your last look: labels and screen regions)', 'frostline look --save-baseline home', 'frostline look --diff baseline:home --mask status-bar', 'frostline look --native   (the picture at the app\'s own scale: 1206x2622, 3x is the default)'))
     lk.add_argument('path', nargs='?', help='where to save the PNG (default: a new file; the result names it)')
     lk.add_argument('--native', action='store_true', help='save the picture at the scale the app sees (1206x2622: 3x is the default; up --scale 1 gives 402x874) instead of the presented 402x874 frame')
     lk.add_argument('--scale', type=int, choices=(1, 2, 3), help='with --native: render at this scale')
@@ -13668,6 +14337,9 @@ def parser():
     lk.add_argument('--labels', type=int, default=DEFAULT_LABEL_LIMIT, metavar='N',
                     help='label limit (default %(default)s, prioritizes controls; 0 skips the tree read)')
     lk.add_argument('--all-labels', action='store_true', help='show every visible label in the tree')
+    lk.add_argument('--diff', nargs='?', const='last', metavar='last|baseline:NAME', help='what changed since your last look, or since a saved baseline: labels added, removed and moved, and the screen regions that changed; reports, never fails (the installed frostline command does this as you)')
+    lk.add_argument('--mask', action='append', metavar='NAME|x,y,w,h', help='with --diff: leave a part of the screen out of the comparison: status-bar, home-indicator, or a rectangle x,y,w,h in points (repeatable). Nothing is masked unless you ask: the whole frame is compared')
+    lk.add_argument('--save-baseline', metavar='NAME', help='keep this look (a 1x picture and its labels) as .frostline/baselines/NAME.png and .json in the project (read it before you commit it: a look can show account data)')
     lk.add_argument('--inline-png', action='store_true', help=argparse.SUPPRESS)
     t = sub.add_parser('tap', **ex('frostline tap 200 400', 'frostline tap 200 400 --hold 600   (long press)',
                                    'frostline tap --text "Continue"   (a ui-tree label, else OCR of the frame; L4-0109)'))
@@ -13765,7 +14437,7 @@ def parser():
     rc.add_argument('--release-raw', action='store_true', help='advanced, --native: free the disk behind each raw frame once it is encoded (fallocate). '
                     'MEASURED to stall the device frame writer on one kit, so off by default: the raw file keeps its size and --max-mb counts it')
     rc.add_argument('--fps', type=float, metavar='N', help='keep at most N presented frames per APP second (one per 1000/N ms of app time, '
-                    'whatever the time scale): 15 fps for 95 s at 3x is 1425 frames. The rest are not kept or encoded (in a --native take the device still writes every presented frame raw first, and --max-mb counts those). Not with --every')
+                    'whatever the time scale): 15 fps for 95 s is 1425 frames. The rest are not written or encoded. With --native the device still writes every present raw, so --fps thins the video, not the raw file that --max-mb counts. Not with --every')
     rc.add_argument('--every', type=float, metavar='MS', help='keep at most one presented frame per MS milliseconds of APP time (--fps 10 = --every 100)')
     rc.add_argument('--slowmo', type=int, metavar='N', help='the session must run at --time-scale N; implies --strip and --motion')
     rc.add_argument('--strip', action='store_true', help='also write DIR/strip.png, a contact sheet at fixed app-time steps')
@@ -13798,12 +14470,43 @@ def parser():
     cp.add_argument('--no-rehearse', action='store_true', help='skip the rehearsal (needs --time-scale N)')
     cp.add_argument('--up-arg', action='append', metavar='ARG', help='an extra argument for both launches, repeatable '
                     '(--up-arg=--location --up-arg=25.8,-80.2 --up-arg=--variant --up-arg=alertallow)')
+    tk = sub.add_parser('take', help='one call: start the recorder, run the steps, wait until the screen is still, return numbers, flags and one strip',
+                        **ex('frostline take /tmp/take1 --step \'tap-label "General"\'',
+                             'frostline take /tmp/take1 --flow open-card.yaml --motion "Card" --video',
+                             'frostline take /tmp/take1 --step \'tap-label "General"\' --scale 2'))
+    tk.add_argument('out', help='a new directory: take/ (frames, frames.json, summary), strip.png, take.json, video.mkv with --video')
+    tk.add_argument('--step', action='append', metavar='CMD', help='a frostline command to run while recording, without the word frostline (repeatable, in order)')
+    tk.add_argument('--flow', action='append', metavar='FILE', help='a flow file to run while recording (repeatable)')
+    tk.add_argument('--until-still', type=int, default=800, metavar='MS', help='stop when the screen has been still this long, app ms (default 800)')
+    tk.add_argument('--max-s', type=float, default=30.0, metavar='S', help='the longest take, app seconds (default 30); at time scale N it costs S x N host seconds, at most 600')
+    tk.add_argument('--tail', type=int, default=400, metavar='MS', help='keep recording this long after the screen is still: a change in it is a late layout shift (default 400 app ms)')
+    tk.add_argument('--assert', dest='assertion', action='append', metavar='CHECK', help='a check on the take, pass or fail per line, no picture needed (repeatable): still_at<=MS, '
+                    'changes=N, late_frames<=N, no:flicker|gap|late-change|blank|missed|position-jump|never-still, moved:ELEMENT, duration:ELEMENT=LO..HI (ms), '
+                    'curve:ELEMENT=NAME, overshoot:ELEMENT<=PCT; the element ones need --motion. A failed check makes the take fail with error expectation')
+    tk.add_argument('--map', action='store_true', help='also write change-map.png: one frame-sized picture, brightness = how often each part of the screen changed, every changed region boxed and named by the ui-tree element it overlaps (text beside it: element, region, first and last change)')
+    tk.add_argument('--tiles', type=int, default=TAKE_TILES, metavar='N', help='tiles in strip.png, chosen at the change points (default 12)')
+    tk.add_argument('--motion', action='append', metavar='ELEMENT', help='time this element (needs the app to export layers: duration, curve, overshoot, stutter); repeatable')
+    tk.add_argument('--video', action='store_true', help='also write video.mkv (a person will watch it: an agent does not need it)')
+    tk.add_argument('--fps', type=int, default=None, help='keep at most this many frames a second of app time (15 covers UI motion)')
+    tk.add_argument('--scale', choices=('2', '3'), help='frames at this scale instead of the presented 402x874: 2 is the middle option (5.6 MB a frame, 27 ms of render), 3 the app\'s own scale')
+    tk.add_argument('--native', action='store_true', help='frames at the app\'s own 3x: 12.6 MB and about 43 ms of render each, so a take stops at --max-mb after about 330 frames')
+    tk.add_argument('--quality', choices=('fast', 'full'), default='fast', help='with --scale/--native: fast (video as the frames arrive) or full (lossless PNG)')
+    tk.add_argument('--max-mb', type=int, default=4096, help='a safety stop for the recorder (default 4096)')
+
     ty = sub.add_parser('type', **ex('frostline type "hello"', 'frostline type "hello" --via hid',
+                                     'frostline type "hello" --into "Message" --submit   (tap the field if it has no focus, type, press return)',
+                                     'frostline type "new" --into "Name" --replace   (what was in the field is replaced)',
+                                     'frostline type --secret --into Password --submit < password.txt',
                                      'frostline type --secret < password.txt   (from stdin; never echoed or logged)'))
     ty.add_argument('text', nargs='?')
     ty.add_argument('--via', choices=('hid', 'text'))
     ty.add_argument('--no-verify', dest='verify', action='store_false')
     ty.add_argument('--secret', action='store_true', help='read the text from stdin; never echo or log it (lab 4 L4-0108)')
+    ty.add_argument('--into', metavar='LABEL', help='the field to type into, by the label look prints ("<secure field>" for a password field): it is tapped first unless it has focus')
+    ty.add_argument('--index', type=int, metavar='N', help='with --into: the Nth match (0 is the first)')
+    ty.add_argument('--into-wait', type=float, default=5.0, metavar='S', help='with --into: seconds to wait for the label (default 5)')
+    ty.add_argument('--submit', nargs='?', const='return', metavar='KEY', help='press KEY (default return) after the text')
+    ty.add_argument('--replace', action='store_true', help='select all in the field and delete it first, so the text replaces what was there (type otherwise follows it)')
     ty.add_argument('--no-check', dest='check', action='store_false',
                     help='skip the accessibility-tree check that the field received the text (lab 4 L4-0137; every HID type since L4-0138)')
     ho = sub.add_parser('hold', **ex('frostline hold 105 165 --ms 20s   (a 20 s press: a joystick, a gas pedal)',
@@ -13998,6 +14701,9 @@ def parser():
     rp.add_argument('--max-mb', type=float, default=25.0, help='bundle size cap in MB (default 25)')
     rp.add_argument('--shots', type=int, default=6, help='how many screenshots to include (default 6)')
     rp.add_argument('--redact', help='optional JSON file of extra secret values to redact')
+    rp.add_argument('--usage', action='store_true', help='instead of a bundle: sum the call journal (FROSTLINE_JOURNAL) per verb: calls, wall ms, result bytes, images, errors by class; --run TAG (or --tag) picks one FROSTLINE_EVAL_RUN')
+    rp.add_argument('--journal', help='with --usage: the journal file (default: $FROSTLINE_JOURNAL)')
+    rp.add_argument('--tag', help='with --usage: only the calls of this FROSTLINE_EVAL_RUN tag')
     sh = sub.add_parser('_shot')
     sh.add_argument('name')
     ev = sub.add_parser('_evidence')   # lab 5 r9: an unmet expectation's screenshot / tree, for the client's copy
@@ -14046,6 +14752,49 @@ def parser():
     fw.add_argument('--env-file', action='append', metavar='FILE', help='.yaml: KEY=VALUE lines from a mode-600 file of yours '
                     '(secrets: never printed; redacted in the report)')
     fw.add_argument('--app-id', help='.yaml: the flow\'s appId names this session\'s app (a dev build with another bundle id)')
+    dv = sub.add_parser('dev', help='from a fresh session to app running, services up, on the screen you work on, in one call: the project file\'s bundle (added when it '
+                                    'changed), services, app and default recipe; --build runs the project\'s own build command; leaves what started running when a stage fails', **ex(
+        'frostline dev', 'frostline dev --build', 'frostline dev --recipe open-dev --minutes 60', 'frostline dev --dry-run'))
+    dv.add_argument('--build', action='store_true', help='run the project file\'s `build:` command first (never run without this)')
+    dv.add_argument('--build-timeout', metavar='S', help='seconds the build may take (default 1800)')
+    dv.add_argument('--recipe', metavar='NAME', help='the recipe to end on (default: default_recipe of the project file)')
+    dv.add_argument('--no-recipe', action='store_true', help='stop at the app: no recipe')
+    dv.add_argument('--minutes', metavar='N', help='session length for the app, like up --minutes')
+    dv.add_argument('--dry-run', action='store_true', help='say what each stage would do and do nothing')
+    pj = sub.add_parser('project', help='what exists in this project (.frostline/): the app and whether it is added, bundle, build command, recipes, services, baselines, the device; and what to run next', **ex(
+        'frostline project status'))
+    pj.add_argument('action', nargs='?', default='status', help='status')
+    rcp = sub.add_parser('recipe', help='run a recipe (a flow kept in the app repository, .frostline/recipes/NAME.yaml), or list them', **ex(
+        'frostline recipe list                         the recipes of this project and your own scratch ones',
+        'frostline recipe open-dev                     run one: stops at the first step that no longer matches and says why',
+        'frostline recipe say -e MSG=hello             a ${MSG} value (secrets: --env-file FILE, mode 600)',
+        'frostline recipe                              the project file\'s default_recipe'))
+    rcp.add_argument('name', nargs='?', help='a recipe name, or "list"; none = default_recipe of .frostline/project.yaml')
+    rcp.add_argument('-e', '--env', action='append', metavar='KEY=VALUE', help='a ${KEY} value (like flow -e)')
+    rcp.add_argument('--env-file', action='append', metavar='FILE', help='KEY=VALUE lines from a mode-600 file of yours (secrets)')
+    rcp.add_argument('--app', help='added app name (default: app in .frostline/project.yaml; a session already up is used as it is)')
+    rcp.add_argument('--app-id', help='the recipe\'s appId names this session\'s app (a dev build with another bundle id)')
+    rcp.add_argument('--output', help='directory for screenshots and report.json')
+    rcp.add_argument('--variant', help=adv('launch variant tokens (like flow --variant)'))
+    rcp.add_argument('--strict', action='store_true', help='an input step that leaves the screen unchanged fails the recipe (like flow --strict)')
+    rcp.add_argument('--dry-run', action='store_true', help='check the recipe file against the supported subset only')
+    sv = sub.add_parser('svc', help='the things your app needs around it (a backend, a tunnel), started detached with a readiness check and stopped by down. Runs as you; '
+                                    'the command, its children and what they start end together, even a daemon that clears its environment and starts a new session (the supervisor adopts it); '
+                                    'after a killed supervisor nothing expires until status or down runs; HOST=127.0.0.1 is set; the log hides --env-file values (longest first; '
+                                    'not values under 4 characters or ones the command transforms, such as base64; two values that overlap can show the tail of one); '
+                                    'the command line is shown, so keep secrets out of it', **ex(
+        'frostline svc up backend --port auto --ready http://127.0.0.1:${PORT}/health -- ./run-backend.sh',
+        'frostline svc up backend                     a service the project file names (.frostline/project.yaml, services:)',
+        'frostline svc up --all --dry-run                what the project file would start, and nothing started',
+        'frostline svc status', 'frostline svc logs backend --tail 40', 'frostline svc down backend'))
+    sv.add_argument('action', help='up, down, logs or status')
+    sv.add_argument('name', nargs='?', help='the service name')
+    sv.add_argument('rest', nargs=argparse.REMAINDER, help='--ready SPEC --port auto|N --ttl S --session --env-file F --cwd D --all --tail N --grep RE, then -- COMMAND ARGS')
+    jb = sub.add_parser('job', help='run one command detached to its end; frostline wait --for job:NAME returns its exit code and last lines', **ex(
+        'frostline job run build -- make -j4', 'frostline wait --for job:build --timeout 900', 'frostline job logs build --tail 40', 'frostline job status'))
+    jb.add_argument('action', help='run, down, logs or status')
+    jb.add_argument('name', nargs='?', help='the job name')
+    jb.add_argument('rest', nargs=argparse.REMAINDER, help='--ttl S --env-file F --cwd D --tail N --grep RE, then -- COMMAND ARGS')
     sc = sub.add_parser('_scrub')   # lab 4 L4-0151 (hidden): the scoreboard's secret scrub of this state's own run dirs
     lp = sub.add_parser('ls-prep', help='seed the LaunchServices store and keep an app\'s registration (one services launch)')
     lp.add_argument('app', help='an app name from frostline apps, or an .app directory')
@@ -16175,9 +16924,9 @@ def main():
         emit({'ok': False, 'cmd': a.cmd, 'error': 'usage', 'message': '--device auto is for up; name the device'})
         sys.exit(EXIT['usage'])
     fn = {'prewarm': cmd_prewarm, 'add': cmd_add, 'apps': cmd_apps, 'data': cmd_data, 'push-file': cmd_push_file, 'trust': cmd_trust, '_shot': cmd_shot, '_evidence': cmd_evidence, 'up': cmd_up, 'down': cmd_down, 'status': cmd_status, 'control': cmd_control, 'screenshot': cmd_screenshot, 'tap': cmd_tap, 'double-tap': cmd_double_tap, 'rotate': cmd_rotate, 'appearance': cmd_appearance, 'pinch': cmd_pinch, 'multitouch': cmd_multitouch,
-          'expect': cmd_expect, 'swipe': cmd_swipe, 'record': cmd_record, 'capture': cmd_capture, 'type': cmd_type, 'key': cmd_key, 'hold': cmd_hold, 'wait-stable': cmd_wait_stable, 'wait-home': cmd_wait_home,
+          'expect': cmd_expect, 'swipe': cmd_swipe, 'record': cmd_record, 'capture': cmd_capture, 'take': cmd_take, 'type': cmd_type, 'key': cmd_key, 'hold': cmd_hold, 'wait-stable': cmd_wait_stable, 'wait-home': cmd_wait_home,
           'logs': cmd_logs, 'run': cmd_run, 'wait': cmd_wait, 'ps': cmd_ps, 'do': cmd_do, 'look': cmd_look, 'stats': cmd_stats, 'gc': cmd_gc, 'ui-tree': cmd_ui_tree, 'tap-label': cmd_tap_label, 'find': cmd_find, 'ocr': cmd_ocr, 'motion': cmd_motion, 'explore': cmd_explore, 'strip': cmd_strip, 'wait-for': cmd_wait_for, 'audio': cmd_audio,
-          'restart-app': cmd_restart_app, 'relaunch': cmd_relaunch, 'doctor': cmd_doctor, 'back': cmd_back, 'flow': cmd_flow, '_scrub': cmd_scrub,
+          'restart-app': cmd_restart_app, 'relaunch': cmd_relaunch, 'doctor': cmd_doctor, 'back': cmd_back, 'flow': cmd_flow, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'project': cmd_dev, '_scrub': cmd_scrub,
           'snapshot': cmd_snapshot, 'test': cmd_test, 'selftest': cmd_selftest, 'devices': cmd_devices, 'report': cmd_report,
           '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, 'remove': cmd_remove}[a.cmd]
     disarm = lambda: None   # noqa: E731
@@ -16263,7 +17012,8 @@ def main():
         sys.exit(EXIT['usage'])
     except KeyboardInterrupt:
         _member_io_finish()
-        emit({'ok': False, 'error': 'cancelled', 'cmd': a.cmd})
+        emit({'ok': False, 'error': 'cancelled', 'cmd': a.cmd, 'message': 'frostline %s was interrupted (Ctrl-C or a signal) before it finished: nothing after the interruption ran' % a.cmd,
+              'next': 'frostline status   (what is up now), then repeat the command'})
         sys.exit(130)
     except PermissionError as e:   # tooling lane: the path, its owner and mode, and the fix (was a raw PermissionError(13, ...))
         _member_io_finish()
@@ -16273,12 +17023,16 @@ def main():
     except subprocess.CalledProcessError as e:   # wishlist: a failed helper as a sentence with its own last line and a next step
         _member_io_finish()
         msg, extra = ERR.helper_failed(e, a.cmd)
-        emit(dict(extra, ok=False, cmd=a.cmd, error='error', message=msg))
+        emit(dict(extra, ok=False, cmd=a.cmd, error='tool-failed', message=msg))
         sys.exit(EXIT['error'])
     except Exception as e:   # unexpected: still one JSON line, and a sentence an agent can act on
         _member_io_finish()
+        if isinstance(e, OSError) and getattr(e, 'errno', None) in (28, 122, 30):   # a full disk, a quota, a read-only mount: the file, the operation, the room left
+            msg, extra = ERR.oserror_where(e, 'running frostline %s' % a.cmd)   # (lab 4: "[Errno 28] No space left on device" alone)
+            emit(dict(extra, ok=False, cmd=a.cmd, error='disk', message=msg, next='frostline gc --dry-run   (what can go), then frostline doctor --host'))
+            sys.exit(EXIT['disk'])
         msg, extra = ERR.unexpected(e, a.cmd)
-        emit(dict(extra, ok=False, cmd=a.cmd, error='error', message=msg))
+        emit(dict(extra, ok=False, cmd=a.cmd, error='internal', message=msg))
         sys.exit(EXIT['error'])
     finally:
         disarm()

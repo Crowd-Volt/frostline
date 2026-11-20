@@ -5,6 +5,7 @@ import argparse
 import importlib.util
 import os
 import sys
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -112,8 +113,12 @@ class Commands(unittest.TestCase):
 
     def test_wait_for_timeout_is_app_seconds_and_accepts_wall(self):
         clock = [1000.0]   # present_count: with PR #681 the loop goes through TreeWait; without it, get_tree
-        with mock.patch.object(fl, 'get_tree', return_value={'nodes': []}), mock.patch.object(fl.time, 'time', lambda: clock[0]), \
-                mock.patch.object(fl.time, 'sleep', lambda d: clock.__setitem__(0, clock[0] + d)), \
+        class FakeTime:   # frostline's own `time` name only: patching the time module's functions let any other thread's sleep move this clock
+            time = staticmethod(lambda: clock[0])
+            sleep = staticmethod(lambda d: clock.__setitem__(0, clock[0] + d))
+            def __getattr__(self, name):
+                return getattr(time, name)
+        with mock.patch.object(fl, 'get_tree', return_value={'nodes': []}), mock.patch.object(fl, 'time', FakeTime()), \
                 mock.patch.object(fl, 'present_count', return_value=None, create=True):
             for given, wall_s in (('2', 32.0), ('wall:32s', 32.0), ('app:500ms', 8.0)):
                 clock[0] = 1000.0

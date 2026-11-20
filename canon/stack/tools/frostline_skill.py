@@ -60,7 +60,7 @@ def run(argv, root=None, json_out=True):
             dest.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(p['skill'], dest / 'SKILL.md')
         except OSError as e:
-            out.update(ok=False, error='error', message='could not write %s: %s' % (dest / 'SKILL.md', e.strerror or e),
+            out.update(ok=False, error='permission', message='could not write %s: %s' % (dest / 'SKILL.md', e.strerror or e),
                        next='frostline skill --install --dir A_WRITABLE_DIR')
             return _emit(out, json_out, 1)
         out['installed'] = str(dest / 'SKILL.md')

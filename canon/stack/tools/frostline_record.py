@@ -36,6 +36,7 @@ import shutil
 import signal
 import struct
 import subprocess
+import sys
 import threading
 import time
 import zlib
@@ -951,6 +952,29 @@ def _last_state(out):
         return ''
 
 
+def find_video(out):
+    """the video a take already encoded: {path, bytes, frames (ffprobe, when it is installed)} or None"""
+    for ext in ('mkv', 'mp4'):
+        path = Path(out) / ('video.' + ext)
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        if size < 1024:
+            continue
+        frames = None
+        probe = shutil.which('ffprobe')
+        if probe:
+            try:
+                p = subprocess.run([probe, '-v', 'error', '-select_streams', 'v:0', '-count_packets', '-show_entries', 'stream=nb_read_packets',
+                                    '-of', 'csv=p=0', str(path)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+                frames = int(p.stdout.strip().split(',')[0]) if p.returncode == 0 and p.stdout.strip() else None
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                frames = None
+        return {'path': str(path), 'bytes': size, 'frames': frames}
+    return None
+
+
 def recovered_summary(out):
     """what a take whose recorder died without a summary still holds: the frames already on disk, said plainly"""
     out = Path(out)
@@ -969,6 +993,18 @@ def recovered_summary(out):
                         '(a native take keeps its frames in the device scratch folder until the take ends, so they are gone)')}
     if raw:
         summary['raw_bytes'] = raw
+    video = find_video(out)
+    if video:   # the consumer encodes while the take runs: what it had written is a playable file (ffmpeg finalises on a closed pipe)
+        summary['video'] = video['path']
+        summary['video_bytes'] = video['bytes']
+        if video.get('frames') is not None:
+            summary['video_frames'] = video['frames']
+        vf = video.get('frames')
+        summary['note'] = ('the recorder process ended without writing its summary (killed, or it died with its device); the video it had encoded '
+                           'holds %s frames: %s (%d bytes)%s' % ('%d' % vf if vf is not None else 'some', video['path'], video['bytes'],
+                                                                 '' if not n else '; %d PNG frames are also in %s/frames' % (n, out)))
+        summary['kept'] = summary['frames'] = max(summary['kept'], video.get('frames') or 0)
+        summary['video_recovered'] = True
     try:
         summary['last_state'] = json.loads((out / 'live.json').read_text())
     except (OSError, ValueError):
@@ -984,6 +1020,131 @@ def recovered_summary(out):
 # under the state tmp dir (DisplayHost's write boundary); the device's /frames is a ~3 GB tmpfs (240 frames at 3x).
 # MEASURED lab 2 t130 (4.37.2 r3 + #678, lab route, ts16): 414 frames at 1206x2622, 0 missed, render p50 0.41 ms, write p50 0.26 ms.
 NATIVE_SWITCH, NATIVE_RAW, NATIVE_IDX, NATIVE_DONE = 'frostline-native-record', 'native-rec.raw', 'native-rec.idx', 'native-rec.done'
+
+
+# ------------------------------------------------------------------------------------- a killed native recorder (inbox/tooling/FROM-root-killed-recorder-raw-leak.md)
+# The switch above is a FILE; the device writes raw frames for as long as it exists. A recorder killed with kill -9 never removes it, so the
+# device went on writing (MEASURED by canon: 3.4 GB in 14 s) until the session ended, in a folder no gc looked at. Tools-only half (the device
+# side is unchanged: it stops within a present or two of the file going): (1) a watchdog process of its own session, started with the switch,
+# removes the switch the moment the recorder's pid is gone; (2) any later frostline call that looks (record, gc, status) removes a switch whose
+# recorder is dead and lists the folder it left; (3) gc removes those folders.
+NATIVE_HOST_PREFIX = 'native-rec-'   # STATE/tmp/native-rec-<recorder pid>-<unix time>
+
+
+def proc_start(pid):
+    """the start time (clock ticks since boot) of PID from /proc, None when it is gone: with the pid it names one process, not a reused number"""
+    try:
+        stat = Path('/proc/%d/stat' % pid).read_text()
+        return int(stat[stat.rindex(')') + 2:].split()[19]), stat[stat.rindex(')') + 2:].split()[0]
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def proc_alive(pid, started=None):
+    got = proc_start(pid)
+    if got is None or got[1] in ('Z', 'X'):   # gone, or a zombie nobody has waited for
+        return False
+    return started is None or got[0] == started
+
+
+def host_recorder_pid(name):
+    """the recorder pid in a scratch folder's name (native-rec-PID-TS), or None"""
+    parts = str(name).split('-')
+    if len(parts) == 4 and parts[0] + '-' + parts[1] == NATIVE_HOST_PREFIX.rstrip('-') and parts[2].isdigit():
+        return int(parts[2])
+    return None
+
+
+def switch_host(switch):
+    """the scratch folder a switch file points at (as the host sees it), or None"""
+    try:
+        words = Path(switch).read_text().split(None, 1)
+        path = words[1].strip()
+    except (OSError, IndexError):
+        return None
+    root = '/Volumes/SystemRoot'
+    return Path(path[len(root):] if path.startswith(root) else path)
+
+
+def reap_switch(frames_dir, own_pid=None):
+    """remove FRAMES/frostline-native-record when the recorder it belongs to is dead; return the scratch folder it pointed at, or None. The
+    recorder of the switch is the pid in its folder's name: a switch whose folder names no live process is nobody's."""
+    switch = Path(frames_dir) / NATIVE_SWITCH
+    host = switch_host(switch)
+    if host is None:
+        return None
+    pid = host_recorder_pid(host.name)
+    if pid is not None and (pid == own_pid or proc_alive(pid)):
+        return None
+    try:
+        switch.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    return host
+
+
+def watch_switch(pid, started, frames_dir, host, poll=0.25, limit=None):
+    """the watchdog loop: while the recorder PID lives do nothing; when it is gone remove the switch (only if it still points at HOST). Returns
+    True when it removed one."""
+    t_end = None if limit is None else time.monotonic() + limit
+    while proc_alive(pid, started):
+        if t_end is not None and time.monotonic() > t_end:
+            return False
+        time.sleep(poll)
+    switch = Path(frames_dir) / NATIVE_SWITCH
+    cur = switch_host(switch)
+    if cur is not None and Path(cur).resolve() == Path(host).resolve():
+        try:
+            switch.unlink()
+            return True
+        except OSError:
+            return False
+    return False
+
+
+def spawn_watchdog(pid, frames_dir, host):
+    """start the watchdog in a session of its own (it must survive the recorder's process group being killed)"""
+    got = proc_start(pid)
+    try:
+        subprocess.Popen([sys.executable, '-B', os.path.abspath(__file__), '--watch-switch', str(pid), str(got[0] if got else 0),
+                          str(frames_dir), str(host)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True)
+        return True
+    except OSError:
+        return False
+
+
+def native_orphans(tmp_dir, remove=False):
+    """the scratch folders of native takes whose recorder is gone: [{path, bytes, age_s}]; with remove, they are removed"""
+    out, now = [], time.time()
+    try:
+        names = sorted(os.listdir(tmp_dir))
+    except OSError:
+        return out
+    for name in names:
+        pid = host_recorder_pid(name)
+        path = Path(tmp_dir) / name
+        if pid is None or not path.is_dir() or path.is_symlink() or proc_alive(pid):
+            continue
+        size = 0
+        for root, _dirs, files in os.walk(path):
+            for f in files:
+                try:
+                    size += os.lstat(os.path.join(root, f)).st_size   # apparent size: a file system reports blocks late after a write
+                except OSError:
+                    pass
+        try:
+            age = round(now - path.stat().st_mtime)
+        except OSError:
+            age = None
+        rec = {'path': str(path), 'bytes': size, 'age_s': age}
+        if remove:
+            shutil.rmtree(path, ignore_errors=True)
+            rec['removed'] = not path.exists()
+        out.append(rec)
+    return out
 
 
 PACE_FPS = 60.0
@@ -1330,7 +1491,8 @@ class FrameStream:
 class NativeRecorder:
     def __init__(self, frames_dir, host_dir, out, seconds, scale=0, raw=False, max_mb=4096, time_scale=None,
                  redact=lambda value: value, first_frame=None, start_on_motion=False, motion_timeout=MOTION_TIMEOUT,
-                 progress=None, ended=lambda: None, interval_ms=None, stream=None):
+                 progress=None, ended=lambda: None, interval_ms=None, stream=None, watchdog=True):
+        self.watchdog = watchdog
         self.interval_ns = int(interval_ms * 1e6) if interval_ms else None
         self.stream_cfg, self.fs = (stream if not raw else None), None   # {'mode': 'fast'|'full', 'cmd': override, 'behind_limit': N}
         self.session_end, self.session_ended, self._end_checked = ended, None, 0.0
@@ -1387,6 +1549,8 @@ class NativeRecorder:
         live = Live(self.out, self.seconds, self.ts_n, self.progress)
         c0, p0 = self._present()
         self._switch(True)   # before the first-frame render: a present that lands meanwhile is recorded
+        if self.watchdog:   # the switch must not outlive this process
+            spawn_watchdog(os.getpid(), self.fr, self.host)
         self.started_ns = self.dev_ns()
         t_start = time.monotonic()
         first, self.first_note = None, 'no first-frame render available'
@@ -1731,3 +1895,10 @@ class NativeRecorder:
             lines += ['file frames/%06d.png' % frames[-1]['i'], 'option framerate 1000']
             (out / 'frames.ffconcat').write_text('\n'.join(lines) + '\n')
         return summary
+
+
+if __name__ == '__main__' and len(sys.argv) == 6 and sys.argv[1] == '--watch-switch':   # the watchdog (spawn_watchdog)
+    try:
+        watch_switch(int(sys.argv[2]), int(sys.argv[3]) or None, sys.argv[4], sys.argv[5])
+    except Exception:   # noqa: BLE001 - nothing to report to: a watchdog dies quietly
+        pass

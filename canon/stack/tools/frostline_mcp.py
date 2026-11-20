@@ -16,6 +16,7 @@ FROSTLINE_DEVICE); without one, tools act on the solo session as before.
 import base64
 import json
 import os
+import re
 import secrets
 import shlex
 import subprocess
@@ -56,6 +57,39 @@ def independent(tool, args):
     return tool == 'cli' and isinstance(argv, list) and bool(argv) and isinstance(argv[0], str) and argv[0] in (READ_VERBS | {'control'})
 
 
+# Direction rule 4 (cheap reads never queue behind long work) without losing the serial server's guarantee: an agent that sends [tap, look] in one batch
+# must get the screen AFTER the tap. So (1) only an allowlist of verbs that are cheap, read-only and safe beside an action runs on the read worker, with
+# the arguments given; everything else, doctor (bisect launches devices) and stats and find with wait and native look/screenshot (one request file
+# shared with a native take) included, stays on the action lane; (2) a read that FOLLOWS an input or launch action in the order the client sent them
+# waits for it. It overtakes only calls that wait, record or fetch (OVERTAKABLE) and calls that only read.
+CONCURRENT_READ_TOOLS = frozenset(('status', 'look', 'logs', 'help', 'skill', 'first_hour', 'view_url', 'ps', 'devices', 'apps', 'run_show',
+                                   'run_list', 'gc_plan', 'ui_tree'))
+CONCURRENT_READ_VERBS = frozenset(('status', 'look', 'logs', 'help', 'skill', 'ps', 'devices', 'apps', 'ui-tree', 'version'))
+OVERTAKABLE = frozenset(('wait', 'wait_for', 'wait_stable', 'record', 'take', 'add', 'report'))   # a read behind one of these need not wait for it
+
+
+def is_read(tool, args):
+    """a call that is cheap, read-only and safe beside a running action with THESE arguments: answered on the read worker"""
+    if tool in CONCURRENT_READ_TOOLS:
+        if args.get('native') or args.get('wait') or args.get('bisect') or args.get('details'):
+            return False
+        return True
+    argv = args.get('argv')
+    if tool == 'cli' and isinstance(argv, list) and argv and isinstance(argv[0], str) and argv[0] in CONCURRENT_READ_VERBS:
+        return not any(isinstance(x, str) and (x == '--native' or x.startswith('--native=') or x in ('--wait', '--bisect') or x.startswith('--wait=')) for x in argv)
+    return False
+
+
+def orders_later_reads(tool, args):
+    """a call a later read must wait for: it can change what the read shows (an input, a launch, a relaunch, a down, a flow, a test...)"""
+    if is_read(tool, args) or tool in OVERTAKABLE or tool in READ_TOOLS:
+        return False
+    argv = args.get('argv')
+    if tool == 'cli' and isinstance(argv, list) and argv and isinstance(argv[0], str) and (argv[0] in READ_VERBS or argv[0] in ('wait', 'wait-for', 'wait-stable', 'record', 'add', 'report')):
+        return False
+    return True
+
+
 def action_failure(record):
     if not isinstance(record, dict):
         return None
@@ -94,10 +128,13 @@ def usage_message(tool, exc):
 
 
 def error_result(error, device=None, **fields):
+    import frostline_errors as ERR
     arguments = {'device': device} if device and device != 'auto' else {}
     fields.setdefault('next', {'tool': 'look', 'arguments': arguments})
+    fields.setdefault('message', 'the call %s' % {'busy': 'was refused: the queue is full', 'skipped': 'did not run: an earlier call in its batch failed',
+                                                  'internal': 'could not be completed', 'timeout': 'timed out'}.get(error, 'failed (%s)' % error))
     return {'isError': True, 'content': [{'type': 'text', 'text': json.dumps(
-        {'ok': False, 'error': error, **fields}, separators=(',', ':'))}]}
+        ERR.check_result({'ok': False, 'error': error, **fields}), separators=(',', ':'))}]}
 
 
 class Calls:
@@ -107,8 +144,13 @@ class Calls:
         self.pending = deque()
         self.cv = threading.Condition()
         self.closed = False
+        self.seq = 0
+        self.ordering = {}   # seq -> tool, for every admitted call a later read must wait for, until it has been answered
+        self.reads = deque()   # the allowlisted reads: one worker of their own, so they never wait behind a long action
         self.worker = threading.Thread(target=self.run, name='frostline-mcp-calls')
+        self.read_worker = threading.Thread(target=self.run_reads, name='frostline-mcp-reads')
         self.worker.start()
+        self.read_worker.start()
 
     def admit(self, requests):
         rejected = []
@@ -117,13 +159,24 @@ class Calls:
                 tool, args = tool_args(request)
                 device = args.get('device') or self.default_device
                 device = device if isinstance(device, str) else None
-                if len(self.pending) >= QUEUE_LIMIT:
+                if len(self.pending) + len(self.reads) >= QUEUE_LIMIT:
                     rejected.append(request)
                     continue
-                self.pending.append((request, tool, device, independent(tool, args)))
-            self.cv.notify()
+                self.seq += 1
+                if is_read(tool, args):
+                    self.reads.append((request, tool, device, self.seq))
+                    continue
+                if orders_later_reads(tool, args):
+                    self.ordering[self.seq] = tool
+                self.pending.append((request, tool, device, independent(tool, args), self.seq))
+            self.cv.notify_all()
         for request in rejected:
             self.reply(request['id'], error_result('busy', message='the MCP queue is full'))
+
+    def done(self, seq):
+        with self.cv:
+            self.ordering.pop(seq, None)
+            self.cv.notify_all()
 
     def run(self):
         while True:
@@ -131,7 +184,7 @@ class Calls:
                 self.cv.wait_for(lambda: self.pending or self.closed)
                 if not self.pending:
                     return
-                request, tool, device, exempt = self.pending.popleft()
+                request, tool, device, exempt, seq = self.pending.popleft()
             try:
                 _, args = tool_args(request)
                 result = self.execute(tool, args)
@@ -146,19 +199,37 @@ class Calls:
                     while self.pending:
                         queued = self.pending.popleft()
                         if queued[2] == device and not queued[3]:
-                            skipped.append(queued[0])
+                            skipped.append(queued)
                         else:
                             remaining.append(queued)
                     self.pending = remaining
             self.reply(request['id'], result)
+            self.done(seq)
             for queued in skipped:
-                self.reply(queued['id'], error_result('skipped', device=device, after={'id': request['id'], 'tool': tool, 'reason': reason}))
+                self.reply(queued[0]['id'], error_result('skipped', device=device, after={'id': request['id'], 'tool': tool, 'reason': reason}))
+                self.done(queued[4])
+
+    def run_reads(self):
+        while True:
+            with self.cv:
+                # the head read runs when no earlier-admitted input or launch action is still unanswered (its answer is the screen AFTER it)
+                self.cv.wait_for(lambda: (self.reads and not any(q < self.reads[0][3] for q in self.ordering)) or (self.closed and not self.reads))
+                if not self.reads:
+                    return
+                request, tool, device, _seq = self.reads.popleft()
+            try:
+                _, args = tool_args(request)
+                result = self.execute(tool, args)
+            except Exception:
+                result = error_result('internal', device=device, message='the MCP call could not be completed')
+            self.reply(request['id'], result)
 
     def close(self):
         with self.cv:
             self.closed = True
-            self.cv.notify()
+            self.cv.notify_all()
         self.worker.join()
+        self.read_worker.join()
 
 
 def server_version(home=KIT_HOME):
@@ -210,7 +281,7 @@ DO_STEP = obj({
 }, ('tool',))
 CORE_TOOLS = ('up', 'down', 'status', 'add', 'look', 'tap_label', 'tap', 'type', 'swipe', 'key', 'back',
               'wait_for', 'wait_stable', 'logs', 'do', 'help', 'cli')
-DEPENDENT_HINT = ' For dependent steps use do; it stops on failure and returns the last screen.'
+DEPENDENT_HINT = ' For dependent steps use do; it stops at the first failure.'   # 19 bytes shorter on 12 tools (do's own text says it returns the last screen)
 CORE_FIELDS = {
     'up': 'app name minutes metro app_args clear_state timeout device verbose',
     'wait_stable': 'ms timeout or_after region ignore whole allow_moving device verbose',
@@ -251,7 +322,7 @@ TOOLS = [
           'appearance': {'type': 'string', 'enum': ['light', 'dark'], 'description': 'scene appearance (as simctl ui appearance)'},
           'software_keyboard': {'type': 'boolean', 'description': 'draw the iOS software keyboard'},
           'name': {'type': 'string', 'description': 'session name ([0-9A-Za-z.-]+); default agent-<UTC time>'},
-          'minutes': {'type': 'integer', 'minimum': 1, 'maximum': 1440, 'description': 'how long the session may live: any whole number of wall-clock minutes (default 23). At time_scale N that is N times less app time'},
+          'minutes': {'type': 'integer', 'minimum': 1, 'maximum': 1440, 'description': 'how long the session may live, in HOST (wall-clock) minutes whatever time_scale is (default 23). The app\'s clock runs at 1/N of that: minutes 240 with time_scale 6 is 40 app minutes. For A app minutes ask minutes A x time_scale'},
           'variant': {'type': 'string', 'description': 'diagnostic launch variant tokens joined by "+" (default: the standard launch)'},
           'timeout': num('seconds to wait for home (default 240)'),
           'take_over_data': {'type': 'string', 'description': 'end the exact session named in the saved-data busy result'},
@@ -335,7 +406,11 @@ TOOLS = [
           'frame_ms': {'type': 'integer'}}, ('fingers',))),
     ('type', 'Type text into the focused field (HID keys for lowercase/digits/space/-, else the text is inserted directly); '
              'returns the field text read back.',
-     obj({'text': {'type': 'string'}, 'via': {'type': 'string', 'enum': ['hid', 'text']}}, ('text',))),
+     obj({'text': {'type': 'string'}, 'via': {'type': 'string', 'enum': ['hid', 'text']},
+          'into': {'type': 'string', 'description': 'field label from look; tapped first unless focused ("<secure field>": a password)'},
+          'submit': {'type': 'string', 'description': 'key to press after, e.g. return'},
+          'index': {'type': 'integer', 'description': 'with into: the Nth match'},
+          'replace': {'type': 'boolean', 'description': 'clear the field first'}}, ('text',))),
     ('hold', 'Hold one finger down at x, y for ms ("20s"), optionally then move to to_x, to_y over move_ms and hold after_ms (joysticks, pedals, long drags).',
      obj({'x': {'type': 'number'}, 'y': {'type': 'number'}, 'ms': {'type': 'string'}, 'to_x': {'type': 'number'},
           'to_y': {'type': 'number'}, 'move_ms': {'type': 'string'}, 'after_ms': {'type': 'string'}}, ('x', 'y'))),
@@ -385,7 +460,10 @@ TOOLS = [
           'all_labels': {'type': 'boolean', 'description': 'show every visible label in the tree'},
           'image': {'type': 'boolean', 'description': 'include the screenshot even when labels describe the screen'},
           'changed_since': {'type': 'string', 'description': 'an earlier look content_sha256 (available with verbose)'},
-          'native': {'type': 'boolean', 'description': 'include the screenshot at the scale the app renders'}})),
+          'native': {'type': 'boolean', 'description': 'include the screenshot at the scale the app renders'},
+          'diff': {'type': 'string', 'description': '"last" or "baseline:NAME": what changed since your last look or a saved baseline (labels added, removed, moved; screen regions changed). Reports, never fails'},
+          'mask': {'type': 'array', 'items': {'type': 'string'}, 'description': 'with diff: parts of the screen to leave out: "status-bar", "home-indicator" or "x,y,w,h" in points. The whole frame is compared unless you mask'},
+          'save_baseline': {'type': 'string', 'description': 'keep this look as .frostline/baselines/NAME in the project (it can show account data: read it before you commit it)'}})),
     ('stats', 'Measure the running app for a window of wall seconds: app_fps (the app\'s own frame rate, from the Metal '
               'layer\'s frame statistics: only for apps that draw with Metal on a device started with framestats; otherwise '
               'fps is null and why/how say what to do), display (changed frames the screen showed and frames the compositor '
@@ -403,9 +481,9 @@ TOOLS = [
              'drew its first frame), ready (first screen settled), device-gone (nothing of this device is left after down), '
              'cache-ready (the shared cache is built, fails immediately if no build can finish), background-idle (no background '
              'job holds the box: safe to measure), quiet (the whole box: no background job and no device up, held for hold seconds in a row; any activity restarts the hold), run-done (run arg ended: state and cause), file (path arg exists and is '
-             'not empty, on the Frostline box). On timeout the result is an error with the last thing seen and what to run next. Example: {"condition": "ready", "timeout": 120}',
-     obj({'condition': {'type': 'string', 'enum': ['first-ui', 'ready', 'device-gone', 'cache-ready', 'background-idle', 'quiet', 'run-done', 'file']},
-          'arg': {'type': 'string', 'description': 'run-done: the run name (or last); file: an absolute path on the Frostline box'},
+             'not empty, on the Frostline box), job (arg: one of your jobs from job run or svc up: it ended, or a service is ready). On timeout the result is an error with the last thing seen and what to run next. Example: {"condition": "ready", "timeout": 120}',
+     obj({'condition': {'type': 'string', 'enum': ['first-ui', 'ready', 'device-gone', 'cache-ready', 'background-idle', 'quiet', 'run-done', 'file', 'job']},
+          'arg': {'type': 'string', 'description': 'run-done: the run name (or last); file: an absolute path on the Frostline box; job: the job name'},
           'hold': num('quiet only: stay quiet this many seconds in a row (the timeout covers the hold)'),
           'timeout': num('wall seconds (default 300)')}, ('condition',))),
     ('run_show', 'What a run was and how it ended, as one object: kit and route, the app, how it was started, boot stages, '
@@ -458,13 +536,17 @@ TOOLS = [
     ('snapshot', 'Thread snapshot of the running session (app and runtime) (for a hang: which threads wait '
                  'where). Also taken automatically on the first input timeout and when first UI is missing at +90 s.',
      obj({})),
-    ('flow', 'Run a Maestro-format flow (supported subset: docs/agent/SKILL.md). Pass `yaml` (the flow text) or `file` '
-             '(a path on the Frostline box). Returns the per-step report; launchApp boots a session when none is up.',
-     obj({'yaml': {'type': 'string', 'description': 'flow file contents'}, 'file': {'type': 'string', 'description': 'path on the Frostline box'},
+    ('flow', 'Run a Maestro-format flow (supported subset: docs/agent/SKILL.md). Pass `recipe` (the name of one the project keeps in '
+             '.frostline/recipes/, listed by up; "list" lists them), `yaml` (the flow text) or `file` (a path on the Frostline box). '
+             'Returns the per-step report; a failed recipe names the step, what it expected and what is on screen. launchApp boots a session when none is up.',
+     obj({'recipe': {'type': 'string', 'description': 'a recipe name from .frostline/recipes/ ("list" lists them)'},
+          'yaml': {'type': 'string', 'description': 'flow file contents'}, 'file': {'type': 'string', 'description': 'path on the Frostline box'},
           'app': {'type': 'string', 'description': 'the app a cold launchApp starts: an added app\'s name (see apps), "settings", or a .app path on '
                                                     'the Frostline box. A flow on an idle device needs it (appId alone selects nothing); not needed when a device is up'},
           'live': {'type': 'boolean', 'description': 'a scoreboard .json flow: run on the app that is up now (no up, no down)'},
-          'dry_run': {'type': 'boolean', 'description': 'only check the file against the supported subset'}})),
+          'dry_run': {'type': 'boolean', 'description': 'only check the file against the supported subset'},
+          'env': {'type': 'object', 'description': 'values for ${NAME} in the flow, name -> text. NOT secret: they are on a command line other accounts can read; secrets go in env_file', 'additionalProperties': {'type': 'string'}},
+          'env_file': {'type': 'string', 'description': 'KEY=VALUE lines in a mode-600 file of yours on the box (secrets)'}})),
     ('devices', 'List the live devices on the Frostline box: device name, owner, state, app (all: true adds ended ones).',
      obj({'all': {'type': 'boolean', 'description': 'also list ended and failed devices'}})),
     # lab 4 L4-0201 (design study 11-13, MCP gaps): the CLI commands an agent needs, each one CLI call
@@ -592,6 +674,21 @@ TOOLS = [
           'cols': {'type': 'integer'}, 'crop': {'type': 'string', 'description': 'x,y,w,h in points'},
           'element': {'type': 'string', 'description': 'crop to this element over the window (needs a motion export)'},
           'motion': {'type': 'string', 'description': 'the motion export (default: RECORDING/motion)'}}, ('recording',))),
+    ('take', 'One call from the screen as it is to numbers and one picture: starts the recorder, runs the steps (do steps), waits until '
+             'the screen has been still, and returns when it changed (still_at_ms, changes), flags as text (flicker, a gap in the motion, '
+             'a late layout shift, a blank screen, frames missed), and a contact strip whose tiles are chosen at the change points, as an '
+             'image. Frames are the presented 402x874 ones; scale 2 or native costs more (a take of A app seconds costs A x time scale '
+             'host seconds, at most 600). Video only with video: true. Paths in the result are on the box: use record fetch for the clip.',
+     obj({'steps': DO_STEPS, 'flow': {'type': 'string', 'description': 'a flow file on the box, run while recording'},
+          'dir': {'type': 'string', 'description': 'a name for the take (default: a new folder in your recordings)'},
+          'until_still': {'type': 'integer', 'description': 'stop when the screen has been still this many app ms (default 800)'},
+          'max_s': num('the longest take in app seconds (default 30)'), 'tail': {'type': 'integer', 'description': 'ms to keep recording after still (default 400)'},
+          'tiles': {'type': 'integer', 'description': 'tiles in the strip (default 12)'},
+          'assert': {'type': 'array', 'items': {'type': 'string'}, 'description': 'checks, pass or fail per line: still_at<=1500, changes=1, no:flicker, duration:Card=250..350, curve:Card=spring (the element ones need motion)'},
+          'motion': {'type': 'array', 'items': {'type': 'string'}, 'description': 'elements to time: duration, curve, overshoot, stutter'},
+          'map': {'type': 'boolean', 'description': 'also return the change map: one picture of what changed where, regions boxed and named'},
+          'video': {'type': 'boolean'}, 'fps': {'type': 'integer', 'description': 'keep at most this many frames a second (15 covers UI motion)'},
+          'scale': {'type': 'string', 'enum': ['2', '3']}, 'native': {'type': 'boolean'}})),
     ('cli', 'Run a Frostline command as a list of arguments. Put the verb first, with no shell syntax. '
             'Use help with a verb for its options. The device is a separate argument. Maestro steps you have in hand go to do, not to flow.',
      obj({'argv': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1, 'maxItems': 100}}, ('argv',))),
@@ -690,7 +787,7 @@ EXAMPLES = {
     'tap_text': {'text': 'Continue', 'wait': 5}, 'ocr': {}, 'swipe': {'x1': 200, 'y1': 700, 'x2': 200, 'y2': 200, 'ms': 300},
     'pinch': {'x': 201, 'y': 437, 'scale': 1.5},
     'multitouch': {'fingers': [[[0, 150, 400], [300, 100, 400]], [[0, 250, 400], [300, 300, 400]]]},
-    'type': {'text': 'hello'}, 'hold': {'x': 105, 'y': 165, 'ms': '600ms'}, 'key': {'name': 'return'}, 'back': {},
+    'type': {'text': 'hello', 'into': 'Message', 'submit': 'return'}, 'hold': {'x': 105, 'y': 165, 'ms': '600ms'}, 'key': {'name': 'return'}, 'back': {},
     'rotate': {'orientation': 'landscape-left'}, 'appearance': {'style': 'dark'}, 'ui_tree': {'compact': True},
     'find': {'label': 'Sign in', 'contains': True, 'wait': 5}, 'wait_stable': {'ms': 500, 'or_after': 5},
     'logs': {'source': 'native', 'tail': 40}, 'doctor': {}, 'test': {'target': '/home/me/test-products', 'junit': '/tmp/junit.xml'},
@@ -704,6 +801,7 @@ EXAMPLES = {
                      {'tool': 'wait_for', 'arguments': {'label': 'About'}}]},
     'motion': {'action': 'start'}, 'strip': {'recording': '/tmp/take', 'every': 100}, 'explore': {'app': 'Wikipedia', 'out': '/tmp/explore-wikipedia', 'minutes': 10}, 'explore_diff': {'a': '/tmp/x3', 'b': '/tmp/x1', 'names': '3x,1x'}, 'help': {'verb': 'up'}, 'first_hour': {}, 'view_url': {},
     'skill': {'section': 'first'},
+    'take': {'steps': [{'tool': 'tap_label', 'arguments': {'label': 'General'}}]},
 }
 for _n, _d, _s in TOOLS:   # a tool may carry its example at the end of its own description
     if _n not in EXAMPLES and ' Example: ' in _d:
@@ -724,11 +822,41 @@ def log(*a):
     print('frostline-mcp', *a, file=sys.stderr, flush=True)
 
 
-STDIN = []   # lab 4 L4-0233: bytes for the next CLI call's stdin (a member's secrets file, read through their stage)
+class _Stdin(threading.local):
+    """lab 4 L4-0233: bytes for the next CLI call's stdin (a member's secrets file, read through their stage). Per thread: a read answered
+    on the read worker beside a running action must not take or clear the action's bytes."""
+    def __init__(self):
+        self.items = []
+
+    def pop(self):
+        return self.items.pop()
+
+    def __bool__(self):
+        return bool(self.items)
+
+    def __setitem__(self, key, value):
+        self.items[key] = value
+
+    def __getitem__(self, key):
+        return self.items[key]
+
+    def __len__(self):
+        return len(self.items)
+
+    def __iter__(self):
+        return iter(self.items)
+
+    def __eq__(self, other):   # a list of bytes, as it always was
+        return self.items == (other.items if isinstance(other, _Stdin) else other)
+
+    __hash__ = None
+
+
+STDIN = _Stdin()
 
 
 def cli(args, binary=False, timeout=1800):
-    env = dict(os.environ, OS_ACTIVITY_MODE='disable', FROSTLINE_OUTPUT='json')   # devx: the CLI's JSON contract, explicitly
+    env = dict(os.environ, OS_ACTIVITY_MODE='disable', FROSTLINE_OUTPUT='json', FROSTLINE_JOURNAL_VIA='mcp')   # devx: the CLI's JSON contract, explicitly
     env.pop('FROSTLINE_GATED', None)   # lab 4 L4-0224: each tool call is checked for the account the server runs for (sudo's)
     data = STDIN.pop() if STDIN else None
     p = subprocess.run([sys.executable, '-B', str(CLI)] + [str(x) for x in args], capture_output=True, timeout=timeout,
@@ -1004,6 +1132,25 @@ def _argv_for(name, a):
         args = ['restart-app']
         flag(args, 'timeout', a.get('timeout'))
         return args
+    if name == 'take':
+        import shlex
+        args = ['take', pos(record_dir(a.get('dir')), 'dir')]
+        if a.get('steps') is not None:
+            plan = step_plan(a['steps'], DEFAULT_DEVICE)
+            for action, expectation in plan:   # a step's expect is its own command line right after it
+                args += ['--step', shlex.join(str(x) for x in action)]
+                if expectation is not None:
+                    args += ['--step', shlex.join(str(x) for x in expectation)]
+        flag(args, 'flow', a.get('flow'))
+        for key in ('until_still', 'max_s', 'tail', 'tiles', 'fps', 'scale'):
+            flag(args, key.replace('_', '-'), a.get(key))
+        for key in ('video', 'native', 'map'):
+            flag(args, key, bool(a.get(key)))
+        for element in a.get('motion') or ():
+            flag(args, 'motion', element)
+        for check in a.get('assert') or ():
+            flag(args, 'assert', check)
+        return args
     if name == 'record':
         act = a.get('action') or 'run'
         if act not in ('run', 'start', 'stop', 'status', 'fetch'):
@@ -1170,6 +1317,10 @@ def _argv_for(name, a):
     if name == 'type':
         args = ['type']
         flag(args, 'via', a.get('via'))
+        flag(args, 'into', a.get('into'))
+        flag(args, 'submit', a.get('submit'))
+        flag(args, 'index', a.get('index'))
+        flag(args, 'replace', bool(a.get('replace')))
         return tail(args, a['text'])
     if name == 'hold':
         args = ['hold', a['x'], a['y']]
@@ -1282,8 +1433,23 @@ def _argv_for(name, a):
             flag(args, 'same-path', path)
         return args
     if name == 'flow':
+        if a.get('recipe'):
+            if a.get('yaml') or a.get('file'):
+                raise ValueError('flow takes one of recipe, yaml or file')
+            args = ['recipe', pos(a['recipe'], 'recipe')]
+            if a.get('app') is not None:   # the same selector as the flow below (an added app's name, "settings" or a .app path)
+                if not isinstance(a['app'], str) or not a['app'].strip():
+                    raise ValueError('app is an added app\'s name, "settings" or a .app path')
+                flag(args, 'app', a['app'])
+            flag(args, 'env-file', a.get('env_file'))
+            for k, v in sorted((a.get('env') or {}).items()):
+                if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', str(k)) or not isinstance(v, str):
+                    raise ValueError('env is a NAME -> text object')
+                args += ['-e', '%s=%s' % (k, v)]
+            flag(args, 'dry-run', bool(a.get('dry_run')))
+            return args
         if bool(a.get('yaml')) == bool(a.get('file')):
-            raise ValueError('flow needs exactly one of yaml or file')
+            raise ValueError('flow needs exactly one of recipe, yaml or file')
         path = a.get('file')
         if a.get('yaml'):
             d = area() / 'mcp-flows'
@@ -1292,12 +1458,27 @@ def _argv_for(name, a):
             with os.fdopen(fd, 'w') as f:
                 f.write(a['yaml'])
         args = ['flow', pos(path, 'file')]
+        flag(args, 'env-file', a.get('env_file'))
+        for k, v in sorted((a.get('env') or {}).items()):
+            if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', str(k)) or not isinstance(v, str):
+                raise ValueError('env is a NAME -> text object')
+            args += ['-e', '%s=%s' % (k, v)]
         flag(args, 'dry-run', bool(a.get('dry_run')))
         if a.get('app') is not None:   # the CLI's own selector: cold launch needs it on an idle device (DOGFOOD-4: a 21.9 s detour through `up`)
             if not isinstance(a['app'], str) or not a['app'].strip():
                 raise ValueError('app is an added app\'s name, "settings" or a .app path')
             flag(args, 'app', a['app'])
         flag(args, 'live', bool(a.get('live')))
+        return args
+    if name == 'look':   # agent-loop lane: only a look with diff or save_baseline is built here (the member process runs it as you)
+        args = ['look']
+        if a.get('labels') is not None:
+            flag(args, 'labels', numeric(a['labels']))
+        flag(args, 'all-labels', bool(a.get('all_labels')))
+        flag(args, 'diff', a.get('diff'))
+        for m in a.get('mask') or []:
+            flag(args, 'mask', m)
+        flag(args, 'save-baseline', a.get('save_baseline'))
         return args
     if name == 'first_hour':   # tooling lane (audit row 14): the path an agent takes before it has read anything
         return ['help', 'first-hour', '--json']
@@ -1307,7 +1488,27 @@ def _argv_for(name, a):
 
 
 def call_tool(name, a):
-    return finish_tool_result(name, a, _call_tool(name, a))
+    import frostline_errors as ERR
+    t0, u0 = time.monotonic(), time.time()
+    result = finish_tool_result(name, a, _call_tool(name, a))
+    if ERR.journal_path() and not os.environ.get(ERR.JOURNAL_VIA_ENV):   # direction rule 8: one line per call, written here unless the member's own process wrote it
+        try:
+            blocks = result.get('content') or ()
+            text = next((b.get('text') for b in blocks if b.get('type') == 'text'), '') or ''
+            try:
+                record = json.loads(text.splitlines()[-1]) if text else {}
+            except (ValueError, IndexError):
+                record = {}
+            if isinstance(record, dict) and 'ok' not in record:
+                record = dict(record, ok=not result.get('isError'))
+            if result.get('isError') and isinstance(record, dict) and record.get('ok') is not False:
+                record = dict(record, ok=False)
+            ERR.journal_write(ERR.journal_entry(name, 'mcp', t0, u0, (time.monotonic() - t0) * 1000.0, record,
+                                                result_bytes=sum(len((b.get('text') or b.get('data') or '').encode()) for b in blocks),
+                                                images=sum(1 for b in blocks if b.get('type') == 'image'), device=(a or {}).get('device')))
+        except Exception:   # noqa: BLE001 - a journal never fails a call
+            pass
+    return result
 
 
 def _call_tool(name, a):
@@ -1420,10 +1621,14 @@ def _call_tool(name, a):
     if code != 0:   # lab 5 r9: an unmet expectation's screenshot is part of the answer, not a path in the service user's state
         res['content'][0]['text'], blocks = expect_evidence(text)
         res['content'][:0] = blocks
-    if code == 0 and name in ('strip', 'motion'):   # lab 4 L4-0201: the contact sheet / curve plot as an image block
+    if code == 0 and name in ('strip', 'motion', 'take'):   # lab 4 L4-0201: the contact sheet / curve plot as an image block
         png = image_path(name, a, out)
         if png:
             res['content'].insert(0, {'type': 'image', 'data': base64.b64encode(png).decode(), 'mimeType': 'image/png'})
+        if name == 'take':   # the change map, when asked for, is the second picture
+            png = image_path('take_map', a, out)
+            if png:
+                res['content'].insert(1, {'type': 'image', 'data': base64.b64encode(png).decode(), 'mimeType': 'image/png'})
     if code == 0 and name == 'record' and (a.get('action') or 'run') == 'start':
         res['content'][0]['text'] = mcp_stop_hint(text)   # DOGFOOD-1 #1: the way to stop, as this tool (not a shell command)
     if code == 0 and name == 'record':
@@ -1445,9 +1650,9 @@ def _call_tool(name, a):
 # Scoped HTTP validates its own device and argument policy before forwarding.
 PASSTHROUGH_VERBS = frozenset((
     'add appearance apps audio back bench capture control data devices doctor double-tap down expect find '
-    'flow gc help hold key logs look ls-prep motion multitouch ocr pinch prewarm ps push-file record '
-    'relaunch remove report restart-app rotate run screenshot selftest skill snapshot stats status strip '
-    'swipe tap tap-label test trust type ui-tree up version wait wait-for wait-home wait-stable '
+    'dev flow gc help hold job key logs look ls-prep motion multitouch ocr pinch prewarm project ps push-file recipe record '
+    'relaunch remove report restart-app rotate run screenshot selftest skill snapshot stats status strip svc '
+    'swipe take tap tap-label test trust type ui-tree up version wait wait-for wait-home wait-stable '
 ).split())
 
 
@@ -2115,7 +2320,7 @@ def record_fetch(out, cap=8 << 20, finished_only=False):
 
 
 SHORT_KEYS = ('ok', 'stale', 'cmd', 'session', 'device', 'owner', 'state', 'app', 'app_pid', 'ready_by', 'up_s', 'uptime_s', 'remaining_s',
-              'ends_by', 'reason', 'app_gone', 'app_exit', 'server_died', 'supervisor_alive', 'moved', 'warnings', 'error', 'message', 'why', 'next', 'holders', 'ms',
+              'ends_by', 'limits', 'reason', 'app_gone', 'app_exit', 'server_died', 'supervisor_alive', 'moved', 'warnings', 'error', 'message', 'why', 'next', 'holders', 'ms',
               'project', 'recipes', 'recipes_cut')   # the recipes the folder keeps (frostline_project.py): up and status name them
 
 
@@ -2161,6 +2366,8 @@ def lean(name, r, failed=False):
         out.pop('time')
     if out.get('time_scale') == 1:
         out.pop('time_scale')
+    if isinstance(out.get('lifetime'), dict) and out['lifetime'].get('time_scale') == 1:   # one clock: nothing to compare
+        out.pop('lifetime')
     e = out.get('effect')
     if isinstance(e, dict):   # did it do anything, and was the target reachable
         out['effect'] = {k: e[k] for k in ('screen_changed', 'covered', 'navigated', 'target_animating') if k in e}
@@ -2263,7 +2470,8 @@ def image_path(name, a, out, cap=4 << 20):
         r = json.loads(out.splitlines()[-1])
     except (ValueError, IndexError):
         r = {}
-    cand = [r.get('out')] if name == 'strip' else [r.get('plot'), a.get('plot')]
+    cand = [r.get('out')] if name == 'strip' else [(r.get('strip') or {}).get('path')] if name == 'take' else \
+        [(r.get('change_map') or {}).get('path')] if name == 'take_map' else [r.get('plot'), a.get('plot')]
     for c in cand:
         if isinstance(c, str) and c.endswith('.png'):
             who = member()
@@ -2366,7 +2574,23 @@ def handle(msg):
         reply(mid, error={'code': -32601, 'message': 'method not found: %s' % method})
 
 
+def list_tools_report():
+    """`frostline mcp --list-tools [--tools all]`: what a client puts in every prompt, measured: tool count, bytes of the compact JSON each tool
+    takes in tools/list, the instructions, and a hash of the whole list (the eval lane records it per release)"""
+    import hashlib
+    tools = listed_tools()
+    sizes = {t['name']: len(json.dumps(t, separators=(',', ':')).encode()) for t in tools}
+    blob = json.dumps(tools, sort_keys=True, separators=(',', ':')).encode()
+    instructions = INSTRUCTIONS if TOOLS_MODE == 'all' else CORE_INSTRUCTIONS
+    return {'ok': True, 'cmd': 'mcp --list-tools', 'mode': TOOLS_MODE, 'count': len(tools), 'bytes': sum(sizes.values()),
+            'instructions_bytes': len(instructions.encode()), 'schema_sha256': hashlib.sha256(blob).hexdigest(),
+            'server': SERVER.get('version'), 'tools': dict(sorted(sizes.items(), key=lambda kv: -kv[1]))}
+
+
 def main():
+    if '--list-tools' in sys.argv[1:]:
+        print(json.dumps(list_tools_report(), separators=(',', ':')))
+        return
     log('ready', SERVER['version'], 'cli', CLI)
     import frostline_users as USERS
     device = DEFAULT_DEVICE or os.environ.get('FROSTLINE_DEVICE')

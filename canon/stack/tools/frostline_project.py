@@ -53,6 +53,22 @@ def _owned(st, uid):
     return st.st_uid in (uid, 0)
 
 
+def unsafe_project_file(root, uid=None):
+    """why `services:` commands of this project's file must not be started on its say-so, or '' when they may: the file and its folder
+    must be yours and not writable by your group or others (anyone who can change the file chooses what runs as you)"""
+    uid = os.getuid() if uid is None else uid
+    for path, what in ((Path(root).joinpath(*PROJECT_FILE), 'the project file'), (Path(root).joinpath(PROJECT_FILE[0]), 'its .frostline folder')):
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if st.st_uid != uid:
+            return '%s (%s) is not yours (owner uid %d): the commands in it would run as you on its owner\'s say-so' % (what, path, st.st_uid)
+        if st.st_mode & 0o022:
+            return '%s (%s) can be changed by others (mode %o): chmod go-w %s' % (what, path, stat.S_IMODE(st.st_mode), path)
+    return ''
+
+
 def find_root(start=None, uid=None):
     """the nearest folder at or above `start` that has a `.frostline` folder of its own (or root's): None when there is none.
     A `.frostline` another account made (a shared /tmp) is not a project of yours."""
@@ -68,6 +84,19 @@ def find_root(start=None, uid=None):
         if stat.S_ISDIR(st.st_mode) and _owned(st, uid):
             return folder
     return None
+
+
+CHECK_RE = re.compile(r'(?m)^\s*-?\s*(assert\w+|extendedWaitUntil)\s*:')
+
+
+def has_check(path):
+    """whether the recipe file has a step that checks the screen (an assert or an extendedWaitUntil): a recipe of taps alone passes on any screen"""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as f:
+            return CHECK_RE.search(f.read(MAX_RECIPE_BYTES).decode('utf-8', 'replace')) is not None
+    except OSError:
+        return False
 
 
 def recipes_in(folder, where, uid=None):
@@ -95,7 +124,7 @@ def recipes_in(folder, where, uid=None):
             cut = True
             break
         seen.add(stem)
-        rows.append({'name': stem, 'description': description_of(path), 'where': where, 'file': path})
+        rows.append({'name': stem, 'description': description_of(path), 'where': where, 'file': path, 'checks': has_check(path)})
     return rows, cut
 
 
@@ -135,26 +164,174 @@ def summary(start=None, home=None, uid=None):
                 rows.append(row)
     if root is None and not rows:
         return None
-    return {'project': str(root) if root is not None else None, 'recipes': rows, 'cut': cut}
+    settings, problems = read_project_file(root, uid) if root is not None else ({}, [])
+    services, service_problems = read_services(root, uid) if root is not None else ({}, [])
+    return {'project': str(root) if root is not None else None, 'recipes': rows, 'cut': cut,
+            'settings': settings, 'settings_problems': problems + service_problems, 'services': services}
+
+
+PROJECT_FILE = ('.frostline', 'project.yaml')
+MAX_PROJECT_BYTES = 8 * 1024
+PROJECT_KEYS = ('app', 'default_recipe', 'bundle', 'build')
+BUNDLE_SUFFIXES = ('.app', '.zip', '.tar.gz', '.tgz')
+_APP_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$')
+
+
+def read_project_file(root, uid=None):
+    """the minimal project file, `.frostline/project.yaml`: flat `key: value` lines, no nesting.
+        app: MyApp                 # the added app's name: recipes run on it when no --app is given
+        default_recipe: open-dev   # what `frostline recipe` with no name runs
+        bundle: build/MyApp.app    # the built app (.app, .zip, .tar.gz) inside the project: `frostline dev` adds it when it changed
+        build: ./scripts/build-sim.sh   # the project's own command that makes the bundle: `frostline dev --build` runs it, nothing else does
+    Returns ({key: value}, [problems]); an unreadable, oversized or foreign file is a problem and reads as empty. Unknown keys
+    are ignored (a later release may read them)."""
+    uid = os.getuid() if uid is None else uid
+    path = Path(root).joinpath(*PROJECT_FILE)
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return {}, []
+    if not stat.S_ISREG(st.st_mode) or not _owned(st, uid):
+        return {}, ['%s is not a plain file of yours' % path]
+    if st.st_size > MAX_PROJECT_BYTES:
+        return {}, ['%s is larger than %d bytes' % (path, MAX_PROJECT_BYTES)]
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as f:
+            text = f.read(MAX_PROJECT_BYTES + 1).decode('utf-8', 'replace')
+    except OSError as e:
+        return {}, ['cannot read %s: %s' % (path, e.strerror or e)]
+    out, problems = {}, []
+    for n, raw in enumerate(text.splitlines(), 1):
+        if raw[:1] in (' ', '\t'):   # a nested line belongs to a section (services:), not to a top-level key
+            continue
+        line = re.sub(r'\s+#.*$', '', raw).strip()
+        if not line or line.startswith('#') or line == '---':
+            continue
+        key, sep, value = line.partition(':')
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in '\'"':   # one pair of surrounding quotes, not every quote at an end
+            value = value[1:-1]
+        if not sep or not key:
+            problems.append('line %d is not "key: value"' % n)
+            continue
+        if key not in PROJECT_KEYS:
+            continue
+        if key == 'app' and not _APP_RE.match(value):
+            problems.append('line %d: app must be the name of an added app (letters, digits, . _ - and spaces)' % n)
+        elif key == 'default_recipe' and not NAME_RE.match(value):
+            problems.append('line %d: default_recipe must be a recipe name' % n)
+        elif key == 'bundle' and (not value.endswith(BUNDLE_SUFFIXES) or value.startswith(('/', '~')) or '..' in Path(value).parts or len(value) > 200):
+            problems.append('line %d: bundle is a built .app, .zip or .tar.gz inside the project (a relative path without ..)' % n)
+        elif key == 'build' and (not value or len(value) > 400 or any(not c.isprintable() for c in value)):
+            problems.append('line %d: build is one line, at most 400 characters' % n)
+        else:
+            out[key] = value if key == 'build' else _clean(value, 64 if key != 'bundle' else 200)
+    return out, problems
+
+
+SERVICE_KEYS = ('run', 'ready', 'port', 'ttl', 'env_file', 'cwd')
+MAX_SERVICES = 20
+
+
+def read_services(root, uid=None):
+    """the `services:` section of `.frostline/project.yaml`, as {name: {run, ready, port, ttl, env_file_abs, cwd_abs}}:
+        services:
+          backend:
+            run: ./run-backend.sh --port ${PORT}
+            ready: http://127.0.0.1:${PORT}/health     # or port:N, or log:REGEX
+            port: auto
+            env_file: .env.local                       # KEY=VALUE, mode 600: never printed, never in the log
+    Needs PyYAML (the flow runner needs it too). A file or entry that does not fit is left out; the problems are returned too."""
+    uid = os.getuid() if uid is None else uid
+    path = Path(root).joinpath(*PROJECT_FILE)
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or not _owned(st, uid) or st.st_size > MAX_PROJECT_BYTES:
+            return {}, []
+        text = path.read_text(errors='replace')
+    except OSError:
+        return {}, []
+    if 'services:' not in text:
+        return {}, []
+    try:
+        import yaml
+        data = yaml.safe_load(text)
+    except ImportError:
+        return {}, ['services: need PyYAML (sudo apt install python3-yaml)']
+    except Exception as e:   # noqa: BLE001 - a YAML syntax error is the file's problem, not a crash
+        return {}, ['services: %s' % str(e).splitlines()[0][:120]]
+    block = data.get('services') if isinstance(data, dict) else None
+    if not isinstance(block, dict):
+        return {}, ['services: is not a list of named services'] if block is not None else []
+    out, problems = {}, []
+    base = Path(root).resolve()
+
+    def inside(rel, what):
+        target = (base / str(rel)).resolve()
+        if base != target and base not in target.parents:
+            problems.append('%s: %s points outside the project' % (what, rel))
+            return None
+        return str(target)
+    for name, d in list(block.items())[:MAX_SERVICES]:
+        if not isinstance(name, str) or not NAME_RE.match(name) or not isinstance(d, dict) or not isinstance(d.get('run'), str) or not d['run'].strip():
+            problems.append('services: %r needs a name like a word and a `run:` command' % (name,))
+            continue
+        entry = {'run': d['run'].strip()[:1024]}
+        for key in ('ready', 'port'):
+            if d.get(key) is not None:
+                entry[key] = str(d[key])
+        if d.get('ttl') is not None:
+            try:
+                entry['ttl'] = float(d['ttl'])
+            except (TypeError, ValueError):
+                problems.append('services: %s ttl is a number of seconds' % name)
+        if d.get('env_file'):
+            entry['env_file_abs'] = inside(d['env_file'], '%s env_file' % name)
+        entry['cwd_abs'] = inside(d.get('cwd') or '.', '%s cwd' % name)
+        if entry['cwd_abs'] is None or ('env_file' in d and d.get('env_file') and entry.get('env_file_abs') is None):
+            continue
+        out[name] = entry
+    return out, problems
+
+
+def find_recipe(sm, name):
+    """the recipe called NAME in a summary (project first), or None"""
+    for row in (sm or {}).get('recipes', []):
+        if row['name'] == name:
+            return row
+    return None
 
 
 def public(sm):
     """the part of a summary an agent is told: a list of {name, description, where, file} and the project folder"""
     if not sm:
         return None
-    out = {'recipes': [{k: r[k] for k in ('name', 'description', 'where', 'file') if r.get(k) or k == 'name'} for r in sm['recipes']]}
+    out = {'recipes': [dict({k: r[k] for k in ('name', 'description', 'where', 'file') if r.get(k) or k == 'name'},
+                            **({'checks': False} if r.get('checks') is False else {})) for r in sm['recipes']]}
     if sm.get('project'):
         out['project'] = sm['project']
     if sm.get('cut'):
         out['recipes_cut'] = MAX_RECIPES
+    if sm.get('services'):
+        out['services'] = sorted(sm['services'])
+    if sm.get('settings'):
+        out['project_file'] = dict(sm['settings'])
+    if sm.get('settings_problems'):
+        out['project_file_problems'] = list(sm['settings_problems'])
     return out
 
 
 def line(sm):
-    """one sentence for a human or an agent: 'recipes here: open-dj, hide-dev   (run one: frostline flow FILE)'"""
+    """one sentence for a human or an agent: 'recipes here: open-dj, hide-dev   (run one: frostline recipe open-dj)'"""
+    if sm and sm.get('services') and not sm.get('recipes'):
+        return 'services here: %s   (start one: frostline svc up %s)' % (', '.join(sorted(sm['services'])), sorted(sm['services'])[0])
     if not sm or not sm.get('recipes'):
         return ''
     rows = sm['recipes']
     names = [r['name'] for r in rows]
     shown = ', '.join(names[:8]) + (' and %d more' % (len(names) - 8) if len(names) > 8 else '')
-    return 'recipes here: %s   (run one: frostline flow %s)' % (shown, rows[0]['file'])
+    text = 'recipes here: %s   (run one: frostline recipe %s)' % (shown, rows[0]['name'])
+    if sm.get('services'):
+        text += '\nservices here: %s   (start one: frostline svc up %s)' % (', '.join(sorted(sm['services'])), sorted(sm['services'])[0])
+    return text

@@ -50,8 +50,10 @@ class OneXTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             fr, out = Path(d) / 'frames', Path(d) / 'out'
             fr.mkdir()
-            comp = FakeCompositor(fr, 30, 1 / 100.0)
             rec = REC.Recorder(fr, out, 0.6, start_on_motion=True, motion_timeout=5.0)
+            # the compositor presents the next frame once the recorder has taken this one: what is asserted is what the recorder
+            # does with each present, not that its thread gets CPU within 10 ms on a loaded box (29 != 30, open-source lane #938)
+            comp = FakeCompositor(fr, 30, 1 / 100.0, taken=lambda: rec.rows[-1]['count'] if rec.rows else 0)
             t, box = run_in_thread(rec)
             time.sleep(0.5)   # longer than a take without --start-on-motion would leave for the motion
             self.assertEqual(json.loads((out / 'live.json').read_text())['state'], 'waiting-for-motion')
@@ -149,13 +151,17 @@ class NativeTest(unittest.TestCase):
             fr.mkdir()
             dh = FakeDisplayHost(fr, 20, 0.3)
             dh.start()
-            s = REC.NativeRecorder(fr, host, out, 1.0, first_frame=shot).run()
+            # a long window ended by the take's own stop once DisplayHost has presented everything: a fixed 1 s window ended before the
+            # 20 frames on a loaded box (11 != 21)
+            rec = REC.NativeRecorder(fr, host, out, 60.0, first_frame=shot)
+            threading.Thread(target=lambda: (dh.join(), setattr(rec, 'stop', True)), daemon=True).start()
+            s = rec.run()
             rows = json.loads((out / 'frames.json').read_text())['frames']
             self.assertEqual((s['frames'], s['changed_frames'], s['missed'], s['still']), (21, 20, 0, False))
             self.assertTrue(rows[0]['before_start'])
             self.assertGreater(rows[1]['t_ms'], 250)   # the still frame is held until the motion: the clock ran from the call
             self.assertEqual(len(list((out / 'frames').glob('*.png'))), 21)
-            self.assertGreaterEqual(s['window_ms'], 990)
+            self.assertGreater(s['window_ms'], 250)
 
     def test_start_on_motion_and_raw(self):
         with tempfile.TemporaryDirectory() as d:
@@ -163,7 +169,9 @@ class NativeTest(unittest.TestCase):
             fr.mkdir()
             dh = FakeDisplayHost(fr, 20, 0.5)
             dh.start()
-            s = REC.NativeRecorder(fr, host, out, 0.5, raw=True, first_frame=shot, start_on_motion=True, motion_timeout=5).run()
+            rec = REC.NativeRecorder(fr, host, out, 60.0, raw=True, first_frame=shot, start_on_motion=True, motion_timeout=60)
+            threading.Thread(target=lambda: (dh.join(), setattr(rec, 'stop', True)), daemon=True).start()
+            s = rec.run()
             rows = json.loads((out / 'frames.json').read_text())['frames']
             self.assertAlmostEqual(rows[1]['t_ms'], 1000.0 / 60, delta=0.01)
             self.assertEqual(s['changed_frames'], 20)

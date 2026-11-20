@@ -8,6 +8,7 @@ from _scratch import scratch_dir
 import argparse
 import json
 import os
+import types
 import struct
 import sys
 import tempfile
@@ -260,9 +261,10 @@ class GcBox(unittest.TestCase):
         for i in range(4):
             self.mk(lr / ('r%d' % i), 10 + i, size=1 << 20)
         p = F.parser()
-        vfs = os.statvfs(self.root)
-        free_gb = vfs.f_bavail * vfs.f_frsize / 1e9
-        with mock.patch.object(F, 'RUNS', self.runs), mock.patch.object(F, 'R', self.root), mock.patch.object(F, 'MULTI', False), \
+        # the box's free space is fixed for the test: the real one moved between the first read and cmd_gc's own (other lanes write to it)
+        free_gb = 100.0
+        vfs = types.SimpleNamespace(f_bavail=int(free_gb * 1e9 / 4096), f_frsize=4096)
+        with mock.patch.object(F.os, 'statvfs', return_value=vfs), mock.patch.object(F, 'RUNS', self.runs), mock.patch.object(F, 'R', self.root), mock.patch.object(F, 'MULTI', False), \
                 mock.patch.object(F, 'session_files', lambda: []):
             o = F.cmd_gc(p.parse_args(['gc', '--keep', '0']))
             self.assertEqual(o['count'], 0)

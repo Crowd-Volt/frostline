@@ -28,8 +28,8 @@ class Clock:
 class Regression(unittest.TestCase):
     def test_missing_never_settles(self):
         clock = Clock()
-        with patch.object(F, 'time', clock), patch.object(F, 'frame_bytes', return_value=None), patch.object(F, 'frames', return_value=Path('/nonexistent-quiet-test')):
-            self.assertIs(F.flow_settle({}, 1000, 5), False)
+        with patch.object(F, 'frame_bytes', return_value=None), patch.object(F, 'frames', return_value=Path('/nonexistent-quiet-test')):
+            self.assertIs(F.flow_settle({}, 1000, 5, clock=clock), False)
 
     def test_forward_wall_jump(self):
         clock = Clock(10)
@@ -38,22 +38,32 @@ class Regression(unittest.TestCase):
             fr = Path(d)
             (fr / 'display.rgba').write_bytes(raw)
             (fr / 'display.present').write_bytes(F.struct.pack('<IIQQQddIIII', 0x52504c46, 1, 2, 1, 1, 0, 0, 402, 874, 1, 0))
-            with patch.object(F, 'time', clock), patch.object(F, 'frame_bytes', return_value=raw), patch.object(F, 'frames', return_value=fr):
-                self.assertIs(F.flow_settle({}, 1000, 5), True)
+            with patch.object(F, 'frame_bytes', return_value=raw), patch.object(F, 'frames', return_value=fr):
+                self.assertIs(F.flow_settle({}, 1000, 5, clock=clock), True)
                 self.assertEqual(clock.t, 1)
 
 
 class Detector(unittest.TestCase):
     def run_case(self, sample, timeout=5, jump=0, trace=False):
         clock, evidence = Clock(jump), {}
-        with patch.object(F, 'time', clock), patch.object(F, 'flow_frame', side_effect=lambda s: sample(clock.t)):
-            result = F.flow_settle({}, 1000, timeout, evidence=evidence, trace=trace)
+        # the clock and the sampler are handed in: patching the module's `time` let any other thread that slept through it move this clock
+        result = F.flow_settle({}, 1000, timeout, evidence=evidence, trace=trace, clock=clock, frame=lambda s: sample(clock.t))
         return result, clock.t, evidence
 
     def sample(self, raw=None, count=1, identity=1, quality='valid'):
         return (bytes(F.FB_BYTES) if raw is None and quality == 'valid' else raw,
                 dict(quality=quality, source={'present': [1, identity], 'rgba': [1, identity]},
                      count=count, present_ns=count, seq_before=count*2, producer_health='unknown'))
+
+    def test_injected_clock_never_touches_the_module_clock(self):
+        """a loaded box failed these tests when another thread slept through the patched module clock: the detector reads only what it is given"""
+        class Boom:
+            def __getattr__(self, name):
+                raise AssertionError('flow_settle read the module clock: %s' % name)
+        with patch.object(F, 'time', Boom()):
+            ok, elapsed, e = self.run_case(lambda t: self.sample())
+        self.assertIs(ok, True)
+        self.assertEqual(elapsed, 1)
 
     def test_held_and_wall_jumps(self):
         for jump in (-100, 0, 100):
@@ -180,8 +190,7 @@ class Detector(unittest.TestCase):
         def slow(s):
             clock.sleep(2)
             return self.sample()
-        with patch.object(F, 'time', clock), patch.object(F, 'flow_frame', side_effect=slow):
-            self.assertIs(F.flow_settle({}, 0, 1), False)
+        self.assertIs(F.flow_settle({}, 0, 1, clock=clock, frame=slow), False)
 
 
 class Reader(unittest.TestCase):
@@ -296,7 +305,8 @@ class Public(unittest.TestCase):
         runner = F._FlowRun(lambda cmd: Path('/unused'), M.Env({}))
         runner.state['session'] = {'state': 'ready'}
         st = dict(n=1, cmd='waitForAnimationToEnd', arg={'timeout': 5000})
-        with patch.object(F, 'time', clock), patch.object(F, 'flow_frame', return_value=(None, {'quality':'missing'})):
+        real = F.flow_settle
+        with patch.object(F, 'flow_settle', side_effect=lambda *a, **k: real(*a, clock=clock, frame=lambda s: (None, {'quality': 'missing'}), **k)):
             runner.step(st, M.Env({}), '')
         row = json.loads(json.dumps(runner.rows[0]))
         self.assertEqual(row['status'], 'warned')

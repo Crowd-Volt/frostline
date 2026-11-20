@@ -40,8 +40,16 @@ import time
 from pathlib import Path
 
 HOME = os.environ.get('FROSTLINE_HOME') or '/opt/frostline'
-SVC = os.environ.get('FROSTLINE_SERVICE_USER') or \
-    (Path('/etc/frostline/user').read_text().strip() if Path('/etc/frostline/user').is_file() else 'frostline')
+
+
+def _recorded_service_user():
+    try:
+        return Path('/etc/frostline/user').read_text().strip() or 'frostline'
+    except OSError:   # missing, or a record this account cannot read: the name every kit defaults to; `svc` and `job` refuse in that case (they say why)
+        return 'frostline'
+
+
+SVC = os.environ.get('FROSTLINE_SERVICE_USER') or _recorded_service_user()
 BIN = os.path.join(HOME, 'bin/frostline')
 # lab 3 v50: never whatever `sudo` is first on PATH (swift-build's bin/ has a refusing stub; MEASURED by the build stream)
 SUDO = next((s for s in ('/usr/bin/sudo', '/bin/sudo', '/usr/local/bin/sudo') if os.access(s, os.X_OK)), '/usr/bin/sudo')
@@ -566,7 +574,7 @@ def mcp_staged(passthrough, interactive=False, json_out=False):
     import frostline_mcp_member as MM
 
     def invoke(args):
-        return subprocess.run([sys.executable, '-B', __file__, *args], env=env_for(True),
+        return subprocess.run([sys.executable, '-B', __file__, *args], env=dict(env_for(True), FROSTLINE_JOURNAL_VIA='member'),   # the proxy writes this call's journal line: its own client child must not write a second (MEASURED: add, look, ps, down twice)
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               timeout=1800)
 
@@ -1167,6 +1175,22 @@ def _set_value(rest, idx, opt, new):
     return rest
 
 
+def service_reason(data, rc=None):
+    """what the service itself said when a call failed: `error: message` from its last JSON line (bounded, one line), else its exit code.
+    Without rc: the bracketed form 4.37.8.3 shipped (canon composition of #962 over it: one name, the callers pass rc)"""
+    if rc is None:
+        return _service_reason_bracketed(data)
+    try:
+        text = data.decode('utf-8', 'replace') if isinstance(data, (bytes, bytearray)) else str(data or '')
+        last = json.loads(text.strip().splitlines()[-1])
+        said = ' '.join(str(x) for x in (last.get('error'), last.get('message')) if x)
+        if said:
+            return ' '.join(said.split())[:200]
+    except (ValueError, IndexError, AttributeError):
+        pass
+    return 'exit status %s with no message' % rc
+
+
 def _out_fail(cmd, json_out, msg, nxt, code=2, error='permission', recovery=None):
     sys.stderr.write('x %s\n  Next:  %s\n' % (msg[0].upper() + msg[1:], nxt))
     if json_out:
@@ -1613,8 +1637,8 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
     complete = rc == 0 or (cmd == 'record' and rc == STILL_EXIT)
     cleanup = input_cleanup + (cleanup_output_stage(stage, stage_identity) if complete else [])
     if not complete:
-        return _out_fail(cmd, json_out, 'service failed%s; output stage retained at %s%s' % (
-                             service_reason(data), stage, '; ' + '; '.join(cleanup) if cleanup else ''),
+        return _out_fail(cmd, json_out, 'the service failed (%s), so nothing was published; what it wrote is kept at %s%s' % (
+                             service_reason(data, rc), stage, '; ' + '; '.join(cleanup) if cleanup else ''),
                          'inspect partial destination and retained recovery sources before retrying', code=rc,
                          error='publication', recovery=recovery_records(data) + [
                              {'path': str(stage), 'role': 'client-stage', 'target': str(target),
@@ -1632,7 +1656,7 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
     return rc
 
 
-def service_reason(data):
+def _service_reason_bracketed(data):
     """the service's own last error (error kind and message) from the output it printed: a failed command used to end in
     "service failed" with the reason only in a line above it (the founder's agent saw "Service failed; output stage retained"
     and an empty folder, with no cause)"""
@@ -1941,8 +1965,8 @@ def _yaml_flow_as_caller(raw, argv, json_out, interactive, resources):
                          recovery=recovery_records(data) + [{'path': str(od), 'role': 'client-stage', 'target': str(target),
                                     'state': 'copy-failed; target may be partial', 'authorization': 'caller'}])
     if rc != 0 and target is not None and not (step_failed and not cleanup):
-        return _out_fail('flow', json_out, 'service failed; output stage retained at %s%s' % (
-                             od, '; ' + '; '.join(cleanup) if cleanup else ''),
+        return _out_fail('flow', json_out, 'the service failed (%s), so nothing was published; what it wrote is kept at %s%s' % (
+                             service_reason(data, rc), od, '; ' + '; '.join(cleanup) if cleanup else ''),
                          'inspect partial destination and retained recovery sources before retrying', code=rc,
                          error='publication', recovery=recovery_records(data) + [
                              {'path': str(od), 'role': 'client-stage', 'target': str(target),
@@ -1990,6 +2014,349 @@ def run_with_project(passthrough, sm, json_out, interactive):
     return p.returncode
 
 
+class _Capture:
+    """a stand-in for sys.stdout that keeps the bytes, so a command's answer can be shaped before it is printed"""
+
+    def __init__(self):
+        import io
+        self.buffer = io.BytesIO()
+
+    def write(self, text):
+        self.buffer.write(text.encode() if isinstance(text, str) else text)
+        return len(text)
+
+    def flush(self):
+        pass
+
+    def isatty(self):
+        return False
+
+
+def _capture_flow(args, json_out, interactive):
+    import contextlib
+    cap = _Capture()
+    with contextlib.redirect_stdout(cap):
+        rc = yaml_flow_as_caller(list(args) + ['--json'], list(args), True, interactive)
+    return rc, cap.buffer.getvalue().decode(errors='replace')
+
+
+def recipe_as_caller(argv, json_out, interactive):
+    """agent-loop lane: `frostline recipe list` and `frostline recipe NAME`, read as you (the service user cannot read your
+    repository) and run as `frostline flow FILE`; a failure says which step of which recipe, what it expected, what is on screen"""
+    import frostline_project as P
+    import frostline_recipes as RC
+    try:
+        name, opts = RC.split_args(argv[1:])
+        sm = P.summary()
+        if name == 'list':
+            out = dict(RC.listing(sm), cmd='recipe')
+            if json_out:
+                print(json.dumps(out))
+            else:
+                print('\n'.join(RC.listing_lines(out)))
+            return 0
+        row = RC.resolve(sm, name)
+    except RC.RecipeError as e:
+        return _out_fail('recipe', json_out, e.message, e.extra.get('next', 'frostline recipe list'), code=2, error=e.kind)
+    base, injected = RC.flow_args(row, opts, sm)
+
+    def run(app):
+        rc, text = _capture_flow(base + (['--app', app] if app else []), json_out, interactive)
+        lines = text.rstrip('\n').split('\n') if text.strip() else []
+        try:
+            report = json.loads(lines[-1])
+        except (ValueError, IndexError):
+            report = None
+        return rc, text, lines, report
+
+    rc, text, lines, report = run(injected)
+    if RC.wants_retry_without_app(report, injected):
+        rc, text, lines, report = run(None)
+        injected = None
+    if not isinstance(report, dict):
+        sys.stdout.write(text)
+        return rc or 1
+    shaped = dict(RC.shape(report, row, injected), cmd='recipe')
+    if json_out:
+        sys.stdout.write('\n'.join(lines[:-1] + [json.dumps(shaped)]) + '\n')
+    else:
+        sys.stdout.write('\n'.join(RC.run_lines(shaped)) + '\n')
+    sys.stdout.flush()
+    return rc
+
+
+SVC_EXIT = {'usage': 2, 'not-found': 2, 'running': 2, 'no-session': 2, 'timeout': 5, 'permission': 125}
+
+
+def session_info(interactive):
+    """(device key, seconds left) of the session that is up, as the service says; None when none is ready"""
+    try:
+        p = subprocess.run(sudo_argv(['status', '--json'], interactive), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env_for(True), timeout=60)
+        o = json.loads(p.stdout.decode(errors='replace').strip().splitlines()[-1])
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return None
+    if o.get('state') != 'ready':
+        return None
+    return (o.get('device') or DEVICE_ARG or 'default', float(o.get('remaining_s') or 0))
+
+
+def svc_as_caller(argv, json_out, interactive):
+    """agent-loop lane: `frostline svc ...` and `frostline job ...`, as you: your own processes, your own state folder"""
+    import frostline_project as P
+    import frostline_svc as S
+    import frostline_users as USERS
+    verb = argv[0]
+    try:
+        S.refuse_service_account()   # root or the service account (read from the install's record) never starts a member's command
+        sm = P.summary()
+        defs = P.read_services(sm['project'])[0] if sm and sm.get('project') else {}
+        session = session_info(interactive) if '--session' in argv else None
+        multi = bool(USERS.multi_user())
+        out = S.run(verb, argv[1:], session=session, multi_user=multi, project={'services': defs})
+    except S.SvcError as e:
+        body = dict(e.extra, ok=False, cmd=verb, error=e.kind, message=e.message)
+        if json_out:
+            print(json.dumps(body))
+        else:
+            sys.stderr.write('x %s\n' % e.message)
+            for t in ((e.extra.get('job') or {}).get('tail') or [])[-8:]:
+                sys.stderr.write('    | %s\n' % t)
+            sys.stderr.write('  Next:  %s\n' % e.extra.get('next', 'frostline help %s' % verb))
+        return SVC_EXIT.get(e.kind, 1)
+    out['cmd'] = verb
+    if json_out:
+        print(json.dumps(out))
+    else:
+        print('\n'.join(S.lines_of(out)))
+    return 0
+
+
+def wait_job_as_caller(argv, json_out):
+    """`wait --for job:NAME` when NAME is one of your jobs (a Frostline run of that name is the service's); None when it is not"""
+    import frostline_svc as S
+    words = [x for x in argv[argv.index('--for') + 1:argv.index('--for') + 3] if not x.startswith('-')]
+    name = None
+    if words and words[0].startswith('job:'):
+        name = words[0][4:]
+    elif len(words) > 1 and words[0] == 'job':
+        name = words[1]
+    if not name or not S.NAME_RE.match(name) or S.current(name) is None:
+        return None
+    timeout = 300.0
+    for i, x in enumerate(argv):
+        try:
+            if x == '--timeout' and i + 1 < len(argv):
+                timeout = float(argv[i + 1])
+            elif x.startswith('--timeout='):
+                timeout = float(x.split('=', 1)[1])
+        except ValueError:
+            pass
+    try:
+        out = dict(S.wait(name, timeout), cmd='wait', condition='job')
+    except S.SvcError as e:
+        body = dict(e.extra, ok=False, cmd='wait', error=e.kind, message=e.message)
+        print(json.dumps(body)) if json_out else sys.stderr.write('x %s\n  Next:  %s\n' % (e.message, e.extra.get('next', '')))
+        return SVC_EXIT.get(e.kind, 1)
+    if not out['ok']:
+        out['error'] = 'job-failed'
+        out['message'] = 'job %s %s%s' % (name, out['state'], ' with exit code %s' % out['exit_code'] if out.get('exit_code') is not None else '')
+        out['next'] = 'frostline svc logs %s' % name
+    if json_out:
+        print(json.dumps(out))
+    else:
+        print(('+ job %s %s' % (name, out['state'])) if out['ok'] else 'x ' + out['message'])
+        for t in (out.get('tail') or [])[-8:] if not out['ok'] else []:
+            print('    | ' + t)
+    return 0 if out['ok'] else 1
+
+
+def run_ps_with_jobs(passthrough, json_out, interactive):
+    """`frostline ps`: the service's answer, then your own services and jobs (the service cannot read your job table)"""
+    import frostline_svc as S
+    p = subprocess.run(sudo_argv(passthrough, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
+    text = p.stdout.decode(errors='replace')
+    every = [(S.public(j), j) for n in S.names() for j in [S.current(n)] if j]
+    live = [r for r, j in every if r['state'] not in S.TERMINAL]
+    left = [dict(r, leftover=len(S.tree_members(j))) for r, j in every if r['state'] in S.TERMINAL and S.tree_members(j)]
+    rows = live + left   # what is up, and what ended but left processes behind; the rest of the table is `svc status`
+    ended = len(every) - len(rows)
+    if json_out:
+        lines = text.rstrip('\n').split('\n')
+        try:
+            o = json.loads(lines[-1])
+        except (ValueError, IndexError):
+            o = None
+        if isinstance(o, dict):
+            lines[-1] = json.dumps(dict(o, jobs=rows, jobs_live=len(live), jobs_ended=ended))
+            text = '\n'.join(lines) + '\n'
+    else:
+        sys.stdout.write(text)
+        text = ('services and jobs of yours (%d running%s):\n  %s\n' % (len(live), ', %d ended: frostline svc status' % ended if ended else '',
+                                                                       '\n  '.join(S.lines_of({'jobs': rows})))) if rows else ''
+    sys.stdout.write(text)
+    sys.stdout.flush()
+    return p.returncode
+
+
+def run_down_with_jobs(passthrough, argv, json_out, interactive):
+    """`frostline down`: the service's answer, then the jobs tied to that session stopped too (and named in the answer)"""
+    import frostline_svc as S
+    # a session's device name is what the service calls it: your own name on a shared box, `default` alone. Asked before the down, which ends it.
+    key = DEVICE_ARG
+    if not key and '--all' not in argv and any(j and j.get('state') not in S.TERMINAL and j.get('session') for j in (S.current(n) for n in S.names())):
+        info = session_info(interactive)
+        key = info[0] if info else None
+    p = subprocess.run(sudo_argv(passthrough, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
+    text = p.stdout.decode(errors='replace')
+    tied = [n for n in S.names() for j in [S.current(n)] if j and j.get('state') not in S.TERMINAL and j.get('session')
+            and ('--all' in argv or j['session'] == (key or 'default'))]
+    answer = None
+    try:
+        answer = json.loads(text.rstrip('\n').split('\n')[-1]) if json_out else None
+    except (ValueError, IndexError):
+        pass
+    if p.returncode and not (answer and answer.get('error') in ('no-session', 'gone', 'not-ready')):
+        tied = []   # the service's own down failed (permission, busy, timeout): the session is still there, so its jobs stay
+    stopped = [S.public(x) for n in tied for x in [S.stop(n, 'session')] if x]
+    if json_out:
+        lines = text.rstrip('\n').split('\n')
+        try:
+            o = json.loads(lines[-1])
+        except (ValueError, IndexError):
+            o = None
+        if isinstance(o, dict) and stopped:
+            lines[-1] = json.dumps(dict(o, jobs_stopped=[x['name'] for x in stopped]))
+            text = '\n'.join(lines) + '\n'
+    else:
+        sys.stdout.write(text)
+        text = ('stopped with the session: %s\n' % ', '.join(x['name'] for x in stopped)) if stopped else ''
+    sys.stdout.write(text)
+    sys.stdout.flush()
+    return p.returncode
+
+
+def take_look_options(passthrough, argv):
+    """(passthrough, argv, options) of `look` without --diff [last|baseline:NAME], --save-baseline NAME and --mask NAME, which the client answers"""
+    opts, out_p, out_a = {}, [], []
+    for target, source in ((out_p, passthrough), (out_a, argv)):
+        found = {}
+        k = 0
+        while k < len(source):
+            x = source[k]
+            name, eq, val = x.partition('=')
+            if name == '--diff':
+                if not eq and k + 1 < len(source) and (source[k + 1] == 'last' or source[k + 1].startswith('baseline:')):
+                    k += 1
+                    val = source[k]
+                found['diff'] = val or 'last'
+            elif name == '--save-baseline':
+                if not eq and k + 1 < len(source):
+                    k += 1
+                    val = source[k]
+                found['save_baseline'] = val
+            elif name == '--mask':
+                if not eq and k + 1 < len(source):
+                    k += 1
+                    val = source[k]
+                found.setdefault('mask', []).append(val)
+            else:
+                target.append(x)
+            k += 1
+        opts = opts or found   # the same words are in both lists: read them once
+    return out_p, out_a, opts
+
+
+def look_diff_as_caller(o, opts, keep):
+    """add `diff` / `baseline` to a look's answer, as you; the picture and labels are the service's, the files are yours"""
+    import base64
+    import frostline_lookdiff as LD
+    try:
+        import frostline_config as FC
+        kit = FC.kit_release(Path(HOME))
+    except Exception:   # noqa: BLE001 - the kit name is only a label on the comparison
+        kit = None
+    app = None
+    try:   # the app that is up: a look of another app is not a baseline of this one
+        p = subprocess.run(sudo_argv(['status', '--json'], False), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env_for(True), timeout=30,
+                           stdin=subprocess.DEVNULL)
+        st = json.loads(p.stdout.decode(errors='replace').strip().splitlines()[-1])
+        app = (st.get('app') or {}).get('bundle_id')
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        pass
+    try:
+        png = base64.b64decode(o['png_b64'])
+        LD.apply(o, png, opts, DEVICE_ARG or os.environ.get('FROSTLINE_DEVICE') or 'default', kit=kit, app=app)
+    except (LD.DiffError, OSError, ValueError, MemoryError) as e:
+        o['diff'] = {'against': opts.get('diff'), 'comparable': False, 'reason': str(getattr(e, 'message', e)), 'sentence': str(getattr(e, 'message', e))}
+    if keep is not None and isinstance(o.get('labels'), list) and len(o['labels']) > keep:
+        o['labels'] = o['labels'][:keep]
+        o['labels_note'] = '%d of %d labels shown. Pass --all-labels to see all.' % (keep, o.get('labels_total', keep))
+    return o
+
+
+def _self_cli(args, timeout=1800):
+    """one frostline command through this same client (as you, with the device you chose), its JSON answer: (exit code, object or None).
+    Progress on stderr reaches your terminal."""
+    try:
+        p = subprocess.run([sys.executable, '-B', os.path.abspath(__file__)] + list(args) + ['--json'], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                           env=env_for(True), timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 5, {'ok': False, 'error': 'timeout', 'message': 'frostline %s did not finish in %d s' % (args[0], timeout)}
+    try:
+        return p.returncode, json.loads(p.stdout.decode(errors='replace').strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return p.returncode, None
+
+
+def dev_as_caller(argv, json_out, interactive):
+    """agent-loop lane: `frostline dev` and `frostline project status`, as you (frostline_dev.py)"""
+    import frostline_dev as DV
+    import frostline_project as P
+    import frostline_users as USERS
+    import frostline_svc as S
+    verb, rest = argv[0], argv[1:]
+    sm = P.summary()
+    try:
+        S.refuse_service_account()
+        if verb == 'project':
+            if rest[:1] not in (['status'], []) or len(rest) > 1:
+                return _out_fail('project', json_out, 'project takes status', 'frostline project status', code=2, error='usage')
+            out = DV.project_status(sm, _self_cli)
+            out['cmd'] = 'project'
+            rc = 0 if out.get('ok') else 2
+        else:
+            opts = {'build': False, 'no_recipe': False, 'dry_run': False, 'recipe': None, 'minutes': None, 'build_timeout': 1800}
+            k = 0
+            while k < len(rest):
+                x = rest[k]
+                name, eq, val = x.partition('=')
+                if name in ('--build', '--no-recipe', '--dry-run'):
+                    opts[name[2:].replace('-', '_')] = True
+                elif name in ('--recipe', '--minutes', '--build-timeout'):
+                    if not eq:
+                        k += 1
+                        val = rest[k] if k < len(rest) else ''
+                    opts[name[2:].replace('-', '_')] = val
+                else:
+                    return _out_fail('dev', json_out, 'dev has no option %s' % x, 'frostline help dev', code=2, error='usage')
+                k += 1
+            try:
+                opts['build_timeout'] = float(opts['build_timeout'])
+                if opts['minutes'] is not None and not str(opts['minutes']).isdigit():
+                    raise ValueError
+            except ValueError:
+                return _out_fail('dev', json_out, '--minutes and --build-timeout take numbers', 'frostline help dev', code=2, error='usage')
+            rc, out = DV.dev(sm, _self_cli, multi_user=bool(USERS.multi_user()), say=lambda line: print(line, file=sys.stderr, flush=True), **opts)
+            out['cmd'] = 'dev'
+    except (DV.DevError, S.SvcError) as e:
+        return _out_fail(verb, json_out, e.message, e.extra.get('next', 'frostline help %s' % verb), code=2, error=e.kind)
+    if json_out:
+        print(json.dumps(out))
+    else:
+        print('\n'.join(DV.status_lines(out) if verb == 'project' else DV.lines_of(out)))
+    return rc
+
+
 def main():
     global DEVICE_ARG
     import frostline_human as H
@@ -2011,6 +2378,20 @@ def main():
     if argv and argv[0] in CU.ALIASES:   # tooling lane (audit row 14): `frostline list` = `frostline apps`
         k = passthrough.index(argv[0])
         passthrough[k] = argv[0] = CU.ALIASES[argv[0]]
+    if argv[:1] == ['report'] and any(len(x) >= 4 and '--usage'.startswith(x) for x in argv[1:]) and not CU.help_requested(argv[1:]):   # --usage, or an abbreviation the parser would take   # the call journal, summed: read as the caller (a 0600 file)
+        import frostline_errors as ERR
+        opts = {}
+        for k, flag in enumerate(argv):
+            if flag in ('--journal', '--tag', '--run') and k + 1 < len(argv):
+                opts[flag] = argv[k + 1]
+        path = opts.get('--journal') or ERR.journal_path()
+        path = os.path.expanduser(path) if path else path
+        if not path:
+            sys.exit(_out_fail('report', json_out, 'no journal: set FROSTLINE_JOURNAL (an absolute path) in the environment of the calls, or pass --journal PATH',
+                               'frostline report --usage --journal ~/frostline-journal.jsonl', error='usage'))
+        res = ERR.usage_report(path, opts.get('--tag') or opts.get('--run'))   # with --usage, --run names an eval run tag (FROSTLINE_EVAL_RUN)
+        print(json.dumps(dict(res, cmd='report')))
+        sys.exit(0 if res.get('ok') else 7)
     if argv[:2] == ['mcp', 'call'] and not CU.help_requested(argv[2:]):
         from frostline_mcp_member import one_shot
 
@@ -2023,14 +2404,21 @@ def main():
         # tooling lane (audit row 9): the picture is written as you (the run record is the service user's): the CLI returns
         # it inline, the client saves it where you asked (or next to you) and prints the same JSON with your path
         import base64
+        passthrough, argv, loop_opts = take_look_options(passthrough, argv)   # agent-loop lane: --diff and --save-baseline are yours
         dest = next((x for x in argv[1:] if not x.startswith('-') and not x.isdigit()), None)
         rest = [x for x in passthrough if x != dest] if dest else list(passthrough)
+        keep = None
+        if loop_opts and not any(x == '--all-labels' for x in rest):   # a comparison needs every label; the answer keeps the limit asked for
+            keep = next((int(rest[i + 1]) for i, x in enumerate(rest[:-1]) if x == '--labels' and rest[i + 1].isdigit()), 50)
+            rest = rest + ['--all-labels']
         p = subprocess.run(sudo_argv(rest + ['--inline-png', '--json'], interactive), stdout=subprocess.PIPE, env=env_for(True))
         try:
             o = json.loads(p.stdout.decode(errors='replace').strip().splitlines()[-1])
         except (ValueError, IndexError):
             sys.stdout.write(p.stdout.decode(errors='replace'))
             sys.exit(p.returncode or 1)
+        if o.get('ok') and o.get('png_b64') and loop_opts:
+            o = look_diff_as_caller(o, loop_opts, keep)
         if o.get('ok') and o.get('png_b64'):
             out = Path(dest).expanduser() if dest else local_png('look')
             try:
@@ -2052,6 +2440,9 @@ def main():
                 print('  %d of %d tree nodes omitted from labels (%s)' % (sum(hidden.values()), o['nodes_total'], reasons))
             if o.get('nodes'):
                 print('  frostline ui-tree lists these nodes and their geometry')
+            if loop_opts:
+                import frostline_lookdiff as LD
+                print('\n'.join(LD.lines(o)))
         else:
             sys.stderr.write('x %s\n  Next:  %s\n' % (o.get('message') or o.get('error'), o.get('next') or 'frostline status'))
         sys.exit(p.returncode or (0 if o.get('ok') else 2))
@@ -2080,6 +2471,35 @@ def main():
             else:
                 sys.stderr.write('x %s\n  Next:  %s\n' % (out['message'], out.get('next', '')))
             sys.exit(0 if out['ok'] else 5 if out.get('error') == 'timeout' else 1)
+    if argv and argv[0] in ('dev', 'project') and not CU.help_requested(argv[1:]):   # agent-loop lane
+        sys.exit(dev_as_caller(argv, json_out, interactive))
+    if argv and argv[0] in ('svc', 'job') and not CU.help_requested(argv[1:]):   # agent-loop lane: your own background processes
+        sys.exit(svc_as_caller(argv, json_out, interactive))
+    if argv and argv[0] == 'ps' and not CU.help_requested(argv[1:]):   # agent-loop lane: your services and jobs are on the list
+        try:
+            import frostline_svc as _S
+            has_jobs = bool(_S.names())
+        except Exception:   # noqa: BLE001
+            has_jobs = False
+        if has_jobs:
+            sys.exit(run_ps_with_jobs(passthrough, json_out, interactive))
+    if argv and argv[0] == 'down' and not CU.help_requested(argv[1:]):
+        try:
+            import frostline_svc as _S
+            has_jobs = bool(_S.names())
+        except Exception:   # noqa: BLE001
+            has_jobs = False
+        if has_jobs:
+            sys.exit(run_down_with_jobs(passthrough, argv, json_out, interactive))
+    if argv and argv[0] == 'wait' and '--for' in argv and not CU.help_requested(argv[1:]):
+        try:
+            got = wait_job_as_caller(argv, json_out)
+        except Exception:   # noqa: BLE001 - a job table that cannot be read leaves the wait to the service
+            got = None
+        if got is not None:
+            sys.exit(got)
+    if argv and argv[0] == 'recipe' and not CU.help_requested(argv[1:]):   # agent-loop lane
+        sys.exit(recipe_as_caller(argv, json_out, interactive))
     if argv and argv[0] == 'flow' and '-h' not in argv and '--help' not in argv:
         # lab 4 L4-0151: a scoreboard flow (.json) runs as you: its fixtures (local servers) and the runner are yours, its
         # files are read with your permissions, and each step is one `frostline ...` call handed over like any other
@@ -2261,7 +2681,23 @@ def main():
     handover(passthrough, interactive, env_for(json_out))
 
 
-if __name__ == '__main__':
+def journal_cli(argv, code, t0m, t0u):
+    """direction rule 8 for a CLI call outside MCP on the installed route: the service CLI runs behind sudo, which drops the journal variables, so the
+    CLIENT (the member's own process) writes the line, from what it has: the verb, the times and the exit code (1 is `other`). An MCP server's own CLI
+    children are not counted twice: FROSTLINE_JOURNAL_VIA is set for them, and `mcp` itself is journaled per call by the proxy."""
+    try:
+        import frostline_errors as ERR
+        if not ERR.journal_path() or os.environ.get(ERR.JOURNAL_VIA_ENV) or argv[:1] == ['mcp']:
+            return
+        verb = next((x for x in argv if not x.startswith('-')), '')
+        verb = verb if re.fullmatch(r'[a-z][a-z-]{0,31}', verb) else 'unknown'
+        record = {'ok': True} if code == 0 else {'ok': False, 'error': ERR.CLASS_BY_EXIT.get(code, 'other')}
+        ERR.journal_write(ERR.journal_entry(verb, 'cli', t0m, t0u, (time.monotonic() - t0m) * 1000.0, record, device=DEVICE_ARG, exit_code=code))
+    except Exception:   # noqa: BLE001 - a journal never fails a call
+        pass
+
+
+def _guarded_main():
     try:
         main()
     except KeyboardInterrupt:
@@ -2273,3 +2709,14 @@ if __name__ == '__main__':
         if '--json' in sys.argv:
             (sys.stderr if cmd == 'exec' else sys.stdout).write(json.dumps({'ok': False, 'cmd': cmd, 'error': 'permission', 'message': msg, 'exit': 125}) + '\n')
         sys.exit(125)
+
+
+if __name__ == '__main__':
+    _t0m, _t0u, _code = time.monotonic(), time.time(), 0
+    try:
+        _guarded_main()
+    except SystemExit as e:
+        _code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        raise
+    finally:
+        journal_cli(sys.argv[1:], _code, _t0m, _t0u)

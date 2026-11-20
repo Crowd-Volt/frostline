@@ -68,22 +68,33 @@ class Fit(unittest.TestCase):
         fit = F.record_fit(a, {'bound_end': 1000.0 + 400}, 6, frames_dir(), None, now=1000.0)
         self.assertEqual(fit['session_remaining_s'], 400.0)
 
-    def test_a_capped_take_that_cannot_fit_max_mb_is_refused_with_the_arithmetic(self):
-        a = args('--native', '--seconds', '95', '--max-mb', '4000', '--fps', '15')
+    def test_a_capped_presented_take_that_cannot_fit_max_mb_is_refused_with_the_arithmetic(self):
+        a = args('--seconds', '95', '--max-mb', '1000', '--fps', '15', '--scale', '3')
         with self.assertRaises(F.Fail) as c:
-            F.record_fit(a, {'variant': ''}, 1, frames_dir(1), F.record_interval_ms(a))
+            F.record_fit(a, {'variant': ''}, 1, frames_dir(3), F.record_interval_ms(a))
         m = c.exception.message
-        self.assertIn('95 app s at 15 frames/s = 1425 frames x 12.6 MB (a 3x frame, raw) = 18024 MB, over --max-mb 4000', m)
-        self.assertIn('Fits: --max-mb 18025, or --seconds 21, or --fps 3.3', m)
-        ok = args('--native', '--seconds', '95', '--max-mb', '40000', '--fps', '15')
-        fit = F.record_fit(ok, {'variant': ''}, 1, frames_dir(1), F.record_interval_ms(ok))
-        self.assertEqual((fit['expected_frames_max'], fit['expected_mb_max']), (1425, 18024))
+        self.assertIn('95 app s at 15 frames/s = 1425 frames', m)
+        self.assertIn('--fps ', m)
+
+    def test_a_native_take_counts_presented_frames_and_says_fps_does_not_help(self):
+        """canon 4.37.8.3: the device writes every present raw, so --fps cannot make a native take fit --max-mb, and the hint must not say it can"""
+        a = args('--native', '--seconds', '95', '--max-mb', '4000', '--fps', '15')
+        fit = F.record_fit(a, {'variant': ''}, 1, frames_dir(1), F.record_interval_ms(a))   # a warning, not a refusal: most screens are still
+        self.assertEqual((fit['counted'], fit['expected_frames_max']), ('presents', 95 * 60))
+        self.assertAlmostEqual(fit['expected_mb_max'], 95 * 60 * fit['frame_mb'], delta=3)
+        w = fit['warning']
+        self.assertIn('counts PRESENTED frames, not the frames kept', w)
+        self.assertIn('does not help here', w)
+        self.assertNotIn('Cap it with --fps', w)
+        self.assertIn('--scale 2 is 5.6 MB a frame', w)
+        ok = args('--native', '--seconds', '95', '--max-mb', '80000', '--fps', '15')
+        self.assertNotIn('warning', F.record_fit(ok, {'variant': ''}, 1, frames_dir(1), F.record_interval_ms(ok)))
 
     def test_uncapped_is_a_warning_not_a_refusal(self):
         a = args('--native', '--seconds', '95', '--max-mb', '4096')
         fit = F.record_fit(a, {'variant': ''}, 1, frames_dir(1), None)
-        self.assertIn('presents 60 frames a second', fit['warning'])
-        self.assertIn('12.6 MB x 60 = 759 MB per app second', fit['warning'])
+        self.assertIn('presents 60 a second', fit['warning'])
+        self.assertIn('759 MB per app second', fit['warning'])
         self.assertIn('--max-mb 4096 is full after 5.4 app s', fit['warning'])
         self.assertNotIn('warning', F.record_fit(args('--native', '--seconds', '3', '--max-mb', '4096'), {'variant': ''}, 1, frames_dir(1), None))
 

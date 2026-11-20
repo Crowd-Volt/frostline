@@ -55,23 +55,19 @@ class LoopText(unittest.TestCase):
         everything = json.dumps(CU.loop('x'))
         self.assertEqual(DC.internal_words(everything), [])
 
-    def test_the_forms_are_real_mcp_calls_and_real_flow_steps(self):
+    def test_the_forms_are_real_mcp_calls(self):
         tools = {n: s for n, _, s in M.TOOLS}
         for form in CU.LOOP_FORMS:
             self.assertIn(form['tool'], tools, form)
             for key in form.get('arguments', {}):
-                self.assertIn(key, tools[form['tool']]['properties'], '%s has no argument %s' % (form['tool'], key))
-        say = next(f for f in CU.LOOP_FORMS if f['tool'] == 'do')
-        self.assertTrue(M.uses_flow_steps(say['arguments']['steps']))   # Maestro steps, run as one inline flow
+                self.assertIn(key, tools[form['tool']]['properties'] if key != 'then' else {'then': 1}, '%s has no argument %s' % (form['tool'], key))
+        say = next(f for f in CU.LOOP_FORMS if f['tool'] == 'type')
+        self.assertEqual(M.argv_for('type', {k: v for k, v in say['arguments'].items() if k != 'then'}),
+                         ['type', '--into=Message', '--submit=return', '--', 'hello'])
+        self.assertIn('type', M.THEN_LOOK_TOOLS)
         look = next(f for f in CU.LOOP_FORMS if f['tool'] == 'tap_label')
         self.assertEqual(look['arguments'].get('then'), 'look')
         self.assertIn('tap_label', M.THEN_LOOK_TOOLS)
-
-    def test_the_say_form_is_json_that_do_reads(self):
-        say = next(f for f in CU.LOOP_FORMS if f['tool'] == 'do')
-        body = say['cli'].splitlines()[1]
-        self.assertEqual(json.loads(body), {'steps': say['arguments']['steps']})
-        self.assertLess(len(body), 1 << 20)
 
     def test_the_example_recipe_is_a_flow_the_cli_accepts(self):
         d = scratch_dir(prefix='fl-loop-ex-')
@@ -109,13 +105,12 @@ class LoopText(unittest.TestCase):
         skill = (DC.AGENT_DOCS / 'SKILL.md').read_text()
         self.assertIn('## The loop', skill)
         block = skill[skill.index('## The loop'):skill.index('## 1. The first hour')]
-        for form in CU.LOOP_FORMS:
-            for line in form['cli'].splitlines():
-                self.assertIn(line, block, 'the skill page lacks: %s' % line)
-        for st in CU.LOOP[:4]:
-            self.assertIn(st['cli'], block)
+        for cli in ('frostline dev', 'frostline recipe NAME', 'frostline type "hello" --into "Message" --submit', CU.LOOP[2]['cli'], CU.LOOP[3]['cli'],
+                    CU.LOOP[6]['cli']):   # what the page keeps; `help loop` carries every form and step (checked above)
+            self.assertIn(cli, block)
         self.assertIn('`help loop`', block)
-        self.assertLessEqual(len(block.splitlines()), 30)
+        self.assertLessEqual(len(block.splitlines()), 20)
+        self.assertLessEqual(len(block.encode()), 1600)   # the page is 8.8k tokens of a 19.8k prefix: the block earns 1.6 kB
         self.assertEqual(DC.internal_words(block), [])
 
 
@@ -136,7 +131,7 @@ class Recipes(unittest.TestCase):
         self.assertEqual([(r['name'], r['description'], r['where']) for r in sm['recipes']],
                          [('hide-dev', 'hide the dev menu', 'project'), ('open-dj', 'open the DJ chat', 'project')])
         self.assertEqual(P.line(sm).split('   ')[0], 'recipes here: hide-dev, open-dj')
-        self.assertIn('frostline flow ' + str(self.rec / 'hide-dev.yml'), P.line(sm))
+        self.assertIn('frostline recipe hide-dev', P.line(sm))
 
     def test_nothing_to_tell_outside_a_project(self):
         self.assertIsNone(P.summary(self.root / 'home', home=self.home))

@@ -326,30 +326,37 @@ LOOP = [
     {'goal': 'put the build on the device and start it', 'cli': 'frostline up MyApp --minutes 60',
      'note': 'edit loop: frostline up MyApp --dev, then frostline relaunch --app ./MyApp.app for each new build'},
     {'goal': 'reach the screen you work on in one call, with the recipes this project keeps',
-     'cli': 'frostline flow .frostline/recipes/NAME.yaml',
-     'note': 'up and status list them: "recipes here: ...". It stops at the first step that no longer matches and says which step, '
+     'cli': 'frostline recipe NAME',
+     'note': 'frostline recipe list names them (up and status too: "recipes here: ..."). It stops at the first step that no longer matches and says which step, '
              'what it expected and what is on screen'},
     {'goal': 'act and check in the same call, no wait and no second look',
      'cli': 'frostline tap-label "Open" --expect-visible "Details"',
      'note': 'an input waits until the screen has changed and is still again; exit 16 says what is on screen instead'},
-    {'goal': 'see what changed since your last look', 'cli': 'frostline look',
-     'note': 'changed_vs_last and changed_share say whether anything moved; ui-tree --diff lists labels added, removed and moved'},
+    {'goal': 'see what changed since your last look', 'cli': 'frostline look --diff',
+     'note': 'labels added, removed and moved, and the screen regions that changed as boxes with a share; look --save-baseline NAME keeps a screen in .frostline/baselines/ and look --diff baseline:NAME compares with it; the whole frame is compared (--mask status-bar leaves the clock out); it reports and never fails'},
     {'goal': 'keep what you will do again as a recipe: a file in the app repository',
-     'cli': 'frostline flow .frostline/recipes/NAME.yaml --dry-run',
-     'note': 'first line "# what it does"; the next agent finds it in up and status. Steps in the next section'},
+     'cli': 'frostline recipe NAME --dry-run',
+     'note': 'write the file, check it against the supported steps; its first line "# what it does" is the description the next agent reads'},
+    {'goal': 'from a fresh session to app running, services up, on the screen you work on: what the project file names, in one call',
+     'cli': 'frostline dev',
+     'note': 'frostline project status first says what exists and what is missing; dev adds the changed bundle, starts the services, the app and the default recipe, skips what is done, '
+             'leaves what started running when a stage fails, and runs the project\'s `build:` only with --build'},
+    {'goal': 'start what the app needs around it (a backend, a tunnel) detached, and wait for a build',
+     'cli': 'frostline svc up backend --port auto --ready http://127.0.0.1:${PORT}/health -- ./run-backend.sh',
+     'note': 'runs as you with its own log; svc status, svc logs, svc down; job run NAME -- COMMAND then wait --for job:NAME gives the exit code. A project file can name services'},
 ]
 LOOP_FORMS = [
-    {'name': 'say: tap a field, type, send, check it arrived',
-     'cli': 'frostline do - <<\'EOF\'\n{"steps":[{"tapOn":"Message"},{"inputText":"hello"},{"pressKey":"Enter"},{"assertVisible":"hello"}]}\nEOF',
-     'tool': 'do', 'arguments': {'steps': [{'tapOn': 'Message'}, {'inputText': 'hello'}, {'pressKey': 'Enter'}, {'assertVisible': 'hello'}]},
-     'instead_of': 'tap-label, type, key, then look to see it'},
+    {'name': 'say: tap a field, type, send',
+     'cli': 'frostline type "hello" --into "Message" --submit',
+     'tool': 'type', 'arguments': {'text': 'hello', 'into': 'Message', 'submit': 'return', 'then': 'look'},
+     'instead_of': 'tap-label, type, key return (20 times in two days of one agent)'},
     {'name': 'act, settle and look once',
-     'cli': 'frostline tap-label "Open" --expect-change && frostline look',
+     'cli': 'frostline tap-label "Open" --expect-change && frostline look --diff',
      'tool': 'tap_label', 'arguments': {'label': 'Open', 'then': 'look'},
-     'instead_of': 'wait-stable, look, look; the first look already says changed_vs_last'},
+     'instead_of': 'wait-stable, look, look and comparing the two by eye'},
     {'name': 'reach a screen after launch: the dev launcher, a menu, sign-in',
-     'cli': 'frostline up MyApp && frostline flow .frostline/recipes/open-dev.yaml',
-     'tool': 'flow', 'instead_of': 'up, tap-label, wait-for, tap, wait-for and a shell script'},
+     'cli': 'frostline up MyApp && frostline recipe open-dev',
+     'tool': 'flow', 'arguments': {'recipe': 'open-dev'}, 'instead_of': 'up, tap-label, wait-for, tap, wait-for and a shell script'},
 ]
 LOOP_RECIPE = [
     '# open the dev bundle and hide the dev overlay',
@@ -378,8 +385,9 @@ def loop(version=None):
 
 
 LOOP_RECIPE_NOTES = ['appId is the bundle id of the app that is up; the first comment line is what up and status show next to the name',
-                     '${DEV_URL} is a value: frostline flow FILE -e DEV_URL=... (secrets: --env-file FILE, mode 600)',
-                     'wait on a condition (extendedWaitUntil), never a sleep; end on an assertVisible of the screen you reach']
+                     '${DEV_URL} is a value: frostline recipe open-dev -e DEV_URL=... (secrets: --env-file FILE, mode 600)',
+                     'wait on a condition (extendedWaitUntil), never a sleep; end on an assertVisible of the screen you reach (a recipe with no check passes on any screen)',
+                     'a ${NAME} you do not pass with -e is read from your environment: read a recipe from a clone before you run it']
 
 
 def loop_lines():

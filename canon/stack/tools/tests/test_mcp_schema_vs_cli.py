@@ -26,7 +26,7 @@ STRINGS = ('x', '1', '1s', '0,0,10,10', 'General', 'return', 'up', 'VAR=A')
 # an option that only means something beside another one
 WITH = {'secret_env': ('secrets_file',), 'secret_arg': ('secrets_file',)}
 # an option that replaces another one of the example
-INSTEAD = {'yaml': 'file'}
+INSTEAD = {'yaml': 'file', 'recipe': 'file'}
 # verbs frostline.py answers before its parser runs (`frostline help ...`): their command line is not the parser's to judge
 BEFORE_PARSER = ('help',)
 # tools that answer from the server itself and run no command

@@ -1,0 +1,101 @@
+"""root's review of #955: on the installed member route `up`, `add`, `push_file` and `report` ran in the proxy's input thread, so a `status` behind one was
+not even forwarded. They run on a worker of their own now; order is kept (a read waits for `up`, overtakes `add`; an action waits for every member call
+before it). Run: python3 -m unittest canon/stack/tools/tests/test_mcp_member_proxy_order.py"""
+from _scratch import scratch_dir
+import io
+import json
+import os
+import sys
+import threading
+import time
+import types
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-proxy-'))
+sys.argv = ['frostline_mcp']
+import frostline_mcp_member as MM   # noqa: E402
+
+# a stand-in for the service-user server: answers each tools/call after DELAY[name] seconds, on its own thread, and logs when it began
+SERVER = r'''
+import json, sys, threading, time, os
+DELAY = {"wait_for": 0.5}
+lock = threading.Lock()
+def answer(req, t0):
+    time.sleep(DELAY.get(req["params"]["name"], 0.0))
+    with lock:
+        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"content": [{"type": "text", "text": json.dumps({"ok": True, "tool": req["params"]["name"], "began": t0})}]}}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    if req.get("method") == "tools/call":
+        threading.Thread(target=answer, args=(req, time.time()), daemon=True).start()
+'''
+
+
+class Out:
+    def __init__(self):
+        self.lines, self.lock = [], threading.Lock()
+
+    def write(self, data):
+        with self.lock:
+            self.lines.append((time.monotonic(), json.loads(data)))
+
+    def flush(self):
+        pass
+
+
+def call(i, name, **args):
+    return {'jsonrpc': '2.0', 'id': i, 'method': 'tools/call', 'params': {'name': name, 'arguments': args}}
+
+
+class MemberProxy(unittest.TestCase):
+    def drive(self, plan, slow):
+        """plan: [(delay_before_send, request)]; slow: {member tool: seconds the member's own work takes}. Returns ({id: answered_at}, t0)"""
+        r, w = os.pipe()
+        stdin = os.fdopen(r, 'rb')
+        out = Out()
+        began = {}
+
+        def invoke(argv):
+            tool = {'add': 'add', 'up': 'up', 'push-file': 'push_file', 'report': 'report'}.get(argv[0], argv[0])
+            began[tool] = time.monotonic()
+            time.sleep(slow.get(tool, 0.0))
+            return types.SimpleNamespace(stdout=json.dumps({'ok': True, 'tool': tool}).encode(), returncode=0)
+
+        t0 = time.monotonic()
+        runner = threading.Thread(target=lambda: MM.run([sys.executable, '-c', SERVER], dict(os.environ), invoke, stdin, out), daemon=True)
+        runner.start()
+        for delay, req in plan:
+            time.sleep(delay)
+            os.write(w, (json.dumps(req) + '\n').encode())
+        deadline = time.monotonic() + 15
+        while len({m['id'] for _, m in out.lines if 'id' in m}) < len(plan) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        os.close(w)
+        runner.join(10)
+        return {m['id']: t - t0 for t, m in out.lines if 'id' in m}, began, t0
+
+    def test_a_status_behind_a_member_add_is_answered_while_it_runs(self):
+        at, _, _ = self.drive([(0, call(1, 'add', source='/x')), (0.1, call(2, 'status'))], {'add': 0.8})
+        self.assertLess(at[2], 0.6, at)
+        self.assertGreater(at[1], 0.7, at)
+
+    def test_a_status_behind_a_member_up_waits_for_it(self):
+        at, _, _ = self.drive([(0, call(1, 'up', app='X')), (0.1, call(2, 'status'))], {'up': 0.6})
+        self.assertGreaterEqual(at[2], at[1] - 0.05, 'a read after a launch shows the screen after it')
+
+    def test_an_action_behind_a_member_call_waits_for_it(self):
+        at, began, t0 = self.drive([(0, call(1, 'add', source='/x')), (0.05, call(2, 'tap_label', label='Go')), (0.05, call(3, 'look'))], {'add': 0.6})
+        self.assertGreaterEqual(at[2], 0.55, at)   # the tap was held until add finished
+        self.assertGreaterEqual(at[3], at[2] - 0.05, 'and a look behind the held tap waits for it')
+
+    def test_input_is_read_while_a_member_call_runs(self):
+        at, _, _ = self.drive([(0, call(1, 'report', out='/tmp/x')), (0.05, call(2, 'help')), (0.05, call(3, 'status'))], {'report': 0.8})
+        self.assertLess(max(at[2], at[3]), 0.6, at)
+
+
+if __name__ == '__main__':
+    unittest.main()

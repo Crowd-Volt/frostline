@@ -1,0 +1,139 @@
+"""a killed native recorder (inbox/tooling/FROM-root-killed-recorder-raw-leak.md): the switch does not outlive its recorder, gc reclaims the
+scratch folder it left, status and doctor count it, and `record --stop` returns the video already encoded.
+Run: python3 -m unittest canon/stack/tools/tests/test_native_orphans.py"""
+from _scratch import scratch_dir
+import os
+import signal
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-orphans-'))
+sys.argv = ['frostline']
+sys.dont_write_bytecode = True
+import frostline_record as REC   # noqa: E402
+
+
+def dead_pid():
+    p = subprocess.Popen([sys.executable, '-c', 'pass'])
+    p.wait()
+    return p.pid
+
+
+class Orphans(unittest.TestCase):
+    def setUp(self):
+        self.t = Path(scratch_dir(self.addCleanup, prefix='fl-orph-'))
+        self.frames, self.tmp = self.t / 'frames', self.t / 'tmp'
+        self.frames.mkdir()
+        self.tmp.mkdir()
+
+    def host(self, pid, ts=1, size=0):
+        d = self.tmp / ('native-rec-%d-%d' % (pid, ts))
+        d.mkdir()
+        if size:
+            (d / 'native-rec.raw').write_bytes(os.urandom(size))
+        return d
+
+    def switch(self, host):
+        (self.frames / REC.NATIVE_SWITCH).write_text('3 /Volumes/SystemRoot%s\n' % host)
+
+    def test_a_switch_of_a_dead_recorder_is_removed_a_live_one_is_kept(self):
+        dead = self.host(dead_pid())
+        self.switch(dead)
+        self.assertEqual(REC.reap_switch(self.frames), dead)
+        self.assertFalse((self.frames / REC.NATIVE_SWITCH).exists())
+        live = self.host(os.getpid(), 2)
+        self.switch(live)
+        self.assertIsNone(REC.reap_switch(self.frames))
+        self.assertTrue((self.frames / REC.NATIVE_SWITCH).exists())
+        self.assertIsNone(REC.reap_switch(self.frames, own_pid=os.getpid()))
+        (self.frames / REC.NATIVE_SWITCH).write_text('garbage')
+        self.assertIsNone(REC.reap_switch(self.frames))
+
+    def test_the_watchdog_removes_the_switch_after_a_kill_9_in_its_own_session(self):
+        recorder = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+        self.addCleanup(recorder.kill)
+        host = self.host(recorder.pid)
+        self.switch(host)
+        self.assertTrue(REC.spawn_watchdog(recorder.pid, self.frames, host))
+        time.sleep(0.6)
+        self.assertTrue((self.frames / REC.NATIVE_SWITCH).exists(), 'the recorder is alive: the switch stays')
+        t0 = time.monotonic()
+        recorder.send_signal(signal.SIGKILL)
+        recorder.wait()
+        end = time.monotonic() + 5
+        while (self.frames / REC.NATIVE_SWITCH).exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertFalse((self.frames / REC.NATIVE_SWITCH).exists())
+        self.assertLess(time.monotonic() - t0, 3.0, 'the device stops writing within a few seconds of the kill')
+
+    def test_the_watchdog_leaves_a_switch_that_points_elsewhere(self):
+        child = subprocess.Popen([sys.executable, '-c', 'pass'])
+        child.wait()
+        mine, other = self.host(child.pid), self.host(os.getpid(), 9)
+        self.switch(other)
+        self.assertFalse(REC.watch_switch(child.pid, None, self.frames, mine, poll=0.01, limit=2))
+        self.assertTrue((self.frames / REC.NATIVE_SWITCH).exists())
+        self.switch(mine)
+        self.assertTrue(REC.watch_switch(child.pid, None, self.frames, mine, poll=0.01, limit=2))
+
+    def test_orphaned_scratch_is_listed_and_removed_a_live_recorders_never(self):
+        gone = self.host(dead_pid(), 1, size=1 << 20)
+        live = self.host(os.getpid(), 2, size=4096)
+        (self.tmp / 'something-else').mkdir()
+        found = REC.native_orphans(self.tmp)
+        self.assertEqual([f['path'] for f in found], [str(gone)])
+        self.assertGreaterEqual(found[0]['bytes'], 1 << 20)
+        self.assertTrue(gone.exists())
+        done = REC.native_orphans(self.tmp, remove=True)
+        self.assertTrue(done[0]['removed'])
+        self.assertFalse(gone.exists())
+        self.assertTrue(live.exists() and (self.tmp / 'something-else').exists())
+
+    def test_gc_lists_then_reclaims_what_a_killed_take_left(self):
+        import frostline as F
+        gone = self.host(dead_pid(), 1, size=2 << 20)
+        runs = self.t / 'runs'
+        runs.mkdir()
+        p = F.parser()
+        with mock.patch.object(F, 'RUNS', runs), mock.patch.object(F, 'R', self.t), mock.patch.object(F, 'MULTI', False), \
+                mock.patch.object(F, 'session_files', lambda: []):
+            o = F.cmd_gc(p.parse_args(['gc']))
+            self.assertEqual((o['native_raw']['count'], o['dry_run']), (1, True))
+            self.assertIn('frostline gc --yes', o['next'])
+            self.assertTrue(gone.exists())
+            o = F.cmd_gc(p.parse_args(['gc', '--yes']))
+            self.assertEqual(o['native_raw_removed'], 1)
+            self.assertFalse(gone.exists())
+            self.assertNotIn('native_raw', F.cmd_gc(p.parse_args(['gc'])))
+
+    def test_status_says_how_much_a_killed_take_left(self):
+        import frostline as F
+        self.host(dead_pid(), 1, size=2 << 20)
+        with mock.patch.object(F, 'R', self.t):
+            o = F.native_raw_orphans()
+        self.assertEqual(o['count'], 1)
+        self.assertGreater(o['bytes'], 0)
+
+
+class StopReturnsTheVideo(unittest.TestCase):
+    def test_a_killed_take_with_an_encoded_video_returns_it(self):
+        out = Path(scratch_dir(self.addCleanup, prefix='fl-orph-stop-'))
+        (out / 'video.mkv').write_bytes(b'\x1aE\xdf\xa3' + b'\0' * 5000)
+        s = REC.recovered_summary(out)
+        self.assertEqual((s['video'], s['video_bytes'], s['video_recovered']), (str(out / 'video.mkv'), 5004, True))
+        self.assertNotIn('no video was encoded', s['note'])
+        self.assertIn('video it had encoded', s['note'])
+        none = REC.recovered_summary(Path(scratch_dir(self.addCleanup, prefix='fl-orph-none-')))
+        self.assertNotIn('video', none)
+        self.assertEqual(none['kept'], 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

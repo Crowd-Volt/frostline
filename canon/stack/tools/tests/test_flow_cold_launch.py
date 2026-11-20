@@ -283,8 +283,14 @@ class PublicSelection(unittest.TestCase):
         self.assertEqual(F._member_inputs(args), [str(self.app)])
         with patch.object(F, 'MULTI', True), patch.object(F.USERS, 'is_admin', return_value=False), \
              patch.object(F.USERS, 'member_may_read', side_effect=PermissionError('denied')) as check:
+            # canon4.37.8.4: a registry result is admitted, as for `up NAME`; any other resolved path needs the caller's own read access.
+            # (A registry result used to be checked as a path too, and the app store is under the service state, which no member can
+            # search: every `flow --app NAME` of a member was refused on a real shared box.)
+            named = F.flow_selection(F.parser().parse_args(['flow', str(self.flow), '--app', 'Example']))
+            self.assertEqual(named, {'app': str(self.app), 'bundle_id': 'test.example'})
+            check.assert_not_called()
             with self.assertRaises(F.Fail):
-                self.run_flow('--app', 'Example')
+                self.run_flow('--app', str(self.app))
             check.assert_called_once()
         from types import SimpleNamespace
         with patch.object(F, 'fixture', return_value=SimpleNamespace(BUNDLE_ID='test.example')):

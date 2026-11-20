@@ -17,7 +17,8 @@ while [ "$(stat -c %s "$OUT" 2>/dev/null || echo 0)" -lt 2000000 ]; do
     RSS=$(awk '/VmRSS/{print $2}' /proc/$DS/status 2>/dev/null)
     TH=null; ACPU=null; MCPU=null
     if [ -n "$APP" ]; then TH=$(ls /proc/$APP/task | wc -l); ACPU=$(ticks $APP); MCPU=$(awk '{print $14+$15}' /proc/$APP/task/$APP/stat 2>/dev/null || echo null); fi
-    echo "{\"t\":$NOW,\"wall\":$(date +%s.%N),\"ds\":$DS,\"ds_fds\":$FD,\"ds_memfd\":$MF,\"ds_memory_entry\":$ME,\"ds_rss_kb\":${RSS:-null},\"ds_cpu\":$(ticks $DS),\"app\":${APP:-null},\"app_threads\":$TH,\"app_cpu\":$ACPU,\"main_cpu\":$MCPU,\"trustd_cpu\":$( [ -n "$TD" ] && ticks $TD || echo null),\"securityd_cpu\":$( [ -n "$SD" ] && ticks $SD || echo null)}" >> "$OUT"
+    PF=$(df -Pk "$P" 2>/dev/null | awk 'NR==2{gsub("%","",$5); print $4","$5}'); PFK=${PF%%,*}; PFP=${PF##*,}   # the device prefix's own file system (a tmpfs): free KB, used %
+    echo "{\"t\":$NOW,\"wall\":$(date +%s.%N),\"prefix_free_kb\":${PFK:-null},\"prefix_used_pct\":${PFP:-null},\"ds\":$DS,\"ds_fds\":$FD,\"ds_memfd\":$MF,\"ds_memory_entry\":$ME,\"ds_rss_kb\":${RSS:-null},\"ds_cpu\":$(ticks $DS),\"app\":${APP:-null},\"app_threads\":$TH,\"app_cpu\":$ACPU,\"main_cpu\":$MCPU,\"trustd_cpu\":$( [ -n "$TD" ] && ticks $TD || echo null),\"securityd_cpu\":$( [ -n "$SD" ] && ticks $SD || echo null)}" >> "$OUT"
   else
     echo "{\"t\":$NOW,\"ds\":null}" >> "$OUT"
     if [ $SEEN = 1 ] || [ $NOW -gt 300 ]; then break; fi

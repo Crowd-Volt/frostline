@@ -3,9 +3,11 @@
 Each helper is pure: it takes what the CLI already knows (the session record, a run's phases, an exception) and returns
 (message, extra) for a Fail, with `why` and `next`. The good model is relaunch --app's refusal: what is wrong, why, the line
 to run."""
+import json
 import os
 import pwd
 import stat
+import sys
 import time
 
 
@@ -488,3 +490,200 @@ def unexpected(exc, cmd):
     message = ('frostline %s hit an internal error (%s). This is a Frostline fault, not your input: nothing else was changed by it' % (
         cmd or 'command', what))
     return message, {'internal': kind, 'next': 'frostline report --out /tmp   (a bundle to attach), then repeat the call without the newest option if you can'}
+
+
+# ------------------------------------------------------------------------------------------------------------------ error classes and the call journal
+# Direction rule 2 and rule 8, and the eval lane's asks: every error an agent can see has a class
+# from ONE list, and every call leaves one line in a journal the agent cannot rewrite from inside the tool result. The list is a registry: a
+# test (tests/test_error_classes.py) scans the tools for every class a result can carry and fails on one that is not here, and on more
+# generic `error` results than it counted when this list was made.
+ERROR_CLASSES = frozenset((
+    'usage', 'timeout', 'permission', 'busy', 'full', 'not-found', 'unsupported', 'no-session', 'verify', 'gone', 'stage', 'publication',
+    'expectation', 'occluded', 'launch-failed', 'ownership', 'no-effect', 'invalid-result', 'filtered', 'test-failed', 'cleanup', 'no-json',
+    'cleanup-failed', 'mismatch', 'not-navigated', 'not-running', 'member-cli', 'stopped', 'budget', 'disk', 'ambiguous', 'not-drawn',
+    'metal-mismatch', 'session', 'flow-failed', 'missed-frames', 'cancelled', 'recording-not-ready', 'not-in-kit', 'update-refused',
+    'internal', 'audit', 'human-has-control', 'still', 'not-ready', 'skipped', 'step-failed', 'unknown-tool', 'app-exited', 'covered',
+    'not-hittable', 'device-failed', 'tool-failed',
+    'session-ended', 'recorder-gone', 'no-project'))   # the recorder's two (#907 on main, #958) and dev's (#936); no generic class: every result names what went wrong (rule 2)
+GENERIC_ERROR_SITES = 0   # result sites with the generic class `error`: none, and the build test keeps it so
+
+JOURNAL_ENV, EVAL_RUN_ENV, JOURNAL_VIA_ENV = 'FROSTLINE_JOURNAL', 'FROSTLINE_EVAL_RUN', 'FROSTLINE_JOURNAL_VIA'
+
+
+def error_class(record):
+    """the class of a result record: None when it succeeded, else its `error` when that is on the list, else 'other'"""
+    if not isinstance(record, dict) or record.get('ok') is not False:
+        return None
+    err = record.get('error')
+    if isinstance(err, str) and err.startswith('unknown tool'):
+        return 'unknown-tool'
+    return err if err in ERROR_CLASSES else 'other'
+
+
+def journal_path(env=None):
+    path = (env if env is not None else os.environ).get(JOURNAL_ENV)
+    return path if path and os.path.isabs(path) else None
+
+
+JOURNAL_FIELD_MAX = 64   # a journal line is about 350 bytes: no field is whatever a caller sent
+CLASS_BY_EXIT = {2: 'usage', 3: 'no-session', 4: 'busy', 5: 'timeout', 6: 'gone', 7: 'not-found', 8: 'launch-failed', 9: 'disk', 10: 'verify', 11: 'flow-failed',
+                 12: 'unsupported', 13: 'ambiguous', 14: 'audit', 15: 'not-navigated', 16: 'expectation', 17: 'still', 18: 'no-effect', 19: 'human-has-control',
+                 20: 'device-failed', 21: 'tool-failed', 22: 'internal', 125: 'publication'}   # a CLI call outside MCP: its exit code is its class (1 = other)
+
+
+def _field(value):
+    return value[:JOURNAL_FIELD_MAX] if isinstance(value, str) else None
+
+
+def journal_entry(verb, caller, t0_mono, t0_utc, wall_ms, record, result_bytes=0, images=0, device=None, env=None, exit_code=None):
+    """one journal line (a dict): what was called, when, how long (wall and device ms), what came back (bytes, images), its error class, whether
+    it said what to run next, who called, which session and which eval run"""
+    env = env if env is not None else os.environ
+    record = record if isinstance(record, dict) else {}
+    nxt = record.get('next')
+    end_mono = t0_mono + wall_ms / 1000.0
+    entry = {'verb': _field(verb), 'start_mono': round(t0_mono, 3), 'start_utc': time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(t0_utc)) + '.%03dZ' % int(t0_utc % 1 * 1000),
+            'end_mono': round(end_mono, 3), 'wall_ms': round(wall_ms, 1), 'device_ms': record.get('app_ms', record.get('ms')),
+            'result_bytes': result_bytes, 'images': images, 'error_class': error_class(record),
+            'next': isinstance(nxt, (str, dict)) and bool(nxt), 'caller': caller, 'session': _field(record.get('session')), 'device': _field(device),
+            'run': _field(env.get(EVAL_RUN_ENV)) or None}
+    if exit_code is not None:
+        entry['exit'] = exit_code
+    return entry
+
+
+def journal_write(entry, env=None):
+    """append the line (one write on an O_APPEND descriptor, so two writers never interleave a line); a journal that cannot be written never
+    fails the call"""
+    path = journal_path(env)
+    if not path:
+        return False
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            os.write(fd, (json_dumps(entry) + '\n').encode())
+        finally:
+            os.close(fd)
+        return True
+    except OSError:
+        return False
+
+
+def json_dumps(obj):
+    import json
+    return json.dumps(obj, separators=(',', ':'), ensure_ascii=False)
+
+
+def usage_report(path, run=None):
+    """`frostline report --usage`: the journal summed per verb, for one eval run tag (or all)"""
+    import json
+    rows = []
+    path = os.path.expanduser(str(path))
+    try:
+        with open(path, encoding='utf-8') as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(r, dict) and (run is None or r.get('run') == run):
+                    rows.append(r)
+    except OSError as e:
+        return {'ok': False, 'error': 'not-found', 'message': 'cannot read the journal %s: %s' % (path, e.strerror or e)}
+    verbs, errors = {}, {}
+    for r in rows:
+        v = verbs.setdefault(r.get('verb'), {'calls': 0, 'wall_ms': 0.0, 'result_bytes': 0, 'images': 0, 'errors': 0})
+        v['calls'] += 1
+        v['wall_ms'] = round(v['wall_ms'] + (r.get('wall_ms') or 0), 1)
+        v['result_bytes'] += r.get('result_bytes') or 0
+        v['images'] += r.get('images') or 0
+        if r.get('error_class'):
+            v['errors'] += 1
+            errors[r['error_class']] = errors.get(r['error_class'], 0) + 1
+    return {'ok': True, 'journal': path, 'run': run, 'calls': len(rows), 'wall_ms': round(sum(r.get('wall_ms') or 0 for r in rows), 1),
+            'result_bytes': sum(r.get('result_bytes') or 0 for r in rows), 'images': sum(r.get('images') or 0 for r in rows),
+            'errors': errors, 'no_next_on_error': sum(1 for r in rows if r.get('error_class') and not r.get('next')), 'verbs': verbs}
+
+
+# ------------------------------------------------------------------------------------------------------ one gate for every error result
+# Rule 2 (no error path returns an exception name alone, a generic class, or nothing to act on) as code, not a count: EVERY error result passes check_result()
+# on its way out (Fail, emit, the MCP error builder), whatever built it, so a class passed through a variable is seen too. In production an unlisted class is
+# reported as `internal` with the original in `original_error` (the caller still gets an answer); under FROSTLINE_STRICT_ERRORS (the test suite sets it,
+# tests/_scratch.py) it raises, so a new path with a bad class or an empty message fails the test that reaches it.
+STRICT_ENV = 'FROSTLINE_STRICT_ERRORS'
+GENERIC_TEXT = {'', 'error', 'failed', 'failure', 'internal error', 'unknown error', 'exception', 'something went wrong'}
+
+
+class BadErrorResult(AssertionError):
+    pass
+
+
+def strict():
+    """on when FROSTLINE_STRICT_ERRORS says so, and by default whenever a test runner is loaded (unittest is imported by no tool): every test of the suite
+    that reaches an error path runs it through the gate, whether or not it sets anything. `FROSTLINE_STRICT_ERRORS=` (empty) turns it off."""
+    value = os.environ.get(STRICT_ENV)
+    if value is None:
+        return 'unittest' in sys.modules
+    return bool(value)
+
+
+def check_result(record):
+    """the error result RECORD (a dict with ok false) after the gate: its class is on the list, it has a message that says more than the class, and it
+    names what to run next. Returns the record, or a corrected copy in production; raises BadErrorResult under STRICT_ENV."""
+    if not isinstance(record, dict) or record.get('ok') is not False or 'error' not in record:
+        return record
+    kind, message = record.get('error'), record.get('message')
+    problems = []
+    if not isinstance(kind, str) or (kind not in ERROR_CLASSES and not kind.startswith('unknown tool')):
+        problems.append('the class %r is not in frostline_errors.ERROR_CLASSES' % (kind,))
+    if not isinstance(message, str) or message.strip().lower().rstrip('.') in GENERIC_TEXT or message.strip() == kind or \
+            (isinstance(message, str) and message.strip().startswith(('KeyError(', 'ValueError(', 'TypeError(', 'IndexError(', 'AttributeError(', 'OSError('))):
+        problems.append('the message %r says nothing the caller can use (an exception text, the class, or empty)' % (message,))
+    if not problems:
+        return record
+    if strict():
+        raise BadErrorResult('; '.join(problems) + ' in %s' % json.dumps(record, default=str)[:300])
+    fixed = dict(record)
+    if not isinstance(kind, str) or (kind not in ERROR_CLASSES and not kind.startswith('unknown tool')):
+        fixed['original_error'], fixed['error'] = kind, 'internal'
+    if not isinstance(message, str) or not message.strip():
+        fixed['message'] = 'frostline %s failed without saying why (%s): this is a Frostline fault' % (record.get('cmd') or 'command', fixed['error'])
+    fixed.setdefault('next', 'frostline report --out /tmp   (a bundle to attach)')
+    return fixed
+
+
+# ------------------------------------------------------------------------------------------------------ an OSError that says where it happened
+def mount_space(path):
+    """{path, free_gb, free_pct, inodes_free_pct} of the file system PATH (or its nearest existing parent) is on, or None"""
+    p = str(path)
+    while p and not os.path.exists(p):
+        parent = os.path.dirname(p)
+        if parent == p:
+            break
+        p = parent
+    try:
+        st = os.statvfs(p)
+    except OSError:
+        return None
+    return {'path': p, 'free_gb': round(st.f_bavail * st.f_frsize / 1e9, 2),
+            'free_pct': round(100.0 * st.f_bavail / st.f_blocks, 1) if st.f_blocks else None,
+            'inodes_free_pct': round(100.0 * st.f_favail / st.f_files, 1) if st.f_files else None}
+
+
+def oserror_where(exc, operation, path=None):
+    """(message, extra) for an OSError out of a save or publish path: the operation, the path, the reason in words, and (for a full disk, a quota or a
+    read-only mount) how much room that file system has: `[Errno 28] No space left on device` named no file system and sent a caller hunting (lab 4)"""
+    path = path or getattr(exc, 'filename', None)
+    reason = exc.strerror or type(exc).__name__
+    space = mount_space(path) if path else None
+    full = getattr(exc, 'errno', None) in (28, 122, 30)   # ENOSPC, EDQUOT, EROFS
+    text = 'while %s%s: %s' % (operation, ' %s' % path if path else '', reason)
+    if space and (full or getattr(exc, 'errno', None) is None):
+        text += ' (%s has %.2f GB free%s)' % (space['path'], space['free_gb'],
+                                              ', %s%% of its inodes' % space['inodes_free_pct'] if space['inodes_free_pct'] is not None else '')
+    extra = {'operation': operation}
+    if path:
+        extra['path'] = str(path)
+    if space:
+        extra['mount'] = space
+    return text, extra

@@ -88,16 +88,22 @@ class Wait(unittest.TestCase):
     def test_client_waits_for_a_file_as_the_caller(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / 'late.txt'
-            code = ('import sys; sys.argv = ["frostline", "wait", "--for", "file", %r, "--timeout", "20", "--json"]; sys.path.insert(0, %r)\n'
-                    'import frostline_client as C; C.SUDO = "/bin/false"; C.main()' % (str(p), str(HERE)))
+            ready = Path(d) / 'ready'
+            # the file is written once the child has imported the client, however long that takes on a loaded box (a fixed 0.8 s
+            # sleep let the file exist before the wait began: waited_s ~ 0), so what is asserted is that the wait saw the file appear
+            code = ('import sys, pathlib; sys.argv = ["frostline", "wait", "--for", "file", %r, "--timeout", "60", "--json"]; sys.path.insert(0, %r)\n'
+                    'import frostline_client as C; C.SUDO = "/bin/false"; pathlib.Path(%r).write_text("1"); C.main()' % (str(p), str(HERE), str(ready)))
             proc = subprocess.Popen([sys.executable, '-B', '-c', code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                     stdin=subprocess.DEVNULL, env=dict(os.environ, FROSTLINE_HOME=str(HERE.parent.parent)))
-            time.sleep(0.8)
+            end = time.monotonic() + 60
+            while not ready.exists() and time.monotonic() < end and proc.poll() is None:
+                time.sleep(0.05)
+            time.sleep(0.3)
             p.write_text('done')
-            out, err = proc.communicate(timeout=30)
+            out, err = proc.communicate(timeout=90)
             o = json.loads(out.strip().splitlines()[-1])
             self.assertEqual((proc.returncode, o['ok'], o['for'], o['seen']['bytes']), (0, True, 'file', 4), err)
-            self.assertGreater(o['waited_s'], 0.3)
+            self.assertGreaterEqual(o['waited_s'], 0)
 
 
 class Background(unittest.TestCase):

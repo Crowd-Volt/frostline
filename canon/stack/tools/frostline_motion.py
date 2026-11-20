@@ -702,7 +702,7 @@ def record_frames(rec_dir):
 
 
 def strip(rec_dir, out_png, every_ms=None, count=12, start_ms=None, end_ms=None, cols=None, crop=None, tile_w=None,
-          motion=None, element=None):
+          motion=None, element=None, times=None):
     """a contact sheet: the frame on screen at fixed app-time steps, labelled with the time (ms from start_ms). crop = x,y,w,h in
     points, or an element of a motion export (its bounds over the window, padded). Returns a summary dict."""
     if cols is not None and (not isinstance(cols, int) or isinstance(cols, bool) or not 1 <= cols <= 64):
@@ -736,7 +736,12 @@ def strip(rec_dir, out_png, every_ms=None, count=12, start_ms=None, end_ms=None,
         raise MotionError('strip window endpoints and duration must be finite')
     if b <= a:
         raise MotionError('empty window: --from %s --to %s (the recording spans %.0f..%.0f ms)' % (a, b, t_first, t_last))
-    if every_ms is not None:
+    if times is not None:   # take: the tiles the caller chose (change points), in app ms from the start of the recording
+        times = sorted(float(t) for t in times)[:200]
+        if not times:
+            raise MotionError('times is empty')
+        a, b = times[0], times[-1] + 1
+    elif every_ms is not None:
         times = (a + k * every_ms for k in range(200))
     else:
         count = max(2, min(200, count))
@@ -913,3 +918,282 @@ def collect(frames_dir, out_dir, max_mb=512):
         if tmp is not None:
             tmp.unlink(missing_ok=True)
     return out / 'motion.jsonl', total
+
+
+# ------------------------------------------------------------------------------------------------------------------ take (change points)
+# `frostline take`: what a take's frame rows say, as text, and which frames deserve a tile. Pure functions
+# of frames.json rows (t_ms = app ms from the start; content_new / flicker where the recorder knows the pixels).
+TAKE_SLOT_MS = 1000.0 / 60       # a 60 Hz present slot
+TAKE_JOIN_MS = 250.0             # presents closer than this belong to one change
+TAKE_PAUSE_MS = 100.0            # a gap longer than this inside a change is a pause, not a slow frame
+TAKE_LATE = 1.5                  # an interval over this many slots is late
+TAKE_GAP = 2.0                   # ... and over this many slots (up to the pause) is a gap in the motion
+
+
+def take_analysis(rows, still_ms=800.0):
+    """{changes, still_at_ms, late, gaps, flicker, change_source}: the change timeline and the anomalies a take shows, from its frame rows.
+    A row that carries content_new says whether its pixels are new; a row without it (a native take) counts as a change: every present."""
+    known = any('content_new' in r for r in rows)
+    moving = [r for r in rows if not r.get('before_start') and r.get('i', 1) != 0 and r.get('t_ms') is not None]
+    ch = [r for r in moving if r.get('content_new', True)]
+    segs = []
+    for r in ch:
+        t = float(r['t_ms'])
+        if segs and t - segs[-1]['end_ms'] <= TAKE_JOIN_MS:
+            segs[-1]['end_ms'], segs[-1]['frames'] = t, segs[-1]['frames'] + 1
+        else:
+            segs.append({'start_ms': t, 'end_ms': t, 'frames': 1})
+    for sg in segs:
+        sg['start_ms'], sg['end_ms'] = round(sg['start_ms'], 1), round(sg['end_ms'], 1)
+    last_t = float(rows[-1]['t_ms']) if rows and rows[-1].get('t_ms') is not None else 0.0
+    still_at = segs[-1]['end_ms'] if segs else None
+    late, worst, gaps = 0, 0.0, []
+    for sg in segs:
+        ts = [float(r['t_ms']) for r in ch if sg['start_ms'] - 0.05 <= float(r['t_ms']) <= sg['end_ms'] + 0.05]
+        for x, y in zip(ts, ts[1:]):
+            d = y - x
+            if d > TAKE_LATE * TAKE_SLOT_MS and d <= TAKE_PAUSE_MS:
+                late += 1
+                worst = max(worst, d)
+                if d > TAKE_GAP * TAKE_SLOT_MS and len(gaps) < 8:
+                    gaps.append({'t_ms': round(x, 1), 'gap_ms': round(d, 1)})
+    flick = [round(float(r['t_ms']), 1) for r in moving if r.get('flicker')][:8]
+    return {'changes': segs, 'still_at_ms': still_at, 'last_present_ms': round(last_t, 1),
+            'late': {'count': late, 'worst_ms': round(worst, 1)}, 'gaps': gaps, 'flicker_ms': flick,
+            'change_source': 'pixels' if known else 'presents'}
+
+
+def take_tiles(an, n=12, first_ms=0.0):
+    """app-ms of the n frames worth a tile: the frame before the motion, the start and end of every change, the first still frame, then the
+    rest spent inside the changes in proportion to their length (an 800 ms animation in a 20 s take gets most of the tiles)"""
+    segs = an['changes']
+    if not segs:
+        return [round(first_ms, 1)]
+    anchors = [first_ms]
+    for sg in segs:
+        anchors += [max(first_ms, sg['start_ms'] - 17.0), sg['start_ms'], sg['end_ms']]
+    anchors.append(max(an['last_present_ms'], segs[-1]['end_ms'] + 1.0))
+    anchors = sorted(set(round(t, 1) for t in anchors))
+    out = []
+    for t in anchors:   # drop an anchor that is within a frame of the one before it
+        if not out or t - out[-1] >= 12.0:
+            out.append(t)
+    if len(out) > n:   # more anchors than tiles: keep the first and last, thin the middle evenly
+        keep = [out[0]] + [out[round(k * (len(out) - 1) / (n - 1))] for k in range(1, n - 1)] + [out[-1]]
+        out = sorted(set(keep))
+    spare = n - len(out)
+    total = sum(max(1.0, sg['end_ms'] - sg['start_ms']) for sg in segs)
+    extra = []
+    for sg in segs:
+        span = sg['end_ms'] - sg['start_ms']
+        k = int(spare * max(1.0, span) / total)
+        for j in range(1, k + 1):
+            extra.append(round(sg['start_ms'] + span * j / (k + 1), 1))
+    return sorted(set(out + extra))[:n]
+
+
+# ------------------------------------------------------------------------------------------------------------------ take: jumps and assertions
+def position_jumps(mo, lid, min_pt=30.0, ratio=3.0):
+    """[(t_ms, points)] where an element's centre moved at least MIN_PT points in one frame while the frames either side of it barely moved or moved
+    RATIO times less: a snap, or a missed frame, not an animation (an ease's biggest step is not isolated like that)"""
+    rows = [r for r in timeline(mo, lid) if not r.get('gone')]
+    steps = [(rows[i]['t'], math.hypot(rows[i]['cx'] - rows[i - 1]['cx'], rows[i]['cy'] - rows[i - 1]['cy'])) for i in range(1, len(rows))]
+    out = []
+    for i, (t, d) in enumerate(steps):
+        if d < min_pt:
+            continue
+        near = max([steps[j][1] for j in (i - 1, i + 1) if 0 <= j < len(steps)] or [0.0])
+        if d >= ratio * near:
+            out.append((round(t * 1000.0, 1), round(d, 1)))
+    return out[:8]
+
+
+FLAG_KINDS = (('position jump', 'position-jump'), ('late change', 'late-change'), ('flicker', 'flicker'), ('gaps of', 'gap'), ('blank screen', 'blank'),
+              ('were not recorded', 'missed'), ('never still', 'never-still'), ('ended early', 'ended-early'), ('ended at --max-s', 'ended-at-max-s'))
+
+
+def flag_kind(text):
+    for needle, kind in FLAG_KINDS:
+        if needle in text:
+            return kind
+    return 'other'
+
+
+_ASSERT_NUM = r'(-?\d+(?:\.\d+)?)'
+
+
+def parse_assertions(specs):
+    """the --assert / assert lines of a take as checks: `still_at<=MS`, `still_at=LO..HI`, `changes=N` (also >= <=), `late_frames<=N`, `no:KIND` (flicker, gap,
+    late-change, blank, missed, position-jump, never-still), `moved:ELEMENT`, `duration:ELEMENT=LO..HI` (ms), `curve:ELEMENT=NAME`, `overshoot:ELEMENT<=PCT`.
+    A line that is none of these is refused up front, naming the forms: a check that cannot be read must not pass."""
+    import re
+    checks = []
+    for raw in specs or ():
+        text = str(raw).strip()
+        m = (re.fullmatch(r'(still_at|changes|late_frames|frames)\s*(<=|>=|=)\s*' + _ASSERT_NUM, text)
+             or re.fullmatch(r'(still_at)\s*(=)\s*' + _ASSERT_NUM + r'\.\.' + _ASSERT_NUM, text))
+        if m:
+            g = m.groups()
+            checks.append({'text': text, 'kind': 'number', 'what': g[0], 'op': '..' if len(g) == 4 else g[1],
+                           'lo': float(g[2 if len(g) == 4 else 2]), 'hi': float(g[3]) if len(g) == 4 else None})
+            continue
+        m = re.fullmatch(r'no:([a-z-]+)', text)
+        if m and m.group(1) in [k for _, k in FLAG_KINDS]:
+            checks.append({'text': text, 'kind': 'no', 'flag': m.group(1)})
+            continue
+        m = re.fullmatch(r'moved:(.+)', text)
+        if m:
+            checks.append({'text': text, 'kind': 'moved', 'element': m.group(1).strip()})
+            continue
+        m = re.fullmatch(r'duration:(.+?)\s*=\s*' + _ASSERT_NUM + r'\.\.' + _ASSERT_NUM, text)
+        if m:
+            checks.append({'text': text, 'kind': 'duration', 'element': m.group(1).strip(), 'lo': float(m.group(2)), 'hi': float(m.group(3))})
+            continue
+        m = re.fullmatch(r'curve:(.+?)\s*=\s*([a-z-]+)', text)
+        if m:
+            checks.append({'text': text, 'kind': 'curve', 'element': m.group(1).strip(), 'name': m.group(2)})
+            continue
+        m = re.fullmatch(r'overshoot:(.+?)\s*<=\s*' + _ASSERT_NUM, text)
+        if m:
+            checks.append({'text': text, 'kind': 'overshoot', 'element': m.group(1).strip(), 'max': float(m.group(2))})
+            continue
+        raise MotionError('cannot read the assertion %r. Forms: still_at<=MS, still_at=LO..HI, changes=N (or >=, <=), late_frames<=N, no:KIND (%s), moved:ELEMENT, '
+                          'duration:ELEMENT=LO..HI, curve:ELEMENT=NAME, overshoot:ELEMENT<=PCT' % (text, ', '.join(k for _, k in FLAG_KINDS)))
+    return checks
+
+
+def check_assertions(checks, result):
+    """[{assert, ok, got, why}] for each parsed check against a take's result dict; no picture is needed to read it"""
+    out = []
+    kinds = {flag_kind(f) for f in result.get('flags') or ()}
+    moves = {m.get('element'): m.get('moves') or [] for m in result.get('motion') or ()}
+    counts = {'still_at': result.get('still_at_ms'), 'changes': len(result.get('changes') or ()), 'late_frames': (result.get('late_frames') or {}).get('count'),
+              'frames': (result.get('frames') or {}).get('kept')}
+
+    def row(c, ok, got, why=None):
+        out.append({'assert': c['text'], 'ok': bool(ok), 'got': got, **({'why': why} if why and not ok else {})})
+
+    for c in checks:
+        k = c['kind']
+        if k == 'number':
+            got = counts.get(c['what'])
+            if got is None:
+                row(c, False, None, '%s is not known for this take (the screen never changed, or it was not measured)' % c['what'])
+            elif c['op'] == '..':
+                row(c, c['lo'] <= got <= c['hi'], got, '%s is %s, outside %g..%g' % (c['what'], got, c['lo'], c['hi']))
+            else:
+                ok = {'<=': got <= c['lo'], '>=': got >= c['lo'], '=': got == c['lo']}[c['op']]
+                row(c, ok, got, '%s is %s, not %s %g' % (c['what'], got, c['op'], c['lo']))
+        elif k == 'no':
+            row(c, c['flag'] not in kinds, c['flag'] in kinds and [f for f in result.get('flags') or () if flag_kind(f) == c['flag']][:1], 'the take flagged it')
+        elif k in ('moved', 'duration', 'curve', 'overshoot'):
+            ms = moves.get(c['element'])
+            if ms is None:
+                row(c, False, None, 'no motion was measured for %r (pass it to --motion / motion)' % c['element'])
+            elif not ms:
+                row(c, False, None, '%r did not move' % c['element'])
+            elif k == 'moved':
+                row(c, True, len(ms))
+            elif k == 'duration':
+                durs = [m.get('duration_ms') for m in ms if m.get('duration_ms') is not None]
+                row(c, durs and all(c['lo'] <= d <= c['hi'] for d in durs), durs, 'a duration is outside %g..%g ms' % (c['lo'], c['hi']))
+            elif k == 'curve':
+                curves = [m.get('curve') for m in ms]
+                row(c, all(x == c['name'] for x in curves), curves, 'the fitted curve is not %s' % c['name'])
+            else:
+                shoots = [m.get('overshoot_pct') or 0 for m in ms]
+                row(c, all(x <= c['max'] for x in shoots), shoots, 'overshoot is over %g %%' % c['max'])
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------------------ take: the change map
+def change_map(rec_dir, rows, out_png, cell_px=8, max_pairs=90, names=None, scale_w=402):
+    """One image the size of ONE frame: each cell's brightness is how often it changed over the take's changed frames, and every connected region of change is
+    boxed. Returns {path, width, height, regions: [{element, region [x, y, w, h] in points, first_change_ms, last_change_ms, changed_frames}]}, or None when
+    nothing changed. NAMES(x, y, w, h) -> the label of the smallest on-screen element the box overlaps (the ui-tree), or None."""
+    rec = Path(rec_dir)
+    idx = [k for k, r in enumerate(rows) if r.get('i') is not None and (r.get('content_new', True) and not r.get('before_start') and r.get('i') != 0)]
+    if not idx:
+        return None
+    seq = [idx[0] - 1] + idx if idx[0] > 0 else idx
+    if len(seq) > max_pairs + 1:
+        seq = [seq[round(k * (len(seq) - 1) / max_pairs)] for k in range(max_pairs + 1)]
+    frames = []
+    for k in seq:
+        try:
+            frames.append((rows[k], png_read(rec / 'frames' / ('%06d.png' % rows[k]['i']))))
+        except (OSError, ValueError, MotionError):
+            continue
+    if len(frames) < 2:
+        return None
+    W, H = frames[0][1][0], frames[0][1][1]
+    cols, bands = (W + cell_px - 1) // cell_px, (H + cell_px - 1) // cell_px
+    count = [0] * (cols * bands)
+    first, last = [None] * (cols * bands), [None] * (cols * bands)
+    for (_ra, (wa, ha, pa)), (rb, (wb, hb, pb)) in zip(frames, frames[1:]):
+        if (wa, ha) != (W, H) or (wb, hb) != (W, H):
+            continue
+        t = float(rb.get('t_ms') or 0.0)
+        for by in range(bands):
+            y0, y1 = by * cell_px, min(H, (by + 1) * cell_px)
+            if pa[y0 * W * 4:y1 * W * 4] == pb[y0 * W * 4:y1 * W * 4]:
+                continue   # the whole band is identical: no cell in it changed
+            for bx in range(cols):
+                x0, x1 = bx * cell_px, min(W, (bx + 1) * cell_px)
+                if any(pa[(y * W + x0) * 4:(y * W + x1) * 4] != pb[(y * W + x0) * 4:(y * W + x1) * 4] for y in range(y0, y1)):
+                    c = by * cols + bx
+                    count[c] += 1
+                    first[c] = t if first[c] is None else first[c]
+                    last[c] = t
+    top = max(count)
+    if not top:
+        return None
+    # regions: 8-connected components of changed cells (the cells of one moving thing touch)
+    seen, regions = set(), []
+    for c0 in range(len(count)):
+        if not count[c0] or c0 in seen:
+            continue
+        todo, comp = [c0], []
+        seen.add(c0)
+        while todo:
+            c = todo.pop()
+            comp.append(c)
+            cy, cx = divmod(c, cols)
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    ny, nx = cy + dy, cx + dx
+                    n = ny * cols + nx
+                    if 0 <= ny < bands and 0 <= nx < cols and count[n] and n not in seen:
+                        seen.add(n)
+                        todo.append(n)
+        regions.append(comp)
+    pt = float(scale_w) / W   # pixels -> points
+    out_regions, boxes = [], []
+    for comp in sorted(regions, key=len, reverse=True)[:12]:
+        xs = [c % cols for c in comp]
+        ys = [c // cols for c in comp]
+        x0, y0, x1, y1 = min(xs) * cell_px, min(ys) * cell_px, min(W, (max(xs) + 1) * cell_px), min(H, (max(ys) + 1) * cell_px)
+        boxes.append((x0, y0, x1, y1))
+        region = [round(x0 * pt), round(y0 * pt), round((x1 - x0) * pt), round((y1 - y0) * pt)]
+        name = names(*region) if names else None
+        out_regions.append({'element': name, 'region': region, 'first_change_ms': round(min(first[c] for c in comp), 1), 'last_change_ms': round(max(last[c] for c in comp), 1),
+                            'changed_frames': max(count[c] for c in comp)})
+    px = bytearray(b'\x18\x18\x1c\xff' * (W * H))
+    for c, n in enumerate(count):
+        if not n:
+            continue
+        v = 40 + int(215 * n / top)
+        cy, cx = divmod(c, cols)
+        row = bytes((v, v, v, 255)) * (min(W, (cx + 1) * cell_px) - cx * cell_px)
+        for y in range(cy * cell_px, min(H, (cy + 1) * cell_px)):
+            px[(y * W + cx * cell_px) * 4:(y * W + cx * cell_px) * 4 + len(row)] = row
+    red = bytes((255, 60, 60, 255))
+    for x0, y0, x1, y1 in boxes:
+        for x in range(x0, x1):
+            for y in (y0, y1 - 1):
+                px[(y * W + x) * 4:(y * W + x) * 4 + 4] = red
+        for y in range(y0, y1):
+            for x in (x0, x1 - 1):
+                px[(y * W + x) * 4:(y * W + x) * 4 + 4] = red
+    png_write(out_png, W, H, bytes(px))
+    return {'path': str(out_png), 'width': W, 'height': H, 'regions': out_regions, 'frames_compared': len(frames) - 1}

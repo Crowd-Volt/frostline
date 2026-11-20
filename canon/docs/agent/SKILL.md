@@ -15,26 +15,17 @@ Screen space is points, 402x874, origin top-left. Durations are app time (`frost
 Change code, get it on the device, reach the screen, act, check, repeat. Make each repeated part one call, not four model turns:
 
 ```sh
-frostline up MyApp --minutes 60                         # on the device (edit loop: up MyApp --dev, then relaunch --app ./MyApp.app)
-frostline flow .frostline/recipes/NAME.yaml             # reach the screen: a recipe; up and status say "recipes here: ..."
+frostline dev                                           # from a fresh session: app running, services up, on the screen you work on (`project status` says what exists)
+frostline recipe NAME                                   # reach a screen with a recipe kept in the repository (`recipe list`)
+frostline type "hello" --into "Message" --submit        # tap the field unless it has focus, type, press return; a password field is "<secure field>"
 frostline tap-label "Open" --expect-visible "Details"   # act and check in one call; exit 16 says what is on screen instead
-frostline look                                          # what changed since your last look: changed_vs_last, changed_share
-frostline ui-tree --diff                                # labels added, removed and moved since the last tree
+frostline look --diff                                    # what changed since your last look; --save-baseline NAME, then --diff baseline:NAME --mask status-bar
+frostline svc up backend --port auto --ready http://127.0.0.1:${PORT}/health -- ./run-backend.sh   # detached, as you; `job run NAME -- CMD` to its end; down stops them
 ```
 
-The three sequences agents wrote by hand most, in one call each (MCP: `do`, `tap_label` with `then: "look"`, `flow`):
-
-```sh
-frostline do - <<'EOF'                                    # say: tap the field, type, send, check it arrived
-{"steps":[{"tapOn":"Message"},{"inputText":"hello"},{"pressKey":"Enter"},{"assertVisible":"hello"}]}
-EOF
-frostline tap-label "Open" --expect-change && frostline look   # act, settle, look once (no wait-stable, no second look)
-frostline up MyApp && frostline flow .frostline/recipes/open-dev.yaml   # reach a screen after launch: dev launcher, sign-in
-```
-
-- A recipe is a Maestro flow in the app's repository, `.frostline/recipes/NAME.yaml`: first line `# what it does`, a condition
-  before each step, an assert of the screen it reaches as the last step, `${NAME}` for values (secrets: `--env-file`, mode 600).
-  Scratch recipes of your own: `~/.frostline/recipes/`. `help loop` (a topic of `frostline help`; over MCP the help tool with verb `loop`) prints this block and an example file.
+A recipe is a Maestro flow, `.frostline/recipes/NAME.yaml` in the app's repository: first line `# what it does`, an assert of the screen
+it reaches as the last step, `${NAME}` for values (secrets: `--env-file`, mode 600). `.frostline/project.yaml` names `app:` and
+`default_recipe:`. `help loop` (over MCP the help tool, verb `loop`) prints the rest, with an example file.
 
 ## 1. The first hour
 
@@ -150,7 +141,7 @@ frostline tap-label "Open" --no-settle                        # trigger the anim
 frostline record --stop /tmp/anim1                            # frames/, strip.png, motion/, summary_line
 ```
 
-- Drawing is on the CPU, so frames can drop at real speed; `--time-scale N` (2..1000, 3..8 typical) lets every frame render. **A take, start to finish (recipe).** 1. Decide what you need: for a check you almost never need video. `frostline record DIR --seconds 20 --background` (presented frames, 402x874, as small as 1 MB each; a 95 s take fits the default `--max-mb`) then the actions, then `frostline record --stop DIR`: the summary has frames, the change timeline, `pace_line` and the contact strip; `frostline motion analyze DIR` gives duration, curve, overshoot and stutter per element in a few hundred bytes. 2. Add `--video` only when a person will watch. 3. `--native` records at the app's own scale and is the expensive option: 3x frames are 12.6 MB each and cost 56 ms of render each, so a take stops by itself at `--max-mb` (default 4096, about 330 frames) with `ended_by: max_mb` and a playable `video.mkv`; `--native --scale 2` costs 16 to 27 ms and 5.6 MB a frame, so it holds about 730 frames: 28 s of constant motion, 45 s of a list scrolled by hand (measured). Raise `--max-mb` only after `record` has printed the arithmetic (frames x MB, host seconds). 4. Under `--time-scale N` a take of A app seconds costs A x N host seconds (the cap is 600), and `--minutes` stays host minutes: `up` and `status` show both clocks; a take that cannot fit is refused up front with what does fit. 5. A video is encoded while the take runs (`encode` in the result: frames encoded, frames the encoder could not keep up with, CPU per frame); a take that stops for any reason, including the session ending, keeps a finished file. 6. Pass `--fps 15` (or `--every N`) to cap the frame rate in app time. 7. Fetch with MCP `record` `fetch: true`, never by guessing a path on the box.
+- Drawing is on the CPU, so frames can drop at real speed; `--time-scale N` (2..1000, 3..8 typical) lets every frame render. `--minutes` is HOST minutes (`--minutes 240 --time-scale 6` = 40 app minutes); For A app minutes ask `--minutes` A x N. **A take, start to finish (recipe).** 1. Decide what you need: for a check you almost never need video. `frostline record DIR --seconds 20 --background` (presented frames, 402x874, as small as 1 MB each; a 95 s take fits the default `--max-mb`) then the actions, then `frostline record --stop DIR`: the summary has frames, the change timeline, `pace_line` and the contact strip; `frostline motion analyze DIR` gives duration, curve, overshoot and stutter per element in a few hundred bytes. 2. Add `--video` only when a person will watch. 3. `--native` records at the app's own scale and is the expensive option: 3x frames are 12.6 MB each and cost 56 ms of render each, so a take stops by itself at `--max-mb` (default 4096, about 330 frames) with `ended_by: max_mb` and a playable `video.mkv`; `--native --scale 2` costs 16 to 27 ms and 5.6 MB a frame, so it holds about 730 frames: 28 s of constant motion, 45 s of a list scrolled by hand (measured). Raise `--max-mb` only after `record` has printed the arithmetic (frames x MB, host seconds). 4. Under `--time-scale N` a take of A app seconds costs A x N host seconds (the cap is 600), and `--minutes` stays host minutes: `up` and `status` show both clocks; a take that cannot fit is refused up front with what does fit. 5. A video is encoded while the take runs (`encode` in the result: frames encoded, frames the encoder could not keep up with, CPU per frame); a take that stops for any reason, including the session ending, keeps a finished file. 6. Pass `--fps 15` (or `--every N`) to cap the frame rate in app time. 7. Fetch with MCP `record` `fetch: true`, never by guessing a path on the box.
 - `--slowmo N` captures strip + motion and requires matching `--time-scale N`. The installed CLI writes recordings where you have access. On a shared box, use MCP `record` with a short name or omit `dir` to use `/var/tmp/frostline-stage-UID/mcp/records`. Pass `fetch: true` when recording or stopping, or call `record` again with `action: fetch` and the returned directory to retrieve a clip up to 8 MiB and its contact sheet. `frostline record /tmp/take2 --seconds 5 --start-on-motion --background` starts the clock at the first new frame; `frostline record --status /tmp/take2` says state, frames written and last present age; a take in which the screen never changed is the error `still` (exit 17, the take is kept, `--min-frames 1` allows it); `record --stop DIR` on a take that has already ended prints its result again with `already_ended: true` (4.37.6). To share MP4, add `--video-format mp4`. Add `--trim-idle 1.5` to cap individual still holds in the encoded video at 1.5 app seconds. The take keeps its original frame timings. MCP takes `video_format` and `trim_idle`.
 - `frostline strip DIR --every 100 --from 0 --to 800 --element "Card"` recuts or crops a recording (element crops need motion). A `--native` take's summary has `pace` and `pace_line`: frames presented against a 60 fps motion, the longest hold, and the `--time-scale` to try. One command from a flow to a clip: `frostline capture /tmp/clip --app MyApp --flow pan.yaml --fps 60` (rehearses, picks the time scale, records, encodes; `--setup FLOW --check "visible:Search"` reaches a screen first), 4.37.6.
 - Audio: `frostline audio --window 1 --json` (stats); `audio --mux DIR --out take.mp4`. No sound = nothing captured.

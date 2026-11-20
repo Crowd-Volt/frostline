@@ -31,6 +31,80 @@ For the private alpha, release 4.37.8.3 (4.37.8.2 with newer tools and no runtim
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
 
+## New in 4.37.8.4
+
+Newer tools again on the 4.37.8 runtime: the core, the prebuilt files, the launcher and the installer are byte-identical to
+4.37.8.3, so an update keeps the shared cache and takes seconds. Most of it is the loop an agent repeats while it works on
+an app: start what the project needs, act, see what changed.
+
+- **Recipes.** `frostline recipe list` lists the flows a project keeps in `.frostline/recipes/` (found from any folder
+  inside the project) and `frostline recipe NAME` runs one. A recipe that no longer matches the app says which step
+  failed, what it expected and what is on screen instead. `.frostline/project.yaml` names the project's app and its default
+  recipe (`app: MyApp`, `default_recipe: NAME`); `frostline recipe` with no name runs that one. Over MCP, `flow` takes
+  `recipe`.
+- **Services and jobs of your own.** `frostline svc up NAME --ready port:8080 -- COMMAND` starts a background process as
+  you and returns when its readiness check holds; `frostline svc status`, `frostline svc logs NAME` and
+  `frostline svc down NAME` do what they say. `frostline job run NAME -- COMMAND` runs one command detached, and
+  `frostline wait --for job:NAME` returns when it ended, with its exit code and last lines. A service started with
+  `--session` is stopped by `frostline down`; `frostline svc down --all` stops the rest.
+  `frostline ps` lists them beside the devices. They listen on the box's loopback, which other accounts on a shared box
+  can reach: give a service that holds data its own token.
+- **`frostline look --diff`** says what changed since your last look, as text: the labels added, removed and moved, and
+  the regions of the screen that changed. `frostline look --save-baseline NAME` keeps a look in the project
+  (`.frostline/baselines/`), and `frostline look --diff baseline:NAME` compares with it. It reports and never fails a
+  run: a missing baseline is said in the answer.
+- **`frostline dev`** goes from a fresh session to the screen you work on: the project's services, its app, then its
+  default recipe, each through the commands above; a second `frostline dev` skips what is already up.
+  `frostline project status` shows what the project file names and what is running, and changes nothing.
+- **`frostline type "text" --into "Search" --submit`** taps the field, types and presses return in one call; `--replace`
+  replaces what the field held. A password field is the label `look` prints for it, `<secure field>`. Over MCP, `type`
+  takes `into`, `submit` and `replace`.
+- **`frostline take /tmp/take1 --step 'tap-label "General"'`** records while the steps run, stops when the screen is
+  still and returns numbers (frames, changes, when the screen was still), flags (a flicker, a gap between frames, a late
+  change) and one strip of pictures at the change points. `--assert` checks them without a picture
+  (`--assert 'no:flicker'`, `--assert 'still_at<=1500'`); a failed check ends the take with error `expectation`. `--map`
+  adds one picture of where the screen changed.
+- **Cheap reads do not wait behind a long call over MCP.** `status` and a plain `look` are answered while a `wait_for`
+  or an `add` runs (in our check `status` came back 0.4 s after it was sent behind a 12-second wait). A read sent
+  after a tap or a launch still waits for it, so it shows the screen after that action.
+- **`--minutes` is host minutes at every time scale, and both clocks are shown.** `frostline up MyApp --minutes 240 --time-scale 6`
+  lives 240 minutes on the host, which is 40 minutes on the app's clock; `up` says so, and `status` gives `remaining_s`
+  (host) and `remaining_app_s`.
+- **`status` carries `limits`**: how long a take may last, megabytes per frame at each recording scale, and the time the
+  session has left on both clocks.
+- **Every failure names its kind.** No result says only `error`: a failure carries a class from one list (`usage`,
+  `timeout`, `disk`, `not-found`, `internal` and the others) and a sentence. With `FROSTLINE_JOURNAL` set to an absolute
+  path, every MCP call appends one line to that file (the verb, when, how long, bytes returned, the error class), and
+  `frostline report --usage` sums it per verb.
+- **A killed recorder of a `--native` take no longer leaves the device writing.** The device stops when the recorder is
+  gone, `status` shows the raw frames it left (`orphaned_raw`), `frostline gc --yes` removes them, and `record --stop`
+  returns the video encoded until then.
+- **The up-front arithmetic of a `--native` take counts presented frames.** `--fps` thins the video, not the raw frames
+  that `--max-mb` counts, and the check before the take now says so.
+- **On a shared box, `frostline flow FILE --app NAME` works for a member.** It was refused with a permission error
+  whenever the name was an added app or `settings` (in every kit since 4.36); a recipe of a project that names its app
+  goes the same way, so recipes needed it.
+- **A full disk while a flow saves its evidence no longer hides the step's failure.** The result keeps the failure and
+  adds which file could not be written and how much room its file system has. `frostline doctor --last` shows the
+  free space of each file system the run wrote to.
+
+### Known in 4.37.8.4
+
+What "Known in 4.37.8.3" lists still holds, with three changes: the killed-recorder line and the `--fps` arithmetic line
+are fixed (above), and the line about swipes is corrected there (it was the picture that stopped, not the scrolling).
+
+- **`frostline take OUT` writes OUT as the Frostline service account.** Give it a folder under `/tmp` (a folder in your
+  home is refused with a permission error). You can read what it wrote; removing it needs an administrator.
+- **The journal is complete over MCP and not from the command line.** With `FROSTLINE_JOURNAL` set, every MCP call
+  leaves its line. From the command line only the verbs that run in your own account do (in our check `look`,
+  `screenshot`, `recipe`, `svc` and `project`); `status`, `tap-label`, `swipe`, `type` and the other verbs that are
+  handed to the Frostline service leave none.
+- **`frostline dev` refuses a project file that your group or others can write, when the file names services.** The
+  commands under `services:` run as you, so the file and its `.frostline` folder must be yours alone to change. Ubuntu
+  creates files group-writable for an account with a group of its own (umask 002), so on such a box the first
+  `frostline dev` of a project with services stops and prints the fix:
+  `chmod go-w .frostline .frostline/project.yaml`. A project without services is not affected.
+
 ## New in 4.37.8.3
 
 Newer tools again on the 4.37.8 runtime: the core, the prebuilt files, the launcher and the installer are byte-identical to
@@ -96,9 +170,15 @@ Newer tools again on the 4.37.8 runtime: the core, the prebuilt files, the launc
   (`/var/lib/frostline/tmp/native-rec-*`; 3.4 GB after 14 seconds in our check). `frostline gc` does not list it: after
   `frostline down`, an admin removes that folder by hand. `record --stop` on such a take now answers within seconds with
   what is left; before, it waited a minute and failed without a reason.
-- **Swipes can stop scrolling after many swipes in one session.** Seen on Settings: after about 20 `swipe --no-wait`
-  calls back to back, or about 40 swipes that wait, further swipes answer `ok` and the list no longer moves; taps and
-  `back` still work. The same on 4.37.8.2. A new session (`frostline down`, `frostline up`) scrolls again.
+- **The picture can stop updating for a while after many actions close together.** Every app has a budget of requests
+  to the system's scene host: 64 at once, refilled at one a second. A run of swipes or other fast actions can use it up
+  (after 20 to 40 swipes of a Settings list in our checks, after as few as 4 with short swipes). While it is empty the
+  app goes on working: taps and swipes arrive, the list scrolls and `ui-tree` is right, but screenshots, `look` pictures
+  and recordings show the last frame drawn before. It recovers by itself when the app has been quiet long enough for 16
+  requests to refill (within about 30 seconds in our checks); no new session is needed. Under `--time-scale N` the
+  budget refills on the app's clock, N times slower on the host, so a busy slowed take may not recover before it ends.
+  The fix is a runtime change, planned for the next full release. (An earlier text here said swipes stop scrolling: the
+  scrolling went on, the picture did not.)
 - **A native take without `--quality full` has no PNG frames**, so `frostline strip DIR` on it afterwards has nothing to
   cut. Record with `--strip`, or with `--quality full`, when you want a strip.
 

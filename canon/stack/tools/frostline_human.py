@@ -171,6 +171,13 @@ def resolve_app(cfg, name):
     p = Path(name).expanduser()
     if p.suffix == '.app' and p.is_dir():
         return str(p.resolve())
+    return resolve_registry_app(cfg, name)
+
+
+def resolve_registry_app(cfg, name):
+    """NAME among what the registry itself holds for this caller, never a path on disk: the runtime's Settings app, the caller's own apps,
+    the shared ones, an exact OWNER/NAME. A result of this function is the registry's answer for the caller; any other path resolve_app
+    returns came from the file system (flow_selection admits the first and checks the second)."""
     if norm(name) in ('settings', 'preferences', 'iossettings'):
         layer = runtime_layer(cfg)
         if layer and (layer / 'RuntimeRoot' / SETTINGS_APP / 'Info.plist').is_file():
@@ -636,6 +643,10 @@ def r_up(ui, o, cfg):
         lines.append('  Screenshot  %s' % o['screenshot'])
     if (o.get('metal') or {}).get('hint'):   # canon4.22: a Flutter app without the Metal layer (one line, never a failure)
         lines.append('  Metal       off: %s' % o['metal']['hint'])
+    life = o.get('lifetime') or {}
+    if life.get('time_scale', 1) > 1:   # a slowed clock: say both lengths (--minutes is host time)
+        lines.append('  Lives       %g host min = %g app min at --time-scale %d  (--minutes is host time)' % (
+            life['host_minutes'], life['app_minutes'], life['time_scale']))
     lines += ['  Drive it    frostline tap 200 400 · frostline tap-label "Settings" · frostline ui-tree',
               '  Agents      %s' % (o.get('mcp') or 'frostline mcp'),
               '  Stop        frostline down']

@@ -1,6 +1,9 @@
 """Temporary fixtures for tests that need a path beyond a single with block."""
 import atexit
+import os
 import tempfile
+
+os.environ.setdefault('FROSTLINE_STRICT_ERRORS', '1')   # every test that reaches an error path runs it through the strict gate (frostline_errors.check_result)
 
 
 def scratch_dir(cleanup=atexit.register, **kwargs):
