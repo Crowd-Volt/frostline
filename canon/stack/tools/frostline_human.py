@@ -529,7 +529,7 @@ def source_sig(src):
 def added_unchanged(cfg, name, sig):
     """lab 4 L4-0136: the info of the app added as NAME when it was added from a build with this SIG and its copy is untouched
     since (the tree recorded at the add); else None. `add` then keeps it: no copy, no new inodes, so the app's first-touch order
-    records stay current (readahead's identity is dev/inode/size/mtime). Before, every scoreboard run re-copied DemoApp."""
+    records stay current (readahead's identity is dev/inode/size/mtime). Before, every scoreboard run re-copied the app."""
     if not sig or not name:
         return None
     dest = apps_dir(cfg) / (name + '.app')

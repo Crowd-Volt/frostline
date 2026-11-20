@@ -1,0 +1,11 @@
+# canon/ci/export/FINDINGS-REVIEWED: secret-scan findings that were read and are not secrets. One per line:
+#   tool rule sha256-of-the-matched-text reason
+# A finding is accepted by the hash of its VALUE, never by its path: the same text anywhere is accepted, a changed text is refused
+# again, and a line that no current finding of a scanner that ran matches is itself a finding (remove it). The hash is in the
+# report's JSON (`sha256`); the value is never printed or stored. Read the value before you add a line.
+gitleaks generic-api-key cb490d339a985ed4bad0f79744df9123912a1f17e4490f60e55a3a19713d6ae4 the runtime image key `ios-26.5-23F77-arm64` (a version name, not a secret); the same text is in core.json, two tests and the setup default
+gitleaks generic-api-key 2b9be77178900ed654ad084db4313c2cddb3d4cd4b50b1550a2fd59de9e6a0d8 a sha256 of a fixture input in a hash table
+gitleaks generic-api-key b789a2698ce87c43118986e2bbead78bc34707d8cc142ddd8cc794d9a2bca5f5 a sha256 of a fixture input in a hash table
+gitleaks generic-api-key 0215aa5b61e237b80be055007b7e65ba3671f4f37624568c38c6d672be624531 a sha256 of a committed file in the recipe file table (it changes only when that file does)
+gitleaks generic-api-key 49f05889ceece19186eb1b4c3f184caff6882a9691c39791af852d0f144c37ea a sha256 of a committed file in the recipe file table (it changes only when that file does)
+gitleaks generic-api-key b198c38332cd05a622b5eb77180d2c3ce57a89cff4e0f75e03bef934e1097402 a sha256 of a committed file in the recipe file table (it changes only when that file does)

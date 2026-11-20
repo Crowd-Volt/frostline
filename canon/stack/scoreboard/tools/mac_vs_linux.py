@@ -294,7 +294,7 @@ def render_html(run, cards, a):
            '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap">',
            '<style>%s</style></head><body><div class="wrap">' % CSS,
            '<h1>Mac simulator vs Linux, %d apps</h1>' % len(cards),
-           '<div class="meta">Linux: scoreboard run %s on %s, %s devices, kit recipe %s. Mac: iOS 26.5 (23F77) simulator captures from waves 1 to 3 and DemoApp glass parity.%s</div>'
+           '<div class="meta">Linux: scoreboard run %s on %s, %s devices, kit recipe %s. Mac: iOS 26.5 (23F77) simulator captures from waves 1 to 3 and the React Native app glass parity.%s</div>'
            % (E(ts), E(str(run.get('host'))), run.get('devices'), E(str(run.get('recipe'))),
               (' Cards captioned "settled frame" show the same screen from run %s, which waits for the screen to stop moving before its screenshot.'
                % E(json.loads(Path(a.frames_run).read_text())['ts'])) if a.frames_run else ''),

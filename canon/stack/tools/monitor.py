@@ -45,8 +45,8 @@ BTIME = next(int(l.split()[1]) for l in open('/proc/stat') if l.startswith('btim
 # canon4.2 H04: copy of lab 2's waitfix3 monitor.py (shared, unchanged) for the canon4.2 screen:
 # FRAME_BYTES = 402 x 874 x 4 (frostline runtime/arm-display/screen_geometry.h); KNOWN gains the 402x874 splash frames.
 FRAME_BYTES = 402 * 874 * 4
-# canon4.11 H13: only the generic blank frame here; an app fixture (the lab DemoApp product: run.sh FROSTLINE_FIXTURE)
-# adds its launcher/splash frames (stack/harness/demoapp.py MONITOR_KNOWN).
+# canon4.11 H13: only the generic blank frame here; an app fixture (the lab's React Native product: run.sh FROSTLINE_FIXTURE)
+# adds its launcher/splash frames (its MONITOR_KNOWN).
 KNOWN = {'ff135e97aad8136253f1654eaded79f837404ac81719065c910e63faf8626c62': 'blank-402'}
 FIXTURE = None
 if os.environ.get('FROSTLINE_FIXTURE'):
@@ -333,7 +333,7 @@ while time.time() - T0 < BOUND:
     if stderr is None:
         # lab 4 L4-0101: this launch's own native run first: RUN/launch.stdout (launch.py's output, RUN = OUT) names the
         # controller, whose app.stdout names the run (the supervisor's own_app_run). With concurrent devices "the newest
-        # run since T0" is often another device's: a DemoApp device then never saw its evaluateJavaScript (no first UI
+        # run since T0" is often another device's: a device running a React Native app then never saw its evaluateJavaScript (no first UI
         # although home was drawn), and a generic app could open UI detection on another app's did-finish-launching.
         # A device (FROSTLINE_DEVICE) uses only its own run; solo falls back to the newest run as before.
         cand = own_stderr()

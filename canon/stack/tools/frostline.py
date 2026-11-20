@@ -816,7 +816,7 @@ _FIXTURES = {}
 
 
 def fixture(s=None):
-    """canon4.11 H13: the session's app fixture from the lab harness (stack/harness/demoapp.py for the lab's DemoApp
+    """canon4.11 H13: the session's app fixture from the lab harness (the lab harness's app fixture for the lab's React Native
     product session), or None for a generic app and in installed mode. App-specific logic lives only there."""
     s = s if s is not None else (read_session() or {})
     key = bool(s.get('app'))
@@ -876,7 +876,7 @@ def wait_home(s, timeout, poll=0.5, settle=3, tabbar_grace=120.0):
 
 
 def home_tree(s, timeout=3.0):
-    """home with data, from the observer tree: the app fixture's criterion (DemoApp: harness/demoapp.py home_ready)."""
+    """home with data, from the observer tree: the app fixture's criterion (the lab's React Native app: its harness's home_ready)."""
     f = fixture(s)
     if not f:
         return False
@@ -1719,7 +1719,7 @@ def unreadable_why(path):
 def stage_app(path):
     """lab 2 wave 1 (H11): stage a simulator .app as a generic app input for the runner (P75): APPS/<bundle id>-<digest>/
     receipt.json + expanded/<Name>.app (a copy; the source is only read). The receipt lists every entry (path, kind, mode,
-    bytes, sha256, symlink target) the way the DemoApp product receipt does; bundle id and executable come from
+    bytes, sha256, symlink target) the way the lab's React Native product receipt does; bundle id and executable come from
     Info.plist. An existing staging dir with the same inventory is reused."""
     import plistlib, shutil, stat as st_
     src = Path(path).resolve(strict=True)
@@ -4798,7 +4798,7 @@ def cmd_supervise(sid):
         if app.get('metro'):   # canon4.11 H13: the app's own packager (--metro-url), its digest only when given, no backend
             env.update(METRO_UPSTREAM=app.get('metro_url') or '127.0.0.1:8081', EXPECT_BUNDLE_SHA=app.get('metro_bundle_sha256') or '',
                        METRO_PRECHECK='none', BACKEND_PRECHECK_URL='')
-    else:   # canon4.11 H13: the lab DemoApp product: its fixture names the Metro route, bundle digest and backend precheck
+    else:   # canon4.11 H13: the lab's React Native product: its fixture names the Metro route, bundle digest and backend precheck
         f = fixture(s)
         if f:
             env.update(METRO_UPSTREAM=f.METRO['upstream'], EXPECT_BUNDLE_SHA=f.METRO['bundle_sha256'], METRO_PRECHECK=f.METRO['precheck'],
@@ -4914,7 +4914,7 @@ def cmd_supervise(sid):
         t_home, home_sha = rw.ready(), rw.sha
         update(ready_by=rw.by or 'timeout', ready_detail=rw.detail, ready_reason=rw.reason)
         ctx = None
-        for _ in range(40):   # lab 2 wave 1b (H13): as the DemoApp path, wait up to 10 s for the context id
+        for _ in range(40):   # lab 2 wave 1b (H13): as the React Native path, wait up to 10 s for the context id
             ctx = context_id(Path(s['frames']))
             if ctx:
                 break
@@ -4925,7 +4925,7 @@ def cmd_supervise(sid):
                bound_end=(phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds'])
         (run / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
         return supervise_tail(s, proc, stop_file, update, run, None)
-    watch = HomeWatch(s)   # the lab DemoApp product session (harness/demoapp.py criteria)
+    watch = HomeWatch(s)   # the lab's React Native product session (its harness's criteria)
     deadline = time.time() + 300
     while time.time() < deadline and proc.poll() is None and not stop_file.exists() and watch.ready() is None:
         watch.poll()
@@ -9756,7 +9756,7 @@ def read_log_tail(path, size, want, keep=None, block=1 << 20, cap=None):
 
 
 def name_tabs(nodes, s=None):
-    """canon4.11 H13: synthetic tab-slot labels come from the app fixture (harness/demoapp.py), none for generic apps."""
+    """canon4.11 H13: synthetic tab-slot labels come from the app fixture (the lab harness), none for generic apps."""
     f = fixture(s)
     return f.name_tabs(nodes) if f else nodes
 
@@ -10846,7 +10846,7 @@ def cmd_tap_label(a):
                 raise Fail('not-found', 'no visible node labelled %r after scrolling it out from under the keyboard' % a.label)
     node = pick(pool)
     # lab 2 C60: tap once what is on screen has stopped moving. The ui-tree frame is the model frame, final as soon as a sheet starts
-    # presenting, while the sheet is still sliding into place (MEASURED canon4.17 seal A and lab 2 t21cvn3/4: DemoApp's "Share via"
+    # presenting, while the sheet is still sliding into place (MEASURED canon4.17 seal A and lab 2 t21cvn3/4: a React Native app's "Share via"
     # tapped the moment it appeared, the system share sheet never came up: core step 7 "Copy not visible"). Give the target
     # area time to settle, re-read the node, and flag a target that was moving when the wait ran out.
     settle = {'waited_ms': 0, 'stable': None}
@@ -11015,7 +11015,7 @@ def cmd_back(a):
     (nav_changed: the back controls or the nav-bar title, or the labels with Jaccard < 0.6). lab 4 t95: pixels alone are no
     longer success: the founder's `back` reported ok after a pixel change with no navigation (a false pass). A screen whose
     pixels changed (>= BACK_CHANGE_SHARE) but whose tree did not is the distinct error not-navigated (exit 15). lab 4 L4-0108: the old fallback sent an edge swipe whenever the
-    labels still looked alike after 2.5 s, and when the tap had already popped (DemoApp: the event page and home share most
+    labels still looked alike after 2.5 s, and when the tap had already popped (a ticketing app: the event page and home share most
     labels) that swipe popped a second screen. A pop that starts on the tap and completes only on the next input
     (drive.py, lab 3 canon1/2) now gets a non-navigating input: a tap on the status bar (at most scroll-to-top)."""
     s = live_session()
@@ -12232,7 +12232,7 @@ def flow_point(spec, state=None):
 
 # An inline image inside text (RN <Text>…<Image/></Text>, any NSTextAttachment) is an
 # OBJECT REPLACEMENT CHARACTER in the attributed string, and our tree label keeps it:
-# DemoApp's "Connect your account" heading reads "Connect your account\u00a0\ufffc".
+# A React Native app's "Connect your account" heading reads "Connect your account\u00a0\ufffc".
 # Flows written on iOS match it as "Connect your account[\u00a0 ]?", so XCUITest's
 # label has no U+FFFC (INFERRED from the flows passing on the iOS simulator).  Names are
 # also tried with it removed; a pattern that names U+FFFC itself still sees it.
@@ -12290,7 +12290,7 @@ def flow_matches(nodes, sel):
             continue
         # lab 4 t85: `enabled: true` skips nodes the tree marks "disabled" (the AX walk's
         # UIAccessibilityTraitNotEnabled). View-walk nodes carry no state, so `enabled: false`
-        # cannot be proven and stays unchecked (DemoApp settings asserts a disabled Continue).
+        # cannot be proven and stays unchecked (an app's settings screen asserts a disabled Continue).
         if sel.get('enabled') is True and nd.get('disabled'):
             continue
         if any(not nd.get('f') or not any(a.get('f') and MAE.related(nd, a, rel) for a in candidates)
@@ -12312,7 +12312,7 @@ def _tree_signature(nodes):
                   for n in nodes if n.get('vis'))
 
 
-# lab 4 t87: taps the app received and ignored. DemoApp's Sell button was tapped 48 ms after it appeared, while the
+# lab 4 t87: taps the app received and ignored. A sell button was tapped 48 ms after it appeared, while the
 # order book below it was still loading (the app logged touch down/up and opened nothing); Pocket Casts' picker "Browse"
 # 0.17 s after its sheet appeared, mid-presentation. Maestro waits for the app to settle before a tap; a blanket wait
 # (#572) also delayed taps on the text edit menu and broke a long-press -> Select All -> type sequence. So: the display's
@@ -12502,7 +12502,7 @@ def _enabled_hits(s, hits, sel, nodes=()):
     """lab 4 t85: Maestro's `enabled: true` waits for an enabled match; drop hits known to be disabled.
     lab 4 t88: a label that is its own element inside a button (a React Native button's text, which iOS folds into the
     button) is as enabled as that button. Without this the wait passed on the label while the button was still disabled
-    (DemoApp "Continue to delivery": the tap went to the disabled button and was ignored; 4.37: 6 of 16 waits)."""
+    (a checkout screen's "Continue to delivery": the tap went to the disabled button and was ignored; 4.37: 6 of 16 waits)."""
     if sel.get('enabled') is not True:
         return hits
     out = []
@@ -12522,7 +12522,7 @@ FLOW_UNCOVER_S = 4.0    # a selector's element under the keyboard: wait this lon
 
 def flow_uncovered(s, sel, nd, nodes, state, cmd='tapOn'):
     """lab 5 r8: a flow never presses the keyboard in place of its element (tap-label's canon4.24 rule, which flows lacked).
-    MEASURED on DemoApp's map search, 3 of 9 runs: the result row "Fly to Factory Town" was in the tree at (201, 638) with
+    MEASURED on a map app's search, 3 of 9 runs: the result row "Fly to Factory Town" was in the tree at (201, 638) with
     the keyboard still up over it; tapOn pressed there, UIKit hit-tested UIKeyboardLayoutStar in UIRemoteKeyboardWindow, a
     letter was typed into the search field, the row went away and nothing flew. The step said passed.
     Waits FLOW_UNCOVER_S for the element to be clear of the keyboard, then fails with what to do. `allowOccluded: true`
@@ -12659,7 +12659,7 @@ def _flow_change(previous, raw):
 
 # A blinking text caret (iOS fades it on a ~1 s cycle, so it changes several
 # times per second) keeps a thin column of pixels changing forever, and an exact
-# "no pixel changed" wait never settles while a text field has focus (DemoApp
+# "no pixel changed" wait never settles while a text field has focus (a React Native app
 # quick-help 27.2: 32 changes in 5 s, every one inside [85,497,87,521]).  Changes
 # confined to one thin, fixed box (a caret or an underline cursor) do not reset the
 # quiet timer; any change outside the box still does.  FROSTLINE_PIXEL_QUIET_MASK=0
@@ -13155,7 +13155,7 @@ def _flow_step(s, st, out_dir, state):
         if uncovered_s is not None:
             out['waited_for_keyboard_s'] = uncovered_s
         # lab 4 t85: Maestro's tapOn defaults retryTapIfNoChange to true: when the hierarchy is the same after the
-        # tap settles, it taps once more. A button that becomes enabled a moment after its input is filled (DemoApp
+        # tap settles, it taps once more. A button that becomes enabled a moment after its input is filled (a React Native app
         # "Text me a code") ignores the first tap; Maestro's retry is what makes such flows pass on iOS. Our tree has
         # less state than XCUITest's (no checked/enabled on plain views), so the screen's pixels must be unchanged too:
         # a checkbox that only redraws is never tapped twice (a blinking caret does not count as a change).
@@ -14445,9 +14445,9 @@ def parser():
     rc.add_argument('--strip-count', type=int, default=12, help=argparse.SUPPRESS)
     rc.add_argument('--motion', action='store_true', help="also export every frame's layer values to DIR/motion (frostline motion)")
     cp = sub.add_parser('capture', help='one command: rehearse a flow, pick the time scale, record it at the native scale, encode at --fps',
-                        **ex('frostline capture /tmp/clip --app DemoApp --flow pan.yaml --scale 3 --fps 60',
-                             'frostline capture /tmp/clip --app DemoApp --setup open-map.yaml --check "visible:Search" --flow pan.yaml',
-                             'frostline capture /tmp/clip --app DemoApp --flow pan.yaml --time-scale 16 --no-rehearse'))
+                        **ex('frostline capture /tmp/clip --app SampleApp --flow pan.yaml --scale 3 --fps 60',
+                             'frostline capture /tmp/clip --app SampleApp --setup open-map.yaml --check "visible:Search" --flow pan.yaml',
+                             'frostline capture /tmp/clip --app SampleApp --flow pan.yaml --time-scale 16 --no-rehearse'))
     cp.add_argument('out', help='a new directory: capture.mp4, capture.json, take-tsN/ (frames + times), flow-tsN/ (the flow report)')
     cp.add_argument('--app', required=True, help='the added app name (frostline apps)')
     cp.add_argument('--flow', required=True, help='the flow to capture (.yaml Maestro subset, or .json run with --live)')

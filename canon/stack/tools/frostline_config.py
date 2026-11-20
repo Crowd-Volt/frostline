@@ -271,8 +271,8 @@ def protected_dir(cfg, name):
 
 def fixture(cfg, session):
     """The named test fixture for a session's app, from the lab harness (stack/harness/<name>.py), or None. Product code
-    never carries app-specific logic: a generic app (--app) has no fixture; the lab's DemoApp product session (no
-    --app, lab mode only) uses stack/harness/demoapp.py. Kits do not ship the harness."""
+    never carries app-specific logic: a generic app (--app) has no fixture; the lab's React Native product session (no
+    --app, lab mode only) uses the lab harness. Kits do not ship the harness."""
     if cfg.installed or (session or {}).get('app'):
         return None
     path = cfg.stack / 'harness' / 'demoapp.py'

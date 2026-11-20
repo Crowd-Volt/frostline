@@ -5,8 +5,8 @@
 # Manual only (2026-11-19): this repository uses no GitHub-hosted minutes. The account's hosted minutes were refused, so
 # this job failed in one second on every pull request and showed a red check that said nothing. The check of record is
 # the local run of canon/ci/pr_check.py (canon runs it on the composed tree and on every release head). No self-hosted
-# runner had room for it: lab-run and lab-run2 carry the build stream's gate queue, lab-run3 is started at night for the
-# kit-from-scratch run, the main lab is the measurement box and dev-box is where the lanes already run it. To run it
+# runner had room for it: two carry the build stream's gate queue, a third is started at night for the kit-from-scratch run,
+# the main lab is the measurement box, and the lanes already run the check on their own machine. To run it
 # on GitHub when hosted minutes are available: Actions, "PR check", Run workflow, pick the branch. When the repository
 # is public (hosted runners cost nothing there) put the pull_request trigger back.
 name: PR check

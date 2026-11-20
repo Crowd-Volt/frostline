@@ -105,7 +105,7 @@ def unpack(src, cache):
                         if not t.startswith(os.path.realpath(tmp) + os.sep):
                             raise ValueError('unsafe path in archive: %s' % n[:80])
                     z.extractall(tmp)   # I: zip drops symlinks and modes; the build stream ships .tar.gz
-            elif src.name.endswith(('.zst', '.tzst')):   # lab 4 L4-0142: the build stream ships DemoApp as .tar.zst
+            elif src.name.endswith(('.zst', '.tzst')):   # lab 4 L4-0142: the build stream ships that React Native app as .tar.zst
                 plain = tmp / '.archive.tar'
                 with open(plain, 'wb') as f:
                     subprocess.run(['zstd', '-dcq', str(src)], stdout=f, check=True, timeout=900)
@@ -143,11 +143,11 @@ def twins(registry, variants, linux_root, cache):
         meta['linux'][a['name']] = info
         t = {k: v for k, v in a.items() if k not in ('installed', 'app_missing', 'app_registry', 'linux_bundle', 'linux_variant')}
         t.update(name=a['name'] + SUFFIX, build='linux', twin_of=a['name'])
-        if a.get('linux_variant'):   # lab 4 L4-0142: a launch variant the Linux build needs (DemoApp's: indiummetal, BUILD.md)
+        if a.get('linux_variant'):   # lab 4 L4-0142: a launch variant the Linux build needs (that app's: indiummetal, BUILD.md)
             t['variant'] = '+'.join(x for x in (a.get('variant'), a['linux_variant']) if x)
         inst = a.get('installed') or {}
         if app and not a.get('app') and inst.get('args'):
-            # lab 4 L4-0142: an app launched through its installed block (DemoApp: Metro URL + bundle sha) keeps those
+            # lab 4 L4-0142: an app launched through its installed block (the lab's React Native app: Metro URL + bundle sha) keeps those
             # flags; only the bundle differs. Before, the twin dropped them and launched without its JavaScript
             t['installed'] = {'app': app, 'args': list(inst['args']), 'note': 'the Xcode entry\'s launch flags, the Linux bundle'}
             t['app'] = None

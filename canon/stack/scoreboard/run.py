@@ -7,7 +7,7 @@ apps.json, per-app checks and steps from flows/<name>.json, and every step is on
   run.py --cli /path/to/frostline [--variant V] ...   single-device mode (lab 4 turn 23, L4-0103): drive any frostline
          binary with no --device/--cpus/--slots (e.g. an installed canon kit side by side). The session and the app run
          are found through that binary's own state root (`status` -> config.state). An apps.json entry whose "app" is
-         null (the lab's DemoApp product) uses its "installed" block ({"app": PATH, "args": [...]}) on an installed kit,
+         null (the lab's React Native product) uses its "installed" block ({"app": PATH, "args": [...]}) on an installed kit,
          which has no lab product fixture. In installed mode the variant defaults to the kit's own default ('').
 
   run.py [--cli frostline] --flow flows/<name>.json [--app NAME|PATH.app | --live] [--secrets FILE|-] [--no-fixtures]
@@ -15,7 +15,7 @@ apps.json, per-app checks and steps from flows/<name>.json, and every step is on
          fixtures up, the app up (or the live session), usable checks, core steps, down, fixtures down (always), scrub,
          OUT/<ts>-flow-<name>/report.json. Exit 0 pass, 11 not passed, 2 usage, 12 not a runnable flow.
 
-apps.json: {"variant": "...", "apps": [{"name", "app" (path or null = the DemoApp product), "bundle_id", "category"
+apps.json: {"variant": "...", "apps": [{"name", "app" (path or null = the lab's React Native product), "bundle_id", "category"
   ("app" counts toward the alpha bar, "probe" is reported only), "framework", "needs", "source": {...}}]}
 
 flows/<name>.json:
@@ -143,7 +143,7 @@ ADDED = {}   # canon4.16: installed-block apps added this run (name -> add resul
 def add_all(registry, how):
     """lab 4 L4-0136: `frostline add PATH --name NAME --no-warm` for every app with a build, one at a time before any launch, so
     each attempt launches the added copy by name (`up NAME`) and replays its first-touch order record. Before, the scoreboard
-    launched every app but DemoApp by its source path (`up --app PATH`), whose order key never has a record (MEASURED lab 4
+    launched every app but the lab's React Native app by its source path (`up --app PATH`), whose order key never has a record (MEASURED lab 4
     turn 36). `add` keeps a build that is already added unchanged (no copy: the record's file identities stay), so this costs a
     stat walk per app after the first run. A missing record is queued by the launch and recorded by the background pass after
     the run (L4-0133/L4-0136). An app whose add fails launches by path, flagged."""
@@ -1390,7 +1390,7 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
         return row
     if app.get('twin_of'):   # L4-0139: a Linux-built twin; never launched without its own bundle
         row.update(build='linux', twin_of=app['twin_of'])
-        if not app.get('app') and not (app.get('installed') or {}).get('app'):   # L4-0142: or the installed block's (DemoApp)
+        if not app.get('app') and not (app.get('installed') or {}).get('app'):   # L4-0142: or the installed block's (the lab's React Native app)
             row.update(launch='launch-failed', launch_error='linux bundle: %s' % app.get('app_missing'), usable=False, core='not-run',
                        usable_detail={'why': 'linux bundle: %s' % app.get('app_missing')})
             return row

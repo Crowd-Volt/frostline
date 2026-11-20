@@ -9,7 +9,7 @@ beyond the newest --keep (age = the last change of the record or of a file direc
 What it never removes:
   - anything of a live session, and the last session of every device (its record is what `run show last` and doctor read)
   - a pinned run: a file named PINNED, KEEP or .pin inside it; a name in STATE/gc-pins.json or FROSTLINE_GC_PIN (comma
-    separated); and the names in ALWAYS_PINNED (the lab's DemoApp baseline run, by rule in every lab brief)
+    separated); and the names in ALWAYS_PINNED (the lab's baseline run, by rule in every lab brief)
   - anything that is not a direct child of RUNS or LAUNCH/r, a symlink, or a path that resolves elsewhere
 Callers' stages (/var/tmp/frostline-stage-UID/out-*) belong to the callers: they are listed with their size, never removed."""
 import json

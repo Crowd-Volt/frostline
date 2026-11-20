@@ -121,7 +121,7 @@ Setup's own verify also matched all 524,052 files against the pinned manifest.
 `stack/runtime-base.json` names the layer (`{"path": …/runtimes/ios-26.5-23F77-arm64, "setup": ….setup.json}`).
 `seal.py seal` records it as `runtime_base` in the recipe: receipt pin, build, counts, inventory sha256, stat digest
 and the setup provenance sha256. `launch.py` passes `--runtime-base-layer` by default for `frostline up --app`
-launches and for DemoApp only with `--variant rtbase`. DemoApp needs nothing from the layer and its frames are the same with
+launches and for the lab's React Native app only with `--variant rtbase`. That app needs nothing from the layer and its frames are the same with
 it (MEASURED), so it skips the layer's ~20 s launch cost by default. `nortbase` turns the layer off.
 
 The resource view (P76, lab 2) never serves the layer's `private/var` (P79): that is the simulator's per-device data
