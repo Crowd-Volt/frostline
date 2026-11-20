@@ -70,6 +70,7 @@ canon/docs/agent/SKILL.md
 canon/stack/core.json
 canon/stack/launch.sh
 canon/stack/runtime-base.json
+canon/stack/runner-names.json
 canon/stack/seal.py
 canon/stack/variants.json
 canon/stack/kit/

@@ -28,6 +28,7 @@ import frostline_errors as ERR   # noqa: E402
 import frostline_gc as GC   # noqa: E402
 import frostline_human as H   # noqa: E402
 import frostline_mcp as M   # noqa: E402
+from _names import STATE_RUN_DIR
 
 BITWARDEN = (
     "objc[77]: Class X is implemented in both a and b\n"
@@ -197,7 +198,7 @@ class GcBox(unittest.TestCase):
             os.utime(x, (t, t))
 
     def test_both_spellings_are_scanned_and_a_link_only_once(self):
-        a, b = self.root / 'demoapp-launch' / 'r', self.root / 'launch' / 'r'
+        a, b = self.root / STATE_RUN_DIR / 'r', self.root / 'launch' / 'r'
         self.mk(a / '20261101T000000Z-aaaa', 300)
         self.assertEqual(GC.launch_roots(self.root), [a])
         self.mk(b / '20261102T000000Z-bbbb', 290)
@@ -206,18 +207,18 @@ class GcBox(unittest.TestCase):
         self.assertEqual(sorted(x['name'] for x in pl['remove']), ['20261101T000000Z-aaaa', '20261102T000000Z-bbbb'])
         done, refused = GC.remove(pl['remove'], self.runs, GC.launch_roots(self.root), GC.pins(self.root, {}), [])
         self.assertEqual((len(done), refused), (2, []))
-        with tempfile.TemporaryDirectory() as d2:   # the usual layout: STATE/launch is a link to STATE/demoapp-launch
+        with tempfile.TemporaryDirectory() as d2:   # the usual layout: STATE/launch is a link to the run-record directory
             r2 = Path(d2)
-            self.mk(r2 / 'demoapp-launch' / 'r' / 'x', 300)
-            os.symlink('demoapp-launch', r2 / 'launch')
-            self.assertEqual(GC.launch_roots(r2), [r2 / 'demoapp-launch' / 'r'])
+            self.mk(r2 / STATE_RUN_DIR / 'r' / 'x', 300)
+            os.symlink(STATE_RUN_DIR, r2 / 'launch')
+            self.assertEqual(GC.launch_roots(r2), [r2 / STATE_RUN_DIR / 'r'])
         with tempfile.TemporaryDirectory() as d3:   # only the short spelling
             r3 = Path(d3)
             self.mk(r3 / 'launch' / 'r' / 'x', 300)
             self.assertEqual(GC.launch_roots(r3), [r3 / 'launch' / 'r'])
 
     def test_records_says_what_each_folder_holds_even_when_nothing_is_old_enough(self):
-        lr = self.root / 'demoapp-launch' / 'r'
+        lr = self.root / STATE_RUN_DIR / 'r'
         for i in range(6):
             self.mk(lr / ('2026111%dT000000Z-aaaa' % i), 10 + i, size=1 << 20)
         self.mk(self.runs / 'agent-a', 5)
@@ -232,7 +233,7 @@ class GcBox(unittest.TestCase):
         self.assertFalse({r['kind']: r for r in pl['roots']}['launch']['bytes_complete'])
 
     def test_free_to_takes_the_oldest_first_and_never_what_the_rules_protect(self):
-        lr = self.root / 'demoapp-launch' / 'r'
+        lr = self.root / STATE_RUN_DIR / 'r'
         mb = 1 << 20
         self.mk(lr / 'old-48h', 48, mb)
         self.mk(lr / 'old-30h', 30, mb)
@@ -255,7 +256,7 @@ class GcBox(unittest.TestCase):
         self.assertGreater(pl['short_bytes'], 90 * mb)
 
     def test_cmd_gc_points_at_free_to_and_mcp_passes_it(self):
-        lr = self.root / 'demoapp-launch' / 'r'
+        lr = self.root / STATE_RUN_DIR / 'r'
         for i in range(4):
             self.mk(lr / ('r%d' % i), 10 + i, size=1 << 20)
         p = F.parser()

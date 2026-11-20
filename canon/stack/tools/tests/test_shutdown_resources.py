@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import frostline_shutdown as S
+from _names import STATE_RUN_DIR
 
 
 class Resources(unittest.TestCase):
@@ -15,7 +16,7 @@ class Resources(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.state = Path(self.tmp.name)
-        self.run = self.state / 'demoapp-launch/r/20261114T211829Z-aaaa'
+        self.run = self.state / STATE_RUN_DIR / 'r/20261114T211829Z-aaaa'
         self.run.mkdir(parents=True)
         self.session = dict(prefix=str(self.state / 'dn-12345678/p'), app_run=str(self.run))
         self.generation = 'a' * 64

@@ -5,18 +5,19 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from _names import RUNNER_PY
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('launch_under_test', HERE.parent / 'launch.py')
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
-RUNNER = HERE.parents[3] / 'runtime/demoapp-launch/run.py'   # the kit's stack/runner/run.py is a copy of it
+RUNNER = HERE.parents[3] / RUNNER_PY   # the kit's stack/runner/run.py is a copy of it
 
 
 class RunnerSwitches(unittest.TestCase):
     def test_glass_switches_are_forwarded(self):
         if not RUNNER.is_file():
-            self.skipTest('runtime/demoapp-launch/run.py is outside this buildkit-only copy')
+            self.skipTest(RUNNER_PY + ' is outside this buildkit-only copy')
         names = launch.runner_switches(RUNNER)
         for k in ('FROSTLINE_GLASS_NATIVE', 'FROSTLINE_GLASS_DIAG_DIR', 'FROSTLINE_GLASS_LENS', 'FROSTLINE_GLASS_DIAG',
                   'FROSTLINE_HOST_HOME', 'FROSTLINE_UITEST_TARGET_JOB', 'DARLINGSERVER_NOFILE', 'FROSTLINE_PACING_GRID'):
@@ -24,7 +25,7 @@ class RunnerSwitches(unittest.TestCase):
 
     def test_every_fl_switch_name_is_visible(self):
         if not RUNNER.is_file():
-            self.skipTest('runtime/demoapp-launch/run.py is outside this buildkit-only copy')
+            self.skipTest(RUNNER_PY + ' is outside this buildkit-only copy')
         # a switch read through a name launch.py cannot see would be dropped on the installed route (the t139 glass case)
         unresolved = []
         names = launch.runner_switches(RUNNER, unresolved)

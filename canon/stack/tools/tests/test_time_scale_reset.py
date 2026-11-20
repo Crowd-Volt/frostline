@@ -3,8 +3,9 @@ import os
 from pathlib import Path
 import unittest
 from unittest.mock import patch
+from _names import RUNNER_PY
 
-SOURCE = Path(__file__).resolve().parents[4] / 'runtime/demoapp-launch/run.py'
+SOURCE = Path(__file__).resolve().parents[4] / RUNNER_PY
 
 
 class TimeScaleReset(unittest.TestCase):

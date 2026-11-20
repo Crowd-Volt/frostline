@@ -14,11 +14,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import appdata  # noqa: E402
+from _names import RUNNER_PY
 
 
 def _runner_restore():
-    cands = [HERE.parents[1] / 'runner/run.py', HERE.parents[3] / 'runtime/demoapp-launch/run.py',
-             HERE.parents[2] / 'frostline/runtime/demoapp-launch/run.py']
+    cands = [HERE.parents[1] / 'runner/run.py', HERE.parents[3] / RUNNER_PY,
+             HERE.parents[2] / 'frostline' / RUNNER_PY]
     src = next(p for p in cands if p.is_file() and 'def app_data_restore' in p.read_text())
     tree = ast.parse(src.read_text())
     fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'app_data_restore')
@@ -29,8 +30,8 @@ def _runner_restore():
 
 def _runner_geo_cache():
     """lab 2 t147: the runner's geo_device_cache (and its GEO_CACHE_REL), from the same run.py source."""
-    cands = [HERE.parents[1] / 'runner/run.py', HERE.parents[3] / 'runtime/demoapp-launch/run.py',
-             HERE.parents[2] / 'frostline/runtime/demoapp-launch/run.py']
+    cands = [HERE.parents[1] / 'runner/run.py', HERE.parents[3] / RUNNER_PY,
+             HERE.parents[2] / 'frostline' / RUNNER_PY]
     src = next((p for p in cands if p.is_file() and 'def geo_device_cache' in p.read_text()), None)
     if src is None:
         return None

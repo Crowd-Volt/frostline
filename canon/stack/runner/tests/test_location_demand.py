@@ -4,12 +4,13 @@ import importlib.util
 import re
 import unittest
 from pathlib import Path
+from _names import RUNNER_PY
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('launch_under_test', HERE.parent / 'launch.py')
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
-RUN = HERE.parents[3] / 'runtime/demoapp-launch/run.py'
+RUN = HERE.parents[3] / RUNNER_PY
 
 
 class LocationOnDemand(unittest.TestCase):

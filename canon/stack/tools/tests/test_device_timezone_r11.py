@@ -21,9 +21,10 @@ sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402
 import frostline_mcp as M   # noqa: E402
+from _names import RUNNER_PY
 
 LAUNCH = HERE.parent / 'runner/launch.py'
-RUNPY = HERE.parent.parent.parent / 'runtime/demoapp-launch/run.py'
+RUNPY = HERE.parent.parent.parent / RUNNER_PY
 HAVE_DB = (Path('/usr/share/zoneinfo') / 'America/New_York').is_file()
 
 

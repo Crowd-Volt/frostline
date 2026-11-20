@@ -1,5 +1,5 @@
 """lab 4 L4-0189 (dogfood 4.34 #10/#5): users see STATE/launch/r/... (a relative symlink to the runner's internal
-STATE/demoapp-launch, which stays where it is: lab records live there), every printed path is rewritten to it, and both
+STATE/<the run-record directory>, which stays where it is: lab records live there), every printed path is rewritten to it, and both
 spellings resolve to the same files. Also: `record --video` without ffmpeg says so and names the install command.
 Run: python3 -m unittest canon/stack/tools/tests/test_launch_alias.py"""
 from _scratch import scratch_dir
@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from _names import STATE_RUN_DIR
 
 _kit = tempfile.TemporaryDirectory()
 os.environ.setdefault('FROSTLINE_HOME', _kit.name)
@@ -23,14 +24,14 @@ spec.loader.exec_module(fl)
 class LaunchAlias(unittest.TestCase):
     def setUp(self):
         self.r = Path(scratch_dir(self.addCleanup))
-        self.run = self.r / 'demoapp-launch/r/20261031T113315Z-9c74'
+        self.run = self.r / STATE_RUN_DIR / 'r/20261031T113315Z-9c74'
         self.run.mkdir(parents=True)
         (self.run / 'stderr.log').write_text('x')
 
     def test_alias_is_made_once_and_resolves_to_the_same_files(self):
         a = fl.launch_alias(self.r)
-        self.assertEqual(a, (str(self.r / 'demoapp-launch'), str(self.r / 'launch')))
-        self.assertEqual(os.readlink(self.r / 'launch'), 'demoapp-launch')   # relative: survives a moved state dir
+        self.assertEqual(a, (str(self.r / STATE_RUN_DIR), str(self.r / 'launch')))
+        self.assertEqual(os.readlink(self.r / 'launch'), STATE_RUN_DIR)   # relative: survives a moved state dir
         self.assertEqual((self.r / 'launch/r/20261031T113315Z-9c74/stderr.log').read_text(), 'x')
         self.assertTrue(self.run.is_dir())   # the internal directory and its records are untouched
         self.assertEqual(fl.launch_alias(self.r), a)
@@ -38,14 +39,14 @@ class LaunchAlias(unittest.TestCase):
     def test_paths_are_rewritten_everywhere_in_the_object(self):
         a = fl.launch_alias(self.r)
         src = str(self.run / 'stderr.log')
-        o = fl.public_paths({'log': src, 'runs': [src, 7], 'nested': {'d': str(self.r / 'demoapp-launch')},
-                             'message': 'see %s' % src, 'other': 'demoapp-launcher'}, a)
+        o = fl.public_paths({'log': src, 'runs': [src, 7], 'nested': {'d': str(self.r / STATE_RUN_DIR)},
+                             'message': 'see %s' % src, 'other': STATE_RUN_DIR + 'er'}, a)
         want = str(self.r / 'launch/r/20261031T113315Z-9c74/stderr.log')
         self.assertEqual(o['log'], want)
         self.assertEqual(o['runs'], [want, 7])
         self.assertEqual(o['nested']['d'], str(self.r / 'launch'))
         self.assertEqual(o['message'], 'see ' + want)
-        self.assertEqual(o['other'], 'demoapp-launcher')
+        self.assertEqual(o['other'], STATE_RUN_DIR + 'er')
 
     def test_off_switch_and_a_foreign_launch_entry(self):
         with mock.patch.dict(os.environ, {'FROSTLINE_NEUTRAL_PATHS': '0'}):

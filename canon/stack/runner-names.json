@@ -1,0 +1,6 @@
+{
+ "_doc": "The only place the tests spell the runner's directory names (canon/stack/tools/tests/_names.py and canon/stack/runner/tests/_names.py read it). runner_source_dir: runtime/<this>/run.py is the runner's source in the tree. state_run_dir: the run-record directory of an installed box's state (STATE/<this>/r/RUN). legacy_state_dir: the name an installed box from before the rename keeps, which readers must still accept and reports must still scrub. Today the three are one name; the scripted rename changes the first, and the hand-written state-path commit changes the second.",
+ "runner_source_dir": "demoapp-launch",
+ "state_run_dir": "demoapp-launch",
+ "legacy_state_dir": "demoapp-launch"
+}

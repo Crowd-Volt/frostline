@@ -5,9 +5,10 @@ Run: python3 -m unittest canon/stack/runner/tests/test_run_bounds.py"""
 import re
 import unittest
 from pathlib import Path
+from _names import RUNNER_PY
 
 REPO = Path(__file__).resolve().parents[4]
-RUN = (REPO / 'runtime/demoapp-launch/run.py').read_text()
+RUN = (REPO / RUNNER_PY).read_text()
 LAUNCH = (REPO / 'canon/stack/runner/launch.py').read_text()
 
 

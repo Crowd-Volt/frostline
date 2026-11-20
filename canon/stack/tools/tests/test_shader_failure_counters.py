@@ -6,8 +6,9 @@ import re
 import tempfile
 import textwrap
 import unittest
+from _names import RUNNER_PY
 
-SOURCE = Path(__file__).resolve().parents[4] / 'runtime/demoapp-launch/run.py'
+SOURCE = Path(__file__).resolve().parents[4] / RUNNER_PY
 
 
 class ShaderCounters(unittest.TestCase):

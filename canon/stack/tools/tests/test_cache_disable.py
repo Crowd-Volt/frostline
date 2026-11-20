@@ -12,10 +12,11 @@ import tempfile
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
+from _names import RUNNER_PY
 
 ROOT = Path(__file__).resolve().parents[4]
 LAUNCH = ROOT / 'canon/stack/runner/launch.py'
-RUNNER = ROOT / 'runtime/demoapp-launch/run.py'
+RUNNER = ROOT / RUNNER_PY
 
 
 def block(path, predicate):

@@ -20,6 +20,7 @@ sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402
 import frostline_gc as GC   # noqa: E402
 import frostline_mcp as M   # noqa: E402
+from _names import STATE_RUN_DIR
 
 BASELINE = '20261031T113315Z-9c74'
 
@@ -28,7 +29,7 @@ class Box(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        self.runs, self.lr = self.root / 'runs', self.root / 'demoapp-launch' / 'r'
+        self.runs, self.lr = self.root / 'runs', self.root / STATE_RUN_DIR / 'r'
         self.now = time.time()
         self.mk(self.runs / 'agent-old1', 200)
         self.mk(self.runs / 'agent-old2', 190)
@@ -79,8 +80,8 @@ class Plan(Box):
 
 
     def test_a_live_run_named_through_the_folder_alias_is_protected(self):
-        # the installed state spells launch records STATE/launch/r/NAME; launch is a link to demoapp-launch
-        (self.root / 'launch').symlink_to(self.root / 'demoapp-launch')
+        # the installed state spells launch records STATE/launch/r/NAME; launch is a link to the run-record directory
+        (self.root / 'launch').symlink_to(self.root / STATE_RUN_DIR)
         live = str(self.root / 'launch' / 'r' / '20261110T000000Z-aaaa')
         names = GC.pins(self.root, {})
         pl = GC.plan(self.runs, self.lr, [live], names, 72, 0, self.now)
@@ -107,11 +108,11 @@ class Remove(Box):
         (self.runs / 'link').symlink_to(outside)
         items = pl['remove'] + [{'kind': 'run', 'path': str(self.runs / 'link')}, {'kind': 'run', 'path': str(outside)},
                                 {'kind': 'launch', 'path': str(self.lr / BASELINE)}, {'kind': 'run', 'path': str(self.runs / 'agent-live')},
-                                {'kind': 'run', 'path': str(self.runs / '..' / 'demoapp-launch')}]
+                                {'kind': 'run', 'path': str(self.runs / '..' / STATE_RUN_DIR)}]
         done, refused = GC.remove(items, self.runs, self.lr, names, [str(self.runs / 'agent-live')])
         self.assertEqual(sorted(x['name'] for x in done), ['20261110T000000Z-aaaa', 'agent-old1'])
         self.assertEqual(len(refused), 6)
-        for keep in (self.runs / 'agent-old2', self.runs / 'agent-live', self.lr / BASELINE, outside, self.root / 'demoapp-launch', self.runs / 'agent-recent'):
+        for keep in (self.runs / 'agent-old2', self.runs / 'agent-live', self.lr / BASELINE, outside, self.root / STATE_RUN_DIR, self.runs / 'agent-recent'):
             self.assertTrue(keep.is_dir(), keep)
         self.assertFalse((self.runs / 'agent-old1').exists())
 
