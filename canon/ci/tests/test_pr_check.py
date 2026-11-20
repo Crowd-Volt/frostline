@@ -1,4 +1,4 @@
-"""canon/ci/pr_check.py: the two slots, the private temporary folder and its report, and the rerun names.
+"""canon/ci/pr_check.py: the three slots, the private temporary folder and its report, and the rerun names.
 
 Every test runs a COPY of pr_check.py inside a small made-up repository in a temporary folder, with its own slot folder
 (FROSTLINE_PR_CHECK_SLOT_DIR), so nothing here waits for the box's real slots or touches the real suites."""
@@ -115,7 +115,7 @@ class PrCheck(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn('PR-CHECK temp PASS: 0 leftover entries', out)
         self.assertRegex(out, r'PR-CHECK tests PASS suite=s unittest=1 scripts=0 \d+s')
-        self.assertIn('PR-CHECK slot 1 of 2 taken', out)
+        self.assertIn('PR-CHECK slot 1 of 3 taken', out)
         self.assertEqual(os.listdir(self.tmp), [])
 
     def test_a_leftover_fails_the_run_names_its_test_and_is_removed(self):
@@ -196,30 +196,32 @@ class PrCheck(unittest.TestCase):
 
     # ---- the slots
 
-    def test_a_third_run_waits_for_a_slot_and_starts_when_one_is_free(self):
+    def test_a_fourth_run_waits_for_a_slot_and_starts_when_one_is_free(self):
         self.suite('slow', test_slow=SLOW)
         self.suite('quick', test_ok=OK)
-        a, b = self.start('--suite', 'slow'), self.start('--suite', 'slow')
+        a, b, b2 = self.start('--suite', 'slow'), self.start('--suite', 'slow'), self.start('--suite', 'slow')
         slots = self.root / 'slots'
-        self.wait_for(lambda: all((slots / n).exists() and (slots / n).read_text().strip() for n in ('slot-0', 'slot-1')), 'both slots taken')
+        self.wait_for(lambda: all((slots / n).exists() and (slots / n).read_text().strip() for n in ('slot-0', 'slot-1', 'slot-2')), 'all three slots taken')
         c = self.start('--suite', 'quick')
         first = c.stdout.readline()
-        self.assertRegex(first, r'PR-CHECK slot WAIT: place 1 of 1 in the queue; both slots are taken \(pids \d+, \d+\)')
+        self.assertRegex(first, r'PR-CHECK slot WAIT: place 1 of 1 in the queue; all 3 slots are taken \(pids \d+, \d+, \d+\)')
         self.assertIsNone(c.poll())
         a.send_signal(signal.SIGKILL)          # however a holder dies, the kernel frees its slot
         a.wait()
         rest = c.communicate(timeout=60)[0]
         self.assertEqual(c.returncode, 0, rest)
-        self.assertRegex(rest, r'PR-CHECK slot [12] of 2 taken after \d+s in the queue')
-        b.send_signal(signal.SIGTERM)
-        b.wait(timeout=30)
+        self.assertRegex(rest, r'PR-CHECK slot [123] of 3 taken after \d+s in the queue')
+        for x in (b, b2):
+            x.send_signal(signal.SIGTERM)
+        for x in (b, b2):
+            x.wait(timeout=30)
 
     def test_no_slot_in_time_is_cannot_run(self):
         self.suite('slow', test_slow=SLOW)
         self.suite('quick', test_ok=OK)
-        self.start('--suite', 'slow'), self.start('--suite', 'slow')
+        self.start('--suite', 'slow'), self.start('--suite', 'slow'), self.start('--suite', 'slow')
         slots = self.root / 'slots'
-        self.wait_for(lambda: all((slots / n).exists() and (slots / n).read_text().strip() for n in ('slot-0', 'slot-1')), 'both slots taken')
+        self.wait_for(lambda: all((slots / n).exists() and (slots / n).read_text().strip() for n in ('slot-0', 'slot-1', 'slot-2')), 'all three slots taken')
         rc, out = self.run_check('--suite', 'quick', '--lock-wait', '3')
         self.assertEqual(rc, 2, out)
         self.assertIn('no slot came free in 3 s', out)

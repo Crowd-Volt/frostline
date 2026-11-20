@@ -13,7 +13,7 @@ since 2026-11-19; this local run is the check of record). Exit 0 = pass, 1 = a c
 2 = the check could not run (a tool is missing, or no slot came free; the message says which and what to do).
 
 Three things it does so that a busy box does not decide the result (2026-11-19):
-- One slot of two. A run that executes tests first takes one of two machine-wide slots (flock files under
+- One slot of three. A run that executes tests first takes one of three machine-wide slots (flock files under
   /tmp/frostline-pr-check-slots) and prints its place in the queue while it waits. The kernel frees a slot when its
   holder dies, however it dies. Do not wait by hand for a quiet box: start the check, it queues.
 - Its own temporary folder. Every suite gets a private TMPDIR inside one folder per run. That folder is removed when the
@@ -84,7 +84,11 @@ HOST_MODULES = {'PIL': 'sudo apt-get install -y python3-pil', 'numpy': 'sudo apt
 SUITE_TIMEOUT = 900
 
 # The machine-wide slots (see the docstring). The folder is fixed, not under TMPDIR: every lane on the box must meet in it.
-SLOTS = 2
+# Three since 2026-11-20 (were two). MEASURED on the 8-core release box with both slots busy and seven more runs queued: a
+# check is mostly serial, about 0.7 of one core (131 s of reaped CPU plus its running suite's 126 s in about 400 s) and
+# about 0.7 GB; the queue, not the box, was the cost (20 to 40 minutes per check). The wall-clock tests that fail on a loaded
+# box failed at load 40 to 60 from other work, which a third run (under one core) does not make.
+SLOTS = 3
 SLOT_DIR = Path(os.environ.get('FROSTLINE_PR_CHECK_SLOT_DIR') or '/tmp/frostline-pr-check-slots')   # the variable is for this file's tests
 SLOT_WAIT = 3600
 RUN_PREFIX = 'frostline-pr-check-'
@@ -412,7 +416,7 @@ def take_slot(wait_s, note=say):
                 return None
             state = (pos, len(names), tuple(holders))
             if state != last:
-                note(f'PR-CHECK slot WAIT: place {pos + 1} of {len(names)} in the queue; both slots are taken '
+                note(f'PR-CHECK slot WAIT: place {pos + 1} of {len(names)} in the queue; all {SLOTS} slots are taken '
                      f'(pids {", ".join(holders)}); waited {waited:.0f}s. It starts by itself: do not wait by hand')
                 last = state
             time.sleep(2)
