@@ -318,7 +318,7 @@ def first_hour_lines(limit=None, *, mcp_install='frostline mcp install --client 
     return out
 
 
-# The loop an agent repeats on an app, and the one-call form of the three sequences agents wrote by hand most (a measured
+# The loop an agent repeats on an app, and the one-call forms of sequences agents wrote by hand (a measured
 # audit of real sessions: 8 to 12 times a day each, none of them through `do`, `flow` or `expect`). Kept once, like the first
 # hour: `frostline help loop` prints it, `help loop --json` and the MCP help tool (verb "loop") return it, and the agent page
 # shows the same commands (tests/test_loop.py holds the four together).
@@ -354,6 +354,12 @@ LOOP_FORMS = [
      'cli': 'frostline tap-label "Open" --expect-change && frostline look --diff',
      'tool': 'tap_label', 'arguments': {'label': 'Open', 'then': 'look'},
      'instead_of': 'wait-stable, look, look and comparing the two by eye'},
+    {'name': 'tap a ref, wait for a late tab, return only buttons',
+     'cli': 'frostline do --only buttons - < steps.json',
+     'tool': 'do', 'arguments': {'only': 'buttons', 'steps': [
+         {'tool': 'tap', 'arguments': {'ref': '@e1~s42'}},
+         {'tool': 'tap_label', 'arguments': {'label': 'Past', 'wait': 30}},
+     ]}, 'instead_of': 'multiple calls and a tree filter. Use a ref from the current filtered look'},
     {'name': 'reach a screen after launch: the dev launcher, a menu, sign-in',
      'cli': 'frostline up MyApp && frostline recipe open-dev',
      'tool': 'flow', 'arguments': {'recipe': 'open-dev'}, 'instead_of': 'up, tap-label, wait-for, tap, wait-for and a shell script'},
@@ -394,7 +400,7 @@ def loop_lines():
     out = ['The loop: change code, get it on the device, reach the screen, act, check, repeat.',
            'Do the repeated parts in one call, with no model turn between them.', '']
     out += ['  %d  %s   %s' % (i + 1, st['cli'], st['goal']) for i, st in enumerate(LOOP)]
-    out += ['', 'Three sequences agents keep writing by hand, and their one-call form:']
+    out += ['', 'Common sequences and their one-call forms:']
     for f in LOOP_FORMS:
         out += ['', '  %s' % f['name'], '    (instead of %s)' % f['instead_of']] + ['    ' + l for l in f['cli'].splitlines()]
     out += ['', 'A recipe file (.frostline/recipes/open-dev.yaml):'] + ['    ' + l for l in LOOP_RECIPE]

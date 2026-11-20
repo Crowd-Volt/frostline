@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -28,6 +29,29 @@ def run_in_thread(rec):
     t = threading.Thread(target=go)
     t.start()
     return t, box
+
+
+class ProgressTest(unittest.TestCase):
+    def test_only_a_tree_change_during_the_frame_gap_is_reported(self):
+        messages = []
+        tree_changed = mock.Mock(return_value=False)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(threading.Thread, 'start'):
+            live = REC.Live(out, 20, ts_n=6, progress=messages.append, tree_changed=tree_changed)
+            live.update('waiting-for-motion', 1, age_ns=1_400_000_000, elapsed_s=0)
+            live._publish(live.latest)
+            tree_changed.assert_not_called()
+            live.update('recording', 1, age_ns=1_400_000_000, elapsed_s=1.25)
+            live._publish(live.latest)
+            self.assertIsNone(live.frame_gap)
+            tree_changed.return_value = True
+            live._publish(live.latest)
+            self.assertEqual(live.frame_gap, {'state': 'tree-changed-without-frames', 'app_s': 1.25, 'wall_s': 7.5})
+            self.assertIn('no new frame for 1.2 app s while the tree changed', messages[-1])
+            tree_changed.assert_called_with(live.latest['updated_unix'] - 7.5, live.latest['updated_unix'])
+            live.update('recording', 2, age_ns=100_000_000, elapsed_s=2)
+            live._publish(live.latest)
+            self.assertNotIn('frame_progress', json.loads((Path(out) / 'live.json').read_text()))
+            self.assertEqual(live.frame_gap['app_s'], 1.25)
 
 
 class OneXTest(unittest.TestCase):

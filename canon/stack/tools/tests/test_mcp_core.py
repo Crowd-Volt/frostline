@@ -14,7 +14,7 @@ class Core(unittest.TestCase):
         listed = reply.call_args.args[1]['tools']
         expected = [
             'up', 'down', 'status', 'add', 'look', 'tap_label', 'tap', 'type', 'swipe', 'key', 'back',
-            'wait_for', 'wait_stable', 'logs', 'do', 'help', 'cli',
+            'wait_for', 'wait_stable', 'logs', 'do', 'run', 'help', 'cli',
         ]
         if any(name == 'control' for name, _, _ in mcp.TOOLS):
             expected.append('control')

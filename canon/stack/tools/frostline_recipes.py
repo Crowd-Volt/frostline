@@ -24,6 +24,27 @@ class RecipeError(Exception):
         self.kind, self.message, self.extra = kind, message, extra
 
 
+
+def check_run_env(row, opts):
+    """A run script can override only variables named by the selected flow's header."""
+    if not opts:
+        return
+    import yaml
+    try:
+        with open(row['file'], encoding='utf-8') as stream:
+            contents = stream.read(P.MAX_RECIPE_BYTES + 1)
+        if len(contents) > P.MAX_RECIPE_BYTES:
+            raise ValueError
+        header = next(yaml.safe_load_all(contents), None)
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        raise RecipeError('usage', 'cannot read the recipe variable declarations') from error
+    allowed = header.get('env') if isinstance(header, dict) else None
+    if not isinstance(allowed, dict):
+        allowed = {}
+    for flag, assignment in zip(opts[::2], opts[1::2]):
+        if flag != '-e' or assignment.partition('=')[0] not in allowed:
+            raise RecipeError('usage', 'run can set only recipe variables declared in env')
+
 def split_args(rest):
     """(name or None, flow options) of the words after `recipe`: the name is the first word that is not an option or an option's value"""
     name, opts, k = None, [], 0

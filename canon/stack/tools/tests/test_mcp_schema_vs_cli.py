@@ -26,7 +26,7 @@ STRINGS = ('x', '1', '1s', '0,0,10,10', 'General', 'return', 'up', 'VAR=A')
 # an option that only means something beside another one
 WITH = {'secret_env': ('secrets_file',), 'secret_arg': ('secrets_file',)}
 # an option that replaces another one of the example
-INSTEAD = {'yaml': 'file', 'recipe': 'file'}
+INSTEAD = {'yaml': ('file',), 'recipe': ('file',), 'ref': ('x', 'y'), 'locate': ('x', 'y')}
 # verbs frostline.py answers before its parser runs (`frostline help ...`): their command line is not the parser's to judge
 BEFORE_PARSER = ('help',)
 # tools that answer from the server itself and run no command
@@ -34,6 +34,8 @@ NO_COMMAND = {'skill', 'view_url'}
 
 
 def candidates(name, sch, tmp):
+    if name == 'ref':
+        return ['@e1~s42']
     if name == 'changed_since':
         return ['a' * 64]
     if name == 'secrets_file':
@@ -139,7 +141,7 @@ class SchemaVsParser(unittest.TestCase):
                 extra = {w: candidates(w, props[w], self.tmp)[0] for w in WITH.get(k, ()) if w in props}
                 last = None
                 for v in candidates(k, sch, self.tmp):
-                    last = self.check(name, dict({b: x for b, x in base.items() if b != INSTEAD.get(k)}, **extra, **{k: v}))
+                    last = self.check(name, dict({b: x for b, x in base.items() if b not in INSTEAD.get(k, ())}, **extra, **{k: v}))
                     tried += 1
                     if last is None:
                         break

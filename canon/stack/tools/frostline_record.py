@@ -211,9 +211,11 @@ class Live:
     change. Lab 3's 11-17 takes ran for minutes on a still screen and said nothing until the end. The capture loop only
     hands over numbers (update); a thread of its own does the writing, so a slow disk never costs a frame."""
     EVERY = 2.0
+    NO_PRESENT_APP_S = 1.0
 
-    def __init__(self, out, seconds, ts_n=1, progress=None):
+    def __init__(self, out, seconds, ts_n=1, progress=None, tree_changed=None):
         self.path, self.seconds, self.ts_n, self.progress = Path(out) / 'live.json', seconds, max(1, int(ts_n)), progress
+        self.tree_changed, self.frame_gap = tree_changed, None
         self.t0, self.latest, self.state, self.wake, self.closed = time.monotonic(), None, None, threading.Event(), False
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
@@ -228,7 +230,7 @@ class Live:
              'updated_unix': round(time.time(), 3)}
         d.update(more)
         self.latest = d
-        if state != self.state:   # a state change is published at once
+        if state != self.state:
             self.state = state
             self.wake.set()
 
@@ -250,6 +252,16 @@ class Live:
                 return
 
     def _publish(self, d):
+        age = d['last_present_age_app_s']
+        elapsed = d['elapsed_app_s']
+        if self.tree_changed and d['state'] == 'recording' and age is not None and elapsed is not None:
+            gap = min(age, elapsed)
+            wall = round(gap * self.ts_n, 3)
+            if gap >= self.NO_PRESENT_APP_S and self.tree_changed(d['updated_unix'] - wall, d['updated_unix']):
+                observed = {'state': 'tree-changed-without-frames', 'app_s': gap, 'wall_s': wall}
+                d = dict(d, frame_progress=observed)
+                if self.frame_gap is None or gap > self.frame_gap['app_s']:
+                    self.frame_gap = observed
         try:
             tmp = self.path.with_name('.live.json.%d' % os.getpid())
             tmp.write_text(json.dumps(d))
@@ -265,6 +277,8 @@ class Live:
                 line += '  last present %.1f app s ago' % age + ('' if self.ts_n == 1 else ' (%.0f s wall)' % (age * self.ts_n))
             if d['elapsed_app_s'] is not None and d['state'] == 'recording':
                 line += '  %.1f / %.1f app s' % (d['elapsed_app_s'], self.seconds)
+            if d.get('frame_progress'):
+                line += '  no new frame for %.1f app s while the tree changed' % d['frame_progress']['app_s']
             try:
                 self.progress(line)
             except (OSError, ValueError):
@@ -1565,7 +1579,7 @@ class FrameStream:
 class NativeRecorder:
     def __init__(self, frames_dir, host_dir, out, seconds, scale=0, raw=False, max_mb=4096, time_scale=None,
                  redact=lambda value: value, first_frame=None, start_on_motion=False, motion_timeout=MOTION_TIMEOUT,
-                 progress=None, ended=lambda: None, interval_ms=None, stream=None, watchdog=True):
+                 progress=None, ended=lambda: None, interval_ms=None, stream=None, watchdog=True, tree_changed=None):
         self.watchdog = watchdog
         self.interval_ns = int(interval_ms * 1e6) if interval_ms else None
         self.stream_cfg, self.fs = (stream if not raw else None), None   # {'mode': 'fast'|'full', 'cmd': override, 'behind_limit': N}
@@ -1578,7 +1592,7 @@ class NativeRecorder:
         # passes `screenshot --native`'s render). DisplayHost records presented frames only, so a take of a still screen
         # had no frame at all and a take that started still opened late; frame 0 is now always there.
         self.first_frame, self.start_on_motion, self.motion_timeout = first_frame, bool(start_on_motion), float(motion_timeout)
-        self.progress = progress
+        self.progress, self.tree_changed = progress, tree_changed
         self.clock_known = self.ts_n <= 1 or self.ts_epoch is not None
 
     def dev_ns(self):
@@ -1620,7 +1634,7 @@ class NativeRecorder:
         # therefore never waits for DisplayHost to start; at the end it waits briefly for native-rec.done, then reads whatever
         # whole frames the index and the raw file agree on.
         poll = 0.1 * self.ts_n
-        live = Live(self.out, self.seconds, self.ts_n, self.progress)
+        live = Live(self.out, self.seconds, self.ts_n, self.progress, self.tree_changed)
         c0, p0 = self._present()
         self._switch(True)   # before the first-frame render: a present that lands meanwhile is recorded
         if self.watchdog:   # the switch must not outlive this process
@@ -1718,10 +1732,12 @@ class NativeRecorder:
         if self.session_ended:
             summ['session_ended'] = self.session_ended
         summ['displayhost_closed'] = closed   # False: the screen was still at the end; the take is cut at the last whole frame
-        (self.out / 'summary.json').write_text(json.dumps(self.redact(summ), indent=1))
         live.close('session-ended' if self.session_ended else 'done', summ['frames'], presented=summ['presented'],
                    missed=summ['missed'], elapsed_s=summ['seconds'], still=summ['still'],
                    **({'session_ended': self.session_ended} if self.session_ended else {}))
+        if live.frame_gap is not None:
+            summ['frame_gap'] = live.frame_gap
+        (self.out / 'summary.json').write_text(json.dumps(self.redact(summ), indent=1))
         return summ
 
     def _keep_first(self, first):

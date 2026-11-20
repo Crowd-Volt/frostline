@@ -231,6 +231,90 @@ class Archives(unittest.TestCase):
                 os.close(first)
             os.close(C.claim_app_input_slot(root))
 
+    def test_second_device_waits_for_the_copy_not_for_the_whole_launch(self):
+        import threading
+        import time
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = C.claim_app_input_slot(root)   # another process (device one) is copying its app
+            with mock.patch.dict(C._APP_INPUT_SLOTS), mock.patch('atexit.register'):
+                with self.assertRaisesRegex(OSError, 'another app input'):
+                    C.reserve_app_input(root, wait=0)   # no queue asked: the old answer
+                got = []
+                waiter = threading.Thread(target=lambda: (C.reserve_app_input(root, wait=20), got.append(time.monotonic())))
+                started = time.monotonic()
+                waiter.start()
+                time.sleep(0.4)
+                self.assertEqual(got, [])   # still queued behind the copy
+                os.close(first)   # device one's copy is on disk: it stops blocking device two
+                waiter.join(20)
+                self.assertTrue(got and got[0] - started < 10)
+                C.release_app_input(root)
+                self.assertNotIn(root, C._APP_INPUT_SLOTS)
+                os.close(C.claim_app_input_slot(root))   # and the slot is free again
+
+    def test_two_devices_of_one_account_stage_at_once_and_the_second_never_waits_for_the_first_launch(self):
+        """Two real CLI processes of one account: device one stages its app and then keeps launching (it holds the process
+        open); device two stages its own app meanwhile and finishes while device one is still running."""
+        import subprocess
+        import sys
+        import textwrap
+
+        tools = Path(C.__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'stage'
+            root.mkdir()
+            apps = []
+            for name in ('One', 'Two'):
+                app = Path(directory) / ('%s.app' % name)
+                app.mkdir()
+                (app / 'Info.plist').write_bytes(b'fixture ' + name.encode())
+                apps.append(app)
+            code = textwrap.dedent("""
+                import sys
+                from pathlib import Path
+                sys.path.insert(0, %r)
+                import frostline_client as C
+                C.stage_root = lambda: Path(%r)
+                C.share = C.share_tree = lambda *a, **k: None
+                staged, _ = C.stage_copy(Path(sys.argv[1]), app_snapshot=True)
+                print('staged', staged, flush=True)
+                if len(sys.argv) > 2:
+                    sys.stdin.readline()   # the launch: this process lives on until told to finish
+                print('launched', flush=True)
+            """) % (str(tools), str(root))
+            first = subprocess.Popen([sys.executable, '-B', '-c', code, str(apps[0]), 'hold'], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertTrue(first.stdout.readline().startswith('staged'))
+                self.assertIsNone(first.poll())   # device one is still "launching"
+                second = subprocess.run([sys.executable, '-B', '-c', code, str(apps[1])], stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True, timeout=30)
+                self.assertEqual(second.returncode, 0, second.stderr)
+                self.assertIn('staged', second.stdout)
+                self.assertIsNone(first.poll(), 'device two finished only after device one ended')
+                os.close(C.claim_app_input_slot(root))   # the slot is free while device one is still running
+            finally:
+                first.stdin.write('go\n')
+                first.stdin.flush()
+                first.wait(30)
+
+    def test_stage_copy_gives_the_slot_back_once_the_app_is_staged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'stage'
+            root.mkdir()
+            app = Path(directory) / 'Demo.app'
+            app.mkdir()
+            (app / 'Info.plist').write_bytes(b'fixture')
+            with mock.patch.dict(C._APP_INPUT_SLOTS), mock.patch('atexit.register'), \
+                    mock.patch.object(C, 'stage_root', return_value=root), mock.patch.object(C, 'share'), \
+                    mock.patch.object(C, 'share_tree'):
+                staged, _ = C.stage_copy(app, app_snapshot=True)
+                self.assertTrue(staged.exists())
+                self.assertNotIn(root, C._APP_INPUT_SLOTS)
+                os.close(C.claim_app_input_slot(root))   # a second device can stage while this launch continues
+
     def test_stage_budget_reaps_only_old_owned_temporary_app_stages(self):
         import time
 

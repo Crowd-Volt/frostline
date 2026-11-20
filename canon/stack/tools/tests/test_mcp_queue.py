@@ -174,10 +174,11 @@ class ReadsKeepTheOrder(unittest.TestCase):
     def test_only_cheap_read_only_calls_run_beside_an_action(self):
         for tool, args in (('doctor', {'bisect': True}), ('doctor', {}), ('stats', {'seconds': 5}), ('find', {'label': 'x', 'wait': 5}),
                            ('look', {'native': True}), ('screenshot', {'native': True}), ('ocr', {}), ('status', {'details': True}),
+                           ('record', {'action': 'start'}), ('record', {'action': 'stop'}), ('cli', {'argv': ['record', '--stop', 'DIR']}),
                            ('cli', {'argv': ['doctor', '--bisect']}), ('cli', {'argv': ['look', '--native']}), ('cli', {'argv': ['stats']})):
             self.assertFalse(mcp.is_read(tool, args), (tool, args))
         for tool, args in (('status', {}), ('look', {'image': True}), ('logs', {'tail': 5}), ('help', {}), ('ps', {}), ('cli', {'argv': ['status']}),
-                           ('cli', {'argv': ['look']})):
+                           ('cli', {'argv': ['look']}), ('record', {'action': 'status'}), ('cli', {'argv': ['record', '--status', 'DIR']})):
             self.assertTrue(mcp.is_read(tool, args), (tool, args))
 
     def test_a_slow_stats_does_not_hold_status_behind_it(self):

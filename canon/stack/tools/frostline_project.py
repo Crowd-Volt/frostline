@@ -172,7 +172,7 @@ def summary(start=None, home=None, uid=None):
 
 PROJECT_FILE = ('.frostline', 'project.yaml')
 MAX_PROJECT_BYTES = 8 * 1024
-PROJECT_KEYS = ('app', 'default_recipe', 'bundle', 'build')
+PROJECT_KEYS = ('app', 'default_recipe', 'bundle', 'build', 'metro_service', 'ready_label')
 BUNDLE_SUFFIXES = ('.app', '.zip', '.tar.gz', '.tgz')
 _APP_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$')
 
@@ -219,8 +219,8 @@ def read_project_file(root, uid=None):
             continue
         if key == 'app' and not _APP_RE.match(value):
             problems.append('line %d: app must be the name of an added app (letters, digits, . _ - and spaces)' % n)
-        elif key == 'default_recipe' and not NAME_RE.match(value):
-            problems.append('line %d: default_recipe must be a recipe name' % n)
+        elif key in ('default_recipe', 'metro_service') and not NAME_RE.fullmatch(value):
+            problems.append('line %d: %s must be a name' % (n, key))
         elif key == 'bundle' and (not value.endswith(BUNDLE_SUFFIXES) or value.startswith(('/', '~')) or '..' in Path(value).parts or len(value) > 200):
             problems.append('line %d: bundle is a built .app, .zip or .tar.gz inside the project (a relative path without ..)' % n)
         elif key == 'build' and (not value or len(value) > 400 or any(not c.isprintable() for c in value)):
@@ -241,6 +241,8 @@ def read_services(root, uid=None):
             run: ./run-backend.sh --port ${PORT}
             ready: http://127.0.0.1:${PORT}/health     # or port:N, or log:REGEX
             port: auto
+            shared: true                               # one for every device of yours that uses this project (a Metro); default: one per device
+            kind: metro                               # optional: start Expo with Bonjour disabled by default
             env_file: .env.local                       # KEY=VALUE, mode 600: never printed, never in the log
     Needs PyYAML (the flow runner needs it too). A file or entry that does not fit is left out; the problems are returned too."""
     uid = os.getuid() if uid is None else uid
@@ -278,6 +280,11 @@ def read_services(root, uid=None):
             problems.append('services: %r needs a name like a word and a `run:` command' % (name,))
             continue
         entry = {'run': d['run'].strip()[:1024]}
+        if d.get('kind') is not None:
+            if d['kind'] not in ('metro', 'service'):
+                problems.append('services: %s kind must be metro or service' % name)
+                continue
+            entry['kind'] = d['kind']
         for key in ('ready', 'port'):
             if d.get(key) is not None:
                 entry[key] = str(d[key])
@@ -286,6 +293,12 @@ def read_services(root, uid=None):
                 entry['ttl'] = float(d['ttl'])
             except (TypeError, ValueError):
                 problems.append('services: %s ttl is a number of seconds' % name)
+        if d.get('shared') is not None:
+            if isinstance(d['shared'], bool):
+                if d['shared']:
+                    entry['shared'] = True
+            else:
+                problems.append('services: %s shared is true or false' % name)
         if d.get('env_file'):
             entry['env_file_abs'] = inside(d['env_file'], '%s env_file' % name)
         entry['cwd_abs'] = inside(d.get('cwd') or '.', '%s cwd' % name)

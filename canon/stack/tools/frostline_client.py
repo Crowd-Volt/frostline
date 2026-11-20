@@ -28,10 +28,12 @@ Everything else is passed through unchanged (stdin, stdout, stderr, exit code), 
 sudo is always /usr/bin/sudo (a build system may put a refusing `sudo` first on PATH).
 Output: JSON when your stdout is not a terminal or with --json, else plain lines (FROSTLINE_OUTPUT is passed on).
 """
+import contextlib
 import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -56,7 +58,96 @@ SUDO = next((s for s in ('/usr/bin/sudo', '/bin/sudo', '/usr/local/bin/sudo') if
 sys.path.insert(0, os.path.join(HOME, 'stack/tools'))
 
 
-DEVICE_ARG = None   # lab 4 L4-0225: --device NAME (or FROSTLINE_DEVICE), handed over explicitly on every sudo call
+DEVICE_ARG = None   # lab 4 L4-0225: --device NAME (or FROSTLINE_DEVICE, or saved default device), handed over explicitly on every sudo call
+
+
+def default_device_path():
+    """Part C (agent-loop lane): per-caller default device file (~/.local/state/frostline/default-device)"""
+    base = Path(os.environ.get('XDG_STATE_HOME') or (Path.home() / '.local/state')).expanduser()
+    return base / 'frostline' / 'default-device'
+
+
+def read_default_device():
+    """the saved default device name for this caller, or None if unset or invalid"""
+    try:
+        name = default_device_path().read_text().strip()
+    except OSError:
+        return None
+    if not name:
+        return None
+    import frostline_users as USERS
+    return None if USERS.device_name_error(name, allow_auto=False) else name
+
+
+def write_default_device(name):
+    """record NAME as this caller's default device (0700 dir, 0600 atomic file); returns True when written"""
+    if not isinstance(name, str) or not name.strip():
+        return False
+    name = name.strip()
+    import frostline_users as USERS
+    if USERS.device_name_error(name, allow_auto=False):
+        return False
+    p = default_device_path()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(p.parent, 0o700)
+        tmp = p.parent / ('.default-device.%d.tmp' % os.getpid())
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        try:
+            os.write(fd, (name + '\n').encode())
+        finally:
+            os.close(fd)
+        os.replace(str(tmp), str(p))
+        return True
+    except OSError:
+        return False
+
+
+def clear_default_device():
+    """remove this caller's saved default device file; returns True if a file was removed"""
+    p = default_device_path()
+    try:
+        p.unlink()
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return False
+
+
+def use_as_caller(argv, json_out):
+    """`frostline use [NAME | --clear]`: show, set or clear this caller's default device"""
+    import frostline_users as USERS
+    args = argv[1:]
+    if not args:
+        cur = read_default_device()
+        out = {'ok': True, 'cmd': 'use', 'default_device': cur}
+        if json_out:
+            print(json.dumps(out))
+        else:
+            print(('Default device: %s' % cur) if cur else 'No default device set.  Set one: frostline use NAME   (or frostline up)')
+        return 0
+    if args == ['--clear']:
+        cleared = clear_default_device()
+        out = {'ok': True, 'cmd': 'use', 'default_device': None, 'cleared': cleared}
+        if json_out:
+            print(json.dumps(out))
+        else:
+            print('+ Cleared default device' if cleared else 'No default device was set.')
+        return 0
+    if len(args) != 1 or args[0].startswith('-'):
+        return _out_fail('use', json_out, 'usage: frostline use [NAME | --clear]', 'frostline help use', code=2, error='usage')
+    name = args[0]
+    if problem := USERS.device_name_error(name, allow_auto=False):
+        return _out_fail('use', json_out, problem, 'frostline use NAME', code=2, error='usage')
+    if not write_default_device(name):
+        return _out_fail('use', json_out, 'could not write %s' % default_device_path(), 'frostline status', code=1, error='internal')
+    out = {'ok': True, 'cmd': 'use', 'default_device': name}
+    if json_out:
+        print(json.dumps(out))
+    else:
+        print('+ Default device set to %s  (cleared on `frostline down` or `frostline use --clear`)' % name)
+    return 0
 
 
 def take_device(argv):
@@ -108,7 +199,7 @@ def screenshot_args(args):
     path, extra, k = None, [], 0
     while k < len(args):
         x = args[k]
-        if x == '--scale' and k + 1 < len(args):
+        if x in ('--scale', '--deadline', '--timeout') and k + 1 < len(args):   # r25 T1: `--deadline 8` took the 8 for the path
             extra += [x, args[k + 1]]
             k += 2
             continue
@@ -137,11 +228,16 @@ def fetch_png(interactive, dest, device=None, extra=()):
     p = subprocess.run(sudo_argv(['screenshot', '-'] + list(extra), interactive, device), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        env=env_for(True))
     if p.returncode or not p.stdout.startswith(b'\x89PNG'):
-        try:   # L4-0225: the CLI's own JSON error (no session, not your device) rather than an empty message
+        # L4-0225: the CLI's own JSON error (no session, not your device); r25 T1: all of it, not only its message: the class,
+        # the next step and the exit status the service chose (usage 2, no-session 3) are what a caller branches on
+        try:
             o = json.loads(p.stdout.decode(errors='replace').strip().splitlines()[-1])
-            return None, [o.get('message') or o.get('error') or '']
+            if isinstance(o, dict) and o.get('ok') is False:
+                return None, dict(o, exit=p.returncode or 1)
         except (ValueError, IndexError, AttributeError):
-            return None, p.stderr.decode(errors='replace').strip().splitlines()[-1:] or ['']
+            pass
+        last = p.stderr.decode(errors='replace').strip().splitlines()[-1:] or ['the service returned no picture']
+        return None, {'ok': False, 'error': 'tool-failed', 'message': last[0], 'next': 'frostline status', 'exit': p.returncode or 1}
     Path(dest).write_bytes(p.stdout)
     return str(dest), None
 
@@ -583,13 +679,14 @@ def mcp_member_out(passthrough):
 def mcp_staged(passthrough, interactive=False, json_out=False):
     import frostline_mcp_member as MM
 
-    def invoke(args):
-        return subprocess.run([sys.executable, '-B', __file__, *args], env=dict(env_for(True), FROSTLINE_JOURNAL_VIA='member'),   # the proxy writes this call's journal line: its own client child must not write a second (MEASURED: add, look, ps, down twice)
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              timeout=1800)
+    def invoke(args, input_data=None):
+        source = {'stdin': subprocess.DEVNULL} if input_data is None else {'input': input_data}
+        return subprocess.run([sys.executable, '-B', __file__, *args], env=dict(env_for(True), FROSTLINE_JOURNAL_VIA='member'),
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=1800, **source)
 
     return MM.run(sudo_argv(passthrough, interactive), env_for(json_out), invoke,
-                  sys.stdin.buffer, sys.stdout.buffer, DEVICE_ARG)
+                  sys.stdin.buffer, sys.stdout.buffer, lambda: DEVICE_ARG or read_default_device(),
+                  default_device=read_default_device)
 
 
 def private_stage(prefix='out-'):
@@ -653,6 +750,20 @@ def stage_root():
     return root
 
 
+class StageBusy(OSError):
+    """another input of this account is being staged (a second staged call at the same time)"""
+
+
+def stage_failure(e):
+    """r25 T8: the (error class, exit status) of a staging failure: a path that is not there is a usage error (as `flow FILE` answers it),
+    a second staged call at once is `busy`, anything else is `stage` (exit 125, which `help --json` now documents)"""
+    if isinstance(e, StageBusy):
+        return 'busy', 4
+    if isinstance(e, FileNotFoundError):
+        return 'usage', 2
+    return 'stage', 125
+
+
 def claim_app_input_slot(root):
     """Bound concurrent app staging by independent CLI processes for this member."""
     import fcntl
@@ -664,7 +775,7 @@ def claim_app_input_slot(root):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as e:
-            raise OSError('another app input is being staged for this account; retry after it finishes') from e
+            raise StageBusy('another app input is being staged for this account; retry after it finishes') from e
     except BaseException:
         os.close(lock)
         raise
@@ -704,13 +815,36 @@ def gc_caller_app_stages():
         os.close(lock)
 
 
-def reserve_app_input(root):
+APP_SLOT_WAIT_S = 120
+
+
+def reserve_app_input(root, wait=APP_SLOT_WAIT_S):
+    """Take the account's app staging slot (one staging copy at a time: the byte budget below is read under it). A second
+    device of the same account that stages at the same moment queues up to WAIT seconds instead of failing."""
     if root not in _APP_INPUT_SLOTS:
         import atexit
-        lock = claim_app_input_slot(root)
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                lock = claim_app_input_slot(root)
+                break
+            except OSError as e:
+                if 'another app input' not in str(e) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
         _APP_INPUT_SLOTS[root] = lock
-        atexit.register(os.close, lock)
+        atexit.register(release_app_input, root)
         reap_app_stages(root)
+
+
+def release_app_input(root):
+    """Give the slot back as soon as the staging copy is on disk. The copy keeps counting against the budget (it is read
+    from the stage folder), so the bound does not need the slot held through the whole `up`, which made a second device of
+    the account wait for the first one's launch to end."""
+    lock = _APP_INPUT_SLOTS.pop(root, None)
+    if lock is not None:
+        with contextlib.suppress(OSError):
+            os.close(lock)
 
 
 def app_stage_remaining(root):
@@ -966,6 +1100,7 @@ def stage_copy(src, keep=False, skip_private=False, app_snapshot=False):
         reserve_app_input(root)
         remaining = app_stage_remaining(root)
         if not remaining:
+            release_app_input(root)
             raise OSError('the account has no remaining app staging space')
     prefix = 'keep-' if keep else ('app-' if app_snapshot else 'x')
     d = Path(tempfile.mkdtemp(prefix=prefix, dir=str(root)))
@@ -994,6 +1129,9 @@ def stage_copy(src, keep=False, skip_private=False, app_snapshot=False):
     except BaseException:
         shutil.rmtree(d, ignore_errors=True)
         raise
+    finally:
+        if app_snapshot:
+            release_app_input(root)
 
 
 def stage_member_input_args(raw, argv):
@@ -1031,8 +1169,22 @@ def stage_member_input_args(raw, argv):
 STAGED = []   # lab 3 v50: set when an argument was staged: the hand-over then runs (not execs) so cleanup runs at exit
 
 
-def handover(argv, interactive, env):
-    if STAGED:
+def journal_service_env(env):
+    """The caller owns the journal. Never hand its path to the service."""
+    import frostline_errors as ERR
+    env = dict(env)
+    env.pop(ERR.JOURNAL_ENV, None)
+    env[ERR.JOURNAL_VIA_ENV] = env.get(ERR.JOURNAL_VIA_ENV) or 'client'
+    return env
+
+
+def handover(argv, interactive, env, *, journal=False):
+    caller_writes = False
+    if journal:
+        import frostline_errors as ERR
+        caller_writes = bool(ERR.journal_path()) and not env.get(ERR.JOURNAL_VIA_ENV)
+        env = journal_service_env(env)
+    if STAGED or caller_writes:
         sys.exit(subprocess.call(sudo_argv(argv, interactive), env=env))
     os.execve(SUDO, sudo_argv(argv, interactive), env)
 
@@ -1099,10 +1251,12 @@ def staged_paths(raw, json_out, interactive):
         for d in stages:
             shutil.rmtree(d, ignore_errors=True)
         sys.stderr.write('frostline %s: could not stage a path as you: %s\n' % (cmd, e))
+        kind, code = stage_failure(e)
         if json_out:   # lab 3 v51: the one JSON line a --json caller parses
-            print(json.dumps({'ok': False, 'cmd': cmd, 'error': 'permission' if isinstance(e, PermissionError) else 'stage',
-                              'message': 'could not stage a path as you: %s' % e, 'exit': 125}))
-        sys.exit(125)
+            print(json.dumps({'ok': False, 'cmd': cmd, 'error': 'permission' if isinstance(e, PermissionError) else kind,
+                              'message': 'could not stage a path as you: %s' % e, 'exit': 125 if isinstance(e, PermissionError) else code,
+                              'next': 'frostline help %s' % cmd}))
+        sys.exit(125 if isinstance(e, PermissionError) else code)
     if not changed:
         return raw
 
@@ -1126,10 +1280,11 @@ def stream_sources(argv2, sources, flags, interactive):
     does (the service user cannot read a mode-750 home). Returns the exit status; the command's output is passed through."""
     for src in sources:
         if not caller_can_see(src):
-            sys.stderr.write('x No file or folder at %s.\n' % src)
-            if flags['json']:
-                print(json.dumps({'ok': False, 'cmd': argv2[0], 'error': 'usage', 'message': 'no file or folder at %s' % src}))
-            return 2
+            # r25 T2: a typed answer whenever stdout is not a terminal (as every other verb); the path is looked for on the machine
+            # frostline runs on, which is not necessarily the one the agent is typing on
+            nxt = 'give a path that exists on the machine frostline runs on (frostline help %s); copy the file there first' % argv2[0]
+            return _out_fail(argv2[0], __import__('frostline_human').wants_json(flags['json']),
+                             'no file or folder at %s on this machine' % src, nxt, code=2, error='usage')
     tail = (['--json'] if flags['json'] else []) + (['-q'] if flags['quiet'] else []) + (['-v'] if flags['verbose'] else [])
     p = subprocess.Popen(sudo_argv(argv2 + tail, False), stdin=subprocess.PIPE, env=env_for(__import__('frostline_human').wants_json(flags['json'])))
     try:
@@ -1817,8 +1972,20 @@ def secrets_over_stdin(raw, interactive, json_out):
         k += 1
     if data is None:
         data = sys.stdin.buffer.read()
-    return subprocess.run(sudo_argv(out + (['--json'] if json_out and '--json' not in out else []), False), input=data,
-                          env=env_for(json_out)).returncode
+    p = subprocess.run(sudo_argv(out + (['--json'] if json_out and '--json' not in out else []), False), input=data,
+                       stdout=subprocess.PIPE if json_out else None, env=env_for(json_out))
+    if json_out and p.stdout:
+        text = p.stdout.decode(errors='replace')
+        sys.stdout.write(text)
+        sys.stdout.flush()
+        if p.returncode == 0 and out and out[0] == 'up':
+            try:
+                o = json.loads(text.rstrip('\n').split('\n')[-1])
+                if isinstance(o, dict) and o.get('ok') and o.get('device'):
+                    write_default_device(o['device'])
+            except (ValueError, IndexError):
+                pass
+    return p.returncode
 
 
 def yaml_flow_as_caller(raw, argv, json_out, interactive):
@@ -2008,11 +2175,14 @@ def project_note():
         return None
 
 
-def run_with_project(passthrough, sm, json_out, interactive):
-    """run the command through the service user, then add the recipes line (text) or the `recipes` fields (JSON) to its answer.
+def run_with_project(passthrough, sm, json_out, interactive, *, journal=False, default_device=None, show_default=False, record_default=False, checkout=None):
+    """run the command through the service user, then add the recipes line / fields, (optionally) default_device and the dev source checkout.
     The command's own output, errors and exit status are unchanged."""
     import frostline_project as P
-    p = subprocess.run(sudo_argv(passthrough, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
+    env = env_for(json_out)
+    if journal:
+        env = journal_service_env(env)
+    p = subprocess.run(sudo_argv(passthrough, interactive), stdout=subprocess.PIPE, env=env)
     text = p.stdout.decode(errors='replace')
     if json_out:
         lines = text.rstrip('\n').split('\n')
@@ -2020,14 +2190,30 @@ def run_with_project(passthrough, sm, json_out, interactive):
             o = json.loads(lines[-1])
         except (ValueError, IndexError):
             o = None
-        if isinstance(o, dict) and 'recipes' not in o:
-            lines[-1] = json.dumps(dict(o, **P.public(sm)))
-            text = '\n'.join(lines) + '\n'
+        if isinstance(o, dict):
+            extra = {}
+            if sm and 'recipes' not in o:
+                extra.update(P.public(sm))
+            if checkout:
+                extra['source_checkout'] = checkout
+            if show_default:
+                extra['default_device'] = default_device
+            if record_default and p.returncode == 0 and o.get('ok') and o.get('device'):
+                if write_default_device(o['device']):
+                    extra['default_device'] = o['device']
+            if extra:
+                lines[-1] = json.dumps(dict(o, **extra))
+                text = '\n'.join(lines) + '\n'
     else:
         sys.stdout.write(text)
-        text = ''
-        if line := P.line(sm):
-            text = line + '\n'
+        extra_lines = []
+        if show_default:
+            extra_lines.append('  Default device  %s' % (default_device or 'none'))
+        if sm and (line := P.line(sm)):
+            extra_lines.append(line)
+        if checkout:
+            extra_lines.append('  Dev source  %s (%s, %d bytes)' % (checkout['path'], checkout['commit'], checkout['size_bytes']))
+        text = ('\n'.join(extra_lines) + '\n') if extra_lines else ''
     sys.stdout.write(text)
     sys.stdout.flush()
     return p.returncode
@@ -2075,6 +2261,8 @@ def recipe_as_caller(argv, json_out, interactive):
                 print('\n'.join(RC.listing_lines(out)))
             return 0
         row = RC.resolve(sm, name)
+        if os.environ.get('FROSTLINE_RUN_ID'):
+            RC.check_run_env(row, opts)
     except RC.RecipeError as e:
         return _out_fail('recipe', json_out, e.message, e.extra.get('next', 'frostline recipe list'), code=2, error=e.kind)
     base, injected = RC.flow_args(row, opts, sm)
@@ -2107,6 +2295,43 @@ def recipe_as_caller(argv, json_out, interactive):
 SVC_EXIT = {'usage': 2, 'not-found': 2, 'running': 2, 'no-session': 2, 'timeout': 5, 'permission': 125}
 
 
+def scope_device():
+    """the device a caller's services and jobs belong to: --device / FROSTLINE_DEVICE, else the default device (your own name on a
+    shared box, `default` alone). Two agents that both omit it share it"""
+    import frostline_users as USERS
+    if DEVICE_ARG and DEVICE_ARG != 'auto':
+        return DEVICE_ARG
+    if USERS.multi_user():
+        import pwd
+        return USERS.default_device(pwd.getpwuid(os.getuid()).pw_name)
+    return 'default'
+
+
+def live_device_names():
+    """the names of the devices of this account that are up, or None when the table cannot be read. Read only when a shared
+    service's users are counted"""
+    import frostline_users as USERS
+    import pwd
+    account = pwd.getpwuid(os.getuid()).pw_name
+    multi = bool(USERS.multi_user())
+    try:
+        if multi:
+            query = subprocess.run(sudo_argv(['devices', '--all', '--json'], False), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   stdin=subprocess.DEVNULL, env=env_for(True), timeout=10)
+        else:
+            query = subprocess.run([sys.executable, '-B', os.path.abspath(__file__), 'devices', '--json'], stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env_for(True), timeout=10)
+        table = json.loads(query.stdout.decode(errors='replace').strip().splitlines()[-1]) if not query.returncode else None
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return None
+    if not isinstance(table, dict):
+        return None
+    default = USERS.default_device(account) if multi else 'default'
+    return {row.get('device') or default for row in table.get('devices', [])
+            if isinstance(row, dict) and not row.get('internal') and row.get('owner') in (None, account)
+            and row.get('state') not in ('ended', 'failed', 'orphaned')}
+
+
 def session_info(interactive):
     """(device key, seconds left) of the session that is up, as the service says; None when none is ready"""
     try:
@@ -2131,7 +2356,8 @@ def svc_as_caller(argv, json_out, interactive):
         defs = P.read_services(sm['project'])[0] if sm and sm.get('project') else {}
         session = session_info(interactive) if '--session' in argv else None
         multi = bool(USERS.multi_user())
-        out = S.run(verb, argv[1:], session=session, multi_user=multi, project={'services': defs})
+        out = S.run(verb, argv[1:], session=session, multi_user=multi, project={'services': defs, 'root': (sm or {}).get('project')},
+                    device=scope_device(), live=live_device_names)
     except S.SvcError as e:
         body = dict(e.extra, ok=False, cmd=verb, error=e.kind, message=e.message)
         if json_out:
@@ -2159,8 +2385,14 @@ def wait_job_as_caller(argv, json_out):
         name = words[0][4:]
     elif len(words) > 1 and words[0] == 'job':
         name = words[1]
-    if not name or not S.NAME_RE.match(name) or S.current(name) is None:
+    if not name or not S.NAME_RE.match(name):
         return None
+    import frostline_project as P
+    sm = P.summary()
+    key = S.find_key(name, scope_device(), (sm or {}).get('project'))
+    if S.current(key) is None:
+        return None
+    shown, name = name, key
     timeout = 300.0
     for i, x in enumerate(argv):
         try:
@@ -2178,12 +2410,12 @@ def wait_job_as_caller(argv, json_out):
         return SVC_EXIT.get(e.kind, 1)
     if not out['ok']:
         out['error'] = 'job-failed'
-        out['message'] = 'job %s %s%s' % (name, out['state'], ' with exit code %s' % out['exit_code'] if out.get('exit_code') is not None else '')
-        out['next'] = 'frostline svc logs %s' % name
+        out['message'] = 'job %s %s%s' % (shown, out['state'], ' with exit code %s' % out['exit_code'] if out.get('exit_code') is not None else '')
+        out['next'] = 'frostline svc logs %s' % shown
     if json_out:
         print(json.dumps(out))
     else:
-        print(('+ job %s %s' % (name, out['state'])) if out['ok'] else 'x ' + out['message'])
+        print(('+ job %s %s' % (shown, out['state'])) if out['ok'] else 'x ' + out['message'])
         for t in (out.get('tail') or [])[-8:] if not out['ok'] else []:
             print('    | ' + t)
     return 0 if out['ok'] else 1
@@ -2217,38 +2449,74 @@ def run_ps_with_jobs(passthrough, json_out, interactive):
     return p.returncode
 
 
-def run_down_with_jobs(passthrough, argv, json_out, interactive):
-    """`frostline down`: the service's answer, then the jobs tied to that session stopped too (and named in the answer)"""
+def run_down_with_jobs(passthrough, argv, json_out, interactive, *, clear_default=False, saved_default=None, explicit_device=None):
+    """`frostline down`: the service's answer, then the jobs tied to that session stopped too (and named in the answer),
+    and the saved default device cleared when it was the device downed."""
     import frostline_svc as S
     # a session's device name is what the service calls it: your own name on a shared box, `default` alone. Asked before the down, which ends it.
     key = DEVICE_ARG
-    if not key and '--all' not in argv and any(j and j.get('state') not in S.TERMINAL and j.get('session') for j in (S.current(n) for n in S.names())):
+    has_jobs = False
+    try:
+        has_jobs = bool(S.names())
+    except Exception:   # noqa: BLE001
+        has_jobs = False
+    if has_jobs and not key and '--all' not in argv and any(j and j.get('state') not in S.TERMINAL and j.get('session') for j in (S.current(n) for n in S.names())):
         info = session_info(interactive)
         key = info[0] if info else None
     p = subprocess.run(sudo_argv(passthrough, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
     text = p.stdout.decode(errors='replace')
-    tied = [n for n in S.names() for j in [S.current(n)] if j and j.get('state') not in S.TERMINAL and j.get('session')
-            and ('--all' in argv or j['session'] == (key or 'default'))]
+    tied = [n for n in (S.names() if has_jobs else ()) for j in [S.current(n)] if j and j.get('state') not in S.TERMINAL and j.get('session')
+            and j.get('scope') != 'shared' and ('--all' in argv or j['session'] == (key or 'default'))]
+    shared = [n for n in (S.names() if has_jobs else ()) for j in [S.current(n)] if j and j.get('state') not in S.TERMINAL and j.get('scope') == 'shared'
+              and ('--all' in argv or (key or scope_device()) in [u['device'] for u in S.read_users(n)])]
     answer = None
     try:
         answer = json.loads(text.rstrip('\n').split('\n')[-1]) if json_out else None
     except (ValueError, IndexError):
         pass
-    if p.returncode and not (answer and answer.get('error') in ('no-session', 'gone', 'not-ready')):
+    ok_down = (p.returncode == 0) or bool(answer and answer.get('error') in ('no-session', 'gone', 'not-ready'))
+    if not ok_down:
         tied = []   # the service's own down failed (permission, busy, timeout): the session is still there, so its jobs stay
+    if p.returncode and not (answer and answer.get('error') in ('no-session', 'gone', 'not-ready')):
+        shared = []
     stopped = [S.public(x) for n in tied for x in [S.stop(n, 'session')] if x]
+    for n in shared:   # the shared services this device used: the last device out stops them
+        who = [u['device'] for u in S.read_users(n)] if '--all' in argv else [key or scope_device()]
+        for device in who:
+            got, did = S.release_shared(n, device, live_device_names)
+            if did:
+                stopped.append(S.public(got))
+    cleared = False
+    if clear_default and ok_down and saved_default:
+        same_target = ('--all' in argv or explicit_device in (None, saved_default)
+                       or (isinstance(answer, dict) and answer.get('device') == saved_default))
+        if same_target:
+            cleared = clear_default_device()
+    if ok_down:
+        import frostline_devsource as DS
+        DS.remove(None if '--all' in argv else key or dev_source_device())
     if json_out:
         lines = text.rstrip('\n').split('\n')
         try:
             o = json.loads(lines[-1])
         except (ValueError, IndexError):
             o = None
-        if isinstance(o, dict) and stopped:
-            lines[-1] = json.dumps(dict(o, jobs_stopped=[x['name'] for x in stopped]))
+        if isinstance(o, dict) and (stopped or cleared):
+            extra = {}
+            if stopped:
+                extra['jobs_stopped'] = [x['name'] for x in stopped]
+            if cleared:
+                extra['default_device'] = None
+            lines[-1] = json.dumps(dict(o, **extra))
             text = '\n'.join(lines) + '\n'
     else:
         sys.stdout.write(text)
-        text = ('stopped with the session: %s\n' % ', '.join(x['name'] for x in stopped)) if stopped else ''
+        extra_lines = []
+        if stopped:
+            extra_lines.append('stopped with the session: %s' % ', '.join(x['name'] for x in stopped))
+        if cleared:
+            extra_lines.append('cleared default device %s' % saved_default)
+        text = ('\n'.join(extra_lines) + '\n') if extra_lines else ''
     sys.stdout.write(text)
     sys.stdout.flush()
     return p.returncode
@@ -2327,9 +2595,121 @@ def _self_cli(args, timeout=1800):
         return p.returncode, None
 
 
+def dev_source_device():
+    import frostline_users as users
+    if DEVICE_ARG:
+        return DEVICE_ARG
+    caller = os.environ.get('USER') or os.environ.get('LOGNAME')
+    return users.default_device(caller) if caller and users.multi_user() else 'default'
+
+
+def dev_from_source(options, say, multi_user):
+    from contextlib import chdir
+    from pathlib import Path
+    import frostline_dev as dev
+    import frostline_devsource as source
+    import frostline_project as project
+    import frostline_svc as services
+
+    path, repository, ref = (options.pop(key, None) for key in ('source', 'repo', 'ref'))
+    trust = options.pop('trust_source', None)   # None: no flag; '': the flag without a commit; else the commit it names
+    limit = int(options.pop('source_limit_mib', 2048)) << 20
+    if limit < 1 << 20 or limit > 32 << 30:
+        raise source.SourceError('--source-limit-mib takes 1 to 32768')
+    fetched_stage = source.stage_of(path) if path else None   # --source pointed at a checkout this tool fetched
+    if (path and (repository or ref)) or bool(repository) != bool(ref) or (trust is not None and not repository and not fetched_stage):
+        raise source.SourceError('choose --source PATH or --repo REPOSITORY with --ref REF')
+    receipt = None
+    begin = time.monotonic()
+    device = dev_source_device()
+    if device == 'auto' and repository:
+        raise source.SourceError('pick a named device before fetching a source')
+    fetched = None
+    with source.lock():   # the fetch and the claim only: a long dev never holds it, so down is never kept waiting
+        if repository:
+            path, receipt, reused = source.checkout(device, repository, ref, limit, say)
+            fetched = dict(stage='fetch', ok=True, took_s=round(time.monotonic() - begin, 3),
+                           detail='reused pinned checkout' if reused else 'fetched pinned commit', skipped=reused)
+        elif fetched_stage:
+            receipt = source.claim(fetched_stage)
+            if not receipt:
+                raise source.SourceError('no receipt for this checkout: it is not one this tool fetched')
+            fetched = dict(stage='fetch', ok=True, took_s=0, detail='an existing pinned checkout', skipped=True)
+        if receipt and not options['dry_run']:
+            why = source.trust_refusal(receipt, trust)
+            if why:
+                return 2, {'ok': False, 'error': 'untrusted-source', 'source_checkout': source.visible(device),
+                           'commit': receipt['commit'], 'stages': [fetched], 'message': why}
+    root = Path(path).expanduser().resolve() if path else Path.cwd()
+    if not root.is_dir():
+        raise source.SourceError('source must be an existing project directory')
+    with chdir(root):
+        sm = project.summary()
+        if path and not options['dry_run'] and sm and (unsafe := project.unsafe_project_file(sm['project'])):
+            raise source.SourceError(unsafe)
+        rc, out = dev.dev(sm, _self_cli, multi_user=multi_user, say=say, **options)
+    if receipt:
+        out.setdefault('stages', []).insert(0, fetched)
+        out['took_s'] = round(time.monotonic() - begin, 3)
+        live = (out.get('running') or {}).get('device') or {}
+        with source.lock():
+            current = source.measure(device) or receipt
+            if live.get('up') and live.get('session') and not current.get('session'):
+                current['session'] = live['session']
+                source.write(source.checkout_at(device) / 'receipt.json', current)
+                # Wait under the caller's existing service supervisor. The down path also removes immediately.
+                tag = 'dev-source-' + source.checkout_at(device).name[:12]
+                services.start(tag, [sys.executable, '-B', source.__file__, '_reap', os.path.abspath(__file__), device,
+                                    live['session']], kind='job', device=device, ttl_s=min(services.MAX_TTL_S, (live.get('remaining_s') or 1380) + 90))
+        out['source_checkout'] = source.visible(device)
+    return rc, out
+
+
+DEV_SWITCHES = ('--build', '--no-recipe', '--dry-run', '--reload')
+DEV_VALUES = ('--recipe', '--minutes', '--build-timeout', '--source', '--repo', '--ref', '--source-limit-mib', '--expect-visible')
+
+
+def dev_options(rest):
+    """the options of `frostline dev` from the words after it; DevError('usage') names what is wrong"""
+    import frostline_dev as DV
+    import frostline_devsource as DS
+    opts = {'build': False, 'no_recipe': False, 'dry_run': False, 'recipe': None, 'minutes': None, 'build_timeout': 1800, 'launch': []}
+    k = 0
+    while k < len(rest):
+        name, eq, val = rest[k].partition('=')
+        if name in DEV_SWITCHES:
+            if eq:
+                raise DV.DevError('usage', '%s does not take a value' % name)
+            opts[name[2:].replace('-', '_')] = True
+        elif name == '--trust-source':
+            # trust names the commit it covers: --trust-source COMMIT. Bare, it is a refusal that prints the commit.
+            if not eq and k + 1 < len(rest) and not rest[k + 1].startswith('--'):
+                k += 1
+                val = rest[k]
+            if (eq or val) and not DS.COMMIT_WORD.fullmatch(val):
+                raise DV.DevError('usage', '--trust-source takes the commit id (7 to 64 hex digits) that dev printed, not %r' % val)
+            opts['trust_source'] = val.lower()
+        elif name in DEV_VALUES:
+            if not eq:
+                k += 1
+                val = rest[k] if k < len(rest) else ''
+            if not val:
+                raise DV.DevError('usage', name + ' requires a value')
+            opts[name[2:].replace('-', '_')] = val
+        else:
+            next_index = DV.take_up_option(rest, k, opts['launch'])
+            if next_index is None:
+                raise DV.DevError('usage', 'dev has no option %s' % name)
+            k = next_index
+            continue
+        k += 1
+    return opts
+
+
 def dev_as_caller(argv, json_out, interactive):
     """agent-loop lane: `frostline dev` and `frostline project status`, as you (frostline_dev.py)"""
     import frostline_dev as DV
+    import frostline_devsource as DS
     import frostline_project as P
     import frostline_users as USERS
     import frostline_svc as S
@@ -2340,37 +2720,38 @@ def dev_as_caller(argv, json_out, interactive):
         if verb == 'project':
             if rest[:1] not in (['status'], []) or len(rest) > 1:
                 return _out_fail('project', json_out, 'project takes status', 'frostline project status', code=2, error='usage')
-            out = DV.project_status(sm, _self_cli)
+            out = DV.project_status(sm, _self_cli, device=scope_device())
             out['cmd'] = 'project'
             rc = 0 if out.get('ok') else 2
         else:
-            opts = {'build': False, 'no_recipe': False, 'dry_run': False, 'recipe': None, 'minutes': None, 'build_timeout': 1800, 'launch': []}
-            k = 0
-            while k < len(rest):
-                x = rest[k]
-                name, eq, val = x.partition('=')
-                if name in ('--build', '--no-recipe', '--dry-run'):
-                    opts[name[2:].replace('-', '_')] = True
-                elif name in ('--recipe', '--minutes', '--build-timeout'):
-                    if not eq:
-                        k += 1
-                        val = rest[k] if k < len(rest) else ''
-                    opts[name[2:].replace('-', '_')] = val
-                else:
-                    next_index = DV.take_up_option(rest, k, opts['launch'])
-                    if next_index is None:
-                        return _out_fail('dev', json_out, 'dev has no option %s' % name, 'frostline help dev', code=2, error='usage')
-                    k = next_index
-                    continue
-                k += 1
+            opts = dev_options(rest)
             try:
+                import math
                 opts['build_timeout'] = float(opts['build_timeout'])
+                if not math.isfinite(opts['build_timeout']) or opts['build_timeout'] <= 0:
+                    raise ValueError
+                if 'source_limit_mib' in opts:
+                    opts['source_limit_mib'] = int(opts['source_limit_mib'])
                 if opts['minutes'] is not None and not str(opts['minutes']).isdigit():
                     raise ValueError
             except ValueError:
                 return _out_fail('dev', json_out, '--minutes and --build-timeout take numbers', 'frostline help dev', code=2, error='usage')
-            rc, out = DV.dev(sm, _self_cli, multi_user=bool(USERS.multi_user()), say=lambda line: print(line, file=sys.stderr, flush=True), **opts)
+            if opts['minutes'] is not None:   # r25 T5: refused before any stage runs, as `up` does (1..1440)
+                import argparse as _ap
+                import frostline_cliux as CU
+                try:
+                    opts['minutes'] = CU.minutes(opts['minutes'])
+                except _ap.ArgumentTypeError as e:
+                    return _out_fail('dev', json_out, '--minutes: %s' % e, 'frostline help dev', code=2, error='usage')
+            opts.update(device=scope_device(), live=live_device_names)
+            rc, out = dev_from_source(opts, lambda line: print(line, file=sys.stderr, flush=True), bool(USERS.multi_user()))
             out['cmd'] = 'dev'
+    except DS.SourceError as e:
+        if json_out:
+            print(json.dumps(dict(ok=False, cmd=verb, error='source', message=str(e), **e.details)))
+        else:
+            print(str(e), file=sys.stderr)
+        return 2
     except (DV.DevError, S.SvcError) as e:
         return _out_fail(verb, json_out, e.message, e.extra.get('next', 'frostline help %s' % verb), code=2, error=e.kind)
     if json_out:
@@ -2380,18 +2761,230 @@ def dev_as_caller(argv, json_out, interactive):
     return rc
 
 
+def sandbox_as_caller(argv, json_out):
+    """admin/user helper: `frostline sandbox install|status|check` (frostline_run.py)"""
+    import frostline_run as RUN
+    import frostline_users as USERS
+    args = argv[1:]
+    action = args[0] if args else 'status'
+    if len(args) > 1 or action not in ('install', 'status', 'check'):
+        return _out_fail('sandbox', json_out, 'usage: frostline sandbox [install|status|check]', 'frostline help sandbox', code=2, error='usage')
+    if action == 'install':
+        out = RUN.sandbox_install()
+    elif action == 'check':
+        bwrap_bin, res = RUN.selfcheck()
+        out = dict(res, cmd='sandbox', action='check', bwrap=bwrap_bin)
+    else:
+        out = dict(RUN.doctor_sandbox_check(multi_user=bool(USERS.multi_user()), run_check=True), cmd='sandbox', action='status')
+    if json_out:
+        print(json.dumps(out))
+    else:
+        if action == 'install':
+            for s in out.get('steps') or []:
+                print('  + ' + s)
+            if not out.get('ok'):
+                sys.stderr.write('x %s\n' % out.get('message', 'failed'))
+        else:
+            print('Sandbox ok=%s  enabled=%s  bwrap=%s' % (out.get('ok'), out.get('enabled'), out.get('bwrap_active') or out.get('bwrap')))
+            if out.get('policy_reason'):
+                print('  policy: ' + out['policy_reason'])
+            if out.get('gated_keys'):
+                print('  keys: ' + out['gated_keys'])
+            for w in out.get('warnings') or []:
+                print('  warn: ' + w)
+            if out.get('error'):
+                print('  error: ' + out['error'])
+    return 0 if out.get('ok') else 1
+
+
+
+def run_device(device, cli):
+    """A team code-mode run pins a device owned by the invoking account."""
+    import pwd
+    import frostline_users as users
+
+    account = pwd.getpwuid(os.getuid()).pw_name
+    fallback = users.default_device(account)
+    chosen = device or fallback
+    if chosen == 'auto':
+        raise ValueError('run needs one named device. Your default is %s' % fallback)
+    inventory = cli()
+    if not inventory.get('ok'):
+        raise ValueError('could not verify device ownership for run')
+    record = next((row for row in inventory.get('devices', []) if row.get('device') == chosen), None)
+    if record is not None:
+        owned = record.get('owner') == account and not record.get('internal')
+    else:
+        owned = chosen in users.own_devices(account) or chosen == users.tool_device(account)
+    if not owned:
+        raise ValueError('run needs a device owned by %s. Use %s or check frostline devices' % (account, fallback))
+    return chosen
+
+
+def member_devices_up(inventory, account):
+    """How many devices this account has up (the ceiling on its concurrent runs); at least one. A device without an owner
+    record (a single-owner install) is the account's own."""
+    count = 0
+    for row in inventory.get('devices', []) if isinstance(inventory, dict) else []:
+        if (isinstance(row, dict) and not row.get('internal') and row.get('owner') in (None, account)
+                and row.get('state') not in ('ended', 'failed', 'orphaned')):
+            count += 1
+    return max(1, count)
+
+
+def run_as_caller(argv, json_out, interactive):
+    """agent-loop lane: `frostline run (- | -c SCRIPT) [--timeout S] [--out-tokens N] [--wait S]` as the calling member"""
+    import frostline_run as RUN
+    import frostline_svc as S
+    import frostline_users as USERS
+    rest = argv[1:]
+    code_inline, stdin_script, timeout, out_tokens, wait = None, False, RUN.DEFAULT_TIMEOUT_S, RUN.DEFAULT_OUT_TOKENS, 0
+
+    def fail(error, message, next_step='frostline help run'):
+        result = RUN.cap_result(dict(ok=False, cmd='run', error=error, message=message, next=next_step, exit=2),
+                                RUN.output_budget(out_tokens) or RUN.DEFAULT_OUT_TOKENS)
+        print(RUN.format_run_human(result), file=sys.stderr)
+        if result.get('next'):
+            print('  Next:  ' + result['next'], file=sys.stderr)
+        if json_out:
+            print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
+        return result['exit']
+
+    k = 0
+    while k < len(rest):
+        tok = rest[k]
+        if tok == '-c' and k + 1 < len(rest) and code_inline is None and not stdin_script:
+            code_inline = rest[k + 1]
+            k += 2
+        elif tok == '-' and code_inline is None and not stdin_script:
+            stdin_script = True
+            k += 1
+        elif tok == '--timeout' and k + 1 < len(rest):
+            timeout = rest[k + 1]
+            k += 2
+        elif tok.startswith('--timeout='):
+            timeout = tok.split('=', 1)[1]
+            k += 1
+        elif tok == '--out-tokens' and k + 1 < len(rest):
+            out_tokens = rest[k + 1]
+            k += 2
+        elif tok.startswith('--out-tokens='):
+            out_tokens = tok.split('=', 1)[1]
+            k += 1
+        elif tok == '--wait' and k + 1 < len(rest):
+            wait = rest[k + 1]
+            k += 2
+        elif tok.startswith('--wait='):
+            wait = tok.split('=', 1)[1]
+            k += 1
+        else:
+            return fail('usage', 'run takes stdin (-) or inline script (-c SCRIPT)')
+    try:
+        S.refuse_service_account()
+    except S.SvcError as error:
+        return fail(error.kind, error.message, error.extra.get('next', 'frostline help run'))
+    if code_inline is not None:
+        script = code_inline
+    elif stdin_script:
+        script = sys.stdin.read(RUN.MAX_SCRIPT_BYTES + 1)
+    else:
+        return fail('usage', 'provide - for stdin or -c SCRIPT')
+
+    try:
+        run_seconds = float(timeout)
+    except (ValueError, TypeError):
+        run_seconds = 0.0
+    deadline = [time.monotonic() + run_seconds]   # restarted when the run gets its device (after a --wait queue)
+
+    def run_started():
+        deadline[0] = time.monotonic() + run_seconds
+
+    def _exec_cli(cli_args, run_id):
+        env = dict(env_for(True), FROSTLINE_RUN_ID=run_id)
+        remaining = min(300, deadline[0] - time.monotonic())
+        if remaining <= 0:
+            return {'ok': False, 'error': 'timeout', 'message': 'run deadline reached before the inner call'}
+        p = subprocess.Popen([sys.executable, '-B', os.path.abspath(__file__)] + list(cli_args),
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                             env=env, start_new_session=True)
+        try:
+            stdout, _ = p.communicate(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            # Give sudo a chance to forward the signal to the service-side command.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGTERM)
+            try:
+                p.communicate(timeout=0.7)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(p.pid, signal.SIGKILL)
+                p.communicate(timeout=1)
+            return {'ok': False, 'error': 'timeout', 'message': 'inner call reached the run deadline'}
+        try:
+            return json.loads(stdout.decode(errors='replace').strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {'ok': False, 'error': 'cli', 'message': 'inner call returned no JSON (exit %d)' % p.returncode}
+
+    multi = bool(USERS.multi_user())
+    device = DEVICE_ARG
+    import pwd
+    account = pwd.getpwuid(os.getuid()).pw_name
+    seen = {}
+
+    def inventory():
+        if 'rows' not in seen:
+            try:
+                query = subprocess.run(sudo_argv(['devices', '--all', '--json'], False),
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                       stdin=subprocess.DEVNULL, env=env_for(True), timeout=10)
+                seen['rows'] = json.loads(query.stdout.splitlines()[-1]) if not query.returncode else {}
+            except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+                seen['rows'] = {}
+        return seen['rows']
+
+    if multi and RUN.policy_status(True)[0]:
+        try:
+            device = run_device(device, inventory)
+        except ValueError as error:
+            return fail('permission', str(error), 'frostline devices')
+    def devices_up():   # read only when the member's first run slot is taken: a lone run costs no extra call
+        if not multi:   # a single-owner install reads its own device table
+            try:
+                query = subprocess.run([sys.executable, '-B', os.path.abspath(__file__), 'devices', '--json'],
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                       env=env_for(True), timeout=10)
+                seen['rows'] = json.loads(query.stdout.decode(errors='replace').strip().splitlines()[-1]) if not query.returncode else {}
+            except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+                seen['rows'] = {}
+        return member_devices_up(inventory() if multi else seen.get('rows') or {}, account)
+
+    out = RUN.run_script(script, _exec_cli, multi_user=multi, device=device, timeout=timeout, out_tokens=out_tokens,
+                         wait=wait, devices_up=devices_up, on_start=run_started)
+    if json_out:
+        print(json.dumps(out, ensure_ascii=False, separators=(',', ':')))
+    else:
+        print(RUN.format_run_human(out))
+    return 0 if out.get('ok') else (5 if out.get('error') == 'timeout' else 1)
+
+
 def main():
     global DEVICE_ARG
     import frostline_human as H
     import frostline_cliux as CU
-    sys.argv[1:], DEVICE_ARG = take_device(sys.argv[1:])
-    DEVICE_ARG = DEVICE_ARG or os.environ.get('FROSTLINE_DEVICE') or None
-    if DEVICE_ARG:
-        os.environ['FROSTLINE_DEVICE'] = DEVICE_ARG
+    sys.argv[1:], explicit_dev = take_device(sys.argv[1:])
+    env_dev = os.environ.get('FROSTLINE_DEVICE') or None
+    saved_dev = read_default_device()
     argv, flags = H.strip_global_flags(sys.argv[1:])
     json_out = H.wants_json(flags['json'])
     import frostline_users as USERS
     cmd = argv[0] if argv else ''
+    if cmd == 'use' and not CU.help_requested(argv[1:]):   # Part C (agent-loop lane): set/show/clear caller's default device
+        sys.exit(use_as_caller(argv, json_out))
+    if cmd == 'sandbox' and not CU.help_requested(argv[1:]):   # agent-loop lane: admin sandbox install/status/check
+        sys.exit(sandbox_as_caller(argv, json_out))
+    DEVICE_ARG = explicit_dev or env_dev or (saved_dev if cmd != 'mcp' else None)
+    if DEVICE_ARG:
+        os.environ['FROSTLINE_DEVICE'] = DEVICE_ARG
     if problem := USERS.device_name_error(DEVICE_ARG, allow_auto=cmd != 'add'):
         sys.exit(_out_fail(cmd, json_out, problem, 'frostline help ' + cmd, error='usage'))
     interactive = sys.stdin.isatty()
@@ -2437,8 +3030,23 @@ def main():
         # it inline, the client saves it where you asked (or next to you) and prints the same JSON with your path
         import base64
         passthrough, argv, loop_opts = take_look_options(passthrough, argv)   # agent-loop lane: --diff and --save-baseline are yours
-        dest = next((x for x in argv[1:] if not x.startswith('-') and not x.isdigit()), None)
-        rest = [x for x in passthrough if x != dest] if dest else list(passthrough)
+        look_val_opts = {'--only', '--labels', '--scale'}
+        dest = next((val for _i, opt, val in _parse_rest(argv[1:], look_val_opts) if opt is None and not val.isdigit()), None)
+        if dest is not None:
+            rest, skip, removed = [], False, False
+            for x in passthrough:
+                if skip:
+                    rest.append(x)
+                    skip = False
+                elif x in look_val_opts:
+                    rest.append(x)
+                    skip = True
+                elif not removed and x == dest:
+                    removed = True
+                else:
+                    rest.append(x)
+        else:
+            rest = list(passthrough)
         keep = None
         if loop_opts and not any(x == '--all-labels' for x in rest):   # a comparison needs every label; the answer keeps the limit asked for
             keep = next((int(rest[i + 1]) for i, x in enumerate(rest[:-1]) if x == '--labels' and rest[i + 1].isdigit()), 50)
@@ -2467,6 +3075,12 @@ def main():
                   'first look' if o.get('changed_vs_last') is None else 'changed' if o['changed_vs_last'] else 'unchanged since the last look'))
             for l in o.get('labels') or []:
                 print('  %-40s %-6s %g,%g' % (l['label'][:40], 'button' if l.get('button') else '', l['x'], l['y']))
+            if o.get('rows') is not None:
+                import frostline_look as LK
+                for r in o.get('rows') or []:   # look --only: the rows with their refs
+                    print(LK.format_row(r))
+                if o.get('rows_error'):
+                    print('  ' + o['rows_error'])
             if hidden := o.get('nodes_hidden'):
                 reasons = ', '.join('%d %s' % (count, reason.replace('_', ' ')) for reason, count in hidden.items())
                 print('  %d of %d tree nodes omitted from labels (%s)' % (sum(hidden.values()), o['nodes_total'], reasons))
@@ -2505,6 +3119,8 @@ def main():
             sys.exit(0 if out['ok'] else 5 if out.get('error') == 'timeout' else 1)
     if argv and argv[0] in ('dev', 'project') and not CU.help_requested(argv[1:]):   # agent-loop lane
         sys.exit(dev_as_caller(argv, json_out, interactive))
+    if argv and argv[0] == 'run' and argv[1:2] not in (['show'], ['list']) and not CU.help_requested(argv[1:]):   # agent-loop lane: sandboxed Python code mode
+        sys.exit(run_as_caller(argv, json_out, interactive))
     if argv and argv[0] in ('svc', 'job') and not CU.help_requested(argv[1:]):   # agent-loop lane: your own background processes
         sys.exit(svc_as_caller(argv, json_out, interactive))
     if argv and argv[0] == 'ps' and not CU.help_requested(argv[1:]):   # agent-loop lane: your services and jobs are on the list
@@ -2521,8 +3137,11 @@ def main():
             has_jobs = bool(_S.names())
         except Exception:   # noqa: BLE001
             has_jobs = False
-        if has_jobs:
-            sys.exit(run_down_with_jobs(passthrough, argv, json_out, interactive))
+        import frostline_devsource as DS
+        if has_jobs or saved_dev or DS.source_root().is_dir():
+            sys.exit(run_down_with_jobs(passthrough, argv, json_out, interactive,
+                                        clear_default=bool(saved_dev), saved_default=saved_dev,
+                                        explicit_device=explicit_dev or env_dev))
     if argv and argv[0] == 'wait' and '--for' in argv and not CU.help_requested(argv[1:]):
         try:
             got = wait_job_as_caller(argv, json_out)
@@ -2551,8 +3170,11 @@ def main():
     if argv and argv[0] == 'skill':   # the agent cheat sheet: read from the kit and installed as you, not the service user
         import frostline_skill
         sys.exit(frostline_skill.run(argv[1:], json_out=json_out))
-    if argv and argv[0] == 'status' and (sm := project_note()):   # agent-loop lane: the recipes this project keeps
-        sys.exit(run_with_project(passthrough, sm, json_out, interactive))
+    if argv and argv[0] == 'status' and not CU.help_requested(argv[1:]):   # agent-loop lane: recipes + default device + the dev source checkout
+        from frostline_devsource import visible
+        checkout = visible(dev_source_device()) if not os.environ.get('FROSTLINE_DEV_KEEPER') else None
+        sys.exit(run_with_project(passthrough, project_note(), json_out, interactive, journal=True, default_device=saved_dev, show_default=True,
+                                  checkout=checkout))
     if argv and argv[0] == 'gc' and '--yes' in argv[1:] and '--dry-run' not in argv[1:]:
         removed = gc_caller_app_stages()
         if removed:
@@ -2577,8 +3199,9 @@ def main():
         try:
             staged, d = stage_copy(Path(argv[1]).expanduser())
         except OSError as e:
+            kind, code = stage_failure(e)
             sys.exit(_out_fail('multitouch', json_out, 'could not stage %s as you: %s' % (argv[1], e.strerror or e), 'frostline multitouch FILE',
-                               code=125, error='stage'))
+                               code=code, error=kind))
         k = passthrough.index(argv[1], passthrough.index('multitouch') + 1)
         passthrough[k] = str(staged)
         import atexit
@@ -2602,7 +3225,9 @@ def main():
         sys.exit(secrets_over_stdin(passthrough, interactive, json_out))
     if wants_expectation(argv) and not_service_user():   # lab 5 r9: the evidence of an unmet expectation, readable by you
         sys.exit(expect_as_caller(passthrough, argv[0], json_out, interactive, flags['quiet']))
-    if not argv or argv[0] not in ('add', 'screenshot', 'up'):
+    if argv and argv[0] in ('status', 'apps'):
+        handover(passthrough, interactive, env_for(json_out), journal=True)
+    elif not argv or argv[0] not in ('add', 'screenshot', 'up'):
         handover(passthrough, interactive, env_for(json_out))
     cmd = argv[0]
     if cmd == 'add' and len(argv) > 1 and argv[1] != '-':
@@ -2633,6 +3258,7 @@ def main():
             name = src.name.split('.app')[0] if src.suffix == '.app' else None
         import tempfile
         with tempfile.TemporaryFile() as staged:
+            root = None
             try:
                 root = stage_root()
                 reserve_app_input(root)
@@ -2641,7 +3267,12 @@ def main():
                 sys.exit(_out_fail(cmd, json_out, 'no file or folder at %s' % src, 'frostline add path/to/MyApp.app',
                                    code=2, error='usage'))
             except (H.AddError, OSError) as e:
-                sys.exit(_out_fail(cmd, json_out, str(e), 'frostline add PATH', code=125, error='stage'))
+                kind, code = stage_failure(e)
+                sys.exit(_out_fail(cmd, json_out, str(e), 'frostline add PATH' if kind != 'busy' else 'repeat the call when the other staged one has finished',
+                                   code=code, error=kind))
+            finally:
+                if root is not None:
+                    release_app_input(root)   # the archive is written: another device's staging need not wait for the upload
             argv2 = ['add', '-', '--from-name', src.name] + rest + (['--name', name] if name else []) + \
                 (['--source-sig', sig] if sig else []) + (['--json'] if flags['json'] else []) + \
                 (['-q'] if flags['quiet'] else []) + (['-v'] if flags['verbose'] else [])
@@ -2679,13 +3310,20 @@ def main():
         if shot_path == '-':
             os.execve(SUDO, sudo_argv(passthrough, interactive), env_for(True))
         path, err = fetch_png(interactive, dest, extra=shot_extra)
-        if json_out:
-            print(json.dumps({'ok': bool(path), 'cmd': 'screenshot', 'path': path, 'message': err and err[0]}))
-        elif path:
-            print('+ Saved %s' % path if not sys.stdout.encoding.lower().startswith('utf') else '✓ Saved %s' % path)
+        if path:
+            if json_out:
+                print(json.dumps({'ok': True, 'cmd': 'screenshot', 'path': path, 'message': None}))
+            else:
+                print('+ Saved %s' % path if not sys.stdout.encoding.lower().startswith('utf') else '✓ Saved %s' % path)
+            sys.exit(0)
+        err = err or {'error': 'no-session', 'message': 'no session', 'next': 'frostline status', 'exit': 3}
+        code = err.get('exit') or 3
+        if json_out:   # r25 T1: the typed answer every other verb gives (class, message, next), and the service's exit status
+            print(json.dumps({'ok': False, 'cmd': 'screenshot', 'path': None, 'error': err.get('error') or 'tool-failed',
+                              'message': err.get('message') or '', 'next': err.get('next') or 'frostline status', 'exit': code}))
         else:
-            sys.stderr.write('x No screenshot: %s\n  Next:  frostline status\n' % (err[0] if err else 'no session'))
-        sys.exit(0 if path else 3)
+            sys.stderr.write('x No screenshot: %s\n  Next:  %s\n' % (err.get('message') or 'no session', err.get('next') or 'frostline status'))
+        sys.exit(code)
     if cmd == 'up' and not json_out:
         # run the launch with JSON on stdout (live progress still draws on your terminal's stderr), then render here
         p = subprocess.run(sudo_argv(passthrough + ['--json'], interactive), stdout=subprocess.PIPE, env=env_for(True))
@@ -2698,6 +3336,8 @@ def main():
         import frostline_ui as U
         ui = U.UI(json_out=False)
         if o.get('ok'):
+            if o.get('device'):
+                write_default_device(o['device'])
             stem = ((o.get('app') or {}).get('display') or Path((o.get('app') or {}).get('app_name') or 'app').stem).replace(' ', '-').lower()
             path, _ = fetch_png(interactive, local_png(stem), o.get('device') if DEVICE_ARG == 'auto' else None)
             o['screenshot'] = path
@@ -2708,8 +3348,8 @@ def main():
         else:
             sys.stderr.write('\n'.join(H.failure(ui, 'up', o.get('error'), o.get('message'), o)) + '\n')
         sys.exit(p.returncode)
-    if cmd == 'up' and json_out and (sm := project_note()):   # agent-loop lane: `up --json` names the recipes too
-        sys.exit(run_with_project(passthrough, sm, json_out, interactive))
+    if cmd == 'up' and json_out:   # agent-loop lane: record default device and name project recipes
+        sys.exit(run_with_project(passthrough, project_note(), json_out, interactive, record_default=True))
     handover(passthrough, interactive, env_for(json_out))
 
 
@@ -2719,9 +3359,15 @@ def journal_cli(argv, code, t0m, t0u):
     children are not counted twice: FROSTLINE_JOURNAL_VIA is set for them, and `mcp` itself is journaled per call by the proxy."""
     try:
         import frostline_errors as ERR
-        if not ERR.journal_path() or os.environ.get(ERR.JOURNAL_VIA_ENV) or argv[:1] == ['mcp']:
+        if not ERR.journal_path() or os.environ.get(ERR.JOURNAL_VIA_ENV):
             return
-        verb = next((x for x in argv if not x.startswith('-')), '')
+        import frostline_human as H
+        args, _ = H.strip_global_flags(argv)
+        verb = args[0] if args else ''
+        if verb == 'mcp':
+            return
+        import frostline_cliux as CU
+        verb = CU.ALIASES.get(verb, verb)
         verb = verb if re.fullmatch(r'[a-z][a-z-]{0,31}', verb) else 'unknown'
         record = {'ok': True} if code == 0 else {'ok': False, 'error': ERR.CLASS_BY_EXIT.get(code, 'other')}
         ERR.journal_write(ERR.journal_entry(verb, 'cli', t0m, t0u, (time.monotonic() - t0m) * 1000.0, record, device=DEVICE_ARG, exit_code=code))

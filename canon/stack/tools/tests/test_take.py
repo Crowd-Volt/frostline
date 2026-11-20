@@ -117,6 +117,23 @@ class Orchestration(unittest.TestCase):
         order = [c[0] for c in self.calls]
         self.assertEqual(order, ['record', 'tap-label', 'wait-stable', 'record'])
 
+    def test_frame_gap_with_tree_movement_is_kept_in_the_take_receipt(self):
+        gap = {'state': 'tree-changed-without-frames', 'app_s': 2.25, 'wall_s': 13.5}
+        normal_child = self.child
+
+        def child(args, *opts, **kwargs):
+            code, out = normal_child(args, *opts, **kwargs)
+            if args[:2] == ['record', '--stop']:
+                out['frame_gap'] = gap
+            return code, out
+
+        with mock.patch.object(self, 'child', side_effect=child):
+            result = self.take('--scale', '2')
+        self.assertEqual(result['frame_gap'], gap)
+        self.assertIn('no new frame for 2.2 app s while the tree changed', result['flags'])
+        receipt = json.loads((self.t / 'out' / 'take.json').read_text())
+        self.assertEqual(receipt['frame_gap'], gap)
+
     def test_native_scale_two_is_the_named_middle_option(self):
         self.take('--scale', '2')
         start = self.calls[0]
@@ -157,6 +174,23 @@ class Orchestration(unittest.TestCase):
             with self.assertRaises(F.Fail) as e:
                 F.cmd_take(F.parser().parse_args(['take', str(self.t / 'o4')]))
         self.assertEqual(e.exception.kind, 'no-session')
+
+
+class RecentTree(unittest.TestCase):
+    def test_only_two_different_trees_inside_the_frame_gap_count(self):
+        root = Path(scratch_dir(self.addCleanup, prefix='fl-take-tree-'))
+        session = dict(id='scope', frames=str(root))
+        paths = [root / ('frostline-text-result-%d.json' % i) for i in range(1, 4)]
+        for path, label, stamp in zip(paths, ('Earlier', 'Same', 'Same'), (10, 20, 25)):
+            path.write_text(json.dumps({'status': 'ok', 'nodes': [{'vis': True, 'label': label}]}))
+            os.utime(path, (stamp, stamp))
+        with mock.patch.object(F, 'counter_get', return_value=4):
+            self.assertFalse(F.record_tree_changed(session, 15, 26))
+            paths[2].write_text(json.dumps({'status': 'ok', 'nodes': [{'vis': True, 'label': 'Moved'}]}))
+            os.utime(paths[2], (25, 25))
+            self.assertTrue(F.record_tree_changed(session, 15, 26))
+            self.assertFalse(F.record_tree_changed(session, 22, 26))
+            self.assertFalse(F.record_tree_changed(session, 15, 22))
 
 
 class Cleanup(Orchestration):

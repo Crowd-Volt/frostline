@@ -1256,6 +1256,7 @@ class PlanWriter:
     def _write(self, steps):
         guard = self.lease.input(self.generation, steps) if self.lease else contextlib.nullcontext()
         with guard:
+            F().expire_rows(self.s)
             n = write_live_plan(self.dir, self.s, steps, self._ctx())
         with self.lock:
             self.pending.append((n, time.monotonic()))

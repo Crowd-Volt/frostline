@@ -220,6 +220,8 @@ EXIT = {'ok': 0, 'error': 1, 'session': 3, 'device-failed': 20, 'tool-failed': 2
         'still': 17,   # lab 5 r6: a recording in which the screen never changed (canon4.37.5: 15 not-navigated, 16 expectation)
         'no-effect': 18,   # lab 5 r6: --strict on an input verb whose action changed nothing (16 expectation, 17 still recording)
         'human-has-control': 19,
+        'dev-partial': 23,   # r25 T5: frostline dev ran some stages and one failed (its answer names it: stopped_at, stage_exit)
+        'stage': 125,   # r25 T8: the client could not stage an input as you (a path that is not there is `usage`, a second staged call `busy`)
         'permission': 2}   # lab 4 L4-0189: an output path the CLI may not write (a usage problem: pick another path)
 T_START = time.time()
 # direction rule 8: THIS process writes the journal line of its own call (unless an MCP server or an outer CLI already counts it); the CLI children it starts
@@ -285,6 +287,7 @@ NEXT_BY_KIND = {
     'device-failed': 'frostline status   (is the app still up?), then repeat; frostline doctor --last if it repeats',
     'tool-failed': 'frostline doctor --host   (a host tool failed or is missing)',
     'internal': 'frostline report --out /tmp   (a bundle to attach)',
+    'stale-ref': 'frostline look --only buttons   (or use the fresh @eN~sG refs returned in rows)',
 }
 
 
@@ -1500,6 +1503,7 @@ def cmd_control(a):
 def send_plan(s, steps, timeout=10.0, retry=True, sensitive=False):
     _raise_if_app_exited(s)
     with _control_input(s):
+        expire_rows(s)
         return _send_plan(s, steps, timeout, retry, sensitive)
 
 
@@ -4835,7 +4839,9 @@ def front_times(run_dir):
     try:
         for line in (run_dir / 'metro-front.log').read_text(errors='replace').splitlines():
             t, _, rest = line.partition(' ')
-            if '.bundle' in rest and 'role=' not in rest:
+            if rest.startswith('bundle-ok '):
+                out.setdefault('bundle-success', []).append(float(t))
+            elif '.bundle' in rest and 'role=' not in rest:
                 if rest.startswith('http-start GET') and 'bundle_req_n' not in out:
                     out.setdefault('bundle-requests', []).append(float(t))
                 elif rest.startswith('http GET'):
@@ -4848,6 +4854,17 @@ def front_times(run_dir):
     return out
 
 
+def metro_front(s):
+    if s.get('front'):
+        return s['front']
+    try:
+        front = json.loads((Path(s['run']) / 'run' / 'metro-front.json').read_text())
+        port = front.get('port')
+        return front if type(port) is int and 1 <= port <= 65535 else None
+    except (AttributeError, KeyError, OSError, ValueError):
+        return None
+
+
 def boot_breakdown(s, home_wall):
     run_dir = Path(s['run']) / 'run'
     ph, tl, fr = phases(run_dir), timeline(run_dir, app_executable(s)), front_times(run_dir)
@@ -4856,14 +4873,15 @@ def boot_breakdown(s, home_wall):
     def rel(x):
         return round(x - t0, 2) if x else None
     reqs, sent = fr.get('bundle-requests', []), fr.get('bundle-sent', [])
-    app_req = reqs[1] if len(reqs) > 1 else None          # [0] is run.sh's precheck
-    app_sent = sent[1] if len(sent) > 1 else None
+    launch = ph.get('launch-start')
+    app_req = next((t for t in reqs if launch and t >= launch), None)
+    app_sent = next((t for t in sent if app_req and t >= app_req), None)
     b = {'t0': 'frostline up', 'dns_build_start': rel(ph.get('dns-build-start')), 'dns_build_done': rel(ph.get('dns-build-done')),
          'precheck_done': rel(ph.get('precheck-done')), 'launch_start': rel(ph.get('launch-start')),
          'darlingserver': rel(tl.get('darlingserver')), 'app_stderr_open': rel(tl.get('stderr-open')),
          'app_bundle_request': rel(app_req), 'app_bundle_sent': rel(app_sent),
          'evaluate_js': rel(tl.get('marker:evaluateJavaScript')), 'first_ui': rel(tl.get('first-ui-frame')),
-         'home_ready': rel(home_wall), 'bundle_transport': (fr.get('bundle-notes') or [None, None])[1:2] or None}
+         'home_ready': rel(home_wall), 'bundle_ok': rel(next((t for t in fr.get('bundle-success', []) if app_req and t >= app_req), None)), 'bundle_transport': (fr.get('bundle-notes') or [None, None])[1:2] or None}
     # lab 2 wave 1 (H11): how far the app got: the mldr process of the app (dyld starts), the P75 observer milestones
     # (observer-installed = dyld loaded the images and runs initializers; main-runloop = main() reached the run loop;
     # did-finish-launching, scene-connect, first-window, did-become-active), the first non-blank frame and first UI.
@@ -5093,7 +5111,7 @@ def cmd_supervise(sid):
             time.sleep(0.25)
         boot = boot_breakdown(s, t_home)
         update(state='ready', ui=True, ready_at=time.time(), home_wall=t_home, home_sha=home_sha, boot=boot,
-               context=ctx,
+               context=ctx, front=metro_front(s),
                bound_end=(phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds'])
         (run / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
         return supervise_tail(s, proc, stop_file, update, run, None)
@@ -5121,11 +5139,7 @@ def cmd_supervise(sid):
         app_runs = sorted((p for p in (R / 'demoapp-launch/r').iterdir() if p.is_dir() and _run_created(p) >= s['t_up'] - 2),
                           key=_run_created)
         app_run = str(app_runs[-1]) if app_runs else None
-    front = None
-    try:
-        front = json.loads((run / 'run' / 'metro-front.json').read_text())
-    except (OSError, ValueError):
-        pass
+    front = metro_front(s)
     boot = boot_breakdown(s, home_wall)
     boot['home_pixel'] = round(watch.pixel - s['t_up'], 2) if watch.pixel else None
     boot['home_tree'] = round(watch.tree - s['t_up'], 2) if watch.tree else None
@@ -6310,7 +6324,8 @@ def cmd_status(a):
             out['exec_host'] = dict(s['exec_host'], busy=left is None, idle_left_s=None if left is None else round(max(0, left), 1))
         out['up_s'] = round(s['ready_at'] - s['t_up'], 1)
     out['shutdown_resources'] = shutdown_resources(s)
-    out['boot'] = s.get('boot')
+    front = metro_front(s) if (s.get('app') or {}).get('metro') else s.get('front')
+    out['boot'] = boot_breakdown(s, s.get('home_wall')) if getattr(a, 'bundle_proof', False) and front else s.get('boot')
     out['context'] = s.get('context')
     try:   # tooling lane (CENSUS-fixed-limits): a bound of ours this run hit, live
         import frostline_runs as FRU
@@ -6331,10 +6346,10 @@ def cmd_status(a):
         out['runtime_base_in_use'] = bool(rb) and 'nortbase' not in (s.get('variant') or '').split('+')
     except (OSError, ValueError):
         pass
-    if s.get('front'):
-        out['metro_front_port'] = s['front'].get('port')
+    if front:
+        out['metro_front_port'] = front.get('port')
     app = s.get('app') or {}   # lab 4 L4-0140 (build stream rung 2, ask 6): which app this session runs (it follows relaunch --app)
-    out['app'] = {k: app.get(k) for k in ('display', 'source', 'dir', 'bundle_id', 'receipt_sha256', 'executable')} if app else None
+    out['app'] = {k: app.get(k) for k in ('display', 'source', 'dir', 'bundle_id', 'receipt_sha256', 'executable', 'metro_url')} if app else None
     out['dev'] = _device_host(s) if s.get('prefix') else None
     try:
         out['shared_cache'] = _shared_cache_state(s)   # canon4.24
@@ -6532,6 +6547,7 @@ def cmd_do(a):
         if not isinstance(plan, dict) or set(plan) != {'steps'}:
             raise ValueError('do reads a JSON object with a steps array')
         pre = ['--device', _DEV_ARG] if _DEV_ARG else []
+        only = getattr(a, 'only', None)
         if MCP.uses_flow_steps(plan['steps']):
             args = argparse.Namespace(file='inline-do', output=None, dry_run=False, strict=True)
             try:
@@ -6541,14 +6557,161 @@ def cmd_do(a):
                     return dict(e.extra, ok=False, error=e.kind, message=e.message, failed_step=e.extra.get('step'))
                 step = (e.extra.get('failure') or {}).get('step')
                 return {'ok': False, 'error': e.kind, 'message': e.message, 'failed_step': step,
-                        'steps_done': e.extra.get('passed', 0), 'labels': MCP.last_labels(pre)}
+                        'steps_done': e.extra.get('passed', 0), **MCP.last_screen(pre, only)}
             notes = [{'step': row['n'], 'message': FOCUSED_TAP_NOTE} for row in report.get('steps', [])
                      if row.get('detail', {}).get('effect', {}).get('already_focused')]
-            return {'ok': True, 'steps_done': report['passed'], 'labels': MCP.last_labels(pre),
+            return {'ok': True, 'steps_done': report['passed'], **MCP.last_screen(pre, only),
                     **({'notes': notes} if notes else {})}
-        return MCP.run_steps(pre, plan['steps'])
+        return MCP.run_steps(pre, plan['steps'], only=only) if only else MCP.run_steps(pre, plan['steps'])
     except ValueError as e:
         raise Fail('usage', str(e)) from e
+
+
+ROWS_KEEP_S = 3600
+
+
+def rows_path(s):
+    if not s:
+        return None
+    if s.get('run'):
+        return Path(s['run']) / 'rows.json'
+    if s.get('id'):
+        return STATE / ('rows-%s.json' % s['id'])
+    return None
+
+
+def _rows_doc(s):
+    p = rows_path(s)
+    if p is None:
+        return {}
+    try:
+        doc = json.loads(p.read_text())
+        return doc if isinstance(doc, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_rows(path, doc):
+    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, prefix='.rows-', delete=False) as tmp:
+        staging = Path(tmp.name)
+        try:
+            json.dump(doc, tmp, separators=(',', ':'))
+            tmp.close()
+            staging.replace(path)
+        finally:
+            staging.unlink(missing_ok=True)
+
+
+def next_rows_generation(doc):
+    # Independent sessions (and missing or unreadable frames) never restart at e1~s1.
+    gen = doc.get('gen')
+    return gen + 1 if isinstance(gen, int) and gen > 0 else int.from_bytes(os.urandom(6), 'big') + 1
+
+
+def _save_rows(s, rows, gen, scope='full', active=True):
+    p = rows_path(s)
+    if p is None or (not s.get('run') and not p.parent.is_dir()):
+        return
+    try:
+        _write_rows(p, {'t': time.time(), 'gen': gen, 'active': active, 'scope': scope,
+                        'rows': {x['base']: x for x in rows}})
+    except OSError:
+        pass
+
+
+def expire_rows(s):
+    """invalidate the session's active ref frame before any mutating input, preserving the monotonic generation counter"""
+    if not s or not s.get('run'):
+        return
+    p = rows_path(s)
+    if not p.is_file():
+        return
+    doc = _rows_doc(s)
+    if doc.get('active'):
+        doc['active'] = False
+        try:
+            _write_rows(p, doc)
+        except OSError as e:
+            raise Fail('internal', 'could not invalidate the screen ref frame', next='frostline look --only buttons') from e
+
+
+@contextlib.contextmanager
+def rows_read(s):
+    lease = None if _control_depth else _control_for(s)
+    if lease is None:
+        yield
+        return
+    from frostline_view import ControlRefused
+    try:
+        with lease._lock():
+            yield
+    except ControlRefused as e:
+        _control_fail(e)
+
+
+def screen_rows(s, *, return_tree=False, scope='full'):
+    """Publish a generation of rows under the same lock used by input."""
+    import frostline_look as LK
+    with rows_read(s):
+        r = get_tree(s, False)
+        o = scene_orientation(s)
+        nodes = nodes_to_interface(o, r.get('nodes', []))
+        gen = next_rows_generation(_rows_doc(s))
+        rows = LK.rows_of(nodes, *interface_size(o), gen=gen, only=scope if scope in LK.ONLY_ROLES else 'all')
+        if not (MULTI and CALLER and not GATED and USERS.device_check('tap', DEVICE, STATE, CALLER, True, False)):
+            _save_rows(s, rows, gen, scope=scope)
+    return (rows, gen, r) if return_tree else (rows, gen)
+
+
+def resolve_ref(s, ref):
+    """Validate a pinned row against the active frame and the live tree under the input lock."""
+    import frostline_look as LK
+    parsed = LK.parse_ref(ref)
+    if not parsed:
+        raise Fail('usage', 'invalid ref %r (use a ref like @e2~s1 from `look --only`)' % ref)
+    base, want_gen = parsed
+    doc = _rows_doc(s)
+    saved_gen = int(doc.get('gen') or 0)
+    fresh = bool(doc) and (time.time() - float(doc.get('t') or 0) <= ROWS_KEEP_S)
+    active = fresh and bool(doc.get('active'))
+    saved = (doc.get('rows') or {}).get(base) if fresh else None
+
+    r = get_tree(s, False)
+    nodes = r.get('nodes', [])
+    o = scene_orientation(s)
+    if o != 1:
+        nodes = nodes_to_interface(o, nodes)
+    scope = doc.get('scope')
+    live = LK.rows_of(nodes, *interface_size(o), only=scope if scope in LK.ONLY_ROLES else 'all')
+    now = next((x for x in live if x['base'] == base), None)
+
+    why = None
+    if not fresh:
+        why = 'no ref %s: run frostline look --only buttons first' % ref
+    elif want_gen is None:
+        why = 'a ref must include its screen generation: use %s~s%d from the last response' % (base, saved_gen)
+    elif want_gen != saved_gen:
+        why = '%s is from screen generation %d (current is %d): the screen changed' % (ref, want_gen, saved_gen)
+    elif not active:
+        why = '%s expired after a mutating action: use a ref from the last response or run look --only' % ref
+    elif saved is None:
+        why = 'no ref %s in screen generation %d: run frostline look --only buttons first' % (ref, saved_gen)
+    elif want_gen is None and doc.get('scope') != 'full':
+        why = 'bare %s needs a full look --only; use %s~s%d from the last response' % (ref, base, saved_gen)
+    elif now is None or not LK.same_row(saved, now):
+        why = '%s was %s at %g,%g and is not there now: the screen changed' % (
+            ref, repr(saved.get('label')) if saved.get('label') else 'an unlabeled %s' % saved.get('role'),
+            saved['c'][0], saved['c'][1])
+    if why:
+        new_gen = next_rows_generation(doc)
+        fresh_rows = LK.rows_of(nodes, *interface_size(o), gen=new_gen)
+        _save_rows(s, fresh_rows, new_gen, scope='full', active=True)
+        extra = {'gen': new_gen, 'rows': [LK.public_row(x) for x in fresh_rows[:60]],
+                 'next': 'the rows above are the screen now; use their refs'}
+        if len(fresh_rows) > 60:
+            extra['rows_total'] = len(fresh_rows)
+        raise Fail('stale-ref', why, **extra)
+    return dict(now, ref='%s~s%d' % (base, saved_gen))
 
 
 def cmd_look(a):
@@ -6623,7 +6786,23 @@ def cmd_look(a):
     except OSError:
         pass
     n_labels = 0
-    if limit != 0 and s.get('state') == 'ready':
+    if getattr(a, 'only', None):   # agent-loop lane: short rows with generation-pinned `@eN~sG` refs
+        if s.get('state') == 'ready':
+            try:
+                rows, gen, r = screen_rows(s, return_tree=True, scope=a.only)
+                out['gen'] = gen
+                out['rows'] = LK.only_rows(rows, a.only)
+                out['rows_total'] = len(rows)
+                n_labels = len(rows)
+                if r.get('system_alert'):
+                    out['system_alert'] = r['system_alert']
+            except Fail as e:
+                out['rows'], out['rows_error'] = [], e.message
+        else:
+            out['rows'], out['rows_error'] = [], 'session is %s: rows need a ready screen' % s.get('state')
+        for k in ('sha256', 'png_bytes', 'dominant_colour', 'scale', 'native', 'app_scale'):
+            out.pop(k, None)
+    elif limit != 0 and s.get('state') == 'ready':
         try:
             r = get_tree(s, False)
             nodes = r.get('nodes', [])
@@ -6825,7 +7004,10 @@ def cmd_ocr(a):
     if a.text:
         import frostline_ocr as O
         out['matches'] = O.find(r['lines'], a.text, a.contains)
-        out['ok'] = bool(out['matches'])
+        if not out['matches']:   # r25 T3: the ordinary "not there" answer has a class, a sentence and a next step, as `find` and `tap --text` give
+            raise Fail('not-found', 'no visible text %r in the OCR of the current frame (%d lines read)' % (a.text, len(r['lines'])),
+                       matches=[], ocr_ms=r['ms'], engine=r['engine'], visible=[ln['text'] for ln in r['lines']][:30],
+                       next='frostline ocr   (every line the OCR read), or frostline ui-tree --compact   (the labels the app declares)')
     else:
         out['lines'] = _ocr_lines(r)
     return out
@@ -6897,17 +7079,75 @@ def point_check(iw, ih, *points, verb='tap'):
         raise Fail('usage', msg, next='frostline ui-tree --compact   (the frames of what is on screen, in points)', screen=[iw, ih])
 
 
+def coord_or_ref(v):
+    import frostline_look as LK
+    if LK.is_ref(v):
+        return LK.norm_ref(v)
+    try:
+        return float(v)
+    except ValueError:
+        raise argparse.ArgumentTypeError('invalid coordinate or ref %r (a ref is @e1~s1 from `look --only`)' % v)
+
+
+def action_point(s, a, verb):
+    if isinstance(a.x, str) and a.y is None:
+        row = resolve_ref(s, a.x)
+        return *row['c'], {'ref': row['ref'], 'label': row.get('label')}
+    if isinstance(a.x, str) or a.x is None or a.y is None:
+        raise Fail('usage', '%s takes X Y or REF' % verb)
+    return a.x, a.y, {}
+
+
+def _locate_on_screen(s, query, *, target=None):
+    """Run deterministic locator over the current screen rows; returns (result_dict, rows)."""
+    import frostline_locate as LOC
+    rows, gen = screen_rows(s)
+    o = scene_orientation(s)
+    res = LOC.locate(rows, query, *interface_size(o), gen=gen, target=target)
+    if not res.get('ok'):
+        raise Fail(res.get('error', 'usage'), res.get('message', 'locate failed'))
+    return res, rows
+
+
+def cmd_locate(a):
+    """agent-loop lane (DESIGN-code-mode.md section 7): deterministic locator over current rows (no model fallback)"""
+    s = live_session()
+    res, _ = _locate_on_screen(s, a.query)
+    return res
+
+
 def cmd_tap(a):
     if a.text is not None:   # lab 4 L4-0109
+        if getattr(a, 'locate', None) is not None:
+            raise Fail('usage', 'tap takes --text or --locate')
         return cmd_tap_text(a)
-    if a.x is None or a.y is None:
-        raise Fail('usage', 'tap X Y, or tap --text TEXT')
+    if getattr(a, 'locate', None) is not None:
+        if a.x is not None or a.y is not None:
+            raise Fail('usage', 'tap takes X Y, or REF, or --locate QUERY (not both)')
+        import frostline_look as LK
+        s = live_session()
+        loc, rows = _locate_on_screen(s, a.locate, target='interactive')
+        if not loc['resolved']:
+            raise Fail('ambiguous', 'locate %r is ambiguous (best score %.2f, need >= %.1f and lead >= %.1f): acted on nothing' % (
+                a.locate, loc['candidates'][0]['score'] if loc['candidates'] else 0.0, 0.8, 0.2),
+                query=a.locate, resolved=False, ambiguous=True, candidates=loc['candidates'],
+                gen=loc.get('gen'), rows=[LK.public_row(x) for x in rows[:60]],
+                next='pick one of the candidate refs above, e.g. frostline tap @e1~s%d' % (loc.get('gen') or 1))
+        hit = loc['match']
+        a.locate = None
+        a.x, a.y = hit['ref'], None
+        res = cmd_tap(a)
+        return dict(res, ref=hit['ref'], label=hit.get('label'), located=hit)
+    if (isinstance(a.x, str) and a.y is not None) or (not isinstance(a.x, str) and (a.x is None or a.y is None)):
+        raise Fail('usage', 'tap takes X Y or REF')
     s = live_session()
+    x, y, target = action_point(s, a, 'tap')
     o = scene_orientation(s)   # lab 2 C119: interface points
     iw, ih = interface_size(o)
-    point_check(iw, ih, (a.x, a.y))
-    n, r = send_plan(s, plan_tap(*to_display(o, a.x, a.y), a.hold))
-    return dict({'ok': r.get('status') == 'done', 'x': a.x, 'y': a.y, 'plan': n, 'injector': r.get('status')}, **({'orientation': o} if o != 1 else {}))
+    point_check(iw, ih, (x, y))
+    n, r = send_plan(s, plan_tap(*to_display(o, x, y), a.hold))
+    return dict(ok=r.get('status') == 'done', x=x, y=y, plan=n, injector=r.get('status'), **target,
+                **({'orientation': o} if o != 1 else {}))
 
 
 def cmd_double_tap(a):
@@ -6915,11 +7155,12 @@ def cmd_double_tap(a):
     s = live_session()
     o = scene_orientation(s)   # lab 2 C119
     iw, ih = interface_size(o)
-    point_check(iw, ih, (a.x, a.y))
-    x, y = to_display(o, a.x, a.y)
+    px, py, target = action_point(s, a, 'double-tap')
+    point_check(iw, ih, (px, py))
+    x, y = to_display(o, px, py)
     plan = [step(STEP_DOWN, x, y, a.hold), step(STEP_UP, x, y, a.gap), step(STEP_DOWN, x, y, a.hold), step(STEP_UP, x, y, 0)]
     n, r = send_plan(s, plan)
-    return {'ok': r.get('status') == 'done', 'x': a.x, 'y': a.y, 'plan': n, 'injector': r.get('status')}
+    return {'ok': r.get('status') == 'done', 'x': px, 'y': py, 'plan': n, 'injector': r.get('status'), **target}
 
 
 # lab 2 C170: UIDeviceOrientation names (XCUIDevice's values). The device turns; the app's interface follows when the app supports
@@ -7019,18 +7260,48 @@ def cmd_pinch(a):
     if not (0.05 <= a.scale <= 20):
         raise Fail('usage', 'scale must be in 0.05..20')
     o = scene_orientation(s)   # lab 2 C119: the centre in interface points (the finger axis turns with the display)
-    a.ms = int(round(dur(a.ms, 'pinch duration', 'ms', 16, SWIPE_MAX_MS, n=session_time_scale(s))))
-    plan = plan_pinch(*to_display(o, a.x, a.y), a.scale, a.ms, a.distance, a.angle + {1: 0, 2: 180, 3: 90, 4: -90}[o])
+    a.ms = int(round(dur(getattr(a, 'duration', None) or a.ms, 'pinch duration', 'ms', 16, SWIPE_MAX_MS, n=session_time_scale(s))))
+    if getattr(a, 'ref', None) is not None:
+        if a.x is not None or a.y is not None:
+            raise Fail('usage', 'pinch takes X Y or --ref REF')
+        a.x = a.ref
+    x, y, target = action_point(s, a, 'pinch')
+    plan = plan_pinch(*to_display(o, x, y), a.scale, a.ms, a.distance, a.angle + {1: 0, 2: 180, 3: 90, 4: -90}[o])
     n, r = send_plan(s, plan, timeout=10 + a.ms / 1000.0 * session_time_scale(s))
-    return {'ok': r.get('status') == 'done', 'center': [a.x, a.y], 'scale': a.scale, 'duration_ms': a.ms, 'frames': _frames(plan),
+    return {'ok': r.get('status') == 'done', 'center': [x, y], **target, 'scale': a.scale, 'duration_ms': a.ms, 'frames': _frames(plan),
             'plan': n, 'injector': r.get('status')}
+
+
+GESTURE_SHAPE = ('A gesture is {"fingers": [FINGER, ...], "frame_ms": 16} or just the list of fingers; a finger is its samples in time order, '
+                 'each [t_ms, x, y]: for example {"fingers": [[[0, 100, 300], [300, 100, 200]]]} is one finger moving up 100 points in 300 ms.')
+
+
+def _check_fingers(fingers):
+    """r25 T6: bad input is a usage error that shows the shape (it ended in `internal`: a missing list index)"""
+    if not isinstance(fingers, list) or not fingers:
+        raise Fail('usage', 'multitouch: no fingers. ' + GESTURE_SHAPE)
+    for n, finger in enumerate(fingers, 1):
+        if not isinstance(finger, list) or not finger:
+            raise Fail('usage', 'multitouch: finger %d is not a list of samples. %s' % (n, GESTURE_SHAPE))
+        for m, sample in enumerate(finger, 1):
+            ok = isinstance(sample, (list, tuple)) and len(sample) == 3 and all(
+                isinstance(v, (int, float)) and not isinstance(v, bool) for v in sample)
+            if not ok:
+                raise Fail('usage', 'multitouch: sample %d of finger %d is %s, not [t_ms, x, y] (three numbers). %s'
+                           % (m, n, json.dumps(sample)[:60], GESTURE_SHAPE))
 
 
 def cmd_multitouch(a):
     """lab 2 glass phase N: fingers from a JSON file: {"fingers": [[[t_ms, x, y], ...], ...], "frame_ms": 16} (or a bare list)"""
     s = live_session()
-    d = json.load(sys.stdin) if a.path == '-' else json.loads(Path(a.path).read_text())
-    fingers = d['fingers'] if isinstance(d, dict) else d
+    try:
+        d = json.load(sys.stdin) if a.path == '-' else json.loads(Path(a.path).read_text())
+    except FileNotFoundError:
+        raise Fail('not-found', 'no file %s on the machine frostline runs on' % a.path, next='frostline help multitouch')
+    except ValueError as e:
+        raise Fail('usage', 'multitouch: %s is not JSON (%s). %s' % (a.path, e, GESTURE_SHAPE))
+    fingers = d.get('fingers') if isinstance(d, dict) else d
+    _check_fingers(fingers)
     o = scene_orientation(s)   # lab 2 C119: finger points in interface points
     fingers = [[(float(p[0]),) + tuple(map(float, to_display(o, float(p[1]), float(p[2])))) for p in f] for f in fingers]
     want = int((d.get('frame_ms') if isinstance(d, dict) else 0) or 16)
@@ -7054,22 +7325,33 @@ def cmd_hold(a):
     """lab 4 L4-0155: one finger down at X Y, held --ms (app time), optionally moved to --to X2 Y2 over --move-ms (then held
     --after-ms), then up. Holds of any length fit one plan (stationary frames merge; a keep-alive frame every 250 ms)."""
     ms = parse_ms(a.ms, '--ms')
-    path = [(0.0, a.x, a.y), (float(ms), a.x, a.y)]
+    s = live_session()
+    x, y, target = action_point(s, a, 'hold')
+    path = [(0.0, x, y), (float(ms), x, y)]
     if a.to:
         mv = parse_ms(a.move_ms, '--move-ms')
         after = parse_ms(a.after_ms, '--after-ms')
         path += [(float(ms + mv), a.to[0], a.to[1])] + ([(float(ms + mv + after), a.to[0], a.to[1])] if after else [])
-    s = live_session()
     o = scene_orientation(s)   # canon4.31: lab 2 C119 interface points, like tap/swipe/multitouch (L4-0157 too)
     path = [(t, *map(float, to_display(o, x, y))) for t, x, y in path]
     plan, fm = plan_multitouch_fit([path], 16)
     dur = path[-1][0]
     n, r = send_plan(s, plan, timeout=10 + dur / 1000.0 * session_time_scale(s))
-    return {'ok': r.get('status') == 'done', 'at': [a.x, a.y], 'hold_ms': ms, 'to': a.to, 'duration_ms': dur,
+    return {'ok': r.get('status') == 'done', 'at': [x, y], **target, 'hold_ms': ms, 'to': a.to, 'duration_ms': dur,
             'frames': _frames(plan), 'steps': len(plan), 'plan': n, 'injector': r.get('status')}
 
 
 def cmd_swipe(a):
+    refs = getattr(a, 'between', None)
+    if refs:
+        if any(v is not None for v in (a.x1, a.y1, a.x2, a.y2)):
+            raise Fail('usage', 'swipe takes X1 Y1 X2 Y2 or --between REF REF')
+        session = live_session()
+        first, last = (resolve_ref(session, ref) for ref in refs)
+        a.x1, a.y1 = first['c']
+        a.x2, a.y2 = last['c']
+    elif any(v is None for v in (a.x1, a.y1, a.x2, a.y2)):
+        raise Fail('usage', 'swipe takes X1 Y1 X2 Y2 or --between REF REF')
     raw = a.duration if a.duration is not None else a.ms
     curve_name = getattr(a, 'curve', None)
     if curve_name and a.ease:
@@ -7370,6 +7652,33 @@ def session_lifetime(minutes, n):
     return out
 
 
+def record_tree_changed(s, since, until):
+    """Compare existing accessibility replies sampled within a gap. Never send another host request."""
+    import stat
+    fr = frames(s)
+    n = counter_get(s, 'text')
+    newest = None
+    for index in range(n - 1, max(-1, n - 9), -1):
+        path = fr / ('frostline-text-result-%d.json' % index)
+        try:
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as file:
+                st = os.fstat(file.fileno())
+                if not stat.S_ISREG(st.st_mode) or not since <= st.st_mtime <= until or st.st_size > 2 * 1024 * 1024:
+                    continue
+                result = json.loads(file.read(2 * 1024 * 1024))
+            nodes = result.get('nodes')
+            if result.get('status') != 'ok' or not isinstance(nodes, list):
+                continue
+            signature = _tree_signature(nodes)
+        except (AttributeError, OSError, TypeError, ValueError):
+            continue
+        if newest is None:
+            newest = signature
+        elif signature != newest:
+            return True
+    return False
+
+
 def cmd_record(a, *, session=None, redact=lambda value: value):
     """lab 4 L4-0152: every presented frame kept once with its present time (frostline_record.py). --stop DIR ends a
     --background recording and prints its summary."""
@@ -7536,7 +7845,8 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
         rec = REC.NativeRecorder(frames(s), host, out, a.seconds, scale=nscale, raw=a.raw,
                                  max_mb=a.max_mb, time_scale=_record_time_scale(s), redact=redact, first_frame=first_frame,
                                  start_on_motion=start_on_motion, motion_timeout=motion_timeout, progress=progress,
-                                 ended=session_watch(s.get('id')), interval_ms=interval_ms, stream=stream_cfg)
+                                 ended=session_watch(s.get('id')), interval_ms=interval_ms, stream=stream_cfg,
+                                 tree_changed=lambda since, until: record_tree_changed(s, since, until))
     else:
         rec = REC.Recorder(frames(s), out, a.seconds, region=region, raw=a.raw, max_mb=a.max_mb,
                            time_scale=_record_time_scale(s), redact=redact, start_on_motion=start_on_motion,
@@ -8216,6 +8526,9 @@ def cmd_take(a):
               'frame_size': {'scale': native or 1, 'quality': a.quality if native else None},
               'paths': {'frames': str(rec / 'frames'), 'summary': str(rec / 'summary.json'),
                         **({'video': str(rec / 'video.mkv')} if a.video and (rec / 'video.mkv').exists() else {})}}
+    if summ.get('frame_gap'):
+        result['frame_gap'] = summ['frame_gap']
+        flags.append('no new frame for %.1f app s while the tree changed' % summ['frame_gap']['app_s'])
     if cmap is not None:
         result['change_map'] = cmap
     if moves is not None:
@@ -8915,20 +9228,44 @@ RETURN_KEY_NAMES = ('return', 'go', 'search', 'done', 'next', 'send', 'join', 'c
 def _type_target(s, a):
     """`type --into LABEL`: find the field (the label `look` prints, `<secure field>` included), tap it unless it is the field that
     has focus now, and wait for the focus. Returns what was done."""
-    ns = parser().parse_args(['tap-label', a.into, '--wait', str(a.into_wait)] + (['--index', str(a.index)] if a.index is not None else []))
-    hits, nodes = find_nodes(s, ns)
-    if not hits:
-        raise Fail('not-found', 'no visible node labelled %r to type into' % a.into, visible=[x['label'] for x in compact(nodes)][:60],
-                   next='frostline look   (type --into takes a label it prints; a password field is "%s")' % SECURE_FIELD_LABEL)
-    fields = [n for n in hits if n.get('field') or n.get('secure') or n.get('isSecure') or 'TextField' in str(n.get('cls')) or 'TextView' in str(n.get('cls'))]
-    if not fields:
-        raise Fail('usage', '%r is on the screen but is not a text field (%s)' % (a.into, ', '.join(sorted({str(n.get('cls')) for n in hits})[:3])),
-                   next='frostline ui-tree   (the field has its own label, or use --index)')
-    if a.index is None and len(fields) > 1 and any(n.get('secure') or n.get('isSecure') for n in fields) and a.into.lower() == SECURE_FIELD_LABEL:
-        raise Fail('usage', '%d secure fields are on the screen: say which with --index N (0 is the first)' % len(fields), count=len(fields))
-    node = fields[a.index] if a.index is not None and a.index < len(fields) else fields[0]
+    import frostline_look as LK
+    ref_used = None
+    if LK.is_ref(a.into):   # a ref from `look --only`: the row is checked against the screen now, and tapped by its centre
+        row = resolve_ref(s, a.into)
+        if row['role'] != 'field':
+            raise Fail('usage', '%s is a %s, not a text field' % (row['ref'], row['role']), next='frostline look --only fields')
+        ref_used = row['ref']
+        cur = get_tree(s, False).get('nodes', [])
+        o = scene_orientation(s)
+        if o != 1:
+            cur = nodes_to_interface(o, cur)
+        cx, cy = row['c']
+        near = [n for n in cur if n.get('c') and abs(n['c'][0] - cx) <= 3 and abs(n['c'][1] - cy) <= 3 and n.get('vis') is not False]
+        node = next((n for n in near if n.get('field') or n.get('secure') or 'Text' in str(n.get('cls'))), None) or {'c': row['c'], 'secure': row.get('label') == SECURE_FIELD_LABEL, 'cls': 'field'}
+        fields = [node]
+
+        def tap_it():
+            return cmd_tap(argparse.Namespace(text=None, x=cx, y=cy, hold=80))
+    else:
+        ns = parser().parse_args(['tap-label', a.into, '--wait', str(a.into_wait)] + (['--index', str(a.index)] if a.index is not None else []))
+        hits, nodes = find_nodes(s, ns)
+        if not hits:
+            raise Fail('not-found', 'no visible node labelled %r to type into' % a.into, visible=[x['label'] for x in compact(nodes)][:60],
+                       next='frostline look   (type --into takes a label it prints; a password field is "%s")' % SECURE_FIELD_LABEL)
+        fields = [n for n in hits if n.get('field') or n.get('secure') or n.get('isSecure') or 'TextField' in str(n.get('cls')) or 'TextView' in str(n.get('cls'))]
+        if not fields:
+            raise Fail('usage', '%r is on the screen but is not a text field (%s)' % (a.into, ', '.join(sorted({str(n.get('cls')) for n in hits})[:3])),
+                       next='frostline ui-tree   (the field has its own label, or use --index)')
+        if a.index is None and len(fields) > 1 and any(n.get('secure') or n.get('isSecure') for n in fields) and a.into.lower() == SECURE_FIELD_LABEL:
+            raise Fail('usage', '%d secure fields are on the screen: say which with --index N (0 is the first)' % len(fields), count=len(fields))
+        node = fields[a.index] if a.index is not None and a.index < len(fields) else fields[0]
+
+        def tap_it():
+            return cmd_tap_label(ns)
     secure = bool(node.get('secure') or node.get('isSecure'))
-    info = {'label': a.into, 'secure': secure, 'cls': node.get('cls'), 'c': node.get('c')}
+    info = {'label': (row.get('label') or row.get('desc') or ref_used) if ref_used else a.into, 'secure': secure, 'cls': node.get('cls'), 'c': node.get('c')}
+    if ref_used:
+        info['ref'] = ref_used
     focused = False
     q = text_cmd(s, 'query', forget=True)
     if q.get('status') == 'ok' and q.get('still_first_responder') and not secure:
@@ -8938,7 +9275,7 @@ def _type_target(s, a):
         focused = have is not None and want is not None and str(have) == str(want) and len(same) == 1
     info['tapped'] = not focused
     if not focused:
-        r = cmd_tap_label(ns)
+        r = tap_it()
         info['tap'] = {k: r.get(k) for k in ('ok', 'strategy') if k in r}
         end = time.time() + TYPE_FOCUS_WAIT_S
         while time.time() < end:   # the keyboard and the focus come a moment after the tap
@@ -8973,6 +9310,30 @@ def _submit_key(s, key):
 def cmd_type(a, *, secret_text=None):
     """`type [TEXT] [--into LABEL] [--submit [KEY]]`: with --into the field is found by the label `look` prints and tapped first unless it
     already has focus; with --submit a key (return) is pressed after the text. Without either it is the plain typing below."""
+    if getattr(a, 'text2', None) is not None:   # `type f1 "text"`: a ref and then the text
+        import frostline_look as LK
+        if not LK.is_ref(a.text) or getattr(a, 'into', None):
+            raise Fail('usage', 'type takes TEXT, or REF TEXT (a ref from `look --only fields`), not two words', next='frostline help type')
+        a.into, a.text, a.text2 = a.text, a.text2, None
+    elif getattr(a, 'secret', False) and a.text is not None and not getattr(a, 'into', None):   # `type --secret f1 < pass.txt`
+        import frostline_look as LK
+        if LK.is_ref(a.text):
+            a.into, a.text = a.text, None
+    located_hit = None
+    if getattr(a, 'locate', None) is not None:
+        if getattr(a, 'into', None) is not None:
+            raise Fail('usage', 'type takes --into or --locate, not both', next='frostline help type')
+        import frostline_look as LK
+        s0 = live_session()
+        loc, rows = _locate_on_screen(s0, a.locate, target='field')
+        if not loc['resolved']:
+            raise Fail('ambiguous', 'locate %r is ambiguous (best score %.2f, need >= %.1f and lead >= %.1f): acted on nothing' % (
+                a.locate, loc['candidates'][0]['score'] if loc['candidates'] else 0.0, 0.8, 0.2),
+                query=a.locate, resolved=False, ambiguous=True, candidates=loc['candidates'],
+                gen=loc.get('gen'), rows=[LK.public_row(x) for x in rows[:60]],
+                next='pick a field ref from candidates above')
+        located_hit = loc['match']
+        a.into = located_hit['ref']
     into, submit, replace = getattr(a, 'into', None), getattr(a, 'submit', None), getattr(a, 'replace', False)
     if not into and not submit and not replace:
         return _type_text(a, secret_text=secret_text)
@@ -8987,6 +9348,8 @@ def cmd_type(a, *, secret_text=None):
         out['replaced'] = True
     if info:
         out['into'] = info
+    if located_hit:
+        out['located'] = located_hit
     if submit and out.get('ok', True):
         out['submit'] = _submit_key(s, submit)
     return out
@@ -9047,6 +9410,7 @@ def _type_text(a, *, secret_text=None):
     else:
         # canon4.33: #275's observer timeout (30 s, type_observer) with #296's recorded focus wait (L4-0177); both retry only an
         # explicit no-first-responder answer, which guarantees nothing was inserted
+        expire_rows(s)
         r = text_cmd(s, 'type', text, timeout=30.0)
         # lab 4 L4-0177: no field has focus yet (nothing was typed, so asking again is safe). MEASURED canon4.32 + L4-0176, wave 4
         # at 4 devices: Home Assistant's URL field, in a sheet that "Enter address manually" opens, had no focus 1.66 s after the
@@ -9742,7 +10106,10 @@ def _run_arg(name):
 
 
 def cmd_run(a):
-    """tooling lane (audit row 1): `frostline run show [last|NAME]` and `frostline run list`"""
+    """tooling lane (audit row 1): `frostline run show [last|NAME]` and `frostline run list`; agent-loop lane: `frostline run (-|-c SCRIPT)`"""
+    if a.action not in ('show', 'list'):
+        raise Fail('usage', 'run executes scripts as you, through the installed frostline command, never as the service account or root',
+                   next='frostline help run')
     import frostline_runs as FRU
     if a.action == 'list':
         member = MULTI and not GATED and CALLER and not USERS.is_admin(CALLER)
@@ -9810,10 +10177,10 @@ def cmd_logs(a):
         return {'ok': True, 'source': str(path), 'lines': [], 'cursor': 0}
     js = not (a.native or a.app_stdout)
     rx = re.compile(a.grep) if a.grep else None
+    import frostline_report as FR
+    known = FR.gather_secrets(CFG, None)
     sc = None
     if not js:   # the live device's app logs leave through the same scrubber as logs --run; --grep sees the scrubbed text
-        import frostline_report as FR
-        known = FR.gather_secrets(CFG, None)
 
         def sc(l):
             return FR.scrub_bytes(l.encode('utf-8', 'replace'), known, redact_ip_email=False).decode('utf-8', 'replace') \
@@ -9826,8 +10193,9 @@ def cmd_logs(a):
         def keep(l):
             if js:
                 try:
-                    l = js_redact(json.loads(l).get('message') or '')
-                except (ValueError, AttributeError):
+                    row = json.loads(l)
+                    return isinstance(row, dict) and (not rx or js_log_matches(rx, js_log_line(row, known)))
+                except ValueError:
                     return False
             elif sc:
                 l = sc(l)
@@ -9852,12 +10220,12 @@ def cmd_logs(a):
         if a.since is not None:
             cut = time.time() - a.since
             rows = [r for r in rows if (r.get('t') or 0) >= cut]
-        lines = [js_log_line(r) for r in rows]
+        lines = [js_log_line(r, known) for r in rows]
         if getattr(a, 'level', None):
             rank = {v: k for k, v in JS_LEVELS.items()}
             lines = [l for l in lines if rank.get(l['level'], -1) >= rank[a.level]]
     if rx:
-        lines = [l for l in lines if rx.search(l if isinstance(l, str) else l['message'])]
+        lines = [l for l in lines if js_log_matches(rx, l)] if js else [l for l in lines if rx.search(l)]
     if a.tail:
         lines = lines[-a.tail:]
     # L4-0141: say when the view starts after the file's start, so a caller never takes a window for the whole log
@@ -9895,7 +10263,30 @@ def js_redact(text):
     return text
 
 
-def js_log_line(r):
+def js_log_matches(rx, row):
+    request = ' '.join(row[k] for k in ('method', 'url') if k in row)
+    return bool(rx.search(row['message']) or (request and rx.search(request)))
+
+
+def js_http_endpoint(url, secrets):
+    from urllib.parse import urlsplit, urlunsplit
+    import frostline_report as FR
+
+    if not isinstance(url, str) or any(ord(c) < 32 or ord(c) == 127 for c in url):
+        return None
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    authority = parts.netloc.rsplit('@', 1)[-1]
+    if parts.scheme not in ('http', 'https') or not authority:
+        return None
+    endpoint = urlunsplit((parts.scheme, authority, parts.path, '', ''))
+    return js_redact(FR.scrub_bytes(endpoint.encode('utf-8', 'replace'), secrets,
+                                    redact_ip_email=False).decode('utf-8', 'replace'))
+
+
+def js_log_line(r, secrets=()):
     """One js log row for `frostline logs`: named level, redacted message, and for exceptions the error name and the first JS
     stack frames as 'method (file:line:column)'."""
     level = r.get('level')
@@ -9905,6 +10296,11 @@ def js_log_line(r):
         level = 4
     out = {'t': r.get('t'), 'level': JS_LEVELS.get(level, level), 'kind': r.get('kind'),
            'message': js_redact((r.get('message') or '')[:2000])}
+    if out['kind'] == 'http-failure' and (url := js_http_endpoint(r.get('url'), secrets)):
+        out['url'] = url
+        method = r.get('method')
+        if isinstance(method, str) and re.fullmatch(r'[A-Z]{1,16}', method):
+            out['method'] = method
     if r.get('name'):
         out['name'] = r['name']
     frames = r.get('stack')
@@ -10241,6 +10637,20 @@ LOOP_SHARE = 0.12          # a looping region may cover at most this share of th
 REGIONAL_SHARE = 0.5      # an unproven loop must stay in one rectangle no larger than half the content
 LOOP_HOLD_S = 1.0          # ... and must have been the only thing moving this long
 SETTLE_ACTIONS = ('tap', 'double-tap', 'swipe', 'hold', 'key', 'type', 'tap-label', 'back')
+ROW_ACTIONS = SETTLE_ACTIONS + ('pinch', 'multitouch')
+
+
+def action_rows_requested(a):
+    if a.cmd not in ROW_ACTIONS:
+        return False
+    if (getattr(a, 'only', None) or isinstance(getattr(a, 'x', None), str)
+            or getattr(a, 'ref', None) or getattr(a, 'between', None) or getattr(a, 'locate', None)):
+        return True
+    if a.cmd == 'type':
+        from frostline_look import is_ref
+        return is_ref(getattr(a, 'into', None)) or (
+            (getattr(a, 'text2', None) is not None or getattr(a, 'secret', False)) and is_ref(a.text))
+    return False
 
 
 def tile_hashes(raw, *, full_frame=False):
@@ -10455,6 +10865,8 @@ class Settle:
 
     def __init__(self, s, a):
         self.s, self.a, self.cmd = s, a, a.cmd
+        self.rows_requested = action_rows_requested(a)
+        self.only = getattr(a, 'only', None)
         self.n = session_time_scale(s)
         self.limit = dur(getattr(a, 'settle_timeout', None) or SETTLE_MAX_S, '--settle-timeout', 's', n=self.n)
         self.base = self.sig = None
@@ -10463,9 +10875,11 @@ class Settle:
 
     @classmethod
     def from_args(cls, a):
-        if a.cmd not in SETTLE_ACTIONS or getattr(a, 'no_wait', False) or os.environ.get('FROSTLINE_NO_WAIT') == '1':
+        if getattr(a, 'no_wait', False) or os.environ.get('FROSTLINE_NO_WAIT') == '1':
             return None
-        if a.cmd == 'tap' and getattr(a, 'text', None) is None and (a.x is None or a.y is None):
+        if a.cmd not in SETTLE_ACTIONS and not action_rows_requested(a):
+            return None
+        if a.cmd == 'tap' and getattr(a, 'text', None) is None and getattr(a, 'locate', None) is None and not isinstance(a.x, str) and (a.x is None or a.y is None):
             return None   # the verb's own usage error
         try:
             return cls(live_session(), a).arm()
@@ -10497,11 +10911,20 @@ class Settle:
         motion = rect_to_interface(self.orientation, moving)
         effect = {'screen_changed': screen_changed, 'tree_changed': None, 'navigated': None,
                   'target_hittable': None, 'covered': None}
+        settled_changes = settled_rows = settled_gen = settled_rows_total = None
         try:
-            after = nodes_to_interface(scene_orientation(self.s), get_tree(self.s).get('nodes', []))
+            ao = scene_orientation(self.s)
+            after = nodes_to_interface(ao, get_tree(self.s).get('nodes', []))
             if self.sig is not None:
                 effect['tree_changed'] = _tree_signature(after) != self.sig
                 effect['navigated'] = bool(nav_changed(self.nodes, after, motion, min_label_changes=2))
+            if self.rows_requested:
+                import frostline_look as LK
+                settled_gen = next_rows_generation(_rows_doc(self.s))
+                settled_changes, after_rows, settled_rows, settled_rows_total = LK.settled_diff(
+                    self.nodes, after, *interface_size(ao), gen=settled_gen, only=self.only)
+                if self.s.get('run') and Path(self.s['run']).is_dir():
+                    _save_rows(self.s, after_rows, settled_gen, scope=self.only or 'settled', active=True)
         except Fail:
             pass
         pt = out.get('tap') if isinstance(out.get('tap'), (list, tuple)) else (
@@ -10540,6 +10963,14 @@ class Settle:
             else:
                 effect['note'] = 'no effect: neither the screen nor the tree changed'
         out = dict(out, effect=effect, settled=w['settled'], settle_ms=w['app_ms'])
+        if settled_gen is not None:
+            out['gen'] = settled_gen
+        if settled_changes:
+            out['changes'] = settled_changes
+        if settled_rows:
+            out['rows'] = settled_rows
+            if settled_rows_total and settled_rows_total > len(settled_rows):
+                out['rows_total'] = settled_rows_total
         if self.n > 1:
             out['settle_wall_ms'] = w['wall_ms']
         if w['animating']:
@@ -10552,8 +10983,11 @@ class Settle:
         return out
 
 
-def add_settle_args(p):
-    g = p.add_argument_group('waiting (on by default: the command returns when the screen has changed and is still again)')
+def add_settle_args(p, default):
+    from frostline_look import ONLY_ROLES
+    mode = 'on by default' if default else 'on when using a ref or --only'
+    g = p.add_argument_group('waiting (%s: return when the screen has changed and is still again)' % mode)
+    g.add_argument('--only', choices=tuple(ONLY_ROLES), help='return compact screen rows of the selected roles and what changed')
     g.add_argument('--no-wait', action='store_true', help='return as soon as the input is delivered (no effect, no settle_ms)')
     g.add_argument('--settle-timeout', type=dur_syntax, default=None,
                    help='app seconds to wait for the screen to be still (default %g); wall:S = host seconds' % SETTLE_MAX_S)
@@ -11320,9 +11754,11 @@ def cmd_back(a):
 @_control_command
 def cmd_restart_app(a):
     s = live_session()
-    port = (s.get('front') or {}).get('port')
+    port = (metro_front(s) or {}).get('port')
     if not port:
-        raise Fail('not-found', 'no Metro front port recorded for this session (it was not started with Metro)', next='frostline up APP --metro URL')
+        raise Fail('not-found', 'no Metro front port recorded for this session (it was not started with Metro)',
+                   next='frostline up APP --metro URL', reload_unavailable=True)
+    expire_rows(s)
     import urllib.request
     # c4.5-a3: a second reload sent right after the first one reached home crashed the app inside React Native
     # (Scheduler::uiManagerDidFinishTransaction on the JS thread); spaced 30 s apart, 3 of 3 reloads passed (c4.5-a5).
@@ -11337,7 +11773,8 @@ def cmd_restart_app(a):
     with urllib.request.urlopen('http://127.0.0.1:%d/__frostline/reload' % port, timeout=5) as r:
         sent = json.loads(r.read())
     if not sent.get('reload_sent'):
-        raise Fail('not-found', 'no packager /message socket held by the front (Metro is not connected)', next='frostline restart-app', front=sent)
+        raise Fail('not-found', 'no packager /message socket held by the front (Metro is not connected)',
+                   next='frostline restart-app', front=sent, reload_unavailable=True)
     # the reload has started when the app asks the front for the bundle again
     run_dir = Path(s['run']) / 'run'
     deadline = t0 + 30
@@ -11351,15 +11788,32 @@ def cmd_restart_app(a):
         time.sleep(0.2)
     if not changed:
         raise Fail('timeout', 'the app did not re-request the bundle within 30 s of the reload', front=sent)
-    w = watch_home(s, a.timeout)
-    if w.ready() is None:
-        raise Fail('timeout', 'home not ready within %.0f s of the reload' % a.timeout, front=sent)
-    counter_set(s, 'reload', w.ready())
-    fr = front_times(Path(s['run']) / 'run')
+    expected = getattr(a, 'expect_visible', None)
+    if expected:
+        while time.time() < deadline:
+            if any(t >= t0 for t in front_times(run_dir).get('bundle-success', [])):
+                break
+            time.sleep(0.2)
+        else:
+            raise Fail('timeout', 'missing successful bundle response after reload', front=sent)
+        try:
+            cmd_wait_for(argparse.Namespace(label=expected, contains=False, gone=False, timeout=a.timeout))
+        except Fail as failure:
+            raise Fail(failure.kind, 'missing app-ready observation after reload: ' + str(failure), front=sent) from failure
+        ready, home_by = time.time(), 'expected label'
+    else:
+        w = watch_home(s, a.timeout)
+        if w.ready() is None:
+            raise Fail('timeout', 'home not ready within %.0f s of the reload' % a.timeout, front=sent)
+        ready = w.ready()
+        home_by = 'tree' if w.tree and (not w.pixel or w.tree <= w.pixel) else 'pixel'
+    counter_set(s, 'reload', ready)
+    fr = front_times(run_dir)
     req = [t for t in fr.get('bundle-requests', []) if t >= t0]
     sent_t = [t for t in fr.get('bundle-sent', []) if t >= t0]
-    return {'ok': True, 'restart_s': round(w.ready() - t0, 1), 'settle_wait_s': round(waited, 1), 'home_by': 'tree' if w.tree and (not w.pixel or w.tree <= w.pixel) else 'pixel',
+    return {'ok': True, 'restart_s': round(ready - t0, 3), 'settle_wait_s': round(waited, 1), 'home_by': home_by,
             'bundle_request_s': round(req[0] - t0, 1) if req else None, 'bundle_sent_s': round(sent_t[0] - t0, 1) if sent_t else None,
+            'bundle_ok_s': next((round(t - t0, 3) for t in fr.get('bundle-success', []) if t >= t0), None),
             'front': sent,
             'kind': 'js-reload (expo-dev-launcher packager reload via the per-run front; native app, DisplayHost, darlingserver and daemons kept)'}
 
@@ -11394,6 +11848,7 @@ def cmd_relaunch(a):
         raise Fail('unsupported', 'this session runs variant norelaunch (no P70 generations)', next='frostline restart-app')
     if s.get('bound_end') and s['bound_end'] - time.time() < RELAUNCH_MIN_REMAINING_S:
         raise Fail('session', 'the launch ends in %.0f s, too soon to relaunch' % (s['bound_end'] - time.time()), next='frostline down; frostline up APP --minutes 30')
+    expire_rows(s)
     app_run, fr = Path(s['app_run']), frames(s)
     lock_fd = os.open(STATE / 'relaunch.lock', os.O_RDWR | os.O_CREAT, 0o600)
     try:
@@ -11543,6 +11998,7 @@ def _relaunch(s, a, app_run, fr):
     req_t = [t for t in fts.get('bundle-requests', []) if t >= t0]
     sent_t = [t for t in fts.get('bundle-sent', []) if t >= t0]
     phase.update(bundle_request=round(req_t[0] - t0, 2) if req_t else None,
+                 bundle_ok=next((round(t - t0, 3) for t in fts.get('bundle-success', []) if t >= t0), None),
                  bundle_sent=round(sent_t[0] - t0, 2) if sent_t else None,
                  home=round(home - t0, 2))
     if isinstance(watch, ReadyWatch):   # canon4.11 (lab 4 L4-0043): explicit observations, no backdating
@@ -11962,6 +12418,21 @@ def cmd_doctor(a):
                                     'saw': '%d folder(s), %.1f GB of raw frames in %s: their recorder was killed and nothing reads them' % (o['count'], o['gb'], R / 'tmp')})
                 if r['status'] == 'ok':
                     r['status'] = 'warn'
+        except Exception:   # noqa: BLE001
+            pass
+        try:
+            import frostline_run as RUN
+            import frostline_users as USERS
+            sb = RUN.doctor_sandbox_check(multi_user=bool(USERS.multi_user()), run_check=False)
+            r['run_sandbox'] = sb
+            if sb.get('warnings'):
+                r['checks'].append({'name': 'run sandbox', 'status': 'warn', 'saw': '; '.join(sb['warnings']),
+                                    'fix': 'sudo frostline sandbox install'})
+                if r['status'] == 'ok':
+                    r['status'] = 'warn'
+            else:
+                r['checks'].append({'name': 'run sandbox', 'status': 'ok',
+                                    'saw': '%s; bwrap=%s' % (sb['policy_reason'], sb['bwrap_copy'] or sb['bwrap_stock'] or 'missing')})
         except Exception:   # noqa: BLE001
             pass
         if HUMAN:
@@ -13914,7 +14385,8 @@ def cmd_svc(a, verb=None):
     sm = PJ.summary()
     defs = PJ.read_services(sm['project'])[0] if sm and sm.get('project') else {}
     try:
-        out = S.run(verb, [a.action] + ([a.name] if a.name else []) + list(a.rest or []), project={'services': defs})
+        out = S.run(verb, [a.action] + ([a.name] if a.name else []) + list(a.rest or []),
+                    project={'services': defs, 'root': (sm or {}).get('project')}, device=DEVICE or None)
     except S.SvcError as e:
         raise Fail(e.kind, e.message, **e.extra) from None
     out['text'] = S.lines_of(out)
@@ -14479,7 +14951,7 @@ def parser():
     bn.add_argument('--allow-busy', action='store_true', help='measure although other devices are up')
     hp = sub.add_parser('help', help='all commands')
     hp.add_argument('topic', nargs='?', help='a command (frostline help up), or time: durations on a --time-scale device')   # canon4.37.5: `help time` parses (main() answers it before the parser)
-    u = sub.add_parser('up', help='launch an app and wait for its first screen',
+    u = sub.add_parser('up', help='launch an app and wait for its first screen. Each agent passes its own --device NAME: agents that omit it share the device "default"',
                        description='Launch an app. The result includes wall seconds for preparation, device boot, '
                                    'app install, launch, first frame and settling, plus this launch’s cache admission. '
                                    'Unknown phases are null.', **ex(
@@ -14593,7 +15065,7 @@ def parser():
     d.add_argument('--wait', action='store_true', help='wait until no process of the device (with --all: of those devices) is left, up to --timeout, then say so')
     sub.add_parser('ps', help='what is up on this box: devices, whose, how old, time left, and processes left over from ended sessions',
                    **ex('frostline ps --json', 'frostline down --all --wait   (stop your devices and check nothing is left)'))
-    sub.add_parser('status')
+    sub.add_parser('status').add_argument('--bundle-proof', action='store_true', help=argparse.SUPPRESS)
     ctrl = sub.add_parser('control', help='Check, take or give control of the running device')
     ctrl.add_argument('action', choices=('status', 'take', 'give'))
     dv = sub.add_parser('devices', help='the devices on this host in use: session, state, CPU budget (lab 4 L4-0097); --all adds ended ones')
@@ -14618,6 +15090,7 @@ def parser():
     do = sub.add_parser('do', help='run a JSON sequence of input actions and label checks from stdin',
                         **ex("frostline do --json - < steps.json"))
     do.add_argument('source', choices=('-',), help='read the JSON step sequence from stdin')
+    do.add_argument('--only', choices=('buttons', 'fields', 'text', 'all'), help='return compact rows from the last screen')
     lk = sub.add_parser('look', help='the screen in one call: saves a screenshot and returns its path, size, scale, hash, whether it changed since the last look, how blank it is, and the top labels with their centres',
                         **ex('frostline look --json', 'frostline look /tmp/home.png --labels 40', 'frostline look --diff   (what changed since your last look: labels and screen regions)', 'frostline look --save-baseline home', 'frostline look --diff baseline:home --mask status-bar', 'frostline look --native   (the picture at the app\'s own scale: 1206x2622, 3x is the default)'))
     lk.add_argument('path', nargs='?', help='where to save the PNG (default: a new file; the result names it)')
@@ -14630,13 +15103,16 @@ def parser():
     lk.add_argument('--diff', nargs='?', const='last', metavar='last|baseline:NAME', help='what changed since your last look, or since a saved baseline: labels added, removed and moved, and the screen regions that changed; reports, never fails (the installed frostline command does this as you)')
     lk.add_argument('--mask', action='append', metavar='NAME|x,y,w,h', help='with --diff: leave a part of the screen out of the comparison: status-bar, home-indicator, or a rectangle x,y,w,h in points (repeatable). Nothing is masked unless you ask: the whole frame is compared')
     lk.add_argument('--save-baseline', metavar='NAME', help='keep this look (a 1x picture and its labels) as .frostline/baselines/NAME.png and .json in the project (read it before you commit it: a look can show account data)')
+    lk.add_argument('--only', choices=('buttons', 'fields', 'text', 'all'), help='short rows instead of labels: generation-pinned ref (@e1~s1), label, role and tap centre of the buttons, fields or text on the screen; an unlabeled control gets a ref and a description. Then `tap @e2~s1`, `type @e3~s1 "text"` (an old ref fails closed with the current rows)')
     lk.add_argument('--inline-png', action='store_true', help=argparse.SUPPRESS)
     t = sub.add_parser('tap', **ex('frostline tap 200 400', 'frostline tap 200 400 --hold 600   (long press)',
-                                   'frostline tap --text "Continue"   (a ui-tree label, else OCR of the frame; L4-0109)'))
-    t.add_argument('x', type=float, nargs='?')
+                                   'frostline tap --text "Continue"   (a ui-tree label, else OCR of the frame; L4-0109)',
+                                   'frostline tap @e2~s1   (a ref from look --only or the last action; fails closed when stale)'))
+    t.add_argument('x', type=coord_or_ref, nargs='?')
     t.add_argument('y', type=float, nargs='?')
     t.add_argument('--hold', type=int, default=80)
     t.add_argument('--text', help='tap this visible text: a ui-tree label first, else OCR of the current frame (lab 4 L4-0109)')
+    t.add_argument('--locate', metavar='QUERY', help='deterministic locator query (e.g. "the past tab"); acts only when best >= 0.8 and leads by >= 0.2')
     t.add_argument('--contains', action='store_true', help='with --text: the text may be part of a longer label or line')
     t.add_argument('--nth', type=int, help='with --text: which match when several places show it (0 = top-left first)')
     t.add_argument('--wait', type=dur_syntax, default=0, help='with --text: keep looking up to S app seconds (wall:S = host seconds)')
@@ -14659,15 +15135,17 @@ def parser():
     oc.add_argument('--text', help='only the places showing this text')
     oc.add_argument('--contains', action='store_true')
     dt = sub.add_parser('double-tap', help='two taps close together, as one gesture')
-    dt.add_argument('x', type=float)
-    dt.add_argument('y', type=float)
+    dt.add_argument('x', type=coord_or_ref)
+    dt.add_argument('y', type=float, nargs='?')
     dt.add_argument('--hold', type=int, default=40)
     dt.add_argument('--gap', type=int, default=90)
     pz = sub.add_parser('pinch', help='two-finger pinch at (x, y): scale > 1 zooms in, < 1 out ')
-    pz.add_argument('x', type=float)
-    pz.add_argument('y', type=float)
+    pz.add_argument('x', type=float, nargs='?')
+    pz.add_argument('y', type=float, nargs='?')
     pz.add_argument('scale', type=float)
     pz.add_argument('ms', type=dur_ms, nargs='?', default=600, help='duration: ms of app time (600), 1.5s, wall:8s')
+    pz.add_argument('--ref', help='pinch around the centre of a current screen ref')
+    pz.add_argument('--duration', type=dur_ms, help='duration with --ref')
     pz.add_argument('--distance', type=float, help='start separation in points (default 60, or 160 for scale < 1)')
     pz.add_argument('--angle', type=float, default=0.0, help='finger axis, degrees (0 = horizontal)')
     mt = sub.add_parser('multitouch', help='up to 5 fingers from a JSON path list ')
@@ -14677,7 +15155,8 @@ def parser():
                          'events, the way Apple\'s simulator does for XCUITest and agent-device (60 Hz, Recap\'s curve)')
     sw = sub.add_parser('swipe', **ex('frostline swipe 200 700 200 200   (scroll down)'))
     for k in ('x1', 'y1', 'x2', 'y2'):
-        sw.add_argument(k, type=float)
+        sw.add_argument(k, type=float, nargs='?')
+    sw.add_argument('--between', nargs=2, metavar=('FROM_REF', 'TO_REF'), help='swipe from one screen ref to another')
     sw.add_argument('ms', type=dur_ms, nargs='?', default=300,
                     help='duration: ms of APP time (default 300), or 4s, app:4s, wall:64s (host time on a --time-scale device); 16 ms to 60 s of app time')
     sw.add_argument('--duration', type=dur_ms, help='the same as the positional ms')
@@ -14787,13 +15266,16 @@ def parser():
     ty = sub.add_parser('type', **ex('frostline type "hello"', 'frostline type "hello" --via hid',
                                      'frostline type "hello" --into "Message" --submit   (tap the field if it has no focus, type, press return)',
                                      'frostline type "new" --into "Name" --replace   (what was in the field is replaced)',
+                                     'frostline type @e3~s1 "hello"   (@e3~s1 is a field ref from look --only or the last action)',
                                      'frostline type --secret --into Password --submit < password.txt',
                                      'frostline type --secret < password.txt   (from stdin; never echoed or logged)'))
     ty.add_argument('text', nargs='?')
+    ty.add_argument('text2', nargs='?', help=argparse.SUPPRESS)   # `type f1 "text"`
     ty.add_argument('--via', choices=('hid', 'text'))
     ty.add_argument('--no-verify', dest='verify', action='store_false')
     ty.add_argument('--secret', action='store_true', help='read the text from stdin; never echo or log it (lab 4 L4-0108)')
     ty.add_argument('--into', metavar='LABEL', help='the field to type into, by the label look prints ("<secure field>" for a password field): it is tapped first unless it has focus')
+    ty.add_argument('--locate', metavar='QUERY', help='locate the target field deterministically (acts only when score >= 0.8 and lead >= 0.2)')
     ty.add_argument('--index', type=int, metavar='N', help='with --into: the Nth match (0 is the first)')
     ty.add_argument('--into-wait', type=float, default=5.0, metavar='S', help='with --into: seconds to wait for the label (default 5)')
     ty.add_argument('--submit', nargs='?', const='return', metavar='KEY', help='press KEY (default return) after the text')
@@ -14802,8 +15284,8 @@ def parser():
                     help='skip the accessibility-tree check that the field received the text (lab 4 L4-0137; every HID type since L4-0138)')
     ho = sub.add_parser('hold', **ex('frostline hold 105 165 --ms 20s   (a 20 s press: a joystick, a gas pedal)',
                                      'frostline hold 105 165 --ms 300 --to 186 110 --move-ms 500 --after-ms 15s   (drag, then keep it there)'))
-    ho.add_argument('x', type=float)
-    ho.add_argument('y', type=float)
+    ho.add_argument('x', type=coord_or_ref)
+    ho.add_argument('y', type=float, nargs='?')
     ho.add_argument('--ms', default='1000', help='hold before any move: 800ms, 20s (app time)')
     ho.add_argument('--to', type=float, nargs=2, metavar=('X2', 'Y2'), help='then move there')
     ho.add_argument('--move-ms', default='300', help='the move takes this long (default 300ms)')
@@ -14819,6 +15301,9 @@ def parser():
     k.add_argument('--down', action='store_true', help='press and leave down')
     k.add_argument('--up', action='store_true', help='release (NAME all = every key held with --down)')
     k.add_argument('--timeline', metavar='SPEC', help='KEY@START-END[,...] in ms or s, one schedule (overlapping holds)')
+    loc = sub.add_parser('locate', help='deterministic element locator over current rows (label, role, position, next-to, ordinals); returns up to 5 candidates with scores and resolved/ambiguous',
+                         **ex('frostline locate "the past tab"', 'frostline tap --locate "top right button"', 'frostline type --locate "username field" "alice"'))
+    loc.add_argument('query', help='plain description of the element to locate')
     ws = sub.add_parser('wait-stable')
     ws.add_argument('ms', type=dur_ms, nargs='?', default=1000, help='the frame must stay the same this long: ms of app time (default 1000)')
     ws.add_argument('--timeout', type=dur_syntax, default=15, help='app seconds (default 15); wall:S = host seconds')
@@ -14859,11 +15344,17 @@ def parser():
                     help='first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH')
     wt.add_argument('--timeout', type=float, default=300.0, help='wall seconds (default 300); on timeout: exit 5 and the last thing seen')
     wt.add_argument('--hold', type=float, help='with --for quiet: the box must stay quiet this many seconds in a row (the timeout covers the hold)')
-    rn = sub.add_parser('run', help='what a run was and how it ended: kit, app, boot stages, shared cache, screen and time scale, end cause, the logs it kept',
-                        **ex('frostline run show --json            the last run of this device', 'frostline run show NAME',
-                             'frostline run list', 'frostline logs --run last --native --tail 40'))
-    rn.add_argument('action', choices=('show', 'list'))
+    rn = sub.add_parser('run', help='run a sandboxed Python script next to the device (`run -c SCRIPT | -`), or inspect past runs (`run show|list`)',
+                        **ex('frostline run show --json            the last run of this device', 'frostline run list',
+                             "frostline run -c 'print(d.rows(\"buttons\"))'",
+                             'frostline run - --timeout 60 --out-tokens 3000 < script.py'))
+    rn.add_argument('action', nargs='?', help='show | list | - (script from stdin)')
     rn.add_argument('name', nargs='?', default='last', help='show: last (default) or a run name')
+    rn.add_argument('-c', dest='code', help='inline Python script for code mode')
+    rn.add_argument('--timeout', type=float, default=60.0, help='code mode: wall timeout in seconds (default 60, max 600)')
+    rn.add_argument('--out-tokens', type=int, default=3000, help='code mode: result cap in tokens (default 3000, range 256 to 20000)')
+    rn.add_argument('--wait', type=float, default=0, help='code mode: queue up to this many seconds behind a script already running on this device '
+                    '(default 0: answer busy at once; scripts on other devices of your account run in parallel)')
     rn.add_argument('--limit', type=int, default=20, help='list: at most this many (default 20)')
     rn.add_argument('--all', action='store_true', help="list: also the kit's own launches (warm-up and cache builds)")
     tr = sub.add_parser('ui-tree', help='what is on screen: labelled elements with their tap centres (readable rows in a terminal or with --text; JSON in a pipe or with --json)',
@@ -14955,8 +15446,8 @@ def parser():
     bk.add_argument('--timeout', type=float, default=15)
     for _name in EXPECT_ACTIONS:   # lab 5 r5: every action can say what must happen after it
         add_expect_args(sub.choices[_name])
-    for _name in SETTLE_ACTIONS:   # lab 5 r6
-        add_settle_args(sub.choices[_name])
+    for _name in ROW_ACTIONS:   # lab 5 r6
+        add_settle_args(sub.choices[_name], default=_name in SETTLE_ACTIONS)
     xp = sub.add_parser('expect', help='stop a drive here unless the screen is what the next step assumes (exit 16, screenshot + tree)',
                         **ex('frostline expect --visible "24 events nearby" --timeout 30 --step feed-loaded',
                              'frostline expect --gone "Loading" --timeout 20',
@@ -14973,6 +15464,7 @@ def parser():
     xp.add_argument('--timeout', type=dur_syntax, default=None, help='app seconds (default %g); wall:S = host seconds' % EXPECT_TIMEOUT_S)
     xp.add_argument('--step', help='a name for this step in the failure')
     ra = sub.add_parser('restart-app')
+    ra.add_argument('--expect-visible', help='exact app label that must be visible after a fresh bundle response')
     ra.add_argument('--timeout', type=float, default=90)
     dc = sub.add_parser('doctor', **ex('frostline doctor            check this machine (no app running) or explain the last launch', 'frostline doctor RUN_DIR'))
     dc.add_argument('run', nargs='?')
@@ -15058,6 +15550,20 @@ def parser():
         if up_option is not None:
             options = {'action': 'store_true'} if label in UP_SWITCH_OPTIONS else {'metavar': up_option.metavar or 'VALUE'}
             dv.add_argument(label, help='passed to up: ' + up_option.help, **options)
+    dv.add_argument('--source', help='caller-owned worktree on this box')
+    dv.add_argument('--repo', help='Git repository to fetch as the caller')
+    dv.add_argument('--ref', help='Git ref for --repo')
+    dv.add_argument('--trust-source', nargs='?', metavar='COMMIT', help='let this exact commit of --repo run its declared commands: dev prints the commit; bare, it refuses and prints it')
+    dv.add_argument('--source-limit-mib', type=int, help='maximum fetch size in MiB (default 2048); what prepare installs afterwards is reported, not capped')
+    dv.add_argument('--reload', action='store_true', help='reload using Metro and verify the expected app screen')
+    dv.add_argument('--expect-visible', help='app label used to prove successful loading')
+    sbx = sub.add_parser('sandbox', help='admin helper for `frostline run` bubblewrap sandbox: install (root), status, check', **ex(
+        'sudo frostline sandbox install', 'frostline sandbox status', 'frostline sandbox check'))
+    sbx.add_argument('action', nargs='?', default='status', choices=('install', 'status', 'check'))
+    us = sub.add_parser('use', help='set, show or clear your default device for the session (~/.local/state/frostline/default-device); `up` sets it and `down` clears it; `status` shows it', **ex(
+        'frostline use', 'frostline use d2', 'frostline use --clear'))
+    us.add_argument('name', nargs='?', help='device name to make default for subsequent commands')
+    us.add_argument('--clear', action='store_true', help='clear the saved default device')
     pj = sub.add_parser('project', help='what exists in this project (.frostline/): the app and whether it is added, bundle, build command, recipes, services, baselines, the device; and what to run next', **ex(
         'frostline project status'))
     pj.add_argument('action', nargs='?', default='status', help='status')
@@ -15075,7 +15581,9 @@ def parser():
     rcp.add_argument('--variant', help=adv('launch variant tokens (like flow --variant)'))
     rcp.add_argument('--strict', action='store_true', help='an input step that leaves the screen unchanged fails the recipe (like flow --strict)')
     rcp.add_argument('--dry-run', action='store_true', help='check the recipe file against the supported subset only')
-    sv = sub.add_parser('svc', help='the things your app needs around it (a backend, a tunnel), started detached with a readiness check and stopped by down. Runs as you; '
+    sv = sub.add_parser('svc', help='the things your app needs around it (a backend, a tunnel), started detached with a readiness check and stopped by down. Each belongs to the '
+                                    'device that started it (--device NAME; agents that omit it share "default"): a project service marked `shared: true` (one Metro for several devices) is '
+                                    'started once, counted by the devices that use it, and stopped with the last of them; status shows the scope; down stops your device\'s, --every-device all of yours. Runs as you; '
                                     'the command, its children and what they start end together, even a daemon that clears its environment and starts a new session (the supervisor adopts it); '
                                     'after a killed supervisor nothing expires until status or down runs; HOST=127.0.0.1 is set; the log hides --env-file values (longest first; '
                                     'not values under 4 characters or ones the command transforms, such as base64; two values that overlap can show the tail of one); '
@@ -17162,11 +17670,13 @@ def main():
     if argv[:2] == ['help', 'time']:   # lab 5 r5
         print(TIME_HELP.strip('\n'))
         sys.exit(0)
+    if argv[:1] == ['client'] and CU.help_requested(argv[1:]):   # r25 T9: `client --help` has no parser of its own: it is the topic `help client`
+        argv = ['help', 'client']
     if argv[:1] == ['help'] and '--all' in argv and not GFLAGS['json']:   # DOGFOOD-1 #7: the short help lists 20 of ~45
         print('\n'.join(CU.help_all(parser())))
         sys.exit(0)
     if argv[:1] == ['help'] and (GFLAGS['json'] or len(argv) > 1):   # tooling lane (audit row 14)
-        topic = next((x for x in argv[1:] if not x.startswith('-')), None)
+        topic = next((x for i, x in enumerate(argv[1:], 1) if not x.startswith('-') and argv[i - 1] not in ('--deadline', '--timeout')), None)   # r25 T9: not an option's value
         import frostline_skill as SK   # prefix pass: the reference guides moved out of SKILL.md (frostline_skill.GUIDES_MD)
         text = SK.guide(topic) if topic in ('shared', 'releases', 'check', 'trouble') else None
         if text:   # a topic that is not a verb
@@ -17180,6 +17690,9 @@ def main():
             msg, nxt = CU.suggest_verb(parser(), topic)
             emit({'ok': False, 'cmd': 'help', 'error': 'usage', 'message': msg, 'next': nxt})
             sys.exit(EXIT['usage'])
+        if topic is None and not GFLAGS['json']:   # r25 T9: `help --help` and `help --deadline 8` are the short help (read as a topic they were refused as `no verb`)
+            print('\n'.join(H.help_lines(UIO)))
+            sys.exit(0)
         if GFLAGS['json']:   # the whole surface (or one verb) for an agent to read once
             doc = CU.help_json(parser(), EXIT, kit_version().get('release'), topic, limit=CU.session_limit(CANON))
             if topic and SK.guide(CU.ALIASES.get(topic, topic)):
@@ -17242,8 +17755,8 @@ def main():
         sys.exit(EXIT['usage'])
     fn = {'prewarm': cmd_prewarm, 'add': cmd_add, 'apps': cmd_apps, 'data': cmd_data, 'push-file': cmd_push_file, 'trust': cmd_trust, '_shot': cmd_shot, '_evidence': cmd_evidence, 'up': cmd_up, 'down': cmd_down, 'status': cmd_status, 'control': cmd_control, 'screenshot': cmd_screenshot, 'tap': cmd_tap, 'double-tap': cmd_double_tap, 'rotate': cmd_rotate, 'appearance': cmd_appearance, 'pinch': cmd_pinch, 'multitouch': cmd_multitouch,
           'expect': cmd_expect, 'swipe': cmd_swipe, 'record': cmd_record, 'capture': cmd_capture, 'take': cmd_take, 'type': cmd_type, 'key': cmd_key, 'hold': cmd_hold, 'wait-stable': cmd_wait_stable, 'wait-home': cmd_wait_home,
-          'logs': cmd_logs, 'run': cmd_run, 'wait': cmd_wait, 'ps': cmd_ps, 'do': cmd_do, 'look': cmd_look, 'stats': cmd_stats, 'gc': cmd_gc, 'ui-tree': cmd_ui_tree, 'tap-label': cmd_tap_label, 'find': cmd_find, 'ocr': cmd_ocr, 'motion': cmd_motion, 'explore': cmd_explore, 'strip': cmd_strip, 'wait-for': cmd_wait_for, 'audio': cmd_audio,
-          'restart-app': cmd_restart_app, 'relaunch': cmd_relaunch, 'doctor': cmd_doctor, 'back': cmd_back, 'flow': cmd_flow, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'project': cmd_dev, '_scrub': cmd_scrub,
+          'logs': cmd_logs, 'run': cmd_run, 'wait': cmd_wait, 'ps': cmd_ps, 'do': cmd_do, 'look': cmd_look, 'locate': cmd_locate, 'stats': cmd_stats, 'gc': cmd_gc, 'ui-tree': cmd_ui_tree, 'tap-label': cmd_tap_label, 'find': cmd_find, 'ocr': cmd_ocr, 'motion': cmd_motion, 'explore': cmd_explore, 'strip': cmd_strip, 'wait-for': cmd_wait_for, 'audio': cmd_audio,
+          'restart-app': cmd_restart_app, 'relaunch': cmd_relaunch, 'doctor': cmd_doctor, 'back': cmd_back, 'flow': cmd_flow, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'project': cmd_dev, 'use': cmd_dev, 'sandbox': cmd_dev, '_scrub': cmd_scrub,
           'snapshot': cmd_snapshot, 'test': cmd_test, 'selftest': cmd_selftest, 'devices': cmd_devices, 'report': cmd_report,
           '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, 'remove': cmd_remove}[a.cmd]
     disarm = lambda: None   # noqa: E731
@@ -17260,26 +17773,27 @@ def main():
         exp = Expect.from_args(a) if a.cmd in EXPECT_ACTIONS else None   # lab 5 r5: --expect-* (armed before the action)
         if exp:
             exp.arm()
-        settle = Settle.from_args(a)   # lab 5 r6: input verbs wait for "changed, then still" and report their effect
-        action_session = action_nodes = None
-        if settle:
-            action_session = settle.s
-            action_nodes = settle.nodes if settle.sig is not None else None
-        elif a.cmd in EXPECT_ACTIONS or a.cmd in ('relaunch', 'restart-app', 'flow'):
-            try:
-                action_session = live_session()
-                if a.cmd in EXPECT_ACTIONS:
-                    action_nodes = get_tree(action_session).get('nodes')
-            except Fail:
-                pass
-        out = fn(a)
-        if action_session is not None and isinstance(out, dict) and out.get('ok', True):
-            typed = a.text if a.cmd == 'type' and not a.secret else None
-            orientation = settle.orientation if settle else scene_orientation(action_session)
-            remember_action(action_session, action_nodes, typed, carry_echo=a.cmd in EXPECT_ACTIONS and a.cmd != 'type',
-                            target=action_target(out, orientation))
-        if settle:
-            out = settle.finish(out)
+        with _control_input(read_session() if action_rows_requested(a) else None):
+            settle = Settle.from_args(a)   # lab 5 r6: input verbs wait for "changed, then still" and report their effect
+            action_session = action_nodes = None
+            if settle:
+                action_session = settle.s
+                action_nodes = settle.nodes if settle.sig is not None else None
+            elif a.cmd in EXPECT_ACTIONS or a.cmd in ('relaunch', 'restart-app', 'flow'):
+                try:
+                    action_session = live_session()
+                    if a.cmd in EXPECT_ACTIONS:
+                        action_nodes = get_tree(action_session).get('nodes')
+                except Fail:
+                    pass
+            out = fn(a)
+            if action_session is not None and isinstance(out, dict) and out.get('ok', True):
+                typed = a.text if a.cmd == 'type' and not a.secret else None
+                orientation = settle.orientation if settle else scene_orientation(action_session)
+                remember_action(action_session, action_nodes, typed, carry_echo=a.cmd in EXPECT_ACTIONS and a.cmd != 'type',
+                                target=action_target(out, orientation))
+            if settle:
+                out = settle.finish(out)
         if exp:
             if isinstance(out, dict) and out.get('ok') is False:
                 out['expect'] = {'skipped': 'the action itself failed'}

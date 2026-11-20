@@ -52,7 +52,7 @@ def call(i, name, **args):
 
 
 class MemberProxy(unittest.TestCase):
-    def drive(self, plan, slow):
+    def drive(self, plan, slow, default_device=None):
         """plan: [(delay_before_send, request)]; slow: {member tool: seconds the member's own work takes}. Returns ({id: answered_at}, t0)"""
         r, w = os.pipe()
         stdin = os.fdopen(r, 'rb')
@@ -66,7 +66,7 @@ class MemberProxy(unittest.TestCase):
             return types.SimpleNamespace(stdout=json.dumps({'ok': True, 'tool': tool}).encode(), returncode=0)
 
         t0 = time.monotonic()
-        runner = threading.Thread(target=lambda: MM.run([sys.executable, '-c', SERVER], dict(os.environ), invoke, stdin, out), daemon=True)
+        runner = threading.Thread(target=lambda: MM.run([sys.executable, '-c', SERVER], dict(os.environ), invoke, stdin, out, default_device=default_device), daemon=True)
         runner.start()
         for delay, req in plan:
             time.sleep(delay)
@@ -76,12 +76,21 @@ class MemberProxy(unittest.TestCase):
             time.sleep(0.02)
         os.close(w)
         runner.join(10)
+        self.replies = {m['id']: m for _, m in out.lines if 'id' in m}
         return {m['id']: t - t0 for t, m in out.lines if 'id' in m}, began, t0
 
     def test_a_status_behind_a_member_add_is_answered_while_it_runs(self):
         at, _, _ = self.drive([(0, call(1, 'add', source='/x')), (0.1, call(2, 'status'))], {'add': 0.8})
         self.assertLess(at[2], 0.6, at)
         self.assertGreater(at[1], 0.7, at)
+
+    def test_status_carries_the_callers_default_device_without_waiting_for_member_work(self):
+        at, _, _ = self.drive([(0, call(1, 'add', source='/x')), (0.1, call(2, 'status')), (0.1, call(3, 'look'))], {'add': 0.8},
+                              default_device=lambda: 'mine')
+        self.assertLess(at[2], 0.6, at)
+        record = json.loads(self.replies[2]['result']['content'][0]['text'])
+        self.assertEqual(record['default_device'], 'mine')
+        self.assertNotIn('default_device', json.loads(self.replies[3]['result']['content'][0]['text']))
 
     def test_a_status_behind_a_member_up_waits_for_it(self):
         at, _, _ = self.drive([(0, call(1, 'up', app='X')), (0.1, call(2, 'status'))], {'up': 0.6})

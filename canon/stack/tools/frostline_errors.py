@@ -498,13 +498,16 @@ def unexpected(exc, cmd):
 # test (tests/test_error_classes.py) scans the tools for every class a result can carry and fails on one that is not here, and on more
 # generic `error` results than it counted when this list was made.
 ERROR_CLASSES = frozenset((
+    'stale-ref', 'rows-unavailable',
+    'apparmor', 'call-limit', 'disabled', 'missing', 'protocol-error', 'run-stopped', 'sandbox-unavailable',
+    'source', 'source-limit', 'untrusted-source',
     'usage', 'timeout', 'permission', 'busy', 'full', 'not-found', 'unsupported', 'no-session', 'verify', 'gone', 'stage', 'publication',
     'expectation', 'occluded', 'launch-failed', 'ownership', 'no-effect', 'invalid-result', 'filtered', 'test-failed', 'cleanup', 'no-json',
     'cleanup-failed', 'mismatch', 'not-navigated', 'not-running', 'member-cli', 'stopped', 'budget', 'disk', 'ambiguous', 'not-drawn',
     'metal-mismatch', 'session', 'flow-failed', 'missed-frames', 'cancelled', 'recording-not-ready', 'not-in-kit', 'update-refused',
     'internal', 'audit', 'human-has-control', 'still', 'not-ready', 'skipped', 'step-failed', 'unknown-tool', 'app-exited', 'covered',
     'not-hittable', 'device-failed', 'tool-failed',
-    'session-ended', 'recorder-gone', 'no-project'))   # the recorder's two (#907 on main, #958) and dev's (#936); no generic class: every result names what went wrong (rule 2)
+    'session-ended', 'recorder-gone', 'no-project', 'dev-partial'))   # the recorder's two (#907 on main, #958) and dev's (#936); no generic class: every result names what went wrong (rule 2)
 GENERIC_ERROR_SITES = 0   # result sites with the generic class `error`: none, and the build test keeps it so
 
 JOURNAL_ENV, EVAL_RUN_ENV, JOURNAL_VIA_ENV = 'FROSTLINE_JOURNAL', 'FROSTLINE_EVAL_RUN', 'FROSTLINE_JOURNAL_VIA'

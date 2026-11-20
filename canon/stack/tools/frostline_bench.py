@@ -251,9 +251,24 @@ class Bench:
         return out
 
 
+class _Usage(Exception):
+    pass
+
+
+class _Deadline(Exception):
+    pass
+
+
 def main(argv, cli, json_out=True):
     import argparse
-    ap = argparse.ArgumentParser(prog='frostline bench', description=__doc__.split('\n\n')[1], formatter_class=argparse.RawDescriptionHelpFormatter)
+    import math
+    import signal
+
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):   # r25 T7: a refusal is the typed JSON answer every other verb gives, not argparse's usage block
+            raise _Usage(message)
+
+    ap = Parser(prog='frostline bench', description=__doc__.split('\n\n')[1], formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--app', default='settings', help='an added app by name, or settings (default)')
     ap.add_argument('--as', dest='as_name', choices=sorted(BUDGETS), help='judge the app with this sample app\'s budgets')
     ap.add_argument('--reps', type=int, default=REPS, help='launches (default %d, the number the budgets are written for)' % REPS)
@@ -261,17 +276,40 @@ def main(argv, cli, json_out=True):
     ap.add_argument('--scale', type=int, choices=(1, 3), help='the screen scale to launch at (default: the kit\'s rule for the app)')
     ap.add_argument('--budgets', metavar='FILE', help='a census budgets file instead of the built-in budgets')
     ap.add_argument('--allow-busy', action='store_true', help='measure although other devices are up')
+    ap.add_argument('--deadline', '--timeout', dest='deadline', type=float, metavar='S', help='the whole command\'s wall limit in seconds')
     ap.add_argument('--device', default=DEVICE, help=argparse.SUPPRESS)
     ap.add_argument('--json', action='store_true')
-    a = ap.parse_args(argv)
-    if a.reps < 1 or a.reps > 20:
-        ap.error('--reps is 1 to 20')
-    result = Bench(cli, device=a.device).run(a.app, 1 if a.quick else a.reps, a.scale, a.as_name, a.budgets, a.allow_busy)
+    try:
+        a = ap.parse_args(argv)
+        if a.reps < 1 or a.reps > 20:
+            ap.error('--reps is 1 to 20')
+        if a.deadline is not None and not (a.deadline > 0 and math.isfinite(a.deadline)):
+            ap.error('--deadline is a positive number of seconds')
+    except _Usage as e:
+        result = {'ok': False, 'cmd': 'bench', 'error': 'usage', 'message': str(e), 'next': 'frostline help bench'}
+        if json_out or '--json' in argv:
+            print(json.dumps(result))
+        else:
+            sys.stderr.write('frostline bench: %s\n  Next:  %s\n' % (result['message'], result['next']))
+        return 2
+    if a.deadline:
+        def late(signum, frame):
+            raise _Deadline()
+        signal.signal(signal.SIGALRM, late)
+        signal.setitimer(signal.ITIMER_REAL, a.deadline)
+    try:
+        result = Bench(cli, device=a.device).run(a.app, 1 if a.quick else a.reps, a.scale, a.as_name, a.budgets, a.allow_busy)
+    except _Deadline:
+        result = {'ok': False, 'cmd': 'bench', 'error': 'timeout', 'message': 'bench was stopped by its --deadline of %g s' % a.deadline,
+                  'next': 'frostline ps   (a launch it started may still be up: frostline down), then repeat with a longer --deadline or --quick'}
+    finally:
+        if a.deadline:
+            signal.setitimer(signal.ITIMER_REAL, 0)
     if json_out or a.json:
         print(json.dumps(result))
     else:
         (sys.stdout if result['ok'] else sys.stderr).write('\n'.join(text(result)) + '\n')
-    return 0 if result['ok'] else 4 if result.get('error') == 'busy' else 2 if result.get('error') == 'usage' else 1
+    return 0 if result['ok'] else 4 if result.get('error') == 'busy' else 5 if result.get('error') == 'timeout' else 2 if result.get('error') == 'usage' else 1
 
 
 if __name__ == '__main__':

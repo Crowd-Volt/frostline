@@ -86,7 +86,7 @@ class LoopText(unittest.TestCase):
                            capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr[-300:])
         o = json.loads(p.stdout)
-        self.assertEqual((o['ok'], o['topic'], len(o['steps']), len(o['one_call_forms'])), (True, 'loop', len(CU.LOOP), 3))
+        self.assertEqual((o['ok'], o['topic'], len(o['steps']), len(o['one_call_forms'])), (True, 'loop', len(CU.LOOP), len(CU.LOOP_FORMS)))
         text = subprocess.run([sys.executable, '-B', str(TOOLS_DIR / 'frostline.py'), 'help', 'loop'], capture_output=True, text=True,
                               env=dict(env, FROSTLINE_OUTPUT='human'), timeout=60)
         self.assertEqual(text.returncode, 0, text.stderr[-300:])

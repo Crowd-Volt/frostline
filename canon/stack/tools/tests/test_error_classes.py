@@ -208,6 +208,48 @@ class ReportUsageRuns(unittest.TestCase):
         rc, _res, _t = self.client('report', '--usage', '--journal', str(self.journal), '--json', env=dict(self.env, FROSTLINE_JOURNAL=str(mine2), FROSTLINE_JOURNAL_VIA='mcp'))
         self.assertFalse(mine2.exists())
 
+    def test_delegated_status_and_apps_are_journaled_once_by_the_client(self):
+        import runpy
+        mine = self.t / 'delegated.jsonl'
+        for verb, code in (('status', 0), ('apps', 0), ('list', 7)):
+            with self.subTest(verb=verb), mock.patch.dict(os.environ, dict(self.env,
+                    FROSTLINE_JOURNAL=str(mine), FROSTLINE_EVAL_RUN='delegated-check'), clear=True), \
+                    mock.patch.object(sys, 'argv', ['frostline', '--json', verb]), \
+                    mock.patch('frostline_guard.detach_stdin'), \
+                    mock.patch('frostline_project.summary', return_value=None), \
+                    mock.patch('subprocess.call', return_value=code) as service, \
+                    mock.patch('subprocess.run', return_value=mock.Mock(returncode=code, stdout=b'{"ok": true}\n')) as service_run, \
+                    mock.patch('os.execve', side_effect=AssertionError('client must stay to journal')):
+                with self.assertRaises(SystemExit) as completed:
+                    runpy.run_path(str(HERE / 'frostline_client.py'), run_name='__main__')
+                self.assertEqual(completed.exception.code, code)
+                # canon4.37.9.1 join: every `status` goes through run_with_project (#966: the default device line), which runs the service with subprocess.run
+                called = service_run if verb == 'status' else service
+                self.assertNotIn('FROSTLINE_JOURNAL', called.call_args.kwargs['env'])
+        rows = [json.loads(line) for line in mine.read_text().splitlines()]
+        self.assertEqual([(row['verb'], row['exit'], row['error_class']) for row in rows],
+                         [('status', 0, None), ('apps', 0, None), ('apps', 7, 'not-found')])
+
+    def test_project_status_keeps_its_recipes_and_one_caller_journal_row(self):
+        import io
+        import runpy
+        import subprocess
+        mine = self.t / 'project-status.jsonl'
+        project = {'project': str(self.t), 'recipes': [], 'cut': False}
+        answer = subprocess.CompletedProcess([], 0, stdout=b'{"ok":true}\n')
+        with mock.patch.dict(os.environ, dict(self.env, FROSTLINE_JOURNAL=str(mine)), clear=True), \
+                mock.patch.object(sys, 'argv', ['frostline', '--json', 'status']), \
+                mock.patch('frostline_guard.detach_stdin'), mock.patch('frostline_project.summary', return_value=project), \
+                mock.patch('subprocess.run', return_value=answer) as service, mock.patch('sys.stdout', new_callable=io.StringIO) as view:
+            with self.assertRaises(SystemExit) as completed:
+                runpy.run_path(str(HERE / 'frostline_client.py'), run_name='__main__')
+            self.assertEqual(completed.exception.code, 0)
+            self.assertEqual(json.loads(view.getvalue())['recipes'], [])
+            env = service.call_args.kwargs['env']
+            self.assertNotIn('FROSTLINE_JOURNAL', env)
+            self.assertEqual(env['FROSTLINE_JOURNAL_VIA'], 'client')
+        self.assertEqual([json.loads(line)['verb'] for line in mine.read_text().splitlines()], ['status'])
+
     def test_the_exit_code_is_the_class_of_a_cli_line(self):
         self.assertEqual((ERR.CLASS_BY_EXIT[7], ERR.CLASS_BY_EXIT[9], ERR.CLASS_BY_EXIT[125]), ('not-found', 'disk', 'publication'))
         for cls in ERR.CLASS_BY_EXIT.values():

@@ -148,3 +148,9 @@ pins one manifest today). INFERRED: the x86_64+arm64 23F77 variant (10.6 GB) nee
 Anonymous access is not a license grant. Apple's Xcode and SDK agreement limits simulator use to Apple-branded
 hardware. Each user downloads their own copy; Frostline ships no Apple files or keys. Legal review is pending (setup
 spike REPORT).
+
+## Sandboxed code mode and restricted SSH keys
+
+An enabled `frostline run` lets an SSH key restricted to Frostline commands execute Python within the sandbox. The script can use the member's typed device, service and recipe operations within the run limits. Team installs require an administrator to write `on` to `/etc/frostline/run`. Single-owner installs start enabled after the containment selfcheck passes. Write `off` on either layout to keep restricted keys on fixed CLI verbs. `frostline sandbox status` shows the active policy and warning.
+
+Run `sudo frostline sandbox install` again after a bubblewrap update. The root-owned copy is executable by root and `frostline-users` on team installs. On a single-owner install, use `sudo` from the owner account with a private primary group. Root and that group can execute the copy. The installer refuses a group that contains the Frostline service account. Use `frostline run -` to keep script text out of the command line.

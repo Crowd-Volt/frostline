@@ -1,6 +1,6 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.37.9 (4.37.8.4 plus what is listed under "New in 4.37.9": a full release on the 4.37.8 core; 4.37.8.4 is 4.37.8.3 with newer tools and no runtime change, listed under "New in 4.37.8.4"; 4.37.8.3 is 4.37.8.2 with newer tools and no runtime change, listed under "New in 4.37.8.3"; 4.37.8.2 is 4.37.8.1 with newer tools and no runtime change, listed under "New in 4.37.8.2"; 4.37.8.1 is 4.37.8 with newer tools and no runtime change, listed under "New in 4.37.8.1"; 4.37.8 is 4.37.7.2 plus what is listed under "New in 4.37.8"; 4.37.7.2 is 4.37.7.1 with newer tools and no runtime change: lean MCP results, the watch viewer and its control lease; 4.37.7.1 is 4.37.7 plus what is listed under "New in 4.37.7.1"; 4.37.7 is 4.37.6 plus what is listed under "New in 4.37.7"; 4.37.6 is 4.37.5 plus what is listed under "New in 4.37.6"; 4.37.5 is 4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
+For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime change, listed under "New in 4.37.9.1"; 4.37.9 is 4.37.8.4 plus what is listed under "New in 4.37.9": a full release on the 4.37.8 core; 4.37.8.4 is 4.37.8.3 with newer tools and no runtime change, listed under "New in 4.37.8.4"; 4.37.8.3 is 4.37.8.2 with newer tools and no runtime change, listed under "New in 4.37.8.3"; 4.37.8.2 is 4.37.8.1 with newer tools and no runtime change, listed under "New in 4.37.8.2"; 4.37.8.1 is 4.37.8 with newer tools and no runtime change, listed under "New in 4.37.8.1"; 4.37.8 is 4.37.7.2 plus what is listed under "New in 4.37.8"; 4.37.7.2 is 4.37.7.1 with newer tools and no runtime change: lean MCP results, the watch viewer and its control lease; 4.37.7.1 is 4.37.7 plus what is listed under "New in 4.37.7.1"; 4.37.7 is 4.37.6 plus what is listed under "New in 4.37.7"; 4.37.6 is 4.37.5 plus what is listed under "New in 4.37.6"; 4.37.5 is 4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
@@ -41,6 +41,64 @@ For the private alpha, release 4.37.9 (4.37.8.4 plus what is listed under "New i
   are not all owned by root and writable only by root, or that goes through a symlink (pass the resolved path). The default
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
+
+## New in 4.37.9.1
+
+Newer tools on the 4.37.9 runtime: the core, the prebuilt files, the launcher and the installer are byte-identical to
+4.37.9, so an update keeps the shared cache and takes seconds (33 s on our 8-CPU machine; back and forward again 2 s
+each).
+
+- **`frostline run`: a script next to the device.** `frostline run -c 'print(d.rows("buttons"))'` runs a short Python
+  script in a sandbox with a device object `d` (`d.rows`, `d.tap`, `d.wait`, `d.back`, `d.locate`) and answers with
+  what it printed and a trace of its calls. `frostline run - < script.py` reads the script from standard input; the
+  MCP tool `run` takes `script`. The sandbox is bubblewrap: the script has no network, no home folder, none of the
+  machine's `/etc`, none of Frostline's files, and cannot write a file. It is stopped at its time limit (60 s unless
+  `--timeout` says otherwise) and one script runs per device at a time: a second one answers `busy`. There is no
+  unsandboxed fallback: where the sandbox does not work, `run` refuses and says what to do.
+  Set-up, once per machine, by an admin: `sudo apt-get install -y bubblewrap`, then `sudo frostline sandbox install`
+  (`frostline sandbox status` and `frostline sandbox check` say whether it works). On a team machine `run` is off
+  until an admin turns it on with `echo on | sudo tee /etc/frostline/run` (`off` turns it off again). Measured on
+  Ubuntu 24.04 arm64, with and without the system's restriction on user namespaces.
+- **`frostline locate "General"`** finds an element from a plain description and answers with where it is and how
+  sure it is; `frostline tap --locate "General"` taps it. When the description fits several elements about equally,
+  it names up to five candidates and taps nothing.
+- **`frostline dev --repo REPOSITORY --ref REF`** fetches a Git repository as you and starts its project. The commands
+  the project file declares under `prepare:` run only for a commit you name: the first call fetches, runs nothing and
+  prints the commit; `--trust-source COMMIT` with that commit runs them and starts the app. The flag without a commit,
+  or with another commit, is refused, and after a new commit on the ref the old one no longer counts. `frostline
+  down` removes the checkout. (We ran it with repositories on the machine itself.)
+- **Services belong to a device.** Two devices of one account can each have a service of the same name (`frostline
+  --device d2 svc up web --ready port:8080 -- COMMAND`); `svc status NAME` reads this device's, and **`svc down` with no
+  name now stops this device's services only** (`svc down --every-device` stops yours on every device). A project
+  service marked `shared: true` in `.frostline/project.yaml` starts once, the next device that asks for it joins it,
+  and it stops when its last device goes down.
+- **Your default device is remembered.** `up` saves the device it started; commands without `--device` then go to
+  it, and `frostline use` shows which one that is. Read "Known in 4.37.9.1" before several agents share an account.
+- **Errors an agent can branch on.** A failure of `screenshot`, `push-file`, `ocr`, `dev`, `multitouch`, `bench` or
+  `help` is now one JSON object with a documented error class and exit status: the twelve gaps that a generated suite
+  of about 2,000 calls (every verb and option, through the command line and MCP) had found in 4.37.8.4 are closed.
+
+### Known in 4.37.9.1
+
+What "Known in 4.37.9" lists still holds; none of it was measured again for this release except the journal line
+(the command line still writes no journal rows, MCP does).
+
+- **Several agents in one account: pass `--device NAME` on every call.** A call without it goes to the device of the
+  account's latest `up`, whoever ran that: after `frostline --device a up AppA` and `frostline --device b up AppB`,
+  `frostline status` answers for `b`. An agent that leaves `--device` out can end up driving another agent's device.
+- **One account runs an app on one device at a time.** `up` of an app that is up on another of your devices answers
+  `busy` (its saved data is in use).
+- **`sudo frostline sandbox install` again after every update.** The sandbox copy is kept in the kit's folder, and an
+  update (or `--rollback`) puts another kit's folder in its place. On a machine that restricts user namespaces
+  (Ubuntu's default) `run` then answers `sandbox-unavailable` and names that command; where the system's bubblewrap
+  works by itself, `run` goes on with it.
+- **`run` names a script's own error by its Python class** (`NameError`, `SyntaxError`) in `error`; that is not one of
+  the documented error classes. A script in `run` can start the programs under `/usr`; they run inside the same
+  sandbox.
+- **`bench` stopped by `--deadline` leaves its device up** until that device's minutes end (nine minutes in our run).
+  Until then a launch that must run alone is refused, and the refusal names that device.
+- **Every command starts about 4 ms later than on 4.37.9** (the start-up probe: 185 to 191 ms against 174 to 187 ms on
+  our 8-CPU machine); `screenshot` took 247 to 253 ms against 230 to 250 ms.
 
 ## New in 4.37.9
 

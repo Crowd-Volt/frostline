@@ -6,6 +6,7 @@ description: Drive iOS simulator app builds on an arm64 Linux box with the `fros
 # Frostline: agent cheat sheet
 
 Frostline runs iOS simulator builds (arm64 `.app`) on arm64 Linux. One CLI, one app per device at a time.
+Each agent passes its own `--device NAME` (`frostline --device d1 up MyApp`): agents that omit it all act on the device of the latest `up`.
 Piped output is one JSON object per call (force with `--json`). Read `ok`, `error` and `next`; when `next` is present, run it.
 Screen space is points, 402x874, origin top-left. Durations are app time (`frostline help time`).
 `frostline help --json` is the whole CLI (verbs, options, examples, exit codes) in one object; `frostline help VERB` is one verb.
@@ -62,6 +63,7 @@ frostline data clear MyApp                    # erase saved data without launchi
 - First launch can take a minute. Read stderr or `status` for progress. Use `frostline wait --for cache-ready --timeout 1800` for the shared cache. `add --no-warm` skips the warm launch.
 - Sessions end after 23 min by default; `--minutes N` takes any whole number from 1 to 1440 (4.37.5). Check `remaining_s` in `status`.
 - `error: busy` = an app is already up on this device: `frostline down`, or use another device (`frostline --device d2 up MyApp`; `frostline devices` lists them).
+- Services and jobs belong to their device. A `shared: true` service starts once, stops with its last device; `svc down --every-device` stops yours.
 - `error: full` (exit 4) = no room for another device. It lists who holds each device (`holders`) and what to do (`next`).
 - Relaunch in place with `frostline relaunch`. For new builds, use `up MyApp --dev` and `frostline relaunch --app ./MyApp.app`.
 - Stop: `frostline down` (1-2 s). End of a job: `frostline down --all --wait` stops every device of yours and reports anything left (4.37.6).

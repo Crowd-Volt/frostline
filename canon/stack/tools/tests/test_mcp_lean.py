@@ -48,7 +48,7 @@ RECORDS = {
                       'first_frame_s': 1.2, 'settle_s': 0.4, 'cache_admitted': False}, 'ms': 55120.0},
 }
 # bytes: the session's median for the tool (section 1 of the measurement) -> the limit a default result must stay under
-BUDGET = {'tap_label': (588, 160), 'tap': (377, 120), 'type': (430, 140), 'wait_stable': (622, 120), 'wait_for': (310, 140),
+BUDGET = {'tap_label': (588, 168), 'tap': (377, 140), 'type': (430, 140), 'wait_stable': (622, 120), 'wait_for': (310, 140),
           'look': (642, 200), 'down': (926, 160), 'up': (731, 350)}
 
 
@@ -80,6 +80,12 @@ class Kept(unittest.TestCase):
         self.assertEqual(json.loads(shaped('up', RECORDS['up']))['app'], {'display': 'Sample App', 'bundle_id': 'com.example.sampleapp'})
         self.assertEqual(json.loads(shaped('up', RECORDS['up']))['phases'], RECORDS['up']['phases'])
         self.assertNotIn('where', json.loads(shaped('up', RECORDS['up'])))   # no path left to say "on the box" about
+
+    def test_only_returns_settle_duration_and_pinned_action_rows(self):
+        row = {'ref': '@e1~s2', 'role': 'button', 'label': 'Next', 'c': [20, 30]}
+        rec = dict(RECORDS['tap'], gen=2, rows=[row])
+        self.assertEqual(json.loads(shaped('tap', rec))['settle_ms'], 180)
+        self.assertEqual(json.loads(shaped('tap', rec))['rows'], [row])
 
     def test_a_target_that_was_not_hittable_and_a_slowed_device_are_still_said(self):
         rec = dict(RECORDS['tap_label'], effect=dict(EFFECT, target_hittable=False, covered=True),

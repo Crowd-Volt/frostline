@@ -80,9 +80,10 @@ class Lifecycle(Base):
     def test_the_state_is_yours_alone(self):
         self.up('a', '--', 'sleep', '30')
         root = S.jobs_root()
-        for path, mode in ((root, 0o700), (root / 'a', 0o700), (root / 'a' / 'job.json', 0o600), (root / 'a' / 'log', 0o600)):
+        folder = root / 'a@default'   # a job is kept under NAME@DEVICE (the default device when none is named)
+        for path, mode in ((root, 0o700), (folder, 0o700), (folder / 'job.json', 0o600), (folder / 'log', 0o600)):
             self.assertEqual(os.stat(path).st_mode & 0o777, mode, path)
-        text = (root / 'a' / 'job.json').read_text()
+        text = (folder / 'job.json').read_text()
         self.assertNotIn('"env"', text)
 
     def test_a_job_that_ends_says_its_exit_code_and_its_last_lines(self):
@@ -179,6 +180,20 @@ class Secrets(Base):
         self.assertNotIn(FAKE_SECRET, (S.job_dir('sec') / 'log').read_text())
         self.assertNotIn(FAKE_SECRET, (S.job_dir('sec') / 'job.json').read_text())
         self.assertNotIn(FAKE_SECRET, json.dumps(S.public(S.current('sec'))))
+
+    def test_metro_bonjour_default_and_project_override(self):
+        from unittest.mock import patch
+
+        file = self.state / 'metro.env'
+        file.write_text('EXPO_UNSTABLE_BONJOUR=1\n')
+        file.chmod(0o600)
+        check = [sys.executable, '-c', 'import os,sys; sys.exit(os.environ.get("EXPO_UNSTABLE_BONJOUR") != sys.argv[1])']
+        with patch.dict(os.environ):
+            os.environ.pop('EXPO_UNSTABLE_BONJOUR', None)
+            S.start('metro-default', check + ['0'], kind='job', metro=True)
+            self.assertTrue(S.wait('metro-default', 5)['ok'])
+            S.start('metro-override', check + ['1'], kind='job', metro=True, env_file=file)
+            self.assertTrue(S.wait('metro-override', 5)['ok'])
 
     def test_an_env_file_others_can_read_is_refused(self):
         env = self.state / 'open.env'
@@ -822,19 +837,16 @@ class PsAndDown(Base):
     def test_ps_with_no_jobs_never_goes_through_here(self):
         self.assertEqual(S.names(), [])   # main() checks this first and takes the old exec path
 
-    def test_the_mcp_ps_and_down_calls_are_answered_by_the_member_only_when_there_is_something_of_yours(self):
-        for name in ('ps', 'down', 'down_all'):
-            self.assertFalse(MM.member_tool(name, None), name)
+    def test_mcp_member_owns_default_device_and_jobs(self):
+        self.assertFalse(MM.member_tool('ps', None))
+        # `status` stays on the service so a read is never queued behind member work; the proxy adds the caller's
+        # default device to its answer. `down` and `down_all` run for the member.
+        self.assertFalse(MM.member_tool('status', {}))
+        for name in ('down', 'down_all'):
+            self.assertTrue(MM.member_tool(name, {}), name)
         S.start('plain', ['sleep', '40'])
         self.assertTrue(MM.member_tool('ps', None))
         self.assertTrue(MM.member_tool('ps', {}))
-        self.assertFalse(MM.member_tool('down', {}))        # not tied to a session: the service's down is all there is
-        self.assertFalse(MM.member_tool('down_all', None))
-        S.start('tied', ['sleep', '41'], session='default')
-        self.assertTrue(MM.member_tool('down', None))
-        self.assertTrue(MM.member_tool('down_all', {}))
-        S.stop('tied', 'session')
-        self.assertFalse(MM.member_tool('down', None))
 
     def test_an_mcp_down_stops_the_session_jobs_and_says_so(self):
         S.start('tied', ['sleep', '41'], session='default')

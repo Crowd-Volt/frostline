@@ -131,3 +131,260 @@ def verdict(blank, changed, n_labels):
     if changed is False:
         return 'unchanged'
     return 'ok'
+
+
+# ------------------------------------------------------------------------------------------------ rows and refs (agent-loop lane)
+# `look --only buttons|fields|text|all`: the screen as short rows with dense `@eN~sG` refs (N = reading order, G = screen
+# generation, agent-device ADR 0014 shape). Every mutating action expires the old ref frame before dispatch and returns the
+# settled change (appeared, disappeared, moved) plus the interactive rows that follow under the next generation.
+import re
+
+REF_RE = re.compile(r'^@?e([1-9][0-9]{0,3})(?:~[sg]([1-9][0-9]{0,15}))?$')
+ONLY_ROLES = {
+    'buttons': ('button', 'tab', 'switch', 'link'),
+    'fields': ('field',),
+    'text': ('text',),
+    'all': ('button', 'tab', 'switch', 'link', 'field', 'text'),
+}
+FIELD_CLASSES = ('TextField', 'TextView', 'SearchField', 'SecureText')
+CONTROL_CLASSES = ('Button', 'Switch', 'Slider', 'Stepper', 'Segment', 'Toggle', 'Link', 'Control')
+KB_CLASSES = ('UIKB', 'UIKeyboard', 'UIRemoteKeyboard', 'TUIPrediction', 'UIInputSetContainer', 'UIInputSetHost')
+MIN_CONTROL_PX = 10.0
+NEAR_PT = 160.0
+MAX_ROWS = 200
+
+
+def parse_ref(x):
+    """parse `@e2~s4` or `@e2` (optional `@`, optional `~sG`/`~gG`) -> ('@e2', 4 | None), or None"""
+    if not isinstance(x, str):
+        return None
+    m = REF_RE.match(x.strip())
+    if not m:
+        return None
+    return ('@e%d' % int(m.group(1)), int(m.group(2)) if m.group(2) else None)
+
+
+def is_ref(x):
+    return parse_ref(x) is not None
+
+
+def norm_ref(x):
+    p = parse_ref(x)
+    if not p:
+        return x
+    return ('%s~s%d' % p) if p[1] is not None else p[0]
+
+
+def _role(n, name):
+    cls = n.get('cls') or ''
+    if n.get('noint') or n.get('disabled') or n.get('hit') is False:
+        return 'text' if name and not (n.get('secure') or n.get('isSecure')) else None
+    if n.get('field') or n.get('secure') or n.get('isSecure') or any(p in cls for p in FIELD_CLASSES):
+        return 'field'
+    if cls.endswith('Label') and not n.get('button'):
+        return 'text' if name else None
+    if 'Switch' in cls or 'Toggle' in cls:
+        return 'switch'
+    if ('Tab' in cls and ('Button' in cls or 'Item' in cls)) or n.get('role') == 'tab':
+        return 'tab'
+    if n.get('link'):
+        return 'link'
+    if n.get('button') or any(p in cls for p in BAR_BUTTON_CLASSES) or any(p in cls for p in CONTROL_CLASSES):
+        return 'button'
+    return 'text' if name else None
+
+
+def _where(x, y, w, h):
+    v = 'top' if y < h / 3.0 else 'bottom' if y > 2 * h / 3.0 else 'middle'
+    hz = 'left' if x < w / 3.0 else 'right' if x > 2 * w / 3.0 else 'center'
+    if v == 'middle':
+        return 'center' if hz == 'center' else hz
+    return v if hz == 'center' else '%s %s' % (v, hz)
+
+
+def _in_keyboard(n, by_idx):
+    """True only when the node or a UIKit ancestor carries a keyboard view class or explicit keyboard flag (never guessed by y)"""
+    cur, depth = n, 0
+    while cur is not None and depth < 32:
+        if cur.get('keyboard'):
+            return True
+        cls = cur.get('cls') or ''
+        if any(k in cls for k in KB_CLASSES):
+            return True
+        p = cur.get('p')
+        if p is None or p < 0 or p == cur.get('i'):
+            break
+        cur = by_idx.get(p)
+        depth += 1
+    return False
+
+
+def rows_of(nodes, w=402, h=874, gen=None, only='all'):
+    """every row on the screen, in reading order, with dense `@eN` (or `@eN~sG`) refs. Includes unlabeled hittable controls
+    with a description and passes through honest traits present in the tree (selected, checked, heading, value, placeholder, keyboard)."""
+    by_idx = {n['i']: n for n in nodes if isinstance(n, dict) and n.get('i') is not None}
+    cand, seen = [], set()
+    for n in nodes:
+        if n.get('vis') is False or not n.get('c'):
+            continue
+        name = n.get('label') or n.get('text') or n.get('id')
+        role = _role(n, name)
+        if role is None:
+            continue
+        x, y = float(n['c'][0]), float(n['c'][1])
+        if not (0 <= x <= w and 0 <= y <= h):
+            continue
+        f = n.get('f') or [None, None, None, None]
+        if not name and (f[2] is None or float(f[2]) < MIN_CONTROL_PX or float(f[3]) < MIN_CONTROL_PX
+                         or (float(f[2]) > w * 0.9 and float(f[3]) > h * 0.5)):   # too small to tap, or a whole-screen container
+            continue
+        secure = bool(n.get('secure') or n.get('isSecure'))
+        label = '<secure field>' if secure else (str(name)[:120] if name else None)
+        key = (label, int(x), int(y))
+        if key in seen:
+            continue
+        seen.add(key)
+        row = {'label': label, 'role': role, 'c': [round(x, 1), round(y, 1)],
+               'f': [round(float(v), 1) for v in f] if f[2] is not None else None}
+        if n.get('selected'):
+            row['selected'] = True
+        if 'checked' in n and n['checked'] is not None:
+            row['checked'] = bool(n['checked'])
+        if n.get('header') or n.get('heading'):
+            row['heading'] = True
+        val = n.get('value')
+        if not secure and val not in (None, '') and str(val) != label:
+            row['value'] = str(val)[:120]
+        ph = n.get('placeholder')
+        if not secure and ph not in (None, ''):
+            row['placeholder'] = str(ph)[:120]
+        if _in_keyboard(n, by_idx):
+            row['keyboard'] = True
+        cand.append(row)
+    named = [r for r in cand if r['label']]
+    keep = []
+    for r in cand:
+        if r['label'] is None and any(abs(o['c'][0] - r['c'][0]) <= 3 and abs(o['c'][1] - r['c'][1]) <= 3 for o in named):
+            continue   # the unlabeled twin of a labelled control at the same centre
+        keep.append(r)
+    keep = [r for r in keep if r['role'] in ONLY_ROLES[only]]
+    keep.sort(key=lambda r: (round(r['c'][1] / 8.0), r['c'][0]))
+    out = []
+    for idx, r in enumerate(keep[:MAX_ROWS], 1):
+        base = '@e%d' % idx
+        r['base'] = base
+        r['ref'] = ('%s~s%d' % (base, gen)) if gen is not None else base
+        if r['label'] is None:
+            near = min((o for o in named if o is not r), default=None,
+                       key=lambda o: (o['c'][0] - r['c'][0]) ** 2 + (o['c'][1] - r['c'][1]) ** 2)
+            size = ('%gx%g, ' % (r['f'][2], r['f'][3])) if r['f'] else ''
+            where = _where(r['c'][0], r['c'][1], w, h)
+            near_txt = ''
+            if near and ((near['c'][0] - r['c'][0]) ** 2 + (near['c'][1] - r['c'][1]) ** 2) ** 0.5 <= NEAR_PT:
+                near_txt = ", near '%s'" % near['label'][:30]
+            r['desc'] = 'unlabeled %s %s%s%s' % (r['role'], size, where, near_txt)
+        out.append(r)
+    return out
+
+
+PUBLIC_TRAITS = ('desc', 'value', 'placeholder', 'selected', 'checked', 'heading', 'keyboard')
+
+
+def public_row(r):
+    """what an agent reads: ref, role, label (when named), tap centre, and any traits present in the tree"""
+    row = {'ref': r['ref'], 'role': r['role']}
+    if r.get('label') is not None:
+        row['label'] = r['label']
+    row['c'] = r['c']
+    for k in PUBLIC_TRAITS:
+        if k in r and r[k] is not None:
+            row[k] = r[k]
+    return row
+
+
+def only_rows(rows, only):
+    roles = ONLY_ROLES[only]
+    return [public_row(r) for r in rows if r['role'] in roles]
+
+
+def same_row(saved, now):
+    """the row a ref meant is still where it was: same label and role, centre within 6 points"""
+    return (saved.get('label') == now.get('label') and saved.get('role') == now.get('role')
+            and abs(saved['c'][0] - now['c'][0]) <= 6 and abs(saved['c'][1] - now['c'][1]) <= 6)
+
+
+def format_row(r):
+    """one-line human form matching `@e2 [button] "Get Started"` shape"""
+    text = ('"%s"' % r['label'][:40]) if r.get('label') else r.get('desc', '')
+    tags = []
+    if r.get('selected'):
+        tags.append('selected')
+    if 'checked' in r:
+        tags.append('checked' if r['checked'] else 'unchecked')
+    if r.get('heading'):
+        tags.append('heading')
+    if r.get('keyboard'):
+        tags.append('keyboard')
+    if r.get('value'):
+        tags.append('val=%r' % r['value'][:24])
+    if r.get('placeholder'):
+        tags.append('placeholder=%r' % r['placeholder'][:24])
+    suffix = ('  [' + ', '.join(tags) + ']') if tags else ''
+    return '  %-8s %-9s %-42s %g,%g%s' % (r['ref'], '[%s]' % r['role'], text, r['c'][0], r['c'][1], suffix)
+
+
+def settled_diff(before_nodes, after_nodes, w=402, h=874, gen=1, max_diff=20, max_removed=8, max_rows=20, only=None):
+    """compare two trees for a settled action response: (changes, after_rows, interactive_rows, interactive_total).
+    Costs no extra tree read. Non-keyboard rows are ranked ahead of keyboard keys so form controls stay visible."""
+    before = rows_of(before_nodes or (), w, h, only=only or 'all')
+    after = rows_of(after_nodes or (), w, h, gen=gen, only=only or 'all')
+
+    def _sig(r):
+        return (r['role'], r.get('label') or r.get('desc') or '')
+
+    buckets = {}
+    for b in before:
+        buckets.setdefault(_sig(b), []).append(b)
+    appeared, moved, updated, matched_before = [], [], [], set()
+    for a in after:
+        pool = [b for b in buckets.get(_sig(a), ()) if id(b) not in matched_before]
+        if not pool:
+            appeared.append(a)
+            continue
+        best = min(pool, key=lambda b: (a['c'][0] - b['c'][0]) ** 2 + (a['c'][1] - b['c'][1]) ** 2)
+        matched_before.add(id(best))
+        if any(a.get(trait) != best.get(trait) for trait in PUBLIC_TRAITS):
+            updated.append(public_row(a))
+        if abs(a['c'][0] - best['c'][0]) > 8.0 or abs(a['c'][1] - best['c'][1]) > 8.0:
+            item = {'ref': a['ref'], 'role': a['role'], 'from': best['c'], 'to': a['c']}
+            if a.get('label') is not None:
+                item['label'] = a['label']
+            elif a.get('desc'):
+                item['desc'] = a['desc']
+            moved.append(item)
+    disappeared = [b for b in before if id(b) not in matched_before]
+
+    appeared.sort(key=lambda r: (bool(r.get('keyboard')), round(r['c'][1] / 8.0), r['c'][0]))
+    disappeared.sort(key=lambda r: (bool(r.get('keyboard')), round(r['c'][1] / 8.0), r['c'][0]))
+
+    def _gone(b):
+        item = {'role': b['role'], 'c': b['c']}
+        if b.get('label') is not None:
+            item['label'] = b['label']
+        elif b.get('desc'):
+            item['desc'] = b['desc']
+        return item
+
+    changes = {}
+    if appeared:
+        changes['appeared'] = [public_row(r) for r in appeared[:max_diff]]
+    if disappeared:
+        changes['disappeared'] = [_gone(r) for r in disappeared[:max_removed]]
+    if moved:
+        changes['moved'] = moved[:max_diff]
+    if updated:
+        changes['updated'] = updated[:max_diff]
+
+    visible = after if only else [r for r in after if r['role'] != 'text']
+    ranked = sorted(visible, key=lambda r: (bool(r.get('keyboard')), round(r['c'][1] / 8.0), r['c'][0]))
+    return changes, after, [public_row(r) for r in ranked[:max_rows]], len(visible)

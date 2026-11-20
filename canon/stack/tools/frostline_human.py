@@ -750,7 +750,11 @@ def r_look(ui, o, cfg):
         lines.append('  Screenshot  %s' % o['path'])
     for label in o.get('labels', []):
         lines.append('  %s  (%g,%g)' % (label['label'], label['x'], label['y']))
-    for key in ('labels_note', 'labels_error'):
+    if o.get('rows') is not None:
+        import frostline_look as LK
+        for r in o.get('rows') or []:
+            lines.append(LK.format_row(r))
+    for key in ('labels_note', 'labels_error', 'rows_error'):
         if o.get(key):
             lines.append('  ' + o[key])
     return lines
@@ -784,6 +788,17 @@ def r_tree(ui, o, cfg):
 def r_find(ui, o, cfg):
     m = o.get('matches') or []
     return [_ok(ui, 'Found %d: %s' % (len(m), ', '.join('%s at %d,%d' % (x.get('label'), x['c'][0], x['c'][1]) for x in m[:5])))]
+
+
+def r_locate(ui, o, cfg):
+    cands = o.get('candidates') or []
+    tag = 'resolved' if o.get('resolved') else 'ambiguous'
+    lines = [_ok(ui, 'Locate %r (%s, %d candidate(s))' % (o.get('query', ''), tag, len(cands)))]
+    for c in cands:
+        txt = ('"%s"' % c['label'][:36]) if c.get('label') else c.get('desc', '')
+        lines.append('  %.2f  %-8s %-9s %-38s %g,%g  (%s)' % (
+            c['score'], c['ref'], '[%s]' % c['role'], txt, c['c'][0], c['c'][1], c.get('why', '')))
+    return lines
 
 
 def r_taplabel(ui, o, cfg):
@@ -872,8 +887,15 @@ def r_record(ui, o, cfg):
     """lab 4 L4-0189 (dogfood 4.34 #5): say where the frames went and, with --video, whether a video was made and why not"""
     if o.get('stop') and o.get('pid'):   # --background
         return [_ok(ui, 'Recording in the background  %s' % _dim(ui, '(pid %s)' % o['pid'])), '  Stop  %s' % o['stop']]
+    if 'frames_written' in o and 'kept' not in o:
+        lines = [_ok(ui, 'Recording %s · %d frames' % (o.get('state', 'unknown'), o['frames_written']))]
+        if o.get('frame_progress'):
+            lines.append('  No new frame for %.1f app s while the tree changed' % o['frame_progress']['app_s'])
+        return lines
     lines = [_ok(ui, 'Recorded %s frames%s  %s' % (o.get('kept', '?'), (' at %s fps' % o['fps']) if o.get('fps') else '',
                                                    _dim(ui, '(%s)' % o.get('out', ''))))]
+    if o.get('frame_gap'):
+        lines.append('  No new frame for %.1f app s while the tree changed' % o['frame_gap']['app_s'])
     if o.get('pace_line') and (o.get('pace') or {}).get('full') is False:   # lab 5 r9 (DOGFOOD-2 N5): why so few frames
         lines.append('  Pace   %s' % o['pace_line'])
     budget = o.get('frame_budget') or {}
@@ -931,7 +953,7 @@ def r_control(ui, o, cfg):
 
 RENDER = {'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'control': r_control, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
           'swipe': lambda ui, o, c: [_ok(ui, 'Swiped')], 'type': r_type, 'key': lambda ui, o, c: [_ok(ui, 'Pressed %s' % o.get('key', ''))],
-          'look': r_look, 'ui-tree': r_tree, 'find': r_find, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
+          'look': r_look, 'locate': r_locate, 'ui-tree': r_tree, 'find': r_find, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
           'back': lambda ui, o, c: [_ok(ui, 'Went back')], 'wait-stable': lambda ui, o, c: [_ok(ui, 'Screen is still' if o.get('still', True) else _sentence(o.get('note') or 'still animating'))],
           'relaunch': lambda ui, o, c: [_ok(ui, 'Relaunched  %s' % _dim(ui, '(%s)' % U.human_time(o.get('relaunch_s') or 0)))],
           'report': r_report, 'gc': r_gc}

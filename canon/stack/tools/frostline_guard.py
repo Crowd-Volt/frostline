@@ -12,7 +12,7 @@ import signal
 import time
 
 # verbs with their own argv (or an interactive prompt) keep stdin: the MCP server, exec's tool, the installer flows
-STDIN_VERBS = {'mcp', 'exec', 'setup', 'update', 'view', '_scrub'}
+STDIN_VERBS = {'mcp', 'run', 'exec', 'setup', 'update', 'view', '_scrub'}
 STDIN_FLAGS = ('--secret', '--secrets', '--env-file')
 
 

@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 import frostline_project as P
+import frostline_devsource as DS
 import frostline_svc as S
 
 MAX_FILES = 20000
@@ -58,8 +59,10 @@ def take_up_option(words, index, launch):
     return None
 
 
-def up_args(app, minutes, launch):
-    return ['up', app] + (['--minutes', str(minutes)] if minutes else []) + list(launch)
+def up_args(app, minutes, launch, metro_url=None):
+    args = ['up', app] + (['--minutes', str(minutes)] if minutes else []) + list(launch)
+    explicit = any(word.partition('=')[0] in ('--metro', '--metro-url') for word in launch)
+    return args + (['--metro-url', metro_url] if metro_url and not explicit else [])
 
 
 # ------------------------------------------------------------------------------------------------ small facts
@@ -146,7 +149,7 @@ def session_of(cli):
         return {'up': False, 'state': o.get('state')}
     app = o.get('app') or {}
     return {'up': True, 'state': 'ready', 'bundle_id': app.get('bundle_id'), 'display': app.get('display'), 'device': o.get('device'),
-            'remaining_s': o.get('remaining_s')}
+            'remaining_s': o.get('remaining_s'), 'session': o.get('session'), 'metro_url': app.get('metro_url')}
 
 
 def live_jobs():
@@ -155,7 +158,7 @@ def live_jobs():
 
 # ------------------------------------------------------------------------------------------------ project status
 
-def project_status(sm, cli):
+def project_status(sm, cli, device=None):
     """the answer of `frostline project status`: every fact with ok, detail and the command that fixes it; never changes anything"""
     if not sm or not sm.get('project'):
         return {'ok': False, 'error': 'no-project', 'message': 'no .frostline folder at or above this folder (or yours)',
@@ -202,10 +205,12 @@ def project_status(sm, cli):
     else:
         add('recipes', True, '%d recipe%s%s' % (len(names), '' if len(names) == 1 else 's', (', default ' + default) if default else ''), recipes=names)
     for sname, d in (sm.get('services') or {}).items():
-        cur = S.current(sname)
+        cur = S.current(S.scope_key(sname, device, root) if d.get('shared') else S.scope_key(sname, device))
         state = cur['state'] if cur else 'not started'
         up = bool(cur and cur['state'] in ('ready', 'running'))
-        add('service ' + sname, up, '%s%s' % (state, ' on port %s' % cur['port'] if up and cur.get('port') else ''), None if up else 'frostline svc up %s' % sname)
+        add('service ' + sname, up, '%s%s%s' % (state, ' on port %s' % cur['port'] if up and cur.get('port') else '',
+                                              ' (shared by the devices that use it)' if d.get('shared') else ''),
+            None if up else 'frostline svc up %s' % sname)
     base = Path(root) / '.frostline' / 'baselines'
     bl = sorted(f[:-4] for f in (os.listdir(base) if base.is_dir() else []) if f.endswith('.png'))
     add('baselines', True, ', '.join(bl) if bl else 'none', None, baselines=bl)
@@ -235,23 +240,33 @@ def status_lines(out):
 
 # ------------------------------------------------------------------------------------------------ dev
 
-def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=False, minutes=None, dry_run=False, multi_user=False, say=None, launch=()):
+DEV_PARTIAL_EXIT = 23   # the class `dev-partial`: some stages ran and one failed (frostline.EXIT carries the same number)
+
+
+def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=False, minutes=None, dry_run=False,
+        multi_user=False, say=None, device=None, live=None, reload=False, expect_visible=None, launch=()):
     """run the stages; returns (exit code, answer). A refusal before anything started is exit 2; a stage that failed exits with its own code"""
-    t0 = time.time()
+    t0 = time.monotonic()
+    previous_stage = t0
     stages = []
     plan = []
 
     def done(stage, ok, detail, rc=0, skipped=False, **extra):
-        stages.append(dict({'stage': stage, 'ok': ok, 'took_s': round(time.time() - t0 - sum(s['took_s'] for s in stages), 2), 'detail': detail},
+        nonlocal previous_stage
+        now = time.monotonic()
+        stages.append(dict({'stage': stage, 'ok': ok, 'took_s': round(now - previous_stage, 3), 'detail': detail},
                            **({'skipped': True} if skipped else {}), **extra))
+        previous_stage = now
         return ok
 
     def result(ok, rc=0, **extra):
-        out = dict({'ok': ok, 'cmd': 'dev', 'stages': stages, 'took_s': round(time.time() - t0, 2)}, **extra)
+        out = dict({'ok': ok, 'cmd': 'dev', 'stages': stages, 'took_s': round(time.monotonic() - t0, 3)}, **extra)
         if not dry_run:
             out['running'] = {'services': live_jobs(), 'device': session_of(cli)}
         if not ok and 'error' not in out:
             out['error'] = 'dev-partial'
+            out['stage_exit'] = rc   # r25 T5: one exit status per class (23); the failing stage's own status stays visible here
+            rc = DEV_PARTIAL_EXIT
         return rc, out
 
     def refuse(stage, message, nxt, **extra):
@@ -267,7 +282,13 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
     if problems or not app:
         return refuse('project', ('the project file has problems: ' + '; '.join(problems)) if problems else 'no `app:` in .frostline/project.yaml',
                       'frostline project status')
-    if (sm.get('services') or {}) and not dry_run:   # the repository's commands start as you: only from a file nobody else can change
+    metro = settings.get('metro_service')
+    expected = expect_visible or settings.get('ready_label')
+    if reload and (not metro or not expected):
+        return refuse('reload', 'reload needs a metro_service and an expected app label', 'frostline help dev')
+    if metro and (metro not in (sm.get('services') or {}) or not sm['services'][metro].get('ready')):
+        return refuse('service', 'metro_service must name a service with a readiness check', 'frostline project status')
+    if (sm.get('services') or {} or build or reload or recipe or settings.get('default_recipe')) and not dry_run:   # the repository's commands start as you: only from a file nobody else can change
         unsafe = P.unsafe_project_file(root)
         if unsafe:
             return refuse('project', 'dev will not start the services of this project: ' + unsafe, 'frostline project status')
@@ -283,6 +304,47 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
         return refuse('device', 'the project app is already up: launch options require a new session (%s)' % wanted,
                       'frostline down   (then frostline dev)')
     done('device', True, 'the project app is already up' if app_up else 'no device is up', skipped=app_up)
+    root_path = Path(root).resolve()
+    project_file = root_path.joinpath(*P.PROJECT_FILE)
+    if project_file.is_file() and not P.unsafe_project_file(root) and 'prepare:' in DS.project_text(project_file):
+        entries = DS.prepare_entries(project_file)
+        receipt = read_state(root)
+        saved = receipt.get('prepare', {})
+        prior = []
+        for i, entry in enumerate(entries, 1):
+            stage = f'prepare {i}'
+            argv = entry['run']
+            shown = {'command': shlex.join(argv), 'cwd': root}
+            if dry_run:
+                plan.append(f'{stage}: {shown["command"]}')
+                continue
+            key, products, skip = DS.preparation(root_path, entry, prior, saved.get(str(i)))
+            if skip:
+                done(stage, True, 'inputs, tool and outputs match the last successful run', skipped=True, **shown)
+            else:
+                saved.pop(str(i), None)
+                receipt['prepare'] = saved
+                write_state(root, receipt)
+                if say:
+                    say('dev: %s: %s (in %s)' % (stage, shown['command'], root))
+                job = 'dev-prepare-' + hashlib.sha256(root.encode()).hexdigest()[:12]
+                S.start(job, argv, kind='job', cwd=root, ttl_s=build_timeout + 60, device=device)
+                try:
+                    got = S.wait(S.scope_key(job, device), build_timeout)
+                except S.SvcError:
+                    S.stop(S.scope_key(job, device), 'prepare-timeout')
+                    raise
+                if not got['ok']:
+                    done(stage, False, 'prepare command failed', tail=got.get('tail'), **shown)
+                    return result(False, 1, stopped_at=stage, next='frostline job logs ' + job)
+                products = DS.digest_paths(root_path, entry.get('outputs', [])) if entry.get('outputs') else None
+                if entry.get('outputs') and not products:
+                    done(stage, False, 'a declared output is missing or cannot be fingerprinted', **shown)
+                    return result(False, 1, stopped_at=stage)
+                saved[str(i)] = {'key': key, 'outputs': products}
+                write_state(root, receipt)
+                done(stage, True, 'ran because a matching input and output receipt was unavailable', **shown)
+            prior.append([key, products])
     # ---- the bundle
     bundle = settings.get('bundle')
     path = None
@@ -297,11 +359,13 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
     elif build:
         t = time.time()
         try:
-            S.start(BUILD_JOB, shlex.split(settings['build']), kind='job', cwd=root, ttl_s=build_timeout + 60)
-            got = S.wait(BUILD_JOB, build_timeout)
+            if say:
+                say('dev: build: %s (in %s)' % (settings['build'], root))
+            S.start(BUILD_JOB, shlex.split(settings['build']), kind='job', cwd=root, ttl_s=build_timeout + 60, device=device)
+            got = S.wait(S.scope_key(BUILD_JOB, device), build_timeout)
         except S.SvcError as e:
             if e.kind == 'timeout':
-                S.stop(BUILD_JOB, 'build-timeout')
+                S.stop(S.scope_key(BUILD_JOB, device), 'build-timeout')
             done('build', False, 'the build command %s: %s' % ('did not finish in %g s' % build_timeout if e.kind == 'timeout' else 'did not start', e.message),
                  tail=(e.extra.get('job') or {}).get('tail'))
             return result(False, 1, stopped_at='build', next='frostline job logs %s' % BUILD_JOB)
@@ -338,16 +402,26 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
     else:
         done('bundle', True, 'nothing to add: %s is already added%s' % (app, ', bundle as last added' if path else ''), skipped=True)
     # ---- the services
-    defs = sm.get('services') or {}
+    defs = dict(sm.get('services') or {})
+    if metro:
+        defs[metro] = dict(defs[metro], kind='metro')
+    metro_url = None
     for sname, d in defs.items():
-        cur = S.current(sname)
+        shared = bool(d.get('shared'))
+        key = S.scope_key(sname, device, root if shared else None)
+        cur = S.current(key)
         if cur and cur['state'] in ('ready', 'running'):
             want = shlex.split(d['run'])
             have = [a.replace(str(cur.get('port')), '${PORT}') if cur.get('port') else a for a in cur.get('argv') or []]
-            if have != want and (cur.get('argv') or []) != want:
+            if (have != want and (cur.get('argv') or []) != want) or (sname == metro and cur.get('cwd') != d.get('cwd_abs')):
                 return refuse('service ' + sname, '%s is already running another command (%s): dev never takes over a process it did not start' %
                               (sname, ' '.join(cur.get('argv') or [])), 'frostline svc down %s   (then frostline dev)' % sname)
-            done('service ' + sname, True, 'already %s%s' % (cur['state'], ' on port %s' % cur['port'] if cur.get('port') else ''), skipped=True)
+            if shared and not dry_run:   # this device now uses it too: the service stops when the last device goes down
+                S.join_shared(key, device or 'default', live)
+            if sname == metro and cur.get('port') and cur.get('state') == 'ready':
+                metro_url = '127.0.0.1:%s' % cur['port']
+            done('service ' + sname, True, 'already %s%s%s' % (cur['state'], ' on port %s' % cur['port'] if cur.get('port') else '',
+                                                              ' (shared: this device now uses it)' if shared else ''), skipped=True)
             continue
         if dry_run:
             plan.append('service %s: start `%s`%s' % (sname, d['run'], ', ready ' + d['ready'] if d.get('ready') else ''))
@@ -357,26 +431,77 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
         if say:
             say('dev: starting service %s: %s   (in %s, from %s)' % (sname, d['run'], shown['cwd'], Path(root).joinpath(*P.PROJECT_FILE)))
         try:
-            out = S.run('svc', ['up', sname], project={'services': defs}, multi_user=multi_user)
+            out = S.run('svc', ['up', sname], project={'services': defs, 'root': root}, multi_user=multi_user, device=device, live=live)
         except S.SvcError as e:
             job = e.extra.get('job') or {}
             done('service ' + sname, False, e.message, tail=job.get('tail'), **shown)
             return result(False, 1, stopped_at='service ' + sname, next='frostline svc logs %s' % sname)
         j = out['jobs'][0]
+        if sname == metro and j.get('port') and j.get('state') == 'ready':
+            metro_url = '127.0.0.1:%s' % j['port']
         done('service ' + sname, True, '%s%s in %.1f s' % (j['state'], ' on port %s' % j['port'] if j.get('port') else '', time.time() - t),
              **shown, **({'warnings': [j[k] for k in ('exposed', 'shared_port') if j.get(k)]} if j.get('exposed') or j.get('shared_port') else {}))
     # ---- the app
-    if app_up:
+    if metro and not dry_run and not metro_url:
+        return refuse('metro ready', 'Metro has no ready service port', 'frostline svc status ' + metro)
+    bundle_proof = None
+    if dry_run and reload:
+        plan.append('reload and verify ' + expected)
+    cold_start = not app_up and not dry_run
+    if app_up and reload and not dry_run:
+        if st.get('metro_url') != metro_url:
+            return refuse('reload', 'the running app uses a different Metro URL', 'frostline down')
+        rc, out = cli(['restart-app', '--expect-visible', expected])
+        out = out or {}
+        route = 'packager'
+        if rc and out.get('reload_unavailable'):
+            route = 'native relaunch'
+            rc, out = cli(['relaunch'])
+            out = out or {}
+        if rc:
+            done('reload', False, out.get('message') or 'reload missing fresh bundle request or app-ready proof', route=route)
+            return result(False, rc, stopped_at='reload')
+        if route == 'packager':
+            bundle_proof = (out.get('bundle_request_s'), out.get('bundle_ok_s'), out.get('restart_s'))
+        else:
+            phases = out.get('phases') or {}
+            bundle_proof = (phases.get('bundle_request'), phases.get('bundle_ok'), phases.get('home'))
+        done('reload', True, route, route=route)
+    elif app_up:
         done('app', True, '%s is already up' % app, skipped=True)
     elif dry_run:
         plan.append(shlex.join(up_args(app, minutes, launch)))
     else:
         t = time.time()
-        rc, o = cli(up_args(name or app, minutes, launch))
+        rc, o = cli(up_args(name or app, minutes, launch, metro_url))
         if rc or (o or {}).get('state') != 'ready':
             done('app', False, (o or {}).get('message') or 'up did not reach a ready screen (exit %s)' % rc)
             return result(False, rc or 1, stopped_at='app', next=(o or {}).get('next') or 'frostline doctor')
         done('app', True, '%s up in %.1f s' % (app, time.time() - t))
+    external_metro = any(word.partition('=')[0] in ('--metro', '--metro-url') for word in launch)
+    if bundle_proof is not None or (cold_start and (metro or external_metro) and expected):
+        rc, visible = cli(['wait-for', expected, '--timeout', '30'])
+        if cold_start:
+            _, status = cli(['status', '--bundle-proof'])
+            boot = (status or {}).get('boot') or {}
+            requested, served = boot.get('app_bundle_request'), boot.get('bundle_ok')
+            elapsed = time.time() - t
+        else:
+            requested, served, ready = bundle_proof
+            elapsed = max(ready or 0, served or 0)
+        if requested is None:
+            missing = 'new bundle request'
+        elif served is None or served < requested:
+            missing = 'successful bundle response'
+        elif rc or not (visible or {}).get('ok'):
+            missing = 'app-ready observation (expected label %s)' % expected
+        else:
+            missing = None
+        if missing:
+            done('reload proof', False, 'missing ' + missing, missing=missing)
+            return result(False, 1, stopped_at='reload proof')
+        done('reload proof', True, 'bundle served and expected app label visible', bundle_request_s=requested,
+             bundle_response_s=served, bundle_to_app_ready_s=round(max(0, elapsed - requested), 3))
     # ---- the recipe
     rname = recipe or settings.get('default_recipe')
     if no_recipe or not rname:
@@ -385,6 +510,8 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
         plan.append('recipe %s' % rname)
     else:
         t = time.time()
+        if say:
+            say('dev: frostline recipe %s (in %s)' % (rname, root))
         rc, o = cli(['recipe', rname])
         o = o or {}
         if rc or o.get('ok') is False:

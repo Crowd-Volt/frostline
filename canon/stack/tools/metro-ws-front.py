@@ -353,6 +353,8 @@ def handle(conn):
                     note += ' rewrite-skipped=incomplete-chunked'
         log('http-upstream %s bytes=%d' % (first.decode('latin-1')[:120], len(resp)))
         conn.sendall(resp)
+        if b'.bundle' in path and b'role=' not in path and sep and body and rhead.split(b' ', 2)[1:2] == [b'200']:
+            log('bundle-ok bytes=%d' % len(body))
         counter[1] = len(resp)
         try:
             conn.shutdown(socket.SHUT_WR)

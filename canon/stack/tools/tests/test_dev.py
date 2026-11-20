@@ -213,7 +213,8 @@ class Dev(Base):
 
     def test_a_failing_build_stops_there_with_its_output(self):
         rc, out = self.dev('app: MyApp\nbundle: build/MyApp.app\nbuild: sh -c "echo compiling; echo oops >&2; exit 4"\n', build=True)
-        self.assertEqual((rc, out['ok'], out['stopped_at'], out['error']), (1, False, 'build', 'dev-partial'))
+        self.assertEqual((rc, out['ok'], out['stopped_at'], out['error']), (23, False, 'build', 'dev-partial'))
+        self.assertEqual(out['stage_exit'], 1)
         self.assertEqual(out['stages'][-1]['tail'], ['compiling', 'oops'])
         self.assertNotIn('add', self.box.verbs())
         self.assertEqual(out['next'], 'frostline job logs dev-build')
@@ -230,7 +231,7 @@ class Partial(Base):
 
     def test_a_service_that_does_not_come_up_stops_dev_before_the_app_and_leaves_the_first_one_running(self):
         rc, out = self.dev(self.TWO)
-        self.assertEqual((rc, out['ok'], out['error'], out['stopped_at']), (1, False, 'dev-partial', 'service broken'))
+        self.assertEqual((rc, out['ok'], out['error'], out['stopped_at']), (23, False, 'dev-partial', 'service broken'))
         failed = out['stages'][-1]
         self.assertEqual((failed['stage'], failed['ok'], failed['tail']), ('service broken', False, ['boom']))
         self.assertEqual([j['name'] for j in out['running']['services']], ['backend'])   # left running: the evidence, and a rerun skips it
@@ -248,7 +249,8 @@ class Partial(Base):
             said.append((line, S.names()))   # what was running when it was said
         rc, out = self.dev(FULL, say=say)
         self.assertEqual(rc, 0)
-        (line, running), = said
+        (line, running), (recipe_line, _) = said
+        self.assertIn('frostline recipe', recipe_line)
         self.assertIn('starting service backend: sh -c "echo backend up; sleep 61"', line)
         self.assertEqual(running, [])   # said before the command started
         stage = next(s for s in out['stages'] if s['stage'] == 'service backend')
@@ -290,7 +292,7 @@ class Partial(Base):
                                'recipe': {'step': '2', 'command': 'tapOn', 'expected': {'command': 'tapOn', 'target': {'text': 'X'}},
                                           'actual': {'visible': ['A', 'B']}, 'screenshot': '/s.png'}})
         rc, out = self.dev(FULL)
-        self.assertEqual((rc, out['stopped_at']), (11, 'recipe'))
+        self.assertEqual((rc, out['stopped_at'], out['stage_exit']), (23, 'recipe', 11))   # r25 T5
         last = out['stages'][-1]
         self.assertEqual((last['step'], last['command'], last['actual']), ('2', 'tapOn', {'visible': ['A', 'B']}))
         self.assertTrue(out['running']['device']['up'])
@@ -304,7 +306,7 @@ class Partial(Base):
     def test_an_app_that_does_not_start_is_reported_with_the_ups_own_next(self):
         self.box.up_result = (4, {'ok': False, 'message': 'launch failed', 'next': 'frostline doctor --last'})
         rc, out = self.dev(FULL)
-        self.assertEqual((rc, out['stopped_at'], out['next']), (4, 'app', 'frostline doctor --last'))
+        self.assertEqual((rc, out['stopped_at'], out['next'], out['stage_exit']), (23, 'app', 'frostline doctor --last', 4))   # r25 T5: one status per class; the stage's own is stage_exit
         self.assertEqual(S.current('backend')['state'], 'ready')
 
     def test_dev_never_takes_over_a_service_it_did_not_start(self):
@@ -455,6 +457,12 @@ class Client(Base):
             self.assertEqual(rc, 2)
             self.assertIn(expected, json.loads(out)['message'])
         self.assertEqual(self.box.calls, [])
+
+    def test_explicit_metro_selection_overrides_service_port(self):
+        configured = '127.0.0.1:9150'
+        for explicit in ('--metro', '--metro-url=127.0.0.1:9200'):
+            self.assertEqual(DV.up_args('App', 5, [explicit], configured), ['up', 'App', '--minutes', '5', explicit])
+        self.assertEqual(DV.up_args('App', None, [], configured), ['up', 'App', '--metro-url', configured])
 
     def test_bad_options_and_the_service_account_are_refused(self):
         self.project(FULL)

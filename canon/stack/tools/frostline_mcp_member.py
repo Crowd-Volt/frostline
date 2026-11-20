@@ -8,7 +8,7 @@ from pathlib import Path
 
 import frostline_users as USERS
 
-MEMBER_TOOLS = ('add', 'up', 'push_file', 'report')
+MEMBER_TOOLS = ('add', 'up', 'push_file', 'report', 'down', 'down_all', 'run')
 
 
 def member_tool(name, arguments):
@@ -16,21 +16,26 @@ def member_tool(name, arguments):
     in the caller's repository, which only the caller can read)"""
     if name in MEMBER_TOOLS:
         return True
-    if name in ('ps', 'down', 'down_all'):   # your services and jobs are in your home: listed by ps, stopped with the session by down
+    if name in ('status', 'down', 'down_all'):
+        from frostline_devsource import source_root
+        if any(source_root().glob('*/receipt.json')):
+            return True
+    if name == 'ps':   # your services and jobs are in your home: listed by ps, stopped with the session by down
         try:
             import frostline_svc as S
             rows = [S.current(n) for n in S.names()]
         except Exception:   # noqa: BLE001 - a job table that cannot be read leaves it to the service
             return False
-        live = [j for j in rows if j and j.get('state') not in S.TERMINAL]
-        return bool(rows) if name == 'ps' else any(j.get('session') for j in live)
+        return bool(rows)
     if not isinstance(arguments, dict):
         return False
     if name == 'flow':   # a recipe (in the caller's repository), or a flow with an env file (read as the caller, handed to the runner on stdin)
         return bool(arguments.get('recipe') or arguments.get('env_file'))
     if name == 'cli':   # your own background processes and your repository's recipes: only you can see them
         argv = arguments.get('argv')
-        return isinstance(argv, list) and bool(argv) and argv[0] in ('svc', 'job', 'recipe', 'dev', 'project')
+        return isinstance(argv, list) and bool(argv) and (
+            argv[0] in ('svc', 'job', 'recipe', 'dev', 'project', 'use')
+            or (argv[0] == 'run' and argv[1:2] not in (['show'], ['list'])))
     if name == 'look':   # a comparison with your last look or a baseline in your repository
         return bool(arguments.get('diff') or arguments.get('save_baseline'))
     if name == 'wait':   # `wait --for job:NAME` reads your job table
@@ -50,6 +55,8 @@ def member_call(tool, args, device, invoke):
 
     args = dict(args)
     cleanup = []
+    if problem := MCP.argument_problem(tool, args):   # r25 T4: the member tools (add, up, push_file, report) hold the same schema as the rest
+        return {'ok': False, 'error': 'usage', 'message': problem, 'next': {'tool': 'help', 'arguments': {'verb': tool.replace('_', '-')}}}
     device = args.pop('device', None) or device
     if problem := USERS.device_name_error(device, allow_auto=tool != 'add'):
         return {'ok': False, 'error': 'usage', 'message': problem}
@@ -71,14 +78,19 @@ def member_call(tool, args, device, invoke):
                 f.write(args.pop('yaml'))
             args['file'] = tmp
             cleanup.append(folder)
-        command = MCP.passthrough_argv(list(args.get('argv') or [])) if tool == 'cli' else MCP.argv_for(tool, args)
+        if tool == 'run':
+            command, script = MCP.run_input(args)
+            done = invoke(with_json(pre + command), input_data=script)
+        else:
+            command = MCP.passthrough_argv(list(args.get('argv') or [])) if tool == 'cli' else MCP.argv_for(tool, args)
         if tool == 'look':   # the picture goes to one file of yours that each call replaces, not a new file in your folder
             import frostline_lookdiff as LD
             command.append(str(LD.state_dir(device) / 'look.png'))
         if tool == 'add':
             # The installed client consumes add's source before streaming it.
             command[1] = str(Path(command[1]).expanduser().absolute())
-        done = invoke(with_json(pre + command))
+        if tool != 'run':
+            done = invoke(with_json(pre + command))
         try:
             out = json.loads(done.stdout.splitlines()[-1])
         except (IndexError, ValueError):
@@ -88,6 +100,8 @@ def member_call(tool, args, device, invoke):
                     'exit': done.returncode, 'next': {'tool': 'help', 'arguments': {'verb': command[0]}}}
         if done.returncode:
             out['ok'] = False
+        if tool == 'run' or (tool == 'cli' and command[0] == 'run' and 'run_id' in out):
+            return out
         shaped = command[0].replace('-', '_') if tool == 'cli' else tool   # `cli` answers as the verb it ran
         return json.loads(MCP.shape_result(shaped, dict(args, device=device), json.dumps(out), done.returncode))
     except subprocess.TimeoutExpired:
@@ -115,8 +129,10 @@ def local_reply(msg, invoke, device):
         result = {'ok': False, 'error': 'usage', 'message': 'arguments must be an object'}
     else:
         result = member_call(params['name'], args, device, invoke)
+    compact_run = params.get('name') == 'run' or ('run_id' in result and params.get('name') == 'cli')
+    text = json.dumps(result, ensure_ascii=False, separators=(',', ':')) if compact_run else json.dumps(result)
     return encode({'jsonrpc': '2.0', 'id': msg['id'], 'result': {
-        'content': [{'type': 'text', 'text': json.dumps(result)}], 'isError': result.get('ok') is not True}})
+        'content': [{'type': 'text', 'text': text}], 'isError': result.get('ok') is not True}})
 
 
 def encode(msg):
@@ -223,10 +239,10 @@ def one_shot(argv, env, args, stdout):
     return fail('mcp', 'the MCP server returned no tool result', 1)
 
 
-MEMBER_ORDERING = frozenset(('up', 'push_file'))   # a later read waits for these; `add` and `report` are overtaken like a wait
+MEMBER_ORDERING = frozenset(('up', 'push_file', 'down', 'down_all', 'run'))   # a later read waits for these; `add` and `report` are overtaken like a wait
 
 
-def run(argv, env, invoke, stdin, stdout, device=None):
+def run(argv, env, invoke, stdin, stdout, device=None, default_device=None):
     """The member's proxy between the agent and the service-user MCP server. The calls that need the member's own files (MEMBER_TOOLS) run HERE, on
     a worker of their own, so that a minutes-long `up` or `add` never stops the proxy reading its input: a `status` sent behind one is forwarded at
     once (it overtakes `add`/`report`; it waits for `up`/`push_file`, as a read waits for any launch or input in the server). Order is kept: an
@@ -236,6 +252,7 @@ def run(argv, env, invoke, stdin, stdout, device=None):
     child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=dict(env or {}, FROSTLINE_JOURNAL_VIA='member'))
     out_lock, write_lock = threading.Lock(), threading.Lock()
     pending = set()
+    status_defaults = {}
     ready = threading.Condition()
     state = {'closed': False, 'member': 0, 'ordering': 0}   # member: member calls queued or running; ordering: those a read waits for
     member_q, held = [], []
@@ -245,11 +262,26 @@ def run(argv, env, invoke, stdin, stdout, device=None):
             stdout.write(data)
             stdout.flush()
 
+    def selected_device():
+        return device() if callable(device) else device
+
     def forward(item):
+        tool, _ = call_of(item)
+        selected = selected_device() if tool is not None else None
+        if selected and selected != 'auto':
+            params = item['params']
+            arguments = params.get('arguments')
+            if arguments is None or isinstance(arguments, dict):
+                arguments = dict(arguments or {})
+                if not arguments.get('device'):
+                    arguments['device'] = selected
+                params['arguments'] = arguments
         key = json.dumps(item.get('id')) if isinstance(item, dict) and item.get('id') is not None else None
         if key is not None:
             with ready:
                 pending.add(key)
+                if tool == 'status' and default_device is not None:
+                    status_defaults[key] = default_device()
         with write_lock:
             child.stdin.write(encode(item))
             child.stdin.flush()
@@ -278,7 +310,7 @@ def run(argv, env, invoke, stdin, stdout, device=None):
                     return
                 item = member_q.pop(0)
                 ready.wait_for(lambda: not pending or state['closed'])   # the server's own ordering first
-            answer = local_reply(item, invoke, device)
+            answer = local_reply(item, invoke, selected_device())
             if answer:
                 put(answer)
                 try:   # the journal line of a call answered here (#957), now on the member worker (#955)
@@ -372,15 +404,31 @@ def run(argv, env, invoke, stdin, stdout, device=None):
     feeder.start()
     try:
         for line in iter(child.stdout.readline, b''):
-            put(line)
             try:
                 reply = json.loads(line)
-                reply_id = reply.get('id')
-                log.finish(reply)
+                key = json.dumps(reply.get('id'))
             except (ValueError, AttributeError):
+                put(line)
                 continue
             with ready:
-                pending.discard(json.dumps(reply_id))
+                status = key in status_defaults
+                saved = status_defaults.pop(key, None)
+            if status:
+                for block in (reply.get('result') or {}).get('content', []):
+                    if block.get('type') == 'text':
+                        try:
+                            record = json.loads(block['text'])
+                            if isinstance(record, dict):
+                                record['default_device'] = saved
+                                block['text'] = json.dumps(record, separators=(',', ':'))
+                                line = encode(reply)
+                        except (KeyError, ValueError):
+                            pass
+                        break
+            put(line)
+            log.finish(reply)
+            with ready:
+                pending.discard(key)
                 ready.notify_all()
     finally:
         with ready:

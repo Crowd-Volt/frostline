@@ -14,6 +14,7 @@ only (frostline --device NAME ...); `devices` lists them. The server's default d
 FROSTLINE_DEVICE); without one, tools act on the solo session as before.
 """
 import base64
+import difflib
 import json
 import os
 import re
@@ -38,7 +39,7 @@ KIT_HOME = Path(os.environ.get('FROSTLINE_HOME') or Path(__file__).resolve().par
 
 READ_TOOLS = frozenset(('look', 'status', 'logs', 'find', 'ui_tree', 'screenshot', 'ocr', 'doctor', 'stats', 'ps',
                         'apps', 'devices', 'run_show', 'run_list', 'gc_plan', 'help', 'first_hour', 'skill', 'view_url'))
-READ_VERBS = {tool.replace('_', '-') for tool in READ_TOOLS} | {'run', 'history'}
+READ_VERBS = {tool.replace('_', '-') for tool in READ_TOOLS} | {'history'}
 QUEUE_LIMIT = 256
 
 
@@ -54,7 +55,9 @@ def independent(tool, args):
     if args.get('independent') is True or args.get('force') is True or tool in READ_TOOLS or tool == 'control':
         return True
     argv = args.get('argv')
-    return tool == 'cli' and isinstance(argv, list) and bool(argv) and isinstance(argv[0], str) and argv[0] in (READ_VERBS | {'control'})
+    if tool != 'cli' or not isinstance(argv, list) or not argv or not isinstance(argv[0], str):
+        return False
+    return argv[0] in (READ_VERBS | {'control'}) or argv[:2] in (['run', 'show'], ['run', 'list'])
 
 
 # Direction rule 4 (cheap reads never queue behind long work) without losing the serial server's guarantee: an agent that sends [tap, look] in one batch
@@ -70,11 +73,15 @@ OVERTAKABLE = frozenset(('wait', 'wait_for', 'wait_stable', 'record', 'take', 'a
 
 def is_read(tool, args):
     """a call that is cheap, read-only and safe beside a running action with THESE arguments: answered on the read worker"""
+    if tool == 'record':
+        return args.get('action') == 'status'
     if tool in CONCURRENT_READ_TOOLS:
         if args.get('native') or args.get('wait') or args.get('bisect') or args.get('details'):
             return False
         return True
     argv = args.get('argv')
+    if tool == 'cli' and isinstance(argv, list) and len(argv) == 3 and argv[0] == 'record' and argv[1] == '--status':
+        return isinstance(argv[2], str) and not argv[2].startswith('-')
     if tool == 'cli' and isinstance(argv, list) and argv and isinstance(argv[0], str) and argv[0] in CONCURRENT_READ_VERBS:
         return not any(isinstance(x, str) and (x == '--native' or x.startswith('--native=') or x in ('--wait', '--bisect') or x.startswith('--wait=')) for x in argv)
     return False
@@ -154,6 +161,11 @@ class Calls:
 
     def admit(self, requests):
         rejected = []
+        malformed = [r for r in requests if isinstance(r.get('params'), dict) and r['params'].get('arguments') is not None
+                     and not isinstance(r['params'].get('arguments'), dict)]
+        for request in malformed:   # the spec's own error (2026-07-28 schema): it was read as no arguments at all
+            self.reply(request['id'], error={'code': -32602, 'message': "Invalid params for tools/call: 'arguments' must be an object"})
+        requests = [r for r in requests if r not in malformed]
         with self.cv:
             for request in requests:
                 tool, args = tool_args(request)
@@ -280,28 +292,34 @@ DO_STEP = obj({
                    'contains': {'type': 'boolean'}, 'timeout': tdur('wait for the labels')}),
 }, ('tool',))
 CORE_TOOLS = ('up', 'down', 'status', 'add', 'look', 'tap_label', 'tap', 'type', 'swipe', 'key', 'back',
-              'wait_for', 'wait_stable', 'logs', 'do', 'help', 'cli')
-DEPENDENT_HINT = ' For dependent steps use do; it stops at the first failure.'   # 19 bytes shorter on 12 tools (do's own text says it returns the last screen)
+              'wait_for', 'wait_stable', 'logs', 'do', 'run', 'help', 'cli')
+DEPENDENT_HINT = ' Use do for dependent steps.'
 CORE_FIELDS = {
     'up': 'app name minutes metro app_args clear_state timeout device verbose',
     'wait_stable': 'ms timeout or_after region ignore whole allow_moving device verbose',
     'logs': 'source tail grep cursor page service run device verbose',
-    'swipe': 'x1 y1 x2 y2 ms then device verbose',
+    'swipe': 'x1 y1 x2 y2 ms then only device verbose',
     'add': 'source name no_warm metro_url device verbose',
     # prefix pass: the options an agent used in run 1; the rest stay accepted (help VERB lists them) and are not listed here
-    'key': 'name count then', 'tap': 'x y hold_ms then', 'type': 'text via then', 'back': 'then timeout',
-    'wait_for': 'label gone contains timeout new then', 'tap_label': 'label contains index wait strict then',
+    'key': 'name count then only', 'tap': 'x y ref locate hold_ms then only', 'type': 'text via into locate then only', 'back': 'then timeout only',
+    'wait_for': 'label gone contains timeout new then', 'tap_label': 'label contains index wait strict then only',
 }
 CORE_DESCRIPTIONS = {
     'up': 'Launch an app and wait for its first screen. app_args adds launch arguments in order; use cli for the rest.',
     'key': 'Send a key or key combination to the foreground app.',
+    'tap_label': 'Tap a visible element by label or text, with an optional expect check.',
     'back': 'Navigate back and report whether the screen changed.',
     'swipe': 'Swipe between two points on the screen.',
     'wait_stable': 'Wait for stillness, or return the still region and moving labels. Use whole to include all pixels, including the status bar.',
     'logs': 'Read logs. Continue with page, or use cursor for new lines.',
     'help': 'List verb options and MCP result schemas.',
-    'look': 'Read labels and screen changes. Use image for a PNG.',
-    'do': 'Run actions and expect checks in order. Stop at the first failure.',
+    'look': 'Read screen changes, only for refs or image for a PNG.',
+    'tap': 'Tap x/y, a ref, or a locator query.',
+    'type': 'Type text. Use into or locate to target a field.',
+    'do': 'Run checked actions in order. Set only for final rows.',
+
+    'cli': 'Run a Frostline verb from argv.',
+    'run': 'Run sandboxed Python with device object d. Returns stdout and an action trace.',
 }
 TOOLS_MODE = 'all' if '--tools' in sys.argv[1:-1] and sys.argv[sys.argv.index('--tools') + 1] == 'all' else 'core'
 DO_STEPS = {'type': 'array', 'maxItems': 20, 'minItems': 1,
@@ -374,9 +392,10 @@ TOOLS = [
                    'the scale the app sees (3x: 1206x2622, Apple\'s @3x screenshot size), scale picks 1, 2 or 3 with native.',
      obj({'native': {'type': 'boolean', 'description': 'render at the scale the app sees instead of the 402x874 frame (~0.1-0.5 s)'},
           'scale': {'type': 'integer', 'enum': [1, 2, 3], 'description': 'with native: render at this scale'}})),
-    ('tap', 'Tap at a point (points = pixels; 402x874, origin top-left).',
-     obj({'x': num('x in points'), 'y': num('y in points'), 'hold_ms': {'type': 'integer', 'description': 'press duration (default 80)'}},
-         ('x', 'y'))),
+    ('tap', 'Tap at a point (402x874, top-left), or a ref from look only / last action.',
+     obj({'x': num('x in points'), 'y': num('y in points'), 'locate': {'type': 'string'}, 'ref': {'type': 'string', 'description': 'instead of x, y: a ref (@e2~s1) from look only or last action'},
+          'hold_ms': {'type': 'integer', 'description': 'press duration (default 80)'}},
+         ())),
     ('tap_label', 'Tap the visible element whose accessibility label or text matches (from the view tree); tab bar buttons '
                   'are matched by their titles. Use expect to verify this tap or do to run checked sequences.',
      obj({'label': {'type': 'string'}, 'contains': {'type': 'boolean', 'description': 'substring match (default exact)'},
@@ -400,23 +419,23 @@ TOOLS = [
      obj({'x1': num('start x'), 'y1': num('start y'), 'x2': num('end x'), 'y2': num('end y'),
           'ms': tdur('duration in ms (default 300, 16 ms to 60 s)')}, ('x1', 'y1', 'x2', 'y2'))),
     ('pinch', 'Two-finger pinch centred at (x, y): scale > 1 spreads the fingers (zoom in), < 1 pinches them together (zoom out).',
-     obj({'x': num('centre x'), 'y': num('centre y'), 'scale': num('final / initial finger separation'),
+     obj({'x': num('centre x'), 'y': num('centre y'), 'ref': {'type': 'string'}, 'scale': num('final / initial finger separation'),
           'ms': {'type': 'integer', 'description': 'duration (default 600)'}, 'distance': num('start separation in points (default 60; 160 when scale < 1)'),
-          'angle': num('finger axis in degrees (default 0, horizontal)')}, ('x', 'y', 'scale'))),
+          'angle': num('finger axis in degrees (default 0, horizontal)')}, ('scale',))),
     ('multitouch', 'Up to 5 simultaneous fingers: each finger is a list of [t_ms, x, y] samples (down at its first, up at its last); '
                    'frames every frame_ms (default 16) with positions interpolated.',
      obj({'fingers': {'type': 'array', 'items': {'type': 'array', 'items': {'type': 'array', 'items': {'type': 'number'}}}},
           'frame_ms': {'type': 'integer'}}, ('fingers',))),
     ('type', 'Type text into the focused field (HID keys for lowercase/digits/space/-, else the text is inserted directly); '
              'returns the field text read back.',
-     obj({'text': {'type': 'string'}, 'via': {'type': 'string', 'enum': ['hid', 'text']},
-          'into': {'type': 'string', 'description': 'field label from look; tapped first unless focused ("<secure field>": a password)'},
+     obj({'text': {'type': 'string'}, 'locate': {'type': 'string'}, 'via': {'type': 'string', 'enum': ['hid', 'text']},
+          'into': {'type': 'string', 'description': 'field label or ref (@e2~s1); tapped if unfocused ("<secure field>" for password)'},
           'submit': {'type': 'string', 'description': 'key to press after, e.g. return'},
           'index': {'type': 'integer', 'description': 'with into: the Nth match'},
           'replace': {'type': 'boolean', 'description': 'clear the field first'}}, ('text',))),
     ('hold', 'Hold one finger down at x, y for ms ("20s"), optionally then move to to_x, to_y over move_ms and hold after_ms (joysticks, pedals, long drags).',
-     obj({'x': {'type': 'number'}, 'y': {'type': 'number'}, 'ms': {'type': 'string'}, 'to_x': {'type': 'number'},
-          'to_y': {'type': 'number'}, 'move_ms': {'type': 'string'}, 'after_ms': {'type': 'string'}}, ('x', 'y'))),
+     obj({'x': {'type': 'number'}, 'y': {'type': 'number'}, 'ref': {'type': 'string'}, 'ms': {'type': 'string'}, 'to_x': {'type': 'number'},
+          'to_y': {'type': 'number'}, 'move_ms': {'type': 'string'}, 'after_ms': {'type': 'string'}}, ())),
     ('key', 'Press a key, a chord (ctrl+left) or hold one (hold "800ms"). Names: return, space, escape, tab, backspace, '
             'left/right/up/down, shift, ctrl, alt, cmd, f1-f12, home, end, pageup, pagedown, a-z, 0-9. down/up press or release '
             'and leave it; timeline "up@0-3000,left@1000-1800" plays overlapping holds (games).',
@@ -466,7 +485,8 @@ TOOLS = [
           'native': {'type': 'boolean', 'description': 'include the screenshot at the scale the app renders'},
           'diff': {'type': 'string', 'description': '"last" or "baseline:NAME": what changed since your last look or a saved baseline (labels added, removed, moved; screen regions changed). Reports, never fails'},
           'mask': {'type': 'array', 'items': {'type': 'string'}, 'description': 'with diff: parts of the screen to leave out: "status-bar", "home-indicator" or "x,y,w,h" in points. The whole frame is compared unless you mask'},
-          'save_baseline': {'type': 'string', 'description': 'keep this look as .frostline/baselines/NAME in the project (it can show account data: read it before you commit it)'}})),
+          'save_baseline': {'type': 'string', 'description': 'keep this look as .frostline/baselines/NAME in the project (it can show account data: read it before you commit it)'},
+          'only': {'type': 'string', 'enum': ['buttons', 'fields', 'text', 'all'], 'description': 'short rows with @eN~sG refs instead of labels; tap and type take a ref'}})),
     ('stats', 'Measure the running app for a window of wall seconds: app_fps (the app\'s own frame rate, from the Metal '
               'layer\'s frame statistics: only for apps that draw with Metal on a device started with framestats; otherwise '
               'fps is null and why/how say what to do), display (changed frames the screen showed and frames the compositor '
@@ -554,13 +574,13 @@ TOOLS = [
      obj({'all': {'type': 'boolean', 'description': 'also list ended and failed devices'}})),
     # lab 4 L4-0201 (design study 11-13, MCP gaps): the CLI commands an agent needs, each one CLI call
     ('double_tap', 'Two taps at (x, y) in one input plan (zoom-to-fit, like/heart gestures).',
-     obj({'x': num('x in points'), 'y': num('y in points'), 'hold_ms': {'type': 'integer', 'description': 'each press (default 40)'},
-          'gap_ms': {'type': 'integer', 'description': 'between the taps (default 90)'}}, ('x', 'y'))),
+     obj({'x': num('x in points'), 'y': num('y in points'), 'ref': {'type': 'string'}, 'hold_ms': {'type': 'integer', 'description': 'each press (default 40)'},
+          'gap_ms': {'type': 'integer', 'description': 'between the taps (default 90)'}}, ())),
     ('restart_app', 'React Native dev builds: reload the JS bundle in place (no native relaunch).',
      obj({'timeout': num('seconds (default 90)')})),
     ('record', 'Screen capture of every presented frame with its present time (evidence clips, animations). action run (default): '
                'record for seconds and return the summary; start: return at once, end it with action stop and the same dir; status: '
-               'what a started take is doing (state, frames_written, last_present_age_app_s). Fetch retrieves the files from a finished take. The first frame is always kept; '
+               'what a started take is doing (state, frames_written, frame_progress when the tree changed during a native frame gap). Fetch retrieves the files from a finished take. The first frame is always kept; '
                'a take in which nothing moved returns error still. slowmo N '
                '(the session must be up with time_scale N) also writes strip.png and the per-frame motion export (see motion, strip). '
                'Returns the directory with frames/, frames.json and summary.json (video.mkv with video).',
@@ -697,7 +717,15 @@ TOOLS = [
      obj({'argv': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1, 'maxItems': 100}}, ('argv',))),
     ('do', 'Run dependent steps as tool objects ({"tool": "tap_label", "arguments": {"label": "General"}, "expect": {"visible": ["About"]}}) or inline Maestro flow steps. '
            'Stops at the first failure and returns the last screen.',
-     obj({'steps': DO_STEPS}, ('steps',))),
+     obj({'steps': DO_STEPS, 'only': {'type': 'string', 'enum': ['buttons', 'fields', 'text', 'all']}}, ('steps',))),
+    ('run', 'Run a short Python 3 script next to the device inside a bubblewrap sandbox (stdlib only, no network, no home). '
+            'The script gets object d: d.tap(ref|label|x,y,wait=), d.type(target,text,submit=), d.swipe, d.key, d.back, '
+            'd.wait(label=,gone=,still=,timeout=), d.rows(only=,diff=), d.tree(), d.look(image=), d.locate(q), d.recipe(name), '
+            'd.svc(...), d.take(...). Returns capped stdout + call trace (and screen rows on failure).',
+     obj({'script': {'type': 'string', 'description': 'Python 3 script using object d (max 64 KiB)'},
+          'timeout': num('wall seconds (default 60, cap 600)'),
+          'out_tokens': {'type': 'integer', 'description': 'result token cap (256–20000, default 3000)'},
+          'wait': num('seconds to queue behind a script on this device (default 0: busy at once)')}, ('script',))),
     ('help', 'The whole Frostline CLI surface as one JSON object, to read once: every verb with its options (type, default, '
              'choices, unit), examples, global flags, units (points, app-time milliseconds, wall minutes), exit codes and '
              'aliases. Pass verb for one verb. Use it instead of guessing a flag.',
@@ -717,7 +745,11 @@ TOOLS = [
 # lab 5 r7: the input tools wait until the screen changed and is still again and return `effect`; these two fields are the
 # CLI's --strict (error no-effect when nothing changed) and --no-wait (return when the input is delivered)
 SETTLE_TOOLS = ('tap', 'tap_label', 'tap_text', 'double_tap', 'swipe', 'hold', 'key', 'type', 'back')
+ROW_TOOLS = SETTLE_TOOLS + ('pinch', 'multitouch')
 for _t in TOOLS:
+    if _t[0] in ROW_TOOLS:
+        _t[2]['properties']['only'] = {'type': 'string', 'enum': ['buttons', 'fields', 'text', 'all'],
+                                      'description': 'settle and return compact rows and changes'}
     if _t[0] in SETTLE_TOOLS:
         _t[2]['properties'].update(
             strict={'type': 'boolean', 'description': 'fail with error no-effect when neither the screen nor the tree changed'},
@@ -821,7 +853,7 @@ EXAMPLES = {
     'push_file': {'app': 'MyApp', 'source': '/home/me/photo.jpg', 'to': 'documents'},
     'wait_for': {'label': 'Loading', 'gone': True, 'timeout': 20},
     'expect': {'visible': ['Welcome'], 'timeout': 10, 'step': 'signed-in'}, 'report': {'out': '/tmp'},
-    'cli': {'argv': ['find', 'General']},
+    'cli': {'argv': ['find', 'General']}, 'run': {'script': 'print(d.rows("buttons"))'},
     'do': {'steps': [{'tool': 'tap_label', 'arguments': {'label': 'General'}},
                      {'tool': 'wait_for', 'arguments': {'label': 'About'}}]},
     'motion': {'action': 'start'}, 'strip': {'recording': '/tmp/take', 'every': 100}, 'explore': {'app': 'Wikipedia', 'out': '/tmp/explore-wikipedia', 'minutes': 10}, 'explore_diff': {'a': '/tmp/x3', 'b': '/tmp/x1', 'names': '3x,1x'}, 'help': {'verb': 'up'}, 'first_hour': {}, 'view_url': {},
@@ -1074,15 +1106,41 @@ def argv_for(name, a):
     if name in EXPECT_TOOLS and a.get('expect') is not None:
         a = flat_expect(a)
     checks = expect_flags(a) if name in EXPECT_TOOLS else []
-    if (name in SETTLE_TOOLS and (a.get('strict') or a.get('no_wait'))) or checks:   # lab 5 r7; DOGFOOD-3 in-call checks
-        rest = {k: v for k, v in a.items() if k not in ('strict', 'no_wait') and not (name in EXPECT_TOOLS and k in EXPECT_ARGS)}
+    rows = ['--only=' + pos(a['only'], 'only')] if name in ROW_TOOLS and a.get('only') is not None else []
+    if (name in SETTLE_TOOLS and (a.get('strict') or a.get('no_wait'))) or checks or rows:
+        rest = {k: v for k, v in a.items() if k not in ('strict', 'no_wait', 'only') and not (name in EXPECT_TOOLS and k in EXPECT_ARGS)}
         argv = _argv_for(name, rest)
-        flags = (['--strict'] if a.get('strict') else []) + (['--no-wait'] if a.get('no_wait') else []) + checks
+        flags = (['--strict'] if a.get('strict') else []) + (['--no-wait'] if a.get('no_wait') else []) + checks + rows
         # DOGFOOD-3 F2: tap_label and type end in `-- TEXT`; an option after that separator is text to the parser
         # ("unrecognized arguments: --strict"), so the two go before it
         k = argv.index('--') if '--' in argv else len(argv)
         return argv[:k] + flags + argv[k:]
     return _argv_for(name, a)
+
+
+def point_args(a):
+    if a.get('ref') is not None:
+        if a.get('x') is not None or a.get('y') is not None:
+            raise ValueError('provide x and y or a ref')
+        return [pos(a['ref'], 'ref')]
+    if a.get('x') is None or a.get('y') is None:
+        raise ValueError('provide x and y or a ref')
+    return [a['x'], a['y']]
+
+
+
+def run_input(args):
+    script = args.get('script')
+    if not isinstance(script, str) or not script.strip():
+        raise ValueError('run requires a non-empty script string')
+    data = script.encode('utf-8')
+    if len(data) > 65536:
+        raise ValueError('script exceeds 64 KiB')
+    argv = ['run', '-']
+    flag(argv, 'timeout', args.get('timeout'))
+    flag(argv, 'out-tokens', args.get('out_tokens'))
+    flag(argv, 'wait', args.get('wait'))
+    return argv, data
 
 
 def _argv_for(name, a):
@@ -1151,7 +1209,7 @@ def _argv_for(name, a):
         flag(args, 'timezone', a.get('timezone'))   # lab 5 r11
         return args
     if name == 'double_tap':
-        args = ['double-tap', a['x'], a['y']]
+        args = ['double-tap'] + point_args(a)
         flag(args, 'hold', a.get('hold_ms'))
         flag(args, 'gap', a.get('gap_ms'))
         return args
@@ -1303,7 +1361,12 @@ def _argv_for(name, a):
         flag(args, 'force', bool(a.get('force')))
         return args
     if name == 'tap':
-        args = ['tap', a['x'], a['y']]
+        if a.get('locate') is not None:
+            if any(a.get(key) is not None for key in ('x', 'y', 'ref')):
+                raise ValueError('provide coordinates, a ref or locate')
+            args = ['tap', '--locate=' + a['locate']]
+        else:
+            args = ['tap'] + point_args(a)
         flag(args, 'hold', a.get('hold_ms'))
         return args
     if name == 'tap_text':
@@ -1328,7 +1391,9 @@ def _argv_for(name, a):
     if name == 'swipe':
         return ['swipe', a['x1'], a['y1'], a['x2'], a['y2'], a.get('ms', 300)]
     if name == 'pinch':
-        args = ['pinch', a['x'], a['y'], a['scale'], a.get('ms', 600)]
+        point = point_args(a)
+        args = (['pinch', a['scale'], '--ref', point[0], '--duration', a.get('ms', 600)]
+                if len(point) == 1 else ['pinch', *point, a['scale'], a.get('ms', 600)])
         flag(args, 'distance', a.get('distance'))
         flag(args, 'angle', a.get('angle'))
         return args
@@ -1338,13 +1403,14 @@ def _argv_for(name, a):
     if name == 'type':
         args = ['type']
         flag(args, 'via', a.get('via'))
+        flag(args, 'locate', a.get('locate'))
         flag(args, 'into', a.get('into'))
         flag(args, 'submit', a.get('submit'))
         flag(args, 'index', a.get('index'))
         flag(args, 'replace', bool(a.get('replace')))
         return tail(args, a['text'])
     if name == 'hold':
-        args = ['hold', a['x'], a['y']]
+        args = ['hold'] + point_args(a)
         flag(args, 'ms', a.get('ms'))
         if a.get('to_x') is not None and a.get('to_y') is not None:
             args += ['--to', a['to_x'], a['to_y']]
@@ -1500,9 +1566,14 @@ def _argv_for(name, a):
         for m in a.get('mask') or []:
             flag(args, 'mask', m)
         flag(args, 'save-baseline', a.get('save_baseline'))
+        flag(args, 'only', a.get('only'))
         return args
     if name == 'first_hour':   # tooling lane (audit row 14): the path an agent takes before it has read anything
         return ['help', 'first-hour', '--json']
+    if name == 'run':
+        args, script = run_input(a)
+        STDIN[:] = [script]
+        return args
     if name == 'help':   # tooling lane (audit row 14)
         return ['help', '--json'] + ([pos(a['verb'], 'verb')] if a.get('verb') else [])
     raise ValueError('unknown tool ' + name)
@@ -1532,10 +1603,65 @@ def call_tool(name, a):
     return result
 
 
+def _numeric_text(v):   # the server's numeric() reads "100" as 100, so the check does too
+    try:
+        return isinstance(v, str) and __import__('math').isfinite(float(v))
+    except ValueError:
+        return False
+
+
+_JSON_KINDS = {'string': lambda v: isinstance(v, str), 'boolean': lambda v: isinstance(v, bool),
+               'integer': lambda v: (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, float) and v.is_integer())
+               or (_numeric_text(v) and float(v).is_integer()),
+               'number': lambda v: (isinstance(v, (int, float)) and not isinstance(v, bool)) or _numeric_text(v),
+               'array': lambda v: isinstance(v, list), 'object': lambda v: isinstance(v, dict), 'null': lambda v: v is None}
+_KIND_WORD = {'integer': 'a whole number', 'number': 'a number', 'string': 'text', 'boolean': 'true or false', 'array': 'a list', 'object': 'an object'}
+
+
+def _kind_problem(path, value, spec):
+    """the first way VALUE breaks SPEC (the subset of JSON Schema the tool schemas use: type, enum, items), or None"""
+    kinds = spec.get('type')
+    kinds = [kinds] if isinstance(kinds, str) else list(kinds or ())
+    if kinds and not any(_JSON_KINDS.get(k, lambda v: True)(value) for k in kinds):
+        return '%s must be %s, not %s' % (path, ' or '.join(_KIND_WORD.get(k, k) for k in kinds), json.dumps(value)[:60])
+    if 'enum' in spec and value not in spec['enum']:
+        return '%s must be one of %s, not %s' % (path, ', '.join(json.dumps(v) for v in spec['enum']), json.dumps(value)[:60])
+    if isinstance(value, list) and isinstance(spec.get('items'), dict):
+        for i, item in enumerate(value[:50]):
+            if problem := _kind_problem('%s[%d]' % (path, i), item, spec['items']):
+                return problem
+    return None
+
+
+def argument_problem(name, a):
+    """r25 T4 (eval contract suite): every tool schema says additionalProperties false and types each argument; the server took anything
+    and dropped what it did not know (`contians` became an exact match, a mistyped timeout the default, and the call said ok).
+    The check is against the full schema, not the shorter list the core mode shows. Returns the sentence of a refused call, or None."""
+    schema = next((s for n, _, s in TOOLS if n == name), None)
+    props = (schema or {}).get('properties')
+    if props is None or not isinstance(a, dict):
+        return None
+    unknown = sorted(str(k) for k in a if k not in props and k not in ('device', 'verbose', 'independent', 'force'))
+    if unknown:
+        if any(k in ('_meta', 'inputResponses', 'requestState') for k in unknown):   # protocol fields put inside the tool's own arguments
+            return '%s: %s is a protocol field: it goes in the request params beside "arguments", not inside it' % (
+                name, ', '.join(repr(k) for k in unknown if k in ('_meta', 'inputResponses', 'requestState')))
+        names = sorted(k for k in props if k not in ('device', 'verbose', 'independent', 'force'))
+        close = difflib.get_close_matches(unknown[0], props, n=1)
+        return '%s takes no argument %s%s; its arguments: %s' % (
+            name, ', '.join(repr(k) for k in unknown), ' (did you mean %r?)' % close[0] if close else '', ', '.join(names[:30]) or '(none)')
+    for key, value in a.items():
+        if key in props and (problem := _kind_problem('%s.%s' % (name, key), value, props[key])):
+            return problem
+    return None
+
+
 def _call_tool(name, a):
     known = {t[0] for t in TOOLS}
     if name not in known:
         return {'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': 'unknown tool %s' % name})}], 'isError': True}
+    if problem := argument_problem(name, a):
+        return error_result('usage', message=problem, next={'tool': 'help', 'arguments': {'verb': name.replace('_', '-')}})
     a = dict(a)
     a.pop('independent', None)
     STDIN[:] = []
@@ -1576,7 +1702,11 @@ def _call_tool(name, a):
             return {'content': [{'type': 'text', 'text': text}], 'isError': code != 0}
         if name == 'do':
             steps = a.get('steps')
-            r = run_inline_flow(pre, steps) if uses_flow_steps(steps) else run_steps(pre, steps)
+            only = check_only(a.get('only'))
+            if uses_flow_steps(steps):
+                r = run_inline_flow(pre, steps, only=only) if only else run_inline_flow(pre, steps)
+            else:
+                r = run_steps(pre, steps, only=only) if only else run_steps(pre, steps)
             if not r.get('ok') and r.get('error') == 'unsupported':   # a step the flow runner does not know: say what a valid one looks like
                 r['valid_step'] = json.loads(DO_STEP_EXAMPLE)
                 r['message'] = '%s. A tool step is %s (tools: %s); other steps are Maestro commands.' % (
@@ -1671,9 +1801,9 @@ def _call_tool(name, a):
 # Scoped HTTP validates its own device and argument policy before forwarding.
 PASSTHROUGH_VERBS = frozenset((
     'add appearance apps audio back bench capture control data devices doctor double-tap down expect find '
-    'dev flow gc help hold job key logs look ls-prep motion multitouch ocr pinch prewarm project ps push-file recipe record '
+    'dev flow gc help hold job key logs look ls-prep locate motion multitouch ocr pinch prewarm project ps push-file recipe record '
     'relaunch remove report restart-app rotate run screenshot selftest skill snapshot stats status strip svc '
-    'swipe take tap tap-label test trust type ui-tree up version wait wait-for wait-home wait-stable '
+    'swipe take tap tap-label test trust type ui-tree up use version wait wait-for wait-home wait-stable '
 ).split())
 
 
@@ -1844,12 +1974,24 @@ def uses_flow_steps(steps):
     return not any(native)
 
 
-def run_inline_flow(pre, steps):
+def check_only(only):
+    if only is not None and only not in ('buttons', 'fields', 'text', 'all'):
+        raise ValueError('only must be buttons, fields, text or all')
+    return only
+
+
+def screen_args(only):
+    return ['look', '--only=' + only] if only else ['look']
+
+
+def run_inline_flow(pre, steps, *, only=None):
     body = dumps({'steps': steps}).encode()
     if len(body) > 1 << 20:
         raise ValueError('do reads at most 1 MiB of JSON')
     STDIN[:] = [body]
-    code, out, _ = cli(pre + ['do', '-'], timeout=1800)
+    args = ['do', '-']
+    flag(args, 'only', only)
+    code, out, _ = cli(pre + args, timeout=1800)
     try:
         result = json.loads(out.splitlines()[-1])
     except (ValueError, IndexError):
@@ -1861,13 +2003,21 @@ def run_inline_flow(pre, steps):
     return result
 
 
-def last_labels(pre):
+def last_screen(pre, only=None):
     try:
-        code, out, _ = cli(pre + ['look'], timeout=5)
+        code, out, _ = cli(pre + screen_args(only), timeout=5)
         result = json.loads(out.splitlines()[-1])
-        return result.get('labels', []) if not code and isinstance(result, dict) else []
+        if not code and isinstance(result, dict):
+            if only:
+                return {key: result[key] for key in ('rows', 'gen', 'rows_error') if key in result}
+            return {'labels': result.get('labels', [])}
     except (ValueError, IndexError, OSError, subprocess.TimeoutExpired):
-        return []
+        pass
+    return {'rows' if only else 'labels': []}
+
+
+def last_labels(pre):
+    return last_screen(pre).get('labels', [])
 
 
 def step_plan(steps, device=None):
@@ -1907,7 +2057,7 @@ def step_plan(steps, device=None):
     return plan
 
 
-def run_steps(pre, steps):
+def run_steps(pre, steps, *, only=None):
     plan = step_plan(steps, pre[-1] if pre else DEFAULT_DEVICE)
     for index, (action, expectation) in enumerate(plan, 1):
         for stage, argv in [('action', action), ('expect', expectation)]:
@@ -1926,15 +2076,16 @@ def run_steps(pre, steps):
             if code or record.get('ok') is not True or reason:
                 if reason:
                     record.setdefault('error', reason)
-                context = {} if record.get('error') == 'human-has-control' else {'labels': last_labels(pre)}
-                return dict(record, ok=False, steps_done=index - 1, failed_step=index, failed_at=stage, **context)
+                context = {} if record.get('error') == 'human-has-control' else last_screen(pre, only)
+                return dict(record, **{k: v for k, v in context.items() if k not in record},
+                            ok=False, steps_done=index - 1, failed_step=index, failed_at=stage)
             if stage == 'action':
                 action_text = out
-    result = then_look(pre, action_text)
+    result = then_look(pre, action_text, only=only) if only else then_look(pre, action_text)
     return dict(json.loads(result['content'][0]['text']), steps_done=len(plan))
 
 
-def then_look(pre, action_text, *, mcp_output=False):
+def then_look(pre, action_text, *, mcp_output=False, only=None):
     """The action already ran. If a follow-up fails, identify it so the client knows whether to retry the action."""
     stage = 'settle'
     stale_effect = None
@@ -1948,7 +2099,7 @@ def then_look(pre, action_text, *, mcp_output=False):
             return {'content': [{'type': 'text', 'text': dumps(dict(action, ok=False, error=reason, failed_at='action'))}],
                     'isError': True}
         settled = action.get('settled') is True
-        for step, argv in [('settle', ['wait-stable', '500', '--or-after', 'wall:5s']), ('look', ['look'])]:
+        for step, argv in [('settle', ['wait-stable', '500', '--or-after', 'wall:5s']), ('look', screen_args(only))]:
             stage = step
             if step == 'settle' and settled:
                 continue
@@ -1961,7 +2112,15 @@ def then_look(pre, action_text, *, mcp_output=False):
                 settled = record.get('still') is True
         else:
             diagnostics = {key: record[key] for key in ('labels_error', 'labels_note', 'labels_total', 'nodes_total', 'nodes_hidden', 'nodes') if key in record}
-            record = {'ok': True, 'labels': record.get('labels', []), 'settled': settled, **diagnostics}
+            if only:
+                screen = {key: record[key] for key in ('gen', 'rows', 'rows_error') if key in record}
+                if record.get('rows_error'):
+                    screen.update(ok=False, error='rows-unavailable', failed_at='look', action_completed=True)
+                if action.get('settle_ms') is not None:
+                    screen['settle_ms'] = action['settle_ms']
+                record = {'ok': True, 'settled': settled, **screen}
+            else:
+                record = {'ok': True, 'labels': record.get('labels', []), 'settled': settled, **diagnostics}
     except subprocess.TimeoutExpired:
         record = {'ok': False, 'error': 'timeout', 'message': 'screen follow-up timed out',
                   'failed_at': stage, 'action_completed': True}
@@ -2083,7 +2242,7 @@ def resume_logs(pre, a):
 RESULT_FIELDS = {
     'up': {'state': 'string', 'app': 'object', 'up_s': 'number', 'phases': 'object'},
     'down': {'state': 'string', 'reason': 'string', 'down_s': 'number'},
-    'look': {'labels': 'array', 'changed_vs_last': ['boolean', 'null'], 'changed': 'boolean',
+    'look': {'labels': 'array', 'rows': 'array', 'rows_total': 'integer', 'gen': 'integer', 'changed_vs_last': ['boolean', 'null'], 'changed': 'boolean',
              'verdict': 'string', 'path': 'string', 'content_sha256': 'string',
              'labels_total': 'integer', 'labels_note': 'string', 'nodes_total': 'integer', 'nodes_hidden': 'object', 'nodes': 'array'},
     'wait_stable': {'still': 'boolean', 'stable': 'boolean', 'still_region': 'array',
@@ -2091,6 +2250,7 @@ RESULT_FIELDS = {
     'wait_for': {'label': 'string', 'gone': 'boolean', 'labels': 'array', 'near_matches': 'array'},
     'logs': {'lines': 'array', 'more': 'string', 'cursor': 'number'},
     'do': {'steps_done': 'number', 'failed_step': 'number', 'labels': 'array'},
+    'run': {'stdout': 'string', 'trace': 'array', 'calls': 'integer', 'wall_ms': 'number', 'truncated': 'boolean', 'rows': 'array'},
 }
 
 
@@ -2100,7 +2260,7 @@ def result_schema(verb):
     fields = {'ok': 'boolean', 'error': 'string', 'message': 'string', 'next': 'object'}
     fields.update(RESULT_FIELDS.get(tool, {}))
     if tool in THEN_LOOK_TOOLS:
-        fields.update(settled='boolean', effect='object', labels='array')
+        fields.update(settled='boolean', settle_ms='number', effect='object', labels='array', gen='integer', changes='object', rows='array')
     return {'ok': True, 'tool': tool, 'schema': {'type': 'object', 'required': ['ok'],
             'properties': {name: {'type': kind} for name, kind in fields.items()}, 'additionalProperties': True}}
 
@@ -2124,6 +2284,7 @@ def call_look(pre, a, verbose):
         flag(args, 'labels', numeric(a['labels']))
     flag(args, 'all-labels', bool(a.get('all_labels')))
     flag(args, 'native', bool(a.get('native')))
+    flag(args, 'only', a.get('only'))
     code, out, err = cli(pre + args, timeout=120)
     try:
         record = json.loads(out.splitlines()[-1])
@@ -2149,7 +2310,7 @@ def call_look(pre, a, verbose):
     format_next(record, pre[-1] if pre else None)
     labels = record.get('labels') or []
     content = []
-    if a.get('image') or a.get('native') or len(labels) < 3:
+    if a.get('image') or a.get('native') or (len(labels) < 3 and not a.get('only')):
         content.append({'type': 'image', 'data': png, 'mimeType': 'image/png'})
     shaped = record if verbose else lean('look', record)
     if previous is not None and 'content_sha256' in record:
@@ -2346,7 +2507,8 @@ def record_fetch(out, cap=8 << 20, finished_only=False):
     return blocks
 
 
-SHORT_KEYS = ('ok', 'stale', 'cmd', 'session', 'device', 'owner', 'state', 'app', 'app_pid', 'ready_by', 'up_s', 'phases', 'uptime_s', 'remaining_s',
+SHORT_KEYS = ('source_checkout', 'ok', 'stale', 'cmd', 'session', 'device', 'default_device', 'owner', 'state', 'app', 'app_pid', 'ready_by',
+              'up_s', 'phases', 'uptime_s', 'remaining_s',
               'ends_by', 'limits', 'reason', 'app_gone', 'app_exit', 'server_died', 'supervisor_alive', 'moved', 'warnings', 'error', 'message', 'why', 'next', 'holders', 'ms',
               'project', 'recipes', 'recipes_cut')   # the recipes the folder keeps (frostline_project.py): up and status name them
 
@@ -2387,6 +2549,8 @@ def lean(name, r, failed=False):
     """the default MCP result of tool NAME from the CLI's record R (a dict; not changed)"""
     # a failure keeps its whole record (DOGFOOD-1: the agent needs it to see why); only the fields every result repeats go
     drop = set(LEAN_DROP_ALWAYS) | (set() if failed else set(LEAN_DROP.get(name, ())))
+    if name in ROW_TOOLS and 'gen' in r:
+        drop.discard('settle_ms')
     out = {k: v for k, v in r.items() if k not in drop or k in LEAN_KEEP_ON_FAILURE}
     t = out.get('time')
     if isinstance(t, dict) and t.get('scale') in (1, None):   # app time = host time: the block repeats itself
@@ -2464,6 +2628,8 @@ def shape_result(name, a, text, code):
             r['apps'] = [app for app in apps if isinstance(app, dict) and app.get('owner') == owner]
             r['hidden'] = len(apps) - len(r['apps'])
     if name == 'status' and code == 0 and not full:
+        if DEFAULT_DEVICE and 'default_device' not in r:
+            r['default_device'] = DEFAULT_DEVICE
         stale = stale_status(r)
         if stale:
             arguments = {'device': a.get('device') or r['device']} if a.get('device') or r.get('device') else {}
@@ -2606,6 +2772,11 @@ def handle(msg):
         reply(mid, {'tools': listed_tools()})
     elif method == 'tools/call':
         t0 = time.time()
+        if params.get('arguments') is not None and not isinstance(params.get('arguments'), dict):   # the spec's own error for it
+            reply(mid, error={'code': -32602, 'message': "Invalid params for tools/call: 'arguments' must be an object"})
+            return
+        # `_meta` (progressToken, traceparent, the client's own keys), `inputResponses` and `requestState` sit beside `arguments` in params
+        # (spec 2026-07-28, basic and tools pages): they are not tool arguments and are never checked against the tool's schema
         res = call_tool(params.get('name'), params.get('arguments') or {})
         log('call', params.get('name'), 'error' if res.get('isError') else 'ok', '%.1fs' % (time.time() - t0))
         reply(mid, res)
