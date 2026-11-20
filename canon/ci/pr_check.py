@@ -22,6 +22,10 @@ Three things it does so that a busy box does not decide the result (2026-11-19):
 - Reruns are named. A test that fails is run once more, alone, after its suite. If it passes then, the run can still
   pass, and the test's name is printed at the end as RERUN-PASSED: a test that needs a second try is a bug to report.
 
+`--wait` is the form for a lane that has nothing else to do while it runs (and for `run_in_background`): it queues, runs, keeps the
+whole output in a log file and prints at most 15 lines: PASS or FAIL with the time, the failing tests, the RERUN-PASSED names and the log
+path. Same exit status. Nothing needs polling: start it once, read it once (lane trace audit 1120, pattern 7).
+
 One test file without the whole check: `pr_check.py --suite DIR --only test_name` (same private TMPDIR, no slot, and
 its last line says it is not the check of record). Use it instead of `python3 -m unittest`, which leaves its temporary
 folders in /tmp when it is interrupted.
@@ -440,6 +444,73 @@ def sweep_stale(parent):
     return removed
 
 
+WAIT_LINES = 15
+
+
+def summarize(log_text, rc, log_path, limit=WAIT_LINES):
+    """the lines `--wait` prints: the verdict, then what failed, in at most `limit` lines"""
+    lines = log_text.splitlines()
+    final = next((l for l in reversed(lines) if re.match(r'PR-CHECK (PASS|FAIL|CANNOT RUN)\b', l)), None)
+    out = [(final or 'PR-CHECK %s (no verdict line in the log)' % {0: 'PASS', 1: 'FAIL', 2: 'CANNOT RUN'}.get(rc, 'FAIL rc=%s' % rc))
+           + '   log: ' + str(log_path)]
+    extra = []
+    for l in lines:
+        m = re.match(r'PR-CHECK (tests|lint|temp) FAIL\b(.*)', l)
+        if m:
+            extra.append(('suite', l.replace('PR-CHECK ', '', 1)[:200]))
+        elif re.match(r'PR-CHECK (CANNOT RUN|tests CANNOT RUN|lint CANNOT RUN)', l):
+            extra.append(('suite', l.replace('PR-CHECK ', '', 1)[:200]))
+    seen = []
+    for l in lines:
+        m = re.match(r'(FAIL|ERROR): (\S+) \((.+)\)\s*$', l)
+        if m and (m.group(1), m.group(2), m.group(3)) not in seen:
+            seen.append((m.group(1), m.group(2), m.group(3)))
+    lint = [l[:200] for l in lines if re.match(r'\S+:\d+:\d+: [A-Z]+\d+ ', l)]
+    reruns = [l.strip() for l in lines if l.strip().startswith('RERUN-PASSED ')]
+    leaks = [l.strip() for l in lines if re.match(r'  \S+: \S+: \d+ \(', l)]
+    rows = [e[1] for e in extra] + ['%s %s (%s)' % t for t in seen] + lint + leaks + reruns
+    room = limit - len(out)
+    if len(rows) > room:
+        rows = rows[:room - 1] + ['(+%d more lines: see the log)' % (len(rows) - room + 1)]
+    return out + rows
+
+
+def wait_run(argv):
+    """`--wait`: run this script again with the same arguments, its output into a log file, then print the summary. Same exit status."""
+    drop, args, k = ('--wait', '--log'), [], 0
+    log = None
+    while k < len(argv):
+        if argv[k] == '--log' and k + 1 < len(argv):
+            log = argv[k + 1]
+            k += 2
+            continue
+        if argv[k].startswith('--log='):
+            log = argv[k][6:]
+        elif argv[k] != '--wait':
+            args.append(argv[k])
+        k += 1
+    if log is None:
+        head = subprocess.run(['git', '-C', str(REPO), 'rev-parse', '--short', 'HEAD'], capture_output=True, text=True).stdout.strip() or 'nohead'
+        log = os.path.join(tempfile.gettempdir(), 'pr-check-%s-%s.log' % (head, time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())))
+    with open(log, 'w') as f:
+        child = subprocess.Popen([sys.executable, str(Path(__file__).resolve())] + args, stdout=f, stderr=subprocess.STDOUT, cwd=os.getcwd())
+        try:
+            rc = child.wait()
+        except BaseException:   # SIGTERM or Ctrl-C reaches here as SystemExit/KeyboardInterrupt: the child ends too, and cleans up
+            child.terminate()
+            try:
+                child.wait(30)
+            except subprocess.TimeoutExpired:
+                child.kill()
+            raise
+    try:
+        text = Path(log).read_text(errors='replace')
+    except OSError:
+        text = ''
+    print('\n'.join(summarize(text, rc, log)))
+    return rc
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Pull-request check: lint and the CLI unit tests.')
     ap.add_argument('--lint', action='store_true', help='lint only')
@@ -450,8 +521,13 @@ def main(argv=None):
                     help='with --suite: only this test file (test_name, no .py); repeatable. Takes no slot and is not the check of record')
     ap.add_argument('--lock-wait', type=int, default=0, metavar='S',
                     help=f'how long to wait for one of the {SLOTS} slots (default {SLOT_WAIT} s)')
+    ap.add_argument('--wait', action='store_true',
+                    help=f'queue and run with the output in a log file, then print at most {WAIT_LINES} lines: PASS or FAIL, the failing tests, the log path')
+    ap.add_argument('--log', metavar='FILE', help='with --wait: the log file (default: $TMPDIR/pr-check-HEAD-TIME.log)')
     ap.add_argument('--_units', nargs='+', metavar='X', help=argparse.SUPPRESS)   # RESULT.json NAMES...: the test process
     a = ap.parse_args(argv)
+    if a.wait:
+        return wait_run(sys.argv[1:] if argv is None else list(argv))
     if a._units:
         return run_units(a._units[0], a._units[1:])
     if a.only and not a.suite:
