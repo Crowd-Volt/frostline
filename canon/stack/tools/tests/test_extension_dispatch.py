@@ -1,0 +1,500 @@
+"""Installed extension discovery and its caller and route boundaries."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import FunctionType, SimpleNamespace
+import unittest
+from unittest import mock
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+import frostline_client_main as C  # noqa: E402
+import frostline_cliux as CU  # noqa: E402
+import frostline_ext as EXT  # noqa: E402
+import frostline_serve as SERVE  # noqa: E402
+
+
+class ExtensionDispatch(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.cwd = self.root / 'cwd'
+        self.bin = self.root / 'bin'
+        self.prefix = self.root / 'kit'
+        for path in (self.cwd, self.bin, self.prefix):
+            path.mkdir()
+        previous = Path.cwd()
+        self.addCleanup(os.chdir, previous)
+        os.chdir(self.cwd)
+
+    def executable(self, directory, filename='frostline-custom', source='exit 37\n'):
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / filename
+        path.write_text('#!/bin/sh\n' + source)
+        path.chmod(0o755)
+        return path
+
+    def resolve(self, path=None, name='custom', restricted=False):
+        return EXT.resolve(name, self.prefix, str(self.bin) if path is None else path, restricted=restricted)
+
+    def test_name_grammar(self):
+        for name in ('a', 'a9-z', 'a' * 32):
+            with self.subTest(name=name):
+                path = self.executable(self.bin, 'frostline-' + name)
+                self.assertEqual(self.resolve(name=name), path)
+        for name in ('', '.', '..', 'a.b', 'a b', 'a\n', 'A', '-abc', '9abc', 'a' * 33, 'x/y'):
+            with self.subTest(name=name):
+                # Plant regular files for the invalid names, including a slash-separated path.
+                path = self.bin / ('frostline-' + name)
+                self.executable(path.parent, path.name)
+                self.assertIsNone(EXT.command([name]))
+                self.assertIsNone(self.resolve(name=name))
+
+    def test_no_cwd_relative_or_project_path(self):
+        self.executable(self.cwd)
+        self.executable(self.cwd / 'relative')
+        project = self.root / '.frostline' / 'bin'
+        self.executable(project)
+        alias = self.root / 'linked-cwd'
+        alias.symlink_to(self.cwd)
+        project_alias = self.root / 'linked-project'
+        project_alias.symlink_to(project)
+        search = ('', '.', 'relative', str(self.cwd), str(alias), str(project), str(project_alias))
+        for entry in search:
+            with self.subTest(entry=entry):
+                self.assertIsNone(self.resolve(path=entry))
+        good = self.executable(self.bin)
+        self.assertEqual(self.resolve(path=os.pathsep.join((*search, str(self.bin)))), good)
+
+    def test_path_requires_regular_executable(self):
+        denied = self.bin / 'frostline-custom'
+        denied.mkdir()
+        self.assertIsNone(self.resolve())
+        denied.rmdir()
+        os.mkfifo(denied)
+        self.assertIsNone(self.resolve())
+        denied.unlink()
+        denied.symlink_to(self.executable(self.cwd))
+        self.assertIsNone(self.resolve())
+        denied.unlink()
+        self.executable(self.bin)
+        for mode in (0o644, 0o4755, 0o2755):
+            denied.chmod(mode)
+            self.assertIsNone(self.resolve())
+
+    def test_caller_symlinks_check_resolved_target(self):
+        target = self.executable(self.root / 'packages', 'custom')
+        link = self.bin / 'frostline-custom'
+        link.symlink_to('../packages/custom')
+        self.assertEqual(self.resolve(), target)
+        for mode in (0o4755, 0o2755):
+            with self.subTest(mode=mode):
+                target.chmod(mode)
+                self.assertIsNone(self.resolve())
+        target.chmod(0o755)
+        with mock.patch.object(os, 'getxattr', return_value=b'capability', create=True):
+            self.assertIsNone(self.resolve())
+        for directory in (self.cwd / 'nested', self.root / '.frostline' / 'bin'):
+            with self.subTest(directory=directory):
+                link.unlink()
+                link.symlink_to(self.executable(directory))
+                self.assertIsNone(self.resolve())
+
+    def test_public_wrapper_precedence_and_fallback(self):
+        installed = self.executable(self.bin, 'frostline')
+        invoked = self.executable(self.root / 'other-bin', 'frostline')
+        project = self.executable(self.root / '.frostline' / 'bin', 'frostline')
+        link = self.root / 'unsafe-bin' / 'frostline'
+        link.parent.mkdir()
+        link.symlink_to(self.executable(self.cwd / 'nested', 'frostline'))
+        search = os.pathsep.join(map(str, (link.parent, project.parent, self.bin)))
+        with mock.patch.object(sys, 'argv', [str(invoked)]):
+            self.assertEqual(EXT._public_wrapper(search), str(invoked))
+        with mock.patch.object(sys, 'argv', [str(link)]):
+            self.assertEqual(EXT._public_wrapper(search), str(installed))
+            self.assertEqual(EXT._public_wrapper(str(link.parent)), '/usr/local/bin/frostline')
+
+    def test_shipped_precedence_and_permissions(self):
+        local = self.executable(self.bin)
+        shipped = self.executable(self.prefix / 'libexec' / 'frostline')
+        for parent in (self.prefix, shipped.parent.parent, shipped.parent):
+            parent.chmod(0o755)
+        real_fstat = os.fstat
+
+        def root_protected(fd, path=None):
+            # Model a root-owned kit in a fixture that can be created by any test UID.
+            st = real_fstat(fd)
+            mode = st.st_mode
+            if path in (self.root, *self.root.parents):
+                mode &= ~0o022
+            return SimpleNamespace(st_uid=0, st_gid=st.st_gid, st_mode=mode)
+
+        with mock.patch.object(EXT, '_fstat', root_protected):
+            self.assertEqual(self.resolve(), shipped)
+            self.assertIsNone(self.resolve(restricted=True))
+            with mock.patch.object(EXT, 'RESTRICTED_SHIPPED_VERBS', {'custom'}):
+                self.assertEqual(self.resolve(restricted=True), shipped)
+                shipped.chmod(0o775)
+                self.assertIsNone(self.resolve(restricted=True))
+            self.assertEqual(self.resolve(), local)
+            shipped.chmod(0o755)
+            for parent in (self.prefix, shipped.parent.parent, shipped.parent):
+                with self.subTest(parent=parent):
+                    parent.chmod(0o775)
+                    self.assertEqual(self.resolve(), local)
+                    parent.chmod(0o755)
+            shipped.unlink()
+            shipped.symlink_to(local)
+            self.assertEqual(self.resolve(), local)
+
+    def test_empty_restricted_allowlist_skips_shipped_and_path(self):
+        self.executable(self.bin)
+        with mock.patch.object(EXT, '_open_pinned_file', side_effect=lambda *a, **kw: os.open(os.devnull, os.O_RDONLY)) as shipped:
+            self.assertIsNone(self.resolve(restricted=True))
+            shipped.assert_not_called()
+        with mock.patch.object(EXT, 'RESTRICTED_SHIPPED_VERBS', {'custom'}):
+            self.assertIsNone(self.resolve(restricted=True))
+
+    def test_reserved_verbs_and_help_do_not_resolve_extensions(self):
+        with mock.patch.object(EXT, 'resolve_open') as resolve_open:
+            for verb in EXT.PARSER_VERBS | CU.EXTRA_VERBS.keys() | CU.ALIASES.keys() | {'serve'}:
+                with self.subTest(verb=verb):
+                    C.dispatch_extension(['--json', verb, '--help'], None, None)
+            for flag in ('-h', '--help', '--help-all', '--version', '--', '--unknown-flag'):
+                C.dispatch_extension([flag, 'custom'], None, None)
+            resolve_open.assert_not_called()
+
+    def test_reserved_parser_verbs_match_core(self):
+        script = """
+import argparse, json
+import frostline
+p = frostline.parser()
+print(json.dumps(sorted({name for a in p._actions if isinstance(a, argparse._SubParsersAction) for name in a.choices})))
+"""
+        result = subprocess.run([sys.executable, '-B', '-c', script], cwd=TOOLS, capture_output=True, text=True,
+                                env={'FROSTLINE_HOME': str(self.prefix), 'FROSTLINE_STATE': str(self.root / 'state')}, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({name for name in json.loads(result.stdout) if EXT.NAME.fullmatch(name)}, EXT.PARSER_VERBS)
+
+    def test_privileged_and_restricted_callers(self):
+        self.executable(self.bin)
+        with mock.patch.object(C, 'HOME', str(self.prefix)), mock.patch.object(C, 'team_member', return_value=False) as member, \
+                mock.patch.object(C, 'not_service_user', return_value=True) as local, \
+                mock.patch.object(C.os, 'getuid', return_value=2000) as uid, \
+                mock.patch.object(C.os, 'geteuid', return_value=2000) as euid, \
+                mock.patch.object(EXT, 'exec_extension') as run, \
+                mock.patch.dict(os.environ, {'PATH': str(self.bin)}, clear=True):
+            C.dispatch_extension(['custom'], None, None)
+            run.assert_called_once()
+            run.reset_mock()
+            for key in ('SSH_ORIGINAL_COMMAND', 'FROSTLINE_SERVE_CHILD', 'FROSTLINE_JOURNAL_VIA', 'FROSTLINE_GATED'):
+                with self.subTest(key=key), mock.patch.dict(os.environ, {key: ''}):
+                    C.dispatch_extension(['custom'], None, None)
+            member.return_value = True
+            C.dispatch_extension(['custom'], None, None)
+            member.return_value = False
+            local.return_value = False
+            C.dispatch_extension(['custom'], None, None)
+            local.return_value = True
+            euid.return_value = 0
+            C.dispatch_extension(['custom'], None, None)
+            uid.return_value = 0
+            C.dispatch_extension(['custom'], None, None)
+            run.assert_not_called()
+
+    def test_entrypoint_preserves_uid_stdio_status_and_argument_tail(self):
+        if os.getuid() == 0:
+            self.skipTest('run the installed client as a non-root test user')
+        path = self.bin / 'frostline-custom'
+        path.write_text(f'#!{sys.executable}\n' + r"""
+import json, os, sys
+print(json.dumps([os.getuid(), os.geteuid(), dict(os.environ), sys.argv[1:], sys.stdin.read()]))
+sys.stderr.write('extension stderr\n')
+sys.exit(37)
+""")
+        path.chmod(0o755)
+        wrapper = self.executable(self.bin, 'frostline')
+        env = {
+            'HOME': str(self.root), 'USER': 'extension-test-user',
+            'PATH': str(self.bin), 'FROSTLINE_HOME': str(self.prefix), 'FROSTLINE_STATE': '/private/state',
+            'FROSTLINE_SERVICE_USER': 'extension-test-service', 'FROSTLINE_NO_PYCACHE': '1',
+            'FROSTLINE_DEVICE': 'env-dev', 'FROSTLINE_SESSION': 'session-7', 'FROSTLINE_JSON': 'spoofed',
+            'FROSTLINE_BIN': '/private/bin', 'FROSTLINE_TOKEN': 'fixture-token',
+            'FROSTLINE_AUTH_TOKEN': 'fixture-auth', 'FROSTLINE_OTHER_INTERNAL': 'fixture-internal',
+        }
+        # Use the real entrypoint and execve. Isolate only the account database check so the
+        # test also works for a developer running it on a shared Frostline installation.
+        script = ("import runpy, sys, frostline_client_main as c; c.team_member = lambda: False; "
+                  "c.handover = lambda *a, **kw: sys.exit(99); runpy.run_path('frostline_client.py', run_name='__main__')")
+        tail = ['--json', '--device', 'plugin-device', '--help', '--', 'arg with spaces']
+        for flags, device, json_flag in ((['--json', '--device', 'explicit'], 'explicit', '1'), ([], 'env-dev', None)):
+            with self.subTest(flags=flags):
+                result = subprocess.run([sys.executable, '-B', '-c', script, *flags, 'custom', *tail],
+                                        cwd=TOOLS, env=env, input='input bytes', capture_output=True, text=True, timeout=15)
+                self.assertEqual((result.returncode, result.stderr), (37, 'extension stderr\n'))
+                uid, euid, child_env, args, stdin = json.loads(result.stdout)
+                self.assertEqual((uid, euid, args, stdin), (os.getuid(), os.geteuid(), tail, 'input bytes'))
+                expected = {
+                    'PATH': env['PATH'], 'HOME': env['HOME'], 'USER': env['USER'], 'FROSTLINE_BIN': str(wrapper),
+                    'FROSTLINE_DEVICE': device, 'FROSTLINE_SESSION': 'session-7',
+                }
+                if json_flag:
+                    expected['FROSTLINE_JSON'] = json_flag
+                # Python can synthesize LC_CTYPE during locale initialization.
+                child_env.pop('LC_CTYPE', None)
+                self.assertEqual(child_env, expected)
+
+    def test_serve_admin_marks_the_cli_child(self):
+        cli = self.executable(self.bin, 'frostline', 'printf "%s" "$FROSTLINE_SERVE_CHILD"')
+        rec = {'hash': 'fixture-admin', 'scopes': ['admin']}
+        args = SERVE.checked_argv(rec, ['custom'])
+        with mock.patch.object(SERVE, 'RES', {}), mock.patch.dict(os.environ, {'PATH': str(self.bin)}, clear=True):
+            self.assertEqual(SERVE.run_cli(rec, [cli.name, *args], None, 3, self.cwd), (0, b'1', b''))
+
+    def test_resolve_and_exec_pin_same_file_object_and_recheck_before_exec(self):
+        if os.getuid() == 0:
+            self.skipTest('run the installed client as a non-root test user')
+        ext = self.executable(self.bin, 'frostline-custom', 'printf "ORIGINAL:%s" "$1"\nexit 0\n')
+        swapped = self.executable(self.root / 'other', 'swapped', 'printf "SWAPPED:%s" "$1"\nexit 0\n')
+        resolve_open = getattr(EXT, 'resolve_open', None)
+        self.assertIsNotNone(resolve_open, 'EXT.resolve_open must pin the resolved executable descriptor')
+
+        # 1. Replace the resolved path with a symlink BEFORE exec_extension runs:
+        #    exec_extension must execute the pinned original file object, never the swapped symlink.
+        script = f"""
+import os, sys
+from pathlib import Path
+sys.path.insert(0, {str(TOOLS)!r})
+import frostline_ext as EXT
+os.chdir({str(self.cwd)!r})
+resolved = EXT.resolve_open('custom', {str(self.prefix)!r}, {str(self.bin)!r}, restricted=False)
+assert resolved is not None
+path, fd = resolved
+Path({str(ext)!r}).unlink()
+Path({str(ext)!r}).symlink_to({str(swapped)!r})
+EXT.exec_extension(path, ['hello'], device=None, session=None, json_out=False, fd=fd)
+"""
+        result = subprocess.run([sys.executable, '-B', '-c', script],
+                                env={'PATH': str(self.bin), 'HOME': str(self.root)},
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'ORIGINAL:hello')
+
+        # 2. Direct exec_extension on a symlink path without fd refuses and never calls os.execve.
+        with mock.patch.object(EXT.os, 'execve') as execve:
+            with self.assertRaises(OSError):
+                EXT.exec_extension(ext, [], device=None, session=None, json_out=False)
+            execve.assert_not_called()
+
+        # 3. Re-check set-ID and file capabilities on the pinned fd right before execve.
+        ext.unlink()
+        ext = self.executable(self.bin, 'frostline-custom', 'echo ok\n')
+        path, fd = resolve_open('custom', self.prefix, str(self.bin), restricted=False)
+        try:
+            ext.chmod(0o4755)
+            with mock.patch.object(EXT.os, 'execve') as execve:
+                with self.assertRaises(OSError):
+                    EXT.exec_extension(path, [], device=None, session=None, json_out=False, fd=fd)
+                execve.assert_not_called()
+            ext.chmod(0o755)
+            with mock.patch.object(EXT.os, 'getxattr', return_value=b'cap', create=True), \
+                    mock.patch.object(EXT.os, 'execve') as execve:
+                with self.assertRaises(OSError):
+                    EXT.exec_extension(path, [], device=None, session=None, json_out=False, fd=fd)
+                execve.assert_not_called()
+        finally:
+            os.close(fd)
+
+    def test_installed_wrapper_paths_beat_competing_path_entry(self):
+        if os.getuid() == 0:
+            self.skipTest('run the installed client as a non-root test user')
+        install_sh = (TOOLS.parent / 'kit' / 'install.sh').read_text()
+        self.assertIn('FROSTLINE_WRAPPER=$WRAP', install_sh)
+
+        # Build a test extension that prints FROSTLINE_BIN, PATH, and whether FROSTLINE_WRAPPER leaked.
+        ext = self.bin / 'frostline-custom'
+        ext.write_text(f'#!{sys.executable}\n'
+                       'import json, os; print(json.dumps({"bin": os.environ.get("FROSTLINE_BIN"), '
+                       '"path": os.environ.get("PATH"), "leaked": "FROSTLINE_WRAPPER" in os.environ}))\n')
+        ext.chmod(0o755)
+
+        # Competing frostline earlier on PATH must NOT shadow the genuine installed wrapper.
+        competing_dir = self.root / 'competing'
+        self.executable(competing_dir, 'frostline', 'echo COMPETING\n')
+
+        # Build a fake kit prefix whose frostline_client.py delegates to real frostline_client_main.
+        fake_tools = self.prefix / 'stack' / 'tools'
+        fake_tools.mkdir(parents=True, exist_ok=True)
+        (fake_tools / 'frostline_client.py').write_text(
+            f'import sys\nsys.path.insert(0, {str(TOOLS)!r})\n'
+            'import frostline_client_main as c\n'
+            'c.team_member = lambda: False\n'
+            'c.handover = lambda *a, **kw: sys.exit(99)\n'
+            'c.entry()\n'
+        )
+        # Extract the WRAPPER template body from install.sh so the test runs the real wrapper format.
+        marker = 'WRAPPER="#!/bin/sh\n'
+        start = install_sh.index(marker) + len('WRAPPER="')
+        end = install_sh.index('\n"\ndoit "The frostline command"', start)
+        template = install_sh[start:end].replace('\\"', '"').replace('\\$', '$')
+
+        py_dir = str(Path(sys.executable).parent)
+        for rel_wrap in ('usr/local/bin/frostline', 'usr/local/sbin/frostline'):
+            with self.subTest(wrapper=rel_wrap):
+                wrap_path = self.root / rel_wrap
+                wrap_path.parent.mkdir(parents=True, exist_ok=True)
+                rendered = (template
+                            .replace('$PREFIX', str(self.prefix))
+                            .replace('$STATE', str(self.root / 'state'))
+                            .replace('$WRAP', str(wrap_path))
+                            .replace('$SVC_USER', '__nonexistent_svc_user__'))
+                wrap_path.write_text(rendered + '\n')
+                wrap_path.chmod(0o755)
+                # Put competing_dir first on PATH; omit usr/local/sbin from PATH entirely.
+                path_entries = [str(competing_dir), str(self.bin), py_dir, '/usr/bin', '/bin']
+                if rel_wrap.endswith('/bin/frostline'):
+                    path_entries.insert(1, str(wrap_path.parent))
+                env = {
+                    'PATH': os.pathsep.join(path_entries),
+                    'HOME': str(self.root),
+                    'FROSTLINE_WRAPPER': str(competing_dir / 'frostline'),
+                }
+                result = subprocess.run([str(wrap_path), 'custom'], cwd=self.cwd, env=env,
+                                        capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                payload = json.loads(result.stdout)
+                self.assertEqual(payload['bin'], str(wrap_path))
+                self.assertEqual(payload['path'], env['PATH'])
+                self.assertFalse(payload['leaked'])
+
+    def test_exec_extension_enforces_no_new_privs_and_fails_closed(self):
+        if os.getuid() == 0:
+            self.skipTest('run the installed client as a non-root test user')
+        ext = self.bin / 'frostline-custom'
+        ext.write_text(f'#!{sys.executable}\n' + r"""
+from pathlib import Path
+for line in Path('/proc/self/status').read_text().splitlines():
+    if line.startswith('NoNewPrivs:'):
+        print(line.split(':', 1)[1].strip())
+        break
+""")
+        ext.chmod(0o755)
+        self.executable(self.bin, 'frostline')
+
+        # 1. Direct exec_extension sets PR_SET_NO_NEW_PRIVS=1 before fexecve.
+        script = f"""
+import os, sys
+from pathlib import Path
+sys.path.insert(0, {str(TOOLS)!r})
+import frostline_ext as EXT
+os.chdir({str(self.cwd)!r})
+EXT.exec_extension(Path({str(ext)!r}), [], device=None, session=None, json_out=False)
+"""
+        result = subprocess.run([sys.executable, '-B', '-c', script],
+                                env={'PATH': str(self.bin), 'HOME': str(self.root)},
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), '1', 'exec_extension must enforce NoNewPrivs: 1 in child')
+
+        # 2. Full client entrypoint sets PR_SET_NO_NEW_PRIVS=1 in the exec'd extension.
+        entry_script = ("import runpy, sys, frostline_client_main as c; c.team_member = lambda: False; "
+                        "c.handover = lambda *a, **kw: sys.exit(99); runpy.run_path('frostline_client.py', run_name='__main__')")
+        entry_env = {
+            'HOME': str(self.root), 'USER': 'extension-test-user',
+            'PATH': str(self.bin), 'FROSTLINE_HOME': str(self.prefix), 'FROSTLINE_STATE': str(self.root / 'state'),
+            'FROSTLINE_SERVICE_USER': 'extension-test-service',
+        }
+        entry_res = subprocess.run([sys.executable, '-B', '-c', entry_script, 'custom'],
+                                   cwd=TOOLS, env=entry_env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(entry_res.returncode, 0, entry_res.stderr)
+        self.assertEqual(entry_res.stdout.strip(), '1')
+
+        # 3. Fail closed if prctl fails or cannot be loaded: never invoke os.execve.
+        fake_libc = SimpleNamespace(prctl=mock.Mock(return_value=-1))
+        with mock.patch('ctypes.CDLL', return_value=fake_libc), \
+                mock.patch.object(EXT.os, 'execve') as execve:
+            with self.assertRaises(OSError):
+                EXT.exec_extension(ext, [], device=None, session=None, json_out=False)
+            execve.assert_not_called()
+            fake_libc.prctl.assert_called_once()
+
+        with mock.patch('ctypes.CDLL', side_effect=OSError('no libc')), \
+                mock.patch.object(EXT.os, 'execve') as execve:
+            with self.assertRaises(OSError):
+                EXT.exec_extension(ext, [], device=None, session=None, json_out=False)
+            execve.assert_not_called()
+
+    def test_explicit_frostline_wrapper_accepted_when_cwd_is_wrapper_directory(self):
+        if os.getuid() == 0:
+            self.skipTest('run the installed client as a non-root test user')
+        wrap_dir = self.root / 'installed-bin'
+        wrap = self.executable(wrap_dir, 'frostline', 'exit 0\n')
+        rival_dir = self.root / 'rival-bin'
+        rival = self.executable(rival_dir, 'frostline', 'exit 0\n')
+
+        # Launching from the wrapper's own directory must keep explicit FROSTLINE_WRAPPER
+        # instead of falling back to a competing PATH entry.
+        os.chdir(wrap_dir)
+        self.assertEqual(EXT._public_wrapper(str(rival_dir), str(wrap)), str(wrap))
+
+        # PATH discovery without an explicit wrapper still excludes cwd.
+        with mock.patch.object(sys, 'argv', ['python3']):
+            self.assertEqual(EXT._public_wrapper(os.pathsep.join((str(wrap_dir), str(rival_dir)))), str(rival))
+
+        # Ownership and write-permission validation still applies to explicit FROSTLINE_WRAPPER.
+        real_fstat = os.fstat
+        with mock.patch.object(EXT, '_fstat', side_effect=lambda fd, p=None: SimpleNamespace(
+                st_uid=65534, st_gid=65534, st_mode=real_fstat(fd).st_mode)):
+            self.assertEqual(EXT._public_wrapper(str(rival_dir), str(wrap)), str(rival))
+
+        # Root-owned 0755 wrapper is accepted even when cwd is its directory.
+        def root_owned(fd, path=None):
+            st = real_fstat(fd)
+            return SimpleNamespace(st_uid=0, st_gid=0, st_mode=st.st_mode & ~0o022)
+        with mock.patch.object(EXT, '_fstat', root_owned):
+            self.assertEqual(EXT._public_wrapper(str(rival_dir), str(wrap)), str(wrap))
+
+        # Root-owned group-writable wrapper is rejected.
+        def root_group_writable(fd, path=None):
+            st = real_fstat(fd)
+            return SimpleNamespace(st_uid=0, st_gid=0, st_mode=(st.st_mode & ~0o002) | 0o020)
+        with mock.patch.object(EXT, '_fstat', root_group_writable):
+            self.assertEqual(EXT._public_wrapper(str(rival_dir), str(wrap)), str(rival))
+
+        # World-writable wrapper is rejected.
+        wrap.chmod(0o777)
+        try:
+            self.assertEqual(EXT._public_wrapper(str(rival_dir), str(wrap)), str(rival))
+        finally:
+            wrap.chmod(0o755)
+
+        # Wrapper inside .frostline/ (or symlink pointing there) is rejected.
+        proj_wrap = self.executable(self.root / '.frostline' / 'bin', 'frostline', 'exit 0\n')
+        self.assertEqual(EXT._public_wrapper(str(rival_dir), str(proj_wrap)), str(rival))
+        link_wrap = self.root / 'link-dir' / 'frostline'
+        link_wrap.parent.mkdir(parents=True, exist_ok=True)
+        link_wrap.symlink_to(proj_wrap)
+        self.assertEqual(EXT._public_wrapper(str(rival_dir), str(link_wrap)), str(rival))
+
+    def test_mutation_checks(self):
+        source = Path(EXT.__file__).read_text()
+        mutations = (
+            ('not NAME.fullmatch(name) or ', '', self.test_name_grammar),
+            ('if found := _caller_open(candidate, cwd):', 'if found := (candidate, os.open(candidate, os.O_RDONLY)):', self.test_caller_symlinks_check_resolved_target),
+            (' or (restricted and name not in RESTRICTED_SHIPPED_VERBS)', '', self.test_empty_restricted_allowlist_skips_shipped_and_path),
+        )
+        for old, new, check in mutations:
+            with self.subTest(check=check.__name__):
+                self.assertEqual(source.count(old), 1)
+                mutant = {}
+                exec(compile(source.replace(old, new), '<mutation>', 'exec'), mutant)
+                # The individual tests use subTest, which records failures instead of raising
+                # inside a running unittest. Turn it into a no-op context for the mutant run.
+                resolve_open = FunctionType(mutant['resolve_open'].__code__, EXT.__dict__)
+                resolve_open.__kwdefaults__ = mutant['resolve_open'].__kwdefaults__
+                with mock.patch.object(self, 'subTest', side_effect=lambda **_: mock.MagicMock()), \
+                        mock.patch.object(EXT, 'resolve_open', resolve_open), self.assertRaises(AssertionError):
+                    check()

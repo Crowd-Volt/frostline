@@ -39,6 +39,9 @@ NOT_KEPT = {
     'FROSTLINE_RB_MIN_SCALE': 'an app-child variable: set FROSTLINE_CHILD_ENV_FROSTLINE_RB_MIN_SCALE (kept)',
     'FROSTLINE_MAP': 'set by frostline exec for the program it runs, not by the user',
     'FROSTLINE_MAP0': 'set by frostline exec for the program it runs, not by the user',
+    'FROSTLINE_BIN': 'set by the client extension dispatcher for child extensions, not read by the service user',
+    'FROSTLINE_JSON': 'set by the client extension dispatcher for child extensions, not read by the service user',
+    'FROSTLINE_SESSION': 'read on the caller side by frostline_client_main and mapped to --device before sudo',
     'FROSTLINE_SCOREBOARD': 'a folder name in the docs (FROSTLINE_SCOREBOARD/run.py), not a variable',
     'FROSTLINE_TREE_MODAL': 'removed (the docs say it is gone)',
 }

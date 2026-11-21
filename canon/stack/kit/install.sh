@@ -598,7 +598,7 @@ doit "State folders in $STATE" state_dirs "$STATE" "$STATE/home" "$STATE/cache" 
 doit "The image store in $STATE/images" sh -c "mkdir -m 0755 '$STATE/images' 2>/dev/null || true"
 WRAPPER="#!/bin/sh
 # frostline (install.sh): the CLI runs as the service user; from any other account it is handed over with sudo
-export FROSTLINE_HOME=$PREFIX FROSTLINE_STATE=$STATE
+export FROSTLINE_HOME=$PREFIX FROSTLINE_STATE=$STATE FROSTLINE_WRAPPER=$WRAP
 if [ \"\$(id -un)\" = $SVC_USER ]; then exec $PREFIX/bin/frostline \"\$@\"; fi
 if [ \"\${1:-}\" = update ] && [ -f /usr/local/lib/frostline/frostline_update.py ]; then exec python3 -B /usr/local/lib/frostline/frostline_update.py \"\$@\"; fi
 exec python3 -B $PREFIX/stack/tools/frostline_client.py \"\$@\"

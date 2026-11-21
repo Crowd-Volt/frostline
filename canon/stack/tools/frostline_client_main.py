@@ -3307,16 +3307,54 @@ def surprise_as_caller(passthrough, cmd, json_out, interactive):
     return done.returncode
 
 
+def dispatch_extension(raw, env_dev, session):
+    import frostline_cliux as CU
+    import frostline_ext as EXT
+    import frostline_users as USERS
+
+    command = EXT.command(raw)
+    if command is None:
+        return
+    verb, tail, device, json_out = command
+    if verb in EXT.PARSER_VERBS or verb in CU.EXTRA_VERBS or verb in CU.ALIASES or verb == 'serve':
+        return
+    uid = os.getuid()
+    if not uid or uid != os.geteuid() or not not_service_user():
+        return
+    restricted = team_member() or any(key in os.environ for key in (
+        'SSH_ORIGINAL_COMMAND', 'FROSTLINE_SERVE_CHILD', 'FROSTLINE_JOURNAL_VIA', USERS.GATE_ENV,
+    ))
+    resolved = EXT.resolve_open(verb, HOME, os.environ.get('PATH', ''), restricted=restricted)
+    if resolved is None:
+        return
+    path, fd = resolved
+    try:
+        device = device if device is not None else env_dev
+        if problem := USERS.device_name_error(device):
+            sys.exit(_out_fail(verb, json_out, problem, 'frostline help', error='usage'))
+        try:
+            EXT.exec_extension(path, tail, device=device, session=session, json_out=json_out,
+                               fd=fd, wrapper=os.environ.get('FROSTLINE_WRAPPER'))
+        except OSError as e:
+            sys.exit(_out_fail(verb, json_out, 'cannot run the extension (%s)' % e.strerror,
+                               'check that frostline-%s is executable' % verb, code=126))
+    finally:
+        os.close(fd)
+
+
 def main():
     global DEVICE_ARG
     import frostline_human as H
     import frostline_cliux as CU
-    sys.argv[1:], explicit_dev = take_device(sys.argv[1:])
+    raw = sys.argv[1:]
+    sys.argv[1:], explicit_dev = take_device(raw)
     env_dev = os.environ.get('FROSTLINE_DEVICE') or None
     import frostline_session as SES
-    if os.environ.get(SES.ENV) and not SES.valid_id(os.environ[SES.ENV]):
+    session = os.environ.get(SES.ENV)
+    if session and not SES.valid_id(session):
         sys.stderr.write('frostline: FROSTLINE_SESSION is a session id: letters, digits and hyphens, at most 14 characters (frostline session start makes one)\n')
         sys.exit(2)
+    dispatch_extension(raw, env_dev, session)
     saved_dev = read_default_device()
     argv, flags = H.strip_global_flags(sys.argv[1:])
     json_out = H.wants_json(flags['json'])

@@ -996,8 +996,10 @@ def run_cli(rec, cmd, stdin, timeout, cwd, *, connected=None, env=None):
         if len(r['children']) >= MAX_CHILDREN:
             raise Refused(429, 'busy', 'at most %d calls at once per token' % MAX_CHILDREN)
         # review 3 L3: its own process group, so a revoke or a timeout ends the CLI's children too
+        # An admin token can forward any verb. Keep that route out of local PATH extension discovery.
+        child_env = dict(os.environ if env is None else env, FROSTLINE_SERVE_CHILD='1') if cmd[0] == 'frostline' else env
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, cwd=str(cwd), env=env, start_new_session=True)
+                             stderr=subprocess.PIPE, cwd=str(cwd), env=child_env, start_new_session=True)
         r['children'].add(p)
     bufs, over = {'out': [], 'err': []}, []
 
