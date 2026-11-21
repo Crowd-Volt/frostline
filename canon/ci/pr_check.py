@@ -531,6 +531,23 @@ def read_int(path):
         return None
 
 
+def scope_oom_logged(unit, started, env):
+    """Check for a short-lived scope's OOM event after cgroup sampling has stopped."""
+    cmd = ['journalctl', '--user', '-b', '--user-unit', unit, '--since', '@%.6f' % started,
+           '--no-pager', '-q', '-n', '1', '-o', 'cat', 'MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef']
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if result.returncode or result.stdout.strip():
+            return result.returncode == 0 and bool(result.stdout.strip())
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+
+
 def budgeted(argv):
     """Run this script again with ARGV inside a memory-capped scope; watch it; clean up; say what happened. -> exit status,
     or None when there is no budget to run under and the check may run without one (it then runs in the caller)"""
@@ -586,6 +603,7 @@ def budgeted(argv):
                 seen['over'] = 'scratch'
                 kill_scope()
 
+    started = time.time()
     p = subprocess.Popen(cmd, env=child_env)
     th = threading.Thread(target=watch, daemon=True)
     th.start()
@@ -613,13 +631,16 @@ def budgeted(argv):
             f'check was stopped and its folder removed. A test writes more than a check may: find it in the output above. '
             f'Raise SCRATCH_MAX in canon/ci/pr_check.py only with a measurement (canon/valtools/release-driver/budget/).')
         return 1
-    if res == 'oom-kill' or seen['oom']:
+    # The scope may empty before systemd processes the OOM notification. The journal
+    # can record the event even when the scope already reported Result=success.
+    killed = rc in (-9, 137)
+    if res == 'oom-kill' or seen['oom'] or (killed and scope_oom_logged(unit + '.scope', started, senv)):
         say(f'PR-CHECK FAIL budget: the check reached MemoryMax {human(mem)} (RAM and tmpfs pages together; last sampled peak '
-            f'{human(seen["peak"])}) and the out-of-memory killer stopped the whole check, nothing else (scope Result=oom-kill); '
+            f'{human(seen["peak"])}) and the out-of-memory killer stopped the whole check, nothing else; '
             f'its folder is removed. Raise MEM_MAX in canon/ci/pr_check.py only with a measurement '
             f'(canon/valtools/release-driver/budget/).')
         return 1
-    if rc in (-9, 137):
+    if killed:
         say('PR-CHECK FAIL: the check was killed with SIGKILL from outside (not by its budget: scope Result=%s, sampled peak %s); '
             'its folder is removed' % (res or '?', human(seen['peak'])))
         return 1

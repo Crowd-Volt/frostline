@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SRC = Path(__file__).resolve().parents[1] / 'pr_check.py'
 _spec = importlib.util.spec_from_file_location('pr_check_under_test', SRC)
@@ -94,6 +95,18 @@ class Budget(unittest.TestCase):
         if not os.path.isdir('/dev/shm'):
             self.skipTest('no /dev/shm here')
         self.assertEqual(PC.fs_type('/dev/shm'), 'tmpfs')
+
+    def test_short_lived_scope_uses_its_own_journal_event(self):
+        with patch.object(PC.subprocess, 'run') as run:
+            run.return_value = subprocess.CompletedProcess([], 0, stdout='OOM event\n')
+            self.assertTrue(PC.scope_oom_logged('test.scope', 1234.5, self.env))
+            cmd = run.call_args.args[0]
+            self.assertIn('--user-unit', cmd)
+            self.assertIn('test.scope', cmd)
+            self.assertIn('@1234.500000', cmd)
+            self.assertIn('MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef', cmd)
+            run.return_value = subprocess.CompletedProcess([], 1, stdout='unavailable')
+            self.assertFalse(PC.scope_oom_logged('test.scope', 1234.5, self.env))
 
     # ---- in a scope
 
