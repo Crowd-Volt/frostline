@@ -11,7 +11,12 @@ What it never removes:
   - a pinned run: a file named PINNED, KEEP or .pin inside it; a name in STATE/gc-pins.json or FROSTLINE_GC_PIN (comma
     separated); and the names in ALWAYS_PINNED (the lab's baseline run, by rule in every lab brief)
   - anything that is not a direct child of RUNS or LAUNCH/r, a symlink, or a path that resolves elsewhere
-Callers' stages (/var/tmp/frostline-stage-UID/out-*) belong to the callers: they are listed with their size, never removed."""
+Callers' stages (/var/tmp/frostline-stage-UID/out-*) belong to the callers: they are listed with their size, never removed.
+
+App-data snapshots (STATE/appdata-snapshots/@MEMBER/NAME, `frostline snapshot save`): a snapshot older than --snapshot-days
+(30) is listed as stale with its owner and size; it is a member's saved login, so `gc --yes` removes it only with --snapshots.
+A snapshot's half-built or half-removed hidden folder (.NAME.fork-new, .fork-old, .rm) older than an hour belongs to a save or
+removal that died: `gc --yes` removes those."""
 import json
 import os
 import shutil
@@ -83,6 +88,90 @@ def _real(paths):
             out.add(str(Path(p).resolve()))
         except OSError:
             pass
+    return out
+
+
+SNAPSHOT_STALE_DAYS = 30.0
+SNAPSHOT_STAGE_SUFFIXES = ('.fork-new', '.fork-old', '.rm')
+SNAPSHOT_STAGE_MIN_AGE_H = 1.0
+
+
+def _force_remove(path):
+    """a clone keeps the source's modes, so a read-only directory inside must be made writable before it can go"""
+    for _, _, _, fd in os.fwalk(path, follow_symlinks=False):
+        os.fchmod(fd, 0o700)
+    shutil.rmtree(path)
+
+
+def snapshots(root, older_than_days=SNAPSHOT_STALE_DAYS, now=None, remove_stages=False, remove_stale=False, cap=20):
+    """every member's saved app-data snapshots under ROOT (STATE/appdata-snapshots): totals, the stale ones (older than
+    OLDER_THAN_DAYS, by their receipt's time, else the folder's), and leftover hidden stages older than an hour.
+    -> {'count', 'bytes', 'members', 'stale': [{member, name, bundle_id, age_days, bytes}], 'stages': [{path, age_h, bytes}]}.
+    Stale snapshots are removed only with REMOVE_STALE; stages with REMOVE_STAGES. A link is never followed or removed."""
+    now = now or time.time()
+    out = {'count': 0, 'bytes': 0, 'members': 0, 'stale': [], 'stages': [], 'rule': (
+        'a snapshot older than %g days is stale (listed; removed only by gc --yes --snapshots); a hidden .fork-new, .fork-old or .rm '
+        'folder older than %g h belongs to a save or removal that died' % (older_than_days, SNAPSHOT_STAGE_MIN_AGE_H))}
+    root = Path(root)
+    try:
+        if root.is_symlink() or not root.is_dir():
+            return out
+        members = sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink())
+    except OSError:
+        return out
+    for member in members:
+        out['members'] += 1
+        try:
+            entries = sorted(member.iterdir())
+        except OSError:
+            continue
+        for p in entries:
+            if p.is_symlink() or not p.is_dir():
+                continue
+            try:
+                mtime = p.stat().st_mtime
+            except OSError:
+                continue
+            if p.name.startswith('.'):
+                age_h = (now - mtime) / 3600.0
+                if p.name.endswith(SNAPSHOT_STAGE_SUFFIXES) and age_h >= SNAPSHOT_STAGE_MIN_AGE_H:
+                    row = {'path': str(p), 'age_h': round(age_h, 1), 'bytes': tree_bytes(p, 50000)[0]}
+                    if remove_stages:
+                        try:
+                            _force_remove(p)
+                            row['removed'] = True
+                        except OSError as e:
+                            row['removed'] = False
+                            row['why'] = e.strerror or str(e)
+                    out['stages'].append(row)
+                continue
+            size = 0
+            bundle, saved = None, mtime
+            try:
+                meta = json.loads((p / 'meta.json').read_text())
+                if isinstance(meta, dict):
+                    size = int(meta.get('bytes') or 0)
+                    bundle = meta.get('snapshot_bundle')
+                    saved = float(meta.get('forked_at') or mtime)
+            except (OSError, ValueError, TypeError):
+                pass
+            out['count'] += 1
+            out['bytes'] += size
+            age_days = (now - saved) / 86400.0
+            if age_days >= older_than_days:
+                row = {'member': member.name, 'name': p.name, 'bundle_id': bundle, 'age_days': round(age_days, 1), 'bytes': size}
+                if remove_stale:
+                    try:
+                        import appdata
+                        appdata.remove_store(p)
+                        row['removed'] = True
+                    except Exception as e:   # noqa: BLE001 - reported per snapshot
+                        row['removed'] = False
+                        row['why'] = str(e)[:200]
+                out['stale'].append(row)
+    out['stale_count'] = len(out['stale'])
+    out['stale_bytes'] = sum(r['bytes'] for r in out['stale'])
+    out['stale'] = out['stale'][:cap]
     return out
 
 

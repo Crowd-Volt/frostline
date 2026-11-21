@@ -2,6 +2,7 @@
 serves N agents). Copy-on-write where the filesystem has it, a plain copy otherwise, a size cap, never an overwrite, only the caller's own devices.
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_app_data_fork"""
 from _scratch import scratch_dir
+import errno
 import hashlib
 import json
 import os
@@ -94,18 +95,11 @@ class Fork(unittest.TestCase):
         self.assertEqual(digest(self.dst / 'home'), digest(self.src / 'home.old'))
 
     def test_the_plain_copy_is_used_when_the_filesystem_cannot_share_blocks(self):
-        import subprocess
-        real_run = subprocess.run
-        calls = []
-
-        def fake(cmd, **kw):
-            calls.append(cmd[2])
-            if cmd[2] == '--reflink=always':
-                return subprocess.CompletedProcess(cmd, 1, b'', b'failed to clone')
-            return real_run(cmd, **kw)
-        with mock.patch('subprocess.run', fake):
+        unsupported = OSError(errno.EOPNOTSUPP, 'no reflink')
+        with (mock.patch('frostline_cow.fcntl.ioctl', side_effect=unsupported),
+              mock.patch('frostline_cow.os.copy_file_range', side_effect=unsupported)):
             out = appdata.fork(self.src, self.dst)
-        self.assertEqual((out['method'], calls), ('copy', ['--reflink=always', '--reflink=never']))
+        self.assertEqual((out['method'], out['clone_mode']), ('copy', 'copy'))
         self.assertEqual(digest(self.dst / 'home'), digest(self.src / 'home'))
 
     def test_four_forks_of_one_login_at_once_and_two_in_opposite_directions_do_not_wait_for_each_other(self):
@@ -149,9 +143,9 @@ class Fork(unittest.TestCase):
         import contextlib
 
         @contextlib.contextmanager
-        def seen(store):
+        def seen(store, **kw):
             order.append(str(store))
-            with real(store):
+            with real(store, **kw):
                 yield
         a, b = self.root / 'A' / BUNDLE, self.root / 'B' / BUNDLE
         seed(a)

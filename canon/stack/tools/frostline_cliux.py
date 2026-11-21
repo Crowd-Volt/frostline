@@ -214,7 +214,9 @@ EXAMPLES = {
     'help': ['frostline help up', 'frostline help --all', 'frostline help --json', 'frostline help time', 'frostline help first-hour'],
     'test': ['frostline test path/to/test-products --list', 'frostline test path/to/test-products --junit out.xml'],
     'selftest': ['frostline selftest --json'],
-    'snapshot': ['frostline snapshot'],
+    'snapshot': ['frostline snapshot', 'frostline snapshot save NAME APP', 'frostline snapshot save NAME APP --force   (replace)',
+                 'frostline snapshot list   (yours, and your quota)', 'frostline snapshot rm NAME',
+                 'frostline --device TARGET snapshot restore NAME', 'frostline --device TARGET up --from NAME'],
     'status': ['frostline status --json'],
     'control': ['frostline control status', 'frostline control take', 'frostline control give'],
     'devices': ['frostline devices', 'frostline --device d2 up MyApp'],
@@ -517,7 +519,7 @@ def fill_examples(p):
 
 # one line for the verbs whose parser has no summary (help --json and help --all show every verb with one)
 SUMMARIES = {
-    'snapshot': "thread snapshot of the session's processes (for a hang)", 'down': 'stop the app and its device',
+    'snapshot': 'capture live threads, or save, restore, list and remove named app-data snapshots', 'down': 'stop the app and its device',
     'status': 'is something running, since when, how long it has left, shared-cache state',
     'screenshot': 'save the screen as PNG (PATH, or - for PNG on stdout)', 'tap': 'tap a point, or visible text with --text',
     'swipe': 'swipe from one point to another over MS (app time)', 'record': 'record every presented frame (and a video with --video)',

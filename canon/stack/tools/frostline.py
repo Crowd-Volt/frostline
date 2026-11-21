@@ -3480,35 +3480,196 @@ def app_data_device(device='__current__'):
     return _DEV_ARG if _DEV_ARG and _DEV_ARG != 'auto' else 'default'
 
 
-def app_data_fork(source, store, bundle_id, limit_mib=None):
-    """`up --from SOURCE`: copy the saved data of this app from the caller's device SOURCE into this device's empty store. Only the
-    caller's own devices are reachable (the key carries the account); SOURCE must be stopped, so what it saved is whole.
-    -> {'device', 'method', 'files', 'bytes', 'seconds'}"""
+def _snapshot_member_dir():
+    """the caller's own snapshots; nothing here names another account"""
+    return APP_DATA.parent / 'appdata-snapshots' / ('@' + CALLER if MULTI else 'local')
+
+
+def _snapshot_path(name):
+    if not re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z-]{0,63}', name):
+        raise Fail('usage', 'snapshot names use 1 to 64 ASCII letters, digits or hyphens and start with a letter or digit')
+    return _snapshot_member_dir() / name
+
+
+def _snapshot_source(name):
+    source = _snapshot_path(name)
+    try:
+        bundle = json.loads((source / 'meta.json').read_text())['snapshot_bundle']
+    except FileNotFoundError:
+        if not source.exists():
+            return None, None
+        raise Fail('internal', 'snapshot %s has no receipt' % name) from None
+    except (OSError, ValueError, TypeError, KeyError):
+        raise Fail('internal', 'snapshot %s has an invalid receipt' % name) from None
+    if not isinstance(bundle, str) or app_data_store(bundle) is None:
+        raise Fail('internal', 'snapshot %s has an invalid bundle ID' % name)
+    return source, bundle
+
+
+SNAPSHOT_MAX_COUNT, SNAPSHOT_MAX_MIB = 16, 8192   # per account (per local user without accounts): how many, and their saved bytes in all
+
+
+def _snapshot_quota():
+    """-> (count, MiB). FROSTLINE_SNAPSHOT_MAX_COUNT and FROSTLINE_SNAPSHOT_MAX_MIB (the service's environment) raise or lower them.
+    A snapshot is a full logical copy: a reflink shares blocks only until either side is written, and a non-reflink filesystem
+    copies every byte, so the quota counts bytes as saved, not blocks."""
+    def read(name, default):
+        try:
+            value = int(os.environ.get(name) or default)
+        except ValueError:
+            return default
+        return value if value > 0 else default
+    return read('FROSTLINE_SNAPSHOT_MAX_COUNT', SNAPSHOT_MAX_COUNT), read('FROSTLINE_SNAPSHOT_MAX_MIB', SNAPSHOT_MAX_MIB)
+
+
+def _snapshot_rows(member_dir):
+    """the caller's snapshots: [{name, bundle_id, bytes, files, saved_at, clone_mode}], by name (hidden stages are not snapshots)"""
+    rows = []
+    try:
+        names = sorted(n for n in os.listdir(member_dir) if not n.startswith('.'))
+    except OSError:
+        return rows
+    for name in names:
+        path = member_dir / name
+        if path.is_symlink() or not path.is_dir():
+            continue
+        try:
+            meta = json.loads((path / 'meta.json').read_text())
+            meta = meta if isinstance(meta, dict) else {}
+        except (OSError, ValueError):
+            meta = {}
+        rows.append({'name': name, 'bundle_id': meta.get('snapshot_bundle'), 'bytes': int(meta.get('bytes') or 0),
+                     'files': int(meta.get('files') or 0), 'saved_at': meta.get('forked_at'), 'clone_mode': meta.get('clone_mode'),
+                     **({} if meta.get('snapshot_bundle') else {'problem': 'no receipt'})})
+    return rows
+
+
+def _clone_app_data(src, dst, limit_mib, *, snapshot_bundle=None, limit_flag='--from-limit-mib', quota_bytes=None, replace=False):
+    """Clone one saved home. QUOTA_BYTES (snapshot save): what is left of the member's snapshot quota; the clone stops there."""
     import appdata
+    limit = (int(limit_mib) if limit_mib else 2048) << 20   # 0 or absent: the default, as before snapshots
+    quota_hit = quota_bytes is not None and quota_bytes < limit
+    if quota_hit:
+        limit = quota_bytes
+    try:
+        return appdata.fork(src, dst, limit, snapshot_bundle=snapshot_bundle, replace=replace)
+    except appdata.ForkError as error:
+        kinds = {'exists': 'usage', 'too-big': 'usage', 'not-found': 'not-found'}
+        extra = error.extra
+        if error.kind == 'too-big' and quota_hit:
+            count, mib = _snapshot_quota()
+            raise Fail('full', 'this snapshot would go over your snapshot quota (%d MiB of saved data in total)' % mib,
+                       next='frostline snapshot list   (what you hold), then frostline snapshot rm NAME', **extra) from None
+        if error.kind == 'too-big':
+            extra = dict(extra, next='retry with %s N (the data is at least %d bytes)' % (limit_flag, extra['bytes']))
+        raise Fail(kinds.get(error.kind, 'internal'), error.message, **extra) from None
+
+
+def _saved_app_data_in_use(store):
+    return any((o.get('app_data') or {}).get('store') == str(store) for _, o in live_sessions())
+
+
+def app_data_fork(source, store, bundle_id, limit_mib=None):
+    """Seed an empty store from the caller's named snapshot or stopped device."""
+    snapshot, snapshot_bundle = _snapshot_source(source)
+    if snapshot is not None:
+        if snapshot_bundle != bundle_id:
+            raise Fail('usage', 'snapshot %s belongs to %s, not %s' % (source, snapshot_bundle, bundle_id))
+        return dict(_clone_app_data(snapshot, store, limit_mib), snapshot=source)
     if problem := USERS.device_name_error(source, allow_auto=False):
         raise Fail('usage', '--from: ' + problem)
     if source == DEVICE:
         raise Fail('usage', '--from names this device: it needs another device of yours')
     src = app_data_store(bundle_id, app_data_device(source))
-    if (src / 'home').is_dir() or (src / 'home.old').is_dir():
-        pass
-    else:
+    if not any((src / name).is_dir() for name in ('home', 'home.old')):
         raise Fail('not-found', 'device %s has no saved data for %s to copy' % (source, bundle_id),
                    next='frostline --device %s up APP   (log in there first, then down), or leave out --from' % source)
-    for _p, o in live_sessions():
-        if (o.get('app_data') or {}).get('store') == str(src):
-            raise Fail('busy', 'device %s is running %s: its data is saved when it ends, so a copy now would miss the login in progress' % (source, bundle_id),
-                       next='frostline --device %s down   (then this up again)' % source)
+    if _saved_app_data_in_use(src):
+        raise Fail('busy', 'device %s is running %s: its data is saved when it ends, so a copy now would miss the login in progress' % (source, bundle_id),
+                   next='frostline --device %s down   (then this up again)' % source)
     if (store / 'home').is_dir() or (store / 'home.old').is_dir():
         raise Fail('usage', 'device %s already has saved data for %s: --from never overwrites it' % (DEVICE or 'default', bundle_id),
                    next='frostline data clear %s   (on this device, then this up again), or leave out --from' % bundle_id)
-    limit = int(limit_mib or 2048) << 20
-    try:
-        out = appdata.fork(src, store, limit)
-    except appdata.ForkError as e:
-        raise Fail('usage' if e.kind == 'too-big' else 'internal', 'copy of the saved data of %s from %s: %s' % (bundle_id, source, e.message),
-                   next='up --from DEVICE --from-limit-mib N   (the data is %s bytes)' % e.extra.get('bytes') if e.kind == 'too-big' else 'frostline doctor') from None
-    return dict(out, device=source)
+    return dict(_clone_app_data(src, store, limit_mib), device=source)
+
+
+def _snapshot_app_target(name):
+    _, bundle = _snapshot_source(name)
+    if bundle is None:
+        raise Fail('usage', 'give the app to launch with --from DEVICE, or name a saved snapshot')
+    candidates = [app['name'] for app in H.list_apps(CFG) if app['bundle_id'] == bundle
+                  and (not MULTI or app.get('owner') == CALLER or app.get('shared'))]
+    if len(candidates) != 1:
+        raise Fail('usage', 'pass the app for snapshot %s explicitly (bundle ID %s)' % (name, bundle))
+    return candidates[0]
+
+
+def _snapshot_listing(member_dir):
+    rows = _snapshot_rows(member_dir)
+    count, mib = _snapshot_quota()
+    used = sum(r['bytes'] for r in rows)
+    return {'ok': True, 'action': 'list', 'snapshots': rows, 'count': len(rows), 'bytes': used,
+            'quota': {'max_count': count, 'max_mib': mib, 'used_count': len(rows), 'used_mib': round(used / (1 << 20), 1)},
+            'next': 'frostline snapshot rm NAME   (frees one)' if rows else 'frostline snapshot save NAME APP   (after frostline down)'}
+
+
+def cmd_app_data_snapshot(a):
+    """save / restore / list / rm named app-data snapshots. Snapshots belong to the caller (appdata-snapshots/@CALLER/NAME):
+    list and rm only ever see the caller's own. A save refuses to replace one unless --force, and stops at the caller's
+    quota (SNAPSHOT_MAX_COUNT snapshots, SNAPSHOT_MAX_MIB MiB of saved data in all; _snapshot_quota)."""
+    import appdata
+    if a.action == 'list':
+        return _snapshot_listing(_snapshot_member_dir())
+    snapshot = _snapshot_path(a.snapshot_name)
+    if a.action == 'rm':
+        if _snapshot_source(a.snapshot_name)[0] is None:
+            raise Fail('not-found', 'no snapshot called %s' % a.snapshot_name, next='frostline snapshot list')
+        try:
+            appdata.remove_store(snapshot)
+        except (appdata.ForkError, OSError) as error:
+            raise Fail('internal', 'could not remove snapshot %s: %s' % (a.snapshot_name, getattr(error, 'message', error))) from None
+        return dict(_snapshot_listing(snapshot.parent), action='rm', removed=a.snapshot_name)
+    if a.action == 'save':
+        hit = _resolve_caller_app(a, a.snapshot_app)
+        bundle = (H.app_info(hit) or {}).get('bundle_id') if hit else a.snapshot_app
+        store = app_data_store(bundle)
+        if store is None:
+            raise Fail('usage', 'give an added app name or a valid bundle ID')
+        if _saved_app_data_in_use(store):
+            raise Fail('busy', 'stop the app before saving its data snapshot', next='frostline down')
+        member = snapshot.parent
+        member.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with appdata.store_lock(member / '_quota'):   # one account's saves count and publish one at a time
+            rows = _snapshot_rows(member)
+            exists = any(r['name'] == a.snapshot_name for r in rows)
+            if exists and not getattr(a, 'force', False):
+                raise Fail('usage', 'snapshot %s already exists' % a.snapshot_name,
+                           next='frostline snapshot save %s %s --force   (replaces it), or frostline snapshot rm %s' % (a.snapshot_name, a.snapshot_app, a.snapshot_name))
+            others = [r for r in rows if r['name'] != a.snapshot_name]
+            max_count, max_mib = _snapshot_quota()
+            left = (max_mib << 20) - sum(r['bytes'] for r in others)
+            if len(others) >= max_count or left <= 0:
+                raise Fail('full', 'you hold %d snapshots (%.0f MiB): the quota is %d snapshots and %d MiB of saved data'
+                           % (len(others), sum(r['bytes'] for r in others) / (1 << 20), max_count, max_mib),
+                           next='frostline snapshot list   (what you hold), then frostline snapshot rm NAME')
+            result = _clone_app_data(store, snapshot, a.limit_mib, snapshot_bundle=bundle, limit_flag='--limit-mib',
+                                     quota_bytes=left, replace=exists)
+        result = dict(result, replaced=exists)
+    else:
+        _, bundle = _snapshot_source(a.snapshot_name)
+        if bundle is None:
+            raise Fail('not-found', 'no snapshot called %s' % a.snapshot_name, next='frostline snapshot list')
+        store = app_data_store(bundle)
+        LAUNCH_LOCK.parent.mkdir(parents=True, exist_ok=True)
+        with open(LAUNCH_LOCK, 'a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Fail('busy', 'the target device is in use', next='frostline down') from None
+            if _saved_app_data_in_use(store):
+                raise Fail('busy', 'the target app data is in use', next='frostline down')
+            result = _clone_app_data(snapshot, store, a.limit_mib, limit_flag='--limit-mib')
+    return dict(result, ok=True, action=a.action, snapshot=a.snapshot_name, bundle_id=bundle, device=app_data_device())
 
 
 def app_data_busy_next(other):
@@ -3927,6 +4088,8 @@ def _cmd_up(a):
         if cannot:
             raise Fail('usage', cannot[0], why='session-limit', minutes_max=CU.session_limit(CANON)['max'],
                        next='frostline up %s --minutes %d' % (getattr(a, 'target', None) or getattr(a, 'app', None) or 'NAME', cannot[1]))
+    if getattr(a, 'from_device', None) and not (getattr(a, 'app', None) or getattr(a, 'target', None)):
+        a.target = _snapshot_app_target(a.from_device)
     up_deadline = time.monotonic() + budget   # C149: one host readiness budget (L4-0183: also honours --ui-timeout)
     if getattr(a, 'exec_host', False):   # canon4.25 goal 6: a device kept only for `frostline exec` (build tools)
         a.exec_idle_s = _idle_seconds(getattr(a, 'idle', None) or '30m')
@@ -4185,11 +4348,9 @@ def _cmd_up(a):
         store = app_data_store(s['app']['bundle_id'])
     if getattr(a, 'take_over_data', None) and (store is None or getattr(a, 'clear_state', False)):
         raise Fail('usage', '--take-over-data requires the existing saved app data. Drop --ephemeral and --clear-state.')
-    forked = None
-    if getattr(a, 'from_device', None):   # r13: one login, several agents: this device starts with a copy of another device's saved data
-        if store is None or getattr(a, 'clear_state', False) or getattr(a, 'take_over_data', None):
-            raise Fail('usage', '--from copies saved app data into this device: drop --ephemeral, --clear-state and --take-over-data')
-        forked = app_data_fork(a.from_device, store, s['app']['bundle_id'], getattr(a, 'from_limit_mib', None))
+    source = getattr(a, 'from_device', None)
+    if source and (store is None or getattr(a, 'clear_state', False) or getattr(a, 'take_over_data', None)):
+        raise Fail('usage', '--from copies saved app data into this device: drop --ephemeral, --clear-state and --take-over-data')
     if store is not None:
         # canon4.36 (lab 2 t104): one live session per saved home (a solo `up` and --device auto share device 'default');
         # two would each restore the same data and the later save would silently replace the other's
@@ -4205,9 +4366,9 @@ def _cmd_up(a):
         if getattr(a, 'clear_state', False):
             s['app_data'].update(app_data_clear(store, keychain=_clear_keychain(a),
                                                 force=bool(getattr(a, 'force', False))))
+        if source:
+            s['app_data']['forked_from'] = app_data_fork(source, store, s['app']['bundle_id'], getattr(a, 'from_limit_mib', None))
         s['app_data']['restore'] = 'saved data' if (store / 'home').is_dir() or (store / 'home.old').is_dir() else 'none saved'
-        if forked:
-            s['app_data']['forked_from'] = forked
     elif getattr(a, 'clear_state', False):
         s['app_data'] = {'store': None, 'clear_state': True, 'why': 'this launch keeps no app data (ephemeral)'}
     # canon4.27 r1: --clear-state is a fresh device for this app, so it also forgets what frostline learned about the app's services
@@ -7041,6 +7202,12 @@ def cmd_gc(a):
                               'run or launch records (frostline doctor --host; du -xh --max-depth=2 %s)' % (out['short_gb'], free_to, R))
     if out['caller_stages']:
         out['caller_stages_note'] = 'left by failed hand-overs; they belong to their callers: remove your own with rm -rf PATH'
+    snaps = GC.snapshots(R / 'appdata-snapshots', older_than_days=a.snapshot_days, remove_stages=bool(a.yes),
+                         remove_stale=bool(a.yes and a.snapshots))
+    if snaps['count'] or snaps['stages']:   # members' saved app-data snapshots: stale ones listed, never removed without --snapshots
+        out['snapshots'] = snaps
+        if snaps['stale_count'] and not (a.yes and a.snapshots):
+            snaps['next'] = 'frostline gc --yes --snapshots   (removes these stale snapshots: members\' saved logins), or the owner: frostline snapshot rm NAME'
     orphans = native_raw_orphans(remove=bool(a.yes))
     if orphans['count']:   # the raw frames of a killed native take: 12.6 MB a frame, written until the session ends
         out['native_raw'] = orphans
@@ -13808,7 +13975,10 @@ def _relaunch_after(s, staged):
 
 
 def cmd_snapshot(a):
-    """canon4.7 H09: thread + darlingserver microthread snapshot of the running session (RUN/stallsnap/<n>-manual/)."""
+    """canon4.7 H09: thread + darlingserver microthread snapshot of the running session (RUN/stallsnap/<n>-manual/).
+    With a subcommand: save, restore, list or remove named app-data snapshots."""
+    if getattr(a, 'action', None):
+        return cmd_app_data_snapshot(a)
     s = require_read(read_session(), DEVICE)
     if not s or s.get('state') in ('ended', 'failed'):
         raise Fail('no-session', 'no running session')
@@ -16551,8 +16721,8 @@ def parser():
                     'simulator reinstall does)'))
     u.add_argument('--force', action='store_true', help=adv('with --clear-state: also delete a group container another installed '
                     'app on this device uses (default: keep it, warn)'))
-    u.add_argument('--from', dest='from_device', metavar='DEVICE', help='start with a copy of the saved data of this app on another stopped device of yours '
-                   '(one login for several agents; copy-on-write where the filesystem has it); never overwrites')
+    u.add_argument('--from', dest='from_device', metavar='SNAPSHOT_OR_DEVICE',
+                   help='start with a named app-data snapshot or clone the app data from another stopped device of yours')
     u.add_argument('--from-limit-mib', type=int, metavar='N', help='with --from: refuse a copy above N MiB (default 2048)')
     u.add_argument('--take-over-data', metavar='SESSION',
                    help='end the exact session named by the saved-data busy error and then start with its data')
@@ -16608,8 +16778,20 @@ def parser():
                     'on this device uses (default: keep it, warn)')
     budget_args(te)   # lab 4 L4-0100
     sub.add_parser('selftest', help='canon4.10: check the kit, the derived inputs, systemd --user, the CPU set and disk')
-    sn = sub.add_parser('snapshot')
+    sn = sub.add_parser('snapshot', help='capture live threads, or save, restore, list and remove named app-data snapshots')
     sn.add_argument('--timeout', type=float, default=20)
+    sn.add_argument('--force', action='store_true', help=argparse.SUPPRESS)   # `snapshot save NAME APP --force` (OWN_FORCE: the parser is checked at this level)
+    snap = sn.add_subparsers(dest='action')
+    save = snap.add_parser('save', help='save a stopped app’s data as a named snapshot')
+    restore = snap.add_parser('restore', help='clone a named snapshot into an empty device store')
+    snap.add_parser('list', help='your snapshots: name, app, size, when, and your quota')
+    remove = snap.add_parser('rm', help='delete one of your snapshots')
+    for variant in (save, restore, remove):
+        variant.add_argument('snapshot_name', metavar='NAME')
+    for variant in (save, restore):
+        variant.add_argument('--limit-mib', type=int, help='refuse a copy above this size (default 2048 MiB)')
+    save.add_argument('snapshot_app', metavar='APP')
+    save.add_argument('--force', action='store_true', default=argparse.SUPPRESS, help='replace a snapshot of this name (default: refuse)')
     d = sub.add_parser('down', **ex('frostline down', 'frostline down --all --wait   (every device of yours, and check that nothing is left)'))
     d.add_argument('--timeout', type=float, default=240)
     d.add_argument('--all', action='store_true', help='stop every device of yours (on a shared box only your own; never the '
@@ -16634,7 +16816,9 @@ def parser():
                              'frostline gc --dry-run --free-to 60   (the oldest records first until 60 GB are free)',
                              'touch RUN/PINNED   (keep a run for good; names also in STATE/gc-pins.json or FROSTLINE_GC_PIN)'))
     gc.add_argument('--dry-run', action='store_true', help='list what would go (the default without --yes)')
-    gc.add_argument('--yes', action='store_true', help='remove exactly the listed records')
+    gc.add_argument('--yes', action='store_true', help='remove exactly the listed records (and the dead hidden stages of snapshot saves)')
+    gc.add_argument('--snapshots', action='store_true', help='with --yes: also remove the stale app-data snapshots listed under `snapshots` (members\' saved logins; without this flag they are only listed)')
+    gc.add_argument('--snapshot-days', type=float, default=30.0, metavar='DAYS', help='an app-data snapshot older than this is stale (default 30)')
     gc.add_argument('--older-than', type=float, default=72.0, metavar='HOURS', help='only records older than this (default 72; never under 0.25: a record that young may still be written)')
     gc.add_argument('--keep', type=int, default=20, metavar='N', help='always keep the newest N of each kind (default 20)')
     gc.add_argument('--free-to', type=float, default=None, metavar='GB', help='beyond the age rule, also take the oldest of the remaining records until this many GB would be free (never the newest --keep of a folder, a record under 15 minutes old, a pinned or a live run); `records` in the result says what each folder holds')
@@ -19042,7 +19226,7 @@ def _owner_gate(cmd, force, sub=None):
         USERS.claim(devdir, CALLER)   # the caller's own device is theirs from their first command on it
 
 
-OWN_FORCE = {'add', 'up', 'data', 'relaunch', 'test'}
+OWN_FORCE = {'add', 'up', 'data', 'relaunch', 'test', 'snapshot'}
 OWNER_FORCE = False   # set by main(): an admin's --force on a shared box   # L4-0228: commands whose parser has its own --force (tests/test_users.py checks the parser against it)
 
 
@@ -19461,9 +19645,11 @@ def main():
     a.owner_force = force
     global OWNER_FORCE
     OWNER_FORCE = force
-    _sessionless_device(a.cmd)
+    _app_data_snapshot = a.cmd == 'snapshot' and bool(getattr(a, 'action', None))
+    if not _app_data_snapshot:
+        _sessionless_device(a.cmd)
     global READ_GATE, OUTS
-    READ_GATE = a.cmd in USERS.DEVICE_READS or (a.cmd == 'control' and a.action == 'status')
+    READ_GATE = (a.cmd in USERS.DEVICE_READS and not _app_data_snapshot) or (a.cmd == 'control' and a.action == 'status')
     read_command = READ_GATE or a.cmd in USERS.RESOLVED_READS or (a.cmd == 'explore' and a.app in ('diff', 'board'))
     if a.cmd == 'doctor' and a.bisect:
         read_command = False

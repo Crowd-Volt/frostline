@@ -32,6 +32,8 @@ import sys
 import time
 from pathlib import Path
 
+import frostline_cow
+
 
 def _copy(src, dst, counts):
     os.mkdir(dst, 0o700)
@@ -68,12 +70,12 @@ def _entry(e, s, d, counts):
 
 
 @contextlib.contextmanager
-def store_lock(store):
-    """Exclusive lock for one app's saved data (a file beside the store, so it outlives the store being renamed or removed)."""
+def store_lock(store, *, shared=False):
+    """Lock saved data using a file that outlives the store being renamed or removed."""
     store = Path(store)
     store.parent.mkdir(parents=True, exist_ok=True)
-    with open(store.parent / ('.%s.lock' % store.name), 'w') as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with open(store.parent / ('.%s.lock' % store.name), 'a') as lk:
+        fcntl.flock(lk, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
         yield
 
 
@@ -83,61 +85,87 @@ class ForkError(Exception):
         self.kind, self.message, self.extra = kind, message, extra
 
 
-def tree_size(root):
-    """(files, bytes) of a tree, links not followed"""
-    files = size = 0
-    for folder, dirs, names in os.walk(root):
-        for n in names:
-            try:
-                size += os.lstat(os.path.join(folder, n)).st_size
-                files += 1
-            except OSError:
-                pass
-    return files, size
+def _remove_fork_stage(stage):
+    # A completed directory may have inherited a read-only mode before failure.
+    for _, _, _, fd in os.fwalk(stage, follow_symlinks=False):
+        os.fchmod(fd, 0o700)
+    shutil.rmtree(stage)
 
 
-def fork(src, dst, limit=None):
-    """copy the saved home of store SRC into the empty store DST (agent sessions: one login serves several devices). Copy-on-write
-    where the filesystem has it (cp --reflink=always), a plain copy otherwise; the new home appears whole (home.new, then a rename).
-    SRC must not be saved to meanwhile: its lock is held, and the caller has checked that no live session holds it.
-    -> {'method', 'files', 'bytes', 'seconds'}"""
-    import shutil
-    import subprocess
-    import time
+def remove_store(path):
+    """Remove one published store or snapshot (a real directory, never through a link) under its exclusive lock. It is renamed
+    to a hidden name first, so a reader sees all of it or none, and a crash leaves only a `.NAME.rm` that gc collects."""
+    path = Path(path)
+    with store_lock(path):
+        if path.is_symlink() or not path.is_dir():
+            raise ForkError('not-found', 'nothing saved there')
+        gone = path.with_name('.%s.rm' % path.name)
+        if gone.exists():
+            _remove_fork_stage(gone)
+        os.rename(path, gone)
+        _remove_fork_stage(gone)
+
+
+def fork(src, dst, limit=None, *, snapshot_bundle=None, replace=False):
+    """Clone a saved home and publish its receipt with it. Source readers can run together. REPLACE (snapshots only, `--force`)
+    swaps an existing DST for the clone under DST's exclusive lock: a failure leaves the old one as it was."""
     src, dst = Path(src), Path(dst)
-    # both locks, in one order, so two forks in opposite directions cannot wait for each other
-    first, second = sorted((src, dst), key=str)
-    with store_lock(first), store_lock(second):
-        home = next((src / n for n in ('home', 'home.old') if (src / n).is_dir()), None)
+    if src == dst:
+        raise ForkError('exists', 'the source and target are the same store')
+    with contextlib.ExitStack() as locks:
+        for store in sorted((src, dst), key=str):
+            locks.enter_context(store_lock(store, shared=(store == src)))
+        home = next((src / name for name in ('home', 'home.old') if (src / name).is_dir()), None)
         if home is None:
             raise ForkError('not-found', 'no saved data to copy')
-        if (dst / 'home').exists() or (dst / 'home.old').exists():
+        if dst.is_symlink() or (dst.exists() and not dst.is_dir()):
             raise ForkError('exists', 'the target already has saved data')
-        files, size = tree_size(home)
-        if limit is not None and size > limit:
-            raise ForkError('too-big', 'the saved data is %d bytes, over the limit of %d' % (size, limit), bytes=size, limit=limit)
-        dst.mkdir(mode=0o700, parents=True, exist_ok=True)
-        new = dst / 'home.new'
-        shutil.rmtree(new, ignore_errors=True)
-        t0 = time.monotonic()
-        method = 'reflink'
-        done = subprocess.run(['cp', '-a', '--reflink=always', '--', str(home), str(new)], stdin=subprocess.DEVNULL, capture_output=True)
-        if done.returncode:
-            shutil.rmtree(new, ignore_errors=True)
-            method = 'copy'
-            done = subprocess.run(['cp', '-a', '--reflink=never', '--', str(home), str(new)], stdin=subprocess.DEVNULL, capture_output=True)
-            if done.returncode:
-                shutil.rmtree(new, ignore_errors=True)
-                raise ForkError('copy-failed', 'cp failed: %s' % done.stderr.decode(errors='replace')[-200:])
-        os.rename(new, dst / 'home')
+        # Only a saved home counts as saved data: a stray file in an otherwise empty store (a leftover meta.json) does not.
+        occupied = dst.is_dir() and any((dst / name).exists() or (dst / name).is_symlink() for name in ('home', 'home.old'))
+        if occupied and not replace:
+            raise ForkError('exists', 'the target already has saved data')
+        stage = dst.with_name('.%s.fork-new' % dst.name)
+        previous = dst.with_name('.%s.fork-old' % dst.name)
         try:
-            meta = json.loads((src / 'meta.json').read_text())
-        except (OSError, ValueError):
-            meta = {}
-        tmp = dst / '.meta.json.tmp'
-        tmp.write_text(json.dumps(dict(meta, forked_from=src.parent.name, forked_at=time.time())))
-        os.rename(tmp, dst / 'meta.json')
-        return {'method': method, 'files': files, 'bytes': size, 'seconds': round(time.monotonic() - t0, 3)}
+            if stage.exists():
+                _remove_fork_stage(stage)
+            stage.mkdir(0o700)
+            out = frostline_cow.clone_tree(home, stage / 'home', limit)
+            try:
+                meta = json.loads((src / 'meta.json').read_text())
+            except (OSError, ValueError):
+                meta = {}
+            meta = meta if isinstance(meta, dict) else {}
+            meta.pop('snapshot_bundle', None)
+            if snapshot_bundle is not None:
+                meta['snapshot_bundle'] = snapshot_bundle
+            # Keep the coarse method and seconds fields for existing --from DEVICE clients.
+            out['method'] = 'reflink' if out['clone_mode'] == 'reflink' else 'copy'
+            out['seconds'] = round(out['ms'] / 1000, 3)
+            meta.update(out, forked_from=src.parent.name, forked_at=time.time())
+            (stage / 'meta.json').write_text(json.dumps(meta) + '\n')
+            if dst.is_dir() and any(dst.iterdir()):   # replaced data, or strays: moved aside, never merged into
+                if previous.exists():
+                    _remove_fork_stage(previous)
+                os.rename(dst, previous)
+                try:
+                    os.rename(stage, dst)
+                except OSError:
+                    os.rename(previous, dst)   # the old one stays as it was
+                    raise
+                with contextlib.suppress(OSError):
+                    _remove_fork_stage(previous)
+            else:
+                os.rename(stage, dst)
+        except frostline_cow.CloneLimit as error:
+            raise ForkError('too-big', str(error), bytes=error.size, limit=error.limit) from error
+        except (OSError, frostline_cow.CloneError) as error:
+            raise ForkError('copy-failed', str(error)) from error
+        finally:
+            if stage.exists():
+                with contextlib.suppress(OSError):
+                    _remove_fork_stage(stage)
+    return out
 
 
 def save(prefix, store, periodic=False, control=None):
