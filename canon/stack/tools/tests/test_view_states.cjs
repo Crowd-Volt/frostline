@@ -64,3 +64,115 @@ test('ended reasons and app restarts', () => {
     assert.match(ended[5], message);
   }
 });
+
+test('stream URLs carry viewer tabId and stale retries back off instead of hammering', async () => {
+  let now = 10000;
+  const fetched = [];
+  const noop = () => {};
+  const fakeEl = () => ({
+    getContext: () => ({drawImage: noop}),
+    addEventListener: noop,
+    append: noop,
+    setAttribute: noop,
+    removeAttribute: noop,
+    classList: {toggle: noop},
+    style: {setProperty: noop},
+    dataset: {},
+    replaceChildren: noop,
+    querySelectorAll: () => [],
+  });
+  const elements = new Map();
+  const getEl = name => {
+    if (!elements.has(name)) elements.set(name, fakeEl());
+    return elements.get(name);
+  };
+  let nextStatus = null;
+  const browser = vm.createContext({
+    document: {addEventListener: noop, getElementById: getEl, querySelector: fakeEl, createElement: fakeEl},
+    location: {search: '', pathname: '/', hash: '', href: 'http://127.0.0.1:7447/'},
+    URL, URLSearchParams, TextEncoder, TextDecoder, AbortController, AbortSignal,
+    crypto: {getRandomValues: arr => { arr.fill(0xab); return arr; }},
+    devicePixelRatio: 2,
+    window: {addEventListener: noop, VideoDecoder: function() {}},
+    performance: {now: () => now, getEntriesByType: () => []},
+    Date: class extends Date { static now() { return 1700000000000; } },
+    fetch: (url, opts) => {
+      fetched.push({url, at: now, signal: opts?.signal});
+      if (nextStatus !== null) {
+        const status = nextStatus;
+        nextStatus = null;
+        return Promise.resolve({ok: false, status});
+      }
+      return new Promise((_, reject) => {
+        opts?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), {name: 'AbortError'})));
+      });
+    },
+  });
+  vm.runInContext(script, browser);
+  vm.runInContext(`
+    host = {hostname: 'box', stream: {avcc: true}, visitor: true, visitorControl: false};
+    device = {id: 'd1', name: 'd1'};
+    session = {session: 's1', state: 'ready'};
+    nextCheck = 1e12;
+  `, browser);
+
+  const avccUrl = vm.runInContext('streamPath(true)', browser);
+  const mjpegUrl = vm.runInContext('streamPath(false)', browser);
+  assert.match(avccUrl, /stream\.avcc\?.*viewer=a{0}(ab){16}/);
+  assert.match(mjpegUrl, /stream\.mjpeg\?.*viewer=(ab){16}/);
+
+  // First connect at t=10000: must NOT abort at 2.5s (STALE_MS) when no first frame has arrived yet.
+  vm.runInContext('tick()', browser);
+  assert.equal(fetched.length, 1);
+  now = 13000;
+  vm.runInContext('tick()', browser);
+  assert.equal(fetched.length, 1);
+  assert.equal(fetched[0].signal.aborted, false);
+
+  // At t=15000 (FIRST_FRAME_MS = 5000), stale connect aborts and schedules backoff (1000 ms), NOT immediate reconnect.
+  now = 15000;
+  vm.runInContext('tick()', browser);
+  assert.equal(fetched[0].signal.aborted, true);
+  assert.equal(fetched.length, 1);
+
+  // Still backing off at +900 ms; retries at +1000 ms (t=16000).
+  now = 15900;
+  vm.runInContext('tick()', browser);
+  assert.equal(fetched.length, 1);
+  now = 16000;
+  vm.runInContext('tick()', browser);
+  assert.equal(fetched.length, 2);
+
+  // Second stall at t=21000 backs off 2000 ms (next retry at t=23000, not t=21000).
+  now = 21000;
+  vm.runInContext('tick()', browser);
+  assert.equal(fetched[1].signal.aborted, true);
+  assert.equal(fetched.length, 2);
+  now = 22500;
+  vm.runInContext('tick()', browser);
+  assert.equal(fetched.length, 2);
+  now = 23000;
+  vm.runInContext('tick()', browser);
+  assert.equal(fetched.length, 3);
+
+  // Once a frame paints, retryDelay resets to 250 ms and mid-stream stall aborts at STALE_MS (2500 ms).
+  now = 23100;
+  vm.runInContext('painted({width: 402, height: 874}, {seq: 1, presentedAt: 1700000000})', browser);
+  assert.equal(vm.runInContext('retryDelay', browser), 250);
+  now = 25600;
+  vm.runInContext('tick()', browser);
+  assert.equal(fetched[2].signal.aborted, true);
+  assert.equal(fetched.length, 3);
+  now = 25850;
+  vm.runInContext('tick()', browser);
+  assert.equal(fetched.length, 4);
+
+  // HTTP 429 backs off by at least 2000 ms without forcing MJPEG fallback.
+  vm.runInContext('cancelMedia(); retryAfter = 0; retryDelay = 250; preferJpeg = false;', browser);
+  nextStatus = 429;
+  now = 30000;
+  await vm.runInContext('receive(true)', browser);
+  assert.equal(vm.runInContext('preferJpeg', browser), false);
+  assert.equal(vm.runInContext('retryAfter', browser), 32000);
+  assert.equal(vm.runInContext('retryDelay', browser), 4000);
+});

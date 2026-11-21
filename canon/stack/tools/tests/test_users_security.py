@@ -21,7 +21,7 @@ sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 import frostline_users as U   # noqa: E402
 
-spec = importlib.util.spec_from_file_location('frostline_client_sec', HERE / 'frostline_client.py')
+spec = importlib.util.spec_from_file_location('frostline_client_sec', HERE / 'frostline_client_main.py')
 FCL = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(FCL)
 
@@ -314,7 +314,7 @@ class H3StagePermissions(unittest.TestCase):
         self.assertEqual(os.lstat(d).st_mode & 0o007, 0)
 
     def test_no_world_modes_left_in_client(self):
-        src = (HERE / 'frostline_client.py').read_text()
+        src = (HERE / 'frostline_client_main.py').read_text()
         body = src[:src.index('def share(')] + src[src.index('def share_tree('):]
         self.assertNotIn('0o777', body)
         self.assertNotIn("os.chmod(d, 0o755)", body)
@@ -393,9 +393,10 @@ class H4Names(StateCase):
 
     def test_app_data_is_keyed_on_the_account(self):
         src = (HERE / 'frostline.py').read_text()
-        i = src.index('def app_data_device():')
+        i = src.index('def app_data_device(')
         body = src[i:src.index('\ndef ', i + 10)]
-        self.assertIn("return '@' + (owner if owner and OWNER_FORCE and USERS.is_admin(CALLER) else CALLER)", body)
+        self.assertIn("who = owner if owner and OWNER_FORCE and USERS.is_admin(CALLER) else CALLER", body)   # only an admin's --force reaches the owner's data
+        self.assertIn("return '@' + who", body)   # the default device keeps the account key; the others add '@' + device (test_app_data_per_device.py)
         self.assertNotRegex('@x', '^%s$' % U.DEVICE_RE)   # '@' never starts a device name: no account/device collision
         bob = self.device('bob', 'bob')
         (self.state / 'appdata' / '@bob' / 'com.x').mkdir(parents=True)

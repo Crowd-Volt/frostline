@@ -43,6 +43,19 @@ else
   do_tmpfs(){ sudo -n mount -t tmpfs -o "size=$PREFIX_BYTES,mode=0700,uid=$(id -u),gid=$(id -g),nosuid,nodev" tmpfs "$PREFIX" 2>/dev/null; }
   do_umount(){ sudo -n umount -l -- "$1"; }
 fi
+# lab 3 v163: the app run's host-owned control folder R/control/<run name>/ (run.py makes it, mode 0700; no guest write root
+# contains it). The teardown marker and the final-save marker live there, never in the prefix, which the device can write.
+# The app run is named by this launch's controller record (launch.stdout -> controller -> app.stdout; no launch grants it).
+control_dir(){
+  local ctl app name
+  ctl=$(grep -o '"controller": "[^"]*"' "$RUN/launch.stdout" 2>/dev/null | tail -n 1 | sed 's/^"controller": "//; s/"$//')
+  [ -n "$ctl" ] || return 1
+  app=$(head -n 1 "$ctl/app.stdout" 2>/dev/null)
+  name=${app##*/}
+  [[ "$name" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$ ]] || return 1
+  [ -d "$R/control/$name" ] && [ ! -L "$R/control/$name" ] || return 1
+  printf '%s\n' "$R/control/$name"
+}
 cleanup_launch_storage(){
   type stop_front >/dev/null 2>&1 && stop_front
   # lab 4 L4-0052/0053 STOPGAP: the read-only generation view the runner bind-mounted at the prefix (exact path only);
@@ -51,7 +64,9 @@ cleanup_launch_storage(){
   # canon4.25 goal 1: the application home becomes the app's saved data on this device (frostline up passes the store; the runner
   # wrote .frostline-appdata.json when it restored the last save). Before the prefix goes, after the launch's processes stopped.
   if [ -n "${FROSTLINE_APP_DATA_STORE:-}" ] && [ -f "$PREFIX/.frostline-appdata.json" ]; then
-    python3 -B "$STACK/tools/appdata.py" save "$PREFIX" "$FROSTLINE_APP_DATA_STORE" > "$RUN/appdata-save.json" 2>&1 || true
+    SAVE_CTL=$(control_dir) || SAVE_CTL=""
+    python3 -B "$STACK/tools/appdata.py" save "$PREFIX" "$FROSTLINE_APP_DATA_STORE" ${SAVE_CTL:+--control "$SAVE_CTL"} \
+      > "$RUN/appdata-save.json" 2>&1 || true
   fi
   if [ "$PREFIX_TMPFS" = 1 ]; then do_umount "$PREFIX"; fi
   # lab 4 L4-0095 (canon4.12 r18; replaces r16's block, same order): remove this launch's namespace and DNS-SD build output.
@@ -127,7 +142,14 @@ if [ "${NO_METRO:-0}" != 1 ] && [ -z "${METRO_UPSTREAM:-}" ]; then
     echo "no Metro upstream (frostline up --app X --metro-url HOST:PORT)"; exit 4
   fi
 fi
-if [ "${NO_METRO:-0}" = 1 ]; then
+if [ "${NO_METRO:-0}" != 1 ] && [ -n "${METRO_DIRECT:-}" ]; then
+  # lab 5 r18: the packager is an address only the device itself can reach (its `frostline forward` address): no front
+  # (the front is not a process of the device and would be refused there); the app is pointed straight at it.
+  APPARGS+=(--metro-direct "$METRO_DIRECT")
+  printf '{"direct":"%s"}\n' "$METRO_DIRECT" > "$RUN/metro-direct.json"
+  echo '{"metro_direct":true}' > "$RUN/readiness.json"
+  phase precheck-done
+elif [ "${NO_METRO:-0}" = 1 ]; then
   # lab 2 wave 1 (H11): the app embeds its JS bundle (or has none): no Metro front, no bundle precheck, no DemoApp
   # backend precheck. The launch gets --no-metro (no packager arguments).
   APPARGS+=(--no-metro)
@@ -137,22 +159,84 @@ else
 # lab 4 L4-0101: the front binds the first free port of 18471-18479 itself and reports it (bind, then use). The old
 # check-then-bind loop let two concurrent launches pick the same port; the loser's front then failed to bind and its app
 # used the other launch's front (and lost it when that launch ended). canon: $STACK path, the app's Metro upstream.
-rm -f "$RUN/metro-front.port"
-FRONT_PORT_FILE="$RUN/metro-front.port" python3 -B "$STACK/tools/metro-ws-front.py" 18471-18479 "$METRO_UPSTREAM" \
+rm -f "$RUN/metro-front.port" "$RUN/metro-front.device"
+# lab 5 r19 (DJ trace audit L5-1): for an app's own Metro the front prewarms the exact bundle variant the dev client will ask
+# for (the manifest's launchAsset url) before the app starts, and keeps what the app's requests came to for `frostline up`
+# and `frostline logs` (metro-events.jsonl). The lab fixture route keeps its own precheck below.
+# lab 5 r27 (the no-rewrite design): the front also faces the DEVICE at a loopback alias whose port equals Metro's port
+# (FRONT_DEVICE_HOSTS; the first free alias wins and is written to metro-front.device). The launcher is pointed at that
+# authority, the prime sends the same HOST:UPSTREAM, and Metro's URLs (its host header plus its own port) already name
+# it - nothing is rewritten. The alias dies with the front (stop_front), so there is no rule to tear down.
+PREWARM_FILE=""
+if [ "${METRO_PRECHECK:-expo}" != expo ] && [ "${METRO_PREWARM:-on}" != off ]; then PREWARM_FILE="$RUN/metro-prewarm.json"; fi
+FRONT_EVENTS_FILE="$RUN/metro-events.jsonl" FRONT_PREWARM_FILE="$PREWARM_FILE" FRONT_PREWARM_S="${METRO_PREWARM_S:-240}" \
+FRONT_READY_FILE="$RUN/metro-ready.json" \
+FRONT_PORT_FILE="$RUN/metro-front.port" FRONT_DEVICE_FILE="$RUN/metro-front.device" \
+FRONT_DEVICE_HOSTS="${FRONT_DEVICE_HOSTS:-127.0.0.2 127.0.0.3 127.0.0.4 127.0.0.5 127.0.0.6 127.0.0.7 127.0.0.8 127.0.0.9}" \
+python3 -B "$STACK/tools/metro-ws-front.py" 18471-18479 "$METRO_UPSTREAM" \
     "$RUN/metro-front.log" "$(( ${APP_SECONDS:-600} + 600 ))" > "$RUN/metro-front.stdout" 2>&1 < /dev/null &
 FPID=$!
 stop_front(){ [ -n "${FPID:-}" ] && kill "$FPID" 2>/dev/null; FPID=""; }
 trap cleanup_launch_storage EXIT
 for i in $(seq 1 50); do [ -s "$RUN/metro-front.port" ] && break; kill -0 "$FPID" 2>/dev/null || break; sleep 0.1; done
 FPORT=$(tr -dc 0-9 < "$RUN/metro-front.port" 2>/dev/null)
-[ -n "$FPORT" ] || { echo "no free Metro front port"; exit 8; }
-printf '{"port":%s,"pid":%s,"upstream":"%s"}\n' "$FPORT" "$FPID" "$METRO_UPSTREAM" > "$RUN/metro-front.json"
-echo "metro-front port=$FPORT pid=$FPID"
+# r27 read fix (A2): when no alias could be bound the front exits 8 with the specific reason (which address and port,
+# whether a wildcard listener holds it, and what to do); print the front's own reason instead of a generic line.
+[ -n "$FPORT" ] || {
+  echo "no free Metro front port (the front's own reason follows)"
+  tail -n 3 "$RUN/metro-front.log" 2>/dev/null | sed 's/^/  front: /'
+  exit 8
+}
+# r27: the device-facing authority. The front refuses (exit 8) when no alias is free, which the port wait above sees as
+# a dead process; a missing device file here means the launch cannot honor the no-rewrite design, so it is refused.
+DEVICE_AUTH=$(cat "$RUN/metro-front.device" 2>/dev/null)
+[ -n "$DEVICE_AUTH" ] || { echo "the Metro front has no device-facing authority (FRONT_DEVICE_HOSTS; the no-rewrite design needs device-facing port = Metro's port)"; exit 8; }
+printf '{"port":%s,"pid":%s,"upstream":"%s","device":"%s"}\n' "$FPORT" "$FPID" "$METRO_UPSTREAM" "$DEVICE_AUTH" > "$RUN/metro-front.json"
+echo "metro-front port=$FPORT pid=$FPID device=$DEVICE_AUTH"
+# lab 5 r18: does the upstream answer now? Asked once here (frostline up puts it in the launch result); status asks again.
+# A launch is not refused for it: Metro may be started a moment later, and the front answers 502 with the reason until then.
+curl -sS --max-time 8 -o "$RUN/metro-upstream.json" "http://127.0.0.1:$FPORT/__frostline/upstream" 2>/dev/null || true
+# lab 5 r24 (root brief item 2; build stream FROM-build-metro-manifest-stall): the launcher opens only after the front
+# reports that it holds the manifest itself (state ready) or that it could not (failed). Waiting is bounded and says what
+# it waits for and for how long; until ready the device's manifest request would race Metro's own manifest step, which
+# was measured at 13+ s against the dev launcher's 10 s deadline.
+READY_FILE="$RUN/metro-ready.json"
+t_ready=$(date +%s)
+while :; do
+  rs=$(python3 -c 'import json,sys
+try:
+    print(json.load(open(sys.argv[1]))["state"])
+except Exception:
+    print("waiting")' "$READY_FILE" 2>/dev/null)
+  case "$rs" in
+    ready|plain|pass|failed) break ;;
+  esac
+  if [ $(( $(date +%s) - t_ready )) -ge "${METRO_READY_S:-90}" ]; then
+    echo "metro-ready waited ${METRO_READY_S:-90}s for the front's manifest (state=$rs); the launcher opens anyway"
+    break
+  fi
+  kill -0 "$FPID" 2>/dev/null || break
+  sleep 0.2
+done
+echo "metro-ready $(cat "$READY_FILE" 2>/dev/null | cut -c1-400)"
 phase precheck-start
+if [ -n "$PREWARM_FILE" ]; then
+  # wait for the prewarm to end (done, failed, skipped, timeout: each is final and none refuses the launch) or the front to exit
+  phase prewarm-start
+  for i in $(seq 1 $(( (${METRO_PREWARM_S:-240} + 40) * 5 ))); do
+    grep -Eq '"state": "(done|failed|skipped|timeout)"' "$PREWARM_FILE" 2>/dev/null && break
+    kill -0 "$FPID" 2>/dev/null || break
+    sleep 0.2
+  done
+  echo "metro-prewarm $(cat "$PREWARM_FILE" 2>/dev/null | cut -c1-600)"
+  phase prewarm-done
+fi
 if [ "${METRO_PRECHECK:-expo}" = expo ]; then
 remote="$R/metro-precheck-$(python3 -c 'import secrets;print(secrets.token_hex(4))')"
 mkdir -m 700 "$remote"
-code=$(curl -sS --max-time 120 -H 'Expo-Platform: ios' -H 'Expo-Protocol-Version: 1' -o "$remote/manifest" -w '%{http_code}' http://127.0.0.1:$FPORT/)
+# r27: the precheck asks the front at the DEVICE-facing authority with the prime's own selectors (Expo-Platform + the
+# Expo Accept; the prime sends exactly these), so it is answered from the held copy instead of racing Metro's manifest.
+code=$(curl -sS --max-time 120 -H 'Expo-Platform: ios' -H 'Accept: application/expo+json,application/json' -o "$remote/manifest" -w '%{http_code}' http://$DEVICE_AUTH/)
 if [ "$code" != 200 ]; then echo "manifest $code"; exit 4; fi
 url=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["launchAsset"]["url"])' "$remote/manifest")
 curl -sS --max-time 600 -o "$remote/bundle" -w '%{http_code}' "$url" > "$RUN/bundle-code"
@@ -202,7 +286,7 @@ EXTRA=""
 CENSUS=""; [ "${CANON3_CENSUS:-0}" = 1 ] && CENSUS="--census"
 python3 -B "$STACK/runner/launch.py" --build-record "$BUILD_RECORD" --build-sha256 "$BUILD_SHA" \
     --recipe "$RECIPE" --recipe-sha256 "$RECIPE_SHA" --variant "${CANON3_VARIANT:-}" --app-seconds "${APP_SECONDS:-600}" $CENSUS \
-    ${FPORT:+--metro-front-port "$FPORT"} "${APPARGS[@]}" --log "$RUN/wrapper-phase.jsonl" $EXTRA > "$RUN/launch.stdout" 2> "$RUN/launch.stderr"
+    ${FPORT:+--metro-front-port "$FPORT"} ${DEVICE_AUTH:+--metro-front-addr "$DEVICE_AUTH"} "${APPARGS[@]}" --log "$RUN/wrapper-phase.jsonl" $EXTRA > "$RUN/launch.stdout" 2> "$RUN/launch.stderr"
 WEXIT=$?
 echo "wrapper-exit=$WEXIT"
 # canon4.9 H11: a failed launch (launch.py refused or crashed) ends the run now instead of at the monitor bound
@@ -217,8 +301,9 @@ stop_front
 # their argv tokens under this run's private paths ($PREFIX, $R/$NS, $BUILD_OUT) and their descendants
 # (stack/tools/killrun.py); no pkill by name or pattern. (canon4 also stopped a fastloop "perf record" and "sleep 420"
 # that canon's run.sh never starts; dropped.)
-# canon4.9 H11 + P81: tell the runner this is a teardown, so it skips its 60 s wait for a relaunch request
-: > "$PREFIX/.frostline-teardown" 2>/dev/null || true
+# canon4.9 H11 + P81: tell the runner this is a teardown, so it skips its 60 s wait for a relaunch request, and the periodic
+# app-data saves stop (lab 3 v163: in the run's host-owned control folder, not the prefix)
+TEARDOWN_CTL=$(control_dir) && : > "$TEARDOWN_CTL/teardown" 2>/dev/null || true
 # canon4.25 goal 1 (lab 3 v55 L3-0308): cfprefsd writes dirty preferences only on its 10 s tick or when it gets SIGTERM
 # (_CFPrefsSynchronizer synchronizeForDaemonTermination), so a value set in the last 10 s before down was lost to the KILL
 # below. TERM this launch's own cfprefsd first (its PIDs from killrun's list of this launch's processes; the program path

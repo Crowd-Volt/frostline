@@ -155,7 +155,7 @@ class ReportUsageRuns(unittest.TestCase):
         for verb, run in (('look', 'a'), ('look', 'a'), ('tap', 'b')):
             ERR.journal_write(ERR.journal_entry(verb, 'mcp', 1.0, time.time(), 12.0, {'ok': verb == 'look'} if verb == 'look' else {'ok': False, 'error': 'timeout'},
                                                 result_bytes=50, env={ERR.EVAL_RUN_ENV: run}), env={ERR.JOURNAL_ENV: str(self.journal)})
-        self.env = dict(os.environ, FROSTLINE_HOME=str(HERE.parent), FROSTLINE_STATE=str(self.t), FROSTLINE_OUTPUT='json')
+        self.env = dict(os.environ, FROSTLINE_HOME=str(HERE.parent), FROSTLINE_STATE=str(self.t), FROSTLINE_OUTPUT='json', FROSTLINE_NO_PYCACHE='1')
         for k in ('FROSTLINE_JOURNAL', 'FROSTLINE_JOURNAL_VIA', 'FROSTLINE_EVAL_RUN'):
             self.env.pop(k, None)
 
@@ -221,7 +221,7 @@ class ReportUsageRuns(unittest.TestCase):
                     mock.patch('subprocess.run', return_value=mock.Mock(returncode=code, stdout=b'{"ok": true}\n')) as service_run, \
                     mock.patch('os.execve', side_effect=AssertionError('client must stay to journal')):
                 with self.assertRaises(SystemExit) as completed:
-                    runpy.run_path(str(HERE / 'frostline_client.py'), run_name='__main__')
+                    runpy.run_path(str(HERE / 'frostline_client_main.py'), run_name='__main__')
                 self.assertEqual(completed.exception.code, code)
                 # canon4.37.9.1 join: every `status` goes through run_with_project (#966: the default device line), which runs the service with subprocess.run
                 called = service_run if verb == 'status' else service
@@ -242,7 +242,7 @@ class ReportUsageRuns(unittest.TestCase):
                 mock.patch('frostline_guard.detach_stdin'), mock.patch('frostline_project.summary', return_value=project), \
                 mock.patch('subprocess.run', return_value=answer) as service, mock.patch('sys.stdout', new_callable=io.StringIO) as view:
             with self.assertRaises(SystemExit) as completed:
-                runpy.run_path(str(HERE / 'frostline_client.py'), run_name='__main__')
+                runpy.run_path(str(HERE / 'frostline_client_main.py'), run_name='__main__')
             self.assertEqual(completed.exception.code, 0)
             self.assertEqual(json.loads(view.getvalue())['recipes'], [])
             env = service.call_args.kwargs['env']
@@ -324,7 +324,7 @@ class TheGate(unittest.TestCase):
 
     def test_the_service_failed_text_carries_the_services_own_error(self):
         import importlib.util
-        spec = importlib.util.spec_from_file_location('frostline_client_gate', HERE / 'frostline_client.py')
+        spec = importlib.util.spec_from_file_location('frostline_client_gate', HERE / 'frostline_client_main.py')
         client = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(client)
         self.assertEqual(client.service_reason(b'{"ok":false,"error":"disk","message":"less than 6 GB free"}\n', 9), 'disk less than 6 GB free')

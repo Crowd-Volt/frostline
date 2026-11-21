@@ -38,7 +38,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent            # scoreboard/tools
 SB = HERE.parent                                  # scoreboard
-W1, H1 = 402, 874                                 # points; the scoreboard's screenshots are 1x
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import device_size  # noqa: E402
+W1, H1 = device_size.DEFAULT                       # points; the scoreboard's screenshots are 1x; compare() takes the Mac set's size
 TOP_PT, BOTTOM_PT = 54, 34                        # status bar + island; home indicator: masked in every image score
 
 # ---- thresholds (calibrated on lab 4, t54: see AGENT-INTERFACE.md "diffsmoke" and PERF turn 54) -------------------------
@@ -306,7 +309,8 @@ def unit_fold(v):
     return v
 
 
-def on_screen(n, size=(W1, H1)):
+def on_screen(n, size=None):
+    size = size or (W1, H1)
     f = n.get('f')
     if not f:
         return True
@@ -328,8 +332,9 @@ def role_class(n):
     return 'content'
 
 
-def labels(nodes, size=(W1, H1)):
+def labels(nodes, size=None):
     """the comparable on-screen labels (folded) -> chrome|content, in tree order; class names, clock/battery and empty strings dropped"""
+    size = size or (W1, H1)
     out = {}
     cell = None   # (depth, folded label) of the last cell: what is inside a row is the row's data
     for n in nodes or []:
@@ -1076,6 +1081,8 @@ def signatures(row, steps, log, mac_fail):
 
 # ---- compare one run --------------------------------------------------------------------------------------------------
 def compare(mac_dir, lin_dir, canvas=False, caveats=None, back_how=None):
+    global W1, H1
+    W1, H1 = device_size.size_of_set(mac_dir)   # t116: the Mac set's own size (402x874 without a device-type.json)
     """back_how: how Frostline's back went ('edge-swipe' = no back item on screen; None = not recorded, runs before L4-0153)"""
     ms = mac_steps(mac_dir)
     lin = Path(lin_dir)

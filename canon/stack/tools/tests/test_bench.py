@@ -131,7 +131,7 @@ class Run(unittest.TestCase):
 
     def test_the_verb_is_wired(self):
         self.assertIn("argv[:1] == ['bench']", (HERE / 'frostline.py').read_text())
-        self.assertIn("argv[0] == 'bench'", (HERE / 'frostline_client.py').read_text())
+        self.assertIn("argv[0] == 'bench'", (HERE / 'frostline_client_main.py').read_text())
         self.assertEqual(B.main(['--reps', '1', '--budgets', '/nonexistent/x.json', '--json'], ['/bin/false']), 2)
 
 

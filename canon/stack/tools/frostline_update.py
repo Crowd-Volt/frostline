@@ -674,6 +674,67 @@ def _as_service(home, args, interactive, capture=True):
     return subprocess.run(argv, stdout=sys.stderr, stderr=sys.stderr, env=dict(os.environ, FROSTLINE_OUTPUT='human')).returncode
 
 
+# review 16 (lab 5 r24): the guard units live in /etc/systemd/system, outside the kit directories, so a rollback swaps the
+# kit but not them. After a rollback to a kit that does not support the guard they must go (an enabled timer calling a
+# helper that cannot serve it), and after one that does, they are enabled and the guard runs once now.
+GUARD_UNIT_FILES = ('frostline-forward-guard.service', 'frostline-forward-guard-monitor.service',
+                    'frostline-forward-guard-refresh.service', 'frostline-forward-guard.timer')
+GUARD_UNIT_DIR = '/etc/systemd/system'
+NFT = next((p for p in ('/usr/sbin/nft', '/usr/bin/nft') if os.access(p, os.X_OK)), 'nft')
+
+
+def kit_supports_guard(home):
+    """True when this kit's mount helper has the forward-guard verb (the same check install.sh makes)"""
+    try:
+        return 'forward-guard' in (Path(home) / 'stack' / 'tools' / 'frostline_mount.py').read_text(errors='replace')
+    except OSError:
+        return False
+
+
+def guard_units_reconcile(home, interactive):
+    """the units of the kit now active, or None-facts when there is nothing to do: {'action','units','detail'|'table'}.
+    Review 16/17: the live-forward check and the table removal run through the kit's own maintenance verbs, which take
+    the supervisor's activation lock; a live forward, an inspection failure or an unreadable helper REFUSES the unit
+    removal (a running box never loses its guard and monitor)."""
+    present = [n for n in GUARD_UNIT_FILES if (Path(GUARD_UNIT_DIR) / n).exists()]
+    if kit_supports_guard(home):
+        if not present:
+            return {'action': 'none', 'units': [], 'detail': 'this kit supports the guard but its units are not installed; run its installer'}
+        _root(['systemctl', 'enable', '--now', 'frostline-forward-guard.service', 'frostline-forward-guard-monitor.service',
+               'frostline-forward-guard.timer'], interactive)
+        _root(['systemctl', 'start', 'frostline-forward-guard-refresh.service'], interactive)   # once: the guard is on now, not at the next elapse
+        return {'action': 'ensured', 'units': present}
+    if not present:
+        return {'action': 'none', 'units': [], 'detail': 'no guard units installed and this kit does not support them'}
+    check = guard_maintenance(home, remove=True)
+    if check.get('error') or check.get('fwd_rules'):
+        return {'action': 'kept', 'units': present, 'detail': 'a live forward or an unreadable guard table: units kept',
+                **{k: check[k] for k in ('error', 'fwd_rules') if check.get(k) is not None}}
+    for name in GUARD_UNIT_FILES:
+        _root(['systemctl', 'disable', '--now', name], interactive)
+        try:
+            (Path(GUARD_UNIT_DIR) / name).unlink()
+        except OSError:
+            pass
+    _root(['systemctl', 'daemon-reload'], interactive)
+    return {'action': 'removed', 'units': present, 'table': 'dropped' if check.get('removed') else None}
+
+
+def guard_maintenance(home, remove=False):
+    """the kit's own forward-guard --inspect/--remove (root, under the supervisor's lock); {} when the helper does not
+    answer"""
+    helper = Path(home) / 'stack' / 'tools' / 'frostline_mount.py'
+    if not helper.is_file():
+        return {'error': 'this kit has no guard helper'}
+    argv = [SUDO, '-n', '/usr/bin/python3', '-I', '-B', str(helper),
+            'forward-guard', '--remove' if remove else '--inspect']
+    p = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    try:
+        return json.loads(p.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {'error': 'the guard helper did not answer (rc=%d)' % p.returncode}
+
+
 def _stop_bg_job(svc, interactive):
     """canon4.34: stop the background shared-cache job before a kit swap: it runs outside the service user's systemd manager, so
     stopping the manager left it holding the background lock with the old kit's code (MEASURED: the new kit's cache never built and
@@ -747,9 +808,10 @@ def installed_update(a, home):
             raise UpdateError('the swap of %s and %s failed (see above)' % (home, prev))
         switched_s = round(time.time() - t0, 1)
         rc = _as_service(home, ['setup'], interactive, capture=False)   # derive for the kit now active (+ prewarm on a core change)
+        units = guard_units_reconcile(home, interactive)   # review 16 (lab 5 r24): the units match the kit now active
         warm = _warm_installed(home, t0, a, interactive)
         return {'ok': rc == 0, 'cmd': 'rollback', 'route': 'installed', 'from': frm, 'to': to, 'switched_s': switched_s,
-                'setup_rc': rc, 'warm_up': warm, 'seconds': round(time.time() - t0, 1), 'prev_now': _kit_label(prev)}
+                'setup_rc': rc, 'guard_units': units, 'warm_up': warm, 'seconds': round(time.time() - t0, 1), 'prev_now': _kit_label(prev)}
     if not a.src:
         raise UpdateError('frostline update --from <tarball> [--sha256 HEX]   (or --rollback / --list)')
     work = Path(tempfile.mkdtemp(prefix='frostline-update-', dir='/var/tmp'))

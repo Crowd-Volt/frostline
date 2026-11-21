@@ -38,7 +38,8 @@ def candidates(name, sch, tmp):
         return ['@e1~s42']
     if name == 'changed_since':
         return ['a' * 64]
-    if name == 'secrets_file':
+    if name in ('secrets_file', 'sign_in_env'):
+        # r27: the sign-in flow's env file goes through the same 0600 private-file rule as a secrets file
         return [tmp['secrets']]
     if name == 'same_path':
         return [[tmp['dir']]]

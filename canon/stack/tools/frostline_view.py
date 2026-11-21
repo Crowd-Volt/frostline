@@ -692,8 +692,10 @@ class FrameSource:
             except (OSError, ValueError):
                 pass
 
-    def next(self, after, deadline, poll=0.002):
+    def next(self, after, deadline, poll=0.002, cancel=None):
         while time.monotonic() < deadline:
+            if cancel is not None and cancel.is_set():
+                return None
             if self._replaced():
                 self._reopen()
             if self.hm is not None:
@@ -905,6 +907,8 @@ class WatchApp:
         pid = None
         with contextlib.suppress(OSError, ValueError):
             pid = int((Path(s['frames']) / 'client-pid.txt').read_text())
+        if pid and F()._pid_running(pid) and not FRU_below(s, pid):   # lab 3 v163: the receipt is device-written
+            pid = None
         last = self.last or {}
         pid = pid or last.get('pid')
         alive = bool(pid and F()._pid_running(pid))
@@ -930,6 +934,12 @@ def F():
         import importlib
         _F = importlib.import_module('frostline')
     return _F
+
+
+def FRU_below(s, pid):
+    """frostline_runs.below_session: the kernel places PID below this session's runner"""
+    import importlib
+    return importlib.import_module('frostline_runs').below_session(s, pid)
 
 
 CONTROL_IDLE_S = 60
@@ -1956,6 +1966,7 @@ class View:
         self.watch_orphans = {}
         self.hostname = socket.gethostname()
         self.viewers = {}   # device -> count
+        self.viewer_tabs = {}   # (device, principal, tab) -> active stream slot
         self.inputs = {}    # device -> count
         self.gen = {}       # device -> generation (close drops viewers)
         self.stats = {}     # stream id -> {device, frames, bytes, started}
@@ -2711,6 +2722,48 @@ def make_handler(view):
                                 saved.unlink(missing_ok=True)
                 return self._send(200, data, 'video/x-matroska')
 
+        def _http_version(self):
+            try:
+                major, minor = (self.request_version or '').split('/', 1)[1].split('.', 1)
+                return int(major), int(minor)
+            except (IndexError, ValueError):
+                return (1, 0)
+
+        def _stream_headers(self, ctype, headers=()):
+            chunked = self._http_version() >= (1, 1)
+            self.send_response(200)
+            self.send_header('Content-Type', ctype)
+            self.send_header('Cache-Control', 'no-store, no-transform')
+            self.send_header('X-Accel-Buffering', 'no')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            if chunked:
+                self.send_header('Transfer-Encoding', 'chunked')
+            self.send_header('Connection', 'close')
+            for k, v in headers:
+                self.send_header(k, v)
+            self.end_headers()
+            with contextlib.suppress(OSError, AttributeError):
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.wfile.flush()
+            self.close_connection = True
+            return chunked
+
+        def _stream_write(self, chunked, data, flush=True):
+            if not data:
+                return
+            if chunked:
+                self.wfile.write(('%x\r\n' % len(data)).encode('ascii') + data + b'\r\n')
+            else:
+                self.wfile.write(data)
+            if flush:
+                self.wfile.flush()
+
+        def _stream_end(self, chunked):
+            if chunked:
+                with contextlib.suppress(OSError):
+                    self.wfile.write(b'0\r\n\r\n')
+                    self.wfile.flush()
+
         def _watch_authorized(self):
             if self.visitor:
                 return self._visitor() is not None
@@ -2719,22 +2772,18 @@ def make_handler(view):
         def _events(self, dev, selected=None, tab=None):
             if self.command == 'HEAD':
                 return self._send(200, ctype='text/event-stream')
-            self.close_connection = True
             self.connection.settimeout(4)
-            self.send_response(200)
-            self.send_header('Content-Type', 'text/event-stream')
-            self.send_header('Cache-Control', 'no-store, no-transform')
-            self.send_header('X-Accel-Buffering', 'no')
-            self.send_header('Connection', 'close')
-            self.end_headers()
+            chunked = self._stream_headers('text/event-stream')
             tail, app = ActionTail(), WatchApp()
             previous, sent_app, seq, sid = None, None, None, None
             last_control, presence, presence_at = None, None, 0
             connection = uuid.uuid4().hex
             tab = tab if tab and CONTROL_VIEWER.fullmatch(tab) else None
             allowed = self._visitor_can_drive(dev) if self.visitor else not input_refused(view.state, dev)
+            clean = True
             try:
-                self.wfile.write(b'retry: 1000\n\n')
+                # 2 KiB SSE comment nudges reverse proxies to flush headers and the first event immediately.
+                self._stream_write(chunked, b':' + b' ' * 2048 + b'\nretry: 1000\n\n')
                 while not self._peer_gone() and self._watch_authorized():
                     now = time.time()
                     if self.visitor and selected and selected != (view.session(dev) or {}).get('id'):
@@ -2753,11 +2802,11 @@ def make_handler(view):
                             status['appState'] = {k: process[k] for k in ('alive', 'restarted', 't')}
                     changed = status != previous
                     if changed:
-                        self._event('session', status)
+                        self._event(chunked, 'session', status)
                         previous = status
                     if process and process.get('pid') and process != sent_app:
                         if not self.visitor:
-                            self._event('app', process)
+                            self._event(chunked, 'app', process)
                         sent_app = process
                     if s and status['state'] in ('ready', 'starting') and (not self.visitor or allowed):
                         lease = view.control(dev, s)
@@ -2768,45 +2817,80 @@ def make_handler(view):
                         if control:
                             key = {k: v for k, v in control.items() if k != 'serverNow'}
                             if key != last_control:
-                                self._event('control', control)
+                                self._event(chunked, 'control', control)
                                 last_control = key
                     action = tail.read(s.get('run')) if s and not input_refused(view.state, dev) else None
                     if action and action['seq'] != seq:
                         if not self.visitor and status['state'] == 'ready':
                             view.remember_step(dev, s, action)
-                        self._event('action', action)
+                        self._event(chunked, 'action', action)
                         seq = action['seq']
                     elif not changed:
-                        self.wfile.write(b': ping\n\n')
-                    self.wfile.flush()
+                        self._stream_write(chunked, b': ping\n\n')
                     time.sleep(WATCH_INTERVAL_S)
             except OSError:
-                pass
-
+                clean = False
             finally:
+                if clean and chunked:
+                    self._stream_end(chunked)
                 if presence:
                     presence.presence(tab, None, connection, connected=False)
 
-        def _event(self, kind, payload):
-            self.wfile.write(('event: %s\ndata: %s\n\n' % (
+        def _event(self, chunked, kind, payload):
+            self._stream_write(chunked, ('event: %s\ndata: %s\n\n' % (
                 kind, json.dumps(payload, ensure_ascii=True, separators=(',', ':')))).encode())
 
         # ---------------------------------------------------------------- stream bookkeeping
-        def _stream_open(self, dev, kind, fps):
-            with view.lock:
-                if view.viewers.get(dev, 0) >= view.max_viewers:
-                    return None
-                view.viewers[dev] = view.viewers.get(dev, 0) + 1
-                sid = uuid.uuid4().hex[:8]
-                view.stats[sid] = {'id': sid, 'device': dev, 'kind': kind, 'fps_cap': fps, 'frames': 0, 'repeats': 0, 'bytes': 0,
-                                   'started': time.time(), 'encode_ms': 0.0}
-                for k in [k for k, v in view.stats.items() if v.get('ended') and time.time() - v['ended'] > 3600]:
-                    view.stats.pop(k)   # keep an hour of ended streams for /v1/stats
-                return view.stats[sid]
+        def _stream_tab_key(self, dev, tab):
+            if not tab or not CONTROL_VIEWER.fullmatch(tab):
+                return None
+            principal = ('visitor', self.visitor['id']) if self.visitor else 'owner'
+            return (dev, principal, tab)
 
-        def _stream_close(self, dev, st):
+        def _stream_open(self, dev, kind, fps, tab=None):
+            tab_key = self._stream_tab_key(dev, tab)
+            evicted = None
+            slot = None
             with view.lock:
-                view.viewers[dev] = max(0, view.viewers.get(dev, 1) - 1)
+                if tab_key is not None:
+                    prev = view.viewer_tabs.pop(tab_key, None)
+                    if prev is not None and not prev['released']:
+                        prev['released'] = True
+                        prev['cancel'].set()
+                        view.viewers[dev] = max(0, view.viewers.get(dev, 1) - 1)
+                        evicted = prev
+                if view.viewers.get(dev, 0) < view.max_viewers:
+                    view.viewers[dev] = view.viewers.get(dev, 0) + 1
+                    sid = uuid.uuid4().hex[:8]
+                    st = {'id': sid, 'device': dev, 'kind': kind, 'fps_cap': fps, 'frames': 0, 'repeats': 0, 'bytes': 0,
+                          'started': time.time(), 'encode_ms': 0.0}
+                    view.stats[sid] = st
+                    slot = {'id': sid, 'device': dev, 'tab_key': tab_key, 'cancel': threading.Event(),
+                            'released': False, 'stats': st, 'wake': None}
+                    if tab_key is not None:
+                        view.viewer_tabs[tab_key] = slot
+                    for k in [k for k, v in view.stats.items() if v.get('ended') and time.time() - v['ended'] > 3600]:
+                        view.stats.pop(k)   # keep an hour of ended streams for /v1/stats
+            if evicted is not None and evicted['wake']:
+                evicted['wake']()
+            return slot
+
+        def _stream_wake(self, slot, fn):
+            with view.lock:
+                slot['wake'] = fn
+                cancelled = slot['cancel'].is_set()
+            if cancelled:
+                fn()
+
+        def _stream_close(self, dev, slot):
+            st = slot['stats']
+            with view.lock:
+                if not slot['released']:
+                    slot['released'] = True
+                    view.viewers[dev] = max(0, view.viewers.get(dev, 1) - 1)
+                tab_key = slot.get('tab_key')
+                if tab_key is not None and view.viewer_tabs.get(tab_key) is slot:
+                    view.viewer_tabs.pop(tab_key, None)
                 st['ended'] = time.time()
             el = max(1e-3, st['ended'] - st['started'])
             log('stream end', dev, st['id'], st['kind'], '%d frames + %d repeats, %.0f KB, %.1f s, %.1f KB/s, encode %.1f ms/frame' % (
@@ -2824,30 +2908,35 @@ def make_handler(view):
                 crf = min(40, max(18, int(q.get('crf') or 28)))
             except ValueError:
                 return self._err(400, 'usage', 'fps and crf are numbers')
-            st = self._stream_open(dev, 'avcc', fps)
-            if st is None:
+            slot = self._stream_open(dev, 'avcc', fps, q.get('viewer'))
+            if slot is None:
                 return self._err(429, 'too-many-viewers')
+            st = slot['stats']
             try:
                 enc, sub = view.avcc_join(dev, s, fps, crf)
             except (OSError, ValueError) as e:
-                self._stream_close(dev, st)
+                self._stream_close(dev, slot)
                 return self._err(409, 'no-frames', 'the session has no readable frames yet (%s)' % type(e).__name__)
             st.update(encoder=enc.id, joined_mid_stream=sub.mid)
+
+            def wake():
+                try:
+                    sub.q.put_nowait(None)
+                except queue.Full:
+                    pass
+
+            self._stream_wake(slot, wake)
+            chunked = False
+            clean = True
             try:
-                self.send_response(200)
-                self.send_header('Content-Type', 'application/octet-stream')
-                self.send_header('Cache-Control', 'no-store')
-                self.send_header('X-Content-Type-Options', 'nosniff')
-                self.send_header('Connection', 'close')
-                self.end_headers()
-                self.close_connection = True
+                chunked = self._stream_headers('application/octet-stream')
                 log('stream', dev, st['id'], 'avcc fps<=%g crf %d, encoder %s (%d viewers)' % (fps, crf, enc.id, len(enc.subs)))
                 watch = q.get('meta') == '1'
                 next_auth = 0
                 if watch:
                     enc.watch = True
                     self.connection.settimeout(4)
-                while True:
+                while not slot['cancel'].is_set():
                     if (watch or self.visitor) and time.monotonic() >= next_auth:
                         if not self._watch_authorized():
                             break
@@ -2855,24 +2944,26 @@ def make_handler(view):
                     try:
                         item = sub.q.get(timeout=0.25)
                     except queue.Empty:
-                        if self._peer_gone() or enc.done.is_set():
+                        if slot['cancel'].is_set() or self._peer_gone() or enc.done.is_set():
                             break
                         continue
-                    if item is None:   # the encoder ended, or this viewer fell too far behind (it reconnects: GOP cache)
+                    if item is None or slot['cancel'].is_set():   # encoder ended, superseded, or viewer fell behind
                         break
                     tag, payload, meta = item
+                    buf = envelope(tag, payload)
                     if meta and watch:
-                        self.wfile.write(envelope(FRAME_META, json.dumps(watch_frame_meta(*meta)).encode()))
-                    self.wfile.write(envelope(tag, payload))
-                    self.wfile.flush()
+                        buf = envelope(FRAME_META, json.dumps(watch_frame_meta(*meta)).encode()) + buf
+                    self._stream_write(chunked, buf)
                     st['bytes'] += len(payload) + 5
                     if tag in (2, 3):
                         st['frames'] += 1
             except OSError:   # the viewer went away
-                pass
+                clean = False
             finally:
+                if clean and chunked:
+                    self._stream_end(chunked)
                 enc.leave(sub)
-                self._stream_close(dev, st)
+                self._stream_close(dev, slot)
         def _peer_gone(self):
             """the viewer closed its end (a stream body has no requests after it, so readable = EOF or junk)"""
             import select
@@ -2898,37 +2989,37 @@ def make_handler(view):
                 src = FrameSource(s['frames'], watch_clock(s))
             except (OSError, ValueError) as e:
                 return self._err(409, 'no-frames', 'the session has no readable frames yet (%s)' % type(e).__name__)
-            st = self._stream_open(dev, 'mjpeg', fps)
-            if st is None:
+            slot = self._stream_open(dev, 'mjpeg', fps, q.get('viewer'))
+            if slot is None:
                 src.close()
                 return self._err(429, 'too-many-viewers')
+            st = slot['stats']
             gen, sid = view.gen.get(dev, 0), st['id']
             meta_enabled = q.get('meta') == '1'
+            chunked = False
+            clean = True
 
             def part(jpeg, frame):
                 if not meta_enabled:
-                    return self._part(jpeg)
-                self.wfile.write(envelope(FRAME_META, json.dumps(watch_frame_meta(*frame)).encode()) + envelope(4, jpeg))
+                    return self._part(jpeg, chunked)
+                self._stream_write(chunked, envelope(FRAME_META, json.dumps(watch_frame_meta(*frame)).encode()) + envelope(4, jpeg))
 
             try:
-                self.send_response(200)
-                self.send_header('Content-Type', 'application/octet-stream' if meta_enabled
-                                 else 'multipart/x-mixed-replace; boundary=frame')
-                self.send_header('Cache-Control', 'no-store')
-                self.send_header('Connection', 'close')
-                self.end_headers()
-                self.close_connection = True
+                chunked = self._stream_headers('application/octet-stream' if meta_enabled
+                                               else 'multipart/x-mixed-replace; boundary=frame')
                 log('stream', dev, sid, 'fps<=%g' % fps)
                 last, jpg, last_sent, repeated = None, None, 0.0, True
                 interval = 1.0 / fps
                 frame = None
                 if meta_enabled:
                     self.connection.settimeout(4)
-                while view.gen.get(dev, 0) == gen:
+                while view.gen.get(dev, 0) == gen and not slot['cancel'].is_set():
                     if (meta_enabled or self.visitor) and (self._peer_gone() or not self._watch_authorized()):
                         break
                     wait_until = time.monotonic() + (0.12 if not repeated else 1.0)
-                    got = src.next(last, wait_until)
+                    got = src.next(last, wait_until, cancel=slot['cancel'])
+                    if slot['cancel'].is_set():
+                        break
                     now = time.monotonic()
                     if got is None:
                         if jpg is None:
@@ -2947,11 +3038,14 @@ def make_handler(view):
                     last, raw, w, h = got
                     wait = interval - (now - last_sent)
                     if wait > 0:
-                        time.sleep(wait)
+                        if slot['cancel'].wait(wait):
+                            break
                         # the newest presented frame after the cap's wait, not the one that woke us
-                        more = src.next(last, time.monotonic() + 0.001)
+                        more = src.next(last, time.monotonic() + 0.001, cancel=slot['cancel'])
                         if more:
                             last, raw, w, h = more
+                    if slot['cancel'].is_set():
+                        break
                     t0 = time.monotonic()
                     data, uw, uh = upright(raw, w, h, orientation_at(s['frames']))
                     jpg = view.enc(data, uw, uh, quality)
@@ -2965,14 +3059,15 @@ def make_handler(view):
                     st['frames'] += 1
                     st['bytes'] += len(jpg)
             except OSError:   # the viewer went away
-                pass
+                clean = False
             finally:
+                if clean and chunked:
+                    self._stream_end(chunked)
                 src.close()
-                self._stream_close(dev, st)
+                self._stream_close(dev, slot)
 
-        def _part(self, jpg):
-            self.wfile.write(b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n' % len(jpg) + jpg + b'\r\n')
-            self.wfile.flush()
+        def _part(self, jpg, chunked=False):
+            self._stream_write(chunked, b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n' % len(jpg) + jpg + b'\r\n')
 
         # ---------------------------------------------------------------- input WebSocket
         def _input(self, dev, q):

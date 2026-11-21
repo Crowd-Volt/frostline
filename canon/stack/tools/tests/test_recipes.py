@@ -25,7 +25,7 @@ import frostline_mcp_member as MM  # noqa: E402
 import frostline_project as P      # noqa: E402
 import frostline_recipes as RC     # noqa: E402
 sys.argv = _argv
-_cspec = importlib.util.spec_from_file_location('frostline_client_rec', TOOLS_DIR / 'frostline_client.py')
+_cspec = importlib.util.spec_from_file_location('frostline_client_rec', TOOLS_DIR / 'frostline_client_main.py')
 FCL = importlib.util.module_from_spec(_cspec)
 _cspec.loader.exec_module(FCL)
 

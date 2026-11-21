@@ -2223,7 +2223,8 @@ def p_stallsnap_threads(run, path):
 
 
 def p_relaunch_req(run, path):
-    """canon4.6 relaunch requests: <app run>/frostline-relaunch-<n>.req (pending) / .taken (consumed by run.py)."""
+    """canon4.6 relaunch requests: frostline-relaunch-<n>.req (pending) / .taken (consumed by run.py), in R/control/<run name>/
+    from lab 3 v163 (in the app run folder before)."""
     b = os.path.basename(path)
     body = {}
     try:
@@ -2412,6 +2413,11 @@ def discover(run, extras=(), siblings=True, max_bytes=400 << 20):
                     app_dir = os.path.dirname(d['path'])
                     if os.path.isdir(app_dir) and not app_dir.startswith(run.root):
                         roots.append(app_dir)
+                        # lab 3 v163: relaunch requests live in the run's host-owned control folder R/control/<run name>/
+                        ctl = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(app_dir))), 'control',
+                                           os.path.basename(app_dir))
+                        if os.path.isdir(ctl) and not os.path.islink(ctl):
+                            roots.append(ctl)
                     break
         except OSError:
             pass

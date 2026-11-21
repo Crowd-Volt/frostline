@@ -125,5 +125,44 @@ class Graph(unittest.TestCase):
         self.assertEqual(len(X.detect_pixels(img, nodes, 874, True)), 3)
 
 
+class SignIn(unittest.TestCase):
+    def test_sign_in_precedes_crawl_and_skips_when_already_signed_in(self):
+        app = TabApp()
+        signed_in = False
+        calls = []
+
+        def call(argv, **kwargs):
+            nonlocal signed_in
+            calls.append(argv[0])
+            if argv[0] == 'find':
+                return {'ok': signed_in}
+            if argv[0] == 'flow':
+                signed_in = True
+                return {'ok': True}
+            return app(argv, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory:
+            explorer = X.Explorer(call, directory, 'test', depth=0, sign_in=['flow', 'login.yaml'], signed_in='Feeds')
+            result = explorer.run()
+            self.assertEqual(result['counts']['screens'], 1)
+            self.assertEqual(calls[:4], ['up', 'find', 'flow', 'find'])
+            self.assertTrue(explorer.ensure_signed_in())
+            self.assertEqual(calls.count('flow'), 1)
+
+    def test_sign_in_failure_ends_the_device_before_crawling(self):
+        calls = []
+
+        def call(argv, **kwargs):
+            calls.append(argv[0])
+            # An incomplete sign-in flow may itself report success.
+            return {'ok': argv[0] in ('up', 'flow', 'down')}
+
+        with tempfile.TemporaryDirectory() as directory:
+            explorer = X.Explorer(call, directory, 'test', sign_in=['flow', 'login.yaml'], signed_in='Feeds')
+            result = explorer.run()
+            self.assertEqual(result['run']['stop'], 'sign-in failed')
+            self.assertEqual(result['counts']['screens'], 0)
+            self.assertEqual(calls, ['up', 'find', 'flow', 'find', 'down'])
+
 if __name__ == '__main__':
     unittest.main()

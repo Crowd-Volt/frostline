@@ -76,20 +76,28 @@ for t in git python3 tar sha256sum; do command -v $t >/dev/null || { echo "missi
 EPOCH=$(git -C "$CANON/frostline" log -1 --format=%ct)
 mkdir -p "$OUT"
 
-build_once() {   # build_once STAGE TAR
-  local stage=$1 tar=$2
-  python3 -B "$HERE/make_kit412.py" "$stage" > "$stage.log" 2>&1 || { tail -5 "$stage.log"; exit 4; }
+build_once() {   # build_once STAGE TAR [CPUS [UMASK]]: CPUS = a taskset list the whole build runs on (default: what this shell
+  local stage=$1 tar=$2 cpus=${3:-} um=${4:-$(umask)}   # may use); UMASK = the umask it runs under (default: this shell's)
+  ( umask "$um"; ${cpus:+taskset -c "$cpus"} python3 -B "$HERE/make_kit412.py" "$stage" > "$stage.log" 2>&1 ) || { tail -5 "$stage.log"; exit 4; }
   ( cd "$stage" && find . -type f ! -name KIT-MANIFEST.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > KIT-MANIFEST.sha256 )
   ( cd "$stage" && tar --sort=name --owner=0 --group=0 --numeric-owner --mode=a+rX,go-w --mtime=@"$EPOCH" --format=gnu -cf "$tar" . )
 }
 
-build_once "$OUT/stage" "$OUT/frostline-kit-canon4.12.tar"
+# --check-reproducible builds twice on DIFFERENT CPU counts and umasks: all the CPUs this shell may use under its umask, then
+# the first half of them under another umask (077, or 022 when the shell's is 077). A kit whose bytes depend on the build
+# machine's CPU count or umask (the DNS-SD record did both until 2026-11-20) fails here, on one box.
+CPUS_ALL=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0)))))')
+CPUS_HALF=$(python3 -c 'import os; c = sorted(os.sched_getaffinity(0)); print(",".join(map(str, c[:max(1, len(c) // 2)])))')
+build_once "$OUT/stage" "$OUT/frostline-kit-canon4.12.tar" "$CPUS_ALL"
 sha256sum "$OUT/frostline-kit-canon4.12.tar" | tee "$OUT/frostline-kit-canon4.12.tar.sha256"
 cp "$HERE/install.sh" "$OUT/install.sh"; chmod 0755 "$OUT/install.sh"
 if [ "$TWICE" = 1 ]; then
-  build_once "$OUT/stage2" "$OUT/frostline-kit-canon4.12.again.tar"
+  [ "$CPUS_ALL" != "$CPUS_HALF" ] || echo "reproducible: note: one CPU here, the CPU-count check cannot vary it"
+  UM1=$(umask); UM2=0077; [ "$UM1" != 0077 ] || UM2=0022
+  build_once "$OUT/stage2" "$OUT/frostline-kit-canon4.12.again.tar" "$CPUS_HALF" "$UM2"
   a=$(sha256sum < "$OUT/frostline-kit-canon4.12.tar"); b=$(sha256sum < "$OUT/frostline-kit-canon4.12.again.tar")
-  if [ "$a" = "$b" ]; then echo "reproducible: yes (${a:0:16})"; rm -f "$OUT/frostline-kit-canon4.12.again.tar"
-  else echo "reproducible: NO"; exit 5; fi
+  n1=$(echo "$CPUS_ALL" | tr ',' '\n' | wc -l); n2=$(echo "$CPUS_HALF" | tr ',' '\n' | wc -l)
+  if [ "$a" = "$b" ]; then echo "reproducible: yes (${a:0:16}) on $n1 and on $n2 CPUs, umask $UM1 and $UM2"; rm -f "$OUT/frostline-kit-canon4.12.again.tar"
+  else echo "reproducible: NO (built on $n1 CPUs, umask $UM1: ${a:0:16}; on $n2 CPUs, umask $UM2: ${b:0:16}; the second kit is kept: $OUT/frostline-kit-canon4.12.again.tar)"; exit 5; fi
 fi
 echo "kit: $OUT/frostline-kit-canon4.12.tar"

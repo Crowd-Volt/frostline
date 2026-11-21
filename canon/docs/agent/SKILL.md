@@ -6,7 +6,7 @@ description: Drive iOS simulator app builds on an arm64 Linux box with the `fros
 # Frostline: agent cheat sheet
 
 Frostline runs iOS simulator builds (arm64 `.app`) on arm64 Linux. One CLI, one app per device at a time.
-Each agent passes its own `--device NAME` (`frostline --device d1 up MyApp`): agents that omit it all act on the device of the latest `up`.
+One agent = one session = its own device (shell: `eval $(frostline session start)`); calls without `--device` go to it. It ends 2 min after the agent leaves (`--keep`). `up --from DEVICE` copies a stopped device's login.
 Piped output is one JSON object per call (force with `--json`). Read `ok`, `error` and `next`; when `next` is present, run it.
 Screen space is points, 402x874, origin top-left. Durations are app time (`frostline help time`).
 `frostline help --json` is the whole CLI (verbs, options, examples, exit codes) in one object; `frostline help VERB` is one verb.
@@ -62,7 +62,7 @@ frostline data clear MyApp                    # erase saved data without launchi
 - Success = `"ok": true` and `"state": "ready"`. `"ui": false` or `error: launch-failed` means no first screen: the session is kept, so run `frostline doctor` and `frostline ui-tree` before `down`. An app that asks for a permission at launch is ready with the alert on screen: `"ready_by": "system-alert"`, and `ready_reason` says how to answer it (4.37.6).
 - First launch can take a minute. Read stderr or `status` for progress. Use `frostline wait --for cache-ready --timeout 1800` for the shared cache. `add --no-warm` skips the warm launch.
 - Sessions end after 23 min by default; `--minutes N` takes any whole number from 1 to 1440 (4.37.5). Check `remaining_s` in `status`.
-- `error: busy` = an app is already up on this device: `frostline down`, or use another device (`frostline --device d2 up MyApp`; `frostline devices` lists them).
+- `error: busy` = an app is already up on this device: `frostline down`, or use another device (`frostline devices` lists them).
 - Services and jobs belong to their device. A `shared: true` service starts once, stops with its last device; `svc down --every-device` stops yours.
 - `error: full` (exit 4) = no room for another device. It lists who holds each device (`holders`) and what to do (`next`).
 - Relaunch in place with `frostline relaunch`. For new builds, use `up MyApp --dev` and `frostline relaunch --app ./MyApp.app`.
@@ -118,7 +118,7 @@ Check with numbers, not video: `frostline record DIR --seconds 20 --background`,
 
 - Drawing is on the CPU (software Metal and GLES). Heavy 3D is slow; use `--time-scale` for animation work, not for speed claims.
 - Apple map tiles never load: MapKit shows a grid. `--variant noindiummetal` turns Metal off. No camera.
-- Typing with four devices busy can need a retry. One app per device; `--device NAME` for more.
+- Typing with four devices busy can need a retry.
 - Devices at once (light apps; heavy apps need more): 8 CPUs / 32 GB: up to 5 (from the 4th, each has 2 CPUs and swipes get
   less smooth); 4 CPUs / 16 GB: 2; 16 CPUs / 64 GB: up to 10. An idle device costs about 1 GB and 0.15 of a core.
 - Full list: `ALPHA-KNOWN-ISSUES.md` (in the kit: `/opt/frostline/docs/ALPHA-KNOWN-ISSUES.md`).

@@ -13,7 +13,7 @@ import frostline_project as P
 
 # options `recipe NAME` passes to `flow` unchanged (value options take the next word)
 FLOW_VALUE_OPTS = ('-e', '--env', '--env-file', '--app', '--app-id', '--output', '--variant')
-FLOW_FLAGS = ('--strict', '--dry-run')
+FLOW_FLAGS = ('--strict', '--dry-run', '--observe')
 RESERVED = ('list',)   # `recipe list` lists; a recipe file named list.yaml is reached by its path with `flow`
 MAX_SHOWN = 30         # labels of the screen a failure shows
 

@@ -563,7 +563,7 @@ class Live(unittest.TestCase):
     def test_mjpeg_only_presented_frames(self):
         r = self.get('/v1/devices/d1/stream.mjpeg?fps=60')
         self.assertIn('multipart/x-mixed-replace', r.headers['Content-Type'])
-        sock_file = r.fp
+        sock_file = r
         parts = []
 
         def read_part():
@@ -710,7 +710,7 @@ class Live(unittest.TestCase):
     def test_avcc_stream(self):
         self.view.ff, self.view.avcc = V.ffmpeg_path(), True
         r = self.get('/v1/devices/d1/stream.avcc?fps=60')
-        f = r.fp
+        f = r
         got = []
 
         def env():
@@ -773,18 +773,18 @@ class Live(unittest.TestCase):
             n, tag = struct.unpack('>IB', f.read(5))
             return tag, f.read(n - 1)
         r1 = self.get('/v1/devices/d1/stream.avcc?fps=60')
-        self.assertEqual([env(r1.fp)[0] for _ in range(3)], [4, 1, 2])
+        self.assertEqual([env(r1)[0] for _ in range(3)], [4, 1, 2])
         present(self.frames, 21, 90)
-        self.assertEqual(env(r1.fp)[0], 3)
+        self.assertEqual(env(r1)[0], 3)
         t0 = time.monotonic()
         r2 = self.get('/v1/devices/d1/stream.avcc?fps=60')
-        got = [env(r2.fp) for _ in range(4)]
+        got = [env(r2) for _ in range(4)]
         self.assertLess(time.monotonic() - t0, 0.5)              # no wait for a new keyframe
         self.assertEqual([t for t, _ in got], [4, 1, 2, 3])        # seed, avcC, the cached keyframe and the delta after it
         self.assertEqual(got[0][1][:2], b'\xff\xd8')
         present(self.frames, 22, 150)
-        self.assertEqual(env(r1.fp)[0], 3)                       # both viewers get the next frame
-        self.assertEqual(env(r2.fp)[0], 3)
+        self.assertEqual(env(r1)[0], 3)                       # both viewers get the next frame
+        self.assertEqual(env(r2)[0], 3)
         stats = json.load(self.get('/v1/stats'))
         live = [e for e in stats['encoders'] if not e.get('ended') and e['device'] == 'd1']
         self.assertEqual(len(live), 1)
@@ -794,18 +794,18 @@ class Live(unittest.TestCase):
         time.sleep(0.6)
         self.assertTrue(os.path.exists('/proc/%d' % pid))        # one viewer left: the encoder keeps running
         present(self.frames, 23, 60)
-        self.assertEqual(env(r2.fp)[0], 3)
+        self.assertEqual(env(r2)[0], 3)
         for k in range(V.AVCC_JOIN_GOP + 2):   # a long GOP: the next joiner gets a seed, then an IDR from a new encoder
             present(self.frames, 30 + k, 40 + k)
-            env(r2.fp)
+            env(r2)
         t0 = time.monotonic()
         r3 = self.get('/v1/devices/d1/stream.avcc?fps=60')
-        got = [env(r3.fp)[0] for _ in range(3)]
+        got = [env(r3)[0] for _ in range(3)]
         self.assertLess(time.monotonic() - t0, 1.0)
         self.assertEqual(got, [4, 1, 2])
         tags = []
         while 2 not in tags:   # the viewer already there gets the new avcC and keyframe too
-            tags.append(env(r2.fp)[0])
+            tags.append(env(r2)[0])
         self.assertIn(1, tags)
         r3.close()
         r2.close()

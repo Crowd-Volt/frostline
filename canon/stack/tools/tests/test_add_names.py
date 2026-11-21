@@ -28,7 +28,7 @@ class AddNames(unittest.TestCase):
 
     def test_installed_client_and_service_refuse_before_looking_up_source(self):
         with tempfile.TemporaryDirectory() as state:
-            env = dict(os.environ, FROSTLINE_STATE=state, FROSTLINE_OUTPUT='json')
+            env = dict(os.environ, FROSTLINE_STATE=state, FROSTLINE_OUTPUT='json', FROSTLINE_NO_PYCACHE='1')
             env.pop('FROSTLINE_DEVICE', None)
             for entry in ('frostline_client.py', 'frostline.py'):
                 for args, message in self.cases:

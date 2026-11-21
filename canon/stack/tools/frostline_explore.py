@@ -40,7 +40,7 @@ LOG_ERROR = re.compile(r'(NSURLErrorDomain|Code=-10\d\d|-1001\b|timed out|HTTP/\
 STATUS_CLS = ('_UIStatusBar', 'UIStatusBar')
 KEYBOARD_CLS = ('UIKeyboard', 'UIKB', 'UIInputSet', 'UISystemInputAssistant', 'TUI', '_UIKB')
 TEXT_CLS = ('Label', 'Text', 'Paragraph', 'StaticText')
-SEVERITY = {'app-gone': 0, 'holes': 1, 'log-errors': 1, 'error-text': 1, 'text-not-drawn': 2, 'empty-button': 2, 'blurred-text': 2,
+SEVERITY = {'app-gone': 0, 'sign-in-failed': 0, 'holes': 1, 'log-errors': 1, 'error-text': 1, 'text-not-drawn': 2, 'empty-button': 2, 'blurred-text': 2,
             'never-settles': 3, 'alert-left': 3, 'tap-no-effect': 4, 'tap-covered': 4, 'memory-growth': 4, 'slow-settle': 5,
             'not-reproducible': 5, 'verb-fault': 5}
 CONF = {'high': 0, 'medium': 1, 'low': 2}
@@ -416,7 +416,7 @@ def fingerprint(sig):
 
 class Explorer:
     def __init__(self, call, out, app, screens=40, minutes=10.0, per_screen=10, scale=None, skip=None, only=None, alerts='allow',
-                 clear_state=False, note=None, clock=time.time, up_args=(), depth=3):
+                 clear_state=False, note=None, clock=time.time, up_args=(), depth=3, sign_in=(), signed_in=None):
         self.call, self.out, self.app = call, Path(out), app
         self.per_screen, self.scale, self.alerts, self.clear_state, self.up_args = per_screen, scale, alerts, clear_state, list(up_args)
         self.skip_re = re.compile(SKIP + ('|' + skip if skip else ''), re.I)
@@ -435,6 +435,8 @@ class Explorer:
         self.seen_ctl = {}
         self.moves = collections.Counter()
         self.up_argv = None
+        self.sign_in, self.signed_in = list(sign_in), signed_in
+        self.sign_in_failed = False
 
     # -- device verbs ----------------------------------------------------------------------------------------------------
     def verb(self, *argv, **kw):
@@ -813,6 +815,17 @@ class Explorer:
             obs, now = self.hop(obs, here, ways[0][1], ways[0][0])
         return None
 
+    def ensure_signed_in(self):
+        if not self.sign_in:
+            return True
+        if self.verb('find', self.signed_in, quiet=True).get('ok'):
+            return True
+        flow = self.verb(*self.sign_in, quiet=True, timeout=120)
+        self.sign_in_failed = not (flow.get('ok') and self.verb('find', self.signed_in, '--wait', 10, quiet=True).get('ok'))
+        if self.sign_in_failed:
+            self.finding('sign-in-failed', 'high', None, 'The sign-in flow did not reach the signed-in screen.', {})
+        return not self.sign_in_failed
+
     def replay(self, target):
         """lost: relaunch (or a fresh start, when the crawl began from cleared state) and walk the graph or the taps again"""
         self.relaunches += 1
@@ -821,7 +834,7 @@ class Explorer:
             r = self.verb(*self.up_argv, timeout=900)
         else:
             r = self.verb('relaunch', timeout=180)
-        if not r.get('ok'):
+        if not r.get('ok') or not self.ensure_signed_in():
             return None
         obs = self.read()
         got = self.move_to(target, obs) if self.known(obs['sig']) is not None and target['path'] else None
@@ -831,6 +844,8 @@ class Explorer:
             obs = self.read()
             if self.known(obs['sig']) is not self.screens[0]:
                 r = self.verb('relaunch', timeout=180)
+                if not r.get('ok') or not self.ensure_signed_in():
+                    return None
                 obs = self.read()
         for action in target['path']:
             self.act(action, obs['nodes'])
@@ -900,6 +915,8 @@ class Explorer:
         if not up.get('ok'):
             self.finding('app-gone', 'high', None, 'up failed: %s %s' % (up.get('error'), str(up.get('message'))[:200]), {})
             return self.finish(run, 'up failed')
+        if not self.ensure_signed_in():
+            return self.finish(run, 'sign-in failed')
         self.logs_since()
         obs = self.read()
         at = self.record_screen(obs, [], None)
@@ -914,6 +931,8 @@ class Explorer:
                 break
             if at is None or at['id'] != sc['id']:
                 got = self.move_to(sc, obs) or self.replay(sc)
+                if self.sign_in_failed:
+                    return self.finish(run, 'sign-in failed')
                 if got is None:
                     sc['misses'] = sc.get('misses', 0) + 1
                     if sc['misses'] >= 2:
@@ -944,7 +963,10 @@ class Explorer:
                 step['result'] = 'app gone'
                 self.steps.append(step)
                 self.finding('app-gone', 'high', sc['id'], 'the app was gone after tapping "%s"' % action['label'][:60], {}, label=action['label'])
-                obs = self.replay(sc) or self.read()
+                obs = self.replay(sc)
+                if self.sign_in_failed:
+                    return self.finish(run, 'sign-in failed')
+                obs = obs or self.read()
                 at = self.known(obs['sig'])
                 continue
             if eff.get('covered'):
@@ -1001,7 +1023,7 @@ class Explorer:
                 s.pop(k)
         ranked = rank(self.findings)
         seconds = round(self.clock() - self.t0, 1)
-        out = {'ok': True, 'explore_version': VERSION, 'run': dict(run, stop=stop, seconds=seconds,
+        out = {'ok': stop != 'sign-in failed', 'explore_version': VERSION, 'run': dict(run, stop=stop, seconds=seconds,
                                                                     relaunches=self.relaunches, rss_first_mb=self.rss0, rss_last_mb=rss1,
                                                                     hit_test=bool(self.hit), step_s=round(seconds / taps, 1) if taps else None,
                                                                     max_depth=max([s['depth'] for s in self.screens] or [0])),

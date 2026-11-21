@@ -356,6 +356,8 @@ let fit = query.get('fit') || savedFit() || 'fit';
 if (!fitModes.includes(fit)) fit = 'fit';
 const visitPage = location.pathname.split('/').includes('visit');
 const STALE_MS = 2500;
+const FIRST_FRAME_MS = 5000;
+const MAX_RETRY_MS = 8000;
 const OFFLINE_MS = 30000;
 const FRAME_LIMIT = 16 * 1024 * 1024;
 const formatTime = t => new Date(t * 1000).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
@@ -550,6 +552,12 @@ function path(leaf) {
   return '/v1/devices/' + encodeURIComponent(device.id) + '/' + leaf;
 }
 
+function scheduleRetry(now = performance.now(), minDelay = 0) {
+  const delay = Math.max(minDelay, retryDelay);
+  retryAfter = now + delay;
+  retryDelay = Math.min(MAX_RETRY_MS, delay * 2);
+}
+
 function cancelMedia() {
   media?.abort();
   media = null;
@@ -569,6 +577,7 @@ function clearSession() {
   session = action = app = frame = null;
   hasFrame = false;
   lastFrame = retryAfter = 0;
+  retryDelay = 250;
 }
 
 async function retained(url) {
@@ -650,16 +659,22 @@ function bind(row) {
   });
 }
 
+function streamPath(video) {
+  const params = new URLSearchParams({meta: '1', session: session.session});
+  if (!video) params.set('fps', '15');
+  if (tabId) params.set('viewer', tabId);
+  return path((video ? 'stream.avcc?' : 'stream.mjpeg?') + params);
+}
+
 async function receive(video) {
   if (media) return;
   const ac = new AbortController();
   media = ac;
   const decodeText = new TextDecoder();
   const pending = new Map();
-  let decoder, decoderFailed = false, timestamp = 0, meta, waitingForKey = true;
+  let decoder, decoderFailed = false, timestamp = 0, meta, waitingForKey = true, minDelay = 0;
   try {
-    const stream = video ? 'stream.avcc?meta=1' : 'stream.mjpeg?meta=1&fps=15';
-    const response = await api(path(stream + '&session=' + encodeURIComponent(session.session)), {signal:ac.signal});
+    const response = await api(streamPath(video), {signal:ac.signal});
     if (!response.ok) throw new Error(String(response.status));
     const reader = response.body.getReader();
     let buffer = new Uint8Array(0);
@@ -714,6 +729,8 @@ async function receive(video) {
       buffer = data.slice(offset);
     }
   } catch (error) {
+    if (error.message === '429') minDelay = 2000;
+    else if (error.message === '409') minDelay = 500;
     if (video && responseIsDecoderError(error)) preferJpeg = true;
   } finally {
     if (decoder && decoder.state !== 'closed') decoder.close();
@@ -721,8 +738,7 @@ async function receive(video) {
     if (decoderFailed) preferJpeg = true;
     if (media === ac) {
       media = null;
-      retryAfter = performance.now() + retryDelay;
-      retryDelay = Math.min(4000, retryDelay * 2);
+      scheduleRetry(performance.now(), minDelay);
     }
   }
 }
@@ -776,13 +792,18 @@ function tick() {
   discover();
   if (!access && device && session && !session.endedAt && session.state !== 'stopping' &&
       (session.state === 'ready' || session.boot?.has_frame)) {
-    if (media && performance.now() - Math.max(lastFrame, media.started) >= STALE_MS) {
-      cancelMedia();
-      retryAfter = performance.now();
+    const now = performance.now();
+    if (media) {
+      const receivedOnStream = lastFrame >= media.started;
+      const staleLimit = receivedOnStream ? STALE_MS : Math.max(FIRST_FRAME_MS, retryDelay);
+      if (now - Math.max(lastFrame, media.started) >= staleLimit) {
+        cancelMedia();
+        scheduleRetry(now, receivedOnStream ? 0 : 1000);
+      }
     }
-    if (!media && performance.now() >= retryAfter) {
+    if (!media && now >= retryAfter) {
       receive(!preferJpeg && !!host?.stream?.avcc);
-      if (media) media.started = performance.now();
+      if (media) media.started = now;
     }
   }
   render();
@@ -975,6 +996,8 @@ async function viewerAction(leaf, action) {
     if (leaf === 'relaunch') {
       closeInput();
       cancelMedia();
+      retryAfter = 0;
+      retryDelay = 250;
     }
     return result;
   } catch (error) {

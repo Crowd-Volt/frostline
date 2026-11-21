@@ -25,7 +25,7 @@
   frostline ocr [--text TEXT] [--contains]                 visible text on the frame (OCR lines, boxes in points; L4-0109)
   frostline back [--timeout S]                             tap the visible back control (+ edge swipe if the pop stalls)
   frostline flow FILE.yaml [--output DIR] [--dry-run]       run a Maestro-format flow (subset; docs/agent/SKILL.md)
-  frostline restart-app [--timeout S]                      JS reload through the per-run Metro front; native stack stays warm
+  frostline restart-app [--timeout S] [--settle S]         JS reload through the per-run Metro front; native stack stays warm
   frostline relaunch [--clear-state] [--timeout S]                         native app relaunch: app, DisplayHost chain, darlingserver re-spawned; rest kept
   frostline mcp                                            MCP server on stdio (tools/frostline_mcp.py; docs/agent/SKILL.md)
   frostline view                                           watch and touch the devices in a browser (loopback + token; tools/frostline_view.py)
@@ -173,6 +173,7 @@ DEVICE_RE = USERS.DEVICE_RE
 CALLER = USERS.caller()
 MULTI = CALLER is not None and USERS.multi_user()
 GATED = USERS.GATE_ENV in os.environ
+_DEV_GIVEN = bool(_DEV_ARG)   # r13: a device the caller (or the client, for its agent session) named, not the account's default one
 if MULTI and not GATED and not _DEV_ARG and not SOLO and not any(x in ('setup', 'update') for x in sys.argv[1:2]):
     _DEV_ARG = USERS.default_device(CALLER)
 os.environ[USERS.GATE_ENV] = CALLER or '-'
@@ -266,6 +267,8 @@ NEXT_BY_KIND = {
     'not-found': 'frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10',
     'session-ended': 'frostline up NAME --minutes N   (a take records one session: start it with more --minutes; frostline status shows the time left)',
     'gone': 'frostline doctor --last   (why the app exited), then frostline up NAME',
+    'bundle-failed': 'frostline logs   (what Metro answered), fix it, then frostline relaunch   (same device, no new boot)',
+    'metro-forward-missing': 'On your laptop: frostline forward PORT, then retry up. Use the same port as the Metro URL.',
     'usage': 'frostline %s --help',
     'error': 'frostline doctor --last',
     'permission': 'write under /tmp, e.g. frostline %s /tmp/out',
@@ -664,7 +667,8 @@ def live_session(need_ready=True):
 def app_pid(s):
     try:
         pid = int((Path(s['frames']) / 'client-pid.txt').read_text().strip())
-        return pid if os.path.exists('/proc/%d' % pid) else None
+        import frostline_runs as FRU
+        return pid if os.path.exists('/proc/%d' % pid) and FRU.below_session(s, pid) else None   # lab 3 v163: a device-written receipt
     except (OSError, ValueError, KeyError):
         return None
 
@@ -920,7 +924,10 @@ class ReadyWatch:
     someone answers the alert. `up` then waited out EARLY_S (MEASURED on a lab box, NetNewsWire: 10.4 s on 4.37.4, 18.8 s on
     4.37.5, ready_by settled). The alert on screen IS the app's first state: ready ALERT_S after the alert was shown, once
     there is a first UI (ready_by "system-alert", the title in ready_reason). FROSTLINE_READY_ALERT_S=0: off."""
-    ALERT_S = float(os.environ.get('FROSTLINE_READY_ALERT_S', '0.5'))
+    try:   # lab 3 v166: a caller's value now crosses sudo; one that is not a number keeps the default
+        ALERT_S = float(os.environ.get('FROSTLINE_READY_ALERT_S', '0.5'))
+    except ValueError:
+        ALERT_S = 0.5
     EARLY_S = float(os.environ.get('FROSTLINE_READY_EARLY_S', '10'))
     QUIET_S = float(os.environ.get('FROSTLINE_READY_QUIET_S', '2'))
     CAP_S = float(os.environ.get('FROSTLINE_READY_CAP_S', '25'))
@@ -3365,6 +3372,14 @@ def _up_phase(s, run):
             c = _comm(p)
             if c in (b'darlingserver', b'mldr', b'DisplayHost'):
                 names.add(c)
+    if 'prewarm-start' in ph and 'prewarm-done' not in ph:   # lab 5 r19: Metro builds the app's bundle before the app starts
+        try:
+            pw = json.loads((run / 'run' / 'metro-prewarm.json').read_text())
+        except (OSError, ValueError):
+            pw = {}
+        if pw.get('modules_total'):
+            return 'Metro is building the JavaScript bundle (%s of %s modules)' % (pw.get('modules_done'), pw['modules_total'])
+        return 'Asking Metro for the app manifest' if pw.get('state') == 'manifest' else 'Metro is building the JavaScript bundle'
     if b'mldr' in names or b'DisplayHost' in names:
         return 'Starting the app'
     if b'darlingserver' in names:
@@ -3404,15 +3419,56 @@ APP_DATA = R / 'appdata'   # canon4.25 goal 1: <state>/appdata/<device>/<bundle 
 BUNDLE_ID_RE = r'[0-9A-Za-z][0-9A-Za-z._-]{0,254}'
 
 
-def app_data_device():
+def app_data_device(device='__current__'):
     """canon4.25 goal 1: the device whose data an `up` uses: the name given with --device, else 'default' (a solo launch and
     --device auto share it, so an app finds its data again whichever free slot it got). lab 4 L4-0224: in multi-user mode a
-    caller's --device auto (and numbered slots) use the caller's own data, not the shared 'default'."""
-    if MULTI:   # lab 4 L4-0228 (#438 review H4): keyed on the account ('@' is never in a device name), whatever --device says
-        owner = USERS.read_owner(AGENT_ROOT / 'devices' / DEVICE) if DEVICE else None
+    caller's --device auto (and numbered slots) use the caller's own data, not the shared 'default'.
+    On a team box the key is the account ('@' is never in a device name or an account name), and, for any device other than
+    the account's own default one, the account and the device: '@bob' for bob's default device (what was saved before devices
+    had data of their own stays there), '@bob@bob-2' for bob's second device. One member can run the same app on several
+    devices at once, each with its own data; two sessions on ONE device's data are still refused (app_data_holder)."""
+    named = DEVICE if device == '__current__' else device   # r13: `up --from DEVICE` asks for the key of another device of the caller
+    if MULTI:   # lab 4 L4-0228 (#438 review H4): keyed on the account, whatever --device says
+        owner = USERS.read_owner(AGENT_ROOT / 'devices' / named) if named and device == '__current__' else None
         # only an admin's --force reaches another member's device, and then acts on that member's data
-        return '@' + (owner if owner and OWNER_FORCE and USERS.is_admin(CALLER) else CALLER)
+        who = owner if owner and OWNER_FORCE and USERS.is_admin(CALLER) else CALLER
+        if not named or named == USERS.default_device(who):
+            return '@' + who
+        return '@%s@%s' % (who, named)
+    if device != '__current__':
+        return device or 'default'
     return _DEV_ARG if _DEV_ARG and _DEV_ARG != 'auto' else 'default'
+
+
+def app_data_fork(source, store, bundle_id, limit_mib=None):
+    """`up --from SOURCE`: copy the saved data of this app from the caller's device SOURCE into this device's empty store. Only the
+    caller's own devices are reachable (the key carries the account); SOURCE must be stopped, so what it saved is whole.
+    -> {'device', 'method', 'files', 'bytes', 'seconds'}"""
+    import appdata
+    if problem := USERS.device_name_error(source, allow_auto=False):
+        raise Fail('usage', '--from: ' + problem)
+    if source == DEVICE:
+        raise Fail('usage', '--from names this device: it needs another device of yours')
+    src = app_data_store(bundle_id, app_data_device(source))
+    if (src / 'home').is_dir() or (src / 'home.old').is_dir():
+        pass
+    else:
+        raise Fail('not-found', 'device %s has no saved data for %s to copy' % (source, bundle_id),
+                   next='frostline --device %s up APP   (log in there first, then down), or leave out --from' % source)
+    for _p, o in live_sessions():
+        if (o.get('app_data') or {}).get('store') == str(src):
+            raise Fail('busy', 'device %s is running %s: its data is saved when it ends, so a copy now would miss the login in progress' % (source, bundle_id),
+                       next='frostline --device %s down   (then this up again)' % source)
+    if (store / 'home').is_dir() or (store / 'home.old').is_dir():
+        raise Fail('usage', 'device %s already has saved data for %s: --from never overwrites it' % (DEVICE or 'default', bundle_id),
+                   next='frostline data clear %s   (on this device, then this up again), or leave out --from' % bundle_id)
+    limit = int(limit_mib or 2048) << 20
+    try:
+        out = appdata.fork(src, store, limit)
+    except appdata.ForkError as e:
+        raise Fail('usage' if e.kind == 'too-big' else 'internal', 'copy of the saved data of %s from %s: %s' % (bundle_id, source, e.message),
+                   next='up --from DEVICE --from-limit-mib N   (the data is %s bytes)' % e.extra.get('bytes') if e.kind == 'too-big' else 'frostline doctor') from None
+    return dict(out, device=source)
 
 
 def app_data_busy_next(other):
@@ -3420,8 +3476,10 @@ def app_data_busy_next(other):
     whatever --device says, so "--device NAME" (which the caller may have passed already) does not help there"""
     down = 'frostline down' if other == 'solo' else 'frostline --device %s down' % other
     if MULTI:
-        return ('end that session first (%s); your saved app data is one per account on this box, so another --device does not '
-                'help. To run a second copy anyway, add --ephemeral (starts with empty data and saves nothing)' % down)
+        alt = next((n for n in USERS.own_devices(CALLER) if n != other), None) if CALLER else None
+        return ('end that session first (%s); each of your devices has its own saved app data, so the same app can run on %s. '
+                'To run a second copy on this device anyway, add --ephemeral (starts with empty data and saves nothing)'
+                % (down, 'another device of yours (frostline --device %s up ...)' % alt if alt else 'another device of yours'))
     if _DEV_ARG and _DEV_ARG != 'auto':
         return 'end that session first (%s), or pass a --device name other than %s (each name has its own data)' % (down, _DEV_ARG)
     return 'end that session first (%s), or give this one its own data with --device NAME' % down
@@ -3865,6 +3923,14 @@ def _cmd_up(a):
         a.app = hit
     elif getattr(a, 'app', None):
         a.app = _checked_member_app_path(a, a.app)
+    if getattr(a, 'metro_url', None):   # lab 5 r18: a pasted URL is taken too (http://127.0.0.1:8097/ = 127.0.0.1:8097)
+        mu = re.sub(r'^https?://', '', a.metro_url.strip()).rstrip('/')
+        if not re.fullmatch(r'[0-9A-Za-z.-]+:[0-9]{1,5}', mu) or not 1 <= int(mu.rsplit(':', 1)[1]) <= 65535:
+            raise Fail('usage', '--metro-url takes HOST:PORT, for example 127.0.0.1:8081 (got %r)' % a.metro_url[:80],
+                       next='frostline up APP --metro-url 127.0.0.1:8081   (Metro on your laptop: the ADDRESS:PORT that frostline forward PORT prints)')
+        a.metro_url = mu
+    # lab 5 r18 (DJ trace audit L5-1): --metro alone no longer replaces the URL the app was added with by 127.0.0.1:8081;
+    # only an explicit --metro-url overrides the stored one
     if getattr(a, 'app', None) and not getattr(a, 'metro_url', None):
         ls = H.launch_settings(a.app)   # canon4.16: the Metro an added dev-client build was added with
         if ls.get('metro_url'):
@@ -3912,6 +3978,7 @@ def _cmd_up(a):
                            next='frostline devices   (who holds which device)')
             raise Fail('busy', 'All %d devices are in use. End one you no longer need (`frostline --device dN down`), then try '
                        'again.' % DEVICE_MAX, holders=held, next='frostline devices   (who holds which device)')
+    _require_metro_forward(getattr(a, 'metro_url', None))
     trace_stop = readahead_start(a)   # lab 4 L4-0051/L4-0081: before seal verify (canon4.12 r7)
     s = read_session()
     if s and s.get('state') not in ('ended', 'failed') and supervisor_alive(s):
@@ -4078,6 +4145,11 @@ def _cmd_up(a):
         store = app_data_store(s['app']['bundle_id'])
     if getattr(a, 'take_over_data', None) and (store is None or getattr(a, 'clear_state', False)):
         raise Fail('usage', '--take-over-data requires the existing saved app data. Drop --ephemeral and --clear-state.')
+    forked = None
+    if getattr(a, 'from_device', None):   # r13: one login, several agents: this device starts with a copy of another device's saved data
+        if store is None or getattr(a, 'clear_state', False) or getattr(a, 'take_over_data', None):
+            raise Fail('usage', '--from copies saved app data into this device: drop --ephemeral, --clear-state and --take-over-data')
+        forked = app_data_fork(a.from_device, store, s['app']['bundle_id'], getattr(a, 'from_limit_mib', None))
     if store is not None:
         # canon4.36 (lab 2 t104): one live session per saved home (a solo `up` and --device auto share device 'default');
         # two would each restore the same data and the later save would silently replace the other's
@@ -4094,6 +4166,8 @@ def _cmd_up(a):
             s['app_data'].update(app_data_clear(store, keychain=_clear_keychain(a),
                                                 force=bool(getattr(a, 'force', False))))
         s['app_data']['restore'] = 'saved data' if (store / 'home').is_dir() or (store / 'home.old').is_dir() else 'none saved'
+        if forked:
+            s['app_data']['forked_from'] = forked
     elif getattr(a, 'clear_state', False):
         s['app_data'] = {'store': None, 'clear_state': True, 'why': 'this launch keeps no app data (ephemeral)'}
     # canon4.27 r1: --clear-state is a fresh device for this app, so it also forgets what frostline learned about the app's services
@@ -4229,6 +4303,16 @@ def _cmd_up(a):
     if cache_warning:
         out['warnings'] = [cache_warning]
     out['app_cpus'] = app_cpus_stated(s, run)   # lab 3 v131
+    try:   # lab 5 r18: a Metro that does not answer is said in the launch result, not left as a spinner on the device
+        m = metro_route(run)
+        if m:
+            out['metro'] = m
+            if m.get('answering') is False:
+                out['warning'] = ('Metro is not answering (%s): the app shows "Error loading app" / stays on the dev launcher until it does'
+                                  % m.get('error'))
+                out['next'] = m.get('next')
+    except Exception:   # noqa: BLE001
+        pass
     # lab 4 L4-0129: say when a launch ran on the disk path. run.sh puts the prefix on a private tmpfs and the runner bind-mounts
     # the read-only resource view, both through the kit's mount helper; when it refuses (e.g. /etc/frostline/state is not the
     # file install.sh writes: MEASURED lab 4 turn 32, a symlink there), the whole prefix and a rebuilt ~28,000-entry view go to
@@ -4267,6 +4351,20 @@ def _cmd_up(a):
             out.setdefault('next', 'frostline doctor --last   (why), frostline logs --service list   (the launch helpers\' own logs); then frostline down')
         raise Fail('launch-failed', '%s; the session is kept (screenshot, logs, snapshot, doctor); '
                    'end it with frostline down' % s.get('reason_ui', 'no first UI'), **out)
+    if s.get('state') == 'ready' and out.get('metro'):
+        # lab 5 r19 (DJ trace audit L5-1): a Metro launch is ok only when the app left the dev launcher with no error sheet
+        try:
+            chk = metro_app_check(s, run, out['metro'], max(up_deadline, time.monotonic() + 15))
+        except Fail:
+            chk = None   # the tree could not be read: the launch result stands as it was
+        if chk:
+            out['metro'].update(chk.get('metro') or {})
+            if not chk['loaded']:
+                out.update(state='app-error', session_kept=True, shows=chk.get('shows'))
+                out.pop('warning', None)
+                raise Fail('bundle-failed', chk['message'], **dict(out, next=chk['next']))
+            if out['metro'].get('answering') is not False:
+                out.pop('warning', None)
     if s.get('state') == 'ready':
         out['mcp'] = H.mcp_line(CFG)
         if DEVICE != BG_DEVICE:   # canon4.15: no shared cache for this view yet: build it in the background (bounded retries)
@@ -4846,7 +4944,7 @@ def front_times(run_dir):
                     out.setdefault('bundle-requests', []).append(float(t))
                 elif rest.startswith('http GET'):
                     out.setdefault('bundle-sent', []).append(float(t))
-                    out.setdefault('bundle-notes', []).append(rest.rsplit('host-rewrites=', 1)[-1][:90])
+                    out.setdefault('bundle-notes', []).append(rest.rsplit(' down=', 1)[-1][:90])
             elif rest.startswith('http GET / ') or rest.startswith('http-start GET / '):
                 out.setdefault('manifest', []).append(float(t))
     except OSError:
@@ -4984,7 +5082,9 @@ def cmd_supervise(sid):
             env.update(METRO_UPSTREAM=app.get('metro_url') or '127.0.0.1:8081', EXPECT_BUNDLE_SHA=app.get('metro_bundle_sha256') or '',
                        METRO_PRECHECK='none', BACKEND_PRECHECK_URL='')
             upstream = env['METRO_UPSTREAM']
-            if metro_upstream_refused(upstream):
+            if _metro_is_forward(app.get('metro_url')):   # lab 5 r18: only the device reaches its forward address: no front
+                env.update(METRO_DIRECT=app['metro_url'])
+            elif metro_upstream_refused(upstream):
                 update(state='failed', ended=time.time(),
                        reason='Metro upstream %s refused the connection. Start Metro there or set --metro-url HOST:PORT.' % upstream)
                 return 4
@@ -5149,7 +5249,24 @@ def cmd_supervise(sid):
     return supervise_tail(s, proc, stop_file, update, run, watch)
 
 
-APP_DATA_PERIOD_S = float(os.environ.get('FROSTLINE_APP_DATA_PERIOD', '300') or 0)   # canon4.26: 0 = teardown save only
+def _app_data_period(raw):
+    """canon4.26: seconds between periodic saves; 0 = teardown save only. lab 3 v166: the installed command now passes the
+    setting through sudo, so a caller's value is read here as the service user: a value that is not a number keeps the
+    default instead of failing every command, and a positive value is held at 10 s or more (a save copies the app's home)."""
+    if raw is None:
+        return 300.0
+    try:
+        v = float(raw or 0)
+    except ValueError:
+        return 300.0
+    if v != v:
+        return 300.0
+    if v <= 0:
+        return 0.0
+    return max(v, 10.0)
+
+
+APP_DATA_PERIOD_S = _app_data_period(os.environ.get('FROSTLINE_APP_DATA_PERIOD'))
 
 
 class _PeriodicSave:
@@ -5159,6 +5276,7 @@ class _PeriodicSave:
         self.store = (s.get('app_data') or {}).get('store')
         self.prefix = s.get('prefix')
         self.run = run
+        self.s, self.control = s, None
         self.next = time.time() + APP_DATA_PERIOD_S
         self.proc = None
         self.on = bool(self.store and self.prefix and APP_DATA_PERIOD_S > 0)
@@ -5169,8 +5287,18 @@ class _PeriodicSave:
         self.next = time.time() + APP_DATA_PERIOD_S
         if not os.path.exists(os.path.join(self.prefix, '.frostline-appdata.json')):
             return   # the runner has not restored yet (or never will): nothing to save
+        if self.control is None:   # lab 3 v163: the markers are in the app run's host-owned control folder
+            app_run = self.s.get('app_run') or own_app_run(self.s)
+            try:
+                fd, self.control = control_dir(app_run) if app_run else (None, None)
+                if fd is not None:
+                    os.close(fd)
+            except Fail:
+                pass
+        if self.control is None:
+            return   # appdata.py would refuse a periodic save it cannot order against the final one
         self.proc = subprocess.Popen(['nice', '-n', '10', sys.executable, '-B', str(Path(__file__).resolve().with_name('appdata.py')),
-                                      'save', self.prefix, self.store, '--periodic'],
+                                      'save', self.prefix, self.store, '--periodic', '--control', str(self.control)],
                                      stdout=open(self.run / 'appdata-periodic.json', 'wb'), stderr=subprocess.STDOUT,
                                      stdin=subprocess.DEVNULL)
 
@@ -5183,7 +5311,9 @@ class _PeriodicSave:
 
 
 def supervise_tail(s, proc, stop_file, update, run, watch):
+    from frostline_forward import repair_names
     psave = _PeriodicSave(s, run)
+    prefix, forward_dir = s.get('prefix'), _forward_dir()
     own = None if s.get('app_run') else own_app_run(s)   # canon4.18: every session's own run first
     if not s.get('app_run') and (DEVICE or own):   # lab 4 L4-0097
         if own:
@@ -5216,6 +5346,8 @@ def supervise_tail(s, proc, stop_file, update, run, watch):
 
     while proc.poll() is None:
         record_app_exit()
+        if prefix:
+            repair_names(prefix, forward_dir)
         if DEVICE:
             _repin_follow(s['id'])   # canon4.20 goal 3
         if watch is None:
@@ -5684,10 +5816,32 @@ def _ps_sessions(include_internal=True):
     return rows
 
 
+def _forward_rows(devdir, rows):
+    """review 9 I1: the host names a member maps (api.corp.internal, an SSO host) are shown to the device's owner and to
+    admins only. status and ps are open to every member of a box; they keep the id, the address and the counters."""
+    try:
+        mine = not MULTI or USERS.is_admin(CALLER) or USERS.read_owner(Path(devdir)) == CALLER
+    except Exception:   # noqa: BLE001
+        mine = False
+    if mine:
+        return rows
+    return [{k: v for k, v in r.items() if k not in ('name', 'name_mapped', 'name_why', 'names_limited')} for r in rows]
+
+
 def cmd_ps(a):
     """tooling lane (audit row 7): what is up on this box, whose, how old, and what is left over"""
     import frostline_ps as PS
     out = PS.table(_ps_sessions(), PS.scan(), CALLER if MULTI else None)
+    try:   # lab 5 r16: forwards per device (address:port -> the owner's laptop)
+        import frostline_forward as FWD
+        for row in out['devices']:
+            devdir = AGENT_ROOT / 'devices' / row['device'] if row.get('device') else STATE
+            fl = FWD.listing(_forward_dir(devdir))
+            if fl:
+                row['forwards'] = _forward_rows(devdir, [{'id': x['id'], 'reach': x['reach'], 'name': x.get('name'),
+                                                          'name_mapped': x.get('name_mapped')} for x in fl])
+    except Exception:   # noqa: BLE001
+        pass
     res = {'ok': True, 'devices': out['devices'], 'live': len([d for d in out['devices'] if not d.get('internal')]),
            'leftover': out['leftover'], 'clean': not out['leftover']}
     if out['leftover']:
@@ -5920,6 +6074,262 @@ def _comm(p):
         return open('/proc/%s/comm' % p, 'rb').read().strip()
     except OSError:
         return None
+
+
+def _metro_is_forward(metro_url):
+    """lab 5 r18: is HOST of --metro-url this device's own forward address (frostline forward 8081 on the laptop)?"""
+    try:
+        import frostline_forward as FWD
+        return bool(metro_url) and metro_url.rsplit(':', 1)[0] == FWD.device_address(str(AGENT_ROOT), DEVICE)
+    except Exception:   # noqa: BLE001  (a kit without forward)
+        return False
+
+
+def _require_metro_forward(metro_url):
+    """Reject a launch aimed at this device's forward address if the forward is absent."""
+    if not _metro_is_forward(metro_url):
+        return
+    import frostline_forward as FWD
+    address, port = metro_url.rsplit(':', 1)
+    if any(row['address'] == address and row['port'] == int(port) for row in FWD.listing(SESSION.parent / 'forward')):
+        return
+    raise Fail('metro-forward-missing', 'No live forward for Metro at %s on this device.' % metro_url,
+               next='On your laptop: frostline forward %s, then retry up.' % port)
+
+
+def metro_route(run, live=False):
+    """lab 5 r18 (founder report 11-18): how this launch reaches Metro and whether Metro answers, for the launch result
+    and `status`. None for a launch without Metro. live=True asks the front again now (status); otherwise the answer run.sh
+    recorded when the front started."""
+    run = Path(run) / 'run'
+    try:
+        d = json.loads((run / 'metro-direct.json').read_text())
+        return {'route': 'direct', 'url': 'http://' + d['direct'], 'answering': None,
+                'note': 'the app goes straight to %s (your forward): only the device can reach it, so the box cannot check it. '
+                        'On the laptop: frostline forward ls shows its connections' % d['direct']}
+    except (OSError, ValueError, KeyError):
+        pass
+    try:
+        front = json.loads((run / 'metro-front.json').read_text())
+    except (OSError, ValueError):
+        return None
+    out = {'route': 'front', 'front_port': front.get('port'), 'upstream': front.get('upstream'),
+           'device': front.get('device'), 'answering': None}
+    try:   # lab 5 r19: the prewarm of the exact bundle variant (run.sh waits for it before the app starts)
+        pw = json.loads((run / 'metro-prewarm.json').read_text())
+        out['prewarm'] = {k: pw[k] for k in ('state', 'seconds', 'bytes', 'modules_total', 'variant', 'error', 'reason') if pw.get(k) is not None}
+    except (OSError, ValueError):
+        pass
+    try:   # lab 5 r24: the front's ready signal (the manifest it holds; run.sh opens the launcher only after it)
+        rd = json.loads((run / 'metro-ready.json').read_text())
+        out['ready'] = {k: rd[k] for k in ('state', 'detail') if rd.get(k) is not None}
+    except (OSError, ValueError):
+        pass
+    got = None
+    if live:
+        try:
+            import urllib.request
+            with urllib.request.urlopen('http://127.0.0.1:%d/__frostline/upstream' % int(front['port']), timeout=8) as r:
+                got = json.loads(r.read().decode())
+        except Exception:   # noqa: BLE001  (the front ends with the launch's monitor bound, or is an older kit's)
+            got = None
+    if got is None:
+        try:
+            got = json.loads((run / 'metro-upstream.json').read_text())
+            if live:
+                out['checked'] = 'at launch'
+        except (OSError, ValueError):
+            got = None
+    if got:
+        out.update(answering=bool(got.get('answering')), packager=got.get('packager'))
+        if live and isinstance(got.get('app'), dict):   # lab 5 r19: what the app's own manifest and bundle requests came to
+            for k in ('bundle', 'manifest'):
+                v = got['app'].get(k)
+                if v:
+                    out[k] = {x: v[x] for x in ('state', 'seconds', 'bytes', 'status', 'error', 'closed_by_app') if v.get(x) is not None}
+        if not got.get('answering'):
+            up = str(front.get('upstream') or '')
+            out['error'] = got.get('error') or 'Metro does not answer at %s' % up
+            out['next'] = ('start Metro at %s (npx expo start --dev-client --port %s), or launch against the address it really listens on: '
+                           'frostline up APP --metro-url HOST:PORT. Metro on your laptop: frostline forward PORT there, then '
+                           '--metro-url ADDRESS:PORT with the address it prints (frostline help react-native)' % (up, up.rsplit(':', 1)[-1]))
+        elif got.get('packager') is False:
+            out['note'] = 'something answers HTTP at %s but it does not look like Metro (no packager-status:running)' % front.get('upstream')
+    return out
+
+
+DEV_LAUNCHER_LABELS = {'Development Build', 'DEVELOPMENT SERVERS', 'Enter URL manually', 'No development servers found'}
+BUNDLE_ALERT_RX = re.compile(r'(?i)error loading app|failed to connect to|could not connect to (the )?development server|'
+                             r'no bundle url present|no script url provided|unable to load script')
+BUNDLE_REDBOX_RX = re.compile(r'(?i)could not connect to (the )?development server|no bundle url present|no script url provided|'
+                              r'unable to load script')
+METRO_LAUNCHER_CONFIRM_S, METRO_FIRST_REQUEST_S = 2.0, 8.0
+
+
+def metro_screen(nodes):
+    """lab 5 r19 (DJ trace audit L5-1/L5-2): what a React Native dev client shows, from its tree.
+    {'alert': 'Title: message'} = an error sheet about the bundle (expo-dev-launcher's "Error loading app / Failed to connect
+    to ...", React Native's "Could not connect to development server"); {'launcher': True} = expo-dev-launcher's home (the app's
+    JavaScript is not loaded; with a start URL that failed it shows no error at all); {} = anything else (the app)."""
+    vis = [n for n in nodes if n.get('vis', True)]
+    labels = [str(n.get('label') or n.get('text') or '') for n in vis]
+    out = {}
+    if len(DEV_LAUNCHER_LABELS.intersection(labels)) >= 2:
+        out['launcher'] = True
+    alerts = {n.get('i') for n in vis if 'AlertController' in (n.get('cls') or '')}
+    if alerts:
+        by_i = {n.get('i'): n for n in nodes}
+        text = []
+        for n in vis:
+            p, hops = n.get('p'), 0
+            while p is not None and p != -1 and p not in alerts and hops < 40:
+                p, hops = (by_i.get(p) or {}).get('p'), hops + 1
+            t = str(n.get('label') or n.get('text') or '')
+            if p in alerts and t and not n.get('button') and t not in text and 'ActionView' not in (n.get('cls') or ''):
+                text.append(t)
+        if not text:
+            text = [str(n.get('label') or '') for n in vis if n.get('i') in alerts and n.get('label')][:1]
+        joined = ': '.join(text[:2])
+        if joined and (BUNDLE_ALERT_RX.search(joined) or out.get('launcher')):
+            out['alert'] = joined[:400]
+    if 'alert' not in out:
+        red = [t for t in labels if BUNDLE_REDBOX_RX.search(t)]
+        if red:
+            out['alert'] = red[0][:400]
+    return out
+
+
+def _metro_front_app(port):
+    """what the per-run Metro front saw of the app's manifest and bundle requests (None: an older front, or it has ended)"""
+    try:
+        import urllib.request
+        with urllib.request.urlopen('http://127.0.0.1:%d/__frostline/app' % int(port), timeout=5) as r:
+            d = json.loads(r.read().decode())
+        return d if isinstance(d, dict) and 'bundle_active' in d else None
+    except Exception:   # noqa: BLE001
+        return None
+
+
+def metro_event(run, level, kind, message):
+    """one row in the run's metro-events.jsonl (shown by `frostline logs`)"""
+    try:
+        with open(Path(run) / 'run' / 'metro-events.jsonl', 'a') as f:
+            f.write(json.dumps({'t': round(time.time(), 3), 'level': level, 'kind': kind, 'message': message[:1000]}) + '\n')
+    except OSError:
+        pass
+
+
+def metro_events(run):
+    rows = []
+    try:
+        for l in (Path(run) / 'run' / 'metro-events.jsonl').read_text(errors='replace').splitlines()[-400:]:
+            try:
+                r = json.loads(l)
+            except ValueError:
+                continue
+            if isinstance(r, dict) and r.get('message'):
+                rows.append({'t': r.get('t'), 'level': r.get('level') or 'info', 'kind': r.get('kind') or 'metro', 'message': str(r['message'])[:2000]})
+    except OSError:
+        pass
+    return rows
+
+
+def _logs_metro_rows(s, a, filtered=True):
+    """lab 5 r19 (DJ audit L5-2): the run's Metro events as `logs` rows (not with --cursor: that is a byte offset in the
+    app's console file). filtered: apply --since/--level/--grep/--tail here (the caller has no rows of its own)."""
+    if a.cursor is not None or not s.get('run'):
+        return []
+    ev = metro_events(s['run'])
+    if a.since is not None:
+        ev = [r for r in ev if (r.get('t') or 0) >= time.time() - a.since]
+    if filtered:
+        if getattr(a, 'level', None):
+            rank = {v: k for k, v in JS_LEVELS.items()}
+            ev = [r for r in ev if rank.get(r['level'], -1) >= rank[a.level]]
+        if a.grep:
+            rx = re.compile(a.grep)
+            ev = [r for r in ev if rx.search(r['message'])]
+        if a.tail:
+            ev = ev[-a.tail:]
+    return ev
+
+
+def _logs_on_screen(s, out):
+    """lab 5 r19 (L5-2): the dev launcher logs nothing when a bundle does not load; `logs` says what the screen shows then"""
+    try:
+        if s.get('state') == 'ready' and s.get('run') and metro_route(s['run']):
+            scr = metro_screen(get_tree(s).get('nodes', []))
+            if scr:
+                out['on_screen'] = scr.get('alert') or ('the dev launcher: the app\'s JavaScript is not loaded (a start URL that '
+                                                        'fails shows no error there)')
+    except Exception:   # noqa: BLE001
+        pass
+
+
+def metro_app_check(s, run, m, deadline, read_tree=None, front=None, sleep=None, clock=None):
+    """lab 5 r19 (DJ trace audit L5-1): after first UI of a Metro launch, did the app load its JavaScript?
+    -> {'loaded': True, 'metro': {...}} or {'loaded': False, 'shows', 'message', 'next', 'metro': {...}}. The DJ session got ok
+    from `up` four times with the app on the dev launcher. The tree says what the app shows (metro_screen); the front says
+    whether a download is still running, so a slow bundle is waited for and a finished failure is not."""
+    read_tree = read_tree or (lambda: get_tree(s).get('nodes', []))
+    is_front = m.get('route') == 'front' and m.get('front_port')
+    front = front or ((lambda: _metro_front_app(m['front_port'])) if is_front else (lambda: None))
+    sleep, clock = sleep or time.sleep, clock or time.monotonic
+    t0, since = clock(), None
+    while True:
+        app = front()
+        scr = metro_screen(read_tree())
+        asked = bool(app and (app.get('manifest') or app.get('bundle')))
+        busy = bool(app and (app.get('bundle_active') or (app.get('manifest') or {}).get('state') == 'loading'))
+        now = clock()
+        info = {}
+        if app:
+            info = {k: {x: v[x] for x in ('state', 'seconds', 'bytes', 'status', 'error', 'closed_by_app') if v.get(x) is not None}
+                    for k, v in (('bundle', app.get('bundle')), ('manifest', app.get('manifest'))) if v}
+        if scr.get('alert') and not busy:
+            break
+        if scr.get('launcher'):
+            if busy:
+                since = None
+            else:
+                since = since if since is not None else now
+                grace = METRO_FIRST_REQUEST_S if (app is not None and not asked) else METRO_LAUNCHER_CONFIRM_S
+                if now - since >= grace:
+                    break
+        elif not scr.get('alert') and not busy:
+            b = (app or {}).get('bundle') or {}
+            if b.get('state') == 'failed' and b.get('status') and not b.get('closed_by_app'):
+                # Metro itself refused the bundle (a module that does not resolve, a syntax error): the screen is React
+                # Native's red error screen, whose first label is Metro's sentence
+                scr['alert'] = ' '.join(next((str(n.get('label') or n.get('text')) for n in read_tree() if n.get('vis', True)
+                                              and (n.get('label') or n.get('text')) and not n.get('button')), 'an error screen')
+                                        .split('\n\n')[0].split())[:300]
+                break
+            return {'loaded': True, 'metro': dict(info, app='loaded')}
+        if now >= deadline:
+            break
+        sleep(0.5)
+    url = m.get('url') or ('http://%s' % m.get('upstream') if m.get('upstream') else 'Metro')
+    if m.get('route') == 'direct' and not scr.get('alert'):   # the box cannot see the laptop: name the usual cause
+        m = dict(m, error='this address is your forward: it carries nothing unless the forward is up on the laptop and Metro runs '
+                          'there (a forward ends at frostline down). On the laptop: frostline forward ls, then frostline forward PORT')
+    why = ((app or {}).get('bundle') or {}).get('error') or ((app or {}).get('manifest') or {}).get('error') \
+        or (m.get('prewarm') or {}).get('error') or m.get('error')
+    if busy:
+        shows = 'still downloading the bundle'
+        msg = ('the app is still downloading its JavaScript from %s after %d s' % (url, now - t0))
+        nxt = 'frostline wait-for LABEL --timeout 120   (a label of your first screen); frostline status shows metro.bundle'
+    else:
+        shows = scr.get('alert') or 'the dev launcher ("No development servers found" / its server list), with no error on screen'
+        msg = ('the app did not load its JavaScript from %s: it shows "%s"' % (url, scr['alert']) if scr.get('alert') else
+               'the app did not load its JavaScript from %s and is on the dev launcher (expo-dev-launcher shows no error when its '
+               'start URL fails)' % url)
+        if why:
+            msg += '. Metro\'s side: %s' % why
+        nxt = ((m.get('next') + '; then frostline relaunch   (same device, no new boot)') if m.get('answering') is False and m.get('next')
+               else 'frostline logs   (what Metro answered); fix it, then frostline relaunch   (same device, no new boot)')
+        metro_event(run, 'error', 'dev-launcher', 'the app shows: %s%s' % (shows, ('. ' + why) if why else ''))
+    return {'loaded': False, 'shows': shows, 'message': msg, 'next': nxt, 'metro': dict(info, app='loading' if busy else 'not-loaded')}
 
 
 def cmd_status_config():
@@ -6301,6 +6711,16 @@ def cmd_status(a):
                        app_exit=gone['app_exit'], next=gone['next'])
     except Exception:   # noqa: BLE001 - advisory
         pass
+    try:   # lab 5 r16: what this device reaches through its owner's laptop (frostline forward)
+        import frostline_forward as FWD
+        ended = []
+        out['forwards'] = _forward_rows(SESSION.parent, FWD.listing(_forward_dir(), stopped=ended))
+        if ended:   # lab 5 r22 (review 10): a forward that ended without being removed says so, and why
+            out['forwards_ended'] = _forward_rows(SESSION.parent, ended)
+        if s.get('prefix') and FWD.repair_names(s['prefix'], _forward_dir()) == 'repaired':   # review 9 N5
+            out['forwards_note'] = 'a forward that held this device\'s host names was killed; the device\'s DNS was put back'
+    except Exception:   # noqa: BLE001
+        out['forwards'] = []
     if s.get('frames'):
         pid = app_pid(s)
         out['app_pid'] = pid
@@ -6348,6 +6768,14 @@ def cmd_status(a):
         pass
     if front:
         out['metro_front_port'] = front.get('port')
+    try:   # lab 5 r18: the Metro route of this launch and whether Metro answers now
+        m = metro_route(s['run'], live=out.get('state') == 'ready')
+        if m:
+            out['metro'] = m
+            if m.get('front_port'):
+                out.setdefault('metro_front_port', m['front_port'])
+    except Exception:   # noqa: BLE001
+        pass
     app = s.get('app') or {}   # lab 4 L4-0140 (build stream rung 2, ask 6): which app this session runs (it follows relaunch --app)
     out['app'] = {k: app.get(k) for k in ('display', 'source', 'dir', 'bundle_id', 'receipt_sha256', 'executable', 'metro_url')} if app else None
     out['dev'] = _device_host(s) if s.get('prefix') else None
@@ -6512,6 +6940,85 @@ def _last_diagnostic_line(path, cap):
     except Exception:   # noqa: BLE001 - no scrubber, no line
         return None
     return line.decode('utf-8', 'replace')[:cap]
+
+
+def _forward_dir(device_dir=None):
+    """the folder of a device's live forwards (lab 5 r16)"""
+    return (device_dir or SESSION.parent) / 'forward'
+
+
+def _forward_session():
+    """for the forward agent: the device's live session as {'id', 'unit'} once its app unit exists, {'starting': True} while
+    `up` is on its way, None when no session is live"""
+    s = read_session()
+    if not s or s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
+        return None
+    try:
+        unit = re.search(r'"unit": "([^"]+)"', (Path(s['run']) / 'run' / 'launch.stdout').read_text(errors='replace')).group(1)
+    except (OSError, AttributeError, KeyError, TypeError):
+        return {'starting': True}
+    return {'id': s['id'], 'unit': unit, 'prefix': s.get('prefix')}
+
+
+def cmd_forward(a):
+    """lab 5 r16: the box end of `frostline forward` (frostline_forward.py). `ls` lists this device's forwards; `agent` is
+    started by the laptop client over its own channel and speaks frames on stdin/stdout until the laptop or the device goes"""
+    import frostline_forward as FWD
+    if a.action == 'ls':
+        ended = []
+        out = {'ok': True, 'device': DEVICE, 'forwards': FWD.listing(_forward_dir(), stopped=ended),
+               'next': 'forwards are added from the laptop client: frostline forward 8081   (frostline help react-native)'}
+        if ended:
+            out['ended'] = ended
+        return out
+    if a.action == 'ended':
+        # lab 5 r22 (review 10): the root forward supervisor, as the service user, after the agent died: the record says why
+        # (status / forward ls show it) and the device's DNS socket is put back now, not at the next status (N5)
+        if not a.id or not a.why:
+            raise Fail('usage', 'forward ended --id ID --why TEXT is run by the forward supervisor')
+        bad = FWD.mark_ended(_forward_dir(), a.id, a.why)
+        s = read_session() or {}
+        repaired = FWD.repair_names(s['prefix'], _forward_dir()) if s.get('prefix') else None
+        return {'ok': bad is None, 'id': a.id, 'refused': bad, 'dns': repaired}
+    if a.action == 'address':
+        return {'ok': True, 'device': DEVICE, 'address': FWD.device_address(str(AGENT_ROOT), DEVICE),
+                'note': 'this device reaches its forwards at this address; nothing listens there until a forward is added'}
+    if a.port is None or not a.id:
+        raise Fail('usage', 'forward agent --id ID --port N [--name HOST] is started by the laptop client',
+                   next='on your laptop: frostline forward 8081   (frostline help react-native)')
+    owner_ok = None
+    if MULTI:
+        # review 8 H2: on a team box every device runs as one service user, and an unguarded process of that user can move
+        # itself into another device's cgroup and would be admitted there. Guarded app and exec code reaches such a process
+        # only where the guard helper (frostline_nsguard.py, 4.37.7.1) is missing: so no forward on a team box without it.
+        # No switch turns this off: a process that got out as the service user is exactly who would set one.
+        guard = Path(__file__).resolve().parent / 'frostline_nsguard.py'
+        try:   # the helper is in this kit AND the box's sudo rule for it is installed
+            guarded = guard.exists() and subprocess.run(['sudo', '-n', '-l', '/usr/bin/python3', '-B', str(guard), 'check'], stdin=subprocess.DEVNULL,   # never the frame stream
+                                                        capture_output=True, timeout=20).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            guarded = False
+        if not guarded:
+            raise Fail('unsupported', 'forward is switched off on a shared box until its kit has the guard helper (4.37.7.1 or later): '
+                       'without it another member\'s app could reach your forward',
+                       next='ask the box admin: frostline update   (then repeat; on a single-user box forward works today)')
+        me, devdir = CALLER, SESSION.parent
+        owner_ok = lambda: USERS.read_owner(devdir) == me   # noqa: E731  (review 8 H1: asked again for every new session)
+    lease = os.environ.pop('FROSTLINE_FORWARD_FDS', '').split()
+    if INSTALLED and len(lease) != 2:
+        if not USERS.multi_user() and CALLER is None:
+            helper = str(Path(__file__).resolve().with_name('frostline_mount.py'))
+            device = ['--device', DEVICE] if DEVICE else []
+            name = ['--name', a.name] if a.name else []
+            os.execv('/usr/bin/sudo', ['sudo', '-n', '/usr/bin/python3', '-I', '-B', helper,
+                                      'forward-run', *device, '--id', a.id, '--port', str(a.port), *name])
+        raise Fail('permission', 'an installed forward needs the privileged listener supervisor',
+                   next='start the forward from your laptop via the installed frostline command')
+    sys.stdout.flush()
+    rc = FWD.agent({'id': a.id, 'port': a.port, 'name': a.name}, _forward_session, _forward_dir(), str(AGENT_ROOT), DEVICE,
+                   owner_ok=owner_ok, lease=tuple(map(int, lease)) if lease else None)
+    sys.stdout.flush()
+    os._exit(rc)
 
 
 def cmd_stats(a):
@@ -7241,11 +7748,13 @@ def cmd_appearance(a):
            'host': counts, 'screen_changed': after != before, 'plan': n, 'injector': r.get('status')}
     if counts and answered and counts['sent'] and (counts['failed'] or counts['timeout']):
         out['ok'] = False
+        out['error'] = 'no-effect'
         out['next'] = ('frostline appearance %s   (the app did not confirm %d of %d scene update(s) in 2 s; send it again once the screen is still)'
                        % (a.style.lower(), counts['sent'] - counts['completed'], counts['sent']))
     elif not out['ok']:
         out['next'] = ('frostline down, then frostline up APP --appearance %s   (this device\'s host did not apply it: %s)'
                        % (a.style.lower(), 'no answer' if counts is None else 'no app scene took it'))
+        out['error'] = 'no-effect'   # canon4.37.10: an ok:false answer names its class (the contract suite found none; the style did not change)
     else:
         out['next'] = 'frostline screenshot'
     return out
@@ -7928,6 +8437,20 @@ CAPTURE_SCALES = (1, 2, 4, 8, 16, 32)
 CAPTURE_HEADROOM = 0.7   # a frame's cost may use this share of its slot
 
 
+def capture_rehearses(a):
+    """r27: real time (the default, --time-scale 1) needs no rehearsal: the take is the same run. A slowed clock (auto or N) rehearses first
+    unless --no-rehearse; --rehearse asks for it at real time too"""
+    return not a.no_rehearse and (a.time_scale != '1' or bool(a.rehearse))
+
+
+def capture_max_missed(a):
+    """r27: at real time the missed frames are the answer (the clip shows what this box presented), so they are reported, not failed;
+    a slowed clock is asked for a smooth clip, so it fails on any (0), unless --max-missed says otherwise"""
+    if a.max_missed is not None:
+        return a.max_missed
+    return 0 if a.time_scale != '1' else 1 << 30
+
+
 def capture_pick_scale(cost_ms, hz=60.0, headroom=CAPTURE_HEADROOM):
     """the smallest time scale at which a frame costing COST_MS of host time fits its slot (1000/hz x N) with head-room;
     None when even the largest does not"""
@@ -8071,6 +8594,7 @@ def cmd_capture(a):
     check = capture_check_args(a.check, a.check_timeout) if a.check else None
     if a.time_scale != 'auto' and (not str(a.time_scale).isdigit() or not 1 <= int(a.time_scale) <= 64):
         raise Fail('usage', '--time-scale auto, or 1..64')
+    a.max_missed = capture_max_missed(a)
     retries = a.retries if a.retries is not None else (1 if a.time_scale == 'auto' else 0)
     if retries < 0:
         raise Fail('usage', '--retries is 0 or more')
@@ -8124,7 +8648,7 @@ def cmd_capture(a):
 
     # 1. rehearsal at time scale 1, native recorder on: does the flow pass, and what does a frame cost?
     rehearsal = None
-    if not a.no_rehearse:
+    if capture_rehearses(a):
         rehearsal_mb = 2048
         reach(1, 'rehearsal')
         rehearsal_s, _ = native_seconds_fit(rehearsal_mb, frame_mb, start_on_motion=True,
@@ -8763,6 +9287,22 @@ def cmd_explore(a):
     if not a.out:
         raise Fail('usage', 'frostline explore APP --out DIR: where the sheet, the pictures and explore.json go',
                    next='frostline explore %s --out /tmp/explore-%s' % (a.app, re.sub(r'[^0-9A-Za-z.-]', '-', a.app)))
+    if bool(a.sign_in_flow) != bool(a.signed_in) or (a.sign_in_env and not a.sign_in_flow):
+        raise Fail('usage', 'Use --sign-in-flow LOGIN.yaml with --signed-in LABEL and optional --sign-in-env FILE.',
+                   next='frostline help explore')
+    sign_in = []
+    sign_in_input = None
+    if a.sign_in_flow:
+        if Path(a.sign_in_flow).suffix.lower() not in ('.yaml', '.yml'):
+            raise Fail('usage', '--sign-in-flow takes a Maestro YAML flow.', next='frostline help flow')
+        sign_in = ['flow', '--', a.sign_in_flow]
+        if a.sign_in_env:
+            # Use the flow command's private-file rules and pass raw credentials through stdin.
+            if a.sign_in_env == '-':
+                sign_in_input = sys.stdin.read()
+                sign_in = ['flow', '--env-file', '-', '--', a.sign_in_flow]
+            else:
+                sign_in = ['flow', '--env-file', a.sign_in_env, '--', a.sign_in_flow]
     out = Path(a.out).resolve()
     _stage_umask(out)
     for rx, what in ((a.skip, '--skip'), (a.only, '--only')):
@@ -8790,7 +9330,15 @@ def cmd_explore(a):
                 return {'ok': False, 'error': 'stage', 'message': str(e), 'next': 'frostline explore --help'}
             return dict(result, _frame=frame[0])
         try:
-            p = subprocess.run(me + argv, capture_output=True, text=True, timeout=timeout + 60, stdin=subprocess.DEVNULL)
+            input_args = {'stdin': subprocess.DEVNULL}
+            env = None
+            if argv == sign_in:
+                # The flow and env-file names were supplied by the caller, so the child must check them itself.
+                env = os.environ.copy()
+                env.pop(USERS.GATE_ENV, None)
+                if sign_in_input is not None:
+                    input_args = {'input': sign_in_input}
+            p = subprocess.run(me + argv, capture_output=True, text=True, timeout=timeout + 60, env=env, **input_args)
         except subprocess.TimeoutExpired:
             return {'ok': False, 'error': 'timeout', 'message': 'frostline %s did not answer in %d s' % (argv[0], timeout + 60)}
         for line in reversed(p.stdout.splitlines()):
@@ -8802,8 +9350,12 @@ def cmd_explore(a):
         return {'ok': False, 'error': 'invalid-result', 'message': (p.stderr or p.stdout)[-300:], 'next': 'frostline doctor --last'}
     note = (lambda m: (sys.stderr.write('explore: %s\n' % m), sys.stderr.flush())) if not a.quiet_progress else None
     ex = X.Explorer(call, out, a.app, screens=a.screens, minutes=a.minutes, per_screen=a.per_screen, scale=a.scale, skip=a.skip,
-                    only=a.only, alerts=a.alerts, clear_state=a.clear_state, note=note, depth=a.depth)
+                    only=a.only, alerts=a.alerts, clear_state=a.clear_state, note=note, depth=a.depth,
+                    sign_in=sign_in, signed_in=a.signed_in)
     r = ex.run()
+    if r['run']['stop'] == 'sign-in failed':
+        raise Fail('flow-failed', 'The crawl stopped because the sign-in flow did not reach the signed-in screen.',
+                   next='Check the sign-in flow and its signed-in label.', out=str(out))
     top = [{k: f.get(k) for k in ('rank', 'detector', 'confidence', 'screens', 'what')} for f in r['findings'][:10]]
     return {'ok': True, 'out': str(out), 'json': str(out / 'explore.json'), 'sheet': str(out / 'sheet.md'), 'html': str(out / 'sheet.html'),
             'run': r['run'], 'counts': r['counts'], 'top_findings': top,
@@ -10174,7 +10726,12 @@ def cmd_logs(a):
     try:
         size = path.stat().st_size
     except OSError:
-        return {'ok': True, 'source': str(path), 'lines': [], 'cursor': 0}
+        out = {'ok': True, 'source': str(path), 'lines': [], 'cursor': 0}
+        if not (a.native or a.app_stdout):   # lab 5 r19: an app that never ran JavaScript has no console file, and that is when
+            out['lines'] = _logs_metro_rows(s, a)   # the Metro side matters most
+            out['count'] = len(out['lines'])
+            _logs_on_screen(s, out)
+        return out
     js = not (a.native or a.app_stdout)
     rx = re.compile(a.grep) if a.grep else None
     import frostline_report as FR
@@ -10221,6 +10778,9 @@ def cmd_logs(a):
             cut = time.time() - a.since
             rows = [r for r in rows if (r.get('t') or 0) >= cut]
         lines = [js_log_line(r, known) for r in rows]
+        ev = _logs_metro_rows(s, a, filtered=False)   # lab 5 r19 (DJ audit L5-2): the Metro side of the bundle load, in time order
+        if ev:
+            lines = sorted(lines + ev, key=lambda r: r.get('t') or 0)
         if getattr(a, 'level', None):
             rank = {v: k for k, v in JS_LEVELS.items()}
             lines = [l for l in lines if rank.get(l['level'], -1) >= rank[a.level]]
@@ -10231,6 +10791,8 @@ def cmd_logs(a):
     # L4-0141: say when the view starts after the file's start, so a caller never takes a window for the whole log
     out = {'ok': True, 'source': 'app-stdout' if a.app_stdout else 'native' if a.native else 'js', 'path': str(path), 'cursor': end, 'count': len(lines),
            'start': start, 'size': size, 'truncated': truncated, 'lines': lines}
+    if js:
+        _logs_on_screen(s, out)
     if rx:   # wishlist (lab 5): one stated dialect, and the usual slip named when nothing matched
         out['pattern'] = 'Python regular expression (alternation is a|b; \\| is a literal bar)'
         if not lines and '\\|' in a.grep:
@@ -11753,6 +12315,11 @@ def cmd_back(a):
 
 @_control_command
 def cmd_restart_app(a):
+    settle = getattr(a, 'settle', None)
+    if settle is None:
+        settle = RELOAD_SETTLE_S
+    if not 0 <= settle <= 300:
+        raise Fail('usage', '--settle is 0 to 300 seconds, not %g' % settle, next='frostline restart-app --settle 20')
     s = live_session()
     port = (metro_front(s) or {}).get('port')
     if not port:
@@ -11767,7 +12334,7 @@ def cmd_restart_app(a):
         last = float(counter_path(s, 'reload').read_text())
     except (OSError, ValueError):
         last = s.get('ready_at') or 0
-    waited = max(0.0, RELOAD_SETTLE_S - (time.time() - last))
+    waited = max(0.0, settle - (time.time() - last))   # `last` is the previous reload's app-ready (counter_set below), not its start
     time.sleep(waited)
     t0 = time.time()
     with urllib.request.urlopen('http://127.0.0.1:%d/__frostline/reload' % port, timeout=5) as r:
@@ -11811,7 +12378,7 @@ def cmd_restart_app(a):
     fr = front_times(run_dir)
     req = [t for t in fr.get('bundle-requests', []) if t >= t0]
     sent_t = [t for t in fr.get('bundle-sent', []) if t >= t0]
-    return {'ok': True, 'restart_s': round(ready - t0, 3), 'settle_wait_s': round(waited, 1), 'home_by': home_by,
+    return {'ok': True, 'restart_s': round(ready - t0, 3), 'settle_wait_s': round(waited, 1), 'settle_s': settle, 'home_by': home_by,
             'bundle_request_s': round(req[0] - t0, 1) if req else None, 'bundle_sent_s': round(sent_t[0] - t0, 1) if sent_t else None,
             'bundle_ok_s': next((round(t - t0, 3) for t in fr.get('bundle-success', []) if t >= t0), None),
             'front': sent,
@@ -11831,6 +12398,23 @@ def _mtime(p):
 # canon4.8 H10: application-home paths a plain relaunch resets to the seed (the named relaunch slow-mode cache; see
 # verdict canon4.8). Empty = keep everything (canon4.7 behaviour); --keep-all-state forces that.
 RELAUNCH_DEFAULT_RESET = []
+
+
+def _relaunch_metro_checked(s, out):
+    """lab 5 r19: a relaunch of a Metro launch is ok only when the app loaded its JavaScript (the same rule as `up`:
+    up's bundle-failed tells the caller to fix Metro and relaunch, so relaunch must say whether that worked)"""
+    try:
+        m = metro_route(s['run']) if isinstance(out, dict) and out.get('ok', True) and s.get('run') else None
+        chk = metro_app_check(read_session() or s, s['run'], m, time.monotonic() + 60) if m else None
+    except Exception:   # noqa: BLE001  (the tree could not be read: the relaunch result stands)
+        chk = None
+    if chk:
+        out['metro'] = dict(m, **(chk.get('metro') or {}))
+        if not chk['loaded']:
+            extra = {k: v for k, v in out.items() if k not in ('kind', 'message', 'ok')}   # a relaunch result has its own 'kind'
+            raise Fail('bundle-failed', chk['message'], **dict(extra, state='app-error', session_kept=True, shows=chk.get('shows'),
+                                                                next=chk['next']))
+    return out
 
 
 @_control_command
@@ -11859,8 +12443,8 @@ def cmd_relaunch(a):
                    next='frostline wait-stable')   # L4-0247
     try:
         if getattr(a, 'app_only', False):   # lab 4 L4-0141
-            return _relaunch_app_only(s, a, app_run, fr)
-        return _relaunch(s, a, app_run, fr)
+            return _relaunch_metro_checked(s, _relaunch_app_only(s, a, app_run, fr))
+        return _relaunch_metro_checked(s, _relaunch(s, a, app_run, fr))
     finally:
         os.close(lock_fd)
 
@@ -11883,17 +12467,51 @@ def _new_app(fr, old, timeout):
     return None
 
 
+def control_dir(app_run):
+    """lab 3 v163: the app run's host-owned control folder R/control/<run name>/ (run.py makes it before the first generation;
+    no guest write root contains it). Relaunch requests go there, never into the run folder, which the device can write.
+    Returns an O_DIRECTORY|O_NOFOLLOW descriptor and the path; raises Fail when the folder is not this user's 0700 directory."""
+    name = Path(app_run).name
+    d = R / 'control' / name
+    try:
+        if not re.fullmatch(r'\d{8}T\d{6}Z-[0-9a-f]{4}', name):
+            raise OSError('unexpected run name')
+        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        st = os.fstat(fd)
+        if st.st_uid != os.getuid() or st.st_mode & 0o7777 != 0o700:
+            os.close(fd)
+            raise OSError('not a private folder of this user')
+    except OSError as e:
+        raise Fail('no-session', 'this launch has no host-owned control folder (%s: %s); start it again with this kit\'s `up`'
+                   % (d, e.strerror or e))
+    return fd, d
+
+
+def control_write(fd, name, body):
+    """write NAME into the control folder FD by a temporary file and a rename, following no link"""
+    tmp = '.%s.tmp' % name
+    try:
+        os.unlink(tmp, dir_fd=fd)
+    except FileNotFoundError:
+        pass
+    w = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=fd)
+    with os.fdopen(w, 'w') as f:
+        f.write(json.dumps(body))
+    os.rename(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+
+
 def _relaunch(s, a, app_run, fr):
     gen = _generation(fr)
     old = app_pid(s)
     t0 = time.time()
     # lab 4 L4-0140: restage (and refuse) before the session is marked relaunching
     staged = _relaunch_stage(s, a) if getattr(a, 'app', None) else None
+    cfd, ctl = control_dir(app_run)   # lab 3 v163: requests go to the host-owned control folder, never to the run folder
+    os.close(cfd)
     cur = read_session() or s
     cur.update(state='relaunching', relaunch_t0=t0)
     write_session(cur, fields=('state', 'relaunch_t0'))
-    req = app_run / ('frostline-relaunch-%d.req' % (gen + 1))
-    tmp = app_run / ('.frostline-relaunch-%d.tmp' % (gen + 1))
+    req = ctl / ('frostline-relaunch-%d.req' % (gen + 1))
     body = {'t': t0, 'from_pid': old, 'generation': gen + 1, 'clear_state': bool(getattr(a, 'clear_state', False))}
     if staged:   # lab 2 C55: the next app on the same device; lab 4 L4-0140: restaged, verified, never ignored
         body.update(app=staged['app'], app_dir=staged['dir'], receipt_sha256=staged['receipt_sha256'])
@@ -11910,8 +12528,11 @@ def _relaunch(s, a, app_run, fr):
         cleared_data = app_data_clear(Path(s['app_data']['store']), keychain=_clear_keychain(a),
                                       force=bool(getattr(a, 'force', False)))
     phase = {}
-    tmp.write_text(json.dumps(body))
-    os.rename(tmp, req)
+    cfd, ctl = control_dir(app_run)
+    try:
+        control_write(cfd, req.name, body)
+    finally:
+        os.close(cfd)
     out = {'generation': gen + 1, 'from_pid': old, 'clear_state': bool(getattr(a, 'clear_state', False)),
            'reset': body.get('reset', []), 'state_from': body.get('state_from')}
     if cleared_data is not None:
@@ -11928,7 +12549,7 @@ def _relaunch(s, a, app_run, fr):
     archive = fr.parent / ('frames.g%d' % gen)
     deadline = t0 + 40
     while time.time() < deadline:
-        if 'request_taken' not in phase and (app_run / req.with_suffix('.taken').name).exists():
+        if 'request_taken' not in phase and req.with_suffix('.taken').exists():
             phase['request_taken'] = round(time.time() - t0, 2)
         if old and 'app_exit' not in phase and not os.path.exists('/proc/%d' % old):
             phase['app_exit'] = round(time.time() - t0, 2)
@@ -12039,9 +12660,11 @@ def _relaunch_done(s, a, fr, old, new, t0, phase, out, watch, first_ui, staged, 
 
 
 def _device_host(s):
-    """True when this session's launch runs the lab 2 C55 device host (its prefix has device/gen-1.req)"""
+    """True when this session's launch runs the lab 2 C55 device host (its prefix has device/host.present; device/gen-1.req
+    before lab 3 v160). A hint only: the runner refuses device-host requests when it has none."""
     try:
-        return (Path(s['prefix']) / 'device' / 'gen-1.req').exists()
+        d = Path(s['prefix']) / 'device'
+        return (d / 'host.present').exists() or (d / 'gen-1.req').exists()
     except (KeyError, TypeError, OSError):
         return False
 
@@ -12265,17 +12888,19 @@ def _relaunch_app_only(s, a, app_run, fr):
         pass
     watch = ReadyWatch(s, grace=30.0, from_end=True)
     watch._find()   # the milestone offset before the new app writes any
+    cfd, ctl = control_dir(app_run)   # lab 3 v163: the host-owned control folder (refused before the session changes)
     cur = read_session() or s
     cur.update(state='relaunching', relaunch_t0=t0)
     write_session(cur, fields=('state', 'relaunch_t0'))
-    n = 1 + sum(1 for _ in app_run.glob('frostline-relaunch-%d-ao*' % gen))
-    req = app_run / ('frostline-relaunch-%d-ao%04d.req' % (gen, n))
+    n = 1 + sum(1 for _ in ctl.glob('frostline-relaunch-%d-ao*' % gen))
+    req = ctl / ('frostline-relaunch-%d-ao%04d.req' % (gen, n))
     body = {'t': t0, 'from_pid': old, 'generation': gen, 'app_only': True}
     if staged:
         body.update(app=staged['app'], app_dir=staged['dir'], receipt_sha256=staged['receipt_sha256'])
-    tmp = app_run / ('.frostline-relaunch-%d-ao%04d.tmp' % (gen, n))
-    tmp.write_text(json.dumps(body))
-    os.rename(tmp, req)
+    try:
+        control_write(cfd, req.name, body)
+    finally:
+        os.close(cfd)
     phase = {'stage_s': staged['stats']['seconds']} if staged else {}
     out = {'generation': gen, 'from_pid': old, 'app_only': True, 'request': req.name}
     if staged:
@@ -14199,8 +14824,36 @@ class _FlowRun:
                 raise _FlowStop(row)
         finally:
             row.setdefault('ms', round((time.time() - t) * 1000))
+            if self.state.get('observe') and not prefix and row.get('status') in ('passed', 'warned'):
+                self.observe(st, row)
             print(json.dumps({'step': sid, 'cmd': st['cmd'], 'status': row.get('status', 'failed'), 'ms': row['ms']}),
                   file=sys.stderr, flush=True)
+
+    def observe(self, st, row):
+        """r28 (compare): what the screen shows after this top-level step: OUTPUT/observe/NNN.png and NNN.json (the rows `look` lists, with
+        their labels and places). Best effort: a picture that cannot be taken is named in the step's row and never fails the step."""
+        try:
+            import frostline_look as LK
+            d = self.out_dir_fn('observe')
+            if d is None:
+                return
+            s = live_session(need_ready=False)
+            r = get_tree(s, False)
+            o = scene_orientation(s)
+            rows = LK.rows_of(nodes_to_interface(o, r.get('nodes', [])), *interface_size(o))
+            raw = frame_bytes(s)
+            if not raw:
+                raise Fail('internal', 'no frame')
+            obs = Path(d) / 'observe'
+            obs.mkdir(exist_ok=True)
+            name = '%03d' % int(st['n'])
+            (obs / (name + '.png')).write_bytes(png_bytes(raw))
+            w, h = interface_size(o)
+            (obs / (name + '.json')).write_text(json.dumps({'n': st['n'], 'cmd': st['cmd'], 'w': w, 'h': h, 'scale': 1,
+                                                            'rows': [{k: v for k, v in LK.public_row(x).items() if k != 'ref'} for x in rows]}))
+            row['observed'] = name
+        except Exception as e:   # the picture is evidence, not a step
+            row['observe_error'] = str(e)[:200]
 
     def execute(self, st, env, sid):
         cmd = st['cmd']
@@ -14352,7 +15005,7 @@ def cmd_recipe(a):
     for flag, value in (('--app', a.app), ('--app-id', a.app_id), ('--output', a.output), ('--variant', a.variant)):
         if value:
             opts += [flag, value]
-    opts += [f for f, on in (('--strict', a.strict), ('--dry-run', a.dry_run)) if on]
+    opts += [f for f, on in (('--strict', a.strict), ('--dry-run', a.dry_run), ('--observe', getattr(a, 'observe', False))) if on]
     base, injected = RC.flow_args(row, opts, sm)
 
     def run(app):
@@ -14527,6 +15180,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
     env = MAE.Env(cli_env).child(header.get('env') or {})
     runner = _FlowRun(out_dir_fn, MAE.Env(cli_env))
     runner.state['strict'] = bool(getattr(a, 'strict', False))   # lab 5 r7
+    runner.state['observe'] = bool(getattr(a, 'observe', False))
     runner.state['flow_app_id'] = header.get('appId')
     runner.state['launch_selection'] = selected
     runner.state['launch_variant'] = getattr(a, 'variant', None)
@@ -14934,8 +15588,8 @@ def parser():
     pf.add_argument('source', help='a file or folder (- = a tar on stdin)')
     pf.add_argument('dest', nargs='?', help='the name or relative path inside the place (end with / for a folder); default SOURCE\'s name')
     pf.add_argument('--to', choices=sorted(PUSH_PLACES), default='documents', help='documents (default), files (On My iPhone) or home')
-    tr = sub.add_parser('trust', help="the device's user trust store: root certificates every launch trusts", **ex(
-        'frostline trust add-root lab-ca.pem   trust a local CA (PEM or DER) in every later launch',
+    tr = sub.add_parser('trust', help="root certificates every later launch of the selected device trusts", **ex(
+        'frostline trust add-root lab-ca.pem   trust a local CA (PEM or DER) on this device\'s later launches',
         'frostline trust list', 'frostline trust remove-root 8ddf7ef4'))
     tr.add_argument('action', choices=['add-root', 'remove-root', 'list'])
     tr.add_argument('target', nargs='?', help='add-root: a certificate file; remove-root: 8+ hex digits of its sha256')
@@ -14975,7 +15629,8 @@ def parser():
     u.add_argument('--dev', action='store_true', help='edit loop: keep the device host up, so `frostline relaunch --app PATH` '
                    'swaps in a new build without a new session')
     u.add_argument('--metro', action='store_true', help='React Native dev client: use the app’s stored Metro URL, or 127.0.0.1:8081 if none is stored')
-    u.add_argument('--metro-url', help='React Native dev client: your Metro at HOST:PORT')
+    u.add_argument('--metro-url', help='React Native dev client: your Metro at HOST:PORT, any port (Metro on your laptop: the '
+                   'ADDRESS:PORT that `frostline forward PORT` prints). The launch result and status say whether it answers')
     u.add_argument('--metro-bundle-sha256', help=adv('refuse the launch unless Metro serves this JS bundle'))
     u.add_argument('--ui-timeout', type=float, default=None, help='host seconds to wait for the first screen, independent of --time-scale (default 300)')
     u.add_argument('--app-arg', action=_OrderedArg, default=[], help='one more launch argument for the app (repeatable)')
@@ -15002,6 +15657,9 @@ def parser():
                     'simulator reinstall does)'))
     u.add_argument('--force', action='store_true', help=adv('with --clear-state: also delete a group container another installed '
                     'app on this device uses (default: keep it, warn)'))
+    u.add_argument('--from', dest='from_device', metavar='DEVICE', help='start with a copy of the saved data of this app on another stopped device of yours '
+                   '(one login for several agents; copy-on-write where the filesystem has it); never overwrites')
+    u.add_argument('--from-limit-mib', type=int, metavar='N', help='with --from: refuse a copy above N MiB (default 2048)')
     u.add_argument('--take-over-data', metavar='SESSION',
                    help='end the exact session named by the saved-data busy error and then start with its data')
     u.add_argument('--clear-state', action='store_true', help="erase this app's saved data on this device first (a fresh install; "
@@ -15011,7 +15669,7 @@ def parser():
                    'name an app, no session bound (24 h cap); it ends after --idle without an exec call')
     u.add_argument('--idle', help='with --exec-host: end the device after this long without an exec call (default 30m; e.g. 2h)')
     u.add_argument('--ephemeral', action='store_true', help=adv('neither read nor save app data (internal launches)'))
-    u.add_argument('--location', help='the simulated location LAT,LON (default: the Mac Simulator\'s Apple location, 37.334922,-122.009033)')
+    u.add_argument('--location', help='the simulated location LAT,LON (default: none, as a fresh Mac Simulator reports no location)')
     u.add_argument('--sigtrace', action='store_true', help=adv('bpftrace signal trace into RUN/sigtrace.txt (capped at 2 MB)'))
     budget_args(u)   # lab 4 L4-0100
     te = sub.add_parser('test', help='canon4.9: run an XCTest bundle (JUnit XML + summary)')
@@ -15084,6 +15742,13 @@ def parser():
     gc.add_argument('--older-than', type=float, default=72.0, metavar='HOURS', help='only records older than this (default 72; never under 0.25: a record that young may still be written)')
     gc.add_argument('--keep', type=int, default=20, metavar='N', help='always keep the newest N of each kind (default 20)')
     gc.add_argument('--free-to', type=float, default=None, metavar='GB', help='beyond the age rule, also take the oldest of the remaining records until this many GB would be free (never the newest --keep of a folder, a record under 15 minutes old, a pinned or a live run); `records` in the result says what each folder holds')
+    fwp = sub.add_parser('forward', help='what this device can reach through its owner\'s laptop: `forward ls`. A forward is added from the laptop client (frostline forward 8081): the device then reaches ADDRESS:PORT and the connection leaves from the laptop, e.g. to Metro or a backend only the laptop can reach',
+                         **ex('frostline forward ls', 'frostline forward address', 'on the laptop: frostline forward 8081   (frostline help react-native)'))
+    fwp.add_argument('action', choices=['ls', 'address', 'agent', 'ended'], help='ls: this device\'s live forwards; address: the loopback address this device reaches them at; agent: the box end, started by the laptop client (frames on stdin/stdout)')
+    fwp.add_argument('--id', help=argparse.SUPPRESS)
+    fwp.add_argument('--port', type=int, help=argparse.SUPPRESS)
+    fwp.add_argument('--name', help=argparse.SUPPRESS)
+    fwp.add_argument('--why', help=argparse.SUPPRESS)
     sta = sub.add_parser('stats', help='is it smooth, is it leaking: one measured window with the app\'s frame rate (Metal apps started with up --framestats), what the screen showed (labelled: not the app\'s rate), and memory and CPU of every process of the device',
                          **ex('frostline stats --seconds 5 --json', 'frostline up Game --framestats; frostline stats --seconds 10   (the app\'s own frame rate)'))
     sta.add_argument('--seconds', type=float, default=5.0, metavar='N', help='the window, in wall seconds (default 5; 0.2 to 600)')
@@ -15214,9 +15879,10 @@ def parser():
     rc.add_argument('--strip-every', type=float, metavar='MS', help='with --strip: one tile every MS of app time (default: 12 tiles)')
     rc.add_argument('--strip-count', type=int, default=12, help=argparse.SUPPRESS)
     rc.add_argument('--motion', action='store_true', help="also export every frame's layer values to DIR/motion (frostline motion)")
-    cp = sub.add_parser('capture', help='one command: rehearse a flow, pick the time scale, record it at the native scale, encode at --fps',
+    cp = sub.add_parser('capture', help='one command: run a flow with the recorder on at the native scale and encode at --fps (real time; --time-scale auto picks a slowed clock)',
                         **ex('frostline capture /tmp/clip --app SampleApp --flow pan.yaml --scale 3 --fps 60',
                              'frostline capture /tmp/clip --app SampleApp --setup open-map.yaml --check "visible:Search" --flow pan.yaml',
+                             'frostline capture /tmp/clip --app SampleApp --flow pan.yaml --time-scale auto   (a slowed clock for a smooth 60 fps clip)',
                              'frostline capture /tmp/clip --app SampleApp --flow pan.yaml --time-scale 16 --no-rehearse'))
     cp.add_argument('out', help='a new directory: capture.mp4, capture.json, take-tsN/ (frames + times), flow-tsN/ (the flow report)')
     cp.add_argument('--app', required=True, help='the added app name (frostline apps)')
@@ -15232,12 +15898,15 @@ def parser():
                          '(more than 10 %% of its motion intervals late) or frames were missed (default 1 with --time-scale auto, 0 with N)')
     cp.add_argument('--scale', default='3', choices=('1', '2', '3'), help='the screen scale the app sees and the clip has (default 3)')
     cp.add_argument('--fps', type=int, default=60, help='the clip\'s frame rate (default 60)')
-    cp.add_argument('--time-scale', default='auto', help='auto (default: from the rehearsal\'s measured frame cost) or N')
+    cp.add_argument('--time-scale', default='1', help='1 (default): the app\'s clock runs in real time, as for a user; the clip is what a real run looks like, '
+                    'with the frames this box could present. N, or auto (from a rehearsal\'s measured frame cost), slows the app\'s clock for a smooth clip: '
+                    'opt in, because a slowed clock breaks what an app times (undo windows, debounces, toasts)')
+    cp.add_argument('--rehearse', action='store_true', help='with --time-scale 1 or N: also rehearse the flow once first (auto always does)')
     cp.add_argument('--seconds', type=float, help='the longest take in app seconds (default up to 120 within the raw frame budget)')
-    cp.add_argument('--max-missed', type=int, default=0, help='presented frames the take may miss before capture fails (default 0)')
+    cp.add_argument('--max-missed', type=int, default=None, help='presented frames the take may miss before capture fails (default 0 with --time-scale auto or N; with 1 the missed frames are reported, not failed: the clip shows real time)')
     cp.add_argument('--max-mb', type=int, default=24576,
                     help='the take fails when its frames pass this before the flow ends (default 24576: about 30 s of 3x at 60 fps)')
-    cp.add_argument('--no-rehearse', action='store_true', help='skip the rehearsal (needs --time-scale N)')
+    cp.add_argument('--no-rehearse', action='store_true', help='skip the rehearsal of --time-scale auto (needs --time-scale N)')
     cp.add_argument('--up-arg', action='append', metavar='ARG', help='an extra argument for both launches, repeatable '
                     '(--up-arg=--location --up-arg=25.8,-80.2 --up-arg=--variant --up-arg=alertallow)')
     tk = sub.add_parser('take', help='one call: start the recorder, run the steps, wait until the screen is still, return numbers, flags and one strip',
@@ -15413,6 +16082,9 @@ def parser():
     xp.add_argument('--only', metavar='REGEX', help='tap only labels matching this')
     xp.add_argument('--alerts', choices=('allow', 'deny'), default='allow', help='how permission alerts are answered (default allow)')
     xp.add_argument('--clear-state', action='store_true', help='start from a fresh install of the app')
+    xp.add_argument('--sign-in-flow', metavar='LOGIN.yaml', help='run a Maestro flow before crawling a local test account')
+    xp.add_argument('--signed-in', metavar='LABEL', help='visible label that confirms successful sign-in')
+    xp.add_argument('--sign-in-env', metavar='FILE', help='private KEY=VALUE credentials file or - for stdin, as for frostline flow')
     xp.add_argument('--names', help='diff: names for the two crawls, e.g. 3x,1x')
     xp.add_argument('--quiet-progress', action='store_true', help='no progress lines on stderr')
     st = sub.add_parser('strip', help='contact sheet of a recording at fixed app-time steps (PNG)',
@@ -15466,6 +16138,8 @@ def parser():
     ra = sub.add_parser('restart-app')
     ra.add_argument('--expect-visible', help='exact app label that must be visible after a fresh bundle response')
     ra.add_argument('--timeout', type=float, default=90)
+    ra.add_argument('--settle', type=float, default=None, metavar='S', help='seconds to keep after the previous reload reached home before this one starts '
+                    '(0 to 300; default %g; `frostline dev` takes it from reload_settle_s in the project file)' % RELOAD_SETTLE_S)
     dc = sub.add_parser('doctor', **ex('frostline doctor            check this machine (no app running) or explain the last launch', 'frostline doctor RUN_DIR'))
     dc.add_argument('run', nargs='?')
     dc.add_argument('--host', action='store_true', help='check this machine even when a launch could be explained')
@@ -15491,6 +16165,7 @@ def parser():
     sh.add_argument('name')
     ev = sub.add_parser('_evidence')   # lab 5 r9: an unmet expectation's screenshot / tree, for the client's copy
     ev.add_argument('name')
+    sub.add_parser('_front-source')    # lab 5 r24: this kit's metro-ws-front.py bytes, for the client's one-call loop
     dc.add_argument('--stdout', action='store_true')
     rl = sub.add_parser('relaunch')
     rl.add_argument('--timeout', type=float, default=120)
@@ -15522,6 +16197,7 @@ def parser():
     fw.add_argument('--dry-run', action='store_true', help='check the file against the supported subset only')
     fw.add_argument('--failure-as', help=argparse.SUPPRESS)     # the path the client will give that copy (what the result names)
     fw.add_argument('--failure-copy', help=argparse.SUPPRESS)   # the installed client's own folder for failure.png (no --output)
+    fw.add_argument('--observe', action='store_true', help=argparse.SUPPRESS)   # r28 (compare): after each top-level step, OUTPUT/observe/NNN.png and NNN.json
     fw.add_argument('--strict', action='store_true',
                     help='.yaml: an input step (tapOn, swipe, inputText, pressKey, back...) that leaves the screen unchanged fails '
                          'the flow at that step (no effect) instead of passing; optional steps are exempt')
@@ -15537,7 +16213,8 @@ def parser():
     fw.add_argument('--app-id', help='.yaml: the flow\'s appId names this session\'s app (a dev build with another bundle id)')
     dv = sub.add_parser('dev', help='from a fresh session to app running, services up, on the screen you work on, in one call: the project file\'s bundle (added when it '
                                     'changed), services, app and default recipe; --build runs the project\'s own build command; leaves what started running when a stage fails', **ex(
-        'frostline dev', 'frostline dev --build', 'frostline dev --recipe open-dev --minutes 60', 'frostline dev --dry-run'))
+        'frostline dev', 'frostline dev --build', 'frostline dev --recipe open-dev --minutes 60', 'frostline dev --dry-run',
+        'frostline dev --ref 123 --backend https://api.test.example/v1   (pull request 123, fetched; then again with --trust-source COMMIT)'))
     dv.add_argument('--build', action='store_true', help='run the project file\'s `build:` command first (never run without this)')
     dv.add_argument('--build-timeout', metavar='S', help='seconds the build may take (default 1800)')
     dv.add_argument('--recipe', metavar='NAME', help='the recipe to end on (default: default_recipe of the project file)')
@@ -15551,8 +16228,12 @@ def parser():
             options = {'action': 'store_true'} if label in UP_SWITCH_OPTIONS else {'metavar': up_option.metavar or 'VALUE'}
             dv.add_argument(label, help='passed to up: ' + up_option.help, **options)
     dv.add_argument('--source', help='caller-owned worktree on this box')
-    dv.add_argument('--repo', help='Git repository to fetch as the caller')
-    dv.add_argument('--ref', help='Git ref for --repo')
+    dv.add_argument('--repo', help='Git repository to fetch as the caller (default: the origin of this folder)')
+    dv.add_argument('--ref', help='a branch, a full commit id or a pull request number (N or pull/N: its head through the repository\'s refs/pull/N/head); '
+                                  'another ref of the same repository on this device is a switch that keeps what prepare installed')
+    dv.add_argument('--app', metavar='NAME', help='the added app to run, instead of `app:` of the project file')
+    dv.add_argument('--backend', metavar='URL', help='tell the app its backend the way the project file declares (backend_env or backend_arg); '
+                                                      'refused when it declares none')
     dv.add_argument('--trust-source', nargs='?', metavar='COMMIT', help='let this exact commit of --repo run its declared commands: dev prints the commit; bare, it refuses and prints it')
     dv.add_argument('--source-limit-mib', type=int, help='maximum fetch size in MiB (default 2048); what prepare installs afterwards is reported, not capped')
     dv.add_argument('--reload', action='store_true', help='reload using Metro and verify the expected app screen')
@@ -15560,10 +16241,33 @@ def parser():
     sbx = sub.add_parser('sandbox', help='admin helper for `frostline run` bubblewrap sandbox: install (root), status, check', **ex(
         'sudo frostline sandbox install', 'frostline sandbox status', 'frostline sandbox check'))
     sbx.add_argument('action', nargs='?', default='status', choices=('install', 'status', 'check'))
-    us = sub.add_parser('use', help='set, show or clear your default device for the session (~/.local/state/frostline/default-device); `up` sets it and `down` clears it; `status` shows it', **ex(
+    us = sub.add_parser('use', help='set, show or clear the default device of your agent session (needs one: frostline session start); a session starts on its own device a-ID', **ex(
         'frostline use', 'frostline use d2', 'frostline use --clear'))
-    us.add_argument('name', nargs='?', help='device name to make default for subsequent commands')
-    us.add_argument('--clear', action='store_true', help='clear the saved default device')
+    us.add_argument('name', nargs='?', help='device name to make the session\'s default for subsequent commands')
+    us.add_argument('--clear', action='store_true', help='back to the session\'s own device a-ID')
+    ss = sub.add_parser('session', help='one agent = one session = its own device: start a session (prints the line that makes a shell it), list yours, end one', **ex(
+        'eval $(frostline session start)', 'frostline session start --name dj-lane', 'frostline session list', 'frostline session end ID'))
+    ss.add_argument('action', nargs='?', default='list', choices=('start', 'list', 'end'))
+    ss.add_argument('id', nargs='?', help='the session to end')
+    ss.add_argument('--name', help='start: the session\'s name instead of a random id (letters, digits, hyphens, 14 at most); its device is a-NAME')
+    ss.add_argument('--keep', action='store_true', help='start: the session is not ended when its connection goes (frostline session end does)')
+    ss.add_argument('--grace', metavar='S', help='start: seconds after the connection goes before the device is stopped (default 120)')
+    cm = sub.add_parser('compare', help='the same recipe on two builds of your app, as a pre-merge check: the base runs twice (what differs between those runs is noise), the head once; '
+                                        'exit 41 when a step changed, 0 when none did or every change is in --approve FILE, 11 when the recipe failed on a ref, 40 infrastructure', **ex(
+        'frostline compare --base main --head my-branch --recipe open-feed',
+        'frostline compare --base main --head 123 --recipe open-feed --approve .frostline/approved.json   (changes a reviewer accepted)',
+        'frostline compare --base main --head my-branch --recipe open-feed --report-only   (the page, exit 0)'))
+    cm.add_argument('--base', help='the ref to compare against (a branch, a tag or a commit of this repository)')
+    cm.add_argument('--head', help='the ref under review')
+    cm.add_argument('--recipe', help='a recipe of the project (frostline recipe list)')
+    cm.add_argument('--app', help='added app name (default: app in .frostline/project.yaml)')
+    cm.add_argument('--backend', metavar='URL', help='the server both runs use (like dev --backend)')
+    cm.add_argument('--out', metavar='DIR', help='where the pictures and the result go (default frostline-compare-RECIPE-BASE-HEAD)')
+    cm.add_argument('--approve', metavar='FILE', help='a JSON or YAML list of {step, region?, labels?} a reviewer accepted: those changes report approved and do not fail')
+    cm.add_argument('--report-only', action='store_true', help='always exit 0; the report and result say what changed')
+    cm.add_argument('--pixels', choices=('measured', 'off'), default='measured', help='measured: pictures compared with the noise between the two base runs left out; off: rows only')
+    cm.add_argument('--trust-source', metavar='COMMIT', action='append', help='the commit of a fetched source you trust (as dev --trust-source); give it once for the base and once for the head')
+    cm.add_argument('--head-ready', metavar='TEXT', help='the label the head shows when it is ready, when the change moves the project file\'s ready_label (as dev --expect-visible, for the head only)')
     pj = sub.add_parser('project', help='what exists in this project (.frostline/): the app and whether it is added, bundle, build command, recipes, services, baselines, the device; and what to run next', **ex(
         'frostline project status'))
     pj.add_argument('action', nargs='?', default='status', help='status')
@@ -15581,6 +16285,7 @@ def parser():
     rcp.add_argument('--variant', help=adv('launch variant tokens (like flow --variant)'))
     rcp.add_argument('--strict', action='store_true', help='an input step that leaves the screen unchanged fails the recipe (like flow --strict)')
     rcp.add_argument('--dry-run', action='store_true', help='check the recipe file against the supported subset only')
+    rcp.add_argument('--observe', action='store_true', help=argparse.SUPPRESS)   # r28: compare's per-step picture and rows, in OUTPUT/observe
     sv = sub.add_parser('svc', help='the things your app needs around it (a backend, a tunnel), started detached with a readiness check and stopped by down. Each belongs to the '
                                     'device that started it (--device NAME; agents that omit it share "default"): a project service marked `shared: true` (one Metro for several devices) is '
                                     'started once, counted by the devices that use it, and stopped with the last of them; status shows the scope; down stops your device\'s, --every-device all of yours. Runs as you; '
@@ -17031,6 +17736,18 @@ def cmd_evidence(a):
     return None
 
 
+def cmd_front_source(a):
+    """lab 5 r24 (the one-call laptop loop): the bytes of this kit's Metro front (metro-ws-front.py), so the laptop client
+    can run the same front here-behind-a-forward. Hidden like _shot: the bytes are the answer; the kit that holds this
+    verb is the kit the laptop will run."""
+    p = Path(__file__).resolve().with_name('metro-ws-front.py')
+    if not p.is_file():
+        raise Fail('not-found', 'this kit has no metro-ws-front.py')
+    sys.stdout.buffer.write(p.read_bytes())
+    sys.stdout.flush()
+    return None
+
+
 def cmd_data(a):
     """canon4.25 goal 1: the apps' saved data (STATE/appdata/<device>/<bundle id>): list it, or erase one app's (or every app's)
     data on a device, as `xcrun simctl erase` / deleting the app does on the simulator."""
@@ -17045,7 +17762,7 @@ def cmd_data(a):
             rows.append(dict(info, device=d.name, bundle_id=st.name))
     if a.action == 'list':
         if MULTI and not USERS.is_admin(CALLER):   # L4-0228: a member sees their own saved data only
-            rows = [r for r in rows if r['device'] == '@' + CALLER]
+            rows = [r for r in rows if r['device'] == '@' + CALLER or r['device'].startswith('@%s@' % CALLER)]   # the account's default device and its others
         return {'ok': True, 'dir': str(APP_DATA), 'data': rows}
     dev = app_data_device()
     if a.all:
@@ -17253,29 +17970,61 @@ def apps_with_up_names(apps, caller):
     return apps
 
 
-TRUST_ROOTS = R / 'trust' / 'roots'   # lab 4 L4-0123 (launch.py passes it to the runner: --trust-roots)
-
-
 def cmd_trust(a):
-    """lab 4 L4-0123: `frostline trust add-root CERT | remove-root SHA256 | list`: the simulated device's user trust store
-    (the `simctl keychain add-root-cert` equivalent). Roots are kept in STATE/trust/roots and seeded into every later launch's
-    device home; a live session keeps the store it started with."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('frostline_trust_roots', Path(__file__).resolve().with_name('trust_roots.py'))
-    trm = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(trm)
+    """Manage the selected device's roots. A running session keeps its original trust store."""
+    import trust_roots as trm
+    try:
+        roots_dir = trm.device_roots(R, _DEV_ARG or DEVICE)
+    except (OSError, ValueError) as error:
+        raise Fail('usage', str(error), next='Use frostline --device NAME trust list.') from None
+    s0 = read_session()
+    live = s0 if s0 and s0.get('state') not in ('ended', 'failed') and s0.get('prefix') and supervisor_alive(s0) else None
+    home = Path(live['prefix']) / 'Users' / 'runner' if live else None
+    if live and live.get('device') != DEVICE:
+        raise Fail('permission', 'The live session does not belong to the selected device.', next='Use frostline devices.')
+    if home:
+        try:
+            trm.device_store(home)
+        except (OSError, ValueError) as error:
+            raise Fail('permission', str(error), next='Restart the selected device.') from None
+
+    def in_device(path):
+        # lab 5 r17: is the root filed in the live device's store under the subject the device looks up? (the file the
+        # device reads, not the device's own answer)
+        try:
+            return trm.filed(home, Path(path).read_bytes()) if home else None
+        except OSError:
+            return None
     if a.action == 'list':
-        return {'ok': True, 'roots': trm.listing(TRUST_ROOTS), 'dir': str(TRUST_ROOTS)}
+        roots = trm.listing(roots_dir)
+        for r in roots:
+            if 'error' not in r:
+                r['in_device'] = in_device(r['path'])
+        out = {'ok': True, 'roots': roots, 'dir': str(roots_dir),
+               'in_device': 'yes: filed for the device that is up now; no: added after it started (frostline down, then up); '
+                            'stale: filed by an older kit under a subject the device does not look up (down, then up); null: no device is up'}
+        if any(r.get('in_device') in ('no', 'stale') for r in roots):
+            out['next'] = 'frostline down, then frostline up APP   (a device keeps the trust store it started with)'
+        return out
     if not a.target:
         raise Fail('usage', '%s needs %s' % (a.action, 'a certificate file' if a.action == 'add-root' else 'a sha256 prefix'))
     try:
         if a.action == 'add-root':
-            info = trm.add(TRUST_ROOTS, Path(a.target).expanduser().read_bytes())
-            out = {'ok': True, 'added': info, 'next': 'frostline up APP (the next launch trusts it)'}
+            cert = trm.der_from(Path(a.target).expanduser().read_bytes())
+            info = trm.add(roots_dir, cert)
+            out = {'ok': True, 'added': info, 'next': 'frostline up APP (the next launch trusts it); then frostline trust list shows in_device: yes'}
+            odd = trm.unmeasured_types(cert)
+            if odd:   # lab 5 r17: never say a plain ok for a subject whose filing was not compared with the device
+                out['warning_subject'] = ('this root\'s subject uses %s, a string type whose handling by the device was never measured: '
+                                          'it is filed as written and the device may not find it (the app then reports an invalid '
+                                          'certificate). Reissue the root with UTF8String or PrintableString names if that happens' % ', '.join(odd))
+            if live:
+                out['in_device'] = in_device(info['path'])
+                out['next'] = 'the device that is up keeps the store it started with: frostline down, then frostline up APP'
             if not info['self_issued']:
                 out['warning'] = 'not self-issued: trusted as an anchor anyway (as simctl does)'
             return out
-        return {'ok': True, 'removed': trm.remove(TRUST_ROOTS, a.target)}
+        return {'ok': True, 'removed': trm.remove(roots_dir, a.target)}
     except (OSError, ValueError) as error:
         raise Fail('usage', 'trust %s: %s' % (a.action, error))
 
@@ -17580,6 +18329,38 @@ def _refuse(cmd, refused, **extra):
     sys.exit(EXIT['permission'])
 
 
+# r13 (root's ruling 1, 11-20): the default device belongs to an agent session, never to the account. A call of a caller with no
+# session that names no device works only when exactly one device of the account is live (that one); with two or more it is refused
+# and they are listed. `up` is not in the list: it starts the account's own default device, or says it is busy.
+ACTS_ON_LIVE_DEVICE = frozenset((
+    'status', 'look', 'tap', 'double-tap', 'swipe', 'type', 'key', 'back', 'hold', 'pinch', 'multitouch', 'tap-label', 'screenshot',
+    'ui-tree', 'ocr', 'find', 'wait-for', 'wait-stable', 'wait-home', 'logs', 'down', 'relaunch', 'restart-app', 'record', 'take',
+    'capture', 'audio', 'motion', 'rotate', 'appearance', 'expect', 'locate', 'do', 'strip', 'stats', 'explore', 'snapshot', 'run'))
+
+
+def own_live_devices():
+    """the devices of the caller that have a live session"""
+    out = []
+    for p, _o in live_sessions():
+        if p.parent.parent.name == 'devices' and USERS.read_owner(p.parent) == CALLER:
+            out.append(p.parent.name)
+    return sorted(out)
+
+
+def _sessionless_device(cmd):
+    if not (MULTI and CALLER and not GATED and not _DEV_GIVEN and not SOLO and cmd in ACTS_ON_LIVE_DEVICE):
+        return
+    live = own_live_devices()
+    if len(live) >= 2:
+        emit({'ok': False, 'cmd': cmd, 'error': 'usage', 'devices': live,
+              'message': 'you have %d devices up (%s) and this call names none: no call lands on a device by guessing' % (len(live), ', '.join(live)),
+              'next': 'frostline --device %s %s   (or give this agent its own session: eval $(frostline session start))' % (live[0], cmd)})
+        sys.exit(EXIT['usage'])
+    if len(live) == 1 and live[0] != DEVICE:
+        os.environ['FROSTLINE_DEVICE'] = live[0]
+        set_device(live[0])
+
+
 def main():
     argv = ['--help' if x == '--help-all' else x for x in ARGV]
     G.detach_stdin(argv)   # tooling lane: stdin is /dev/null unless this command reads it (no `< /dev/null` needed)
@@ -17667,6 +18448,12 @@ def main():
         else:
             print(json.dumps(CU.loop(kit_version().get('release'))), flush=True)
         sys.exit(0)
+    if argv[:1] == ['help'] and 'react-native' in argv[1:]:   # lab 5 r16: Metro, forward and the one native build, said once
+        if GFLAGS['json']:
+            print(json.dumps(CU.react_native(kit_version().get('release'))), flush=True)
+        else:
+            print('\n'.join(CU.react_native_lines()))
+        sys.exit(0)
     if argv[:2] == ['help', 'time']:   # lab 5 r5
         print(TIME_HELP.strip('\n'))
         sys.exit(0)
@@ -17746,6 +18533,7 @@ def main():
     a.owner_force = force
     global OWNER_FORCE
     OWNER_FORCE = force
+    _sessionless_device(a.cmd)
     if a.cmd != '_supervise' and not (a.cmd == 'up' and _DEV_ARG == 'auto'):
         _owner_gate(a.cmd, force, sub=getattr(a, 'action', None))
     if a.cmd == '_supervise':
@@ -17753,10 +18541,10 @@ def main():
     if _DEV_ARG == 'auto' and a.cmd != 'up':   # lab 4 L4-0097
         emit({'ok': False, 'cmd': a.cmd, 'error': 'usage', 'message': '--device auto is for up; name the device'})
         sys.exit(EXIT['usage'])
-    fn = {'prewarm': cmd_prewarm, 'add': cmd_add, 'apps': cmd_apps, 'data': cmd_data, 'push-file': cmd_push_file, 'trust': cmd_trust, '_shot': cmd_shot, '_evidence': cmd_evidence, 'up': cmd_up, 'down': cmd_down, 'status': cmd_status, 'control': cmd_control, 'screenshot': cmd_screenshot, 'tap': cmd_tap, 'double-tap': cmd_double_tap, 'rotate': cmd_rotate, 'appearance': cmd_appearance, 'pinch': cmd_pinch, 'multitouch': cmd_multitouch,
+    fn = {'prewarm': cmd_prewarm, 'add': cmd_add, 'apps': cmd_apps, 'data': cmd_data, 'push-file': cmd_push_file, 'trust': cmd_trust, '_shot': cmd_shot, '_evidence': cmd_evidence, '_front-source': cmd_front_source, 'up': cmd_up, 'down': cmd_down, 'status': cmd_status, 'control': cmd_control, 'screenshot': cmd_screenshot, 'tap': cmd_tap, 'double-tap': cmd_double_tap, 'rotate': cmd_rotate, 'appearance': cmd_appearance, 'pinch': cmd_pinch, 'multitouch': cmd_multitouch,
           'expect': cmd_expect, 'swipe': cmd_swipe, 'record': cmd_record, 'capture': cmd_capture, 'take': cmd_take, 'type': cmd_type, 'key': cmd_key, 'hold': cmd_hold, 'wait-stable': cmd_wait_stable, 'wait-home': cmd_wait_home,
           'logs': cmd_logs, 'run': cmd_run, 'wait': cmd_wait, 'ps': cmd_ps, 'do': cmd_do, 'look': cmd_look, 'locate': cmd_locate, 'stats': cmd_stats, 'gc': cmd_gc, 'ui-tree': cmd_ui_tree, 'tap-label': cmd_tap_label, 'find': cmd_find, 'ocr': cmd_ocr, 'motion': cmd_motion, 'explore': cmd_explore, 'strip': cmd_strip, 'wait-for': cmd_wait_for, 'audio': cmd_audio,
-          'restart-app': cmd_restart_app, 'relaunch': cmd_relaunch, 'doctor': cmd_doctor, 'back': cmd_back, 'flow': cmd_flow, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'project': cmd_dev, 'use': cmd_dev, 'sandbox': cmd_dev, '_scrub': cmd_scrub,
+          'restart-app': cmd_restart_app, 'relaunch': cmd_relaunch, 'doctor': cmd_doctor, 'back': cmd_back, 'flow': cmd_flow, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, 'sandbox': cmd_dev, '_scrub': cmd_scrub,
           'snapshot': cmd_snapshot, 'test': cmd_test, 'selftest': cmd_selftest, 'devices': cmd_devices, 'report': cmd_report,
           '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, 'remove': cmd_remove}[a.cmd]
     disarm = lambda: None   # noqa: E731

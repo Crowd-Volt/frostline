@@ -1,6 +1,6 @@
 /* Linux host launcher boundary, not an Apple syscall implementation.
- * clone(SIGCHLD) creates an actual Linux child. It does only raw execve or exit
- * before replacing its address space with mldr; no Darwin code runs post-fork.
+ * clone(SIGCHLD) creates an actual Linux child. The child uses Linux syscalls
+ * until it replaces its address space with mldr.
  * The registered Darwin parent owns the real bootstrap receive service.
  */
 #include <stdint.h>
@@ -24,13 +24,121 @@ static void child_default_sigpipe(void) {
  long act[4]={0,0,0,0}; /* sa_handler=SIG_DFL, sa_flags, sa_restorer, sa_mask */
  linux_call(134,13,(long)act,0,8,0);
 }
+
+#include <stdlib.h>
+static int guest_policy_fd = -1;
+enum { guest_policy_exit = 96 };
+
+/* Only the two trusted bootstrap images inherit the ruleset. The serving image
+ * retains it for subsequent guest spawns and removes both keys before making
+ * any of the snapshots used for guest environments. */
+static int generation_channel_fd = -1;
+static char protected_image[4096];
+
+/* The persistent DeviceHost's private channel to the runner: an inherited AF_UNIX SOCK_SEQPACKET descriptor. The serving
+ * image keeps it close-on-exec; stage one closes its copy. No path names it, so no device file can stand in for it. */
+static int generation_channel(int retain) {
+ const char *value = getenv("LINUX_DISPLAY_GENERATION_CHANNEL");
+ if(!value)return 0;
+ char *end = NULL;
+ long fd = strtol(value,&end,10);
+ int type = 0;
+ unsigned length = sizeof(type);
+ if(end==value || *end || fd<3 || fd>INT32_MAX || unsetenv("LINUX_DISPLAY_GENERATION_CHANNEL") ||
+    linux_call(209,fd,1,3,(long)&type,(long)&length) || type!=5 || linux_call(25,fd,2,1,0,0)<0) {
+  fprintf(stderr,"linux-display generation-channel rejected\n");
+  return guest_policy_exit;
+ }
+ if(retain)generation_channel_fd=(int)fd;
+ else linux_call(57,fd,0,0,0,0);
+ return 0;
+}
+
+int linux_display_generation_channel(void) { return generation_channel_fd; }
+int linux_display_guest_policy_held(void) { return guest_policy_fd>=0; }
+int linux_display_guest_policy_number(void) { return guest_policy_fd; }
+const char *linux_display_protected_image(void) { return protected_image[0] ? protected_image : NULL; }
+
+int linux_display_guest_policy(int retain) {
+ if(generation_channel(retain))return guest_policy_exit;
+ const char *image = getenv("LINUX_DISPLAY_PROTECTED_BOOTSTRAP");
+ const char *value = getenv("LINUX_DISPLAY_GUEST_POLICY_FD");
+ if(!image && !value)return 0; /* standalone fixtures; the runner always sets both for a software display */
+ char *end = NULL;
+ long fd = value ? strtol(value,&end,10) : -1;
+ if(!image || image[0]!='/' || !value || end==value || *end || fd<3 || fd>INT32_MAX){
+  fprintf(stderr,"linux-display guest-policy rejected phase=bootstrap errno=22\n");
+  return guest_policy_exit;
+ }
+ long rc = linux_call(25,fd,2,1,0,0); /* fcntl(F_SETFD, FD_CLOEXEC) */
+ if(retain && snprintf(protected_image,sizeof(protected_image),"%s",image)>=(int)sizeof(protected_image))rc=-36;
+ if(rc<0 || unsetenv("LINUX_DISPLAY_GUEST_POLICY_FD") || unsetenv("LINUX_DISPLAY_PROTECTED_BOOTSTRAP")){
+  fprintf(stderr,"linux-display guest-policy rejected phase=bootstrap errno=%ld\n",rc<0 ? -rc : 22L);
+  return guest_policy_exit;
+ }
+ if(retain){
+  guest_policy_fd=(int)fd;
+  /* lab 3 v161 (#1023 review A): the runner fails a launch it marked required unless this line is in the generation's log */
+  fprintf(stderr,"linux-display guest-policy retained fd=%ld\n",fd);
+ }
+ else linux_call(57,fd,0,0,0,0);
+ return 0;
+}
+
+/* One frostline-limit-hit line per refused guest (status, run show and doctor list it): which program was not started
+ * and the Linux error of its confinement setup. The caller decides what else fails (launch, or the job's names). */
+static void guest_policy_refused(const char *program,long error) {
+ const char *base=program?__builtin_strrchr(program,'/'):NULL;
+ base=base?base+1:program?program:"?";
+ long ts[2]={0,0};
+ linux_call(113,1,(long)ts,0,0,0); /* clock_gettime(CLOCK_MONOTONIC) */
+ fprintf(stderr,"frostline-limit-hit name=guest-confinement-setup lane=lab3 pid=%ld proc=%.64s value=%ld limit=0 real=none "
+         "action=refused n=1 t_us=%llu\n",linux_call(172,0,0,0,0,0),base,error,
+         (unsigned long long)ts[0]*1000000ull+(unsigned long long)ts[1]/1000ull);
+}
+
+/* Confirm nesting before publishing the PID or handing it to a job registry.
+ * No guest instruction executes on a setup failure. The single pipe word has
+ * only one writer and the acknowledgement descriptors never cross exec. */
+static long clone_guest(const char *program) {
+ if(guest_policy_fd<0)return linux_call(220,17,0,0,0,0);
+ int pipefd[2];
+ long result=linux_call(59,(long)pipefd,0x80000,0,0,0); /* pipe2(O_CLOEXEC) */
+ if(result<0){
+  fprintf(stderr,"linux-display guest-policy rejected phase=pipe errno=%ld\n",-result);
+  guest_policy_refused(program,-result);
+  return -guest_policy_exit;
+ }
+ long child=linux_call(220,17,0,0,0,0);
+ if(!child){
+  linux_call(57,pipefd[0],0,0,0,0);
+  result=linux_call(446,guest_policy_fd,0,0,0,0); /* landlock_restrict_self */
+  linux_call(57,guest_policy_fd,0,0,0,0);
+  long written;
+  do{written=linux_call(64,pipefd[1],(long)&result,sizeof(result),0,0);}while(written==-4);
+  linux_call(57,pipefd[1],0,0,0,0);
+  if(result || written!=sizeof(result)){linux_call(93,guest_policy_exit,0,0,0,0);__builtin_unreachable();}
+  return 0;
+ }
+ linux_call(57,pipefd[1],0,0,0,0);
+ long count=0;
+ if(child>0)do{count=linux_call(63,pipefd[0],(long)&result,sizeof(result),0,0);}while(count==-4);
+ linux_call(57,pipefd[0],0,0,0,0);
+ if(child<0 || (count==sizeof(result) && !result))return child;
+ long waited;
+ do{waited=linux_call(260,child,0,0,0,0);}while(waited==-4);
+ fprintf(stderr,"linux-display guest-policy rejected phase=restrict pid=%ld errno=%ld\n",
+         child,count==sizeof(result) ? -result : count<0 ? -count : 5L);
+ guest_policy_refused(program,count==sizeof(result) ? -result : count<0 ? -count : 5L);
+ return -guest_policy_exit;
+}
 /* lab 4 L4-0056: spawn and wait are separate so launcher.c can start the app child before linux_display_start()
  * (early children). publish=0 leaves the registry publication to the caller, after initialization; the child's
  * bootstrap requests are held until then. Returns the child PID or a negative launcher exit code. */
 long linux_display_spawn_child(const char *mldr,char *const *args,const char *pid_path,int publish) {
- long child=linux_call(220,17,0,0,0,0);
+ long child=clone_guest(args[1]);
  if(child==0){child_default_sigpipe();linux_call(221,(long)mldr,(long)args,(long)environ,0,0);linux_call(93,127,0,0,0,0);__builtin_unreachable();}
- if(child<0){fprintf(stderr,"linux-display clone failed %ld\n",child);return -91;}
+ if(child<0){fprintf(stderr,"linux-display clone failed %ld\n",child);return child==-guest_policy_exit ? child : -91;}
 #ifdef ARM_UIS_INITIALIZATION
  /* Publish the real parent-side clone result before any PID-file I/O. The
   * independent registry audit must match this still-owned child lifetime. */
@@ -94,6 +202,47 @@ long linux_display_clone_image_envp_session(const char *mldr,char *const *args,c
  return child;
 }
 
+/* The persistent DeviceHost's generation: a trusted DisplayHost image in the outer domain, in its own session. The device host's
+ * ruleset descriptor is inherited by this exec only (close-on-exec cleared in the child), with its number and the verified image
+ * in envp, so the generation's own stage images nest its guests exactly as an ordinary launch does. */
+long linux_display_clone_generation(const char *mldr,char *const *args,char *const *envp) {
+ long child=linux_call(220,17,0,0,0,0);
+ if(child==0){
+  child_default_sigpipe();
+  if(guest_policy_fd>=0 && linux_call(25,guest_policy_fd,2,0,0,0)<0){linux_call(93,guest_policy_exit,0,0,0,0);__builtin_unreachable();}
+  linux_call(157,0,0,0,0,0);
+  linux_call(221,(long)mldr,(long)args,(long)envp,0,0);linux_call(93,127,0,0,0,0);__builtin_unreachable();
+ }
+ return child;
+}
+
+/* /proc/<pid>/stat field 22 (boot-relative clock ticks) of a child this process has not reaped yet, or 0. */
+unsigned long long linux_display_start_ticks(long pid) {
+ char path[48], data[1024];
+ snprintf(path,sizeof(path),"/proc/%ld/stat",pid);
+ long fd=linux_call(56,-100,(long)path,0x80000,0,0);
+ if(fd<0)return 0;
+ long n=linux_call(63,fd,(long)data,sizeof(data)-1,0,0);
+ linux_call(57,fd,0,0,0,0);
+ if(n<=0)return 0;
+ data[n]=0;
+ char *at=__builtin_strrchr(data,')');
+ for(int field=2;at&&field<22;field++)at=__builtin_strchr(at+1,' ');
+ return at?strtoull(at+1,NULL,10):0;
+}
+
+/* One whole message on the generation channel: its length, 0 at end of stream, or a negative Linux error. */
+long linux_display_channel_recv(int fd,char *buf,unsigned long size) {
+ long n;
+ do{n=linux_call(207,fd,(long)buf,size,0x20,0);}while(n==-4); /* recvfrom, MSG_TRUNC: a longer message reports its length */
+ return n;
+}
+long linux_display_channel_send(int fd,const char *buf,unsigned long size) {
+ long n;
+ do{n=linux_call(206,fd,(long)buf,size,0x4000,0);}while(n==-4); /* sendto, MSG_NOSIGNAL */
+ return n;
+}
+
 int linux_display_child(const char *mldr,const char *program,const char *mode) {
  char *args[]={(char *)mldr,(char *)program,(char *)mode,NULL};
  return linux_display_argv(mldr,args,NULL);
@@ -113,7 +262,7 @@ long linux_display_clone_image_redirect_envp(const char *mldr,char *const *args,
                                              char *const *envp) {
  char dump[4096]; { size_t i=0; for(;out_path[i]&&i<sizeof(dump)-24;i++)dump[i]=out_path[i]; dump[i]=0; }
  { char *sl=__builtin_strrchr(dump,'/'); if(sl){ char *dot=__builtin_strrchr(sl,'.'); if(dot)__builtin_strcpy(dot,"-spawn-env.txt"); else __builtin_strcpy(sl+1,"daemon-spawn-env.txt"); } }
- long child=linux_call(220,17,0,0,0,0);
+ long child=clone_guest(args[1]);
  if(child==0){
   /* lab 2 C16: O_WRONLY|O_CREAT|O_APPEND (was O_TRUNC): a relaunched job (crash or demand) appends to its own per-launch
    * files, so the crashed instance's last lines survive (MEASURED fe2/fe4: the relaunch erased lsd's crash output). */

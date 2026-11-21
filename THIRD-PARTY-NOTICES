@@ -10,7 +10,7 @@ The Darling fork (core/artifacts) is described in LICENSE, section 2.
 A. The run kit
 --------------
 
-Darling (modified)  upstream kkHAIKE/darling b91f0948 + series D01-D172
+Darling (modified)  upstream kkHAIKE/darling b91f0948 + series D01-D244, D247 and D248 as shipped (227 patches; D165, D178, D182, D192, D204-D209, D219-D221, D232, D237, D245, D246 unused; D177 replaced by D186)
   Licence: GPL-3.0; parts APSL-2.0 and ISC (see LICENSE section 2)
   Upstream: https://github.com/darlinghq/darling
   Copyright (C) the Darling Team and contributors; Copyright (c) Apple Inc. for the APSL parts

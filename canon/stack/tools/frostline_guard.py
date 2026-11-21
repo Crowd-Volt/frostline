@@ -12,7 +12,7 @@ import signal
 import time
 
 # verbs with their own argv (or an interactive prompt) keep stdin: the MCP server, exec's tool, the installer flows
-STDIN_VERBS = {'mcp', 'run', 'exec', 'setup', 'update', 'view', '_scrub'}
+STDIN_VERBS = {'mcp', 'run', 'exec', 'setup', 'update', 'view', '_scrub', 'forward'}
 STDIN_FLAGS = ('--secret', '--secrets', '--env-file')
 
 
@@ -57,7 +57,7 @@ DEFAULT_S = {
     'audio': 120, 'strip': 300, 'doctor': 300, 'selftest': 300, 'report': 600, 'remove': 120, 'data': 120, 'trust': 120,
     'tap': 60, 'tap-label': 60, 'double-tap': 60, 'swipe': 60, 'pinch': 60, 'multitouch': 60, 'hold': 60, 'key': 60,
     'type': 120, 'rotate': 60, 'motion': 300, 'push-file': 600,
-    'add': None, 'test': None, 'flow': None, 'record': None, 'ls-prep': None,
+    'add': None, 'test': None, 'flow': None, 'record': None, 'ls-prep': None, 'forward': None,
     'explore': None,   # lab 5 r14: bounded by its own --minutes (plus up, the returns and the sheet)
     'capture': None,   # lab 5 r8: it runs the caller's flows up to three times (rehearsal, take, a take at the next scale): the generic
                        # 300 s stopped a Factory Town capture during its second take, after 9 minutes of good work

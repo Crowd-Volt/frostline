@@ -38,7 +38,7 @@ def setUpModule():
 def tearDownModule():
     os.umask(_UMASK.pop())
 sys.argv = _argv
-_cspec = importlib.util.spec_from_file_location('frostline_client_dev', TOOLS_DIR / 'frostline_client.py')
+_cspec = importlib.util.spec_from_file_location('frostline_client_dev', TOOLS_DIR / 'frostline_client_main.py')
 FCL = importlib.util.module_from_spec(_cspec)
 _cspec.loader.exec_module(FCL)
 

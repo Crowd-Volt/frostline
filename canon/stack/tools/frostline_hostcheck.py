@@ -3,12 +3,15 @@
 Each check says ok / warn / fail, one line of what it saw, and for anything not ok the exact command that fixes it.
 Nothing is changed. Read-only and fast (about 1 s; the kit check hashes the kit's files).
 """
+import errno
+import fcntl
 import json
 import os
 import platform
 import shlex
 import shutil
 import socket
+import struct
 import subprocess
 from pathlib import Path
 
@@ -83,6 +86,47 @@ def cpu_check(cpuinfo='/proc/cpuinfo'):
     return {'status': 'ok', 'saw': '%s (Apple M1 feature level)' % model, 'fix': None, 'missing_required': [], 'missing_expected': [], 'model': model}
 
 
+# lab 3 v161 (MEASURED on Ubuntu 24.04's 6.8.0-1073-azure, k4432): no app ever draws on a kernel without the PROCMAP_QUERY
+# ioctl. Every Darwin mprotect goes through mldr's VM guard and the TPIDRRO emulation binds its sites with it; both fail
+# closed without it. Linux added it in 6.11 (v6.11 include/uapi/linux/fs.h:402, fs/proc/task_mmu.c procfs_procmap_ioctl;
+# v6.10 has neither). The check asks the running kernel, so a backport passes and a version number never decides.
+PROCMAP_QUERY = 0xC0686611   # _IOWR('f', 17, struct procmap_query), 104 bytes
+PROCMAP_QUERY_COVERING_OR_NEXT_VMA = 0x10
+# Ubuntu 24.04 (archive, 2026-11-20): GA linux-generic and the -lts-24.04 cloud kernels are 6.8; HWE and the rolling
+# cloud kernels are 7.0. The fix is the newer kernel for the flavour this machine boots.
+KERNEL_PACKAGES = {'azure': 'linux-azure', 'aws': 'linux-aws', 'gcp': 'linux-gcp', 'oracle': 'linux-oracle'}
+
+
+def kernel_package(release):
+    """the Ubuntu 24.04 package that brings a PROCMAP_QUERY kernel for this flavour (uname -r suffix)"""
+    return KERNEL_PACKAGES.get(release.rsplit('-', 1)[-1] if '-' in release else '', 'linux-generic-hwe-24.04')
+
+
+def kernel_fix(release):
+    return ('sudo apt-get install -y %s && sudo reboot   (this kernel lacks the PROCMAP_QUERY ioctl, Linux 6.11+; on Ubuntu '
+            '24.04 the 6.8 GA and -lts-24.04 kernels lack it, the HWE and current cloud kernels have it)' % kernel_package(release))
+
+
+def procmap_query_check(release=None, maps='/proc/self/maps', ioctl=fcntl.ioctl):
+    """{'status', 'saw', 'fix'}: whether this kernel answers PROCMAP_QUERY on a /proc/<pid>/maps descriptor"""
+    release = release or platform.release()
+    try:
+        fd = os.open(maps, os.O_RDONLY | os.O_CLOEXEC)
+    except OSError as e:
+        return {'status': 'warn', 'saw': 'cannot open %s (%s)' % (maps, e.strerror), 'fix': None}
+    try:
+        query = bytearray(struct.pack('<QQQ', 104, PROCMAP_QUERY_COVERING_OR_NEXT_VMA, 0) + bytes(80))
+        ioctl(fd, PROCMAP_QUERY, query, True)
+        return {'status': 'ok', 'saw': 'PROCMAP_QUERY answered (%s)' % release, 'fix': None}
+    except OSError as e:
+        if e.errno in (errno.ENOTTY, errno.EINVAL, errno.EOPNOTSUPP):
+            return {'status': 'fail', 'saw': '%s has no PROCMAP_QUERY ioctl (%s): no app can start' % (release, errno.errorcode.get(e.errno, e.errno)),
+                    'fix': kernel_fix(release)}
+        return {'status': 'warn', 'saw': 'PROCMAP_QUERY probe failed: %s' % e.strerror, 'fix': None}
+    finally:
+        os.close(fd)
+
+
 def launch_namespace_check(cfg):
     nsg = Path(cfg.stack) / 'tools/frostline_nsguard.py'
     if not cfg.installed or not nsg.is_file():
@@ -106,6 +150,52 @@ def launch_namespace_check(cfg):
     return _check('launch namespace', 'fail', saw, shlex.join(args))
 
 
+def _unit_active(name):
+    try:
+        p = subprocess.run(['systemctl', 'is-active', name], capture_output=True, text=True, timeout=10)
+        return (p.stdout or '').strip() or 'unknown'
+    except (OSError, subprocess.TimeoutExpired):
+        return 'unknown'
+
+
+def guard_check(cfg):
+    """review 16 (lab 5 r24): is the device-address forward guard effective on this box? A host that looks healthy while
+    the guard is missing (an admin's flush before the watcher ran, a stopped unit, a removed table) is what this reports.
+    Only on an installed kit whose helper has the guard; the rules are read through the guard's own helper, the one
+    command the service user may sudo, so an inspection that is not allowed says so instead of guessing."""
+    if not getattr(cfg, 'installed', False):
+        return None
+    mount = Path(cfg.stack) / 'tools' / 'frostline_mount.py'
+    try:
+        if 'forward-guard' not in mount.read_text(errors='replace'):
+            return None
+    except OSError:
+        return None
+    units = {'frostline-forward-guard.service': _unit_active('frostline-forward-guard.service'),
+             'frostline-forward-guard-monitor.service': _unit_active('frostline-forward-guard-monitor.service'),
+             'frostline-forward-guard.timer': _unit_active('frostline-forward-guard.timer')}
+    inactive = [u for u, st in units.items() if st != 'active']
+    try:
+        p = subprocess.run(['sudo', '-n', '/usr/bin/python3', '-B', str(mount), 'forward-guard', '--check'],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+        rules = json.loads(p.stdout.strip().splitlines()[-1]) if p.stdout.strip() else None
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        rules = None
+    if not isinstance(rules, dict):
+        return _check('forward guard', 'warn', 'the guard rules cannot be inspected (sudo refused the guard helper)',
+                      'run frostline doctor as the admin, or check /etc/sudoers.d/frostline has the helper lines')
+    if rules.get('ok'):
+        if inactive:
+            return _check('forward guard', 'warn',
+                          'the guard rules are present (%d) but not active: %s' % (rules.get('rules', 0), ', '.join(inactive)),
+                          'sudo systemctl enable --now frostline-forward-guard.service frostline-forward-guard-monitor.service frostline-forward-guard.timer')
+        return _check('forward guard', 'ok', 'table ip frostline_forward: %d guard rules; unit, monitor and timer active' % rules.get('rules', 0))
+    saw = ('no table ip frostline_forward' if not rules.get('table') else
+           '%d of %d guard rules in table ip frostline_forward' % (rules.get('rules', 0), rules.get('expected', 3)))
+    return _check('forward guard', 'fail', 'the device-address guard is not in force (%s)' % saw,
+                  'sudo systemctl restart frostline-forward-guard.service   (or: sudo /usr/bin/python3 -B %s forward-guard)' % mount)
+
+
 def run(cfg, read_session=None):
     out = []
     state = Path(cfg.state)
@@ -121,7 +211,9 @@ def run(cfg, read_session=None):
         kmaj, kmin = (int(x) for x in k.split('.')[:2])
     except ValueError:
         kmaj, kmin = 0, 0
-    out.append(_check('kernel', 'ok' if (kmaj, kmin) >= (6, 8) else 'fail', k, None if (kmaj, kmin) >= (6, 8) else 'upgrade to a 6.8+ kernel (Ubuntu 24.04 ships one)'))
+    out.append(_check('kernel', 'ok' if (kmaj, kmin) >= (6, 8) else 'fail', k, None if (kmaj, kmin) >= (6, 8) else kernel_fix(k)))
+    pq = procmap_query_check(k)
+    out.append(_check('kernel PROCMAP_QUERY', pq['status'], pq['saw'], pq['fix']))
     ps = os.sysconf('SC_PAGE_SIZE')
     out.append(_check('page size', 'ok' if ps == 4096 else 'fail', '%d bytes' % ps,
                       None if ps == 4096 else 'boot a 4 KiB-page kernel (16K/64K kernels cannot run Darling arm64)'))
@@ -223,6 +315,13 @@ def run(cfg, read_session=None):
         ok = 'killrun.py' in p.stdout
         out.append(_check('teardown helper', 'ok' if ok else 'warn', 'sudo rule for killrun present' if ok else 'no sudo rule for killrun',
                           None if ok else 'sudo ./install.sh --yes --kit KIT.tar   (writes /etc/sudoers.d/frostline)'))
+        # review 16 (lab 5 r24): the device-address forward guard's effective state (installed kits that ship it)
+        try:
+            guard = guard_check(cfg)
+            if guard:
+                out.append(guard)
+        except Exception:   # noqa: BLE001 - advisory
+            pass
     s = read_session() if read_session else None
     if s and s.get('state') not in ('ended', 'failed'):
         out.append(_check('session', 'ok', '%s is %s' % (s.get('id'), s.get('state'))))

@@ -141,7 +141,7 @@ class Others(unittest.TestCase):
         self.assertIn('still in /var/tmp/frostline-stage-1000/out-ab', msg)
         self.assertTrue(nxt.startswith('cp -r --no-preserve=mode,ownership /var/tmp/frostline-stage-1000/out-ab/. /home/me/take/'))
         self.assertNotIn('sudo', nxt)
-        src = (HERE / 'frostline_client.py').read_text()
+        src = (HERE / 'frostline_client_main.py').read_text()
         self.assertNotIn("'recover the retained stage before retrying'", src)
 
     def test_sudo_update_says_run_as_yourself(self):   # already fixed by lab 4 t86: pinned here so it stays

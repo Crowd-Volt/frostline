@@ -25,7 +25,7 @@ import frostline_dev as DV       # noqa: E402
 import frostline_project as P    # noqa: E402
 import frostline_svc as S        # noqa: E402
 sys.argv = _argv
-_cspec = importlib.util.spec_from_file_location('frostline_client_scope', TOOLS_DIR / 'frostline_client.py')
+_cspec = importlib.util.spec_from_file_location('frostline_client_scope', TOOLS_DIR / 'frostline_client_main.py')
 FCL = importlib.util.module_from_spec(_cspec)
 _cspec.loader.exec_module(FCL)
 
@@ -110,6 +110,31 @@ class PrivateByDevice(Base):
         S.write_job('old', {'name': 'old', 'kind': 'svc', 'state': 'exited', 'exit_code': 0, 'ended': time.time(), 'created': time.time()})
         self.assertEqual(S.find_key('old', 'd1'), 'old')
         self.assertEqual(self.svc('d1', 'status', 'old')['jobs'][0]['name'], 'old')
+
+
+class WhenASessionLeaves(Base):
+    def test_every_service_and_job_of_the_device_stops_and_nothing_of_a_neighbour(self):
+        for device in ('a-s1', 'a-s2'):
+            self.svc(device, 'up', 'api')
+        S.start('tied', ['sleep', '6133'], kind='job', device='a-s1', session='a-s1')
+        S.start('plain', ['sleep', '6134'], kind='job', device='a-s1')
+        self.svc('a-s1', 'up', 'metro')
+        self.svc('a-s2', 'up', 'metro')   # shared by both
+        stopped = S.stop_device('a-s1')
+        self.assertEqual(sorted(x['name'] for x in stopped), ['api', 'plain', 'tied'])
+        self.assertFalse(alive(S.current(S.scope_key('api', 'a-s1'))))
+        self.assertTrue(alive(S.current(S.scope_key('api', 'a-s2'))))
+        shared = [S.current(n) for n in S.names() if (S.current(n) or {}).get('scope') == 'shared'][0]
+        self.assertTrue(alive(shared))                          # a-s2 still uses it
+        self.assertEqual([u['device'] for u in S.read_users(shared['key'])], ['a-s2'])
+        S.stop_device('a-s2')
+        self.assertFalse(alive(S.current(shared['key'])))       # the last device out stops it
+        self.assertEqual(S.stop_device('a-s2'), [])             # and it is idempotent
+
+    def test_the_keepers_scope_is_not_a_device_so_a_device_going_down_never_stops_its_own_keeper(self):
+        S.start('keep-abc', ['sleep', '6135'], kind='job', device='keeper')
+        S.stop_device('a-abc')
+        self.assertTrue(alive(S.current(S.scope_key('keep-abc', 'keeper'))))
 
 
 class SharedService(Base):

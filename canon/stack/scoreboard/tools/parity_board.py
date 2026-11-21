@@ -45,7 +45,11 @@ import tempfile
 import time
 from pathlib import Path
 
-W1, H1 = 402, 874
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import device_size  # noqa: E402
+
+W1, H1 = device_size.DEFAULT   # points; score_xct sets them from the capture set (device_size.size_of_set)
 TOP_PT, BOTTOM_PT = 54, 34          # status bar + island, home indicator: always masked
 IMG_T = 0.92                        # strict SSIM at 1x
 PIX_D, PIX_FRAC = 24, 0.01          # strict per-pixel: no grey value within 24 in the other image's 3x3 neighbourhood (a 1 px
@@ -832,9 +836,10 @@ def app_compare_scale(mode, shots_dir):
 def score_xct(mac_root, lin_root, out, kit, masks_path=None, apps=None, store=None, known=None, capture_set=None, lin_shots=None,
               scale_mode=None, rules_path=None):
     """every app dir under MAC_ROOT that has a steps file, against the same app dir under LIN_ROOT"""
-    global SCALE
+    global SCALE, W1, H1
     scale_mode = scale_mode if scale_mode is not None else SCALE
     g_scale = SCALE
+    W1, H1 = device_size.size_of_set(mac_root)      # t116: the capture set's own size (402x874 for every set before the sizes work)
     out = Path(out); out.mkdir(parents=True, exist_ok=True)
     masks = json.loads(Path(masks_path).read_text()) if masks_path else {}
     rules, rules_sha = load_rules(rules_path)
@@ -863,6 +868,7 @@ def score_xct(mac_root, lin_root, out, kit, masks_path=None, apps=None, store=No
                'hittable_false_pass_steps': sum(1 for r in rows for s in r['steps'] if s.get('hittable_false_pass')),
                'overall': round(sum(scored) / len(scored), 4) if scored else None, 'apps': len(rows), **tot,
                'failed_checks': fails, 'store_index_sha256': index_sha,
+               **({'device_points': [W1, H1]} if (W1, H1) != device_size.DEFAULT else {}),
                'per_app': [{k: r[k] for k in ('app', 'score', 'false_pass', 'false_fail', 'diverge', 'agree', 'compared', NO_VALID_MAC_REFERENCE)} for r in rows],
                'thresholds': {'IMG_T': IMG_T, 'PIX_D': PIX_D, 'PIX_FRAC': PIX_FRAC, 'FRAME_PT': FRAME_PT, 'MOTION_DT': MOTION_DT},
                'compare_scale': scale_mode, 'app_compare_scale': {r['app']: r['compare_scale'] for r in rows},

@@ -90,8 +90,11 @@ def build_dnssd_once(build_py, archive):
     prefix.mkdir(parents=True, mode=0o700)
     env = dict(os.environ, ARM_RUNTIME_OUTPUT_ROOT=str(root), SOURCE_DATE_EPOCH=SOURCE_DATE_EPOCH, LC_ALL='C', TZ='UTC')
     env.pop('FROSTLINE_APP_CPUS', None)
+    # umask 022 whatever the caller's: build.py records the mode of every source file in build.json, and the two files it
+    # patches with `git apply` are written under the umask, so a kit built under the lab's 002 (0664) differed from one built
+    # under 022 (0644) (release-driver round 4, MEASURED 2026-11-20 on a clone of the main lab: the only kit member that moved)
     p = subprocess.run([sys.executable, '-B', str(build_py), '--out', str(out), '--prefix', str(prefix), '--archive', str(archive)],
-                       capture_output=True, text=True, timeout=900, env=env)
+                       capture_output=True, text=True, timeout=900, env=env, umask=0o022)
     record = json.loads((out / 'build.json').read_text())
     assert p.returncode == 0 and record.get('passed') is True and record.get('status') == 'Linux-built-not-executed', \
         'DNS-SD build failed: ' + p.stderr[-600:] + json.dumps(record.get('errors'))

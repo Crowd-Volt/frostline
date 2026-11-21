@@ -168,7 +168,12 @@ class FlowShards(unittest.TestCase):
         summary, rc = self.run_with(args, up=lambda device: None, flow=flow)
         self.assertEqual((rc, summary['ok']), (40, False))
 
-    def command_script(self, flow_statuses, relaunch):
+    def command_script(self, outcomes, relaunch):
+        """A fake device command whose flow verdict is keyed by the flow's filename stem.
+
+        Two shard devices run their flows on two threads, so a shared positional queue would let the
+        threads decide each other's verdict by scheduling order. Keying on the flow name makes every
+        device's answer its own, which is what a real device does."""
         calls = []
 
         def command(device, operation, args=(), **kwargs):
@@ -178,14 +183,14 @@ class FlowShards(unittest.TestCase):
             if operation == 'relaunch':
                 return relaunch()
             if operation == 'flow':
-                return {'ok': flow_statuses.pop(0), 'error': 'flow-failed'}
+                return {'ok': outcomes[Path(args[0]).stem], 'error': 'flow-failed'}
             return {'ok': True}
         return calls, command
 
     def test_a_failed_flow_relaunches_the_app_before_the_next_flow(self):
         suite = self.suite('abc')
         args = shards.parser().parse_args(['--devices', '1', str(suite), '--app', 'Hello', '--out', str(self.root / 'o')])
-        calls, command = self.command_script([False, True, True], lambda: {'ok': True})
+        calls, command = self.command_script({'a': False, 'b': True, 'c': True}, lambda: {'ok': True})
         with mock.patch.object(shards.Device, 'command', command), \
                 mock.patch.object(shards.Device, 'artifacts'):
             summary, rc = self.run_with(args, up=lambda device: None)
@@ -198,14 +203,16 @@ class FlowShards(unittest.TestCase):
     def test_a_device_that_cannot_reset_stops_and_its_flows_move(self):
         suite = self.suite('abcd')
         args = shards.parser().parse_args(['--devices', '2', str(suite), '--app', 'Hello', '--out', str(self.root / 'o')])
-        calls, command = self.command_script([False, True, True, True],
+        calls, command = self.command_script({'a': False, 'b': True, 'c': True, 'd': True},
                                              lambda: {'ok': False, 'error': 'timeout', 'message': 'no\nhome'})
         with mock.patch.object(shards.Device, 'command', command), \
                 mock.patch.object(shards.Device, 'artifacts'):
             summary, rc = self.run_with(args, up=lambda device: None)
-        first = summary['shards'][0]
-        self.assertTrue(any('device reset after a failed flow failed (timeout: no home)' in e for e in first['device_errors']))
-        self.assertEqual([r['status'] for r in first['flows']], ['failed', 'not-run'])
+        # the two shards run in parallel and share the scripted answers, so either one can be the one that fails
+        broken = [shard for shard in summary['shards']
+                  if any('device reset after a failed flow failed (timeout: no home)' in e for e in shard['device_errors'])]
+        self.assertEqual(len(broken), 1)
+        self.assertEqual([r['status'] for r in broken[0]['flows']], ['failed', 'not-run'])
         self.assertEqual(rc, 11)
         self.assertEqual(summary['totals']['infra-failed'] + summary['totals']['not-run'], 0)
 
@@ -216,6 +223,52 @@ class FlowShards(unittest.TestCase):
         with mock.patch.object(shards.Device, 'command', return_value=reply):
             with self.assertRaisesRegex(shards.ShardError, r'device start failed \(internal: KeyError: x second line\)'):
                 device.up()
+
+    def ready_device(self):
+        return shards.Device(1, 'fl-shard-1', '/fake/cli', '/fake/sudo', mock.Mock(), 'r', self.root, 0)
+
+    def test_first_flow_waits_for_the_context_id_and_a_quick_view_tree(self):
+        device = self.ready_device()
+        replies = [('status', {'ok': True, 'session': device.sid, 'context': None}),
+                   ('status', {'ok': True, 'session': device.sid, 'context': 7}),
+                   ('ui-tree', {'ok': False, 'error': 'timeout'}),
+                   ('status', {'ok': True, 'session': device.sid, 'context': 7}),
+                   ('ui-tree', {'ok': True}), ('status', {'ok': True, 'session': device.sid, 'context': 7}),
+                   ('ui-tree', {'ok': True})]
+        seen = []
+
+        def command(self_, operation, args=(), **kwargs):
+            seen.append(operation)
+            want, reply = replies.pop(0)
+            self.assertEqual(operation, want)
+            return reply
+
+        with mock.patch.object(shards.Device, 'command', command), mock.patch.object(shards.time, 'sleep'):
+            device.await_input_ready()
+        self.assertEqual(replies, [])
+        self.assertGreaterEqual(device.ready_s, 0)
+
+    def test_a_device_that_never_gets_a_context_id_is_a_start_failure(self):
+        device = self.ready_device()
+        clock = iter(range(0, 1000, 20))
+        with mock.patch.object(shards.Device, 'command', lambda *a, **k: {'ok': True, 'session': device.sid, 'context': None}), \
+                mock.patch.object(shards.time, 'sleep'), mock.patch.object(shards.time, 'monotonic', lambda: next(clock)):
+            with self.assertRaisesRegex(shards.ShardError, r'not ready for input after 90 s \(no CA context id yet\)'):
+                device.await_input_ready()
+
+    def test_lead_first_defaults_on_only_for_a_recently_booted_host(self):
+        def args(*extra):
+            return shards.parser().parse_args(['--devices', '2', str(self.root), '--app', 'Hello', *extra])
+
+        def up(seconds):
+            return lambda: seconds
+
+        self.assertTrue(shards.lead_first(args(), up(29 * 60)))
+        self.assertFalse(shards.lead_first(args(), up(31 * 60)))
+        self.assertFalse(shards.lead_first(args(), up(None)))
+        self.assertFalse(shards.lead_first(args('--no-lead-first'), up(60)))
+        self.assertTrue(shards.lead_first(args('--lead-first'), up(10 * 3600)))
+        self.assertIsNone(shards.host_uptime_s(self.root / 'missing'))
 
     def test_bundle_id_resolves_one_shared_app(self):
         flows = [shards.Flow('check', 'check.yaml', None, 'test.app')]

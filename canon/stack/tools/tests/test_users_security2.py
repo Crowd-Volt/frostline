@@ -493,7 +493,7 @@ class N9N11ClientStaging(unittest.TestCase):
                 FCL.no_home(Path.home())
 
     def test_exec_staging_uses_the_same_rules(self):
-        src = (HERE / 'frostline_client.py').read_text()
+        src = (HERE / 'frostline_client_main.py').read_text()
         body = src[src.index('def exec_staged('):src.index('CALLER_UMASK = ')]
         self.assertIn('no_home(hp)', body)
         self.assertIn('ignore=_private_file if team else None', body)

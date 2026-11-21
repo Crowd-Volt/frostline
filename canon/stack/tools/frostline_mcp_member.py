@@ -242,7 +242,7 @@ def one_shot(argv, env, args, stdout):
 MEMBER_ORDERING = frozenset(('up', 'push_file', 'down', 'down_all', 'run'))   # a later read waits for these; `add` and `report` are overtaken like a wait
 
 
-def run(argv, env, invoke, stdin, stdout, device=None, default_device=None):
+def run(argv, env, invoke, stdin, stdout, device=None, default_device=None, session=None):
     """The member's proxy between the agent and the service-user MCP server. The calls that need the member's own files (MEMBER_TOOLS) run HERE, on
     a worker of their own, so that a minutes-long `up` or `add` never stops the proxy reading its input: a `status` sent behind one is forwarded at
     once (it overtakes `add`/`report`; it waits for `up`/`push_file`, as a read waits for any launch or input in the server). Order is kept: an
@@ -420,11 +420,19 @@ def run(argv, env, invoke, stdin, stdout, device=None, default_device=None):
                             record = json.loads(block['text'])
                             if isinstance(record, dict):
                                 record['default_device'] = saved
+                                if session is not None:
+                                    record['agent_session'] = session()['id']
                                 block['text'] = json.dumps(record, separators=(',', ':'))
                                 line = encode(reply)
                         except (KeyError, ValueError):
                             pass
                         break
+            elif session is not None and isinstance(reply.get('result'), dict) and 'protocolVersion' in reply['result']:
+                info = session()   # the agent learns its session here: one agent, one session, its own device
+                reply['result']['instructions'] = (reply['result'].get('instructions') or '') + (
+                    '\nThis connection is agent session %s: calls without `device` go to device %s. Reconnect with `frostline mcp --session %s`.'
+                    % (info['id'], info['device'], info['id']))
+                line = encode(reply)
             put(line)
             log.finish(reply)
             with ready:

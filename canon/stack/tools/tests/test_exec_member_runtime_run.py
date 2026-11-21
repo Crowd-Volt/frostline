@@ -101,7 +101,7 @@ class Layout(unittest.TestCase):
         self.seen = {}
         env = {'DYLD_ROOT_PATH': E.SYSTEM_ROOT + str(self.prefix / 'runtime-resources'), 'HOME': '/h', 'PATH': '/usr/bin'}
         for name, fn in (('device_session', lambda fl, up: {'prefix': str(self.prefix), 'id': 's1', 'app': {}}),
-                         ('launch_record', lambda s: (env, str(self.mldr))), ('donor_pid', lambda prefix, mldr: None),
+                         ('launch_record', lambda s, fl: (env, str(self.mldr))), ('donor_pid', lambda s, mldr: None),
                          ('load_guard', lambda fl: types.SimpleNamespace(restrict=lambda outs: None))):
             p = mock.patch.object(E, name, fn); p.start(); self.addCleanup(p.stop)
         self.before_slot = None

@@ -30,7 +30,7 @@ class Screenshot(unittest.TestCase):
 
     def test_no_path_with_json_is_fetched_to_the_caller_too(self):
         """DOGFOOD-3 F14: `screenshot --json` named a file in the service's state, which the caller cannot open"""
-        src = (HERE / 'frostline_client.py').read_text()
+        src = (HERE / 'frostline_client_main.py').read_text()
         self.assertIn("if cmd == 'screenshot' and not CU.help_requested(argv[1:]):", src)
         self.assertNotIn("if cmd == 'screenshot' and not json_out or", src)
 

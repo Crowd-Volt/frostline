@@ -194,7 +194,7 @@ class Cli(unittest.TestCase):
 
     def test_the_clients_failure_carries_the_services_reason(self):
         import importlib.util
-        spec = importlib.util.spec_from_file_location('frostline_client_rse', HERE / 'frostline_client.py')
+        spec = importlib.util.spec_from_file_location('frostline_client_rse', HERE / 'frostline_client_main.py')
         client = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(client)
         data = b'{"ok": false, "cmd": "record", "error": "ownership", "message": "stop timed out after 60 s (the recorder said recording, 1 frames written, 534.0 host s); retain recording"}\n'

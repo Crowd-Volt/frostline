@@ -180,12 +180,16 @@ def own_devices(user, _members=None):
     return out
 
 
+SESSION_DEVICE_RE = r'a-[0-9A-Za-z][0-9A-Za-z-]{0,13}'   # r13: an agent session's device (frostline_session.py): free to claim, owned after
+
+
 def may_start(user, device, devdir):
     """lab 4 DOGFOOD-1 #3: whether a member may start a session on DEVICE: their own names (own_devices), their flb tool
     device, or a device they already own. Admins (and the service user) may start any free device."""
     if is_admin(user) or device is None:
         return True
-    return device in own_devices(user) or device == tool_device(user) or read_owner(devdir) == user
+    return (device in own_devices(user) or device == tool_device(user) or read_owner(devdir) == user
+            or re.fullmatch(SESSION_DEVICE_RE, device or '') is not None)
 
 
 def reserved_by(device):
@@ -242,13 +246,15 @@ def device_check(cmd, device, devdir, user, live, force, sub=None):
             what = 'device %s (the default device of %s)' % (device, ', '.join(holders))
         elif live:
             what = 'device %s (started before multi-user mode, so it belongs to the admins)' % device
-        elif cmd == 'up' and not may_start(user, device, devdir):
+        elif cmd in ('up', 'forward') and not may_start(user, device, devdir):
+            # forward (review 8 H1): a forward set up on a name its user has not started yet would serve THAT user's app
+            # from the next `up` on; so a forward goes only where the caller may start a session
             # lab 4 DOGFOOD-1 #3 (S1): a member's agent took the shared d1 through --device auto and left it running; members
             # start only devices named after them (an admin starts any free device)
             own = own_devices(user)
             return ('device %s is not one of yours: on a shared box you start devices named %s, %s ... %s' % (
                         device, own[0], own[1], own[-1]),
-                    'frostline --device %s up ...   (or --device auto: the first free one of yours)' % own[0])
+                    'frostline --device %s %s ...%s' % (own[0], cmd, '   (or --device auto: the first free one of yours, or an agent session: eval $(frostline session start))' if cmd == 'up' else ''))
         else:
             return None   # an unused device: free to claim
     elif owner == user:   # two accounts fold to one name and the uid suffix did not separate them: fail closed
@@ -267,7 +273,7 @@ def device_check(cmd, device, devdir, user, live, force, sub=None):
 # lab 4 L4-0228 (#438 review H1): the hidden commands a member may type (through the client): _shot (the client's screenshot
 # copy) and _scrub (a scoreboard run's secret scrub, limited to the caller's own runs by cmd_scrub). The rest (_supervise,
 # _cache-build, _views-gc, ...) and prewarm/ls-prep are the runtime's own: the CLI starts them with GATE_ENV set.
-MEMBER_HIDDEN = {'_shot', '_scrub', '_evidence'}   # lab 5 r9: _evidence = an unmet expectation's files, own device only
+MEMBER_HIDDEN = {'_shot', '_scrub', '_evidence', '_front-source'}   # lab 5 r9: _evidence = an unmet expectation's files, own device only; r24: _front-source = the kit's Metro front, which the laptop's one-call loop runs locally
 # lab 4 L4-0228 (#438 review C2): what a member may run of setup and update (they read; everything else changes the box)
 MEMBER_SETUP_FLAGS = {'setup': {'--status', '--list', '--json', '-h', '--help'}, 'update': {'--list', '--json', '-h', '--help'}}
 

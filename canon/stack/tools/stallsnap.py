@@ -455,7 +455,9 @@ def relaunch_without_app():
         return None
     try:
         with as_user():   # L4-0240: the folder comes from a file the caller writes: look at it as the caller
-            for p in d.glob('frostline-relaunch-*.taken'):
+            # lab 3 v163: requests are only in the run's host-owned control folder R/control/<run name>/ (the run folder is device-writable)
+            ctl = d.parents[2] / 'control' / d.name if len(d.parents) > 2 else None
+            for p in (ctl.glob('frostline-relaunch-*.taken') if ctl is not None else ()):
                 if newest is None or p.lstat().st_mtime > newest.lstat().st_mtime:
                     newest = p
             if newest is None or time.time() - newest.lstat().st_mtime < 35:

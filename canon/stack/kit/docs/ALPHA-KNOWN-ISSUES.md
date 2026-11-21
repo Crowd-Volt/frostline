@@ -31,6 +31,9 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
   to 25 s each, and the first start with the new cache came 757 s after the update (12.4 s). `frostline wait --for
   cache-ready` returns when the cache is in. Going back (`--rollback`) and forward again took 2 s each: both kits keep
   their own cache.
+- **`frostline update` to 4.37.10** changes the provider and display sources, so the shared cache is built again, once,
+  as with 4.37.9 above (`frostline wait --for cache-ready` returns when it is in). Going back (`--rollback`) and forward
+  again takes seconds: both kits keep their own cache.
 - **Updating to a kit this machine has set up before** (for example after a rollback) takes about 20 s, and apps start at
   their normal speed.
 - **`--rollback`** takes 16-25 s (24 s from 4.36 back to 4.35.3 on our 8-CPU shared box); the previous kit's apps start from
@@ -41,6 +44,45 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
   are not all owned by root and writable only by root, or that goes through a symlink (pass the resolved path). The default
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
+
+## New in 4.37.10
+
+A full release on the 4.37.9 line: the runtime, the launcher, the installer and the tools all moved. The core and the
+Metal layer are the same as 4.37.9's. `frostline update` builds the shared cache again, once (see "Updates").
+
+- **The installer checks the kernel first.** The runtime needs the kernel's `PROCMAP_QUERY` call (Linux 6.11 or newer):
+  without it no app ever draws. On Ubuntu 24.04 use the HWE kernel (`linux-generic-hwe-24.04`) or your cloud's rolling
+  kernel (for example `linux-azure`, `linux-aws`); the installer names the package and stops before it changes anything.
+- **One agent, one session, one device.** `up` makes a device that belongs to the calling session, and a call without
+  `--device` goes to that session's device, not to an account-wide default. When an agent's connection closes, a keeper
+  takes its device and its services down after a short grace. `up --from DEVICE` starts a new device with a stopped device's
+  saved app data (also as `from` over MCP). On a team box the saved app data is kept per device inside one account.
+- **`dev`:** `--ref` takes a pull request number, a second `--ref` switches the checkout in place, and `--app` and
+  `--backend` pick the project's app and backend. `--settle` on `restart-app` (or `reload_settle_s` in the project file)
+  sets the pause between reloads; the default stays 20 s.
+- **`compare`** runs one recipe on two builds as a check before a merge: `--trust-source` per commit, `--deadline`, and
+  noise filtered by the shape of a label.
+- **`capture` and `flow`:** an app's clock runs in real time unless you ask for a slowed one; `flow --lead-first` is on by
+  default for a host that booted under 30 minutes ago (it is opt-in later).
+- **`run`:** an exception in a script is one documented error class, `script-error`, with the Python class in `exception`.
+- **`frostline view`** streams with HTTP/1.1 chunked encoding, so the live viewer works behind a reverse proxy or
+  Cloudflare, and a tab that reconnects replaces its own old slot instead of filling the limit.
+- **Test runs host the same services as `up`** (location, keyboard), so an app that waits for them is not stuck on a test
+  route. ActivityKit's daemons (`liveactivitiesd`, `chronod`) run as system jobs, so Live Activity rows have their text.
+- **Fewer leftovers.** Two devices that start in the same second no longer race for the stable simulator root's mount; the
+  display-process copies a SIGKILLed runner left behind are removed; a launch that lost its control folder says so and what
+  to do. The kit's bytes no longer depend on the build machine's umask or CPU list, and a rebuilt prebuilt store no longer
+  moves them.
+
+### Known in 4.37.10
+
+- **Run the installer again after `frostline update`.** The sudoers rule that keeps your per-call `FROSTLINE_*` settings
+  across the installed command's sudo hop is written by the installer, not by the update. Until you run
+  `sudo bash ./install-canon4.37.10.sh --yes` once more, those settings are dropped as before.
+- **`appearance dark` on Ice Cubes gets no answer from the device's host** (`applied_scenes` 0); it works in Settings. The
+  answer now carries the class `no-effect`. The same on 4.37.9.1.
+- **A machine whose kernel lacks `PROCMAP_QUERY` cannot install.** The Ubuntu 24.04 GA kernel (6.8) and the `-lts-24.04`
+  kernels are in that group; the HWE kernel is not.
 
 ## New in 4.37.9.1
 
@@ -88,13 +130,13 @@ What "Known in 4.37.9" lists still holds; none of it was measured again for this
   `frostline status` answers for `b`. An agent that leaves `--device` out can end up driving another agent's device.
 - **One account runs an app on one device at a time.** `up` of an app that is up on another of your devices answers
   `busy` (its saved data is in use).
-- **`sudo frostline sandbox install` again after every update.** The sandbox copy is kept in the kit's folder, and an
-  update (or `--rollback`) puts another kit's folder in its place. On a machine that restricts user namespaces
-  (Ubuntu's default) `run` then answers `sandbox-unavailable` and names that command; where the system's bubblewrap
-  works by itself, `run` goes on with it.
-- **`run` names a script's own error by its Python class** (`NameError`, `SyntaxError`) in `error`; that is not one of
-  the documented error classes. A script in `run` can start the programs under `/usr`; they run inside the same
-  sandbox.
+- **An update reinstalls the sandbox when the previous kit had it.** The sandbox copy is kept in the kit's folder, so an update
+  (or `--rollback`) puts another kit's folder in its place; the installer notes the copy before the move and runs
+  `frostline sandbox install` from the new kit afterwards. If that step cannot work (bubblewrap removed, the group needs an
+  admin) the update still finishes, says so, and `run` answers `sandbox-unavailable` naming `sudo frostline sandbox install`
+  until an admin runs it.
+- **A script in `run` can start the programs under `/usr`**; they run inside the same sandbox (no network, home or state).
+  An exception the script raises answers the class `script-error` with the Python class in `exception` (`NameError`).
 - **`bench` stopped by `--deadline` leaves its device up** until that device's minutes end (nine minutes in our run).
   Until then a launch that must run alone is refused, and the refusal names that device.
 - **Every command starts about 4 ms later than on 4.37.9** (the start-up probe: 185 to 191 ms against 174 to 187 ms on
@@ -969,6 +1011,12 @@ else changes (same runtime core, same compiled parts).
   SwiftUI-Games menu do not complete in our tests.
 
 ## Works, with caveats
+
+- **The device-address guard after a full firewall flush:** the guard that keeps every device-side forward address
+  forward-only is re-asserted from nftables' own events within 50-64 ms (MEASURED; a `nft flush ruleset` needs root or
+  another firewall tool - members cannot cause one), and the 15 s timer is its backstop; a connection landing in that
+  window reaches an unmarked listener. The follow-up that removes the window entirely is a per-member cgroup
+  bind/connect hook.
 
 - **`frostline view` on a shared box:** a member opening many unfinished logins can prevent other remote users from logging in. Open streams are unaffected; local browsers usually remain usable. Team members are trusted; per-user fairness is planned.
 

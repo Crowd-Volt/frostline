@@ -1,5 +1,5 @@
 """DOGFOOD-2 #14: the app-data busy error must not suggest the --device flag the caller already passed, and on a team box
-(data per account) must say that another --device does not help. Run: python3 -m unittest canon/stack/tools/tests/test_app_data_busy_next.py"""
+(data per account and device) must point at another device of the member's own. Run: python3 -m unittest canon/stack/tools/tests/test_app_data_busy_next.py"""
 from _scratch import scratch_dir
 import os
 import sys
@@ -18,11 +18,11 @@ import frostline as F  # noqa: E402
 
 
 class BusyNext(unittest.TestCase):
-    def test_team_box_says_device_does_not_help(self):
+    def test_team_box_points_at_another_device_of_the_members_own(self):
         with mock.patch.object(F, 'MULTI', True), mock.patch.object(F, '_DEV_ARG', 'd1'):
             n = F.app_data_busy_next('dogfood')
         self.assertIn('frostline --device dogfood down', n)
-        self.assertIn('does not help', n)
+        self.assertIn('another device of yours', n)
         self.assertIn('--ephemeral', n)
         self.assertNotIn('--device NAME', n)
 

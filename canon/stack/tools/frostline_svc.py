@@ -832,7 +832,7 @@ def start_lock(name, wait=0.0):
 
 
 def start(name, argv, *, kind='svc', cwd=None, ready=None, ready_timeout=READY_TIMEOUT_S, ttl_s=None, port=None, session=None,
-          env_file=None, multi_user=False, wait_ready=True, device=None, scope='device', project_root=None, users=None, metro=False):
+          env_file=None, multi_user=False, wait_ready=True, device=None, scope='device', project_root=None, users=None, metro=False, extra_env=None):
     """start NAME and return its public record once it is running (a job) or ready (a service with a check). A start that fails leaves
     nothing running."""
     refuse_service_account()
@@ -846,6 +846,7 @@ def start(name, argv, *, kind='svc', cwd=None, ready=None, ready_timeout=READY_T
     env = dict(os.environ)
     if metro:
         env.setdefault('EXPO_UNSTABLE_BONJOUR', '0')
+    env.update(extra_env or {})   # dev's --backend: the variable the project file names (the project's own commands read it)
     secrets_, warnings = [], []
     if env_file:   # read first: a missing or open file is refused before the previous run's record is touched
         extra, skipped = read_env_file(env_file)
@@ -980,6 +981,17 @@ def stop_session(device, live=None):
                     out.append(public(got))
         elif job.get('session') == device:
             out.append(public(stop(n, 'session') or job))
+    return out
+
+
+def stop_device(device, live=None):
+    """an agent session left: stop every service and job of this device (they belong to it, #1027), and let go of the shared services it used
+    (the last one out stops them). -> the public records of what was stopped"""
+    out = stop_session(device, live)
+    for n in names():
+        job = current(n)
+        if job and job.get('state') not in TERMINAL and job.get('scope') != 'shared' and job.get('device') == device:
+            out.append(public(stop(n, 'session-left') or job))
     return out
 
 
@@ -1121,7 +1133,7 @@ def run(verb, argv, *, session=None, multi_user=False, project=None, device=None
                          session=session[0] if a.session else None, env_file=a.env_file or (d or {}).get('env_file_abs'),
                          multi_user=multi_user, wait_ready=True, device=device,
                          scope='shared' if shared else 'device', project_root=root if shared else None, users=[device],
-                         metro=(d or {}).get('kind') == 'metro')
+                         metro=(d or {}).get('kind') == 'metro', extra_env=(project or {}).get('env'))
             try:
                 results.append(start(n, argv_, **begin))
             except SvcError as e:

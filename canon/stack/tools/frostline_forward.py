@@ -1,0 +1,811 @@
+"""`frostline forward` (box end): one device reaches NAME:PORT and the bytes leave from the caller's laptop (lab 5 r16).
+
+The inverse of a port forward, like `adb reverse`. The laptop client (canon/remote/frostline) starts this agent over the
+channel it already has (`frostline --device D forward agent ...` with frames on stdin/stdout) and keeps the other end:
+
+  device app --TCP--> ADDRESS:PORT (this agent) ==frames==> laptop client --TCP--> a target on the laptop's allowlist
+
+What the agent does:
+  * listens on the device's own loopback address (127.x.y.z, derived from the device's name, so two devices can both
+    forward port 8081) and the requested port. No listener on 127.0.0.1.
+  * admits a connection only when the kernel says the peer socket was created in this device's cgroup (the device's
+    systemd unit): one exact-tuple sock_diag query on the accepted connection, attribute INET_DIAG_CGROUP_ID. That is
+    the value an nftables `socket cgroupv2` rule would match; nothing is scanned and there is no window between check
+    and use, because the connection being checked is the one held. Anything else (another member's shell, another
+    device's app, a daemon) is reset before a byte is read, counted, and reported to the laptop.
+  * never names a target: it tells the laptop "a connection for forward ID", the laptop owns where that goes.
+  * carries bytes only (TLS passes through untouched).
+  * ends when the laptop end goes away or the device goes down; `status` and `ps` list it while it lives.
+
+Frames (both directions): 9-byte header `>BII` = type, connection id, payload length; then the payload.
+The https transport later carries the same frames over one streaming request (`frostline serve` needs that one endpoint).
+"""
+import errno
+import hashlib
+import json
+import os
+import select
+import socket
+import struct
+import re
+import sys
+import threading
+import time
+from pathlib import Path
+
+PROTO = 1
+HELLO, OPEN, OPENED, FAIL, DATA, EOF, CLOSE, PING, PONG, EVENT, BYE = range(1, 12)
+HDR = struct.Struct('>BII')
+MAX_PAYLOAD = 256 * 1024
+CHUNK = 64 * 1024
+QUEUE_CAP = 64 * 1024 * 1024   # bytes waiting to be written, summed over ALL connections of one forward (review 8 M2)
+MAX_OPEN = 128                 # open plus pending connections of one forward (Metro holds fewer than 10)
+OPEN_RATE, OPEN_BURST = 50, 100   # new connections per second, and the burst allowed on top
+IDLE_S = 75                    # no frame at all from the laptop for this long: the channel is dead (it pings every 15 s)
+ID_RE = __import__('re').compile(r'^[a-z0-9][a-z0-9-]{0,31}\Z')      # I2 (review 13): \Z, so a trailing newline is not an id
+NAME_RE = __import__('re').compile(r'^(?=.{1,253}\Z)[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*\Z')
+
+
+# ------------------------------------------------------------------------------------------------------------- frames
+class Mux:
+    """frames over a pair of byte streams; send() is safe from any thread"""
+    def __init__(self, rfile, wfile):
+        self.r, self.w, self.lock, self.last_rx = rfile, wfile, threading.Lock(), time.time()
+
+    def send(self, typ, conn=0, payload=b''):
+        if isinstance(payload, (dict, list)):
+            payload = json.dumps(payload).encode()
+        with self.lock:
+            self.w.write(HDR.pack(typ, conn, len(payload)) + payload)
+            self.w.flush()
+
+    def _read(self, n):
+        buf = b''
+        while len(buf) < n:
+            d = self.r.read(n - len(buf))
+            if not d:
+                return None
+            buf += d
+        return buf
+
+    def recv(self):
+        """(type, conn, payload) or None at end of stream or on a malformed frame"""
+        h = self._read(HDR.size)
+        if h is None:
+            return None
+        typ, conn, n = HDR.unpack(h)
+        if n > MAX_PAYLOAD:
+            return None
+        p = self._read(n) if n else b''
+        if p is None:
+            return None
+        self.last_rx = time.time()
+        return typ, conn, p
+
+
+class Budget:
+    """what one forward may hold at a time (review 8 M2): queued bytes over all its connections, and new connections per
+    second (a token bucket). Shared by the forward's pipes."""
+    def __init__(self, cap=QUEUE_CAP, rate=OPEN_RATE, burst=OPEN_BURST):
+        self.cap, self.rate, self.burst = cap, rate, burst
+        self.queued, self.tokens, self.at, self.lock = 0, float(burst), time.monotonic(), threading.Lock()
+
+    def add(self, n):
+        """count n queued bytes (n < 0: written); True while the forward is within its cap"""
+        with self.lock:
+            self.queued += n
+            return self.queued <= self.cap
+
+    def may_open(self):
+        with self.lock:
+            now = time.monotonic()
+            self.tokens = min(float(self.burst), self.tokens + (now - self.at) * self.rate)
+            self.at = now
+            if self.tokens < 1:
+                return False
+            self.tokens -= 1
+            return True
+
+
+class Pipe:
+    """one carried TCP connection: socket -> DATA frames (a thread), frames -> socket (a queue and a thread)"""
+    def __init__(self, mux, cid, sock, on_done, budget=None):
+        self.mux, self.id, self.sock, self.on_done, self.budget = mux, cid, sock, on_done, budget
+        self.q, self.qbytes, self.cv = [], 0, threading.Condition()
+        self.rx_done = self.tx_done = self.closed = False
+        self.bytes_in = self.bytes_out = 0
+
+    def start(self):
+        threading.Thread(target=self._from_sock, daemon=True).start()
+        threading.Thread(target=self._to_sock, daemon=True).start()
+
+    def _from_sock(self):
+        try:
+            while True:
+                d = self.sock.recv(CHUNK)
+                if not d:
+                    break
+                self.bytes_out += len(d)
+                self.mux.send(DATA, self.id, d)
+            self.mux.send(EOF, self.id)
+        except (OSError, ValueError):
+            try:
+                self.mux.send(CLOSE, self.id)
+            except (OSError, ValueError):
+                pass
+            self.close()
+        self.rx_done = True
+        self._maybe_done()
+
+    def _to_sock(self):
+        while True:
+            with self.cv:
+                while not self.q and not self.closed:
+                    self.cv.wait()
+                if self.closed and not self.q:
+                    break
+                d = self.q.pop(0)
+                self.qbytes -= len(d or b'')
+            if d and self.budget:
+                self.budget.add(-len(d))
+            if d is None:   # the other side finished sending
+                try:
+                    self.sock.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+                break
+            try:
+                self.sock.sendall(d)
+                self.bytes_in += len(d)
+            except OSError:
+                try:
+                    self.mux.send(CLOSE, self.id)
+                except (OSError, ValueError):
+                    pass
+                self.close()
+                break
+        self.tx_done = True
+        self._maybe_done()
+
+    def feed(self, data):
+        """bytes (or None = end of data) from the other end"""
+        with self.cv:
+            if self.closed:
+                return
+            self.q.append(data)
+            self.qbytes += len(data or b'')
+            over = not self.budget.add(len(data or b'')) if self.budget else self.qbytes > QUEUE_CAP
+            self.cv.notify()
+        if over:
+            try:
+                self.mux.send(CLOSE, self.id)
+            except (OSError, ValueError):
+                pass
+            self.close()
+
+    def close(self):
+        with self.cv:
+            if self.closed:
+                return
+            self.closed = True
+            if self.budget and self.qbytes:
+                self.budget.add(-self.qbytes)
+            self.q[:], self.qbytes = [], 0
+            self.cv.notify()
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        self.on_done(self)
+
+    def _maybe_done(self):
+        if self.rx_done and self.tx_done and not self.closed:
+            self.close()
+
+
+# ------------------------------------------------------------------------------------------- who is the peer (kernel)
+def peer_socket(conn, lport=None):
+    """{'uid', 'inode', 'cgroup_id'} of the socket at the other end of an accepted loopback TCP connection, from the
+    kernel (sock_diag, exact 4-tuple; needs no privilege), or None when the kernel does not answer. cgroup_id is the id
+    of the cgroup the peer socket was created in (INET_DIAG_CGROUP_ID): the inode number of its /sys/fs/cgroup folder."""
+    try:
+        lhost, here = conn.getsockname()[:2]
+        lport = lport or here      # a redirected low port: the peer's own socket names the port it asked for
+        rhost, rport = conn.getpeername()[:2]
+        nl = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW | socket.SOCK_CLOEXEC, 4)   # NETLINK_SOCK_DIAG
+    except OSError:
+        return None
+    try:
+        nl.settimeout(2)
+        req = struct.pack('=BBBxI', socket.AF_INET, socket.IPPROTO_TCP, 0, 0xffffffff)
+        sockid = (struct.pack('!HH', rport, lport) + socket.inet_aton(rhost) + b'\0' * 12 + socket.inet_aton(lhost) + b'\0' * 12
+                  + struct.pack('=III', 0, 0xffffffff, 0xffffffff))
+        nl.send(struct.pack('=IHHII', 16 + len(req) + len(sockid), 20, 1, 1, 0) + req + sockid)   # SOCK_DIAG_BY_FAMILY, NLM_F_REQUEST
+        data = nl.recv(65536)
+    except OSError:
+        return None
+    finally:
+        nl.close()
+    return parse_diag(data)
+
+
+def parse_diag(data):
+    if len(data) < 16 + 72:
+        return None
+    n, typ = struct.unpack_from('=IH', data, 0)
+    if typ != 20:
+        return None
+    uid, inode = struct.unpack_from('=II', data, 16 + 64)
+    out, off, end = {'uid': uid, 'inode': inode, 'cgroup_id': None}, 16 + 72, min(n, len(data))
+    while off + 4 <= end:
+        alen, atype = struct.unpack_from('=HH', data, off)
+        if alen < 4:
+            break
+        if atype == 21 and alen >= 12:   # INET_DIAG_CGROUP_ID
+            out['cgroup_id'] = struct.unpack_from('=Q', data, off + 4)[0]
+        off += (alen + 3) & ~3
+    return out
+
+
+def cgroup_id(path):
+    """the kernel's id of a cgroup folder (cgroup v2: its inode number), or None"""
+    try:
+        return os.stat(path).st_ino
+    except OSError:
+        return None
+
+
+def unit_cgroup(unit, uid=None):
+    """the cgroup folder of a device's app unit under this user's systemd manager"""
+    uid = os.getuid() if uid is None else uid
+    p = '/sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service/app.slice/%s' % (uid, uid, unit)
+    if os.path.isdir(p):
+        return p
+    try:
+        import subprocess
+        cg = subprocess.run(['systemctl', '--user', 'show', unit, '-p', 'ControlGroup', '--value'], capture_output=True,
+                            text=True, timeout=10).stdout.strip()
+        return '/sys/fs/cgroup' + cg if cg and os.path.isdir('/sys/fs/cgroup' + cg) else None
+    except (OSError, ValueError, __import__('subprocess').TimeoutExpired):
+        return None
+
+
+# -------------------------------------------------------------------------------------------------- addresses, state
+def listener_holder(addr, port):
+    """the uid that holds a listening TCP socket on addr:port (or on every address of that port), from the kernel
+    (sock_diag dump of listeners on the port), or None"""
+    try:
+        nl = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW | socket.SOCK_CLOEXEC, 4)
+    except OSError:
+        return None
+    try:
+        nl.settimeout(2)
+        req = struct.pack('=BBBxI', socket.AF_INET, socket.IPPROTO_TCP, 0, 1 << 10)   # TCP_LISTEN
+        sockid = struct.pack('!HH', port, 0) + b'\0' * 32 + struct.pack('=III', 0, 0xffffffff, 0xffffffff)
+        nl.send(struct.pack('=IHHII', 16 + len(req) + len(sockid), 20, 0x301, 1, 0) + req + sockid)   # NLM_F_REQUEST|NLM_F_DUMP
+        want, anyaddr = socket.inet_aton(addr), b'\0' * 4
+        for _ in range(64):
+            data = nl.recv(65536)
+            off = 0
+            while off + 16 <= len(data):
+                n, typ = struct.unpack_from('=IH', data, off)
+                if typ == 3 or n < 16:      # NLMSG_DONE
+                    return None
+                if typ == 20 and n >= 16 + 72:
+                    sport, = struct.unpack_from('!H', data, off + 16 + 4)
+                    src = data[off + 16 + 8:off + 16 + 12]
+                    if sport == port and src in (want, anyaddr):
+                        return struct.unpack_from('=I', data, off + 16 + 64)[0]
+                off += (n + 3) & ~3
+    except OSError:
+        return None
+    finally:
+        nl.close()
+    return None
+
+
+def _user_name(uid):
+    try:
+        import pwd
+        return pwd.getpwuid(uid).pw_name
+    except (KeyError, ImportError):
+        return None
+
+
+def device_address(state_root, device, salt=0):
+    """the device's own loopback address: 127.(100-199).x.(1-254) from the state root and the device's name. The same for
+    every session of that device. Device addresses are forward-only (review 13 I5): the whole range carries the forward
+    guard (frostline_forward_lease), so only a listener carrying the supervisor's root-only mark may receive connections
+    there. Nothing else may bind in 127.(100-199).0.0/16: a later feature that needs a listener there must take the
+    supervisor's mark, not this address alone."""
+    h = hashlib.sha256(('%s\0%s\0%d' % (state_root, device or '', salt)).encode()).digest()
+    return '127.%d.%d.%d' % (100 + h[0] % 100, h[1], 1 + h[2] % 254)
+
+
+def listing(fdir, *, sweep=True, stopped=None):
+    """the live forwards recorded in a device's forward folder (dead agents' files are removed). `stopped`, when given,
+    collects the forwards that ended without being removed (review 10: `status` says the forward ended and why)."""
+    out = []
+    try:
+        names = sorted(os.listdir(fdir))
+    except OSError:
+        return out
+    for n in names:
+        if not n.endswith('.json'):
+            continue
+        p = os.path.join(fdir, n)
+        d = None
+        if n.endswith(ENDED):
+            try:
+                with open(p) as f:
+                    d = json.loads(f.read())
+                old = time.time() - float(d['ended_at']) > ENDED_KEEP_S
+            except (OSError, ValueError, KeyError, TypeError):
+                d, old = None, True
+            if old:
+                if sweep:
+                    try:
+                        os.unlink(p)
+                    except OSError:
+                        pass
+            elif stopped is not None and isinstance(d, dict):
+                stopped.append({k: d.get(k) for k in ('id', 'reach', 'name', 'why', 'ended_at')})
+            continue
+        try:
+            with open(p) as f:
+                d = json.loads(f.read())
+            alive = _pid_start(int(d['pid'])) == str(d.get('pid_start'))
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            alive = False
+        if not alive:
+            if not sweep:
+                continue
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+            if stopped is not None and isinstance(d, dict) and d.get('id') and d.get('reach'):
+                stopped.append(dict(id=d['id'], reach=d['reach'], name=d.get('name'), why='the forward agent exited', ended_at=None))
+            continue
+        out.append({k: d.get(k) for k in ('id', 'address', 'port', 'name', 'name_mapped', 'name_why', 'reach', 'session', 'since', 'connections',
+                                           'open', 'refused', 'limited', 'bytes_to_device', 'bytes_from_device', 'pid')})
+    return out
+
+
+ENDED = '.ended.json'
+ENDED_KEEP_S = 3600
+
+
+def mark_ended(fdir, fid, why):
+    """the supervisor's note (as the service user) that forward FID ended unexpectedly: its record becomes FID.ended.json
+    with the reason. Refused while the forward's agent still runs."""
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', fid or ''):
+        return 'bad id'
+    p = os.path.join(str(fdir), fid + '.json')
+    try:
+        with open(p) as f:
+            d = json.loads(f.read())
+    except (OSError, ValueError):
+        d = {}
+    if not isinstance(d, dict):
+        d = {}
+    try:
+        if d.get('pid') and _pid_start(int(d['pid'])) == str(d.get('pid_start')):
+            return 'alive'
+    except (TypeError, ValueError):
+        pass
+    rec = {'id': fid, 'reach': d.get('reach'), 'name': d.get('name'), 'why': str(why)[:300], 'ended_at': round(time.time(), 1)}
+    tmp = os.path.join(str(fdir), '.%s.ended.tmp' % fid)
+    try:
+        with open(tmp, 'w') as f:
+            f.write(json.dumps(rec))
+        os.replace(tmp, os.path.join(str(fdir), fid + ENDED))
+    except OSError:
+        return 'unwritable'
+    try:
+        os.unlink(p)
+    except OSError:
+        pass
+    return None
+
+
+def _pid_start(pid):
+    try:
+        with open('/proc/%d/stat' % pid) as f:
+            fields = f.read().rsplit(')', 1)[1].split()
+            return fields[19] if fields[0] not in ('Z', 'X') else None
+    except (OSError, IndexError):
+        return None
+
+
+def repair_names(prefix, fdir):
+    """Restore the device's daemon socket after the last named agent has stopped."""
+    import frostline_fwdnames as FN
+    if not os.path.lexists(os.path.join(prefix, 'var', 'run', FN.REAL)):
+        return None
+    named = any(f.get('name') for f in listing(fdir, sweep=False))
+    return FN.repair(prefix, os.path.join(str(fdir), 'names.lock'), named_alive=named)
+
+
+# -------------------------------------------------------------------------------------------------------------- agent
+class Agent:
+    def __init__(self, spec, session_fn, fdir, state_root, device, rfile, wfile, owner_ok=None, lease=None):
+        self.spec, self.session_fn, self.fdir, self.device = spec, session_fn, Path(fdir), device
+        self.lease = lease
+        self.owner_ok = owner_ok   # team boxes: is the device (still) the caller's? asked for every new session (review 8 H1)
+        self.budget = Budget()
+        self.limited = {}          # why -> count of connections refused by a limit (review 8 M2)
+        self.state_root = str(state_root)
+        self.mux = Mux(rfile, wfile)
+        self.pipes, self.pending, self.lock = {}, {}, threading.Lock()
+        self.next_id = 1
+        self.stats = {'connections': 0, 'refused': 0, 'limited': 0, 'bytes_to_device': 0, 'bytes_from_device': 0}
+        self.session = None      # the live session admitted now: {'id', 'unit', 'cgroup', 'cgroup_id'}
+        self.seen_live = False
+        self.stop = threading.Event()
+        self.why = None
+        self.listener = None
+        self.address = None
+        self.hello_sent = False
+        self.refused_log = {}    # (uid, cgroup id) -> count, reported once per peer and then as counts
+        self.hook = None         # the device DNS hook when this agent holds it (frostline_fwdnames.NameHook)
+        self.hook_prefix = None
+        self.name_state = None   # (mapped, why) as last told to the laptop
+        self.redirected = False  # port below 1024: an nft rule sends ADDR:PORT to our listener on a high port (review 9 N3)
+        self.note = None
+        self.hook_limits = 0
+
+    # ---- setup
+    def bind(self):
+        port = int(self.spec['port'])
+        addr = device_address(self.state_root, self.device)   # one address per device: a taken port is refused, never moved (review 8 M1)
+        mine = any(f.get('port') == port and f.get('address') == addr for f in listing(self.fdir))
+        if mine:
+            return ('exists', 'this device already forwards port %d' % port, 'frostline forward ls   (remove it first: frostline forward rm ID)')
+        if self.lease is not None:
+            listener_fd, control_fd = self.lease
+            self.listener = socket.socket(fileno=listener_fd)
+            self.address, target = self.listener.getsockname()
+            self.redirected = port != target
+            with socket.socket(fileno=control_fd) as control:
+                control.settimeout(25)
+                try:
+                    control.sendall(b'R')
+                    with control.makefile('r') as reply:
+                        answer = json.loads(reply.readline(2048))
+                except (OSError, ValueError):
+                    return ('forward-firewall', 'the forward supervisor did not confirm the lease', 'frostline forward ls')
+            if answer:
+                return (answer['kind'], answer['message'], 'frostline forward ls')
+            uid = listener_holder(self.address, port)   # review 9 I3: nothing of theirs gets the device's connections
+            if uid is not None:
+                self.note = ('port %d at %s is also bound by a process of %s (uid %d): your device\'s connections to it go to '
+                             'your laptop, not to that process' % (port, self.address, _user_name(uid) or 'an unknown user', uid))
+            return None
+        if port < 1024:
+            return ('permission', 'a low port needs the installed forward supervisor', 'frostline update on the box')
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((addr, port))
+            s.listen(64)
+            self.listener, self.address = s, addr
+            return None
+        except OSError as e:
+            s.close()
+            if e.errno != errno.EADDRINUSE:
+                return ('listen', 'could not listen for the device on port %d: %s' % (port, e), None)
+            uid = listener_holder(addr, port)
+            who = 'another process' if uid is None else 'a process of %s (uid %d)' % (_user_name(uid) or 'an unknown user', uid)
+            return ('taken', 'port %d on your device\'s address %s is already held by %s, so the forward was not started '
+                    '(an app sent there would reach that process, not your laptop)' % (port, addr, who),
+                    'forward another port, or ask the box admin who listens there: sudo ss -ltnp \'sport = :%d\'' % port)
+
+    def refresh_session(self):
+        try:
+            s = self.session_fn()
+        except Exception:   # noqa: BLE001  (a half-written session file must not end the forward)
+            return
+        if s and s.get('unit'):
+            if not self.session or self.session['id'] != s['id'] or self.session.get('cgroup_id') is None:
+                cg = unit_cgroup(s['unit'])
+                new = {'id': s['id'], 'unit': s['unit'], 'cgroup': cg, 'cgroup_id': cgroup_id(cg) if cg else None,
+                       'prefix': s.get('prefix')}
+                first = not self.session or self.session['id'] != new['id']
+                if first and self.owner_ok is not None and not self.owner_ok():
+                    self.session = None      # somebody else's session on this device name: nothing of theirs is carried
+                    self.why = 'owner'
+                    self.stop.set()
+                    return
+                self.session = new
+                if first:
+                    self.seen_live = True
+                    if self.hello_sent:
+                        self.event({'event': 'session', 'session': new['id']})
+                        self.write_state()
+        elif s and s.get('starting'):
+            pass   # `up` is on its way: nothing is admitted until the unit exists
+        elif self.seen_live:
+            self.why = 'down'
+            self.stop.set()
+
+    # ---- the name (lab 5 r17): this device, and only it, resolves spec['name'] to its forward address
+    def names(self):
+        return {str(f['name']).rstrip('.').lower(): f['address'] for f in listing(self.fdir) if f.get('name') and f.get('address')}
+
+    def names_tick(self):
+        """keep the device's DNS hook in while this forward has a name and the device is up. One forward of the device
+        holds the hook and answers for all of them; when it goes, the next named forward takes it within a tick."""
+        prefix = (self.session or {}).get('prefix')
+        if not self.spec.get('name'):
+            if prefix:   # review 9 N5: every forward of the device puts the daemon's socket back after a killed hook
+                import frostline_fwdnames as FN
+                FN.repair(prefix, self.fdir / 'names.lock', named_alive=bool(self.names()))
+            return
+        if self.hook is not None and (self.hook_prefix != prefix or not self.hook.installed()):
+            self.hook.stop()     # another session's prefix, or the daemon made a new socket
+            self.hook = None
+        mapped, why = self.hook is not None, None
+        if self.hook is None and prefix:
+            import frostline_fwdnames as FN
+            h = FN.NameHook(prefix, self.names, self.fdir / 'names.lock')
+            why = h.start()
+            if why is None:
+                self.hook, self.hook_prefix, mapped = h, prefix, True
+            elif why == 'busy':
+                mapped, why = True, None     # another forward of this device holds the hook and reads our state file
+        elif self.hook is None:
+            why = 'no device is up'
+        if (mapped, why) != self.name_state:
+            self.name_state = (mapped, why)
+            if self.hello_sent:
+                self.event({'event': 'name', 'name': self.spec['name'], 'mapped': mapped, 'why': why})
+                self.write_state()
+
+    def event(self, obj):
+        try:
+            self.mux.send(EVENT, 0, obj)
+        except (OSError, ValueError):
+            self.stop.set()
+
+    def write_state(self):
+        live = list(self.pipes.values())
+        d = dict(self.stats, id=self.spec['id'], address=self.address, port=int(self.spec['port']), name=self.spec.get('name'),
+                 reach='%s:%d' % (self.address, int(self.spec['port'])), session=(self.session or {}).get('id'),
+                 since=self.since, pid=os.getpid(), pid_start=_pid_start(os.getpid()), open=len(self.pipes))
+        if self.spec.get('name'):
+            d['name_mapped'] = bool(self.name_state and self.name_state[0])
+            d['name_why'] = self.name_state[1] if self.name_state else None
+            if self.hook is not None:
+                d['names_answered'] = self.hook.stats['answered']
+                d['names_limited'] = dict(self.hook.limits)
+                if self.hook.stats['limited'] != self.hook_limits and self.hello_sent:   # review 9 N4: the limit-hit line
+                    self.hook_limits = self.hook.stats['limited']
+                    self.event({'event': 'limit', 'what': 'name lookups', 'counts': dict(self.hook.limits)})
+        if self.redirected:
+            d['redirected'] = True
+            d['listen_port'] = self.listener.getsockname()[1]
+        d['bytes_to_device'] += sum(p.bytes_in for p in live)
+        d['bytes_from_device'] += sum(p.bytes_out for p in live)
+        try:
+            self.fdir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            tmp = self.fdir / ('.%s.tmp' % self.spec['id'])
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'w') as f:
+                f.write(json.dumps(d))
+            os.replace(str(tmp), str(self.fdir / ('%s.json' % self.spec['id'])))
+        except OSError:
+            pass
+
+    # ---- one connection from the box side
+    def admit(self, conn):
+        """None when the peer socket belongs to this device's live session, else the reason it is refused"""
+        s = self.session
+        if not s or not s.get('cgroup_id'):
+            return 'no-device', None
+        peer = peer_socket(conn, int(self.spec['port']) if self.redirected else None)
+        if not peer or not peer.get('cgroup_id'):
+            return 'unknown-peer', peer
+        if peer['uid'] != os.getuid():
+            return 'other-user', peer
+        if peer['cgroup_id'] != s['cgroup_id'] or cgroup_id(s['cgroup']) != s['cgroup_id']:
+            return 'other-cgroup', peer
+        return None, peer
+
+    def on_accept(self, conn):
+        why, peer = self.admit(conn)
+        if why:
+            try:   # reset, not a clean close: nothing was read and nothing is said
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+                conn.close()
+            except OSError:
+                pass
+            self.stats['refused'] += 1
+            key = (why, (peer or {}).get('uid'), (peer or {}).get('cgroup_id'))
+            n = self.refused_log.get(key, 0) + 1
+            self.refused_log[key] = n
+            if n == 1 or n % 100 == 0:
+                self.event({'event': 'refused', 'why': why, 'uid': (peer or {}).get('uid'), 'count': n})
+            return
+        with self.lock:
+            busy = len(self.pipes) + len(self.pending)
+        limit = 'too-many-open' if busy >= MAX_OPEN else None if self.budget.may_open() else 'too-fast'
+        if limit:
+            try:
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+                conn.close()
+            except OSError:
+                pass
+            self.stats['limited'] += 1
+            n = self.limited[limit] = self.limited.get(limit, 0) + 1
+            if n == 1 or n % 100 == 0:
+                self.event({'event': 'limit', 'why': limit, 'count': n, 'max_open': MAX_OPEN, 'per_second': OPEN_RATE})
+            return
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        with self.lock:
+            cid = self.next_id
+            self.next_id += 1
+            self.pending[cid] = conn
+        self.stats['connections'] += 1
+        self.mux.send(OPEN, cid, {'id': self.spec['id']})
+
+    def pipe_done(self, p):
+        with self.lock:
+            self.pipes.pop(p.id, None)
+        self.stats['bytes_to_device'] += p.bytes_in
+        self.stats['bytes_from_device'] += p.bytes_out
+
+    # ---- frames from the laptop
+    def reader(self):
+        while not self.stop.is_set():
+            try:
+                fr = self.mux.recv()
+            except (OSError, ValueError):
+                fr = None
+            if fr is None:
+                self.why = self.why or 'client-gone'
+                self.stop.set()
+                return
+            typ, cid, payload = fr
+            if typ == PING:
+                try:
+                    self.mux.send(PONG, 0, payload)
+                except (OSError, ValueError):
+                    self.stop.set()
+            elif typ == OPENED:
+                with self.lock:
+                    conn = self.pending.pop(cid, None)
+                    if conn is not None:
+                        p = self.pipes[cid] = Pipe(self.mux, cid, conn, self.pipe_done, self.budget)
+                if conn is not None:
+                    p.start()
+            elif typ == FAIL:
+                with self.lock:
+                    conn = self.pending.pop(cid, None)
+                if conn is not None:
+                    try:
+                        conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+                        conn.close()
+                    except OSError:
+                        pass
+            elif typ in (DATA, EOF, CLOSE):
+                p = self.pipes.get(cid)
+                if p is not None:
+                    if typ == DATA:
+                        p.feed(payload)
+                    elif typ == EOF:
+                        p.feed(None)
+                    else:
+                        p.close()
+            elif typ == BYE:
+                self.why = 'removed'
+                self.stop.set()
+                return
+
+    def run(self):
+        self.since = round(time.time(), 1)
+        self.refresh_session()
+        if self.why == 'owner':
+            self.mux.send(BYE, 0, {'ok': False, 'error': 'permission', 'message': 'device %s is up for another member: a forward goes '
+                                   'only to your own device' % self.device, 'next': 'frostline devices   (who owns what)'})
+            return 1
+        bad = self.bind()
+        if bad:
+            self.mux.send(BYE, 0, {'ok': False, 'error': bad[0], 'message': bad[1], 'next': bad[2]})
+            return 1
+        self.write_state()       # the name map is read from the state files, so ours exists before the hook goes in
+        self.names_tick()
+        self.write_state()
+        self.mux.send(HELLO, 0, {'v': PROTO, 'ok': True, 'id': self.spec['id'], 'address': self.address, 'port': int(self.spec['port']),
+                                 'name': self.spec.get('name'), 'name_mapped': bool(self.name_state and self.name_state[0]),
+                                 'name_why': self.name_state[1] if self.name_state else None, 'device': self.device,
+                                 'session': (self.session or {}).get('id'), 'armed': not self.session, 'note': self.note})
+        self.hello_sent = True
+        threading.Thread(target=self.reader, daemon=True).start()
+        last_state = time.time()
+        try:
+            while not self.stop.is_set():
+                r, _, _ = select.select([self.listener], [], [], 0.5)
+                if r:
+                    try:
+                        conn, _ = self.listener.accept()
+                    except OSError:
+                        continue
+                    self.refresh_session()   # the device may have come up since the last look
+                    try:
+                        self.on_accept(conn)
+                    except (OSError, ValueError):
+                        self.stop.set()
+                else:
+                    self.refresh_session()
+                self.names_tick()
+                now = time.time()
+                if now - self.mux.last_rx > IDLE_S:
+                    self.why = 'client-silent'
+                    break
+                if now - last_state > 2:
+                    self.write_state()
+                    last_state = now
+        finally:
+            if self.hook is not None:
+                # review 9 N6: while another named forward of this device lives, the hook is left for it to take over
+                # (lookups fail for at most one tick); the daemon never answers a mapped name in between
+                me = self.spec['id']
+                self.hook.stop(leave=any(f.get('name') and f.get('id') != me for f in listing(self.fdir)))
+            try:
+                self.listener.close()
+            except OSError:
+                pass
+            for p in list(self.pipes.values()):
+                p.close()
+            for c in list(self.pending.values()):
+                try:
+                    c.close()
+                except OSError:
+                    pass
+            try:
+                os.unlink(str(self.fdir / ('%s.json' % self.spec['id'])))
+            except OSError:
+                pass
+            try:
+                self.mux.send(BYE, 0, dict(self.stats, ok=True, reason=self.why or 'stopped'))
+            except (OSError, ValueError):
+                pass
+        return 0
+
+
+def _unpriv_start():
+    try:
+        return open('/proc/sys/net/ipv4/ip_unprivileged_port_start').read().strip()
+    except OSError:
+        return '1024'
+
+
+def check_spec(spec):
+    """(error, message) or None for an agent spec from the laptop: {'id', 'port', 'name'?}"""
+    if not isinstance(spec, dict) or not ID_RE.match(str(spec.get('id') or '')):
+        return 'usage', 'a forward id is lower-case letters, digits and - (at most 32)'
+    try:
+        port = int(spec.get('port'))
+    except (TypeError, ValueError):
+        port = 0
+    if not 1 <= port <= 65535:
+        return 'usage', 'a port is 1-65535'
+    if spec.get('name') is not None and not NAME_RE.match(str(spec['name'])):
+        return 'usage', 'not a host name: %r' % str(spec['name'])[:80]
+    return None
+
+
+def agent(spec, session_fn, fdir, state_root, device, rfile=None, wfile=None, owner_ok=None, lease=None):
+    """run one forward until the laptop end or the device goes away; returns the exit code"""
+    rfile = rfile or sys.stdin.buffer
+    wfile = wfile or sys.stdout.buffer
+    bad = check_spec(spec)
+    if bad:
+        Mux(rfile, wfile).send(BYE, 0, {'ok': False, 'error': bad[0], 'message': bad[1]})
+        return 2
+    return Agent(spec, session_fn, fdir, state_root, device, rfile, wfile, owner_ok=owner_ok, lease=lease).run()

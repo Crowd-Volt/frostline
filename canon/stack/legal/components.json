@@ -1,9 +1,9 @@
 {
- "_doc": "canon4.34: every third-party component a Frostline kit carries, with the kit paths that hold it. gen_legal.py checks each against a kit listing (every glob must match) and refuses a kit with a native binary (ELF/Mach-O) or archive that no entry and no 'ours' rule covers. Licence texts are appended from 'texts'.",
+ "_doc": "canon4.34: every third-party component a Frostline kit carries, with the kit paths that hold it. @SERIES@ is the \"series\" of SOURCE-OFFER.json (gen_legal.py puts it in; the range written here by hand stayed at D01-D172 from 4.34 to 4.37.8.2). gen_legal.py checks each against a kit listing (every glob must match) and refuses a kit with a native binary (ELF/Mach-O) or archive that no entry and no 'ours' rule covers. Licence texts are appended from 'texts'.",
  "run_kit": [
   {
    "name": "Darling (modified)",
-   "version": "upstream kkHAIKE/darling b91f0948 + series D01-D172",
+   "version": "upstream kkHAIKE/darling b91f0948 + series @SERIES@",
    "url": "https://github.com/darlinghq/darling",
    "licence": "GPL-3.0; parts APSL-2.0 and ISC (see LICENSE section 2)",
    "paths": [

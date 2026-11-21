@@ -196,22 +196,44 @@ def device_session(fl, up_app):
     return s
 
 
-def launch_record(s):
-    rec = json.loads((Path(s['app_run']) / 'result.json').read_text())['launch']
-    mldr = next((a for a in rec['argv'] if a.endswith('/mldr')), None)
+def launch_record(s, fl):
+    """lab 3 v163: the launch's environment and mldr from the runner's copy in the app run's host-owned control folder
+    (R/control/<run name>/launch.json). RUN/result.json is device-writable, so it never chooses exec's program or environment."""
+    try:
+        fd, _ctl = fl.control_dir(s['app_run'])
+    except (fl.Fail, KeyError, TypeError):
+        raise ExecError(EXIT_EXEC, 'this launch has no host-owned launch record: start the device again with this kit (`frostline up`)')
+    try:
+        rfd = os.open('launch.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        with os.fdopen(rfd) as f:
+            rec = json.loads(f.read(4 << 20))
+        env, argv = rec['env'], rec['argv']
+        if not isinstance(env, dict) or not isinstance(argv, list):
+            raise ValueError('launch record shape')
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ExecError(EXIT_EXEC, 'the launch has not written its launch record yet (or it is unreadable)')
+    finally:
+        os.close(fd)
+    mldr = next((a for a in argv if isinstance(a, str) and a.endswith('/mldr')), None)
     if not mldr or not os.access(mldr, os.X_OK):
         raise ExecError(EXIT_EXEC, 'the launch record names no mldr')
-    return rec['env'], mldr
+    return env, mldr
 
 
-def donor_pid(prefix, mldr):
-    """the device's DisplayHost (stage two): its bootstrap port is the registry every app of this device inherits"""
+def donor_pid(s, mldr):
+    """the device's DisplayHost (stage two): its bootstrap port is the registry every app of this device inherits.
+    lab 3 v163: the PID receipts are device-written claims; a claim counts only when the kernel places that process below
+    this session's runner (frostline_runs.below_session, the runner's PID from the host-owned session record)."""
+    import frostline_runs as FRU
+    prefix = s['prefix']
     for rel in ('frames/provider-stage-pid.txt', 'device/host-stage-pid.txt'):
         try:
-            pid = int((Path(prefix) / rel).read_text().strip())
+            pid = int((Path(prefix) / rel).read_text(errors='replace')[:32].strip())
             exe = os.path.realpath('/proc/%d/exe' % pid)
             argv0 = open('/proc/%d/cmdline' % pid, 'rb').read().split(b'\0')[0]
         except (OSError, ValueError, IndexError):
+            continue
+        if not s.get('runsh_pid') or not FRU.below_session(s, pid):
             continue
         # an mldr image (its argv shows the Darwin argv: PREFIX/bin/DisplayHost)
         if exe == os.path.realpath(mldr) and argv0.endswith(b'/bin/DisplayHost'):
@@ -908,7 +930,7 @@ def nsguard(a, fl):
 def check(a, fl, rep):
     """--check: the device is up, ready, and its launch record names an mldr (what exec needs); runs nothing"""
     s = device_session(fl, a.up)
-    launch_record(s)
+    launch_record(s, fl)
     rep.update(device=fl.DEVICE or 'default', session=s.get('id'), app=(s.get('app') or {}).get('display'), ready=True,
                prefix=s.get('prefix'))
     if not a.json:
@@ -1046,7 +1068,7 @@ def in_runtime(host_prog, roots):
 def run(a, fl, rep, t_start, capture=None, watchdog=None):
     s = device_session(fl, a.up)
     prefix = s['prefix']
-    env0, mldr = launch_record(s)
+    env0, mldr = launch_record(s, fl)
     st = Path(fl.R)
     import tempfile
     tag = '%d-%d' % (int(t_start * 1000), os.getpid())
@@ -1065,7 +1087,7 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
         env.update(DYLD_SHARED_CACHE_DIR=cache, DYLD_SHARED_REGION='private')
     if a.tls_guard and env0.get('LINUX_CHILD_TLS_GUARD'):
         env['DYLD_INSERT_LIBRARIES'] = env0['LINUX_CHILD_TLS_GUARD']
-    donor = donor_pid(prefix, mldr)
+    donor = donor_pid(s, mldr)
     if donor:
         env['DARLING_BOOTSTRAP_DONOR_PID'] = str(donor)   # L3-0272
     diag = Path(a.diag).resolve() if a.diag else scratch / 'darling.log'   # a member's --diag: here, copied out at the end

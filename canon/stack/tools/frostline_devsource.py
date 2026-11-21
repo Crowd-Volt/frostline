@@ -22,12 +22,57 @@ MAX_HASH_BYTES = 4 << 30
 GIT_SECONDS = 180
 MAX_PROJECT_FILE = 1 << 20
 COMMIT_WORD = re.compile(r'[0-9a-fA-F]{7,64}')
+REF_WORD = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/+-]{0,199}')
+PR_WORD = re.compile(r'#?([0-9]{1,6})|pull/([0-9]{1,6})(?:/head)?|refs/pull/([0-9]{1,6})/head')
 
 
 class SourceError(ValueError):
     def __init__(self, message, **details):
         super().__init__(message)
         self.details = details
+
+
+class Untrusted(SourceError):
+    """a switch to a new commit that the caller did not name with --trust-source: nothing in the worktree changed"""
+    def __init__(self, message, commit, previous):
+        super().__init__(message, commit=commit, previous_commit=previous)
+        self.commit = commit
+
+
+def resolve_ref(ref):
+    """(what to fetch, pull request number or None): a number up to six digits, #N, pull/N and refs/pull/N/head are the head of
+    that pull request through the repository's own refs/pull/N/head; anything else is one explicit ref or a full commit id"""
+    m = PR_WORD.fullmatch(ref or '')
+    if m:
+        number = int(next(group for group in m.groups() if group))
+        return f'refs/pull/{number}/head', number
+    if not REF_WORD.fullmatch(ref or '') or '..' in ref:
+        raise SourceError('give an explicit Git ref, a full commit id or a pull request number')
+    return ref, None
+
+
+def scp_to_url(text):
+    m = re.fullmatch(r'(?:([A-Za-z0-9._-]+)@)?([A-Za-z0-9.-]+):(?!//)(\S+)', text)
+    return f'ssh://{m.group(1) + "@" if m.group(1) else ""}{m.group(2)}/{m.group(3).lstrip("/")}' if m else text
+
+
+def default_repo(folder=None):
+    """the repository of the folder dev runs in: its `origin` when it has one (a credential in it is refused, not echoed), else
+    the work tree itself"""
+    def ask(*args):
+        done = subprocess.run(['git', '-C', str(folder or os.getcwd()), *args], stdin=subprocess.DEVNULL, capture_output=True,
+                              env=git_env(), timeout=20)
+        return done.stdout.decode(errors='replace').strip() if done.returncode == 0 else ''
+
+    top, origin = ask('rev-parse', '--show-toplevel'), ask('config', '--get', 'remote.origin.url')
+    if origin:
+        try:
+            return safe_repo(scp_to_url(origin))
+        except SourceError:
+            raise SourceError('this folder\'s origin is not an HTTPS or SSH URL without credentials: name the repository with --repo') from None
+    if top:
+        return safe_repo(top)
+    raise SourceError('this folder is not in a Git work tree: name the repository with --repo')
 
 
 def source_root():
@@ -111,7 +156,8 @@ def scrub(text):
     return ' / '.join(line.strip() for line in text.splitlines()[-4:] if line.strip())[-400:]
 
 
-def git(root, args, say, *, limit, capture=False):
+def git(root, args, say, *, limit, capture=False, watch=None, base=0):
+    """watch: the folder whose growth beyond `base` bytes the cap bounds (the whole root when none)"""
     command = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.ext.allow=never',
                '-c', 'protocol.file.allow=always', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
                '-C', str(root), *args]
@@ -126,11 +172,11 @@ def git(root, args, say, *, limit, capture=False):
         started = time.monotonic()
         try:
             while process.poll() is None:
-                check_size(bytes_used(root), limit)
+                check_size(bytes_used(watch or root) - base, limit)
                 if time.monotonic() - started > GIT_SECONDS:
                     raise SourceError(f'git {args[0]} exceeded {GIT_SECONDS} seconds (a fixed limit)')
                 time.sleep(.05)
-            check_size(bytes_used(root), limit)
+            check_size(bytes_used(watch or root) - base, limit)
             if process.returncode:
                 if process.returncode == -25:
                     check_size(limit + 1, limit)
@@ -155,23 +201,56 @@ def claim(stage):
     receipt = read(stage / 'receipt.json')
     if receipt:
         receipt['session'] = None
+        receipt.pop('switched_from', None)
         write(stage / 'receipt.json', receipt)
     return receipt
 
 
-def checkout(device, repo, ref, limit, say):
-    """fetch under the cap (the cap bounds the fetch; what `prepare` installs afterwards is reported, not capped)"""
+def fetch_commit(root, repo, spec, limit, say):
+    """fetch one ref (shallow) into root's Git folder and return its commit. The cap bounds what this fetch adds to the Git folder plus
+    the new tree: a worktree that holds what `prepare` installed is not counted"""
+    gitdir = root / '.git'
+    base = bytes_used(gitdir)
+    git(root, ['fetch', '--depth=1', '--no-tags', '--no-recurse-submodules', '--', repo, spec], say, limit=limit, watch=gitdir, base=base)
+    commit = git(root, ['rev-parse', 'FETCH_HEAD^{commit}'], say, limit=limit, capture=True, watch=gitdir, base=base).decode().strip()
+    listing = git(root, ['ls-tree', '-r', '-l', '-z', commit], say, limit=limit, capture=True, watch=gitdir, base=base)
+    entries = listing.split(b'\0')[:-1]
+    if len(entries) > MAX_FILES:
+        raise SourceError(f'checkout has {len(entries)} files; the limit is {MAX_FILES}')
+    tree_bytes = sum(int(record.split(b'\t', 1)[0].split()[-1]) for record in entries
+                     if record.split(b'\t', 1)[0].split()[-1].isdigit())
+    check_size(bytes_used(gitdir) - base + tree_bytes, limit)
+    return commit
+
+
+def checkout(device, repo, ref, limit, say, gate=None):
+    """fetch under the cap (the cap bounds the fetch; what `prepare` installs afterwards is reported, not capped).
+    A different ref of the same repository on the same device is a switch: fetched into the existing worktree, which keeps what
+    `prepare` installed (so its receipts still match and nothing is installed twice). `gate(commit)` is asked between the fetch and the
+    first change to that worktree: a reason refuses with Untrusted, and the worktree, which services may be running from, is untouched"""
     repo = safe_repo(repo)
-    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/+-]{0,199}', ref or '') or '..' in ref:
-        raise SourceError('give an explicit Git ref or commit')
+    spec, pr = resolve_ref(ref)
     stage = checkout_at(device)
     receipt = read(stage / 'receipt.json')
     root = stage / 'worktree'
-    if root.is_dir() and receipt.get('repository') == repo and receipt.get('ref') == ref:
-        return root, claim(stage), True
+    if root.is_dir() and receipt:
+        if receipt.get('repository') == repo and receipt.get('ref') == spec:
+            return root, claim(stage), True
+        if receipt.get('repository') != repo:
+            raise SourceError('this device already has a checkout of another repository; down the existing dev session before switching sources')
+        commit = fetch_commit(root, repo, spec, limit, say)
+        why = gate(commit) if gate else None
+        if why:
+            raise Untrusted(why, commit, receipt.get('commit'))
+        if commit != receipt.get('commit'):
+            git(root, ['checkout', '--quiet', '--detach', '--force', commit], say, limit=limit, watch=root / '.git', base=bytes_used(root / '.git'))
+        receipt = dict(receipt, ref=spec, commit=commit, session=None, switched_from=receipt.get('commit'),
+                       fetched_bytes=receipt.get('size_bytes', 0), **({'pr': pr} if pr else {}))
+        if not pr:
+            receipt.pop('pr', None)
+        write(stage / 'receipt.json', receipt)
+        return root, receipt, False
     if stage.exists():
-        if receipt:
-            raise SourceError('this device already has a source checkout; down the existing dev session before switching sources')
         shutil.rmtree(stage)   # a fetch that was killed: no receipt, and the lock says nobody is fetching now
     stage.mkdir(mode=0o700)
     root.mkdir(mode=0o700)
@@ -180,19 +259,11 @@ def checkout(device, repo, ref, limit, say):
         # a filter driver named by the fetched tree's .gitattributes must not run from the caller's own Git config
         (root / '.git/info').mkdir(exist_ok=True)
         (root / '.git/info/attributes').write_text('* -filter -diff -merge\n')
-        git(root, ['fetch', '--depth=1', '--no-tags', '--no-recurse-submodules', '--', repo, ref], say, limit=limit)
-        commit = git(root, ['rev-parse', 'FETCH_HEAD^{commit}'], say, limit=limit, capture=True).decode().strip()
-        listing = git(root, ['ls-tree', '-r', '-l', '-z', commit], say, limit=limit, capture=True)
-        entries = listing.split(b'\0')[:-1]
-        if len(entries) > MAX_FILES:
-            raise SourceError(f'checkout has {len(entries)} files; the limit is {MAX_FILES}')
-        tree_bytes = sum(int(record.split(b'\t', 1)[0].split()[-1]) for record in entries
-                         if record.split(b'\t', 1)[0].split()[-1].isdigit())
-        check_size(bytes_used(root) + tree_bytes, limit)
+        commit = fetch_commit(root, repo, spec, limit, say)
         git(root, ['checkout', '--quiet', '--detach', commit], say, limit=limit)
         fetched = bytes_used(root)
-        receipt = dict(device=device, repository=repo, ref=ref, commit=commit, path=str(root), cap_bytes=limit,
-                       fetched_bytes=fetched, size_bytes=fetched)
+        receipt = dict(device=device, repository=repo, ref=spec, commit=commit, path=str(root), cap_bytes=limit,
+                       fetched_bytes=fetched, size_bytes=fetched, **({'pr': pr} if pr else {}))
         write(stage / 'receipt.json', receipt)
         return root, receipt, False
     except BaseException:

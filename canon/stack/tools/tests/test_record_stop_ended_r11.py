@@ -17,7 +17,7 @@ import frostline_record as R   # noqa: E402
 import importlib.util   # noqa: E402
 import io   # noqa: E402
 from contextlib import redirect_stderr, redirect_stdout   # noqa: E402
-_spec = importlib.util.spec_from_file_location('frostline_client_r11', HERE / 'frostline_client.py')
+_spec = importlib.util.spec_from_file_location('frostline_client_r11', HERE / 'frostline_client_main.py')
 C = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(C)
 

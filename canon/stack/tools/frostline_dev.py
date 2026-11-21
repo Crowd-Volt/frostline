@@ -19,6 +19,7 @@ import os
 import shlex
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import frostline_project as P
 import frostline_devsource as DS
@@ -57,6 +58,20 @@ def take_up_option(words, index, launch):
         launch.append('%s=%s' % (option, value))
         return index + 1
     return None
+
+
+def backend_url(value):
+    """a backend for the app: an http(s) URL with a host, no user info and no spaces (a query may carry a token: it is never printed)"""
+    parts = urlsplit(value)
+    if (parts.scheme not in ('http', 'https') or not parts.hostname or parts.username or parts.password or len(value) > 300
+            or any(c.isspace() or not c.isprintable() for c in value)):
+        raise DevError('usage', '--backend takes an http or https URL with a host, no user name or password and no spaces')
+    return value
+
+
+def backend_shown(value):
+    parts = urlsplit(value)
+    return '%s://%s%s' % (parts.scheme, parts.netloc, parts.path)
 
 
 def up_args(app, minutes, launch, metro_url=None):
@@ -244,12 +259,16 @@ DEV_PARTIAL_EXIT = 23   # the class `dev-partial`: some stages ran and one faile
 
 
 def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=False, minutes=None, dry_run=False,
-        multi_user=False, say=None, device=None, live=None, reload=False, expect_visible=None, launch=()):
+        multi_user=False, say=None, device=None, live=None, reload=False, expect_visible=None, launch=(), app_name=None,
+        backend=None, source_changed=False):
     """run the stages; returns (exit code, answer). A refusal before anything started is exit 2; a stage that failed exits with its own code"""
     t0 = time.monotonic()
     previous_stage = t0
     stages = []
     plan = []
+    backend_note = None
+    reload_wait = None
+    prepared = False   # a prepare step that writes under node_modules ran this time: what a running service loaded from there is out of date
 
     def done(stage, ok, detail, rc=0, skipped=False, **extra):
         nonlocal previous_stage
@@ -260,7 +279,12 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
         return ok
 
     def result(ok, rc=0, **extra):
-        out = dict({'ok': ok, 'cmd': 'dev', 'stages': stages, 'took_s': round(time.monotonic() - t0, 3)}, **extra)
+        out = dict({'ok': ok, 'cmd': 'dev', 'stages': stages, 'took_s': round(time.monotonic() - t0, 3),
+                    'timings': {x['stage']: x['took_s'] for x in stages}}, **extra)
+        if backend_note:
+            out['backend'] = backend_note
+        if reload_wait:
+            out['reload_wait_s'] = reload_wait   # the pause the reload keeps after the previous reload (a crash guard), inside the stage's time
         if not dry_run:
             out['running'] = {'services': live_jobs(), 'device': session_of(cli)}
         if not ok and 'error' not in out:
@@ -278,7 +302,7 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
                    'next': 'frostline project status'}
     root, settings = sm['project'], sm.get('settings') or {}
     problems = sm.get('settings_problems') or []
-    app = settings.get('app')
+    app = app_name or settings.get('app')   # --app NAME: an app already added on this box
     if problems or not app:
         return refuse('project', ('the project file has problems: ' + '; '.join(problems)) if problems else 'no `app:` in .frostline/project.yaml',
                       'frostline project status')
@@ -292,13 +316,29 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
         unsafe = P.unsafe_project_file(root)
         if unsafe:
             return refuse('project', 'dev will not start the services of this project: ' + unsafe, 'frostline project status')
-    done('project', True, '%s, app %s' % (root, app))
+    bk_env, bk_arg = settings.get('backend_env'), settings.get('backend_arg')
+    if backend and not (bk_env or bk_arg):
+        return refuse('backend', 'the project file does not say how the app is told its backend: --backend needs backend_env or backend_arg',
+                      'add `backend_env: NAME` (an environment variable of the commands dev starts, read when Metro bundles) or '
+                      '`backend_arg: --flag` (a launch argument of the app) to .frostline/project.yaml')
+    done('project', True, '%s, app %s%s' % (root, app, ', backend %s via %s' % (
+        backend_shown(backend), ' and '.join(x for x in (bk_env and 'environment ' + bk_env, bk_arg and 'launch argument ' + bk_arg) if x)) if backend else ''))
+    backend_note = None if not backend else {'url': backend_shown(backend), 'env': bk_env, 'arg': bk_arg}
+    backend_env = {bk_env: backend} if backend and bk_env else None
+    if dry_run and backend:
+        plan.append('backend %s: %s' % (backend_shown(backend), ' and '.join(x for x in (
+            bk_env and 'the environment of the commands dev starts (%s)' % bk_env, bk_arg and 'a launch argument of the app (%s)' % bk_arg) if x)))
     apps, st = apps_of(cli), session_of(cli)
     name, bundle_id = find_app(apps, app)
     app_up = bool(st['up'] and name and st.get('bundle_id') == bundle_id)
     if st['up'] and not app_up:
         return refuse('device', 'a device is up on %s, not %s: dev never stops what you started' % (st.get('display') or st.get('bundle_id'), app),
                       'frostline down   (then frostline dev)')
+    if backend and bk_arg and app_up and read_state(root).get('backend_arg_url') != backend:
+        return refuse('backend', 'the running app was launched with another backend: a launch argument is fixed for the session',
+                      'frostline down   (then frostline dev --backend ...)')
+    if source_changed and app_up and metro and expected and not reload and not dry_run:
+        reload = True   # the checkout moved to another commit: the same native app loads its new JavaScript from the same Metro
     if app_up and launch:
         wanted = ', '.join(word.partition('=')[0] for word in launch)
         return refuse('device', 'the project app is already up: launch options require a new session (%s)' % wanted,
@@ -328,7 +368,7 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
                 if say:
                     say('dev: %s: %s (in %s)' % (stage, shown['command'], root))
                 job = 'dev-prepare-' + hashlib.sha256(root.encode()).hexdigest()[:12]
-                S.start(job, argv, kind='job', cwd=root, ttl_s=build_timeout + 60, device=device)
+                S.start(job, argv, kind='job', cwd=root, ttl_s=build_timeout + 60, device=device, extra_env=backend_env)
                 try:
                     got = S.wait(S.scope_key(job, device), build_timeout)
                 except S.SvcError:
@@ -343,6 +383,7 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
                     return result(False, 1, stopped_at=stage)
                 saved[str(i)] = {'key': key, 'outputs': products}
                 write_state(root, receipt)
+                prepared = prepared or any('node_modules' in Path(path).parts for path in entry.get('outputs', []))
                 done(stage, True, 'ran because a matching input and output receipt was unavailable', **shown)
             prior.append([key, products])
     # ---- the bundle
@@ -361,7 +402,8 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
         try:
             if say:
                 say('dev: build: %s (in %s)' % (settings['build'], root))
-            S.start(BUILD_JOB, shlex.split(settings['build']), kind='job', cwd=root, ttl_s=build_timeout + 60, device=device)
+            S.start(BUILD_JOB, shlex.split(settings['build']), kind='job', cwd=root, ttl_s=build_timeout + 60, device=device,
+                    extra_env=backend_env)
             got = S.wait(S.scope_key(BUILD_JOB, device), build_timeout)
         except S.SvcError as e:
             if e.kind == 'timeout':
@@ -416,6 +458,20 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
             if (have != want and (cur.get('argv') or []) != want) or (sname == metro and cur.get('cwd') != d.get('cwd_abs')):
                 return refuse('service ' + sname, '%s is already running another command (%s): dev never takes over a process it did not start' %
                               (sname, ' '.join(cur.get('argv') or [])), 'frostline svc down %s   (then frostline dev)' % sname)
+            if prepared and not dry_run and cur.get('cwd') == d.get('cwd_abs', root):
+                # an install just replaced the files this service had read (node_modules): it starts again, on the same port
+                # so what is connected to it keeps its address
+                port_before = cur.get('port')
+                if say:
+                    say('dev: restarting service %s: prepare changed the files it reads' % sname)
+                S.stop(key, 'prepare-changed')
+                if port_before:
+                    defs[sname] = d = dict(d, port=port_before)
+                cur = None
+        if cur and cur['state'] in ('ready', 'running'):
+            if backend_env and read_state(root).get('backend_env_url') != backend:
+                return refuse('service ' + sname, '%s is running without this backend: a service reads its environment when it starts' % sname,
+                              'frostline svc down %s   (then frostline dev --backend ...)' % sname)
             if shared and not dry_run:   # this device now uses it too: the service stops when the last device goes down
                 S.join_shared(key, device or 'default', live)
             if sname == metro and cur.get('port') and cur.get('state') == 'ready':
@@ -431,12 +487,15 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
         if say:
             say('dev: starting service %s: %s   (in %s, from %s)' % (sname, d['run'], shown['cwd'], Path(root).joinpath(*P.PROJECT_FILE)))
         try:
-            out = S.run('svc', ['up', sname], project={'services': defs, 'root': root}, multi_user=multi_user, device=device, live=live)
+            out = S.run('svc', ['up', sname], project={'services': defs, 'root': root, 'env': backend_env}, multi_user=multi_user,
+                        device=device, live=live)
         except S.SvcError as e:
             job = e.extra.get('job') or {}
             done('service ' + sname, False, e.message, tail=job.get('tail'), **shown)
             return result(False, 1, stopped_at='service ' + sname, next='frostline svc logs %s' % sname)
         j = out['jobs'][0]
+        if backend_env:
+            write_state(root, dict(read_state(root), backend_env_url=backend))
         if sname == metro and j.get('port') and j.get('state') == 'ready':
             metro_url = '127.0.0.1:%s' % j['port']
         done('service ' + sname, True, '%s%s in %.1f s' % (j['state'], ' on port %s' % j['port'] if j.get('port') else '', time.time() - t),
@@ -451,7 +510,7 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
     if app_up and reload and not dry_run:
         if st.get('metro_url') != metro_url:
             return refuse('reload', 'the running app uses a different Metro URL', 'frostline down')
-        rc, out = cli(['restart-app', '--expect-visible', expected])
+        rc, out = cli(['restart-app', '--expect-visible', expected] + (['--settle', settings['reload_settle_s']] if settings.get('reload_settle_s') else []))
         out = out or {}
         route = 'packager'
         if rc and out.get('reload_unavailable'):
@@ -466,17 +525,20 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
         else:
             phases = out.get('phases') or {}
             bundle_proof = (phases.get('bundle_request'), phases.get('bundle_ok'), phases.get('home'))
-        done('reload', True, route, route=route)
+        reload_wait = out.get('settle_wait_s') or None
+        done('reload', True, route, route=route, **({'settle_wait_s': out['settle_wait_s']} if out.get('settle_wait_s') is not None else {}))
     elif app_up:
         done('app', True, '%s is already up' % app, skipped=True)
     elif dry_run:
-        plan.append(shlex.join(up_args(app, minutes, launch)))
+        plan.append(shlex.join(up_args(app, minutes, list(launch) + (['--app-arg=' + bk_arg, '--app-arg=' + backend_shown(backend)] if backend and bk_arg else []))))
     else:
         t = time.time()
-        rc, o = cli(up_args(name or app, minutes, launch, metro_url))
+        rc, o = cli(up_args(name or app, minutes, list(launch) + (['--app-arg=' + bk_arg, '--app-arg=' + backend] if backend and bk_arg else []), metro_url))
         if rc or (o or {}).get('state') != 'ready':
             done('app', False, (o or {}).get('message') or 'up did not reach a ready screen (exit %s)' % rc)
             return result(False, rc or 1, stopped_at='app', next=(o or {}).get('next') or 'frostline doctor')
+        if backend and bk_arg:
+            write_state(root, dict(read_state(root), backend_arg_url=backend))
         done('app', True, '%s up in %.1f s' % (app, time.time() - t))
     external_metro = any(word.partition('=')[0] in ('--metro', '--metro-url') for word in launch)
     if bundle_proof is not None or (cold_start and (metro or external_metro) and expected):

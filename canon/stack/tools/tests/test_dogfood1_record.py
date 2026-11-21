@@ -77,7 +77,7 @@ class Fetch(unittest.TestCase):
 
 class Client(unittest.TestCase):
     def test_client_names_a_folder_for_any_caller_but_the_service_user(self):
-        src = (TOOLS / 'frostline_client.py').read_text()
+        src = (TOOLS / 'frostline_client_main.py').read_text()
         self.assertIn("'--member-out' not in argv and not_service_user():", src)
 
 

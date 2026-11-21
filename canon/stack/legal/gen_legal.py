@@ -100,7 +100,13 @@ def main():
     ap.add_argument('--out', required=True)
     ap.add_argument('--no-check', action='store_true', help='write the files without checking the kit (bootstrap only)')
     a = ap.parse_args()
-    d = json.loads((HERE / 'components.json').read_text())
+    # The Darling series is written once, in SOURCE-OFFER.json (regenerated with every core): the notices take it from
+    # there. Written by hand it stayed at "D01-D172" from canon4.34 to 4.37.8.2 while the kits shipped up to D248.
+    series = json.loads((HERE / 'SOURCE-OFFER.json').read_text()).get('series')
+    if not series:
+        print('SOURCE-OFFER.json has no "series"', file=sys.stderr)
+        return 3
+    d = json.loads((HERE / 'components.json').read_text().replace('@SERIES@', series))
     tar = tarfile.open(a.kit)
     members = tar.getmembers()
     names = [m.name for m in members]
@@ -125,7 +131,7 @@ def main():
     texts['BSD-3-Clause'] = texts.get('BSD-3-Clause') or BSD3
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    lic = (HERE / 'LICENSE.head').read_text()
+    lic = (HERE / 'LICENSE.head').read_text().replace('@SERIES@', series)
     lic += '\n' + '=' * 100 + '\nGNU GENERAL PUBLIC LICENSE, version 3\n' + '=' * 100 + '\n\n' + texts['GPL-3.0']
     lic += '\n' + '=' * 100 + '\nApple Public Source License 2.0 (src/external/xnu/APPLE_LICENSE)\n' + '=' * 100 + '\n\n' + texts['APSL-2.0']
     lic += '\n' + '=' * 100 + '\nsrc/external/libkqueue/LICENSE\n' + '=' * 100 + '\n\n' + texts['ISC-libkqueue']

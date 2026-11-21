@@ -22,7 +22,7 @@ sys.argv = ['frostline']
 import frostline_dev as DV       # noqa: E402
 import frostline_devsource as DS  # noqa: E402
 sys.argv = _argv
-_spec = importlib.util.spec_from_file_location('frostline_client_devtrust', TOOLS_DIR / 'frostline_client.py')
+_spec = importlib.util.spec_from_file_location('frostline_client_devtrust', TOOLS_DIR / 'frostline_client_main.py')
 FCL = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(FCL)
 

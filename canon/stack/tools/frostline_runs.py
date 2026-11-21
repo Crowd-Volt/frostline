@@ -260,6 +260,45 @@ def server_death_line(d):
 REAL_CHILD_EXIT = re.compile(rb'^linux-display real-child pid=(\d+) waited=(\d+) status=([0-9a-f]+)$', re.M)
 
 
+def launch_unit(s):
+    """the systemd unit this session's launch runs in (installed kits: run/launch.stdout's controller row, host-owned), or None"""
+    try:
+        text = (Path(s['run']) / 'run' / 'launch.stdout').read_text(errors='replace')
+    except (OSError, KeyError, TypeError):
+        return None
+    units = re.findall(r'"unit": "([A-Za-z0-9_.@:-]+)"', text)
+    return units[-1] if units else None
+
+
+def below_session(s, pid):
+    """lab 3 v163: whether the kernel places PID inside this session's launch. frames/client-pid.txt is device-written, so the
+    metrics read for "the app" must not be another process's. An installed kit's launch runs in its own systemd unit: PID's
+    cgroup must be that unit's (the device cannot move a process into it; its writes are confined). Otherwise PID must be below
+    the session's runner (s['runsh_pid'], a process the CLI started). A session record with neither (older records, tests)
+    keeps the old reading."""
+    unit = launch_unit(s) if s.get('run') else None
+    if unit:
+        try:
+            cgroups = Path('/proc/%d/cgroup' % pid).read_text()
+        except OSError:
+            return False
+        return any(line.rsplit('/', 1)[-1] == unit + '.service' for line in cgroups.splitlines())
+    root = s.get('runsh_pid')
+    if not root:
+        return True
+    cur = pid
+    for _ in range(32):
+        try:
+            cur = int(Path('/proc/%d/stat' % cur).read_text().rsplit(')', 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return False
+        if cur == root:
+            return True
+        if cur <= 1:
+            return False
+    return False
+
+
 def dead_app_pid(s):
     if not s.get('frames'):
         return None
@@ -275,7 +314,7 @@ def dead_app_pid(s):
         return pid
     except OSError:
         return None
-    return pid if state in (['Z'], ['X']) else None
+    return pid if state in (['Z'], ['X']) and below_session(s, pid) else None
 
 
 def app_exit(s, pid, scrub=None):
@@ -452,6 +491,9 @@ LIMITS = {
     'unit-memory': ('canon', 'memory of the whole device (#12)', 'the device hit its memory budget: something was killed'),
     'app-address-space': ('canon', 'address space of the app (#10)', 'a large mapping was refused'),
     'app-descriptors': ('canon', 'open descriptors of the app (#20)', 'open, socket or thread creation fails with "too many open files"'),
+    'guest-confinement-setup': ('lab 3', 'confinement setup of a process DisplayHost starts (the nested Landlock domain; proc names the '
+                                'program, value the Linux error)', 'that process was not started: the app stops the launch; a hosted '
+                                'job\'s services answer "no such service" for the rest of the launch, so its callers get an error at once'),
 }
 LIMIT_NEXT = ('this is a bound of Frostline, not a bug in the app: say which limit and which app to the owner '
               '(frostline report makes the bundle), and read the app\'s behaviour after t_us with that in mind')
@@ -621,6 +663,9 @@ def limits_hit(rows):
 
 def limit_text(e):
     """one plain line for a limit entry"""
+    if e['name'] == 'guest-confinement-setup':
+        return 'NOT STARTED %s: guest-confinement-setup failed (Linux error %s); %s' % (
+            e['proc'] or 'pid %s' % e['pid'], e['value'], e['means'])
     if e['hit']:
         return 'LIMIT HIT %s: %s %s at %s of %s (real system: %s), %d time%s in %s%s' % (
             e['name'], e['what'], e['action'], e['value'], e['limit'], e['real'] or 'not stated', e['count'], '' if e['count'] == 1 else 's',

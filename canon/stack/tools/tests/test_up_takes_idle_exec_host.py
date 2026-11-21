@@ -34,7 +34,7 @@ class TakeOver(unittest.TestCase):
                      'app_data': {'store': str(self.store)}, 'ready_at': 1.0}
         self.downs = []
         self.patches = [patch.object(F, 'MULTI', True), patch.object(F, 'CALLER', 'flbtest2'),
-                        patch.object(F, 'USERS', types.SimpleNamespace(read_owner=lambda d: self.owner)),
+                        patch.object(F, 'USERS', types.SimpleNamespace(read_owner=lambda d: self.owner, own_devices=lambda u: ['bob', 'bob-2'])),
                         patch.object(F, 'live_sessions', lambda: [(self.helper / 'session.json', self.sess)]),
                         patch.object(F, 'app_data_device', lambda: '@flbtest2'),
                         patch.object(F.subprocess, 'run', self.fake_run)]

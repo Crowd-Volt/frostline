@@ -25,9 +25,10 @@ DRAFT FOR LEGAL REVIEW. Frostline is in a private, invite-only alpha. Nothing in
      dyld, libplatform (upstream Darling,         Apple Public Source License 2.0; Darling's changes GPL-3.0 per
        unmodified, built once)                    their headers
 
-   Frostline's changes to it are the series canon/darling/series (D01-D172). The complete corresponding source of the
-   seven binaries is one archive; `frostline --version` prints its name, sha256 and where to get it
-   (stack/SOURCE-OFFER.json in the kit).
+   Frostline's changes to it are the series in canon/darling/series:
+     D01-D244, D247 and D248 as shipped (227 patches; D165, D178, D182, D192, D204-D209, D219-D221, D232, D237, D245, D246 unused; D177 replaced by D186).
+   The complete corresponding source of the seven binaries is one archive; `frostline --version` prints its name,
+   sha256 and where to get it (stack/SOURCE-OFFER.json in the kit).
 
    Where it is offered: TODO(founder).
 

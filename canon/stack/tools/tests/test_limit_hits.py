@@ -53,6 +53,15 @@ class Record(unittest.TestCase):
         self.assertIn('65 of 64', FRU.limit_text(got[2]))
         self.assertIn('near a limit workloop-table', FRU.limit_text(near))
 
+    def test_guest_confinement_refusal_names_the_program_and_error(self):   # lab 3 v160: DisplayHost's linux_child.c line
+        with (self.app / 'stderr.log').open('a') as f:
+            f.write(line('guest-confinement-setup', 1, pid=90, proc='lsd', value=77, limit=0, action='refused', real='none'))
+        got = {e['name']: e for e in FRU.run_limits(self.run, self.app)}['guest-confinement-setup']
+        self.assertEqual((got['hit'], got['proc'], got['value'], got['owner']), (True, 'lsd', 77, 'lab 3'))
+        text = FRU.limit_text(got)
+        self.assertTrue(text.startswith('NOT STARTED lsd: guest-confinement-setup failed (Linux error 77)'), text)
+        self.assertIn('no such service', text)
+
     def test_build_logs_do_not_crowd_out_the_app_log(self):   # MEASURED on the test VM: a record holds over 100 *-compile.stderr
         for i in range(150):
             (self.app / ('a%03d-compile.stderr' % i)).write_text('warning\n')

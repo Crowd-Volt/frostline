@@ -388,7 +388,7 @@ class SandboxCanaryAndLimits(unittest.TestCase):
     def test_04_limit_memory_hog(self):
         res = self._run('a = bytearray(2 * 1024 * 1024 * 1024)\nprint(len(a))', timeout=10)
         self.assertFalse(res['ok'])
-        self.assertEqual(res['error'], 'MemoryError')
+        self.assertEqual((res['error'], res['exception']), ('script-error', 'MemoryError'))
 
     def test_05_limit_cpu_busy_loop(self):
         res = self._run('x = 0\nwhile True:\n    x += 1\n', timeout=15, cpu_s=1)
@@ -448,8 +448,38 @@ class SandboxCanaryAndLimits(unittest.TestCase):
     def test_syntax_error_reports_line_without_source(self):
         result = self._run('SYNTHETIC_FIXTURE invalid source')
         self.assertFalse(result['ok'], result)
-        self.assertEqual((result['error'], result['line']), ('SyntaxError', 1))
+        self.assertEqual((result['error'], result['exception'], result['line']), ('script-error', 'SyntaxError', 1))
         self.assertNotIn('SYNTHETIC_FIXTURE', json.dumps(result))
+
+    def test_a_script_exception_is_one_documented_class_with_the_exception_beside_it(self):
+        # loop r14 (root ruling 2): every exception a script raises answers `script-error`, listed in frostline_errors.ERROR_CLASSES, and the
+        # Python class is a field of its own, so the contract suite no longer sees a class that is not documented
+        import frostline_errors as ERR
+        self.assertIn('script-error', ERR.ERROR_CLASSES)
+        for script, exception in (('print(undefined_name)', 'NameError'), ('raise ZeroDivisionError()', 'ZeroDivisionError'),
+                                  ('class internal(Exception): pass\nraise internal("x")', 'internal'),
+                                  ('{}["k"]', 'KeyError'), ('raise SystemExit(3)', 'SystemExit')):
+            res = self._run(script)
+            self.assertFalse(res['ok'], res)
+            self.assertEqual((res['error'], res['exception']), ('script-error', exception), res)
+            self.assertIn(res['error'], ERR.ERROR_CLASSES)
+            self.assertTrue(res['message'].strip(), res)
+            self.assertEqual(ERR.error_class(res), 'script-error')
+        # an empty exception text still says something the caller can use
+        self.assertIn('ZeroDivisionError', self._run('raise ZeroDivisionError()')['message'])
+
+    def test_a_device_error_keeps_the_devices_own_class(self):
+        res = self._run('d.tap("x")', exec_cli=lambda argv, rid: {'ok': False, 'error': 'not-found', 'message': 'no label x'})
+        self.assertFalse(res['ok'], res)
+        self.assertEqual(res['error'], 'not-found')
+        self.assertNotIn('exception', res)
+
+    def test_a_class_the_script_names_for_itself_is_not_trusted(self):
+        # a guest message naming a class that is not on the list reaches the caller as script-error with that name beside it
+        res = RUN._script_failure({'done': True, 'ok': False, 'error': 'NameError', 'message': 'x'})
+        self.assertEqual((res['error'], res['exception']), ('script-error', 'NameError'))
+        res = RUN._script_failure({'done': True, 'ok': False, 'error': 'busy', 'message': 'x'})
+        self.assertEqual(res['error'], 'busy')
 
     def test_seccomp_denies_the_reviewed_syscalls(self):
         script = """import ctypes, errno, json

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -56,11 +57,32 @@ def parser():
     p.add_argument('--force', action='store_true', help='override this command’s capacity estimate')
     p.add_argument('--dry-run', action='store_true', help='show assignments without starting devices')
     p.add_argument('--strict', action='store_true')
+    p.add_argument('--lead-first', action=argparse.BooleanOptionalAction, default=None,
+                   help='start one device alone first, the others after it is ready (a cold disk serves one launch before four); '
+                        f'on by default only when this host booted under {LEAD_FIRST_BOOT_S // 60} minutes ago')
     p.add_argument('--variant')
     p.add_argument('--app-id')
     p.add_argument('--env-file', type=Path, action='append', default=[])
     p.add_argument('--shard-env-file', action='append', default=[], metavar='INDEX=FILE')
     return p
+
+
+LEAD_FIRST_BOOT_S = 30 * 60
+
+
+def host_uptime_s(path='/proc/uptime'):
+    try:
+        return float(Path(path).read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def lead_first(args, uptime=host_uptime_s):
+    # A disk made from a snapshot reads lazily until it has been read once, so only a freshly booted host needs it.
+    if args.lead_first is not None:
+        return args.lead_first
+    seconds_up = uptime()
+    return seconds_up is not None and seconds_up < LEAD_FIRST_BOOT_S
 
 
 SHARD_OPTIONS = {'--devices', '--shard-split', '--shard-all', '--shards', '--shard-index',
@@ -207,6 +229,7 @@ class Device:
         self.resets = 0
         self.broken = False
         self.boot_s = 0
+        self.ready_s = 0
         self.cleanup_s = 0
 
     def run(self, argv, *, stderr=subprocess.DEVNULL, **kwargs):
@@ -284,6 +307,36 @@ class Device:
         if not result.get('ok') or result.get('session') != self.sid or result.get('state') != 'ready':
             reason = result.get('error') or result.get('state') or 'unknown'
             raise ShardError(f'device start failed ({reason}{cause(result.get("message"))})')
+        self.await_input_ready()
+
+    def await_input_ready(self):
+        """`up` returns once the first screen is read, which can be before the device takes input: on a cold clone
+        the first tap failed with "no CA context id yet" or the app's main thread did not answer for 10 s (MEASURED:
+        all four devices of 2 of 10 clones lost their first flow). Wait until the device has its CA context id and
+        the view tree answers quickly twice in a row, so the first flow does not pay for the device's own warm-up."""
+        start = time.monotonic()
+        quick = 0
+        last = 'no status'
+        while True:
+            status = self.command('status')
+            if not status.get('ok') or status.get('session') != self.sid or status.get('app_alive') is False:
+                raise ShardError(f'device became unavailable while starting ({status.get("reason") or status.get("state") or status.get("error")})')
+            if not status.get('context'):
+                quick, last = 0, 'no CA context id yet'
+            else:
+                began = time.monotonic()
+                tree = self.command('ui-tree', ['--compact', '--deadline', '5'], timeout=20)
+                answered = time.monotonic() - began
+                if tree.get('ok') and answered <= READY_TREE_S:
+                    quick += 1
+                else:
+                    quick, last = 0, f'view tree {"answered in %.1f s" % answered if tree.get("ok") else tree.get("error") or "did not answer"}'
+            if quick >= 2:
+                break
+            if time.monotonic() - start > READY_LIMIT_S:
+                raise ShardError(f'device not ready for input after {READY_LIMIT_S} s ({last})')
+            time.sleep(1)
+        self.ready_s = seconds(start)
 
     def check(self):
         status = self.command('status')
@@ -413,6 +466,8 @@ def step_events(progress):
     return rows
 
 
+READY_LIMIT_S = 90
+READY_TREE_S = 3.0
 CLEANUP_ERRORS = {'device cleanup failed', 'could not verify device cleanup', 'could not remove shard staging'}
 
 
@@ -452,13 +507,22 @@ def record(flow, shard, device, session, status, error=None):
                 wall_s=0, first_failing_step=None, steps=[])
 
 
-def run_shard(device, jobs, archive):
+def run_shard(device, jobs, archive, lead=None, wait_for=None):
+    """lead: an Event the first device sets once it is up and ready (or has failed); wait_for: the others wait for it."""
     started = time.monotonic()
     if not jobs:
+        if lead:
+            lead.set()
         return 0, [], False
     try:
         device.prepare(archive)
-        device.up()
+        if wait_for:
+            wait_for.wait(READY_LIMIT_S + 300)
+        try:
+            device.up()
+        finally:
+            if lead:
+                lead.set()
     except (OSError, ShardError, subprocess.SubprocessError) as exc:
         error = str(exc) if isinstance(exc, ShardError) else type(exc).__name__
         device.errors.append(error)
@@ -627,8 +691,10 @@ def run(args, cli, sudo, snapshot, state):
         out.mkdir(mode=0o700, parents=True)
         try:
             with ThreadPoolExecutor(max_workers=len(picked)) as pool:
-                futures = [pool.submit(run_shard, device, assignments[device.index - 1], archive)
-                           for device, archive in zip(output_devices, archives)]
+                first = threading.Event() if lead_first(args) and len(picked) > 1 else None
+                futures = [pool.submit(run_shard, device, assignments[device.index - 1], archive,
+                                       first if n == 0 else None, None if n == 0 else first)
+                           for n, (device, archive) in enumerate(zip(output_devices, archives))]
                 results = [future.result() for future in futures]
                 usable = iter([device for device, (_, _, live) in zip(output_devices, results) if live])
                 recovery = next(usable, None)
@@ -653,7 +719,7 @@ def run(args, cli, sudo, snapshot, state):
             jobs = assignments[device.index - 1]
             summary['shards'].append(dict(index=device.index, device=device.name, session=device.sid, split=mode,
                                           load=sum(history[f.name] for f in jobs) if mode == 'duration' else len(jobs),
-                                          wall_s=wall, boot_s=device.boot_s, cleanup_s=device.cleanup_s,
+                                          wall_s=wall, boot_s=device.boot_s, ready_s=device.ready_s, cleanup_s=device.cleanup_s,
                                           device_errors=device.errors, flows=device.flows))
         rows = [row for shard in summary['shards'] for row in shard['flows']]
         recovered = mark_recovered(summary['shards'])

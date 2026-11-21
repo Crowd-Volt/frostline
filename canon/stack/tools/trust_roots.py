@@ -1,6 +1,6 @@
 """lab 4 L4-0123: the simulated device's user trust store (the `xcrun simctl keychain <dev> add-root-cert` equivalent).
 
-`frostline trust add-root CERT` keeps root certificates in STATE/trust/roots/<sha256>.der (owner-only). Every launch seeds the
+`frostline trust add-root CERT` keeps root certificates in the selected device's roots directory (owner-only). Its next launch seeds the
 device's user trust store from them: <application home>/private/var/protected/trustd/private/TrustStore.sqlite3, the file the
 runtime's trustd opens for the user domain (MEASURED lab 4 turn 29: trustd builds that path from "private/var/protected/",
 "trustd/" and "private/%@" under the device home, where its pinningrules.sqlite3 and valid.sqlite3 already live). This is
@@ -9,15 +9,19 @@ user data in the device, like a Mac simulator's data/ directory: no runtime file
 Table format, from the runtime's trustd (MEASURED: its SQL strings): tsettings(sha256, subj, tset, data, uuid), one row per
 certificate and device user. Each MEASURED on lab 4 turn 29 against trustd's own path builder (`[policy] cert[0]:
 MissingIntermediate` until both were right):
-- subj: the normalized subject's content (the RDN SETs without the outer SEQUENCE header). The normalization (string values
-  upper-cased, inner whitespace collapsed, trimmed) is INFERRED from Apple's open-source SecCertificate code; it is the identity
-  for an upper-case single-spaced UTF8String name, which is what the lab CA uses.
+- subj: the normalized subject's content (the RDN SETs without the outer SEQUENCE header). The normalization is MEASURED
+  (lab 5 r17) from the runtime's own Security framework (SecCertificateGetNormalizedSubjectContent, called in a device by
+  tests/trust_subjects/NormProbe for the 15 roots of tests/trust_subjects/cases.json): only PrintableString values change
+  (ASCII upper-cased, leading and trailing spaces dropped, runs of spaces made one; the tag stays PrintableString); UTF8String,
+  IA5String, BMPString and every other type are kept byte for byte. Before r17 this file upper-cased every string type and
+  re-encoded it as UTF8String, which matched only an upper-case UTF8String name (the lab CA): a mixed-case root, an mkcert
+  root and a typical corporate root were accepted by add-root and never found by trustd (-1202 in the app).
 - uuid: membership's compatibility UUID of the user, FFFFEEEE-DDDD-CCCC-BBBB-AAAA<uid>. Under Darling trustd queries the user
   domain as uid 0: rows for uid 282 (_trustd, what trustd's own schema migration bound), 501 or the Linux uid alone were not
   found; uid 0 was. A row for this process's uid is written too, for a runtime that reports the real uid.
 - tset: an empty trust-settings array (an unconstrained root); sha256: of the certificate; data: the certificate (DER).
 """
-import base64, hashlib, os, plistlib, re, sqlite3
+import base64, hashlib, os, plistlib, re, sqlite3, tempfile
 from pathlib import Path
 
 STORE_REL = 'private/var/protected/trustd/private/TrustStore.sqlite3'   # under the device home (/Users/runner)
@@ -93,9 +97,9 @@ def normalized(name_der):
             if len(parts) != 2:
                 avas.append(name_der[ai:ae]); continue
             (otag, oi, _, oe), (vtag, vi, vs, ve) = parts
-            if vtag in STRING_TAGS:
-                txt = ' '.join(_text(vtag, name_der[vs:ve]).split()).upper()
-                avas.append(_enc(0x30, name_der[oi:oe] + _enc(0x0c, txt.encode('utf-8'))))
+            if vtag == 0x13:   # PrintableString, and only it (see the module note, lab 5 r17)
+                words = [w for w in name_der[vs:ve].split(b' ') if w]
+                avas.append(_enc(0x30, name_der[oi:oe] + _enc(0x13, b' '.join(words).upper())))
             else:
                 avas.append(name_der[ai:ae])
         rdns.append(_enc(rtag, b''.join(avas)))
@@ -109,6 +113,65 @@ def subject_content(der):
     n = normalized(names(der)[1])
     _, s, e = _tlv(n, 0)
     return n[s:e]
+
+
+MEASURED_TAGS = {0x13, 0x0c, 0x16, 0x1e}   # Printable, UTF8, IA5, BMP: in tests/trust_subjects/cases.json (NormProbe, lab 5 r17)
+
+
+def unmeasured_types(der):
+    """the string types in the subject whose normalization was never compared with the runtime (T61String,
+    UniversalString, ...): such a root is filed as it is written and may not be found by the device"""
+    subject = names(der)[1]
+    out = set()
+    for _, _, s, e in _kids(subject, *_tlv(subject, 0)[1:]):
+        for _, _, as_, ae in _kids(subject, s, e):
+            p = list(_kids(subject, as_, ae))
+            if len(p) == 2 and p[1][0] not in MEASURED_TAGS:
+                out.add({0x14: 'T61String', 0x1c: 'UniversalString', 0x12: 'NumericString', 0x1a: 'VisibleString'}.get(p[1][0], 'type 0x%02x' % p[1][0]))
+    return sorted(out)
+
+
+def device_roots(state, device=None):
+    """Choose the registered roots from the same device identity used by the CLI and the launcher."""
+    state = Path(state).resolve()
+    base = state
+    if device:
+        if device == 'auto' or not re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z-]{0,15}', device):
+            raise ValueError('trust requires a concrete device name')
+        base = state / 'frostline-agent' / 'devices' / device
+    roots = base / 'trust' / 'roots'
+    if roots.resolve() != roots:
+        raise ValueError('refusing a trust roots directory reached through a symlink')
+    return roots
+
+
+def device_store(home):
+    home = Path(os.path.abspath(home))
+    store = home / STORE_REL
+    if store.resolve() != store:
+        raise ValueError('refusing a trust store reached through a symlink')
+    return store
+
+
+def filed(home, der):
+    """how a root is filed in a device's user trust store (HOME = the device home): 'yes' (under the subject the device
+    looks up), 'stale' (the row is there under another subject: written by a kit before lab 5 r17), 'no' (the device
+    started before the root was added), None when the store cannot be read. This reads the file the device reads; it is
+    not the device's own answer."""
+    store = device_store(home)
+    if not store.exists():
+        return 'no'
+    try:
+        db = sqlite3.connect(store.as_uri() + '?mode=ro', uri=True)
+        try:
+            rows = db.execute('SELECT subj FROM tsettings WHERE sha256=?', (hashlib.sha256(der).digest(),)).fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return None
+    if not rows:
+        return 'no'
+    return 'yes' if all(bytes(r[0]) == subject_content(der) for r in rows) else 'stale'
 
 
 def describe(der):
@@ -130,10 +193,13 @@ def add(roots_dir, data):
     d.mkdir(parents=True, exist_ok=True)
     os.chmod(d, 0o700)
     p = d / (info['sha256'] + '.der')
-    tmp = p.with_name(p.name + '.%d' % os.getpid())
-    tmp.write_bytes(der)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, p)
+    with tempfile.NamedTemporaryFile(dir=d, delete=False) as tmp:
+        try:
+            tmp.write(der)
+            tmp.close()
+            os.replace(tmp.name, p)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
     return dict(info, path=str(p))
 
 
@@ -141,6 +207,8 @@ def listing(roots_dir):
     out = []
     for p in sorted(Path(roots_dir).glob('*.der')) if Path(roots_dir).is_dir() else ():
         try:
+            if p.is_symlink():
+                raise ValueError('refusing a certificate reached through a symlink')
             out.append(dict(describe(p.read_bytes()), path=str(p)))
         except (OSError, ValueError) as error:
             out.append({'path': str(p), 'error': repr(error)[:200]})
@@ -168,7 +236,7 @@ def seed(home, roots_dir):
     roots = [r for r in listing(roots_dir) if 'error' not in r]
     if not roots:
         return None
-    store = Path(home) / STORE_REL
+    store = device_store(home)
     store.parent.mkdir(parents=True, exist_ok=True)
     if store.exists():
         store.unlink()

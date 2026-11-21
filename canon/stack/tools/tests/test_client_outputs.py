@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 HERE = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('frostline_client_t', HERE / 'frostline_client.py')
+spec = importlib.util.spec_from_file_location('frostline_client_t', HERE / 'frostline_client_main.py')
 FCL = importlib.util.module_from_spec(spec)
 sys.dont_write_bytecode = True
 spec.loader.exec_module(FCL)

@@ -18,7 +18,7 @@ class StageImages(unittest.TestCase):
                                  ('motion', {'plot':'/stage/out.png'}, '{}')]:
             with patch.object(m, 'member', return_value='alice'), patch.object(USERS, 'read_stage_file', return_value=b'png') as read:
                 self.assertEqual(m.image_path(tool, args, out), b'png')
-                read.assert_called_once_with('alice', '/stage/out.png', limit=4<<20)
+                read.assert_called_once_with('alice', '/stage/out.png', limit=8<<20)
 
     def test_symlink_swap_refused_without_service_user_fallback(self):
         with patch.object(m, 'member', return_value='alice'), patch.object(USERS, 'read_stage_file', side_effect=ValueError('symlink')), patch('builtins.open') as opened:

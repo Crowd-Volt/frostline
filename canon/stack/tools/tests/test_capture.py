@@ -156,3 +156,27 @@ class FlowStrict(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RealTimeDefault(unittest.TestCase):
+    """r27 (DJ project, root's plan item 3): a take is in real time unless a time scale is asked for, because a slowed clock breaks what an
+    app times (undo windows, debounces)"""
+    def args(self, *more):
+        return F.parser().parse_args(['capture', '/tmp/x-out', '--app', 'A', '--flow', 'f.yaml', *more])
+
+    def test_the_default_is_real_time_without_a_rehearsal(self):
+        a = self.args()
+        self.assertEqual(a.time_scale, '1')
+        self.assertFalse(F.capture_rehearses(a))
+        self.assertGreater(F.capture_max_missed(a), 1000)   # reported, not failed
+
+    def test_a_slowed_clock_is_opt_in_and_keeps_its_rehearsal_and_its_strictness(self):
+        for more in (['--time-scale', 'auto'], ['--time-scale', '8']):
+            a = self.args(*more)
+            self.assertTrue(F.capture_rehearses(a), more)
+            self.assertEqual(F.capture_max_missed(a), 0, more)
+        self.assertFalse(F.capture_rehearses(self.args('--time-scale', '8', '--no-rehearse')))
+        self.assertEqual(F.capture_max_missed(self.args('--time-scale', '8', '--max-missed', '3')), 3)
+
+    def test_rehearse_can_be_asked_for_at_real_time(self):
+        self.assertTrue(F.capture_rehearses(self.args('--rehearse')))

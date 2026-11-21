@@ -1042,12 +1042,35 @@ except DeviceError as e:
     sys.exit(1)
 except BaseException as e:
     sys.stdout.flush()
-    info = {'done': True, 'ok': False, 'error': type(e).__name__, 'message': str(e) or type(e).__name__}
+    # loop r14 (root ruling 2): a script's own exception is one class, `script-error`, with the Python class beside it in `exception`
+    info = {'done': True, 'ok': False, 'error': 'script-error', 'exception': type(e).__name__,
+            'message': str(e) or 'the script raised %s' % type(e).__name__}
     if isinstance(e, SyntaxError):
         info.update(message=e.msg, line=e.lineno)
     _send(info)
     sys.exit(1)
 """
+
+
+def _script_failure(final_msg):
+    """{'error', 'message', 'exception'?} of a guest's failure record. The guest is the script's own code, so only a class from the one
+    list (frostline_errors.ERROR_CLASSES) reaches the caller as it is (a DeviceError's own class); any other name (a Python class
+    from an older wrapper, a name the script chose) is `script-error` with that name beside it in `exception`."""
+    kind = str(final_msg['error'])
+    message = final_msg.get('message') or kind
+    exception = final_msg.get('exception') if kind == 'script-error' else None
+    if kind not in script_classes():
+        kind, exception = 'script-error', str(final_msg['error'])
+    out = {'error': kind, 'message': message}
+    if kind == 'script-error' and exception:
+        out['exception'] = str(exception)
+    return out
+
+
+def script_classes():
+    """the classes a guest may name for itself: the registry's (frostline_errors.ERROR_CLASSES) that a run can carry"""
+    import frostline_errors as ERR
+    return ERR.ERROR_CLASSES
 
 
 def _read_capped(stream, cap_bytes):
@@ -1394,7 +1417,7 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
         rc = proc.returncode
         ok = (not timed_out and rc == 0 and final_msg is not None and final_msg.get('ok') is True
               and not broker.limit_hit and broker.first_failure is None)
-        err_kind, err_msg = None, None
+        err_kind, err_msg, exception = None, None, None
         if timed_out:
             err_kind, err_msg = 'timeout', 'script exceeded wall timeout (%g s)' % timeout
         elif broker.limit_hit:
@@ -1408,8 +1431,8 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
                 err_kind = broker.first_failure.get('error') or 'device-error'
                 err_msg = broker.first_failure.get('message') or err_kind
             elif isinstance(final_msg, dict) and final_msg.get('error'):
-                err_kind = final_msg['error']
-                err_msg = final_msg.get('message') or err_kind
+                failure = _script_failure(final_msg)
+                err_kind, err_msg, exception = failure['error'], failure['message'], failure.get('exception')
             else:
                 err_kind = 'script-error'
                 err_msg = 'guest exited %d without a completion record' % rc
@@ -1427,6 +1450,8 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
         if not ok:
             result['error'] = re.sub(r'[^A-Za-z0-9_-]', '-', str(err_kind)[:40])
             result['message'] = err_msg
+            if err_kind == 'script-error' and exception:
+                result['exception'] = re.sub(r'[^A-Za-z0-9_.]', '_', str(exception))[:80]
             if isinstance(final_msg, dict) and isinstance(final_msg.get('line'), int):
                 result['line'] = final_msg['line']
             if broker.first_failure:

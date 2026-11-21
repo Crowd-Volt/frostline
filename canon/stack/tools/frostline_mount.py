@@ -17,8 +17,9 @@ canon4.26 (SLIM-PROFILE §1): the sealed runtime layer as a read-only squashfs i
                                    STATE/cache/runtimes/KEY/RuntimeRoot (an empty directory owned by the calling user)
   image-umount KEY                 umount that target if it is a mount point
   image-remove KEY                 delete STATE/images/KEY.sqsh (refused while it is mounted)
-  image-boot                       as root at boot (no SUDO_UID; frostline-image.service): image-mount every installed
-                                   image whose target exists, for the owner of the state root
+
+The forward-run verb starts a supervised forward as the service user, using the original sudo caller's uid.
+There is no standalone verb for changing a forward's firewall rules.
 
 Root only ever mounts an image whose bytes it hashed itself on the way in, so the service user cannot hand the kernel a
 crafted file system: the image is root-owned after the check and is never rewritten. lab 4 L4-0243 (review #4 F1-F3): every
@@ -495,6 +496,14 @@ def host_namespace():
 def main(argv):
     if os.geteuid() != 0:
         refuse('must run as root (sudo)')
+    if argv == ['forward-guard', '--uninstall-units']:
+        # review 19 (root's decision): the teardown left this helper. The service account's sudoers entry no longer
+        # names this helper with arbitrary arguments, and the installer-only script
+        # frostline_guard_uninstall.py is the one way in. Reaching this verb here is a refusal, not a teardown.
+        print(json.dumps({'ok': False, 'error': 'permission',
+                          'message': 'the guard unit uninstall moved to the installer-only frostline_guard_uninstall.py; '
+                                     'run: sudo bash install.sh --uninstall'}))
+        return 1
     host_namespace()
     if argv == ['image-boot'] and 'SUDO_UID' not in os.environ:   # canon4.26: systemd at boot, as root
         state = state_root()
@@ -515,9 +524,34 @@ def main(argv):
                 except SystemExit as e:   # one refused image does not stop the others
                     rc |= int(e.code or 2)
         return rc
+    if argv == ['forward-guard']:   # review 13 (lab 5 r23) T2: the boot unit (as root), and an admin's manual restart
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from frostline_forward_lease import guard_up
+        return guard_up()
+    if argv == ['forward-guard', '--check']:   # review 16 (lab 5 r24): `frostline doctor` reads the guard through this
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from frostline_forward_lease import guard_check
+        print(json.dumps(guard_check()))
+        return 0
+    if argv[:1] == ['forward-guard'] and argv[1:] in (['--inspect'], ['--remove']):
+        # review 16/17: uninstall and the rollback reconciliation: inspect (and, with --remove, drop) the guard table
+        # under the supervisor's own activation lock, refusing to touch a live forward
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from frostline_forward_lease import guard_inspect
+        print(json.dumps(guard_inspect(remove=argv[1] == '--remove')))
+        return 0
+    if argv == ['guard-monitor']:   # review 16 (lab 5 r24): the ruleset watcher service
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from frostline_forward_lease import monitor
+        return monitor()
     uid, gid = int(os.environ.get('SUDO_UID', '-1')), int(os.environ.get('SUDO_GID', '-1'))
     if uid <= 0:
         refuse('no unprivileged SUDO_UID')
+    if argv[:1] == ['forward-run']:
+        # -I omits the script directory. Only import the sibling from this installed kit.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from frostline_forward_lease import run
+        return run(state_root(), uid, argv[1:])
     state = state_root()
     if len(argv) == 2 and argv[0] in ('image-install', 'image-mount', 'image-umount', 'image-remove'):   # canon4.26
         key = argv[1]

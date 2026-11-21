@@ -31,7 +31,7 @@
 # the service user's devices and background jobs, moves the old kit to PREFIX.prev, unpacks the new one, and keeps the state
 # (the iOS runtime, your apps, their data); setup then reuses the runtime and rebuilds only what the new kit changed.
 #
-# What it does: checks the machine (arm64 with ARMv8.4 RCPC2 and JSCVT, Ubuntu 24.04, kernel >= 6.8, 4 KiB pages, >= 2 CPUs, an 8 GiB machine or larger,
+# What it does: checks the machine (arm64 with ARMv8.4 RCPC2 and JSCVT, Ubuntu 24.04, kernel >= 6.8 with PROCMAP_QUERY (6.11+), 4 KiB pages, >= 2 CPUs, an 8 GiB machine or larger,
 # >= 45 GB free for a first install: the floors are one block, FLOOR_MEM_MIB .. FLOOR_DISK_GB, below), installs packages (python3, git, xz-utils, zstd, curl, ca-certificates, iproute2, util-linux,
 # binutils; in the background, optional: mesa-vulkan-drivers libllvm19 for Metal; after the install: clang-19/llvm-19 for
 # Metal shaders, ffmpeg for record --video, build-essential for the DNS-SD fallback build), raises fs.inotify.max_user_watches, creates the service user (lingering on), adds one sudo
@@ -45,6 +45,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
     --yes|-y) MODE=install ;;
+    --uninstall) MODE=uninstall ;;   # review 16 (lab 5 r24): remove the guard units this installer wrote
     --prefix) PREFIX="$2"; shift ;;
     --state) STATE="$2"; shift ;;
     --user) SVC_USER="$2"; shift ;;
@@ -69,6 +70,30 @@ if [ "$IMAGE" = - ]; then exec 3<&0 0</dev/null; fi
 if [ -z "$MODE" ]; then
   if [ -t 0 ] && [ -t 1 ]; then MODE=install; ASK=1
   else echo "install.sh: pass --yes to install without a terminal (or --check to only report)" >&2; exit 2; fi
+fi
+# review 16 (lab 5 r24): the guard units live outside the kit directories, so removing the kit left them enabled behind
+# (an enabled timer calling a helper that is gone). This is the uninstall for exactly them: stop, disable, remove, and
+# drop the kernel table when no forward is live. The kit, STATE, the service user and the sudoers drop-in are not touched.
+if [ "$MODE" = uninstall ]; then
+  [ "$(id -u)" = 0 ] || { echo "install.sh --uninstall must run as root: sudo bash install.sh --uninstall" >&2; exit 2; }
+  GUARD_UNITS="frostline-forward-guard.service frostline-forward-guard-refresh.service frostline-forward-guard-monitor.service frostline-forward-guard.timer"
+  # review 16/17 (root's decision): the WHOLE critical section - live-forward check, unit stop/disable/removal, table
+  # drop, verification - runs in ONE privileged call that holds the supervisor's activation lock throughout, so nothing
+  # can start between the check and the teardown. Its refusal (a live forward, an inspection failure, a stop/removal
+  # failure) is a HARD STOP: install.sh exits non-zero and no step after the failure ran.
+  # review 19 (root's ninth read): the teardown moved OUT of the helper the service account's sudo line covers. This is
+  # the installer-only entry point: no sudoers entry names it (the service account's line names only the verbs above),
+  # so a service-account or member `sudo ... frostline_guard_uninstall.py` is refused by sudo itself before Python runs.
+  # The call clears SUDO_UID/SUDO_USER/SUDO_GID so the script's own defense-in-depth check sees the installer's root shell.
+  if ! OUT=$(/usr/bin/env -u SUDO_UID -u SUDO_USER -u SUDO_GID /usr/bin/python3 -I -B "$PREFIX/stack/tools/frostline_guard_uninstall.py" 2>&1); then
+    echo "install.sh: the guard uninstall refused or failed: $OUT" >&2
+    echo "install.sh: the steps stop at the first failure; the message above names what is still active or present" >&2
+    exit 1
+  fi
+  echo "$OUT" | sed -n 's/.*"units_removed": *\[//p' >/dev/null 2>&1 || true
+  echo "install.sh: guard units removed ($OUT)"
+  echo "install.sh: a full uninstall still removes $PREFIX, $STATE and /etc/sudoers.d/frostline."
+  exit 0
 fi
 case "$STATE" in (/run/*|/tmp/*|/dev/shm/*) echo "install.sh: --state $STATE is a tmpfs here and empties on reboot; use a disk path (default /var/lib/frostline)" >&2; exit 2;; esac
 # lab 4 L4-0246 (review #5 N6): the root helpers open STATE by name, trusting every folder above it. So each existing parent of
@@ -133,6 +158,23 @@ doit() { # doit "what" cmd...: in the install phase run it (output to the log) a
   if [ "$rc" = 0 ]; then printf '  %s%s%s %-30s %s%ss%s\n' "$G" "$OKM" "$N" "$d" "$D" "$(( $(date +%s) - t ))" "$N"
   else printf '  %s%s%s %s\n' "$R" "$BADM" "$N" "$d"; tail -n 8 "$LOG" | sed 's/^/      /'
        printf '    %sLog:%s %s\n    %sNext:%s %s\n' "$D" "$N" "$LOG" "$D" "$N" "${DOIT_NEXT:-fix the error above, then run this installer again (it resumes)}"; exit 1; fi
+}
+# r28: the admin's `sudo frostline sandbox install` keeps its bubblewrap copy inside the kit (PREFIX/bin/frostline-bwrap), and the
+# upgrade's move to PREFIX.prev takes it away: without it `frostline run` answers sandbox-unavailable after every update.
+# sbx_note records it in a root-owned marker that outlives the move (and an interrupted run); sbx_restore puts the sandbox back
+# from the new kit once its files and the command are in place. A failure there never stops the update (bubblewrap may be gone, the
+# group may need an admin): it warns with the command, and the marker stays for the next try.
+sbx_note() {
+  if [ -f "$PREFIX/bin/frostline-bwrap" ] && [ ! -L "$PREFIX/bin/frostline-bwrap" ]; then
+    SBX_HAD=1; doit "Note the sandbox for reinstall" sh -c "mkdir -p '${SBX_MARK%/*}' && : > '$SBX_MARK' && chmod 0644 '$SBX_MARK'"
+  fi
+}
+sbx_restore() {
+  if [ "$SBX_HAD" = 1 ] || [ -f "$SBX_MARK" ]; then
+    if [ "$PHASE" != apply ]; then would "The sandbox" "reinstalled from the new kit (the previous kit had it): frostline sandbox install"
+    elif "$WRAP" sandbox install >> "$LOG" 2>&1; then rm -f "$SBX_MARK"; ok "The sandbox" "reinstalled from the new kit (frostline run keeps working)"
+    else warn "The sandbox" "not reinstalled (see $LOG): run sudo frostline sandbox install; frostline run answers sandbox-unavailable until then"; fi
+  fi
 }
 # canon4.35.2 (review): stop the background shared-cache job named in the service user's holder file. The file is read with
 # O_NOFOLLOW (a regular file only); the PID is pinned with a pidfd first, then checked (the service user's frostline.py
@@ -226,7 +268,7 @@ if [ -n "$KIT" ]; then
 else
   [ "$MODE" = install ] && bad "kit" "no frostline-kit-*.tar next to install.sh: pass --kit FILE" || warn "kit" "no kit found: kit checks skipped (pass --kit FILE)"
 fi
-RESUME=0; UPGRADE=0
+RESUME=0; UPGRADE=0; SBX_HAD=0; SBX_MARK=/etc/frostline/sandbox-reinstall
 if [ -e "$PREFIX" ]; then
   cur=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["content_sha256"])' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
   if [ -n "$cur" ] && [ "$cur" = "$KIT_SHA" ]; then RESUME=1; ok "prefix" "$PREFIX holds this kit: resuming"
@@ -253,6 +295,20 @@ arch=$(uname -m); [ "$arch" = aarch64 ] && ok "arch" "$arch" || bad "arch" "$arc
 [ "${ID:-}" = ubuntu ] && [ "${VERSION_ID:-}" = 24.04 ] && ok "os" "$PRETTY_NAME" || warn "os" "${PRETTY_NAME:-unknown} (tested: Ubuntu 24.04 LTS)"
 kv=$(uname -r); kmaj=${kv%%.*}; krest=${kv#*.}; kmin=${krest%%.*}
 { [ "$kmaj" -gt 6 ] || { [ "$kmaj" -eq 6 ] && [ "$kmin" -ge 8 ]; }; } && ok "kernel" "$kv" || bad "kernel" "$kv (needs 6.8 or newer)"
+# lab 3 v161 (MEASURED on Ubuntu 24.04 6.8.0-1073-azure): without the PROCMAP_QUERY ioctl (Linux 6.11+) no app ever draws:
+# mldr's VM guard and the TPIDRRO emulation fail closed. Ask the running kernel (a backport passes); frostline_hostcheck.py
+# procmap_query_check is the same probe for `frostline doctor --host`.
+pq=$(python3 -c 'import errno,fcntl,os,struct
+try:
+    fd=os.open("/proc/self/maps",os.O_RDONLY)
+    fcntl.ioctl(fd,0xC0686611,bytearray(struct.pack("<QQQ",104,0x10,0)+bytes(80)),True); print("ok")
+except OSError as e: print("missing" if e.errno in (errno.ENOTTY,errno.EINVAL,errno.EOPNOTSUPP) else "unknown:"+(e.strerror or "?"))' 2>/dev/null || echo "unknown:no python3")
+case "${kv##*-}" in azure) kpkg=linux-azure;; aws) kpkg=linux-aws;; gcp) kpkg=linux-gcp;; oracle) kpkg=linux-oracle;; *) kpkg=linux-generic-hwe-24.04;; esac
+case "$pq" in
+  ok) ok "kernel PROCMAP_QUERY" "answered" ;;
+  missing) bad "kernel PROCMAP_QUERY" "$kv lacks it (Linux 6.11+; Ubuntu 24.04's 6.8 GA and -lts-24.04 kernels lack it): sudo apt-get install -y $kpkg && sudo reboot, then run this installer again" ;;
+  *) warn "kernel PROCMAP_QUERY" "could not probe (${pq#unknown:})" ;;
+esac
 # gpu trial (MEASURED on AWS g5g, Graviton2): Frostline's core and Apple's JavaScriptCore use instructions an ARMv8.2 CPU
 # lacks; every launch then dies with SIGILL. Stop here with the reason (frostline_hostcheck.py CPU_REQUIRED is the same list).
 if [ "$arch" = aarch64 ]; then
@@ -437,11 +493,43 @@ if [ "$TEAM" = 1 ]; then
   fi
 fi
 SUDOERS=/etc/sudoers.d/frostline
-# lab 4 L4-0240 (review #3 R6): the draft goes into a fresh mktemp file (not a predictable /tmp name a local user could create first)
-SUDOERS_TMP=$(mktemp /tmp/frostline-sudoers.XXXXXXXX) || { echo "install.sh: cannot create a temporary file" >&2; exit 1; }
+# lab 4 L4-0240 (review #3 R6): the draft goes into a fresh mktemp file (not a predictable /tmp name a local user could create first).
+# review 20 (root's tenth read): in the apply phase the candidate is a hidden SIBLING of the destination, so the replace is one
+# rename on the same filesystem - never a cross-filesystem move, never a window with no file or a half-written file. A
+# dot-named file in /etc/sudoers.d is ignored by sudo, so even a candidate that is mid-write is never read as policy. A
+# plan/check run writes its draft in /tmp and never touches /etc/sudoers.d.
+if [ "$PHASE" = apply ]; then
+  SUDOERS_TMP=$(mktemp "$(dirname "$SUDOERS")/.frostline-sudoers.XXXXXXXX") || { echo "install.sh: cannot create a temporary file" >&2; exit 1; }
+else
+  SUDOERS_TMP=$(mktemp /tmp/frostline-sudoers.XXXXXXXX) || { echo "install.sh: cannot create a temporary file" >&2; exit 1; }
+fi
+trap 'rm -f "$SUDOERS_TMP"' EXIT
+# review 20: fsync the validated candidate, then rename it into place; the parent directory is fsynced too so the rename is
+# durable. A cross-filesystem move would copy-then-unlink and expose a window with no file or a half-written one.
+SUDOERS_APPLY_PY='
+import os, sys
+tmp, dst = sys.argv[1:3]
+fd = os.open(tmp, os.O_RDONLY)
+try:
+    os.fsync(fd)
+finally:
+    os.close(fd)
+os.replace(tmp, dst)
+dfd = os.open(os.path.dirname(dst), os.O_RDONLY | os.O_DIRECTORY)
+try:
+    os.fsync(dfd)
+finally:
+    os.close(dfd)
+'
 {
   printf '%s\n' "# Frostline (install.sh). The service user's PID-scoped teardown and diagnostics helpers:"
-  printf '%s\n' "$SVC_USER ALL=(root) NOPASSWD: /usr/bin/python3 -B $PREFIX/stack/tools/killrun.py *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_nsguard.py *, /usr/bin/python3 -B $PREFIX/stack/tools/stallsnap.py *, /usr/bin/bash $PREFIX/stack/tools/sigtrace.sh *"
+  # review 19/20 (root's ninth and tenth reads): the service account's helper line names the verbs it actually uses. The
+  # wildcard `frostline_mount.py *` also covered `forward-guard --uninstall-units`, so the teardown was reachable through
+  # the service account's sudo even though the helper refused it; the teardown now lives in an installer-only script
+  # (frostline_guard_uninstall.py) and this line cannot name it. `forward-guard --check` is the doctor's inspection.
+  # `tmpfs` is the launcher's private prefix mount (runner/run.sh); dropping it silently sends an eligible launch to disk.
+  svc_rule="/usr/bin/python3 -B $PREFIX/stack/tools/killrun.py *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py mount *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py umount *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py tmpfs *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py image-install *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py image-mount *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py image-umount *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py image-remove *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py forward-guard --check, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_nsguard.py *, /usr/bin/python3 -B $PREFIX/stack/tools/stallsnap.py *, /usr/bin/bash $PREFIX/stack/tools/sigtrace.sh *"
+  printf '%s\n' "$SVC_USER ALL=(root) NOPASSWD: $svc_rule"
   printf '%s\n' "# The frostline command keeps these when it hands a command to the service user:"
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_OUTPUT FROSTLINE_CALLER NO_COLOR COLUMNS\""
   # canon4.33: and the UI-test overrides and app-child variables (sudoers env_keep '*' wildcards; MEASURED build stream: without
@@ -452,17 +540,35 @@ SUDOERS_TMP=$(mktemp /tmp/frostline-sudoers.XXXXXXXX) || { echo "install.sh: can
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_DEVICE FROSTLINE_DEVICE_SLOTS FROSTLINE_EXEC_SLOTS\""
   # canon4.37.2: the CPU split switch the known-issues page names (4.37.1: ignored from a user account, the name was dropped here)
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_RESERVE_ON_8\""
+  # lab 3 v166 (root ruling): the per-call settings the user docs name. sudo's env_reset dropped them, so from any account but the
+  # service user's they silently did nothing (MEASURED lab 3 v165: FROSTLINE_APP_DATA_PERIOD never reached the supervisor).
+  # Only switches and numbers that change the caller's own launch: no path the service user would run, read or write, and no
+  # machine policy. tools/tests/test_sudo_env_keep.py holds each user-documented name that stays out, with its reason.
+  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_APP_DATA_PERIOD FROSTLINE_DYLD_CACHE FROSTLINE_XCT_DYLD_CACHE FROSTLINE_XCT_DERIVED\""
+  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_EXEC_TIMEOUT FROSTLINE_FRAMELOGS FROSTLINE_NO_PROGRESS FROSTLINE_READY_ALERT_S FROSTLINE_TREE_WAIT\""
+  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_GLASS_NATIVE FROSTLINE_GLASS_GAUSS_ORIGINAL FROSTLINE_HOST_HOME FROSTLINE_INTERFACE_COORDS\""
+  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_IOHID_INJECTOR FROSTLINE_OCR_FETCH\""
+  # Forward setup enters the privileged supervisor directly so sudo still knows the member's uid.
+  forward_rule="/usr/bin/python3 -I -B $PREFIX/stack/tools/frostline_mount.py forward-run *"
+  # review 13 I1: on a team box a forward must come from the member's own account (request() refuses the service uid
+  # there, and device code runs as the service user), so the service user gets no root forward-run at all; the
+  # %frostline-users line below is the way in. Single-user boxes keep it: the box has no member to name the caller.
+  if [ "$TEAM" != 1 ]; then
+    printf '%s\n' "$SVC_USER ALL=(root) NOPASSWD: $forward_rule"
+  fi
   if [ "$ADMIN_RULE" = 1 ] && [ -n "$ADMIN" ]; then
     printf '%s\n' "# The admin who installed Frostline runs it without a password (only this command, only as $SVC_USER):"
     printf '%s\n' "$ADMIN ALL=($SVC_USER) NOPASSWD: $PREFIX/bin/frostline"
+    printf '%s\n' "$ADMIN ALL=(root) NOPASSWD: $forward_rule"
   fi
   if [ "$TEAM" = 1 ]; then   # lab 4 L4-0226: everyone in frostline-users runs it (as themselves to the CLI: sudo names them)
     printf '%s\n' "# Team box: members of frostline-users run frostline (only this command, only as $SVC_USER):"
     printf '%s\n' "%frostline-users ALL=($SVC_USER) NOPASSWD: $PREFIX/bin/frostline"
+    printf '%s\n' "%frostline-users ALL=(root) NOPASSWD: $forward_rule"
   fi
-} > $SUDOERS_TMP
-if [ -e "$SUDOERS" ] && cmp -s "$SUDOERS" $SUDOERS_TMP; then ok "sudoers" "$SUDOERS"; rm -f $SUDOERS_TMP
-else doit "Sudo rules${ADMIN:+ (incl. $ADMIN runs frostline)}" sh -c "chmod 0440 $SUDOERS_TMP && visudo -cf $SUDOERS_TMP >/dev/null && mv $SUDOERS_TMP $SUDOERS"; fi
+} > "$SUDOERS_TMP"
+if [ -e "$SUDOERS" ] && cmp -s "$SUDOERS" "$SUDOERS_TMP"; then ok "sudoers" "$SUDOERS"; rm -f "$SUDOERS_TMP"
+else doit "Sudo rules${ADMIN:+ (incl. $ADMIN runs frostline)}" sh -c 'chmod 0440 "$1" && visudo -c -f "$1" >/dev/null && python3 -I -c "$2" "$1" "$3"' _ "$SUDOERS_TMP" "$SUDOERS_APPLY_PY" "$SUDOERS"; fi
 rm -f "$SUDOERS_TMP"   # L4-0240: a plan run (or a refused draft) leaves no file behind
 
 # ---- 6. files ---------------------------------------------------------------------------------------------------------
@@ -477,6 +583,7 @@ if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's devices and background 
   if [ -e "$BGH" ] || [ -L "$BGH" ]; then
     doit "Stop the background shared-cache job" python3 -I -c "$STOP_BG_PY" "$BGH" "$SVC_USER"
   fi
+  sbx_note   # r28: the sandbox copy lives in the old kit; the move below takes it away
   doit "Stop the running Frostline" systemctl stop "user@$SVC_UID.service"
   doit "Old kit to $PREFIX.prev" sh -c "rm -rf '$PREFIX.prev' && mv '$PREFIX' '$PREFIX.prev'"
   doit "Start the service user's manager" systemctl start "user@$SVC_UID.service"
@@ -497,6 +604,7 @@ if [ \"\${1:-}\" = update ] && [ -f /usr/local/lib/frostline/frostline_update.py
 exec python3 -B $PREFIX/stack/tools/frostline_client.py \"\$@\"
 "
 doit "The frostline command" sh -c "printf '%s' '$WRAPPER' > '$WRAP.tmp.$$' && chmod 0755 '$WRAP.tmp.$$' && mv -f '$WRAP.tmp.$$' '$WRAP'"
+sbx_restore   # r28: the sandbox goes back when the previous kit had it
 # canon4.34: `frostline update` (run as the admin) lives outside the kit, so it works from whichever kit is active after a rollback
 if [ "$PHASE" = preflight ] || [ -f "$PREFIX/stack/tools/frostline_update.py" ]; then
   doit "The frostline update command" sh -c "install -d -m 0755 /usr/local/lib/frostline && install -m 0644 '$PREFIX/stack/tools/frostline_update.py' /usr/local/lib/frostline/frostline_update.py"
@@ -522,6 +630,77 @@ ExecStart=/usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py image-boot
 WantedBy=multi-user.target
 "
   doit "Runtime image mount at boot" sh -c "printf '%s' '$IMG_UNIT' > /etc/systemd/system/frostline-image.service && systemctl daemon-reload && systemctl enable frostline-image.service"
+fi
+# review 13 (lab 5 r23) T2: the device address range is guarded from boot, before any device's first forward and again
+# after any nftables reload. An admin who reloads nftables (or restarts the nftables service) drops live forwards' rules:
+# their supervisors end those forwards visibly within CHECK_S (5 s). Nothing else listens on the range, so the guard only
+# ever refuses a listener that does not carry the supervisor's mark.
+# review 16 (lab 5 r24): the monitor service re-asserts the guard from nftables' own netlink events (an admin's flush, a
+# docker/ufw/firewalld reload) within milliseconds; the timer (15 s, accuracy 1 s) is the backstop; and every unit carries
+# ConditionPathExists on the helper, so a removed kit cannot leave an enabled unit calling a missing file.
+if [ "$PHASE" = preflight ] || grep -q "forward-guard" "$PREFIX/stack/tools/frostline_mount.py" 2>/dev/null; then
+  GUARD_UNIT="[Unit]
+Description=Frostline: guard the device address range for forwards
+After=local-fs.target
+Before=systemd-user-sessions.service
+Wants=nftables.service
+After=nftables.service
+PartOf=nftables.service
+ConditionPathExists=/usr/sbin/nft
+ConditionPathExists=$PREFIX/stack/tools/frostline_mount.py
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -I -B $PREFIX/stack/tools/frostline_mount.py forward-guard
+
+[Install]
+WantedBy=multi-user.target
+"
+  GUARD_MONITOR="[Unit]
+Description=Frostline: re-assert the device address guard when the ruleset changes (nftables events)
+After=local-fs.target
+Before=systemd-user-sessions.service
+Wants=nftables.service
+After=nftables.service
+PartOf=nftables.service
+ConditionPathExists=/usr/sbin/nft
+ConditionPathExists=$PREFIX/stack/tools/frostline_mount.py
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I -B $PREFIX/stack/tools/frostline_mount.py guard-monitor
+Restart=always
+RestartSec=1
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+"
+  # review 15 N1, tightened by review 16: the unit follows nftables.service on a restart (PartOf=) and the timer is the
+  # backstop for the paths no event reaches (for example nft absent so long that the monitor cannot run): 15 s, accuracy 1 s.
+  GUARD_REFRESH="[Unit]
+Description=Frostline: re-assert the device address guard (the timer backstop run)
+ConditionPathExists=/usr/sbin/nft
+ConditionPathExists=$PREFIX/stack/tools/frostline_mount.py
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B $PREFIX/stack/tools/frostline_mount.py forward-guard
+"
+  GUARD_TIMER="[Unit]
+Description=Frostline: re-assert the device address guard every 15 seconds (backstop)
+
+[Timer]
+Unit=frostline-forward-guard-refresh.service
+OnBootSec=15s
+OnUnitActiveSec=15s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+"
+  doit "Device address guard at boot, its ruleset monitor, and the backstop timer" sh -c "printf '%s' '$GUARD_UNIT' > /etc/systemd/system/frostline-forward-guard.service && printf '%s' '$GUARD_MONITOR' > /etc/systemd/system/frostline-forward-guard-monitor.service && printf '%s' '$GUARD_REFRESH' > /etc/systemd/system/frostline-forward-guard-refresh.service && printf '%s' '$GUARD_TIMER' > /etc/systemd/system/frostline-forward-guard.timer && systemctl daemon-reload && systemctl enable --now frostline-forward-guard.service frostline-forward-guard-monitor.service frostline-forward-guard.timer && systemctl start frostline-forward-guard-refresh.service"
 fi
 
 # ---- 8. runtime: setup prints its own progress (one line per stage) ----------------------------------------------------

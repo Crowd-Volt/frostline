@@ -46,9 +46,11 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'noiosurfremote',   # lab 2 C77: no com.apple.IOSurface.Remote server (the pre-C77 route)
                       'noprewarmui',   # lab 2 C73: no @ui prewarm of sharingd/lsd
                       'nosearchd', 'pwsearchd',   # lab 2 C172: no hosted searchd / searchd prewarmed after the first UI
+                      'noliveact',   # lab 2 C183: no hosted liveactivitiesd/chronod
                       'nonetstate',   # lab 2 t143: no hosted configd_sim network state
                       'nopwkbd',   # lab 2 C182: no @ui prewarm of the keyboard daemon kbd
                       'pwloc', 'nopwloc',   # lab 2 t150: locationd prewarm at arming on test runs too / on app launches neither
+                      'testparity', 'notestparity',   # lab 2 t148: test runs host the default route's demand jobs (default since t149) / not
                       'device', 'nodevice',   # lab 2 C55
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
                       'nodevenv', 'axrt', 'nosysd', 'nouisysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
@@ -103,6 +105,7 @@ def expand(o):
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+import trust_roots
 import frostline_config as FC   # noqa: E402  canon4.11 H13: CPUs, memory and paths from one resolver
 cpu_set, app_cpus = FC.cpu_set, FC.app_cpus
 UNIT_MEMORY_MAX = FC.unit_memory_max()   # canon4.11 H13 (audit rank 10): the host's actual limit, at most 20 GiB
@@ -166,6 +169,35 @@ def sub1(text, a, b, what):
 
 # lab 2 C82: runtime LaunchDaemons hosted as demand jobs on every runtime-base-layer launch (token nosysd = off); nanoregistryd is
 # wcd's paired-device registry (wcd's boot waits on it)
+# lab 2 t148: launch.py gates that keep a default `up` job off in test runs (`not args.xct`), and route parity turns on in a test run
+# with an app. The route-parity test (tests/test_route_parity.py) fails when a new `not args.xct` gate appears without an entry here
+# or in TEST_ROUTE_EXCEPTIONS.
+# the system demand jobs ('sysd') follow lab 3's rule instead (UI tests with an app under test, `ui_sysd`; test_uitest_system_jobs)
+TEST_ROUTE_PARITY_GATES = ('viewsvc', 'location', 'securecontrol', 'pwsearchd')
+# Gates that stay route-specific on purpose, each marked `# route-exception: NAME` on its line: the opt-in services and their per-app
+# learning (services_auto, services), the share group and Indium/WebKit/dyld-tools rules that already name hosted tests, app group
+# containers (H12's own test rule), app data (a test run is ephemeral), the car additions (XCTest has its own) and xct_label.
+TEST_ROUTE_EXCEPTIONS = ('services_auto', 'services', 'sharegroup', 'indiummetal', 'dyld_tools', 'appgroup', 'webkit', 'app_data',
+                         'car', 'xct_label', 'locprewarm')
+
+
+def test_route_parity(xct_mode, tokens):
+    """lab 2 t148: True when this launch hosts the default route's demand jobs: an app launch (xct_mode None), or a test run with an
+    app (hosted, ui) unless notestparity. lab 2 t149 (root, 11-18): on by default for hosted and UI test runs (MEASURED lab 2, kit
+    home-t149A: 9-app gate 57/57 tree_hittable, 0 false passes, agree 46 -> 47 of 59; board +3 of 14 apps, 0 lost; +1.5 s per test).
+    The testparity token is still accepted (a no-op now)."""
+    if xct_mode is None:
+        return True
+    return xct_mode in ('hosted', 'ui') and 'notestparity' not in set(tokens)
+
+
+def kbd_on_route(xct_mode, tokens, base_layer):
+    """lab 2 t148: whether a launch hosts the keyboard daemon kbd (com.apple.TextInput.kbd) as a demand job: every launch with the
+    runtime base layer, an app launch (xct_mode None) or a test run that has an app (hosted, ui); not a logic test run;
+    nokbd or noservices = off."""
+    return bool(base_layer) and xct_mode in (None, 'hosted', 'ui') and not {'nokbd', 'noservices'} & set(tokens)
+
+
 SYSTEM_DEMAND_JOBS = ('com.apple.CoreAuthentication.daemon', 'com.apple.wcd', 'com.apple.nanoregistryd',
                       # lab 2 C117: fileproviderd: the document picker's Browse, "On My iPhone" (LocalStorage), bookmark extension
                       # and import (C111-C116). Started by the first lookup of its names, so a launch that opens no picker pays nothing
@@ -177,10 +209,33 @@ SYSTEM_DEMAND_JOBS = ('com.apple.CoreAuthentication.daemon', 'com.apple.wcd', 'c
                       # Spotlight queries (DocumentManager's FPSpotlightCollector); unserved, they ended CSSearchQueryErrorDomain -2001
                       # and the tab showed "Content Unavailable" where a Mac shows "No Recents" (G2 ShapeScript, U13 Readium).
                       # nosearchd = off
-                      'com.apple.searchd')
+                      'com.apple.searchd',
+                      # lab 2 C183 (t155): ActivityKit's daemons, the runtime's own LaunchAgents. Unhosted, Activity.request failed with
+                      # "Could not connect to daemon" where the Mac simulator returns the activity (MEASURED lab 2 t155: SwiftPizza's
+                      # "Error requesting pizza ad Live Activity / Could not connect to daemon" became "Requested a pizza ad Live Activity
+                      # <id>" with both hosted; 4.37.8 board steps S7-SwiftPizza 04/05). Demand jobs: started by the first lookup of
+                      # their names. noliveact = off
+                      'com.apple.liveactivitiesd', 'com.apple.chronod')
 SERVICES_DEFAULT = False   # canon4.12 r12: lab 2 C22 hosted services opt-in (token services). r18 (canon4.13): still opt-in:
                            # registration 30 -> 4 s and CompatProbe 70 PASS, but a cloudkit.account-status app death ~1 in 6 runs,
                            # +4-5 s to ready, seed launches 46-89 s (see the verdict)
+
+
+def metro_launcher_url(metro_direct=None, front_port=None, front_addr=None):
+    """the authority the dev launcher is started with (--js-location / --initial-url).
+
+    lab 5 r27 (the no-rewrite design): on the front route the launcher is pointed at the front's DEVICE-FACING authority
+    (--metro-front-addr, a loopback alias whose port equals Metro's port), so the URL Metro writes from the request's
+    Host header plus its own port already names the device's authority and nothing is rewritten. --metro-front-port
+    keeps the old 127.0.0.1:PORT form for callers with no device-facing listener; the direct route is the address only
+    the device reaches (a forward). None when no Metro is configured."""
+    if metro_direct:
+        return metro_direct
+    if front_addr:
+        return front_addr
+    if front_port:
+        return '127.0.0.1:%d' % front_port
+    return None
 
 
 def main():
@@ -200,8 +255,13 @@ def main():
                         '"idonly" omits --scene-safe-area; "scenelaunchactive" = the scene active from creation (L3-0306 off); "period2000" keeps the 2 s hosted frame clock; "core-<name>" runs on a '
                         'bisect core from the recipe\'s variants.json')
     parser.add_argument('--census', action='store_true', help='lab validation: link the read-only task_threads census')
+    parser.add_argument('--metro-direct', help='lab 5 r18: packager host and dev-launcher URL = this HOST:PORT, no front')
     parser.add_argument('--metro-front-port', type=int, help='canon4 H01: packager host and dev-launcher URL on the per-run '
                         'Metro front (127.0.0.1:PORT) instead of the shared 18081 proxy')
+    parser.add_argument('--metro-front-addr', help='lab 5 r27 (the no-rewrite design): the front\'s DEVICE-FACING HOST:PORT - '
+                        'the dev launcher is pointed at it instead of 127.0.0.1:PORT. The port equals Metro\'s port on this '
+                        'route (the front faces the device at a loopback alias, FRONT_DEVICE_HOSTS), so the URLs Metro '
+                        'writes already name the device\'s authority and nothing is rewritten')
     parser.add_argument('--app-directory', help='lab 2 wave 1 (H11): a generic app input (DIR/receipt.json + DIR/expanded/<Name>.app, '
                         'written by `frostline up --app`) instead of the DemoApp product of the baseline argv')
     parser.add_argument('--app-receipt-sha256', help='with --app-directory: sha256 of DIR/receipt.json')
@@ -231,11 +291,14 @@ def main():
     tokens -= set(scr)
     # canon4.10 H12 (lab 2 0024 P80 = canon P87): uislight/uisdark = the scene appearance (--user-interface-style); sb941 = the
     # Mac simulator's status-bar override (UIKit demo data + time 9:41, implies sbdemo)
-    # lab 2 C50: location.<lat>_<lon> = the simulated location handed to the hosted locationd (default: the Mac Simulator's
-    # "Apple" location preset, 37.334922,-122.009033); nolocation = no location services (below)
+    # lab 2 C50: location.<lat>_<lon> = the simulated location handed to the hosted locationd (default: none, as a fresh Mac
+    # Simulator reports no location; frostline up --location); nolocation = no location services (below)
     locs = [t for t in tokens if t.startswith('location.')]
     assert len(locs) <= 1 and all(re.fullmatch(r'location\.-?[0-9]{1,2}(\.[0-9]{1,8})?_-?[0-9]{1,3}(\.[0-9]{1,8})?', t) for t in locs), args.variant
-    sim_location = locs[0][len('location.'):].replace('_', ',') if locs else '37.334922,-122.009033'
+    # lab 2 t158: no simulated fix unless a location.<lat>_<lon> token names one, on `up` and on test runs. A fresh Mac Simulator
+    # reports no location, and the Apple preset (37.334922,-122.009033) moved EveryDoor's map to Apple Park (MEASURED: 03-row-1 and
+    # 06-back-to-map diverged in both runs with the preset and agreed in both without it; all nine steps agreed). Root 11-20.
+    sim_location = locs[0][len('location.'):].replace('_', ',') if locs else None
     tokens -= set(locs)
     # lab 3 v61 L3-0331: timescale.<N> = frostline up --time-scale N (run.py --time-scale: every device clock at 1/N)
     tss = [t for t in tokens if t.startswith('timescale.')]
@@ -297,7 +360,7 @@ def main():
     base_layer_default = 'runtime_base' in recipe and 'nortbase' not in tokens and ('rtbase' in tokens or bool(args.app_directory))
     # canon4.18: services per app, derived from the bundle (app_services_need): on for an app with a File Provider extension
     services_auto = None
-    if (not args.xct and args.app_directory and base_layer_default and not SERVICES_DEFAULT
+    if (not args.xct and args.app_directory and base_layer_default and not SERVICES_DEFAULT   # route-exception: services_auto
             and not {'services', 'noservices', 'noautoservices'} & tokens):
         services_auto = app_services_need(args.app_directory)
         # canon4.19: or learned for this app by frostline (an app that died without the services gets them once; kept if it then lives)
@@ -305,7 +368,14 @@ def main():
             services_auto = 'learned: %s' % os.environ['FROSTLINE_SERVICES_LEARNED'][:160]
     # lab 3 v58 (L3-0323): an app-hosted test run may ask for the services with the token (they stay off by default there)
     xct_hosted_run = bool(args.xct) and json.loads(Path(args.xct).read_text()).get('mode') == 'hosted'
-    services_on = bool((not args.xct or (xct_hosted_run and 'services' in tokens)) and 'noservices' not in tokens and
+    # lab 2 t148: route parity. A test run with an app (hosted or UI) hosts the same default demand jobs as an `up` launch of that
+    # app: view services, location services, the system demand jobs (geod, fileproviderd, searchd, coreauthd, wcd, ...) and
+    # UIKit's secure-control service, each gated `not args.xct` before. MEASURED lab 2 t148 (FSNotes, home-t147B): `frostline test`
+    # 16 launchd jobs, `up` ~90; the parity board measures through `frostline test`. On by default since lab 2 t149 (root, 11-18);
+    # notestparity = off.
+    xct_mode = json.loads(Path(args.xct).read_text()).get('mode') if args.xct else None
+    app_route = test_route_parity(xct_mode, tokens)
+    services_on = bool((not args.xct or (xct_hosted_run and 'services' in tokens)) and 'noservices' not in tokens and   # route-exception: services
                        ((SERVICES_DEFAULT and base_layer_default) or 'services' in tokens or services_auto))
     if services_auto:
         print('canon4.18 launch: services on for this app (%s; noservices = off)' % services_auto, flush=True)
@@ -364,7 +434,7 @@ def main():
     # lab 3 v58 (L3-0323): app-hosted test runs too. Their host app is an app: without the group, a test that reaches ExtensionKit
     # discovery (UIActivity, share sheets) traps in the host as above (MEASURED: NetNewsWire-iOSTests' first Swift Testing test,
     # ActivityItemSourceTests, `as! _EXDiscoveryServiceProtocol` in _EXServiceClient.result(with:); 0 of 6 ran). noshare = off.
-    if not services_on and (not args.xct or xct_hosted_run) and base_layer_default and not {'noservices', 'noshare'} & tokens:
+    if not services_on and (not args.xct or xct_hosted_run) and base_layer_default and not {'noservices', 'noshare'} & tokens:   # route-exception: sharegroup
         tokens |= {'sharingd', 'sharesheet'}
         # lab 2 C72: with sharingd comes the LaunchServices stack it needs (lsd, containermanagerd, installd, pkd + extkit, as
         # demand jobs, the same LS half the services carry). sharingd's startup reaches PeopleSuggester +[_PSConfig
@@ -381,19 +451,28 @@ def main():
         # It was hosted only with the services (C22). nofilecoord = off.
         if 'nofilecoord' not in tokens:
             jobs = jobs + [j for j in ('com.apple.FileCoordination',) if j not in jobs]
+    # lab 2 t148: the keyboard daemon kbd (C50) on every route with the runtime base layer, app-hosted and UI test runs included.
+    # It was hosted only with the opt-in services, so on the default route and in `frostline test` UIKit's input manager and
+    # TextInput preferences lookups answered 124 ("closed connection to keyboard daemon"): no auto-shift at the first focus and an
+    # empty QuickType bar, where the Mac always has kbd. MEASURED lab 2 t148 (FSNotes new note, home-t147B, frostline mcp): default
+    # route `q w e` + empty predictions; with kbd `Q W E` + I / The / I'm, the Mac board's tree. A demand job: a launch whose app
+    # never focuses a text field starts it only through the C182 prewarm after the first UI. nokbd (or noservices) = off.
+    if kbd_on_route(xct_mode, tokens, base_layer_default):
+        jobs = jobs + [j for j in ('com.apple.TextInput.kbd',) if j not in jobs]
+        tokens |= {'demand'}
     # canon4.20 (lab 2 C59-C71): the view services (SafariViewService for SFSafariViewController, ASWebAuthenticationSession and
     # OAuth sign-in) by default wherever the launch runs the LaunchServices half they need (SafariViewService's main crashes on a
     # nil container path without it: lab 2 t24): the default route since C72, and the services. MEASURED lab 2 t26: Ice Cubes and
     # Mastodon sign in through the sheet. noviewsvc = off; inert for an app that never opens a view service.
     viewsvc_asked = 'viewsvc' in tokens
-    if 'lsd' in tokens and 'noviewsvc' not in tokens and not args.xct and base_layer_default:
+    if 'lsd' in tokens and 'noviewsvc' not in tokens and app_route and base_layer_default:
         tokens |= {'viewsvc'}
     # canon4.25 goal 3: location services on the default route too (were on only with the services, C50). locationd and the two
     # daemons its client path waits on stay demand jobs, so an app that never makes a CLLocationManager call starts none of them;
     # one that asks gets the location permission alert, as on the Mac (Organic Maps, Panda Nap: no alert at all in canon4.24 wave 4),
-    # and the simulated location (location.<lat>_<lon>, frostline up --location; default the Mac Simulator's Apple preset).
+    # and the simulated location (location.<lat>_<lon>, frostline up --location; default none, as on a fresh Mac Simulator).
     # nolocation = off.
-    if 'lsd' in tokens and 'nolocation' not in tokens and not args.xct and base_layer_default:
+    if 'lsd' in tokens and 'nolocation' not in tokens and app_route and base_layer_default:
         tokens |= {'location', 'demand'}
     # lab 2 C118: an app-hosted test run (frostline test, hosted) gets assistantd and Speech's own XPC service as demand jobs even
     # without the services (lab 3 v58 keeps those off there), as every app launch has had since C53/C54. The test host is the app:
@@ -531,7 +610,7 @@ def main():
     # Flutter) 7.7 -> 119 s to first UI, so the rule is Flutter only. Never fails a launch: without the layer in this kit's
     # additions or without the host's Vulkan/LLVM libraries it launches plain and prints one line. noindiummetal = off.
     # lab 3 v58 (L3-0322): an app-hosted test run takes the rule too (its host app is the app); logic runs (the xctest agent) do not
-    if 'indiummetal' not in tokens and 'noindiummetal' not in tokens and args.app_directory and (not xct or xct.get('mode') == 'hosted'):
+    if 'indiummetal' not in tokens and 'noindiummetal' not in tokens and args.app_directory and (not xct or xct.get('mode') == 'hosted'):   # route-exception: indiummetal
         auto = flutter_metal_auto(args.app_directory, recipe)
         if auto.get('on'):
             tokens |= {'indiummetal'}
@@ -713,14 +792,14 @@ def main():
         xct_cache = os.environ.get('FROSTLINE_XCT_DYLD_CACHE', os.environ.get('FROSTLINE_CHILD_ENV_FROSTLINE_XCT_DYLD_CACHE', 'on')) != 'off'
         if 'nodyldcache' not in tokens and os.environ.get('FROSTLINE_DYLD_CACHE', 'on') != 'off' and \
                 os.environ.get('FROSTLINE_CHILD_ENV_FROSTLINE_DYLD_CACHE', 'on') != 'off' and \
-                args.app_directory and (not args.xct or xct_cache) and dyld_tools.is_dir():
+                args.app_directory and (not args.xct or xct_cache) and dyld_tools.is_dir():   # route-exception: dyld_tools
             flags += ['--dyld-cache-root', str(FC.protected_dir(pcfg, 'dyld')), '--dyld-cache-tools', str(dyld_tools)]
             flags += ['--dyld-cache-generate'] if os.environ.get('FROSTLINE_DYLD_CACHE_GENERATE') == '1' else []
     else:
         assert 'rtbase' not in tokens, 'VARIANT rtbase but the recipe names no runtime base (frostline setup)'
     # canon4.11 H13: app group container lookups are answered for every --app launch (the interpose only serves lookups the
     # app makes; entitled apps need them, others never call it); noappgroup = off; DemoApp keeps opt-in appgroup
-    flags += ['--app-group-containers'] if 'appgroup' in tokens or (args.app_directory and not args.xct and 'noappgroup' not in tokens) else []
+    flags += ['--app-group-containers'] if 'appgroup' in tokens or (args.app_directory and not args.xct and 'noappgroup' not in tokens) else []   # route-exception: appgroup
     # canon4.12 (lab 2 0036, opt-in STOPGAPs): sharesheet = in-process UIActivityViewController + extension registry (needs the
     # runtime base layer, on for every --app launch); sharingd = the genuine sharingd for the share-sheet services (experimental)
     if {'sharesheet', 'sharingd'} & tokens:
@@ -757,7 +836,8 @@ def main():
     if 'location' in tokens:   # lab 2 C50 (demand jobs whatever their plists say: locationd is RunAtLoad/KeepAlive on a device)
         for j in ('com.apple.locationd', 'com.apple.nanoregistryd', 'com.apple.systemstatusd'):
             flags += ['--launchd-demand-job', j]
-        flags += ['--simulated-location', sim_location]
+        if sim_location:
+            flags += ['--simulated-location', sim_location]
         # lab 2 t150: the C50 prewarm (locationd at arming, for an app with a location usage key) only where something starts
         # locationd anyway. On an app launch sharingd (prewarmed after the first UI) looks up com.apple.locationd.registration
         # at its boot, so locationd, geod, nanoregistryd and systemstatusd run in every such launch whatever we do, and the
@@ -765,7 +845,7 @@ def main():
         # locprobe2, frostline mcp). A test run hosts no sharingd: there locationd now starts at the first lookup of its names,
         # and a test whose app never asks runs none of the four (FSNotes board, testparity: peak device PSS 2299 -> 2177 MB).
         # pwloc = the prewarm on test runs too; nopwloc = no prewarm on app launches either.
-        flags += ['--location-prewarm'] if ('pwloc' in tokens or (not args.xct and 'nopwloc' not in tokens)) else []
+        flags += ['--location-prewarm'] if ('pwloc' in tokens or (not args.xct and 'nopwloc' not in tokens)) else []   # route-exception: locprewarm (lab 2 t150: opt-in on test runs, pwloc)
     if 'assistant' in tokens:   # lab 2 C53 (a demand job whatever its plist says: assistantd is RunAtLoad on a device)
         flags += ['--launchd-demand-job', 'com.apple.assistantd']
     # canon4.26 goal 2 (frostline photos add): the Photos library daemon (assetsd, PhotoKit's peer) as a demand job; opt-in while
@@ -782,13 +862,15 @@ def main():
     # every board step the loading grid, MEASURED lab 3 v152). Demand jobs, so a test whose app never asks starts none of
     # them. Unit-test runs (no app under test) keep the old behaviour; nouisysd = off for UI tests only.
     ui_sysd = bool(xct and xct.get('ui_target')) and 'nouisysd' not in tokens
-    if '--runtime-base-layer' in flags and (not args.xct or ui_sysd) and 'nosysd' not in tokens:
+    if '--runtime-base-layer' in flags and (args.xct is None or ui_sysd) and 'nosysd' not in tokens:
         for j in SYSTEM_DEMAND_JOBS:
             if j == 'com.apple.geod' and (no_geod or j in jobs):
                 continue
             if j == 'com.apple.FileProvider' and (no_fileprovider or j in jobs):   # lab 2 C117
                 continue
             if j == 'com.apple.searchd' and ('nosearchd' in tokens or j in jobs):   # lab 2 C172
+                continue
+            if j in ('com.apple.liveactivitiesd', 'com.apple.chronod') and ('noliveact' in tokens or j in jobs):   # lab 2 C183
                 continue
             flags += ['--launchd-demand-job', j]
     # lab 2 t143: the simulator's network state. configd_sim (NetworkInformation_sim, DNSConfiguration_sim) was never hosted, so
@@ -806,7 +888,7 @@ def main():
     # com.apple.UIKit.SecureControlService, UIKitCore.framework/XPCServices, a System-type XPC service launchd_sim starts on
     # lookup; without it the lookup answers 124 and no paste control appears). A demand job: started only by an app that looks
     # it up (MEASURED lab 2 t42: VLC, Panda Nap never do). nosecurecontrol = off.
-    if '--runtime-base-layer' in flags and not args.xct and 'nosecurecontrol' not in tokens:
+    if '--runtime-base-layer' in flags and app_route and 'nosecurecontrol' not in tokens:
         flags += ['--framework-xpc-service', '/System/Library/PrivateFrameworks/UIKitCore.framework/XPCServices/SecureControlService.xpc']
     # lab 2 C16: launchd on-demand start for hosted jobs whose plist has neither RunAtLoad nor KeepAlive (demand; nodemand = off)
     flags += ['--launchd-demand-start'] if jobs and 'demand' in tokens and 'nodemand' not in tokens else []
@@ -843,7 +925,7 @@ def main():
         # lab 2 C172: searchd after the first UI is opt-in (pwsearchd). Prewarmed, it cost the CompatProbe AVPlayer timing probe
         # (avfoundation.avplayer-m4a FAIL 6 of 6; on demand only PASS 3 of 3, MEASURED lab 2 t63), and it did not make the
         # picker's first Recents query succeed: searchd builds its index on the first query (~3.7 s), not at start.
-        pw += ['searchd@ui'] if ('--runtime-base-layer' in flags and not args.xct and 'pwsearchd' in tokens
+        pw += ['searchd@ui'] if ('--runtime-base-layer' in flags and app_route and 'pwsearchd' in tokens
                                  and not tokens & {'nosysd', 'nosearchd'} and 'com.apple.searchd' not in jobs) else []
         flags += ['--launchd-job-prewarm', ','.join(pw)] if pw else []
     # lab 2 L2-LS-0019/0020: lsd scans the generation view (real bundle directories) and every process shares one stable simulator
@@ -891,7 +973,7 @@ def main():
     # ArticleViewControllerTests.articleVCAccessesSchemeHandler awaits the article load with no timeout, so every hosted
     # Swift Testing run waited out the iteration bound (verdict37 1c). Logic launches (the xctest agent) stay off.
     xct_hosted = bool(xct) and xct.get('mode') == 'hosted'
-    webkit_image = app_links_webkit(args.app_directory) if args.app_directory and (not args.xct or xct_hosted) and 'nowebkit' not in tokens else None
+    webkit_image = app_links_webkit(args.app_directory) if args.app_directory and (not args.xct or xct_hosted) and 'nowebkit' not in tokens else None   # route-exception: webkit
     # lab 2 C68: view services host WebKit. canon4.20: with the default view services, the bridge (and its cfprefsd) only for an app
     # that can present one (links SafariServices or AuthenticationServices), or with an explicit viewsvc
     auth_image = app_links_webkit(args.app_directory, (b'/SafariServices.framework/', b'/AuthenticationServices.framework/')) \
@@ -979,12 +1061,12 @@ def main():
     flags += ['--sw-raster', 'serial'] if 'swserial' in tokens else ['--sw-raster', 'pool'] if 'swpool' in tokens or (paced and 'noswpool' not in tokens) else []
     flags += ['--sw-sdf-memo'] if 'sdfmemo' in tokens or (paced and 'nosdfmemo' not in tokens) else []
     flags += ['--commit-probe'] if 'commitprobe' in tokens else []   # lab 4 L4-0071 (diagnostic)
-    # lab 4 L4-0123: roots added with `frostline trust add-root` go into the device user trust store of every launch
-    trust_dir = FL_STATE / 'trust/roots'
+    # Named launch roots use the same device identity as the trust CLI.
+    trust_dir = trust_roots.device_roots(FL_STATE, os.environ.get('FROSTLINE_DEVICE'))
     flags += ['--trust-roots', str(trust_dir)] if trust_dir.is_dir() and any(trust_dir.glob('*.der')) else []
     # canon4.25 goal 1: the app's saved data on this device (frostline up; run.sh saves it back when the launch ends)
     app_data = os.environ.get('FROSTLINE_APP_DATA_STORE')
-    if app_data and args.app_directory and not args.xct:
+    if app_data and args.app_directory and not args.xct:   # route-exception: app_data
         flags += ['--app-data-store', app_data]
     geo = os.environ.get('FROSTLINE_GEO_CACHE_DIR')   # lab 2 t147: the device's geod cache (up and test alike)
     if geo:
@@ -1011,12 +1093,19 @@ def main():
         assert args.app_receipt_sha256 and sha(Path(args.app_directory) / 'receipt.json') == args.app_receipt_sha256, 'app receipt differs'
         flags += ['--app-receipt-sha256', args.app_receipt_sha256]
     if args.no_metro:
-        assert not args.metro_front_port, '--no-metro with a Metro front'
+        assert not args.metro_front_port and not args.metro_front_addr, '--no-metro with a Metro front'
         flags += ['--no-metro-args']
-    if args.metro_front_port:
-        assert 1024 < args.metro_front_port < 65536 and args.metro_front_port not in (18081, 18082, 18092), args.metro_front_port
-        flags += ['--js-location', '127.0.0.1:%d' % args.metro_front_port,
-                  '--initial-url', 'http://127.0.0.1:%d' % args.metro_front_port]
+    if args.metro_direct:   # lab 5 r18: the app's own packager at an address only the device reaches (a forward)
+        assert not args.metro_front_port and not args.metro_front_addr and not args.no_metro, '--metro-direct with a front or --no-metro'
+        assert re.fullmatch(r'[0-9A-Za-z.-]+:[0-9]{1,5}', args.metro_direct), args.metro_direct
+        flags += ['--js-location', args.metro_direct, '--initial-url', 'http://' + args.metro_direct]
+    if args.metro_front_port or args.metro_front_addr:
+        if args.metro_front_port:
+            assert 1024 < args.metro_front_port < 65536 and args.metro_front_port not in (18081, 18082, 18092), args.metro_front_port
+        if args.metro_front_addr:
+            assert re.fullmatch(r'[0-9A-Za-z.-]+:[0-9]{1,5}', args.metro_front_addr), args.metro_front_addr
+        launcher_at = metro_launcher_url(front_port=args.metro_front_port, front_addr=args.metro_front_addr)
+        flags += ['--js-location', launcher_at, '--initial-url', 'http://' + launcher_at]
     if not INSTALLED:   # canon4.10 H13: the lab launcher chain (main lab only)
         insertion = (" pin('" + runner + "','" + runner_sha + "')\n"
                      " app[app.index(str(TOOL/'demoapp-launch/run.py'))]='" + runner + "'\n"
@@ -1040,8 +1129,8 @@ def main():
     # DesignLibrary .car repositories UIKit's system colours (labelColor, secondaryLabel, systemBlue ...) resolve to clear, so
     # SwiftUI text, placeholders, SF Symbols and typed text draw invisibly (MEASURED: Ice Cubes c4.8-w-ic vs c4.9-ic-car2).
     # DemoApp keeps its validated additions-glass unless asked (car); nocar turns the default off.
-    car = 'car' in tokens or (args.app_directory and not xct and glass and 'nocar' not in tokens and 'additions_car' in recipe)
-    if car and not xct:   # lab 2 wave 1: + the genuine 23F77 CoreUI DesignLibrary .car repositories (glass on only)
+    car = 'car' in tokens or (args.app_directory and not xct and glass and 'nocar' not in tokens and 'additions_car' in recipe)   # route-exception: car
+    if car and not xct:   # route-exception: car; lab 2 wave 1: + the genuine 23F77 CoreUI DesignLibrary .car repositories (glass on only)
         assert glass, 'car needs glass on'
         pick = recipe['additions_car']
     additions_dir, additions_sha = pick['path'], pick['receipt_sha256']
@@ -1451,7 +1540,7 @@ def xct_label(xct, label):
     recorded as xct.logic, xct.hosted or xct.ui (a hosted app with a UI target), so make_kit can require them like the
     documented `up` variants: an XCTest launch links the observer without the share-sheet objects (no services for
     XCTest), a link no `up` variant records."""
-    if not xct:
+    if not xct:   # route-exception: xct_label
         return label
     mode = 'ui' if xct.get('ui_target') else xct['mode']   # C150: UI adds the system AX helper
     return 'xct.%s' % mode + ('' if label == 'default' else '+' + label)

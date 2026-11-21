@@ -177,8 +177,9 @@ class SudoersInvariant(unittest.TestCase):
     docstring) was checked for exactly these helpers; a new sudoers entry must be checked against it and added here."""
     def test_install_sh_entries_are_the_checked_set(self):
         sh = (HELPER.parents[1] / 'kit/install.sh').read_text()
-        line = next(l for l in sh.splitlines() if 'ALL=(root) NOPASSWD:' in l)
-        got = sorted(re.findall(r'\$PREFIX/(stack/tools/[A-Za-z0-9_.]+)', line))
+        # review 19: the service account's line is built from svc_rule, so the invariant reads that definition
+        line = next(l for l in sh.splitlines() if 'svc_rule=' in l)
+        got = sorted(set(re.findall(r'\$PREFIX/(stack/tools/[A-Za-z0-9_.]+)', line)))
         self.assertEqual(got, sorted(ns.SUDO_HELPERS))
 
     def test_tree_mode_never_unmounts(self):

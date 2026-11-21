@@ -30,7 +30,7 @@ import frostline_mcp_member as MM  # noqa: E402
 import frostline_project as P      # noqa: E402
 import frostline_svc as S          # noqa: E402
 sys.argv = _argv
-_cspec = importlib.util.spec_from_file_location('frostline_client_svc', TOOLS_DIR / 'frostline_client.py')
+_cspec = importlib.util.spec_from_file_location('frostline_client_svc', TOOLS_DIR / 'frostline_client_main.py')
 FCL = importlib.util.module_from_spec(_cspec)
 _cspec.loader.exec_module(FCL)
 
@@ -563,7 +563,7 @@ class McpArguments(Base):
 
     def test_a_command_with_arguments_runs_once_through_the_real_client_and_answers_json(self):
         import subprocess
-        env = dict(os.environ, HOME=str(self.state / 'home'), XDG_STATE_HOME=str(self.state), FROSTLINE_HOME=str(TOOLS_DIR.parent))
+        env = dict(os.environ, HOME=str(self.state / 'home'), XDG_STATE_HOME=str(self.state), FROSTLINE_HOME=str(TOOLS_DIR.parent), FROSTLINE_NO_PYCACHE='1')
         argv = [sys.executable, '-B', str(TOOLS_DIR / 'frostline_client.py')]
         command = MM.with_json(['job', 'run', 'argjob', '--', 'sh', '-c', 'echo "$0 $1"; sleep 2', 'one', 'two'])
         p = subprocess.run(argv + command, capture_output=True, text=True, env=env, timeout=60)

@@ -30,7 +30,7 @@ import frostline_cliux as CU   # noqa: E402
 import frostline_mcp as M      # noqa: E402
 import frostline_project as P  # noqa: E402
 sys.argv = _argv
-_cspec = importlib.util.spec_from_file_location('frostline_client_loop', TOOLS_DIR / 'frostline_client.py')
+_cspec = importlib.util.spec_from_file_location('frostline_client_loop', TOOLS_DIR / 'frostline_client_main.py')
 FCL = importlib.util.module_from_spec(_cspec)
 _cspec.loader.exec_module(FCL)
 

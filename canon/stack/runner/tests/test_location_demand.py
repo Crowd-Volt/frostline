@@ -31,6 +31,12 @@ class LocationOnDemand(unittest.TestCase):
         # the only place run.py adds locationd to the prewarm list stays inside that guard
         self.assertEqual(len(re.findall(r"loc_pw = record\['launchd_jobs'\]\[loc_label\]\['tag'\] \+ '@0'", src)), 1)
 
+    def test_no_simulated_location_unless_a_token_names_one(self):
+        src = (HERE.parent / 'launch.py').read_text()
+        self.assertIn("sim_location = locs[0][len('location.'):].replace('_', ',') if locs else None\n", src)
+        self.assertNotIn('37.334922,-122.009033', src.split('sim_location = locs[0]')[1].split('\n')[0])
+        self.assertIn("        if sim_location:\n            flags += ['--simulated-location', sim_location]\n", src)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,122 @@
+"""lab 3 v166 (root ruling): the installed `frostline` command hands every call to the service user through sudo, whose
+env_reset drops any variable the sudoers drop-in does not keep. Settings the user docs tell people to set must cross that
+hop, or say here why they do not. MEASURED lab 3 v165: FROSTLINE_APP_DATA_PERIOD was dropped, so periodic saves always ran
+at the 300 s default from a user account."""
+import os
+import re
+import sys
+import unittest
+from fnmatch import fnmatchcase
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parents[1]
+STACK = TOOLS.parent
+CANON = STACK.parent
+REPO = CANON.parent
+sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+INSTALL = (STACK / 'kit/install.sh').read_text()
+
+# The docs a user reads (the kit's own copies and the repository's). Internal audits and verdict notes are not here.
+USER_DOCS = ['canon/docs/AGENT-INTERFACE.md', 'canon/docs/ALPHA-QUICKSTART.md', 'canon/docs/ALPHA-KNOWN-ISSUES.md',
+             'canon/docs/ALPHA-UPDATE.md', 'canon/docs/EXEC.md', 'canon/docs/QUICKSTART.md', 'canon/docs/TIME-SCALE.md',
+             'canon/docs/TESTING.md', 'canon/docs/SETUP.md', 'canon/docs/agent/*.md', 'canon/stack/kit/docs/*.md']
+
+# Documented names that stay out of env_keep, each with its reason. A new user-documented FROSTLINE_ name must be kept or
+# listed here.
+NOT_KEPT = {
+    'FROSTLINE_HOME': 'set by the command itself (the kit prefix)',
+    'FROSTLINE_STATE': 'set by the command itself (the state folder)',
+    'FROSTLINE_CACHE': 'a path; the machine configuration chooses it',
+    'FROSTLINE_FFMPEG': 'a program path: the service user would run it',
+    'FROSTLINE_OCR_HOME': 'a program path: the service user would run tesseract from it',
+    'FROSTLINE_JOURNAL': 'a path the service user would write; the journal is written by the caller-side client',
+    'FROSTLINE_MAX_DEVICES': 'machine policy (the administrator sets it for the service user)',
+    'FROSTLINE_SETUP_CACHE': 'install and setup only (the administrator runs them)',
+    'FROSTLINE_NO_METAL_LIBS': 'read by install.sh only',
+    'FROSTLINE_AXSW_CONTEXT_AT_POINT': 'an app-child variable: set FROSTLINE_CHILD_ENV_FROSTLINE_AXSW_CONTEXT_AT_POINT (kept)',
+    'FROSTLINE_RB_MIN_SCALE': 'an app-child variable: set FROSTLINE_CHILD_ENV_FROSTLINE_RB_MIN_SCALE (kept)',
+    'FROSTLINE_MAP': 'set by frostline exec for the program it runs, not by the user',
+    'FROSTLINE_MAP0': 'set by frostline exec for the program it runs, not by the user',
+    'FROSTLINE_SCOREBOARD': 'a folder name in the docs (FROSTLINE_SCOREBOARD/run.py), not a variable',
+    'FROSTLINE_TREE_MODAL': 'removed (the docs say it is gone)',
+}
+
+# Never kept, whatever the docs say: these choose what the service user runs, reads or writes, or who the caller is.
+NEVER = {'FROSTLINE_HOME', 'FROSTLINE_STATE', 'FROSTLINE_CACHE', 'FROSTLINE_FFMPEG', 'FROSTLINE_OCR_HOME', 'FROSTLINE_JOURNAL',
+         'FROSTLINE_JOURNAL_VIA', 'FROSTLINE_GATED', 'FROSTLINE_SERVICE_USER', 'FROSTLINE_MAX_DEVICES',
+         'FROSTLINE_MIN_FREE_GB', 'FROSTLINE_CPUS', 'FROSTLINE_APP_CPUS', 'FROSTLINE_SYSTEM_LINK_ROOT'}
+
+
+def kept():
+    names = []
+    for line in INSTALL.splitlines():
+        m = re.search(r'env_keep \+= \\"([^"\\]+)\\"', line)
+        if m and 'printf' in line:
+            names += m.group(1).split()
+    return names
+
+
+def is_kept(name, keep):
+    return any(fnmatchcase(name, k) for k in keep)
+
+
+def documented():
+    found = {}
+    for pat in USER_DOCS:
+        for doc in sorted(REPO.glob(pat)):
+            for n in re.findall(r'FROSTLINE_[A-Z0-9_]+', doc.read_text()):
+                # a family (FROSTLINE_CHILD_ENV_*) is checked through one member of it
+                found.setdefault(n + 'X' if n.endswith('_') else n, doc.relative_to(REPO).as_posix())
+    return found
+
+
+class SudoEnvKeep(unittest.TestCase):
+    def test_every_user_documented_setting_is_kept_or_says_why_not(self):
+        if not (REPO / 'canon/docs/AGENT-INTERFACE.md').exists():
+            self.skipTest('kit layout: the repository docs are not here')
+        keep = kept()
+        missing = {n: d for n, d in documented().items() if not is_kept(n, keep) and n not in NOT_KEPT}
+        self.assertEqual(missing, {}, 'documented settings that sudo drops: keep them in install.sh or add a reason')
+
+    def test_kept_and_not_kept_do_not_overlap(self):
+        keep = kept()
+        self.assertEqual(sorted(n for n in NOT_KEPT if is_kept(n, keep)), [])
+
+    def test_nothing_that_chooses_a_path_a_program_or_the_caller_is_kept(self):
+        keep = kept()
+        self.assertEqual(sorted(n for n in NEVER if is_kept(n, keep)), [])
+        self.assertNotIn('FROSTLINE_*', keep)
+
+    def test_each_kept_name_is_read_by_the_kit(self):
+        if not (REPO / 'runtime').is_dir():
+            self.skipTest('kit layout: runtime sources are not here')
+        src = []
+        for root in (STACK, REPO / 'runtime'):
+            for p in root.rglob('*'):
+                if p.suffix in ('.py', '.c', '.m', '.sh') and '/tests/' not in p.as_posix() and p.is_file():
+                    src.append(p.read_text(errors='replace'))
+        text = '\n'.join(src)
+        unread = [n for n in kept() if '*' not in n and n not in ('NO_COLOR', 'COLUMNS')
+                  and not re.search(r'%s\b' % re.escape(n), text.replace(INSTALL, ''))]
+        self.assertEqual(unread, [])
+
+    def test_the_period_the_supervisor_reads(self):
+        from _scratch import scratch_dir
+        os.environ.setdefault('FROSTLINE_HOME', str(STACK.parent))
+        os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-envkeep-'))
+        sys.argv = ['frostline']
+        import frostline as F
+        self.assertEqual(F._app_data_period(None), 300.0)
+        self.assertEqual(F._app_data_period(''), 0.0)
+        self.assertEqual(F._app_data_period('0'), 0.0)
+        self.assertEqual(F._app_data_period('20'), 20.0)
+        self.assertEqual(F._app_data_period('0.01'), 10.0)
+        self.assertEqual(F._app_data_period('soon'), 300.0)
+        self.assertEqual(F._app_data_period('nan'), 300.0)
+        self.assertEqual(F._app_data_period('-5'), 0.0)
+
+
+if __name__ == '__main__':
+    unittest.main()

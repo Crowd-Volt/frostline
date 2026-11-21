@@ -10,6 +10,7 @@
 #include <ctype.h>
 #include <pthread.h>
 extern long linux_display_clone_image_redirect(const char *,char *const *,const char *,const char *);
+extern int linux_display_guest_policy(int);
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -63,11 +64,16 @@ static int bootstrap_stage_one(int argc,char **argv) {
  /* mldr opens a host path; this image's own argv[0] is relative to the exact
   * vchroot prefix it was started under (measured: "/bin/DisplayHost"). */
  char self[4096];
- if(argv[0][0]!='/'||snprintf(self,sizeof(self),"%s%s",argv[4],argv[0])>=(int)sizeof(self))return 12;
+ const char *protected_image=getenv("LINUX_DISPLAY_PROTECTED_BOOTSTRAP");
+ if(protected_image){
+  if(protected_image[0]!='/'||snprintf(self,sizeof(self),"%s",protected_image)>=(int)sizeof(self))return 12;
+ } else if(argv[0][0]!='/'||snprintf(self,sizeof(self),"%s%s",argv[4],argv[0])>=(int)sizeof(self))return 12;
  char **image=calloc((size_t)argc+2,sizeof(char *));if(!image)return 12;
  image[0]=argv[1];image[1]=self;for(int i=1;i<argc;i++)image[i+1]=argv[i];
  long child=linux_display_clone_image(argv[1],image);free(image);
  if(child<=0){fprintf(stderr,"linux-display bootstrap-stage clone failed %ld\n",child);return 13;}
+ int policy=linux_display_guest_policy(0);
+ if(policy){linux_display_wait_image(child,1);return policy;}
  int fd=open(device_host?"/device/host-stage-pid.txt":"/frames/provider-stage-pid.txt",O_WRONLY|O_CREAT|O_EXCL,0600);   /* lab 2 C55 */
  if(fd<0||dprintf(fd,"%ld\n",child)<=0||close(fd))return linux_display_wait_image(child,1),14;
  fprintf(stderr,"linux-display bootstrap-stage one registry=%u image=%s host-image=%s child=%ld\n",registry,argv[0],self,child);
@@ -182,7 +188,8 @@ static int reserve_names(const char *list,long owner) {
 #define DAEMON_OPT_ARGS_MAX 256   /* lab 2 C153: launch-option bounds per open request */
 #define DAEMON_OPT_ENV_MAX 128
 #define DAEMON_OPT_BYTES 65536
-#define MAX_DAEMONS 96   /* lab 2 C59: the runtime view services (64 apps) as demand jobs */   /* lab 2 L2-LS-0002: was 8; the hosted LaunchServices stack adds lsd, pkd, containermanagerd(_system), installd; lab 2 C16: 24 (demand jobs) */
+#define MAX_DAEMONS 160   /* lab 2 t149: was 96; a test run with route parity (testparity) asks for the ~92 demand jobs of `up` plus the
+                                 * test jobs and stopped at the bound with a bare exit 13 (MEASURED FSNotes, home-t148B). */   /* lab 2 C59: the runtime view services (64 apps) as demand jobs */   /* lab 2 L2-LS-0002: was 8; the hosted LaunchServices stack adds lsd, pkd, containermanagerd(_system), installd; lab 2 C16: 24 (demand jobs) */
 static long daemon_pids[MAX_DAEMONS];
 static int daemon_count;
 static char daemon_status_paths[MAX_DAEMONS][4096];
@@ -370,6 +377,11 @@ static long daemon_spawn(int idx) {
       const char *uirole=denv_get(&e,"XPC_SERVICE_NAME"),*uiopt=denv_get(&e,"LINUX_DISPLAY_UITEST_APP_UI");
       int top_ui=uiopt&&!strcmp(uiopt,"1")&&uirole&&!strncmp(uirole,"UIKitApplication:",17);
       if(top_ui&&denv_set(&e,"OS_ACTIVITY_MODE","disable")){goto env_fail;}
+      /* lab 2 t152 point 3: this job (the UI test's app under test) is the only process the scene-client shim may act
+       * in; it carries the marker and nothing else does. FROSTLINE_SCENE_CLIENT=0 (device env, from the caller's child
+       * env form) keeps the switch off. */
+      if(top_ui&&!strcmp(tag,"uitarget")){ const char *off=denv_get(&e,"FROSTLINE_SCENE_CLIENT");
+        if((!off||strcmp(off,"0"))&&denv_set(&e,"FROSTLINE_SCENE_CLIENT_UITARGET","1")){goto env_fail;} }
       const char *vtree=(!strncmp(tag,"vs_",3)||top_ui)?denv_get(&e,"LINUX_DISPLAY_VIEW_SERVICE_TREE"):NULL;
       if(vtree && strcmp(vtree,"/bin/FrostlineHostedTree.dylib")){goto env_fail;}
       /* lab 2 t122: and a UI test's app under test (top_ui), unless LINUX_DISPLAY_UITEST_GLASS=0 (run.py FROSTLINE_UITEST_GLASS=0). That app
@@ -467,7 +479,13 @@ static long daemon_spawn(int idx) {
         pthread_mutex_unlock(&daemon_opt_lock); }
       opt_argv[base_argc+opt_argc]=NULL;
       if(opt_argc||opt_env_n||opt_env_refused)fprintf(stderr,"linux-display job-launch-options tag=%s arguments=%d environment=%d refused=%d\n",tag,opt_argc,opt_env_n,opt_env_refused);
+      long prev_owner=daemon_pids[idx];
       pid=linux_display_clone_image_redirect_envp(daemon_image,opt_argc?opt_argv:sp->dargv,d_out,d_err,e.v);
+      /* lab 3 v160: a job whose confinement setup failed never runs. Fail its names for the rest of the launch, as for a
+       * crash loop: messages already queued for it are destroyed (their callers get the error at once) and every later
+       * lookup answers 124, so no caller waits on a job that will not start. linux_child.c names it in a limit line. */
+      if(pid==-96){ int k=prev_owner>0?linux_display_job_fail(prev_owner,-1):0;
+        fprintf(stderr,"linux-display job-setup-failed tag=%s idx=%d previous_owner=%ld names_failed=%d\n",tag,idx,prev_owner,k); }
       free(opt_copy);
       if(add_cache)fprintf(stderr,"linux-display daemon-dyld-cache tag=%s dir=%s\n",tag,dcbuf);
       denv_release(&e);
@@ -850,11 +868,11 @@ static int spawn_daemons(char **argv) {
       q=e?e+1:NULL; } }
   if(list&&*list) {
    static char lbuf[65536];   /* lab 2 L2-LS-0018: relaunch specs point into it; lab 2 C59: was 8192 (the view services) */
-   if(snprintf(lbuf,sizeof(lbuf),"%s",list)>=(int)sizeof(lbuf))return 13;
+   if(snprintf(lbuf,sizeof(lbuf),"%s",list)>=(int)sizeof(lbuf)){ fprintf(stderr,"linux-display daemon-list refused=too-long bytes=%zu max=%zu\n",strlen(list),sizeof(lbuf)-1); return 13; }
    daemon_image=argv[1]; daemon_prefix=argv[4]; linux_display_job_demand_hook=daemon_demand;
    char *save=NULL;
    for(char *ent=strtok_r(lbuf,":",&save);ent;ent=strtok_r(NULL,":",&save)) {
-    if(daemon_count>=MAX_DAEMONS)return 13;
+    if(daemon_count>=MAX_DAEMONS){ fprintf(stderr,"linux-display daemon-list refused=full max=%d next=%.120s (lab 2 t149: raise MAX_DAEMONS)\n",MAX_DAEMONS,ent); return 13; }
     char *prog=ent; char *plist=strchr(ent,'|'); if(!plist)continue; *plist++=0;
     char *tag=strchr(plist,'|'); if(tag)*tag++=0; else tag="daemon";
     char *darg=strchr(tag,'|'); if(darg)*darg++=0;
@@ -914,8 +932,10 @@ static int spawn_daemons(char **argv) {
         int reserved=plist[0]=='='?reserve_names(plist+1,placeholder):pl3?reserve_plist_impl(pl3,placeholder):0;
         linux_display_job_reclaim(placeholder,0,1);
         fprintf(stderr,"linux-display job-demand-armed tag=%s idx=%d names=%d (first lookup launches it)\n",tag,daemon_count,reserved);
-      } else
-      if(daemon_spawn(daemon_count)==-15)return 15; }
+      } else {
+        long pid=daemon_spawn(daemon_count);
+        if(pid==-15||pid==-96)return (int)-pid;
+      } }
     daemon_count++;
    }
    if(daemon_count>0){ atexit(daemons_stop); daemon_env_capture(); }   /* lab 2 C16: before any child-only environment */
@@ -1156,46 +1176,75 @@ static int app_child_wait_loop(const char *mldr,char **child_argv,long child) {
 /* lab 2 C55: the device host. With LINUX_DISPLAY_DEVICE_HOST=1 this provider image serves only the bootstrap registry and the
  * hosted jobs named in LINUX_DISPLAY_DEVICE_TAGS (lsd, the container managers, pkd, ...: the daemons a simulator keeps
  * running while apps come and go). It has no display, scene host or app. Each app generation is a fresh DisplayHost chain
- * that it starts as its own child when the runner writes /device/gen-<n>.req; the chain inherits this registry as its
- * parent, serves its own per-app names (display, FrontBoard host, per-app jobs) and looks every other name up here. Request
- * lines: "env\tK=V", "unset\tK", "argv\t<i>\t<value>", "argc\t<n>" (applied to this image's own argv/environment). The
- * generation's pid goes to /device/gen-<n>.pid (its own session), its exit status to /device/gen-<n>.exit. */
-extern long linux_display_clone_image_envp_session(const char *,char *const *,char *const *);
+ * that it starts as its own child; the chain inherits this registry as its parent, serves its own per-app names (display,
+ * FrontBoard host, per-app jobs) and looks every other name up here.
+ * lab 3 v160: requests come only from the runner, over the private generation channel (linux_child.c). The device can write
+ * every file under the prefix, so no file decides a generation's program, arguments, environment or confinement. One message
+ * per generation: "gen <n>\n" and request lines "env\tK=V", "unset\tK", "argv\t<i>\t<value>", "argc\t<n>" (applied to this
+ * image's own argv/environment). Lines naming the confinement or channel keys are refused: the device host sets those itself.
+ * Replies: "S <n> <pid> <start ticks>" once the generation runs, "E <n> <wait status>" when it ends; the runner checks the
+ * identity with the kernel and signals it through a pidfd. End of stream ends the device host. */
+extern long linux_display_clone_generation(const char *,char *const *,char *const *);
 extern void linux_display_device_set_generation(long);
 extern int linux_display_wait_image(long,int);
+extern int linux_display_generation_channel(void);
+extern const char *linux_display_protected_image(void);
+extern unsigned long long linux_display_start_ticks(long);
+extern long linux_display_channel_recv(int,char *,unsigned long);
+extern long linux_display_channel_send(int,const char *,unsigned long);
 static int env_is(const char *k,const char *v){ const char *e=getenv(k); return e&&!strcmp(e,v); }
+static int device_key_reserved(const char *k){
+ return !strncmp(k,"LINUX_DISPLAY_GUEST_POLICY_FD",29)||!strncmp(k,"LINUX_DISPLAY_PROTECTED_BOOTSTRAP",33)||
+        !strncmp(k,"LINUX_DISPLAY_GENERATION_CHANNEL",32)||!strncmp(k,"LINUX_DISPLAY_NATIVE_RING_CHANNEL",33)||
+        !strcmp(k,"LINUX_DISPLAY_DEVICE_HOST")||!strcmp(k,"LINUX_DISPLAY_DEVICE_CHILD")||!strcmp(k,"LINUX_DISPLAY_DEVICE_HOST_PID");
+}
+static void device_reply(int ch,const char *fmt,unsigned gen,long a,unsigned long long b){
+ char m[96]; int n=snprintf(m,sizeof(m),fmt,gen,a,b);
+ if(n>0&&linux_display_channel_send(ch,m,(unsigned long)n)!=n)fprintf(stderr,"linux-display device-reply-failed gen=%u\n",gen);
+}
 static int device_host_loop(int argc,char **argv) {
  extern char **environ;
- char self[4096];
- if(!strncmp(argv[0],argv[4],strlen(argv[4])))snprintf(self,sizeof(self),"%s",argv[0]);
- else if(snprintf(self,sizeof(self),"%s%s",argv[4],argv[0])>=(int)sizeof(self))return 21;
+ int ch=linux_display_generation_channel();
+ const char *image=linux_display_protected_image();
+ extern int linux_display_guest_policy_held(void);
+ if(ch<0||!image||!linux_display_guest_policy_held()){
+  fprintf(stderr,"linux-display device-host refused channel=%d image=%d policy=%d\n",ch>=0,image!=NULL,linux_display_guest_policy_held());
+  return 21;
+ }
+ char self[4096]; snprintf(self,sizeof(self),"%s",image);
  char hostpid[32]; snprintf(hostpid,sizeof(hostpid),"%d",(int)getpid());
+ static char lines[65536];
  for(unsigned gen=1;;gen++) {
-  char req[96],tmp[112]; snprintf(req,sizeof(req),"/device/gen-%u.req",gen);
-  while(access(req,R_OK))usleep(20000);
+  long got=linux_display_channel_recv(ch,lines,sizeof(lines)-1);
+  if(got==0){fprintf(stderr,"linux-display device-host channel-closed gen=%u\n",gen);return 0;}
+  unsigned asked=0; int head=0;
+  if(got<0||got>=(long)sizeof(lines)||(lines[got]=0,sscanf(lines,"gen %u\n%n",&asked,&head)!=1)||!head||asked!=gen){
+   fprintf(stderr,"linux-display device-request-refused gen=%u bytes=%ld\n",gen,got);
+   device_reply(ch,"E %u %ld %llu\n",gen,-1,0); gen--; continue;
+  }
   int n=0; while(environ[n])n++;
   struct denv e; if(denv_init(&e,environ,n,63))return 22;   /* environ borrowed; the request's values owned (lab 2 t70) */
   denv_unset(&e,"LINUX_DISPLAY_DEVICE_HOST"); denv_set(&e,"LINUX_DISPLAY_DEVICE_CHILD","1");
   denv_set(&e,"LINUX_DISPLAY_DEVICE_HOST_PID",hostpid);
   char *av[64]; int ac=0; av[ac++]=argv[1]; av[ac++]=self; for(int i=1;i<argc&&ac<62;i++)av[ac++]=argv[i]; av[ac]=NULL;
-  static char lines[65536]; size_t got=0; { FILE *f=fopen(req,"r"); if(f){ got=fread(lines,1,sizeof(lines)-1,f); fclose(f); } } lines[got]=0;
-  int napplied=0;
-  for(char *save=NULL,*l=strtok_r(lines,"\n",&save);l;l=strtok_r(NULL,"\n",&save)) {
+  int napplied=0,refused=0;
+  for(char *save=NULL,*l=strtok_r(lines+head,"\n",&save);l;l=strtok_r(NULL,"\n",&save)) {
    char *t=strchr(l,'\t'); if(!t)continue; *t++=0;
-   if(!strcmp(l,"env")){ char *eq=strchr(t,'='); if(!eq)continue; *eq=0; denv_set(&e,t,eq+1); napplied++; }
-   else if(!strcmp(l,"unset")){ denv_unset(&e,t); napplied++; }
+   if(!strcmp(l,"env")){ char *eq=strchr(t,'='); if(!eq)continue; *eq=0; if(device_key_reserved(t)){refused++;continue;} denv_set(&e,t,eq+1); napplied++; }
+   else if(!strcmp(l,"unset")){ if(device_key_reserved(t)){refused++;continue;} denv_unset(&e,t); napplied++; }
    else if(!strcmp(l,"argv")){ char *t2=strchr(t,'\t'); if(!t2)continue; *t2++=0; int i=atoi(t); if(i>=1&&i<61){ while(ac<=i+1)av[ac++]=(char *)""; av[i+1]=strdup(t2); av[ac]=NULL; napplied++; } }
    else if(!strcmp(l,"argc")){ int c=atoi(t); if(c>=5&&c+1<ac){ ac=c+1; av[ac]=NULL; napplied++; } }
   }
-  long child=linux_display_clone_image_envp_session(argv[1],av,e.v);
+  /* The generation's own stage images nest its guests: the inherited ruleset and the verified image, set here, never by a request. */
+  { extern int linux_display_guest_policy_number(void); char fdtext[16]; snprintf(fdtext,sizeof(fdtext),"%d",linux_display_guest_policy_number());
+    if(denv_set(&e,"LINUX_DISPLAY_GUEST_POLICY_FD",fdtext)||denv_set(&e,"LINUX_DISPLAY_PROTECTED_BOOTSTRAP",self))return 22; }
+  long child=linux_display_clone_generation(argv[1],av,e.v);
   linux_display_device_set_generation(child);
-  snprintf(tmp,sizeof(tmp),"/device/.gen-%u.pid",gen); snprintf(req,sizeof(req),"/device/gen-%u.pid",gen);
-  { int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC,0600); if(fd>=0){ dprintf(fd,"%ld\n",child); close(fd); rename(tmp,req); } }
-  fprintf(stderr,"linux-display device-generation gen=%u pid=%ld request-lines=%d\n",gen,child,napplied);
+  device_reply(ch,"S %u %ld %llu\n",gen,child,child>0?linux_display_start_ticks(child):0);
+  fprintf(stderr,"linux-display device-generation gen=%u pid=%ld request-lines=%d refused-lines=%d\n",gen,child,napplied,refused);
   int st=child>0?linux_display_wait_image(child,0):-1;
   linux_display_device_set_generation(0);
-  snprintf(tmp,sizeof(tmp),"/device/.gen-%u.exit",gen); snprintf(req,sizeof(req),"/device/gen-%u.exit",gen);
-  { int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC,0600); if(fd>=0){ dprintf(fd,"%d\n",st); close(fd); rename(tmp,req); } }
+  device_reply(ch,"E %u %ld %llu\n",gen,st,0);
   fprintf(stderr,"linux-display device-generation-exit gen=%u pid=%ld status=%d\n",gen,child,st);
   denv_release(&e);
  }
@@ -1211,6 +1260,14 @@ int main(int argc,char **argv) {
   int sr=sigaction(SIGPIPE,&ign,NULL);fprintf(stderr,"linux-display sigpipe ignored rc=%d\n",sr);}
  /* mldr, program, exact private socket, exact prefix, optional app arguments */
  if(argc<5)return 2;
+ /* The guest ruleset stays with the trusted images: stage one hands it to stage two and releases its own copy after
+  * the clone; the serving image keeps it for guest clones and removes its keys before any guest environment exists. */
+ {int stage_one=0;
+#ifdef ARM_UIS_INITIALIZATION
+  const char *uis=getenv("LINUX_DISPLAY_UIS_INITIALIZATION");
+  stage_one=uis&&!strcmp(uis,"1")&&!getenv("LINUX_DISPLAY_BOOTSTRAP_STAGE");
+#endif
+  int policy=stage_one?0:linux_display_guest_policy(1);if(policy)return policy;}
 #ifdef ARM_UIS_INITIALIZATION
  {
   const char *uis=getenv("LINUX_DISPLAY_UIS_INITIALIZATION"),*stage=getenv("LINUX_DISPLAY_BOOTSTRAP_STAGE");

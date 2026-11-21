@@ -32,6 +32,7 @@ CLI = Path(__file__).resolve().with_name('frostline.py')
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frostline_config as FC   # noqa: E402  canon4.11 H13: one resolver
 import frostline_users as USERS   # noqa: E402
+import frostline_mcpimg as PIC   # noqa: E402  round 27: one cap and one fallback for every inline picture
 STATE = FC.resolve().agent
 STATE_ROOT = FC.resolve().state   # lab 5 r9: run directories (RUN/expect) live under the state root, not the agent folder
 KIT_HOME = Path(os.environ.get('FROSTLINE_HOME') or Path(__file__).resolve().parents[2])
@@ -295,7 +296,7 @@ CORE_TOOLS = ('up', 'down', 'status', 'add', 'look', 'tap_label', 'tap', 'type',
               'wait_for', 'wait_stable', 'logs', 'do', 'run', 'help', 'cli')
 DEPENDENT_HINT = ' Use do for dependent steps.'
 CORE_FIELDS = {
-    'up': 'app name minutes metro app_args clear_state timeout device verbose',
+    'up': 'app name minutes metro app_args clear_state from timeout device verbose',
     'wait_stable': 'ms timeout or_after region ignore whole allow_moving device verbose',
     'logs': 'source tail grep cursor page service run device verbose',
     'swipe': 'x1 y1 x2 y2 ms then only device verbose',
@@ -333,7 +334,12 @@ TOOLS = [
            '(see apps), "settings" for iOS Settings, or a .app path on the Frostline box. One launch at a time per device: refuses (busy) '
            'while another launch is starting.',
      obj({'app': {'type': 'string', 'description': 'an added app by name (see the apps tool), "settings" for iOS Settings, or the path of a simulator .app on the Frostline box'},
-          'metro': {'type': 'boolean', 'description': 'with app: keep the per-run Metro front (dev-client apps)'},
+          'metro': {'type': 'boolean', 'description': 'React Native / Expo dev client: connect it to Metro on 127.0.0.1:8081 ON THE BOX. '
+                    'Metro on another port or on your laptop: metro_url'},
+          'metro_url': {'type': 'string', 'description': 'React Native / Expo dev client: your Metro at HOST:PORT, any port. Metro on your '
+                        'laptop: the reach (ADDRESS:PORT) that the forward tool returned. The exact bundle the app asks for is built first '
+                        '(metro.prewarm). ok is true only when the app loaded its JavaScript; otherwise error "bundle-failed" with the '
+                        'app\'s own error text or "on the dev launcher", Metro\'s side of it, and what to run (the device stays up)'},
           'app_args': {'type': 'array', 'items': {'type': 'string'},
                        'description': 'one more launch argument for the app, in order (repeatable). A leading dash is data, '
                                       'not an option: values are passed with --app-arg= and reach the app as it starts'},
@@ -347,6 +353,7 @@ TOOLS = [
           'variant': {'type': 'string', 'description': 'diagnostic launch variant tokens joined by "+" (default: the standard launch)'},
           'timeout': num('seconds to wait for home (default 240)'),
           'take_over_data': {'type': 'string', 'description': 'end the exact session named in the saved-data busy result'},
+          'from': {'type': 'string', 'description': 'a stopped device of yours: start with a copy of its saved data of this app (one login, several agents)'},
           'clear_state': {'type': 'boolean', 'description': 'erase the app\'s saved data first (a fresh install, keychain included; keep_keychain keeps it)'},
           'keychain': {'type': 'boolean', 'description': 'with clear_state: also delete the app\'s keychain items (the default)'},
           'keep_keychain': {'type': 'boolean', 'description': 'with clear_state: keep the app\'s keychain items'},
@@ -368,7 +375,7 @@ TOOLS = [
           'clear_state': {'type': 'boolean', 'description': 'erase this app\'s saved data on this device first (a fresh install)'},
           'auto_allow_alerts': {'type': 'boolean', 'description': 'answer permission alerts with Allow at once (CI)'},
           'status_bar_941': {'type': 'boolean', 'description': 'a tidy status bar: 9:41, full bars, full battery'},
-          'location': {'type': 'string', 'description': 'the simulated location LAT,LON'},
+          'location': {'type': 'string', 'description': 'the simulated location LAT,LON (default: none)'},
           # lab 4 t92
           'language': {'type': 'string', 'description': 'the device language, e.g. fr-FR (default: the device\'s; a new device has en-US)'},
           'locale': {'type': 'string', 'description': 'the device region format, e.g. fr_FR (default: from language, else en_US)'},
@@ -493,6 +500,18 @@ TOOLS = [
               'rendered per second: NOT the app\'s frame rate), app (CPU, main-thread CPU, busiest threads) and processes '
               '(memory now, peak and change, CPU). Use it instead of sampling /proc or reading frame-timing logs. Example: {"seconds": 5}',
      obj({'seconds': num('the window in wall seconds (default 5, at most 120 here)')})),
+    ('forward', 'What this device can reach through its owner\'s laptop (like adb reverse): a forward makes ADDRESS:PORT on the '
+                'device carry connections that leave from the laptop, to Metro on localhost:8081 or to a backend only the laptop '
+                'can reach (VPN, tailnet). Only the device\'s own processes are admitted; bytes are carried as they are (TLS is not '
+                'opened); the laptop keeps an allowlist of targets (frostline forward allow HOST:PORT, in a shell on the laptop). '
+                'action ls: live forwards with connections, bytes and refused peers. action address: the device\'s forward '
+                'address. action add / rm need the laptop: they work when this server was started by the laptop client '
+                '(frostline mcp --context NAME), which answers them itself. React Native / Expo: help with verb "react-native". '
+                'Metro: action add with port 8081. Example: {"action": "ls"}',
+     obj({'action': {'type': 'string', 'enum': ['ls', 'address', 'add', 'rm'], 'description': 'default ls'},
+          'port': {'type': 'integer', 'description': 'add/rm: the port the device connects to (1024-65535 unless the box admin allows lower)'},
+          'name': {'type': 'string', 'description': 'add: a host name to list the forward under (and the default target host)'},
+          'to': {'type': 'string', 'description': 'add: HOST:PORT as the laptop reaches it (default localhost:PORT, or NAME:PORT); must be on the laptop\'s allowlist'}})),
     ('ps', 'What is up on the Frostline box: each live device with its owner, app, state, age, time left and process count, and any '
            'processes left over from sessions that ended (leftover: they should be empty). Read-only. Use it instead of pgrep. Example: {}',
      obj({})),
@@ -672,7 +691,7 @@ TOOLS = [
     ('explore', 'Crawl an app within a budget (the hand walk as a tool): starts it, taps every hittable element breadth first, '
                 'returns with back/dismiss/relaunch, and per screen records screenshot, tree, tap effect, settle time, stats and log '
                 'errors, then runs detectors (transparent holes, text in the tree but not in the pixels, blurred text, empty buttons, '
-                'error text, taps with no effect, never settles, memory growth). Never types, never signs in, skips destructive labels. '
+                'error text, taps with no effect, never settles, memory growth). Skips destructive labels. An optional sign-in flow runs before crawling. '
                 'Writes explore.json, sheet.md, sheet.html and pictures into out; returns the ranked top findings. Takes minutes.',
      obj({'app': {'type': 'string', 'description': 'an added app by name (see the apps tool)'},
           'out': {'type': 'string', 'description': 'directory on the Frostline box for the sheet, the pictures and explore.json'},
@@ -683,7 +702,10 @@ TOOLS = [
           'skip': {'type': 'string', 'description': 'regex: labels never tapped, added to the built-in list'},
           'only': {'type': 'string', 'description': 'regex: tap only labels matching this'},
           'alerts': {'type': 'string', 'enum': ['allow', 'deny'], 'description': 'how permission alerts are answered (default allow)'},
-          'clear_state': {'type': 'boolean', 'description': 'start from a fresh install of the app'}}, ('app', 'out'))),
+          'clear_state': {'type': 'boolean', 'description': 'start from a fresh install of the app'},
+          'sign_in_flow': {'type': 'string', 'description': 'path to a Maestro YAML sign-in flow on the box'},
+          'signed_in': {'type': 'string', 'description': 'visible label that confirms the local test account is signed in'},
+          'sign_in_env': {'type': 'string', 'description': 'absolute path to a private KEY=VALUE file on the box'}}, ('app', 'out'))),
     ('explore_diff', 'Compare two explore crawls (3x against scale 1, or a release against the previous one): findings only in one, '
                      'screens reached in one only, numbers that differ. Returns JSON with a markdown field.',
      obj({'a': {'type': 'string', 'description': 'an explore output directory'}, 'b': {'type': 'string', 'description': 'the other one'},
@@ -728,7 +750,7 @@ TOOLS = [
           'wait': num('seconds to queue behind a script on this device (default 0: busy at once)')}, ('script',))),
     ('help', 'The whole Frostline CLI surface as one JSON object, to read once: every verb with its options (type, default, '
              'choices, unit), examples, global flags, units (points, app-time milliseconds, wall minutes), exit codes and '
-             'aliases. Pass verb for one verb. Use it instead of guessing a flag.',
+             'aliases. Pass verb for one verb. Use "time" for units or "react-native" for the laptop Metro and forward path.',
      obj({'verb': {'type': 'string', 'description': 'one verb (up, tap, record, ...), or "loop" for the loop and its one-call forms; omit for all of them'},
           'schema': {'type': 'boolean', 'description': 'return the verb’s MCP result schema'}})),
     ('first_hour', 'Call this first. The first-hour path in order: check the machine, add a build, launch, see the screen, act, '
@@ -856,7 +878,7 @@ EXAMPLES = {
     'cli': {'argv': ['find', 'General']}, 'run': {'script': 'print(d.rows("buttons"))'},
     'do': {'steps': [{'tool': 'tap_label', 'arguments': {'label': 'General'}},
                      {'tool': 'wait_for', 'arguments': {'label': 'About'}}]},
-    'motion': {'action': 'start'}, 'strip': {'recording': '/tmp/take', 'every': 100}, 'explore': {'app': 'Wikipedia', 'out': '/tmp/explore-wikipedia', 'minutes': 10}, 'explore_diff': {'a': '/tmp/x3', 'b': '/tmp/x1', 'names': '3x,1x'}, 'help': {'verb': 'up'}, 'first_hour': {}, 'view_url': {},
+    'motion': {'action': 'start'}, 'strip': {'recording': '/tmp/take', 'every': 100}, 'explore': {'app': 'Wikipedia', 'out': '/tmp/explore-wikipedia', 'minutes': 10}, 'explore_diff': {'a': '/tmp/x3', 'b': '/tmp/x1', 'names': '3x,1x'}, 'help': {'verb': 'up'}, 'forward': {'action': 'ls'}, 'first_hour': {}, 'view_url': {},
     'skill': {'section': 'first'},
     'take': {'steps': [{'tool': 'tap_label', 'arguments': {'label': 'General'}}]},
 }
@@ -1171,6 +1193,7 @@ def _argv_for(name, a):
             flag(args, k, v)
         flag(args, 'ui-timeout', a.get('ui_timeout'))
         flag(args, 'metro', bool(a.get('metro')))
+        flag(args, 'metro-url', a.get('metro_url'))
         for x in a.get('app_args') or []:   # r27 (DJ ask): the generic app-argument passthrough, '=' form so a leading
             if not isinstance(x, str):      # dash stays data
                 raise ValueError('app_args entries are strings (one launch argument each)')
@@ -1206,6 +1229,7 @@ def _argv_for(name, a):
         flag(args, 'language', a.get('language'))   # lab 4 t92
         flag(args, 'locale', a.get('locale'))
         flag(args, 'take-over-data', a.get('take_over_data'))
+        flag(args, 'from', a.get('from'))
         flag(args, 'timezone', a.get('timezone'))   # lab 5 r11
         return args
     if name == 'double_tap':
@@ -1334,8 +1358,11 @@ def _argv_for(name, a):
     if name == 'explore':
         args = ['explore', pos(a['app'], 'app'), '--quiet-progress']
         for k, f in (('out', 'out'), ('screens', 'screens'), ('minutes', 'minutes'), ('per_screen', 'per-screen'), ('scale', 'scale'),
-                     ('skip', 'skip'), ('only', 'only'), ('alerts', 'alerts')):
+                     ('skip', 'skip'), ('only', 'only'), ('alerts', 'alerts'), ('sign_in_flow', 'sign-in-flow'),
+                     ('signed_in', 'signed-in')):
             flag(args, f, a.get(k))
+        if a.get('sign_in_env'):
+            flag(args, 'sign-in-env', secrets_path(a['sign_in_env']))
         if a.get('clear_state'):
             args.append('--clear-state')
         return args
@@ -1476,6 +1503,12 @@ def _argv_for(name, a):
         return args
     if name == 'ps':   # tooling lane (audit row 7)
         return ['ps']
+    if name == 'forward':   # lab 5 r16: the box end only lists; the laptop client's MCP proxy answers add and rm itself
+        act = a.get('action') or 'ls'
+        if act not in ('ls', 'address'):
+            raise ValueError('forward %s runs on your laptop, and this server runs on the box: start it through the laptop client '
+                             '(frostline mcp --context NAME) or run `frostline forward ...` in a shell on the laptop' % act)
+        return ['forward', act]
     if name == 'stats':   # tooling lane (audit row 8)
         secs = numeric(a.get('seconds', 5))
         if not 0.2 <= secs <= 120:
@@ -1685,8 +1718,11 @@ def _call_tool(name, a):
                 extra += ['--native', '--scale', str(a['scale'])] if not extra else ['--scale', str(a['scale'])]
             code, png, meta = cli(pre + ['screenshot', '-'] + extra, binary=True, timeout=60)
             if code == 0 and png.startswith(b'\x89PNG'):
-                return {'content': [{'type': 'image', 'data': base64.b64encode(png).decode(), 'mimeType': 'image/png'},
-                                    {'type': 'text', 'text': meta}]}
+                fitted, note = PIC.fit_png(png)
+                blocks = [PIC.image_block(fitted)] if fitted else []
+                if not fitted:
+                    note['next'] = 'screenshot with native false (the 1x picture is small), or look'
+                return {'content': PIC.with_note(blocks + [{'type': 'text', 'text': meta}], [note])}
             return {'content': [{'type': 'text', 'text': meta or png.decode('utf-8', 'replace')[-2000:]}], 'isError': True}
         if name == 'help' and a.get('schema'):
             r = result_schema(a.get('verb'))
@@ -1773,13 +1809,21 @@ def _call_tool(name, a):
         res['content'][0]['text'], blocks = expect_evidence(text)
         res['content'][:0] = blocks
     if code == 0 and name in ('strip', 'motion', 'take'):   # lab 4 L4-0201: the contact sheet / curve plot as an image block
+        shown = []
         png = image_path(name, a, out)
         if png:
-            res['content'].insert(0, {'type': 'image', 'data': base64.b64encode(png).decode(), 'mimeType': 'image/png'})
+            fitted, note = PIC.fit_png(png)
+            shown.append(note)
+            if fitted:
+                res['content'].insert(0, PIC.image_block(fitted))
         if name == 'take':   # the change map, when asked for, is the second picture
             png = image_path('take_map', a, out)
             if png:
-                res['content'].insert(1, {'type': 'image', 'data': base64.b64encode(png).decode(), 'mimeType': 'image/png'})
+                fitted, note = PIC.fit_png(png)
+                shown.append(note)
+                if fitted:
+                    res['content'].insert(1 if res['content'] and res['content'][0].get('type') == 'image' else 0, PIC.image_block(fitted))
+        res['content'] = PIC.with_note(res['content'], shown)
     if code == 0 and name == 'record' and (a.get('action') or 'run') == 'start':
         res['content'][0]['text'] = mcp_stop_hint(text)   # DOGFOOD-1 #1: the way to stop, as this tool (not a shell command)
     if code == 0 and name == 'record':
@@ -2311,12 +2355,17 @@ def call_look(pre, a, verbose):
     labels = record.get('labels') or []
     content = []
     if a.get('image') or a.get('native') or (len(labels) < 3 and not a.get('only')):
-        content.append({'type': 'image', 'data': png, 'mimeType': 'image/png'})
+        fitted, note = PIC.fit_png(base64.b64decode(png)) if isinstance(png, str) else (None, {'inline': False, 'why': 'no picture'})
+        if fitted:
+            content.append(PIC.image_block(fitted))
+        picture_note = note
+    else:
+        picture_note = None
     shaped = record if verbose else lean('look', record)
     if previous is not None and 'content_sha256' in record:
         shaped['content_sha256'] = record['content_sha256']
     content.append({'type': 'text', 'text': dumps(shaped)})
-    return {'content': content}
+    return {'content': PIC.with_note(content, [picture_note])}   # the note about a picture comes after the answer, never before it
 
 
 def _evidence_bytes(path, cap):
@@ -2353,7 +2402,10 @@ def expect_evidence(text, cap=4 << 20):
             continue
         data = _evidence_bytes(src, cap)
         if key == 'screenshot' and data and data.startswith(b'\x89PNG'):
-            blocks.append({'type': 'image', 'data': base64.b64encode(data).decode(), 'mimeType': 'image/png'})
+            fitted, note = PIC.fit_png(data)
+            if fitted:
+                blocks.append(PIC.image_block(fitted))
+            blocks = PIC.with_note(blocks, [dict(note, path=src)])
         if who is None:
             continue   # the server's own account reads the run directory
         copy = None
@@ -2485,14 +2537,27 @@ def record_fetch(out, cap=8 << 20, finished_only=False):
         except (ValueError, TypeError):
             return []
     blocks, skipped = [], []
-    png = read_output(os.path.join(d, 'strip.png'), 4 << 20)
+    notes = []
+    png = read_output(os.path.join(d, 'strip.png'), 8 << 20)
     if png and png.startswith(b'\x89PNG'):
-        blocks.append({'type': 'image', 'data': base64.b64encode(png).decode(), 'mimeType': 'image/png'})
+        fitted, note = PIC.fit_png(png)
+        notes.append(dict(note, what='strip', path=os.path.join(d, 'strip.png')))
+        if fitted:
+            blocks.append(PIC.image_block(fitted))
+    clip, note = PIC.clip_from_take(read_output, d)   # a small animated picture of the take, for a client that can show one
+    if clip:
+        blocks.append(PIC.image_block(clip))
+        notes.append(dict(note, what='clip'))
+    elif note.get('why') and 'at least two' not in note['why']:
+        notes.append(dict(note, what='clip', path=os.path.join(d, 'frames')))
     extension = 'mp4' if str(r.get('video') or '').endswith('/video.mp4') else 'mkv'
     mime = 'video/mp4' if extension == 'mp4' else 'video/x-matroska'
     container = 'MP4' if extension == 'mp4' else 'Matroska'
     vp = os.path.join(d, 'video.' + extension)
-    vid = read_output(vp, cap)
+    vid = read_output(vp, min(cap, PIC.video_cap()))
+    if not vid and os.path.isfile(vp) and member() is None:   # over the inline cap: the file stays where it is, and the answer says so
+        notes.append({'what': 'video', 'inline': False, 'why': 'a video of %d bytes is over the %d byte inline cap' % (os.path.getsize(vp), PIC.video_cap()),
+                      'path': vp, 'bytes': os.path.getsize(vp)})
     if vid:
         fname = '%s.%s' % (os.path.basename(os.path.normpath(d)) or 'recording', extension)
         blocks.append({'type': 'resource', 'resource': {'uri': 'file://' + vp, 'name': fname, 'title': fname,
@@ -2500,7 +2565,8 @@ def record_fetch(out, cap=8 << 20, finished_only=False):
         blocks.append({'type': 'text', 'text': json.dumps({'video': {'name': fname, 'format': container +
                                                                      ', H.264, variable frame rate', 'save_as': fname}})})
     elif r.get('video') or os.path.basename(vp) in str(r):
-        skipped.append('%s could not be returned (missing, unreadable, or over %d MiB)' % (os.path.basename(vp), cap >> 20))
+        skipped.append('%s could not be returned (missing, unreadable, or over %d MiB)' % (os.path.basename(vp), min(cap, PIC.video_cap()) >> 20))
+    blocks = PIC.with_note(blocks, notes)
     if skipped:
         blocks.append({'type': 'text', 'text': json.dumps({'fetch': skipped,
                        'next': 'copy the video from the recording directory on the box'})})
@@ -2510,7 +2576,7 @@ def record_fetch(out, cap=8 << 20, finished_only=False):
 SHORT_KEYS = ('source_checkout', 'ok', 'stale', 'cmd', 'session', 'device', 'default_device', 'owner', 'state', 'app', 'app_pid', 'ready_by',
               'up_s', 'phases', 'uptime_s', 'remaining_s',
               'ends_by', 'limits', 'reason', 'app_gone', 'app_exit', 'server_died', 'supervisor_alive', 'moved', 'warnings', 'error', 'message', 'why', 'next', 'holders', 'ms',
-              'project', 'recipes', 'recipes_cut')   # the recipes the folder keeps (frostline_project.py): up and status name them
+              'warning', 'metro', 'shows', 'session_kept', 'project', 'recipes', 'recipes_cut')   # the recipes the folder keeps (frostline_project.py): up and status name them
 
 
 def has_abs_path(v, depth=0):
@@ -2659,7 +2725,7 @@ def shape_result(name, a, text, code):
     return '\n'.join(lines)
 
 
-def image_path(name, a, out, cap=4 << 20):
+def image_path(name, a, out, cap=8 << 20):
     import frostline_users as USERS
     try:
         r = json.loads(out.splitlines()[-1])
@@ -2712,6 +2778,8 @@ INSTRUCTIONS = (
     'has left; run_show says what a run was and how it ended; logs (run "last" for a finished run) and doctor explain a '
     'failure: never read files under the state folder. gc_plan shows disk and what can be removed. '
     'Paths in arguments are paths on this machine, not yours. '
+    'A React Native / Expo project on a laptop: call help with verb "react-native" before anything else (Metro stays on the '
+    'laptop, forward connects the device to it; no source copy, no shell on the box). '
     'The help tool lists every verb, option and example (each verb names its MCP tool and arguments); the skill tool returns '
     'the agent guide; view_url says where a human can watch.')
 

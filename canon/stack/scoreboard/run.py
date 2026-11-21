@@ -2135,11 +2135,22 @@ def secret_audit(out_dir, ts, secrets, log_dirs=()):
     return left
 
 
+TRUST_DEVICES = [None]   # devices whose trust roots a fixture's CA goes into (#800: roots belong to one device); None = the CLI's own default
+
+
 def trust_cli(args):
-    """lab 4 L4-0124: `frostline trust ...` on the device user trust store of the CLI's state (no --device: it is per state)"""
+    """lab 4 L4-0124: `frostline trust ...` on every device the run drives (#800 files a root under one device; with no --device
+    the root would belong to the CLI's default device and no worker's app would trust the fixture's CA: icecubes and mastodon
+    core failed on 4.37.10 B2 that way). One answer comes back: the first failure, else the first device's."""
+    res = None
     try:
-        p = subprocess.run([CLI['path'], 'trust'] + [str(a) for a in args] + ['--json'], capture_output=True, text=True, timeout=60, env=ENV)
-        return json.loads(p.stdout.strip().splitlines()[-1])
+        for dv in (TRUST_DEVICES if args and args[0] in ('add-root', 'remove-root') else [None]):
+            pre = [CLI['path']] + (['--device', dv] if dv and not CLI['single'] else [])
+            p = subprocess.run(pre + ['trust'] + [str(a) for a in args] + ['--json'], capture_output=True, text=True, timeout=60, env=ENV)
+            r = json.loads(p.stdout.strip().splitlines()[-1])
+            if res is None or (res.get('ok') and not r.get('ok')):
+                res = r
+        return res
     except (subprocess.TimeoutExpired, ValueError, IndexError, OSError) as e:
         return {'ok': False, 'error': repr(e)[:200]}
 
@@ -2591,6 +2602,7 @@ def main():
                 LAUNCHER = kl
         if not a.cli_device:
             a.devices = 1
+        TRUST_DEVICES[:] = [a.device] if a.flow and a.device else ['d%d' % (i + 1) for i in range(a.devices)] if a.cli_device else [None]
         try:
             st = json.loads(subprocess.run([a.cli, 'status'], capture_output=True, text=True, timeout=60, env=ENV).stdout)
             CLI.update(state=(st.get('config') or {}).get('state'), mode=(st.get('config') or {}).get('mode'))

@@ -18,7 +18,7 @@ sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 import frostline_users as U   # noqa: E402
 
-spec = importlib.util.spec_from_file_location('frostline_client_u', HERE / 'frostline_client.py')
+spec = importlib.util.spec_from_file_location('frostline_client_u', HERE / 'frostline_client_main.py')
 FCL = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(FCL)
 

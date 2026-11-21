@@ -12,7 +12,6 @@ passthrough accidentally fast and hid the bug.
 
 Run: python3 -m unittest canon/stack/tools/tests/test_metro_front_conn_close_r28.py
 """
-import json
 import socket
 import subprocess
 import sys
@@ -55,6 +54,18 @@ def raw_request(port, method=b'GET', path=b'/status', keep_alive=True):
     return dt, data
 
 
+def manifest_payload(port):
+    return (b'{"launchAsset":{"url":"http://127.0.0.1:%d/index.bundle","contentType":"application/javascript"},'
+           b'"runtimeVersion":"exposdk:55.0.0"}' % port)
+
+
+def chunked_manifest(port):
+    doc = manifest_payload(port)
+    left, right = doc[:len(doc) // 2], doc[len(doc) // 2:]
+    return (b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n'
+            + b'%x\r\n%s\r\n%x\r\n%s\r\n0\r\n\r\n' % (len(left), left, len(right), right))
+
+
 class FakeKeepAliveUpstream:
     """answers at once, then holds the connection open HOLD_S unless the request asked for close (Metro's keep-alive)"""
 
@@ -88,12 +99,7 @@ class FakeKeepAliveUpstream:
             method = head.split(b' ')[0]
             path = head.split(b' ')[1] if head.count(b' ') >= 2 else b'/'
             if path.startswith(b'/manifest'):
-                # Metro's manifest answer: chunked JSON that names the upstream's own host:port
-                doc = (b'{"launchAsset":{"url":"http://127.0.0.1:%d/index.bundle","contentType":"application/javascript"},'
-                       b'"runtimeVersion":"exposdk:55.0.0"}' % self.port)
-                c.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n'
-                          + b'%x\r\n' % (len(doc) // 2) + doc[:len(doc) // 2] + b'\r\n'
-                          + b'%x\r\n' % (len(doc) - len(doc) // 2) + doc[len(doc) // 2:] + b'\r\n0\r\n\r\n')
+                c.sendall(chunked_manifest(self.port))
             elif method == b'HEAD':
                 c.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n')
             else:
@@ -155,20 +161,13 @@ class ConnClose(unittest.TestCase):
         self.assertIn(b'200 OK', data, data[:200])
         self.assertLess(dt, 1.0, 'HEAD held %.2f s' % dt)
 
-    def test_a_chunked_rewritten_answer_is_correct(self):
-        """a chunked manifest that names the upstream must go out de-chunked, rewritten to the front, with a
-        Content-Length and no Transfer-Encoding: chunk sizes cannot survive the rewrite (the old front added a
-        Content-Length beside Transfer-Encoding and left the shifted chunks in place)."""
+    def test_chunked_manifest_keeps_its_payload_and_upstream_url(self):
         dt, data = raw_request(self.fport, path=b'/manifest')
         self.assertLess(dt, 1.0)
         head, _, body = data.partition(b'\r\n\r\n')
-        head_l = head.lower()
-        self.assertIn(b'200 ok', head_l)
-        self.assertNotIn(b'transfer-encoding', head_l)
-        self.assertIn(b'content-length: %d' % len(body), head_l)
-        self.assertNotIn(b'\r\n0\r\n', body)              # no chunk framing left
-        doc = json.loads(body)
-        self.assertEqual(doc['launchAsset']['url'], 'http://127.0.0.1:%d/index.bundle' % self.fport)
+        self.assertEqual(body, manifest_payload(self.up.port))
+        self.assertIn(b'content-length: %d' % len(body), head.lower())
+        self.assertNotIn(b'transfer-encoding', head.lower())
 
     def test_the_fake_itself_really_holds_keep_alive(self):
         """the premise: without Connection: close this upstream keeps the answer unreadable until it times out"""

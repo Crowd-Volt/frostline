@@ -43,6 +43,8 @@ New in 4.37.5 on this page: `expect` and the `--expect-*` options, time units (`
 
 A first install needs an arm64 Linux machine with 2 CPUs, 8 GiB of memory and 45 GB of free disk (the installer checks
 all three and warns under 12 GiB; 4 CPUs and 16 GiB is the size we test most).
+The kernel must have the `PROCMAP_QUERY` call (Linux 6.11 or newer): Ubuntu 24.04 with the HWE kernel, or your cloud's
+rolling kernel. The installer checks it and names the package when it is missing.
 
 Everything below assumes the machine is set up. If not, run the installer you downloaded next to the kit first:
 `sudo bash ./install-canon4.37.9.1.sh --yes` (the name carries the release; one line per step; the full log is

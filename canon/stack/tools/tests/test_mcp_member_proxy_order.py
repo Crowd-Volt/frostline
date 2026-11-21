@@ -27,9 +27,11 @@ lock = threading.Lock()
 def answer(req, t0):
     time.sleep(DELAY.get(req["params"]["name"], 0.0))
     with lock:
-        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"content": [{"type": "text", "text": json.dumps({"ok": True, "tool": req["params"]["name"], "began": t0})}]}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"content": [{"type": "text", "text": json.dumps({"ok": True, "tool": req["params"]["name"], "began": t0, "arguments": req["params"].get("arguments")})}]}}), flush=True)
 for line in sys.stdin:
     req = json.loads(line)
+    if req.get("method") == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"protocolVersion": "2025-03-26", "instructions": "base text"}}), flush=True)
     if req.get("method") == "tools/call":
         threading.Thread(target=answer, args=(req, time.time()), daemon=True).start()
 '''
@@ -52,7 +54,7 @@ def call(i, name, **args):
 
 
 class MemberProxy(unittest.TestCase):
-    def drive(self, plan, slow, default_device=None):
+    def drive(self, plan, slow, default_device=None, device=None, session=None):
         """plan: [(delay_before_send, request)]; slow: {member tool: seconds the member's own work takes}. Returns ({id: answered_at}, t0)"""
         r, w = os.pipe()
         stdin = os.fdopen(r, 'rb')
@@ -66,7 +68,7 @@ class MemberProxy(unittest.TestCase):
             return types.SimpleNamespace(stdout=json.dumps({'ok': True, 'tool': tool}).encode(), returncode=0)
 
         t0 = time.monotonic()
-        runner = threading.Thread(target=lambda: MM.run([sys.executable, '-c', SERVER], dict(os.environ), invoke, stdin, out, default_device=default_device), daemon=True)
+        runner = threading.Thread(target=lambda: MM.run([sys.executable, '-c', SERVER], dict(os.environ), invoke, stdin, out, device=device, default_device=default_device, session=session), daemon=True)
         runner.start()
         for delay, req in plan:
             time.sleep(delay)
@@ -91,6 +93,25 @@ class MemberProxy(unittest.TestCase):
         record = json.loads(self.replies[2]['result']['content'][0]['text'])
         self.assertEqual(record['default_device'], 'mine')
         self.assertNotIn('default_device', json.loads(self.replies[3]['result']['content'][0]['text']))
+
+    def test_calls_without_a_device_go_to_the_sessions_device_and_an_explicit_device_wins(self):
+        self.drive([(0, call(1, 'look')), (0, call(2, 'look', device='bob-2')), (0.05, call(3, 'status'))], {},
+                   device=lambda: 'a-s1', session=lambda: {'id': 's1', 'device': 'a-s1'})
+        sent = lambda i: json.loads(self.replies[i]['result']['content'][0]['text'])['arguments']
+        self.assertEqual(sent(1)['device'], 'a-s1')
+        self.assertEqual(sent(2)['device'], 'bob-2')
+        self.assertEqual(sent(3)['device'], 'a-s1')
+
+    def test_the_agent_is_told_its_session_when_it_connects_and_status_names_it(self):
+        self.drive([(0, {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}}), (0.05, call(2, 'status'))], {},
+                   device=lambda: 'a-s1', default_device=lambda: 'a-s1', session=lambda: {'id': 's1', 'device': 'a-s1'})
+        text = self.replies[1]['result']['instructions']
+        self.assertTrue(text.startswith('base text'))
+        self.assertIn('agent session s1', text)
+        self.assertIn('device a-s1', text)
+        self.assertIn('frostline mcp --session s1', text)
+        status = json.loads(self.replies[2]['result']['content'][0]['text'])
+        self.assertEqual((status['agent_session'], status['default_device']), ('s1', 'a-s1'))
 
     def test_a_status_behind_a_member_up_waits_for_it(self):
         at, _, _ = self.drive([(0, call(1, 'up', app='X')), (0.1, call(2, 'status'))], {'up': 0.6})

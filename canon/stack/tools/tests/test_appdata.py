@@ -159,7 +159,8 @@ class PeriodicSave(unittest.TestCase):
                 return real(e, src, dst, counts)
             appdata._entry = flaky
             try:
-                out = appdata.save(str(prefix), str(store), periodic=True)
+                (d / 'ctl').mkdir()
+                out = appdata.save(str(prefix), str(store), periodic=True, control=str(d / 'ctl'))
             finally:
                 appdata._entry = real
             self.assertTrue(out['saved'])
@@ -178,6 +179,8 @@ class StoreSafety(unittest.TestCase):
         self.prefix, self.store = self.d / 'p', self.d / 'appdata/default/org.example.app'
         (self.prefix / 'Users/runner/Documents').mkdir(parents=True)
         (self.prefix / '.frostline-appdata.json').write_text('{"restore": "restored"}')
+        self.control = self.d / 'control/20261120T150000Z-abcd'   # lab 3 v163: the launch's host-owned control folder
+        self.control.mkdir(parents=True, mode=0o700)
 
     def tearDown(self):
         shutil.rmtree(self.d)
@@ -187,7 +190,7 @@ class StoreSafety(unittest.TestCase):
 
     def test_crash_between_renames_keeps_the_last_save(self):
         self.note('v1')
-        self.assertTrue(appdata.save(self.prefix, self.store, periodic=True)['saved'])
+        self.assertTrue(appdata.save(self.prefix, self.store, periodic=True, control=self.control)['saved'])
         os.rename(self.store / 'home', self.store / 'home.old')   # the state a crash after the first rename leaves
         users = self.d / 'p2/Users/runner'
         users.mkdir(parents=True)
@@ -203,23 +206,50 @@ class StoreSafety(unittest.TestCase):
         appdata._entry = crash
         try:
             with self.assertRaises(RuntimeError):
-                appdata.save(self.prefix, self.store, periodic=True)
+                appdata.save(self.prefix, self.store, periodic=True, control=self.control)
         finally:
             appdata._entry = real
         self.assertEqual((self.store / 'home/Documents/note.txt').read_text(), 'v1')   # healed, and the partial copy did not land
-        self.assertTrue(appdata.save(self.prefix, self.store)['saved'])
+        self.assertTrue(appdata.save(self.prefix, self.store, control=self.control)['saved'])
         self.assertFalse((self.store / 'home.old').exists() or (self.store / 'home.new').exists())
 
     def test_periodic_after_final_or_teardown_does_nothing(self):
         self.note('final')
-        self.assertTrue(appdata.save(self.prefix, self.store)['saved'])
+        self.assertTrue(appdata.save(self.prefix, self.store, control=self.control)['saved'])
         self.note('late')
-        out = appdata.save(self.prefix, self.store, periodic=True)
+        out = appdata.save(self.prefix, self.store, periodic=True, control=self.control)
         self.assertFalse(out['saved'])
         self.assertEqual((self.store / 'home/Documents/note.txt').read_text(), 'final')
-        (self.prefix / '.frostline-appdata-final').unlink()
+        (self.control / 'appdata-final').unlink()
+        (self.control / 'teardown').touch()
+        self.assertFalse(appdata.save(self.prefix, self.store, periodic=True, control=self.control)['saved'])
+
+    def test_markers_the_device_writes_in_its_prefix_change_nothing(self):
+        # lab 3 v163: both old marker names written inside the device; periodic saves go on and keep advancing
         (self.prefix / '.frostline-teardown').touch()
-        self.assertFalse(appdata.save(self.prefix, self.store, periodic=True)['saved'])
+        (self.prefix / '.frostline-appdata-final').touch()
+        for text in ('one', 'two'):
+            self.note(text)
+            self.assertTrue(appdata.save(self.prefix, self.store, periodic=True, control=self.control)['saved'])
+            self.assertEqual((self.store / 'home/Documents/note.txt').read_text(), text)
+        # a crash now (no teardown save) still finds the last periodic save
+        self.assertEqual((self.store / 'home/Documents/note.txt').read_text(), 'two')
+
+    def test_a_periodic_save_without_the_control_folder_does_nothing(self):
+        self.note('x')
+        out = appdata.save(self.prefix, self.store, periodic=True)
+        self.assertFalse(out['saved'])
+        self.assertIn('no control folder', out['why'])
+        self.assertTrue(appdata.save(self.prefix, self.store)['saved'])   # the teardown save still runs (no marker written)
+        self.assertFalse((self.prefix / '.frostline-appdata-final').exists())
+
+    def test_command_line_takes_the_control_folder(self):
+        self.note('cli')
+        self.assertEqual(appdata.main(['appdata.py', 'save', str(self.prefix), str(self.store), '--periodic']), 0)
+        self.assertFalse((self.store / 'home').exists())
+        self.assertEqual(appdata.main(['appdata.py', 'save', str(self.prefix), str(self.store), '--control', str(self.control)]), 0)
+        self.assertTrue((self.control / 'appdata-final').exists())
+        self.assertEqual(appdata.main(['appdata.py', 'save', str(self.prefix), str(self.store), '--control']), 2)
 
     def test_lock_is_beside_the_store_and_exclusive(self):
         import fcntl
@@ -229,7 +259,7 @@ class StoreSafety(unittest.TestCase):
             with self.assertRaises(BlockingIOError):
                 fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
             lk.close()
-        self.assertTrue(appdata.save(self.prefix, self.store)['saved'])
+        self.assertTrue(appdata.save(self.prefix, self.store, control=self.control)['saved'])
         self.assertFalse((self.store / '.save.lock').exists())
 
 if __name__ == '__main__':
