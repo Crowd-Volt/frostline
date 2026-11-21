@@ -16,6 +16,7 @@ running `dev` again skips what is already satisfied.
 """
 import hashlib
 import os
+import re
 import shlex
 import time
 from pathlib import Path
@@ -27,6 +28,7 @@ import frostline_svc as S
 
 MAX_FILES = 20000
 BUILD_JOB = 'dev-build'
+RELOAD_JOB = 'dev-reload'
 
 
 class DevError(Exception):
@@ -213,6 +215,13 @@ def project_status(sm, cli, device=None):
             add('bundle', False, e.message)
     if settings.get('build'):
         add('build', True, 'would run: %s   (shown, not run; only `frostline dev --build` runs it)' % settings['build'])
+    rel = P.normalize_reload(settings, sm.get('reload'))
+    if rel:
+        if rel['kind'] == 'exec':
+            add('reload', True, 'kind: exec — would run: %s%s (shown, not run; requires --trust-source COMMIT)' % (
+                rel['cmd'], ', ready ' + rel['ready'] if rel.get('ready') else ''))
+        else:
+            add('reload', True, 'kind: metro%s' % (' (service %s)' % rel['service'] if rel.get('service') else ''))
     names = [r['name'] for r in sm.get('recipes', [])]
     default = settings.get('default_recipe')
     if default and default not in names:
@@ -258,9 +267,41 @@ def status_lines(out):
 DEV_PARTIAL_EXIT = 23   # the class `dev-partial`: some stages ran and one failed (frostline.EXIT carries the same number)
 
 
+def _check_exec_ready(spec, job_key, cli, timeout_s=30.0):
+    """Verify `reload: { kind: exec, ready: ... }` after the reload command exits 0. Returns (ok, error_message_or_None)."""
+    kind, arg = S.split_ready(spec)
+    if kind == 'log':
+        log_path = S.job_dir(job_key) / 'log'
+        try:
+            with open(log_path, 'rb') as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                f.seek(max(0, size - 262144))
+                text = f.read(262144).decode('utf-8', 'replace')
+        except OSError:
+            text = ''
+        if re.search(arg, text):
+            return True, None
+        return False, 'reload output did not match %s' % spec
+    if kind in ('http', 'port'):
+        deadline = time.monotonic() + min(float(timeout_s or 30.0), 30.0)
+        while True:
+            if S.check_ready(spec, None, owned=None):
+                return True, None
+            if time.monotonic() >= deadline:
+                return False, 'reload readiness check timed out: %s' % spec
+            time.sleep(0.1)
+    label = spec.partition(':')[2].strip() if spec.startswith(('label:', 'visible:')) else spec
+    wait_s = max(1, int(min(float(timeout_s or 30.0), 30.0)))
+    rc, visible = cli(['wait-for', label, '--timeout', str(wait_s)])
+    if rc or not (visible or {}).get('ok'):
+        return False, 'reload readiness label not visible: %s' % label
+    return True, None
+
+
 def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=False, minutes=None, dry_run=False,
         multi_user=False, say=None, device=None, live=None, reload=False, expect_visible=None, launch=(), app_name=None,
-        backend=None, source_changed=False, prepare_reset=False, native_changed=()):
+        backend=None, source_changed=False, prepare_reset=False, native_changed=(), trust_source=None, source_commit=None):
     """run the stages; returns (exit code, answer). A refusal before anything started is exit 2; a stage that failed exits with its own code"""
     t0 = time.monotonic()
     previous_stage = t0
@@ -269,6 +310,8 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
     backend_note = None
     reload_wait = None
     prepared = False   # a prepare step that writes under node_modules ran this time: what a running service loaded from there is out of date
+    cold_start = False
+    exec_commit = None
 
     def done(stage, ok, detail, rc=0, skipped=False, **extra):
         nonlocal previous_stage
@@ -287,6 +330,14 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
             out['reload_wait_s'] = reload_wait   # the pause the reload keeps after the previous reload (a crash guard), inside the stage's time
         if not dry_run:
             out['running'] = {'services': live_jobs(), 'device': session_of(cli)}
+            if ok and cold_start and source_commit and sm and sm.get('project'):
+                sess = (out['running'].get('device') or {}).get('session')
+                st_data = read_state(sm['project'])
+                st_data['applied_commit'] = source_commit
+                st_data['applied_session'] = sess
+                st_data.pop('reload_pending_commit', None)
+                st_data.pop('reload_pending_session', None)
+                write_state(sm['project'], st_data)
         if not ok and 'error' not in out:
             out['error'] = 'dev-partial'
             out['stage_exit'] = rc   # r25 T5: one exit status per class (23); the failing stage's own status stays visible here
@@ -306,20 +357,35 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
     if problems or not app:
         return refuse('project', ('the project file has problems: ' + '; '.join(problems)) if problems else 'no `app:` in .frostline/project.yaml',
                       'frostline project status')
-    metro = settings.get('metro_service')
-    expected = expect_visible or settings.get('ready_label')
-    if reload and (not metro or not expected):
-        return refuse('reload', 'reload needs a metro_service and an expected app label', 'frostline help dev')
+    reload_cfg = P.normalize_reload(settings, sm.get('reload'))
+    is_metro = bool(reload_cfg and reload_cfg.get('kind') == 'metro')
+    is_exec = bool(reload_cfg and reload_cfg.get('kind') == 'exec')
+    metro = reload_cfg.get('service') if is_metro else None
+    settle_s = (reload_cfg.get('settle_s') if is_metro else None) or settings.get('reload_settle_s')
+    expected = expect_visible or (reload_cfg.get('ready_label') if is_metro else None) or settings.get('ready_label')
+    if reload:
+        if is_metro and (not metro or not expected):
+            return refuse('reload', 'reload (kind: metro) needs a metro service and an expected app label', 'frostline help dev')
+        if not is_metro and not is_exec:
+            return refuse('reload', 'reload needs a reload: section in .frostline/project.yaml (kind: exec or kind: metro)', 'frostline help dev')
     if metro and (metro not in (sm.get('services') or {}) or not sm['services'][metro].get('ready')):
-        return refuse('service', 'metro_service must name a service with a readiness check', 'frostline project status')
-    if (sm.get('services') or {} or build or reload or recipe or settings.get('default_recipe')) and not dry_run:   # the repository's commands start as you: only from a file nobody else can change
+        return refuse('service', 'metro service must name a service in `services:` with a readiness check', 'frostline project status')
+    if (sm.get('services') or {} or build or reload or reload_cfg or recipe or settings.get('default_recipe')) and not dry_run:   # the repository's commands start as you: only from a file nobody else can change
         unsafe = P.unsafe_project_file(root)
         if unsafe:
             return refuse('project', 'dev will not start the services of this project: ' + unsafe, 'frostline project status')
+    if is_exec and reload and not dry_run:
+        exec_commit, committed_reload, why = DS.resolve_trusted_exec_reload(root, trust_source)
+        if why:
+            done('reload', False, why)
+            return result(False, 2, error='untrusted-source', message=why, stopped_at='reload',
+                          **({'commit': exec_commit} if exec_commit else {}),
+                          next=('frostline dev --reload --trust-source %s' % exec_commit) if exec_commit else 'frostline help dev')
+        reload_cfg = committed_reload
     bk_env, bk_arg = settings.get('backend_env'), settings.get('backend_arg')
     if backend and not (bk_env or bk_arg):
         return refuse('backend', 'the project file does not say how the app is told its backend: --backend needs backend_env or backend_arg',
-                      'add `backend_env: NAME` (an environment variable of the commands dev starts, read when Metro bundles) or '
+                      'add `backend_env: NAME` (an environment variable of the commands dev starts) or '
                       '`backend_arg: --flag` (a launch argument of the app) to .frostline/project.yaml')
     done('project', True, '%s, app %s%s' % (root, app, ', backend %s via %s' % (
         backend_shown(backend), ' and '.join(x for x in (bk_env and 'environment ' + bk_env, bk_arg and 'launch argument ' + bk_arg) if x)) if backend else ''))
@@ -347,8 +413,36 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
                           message='the switched source changes native paths (%s): a JavaScript reload would not pick them up, rebuild with --build'
                                   % shown_native,
                           next='frostline down   (then frostline dev --build)', stopped_at='native', native_paths=list(native_changed))
-    if source_changed and app_up and metro and expected and not reload and not dry_run:
-        reload = True   # the checkout moved to another commit: the same native app loads its new JavaScript from the same Metro
+    pending_exec_reload = False
+    if app_up and is_exec and not dry_run:
+        saved_state = read_state(root)
+        cur_session = st.get('session')
+        pending_commit = saved_state.get('reload_pending_commit')
+        pending_session = saved_state.get('reload_pending_session')
+        applied_commit = saved_state.get('applied_commit')
+        applied_session = saved_state.get('applied_session')
+        same_pending_session = (pending_session is None or cur_session is None or pending_session == cur_session)
+        same_applied_session = (applied_session is None or cur_session is None or applied_session == cur_session)
+        pending_exec_reload = bool(
+            (pending_commit and same_pending_session) or
+            (source_commit and applied_commit and same_applied_session and applied_commit != source_commit)
+        )
+        if source_changed or pending_exec_reload:
+            saved_state['reload_pending_commit'] = source_commit or pending_commit or 'pending'
+            saved_state['reload_pending_session'] = cur_session
+            write_state(root, saved_state)
+    if (source_changed or pending_exec_reload) and app_up and not reload and not dry_run:
+        if is_metro and expected:
+            reload = True   # the checkout moved to another commit: reload via the configured metro adapter
+        elif is_exec:
+            exec_commit, committed_reload, why = DS.resolve_trusted_exec_reload(root, trust_source)
+            if why:
+                done('reload', False, why)
+                return result(False, 2, error='untrusted-source', message=why, stopped_at='reload',
+                              **({'commit': exec_commit} if exec_commit else {}),
+                              next=('frostline dev --reload --trust-source %s' % exec_commit) if exec_commit else 'frostline help dev')
+            reload_cfg = committed_reload
+            reload = True
     if app_up and launch:
         wanted = ', '.join(word.partition('=')[0] for word in launch)
         return refuse('device', 'the project app is already up: launch options require a new session (%s)' % wanted,
@@ -518,28 +612,71 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
         return refuse('metro ready', 'Metro has no ready service port', 'frostline svc status ' + metro)
     bundle_proof = None
     if dry_run and reload:
-        plan.append('reload and verify ' + expected)
+        if is_exec:
+            plan.append('reload (exec): run `%s`%s' % (reload_cfg['cmd'], ', ready ' + reload_cfg['ready'] if reload_cfg.get('ready') else ''))
+        else:
+            plan.append('reload and verify ' + expected)
     cold_start = not app_up and not dry_run
     if app_up and reload and not dry_run:
-        if st.get('metro_url') != metro_url:
-            return refuse('reload', 'the running app uses a different Metro URL', 'frostline down')
-        rc, out = cli(['restart-app', '--expect-visible', expected] + (['--settle', settings['reload_settle_s']] if settings.get('reload_settle_s') else []))
-        out = out or {}
-        route = 'packager'
-        if rc and out.get('reload_unavailable'):
-            route = 'native relaunch'
-            rc, out = cli(['relaunch'])
-            out = out or {}
-        if rc:
-            done('reload', False, out.get('message') or 'reload missing fresh bundle request or app-ready proof', route=route)
-            return result(False, rc, stopped_at='reload')
-        if route == 'packager':
-            bundle_proof = (out.get('bundle_request_s'), out.get('bundle_ok_s'), out.get('restart_s'))
+        if is_exec:
+            reload_timeout = float(reload_cfg.get('timeout_s') or 60.0)
+            reload_cwd = reload_cfg.get('cwd_abs') or root
+            shown = {'command': reload_cfg['cmd'], 'cwd': reload_cwd}
+            if say:
+                say('dev: reload: %s (in %s)' % (reload_cfg['cmd'], reload_cwd))
+            rkey = S.scope_key(RELOAD_JOB, device)
+            try:
+                S.start(RELOAD_JOB, reload_cfg['argv'], kind='job', cwd=reload_cwd, ttl_s=reload_timeout + 60,
+                        device=device, extra_env=backend_env)
+                got = S.wait(rkey, reload_timeout)
+            except S.SvcError as e:
+                if e.kind == 'timeout':
+                    S.stop(rkey, 'reload-timeout')
+                done('reload', False, 'the reload command %s: %s' % ('did not finish in %g s' % reload_timeout if e.kind == 'timeout' else 'did not start', e.message),
+                     route='exec', tail=(e.extra.get('job') or {}).get('tail'), **shown)
+                return result(False, 1, stopped_at='reload', next='frostline job logs %s' % RELOAD_JOB)
+            if not got['ok']:
+                done('reload', False, 'the reload command exited %s' % got.get('exit_code'), route='exec', tail=got.get('tail'), **shown)
+                return result(False, 1, stopped_at='reload', next='frostline job logs %s' % RELOAD_JOB)
+            ready_spec = reload_cfg.get('ready')
+            if ready_spec:
+                ok_ready, ready_err = _check_exec_ready(ready_spec, rkey, cli, reload_timeout)
+                if not ok_ready:
+                    done('reload', False, ready_err, route='exec', ready=ready_spec, **shown)
+                    return result(False, 1, stopped_at='reload', next='frostline job logs %s' % RELOAD_JOB)
+            if expect_visible and expect_visible != ready_spec:
+                ok_vis, vis_err = _check_exec_ready('label:' + expect_visible, rkey, cli, reload_timeout)
+                if not ok_vis:
+                    done('reload', False, vis_err, route='exec', **shown)
+                    return result(False, 1, stopped_at='reload')
+            if exec_commit:
+                st_data = read_state(root)
+                st_data['applied_commit'] = exec_commit
+                st_data['applied_session'] = st.get('session')
+                st_data.pop('reload_pending_commit', None)
+                st_data.pop('reload_pending_session', None)
+                write_state(root, st_data)
+            done('reload', True, 'exec', route='exec', **shown, **({'ready': ready_spec} if ready_spec else {}))
         else:
-            phases = out.get('phases') or {}
-            bundle_proof = (phases.get('bundle_request'), phases.get('bundle_ok'), phases.get('home'))
-        reload_wait = out.get('settle_wait_s') or None
-        done('reload', True, route, route=route, **({'settle_wait_s': out['settle_wait_s']} if out.get('settle_wait_s') is not None else {}))
+            if st.get('metro_url') != metro_url:
+                return refuse('reload', 'the running app uses a different Metro URL', 'frostline down')
+            rc, out = cli(['restart-app', '--expect-visible', expected] + (['--settle', settle_s] if settle_s else []))
+            out = out or {}
+            route = 'packager'
+            if rc and out.get('reload_unavailable'):
+                route = 'native relaunch'
+                rc, out = cli(['relaunch'])
+                out = out or {}
+            if rc:
+                done('reload', False, out.get('message') or 'reload missing fresh bundle request or app-ready proof', route=route)
+                return result(False, rc, stopped_at='reload')
+            if route == 'packager':
+                bundle_proof = (out.get('bundle_request_s'), out.get('bundle_ok_s'), out.get('restart_s'))
+            else:
+                phases = out.get('phases') or {}
+                bundle_proof = (phases.get('bundle_request'), phases.get('bundle_ok'), phases.get('home'))
+            reload_wait = out.get('settle_wait_s') or None
+            done('reload', True, route, route=route, **({'settle_wait_s': out['settle_wait_s']} if out.get('settle_wait_s') is not None else {}))
     elif app_up:
         done('app', True, '%s is already up' % app, skipped=True)
     elif dry_run:

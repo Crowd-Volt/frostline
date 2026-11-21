@@ -13537,7 +13537,7 @@ def _relaunch_stage(s, a):
     if not _device_host(s):
         raise Fail('usage', 'relaunch --app needs the device host, and this session runs without it (its darlingserver and device '
                    'jobs restart each generation); start it with `frostline up APP --dev` (or --variant device / services)',
-                   variant=s.get('variant'), next='frostline down; frostline up --dev --app %s' % a.app)
+                   variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % a.app)
     a.app = _checked_member_app_path(a, a.app)
     if not (Path(a.app) / 'Info.plist').is_file():
         why = unreadable_why(a.app)   # lab 3 v50 (hand-ported onto lab 4 L4-0140's _relaunch_stage)
@@ -13580,7 +13580,7 @@ def _relaunch_stage(s, a):
     if L is not None and _metal_mismatch(_session_metal_on(s), _new_app_metal_on(L, a.app, json.loads((CANON / 'core.json').read_text()))):
         raise Fail('metal-mismatch', 'this app needs the Metal renderer (the auto rule would turn it on), but the running '
                    'device started without it; the switch would leave the app with its own no-Metal alert',
-                   variant=s.get('variant'), next='frostline down; frostline up --dev --app %s' % a.app)
+                   variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % a.app)
     slot, digest, rc, stats = stage_live(a.app)
     stats['decision_check'] = check_note
     return {'app': str(slot / 'expanded' / rc['app_name']), 'dir': str(slot), 'receipt_sha256': digest, 'receipt': rc, 'stats': stats}
@@ -16449,8 +16449,8 @@ def parser():
     ad.add_argument('source', help='MyApp.app, or a .zip/.tar.gz holding one (an arm64 iOS simulator build)')
     ad.add_argument('--name', help='the name to launch it by (default: the .app name)')
     ad.add_argument('--no-warm', action='store_true', help='skip the warm-up launch')
-    ad.add_argument('--metro-url', help='React Native dev client: launch it against your Metro at HOST:PORT (kept with the app)')
-    ad.add_argument('--no-metro', action='store_true', help='remove the Metro URL an earlier add stored for this app')
+    ad.add_argument('--metro-url', help=adv('React Native dev client (reload kind: metro): launch against Metro at HOST:PORT (kept with the app)'))
+    ad.add_argument('--no-metro', action='store_true', help=adv('remove the Metro URL an earlier add stored for this app'))
     ad.add_argument('--metro-bundle-sha256', help=adv('refuse its launches unless Metro serves this JS bundle (kept with the app)'))
     ad.add_argument('--replace', action='store_true', default=True, help=argparse.SUPPRESS)
     ad.add_argument('--force', action='store_true', help='copy it again even when this build is already added unchanged')
@@ -16522,9 +16522,9 @@ def parser():
     u.add_argument('--app', help='the path of a simulator .app (or give its name as NAME)')
     u.add_argument('--dev', action='store_true', help='edit loop: keep the device host up, so `frostline relaunch --app PATH` '
                    'swaps in a new build without a new session')
-    u.add_argument('--metro', action='store_true', help='React Native dev client: use the app’s stored Metro URL, or 127.0.0.1:8081 if none is stored')
-    u.add_argument('--metro-url', help='React Native dev client: your Metro at HOST:PORT, any port (Metro on your laptop: the '
-                   'ADDRESS:PORT that `frostline forward PORT` prints). The launch result and status say whether it answers')
+    u.add_argument('--metro', action='store_true', help=adv('React Native dev client (reload kind: metro): use the app’s stored Metro URL, or 127.0.0.1:8081 if none is stored'))
+    u.add_argument('--metro-url', help=adv('React Native dev client (reload kind: metro): your Metro at HOST:PORT, any port (Metro on your laptop: the '
+                   'ADDRESS:PORT that `frostline forward PORT` prints). The launch result and status say whether it answers'))
     u.add_argument('--metro-bundle-sha256', help=adv('refuse the launch unless Metro serves this JS bundle'))
     u.add_argument('--ui-timeout', type=float, default=None, help='host seconds to wait for the first screen, independent of --time-scale (default 300)')
     u.add_argument('--app-arg', action=_OrderedArg, default=[], help='one more launch argument for the app (repeatable)')
@@ -16638,8 +16638,8 @@ def parser():
     gc.add_argument('--older-than', type=float, default=72.0, metavar='HOURS', help='only records older than this (default 72; never under 0.25: a record that young may still be written)')
     gc.add_argument('--keep', type=int, default=20, metavar='N', help='always keep the newest N of each kind (default 20)')
     gc.add_argument('--free-to', type=float, default=None, metavar='GB', help='beyond the age rule, also take the oldest of the remaining records until this many GB would be free (never the newest --keep of a folder, a record under 15 minutes old, a pinned or a live run); `records` in the result says what each folder holds')
-    fwp = sub.add_parser('forward', help='what this device can reach through its owner\'s laptop: `forward ls`. A forward is added from the laptop client (frostline forward 8081): the device then reaches ADDRESS:PORT and the connection leaves from the laptop, e.g. to Metro or a backend only the laptop can reach',
-                         **ex('frostline forward ls', 'frostline forward address', 'on the laptop: frostline forward 8081   (frostline help react-native)'))
+    fwp = sub.add_parser('forward', help='what this device can reach through its owner\'s laptop: `forward ls`. A forward is added from the laptop client (frostline forward 8081): the device then reaches ADDRESS:PORT and the connection leaves from the laptop, e.g. to a local dev server or backend only the laptop can reach',
+                         **ex('frostline forward ls', 'frostline forward address', 'on the laptop: frostline forward 8081'))
     fwp.add_argument('action', choices=['ls', 'address', 'agent', 'ended'], help='ls: this device\'s live forwards; address: the loopback address this device reaches them at; agent: the box end, started by the laptop client (frames on stdin/stdout)')
     fwp.add_argument('--id', help=argparse.SUPPRESS)
     fwp.add_argument('--port', type=int, help=argparse.SUPPRESS)
@@ -17123,7 +17123,8 @@ def parser():
         up_option = u._option_string_actions.get(label)
         if up_option is not None:
             options = {'action': 'store_true'} if label in UP_SWITCH_OPTIONS else {'metavar': up_option.metavar or 'VALUE'}
-            dv.add_argument(label, help='passed to up: ' + up_option.help, **options)
+            help_text = argparse.SUPPRESS if up_option.help is argparse.SUPPRESS else 'passed to up: ' + up_option.help
+            dv.add_argument(label, help=help_text, **options)
     dv.add_argument('--source', help='caller-owned worktree on this box')
     dv.add_argument('--repo', help='Git repository to fetch as the caller (default: the origin of this folder)')
     dv.add_argument('--ref', help='a branch, a full commit id or a pull request number (N or pull/N: its head through the repository\'s refs/pull/N/head); '
@@ -17132,9 +17133,9 @@ def parser():
     dv.add_argument('--app', metavar='NAME', help='the added app to run, instead of `app:` of the project file')
     dv.add_argument('--backend', metavar='URL', help='tell the app its backend the way the project file declares (backend_env or backend_arg); '
                                                       'refused when it declares none')
-    dv.add_argument('--trust-source', nargs='?', metavar='COMMIT', help='let this exact commit of --repo run its declared commands: dev prints the commit; bare, it refuses and prints it')
+    dv.add_argument('--trust-source', nargs='?', metavar='COMMIT', help='let this exact commit run repo-declared commands (fetched --repo/--ref or reload: {kind: exec}): dev prints the commit; bare, it refuses and prints it')
     dv.add_argument('--source-limit-mib', type=int, help='maximum fetch size in MiB (default 2048); what prepare installs afterwards is reported, not capped')
-    dv.add_argument('--reload', action='store_true', help='reload using Metro and verify the expected app screen')
+    dv.add_argument('--reload', action='store_true', help='run the project\'s configured reload hook (reload: in .frostline/project.yaml) and verify the app screen')
     dv.add_argument('--expect-visible', help='app label used to prove successful loading')
     sbx = sub.add_parser('sandbox', help='admin helper for `frostline run` bubblewrap sandbox: install (root), status, check', **ex(
         'sudo frostline sandbox install', 'frostline sandbox status', 'frostline sandbox check'))
@@ -17150,17 +17151,23 @@ def parser():
     ss.add_argument('--name', help='start: the session\'s name instead of a random id (letters, digits, hyphens, 14 at most); its device is a-NAME')
     ss.add_argument('--keep', action='store_true', help='start: the session is not ended when its connection goes (frostline session end does)')
     ss.add_argument('--grace', metavar='S', help='start: seconds after the connection goes before the device is stopped (default 120)')
-    cm = sub.add_parser('compare', help='the same recipe on two builds of your app, as a pre-merge check: the base runs twice (what differs between those runs is noise), the head once; '
-                                        'exit 41 when a step changed, 0 when none did or every change is in --approve FILE, 11 when the recipe failed on a ref, 40 infrastructure', **ex(
+    cm = sub.add_parser('compare', help='compare two builds of your app with the same flow or recipe (zero-config --base-app/--head-app, or Git --base/--head): '
+                                        'the base runs twice (what differs between those runs is noise), the head once; '
+                                        'exit 41 when a step changed, 0 when none did or every change is in --approve FILE, 11 when the flow or recipe failed, 40 infrastructure', **ex(
+        'frostline compare --base-app build/Base.app --head-app build/Head.app --flow login.yaml',
         'frostline compare --base main --head my-branch --recipe open-feed',
         'frostline compare --base main --head 123 --recipe open-feed --approve .frostline/approved.json   (changes a reviewer accepted)',
         'frostline compare --base main --head my-branch --recipe open-feed --report-only   (the page, exit 0)'))
-    cm.add_argument('--base', help='the ref to compare against (a branch, a tag or a commit of this repository)')
-    cm.add_argument('--head', help='the ref under review')
+    cm.add_argument('--base-app', metavar='PATH.app', help='base simulator .app bundle (zero config; alternative to --base)')
+    cm.add_argument('--head-app', metavar='PATH.app', help='head simulator .app bundle (zero config; alternative to --head)')
+    cm.add_argument('--max-stage-mb', metavar='MB', type=float, help='maximum total staged input size in MiB for --base-app/--head-app/--flow (default 2048)')
+    cm.add_argument('--flow', metavar='FILE.yaml', help='Maestro-subset flow file to run on both builds (alternative to --recipe; needs no .frostline/project.yaml)')
+    cm.add_argument('--base', help='the Git ref to compare against (a branch, a tag or a commit of this repository)')
+    cm.add_argument('--head', help='the Git ref under review')
     cm.add_argument('--recipe', help='a recipe of the project (frostline recipe list)')
-    cm.add_argument('--app', help='added app name (default: app in .frostline/project.yaml)')
-    cm.add_argument('--backend', metavar='URL', help='the server both runs use (like dev --backend)')
-    cm.add_argument('--out', metavar='DIR', help='where the pictures and the result go (default frostline-compare-RECIPE-BASE-HEAD)')
+    cm.add_argument('--app', help='added app name for ref compare (default: app in .frostline/project.yaml)')
+    cm.add_argument('--backend', metavar='URL', help='the server both ref-compare runs use (like dev --backend)')
+    cm.add_argument('--out', metavar='DIR', help='where the pictures and the result go (default frostline-compare-NAME-BASE-HEAD)')
     cm.add_argument('--approve', metavar='FILE', help='a JSON or YAML list of {step, region?, labels?} a reviewer accepted: those changes report approved and do not fail')
     cm.add_argument('--report-only', action='store_true', help='always exit 0; the report and result say what changed')
     cm.add_argument('--pixels', choices=('measured', 'off'), default='measured', help='measured: pictures compared with the noise between the two base runs left out; off: rows only')
@@ -17192,7 +17199,7 @@ def parser():
     rcp.add_argument('--include-reads', action='store_true', help='with `recipe save`: keep the looks and screenshots between the actions as comments')
     rcp.add_argument('--emit-steps', action='store_true', help=argparse.SUPPRESS)
     sv = sub.add_parser('svc', help='the things your app needs around it (a backend, a tunnel), started detached with a readiness check and stopped by down. Each belongs to the '
-                                    'device that started it (--device NAME; agents that omit it share "default"): a project service marked `shared: true` (one Metro for several devices) is '
+                                    'device that started it (--device NAME; agents that omit it share "default"): a project service marked `shared: true` (one shared server for several devices) is '
                                     'started once, counted by the devices that use it, and stopped with the last of them; status shows the scope; down stops your device\'s, --every-device all of yours. Runs as you; '
                                     'the command, its children and what they start end together, even a daemon that clears its environment and starts a new session (the supervisor adopts it); '
                                     'after a killed supervisor nothing expires until status or down runs; HOST=127.0.0.1 is set; the log hides --env-file values (longest first; '

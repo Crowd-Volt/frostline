@@ -1,17 +1,27 @@
-"""frostline_compare.py (tooling lane, r28): `frostline compare --base REF --head REF --recipe NAME`, the same recipe on two builds as a
-pre-merge check.
+"""frostline_compare.py: `frostline compare`, comparing two builds of an app with the same flow or recipe.
 
-It runs as you through the installed client, like `dev`, and adds no privilege: every pass is the existing verbs (`dev --ref`,
-`relaunch --clear-state`, `recipe NAME --output DIR --observe`). The base runs twice (A1, A2) and the head once (B); what differs
-between A1 and A2 is noise and is left out of A against B (the labels that moved, and the pixels that changed, grown by 2 points).
+Two modes:
+- Zero-config app bundles (Swift/UIKit/SwiftUI/Flutter/any .app, no `.frostline/project.yaml` required):
+    frostline compare --base-app Base.app --head-app Head.app --flow login.yaml
+    frostline compare --base-app Base.app --head-app Head.app --recipe open-feed
+- Git refs (uses `dev --ref`, `relaunch --clear-state`, and `recipe`/`flow`):
+    frostline compare --base REF --head REF --recipe NAME
 
-Exit codes (as `flow`): 0 same, or every change approved, or --report-only; 41 changed; 11 the recipe failed on a ref;
-40 infrastructure; 2 usage (including a refusal because the head changes native code).
+It runs as you through the installed client and adds no privilege. The base runs twice (A1, A2) and the head once (B);
+what differs between A1 and A2 is noise and is left out of A against B (labels that moved, and pixels that changed, grown by 2 points).
+
+Exit codes (as `flow`): 0 same, or every change approved, or --report-only; 41 changed; 11 the flow or recipe failed;
+40 infrastructure; 2 usage (including a refusal because a ref-mode head changes native code).
 """
+import errno
+import hashlib
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -21,6 +31,14 @@ import frostline_lookdiff as LD
 SAME, CHANGED, APPROVED, UNSTABLE, RECIPE_FAILED, INFRA = 'same', 'changed', 'approved', 'unstable', 'recipe-failed', 'infra-failed'
 EXIT = {SAME: 0, APPROVED: 0, CHANGED: 41, UNSTABLE: 41, RECIPE_FAILED: 11, INFRA: 40}
 MAX_OUT_BYTES = 25 << 20
+MAX_BUNDLE_FILES = 50000
+MAX_BUNDLE_BYTES = 2 << 30
+MAX_STAGE_BYTES = 2 << 30   # aggregate cap across all staged inputs (base app + head app + flow tree); override with --max-stage-mb
+MAX_BUNDLE_DEPTH = 64
+MAX_FLOW_BYTES = 1 << 20
+FLOW_STAGE_BYTES = 64 << 20
+FLOW_STAGE_FILES = 10000
+FLOW_STAGE_DEPTH = 32
 NOISE_GROW = 2
 NATIVE_PATHS = ('ios/', 'android/', 'app.json', 'app.config.', 'Podfile', 'eas.json')
 DEP_KEYS = ('dependencies', 'devDependencies')
@@ -35,11 +53,14 @@ class CompareError(Exception):
 
 def parse(rest):
     """the options of `compare` from the words after it"""
-    o = {'base': None, 'head': None, 'recipe': None, 'app': None, 'backend': None, 'out': None, 'approve': None, 'report_only': False,
-         'pixels': 'measured', 'trust_source': [], 'head_ready': None, 'json': False, 'deadline': None}
-    values = {'--base': 'base', '--head': 'head', '--recipe': 'recipe', '--app': 'app', '--backend': 'backend', '--out': 'out',
+    o = {'base': None, 'head': None, 'base_app': None, 'head_app': None, 'recipe': None, 'flow': None,
+         'app': None, 'backend': None, 'out': None, 'approve': None, 'report_only': False,
+         'pixels': 'measured', 'trust_source': [], 'head_ready': None, 'json': False, 'deadline': None,
+         'max_stage_bytes': None}
+    values = {'--base': 'base', '--head': 'head', '--base-app': 'base_app', '--head-app': 'head_app',
+              '--recipe': 'recipe', '--flow': 'flow', '--app': 'app', '--backend': 'backend', '--out': 'out',
               '--approve': 'approve', '--pixels': 'pixels', '--trust-source': 'trust_source', '--deadline': 'deadline',
-              '--timeout': 'deadline', '--head-ready': 'head_ready'}
+              '--timeout': 'deadline', '--head-ready': 'head_ready', '--max-stage-mb': 'max_stage_mb'}
     k = 0
     while k < len(rest):
         name, eq, val = rest[k].partition('=')
@@ -53,6 +74,14 @@ def parse(rest):
                 raise CompareError('usage', '%s needs a value' % name)
             if name == '--trust-source':   # repeatable: the base and the head are two commits
                 o['trust_source'].append(val.lower())
+            elif name == '--max-stage-mb':
+                try:
+                    mb = float(val)
+                except ValueError:
+                    mb = -1
+                if not mb > 0:
+                    raise CompareError('usage', '--max-stage-mb takes a positive number of MiB')
+                o['max_stage_bytes'] = int(mb * (1 << 20))
             else:
                 o[values[name]] = val
         else:
@@ -65,14 +94,433 @@ def parse(rest):
             o['deadline'] = -1
         if not o['deadline'] > 0:
             raise CompareError('usage', '--deadline takes a number of wall seconds')
-    for key in ('base', 'head', 'recipe'):
-        if not o[key]:
-            raise CompareError('usage', 'compare needs --base REF --head REF --recipe NAME')
+    has_ref = bool(o['base'] or o['head'])
+    has_app = bool(o['base_app'] or o['head_app'])
+    if has_ref and has_app:
+        raise CompareError('usage', 'compare takes either --base REF --head REF or --base-app PATH.app --head-app PATH.app (not mixed)')
+    if has_app:
+        if not (o['base_app'] and o['head_app']):
+            raise CompareError('usage', 'compare needs both --base-app PATH.app and --head-app PATH.app')
+        if o['app']:
+            raise CompareError('usage', '--app cannot be combined with --base-app / --head-app')
+        if o['backend']:
+            raise CompareError('usage', '--backend applies to ref compare (--base/--head), not --base-app / --head-app')
+        if o['trust_source']:
+            raise CompareError('usage', '--trust-source applies to ref compare (--base/--head), not --base-app / --head-app')
+    elif not (o['base'] and o['head']):
+        raise CompareError('usage', 'compare needs --base REF --head REF (or --base-app PATH.app --head-app PATH.app) and --recipe NAME (or --flow FILE.yaml)')
+    if o['recipe'] and o['flow']:
+        raise CompareError('usage', 'give either --recipe NAME or --flow FILE.yaml, not both')
+    if not (o['recipe'] or o['flow']):
+        raise CompareError('usage', 'compare needs --recipe NAME or --flow FILE.yaml')
     if o['pixels'] not in ('measured', 'off'):
         raise CompareError('usage', '--pixels takes measured or off (pinned comes with the pinned clock)')
-    if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', o['recipe']):
+    if o['recipe'] and not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', o['recipe']):
         raise CompareError('usage', '--recipe takes the name of a recipe (frostline recipe list)')
+    if o['flow'] and ('\0' in o['flow'] or o['flow'].startswith('-') or not o['flow'].endswith(('.yaml', '.yml'))):
+        raise CompareError('usage', '--flow takes a .yaml or .yml flow file')
     return o
+
+
+# ---------------------------------------------------------------------------------------------- safe bundle & flow paths
+
+def _anchor_path(raw_path, flag, cwd=None):
+    if not isinstance(raw_path, str) or not raw_path or '\0' in raw_path or raw_path.startswith('-'):
+        raise CompareError('usage', '%s must be a valid path' % flag)
+    cleaned = raw_path.rstrip('/') or '/'
+    expanded = Path(cleaned).expanduser()
+    if '..' in expanded.parts:
+        raise CompareError('usage', '%s must not contain .. (%s)' % (flag, raw_path))
+    if expanded.is_absolute():
+        return expanded
+    base = Path(cwd or os.getcwd()).resolve()
+    return base / expanded
+
+
+def _open_no_symlinks(path, flag):
+    """Open PATH walking every component with O_NOFOLLOW (matches frostline_client_main.open_source)."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    parent_flags = os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC
+    if not path.is_absolute() or '..' in path.parts:
+        raise CompareError('usage', '%s must be an absolute physical path without .. (%s)' % (flag, path))
+    fd = os.open('/', parent_flags)
+    try:
+        for part in path.parts[1:-1]:
+            try:
+                child = os.open(part, parent_flags, dir_fd=fd)
+            except OSError as e:
+                if e.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise CompareError('usage', '%s must be a physical path without symbolic links: %s' % (flag, path)) from None
+                raise CompareError('usage', '%s cannot be accessed (%s): %s' % (flag, path, e.strerror or e)) from None
+            os.close(fd)
+            fd = child
+        try:
+            return os.open(path.name or '.', flags, dir_fd=fd)
+        except OSError as e:
+            if e.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise CompareError('usage', '%s must be a physical path without symbolic links: %s' % (flag, path)) from None
+            raise CompareError('usage', '%s cannot be read (%s): %s' % (flag, path, e.strerror or e)) from None
+    finally:
+        os.close(fd)
+
+
+def _walk_bundle_fd(root_fd, bundle_name, flag, raw_path, dst_dir=None, *, budget=None, stats=None):
+    """Validate and optionally snapshot a .app bundle using descriptor-based traversal from root_fd."""
+    st = os.fstat(root_fd)
+    if not stat.S_ISDIR(st.st_mode):
+        raise CompareError('usage', '%s must be a .app bundle directory (not a file): %s' % (flag, raw_path))
+    try:
+        pfd = os.open('Info.plist', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=root_fd)
+    except OSError as e:
+        if e.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise CompareError('usage', '%s Info.plist must be a regular file, not a symbolic link: %s' % (flag, raw_path)) from None
+        raise CompareError('usage', '%s is not a valid .app bundle (missing Info.plist): %s' % (flag, raw_path)) from None
+    try:
+        if not stat.S_ISREG(os.fstat(pfd).st_mode):
+            raise CompareError('usage', '%s Info.plist must be a regular file: %s' % (flag, raw_path))
+    finally:
+        os.close(pfd)
+
+    if dst_dir is not None:
+        dst_dir.mkdir(mode=0o755)
+
+    h = hashlib.sha256()
+    counts = [0, 0]   # [entries, bytes]
+    open_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+
+    def walk(dfd, rel_dir, target_dir, depth):
+        if depth > MAX_BUNDLE_DEPTH:
+            raise CompareError('usage', '%s exceeds maximum directory depth (%d)' % (flag, MAX_BUNDLE_DEPTH))
+        with os.scandir(dfd) as it:
+            entries = sorted(it, key=lambda e: e.name)
+        for entry in entries:
+            counts[0] += 1
+            if counts[0] > MAX_BUNDLE_FILES:
+                raise CompareError('usage', '%s exceeds the %d entry limit for a .app bundle' % (flag, MAX_BUNDLE_FILES))
+            rel = Path(entry.name) if rel_dir == Path('.') else rel_dir / entry.name
+            dst_entry = (target_dir / entry.name) if target_dir is not None else None
+            if entry.is_symlink():
+                try:
+                    link_target = os.readlink(entry.name, dir_fd=dfd)
+                except OSError as e:
+                    raise CompareError('usage', '%s cannot read link %s: %s' % (flag, rel, e.strerror or e)) from None
+                rel_in_bundle = bundle_name / rel
+                resolved_norm = Path(os.path.normpath(rel_in_bundle.parent / link_target))
+                if Path(link_target).is_absolute() or not resolved_norm.is_relative_to(bundle_name):
+                    raise CompareError('usage', '%s contains a symbolic link escaping the .app bundle: %s -> %s' % (flag, rel, link_target))
+                h.update(('L %s -> %s\n' % (rel, link_target)).encode())
+                if dst_entry is not None:
+                    os.symlink(link_target, dst_entry)
+                continue
+            try:
+                child_fd = os.open(entry.name, open_flags, dir_fd=dfd)
+            except OSError as e:
+                if e.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise CompareError('usage', '%s changed to a symbolic link during validation: %s' % (flag, rel)) from None
+                raise CompareError('usage', '%s cannot read %s: %s' % (flag, rel, e.strerror or e)) from None
+            try:
+                cst = os.fstat(child_fd)
+                if stat.S_ISDIR(cst.st_mode):
+                    h.update(('D %s\n' % rel).encode())
+                    if dst_entry is not None:
+                        dst_entry.mkdir(mode=0o755)
+                    walk(child_fd, rel, dst_entry, depth + 1)
+                elif stat.S_ISREG(cst.st_mode):
+                    fh = hashlib.sha256()
+                    out_f = None
+                    try:
+                        if dst_entry is not None:
+                            out_fd = os.open(str(dst_entry), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                             0o644 | (cst.st_mode & 0o111))
+                            out_f = os.fdopen(out_fd, 'wb')
+                        while True:
+                            chunk = os.read(child_fd, 1 << 20)
+                            if not chunk:
+                                break
+                            counts[1] += len(chunk)
+                            if counts[1] > MAX_BUNDLE_BYTES:
+                                raise CompareError('usage', '%s exceeds the %d MiB bundle size limit' % (flag, MAX_BUNDLE_BYTES >> 20))
+                            if budget is not None:
+                                budget[0] += len(chunk)
+                                if budget[0] > budget[1]:
+                                    raise CompareError('usage', 'staged compare inputs exceed the %d bytes total staging limit; pass --max-stage-mb MB to raise the cap' % budget[1])
+                            fh.update(chunk)
+                            if out_f is not None:
+                                out_f.write(chunk)
+                    finally:
+                        if out_f is not None:
+                            out_f.close()
+                    after = os.fstat(child_fd)
+                    if (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (cst.st_size, cst.st_mtime_ns, cst.st_ctime_ns):
+                        raise CompareError('usage', '%s changed while snapshotting %s' % (flag, rel))
+                    h.update(('F %s %d %s\n' % (rel, cst.st_size, fh.hexdigest())).encode())
+                else:
+                    raise CompareError('usage', '%s contains a special file: %s' % (flag, rel))
+            finally:
+                os.close(child_fd)
+
+    walk(root_fd, Path('.'), dst_dir, 0)
+    if stats is not None:
+        stats['bytes'] = counts[1]
+    return h.hexdigest()[:16]
+
+
+def validate_app_bundle(raw_path, flag, cwd=None):
+    """Validate a simulator .app bundle via descriptor-based traversal; return (abs_path, content_fingerprint)."""
+    target = _anchor_path(raw_path, flag, cwd)
+    if not target.name.endswith('.app') or len(target.name) <= 4:
+        raise CompareError('usage', '%s must be a .app bundle directory (got %s)' % (flag, raw_path))
+    root_fd = _open_no_symlinks(target, flag)
+    try:
+        fp = _walk_bundle_fd(root_fd, Path(target.name), flag, raw_path, dst_dir=None)
+    finally:
+        os.close(root_fd)
+    return str(target), fp
+
+
+def _plan_app_bundle(raw_path, flag, cwd=None):
+    """Validate and measure a .app bundle's total regular-file bytes without writing anything."""
+    target = _anchor_path(raw_path, flag, cwd)
+    if not target.name.endswith('.app') or len(target.name) <= 4:
+        raise CompareError('usage', '%s must be a .app bundle directory (got %s)' % (flag, raw_path))
+    stats = {'bytes': 0}
+    root_fd = _open_no_symlinks(target, flag)
+    try:
+        _walk_bundle_fd(root_fd, Path(target.name), flag, raw_path, dst_dir=None, stats=stats)
+    finally:
+        os.close(root_fd)
+    return target, stats['bytes']
+
+
+def snapshot_app_bundle(raw_path, flag, stage_dir, cwd=None, *, budget=None):
+    """Pin and snapshot a .app bundle once from a single descriptor walk; return (orig_path, snap_path, content_fingerprint)."""
+    target = _anchor_path(raw_path, flag, cwd)
+    if not target.name.endswith('.app') or len(target.name) <= 4:
+        raise CompareError('usage', '%s must be a .app bundle directory (got %s)' % (flag, raw_path))
+    stage_parent = Path(stage_dir)
+    stage_parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    snap_bundle = stage_parent / target.name
+    root_fd = _open_no_symlinks(target, flag)
+    try:
+        fp = _walk_bundle_fd(root_fd, Path(target.name), flag, raw_path, dst_dir=snap_bundle, budget=budget)
+    finally:
+        os.close(root_fd)
+    return str(target), str(snap_bundle), fp
+
+
+def _copy_flow_tree_fd(src_fd, dst_dir, *, skip_names=frozenset(), skip_paths=frozenset(), src_root=None, budget=None):
+    """Copy (or measure when dst_dir is None) a bounded tree of regular files/directories from an open dir_fd without following symlinks."""
+    counts = [0, 0]   # [entries, bytes]
+    open_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+
+    def walk(dfd, rel_dir, out_dir, depth):
+        if depth > FLOW_STAGE_DEPTH:
+            raise CompareError('usage', '--flow tree exceeds depth limit (%d)' % FLOW_STAGE_DEPTH)
+        if out_dir is not None:
+            out_dir.mkdir(mode=0o755, exist_ok=True)
+        with os.scandir(dfd) as it:
+            entries = sorted(it, key=lambda e: e.name)
+        for entry in entries:
+            if entry.name in skip_names or entry.name.endswith('.app'):
+                continue
+            rel = Path(entry.name) if rel_dir == Path('.') else rel_dir / entry.name
+            if src_root is not None and str(src_root / rel) in skip_paths:
+                continue
+            if entry.is_symlink():
+                continue
+            counts[0] += 1
+            if counts[0] > FLOW_STAGE_FILES:
+                raise CompareError('usage', '--flow tree exceeds %d file limit' % FLOW_STAGE_FILES)
+            try:
+                cfd = os.open(entry.name, open_flags, dir_fd=dfd)
+            except OSError:
+                continue
+            try:
+                cst = os.fstat(cfd)
+                dst_entry = (out_dir / entry.name) if out_dir is not None else None
+                if stat.S_ISDIR(cst.st_mode):
+                    walk(cfd, rel, dst_entry, depth + 1)
+                elif stat.S_ISREG(cst.st_mode):
+                    if not (cst.st_mode & 0o044):
+                        continue
+                    if dst_entry is None:
+                        counts[1] += cst.st_size
+                        if counts[1] > FLOW_STAGE_BYTES:
+                            raise CompareError('usage', '--flow tree exceeds %d MiB limit' % (FLOW_STAGE_BYTES >> 20))
+                        continue
+                    out_fd = os.open(str(dst_entry), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+                    with os.fdopen(out_fd, 'wb') as out_f:
+                        while True:
+                            chunk = os.read(cfd, 1 << 20)
+                            if not chunk:
+                                break
+                            counts[1] += len(chunk)
+                            if counts[1] > FLOW_STAGE_BYTES:
+                                raise CompareError('usage', '--flow tree exceeds %d MiB limit' % (FLOW_STAGE_BYTES >> 20))
+                            if budget is not None:
+                                budget[0] += len(chunk)
+                                if budget[0] > budget[1]:
+                                    raise CompareError('usage', 'staged compare inputs exceed the %d bytes total staging limit; pass --max-stage-mb MB to raise the cap' % budget[1])
+                            out_f.write(chunk)
+            finally:
+                os.close(cfd)
+
+    walk(src_fd, Path('.'), dst_dir, 0)
+    return counts[1]
+
+
+def _flow_tree_root(target, data):
+    home = Path.home().resolve()
+    maestro_root = next((p for p in target.parents if p.name == '.maestro'), None)
+    if maestro_root and maestro_root != Path('/') and maestro_root != home and maestro_root not in home.parents:
+        return maestro_root
+    if b'runFlow' in data:
+        parent = target.parent
+        if parent not in (Path('/'), home, Path('/tmp'), Path('/dev/shm')) and parent not in home.parents:
+            return parent
+    return None
+
+
+def _plan_flow_input(raw_path, cwd=None, skip_paths=()):
+    """Validate and measure a flow file (and its .maestro/runFlow tree) without writing anything."""
+    target = _anchor_path(raw_path, '--flow', cwd)
+    if target.suffix not in ('.yaml', '.yml'):
+        raise CompareError('usage', '--flow takes a .yaml or .yml file (got %s)' % raw_path)
+    fd = _open_no_symlinks(target, '--flow')
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise CompareError('usage', '--flow must be a regular file: %s' % raw_path)
+        if st.st_size > MAX_FLOW_BYTES:
+            raise CompareError('usage', '--flow file exceeds %d bytes: %s' % (MAX_FLOW_BYTES, raw_path))
+        data = b''
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                break
+            data += chunk
+            if len(data) > MAX_FLOW_BYTES:
+                raise CompareError('usage', '--flow file exceeds %d bytes: %s' % (MAX_FLOW_BYTES, raw_path))
+    finally:
+        os.close(fd)
+    tree_root = _flow_tree_root(target, data)
+    total = len(data)
+    if tree_root is not None:
+        tfd = _open_no_symlinks(tree_root, '--flow')
+        try:
+            total = max(total, _copy_flow_tree_fd(tfd, None, skip_names=frozenset({'.git'}),
+                                                  skip_paths=frozenset(skip_paths), src_root=tree_root))
+        finally:
+            os.close(tfd)
+    return target, tree_root, total
+
+
+def _prepare_stage_parent(input_roots, planned_bytes, stage_cap):
+    """Check aggregate staging budget, reject TMPDIR inside any input tree, and verify free stage space before copying."""
+    if planned_bytes > stage_cap:
+        cap_mb = stage_cap / float(1 << 20)
+        need_mb = planned_bytes / float(1 << 20)
+        raise CompareError(
+            'usage',
+            'staged compare inputs total %d bytes (%.2f MiB), exceeding the %d bytes (%.2f MiB) staging limit; '
+            'pass --max-stage-mb MB to raise the cap' % (planned_bytes, need_mb, stage_cap, cap_mb),
+        )
+    try:
+        tmp_parent = Path(tempfile.gettempdir()).resolve()
+    except OSError as e:
+        raise CompareError('infra', 'cannot resolve compare staging directory: %s' % (e.strerror or e), code=40) from None
+    for inp in input_roots:
+        resolved_inp = Path(inp).resolve()
+        if tmp_parent == resolved_inp or tmp_parent.is_relative_to(resolved_inp):
+            raise CompareError(
+                'usage',
+                'refusing to stage compare inputs inside an input tree (TMPDIR=%s is inside %s); '
+                'set TMPDIR to a private directory outside the inputs' % (tmp_parent, resolved_inp),
+            )
+    if planned_bytes > 0 and hasattr(os, 'statvfs'):
+        try:
+            stvfs = os.statvfs(str(tmp_parent))
+            free_bytes = stvfs.f_bavail * stvfs.f_frsize
+        except OSError as e:
+            raise CompareError('infra', 'cannot check free space in stage directory %s: %s' % (tmp_parent, e.strerror or e), code=40) from None
+        if free_bytes < planned_bytes:
+            raise CompareError(
+                'infra',
+                'insufficient space in stage directory %s (%d MiB free, need %d MiB)' % (
+                    tmp_parent, free_bytes >> 20, (planned_bytes + (1 << 20) - 1) >> 20),
+                code=40,
+            )
+    return tmp_parent
+
+
+def validate_flow_file(raw_path, cwd=None):
+    """Validate a .yaml/.yml flow file without following symlinks; return its absolute path."""
+    target = _anchor_path(raw_path, '--flow', cwd)
+    if target.suffix not in ('.yaml', '.yml'):
+        raise CompareError('usage', '--flow takes a .yaml or .yml file (got %s)' % raw_path)
+    fd = _open_no_symlinks(target, '--flow')
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise CompareError('usage', '--flow must be a regular file: %s' % raw_path)
+        if st.st_size > MAX_FLOW_BYTES:
+            raise CompareError('usage', '--flow file exceeds %d bytes: %s' % (MAX_FLOW_BYTES, raw_path))
+    finally:
+        os.close(fd)
+    return str(target)
+
+
+def snapshot_flow_input(raw_path, stage_dir, cwd=None, skip_paths=(), *, budget=None):
+    """Pin and snapshot a validated flow file (and its .maestro/runFlow tree when applicable) once."""
+    target = _anchor_path(raw_path, '--flow', cwd)
+    if target.suffix not in ('.yaml', '.yml'):
+        raise CompareError('usage', '--flow takes a .yaml or .yml file (got %s)' % raw_path)
+    fd = _open_no_symlinks(target, '--flow')
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise CompareError('usage', '--flow must be a regular file: %s' % raw_path)
+        if st.st_size > MAX_FLOW_BYTES:
+            raise CompareError('usage', '--flow file exceeds %d bytes: %s' % (MAX_FLOW_BYTES, raw_path))
+        data = b''
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                break
+            data += chunk
+            if len(data) > MAX_FLOW_BYTES:
+                raise CompareError('usage', '--flow file exceeds %d bytes: %s' % (MAX_FLOW_BYTES, raw_path))
+        after = os.fstat(fd)
+        if (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (st.st_size, st.st_mtime_ns, st.st_ctime_ns):
+            raise CompareError('usage', '--flow file changed during validation: %s' % raw_path)
+    finally:
+        os.close(fd)
+
+    flow_stage = Path(stage_dir) / 'flow'
+    flow_stage.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tree_root = _flow_tree_root(target, data)
+
+    if tree_root is not None:
+        rel_target = target.relative_to(tree_root)
+        tfd = _open_no_symlinks(tree_root, '--flow')
+        try:
+            _copy_flow_tree_fd(tfd, flow_stage, skip_names=frozenset({'.git'}),
+                               skip_paths=frozenset(skip_paths), src_root=tree_root, budget=budget)
+        finally:
+            os.close(tfd)
+        snap_flow = flow_stage / rel_target
+        snap_flow.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    else:
+        if budget is not None:
+            budget[0] += len(data)
+            if budget[0] > budget[1]:
+                raise CompareError('usage', 'staged compare inputs exceed the %d bytes total staging limit; pass --max-stage-mb MB to raise the cap' % budget[1])
+        snap_flow = flow_stage / target.name
+
+    out_fd = os.open(str(snap_flow), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    with os.fdopen(out_fd, 'wb') as out_f:
+        out_f.write(data)
+    return str(target), str(snap_flow)
 
 
 # ---------------------------------------------------------------------------------------------- refs and native changes
@@ -263,8 +711,10 @@ def write_files(out, steps, header):
 
 
 def report_lines(res):
-    lines = ['frostline compare %s (%s) -> %s (%s) with recipe %s: %s' % (res['base']['ref'], res['base']['sha'][:8], res['head']['ref'],
-                                                                           res['head']['sha'][:8], res['recipe'], res['verdict'].upper())]
+    target_kind = 'flow' if res.get('flow') else 'recipe'
+    target_name = Path(res['flow']).name if res.get('flow') else res.get('recipe')
+    lines = ['frostline compare %s (%s) -> %s (%s) with %s %s: %s' % (res['base']['ref'], res['base']['sha'][:8], res['head']['ref'],
+                                                                       res['head']['sha'][:8], target_kind, target_name, res['verdict'].upper())]
     if res.get('noise', {}).get('steps_unstable'):
         lines.append('noise: %d step(s) differed between the two base runs and were left out where they differ' % res['noise']['steps_unstable'])
     bad = [s for s in res.get('steps', []) if s['verdict'] in (CHANGED, APPROVED)]
@@ -295,7 +745,9 @@ def report_lines(res):
 # ---------------------------------------------------------------------------------------------- the run
 
 def default_out(o, base_sha, head_sha):
-    return 'frostline-compare-%s-%s-%s' % (o['recipe'], base_sha[:7], head_sha[:7])
+    raw_name = o.get('recipe') or (Path(o['flow']).stem if o.get('flow') else 'compare')
+    safe_name = re.sub(r'[^A-Za-z0-9._-]+', '-', raw_name).strip('-') or 'compare'
+    return 'frostline-compare-%s-%s-%s' % (safe_name[:64], base_sha[:7], head_sha[:7])
 
 
 def trust_flags(o, sha):
@@ -303,7 +755,76 @@ def trust_flags(o, sha):
     return ['--trust-source', sha] if sha and any(sha.startswith(t) for t in o.get('trust_source') or []) else []
 
 
-def passes(o, cli, out, say, clean=True, shas=None, timings=None):
+def _run_target(o, cli, d, label, ref, flow_path=None, include_app=False):
+    if flow_path:
+        cmd = ['flow', flow_path, '--output', str(d), '--observe']
+        kind_label = 'flow %s' % Path(flow_path).name
+    else:
+        cmd = ['recipe', o['recipe'], '--output', str(d), '--observe'] + (['--app', o['app']] if include_app and o.get('app') else [])
+        kind_label = 'recipe %s' % o['recipe']
+    began = time.monotonic()
+    rc, res = cli(cmd)
+    if rc != 0:
+        failure = res.get('failure') or res.get('recipe') or {}
+        raise CompareError('recipe-failed', 'the %s failed on %s (%s): %s' % (kind_label, ref, label, str(res.get('message') or failure)[:240]),
+                           code=11, ref=ref, run=label)
+    elapsed = round(time.monotonic() - began, 1)
+    obs = read_pass(d)
+    if not obs:
+        raise CompareError('infra', 'the %s ran but no step left a picture (is this kit older than `--observe`?)' % kind_label, code=40)
+    return elapsed, obs
+
+
+def _needs_full_start(res):
+    """True when `relaunch --app` reports any full-start-needed condition (services, WebKit, Metal, no device host)."""
+    return isinstance(res, dict) and (res.get('needs') == 'down + up' or res.get('error') == 'metal-mismatch')
+
+
+def app_passes(o, cli, out, say, base_app, head_app, flow_path=None, timings=None):
+    """zero-config .app bundle compare: base (a1), base (a2), head (b), with no .frostline/project.yaml and no Metro."""
+    seen = {}
+    stop = time.monotonic() + o['deadline'] if o.get('deadline') else None
+    for label, app_path in (('a1', base_app), ('a2', base_app), ('b', head_app)):
+        if stop and time.monotonic() > stop:
+            raise CompareError('timeout', 'the %.0f s limit passed before the %s pass; the passes done so far are in %s' % (o['deadline'], label, out), code=5)
+        d = Path(out) / 'runs' / label
+        d.mkdir(parents=True, exist_ok=True)
+        say('compare: %s on %s' % (label, Path(app_path).name))
+        began = time.monotonic()
+        if label == 'a1':
+            rc, res = cli(['up', '--app', app_path, '--dev', '--clear-state'])
+            if rc != 0 or not res.get('ok', True):
+                raise CompareError('infra', 'up --app %s failed: %s' % (app_path, str(res.get('message') or res.get('error') or rc)[:200]),
+                                   code=40, step='up', app=app_path)
+        elif label == 'a2':
+            rc, res = cli(['relaunch', '--clear-state'])
+            if rc != 0 or not res.get('ok', True):
+                raise CompareError('infra', 'relaunch --clear-state failed: %s' % str(res.get('message') or res.get('error') or rc)[:200],
+                                   code=40, step='relaunch', app=app_path)
+        else:
+            rc, res = cli(['relaunch', '--app', app_path, '--clear-state'])
+            if rc != 0 and _needs_full_start(res):
+                rc_down, res_down = cli(['down'])
+                if rc_down != 0:
+                    raise CompareError('infra', 'down failed before launching %s: %s' % (app_path, str(res_down.get('message') or rc_down)[:200]),
+                                       code=40, step='down', app=app_path)
+                rc, res = cli(['up', '--app', app_path, '--dev', '--clear-state'])
+            if rc != 0 or not res.get('ok', True):
+                raise CompareError('infra', 'relaunch --app %s failed: %s' % (app_path, str(res.get('message') or res.get('error') or rc)[:200]),
+                                   code=40, step='relaunch', app=app_path)
+            if o.get('head_ready'):
+                rc_w, res_w = cli(['wait-for', o['head_ready'], '--timeout', '30'])
+                if rc_w != 0 or not res_w.get('ok', True):
+                    raise CompareError('infra', 'head-ready label %r did not appear: %s' % (o['head_ready'], str(res_w.get('message') or rc_w)[:200]),
+                                       code=40, step='wait-for', app=app_path)
+        took = {'pass': label, 'app': app_path, 'launch_s': round(time.monotonic() - began, 1)}
+        if timings is not None:
+            timings.append(took)
+        took['recipe_s'], seen[label] = _run_target(o, cli, d, label, Path(app_path).name, flow_path=flow_path, include_app=False)
+    return seen
+
+
+def passes(o, cli, out, say, clean=True, shas=None, timings=None, flow_path=None):
     """run base, base, head: [(label, ref, directory)] in order; returns {label: observations} or raises CompareError"""
     seen = {}
     stop = time.monotonic() + o['deadline'] if o.get('deadline') else None
@@ -334,46 +855,100 @@ def passes(o, cli, out, say, clean=True, shas=None, timings=None):
             rc, res = cli(['relaunch', '--clear-state'])
             if rc != 0:
                 raise CompareError('infra', 'relaunch --clear-state failed: %s' % str(res.get('message') or rc)[:200], code=40, step='relaunch', ref=ref)
-        began = time.monotonic()
-        rc, res = cli(['recipe', o['recipe'], '--output', str(d), '--observe'] + (['--app', o['app']] if o.get('app') else []))
-        if rc != 0:
-            failure = res.get('failure') or res.get('recipe') or {}
-            raise CompareError('recipe-failed', 'the recipe %s failed on %s (%s): %s' % (o['recipe'], ref, label, str(res.get('message') or failure)[:240]),
-                               code=11, ref=ref, run=label)
-        took['recipe_s'] = round(time.monotonic() - began, 1)
-        seen[label] = read_pass(d)
-        if not seen[label]:
-            raise CompareError('infra', 'the recipe ran but no step left a picture (is this kit older than `recipe --observe`?)', code=40)
+        took['recipe_s'], seen[label] = _run_target(o, cli, d, label, ref, flow_path=flow_path, include_app=True)
     return seen
 
 
 def compare(o, cli, say, cwd=None, runs=None):
     """returns (exit code, result). `runs` replaces the three passes with {a1, a2, b} observations (tests)"""
     t0 = time.time()
-    base_sha, head_sha = resolve(o['base'], cwd), resolve(o['head'], cwd)
-    native, deps = native_changes(base_sha, head_sha, cwd)
-    if native or deps:
-        raise CompareError('unsupported', 'head changes native files (%s): a JavaScript-only compare would run the old native code. '
-                           'Build both refs and compare the builds (a later version: --build), or compare a JavaScript-only change' %
-                           '; '.join((native[:6] + ['package %s' % d for d in deps[:6]])), code=2,
-                           native=native, packages=deps)
-    approvals = load_approvals(o['approve']) if o.get('approve') else []
-    out = Path(o['out'] or default_out(o, base_sha, head_sha))
-    out.mkdir(parents=True, exist_ok=True)
-    res = {'ok': False, 'cmd': 'compare', 'recipe': o['recipe'], 'base': {'ref': o['base'], 'sha': base_sha, 'runs': 2},
-           'head': {'ref': o['head'], 'sha': head_sha, 'runs': 1}, 'pixels': o['pixels'], 'artifacts': {'dir': str(out)}}
+    app_mode = bool(o.get('base_app'))
+    stage_cap = o.get('max_stage_bytes') if o.get('max_stage_bytes') is not None else MAX_STAGE_BYTES
+    needs_stage = app_mode or bool(o.get('flow'))
+    tmp_parent = None
+    if needs_stage:
+        planned_bytes = 0
+        input_roots = []
+        plan_skip = [str(Path(o['out']).resolve())] if o.get('out') else []
+        if app_mode:
+            base_target, base_bytes = _plan_app_bundle(o['base_app'], '--base-app', cwd)
+            head_target, head_bytes = _plan_app_bundle(o['head_app'], '--head-app', cwd)
+            input_roots.extend([base_target, head_target])
+            plan_skip.extend([str(base_target), str(head_target)])
+            planned_bytes += base_bytes + head_bytes
+        if o.get('flow'):
+            _, flow_tree_root, flow_bytes = _plan_flow_input(o['flow'], cwd, skip_paths=plan_skip)
+            if flow_tree_root is not None:
+                input_roots.append(flow_tree_root)
+            planned_bytes += flow_bytes
+        tmp_parent = _prepare_stage_parent(input_roots, planned_bytes, stage_cap)
+    stage_dir = None
     try:
-        timings = []
-        seen = runs if runs is not None else passes(o, cli, out, say, shas={o['base']: base_sha, o['head']: head_sha}, timings=timings)
-        res['passes'] = timings
-    except CompareError as e:
-        if e.kind == 'recipe-failed':
-            res.update(verdict=RECIPE_FAILED, error=e.message, next='frostline recipe %s on that ref, then compare again' % o['recipe'])
-        elif e.kind == 'infra':
-            res.update(verdict=INFRA, error=e.message)
+        stage_root = None
+        if needs_stage:
+            try:
+                stage_dir = tempfile.mkdtemp(prefix='fl-cmp-inputs-', dir=str(tmp_parent))
+                os.chmod(stage_dir, 0o700)
+            except OSError as e:
+                raise CompareError('infra', 'cannot create compare staging directory in %s: %s' % (tmp_parent, e.strerror or e), code=40) from None
+            stage_root = Path(stage_dir)
+        budget = [0, stage_cap]
+        if app_mode:
+            try:
+                orig_base, snap_base, base_sha = snapshot_app_bundle(o['base_app'], '--base-app', stage_root / 'base', cwd, budget=budget)
+                orig_head, snap_head, head_sha = snapshot_app_bundle(o['head_app'], '--head-app', stage_root / 'head', cwd, budget=budget)
+            except OSError as e:
+                raise CompareError('infra', 'failed to stage app bundles in %s: %s' % (stage_root, e.strerror or e), code=40) from None
+            base_info = {'ref': Path(orig_base).name, 'app': orig_base, 'sha': base_sha, 'runs': 2}
+            head_info = {'ref': Path(orig_head).name, 'app': orig_head, 'sha': head_sha, 'runs': 1}
         else:
-            raise
-        return e.code, finish(res, out, [], o, t0)
+            orig_base = orig_head = snap_base = snap_head = None
+            base_sha, head_sha = resolve(o['base'], cwd), resolve(o['head'], cwd)
+            native, deps = native_changes(base_sha, head_sha, cwd)
+            if native or deps:
+                raise CompareError('unsupported', 'head changes native files (%s): ref compare requires matching native builds. '
+                                   'Build both refs and compare them with --base-app BASE.app --head-app HEAD.app' %
+                                   '; '.join((native[:6] + ['package %s' % d for d in deps[:6]])), code=2,
+                                   native=native, packages=deps)
+            base_info = {'ref': o['base'], 'sha': base_sha, 'runs': 2}
+            head_info = {'ref': o['head'], 'sha': head_sha, 'runs': 1}
+        approvals = load_approvals(o['approve']) if o.get('approve') else []
+        out = Path(o['out'] or default_out(o, base_sha, head_sha))
+        skip_paths = [str(out.resolve())] + [p for p in (orig_base, orig_head) if p] + ([str(stage_root)] if stage_root else [])
+        if o.get('flow'):
+            try:
+                orig_flow, snap_flow = snapshot_flow_input(o['flow'], stage_root, cwd, skip_paths=skip_paths, budget=budget)
+            except OSError as e:
+                raise CompareError('infra', 'failed to stage flow input in %s: %s' % (stage_root, e.strerror or e), code=40) from None
+        else:
+            orig_flow = snap_flow = None
+        out.mkdir(parents=True, exist_ok=True)
+        res = {'ok': False, 'cmd': 'compare', 'mode': 'app' if app_mode else 'ref',
+               'recipe': o.get('recipe'), 'base': base_info, 'head': head_info,
+               'pixels': o['pixels'], 'artifacts': {'dir': str(out)}}
+        if orig_flow:
+            res['flow'] = orig_flow
+        try:
+            timings = []
+            if runs is not None:
+                seen = runs
+            elif app_mode:
+                seen = app_passes(o, cli, out, say, snap_base, snap_head, flow_path=snap_flow, timings=timings)
+            else:
+                seen = passes(o, cli, out, say, shas={o['base']: base_sha, o['head']: head_sha}, timings=timings, flow_path=snap_flow)
+            res['passes'] = timings
+        except CompareError as e:
+            if e.kind == 'recipe-failed':
+                nxt = ('frostline flow %s, then compare again' % orig_flow) if orig_flow else ('frostline recipe %s on that ref, then compare again' % o['recipe'])
+                res.update(verdict=RECIPE_FAILED, error=e.message, next=nxt)
+            elif e.kind == 'infra':
+                res.update(verdict=INFRA, error=e.message)
+            else:
+                raise
+            return e.code, finish(res, out, [], o, t0)
+    finally:
+        if stage_dir is not None:
+            shutil.rmtree(stage_dir, ignore_errors=True)
     steps, noise_steps = compare_steps(seen['a1'], seen['a2'], seen['b'], o['pixels'])
     for s in steps:
         if s['verdict'] == CHANGED and approve(s, approvals):

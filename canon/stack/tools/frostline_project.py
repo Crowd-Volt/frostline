@@ -167,9 +167,10 @@ def summary(start=None, home=None, uid=None):
     settings, problems = read_project_file(root, uid) if root is not None else ({}, [])
     services, service_problems = read_services(root, uid) if root is not None else ({}, [])
     native, native_problems = read_native(root, uid) if root is not None else ([], [])
+    reload_cfg, reload_problems = read_reload(root, settings, uid) if root is not None else (None, [])
     return {'project': str(root) if root is not None else None, 'recipes': rows, 'cut': cut,
-            'settings': settings, 'settings_problems': problems + service_problems + native_problems, 'services': services,
-            'native': native}
+            'settings': settings, 'settings_problems': problems + service_problems + native_problems + reload_problems,
+            'services': services, 'native': native, 'reload': reload_cfg}
 
 
 PROJECT_FILE = ('.frostline', 'project.yaml')
@@ -418,6 +419,219 @@ def read_services(root, uid=None):
     return out, problems
 
 
+RELOAD_KINDS = ('exec', 'metro')
+RELOAD_MAX_CMD_BYTES = 400
+RELOAD_MAX_ARGV = 64
+RELOAD_MAX_ARGV_BYTES = 1024
+RELOAD_MAX_READY_BYTES = 200
+_READY_SCHEME_RE = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*:')
+
+
+def _validate_reload_ready(value):
+    """Validate `reload.ready`: loopback http(s), port:N, log:REGEX, label:TEXT, visible:TEXT, or plain UI label."""
+    if not isinstance(value, str):
+        return None, 'reload: ready must be a string'
+    text = value.strip()
+    if not text or len(text) > RELOAD_MAX_READY_BYTES or any(not c.isprintable() for c in text):
+        return None, 'reload: ready must be a printable string of at most %d characters' % RELOAD_MAX_READY_BYTES
+    if text.startswith(('http://', 'https://', 'port:', 'log:')):
+        import frostline_svc as S
+        try:
+            return S.parse_ready(text), None
+        except S.SvcError as e:
+            return None, 'reload: ' + e.message
+    if text.startswith(('label:', 'visible:')):
+        label = text.partition(':')[2].strip()
+        if not label:
+            return None, 'reload: %s needs a label' % text.partition(':')[0]
+        return text, None
+    if _READY_SCHEME_RE.match(text):
+        return None, 'reload: unknown ready check %r (use http://127.0.0.1:PORT/path, port:N, log:REGEX, label:TEXT, or a screen label)' % text[:40]
+    return text, None
+
+
+def normalize_reload(settings=None, reload_cfg=None):
+    """Return normalized reload hook dict ({kind: 'exec'|'metro', ...}) or None, preserving legacy top-level keys."""
+    if isinstance(reload_cfg, dict) and reload_cfg.get('kind') in RELOAD_KINDS:
+        return dict(reload_cfg)
+    settings = settings or {}
+    if settings.get('metro_service'):
+        entry = {'kind': 'metro', 'service': settings['metro_service'], 'legacy': True}
+        if settings.get('reload_settle_s') is not None:
+            entry['settle_s'] = str(settings['reload_settle_s'])
+        if settings.get('ready_label'):
+            entry['ready_label'] = settings['ready_label']
+        return entry
+    return None
+
+
+def parse_reload_text(text, root, settings=None):
+    """Parse and validate the `reload:` section from explicit YAML text (live file or committed Git blob).
+
+    Trust promise for `reload: { kind: exec }`: `--trust-source <40-hex-SHA>` binds the parsed
+    `reload:` hook configuration (command, argv, cwd, ready check, timeout) to the immutable commit's
+    `.frostline/project.yaml` blob and verifies the live file matches byte-for-byte. Relative scripts
+    and repository dependencies invoked by that hook run from the caller-owned checkout tree.
+    """
+    import shlex
+    settings = settings or {}
+    if not re.search(r'(?m)^reload\s*:', text):
+        return normalize_reload(settings, None), []
+    try:
+        import yaml
+        data = yaml.safe_load(text)
+    except ImportError:
+        return None, ['reload: need PyYAML (sudo apt install python3-yaml)']
+    except Exception as e:   # noqa: BLE001
+        return None, ['reload: %s' % str(e).splitlines()[0][:120]]
+    block = data.get('reload') if isinstance(data, dict) else None
+    if block is None:
+        return normalize_reload(settings, None), []
+    if not isinstance(block, dict):
+        return None, ['reload: must be a mapping with `kind: exec` or `kind: metro`']
+    kind = block.get('kind')
+    if kind not in RELOAD_KINDS:
+        return None, ['reload: kind must be exec or metro (got %r)' % (kind,)]
+    problems = []
+    if kind == 'metro':
+        service = block.get('service') if block.get('service') is not None else block.get('metro_service')
+        legacy_svc = settings.get('metro_service')
+        if service is not None:
+            if not isinstance(service, str) or not NAME_RE.fullmatch(service.strip()):
+                problems.append('reload: service must be a service name')
+                service = None
+            else:
+                service = service.strip()
+        if service and legacy_svc and service != legacy_svc:
+            problems.append('reload: service (%s) conflicts with top-level metro_service (%s)' % (service, legacy_svc))
+        service = service or legacy_svc
+        settle = block.get('settle_s') if block.get('settle_s') is not None else block.get('reload_settle_s')
+        if settle is not None:
+            if isinstance(settle, bool) or not (isinstance(settle, int) or (isinstance(settle, str) and re.fullmatch(r'[0-9]{1,3}', settle.strip()))) or not 0 <= int(str(settle).strip()) <= 300:
+                problems.append('reload: settle_s must be a whole number of seconds, 0 to 300')
+                settle = None
+            else:
+                settle = str(int(str(settle).strip()))
+        else:
+            settle = settings.get('reload_settle_s')
+        ready = block.get('ready') if block.get('ready') is not None else block.get('ready_label')
+        if ready is not None:
+            if not isinstance(ready, str) or not ready.strip() or len(ready.strip()) > RELOAD_MAX_READY_BYTES or any(not c.isprintable() for c in ready):
+                problems.append('reload: ready must be a printable label string')
+                ready = None
+            else:
+                ready = _clean(ready, RELOAD_MAX_READY_BYTES)
+        else:
+            ready = settings.get('ready_label')
+        if problems:
+            return None, problems
+        entry = {'kind': 'metro'}
+        if service:
+            entry['service'] = service
+        if settle is not None:
+            entry['settle_s'] = settle
+        if ready:
+            entry['ready_label'] = ready
+        return entry, []
+    # kind == 'exec'
+    raw_cmd = block.get('cmd')
+    argv = None
+    cmd_text = None
+    if isinstance(raw_cmd, str):
+        cleaned = raw_cmd.strip()
+        if not cleaned or len(cleaned) > RELOAD_MAX_CMD_BYTES or any(not c.isprintable() for c in cleaned):
+            problems.append('reload: cmd must be one printable line of at most %d characters' % RELOAD_MAX_CMD_BYTES)
+        else:
+            try:
+                argv = shlex.split(cleaned)
+            except ValueError as e:
+                problems.append('reload: cmd has invalid quoting: %s' % str(e)[:80])
+            else:
+                if not argv:
+                    problems.append('reload: cmd must not be empty')
+                else:
+                    cmd_text = cleaned
+    elif isinstance(raw_cmd, list):
+        if not raw_cmd or len(raw_cmd) > RELOAD_MAX_ARGV or any(
+                not isinstance(a, str) or not a or '\0' in a or any(not c.isprintable() for c in a) for a in raw_cmd):
+            problems.append('reload: cmd list must be 1 to %d non-empty printable strings' % RELOAD_MAX_ARGV)
+        elif sum(len(a) for a in raw_cmd) > RELOAD_MAX_ARGV_BYTES:
+            problems.append('reload: cmd list exceeds %d characters' % RELOAD_MAX_ARGV_BYTES)
+        else:
+            argv = list(raw_cmd)
+            cmd_text = shlex.join(argv)
+    else:
+        problems.append('reload: kind: exec needs a `cmd:` string or argv list')
+    ready_spec = None
+    if block.get('ready') is not None:
+        ready_spec, err = _validate_reload_ready(block['ready'])
+        if err:
+            problems.append(err)
+    timeout_s = 60.0
+    if block.get('timeout_s') is not None:
+        raw_t = block['timeout_s']
+        try:
+            import math
+            if isinstance(raw_t, bool):
+                raise ValueError
+            timeout_s = float(raw_t)
+            if not math.isfinite(timeout_s) or not 1.0 <= timeout_s <= 600.0:
+                raise ValueError
+        except (TypeError, ValueError):
+            problems.append('reload: timeout_s must be a number of seconds from 1 to 600')
+    base = Path(root).resolve()
+    raw_cwd = block.get('cwd') or '.'
+    cwd_abs = None
+    if not isinstance(raw_cwd, str) or Path(raw_cwd).is_absolute() or '..' in Path(raw_cwd).parts:
+        problems.append('reload: cwd must be a relative path inside the project')
+    else:
+        target = (base / raw_cwd).resolve()
+        if base != target and base not in target.parents:
+            problems.append('reload: cwd %s points outside the project' % raw_cwd)
+        else:
+            cwd_abs = str(target)
+    if problems:
+        return None, problems
+    entry = {'kind': 'exec', 'cmd': cmd_text, 'argv': argv, 'cwd_abs': cwd_abs, 'timeout_s': timeout_s}
+    if ready_spec is not None:
+        entry['ready'] = ready_spec
+    return entry, []
+
+
+def read_reload(root, settings=None, uid=None):
+    """Read and normalize the `reload:` section of `.frostline/project.yaml`.
+
+    Stack-agnostic schema:
+        reload:
+          kind: exec
+          cmd: ./scripts/hot-reload.sh    # string or argv list; gated by --trust-source <40-hex-SHA>
+          ready: log:Reloaded             # optional: http://127.0.0.1:.../path, port:N, log:REGEX, label:TEXT, or screen label
+          cwd: .                          # optional relative directory inside project
+          timeout_s: 60                   # optional 1..600
+
+        reload:
+          kind: metro                     # opt-in RN/Expo adapter
+          service: metro                  # service name in `services:` (or legacy top-level `metro_service:`)
+          settle_s: 20                    # optional 0..300 (or legacy top-level `reload_settle_s:`)
+          ready: Home                     # optional ready label (or legacy top-level `ready_label:`)
+
+    Legacy files with top-level `metro_service:` (and optional `reload_settle_s:`/`ready_label:`) normalize to `kind: metro`.
+    """
+    uid = os.getuid() if uid is None else uid
+    settings = settings or {}
+    path = Path(root).joinpath(*PROJECT_FILE)
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or not _owned(st, uid) or st.st_size > MAX_PROJECT_BYTES:
+            return normalize_reload(settings, None), []
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as f:
+            text = f.read(MAX_PROJECT_BYTES + 1).decode('utf-8', 'replace')
+    except OSError:
+        return normalize_reload(settings, None), []
+    return parse_reload_text(text, root, settings)
+
+
 def find_recipe(sm, name):
     """the recipe called NAME in a summary (project first), or None"""
     for row in (sm or {}).get('recipes', []):
@@ -442,6 +656,13 @@ def public(sm):
         out['native_paths'] = list(sm['native'])
     if sm.get('settings'):
         out['project_file'] = dict(sm['settings'])
+    if sm.get('reload'):
+        rel = {'kind': sm['reload']['kind']}
+        if sm['reload'].get('service'):
+            rel['service'] = sm['reload']['service']
+        if sm['reload'].get('ready'):
+            rel['ready'] = sm['reload']['ready']
+        out['reload'] = rel
     if sm.get('settings_problems'):
         out['project_file_problems'] = list(sm['settings_problems'])
     return out

@@ -2800,8 +2800,14 @@ def dev_from_source(options, say, multi_user):
     fetched_stage = source.stage_of(path) if path else None   # --source pointed at a checkout this tool fetched
     if repository and not ref:
         raise source.SourceError('--repo needs --ref REF (a branch, a full commit id or a pull request number)')
-    if (path and (repository or ref)) or (trust is not None and not ref and not fetched_stage):
+    if path and (repository or ref):
         raise source.SourceError('choose --source PATH, or --ref REF (of --repo REPOSITORY, else of this folder\'s own repository)')
+    if trust is not None and not ref and not fetched_stage:
+        local_root = Path(path).expanduser().resolve() if path else Path.cwd()
+        local_sm = project.summary(local_root) if local_root.is_dir() else None
+        local_reload = project.normalize_reload((local_sm or {}).get('settings'), (local_sm or {}).get('reload'))
+        if not (local_reload and local_reload.get('kind') == 'exec'):
+            raise source.SourceError('choose --source PATH, or --ref REF (of --repo REPOSITORY, else of this folder\'s own repository)')
     receipt = None
     begin = time.monotonic()
     device = dev_source_device()
@@ -2850,7 +2856,9 @@ def dev_from_source(options, say, multi_user):
         if not root.is_dir():
             raise source.SourceError('source must be an existing project directory')
         options['source_changed'] = bool(receipt and receipt.get('switched_from'))
+        options['source_commit'] = receipt.get('commit') if receipt else None
         options['app_name'] = options.pop('app', None)
+        options['trust_source'] = trust
         options['native_changed'] = []
         with chdir(root):
             sm = project.summary()

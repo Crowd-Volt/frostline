@@ -22,6 +22,7 @@ MAX_FILES = 20000
 MAX_HASH_BYTES = 4 << 30
 GIT_SECONDS = 180
 MAX_PROJECT_FILE = 1 << 20
+MAX_GIT_META_OBJECT = 16 << 20
 DEFAULT_KEEP_MIB = 4096     # a kept (cached) checkout across `down`: all kept checkouts together stay under this
 KEEP_MIN_FREE_BYTES = 50 << 30
 KEEP_MAX_AGE_S = 7 * 24 * 3600
@@ -44,6 +45,11 @@ KEEP_FORBIDDEN_REL_PATHS = (
 )
 KEEP_ENV_SAFE = frozenset({'.env.example', '.env.sample', '.env.template', '.env.defaults'})
 COMMIT_WORD = re.compile(r'[0-9a-fA-F]{7,64}')
+FULL_COMMIT_SHA = re.compile(r'[0-9a-fA-F]{40}')
+GIT_OBJECT_FORMATS = {
+    'sha1': (40, 20, FULL_COMMIT_SHA),
+    'sha256': (64, 32, re.compile(r'[0-9a-fA-F]{64}')),
+}
 REF_WORD = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/+-]{0,199}')
 PR_WORD = re.compile(r'#?([0-9]{1,6})|pull/([0-9]{1,6})(?:/head)?|refs/pull/([0-9]{1,6})/head')
 
@@ -608,6 +614,334 @@ def trust_refusal(receipt, trust):
     if not COMMIT_WORD.fullmatch(trust) or not commit.startswith(trust.lower()):
         return f'--trust-source {trust} is not the commit of this checkout ({commit}); nothing was run'
     return None
+
+
+def _safe_git_bin():
+    return shutil.which('git', path='/usr/bin:/bin:/usr/local/bin') or '/usr/bin/git'
+
+
+def _trust_git_env():
+    """Sanitized environment for pre-trust Git object reads: no caller GIT_* overrides, no system/global config, no helpers."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    env.update(
+        PATH='/usr/bin:/bin:/usr/local/bin',
+        GIT_CONFIG_NOSYSTEM='1',
+        GIT_CONFIG_GLOBAL='/dev/null',
+        GIT_TERMINAL_PROMPT='0',
+        GIT_PAGER='cat',
+        GIT_EXTERNAL_DIFF='false',
+        GIT_ASKPASS='true',
+        GIT_SSH_COMMAND='false',
+        GIT_NO_REPLACE_OBJECTS='1',
+        GIT_NO_LAZY_FETCH='1',
+    )
+    return env
+
+
+def _trust_git_base(root):
+    """Git command prefix that disables worktree helpers, replace objects, and all network/promisor protocols."""
+    return [
+        _safe_git_bin(), '--no-replace-objects', '--no-pager',
+        '-c', 'core.fsmonitor=false',
+        '-c', 'core.hooksPath=/dev/null',
+        '-c', 'core.untrackedCache=false',
+        '-c', 'core.pager=cat',
+        '-c', 'diff.external=false',
+        '-c', 'protocol.allow=never',
+        '-c', 'protocol.ext.allow=never',
+        '-c', 'gc.auto=0',
+        '-c', 'maintenance.auto=false',
+        '-C', str(root),
+    ]
+
+
+def _read_live_project_bytes(root, uid=None):
+    """Read `.frostline/project.yaml` through anchored O_NOFOLLOW descriptors owned and protected by the caller."""
+    uid = os.getuid() if uid is None else uid
+    try:
+        root_fd = os.open(str(root), os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError as e:
+        return None, f'cannot open project directory: {e.strerror or e}'
+    try:
+        try:
+            fl_fd = os.open('.frostline', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root_fd)
+        except OSError as e:
+            return None, f'cannot open .frostline directory without following symlinks: {e.strerror or e}'
+        try:
+            fl_st = os.fstat(fl_fd)
+            if not stat.S_ISDIR(fl_st.st_mode) or fl_st.st_uid != uid or fl_st.st_mode & 0o022:
+                return None, '.frostline directory must be owned by you and not group/world-writable'
+            try:
+                pf_fd = os.open('project.yaml', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fl_fd)
+            except OSError as e:
+                return None, f'cannot open .frostline/project.yaml without following symlinks: {e.strerror or e}'
+            with os.fdopen(pf_fd, 'rb') as stream:
+                pf_st = os.fstat(stream.fileno())
+                if not stat.S_ISREG(pf_st.st_mode) or pf_st.st_uid != uid or pf_st.st_mode & 0o022:
+                    return None, '.frostline/project.yaml must be a regular file owned by you and not group/world-writable'
+                if pf_st.st_size > MAX_PROJECT_FILE:
+                    return None, f'.frostline/project.yaml exceeds {MAX_PROJECT_FILE} bytes'
+                data = stream.read(MAX_PROJECT_FILE + 1)
+                if len(data) > MAX_PROJECT_FILE:
+                    return None, f'.frostline/project.yaml exceeds {MAX_PROJECT_FILE} bytes'
+                return data, None
+        finally:
+            os.close(fl_fd)
+    finally:
+        os.close(root_fd)
+
+
+def _read_object_format(base, env):
+    """Return ('sha1'|'sha256', None) from repo config without reading Git objects."""
+    fmt_proc = subprocess.run(base + ['rev-parse', '--show-object-format'], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, env=env, timeout=20)
+    if fmt_proc.returncode != 0:
+        return None, 'reload: { kind: exec } requires a Git repository with a committed HEAD so --trust-source can bind to an immutable commit'
+    fmt = fmt_proc.stdout.strip().lower()
+    if fmt not in GIT_OBJECT_FORMATS:
+        return None, f'unsupported Git object format ({fmt!r}) for reload: {{ kind: exec }}'
+    return fmt, None
+
+
+def _hash_git_object(obj_type, payload, object_format):
+    """Compute the canonical Git object ID (`<type> <len>\\0<payload>`) in Python."""
+    digest = hashlib.new(object_format)
+    digest.update(f'{obj_type} {len(payload)}\0'.encode('ascii'))
+    digest.update(payload)
+    return digest.hexdigest().lower()
+
+
+def _read_verified_git_object(base, env, obj_type, expected_oid, *, object_format, max_bytes, label):
+    """Read a raw Git object via cat-file and cryptographically verify its ID in Python."""
+    hex_len, _, oid_re = GIT_OBJECT_FORMATS[object_format]
+    expected = expected_oid.lower()
+    if not oid_re.fullmatch(expected):
+        return None, f'invalid {hex_len}-character Git {obj_type} object id for {label}'
+    size_proc = subprocess.run(base + ['cat-file', '-s', expected], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, env=env, timeout=20)
+    if size_proc.returncode != 0:
+        return None, f'local Git {obj_type} object {expected} for {label} is missing or unreadable (lazy fetch is disabled); fetch objects locally before running reload: {{ kind: exec }}'
+    size_text = size_proc.stdout.strip()
+    if not size_text.isdigit() or int(size_text) > max_bytes:
+        return None, f'Git {obj_type} object {expected} for {label} is unreadable or exceeds {max_bytes} bytes'
+    obj = subprocess.run(base + ['cat-file', obj_type, expected], stdin=subprocess.DEVNULL,
+                         capture_output=True, env=env, timeout=20)
+    if obj.returncode != 0:
+        return None, f'local Git {obj_type} object {expected} for {label} is missing or unreadable (lazy fetch is disabled); fetch objects locally before running reload: {{ kind: exec }}'
+    data = obj.stdout
+    if len(data) > max_bytes:
+        return None, f'Git {obj_type} object {expected} for {label} exceeds {max_bytes} bytes'
+    actual = _hash_git_object(obj_type, data, object_format)
+    if actual != expected:
+        return None, f'Git {obj_type} object {expected} for {label} failed hash authentication (computed {actual}; local object store may be tampered)'
+    return data, None
+
+
+def _parse_commit_tree_oid(commit_bytes, oid_re):
+    """Extract the single `tree <oid>` header from verified raw commit bytes."""
+    header_bytes, _, _ = commit_bytes.partition(b'\n\n')
+    trees = []
+    for line in header_bytes.split(b'\n'):
+        if not line:
+            break
+        if line.startswith(b'tree '):
+            try:
+                oid = line[5:].decode('ascii')
+            except UnicodeDecodeError:
+                return None, 'commit tree header is not ASCII'
+            if oid != oid.lower() or not oid_re.fullmatch(oid):
+                return None, 'commit tree header has an invalid object id'
+            trees.append(oid)
+    if len(trees) != 1:
+        return None, 'commit object must contain exactly one tree header'
+    return trees[0], None
+
+
+def _parse_git_tree(tree_bytes, raw_oid_len):
+    """Parse canonical binary Git tree entries: `<mode> <name>\\0<raw_oid_bytes>`."""
+    entries = []
+    pos = 0
+    total = len(tree_bytes)
+    while pos < total:
+        sp = tree_bytes.find(b' ', pos)
+        if sp <= pos:
+            return None, 'malformed tree entry mode'
+        mode = tree_bytes[pos:sp]
+        if not all(48 <= byte <= 55 for byte in mode) or not (5 <= len(mode) <= 6):
+            return None, 'invalid tree entry mode'
+        nul = tree_bytes.find(b'\0', sp + 1)
+        if nul <= sp + 1:
+            return None, 'malformed tree entry name'
+        name = tree_bytes[sp + 1:nul]
+        if b'/' in name or name in (b'.', b'..'):
+            return None, 'unsafe tree entry name'
+        oid_start = nul + 1
+        oid_end = oid_start + raw_oid_len
+        if oid_end > total:
+            return None, 'truncated tree entry object id'
+        entries.append((mode, name, tree_bytes[oid_start:oid_end].hex()))
+        pos = oid_end
+    return entries, None
+
+
+def _read_head_ref(root):
+    """Resolve HEAD to a full commit SHA (40-hex sha1 or 64-hex sha256) using refs only (no object reads and no lazy fetch)."""
+    base = _trust_git_base(root)
+    env = _trust_git_env()
+    fmt, err = _read_object_format(base, env)
+    if err:
+        return None, err
+    hex_len, _, oid_re = GIT_OBJECT_FORMATS[fmt]
+    head = subprocess.run(base + ['rev-parse', '--verify', '--quiet', 'HEAD'], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, env=env, timeout=20)
+    if head.returncode != 0:
+        return None, 'reload: { kind: exec } requires a Git repository with a committed HEAD so --trust-source can bind to an immutable commit'
+    commit = head.stdout.strip().lower()
+    if not oid_re.fullmatch(commit):
+        return None, f'reload: {{ kind: exec }} requires a full {hex_len}-character Git commit SHA at HEAD'
+    return commit, None
+
+
+def _read_committed_project_bytes(root, commit):
+    """Authenticate commit -> trees -> blob in Python and return verified `<prefix>/.frostline/project.yaml` bytes."""
+    base = _trust_git_base(root)
+    env = _trust_git_env()
+    object_format, err = _read_object_format(base, env)
+    if err:
+        return None, err
+    _, raw_oid_len, oid_re = GIT_OBJECT_FORMATS[object_format]
+    prefix_proc = subprocess.run(base + ['rev-parse', '--show-prefix'], stdin=subprocess.DEVNULL,
+                                 capture_output=True, env=env, timeout=20)
+    if prefix_proc.returncode != 0:
+        return None, 'could not determine Git project prefix for reload: { kind: exec }'
+    prefix_raw = prefix_proc.stdout.rstrip(b'\r\n')
+    if prefix_raw.endswith(b'/'):
+        prefix_raw = prefix_raw[:-1]
+    if prefix_raw:
+        if prefix_raw.startswith(b'/') or b'\0' in prefix_raw:
+            return None, f'invalid Git project prefix ({prefix_raw!r})'
+        prefix_parts = prefix_raw.split(b'/')
+        if any(not part or part in (b'.', b'..') for part in prefix_parts):
+            return None, f'invalid Git project prefix ({prefix_raw!r})'
+    else:
+        prefix_parts = []
+    components = [*prefix_parts, b'.frostline', b'project.yaml']
+    project_rel = b'/'.join(components).decode('utf-8', 'replace')
+
+    commit_bytes, err = _read_verified_git_object(
+        base, env, 'commit', commit,
+        object_format=object_format, max_bytes=MAX_GIT_META_OBJECT,
+        label=f'commit {commit}',
+    )
+    if err:
+        return None, err
+    current_tree_oid, tree_err = _parse_commit_tree_oid(commit_bytes, oid_re)
+    if tree_err:
+        return None, f'invalid Git commit object {commit} for {project_rel}: {tree_err}'
+
+    blob_oid = None
+    for idx, component in enumerate(components):
+        is_leaf = idx == len(components) - 1
+        tree_bytes, err = _read_verified_git_object(
+            base, env, 'tree', current_tree_oid,
+            object_format=object_format, max_bytes=MAX_GIT_META_OBJECT,
+            label=f'{project_rel} at {commit}',
+        )
+        if err:
+            return None, err
+        entries, parse_err = _parse_git_tree(tree_bytes, raw_oid_len)
+        if parse_err:
+            return None, f'invalid Git tree object {current_tree_oid} for {project_rel} at {commit}: {parse_err}'
+        matches = [(mode, oid_hex) for mode, name, oid_hex in entries if name == component]
+        if not matches:
+            return None, f'commit {project_rel} before running reload: {{ kind: exec }} (untracked project file is not bound to commit {commit})'
+        if len(matches) != 1:
+            return None, f'ambiguous Git tree entry for {project_rel} at {commit}'
+        mode, next_oid = matches[0]
+        if is_leaf:
+            if mode not in (b'100644', b'100755'):
+                return None, f'committed {project_rel} at {commit} must be a regular blob, not a symbolic link or submodule'
+            blob_oid = next_oid
+        else:
+            if mode != b'40000':
+                return None, f'committed {project_rel} at {commit} must reside in regular directories, not a symbolic link or submodule'
+            current_tree_oid = next_oid
+
+    return _read_verified_git_object(
+        base, env, 'blob', blob_oid,
+        object_format=object_format, max_bytes=MAX_PROJECT_FILE,
+        label=f'{project_rel} at {commit}',
+    )
+
+
+def exec_trust_refusal(commit, trust):
+    """Require the full commit SHA (40-hex sha1 or 64-hex sha256) for `reload: { kind: exec }` (prefixes are rejected)."""
+    commit_len = len(commit) if isinstance(commit, str) else 0
+    oid_re = next((pat for length, _, pat in GIT_OBJECT_FORMATS.values() if length == commit_len), None)
+    if oid_re is None or not oid_re.fullmatch(commit):
+        return f'reload: {{ kind: exec }} requires a full 40-character or 64-character Git commit SHA at HEAD (got {commit!r})'
+    if trust is None:
+        return f'review commit {commit}, then run again with: --trust-source {commit}'
+    if not trust:
+        return f'--trust-source needs the full {commit_len}-character commit SHA it trusts: --trust-source {commit}'
+    if not oid_re.fullmatch(trust) or trust.lower() != commit.lower():
+        return f'--trust-source {trust} must be the full {commit_len}-character commit SHA of HEAD ({commit}); abbreviated prefixes are not accepted for reload: {{ kind: exec }}'
+    return None
+
+
+def exec_reload_trust_refusal(root, trust, *, _out=None):
+    """Enforce #972's immutable full-SHA --trust-source gate for `reload: { kind: exec }`.
+
+    Checks the caller's full commit SHA approval (40-hex sha1 or 64-hex sha256) BEFORE any Git
+    object reads, then reads and cryptographically authenticates the raw commit -> trees -> blob
+    chain in Python with replace objects and lazy fetch disabled (`--no-replace-objects`,
+    `GIT_NO_REPLACE_OBJECTS=1`, `GIT_NO_LAZY_FETCH=1`, `protocol.allow=never`), and compares the
+    verified blob byte-for-byte against the anchored working-tree descriptor. Returns
+    `(commit_or_None, refusal_reason_or_None)`.
+
+    Trust promise: `--trust-source <full-SHA>` cryptographically binds the `reload: { kind: exec }`
+    hook definition in `.frostline/project.yaml` to the verified committed blob; relative scripts
+    and repository files that the hook invokes come from the caller-owned checkout tree.
+    """
+    commit, err = _read_head_ref(root)
+    if err:
+        return commit, err
+    why = exec_trust_refusal(commit, trust)
+    if why:
+        return commit, why
+    committed_bytes, err = _read_committed_project_bytes(root, commit)
+    if err:
+        return commit, err
+    live_bytes, live_err = _read_live_project_bytes(root)
+    if live_err:
+        return commit, live_err
+    if live_bytes != committed_bytes:
+        return commit, f'commit .frostline/project.yaml before running reload: {{ kind: exec }} (uncommitted changes are not bound to commit {commit})'
+    if _out is not None:
+        _out['bytes'] = committed_bytes
+    return commit, None
+
+
+def resolve_trusted_exec_reload(root, trust):
+    """Verify full-SHA trust and parse `reload: { kind: exec }` directly from the single verified committed blob.
+
+    Returns (commit_or_None, reload_cfg_or_None, refusal_reason_or_None). Never executes configuration
+    taken from a stale pre-parsed summary or modified working-tree file.
+    """
+    import frostline_project as P
+
+    verified = {}
+    commit, why = exec_reload_trust_refusal(root, trust, _out=verified)
+    if why:
+        return commit, None, why
+    committed_bytes = verified.get('bytes')
+    if committed_bytes is None:
+        return commit, None, 'could not read verified committed reload configuration'
+    cfg, problems = P.parse_reload_text(committed_bytes.decode('utf-8', 'replace'), root)
+    if problems or not (isinstance(cfg, dict) and cfg.get('kind') == 'exec'):
+        detail = '; '.join(problems) if problems else 'committed project file does not declare reload: { kind: exec }'
+        return commit, None, f'trusted commit {commit} has no valid reload: {{ kind: exec }} hook ({detail})'
+    return commit, cfg, None
 
 
 def measure(device):
