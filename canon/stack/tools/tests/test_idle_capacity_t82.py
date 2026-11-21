@@ -55,9 +55,11 @@ class MonitorOwnProcesses(unittest.TestCase):
 
     def test_idle_cadence_after_first_ui(self):
         src = (TOOLS / 'monitor.py').read_text()
-        self.assertIn('SCAN_S, FULL_FRAME_S, CPU_IDLE_S, CPU_FAST_S, ACTIVE_S, IDLE_SLEEP_S = 1.0, 1.0, 5.0, 60.0, 5.0, 0.25', src)
+        self.assertIn('SCAN_S, IDLE_SCAN_S, FULL_FRAME_S, PRESENT_FALLBACK_S, CPU_IDLE_S, CPU_FAST_S, ACTIVE_S, IDLE_SLEEP_S = (', src)
+        self.assertIn('1.0, 5.0, 1.0, 2.0, 5.0, 60.0, 5.0, 1.0)', src)
         self.assertIn("key = present_key() if ui_first is not None else None", src)   # before first UI: every loop, as before
-        self.assertIn("time.sleep(IDLE_SLEEP_S if ui_first is not None and now - last_change > ACTIVE_S else 0.08)", src)
+        self.assertIn("wait_s = IDLE_SLEEP_S if ui_first is not None and now - last_change > ACTIVE_S else 0.08", src)
+        self.assertIn("_WATCH.wait(armed_timeout=wait_s", src)
 
 
 class _Fl(unittest.TestCase):

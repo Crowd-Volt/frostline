@@ -93,8 +93,8 @@ class ReportPacksTheCallersRun(unittest.TestCase):
     def test_report_without_run_asks_for_the_callers_last(self):
         src = (HERE / 'frostline.py').read_text()
         body = src[src.index('def cmd_report(a):'):src.index('def budget_args(p):')]
-        self.assertIn("a.run = str(_run_arg('last')[1])", body)
-        self.assertLess(body.index("_run_arg('last')"), body.index('FR.run(a)'))
+        self.assertIn("_, run, _, _ = _run_arg(a.run or 'last')", body)   # the run is resolved and authorized first
+        self.assertLess(body.index("_run_arg(a.run or 'last')"), body.index('FR.run(a, run_dir=run)'))
 
 
 class ASlowLaunchSaysWhereItIs(unittest.TestCase):

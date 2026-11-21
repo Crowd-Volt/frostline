@@ -223,6 +223,34 @@ def stages(tmp='/var/tmp', older_than_h=OLDER_THAN_H, now=None):
     return out
 
 
+def read_copies(tmp, older_than_s=3600, remove=False, now=None):
+    """the private copies `strip`, `motion` and `audio --mux` make of a member's folder (STATE/tmp/fl-read-*): one a SIGTERM or SIGKILL left behind is never
+    cleaned by its own call. [{path, age_s, bytes}] of those older than OLDER_THAN_S; with REMOVE they are removed (never a link, never a live one: age)"""
+    now = now or time.time()
+    out = []
+    try:
+        names = sorted(os.listdir(tmp))
+    except OSError:
+        return out
+    for name in names:
+        p = Path(tmp) / name
+        if not name.startswith('fl-read-') or p.is_symlink() or not p.is_dir():
+            continue
+        try:
+            age = now - p.stat().st_mtime
+        except OSError:
+            continue
+        if age < older_than_s:
+            continue
+        size, _ = tree_bytes(p, 50000)
+        rec = {'path': str(p), 'age_s': round(age), 'bytes': size}
+        if remove:
+            shutil.rmtree(p, ignore_errors=True)
+            rec['removed'] = not p.exists()
+        out.append(rec)
+    return out
+
+
 def remove(items, runs_dir, launch_r, pin_names, protected):
     """delete exactly the planned items, each checked again: a direct child of RUNS or LAUNCH/r, not a link, not pinned,
     not in use. -> (removed, refused)"""

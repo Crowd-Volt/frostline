@@ -11,8 +11,8 @@ libsystem_platform/malloc copies, one never initialized). So a cache is admitted
 it holds either matches its file exactly or has no file to load, and the prefix's host-support libraries are links
 to the cache's own protected copies (a fresh tmpfs prefix can never match a recorded identity).
 
-The generation is keyed by the runtime receipt, the resource-view key (the composed runtime, additions and base
-layer it was built from), the host-support library digests and the builder/order-file digests. Outputs live in a
+The generation is keyed by the verified runtime manifest, sealed base layer, resource-view key, and the
+digests of the host-support libraries, loaders and builder tools. Outputs live in a
 protected directory under the state root, are owner-read-only, and are hashed through the ordinary content
 verifier (identity verdicts after the first full hash). A failure at any step leaves the launch on the
 cache-free path with the reason recorded.
@@ -28,7 +28,7 @@ import struct
 import subprocess
 import time
 
-VERSION = 3
+VERSION = 4
 # what a generation's bytes depend on in this module (input tree, identity rebinding, alias trie): change it whenever
 # generation output semantics change. Admission and prefix-link changes do not invalidate published generations.
 GENERATOR = 'lab4-s10-input-copies+identity-rebind+alias-trie+full-identities-v4-simulator-trie-extent'
@@ -44,10 +44,11 @@ BUILD_SECONDS = 900
 LOG_CAP = 16 << 20
 
 
-def generation(runtime_receipts, view_key, host_digests, tools_receipt, generator):
-    """runtime_receipts: [composed runtime receipt, sealed base layer receipt]; generator: GENERATOR."""
-    return {'version': VERSION, 'runtime_receipts': list(runtime_receipts), 'view': view_key,
-            'host': {n: host_digests[n] for n in HOST}, 'tools': tools_receipt, 'generator': generator}
+def generation(runtime_manifest, base_receipt, view_key, host_digests, tool_digests, mldr_digest, dyld_digest):
+    """Build the cache identity from authenticated runtime and builder inputs."""
+    return {'version': VERSION, 'runtime_manifest': runtime_manifest, 'base_receipt': base_receipt, 'view': view_key,
+            'host': {n: host_digests[n] for n in HOST}, 'tools': tool_digests,
+            'mldr': mldr_digest, 'dyld': dyld_digest, 'generator': GENERATOR}
 
 
 KITS_FILE = 'kit-generations.json'   # canon 4.37.1 (lab 3 v122): {kit id: {"key", "at"}} written at admission
@@ -187,7 +188,7 @@ def key(gen):
 
 def tools(directory, sha, runtime_receipt):
     """The setup-verified builder and order files (frostline setup --runtime-tools): their receipt binds them to
-    the sealed base layer's receipt and the pinned manifest digests. Returns the receipt digest or raises ValueError."""
+    the sealed base layer's receipt and the pinned manifest digests. Returns the verified tool digests."""
     d = Path(directory).resolve(strict=True)
     s = d.lstat()
     if not stat.S_ISDIR(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o022:
@@ -203,7 +204,7 @@ def tools(directory, sha, runtime_receipt):
             raise ValueError('runtime tool is not an owned read-only file: ' + name)
         if sha(p) != row['sha256']:
             raise ValueError('runtime tool digest differs: ' + name)
-    return sha(d / 'receipt.json')
+    return {name: receipt['files'][name]['sha256'] for name in TOOLS}
 
 
 def image_table(path):
@@ -800,8 +801,8 @@ def _carry_check(directory, receipt, view_root, protection, writable_roots, line
 
 
 def carry(root, gen, sha, protection, writable_roots, view_root, log=None, lineage=None):
-    """lab 3 v72 (L3-0376): publish generation gen by carrying forward an existing generation of the same runtime receipts,
-    host-support libraries, builder tools and generator that is exactly what a build for this launch's view would produce
+    """Publish gen by carrying forward an existing generation with the same runtime and builder inputs
+    that is exactly what a build for this launch's view would produce
     (_carry_check). Its cache files are hard-linked (same bytes, same digests), the host copies are copied and re-hashed, and
     the receipt names gen with the view's current full identities. A kit update that changes only runtime additions (the
     usual fix) gives a new view key and so a new generation key, but caches none of the changed files: before this, the first

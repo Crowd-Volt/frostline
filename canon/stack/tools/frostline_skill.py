@@ -130,8 +130,8 @@ _14. A shared box (several people)_
 
 - **Team members are trusted.** Team mode keeps members from tripping over each other (own devices, own apps, refusals
   on others' devices), but any member's app or tool code can read shared state. Only add people you'd give admin access.
-- You ssh in as yourself; your default device is yours (`devices` shows `owner`); `add` files `you/NAME`. Others' devices:
-  look only (exit 2 `permission`). Screenshots, recordings and reports are written as your own files.
+- Your default device is yours and `add` files `you/NAME`. Device reads require ownership or a session share.
+  Owners use `frostline view visitor add` with `--device alice --member bob --expires 1h --json`.
 
 ## guide: releases
 

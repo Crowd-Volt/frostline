@@ -798,12 +798,11 @@ def collect_live_frame(session, shots_dir):
         return 0
 
 
-def run(a):
+def run(a, *, run_dir):
     """CLI entry from frostline.py's cmd_report. `a` carries run/out/max_mb/shots/json."""
     if not FC:
         raise SystemExit('frostline report: no config (set FROSTLINE_HOME / FROSTLINE_STATE)')
     cfg = FC.resolve(export=False)
-    run_dir = find_run(a.run, cfg)
     if run_dir is None and not getattr(a, 'allow_no_run', False):
         raise FileNotFoundError('no session or run to report (--run DIR/SID, or run an app first)')
     secrets = gather_secrets(cfg, run_dir, getattr(a, 'redact', None))

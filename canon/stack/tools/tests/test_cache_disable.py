@@ -2,6 +2,8 @@
 Cache admission/carry are fakes; prune runs only in TemporaryDirectory.
 """
 import ast
+import hashlib
+import importlib.util
 import os
 import json
 import time
@@ -25,6 +27,79 @@ def block(path, predicate):
 
 def execute(nodes, ctx):
     exec(compile(ast.Module(body=nodes, type_ignores=[]), '<source-boundary>', 'exec'), ctx)
+
+
+class CacheIdentity(unittest.TestCase):
+    def test_installed_inputs_reach_view_and_dyld_keys(self):
+        def load_runtime(name):
+            spec = importlib.util.spec_from_file_location(name, ROOT / f'runtime/ui-runtime-inputs/{name}.py')
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+
+        dyld_cache = load_runtime('dyld_cache')
+        view_cache = load_runtime('view_cache')
+        view_key = block(RUNNER, lambda n: (isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
+                                             and ast.unparse(n.value.func) == 'view_cache.key'))
+        cache_gen = block(RUNNER, lambda n: (isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
+                                              and ast.unparse(n.value.func) == 'dyld_cache.generation'))
+        sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pins = {}
+            for name in dyld_cache.TOOLS:
+                p = root / name
+                p.write_bytes(name.encode())
+                p.chmod(0o444)
+                pins[name] = {'bytes': p.stat().st_size, 'sha256': sha(p)}
+            tools_receipt = {'kind': 'frostline-runtime-tools', 'runtime_receipt_sha256': 'base', 'files': pins}
+            host_files = dict.fromkeys((*dyld_cache.HOST_REL, 'usr/lib/dyld'), 'support')
+
+            def keys(*, manifest='manifest', provider='original', overlay='kit-v1', base='base',
+                     additions='additions', mldr='mldr', files=None):
+                # Legacy composed receipts already carry the manifest digest. Provider and kit metadata are expected to vary.
+                receipt = json.dumps({'manifest_sha256': manifest, 'tool': {'commit': provider}}).encode()
+                (root / 'receipt.json').write_text(json.dumps(dict(tools_receipt, runtime_receipt_sha256=base)))
+                ctx = dict(
+                    Path=Path, SRC=ROOT / 'runtime', view_cache=view_cache, dyld_cache=dyld_cache, sha=sha,
+                    args=NS(runtime_receipt=hashlib.sha256(receipt).hexdigest(),
+                            runtime_base_layer_receipt=base, dyld_cache_tools=root),
+                    runtime=dict(json.loads(receipt), runtime_root=str(root / 'runtime')),
+                    base_layer_cache_info={'key': 'layer-verification'}, key_args={},
+                    prefix=root / 'dn-12345678/p', env={'FROSTLINE_OVERLAY_VERSION': overlay},
+                    record={'runtime_additions': {'receipt_sha256': additions}},
+                    files=host_files if files is None else files,
+                    build={'artifacts': {'mldr': {'sha256': mldr}}}, h=NS(MLDR='mldr'))
+                execute([view_key], ctx)
+                ctx['record']['view_cache'] = {'key': ctx['view_key']}
+                execute([cache_gen], ctx)
+                return ctx['view_key'], dyld_cache.key(ctx['cache_gen'])
+
+            expected = keys()
+            for change in ('hook', 'DisplayHost', 'Indium', 'CLI', 'runner', 'kit metadata'):
+                with self.subTest(overlay_change=change):
+                    self.assertEqual(keys(provider=change, overlay=change), expected)
+            for change in ({'manifest': 'new image'}, {'base': 'new base'}, {'mldr': 'new loader'},
+                           {'additions': 'new Mach-O or alias in the view'}):
+                with self.subTest(runtime_change=change):
+                    self.assertNotEqual(keys(**change)[1], expected[1])
+            for name in host_files:
+                with self.subTest(host_artifact=name):
+                    self.assertNotEqual(keys(files=dict(host_files, **{name: 'changed'}))[1], expected[1])
+            for name in dyld_cache.TOOLS:
+                with self.subTest(builder_input=name):
+                    p = root / name
+                    prior = p.read_bytes()
+                    p.chmod(0o644)
+                    p.write_bytes(b'changed')
+                    p.chmod(0o444)
+                    old_pin = pins[name]
+                    pins[name] = {'bytes': p.stat().st_size, 'sha256': sha(p)}
+                    self.assertNotEqual(keys()[1], expected[1])
+                    p.chmod(0o644)
+                    p.write_bytes(prior)
+                    p.chmod(0o444)
+                    pins[name] = old_pin
 
 
 class CacheDisable(unittest.TestCase):
@@ -63,10 +138,12 @@ class CacheDisable(unittest.TestCase):
                    runtime_base_layer_receipt='base', runtime_receipt='runtime', dyld_admission_verdict='off',
                    daemon_dyld_cache=True, dyld_cache_generate=True),
                    load=lambda *a: cache, SRC=root, sha=lambda p: 'sha',
+                   runtime={'manifest_sha256': 'manifest'}, build={'artifacts': {'mldr': {'sha256': 'mldr'}}},
+                   h=NS(MLDR='mldr'),
                    record={'view_cache': {'state': 'reused', 'key': 'view'}},
                    env={'DYLD_ROOT_PATH': '/Volumes/SystemRoot/fake'},
                    verdict_module=NS(protected=True), _VERDICTS=NS(enabled=True),
-                   core={'capabilities': ['tpidrro-shared-cache']}, files={}, guest_roots=[], prefix=root,
+                   core={'capabilities': ['tpidrro-shared-cache']}, files={'usr/lib/dyld': 'dyld'}, guest_roots=[], prefix=root,
                    preparation_stage=lambda *a: None, dyld_cache_pending=None)
         execute([switch, node], ctx)
         return calls, ctx
@@ -121,30 +198,15 @@ class CacheDisable(unittest.TestCase):
                        FL_HOME=root, FL_STATE=root, FL_CACHE=root, flags=flags,
                        args=NS(app_directory='fake.app', app_seconds=1, build_record='fake', build_sha256='sha'),
                        recipe={'_machine': {'derived': dict.fromkeys(('runtime', 'font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui'), entry)},
-                               'dns_sd_serve': {'path': 'fake', 'sha256': 'sha'}},
+                               'dns_sd_serve': {'path': 'fake', 'sha256': 'sha'},
+                               'kit': {'recipe_content_sha256': 'legacy-kit'}},
                        runner='fake-runner', core_path='fake', core_sha='sha', xct=None,
                        additions_dir='fake', additions_sha='sha', sha=lambda p: 'sha')
             execute(node.body[:end + 1], ctx)
             self.assertNotIn('--dyld-cache-root', ctx['plan']['argv'])
             self.assertNotIn('--dyld-cache-generate', ctx['plan']['argv'])
             self.assertNotIn('FROSTLINE_DYLD_CACHE', ctx['plan']['env'])
-
-    def test_generated_and_packaged_guards_survive_standard_substitutions(self):
-        def subs(path, name):
-            node = block(ROOT / path, lambda n: isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in n.targets))
-            return ast.literal_eval(node.value)
-        def apply(text, pairs):
-            for old, new in pairs:
-                self.assertEqual(text.count(old), 1, old[:80])
-                text = text.replace(old, new)
-            compile(text, '<generated-runner>', 'exec')
-            self.assertIn("fl_switch('FROSTLINE_DYLD_CACHE', 'on') != 'off'", text)
-            return text
-        lab = apply(RUNNER.read_text(), subs('canon/stack/runner/gen_runner.py', 'SUBS'))
-        xct = apply(lab, subs('canon/stack/runner/gen_xct49.py', 'SUBS'))
-        kit = subs('canon/stack/kit/make_kit412.py', 'KIT_RUNNER')
-        apply(lab, kit)
-        apply(xct, kit)
+            self.assertEqual(ctx['plan']['env']['FROSTLINE_OVERLAY_VERSION'], 'legacy-kit')
 
     def test_background_off_gates_and_spawn_environment(self):
         source = ROOT / 'canon/stack/tools/frostline.py'

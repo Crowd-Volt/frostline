@@ -9,7 +9,10 @@ import threading
 import time
 import unittest
 
-RUNNER = Path(__file__).resolve().parents[2] / 'runner/run.py'
+from _names import RUNNER_PY
+
+HERE = Path(__file__).resolve()
+RUNNER = next((p for p in (HERE.parents[4] / RUNNER_PY, HERE.parents[3] / 'frostline' / RUNNER_PY) if p.is_file()), None)
 
 
 def load(env):
@@ -28,7 +31,7 @@ def finish(s):
     raise AssertionError('prefetch did not finish')
 
 
-@unittest.skipUnless(RUNNER.is_file(), 'generated runner not present')
+@unittest.skipIf(RUNNER is None, 'runner source not present')
 class ColdPrefetchTest(unittest.TestCase):
     def tree(self, d):
         for i in range(5):

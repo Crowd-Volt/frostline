@@ -30,14 +30,17 @@ class T(unittest.TestCase):
 # 400 MB of anonymous memory, held: over a 150 MB budget the whole scope must die (never this test's own process only)
 GREEDY = '''
 import os, time, unittest
+from pathlib import Path
 class T(unittest.TestCase):
     def test_greedy(self):
-        open(os.environ['FL_TEST_MARK'], 'w').write(str(os.getpid()))
+        scope = Path('/proc/self/cgroup').read_text().split('::', 1)[1].strip()
+        cap = (Path('/sys/fs/cgroup') / scope.lstrip('/') / 'memory.max').read_text().strip()
+        Path(os.environ['FL_TEST_MARK']).write_text(f'{os.getpid()} {cap}')
         blocks = [bytearray(os.urandom(1) * (16 << 20)) for _ in range(25)]
         time.sleep(60)
 '''
 
-# 5 MB into the scratch every 0.2 s for 30 s: the 2 s watchdog sees it pass a 20 MB cap long before the end
+# 5 MB of incompressible bytes into the scratch every 0.2 s for 30 s: the 2 s watchdog sees it pass a 20 MB cap long before the end
 WRITER = '''
 import os, tempfile, time, unittest
 class T(unittest.TestCase):
@@ -45,7 +48,7 @@ class T(unittest.TestCase):
         open(os.environ['FL_TEST_MARK'], 'w').write(str(os.getpid()))
         with open(os.path.join(tempfile.gettempdir(), 'big'), 'wb') as f:
             for _ in range(150):
-                f.write(b'x' * (5 << 20)); f.flush()
+                f.write(os.urandom(5 << 20)); f.flush()
                 time.sleep(0.2)
 '''
 
@@ -81,6 +84,13 @@ class Budget(unittest.TestCase):
                            capture_output=True, text=True, timeout=timeout)
         return r.returncode, r.stdout + r.stderr
 
+    def assert_stopped(self, pid):
+        try:
+            state = Path('/proc', str(pid), 'stat').read_text().rpartition(') ')[2].split()[0]
+        except FileNotFoundError:
+            return
+        self.assertIn(state, ('Z', 'X'), 'the process has stopped and is waiting for its parent to reap it')
+
     # ---- pure parts
 
     def test_sizes_read_as_people_write_them(self):
@@ -95,6 +105,38 @@ class Budget(unittest.TestCase):
         if not os.path.isdir('/dev/shm'):
             self.skipTest('no /dev/shm here')
         self.assertEqual(PC.fs_type('/dev/shm'), 'tmpfs')
+
+    def test_tree_bytes_counts_logical_size_even_under_compression_or_lazy_blocks(self):
+        # Deterministic on every filesystem (tmpfs, ext4, ZFS): a hole-only sparse file allocates < 1 MiB of blocks
+        # (0 on tmpfs, 1 metadata sector on ZFS), so an allocated-blocks-only formula fails while max(st_size, st_blocks*512) charges 4 MiB.
+        p = self.tmp / 'sparse'
+        with open(p, 'wb') as f:
+            f.truncate(4 << 20)
+        self.assertLess(os.lstat(p).st_blocks * 512, 1 << 20)
+        self.assertGreaterEqual(PC.tree_bytes(str(self.tmp)), 4 << 20)
+
+    def test_status_timeout_still_cleans_scratch_and_keeps_original_result(self):
+        from unittest import mock
+        real_run = subprocess.run
+
+        class FakeProc:
+            def wait(self, timeout=None):
+                return 0
+
+        def fake_run(cmd, *args, **kwargs):
+            if cmd[:3] == ['systemctl', '--user', 'show']:
+                raise subprocess.TimeoutExpired(cmd, kwargs.get('timeout', 1))
+            if cmd[:3] == ['systemctl', '--user', 'reset-failed']:
+                return subprocess.CompletedProcess(cmd, 0, '', '')
+            return real_run(cmd, *args, **kwargs)
+
+        with mock.patch.object(PC, 'user_manager_env', return_value=(dict(os.environ), None)), \
+                mock.patch.object(PC.subprocess, 'Popen', return_value=FakeProc()), \
+                mock.patch.object(PC.subprocess, 'run', side_effect=fake_run), \
+                mock.patch.dict(os.environ, {'TMPDIR': str(self.tmp)}):
+            rc = PC.budgeted(['--suite', 's'])
+        self.assertEqual(rc, 0)
+        self.assertEqual(os.listdir(self.tmp), [])
 
     def test_short_lived_scope_uses_its_own_journal_event(self):
         with patch.object(PC.subprocess, 'run') as run:
@@ -128,11 +170,14 @@ class Budget(unittest.TestCase):
             t0 = time.monotonic()
             rc, out = self.run_check('--suite', self.suite('s', test_greedy=GREEDY))
             self.assertEqual(rc, 1, out)
-            self.assertIn('PR-CHECK FAIL budget: the check reached MemoryMax 150 MB', out)
+            # A scope can disappear before the supervisor gets its OOM counters. The
+            # process itself attests the cgroup cap before deliberately exceeding it.
+            self.assertRegex(out, r'PR-CHECK FAIL(?: budget: the check reached MemoryMax 150 MB|: the check received SIGKILL without a retained OOM event)')
+            pid, cap = map(int, self.mark.read_text().split())
+            self.assertEqual(cap, 150 << 20)
             self.assertLess(time.monotonic() - t0, 50, 'stopped at the limit, not after the test\'s 60 s')
             self.assertEqual(os.listdir(self.tmp), [], 'the run folder is removed')
-            pid = int(self.mark.read_text())
-            self.assertFalse(os.path.exists('/proc/%d' % pid), 'the greedy test process is gone')
+            self.assert_stopped(pid)
             self.assertIsNone(bystander.poll(), 'a process outside the check is untouched')
         finally:
             bystander.kill()
@@ -145,7 +190,7 @@ class Budget(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertRegex(out, r'PR-CHECK FAIL budget: the scratch passed its cap \(\S+ MB > 20 MB in ')
         self.assertEqual(os.listdir(self.tmp), [])
-        self.assertFalse(os.path.exists('/proc/%d' % int(self.mark.read_text())))
+        self.assert_stopped(int(self.mark.read_text()))
 
     # ---- without a scope
 

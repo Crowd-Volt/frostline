@@ -3,7 +3,7 @@
 
 The lab launcher (fastloop-fix1-stage/launch-observed-app5-3.py, same substitutions as every lab recipe), driven only
 by the canon3 recipe (stack/core.json, verified by its sha256): the frostline-canon3 core, the canon3 lab runner
-(generated from the canon3 provider tree), the canon3 additions tree. Session limits are lab 2's 1380 s soak limits
+(entry point for the canon3 provider tree), the canon3 additions tree. Session limits are lab 2's 1380 s soak limits
 (app unit RuntimeMaxSec 1620, MemoryMax 20 GiB and TasksMax 4096, worker 1500 s, DNS-SD serve.py from the canon3 tree, which accepts up to 1420 s).
 The canon3 runner flags are fixed here: --iohid-transport --trustd-daemon --securityd-daemon --rnskia-include.
 """
@@ -112,6 +112,17 @@ UNIT_MEMORY_MAX = FC.unit_memory_max()   # canon4.11 H13 (audit rank 10): the ho
 
 
 SWITCH_VALUE = r'[A-Za-z0-9_.,:/+=-]{0,200}'   # lab 2 t140: switch values (words, numbers, absolute paths), no quotes or spaces
+
+
+def verified_runner(entry, installed_home):
+    runner, digest = entry['path'], entry['sha256']
+    assert sha(runner) == digest, 'canon3 runner differs from the recipe'
+    implementation = runner
+    if 'implementation_sha256' in entry:
+        home = installed_home if installed_home is not None else Path(runner).resolve().parents[2]
+        implementation = str(home / 'frostline/runtime/demoapp-launch/run.py')
+        assert sha(implementation) == entry['implementation_sha256'], 'canon3 runner implementation differs from the recipe'
+    return runner, digest, implementation
 
 
 def runner_switches(runner_path, unresolved=None):
@@ -551,12 +562,11 @@ def main():
         new_path, new_sha = Path(variant_core['path']), variant_core['sha256']
         print('canon3 bisect core', args.variant, new_path, new_sha, flush=True)
     assert sha(new_path) == new_sha, 'core record digest differs'
-    runner, runner_sha = recipe['runner']['path'], recipe['runner']['sha256']
     xct = json.loads(Path(args.xct).read_text()) if args.xct else None
     if xct:   # canon4.9 H11: frostline test
         assert args.app_directory and xct['app_receipt_sha256'] == args.app_receipt_sha256, 'xct config and app receipt differ'
-        runner, runner_sha = recipe['xct_runner']['path'], recipe['xct_runner']['sha256']
-    assert sha(runner) == runner_sha, 'canon3 runner differs from the recipe'
+    runner_entry = recipe['xct_runner'] if xct else recipe['runner']
+    runner, runner_sha, runner_source = verified_runner(runner_entry, FL_HOME if INSTALLED else None)
     if not INSTALLED:   # canon4.10 H13: the lab launcher chain (main lab only)
         worker = sub1(worker, "if core_path!=Path('" + old_path + "') or core_sha!='" + old_sha + "':raise RuntimeError('only the qualified h85 incremental core admitted')",
                       "if core_path!=Path('" + str(new_path) + "') or core_sha!='" + new_sha + "':raise RuntimeError('only frostline-canon3 admitted')", 'core admit')
@@ -746,7 +756,7 @@ def main():
     # UI test, host Home still 4x; t49: FROSTLINE_TOUCH_SECURITY_ANALYSIS=0 ignored). Forward these in child-env form.
     # lab 2 t140: the names come from the runner's own source (runner_switches), not a hand list: the list missed every switch added
     # after it (MEASURED t139: FROSTLINE_GLASS_NATIVE=0 exported, DisplayHost kept native glass, record glass_switches {}).
-    for k in sorted(runner_switches(runner)):
+    for k in sorted(runner_switches(runner_source)):
         if k in os.environ and 'FROSTLINE_CHILD_ENV_' + k not in os.environ and re.fullmatch(SWITCH_VALUE, os.environ[k]):
             flags += ['--child-env=FROSTLINE_CHILD_ENV_%s=%s' % (k, os.environ[k])]
     flags += ['--no-device-environment'] if 'nodevenv' in tokens else []   # canon4.12: lab 3 0203 off
@@ -1110,6 +1120,8 @@ def main():
         insertion = (" pin('" + runner + "','" + runner_sha + "')\n"
                      " app[app.index(str(TOOL/'demoapp-launch/run.py'))]='" + runner + "'\n"
                      " app[app.index('" + runner + "')+1:app.index('" + runner + "')+1]=" + repr(flags) + "\n")
+        if runner_source != runner:
+            insertion = " pin(%r,%r)\n" % (runner_source, runner_entry['implementation_sha256']) + insertion
         if args.app_directory:
             insertion += " app[app.index('--app-directory')+1]=" + repr(str(args.app_directory)) + "\n"
         if xct:
@@ -1608,6 +1620,44 @@ def prepare_installed(recipe):
 FLMSL = None   # canon4.21: main()'s MSL compile service plan for installed_launch (lab 3 v46 L3-0268)
 
 
+def _systemd_exec_arg(value):
+    """quote one argument for systemd transient Exec*= property syntax.
+
+    With the `-:` ExecStopPost prefix, systemd skips `$`/`${VAR}` expansion, and transient `systemd-run --property=`
+    values do not expand `%` specifiers, so `%` and `$` stay literal while backslashes, quotes, spaces, `;` and
+    control characters (`\\r`, `\\n`, `\\t`, `< 0x20`, `0x7f`) are C-escaped inside double quotes. NUL is rejected."""
+    text = str(value)
+    if '\x00' in text:
+        raise ValueError('NUL byte in systemd exec argument')
+    if not text or any(ord(ch) < 0x20 or ord(ch) == 0x7f or ch in ' \t\n\r"\'\\;#' for ch in text):
+        out = []
+        for ch in text:
+            if ch == '\\':
+                out.append('\\\\')
+            elif ch == '"':
+                out.append('\\"')
+            elif ch == '\r':
+                out.append('\\r')
+            elif ch == '\n':
+                out.append('\\n')
+            elif ch == '\t':
+                out.append('\\t')
+            elif ord(ch) < 0x20 or ord(ch) == 0x7f:
+                out.append('\\x%02x' % ord(ch))
+            else:
+                out.append(ch)
+        return '"%s"' % ''.join(out)
+    return text
+
+
+def cgroup_stop_post_property(tool_path, out_path):
+    """ExecStopPost= property that captures unit cgroup memory/pids counters after the unit's main process ends
+    (including SIGKILL / kernel OOM kill) and before systemd --collect removes the unit cgroup. Runs the read-only
+    kit helper outside NSGUARD and the runner; `-:` ignores capture failure and disables `$`/`${VAR}` expansion."""
+    argv = ['/usr/bin/python3', '-B', '-I', str(tool_path), '--stop-post', str(out_path)]
+    return '--property=ExecStopPost=-:' + ' '.join(_systemd_exec_arg(a) for a in argv)
+
+
 def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sha, xct, additions_dir, additions_sha):
     m = recipe['_machine']
     assert args.app_directory, 'installed mode launches a generic app (frostline up --app); DemoApp + Metro are lab-only'
@@ -1647,6 +1697,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
            'FROSTLINE_STATE': str(FL_STATE), 'FROSTLINE_CACHE': str(FL_CACHE), 'OS_ACTIVITY_MODE': 'disable',
            'FROSTLINE_RUNTIME_TRANSFER': str(FL_HOME / 'infra/runtime-transfer'),
            'FROSTLINE_PROVIDER_HEAD': (FL_HOME / 'frostline/PROVIDER-HEAD').read_text().strip(),
+           'FROSTLINE_OVERLAY_VERSION': recipe['kit'].get('frostline_overlay_version', recipe['kit']['recipe_content_sha256']),
            # canon4.11: lab 4's read-only generation view (P131) through the kit's path-checked mount helper (sudoers)
            'FROSTLINE_VIEW_MOUNT': json.dumps(['sudo', '-n', '/usr/bin/python3', '-B', str(FL_HOME / 'stack/tools/frostline_mount.py'), 'mount']),
            'FROSTLINE_VIEW_UMOUNT': json.dumps(['sudo', '-n', '/usr/bin/python3', '-B', str(FL_HOME / 'stack/tools/frostline_mount.py'), 'umount'])}
@@ -1671,12 +1722,15 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     bg = []
     if os.environ.get('FROSTLINE_BACKGROUND_BUILD') == '1':   # canon4.16: the background shared-cache build yields to the user's apps
         bg = ['--property=CPUWeight=idle']   # MemoryHigh measured worse (build +8%, the shared runtime pages it charged were reclaimed)
+    # CENSUS-fixed-limits rows 9 and 12: capture the unit's cgroup counters in ExecStopPost before --collect unloads
+    # the unit, so OOM evidence survives the runner or worker being SIGKILLed.
+    cgroup_post = [cgroup_stop_post_property(FL_HOME / 'stack/tools/frostline_cgroup.py', ctl / 'unit-cgroup.json')]
     run_unit = lambda extra: subprocess.run(
         ['systemd-run', '--user', '--unit=' + unit, '--collect', '--service-type=exec',
          '--property=RuntimeMaxSec=%d' % max(1620, args.app_seconds + 240), '--property=MemoryMax=%d' % UNIT_MEMORY_MAX,
          '--property=TasksMax=4096', '--property=WorkingDirectory=' + str(ctl),
          '--property=StandardOutput=append:' + str(ctl / 'worker.stdout'),
-         '--property=StandardError=append:' + str(ctl / 'worker.stderr')] + extra +
+         '--property=StandardError=append:' + str(ctl / 'worker.stderr')] + cgroup_post + extra +
         NSGUARD + ['/usr/bin/env', '-i', *['%s=%s' % kv for kv in env.items()], '/usr/bin/python3', '-B', '-I', str(ctl / 'worker.py')],
         capture_output=True, text=True, timeout=30, env=uenv)
     q = run_unit(bg)
@@ -1688,10 +1742,40 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
 
 
 INSTALLED_WORKER = r'''"""frostline installed launch worker (canon4.10 H13): runs the kit runner with the recorded argv, then records completion."""
-import json, os, signal, subprocess, sys
+import json, os, select, signal, subprocess, sys, time
 from pathlib import Path
 RUN = Path.cwd()
 plan = json.loads((RUN / 'launch.json').read_text())
+
+
+def _wait_child(child, timeout):
+    """Block in the kernel (pidfd + poll, no 1024 fd limit) instead of CPython Popen.wait(timeout)'s 50 ms poll loop."""
+    if child.poll() is not None:
+        return child.returncode
+    if hasattr(os, 'pidfd_open'):
+        try:
+            pfd = os.pidfd_open(child.pid)
+        except OSError:
+            pfd = None
+        if pfd is not None:
+            try:
+                poller = select.poll()
+                poller.register(pfd, select.POLLIN | select.POLLHUP | select.POLLERR)
+                end = time.monotonic() + max(0.0, float(timeout))
+                while True:
+                    rem = end - time.monotonic()
+                    if rem <= 0:
+                        break
+                    if poller.poll(max(1, int(rem * 1000.0))):
+                        return child.wait()
+            finally:
+                os.close(pfd)
+            if child.poll() is not None:
+                return child.returncode
+            raise subprocess.TimeoutExpired(child.args, timeout)
+    return child.wait(timeout=timeout)
+
+
 svc = FS = None
 if plan.get('flmsl'):   # lab 3 v46 L3-0268: the MSL compile service lives exactly as long as the runner
     try:
@@ -1704,10 +1788,10 @@ try:
     with (RUN / 'app.stdout').open('xb') as out, (RUN / 'app.stderr').open('xb') as err:
         child = subprocess.Popen(plan['argv'], stdout=out, stderr=err, env=plan['env'], start_new_session=True)
         try:
-            code = child.wait(timeout=plan['timeout'])
+            code = _wait_child(child, plan['timeout'])
         except subprocess.TimeoutExpired:
             os.killpg(child.pid, signal.SIGKILL)
-            code = child.wait(timeout=10)
+            code = _wait_child(child, 10)
 finally:
     if FS is not None:
         FS.stop(svc)

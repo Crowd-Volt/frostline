@@ -231,6 +231,17 @@ static void cvdmg_union(void *slot,const void *fullShape) {
  * layers' damage (L4-0089's animation shape). No app identity, no per-layer knowledge. FROSTLINE_ANIM_CLOCK=off restores
  * the old clock (A/B). */
 static struct { int on,settle,due,miss; double next,media; uint64_t hits,lastHits,wakes,forced,lines,dropped; double (*nextTime)(void *); double (*mediaTime)(void); } cvclk;
+/* Publish changes only; the consumer may use a pending update to defer quiet, never to prove it. */
+static void cvPublishAnimationPending(void) {
+    static int published=-1;
+    int pending=cvclk.on && cvclk.next<1e300;
+    if(published==pending)return;
+    int fd=open("/frames/animation-pending.tmp",O_WRONLY|O_CREAT|O_TRUNC,0644);
+    if(fd<0)return;
+    ssize_t wrote=write(fd,pending?"1\n":"0\n",2);
+    close(fd);
+    if(wrote==2 && rename("/frames/animation-pending.tmp","/frames/animation-pending")==0)published=pending;
+}
 static void cvdmg_post(void *upd) {
     if(cvdmg.postWanted){cvdmg.postWanted=0;int32_t b[4]={0};const void *sh=*(const void *const *)((char *)upd+0x10);
         if(sh)cvdmg.shapeBounds(sh,b);cvdmg_rect_clamp(b,0,cvdmg.tw,cvdmg.th);memcpy(cvdmg.post,b,16);cvdmg.postValid=1;}
@@ -1933,6 +1944,7 @@ static void *cvCommitProbe(void *unused){
      * wakes in a row it is dropped (the next render that runs sets it again) so a stale value cannot keep the clock busy */
     if(cvclk.due){cvclk.due=0;if(cvclk.hits!=cvclk.lastHits)cvclk.miss=0;else if(++cvclk.miss>=8){cvclk.miss=0;cvclk.next=HUGE_VAL;cvclk.dropped++;}}
     cvclk.lastHits=cvclk.hits;
+    cvPublishAnimationPending();
     cvsw_stats();
     /* a changed frame keeps the next two ticks rendering: server-side animations move without a new commit */
     if(copied && cvBoostUntilNS){cvBoostUntilNS=0;cvBoostHits++;}   /* L4-0096: the input's first changed frame ends the boost */
@@ -1955,6 +1967,8 @@ static void *cvCommitProbe(void *unused){
         _root=nil;_previous=nil;_generation=0;memset(&_child,0,sizeof(_child));
         _pcSeedHash=0;_pcPendingHash=0;_pcSettle=0;_pcNoop=0;
         memset(_pcLastCommit,0,sizeof(_pcLastCommit));memset(_pcLastId,0,sizeof(_pcLastId));
+        cvclk.next=HUGE_VAL;cvclk.due=0;cvclk.miss=0;
+        cvPublishAnimationPending();
         _rearmed=YES;
     }
     return 0;

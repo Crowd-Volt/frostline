@@ -414,6 +414,9 @@ LOOP = [
     {'goal': 'keep what you will do again as a recipe: a file in the app repository',
      'cli': 'frostline recipe NAME --dry-run',
      'note': 'write the file, check it against the supported steps; its first line "# what it does" is the description the next agent reads'},
+    {'goal': 'or keep what you just did: the session\'s last recorded actions as the recipe',
+     'cli': 'frostline recipe save NAME --last 8',
+     'note': 'writes .frostline/recipes/NAME.yaml (looks are skipped, a typed secret becomes ${SECRET_1}); edit it and end it on an assertVisible, then frostline recipe NAME --dry-run'},
     {'goal': 'from a fresh session to app running, services up, on the screen you work on: what the project file names, in one call',
      'cli': 'frostline dev',
      'note': 'frostline project status first says what exists and what is missing; dev adds the changed bundle, starts the services, the app and the default recipe, skips what is done, '

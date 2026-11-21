@@ -260,7 +260,7 @@ DEV_PARTIAL_EXIT = 23   # the class `dev-partial`: some stages ran and one faile
 
 def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=False, minutes=None, dry_run=False,
         multi_user=False, say=None, device=None, live=None, reload=False, expect_visible=None, launch=(), app_name=None,
-        backend=None, source_changed=False):
+        backend=None, source_changed=False, prepare_reset=False, native_changed=()):
     """run the stages; returns (exit code, answer). A refusal before anything started is exit 2; a stage that failed exits with its own code"""
     t0 = time.monotonic()
     previous_stage = t0
@@ -337,6 +337,16 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
     if backend and bk_arg and app_up and read_state(root).get('backend_arg_url') != backend:
         return refuse('backend', 'the running app was launched with another backend: a launch argument is fixed for the session',
                       'frostline down   (then frostline dev --backend ...)')
+    shown_native = ', '.join(native_changed[:4]) + (' …' if len(native_changed) > 4 else '')
+    if native_changed and not build:   # r11 (c): a native: change is not a JavaScript reload
+        if dry_run:
+            plan.append('native paths changed (%s): --build rebuilds the bundle; a reload is not enough' % shown_native)
+        else:
+            done('native', False, 'the switched source changes native paths (%s): the added bundle is stale' % shown_native)
+            return result(False, 2, error='native-rebuild-needed',
+                          message='the switched source changes native paths (%s): a JavaScript reload would not pick them up, rebuild with --build'
+                                  % shown_native,
+                          next='frostline down   (then frostline dev --build)', stopped_at='native', native_paths=list(native_changed))
     if source_changed and app_up and metro and expected and not reload and not dry_run:
         reload = True   # the checkout moved to another commit: the same native app loads its new JavaScript from the same Metro
     if app_up and launch:
@@ -349,7 +359,10 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
     if project_file.is_file() and not P.unsafe_project_file(root) and 'prepare:' in DS.project_text(project_file):
         entries = DS.prepare_entries(project_file)
         receipt = read_state(root)
-        saved = receipt.get('prepare', {})
+        saved = {} if prepare_reset else receipt.get('prepare', {})
+        if prepare_reset and 'prepare' in receipt:   # the kept checkout's lockfile changed: no receipt matches, run again
+            del receipt['prepare']
+            write_state(root, receipt)
         prior = []
         for i, entry in enumerate(entries, 1):
             stage = f'prepare {i}'

@@ -673,10 +673,89 @@ def limit_text(e):
     return 'near a limit %s: %s reached %s of %s in %s (75 %% mark, nothing refused)' % (e['name'], e['what'], e['value'], e['limit'], e['proc'] or 'pid %s' % e['pid'])
 
 
+def _cgroup_module():
+    try:
+        import frostline_cgroup
+        return frostline_cgroup
+    except Exception:
+        return None
+
+
+def recorded_cgroup(path):
+    """the `cgroup` record of a result.json or unit-cgroup.json: None when the file is missing, not JSON, or JSON
+    that is not an object (a list or a string must not break `run show`, `status` or `doctor`)"""
+    rec = _json(path)
+    return rec.get('cgroup') if isinstance(rec, dict) else None
+
+
+def recorded_cgroup_note(path):
+    """the unavailability note from a unit-cgroup.json record (e.g. 'unit killed, counters unavailable'), or None."""
+    rec = _json(path)
+    if isinstance(rec, dict) and not rec.get('cgroup') and isinstance(rec.get('note'), str) and rec['note']:
+        return rec['note']
+    return None
+
+
+def controller_cgroup_path(run_dir):
+    """the installed controller's unit-cgroup.json for RUN_DIR (written by ExecStopPost before --collect), or None."""
+    if not run_dir:
+        return None
+    run_dir = Path(run_dir)
+    for rel in (Path('run/launch.stdout'), Path('launch.stdout')):
+        lo = run_dir / rel
+        if lo.is_symlink() or not lo.is_file():
+            continue
+        try:
+            rows = [json.loads(l) for l in lo.read_text(errors='replace').splitlines() if l.startswith('{"controller"')]
+        except (OSError, ValueError):
+            rows = []
+        ctl = rows[-1].get('controller') if rows and isinstance(rows[-1], dict) else None
+        if isinstance(ctl, str) and ctl:
+            cand = Path(ctl) / 'unit-cgroup.json'
+            if cand.is_file() and not cand.is_symlink():
+                return cand
+    direct = run_dir / 'unit-cgroup.json'
+    return direct if direct.is_file() and not direct.is_symlink() else None
+
+
+def cgroup_rows(cgroup, source='result.json'):
+    """the limit rows a recorded unit cgroup accounting implies ([] when none was recorded, or the module is not here):
+    rows 9 and 12, kept with the record so `run show` and `doctor` read them like any other limit line"""
+    module = _cgroup_module()
+    if module is None or not isinstance(cgroup, dict):
+        return []
+    try:
+        return list(module.rows(cgroup, source=source))
+    except TypeError:
+        try:
+            return list(module.rows(cgroup))
+        except Exception:
+            return []
+    except Exception:
+        return []
+
+
+def cgroup_rows_of_files(paths):
+    """rows from every result.json and unit-cgroup.json among PATHS (doctor's discovered files)."""
+    out = []
+    for p in paths:
+        base = os.path.basename(str(p))
+        if base not in ('result.json', 'unit-cgroup.json'):
+            continue
+        out.extend(cgroup_rows(recorded_cgroup(p), source=base))
+    return out
+
+
 def run_limits(run_dir, app_run=None, frames=None, cache=None):
     """the limits a run hit or came near, for run show, status and doctor: [] when none. cache = a file outside the run
     record (status keeps one per session, so a live device's logs are read once, not on every call)"""
-    return limits_hit(limit_rows(limit_log_files(run_dir, app_run, frames), cache, tag=str(run_dir)))
+    rows = limit_rows(limit_log_files(run_dir, app_run, frames), cache, tag=str(run_dir))
+    if app_run:
+        rows = rows + cgroup_rows(recorded_cgroup(Path(app_run) / 'result.json'), source='result.json')
+    ctl_cg = controller_cgroup_path(run_dir)
+    if ctl_cg:
+        rows = rows + cgroup_rows(recorded_cgroup(ctl_cg), source=ctl_cg.name)
+    return limits_hit(rows)
 
 
 # ---------------------------------------------------------------------------------------------------- logs

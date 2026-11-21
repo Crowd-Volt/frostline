@@ -1,0 +1,1839 @@
+{
+ "descriptor": "ios-26.5-23F77",
+ "entries": {
+  "canon/darling/build_canon3.py": {
+   "version": {
+    "count": 1,
+    "digest": "46d99942a680da84d93dc83265f49607e67d7fac99f0c7f6e1df8b58c8601218"
+   }
+  },
+  "canon/darling/darling_series.py": {
+   "offset": {
+    "count": 9,
+    "digest": "03f313d8a038f7c7b94ec9f79a40889067ebe8387e680a7f823ca88f6d9b9a05"
+   },
+   "version": {
+    "count": 4,
+    "digest": "e5631143cf60f75e8cffd4450d1f91fb6db8dbaca3cfbe58b692473ab94dc0bb"
+   }
+  },
+  "canon/stack/kit/build.sh": {
+   "version": {
+    "count": 1,
+    "digest": "7dd3f862460d191aa64f9abc738fcb73a883bae32c5b733d73f5a342ee644a11"
+   }
+  },
+  "canon/stack/kit/install.sh": {
+   "offset": {
+    "count": 1,
+    "digest": "3e62296daf6c9ccaa83cd26c90e24ae3278a9f14f5a584e23c65131329130f26"
+   },
+   "version": {
+    "count": 3,
+    "digest": "a449a2273d2964ed9e576936eb1f53d2f5a4fb48ab5e3ecfc79715a3e747950b"
+   }
+  },
+  "canon/stack/kit/make_kit410.py": {
+   "version": {
+    "count": 6,
+    "digest": "84f5d96be3bf0368ec595ae0c390f1766078037a4b4adeb6d9d86cf9126c3ab7"
+   }
+  },
+  "canon/stack/kit/make_kit411.py": {
+   "version": {
+    "count": 6,
+    "digest": "84f5d96be3bf0368ec595ae0c390f1766078037a4b4adeb6d9d86cf9126c3ab7"
+   }
+  },
+  "canon/stack/kit/make_kit412.py": {
+   "version": {
+    "count": 6,
+    "digest": "84f5d96be3bf0368ec595ae0c390f1766078037a4b4adeb6d9d86cf9126c3ab7"
+   }
+  },
+  "canon/stack/runner/drive.py": {
+   "offset": {
+    "count": 2,
+    "digest": "78e1ac5d74ce2b9c23d14f4dd25722054406aac624cf579813b1be9fd00719f7"
+   }
+  },
+  "canon/stack/runner/launch.py": {
+   "offset": {
+    "count": 2,
+    "digest": "763c10ed8234a59eb10f453c6f1206d11b5ee38c97ced710436e357ed9d12ef9"
+   },
+   "version": {
+    "count": 3,
+    "digest": "fe69cc1e4c94bc6265b94f918600214d14c4793a0600e189d5b97c6bff3a5b8d"
+   }
+  },
+  "canon/stack/scoreboard/run.py": {
+   "version": {
+    "count": 3,
+    "digest": "f4807a6994d2f61c95b811c876b3707b066d7698b8e64ef852a3b0237c190357"
+   }
+  },
+  "canon/stack/scoreboard/tools/history.py": {
+   "version": {
+    "count": 1,
+    "digest": "8f08d410934047c16b99d696306f8a6f36ecad6592051bc83b8f6ed54728dec8"
+   }
+  },
+  "canon/stack/scoreboard/tools/mac_vs_linux.py": {
+   "version": {
+    "count": 1,
+    "digest": "73eda0e61296f60b2f4ad895f28c524166501f6de141ed269ad8cae19b7faac9"
+   }
+  },
+  "canon/stack/scoreboard/tools/parity_board.py": {
+   "version": {
+    "count": 1,
+    "digest": "27c0f9e665288287aaf9c2bdaf27df08812e9131c25480f2d7a78c2aa552367a"
+   }
+  },
+  "canon/stack/scoreboard/tools/symcache.py": {
+   "offset": {
+    "count": 1,
+    "digest": "b9a5b6d21059afade2bdf30488b571d8bbcfb669b6f1fb250a8b87d5654f3e66"
+   },
+   "version": {
+    "count": 1,
+    "digest": "75d2fd840b2638cf2e0cc4a9941927a1db1f5c3f9869384dee203a440eef31a6"
+   }
+  },
+  "canon/stack/seal.py": {
+   "offset": {
+    "count": 3,
+    "digest": "4a602bd6f7ebfa395ff537811160ccad938ee54346d65101187ff9a0119ca9a5"
+   },
+   "version": {
+    "count": 4,
+    "digest": "3fb054ea471fa221e28299ee5c1484d56107bdbcfcb668f2d81051035297ae14"
+   }
+  },
+  "canon/stack/tools/frostline.py": {
+   "offset": {
+    "count": 14,
+    "digest": "ac3aee3c4032f31f34c01365e669f1e98b0d879793d683195a0365dd8561b694"
+   },
+   "version": {
+    "count": 1,
+    "digest": "83a14616e9fa6b8969ed5242c18d40d0c408b73e1d9025282e5bf0bf9f9eed36"
+   }
+  },
+  "canon/stack/tools/frostline_agent_device.py": {
+   "version": {
+    "count": 1,
+    "digest": "10cb3bee37bf6340236b11ecb5e77484d58b5b7ebfe8ff6351bc697cbeba8ac6"
+   }
+  },
+  "canon/stack/tools/frostline_apfs.py": {
+   "offset": {
+    "count": 15,
+    "digest": "7376ee150ff8a862e8f9766d1b30dcb86c10bb56a2d7f497d0173d17dfe69b5b"
+   },
+   "version": {
+    "count": 6,
+    "digest": "6e2d463d806fe6a51990b8320903af353b567cda9fa4a4b8a10e89646b44876c"
+   }
+  },
+  "canon/stack/tools/frostline_client_main.py": {
+   "offset": {
+    "count": 1,
+    "digest": "97487751e89f5c54016c1a5c99ee0e85edbaad3fb663ddec3d6fd8d838239771"
+   }
+  },
+  "canon/stack/tools/frostline_compare_images.py": {
+   "offset": {
+    "count": 1,
+    "digest": "5f015369b2da6733744efc2ea4144bcc396a3572e851b377d8dd55e4a0de8310"
+   }
+  },
+  "canon/stack/tools/frostline_derive.py": {
+   "version": {
+    "count": 1,
+    "digest": "0b1e6930fc29d5f8c59a275643f4c372e8dae57264143191aeef7675c25ffcb0"
+   }
+  },
+  "canon/stack/tools/frostline_doctor.py": {
+   "offset": {
+    "count": 28,
+    "digest": "808ac8378b64709f04b15a23f7f54b65a0bc88374f1ff6af8dd9dd821f3faf43"
+   }
+  },
+  "canon/stack/tools/frostline_extract.py": {
+   "offset": {
+    "count": 2,
+    "digest": "4891372bbec969b45cd9173ddf89362d805f31e3a13741dee92b614535efc64c"
+   }
+  },
+  "canon/stack/tools/frostline_forward.py": {
+   "offset": {
+    "count": 3,
+    "digest": "e1342047e05113478f8232e51dea6c0637c071097bb67bc0b8088695ce2e9e05"
+   }
+  },
+  "canon/stack/tools/frostline_hostcheck.py": {
+   "offset": {
+    "count": 1,
+    "digest": "be60750fbef52e47991da306858543ba0855e5471dfb38a5172554549f4cad34"
+   },
+   "version": {
+    "count": 2,
+    "digest": "657e5901adf82effd65a2dce9815f218eec04b840b5324066ef90a53b2ecac96"
+   }
+  },
+  "canon/stack/tools/frostline_human.py": {
+   "offset": {
+    "count": 4,
+    "digest": "c4a0a45a33cb4a21671d417228787bf0f9f533cb5e1c6c5fb5f5c1106c3dffff"
+   },
+   "version": {
+    "count": 4,
+    "digest": "b3d4d8064509e0d80656e728c394f5053ac241ee28584e845bdb602537744966"
+   }
+  },
+  "canon/stack/tools/frostline_mcpimg.py": {
+   "offset": {
+    "count": 1,
+    "digest": "edfb51b497bc099866b2c26f426a48416ff3ec6f881aaaf50ef5940c6e1b51a8"
+   }
+  },
+  "canon/stack/tools/frostline_motion.py": {
+   "offset": {
+    "count": 1,
+    "digest": "5b26ccda4ca8d96e137bdd3e1a3ba5e118e8aabe47a9aef6f511553c79a56043"
+   }
+  },
+  "canon/stack/tools/frostline_mount.py": {
+   "offset": {
+    "count": 1,
+    "digest": "448806e891da821978ed4ef80464a57bf9c78650a932882897732c067e8ef1e0"
+   }
+  },
+  "canon/stack/tools/frostline_nsguard.py": {
+   "offset": {
+    "count": 1,
+    "digest": "efae97ec63bb6468ebda9942c82d2d8c9a250327191e54bc75b72bfb0f3a37af"
+   }
+  },
+  "canon/stack/tools/frostline_record.py": {
+   "offset": {
+    "count": 3,
+    "digest": "b9622114f671b341a44295ccfb853d8275ef758c8729296a3114e69a79005605"
+   }
+  },
+  "canon/stack/tools/frostline_run.py": {
+   "offset": {
+    "count": 2,
+    "digest": "eb00668d172d5754123a680147a9ddbca3fd66a7df6fe666677e28871a02d0f7"
+   }
+  },
+  "canon/stack/tools/frostline_setup.py": {
+   "offset": {
+    "count": 6,
+    "digest": "f1b4bad3958910d92dae572e7bf2e7ff1dffb6d7a1ac6a34f0cac4713f412b61"
+   },
+   "version": {
+    "count": 11,
+    "digest": "737f4e7a2550cbeb9a2c16613930627250b382355f2165e536e4957c1db46cce"
+   }
+  },
+  "canon/stack/tools/frostline_stats.py": {
+   "offset": {
+    "count": 2,
+    "digest": "0503f29075d7bb014a7e69df1884e53946ac6eef1c47425b63f4a7ccbcec574d"
+   }
+  },
+  "canon/stack/tools/frostline_stream.py": {
+   "offset": {
+    "count": 2,
+    "digest": "51146417a9ade8bf0136639f86f4e5619870d702e0e1e868e5b3928e679be4ce"
+   },
+   "version": {
+    "count": 1,
+    "digest": "49e9f241632c1cdf1615092c9c553410e3f9a322ded95461c60047dd3fd56503"
+   }
+  },
+  "canon/stack/tools/frostline_test.py": {
+   "offset": {
+    "count": 11,
+    "digest": "76f019f2246dc3b7200eb2905b5d835fd29a2a7e2025a4c806860119fcd67b62"
+   }
+  },
+  "canon/stack/tools/frostline_users.py": {
+   "offset": {
+    "count": 1,
+    "digest": "edea69bcccbd3fc856846741f5fc04a7c98b0ca2a678876f86b22cb536931d57"
+   }
+  },
+  "canon/stack/tools/frostline_view.py": {
+   "offset": {
+    "count": 1,
+    "digest": "a663c6747a3cf791e7b1acbad62a996e17ce3d060c3a1c14f587de1ff6d0ba92"
+   }
+  },
+  "canon/stack/tools/frostline_watch.py": {
+   "offset": {
+    "count": 9,
+    "digest": "67edec7f7b737f089bb8f0c160b7e5ee01aa87827ae6befd0452395405ffec30"
+   }
+  },
+  "canon/stack/tools/mkcar.py": {
+   "version": {
+    "count": 2,
+    "digest": "10fb8d5c8505021f3096a5bdcb2df372c2bb388d1f8e1f3b557fc5290cd66105"
+   }
+  },
+  "canon/stack/tools/monitor.py": {
+   "offset": {
+    "count": 1,
+    "digest": "e89fe4cf4370284269c2e99c79acd810f5e024261fc8a793e54d8a2a546fbb2e"
+   }
+  },
+  "canon/stack/tools/readahead.py": {
+   "offset": {
+    "count": 2,
+    "digest": "cf49c13b4625781891535dbb98b3fcceb6c2752290132da263d28cbdbb79fb28"
+   }
+  },
+  "canon/stack/tools/tpidrro_pins.py": {
+   "offset": {
+    "count": 6,
+    "digest": "131808e4ac32c75ed26262c281888df2f9a9f0d0deeb807e7199604219efa110"
+   },
+   "version": {
+    "count": 2,
+    "digest": "97d8ec4df6aec5456018d48511fd6d333efebf9470e81e9478e97f97de4684c5"
+   }
+  },
+  "runtime/arm-atomic-write/run.py": {
+   "version": {
+    "count": 1,
+    "digest": "0f923e9a4c9bd771b55be22f8f10cedb7d7e3683b62428aef4edc2a6f427f62d"
+   }
+  },
+  "runtime/arm-bootstrap/macho.py": {
+   "offset": {
+    "count": 6,
+    "digest": "3d55a78758f38820c06ebe06f9d17dc3f93a6a5fbcb39f4ced6c72cf3a311cfd"
+   }
+  },
+  "runtime/arm-bootstrap/static_gate.py": {
+   "offset": {
+    "count": 10,
+    "digest": "44a4a087f1b19ea7e3d57a631f60bdf00999f14cd55d69b34008cb781f5840a6"
+   }
+  },
+  "runtime/arm-ca-fixture/fixture/ca_fixture_api.h": {
+   "version": {
+    "count": 1,
+    "digest": "5c5b3e24e447a3d25e7daacbcac8c01c1c067b7ded59537d3d65f82d9c773675"
+   }
+  },
+  "runtime/arm-ca-fixture/fixture/source_config.py": {
+   "version": {
+    "count": 2,
+    "digest": "c48a6889de1d303270dc8506d9c1fdf68b5e1de3072216da21b049cc0d1a577a"
+   }
+  },
+  "runtime/arm-ca-four-site/ca_fixture.synchronize.m": {
+   "offset": {
+    "count": 2,
+    "digest": "f322a87ec36c4d108e357199ee0b0a4e27204c16ef1939735b1ad2e742c4c369"
+   }
+  },
+  "runtime/arm-cpu-query/probe.c": {
+   "offset": {
+    "count": 3,
+    "digest": "e4914ace10dbebcbb76243755b8ca0c4441d8ae5198c64a3464b96bb4baabeb0"
+   }
+  },
+  "runtime/arm-cpu-query/probe.py": {
+   "version": {
+    "count": 1,
+    "digest": "b14c596c83e6c4f7803bfd5ba6c09c890eaac68bbdc18cefac49ccfcde2100aa"
+   }
+  },
+  "runtime/arm-display/audio_server.c": {
+   "offset": {
+    "count": 4,
+    "digest": "45f5daf947aeb381deac4b525aab9fef7ca24bdca44d9524434623999bd4b7bb"
+   },
+   "version": {
+    "count": 1,
+    "digest": "7d09215df12c459a4f96d63559a9edf82ff2fe98925d87ea0a7dcc9552a26eeb"
+   }
+  },
+  "runtime/arm-display/bootstrap_wire.h": {
+   "offset": {
+    "count": 4,
+    "digest": "c64ea7c9528bb658267ae0377af9b0d37400b3211de34187ea4ce4ed72dd28ed"
+   }
+  },
+  "runtime/arm-display/ca_display_info.h": {
+   "offset": {
+    "count": 20,
+    "digest": "9c480d5cad03db48006b1e09b905d306fda77ab92db064ca27266d4767ed4702"
+   }
+  },
+  "runtime/arm-display/ca_display_wire.h": {
+   "offset": {
+    "count": 6,
+    "digest": "33c99a147475ee450a9f3b862a0b1b0fa04bd3502ae50b645689879fdff83c45"
+   }
+  },
+  "runtime/arm-display/display.c": {
+   "offset": {
+    "count": 22,
+    "digest": "cc2cf0e568e6ea624d9bbab923e5c4b518feca0cef68b19719dc47b51f85b946"
+   },
+   "version": {
+    "count": 3,
+    "digest": "fb925704df94388522f545bd3d0780866e69d8b9b6f83a01cbfd3b1b6329fb1d"
+   }
+  },
+  "runtime/arm-display/glass/glass_ca.c": {
+   "offset": {
+    "count": 27,
+    "digest": "0fb87b3db495bccd154250712900aeb864f3959a4981249aa23991a5a8f679bb"
+   },
+   "version": {
+    "count": 3,
+    "digest": "eb2460e8d27af0d091462453d40cc1cdefea1628ad56333d618ff9502947e8f1"
+   }
+  },
+  "runtime/arm-display/glass/glass_cpu.c": {
+   "offset": {
+    "count": 2,
+    "digest": "8b6b0ccda9887a432f3e5ac032bd50423f8719265b84b6dcf47293f519da8af1"
+   },
+   "version": {
+    "count": 4,
+    "digest": "b42ceb5847e321071804acfc34969774eaa069706358e459526da28f5e9bc8d4"
+   }
+  },
+  "runtime/arm-display/glass/glass_cpu.h": {
+   "version": {
+    "count": 5,
+    "digest": "7c32140d613db03e133354832fe1ba8543b0a0b220066c9d5a8ee8fcfe7cdfe7"
+   }
+  },
+  "runtime/arm-display/iosurface_remote.c": {
+   "offset": {
+    "count": 6,
+    "digest": "20387d872a703f620130320586b9d49a3a3e6e645fed040eaf7e43df1d9298bf"
+   },
+   "version": {
+    "count": 2,
+    "digest": "b129aada00966b533f93aa1fecc64c18f0b53da80ba702a45ceda1f276aef21a"
+   }
+  },
+  "runtime/arm-display/keyboard_arbiter.m": {
+   "version": {
+    "count": 1,
+    "digest": "ce295cf7680fbc60044bdd93102725e8e7b2087940e55d0fb1c68805f7d69181"
+   }
+  },
+  "runtime/arm-display/launcher.c": {
+   "offset": {
+    "count": 2,
+    "digest": "0fc619c95518ab2223fbda302d4252fdedf8baf427b5ee8da61c95e0b7926878"
+   }
+  },
+  "runtime/arm-display/linux_child.c": {
+   "offset": {
+    "count": 2,
+    "digest": "c87804a7a733e354c8cc329a3007fbe4d244730d6ab94bf4bff5e4d5f777742f"
+   }
+  },
+  "runtime/arm-display/mc_seed.c": {
+   "version": {
+    "count": 2,
+    "digest": "140bf6a55fb7ec1acb0f114e025a835a764e8ae0d0815f42efb9cbf7a5bf6298"
+   }
+  },
+  "runtime/arm-display/notification_settings.m": {
+   "version": {
+    "count": 4,
+    "digest": "ba5f3950bd354d87943537369813fc2d9fcef0f62e8b776dd9c48c4714e18b5f"
+   }
+  },
+  "runtime/arm-display/run.py": {
+   "version": {
+    "count": 2,
+    "digest": "dbc86ae77c5929aee402807359ed8d98c962f3c578ad873d1f98d9cdb4e066f7"
+   }
+  },
+  "runtime/arm-display/runningboard_stub.m": {
+   "version": {
+    "count": 5,
+    "digest": "d3370329d307c81470ae3f55a38d06303772d0d739fccb53778095cc8d7c7092"
+   }
+  },
+  "runtime/arm-display/screen_geometry.h": {
+   "offset": {
+    "count": 6,
+    "digest": "d991b6932e94ae2ac14f17528b84cef116023b5311735acfadde341b327c6a21"
+   },
+   "version": {
+    "count": 1,
+    "digest": "4118d88e5b8052f2a88ace531cc34eba6e6d6465b56855aba71a3867d7adedb4"
+   }
+  },
+  "runtime/arm-display/system_alert.m": {
+   "version": {
+    "count": 1,
+    "digest": "e8fccbc9110b96e56dab2f078d8c3d901676bab60dd94f7a729f6149b81d7735"
+   }
+  },
+  "runtime/arm-display/tccd_stub.c": {
+   "version": {
+    "count": 1,
+    "digest": "490092fee908fc2a411785de6ecd13dabc1c35d197b394279f6864c878590028"
+   }
+  },
+  "runtime/arm-frontboard-provider/cv_client_settings_consumer.h": {
+   "offset": {
+    "count": 3,
+    "digest": "d552dfdb91c28f78372ae42dbed7aa097d5bf213aedecfc1d5dbd557fb80564f"
+   }
+  },
+  "runtime/arm-frontboard-provider/cv_client_settings_consumer.m": {
+   "offset": {
+    "count": 6,
+    "digest": "23ac374b4465e05e15410ecc50236a504067efd02814641d594fa7fbc9b2ffd1"
+   }
+  },
+  "runtime/arm-frontboard-provider/host_scene.m": {
+   "offset": {
+    "count": 65,
+    "digest": "0e4879e00765b84c2c60ef0e62dd8211811721b0f7896cf8117a12b65f534d07"
+   },
+   "version": {
+    "count": 5,
+    "digest": "f5770dcb7926a363a2f7b85934e93b9191b90aa113aacdd9aea733287a61bfc1"
+   }
+  },
+  "runtime/arm-frontboard-provider/pin_memo.h": {
+   "offset": {
+    "count": 1,
+    "digest": "d1e6d33fbdaafdc718441679bc5fadbcbc19b694e6b3da6328d528a7c33425ba"
+   }
+  },
+  "runtime/arm-genuine-ca/current_scene_snapshot_fixture.m": {
+   "offset": {
+    "count": 9,
+    "digest": "a7498daf5ac45358648ee8b39a40a1d65bea00af984f34a17b514e059d5c16cc"
+   }
+  },
+  "runtime/arm-genuine-ca/digitizer_codec_oracle.py": {
+   "offset": {
+    "count": 4,
+    "digest": "02a95fa6e64532c52dedcab15c331453eca08a1ef3bc37285c623dff15a31ea8"
+   }
+  },
+  "runtime/arm-genuine-ca/first_hosted_frame_fixture.m": {
+   "offset": {
+    "count": 9,
+    "digest": "a7498daf5ac45358648ee8b39a40a1d65bea00af984f34a17b514e059d5c16cc"
+   }
+  },
+  "runtime/arm-genuine-ca/foreign_layer_fixture.m": {
+   "offset": {
+    "count": 23,
+    "digest": "74ad328c161caf79ff7db5798dbc9031cd3ca1dffae3925892be3a9de3f888ae"
+   }
+  },
+  "runtime/arm-genuine-ca/genuine_ca_output.m": {
+   "offset": {
+    "count": 70,
+    "digest": "0eebd015208b513e7dc863393690072af43bd640f26d6864385a724d048846a3"
+   },
+   "version": {
+    "count": 3,
+    "digest": "890a42d587912a1dc6fda069209c2001a4835b69786d3d84685c5f2fa478dd89"
+   }
+  },
+  "runtime/arm-genuine-ca/hid_init_oracle.py": {
+   "offset": {
+    "count": 5,
+    "digest": "882f819f4bc265eb5a22e44772f56d744a59a63ed866590262718447a78ba740"
+   }
+  },
+  "runtime/arm-genuine-ca/later_hosted_frame_fixture.m": {
+   "offset": {
+    "count": 9,
+    "digest": "a7498daf5ac45358648ee8b39a40a1d65bea00af984f34a17b514e059d5c16cc"
+   }
+  },
+  "runtime/arm-genuine-ca/owned_hid_init_client_fixture.c": {
+   "offset": {
+    "count": 3,
+    "digest": "255a8e37a7813af865a0adf5c2154f9b46180c39b83056776c32ae55ed6784ed"
+   }
+  },
+  "runtime/arm-genuine-ca/owned_portrait_compositor_fixture.m": {
+   "offset": {
+    "count": 9,
+    "digest": "a7498daf5ac45358648ee8b39a40a1d65bea00af984f34a17b514e059d5c16cc"
+   }
+  },
+  "runtime/arm-genuine-ca/run.py": {
+   "offset": {
+    "count": 4,
+    "digest": "effbff10e3919ba7a420b029d0fa97ec2942197047847136937102d2917de87e"
+   },
+   "version": {
+    "count": 1,
+    "digest": "0f923e9a4c9bd771b55be22f8f10cedb7d7e3683b62428aef4edc2a6f427f62d"
+   }
+  },
+  "runtime/arm-genuine-ca/sw_fill18.h": {
+   "offset": {
+    "count": 3,
+    "digest": "c48c92c6403213d8f4eeda1e35c45fb891cd36b6554ea9b2cfdf93190ea9fce9"
+   }
+  },
+  "runtime/arm-genuine-ca/sw_hidden_skip.h": {
+   "offset": {
+    "count": 20,
+    "digest": "1b09df2069dd4cd1ff469bf7b87fb196be823bc6ed639c8fbab56164e125b0c6"
+   },
+   "version": {
+    "count": 1,
+    "digest": "48698801c84766dfbff4d7792487d41f2921bed49990dba0996221044239ce2b"
+   }
+  },
+  "runtime/arm-genuine-ca/sw_ignore_alpha.h": {
+   "offset": {
+    "count": 5,
+    "digest": "483bd5bcd63aa75b59a86cda37f714a8cbc3cae82adc2c239acc0336ce8ce441"
+   },
+   "version": {
+    "count": 1,
+    "digest": "def94fe5ce3221978ab66c061b118eac480ae2aab7ed45188a37ad595855b606"
+   }
+  },
+  "runtime/arm-genuine-ca/sw_raster_pool.h": {
+   "offset": {
+    "count": 11,
+    "digest": "58434c133df58e5656a8c26b49fa4e3af75ad62929aa04044e0ad60a1afb1020"
+   },
+   "version": {
+    "count": 1,
+    "digest": "90dff444d33805f89b54fdbf8ff20c8681ccf0c23c8ed10a50aea6b60d82d451"
+   }
+  },
+  "runtime/arm-genuine-ca/sw_sdf_memo.h": {
+   "offset": {
+    "count": 10,
+    "digest": "7e5a82bbf90fb42a170a2c6bc65e2f4ba5551444b113a2821a7e5470c41818b4"
+   },
+   "version": {
+    "count": 1,
+    "digest": "99d9f7e18306044f1233c32384284c1bf6f067cb48b01ab5869b1d62fcbe2067"
+   }
+  },
+  "runtime/arm-genuine-ca/sw_secure_display.h": {
+   "offset": {
+    "count": 7,
+    "digest": "9c38905fa5cddfc9f08d1b42fdde2af478034fb4141ca4f7c7bcb022fd1a5a68"
+   },
+   "version": {
+    "count": 1,
+    "digest": "cf3e288b02e7f8ea3d1d3df080bd0b21494dd8fe699a92207d5377650a43d3ab"
+   }
+  },
+  "runtime/arm-getattrlist-support/getattrlist_support_control.c": {
+   "offset": {
+    "count": 8,
+    "digest": "2d8c43b30a37ac7a3fbebbc7c70ec7f855a3b10e38d4caba8b758857fd61ee46"
+   }
+  },
+  "runtime/arm-getattrlist-support/run.py": {
+   "version": {
+    "count": 1,
+    "digest": "0f923e9a4c9bd771b55be22f8f10cedb7d7e3683b62428aef4edc2a6f427f62d"
+   }
+  },
+  "runtime/arm-hello/hello.py": {
+   "offset": {
+    "count": 3,
+    "digest": "f518589ca4c4380d9f86d171a70c6e9fb7c483f6b208c024d2cb6e1f4867cb10"
+   },
+   "version": {
+    "count": 1,
+    "digest": "b1fc227ed976660bf5c63b5854b2164af6561712a3faf164f303a485f963ffa6"
+   }
+  },
+  "runtime/arm-hello/probe/tpidrro_probe.c": {
+   "offset": {
+    "count": 4,
+    "digest": "3aaae728b2f329fc77b047525e03a6fd8d39e9ddb8a21681e57b37d8d15a7e43"
+   }
+  },
+  "runtime/arm-hid-delivery/client_four_site_gdb.py": {
+   "offset": {
+    "count": 7,
+    "digest": "bca09e05dc73b238be5c8dbf3911454cc14a4fcf3d12ba75eae989d1e98751e8"
+   }
+  },
+  "runtime/arm-hid-delivery/exit_origin_gdb.py": {
+   "offset": {
+    "count": 6,
+    "digest": "d9de362568633e7c58605a5cde30537eb4f5ba3a60954f50e60d582c1960193d"
+   }
+  },
+  "runtime/arm-hid-delivery/hid_delivery.m": {
+   "offset": {
+    "count": 2,
+    "digest": "8667e849e2251a92cde6240b1053299f49cc3496e62a19aef04c17aed91e0af1"
+   }
+  },
+  "runtime/arm-hid-delivery/hid_observer.m": {
+   "offset": {
+    "count": 5,
+    "digest": "f33864ae6f08e944cb742a9efec9f467ab62583df4c13fcf3ca2bdf71168fda8"
+   }
+  },
+  "runtime/arm-hid-delivery/hw_smoke/smoke_gdb.py": {
+   "offset": {
+    "count": 1,
+    "digest": "f4ca4ab33dba3b0ff9b8ef9c9ed036895047617f9f43db25f99f2715161f1d11"
+   }
+  },
+  "runtime/arm-hw-marker/marker_gdb.py": {
+   "offset": {
+    "count": 1,
+    "digest": "d5128791f39f804d826bf8d8da9932f79e080c8d6f09a20b244ae396745323bb"
+   }
+  },
+  "runtime/arm-hw-marker/run.py": {
+   "offset": {
+    "count": 1,
+    "digest": "498b195976cd0349146ef9adaf92bd63b476fd7943a0a645c6eca78d290d4776"
+   },
+   "version": {
+    "count": 1,
+    "digest": "0f923e9a4c9bd771b55be22f8f10cedb7d7e3683b62428aef4edc2a6f427f62d"
+   }
+  },
+  "runtime/arm-iohid-transport/iohid_codec_payload.h": {
+   "offset": {
+    "count": 4,
+    "digest": "6075036a0628b60a90d63971d6ebc7c50ec632af40ec071df456b259079a2759"
+   }
+  },
+  "runtime/arm-iohid-transport/iohid_digitizer_snapshot.h": {
+   "offset": {
+    "count": 4,
+    "digest": "516f2805da3cd1890a528ba2ba6772c454438246fa812c40067bb0dd5131f60f"
+   }
+  },
+  "runtime/arm-iohid-transport/iohid_ring.h": {
+   "offset": {
+    "count": 8,
+    "digest": "af4d1092c1b2ade3b8757c43efe3aff1e0c020186421e9e5be46974bc492184f"
+   },
+   "version": {
+    "count": 1,
+    "digest": "0713075a6cc240df5df3f6ba76767e4e747edd4356461663c1d755accf82a5d0"
+   }
+  },
+  "runtime/arm-iohid-transport/iohid_scratch_serializer.c": {
+   "offset": {
+    "count": 5,
+    "digest": "f23c2bedd25bb3aab68d4ed3d72d549410654b630cf1c286eb409448b2f66775"
+   },
+   "version": {
+    "count": 1,
+    "digest": "1df365670139543d6e21006afb777046684434f060a9a72fcd11d3275cfc4d8e"
+   }
+  },
+  "runtime/arm-iohid-transport/iohid_scratch_serializer.h": {
+   "offset": {
+    "count": 3,
+    "digest": "d54c009bb463efe7f77fa87bd0bc600880899e930f2c3b5ebd0a036ba2992a51"
+   }
+  },
+  "runtime/arm-iohid-transport/iohid_touch_injector.m": {
+   "offset": {
+    "count": 5,
+    "digest": "e9c8999d7627f29e82a84c51d7861a9fda12b8386367c9f420797af3a37d19fd"
+   },
+   "version": {
+    "count": 1,
+    "digest": "fe4118b2ccdbbeaf4a4bd36cf6da8696d0263168c1752481f61ae63abf6e2fae"
+   }
+  },
+  "runtime/arm-iohid-transport/iohid_transport.c": {
+   "offset": {
+    "count": 14,
+    "digest": "8b89c0009487703c4f083ded2749405fc7e9c7b6ff4f16214d2151fbece594e7"
+   }
+  },
+  "runtime/arm-iohid-transport/iohid_transport.h": {
+   "offset": {
+    "count": 2,
+    "digest": "d04ddf7afe1f004a5d9c9a2f98917ba68c7f02b0a45954d56ff882b87a58a074"
+   },
+   "version": {
+    "count": 2,
+    "digest": "5a8814a831adfa53dc04970f586fefba70d0aa416c2a26886401b35717d3e040"
+   }
+  },
+  "runtime/arm-iohid-transport/owned_client_fixture.c": {
+   "offset": {
+    "count": 3,
+    "digest": "207ff3f30b545e3d27cf2a1e76f3ae312da092450c621c459af507c107b49ef6"
+   }
+  },
+  "runtime/arm-iohid-transport/owned_codec_client_fixture.c": {
+   "offset": {
+    "count": 4,
+    "digest": "0b0aadb39368a289a81f6630dde6bda0cbcbcb071b5fc7dfc387b9d307068688"
+   }
+  },
+  "runtime/arm-iohid-transport/owned_digitizer_codec_client_fixture.c": {
+   "offset": {
+    "count": 4,
+    "digest": "50e4c55bce16f3f7dbd8677ebba613e01968fcd256578fce26dc515aaeaff9b9"
+   }
+  },
+  "runtime/arm-iohid-transport/owned_notification_client_fixture.c": {
+   "offset": {
+    "count": 3,
+    "digest": "207ff3f30b545e3d27cf2a1e76f3ae312da092450c621c459af507c107b49ef6"
+   }
+  },
+  "runtime/arm-keyboard-service/keyboard_service.m": {
+   "offset": {
+    "count": 6,
+    "digest": "a384e8748bbc56d0509529e643a73cc7821c9cd16328973eba9c15cf14c1b88c"
+   }
+  },
+  "runtime/arm-route-query/probe.c": {
+   "offset": {
+    "count": 1,
+    "digest": "c99d45216abe9eb43d5628a8c1a6311069c31e7a434b4a14e1c6f61d43e7f207"
+   }
+  },
+  "runtime/arm-route-query/probe.py": {
+   "offset": {
+    "count": 1,
+    "digest": "4a86ed4db68b782144fd27a31dcf7c8fad54935e41a1dda4ba3f089e4788bfaa"
+   }
+  },
+  "runtime/arm-swiftui-lifetime/run.py": {
+   "version": {
+    "count": 1,
+    "digest": "23eece24b3016ff33a18a97fbc9126e0510093dc69064c1ba278e5b94aebbb43"
+   }
+  },
+  "runtime/arm-textinputui-loader/run.py": {
+   "version": {
+    "count": 1,
+    "digest": "0f923e9a4c9bd771b55be22f8f10cedb7d7e3683b62428aef4edc2a6f427f62d"
+   }
+  },
+  "runtime/arm-tpidrro-kernel/compat/mk_arm32_probe.py": {
+   "offset": {
+    "count": 15,
+    "digest": "70a88b0427090844e40df278d81cae970dfc7be3dbee66eeef5cc50d5efee64a"
+   }
+  },
+  "runtime/arm-tpidrro-kernel/harness/tpidrro_kernel.py": {
+   "offset": {
+    "count": 75,
+    "digest": "eef0c1c3728cafac59257f253fe43fc64ba0878434ac51c097223d4225d2e9b0"
+   }
+  },
+  "runtime/arm-tpidrro-kernel/probe/probe.c": {
+   "offset": {
+    "count": 17,
+    "digest": "1db165c5e23b31f1aee31de6efe455129ef26b2569008de756d8a6f0142bacb0"
+   }
+  },
+  "runtime/arm-uis-initialization/initialization.m": {
+   "offset": {
+    "count": 4,
+    "digest": "1747799fb4d3033337bd3a36fc83b3ee9054bace98d9424174062b20807e669b"
+   },
+   "version": {
+    "count": 1,
+    "digest": "caed75a75a7693bf1812975a79739b956ff2c14d7dc0ac0467d46c870c9dece9"
+   }
+  },
+  "runtime/arm-uis-initialization/listener.m": {
+   "offset": {
+    "count": 9,
+    "digest": "37d9ee2e46b1a734593cb38e767adfa0be95312d1ce195fd7ad80a151553181c"
+   },
+   "version": {
+    "count": 1,
+    "digest": "75c9ba5485b78e8193eb6d4540af37533e41febb5fbe658a0c97bdd0acab83af"
+   }
+  },
+  "runtime/arm-url-components/run.py": {
+   "version": {
+    "count": 1,
+    "digest": "0f923e9a4c9bd771b55be22f8f10cedb7d7e3683b62428aef4edc2a6f427f62d"
+   }
+  },
+  "runtime/arm-workqueue/activity_id.c": {
+   "offset": {
+    "count": 1,
+    "digest": "b53c70b2565effcc3767cd5478ccff92faed2ae7564b423008de6ef1c451655d"
+   }
+  },
+  "runtime/arm-workqueue/delivery.c": {
+   "offset": {
+    "count": 5,
+    "digest": "5e2b820dfe6f1e6f10e6539bfffb95d2f4b142de58c79632d341756256da5d48"
+   }
+  },
+  "runtime/arm-workqueue/events.c": {
+   "offset": {
+    "count": 3,
+    "digest": "2a0bc46f33eccacb37a7f95126f1f3b1e9561490ce7436f0115e9eeb35d06d9a"
+   }
+  },
+  "runtime/arm-workqueue/gettid_identity.c": {
+   "offset": {
+    "count": 2,
+    "digest": "ac57736755200f271daac2d02a36ea83833a00a523427fbbe631a44fa73939fa"
+   }
+  },
+  "runtime/arm-workqueue/gettid_identity.py": {
+   "offset": {
+    "count": 1,
+    "digest": "ab7d36bf4ac2baac8551857952966dc79449710e30926a93a802d15e3005f35e"
+   }
+  },
+  "runtime/arm-workqueue/guard_none_native.c": {
+   "offset": {
+    "count": 2,
+    "digest": "42967bba150c5fb48d762e4cb7ed6cbae81b8fd21170710bec651656d2bc3c1c"
+   }
+  },
+  "runtime/arm-workqueue/guard_observer.py": {
+   "offset": {
+    "count": 2,
+    "digest": "854a9f3e60118e6e45a0a3e1fe788b71659cba1e9c1b570d96e8bcdcaef34bc8"
+   }
+  },
+  "runtime/arm-workqueue/intransit.c": {
+   "offset": {
+    "count": 1,
+    "digest": "9b66639cfe44547defc72da5687dc0a10341f4ce0795d1b43194d6faecf18aba"
+   }
+  },
+  "runtime/arm-workqueue/machport_persona.c": {
+   "offset": {
+    "count": 1,
+    "digest": "abf4680abc7d0b8bc01be481c26158755bcbe8db6b91a5786e3374a59f9c316e"
+   }
+  },
+  "runtime/arm-workqueue/machport_strict.c": {
+   "offset": {
+    "count": 1,
+    "digest": "bc233822952c40794c58edff1c7efeaec6a40510ba834d54306ad2446d11c064"
+   }
+  },
+  "runtime/arm-workqueue/memory_entry_pages.c": {
+   "offset": {
+    "count": 1,
+    "digest": "fba5596d69690eb1fd84e6db9b9ba0716aafccc17beb1c4a15dd835887c157bc"
+   }
+  },
+  "runtime/arm-workqueue/msg2.c": {
+   "offset": {
+    "count": 4,
+    "digest": "b475c2f9bd7fd5665b030b61b1bc8b3ac1b720cb07c8901908d9554ec2942117"
+   }
+  },
+  "runtime/arm-workqueue/msg2_aux.c": {
+   "offset": {
+    "count": 5,
+    "digest": "c635f40b5164de9705cd1768fde31869b4985725c578440f2ba2171088f7d4ad"
+   }
+  },
+  "runtime/arm-workqueue/probe.c": {
+   "offset": {
+    "count": 4,
+    "digest": "7ca93b1b019cac81c6a2a54e63f5b6d615136d6b55ea4b786c00bcb34775f3f6"
+   }
+  },
+  "runtime/arm-workqueue/proc_identity.c": {
+   "offset": {
+    "count": 1,
+    "digest": "844f6933f3b9c391b00d3dd90eb5adbadf5089fbf41be3b21d670ce42eca47c4"
+   }
+  },
+  "runtime/arm-workqueue/reply_once.c": {
+   "offset": {
+    "count": 2,
+    "digest": "209a2a5e9f06ceef0fdf8100807aac59a9b13b6a7536ced0d9db168234fadca1"
+   }
+  },
+  "runtime/arm-workqueue/strict_receive.c": {
+   "offset": {
+    "count": 4,
+    "digest": "5da1333082adb9bc479bc1466c99ddb52a8e3dc2ea1b3299e7887fb0dca6061c"
+   }
+  },
+  "runtime/arm-workqueue/strict_rpc.c": {
+   "offset": {
+    "count": 4,
+    "digest": "5da1333082adb9bc479bc1466c99ddb52a8e3dc2ea1b3299e7887fb0dca6061c"
+   }
+  },
+  "runtime/arm-workqueue/ulock_waiters.c": {
+   "offset": {
+    "count": 1,
+    "digest": "6152ed709d1b3e41d16f3853db1fc8e66c5c73cde5e878cc51c396a3227b835b"
+   }
+  },
+  "runtime/arm-workqueue/vm_address_range.c": {
+   "offset": {
+    "count": 9,
+    "digest": "6bcc086485caf8fa320594247dd0b77d695d357bcc8ab942e4359219c3cf58d2"
+   }
+  },
+  "runtime/arm-workqueue/vm_address_range.py": {
+   "offset": {
+    "count": 6,
+    "digest": "1259ceafcd26b025b4be333c0dff44acc430163c3a1769b8bf285f1539fadfc4"
+   }
+  },
+  "runtime/arm-workqueue/voucher.c": {
+   "offset": {
+    "count": 3,
+    "digest": "3d8e822b5fda92233e69b48ec849e052fc1e1df0b84633217ef59b08ed68cb4b"
+   }
+  },
+  "runtime/arm-workqueue/voucher_rpc.c": {
+   "offset": {
+    "count": 1,
+    "digest": "1c6af9e6107a80949a01d90e2721c194864cd2d462c989d476b7de2f8530036b"
+   }
+  },
+  "runtime/arm-workqueue/workloop.c": {
+   "offset": {
+    "count": 3,
+    "digest": "fca3d7e064e4e7cc78d6dff6cc4197d72ae0a660dac2e676a17c3d7236730f4f"
+   }
+  },
+  "runtime/arm-workqueue/workloop_capacity.c": {
+   "offset": {
+    "count": 4,
+    "digest": "34b48c149aa8be5f3d26844833137892f5a3f99dabd323921766604f103f86b5"
+   }
+  },
+  "runtime/arm-workqueue/workloop_capacity.py": {
+   "offset": {
+    "count": 1,
+    "digest": "b7020aa7b296f0b1a6df7b14df13ec52d651747226a9e8e01a048f8dc8fc4379"
+   }
+  },
+  "runtime/arm-workqueue/workloop_data.c": {
+   "offset": {
+    "count": 3,
+    "digest": "10dd32cf36b1786c5a0ecfb5fc0b14b09ebd78c3511b7bbe25e0863670930d6a"
+   }
+  },
+  "runtime/arm-workqueue/workloop_fd.c": {
+   "offset": {
+    "count": 3,
+    "digest": "91594d2ff938dccc014e2b8522bb277a65c8720341d957d77574574fa441c0b1"
+   }
+  },
+  "runtime/arm-workqueue/workloop_fd_lifetime.c": {
+   "offset": {
+    "count": 2,
+    "digest": "b6ed5bec177140e4286e9de952dc55a82853c3868a7af80f5f90b8cff8eba9d0"
+   }
+  },
+  "runtime/arm-workqueue/workloop_machport_capture.c": {
+   "offset": {
+    "count": 4,
+    "digest": "4f2994afa527017f4aea864f7f33ecbc14f247ff09a0786507a4aca06b9a3fec"
+   }
+  },
+  "runtime/arm-workqueue/workloop_machport_delete.c": {
+   "offset": {
+    "count": 2,
+    "digest": "41b7651cb22415f129bb5dd0910a1da9f2be9b86f15d1d340d2ce589e3404729"
+   }
+  },
+  "runtime/arm-workqueue/workloop_machport_oneshot.c": {
+   "offset": {
+    "count": 2,
+    "digest": "54a96a104b76c2ed945b55ed7f5ba96321bbdb14edea6a02bc44997bb0c73b96"
+   }
+  },
+  "runtime/arm-workqueue/workloop_receipts.c": {
+   "offset": {
+    "count": 9,
+    "digest": "318d9d4275b64a1bc9f9c95a0e62d8f350f9c0bb229cb78883ce0395f021e95d"
+   }
+  },
+  "runtime/arm-workqueue/workloop_return_error.c": {
+   "offset": {
+    "count": 3,
+    "digest": "865f79b571de87ec6f024521ba143f265f4333b4474da1d30ba0b385bb019c22"
+   }
+  },
+  "runtime/arm-workqueue/workloop_sync.c": {
+   "offset": {
+    "count": 2,
+    "digest": "314caec82779b052c4bdeab40a6bf20743af6b467e9a9f77015a790630513611"
+   }
+  },
+  "runtime/arm-workqueue/workloop_sync_ipc.c": {
+   "offset": {
+    "count": 5,
+    "digest": "ed638d5eeaafd9d39efe3eb5be4282573043ef59e23213426c9ab7c1fdd26d38"
+   }
+  },
+  "runtime/arm-workqueue/workloop_sync_reclaim.c": {
+   "offset": {
+    "count": 5,
+    "digest": "97528240bf3d465edb06b932f0d2790eee61657899fd786e66fb0699041f2bfa"
+   }
+  },
+  "runtime/arm-workqueue/workloop_timer_busy.c": {
+   "offset": {
+    "count": 4,
+    "digest": "4cc19084da3c56b66bd462738ce40ff2a8c688803f9dbb630e69391d806b776b"
+   }
+  },
+  "runtime/arm-workqueue/workloop_timer_busy.py": {
+   "offset": {
+    "count": 1,
+    "digest": "3f92ae7d3a14448b9dc045d360c34a2e4e1a76380da0d4ce0bc54d1ce4a9d91b"
+   }
+  },
+  "runtime/arm-workqueue/workloop_timer_native.c": {
+   "offset": {
+    "count": 3,
+    "digest": "6d50eb1e779c36e128f34fb3c49dcd98989bf2c33de2a6c3dcaa96e36d9f95c8"
+   }
+  },
+  "runtime/arm-workqueue/workloop_timer_rebind.c": {
+   "offset": {
+    "count": 2,
+    "digest": "459e93bb3f126b5177c671e4a587f77f36961452ddd99478b443a5737164ea88"
+   }
+  },
+  "runtime/demoapp-launch/ax_lookup_cache.m": {
+   "version": {
+    "count": 1,
+    "digest": "6222e8174d41f9b9e7ee522c925e78225521cf7d9afd467a4d867275ba094d07"
+   }
+  },
+  "runtime/demoapp-launch/ax_systemwide.m": {
+   "offset": {
+    "count": 2,
+    "digest": "f2560f76a22af4be1369d888f45188e62698afcffe9f70b95532d86f68ce8746"
+   },
+   "version": {
+    "count": 3,
+    "digest": "81f7c9fca55b920ab5bd41c061499321d16efac292a180ed14541a9ae1173e83"
+   }
+  },
+  "runtime/demoapp-launch/run.py": {
+   "offset": {
+    "count": 18,
+    "digest": "06847ceef40175fe8678157226a8d03f3a238b78985ceb482b75620682658b18"
+   },
+   "version": {
+    "count": 31,
+    "digest": "9b4ba2a2776a2187b1ef25e4d85ba78e447da6d59181dc0f4e3390f07236efe5"
+   }
+  },
+  "runtime/demoapp-launch/skia_raster_bg.mm": {
+   "offset": {
+    "count": 7,
+    "digest": "2a6bb63c1591e97dddfccf63aac805fd0f515afb53dd526fb644f32a1f42ce4e"
+   }
+  },
+  "runtime/demoapp-launch/text_input.m": {
+   "offset": {
+    "count": 8,
+    "digest": "459d2bf73c3466ea717612e0375305721b54f74e6b596e9c49a892bcfda06179"
+   },
+   "version": {
+    "count": 1,
+    "digest": "24e9ceff3aa0c3072383fc480e13b1a7488c1cae72d92327f5e14719d3d84bb1"
+   }
+  },
+  "runtime/demoapp-launch/ui_observer.m": {
+   "offset": {
+    "count": 1,
+    "digest": "67d662f64e224834bc41573a6936ee12e01b78490332b6624c64fdc926da5eec"
+   },
+   "version": {
+    "count": 2,
+    "digest": "a31809ce7313f248059aa7820dbd62e1b951e296881fbe9d2e7a05a7500a679f"
+   }
+  },
+  "runtime/foundation-collection/baseline/reference/darling-persistent-workloop-pthread-inline.py": {
+   "offset": {
+    "count": 10,
+    "digest": "85775f6a62ba4b990646063a2a1f48aede40cc61412741a1cc5de59b88127698"
+   }
+  },
+  "runtime/foundation-collection/baseline/reference/mach-receive-channel.c": {
+   "offset": {
+    "count": 1,
+    "digest": "dcfbb6f7425dfba487e21a672419765c29b7b4aa54c2882488fbdf142d2d5a47"
+   }
+  },
+  "runtime/foundation-collection/baseline/scripts/build-workloop.py": {
+   "offset": {
+    "count": 6,
+    "digest": "55470665177243d10a593d3d7d3a374f44c7f9be969eaab41c580e617f139571"
+   }
+  },
+  "runtime/foundation-collection/baseline/scripts/build.py": {
+   "offset": {
+    "count": 7,
+    "digest": "f93a99e9dd1676df5cfcb3c8b46ae0f16c0606e95de10416a4b083d998234cf0"
+   }
+  },
+  "runtime/foundation-collection/baseline/scripts/macho_image.py": {
+   "offset": {
+    "count": 2,
+    "digest": "7bd17c67d914fad9b2874080280d20335ed87923dfd190a330467df26cbf75c1"
+   }
+  },
+  "runtime/foundation-collection/baseline/scripts/verify-server.py": {
+   "offset": {
+    "count": 5,
+    "digest": "212684c457162ccf5fe9e60aacac04fd15dad50d700e266a43df419d3c5b97b3"
+   }
+  },
+  "runtime/foundation-collection/baseline/service.c": {
+   "offset": {
+    "count": 10,
+    "digest": "95b9c8f78054ed99d0d926165d71fe387a7e076b56dfab35d5002a7926b2dffc"
+   }
+  },
+  "runtime/foundation-collection/baseline/source/exit-trace.c": {
+   "offset": {
+    "count": 3,
+    "digest": "4ed1d14317f49426329bc8ccb10570fbb544027b4f78cff6af888b609832027a"
+   }
+  },
+  "runtime/foundation-collection/baseline/workloop-service.c": {
+   "offset": {
+    "count": 10,
+    "digest": "95b9c8f78054ed99d0d926165d71fe387a7e076b56dfab35d5002a7926b2dffc"
+   }
+  },
+  "runtime/foundation-collection/scripts/batch.py": {
+   "offset": {
+    "count": 1,
+    "digest": "481ef1f5ace0d2499cba49833060abeffb99442866d5cbef277ed34ad5d29822"
+   }
+  },
+  "runtime/foundation-collection/scripts/build-service.py": {
+   "offset": {
+    "count": 6,
+    "digest": "55470665177243d10a593d3d7d3a374f44c7f9be969eaab41c580e617f139571"
+   }
+  },
+  "runtime/foundation-collection/scripts/macho_image.py": {
+   "offset": {
+    "count": 2,
+    "digest": "7bd17c67d914fad9b2874080280d20335ed87923dfd190a330467df26cbf75c1"
+   }
+  },
+  "runtime/foundation-collection/scripts/service_layout.py": {
+   "offset": {
+    "count": 4,
+    "digest": "8b2e0c586097b963cb62862512a6ed8e22955f320a09164d75d12dec6739abff"
+   }
+  },
+  "runtime/foundation-collection/scripts/summarize.py": {
+   "offset": {
+    "count": 1,
+    "digest": "f3b9734fabf4b76bcbf072f3727a0ba1952f53251042300a71c8fdfb64c1e7c5"
+   }
+  },
+  "runtime/foundation-collection/scripts/verify-server.py": {
+   "offset": {
+    "count": 5,
+    "digest": "212684c457162ccf5fe9e60aacac04fd15dad50d700e266a43df419d3c5b97b3"
+   }
+  },
+  "runtime/foundation-collection/scripts/verify-service.py": {
+   "offset": {
+    "count": 8,
+    "digest": "7a2a94e5c5a6b2e2e985003a323089162ad917ef343ceffe89d7b193d96b3e62"
+   }
+  },
+  "runtime/foundation-collection/source/collection-transport.c": {
+   "offset": {
+    "count": 1,
+    "digest": "f90a8ee0f74b51b5987e252f47e210a1b388f7b8115d227147e2073b64e7df76"
+   }
+  },
+  "runtime/foundation-collection/source/exit-trace.c": {
+   "offset": {
+    "count": 5,
+    "digest": "18a6c5c79d0173dd8f0235033fc392018ef4c9c73640275538485b524e92b61e"
+   }
+  },
+  "runtime/foundation-collection/source/service.c": {
+   "offset": {
+    "count": 11,
+    "digest": "3ffe6ce00eecd85a98e1f38641ff8c69ba4c2f79753da704e3b9a3b72ae3eca4"
+   }
+  },
+  "runtime/foundation-xpc-send/baseline/reference/darling-persistent-workloop-pthread-inline.py": {
+   "offset": {
+    "count": 10,
+    "digest": "85775f6a62ba4b990646063a2a1f48aede40cc61412741a1cc5de59b88127698"
+   }
+  },
+  "runtime/foundation-xpc-send/baseline/reference/mach-receive-channel.c": {
+   "offset": {
+    "count": 1,
+    "digest": "dcfbb6f7425dfba487e21a672419765c29b7b4aa54c2882488fbdf142d2d5a47"
+   }
+  },
+  "runtime/foundation-xpc-send/baseline/scripts/build-workloop.py": {
+   "offset": {
+    "count": 6,
+    "digest": "55470665177243d10a593d3d7d3a374f44c7f9be969eaab41c580e617f139571"
+   }
+  },
+  "runtime/foundation-xpc-send/baseline/scripts/build.py": {
+   "offset": {
+    "count": 7,
+    "digest": "f93a99e9dd1676df5cfcb3c8b46ae0f16c0606e95de10416a4b083d998234cf0"
+   }
+  },
+  "runtime/foundation-xpc-send/baseline/scripts/macho_image.py": {
+   "offset": {
+    "count": 2,
+    "digest": "7bd17c67d914fad9b2874080280d20335ed87923dfd190a330467df26cbf75c1"
+   }
+  },
+  "runtime/foundation-xpc-send/baseline/scripts/verify-server.py": {
+   "offset": {
+    "count": 5,
+    "digest": "212684c457162ccf5fe9e60aacac04fd15dad50d700e266a43df419d3c5b97b3"
+   }
+  },
+  "runtime/foundation-xpc-send/baseline/service.c": {
+   "offset": {
+    "count": 10,
+    "digest": "95b9c8f78054ed99d0d926165d71fe387a7e076b56dfab35d5002a7926b2dffc"
+   }
+  },
+  "runtime/foundation-xpc-send/baseline/source/exit-trace.c": {
+   "offset": {
+    "count": 3,
+    "digest": "4ed1d14317f49426329bc8ccb10570fbb544027b4f78cff6af888b609832027a"
+   }
+  },
+  "runtime/foundation-xpc-send/baseline/workloop-service.c": {
+   "offset": {
+    "count": 10,
+    "digest": "95b9c8f78054ed99d0d926165d71fe387a7e076b56dfab35d5002a7926b2dffc"
+   }
+  },
+  "runtime/foundation-xpc-send/scripts/batch.py": {
+   "offset": {
+    "count": 1,
+    "digest": "481ef1f5ace0d2499cba49833060abeffb99442866d5cbef277ed34ad5d29822"
+   }
+  },
+  "runtime/foundation-xpc-send/scripts/build-server.py": {
+   "offset": {
+    "count": 12,
+    "digest": "5cc9feea3ad4605a54b30bed97aa35bc7d2c3ebdef3dfdd0c1dda851f4f40f32"
+   }
+  },
+  "runtime/foundation-xpc-send/scripts/build-service.py": {
+   "offset": {
+    "count": 6,
+    "digest": "55470665177243d10a593d3d7d3a374f44c7f9be969eaab41c580e617f139571"
+   }
+  },
+  "runtime/foundation-xpc-send/scripts/macho_image.py": {
+   "offset": {
+    "count": 2,
+    "digest": "7bd17c67d914fad9b2874080280d20335ed87923dfd190a330467df26cbf75c1"
+   }
+  },
+  "runtime/foundation-xpc-send/scripts/service_layout.py": {
+   "offset": {
+    "count": 4,
+    "digest": "8b2e0c586097b963cb62862512a6ed8e22955f320a09164d75d12dec6739abff"
+   }
+  },
+  "runtime/foundation-xpc-send/scripts/summarize.py": {
+   "offset": {
+    "count": 1,
+    "digest": "f3b9734fabf4b76bcbf072f3727a0ba1952f53251042300a71c8fdfb64c1e7c5"
+   }
+  },
+  "runtime/foundation-xpc-send/scripts/verify-kqchan.py": {
+   "offset": {
+    "count": 5,
+    "digest": "212684c457162ccf5fe9e60aacac04fd15dad50d700e266a43df419d3c5b97b3"
+   }
+  },
+  "runtime/foundation-xpc-send/scripts/verify-server.py": {
+   "offset": {
+    "count": 5,
+    "digest": "a85a4a33aff9ca17460aa9b51d5f373664527d56d834c7df41d78548cfafd7de"
+   }
+  },
+  "runtime/foundation-xpc-send/scripts/verify-service.py": {
+   "offset": {
+    "count": 8,
+    "digest": "7a2a94e5c5a6b2e2e985003a323089162ad917ef343ceffe89d7b193d96b3e62"
+   }
+  },
+  "runtime/foundation-xpc-send/source/collection-transport.c": {
+   "offset": {
+    "count": 1,
+    "digest": "f90a8ee0f74b51b5987e252f47e210a1b388f7b8115d227147e2073b64e7df76"
+   }
+  },
+  "runtime/foundation-xpc-send/source/exit-trace.c": {
+   "offset": {
+    "count": 5,
+    "digest": "18a6c5c79d0173dd8f0235033fc392018ef4c9c73640275538485b524e92b61e"
+   }
+  },
+  "runtime/foundation-xpc-send/source/reply-validation.c": {
+   "offset": {
+    "count": 1,
+    "digest": "43c2e5a9b1e6e9ce38933239de5fc73e09f148a425a1bcdbb30d6878ac870732"
+   }
+  },
+  "runtime/foundation-xpc-send/source/service.c": {
+   "offset": {
+    "count": 11,
+    "digest": "3ffe6ce00eecd85a98e1f38641ff8c69ba4c2f79753da704e3b9a3b72ae3eca4"
+   }
+  },
+  "runtime/foundation-xpc-send/source/transport-baseline/msg2-wire.h": {
+   "offset": {
+    "count": 3,
+    "digest": "1f7a8a3522e2815877353ddecb2efde25a69a17d08e615c3e68698e85fc64aa8"
+   }
+  },
+  "runtime/foundation-xpc-send/source/transport-baseline/server-msg2-send.c": {
+   "offset": {
+    "count": 9,
+    "digest": "f2edefa0e5d3b350f8aff53ab1cf39ac964aec1215ddcc2024a42ba5046c6680"
+   }
+  },
+  "runtime/foundation-xpc-send/source/xpc-send.c": {
+   "offset": {
+    "count": 11,
+    "digest": "a91637782fc78431599f2ccf52da835f07b9b46809807638e3523c89f5de2fc4"
+   }
+  },
+  "runtime/graphics-mac-reference/image_identity.py": {
+   "offset": {
+    "count": 4,
+    "digest": "3b4a4e390a83f1beb6c02fab8ec69c5bc7eb938717725f1027a3a3d1eb0e11c1"
+   }
+  },
+  "runtime/graphics-mac-reference/pins.py": {
+   "version": {
+    "count": 3,
+    "digest": "a7863e7d5bee9daadde69c8ad5ed33ea9f4b2ba5756374978d778d2b730256fc"
+   }
+  },
+  "runtime/graphics-mac-reference/provenance.py": {
+   "version": {
+    "count": 1,
+    "digest": "5c23de1d5f751f6ce8a0d265b1a9418e8d2ecb52e243b2a7b52258292562564e"
+   }
+  },
+  "runtime/graphics-probe/qualify.py": {
+   "version": {
+    "count": 4,
+    "digest": "ccaef78a46c101eb141ea744a3c912369736b590dd4b4b9b0ab7ea2c80d8c7bb"
+   }
+  },
+  "runtime/indium-metal/FLIndiumMetal.mm": {
+   "offset": {
+    "count": 2,
+    "digest": "a8a99cdc0daa3f977ca0756c87da11722352c629e79d4c2ca61500bc075c712b"
+   }
+  },
+  "runtime/indium-metal/build.sh": {
+   "version": {
+    "count": 1,
+    "digest": "ba874b38db7763725595772a699e97cadbea6b366732cd21a401ebdb614d0136"
+   }
+  },
+  "runtime/indium-metal/census/test_shadercorpus.py": {
+   "offset": {
+    "count": 1,
+    "digest": "c840bc3dae6c037d29c3a87fb2d055847acdabbef11ca2efa64ccba7b33aebc4"
+   }
+  },
+  "runtime/indium-metal/lab/probes/mapprobe43/build.sh": {
+   "version": {
+    "count": 1,
+    "digest": "db4b5c5882ec6e76ceba177505d42a2ad83af3461ddb6a45e9acc74567ddc175"
+   }
+  },
+  "runtime/indium-metal/lab/probes/rpccost/build.sh": {
+   "version": {
+    "count": 1,
+    "digest": "5ef9d4f2538ed4c93dc4bd0e7d9ceeccd7ef39e947bc622073e306c994577a07"
+   }
+  },
+  "runtime/indium-metal/lab/probes/rseqcpu/build.sh": {
+   "version": {
+    "count": 1,
+    "digest": "2c095c5248e14536a2e60f65b65e419bf53ee22a7698371e1a96079ba3d4fa90"
+   }
+  },
+  "runtime/indium-metal/lab/tools/ffv.sh": {
+   "offset": {
+    "count": 1,
+    "digest": "e0aed6b1f93e911af0d68048d02bc2459ce2bf2dfe505cd8339f077553ad82b7"
+   }
+  },
+  "runtime/indium-metal/lab/tools/ishloop47c.sh": {
+   "version": {
+    "count": 1,
+    "digest": "149498bdfbd057071267015c950e9819263136dbdacf4e8c3d10800dba76d557"
+   }
+  },
+  "runtime/indium-metal/msl/flmslc.py": {
+   "offset": {
+    "count": 3,
+    "digest": "b525542e7bbd1a08bdc8d91c88906a9d9f2cdeb720e69af54107fe241e16b864"
+   }
+  },
+  "runtime/indium-metal/msl/gen_prelude.py": {
+   "offset": {
+    "count": 3,
+    "digest": "d0b3a86244a1627f8c966cc896c4b07411c99cca81c43f4ad4f902a411d6c7ef"
+   }
+  },
+  "runtime/indium-metal/msl/math_decomposition.h": {
+   "offset": {
+    "count": 13,
+    "digest": "37c20f63452191a491c5f88f4154992bc2ae2d9d3d40e21f1ee380b188819f42"
+   }
+  },
+  "runtime/indium-metal/msl/metal_prelude.h": {
+   "offset": {
+    "count": 16,
+    "digest": "05c42192bea3114f77201b44662eb0160ca0a55c47881a303d0a3341efff1973"
+   }
+  },
+  "runtime/indium-metal/third_party/astcenc/astcenc_mathlib.h": {
+   "offset": {
+    "count": 1,
+    "digest": "d3605f7e851cfda7f3c75509ac35200c28ac4a192e27f4af91807f6a6a5c5c24"
+   }
+  },
+  "runtime/indium-metal/third_party/astcenc/astcenc_vecmathlib.h": {
+   "offset": {
+    "count": 5,
+    "digest": "cd6ec19247afc1c3ad7821fce30d555fa37cc34b59fe379cf667dd8e07f355c0"
+   }
+  },
+  "runtime/indium-metal/third_party/astcenc/astcenc_vecmathlib_avx2_8.h": {
+   "offset": {
+    "count": 4,
+    "digest": "5a15e76a429d09775af9ce7e355357ba68e775d9ed33d8a20de9a3312eeb4547"
+   }
+  },
+  "runtime/indium-metal/third_party/astcenc/astcenc_vecmathlib_avx512_16.h": {
+   "offset": {
+    "count": 1,
+    "digest": "8d37d965830507ecffae8154fc6b2ef0fd309e95f10c4177afe2266c108eece5"
+   }
+  },
+  "runtime/indium-metal/third_party/astcenc/astcenc_vecmathlib_neon_4.h": {
+   "offset": {
+    "count": 3,
+    "digest": "a0f08ed4f6b8f99e8861e6c0f8229a9202aecbb06b4d474d2f3719a59872e804"
+   }
+  },
+  "runtime/indium-metal/third_party/astcenc/astcenc_vecmathlib_none_4.h": {
+   "offset": {
+    "count": 8,
+    "digest": "3371ca18133787f74a4ac5cec0baf2113b104dab7cbbf86e49cfb680e025a267"
+   }
+  },
+  "runtime/indium-metal/third_party/astcenc/astcenc_vecmathlib_rvv_n.h": {
+   "offset": {
+    "count": 4,
+    "digest": "c847362406bdfdc1b8a0d074ca75081342b42b1747e26899191d0ec08a229e4f"
+   }
+  },
+  "runtime/indium-metal/third_party/astcenc/astcenc_vecmathlib_sse_4.h": {
+   "offset": {
+    "count": 5,
+    "digest": "c5b49233be4280efe5d20763af35c3d07c33e73c25392a4026ed86ad6ab70601"
+   }
+  },
+  "runtime/indium-metal/third_party/astcenc/astcenc_vecmathlib_sve_8.h": {
+   "offset": {
+    "count": 3,
+    "digest": "57737270f559510da0d18445d3fac6df0bf3a26835ee68af09800bd1d12e565e"
+   }
+  },
+  "runtime/linux-location-sim/location_sim.m": {
+   "version": {
+    "count": 1,
+    "digest": "e7cd83900fc0163fed79cb29f9cd5fcdec016e4588a96320921a7a8e497df21b"
+   }
+  },
+  "runtime/linux-ls-register/ls_register.m": {
+   "offset": {
+    "count": 11,
+    "digest": "cf8a7c93a6282dd2afb48a6fec21939bc9adcc3f055e65b1238fe706a96d1706"
+   },
+   "version": {
+    "count": 2,
+    "digest": "fffe4ba85828c7f0851eeb568f3222976b086778595589261f9a595861eaa641"
+   }
+  },
+  "runtime/linux-ui-observer/extension_registry.m": {
+   "version": {
+    "count": 1,
+    "digest": "8191db0ec21b3999de08f930fa506a303686c69c27d16d2a507428a34284f78b"
+   }
+  },
+  "runtime/linux-ui-observer/gl_clip_edge.m": {
+   "offset": {
+    "count": 3,
+    "digest": "b27b49e88ff606e5f8a74552dbfbe12bef3cc2ac480126e5c2c545a5b63f2b5e"
+   },
+   "version": {
+    "count": 4,
+    "digest": "6b2afeb083ca66024e1655251b90405b4a14464a92ea22ddeff59c8048e0f452"
+   }
+  },
+  "runtime/linux-ui-observer/glass/glass_hint.m": {
+   "version": {
+    "count": 1,
+    "digest": "d68a970cf4f9d49634f3b3bee8e679aa2e87b7cd646c08b53053b1ffac193f76"
+   }
+  },
+  "runtime/linux-ui-observer/glass/glass_probe.m": {
+   "offset": {
+    "count": 1,
+    "digest": "475e1ef38a9fd26f3b1c13677265352560b25b2f3519c938f810540ee837c8c1"
+   }
+  },
+  "runtime/linux-ui-observer/gradient_space.m": {
+   "version": {
+    "count": 1,
+    "digest": "56f8c02f9f3ea5e6c2f68457fbbb549b384b8ca140dd78c88130c76321f947c5"
+   }
+  },
+  "runtime/linux-ui-observer/map_host.m": {
+   "offset": {
+    "count": 1,
+    "digest": "d54428cd5cb149de2162ad42f0cb6e72f599c81eed6687e76c211c03128256aa"
+   }
+  },
+  "runtime/linux-ui-observer/passthrough_gate.m": {
+   "offset": {
+    "count": 2,
+    "digest": "21b11bd10ed087729c75cb40ae7b763db58f60c77efdea6f76768ac10e429d25"
+   },
+   "version": {
+    "count": 4,
+    "digest": "5f0773b4a918393094f8f70ef67ba7e8e318df2306dbd0cf4ebd0c6edb11837f"
+   }
+  },
+  "runtime/linux-ui-observer/runloop_fairness.m": {
+   "offset": {
+    "count": 4,
+    "digest": "e697e0e18a9c3041485ce397c1597ad17a038b625f3067bc493619bd4bf02928"
+   },
+   "version": {
+    "count": 3,
+    "digest": "9421b11c2dea40c9df50088ed37e47c2619fcabc4256d36f2f8f8fc78a151c15"
+   }
+  },
+  "runtime/linux-ui-observer/share_sheet.m": {
+   "version": {
+    "count": 1,
+    "digest": "dab63791344ecf8c1f9a1979bf1a63220fe41ecbca022481adcd730eb7e2409b"
+   }
+  },
+  "runtime/linux-ui-observer/status_bar.m": {
+   "version": {
+    "count": 1,
+    "digest": "468f095e2898d48fd54853c4543630dafd4f71a52c063c1d42eb343336d4db87"
+   }
+  },
+  "runtime/linux-ui-observer/swift_deadline.m": {
+   "offset": {
+    "count": 1,
+    "digest": "f2b3cfff7908f74ee6d75771687e31c158f3323beee8f260ff2bba3498a52f48"
+   },
+   "version": {
+    "count": 1,
+    "digest": "48a88c3c08cd4f433e468281e9ae08af3d42149c242a0642b2b86a2829ca35a8"
+   }
+  },
+  "runtime/linux-webkit-bridge/webkit_bridge.m": {
+   "offset": {
+    "count": 4,
+    "digest": "9515b12bd7d749d292a8bd9b259670b1864dffb76ed7af25a26795802358e72d"
+   },
+   "version": {
+    "count": 1,
+    "digest": "1e67cb435b843ce92625084d5bcce638ba1cbf052eab325cd03e78c01a481281"
+   }
+  },
+  "runtime/linux-xpc-service/xpc_service_role.m": {
+   "offset": {
+    "count": 2,
+    "digest": "1ffdc8a342fa020ad6deff3ebcdc9a4ec6dfcefc65aec6bcdc39c4a0296e5739"
+   },
+   "version": {
+    "count": 3,
+    "digest": "5fbff38fe1c91c234bdf4e42792b806815a6f532fbc8f04b6912168e26d55c50"
+   }
+  },
+  "runtime/map-host/probe/build.sh": {
+   "version": {
+    "count": 1,
+    "digest": "db4b5c5882ec6e76ceba177505d42a2ad83af3461ddb6a45e9acc74567ddc175"
+   }
+  },
+  "runtime/sim-framebuffer-stub/sfb_stub.c": {
+   "version": {
+    "count": 1,
+    "digest": "b4b9d7a542b8fb267e18649fc381744a91e39aabd1ec8ba1b28c8494d6c03d38"
+   }
+  },
+  "runtime/ui-frame-probe/run.py": {
+   "version": {
+    "count": 1,
+    "digest": "36c803ec899746ba213a0a22b0619ee86f3fc97e02e98580ea88dfce7808fcbf"
+   }
+  },
+  "runtime/ui-runtime-inputs/additions.py": {
+   "version": {
+    "count": 3,
+    "digest": "99418ba3f9c227a731b2893813f0639ef9008fbc4d0fa1889f8e66e4e4107145"
+   }
+  },
+  "runtime/ui-runtime-inputs/base_layer.py": {
+   "version": {
+    "count": 6,
+    "digest": "c6af3dde1f244b7b08c7c0f656938a62ac529704211ed5495575d4a6f93c29fc"
+   }
+  },
+  "runtime/ui-runtime-inputs/dyld_cache.py": {
+   "offset": {
+    "count": 13,
+    "digest": "bb1a3d0b845532f61df95c1763ac247da21c69dce86be1cfa43a5a1d470710db"
+   },
+   "version": {
+    "count": 1,
+    "digest": "5360db3f5ae22eddd1cd1bfa8ce7987001d525c3981bccdac1502055586a214f"
+   }
+  },
+  "runtime/ui-runtime-inputs/guards/build_guard.sh": {
+   "version": {
+    "count": 2,
+    "digest": "b421ce9bee020b33a9f7988de82b1e72049877a9153c5f73d132a95cf86a164e"
+   }
+  },
+  "runtime/ui-runtime-inputs/guards/go_tls.c": {
+   "offset": {
+    "count": 11,
+    "digest": "882cfb2cf5053c8bd06fee05c26f8a29575856b6f5352e13a3725f23f80cd878"
+   }
+  },
+  "runtime/ui-runtime-inputs/guards/map_guard18.m": {
+   "offset": {
+    "count": 1,
+    "digest": "c733d0d76441e407a4c1fe6030f4ee63bab8f276e651f763989370c0ced2c37e"
+   }
+  },
+  "runtime/ui-runtime-inputs/guards/securityd_init_guard.m": {
+   "offset": {
+    "count": 1,
+    "digest": "7222ac7f56dbbf3c1a24fbe1409659798688c38be19f516be526267e1399b4bc"
+   }
+  },
+  "runtime/ui-runtime-inputs/guards/soft_metal.m": {
+   "offset": {
+    "count": 1,
+    "digest": "230cd8d682ddd14d68a61d3f7ce5d9d09a91860e26de01b6e73fce677d6c8ad5"
+   }
+  },
+  "runtime/ui-runtime-inputs/guards/tls19.m": {
+   "offset": {
+    "count": 8,
+    "digest": "1728afc0295a6574870567e6576295b018e50ba50af9f336599d4e705b2562d3"
+   }
+  },
+  "runtime/ui-runtime-inputs/leaf_aliases.py": {
+   "version": {
+    "count": 2,
+    "digest": "1c8afe68049fb49b60296db6a68443c0b90be8fbac4b362f37a527e37e83df97"
+   }
+  },
+  "runtime/ui-runtime-inputs/resource_view.py": {
+   "offset": {
+    "count": 1,
+    "digest": "abfad6c0d0b7848ac29bf3d94ea2cb44142893718fd2abe6e7d375c8515970fd"
+   },
+   "version": {
+    "count": 6,
+    "digest": "07d846cf0e61991d3258ee9ce8e6350ebe2cc48963e9f595dc9dc97fcaabfbc0"
+   }
+  },
+  "runtime/ui-runtime-inputs/test_dyld_cache_trie.py": {
+   "offset": {
+    "count": 23,
+    "digest": "6ca63ba4cca8842870a63ce5dbafba92cdc56cf90fc276c6f06b9c33d29b90f9"
+   }
+  },
+  "runtime/ui-runtime-inputs/test_resource_view.py": {
+   "version": {
+    "count": 1,
+    "digest": "2021a21fcb920c131dfbef63696dea6bb717b7e499c4522fc5b7cf2239f15103"
+   }
+  },
+  "runtime/ui-runtime-inputs/test_textinputui.py": {
+   "version": {
+    "count": 1,
+    "digest": "5b72b8e77438f8baf9a5695623380e44188d0d6584c6d23d1a7e512d2383e5e1"
+   }
+  },
+  "runtime/ui-runtime-inputs/textinputui.py": {
+   "version": {
+    "count": 1,
+    "digest": "1c6472bf9cde64c1492b5992fd809916b6f85c76e68beacc5a906b7d696f4689"
+   }
+  }
+ },
+ "kind": "frostline-version-audit-baseline",
+ "note": "Generated by runtime_anchor_scan.py --write. Repo-relative paths and line digests only.",
+ "roots": [
+  "canon/stack",
+  "canon/darling",
+  "runtime"
+ ],
+ "schema_version": 1
+}

@@ -31,11 +31,12 @@ class SharedDNSSDTests(unittest.TestCase):
     def setUp(self):
         fixtures.ResourceViewTests.setUp(self)
         self.cli = load('dns_candidate_cli', 'demoapp-launch/run.py')
+        self.workspace = load('dns_candidate_workspace', 'arm-cpu-query/workspace.py')
         self.serve = load('dns_candidate_serve', 'arm-dnssd/serve.py')
         # Only filesystem namespaces are synthetic; SHA pins still authenticate
         # the real proposed source files. No main function is ever entered.
         self.serve.ROOT = self.work
-        for manager in (patch.object(self.cli.workspace, 'output_root', return_value=self.work),
+        for manager in (patch.object(self.workspace, 'output_root', return_value=self.work),
                         patch.object(self.cli, 'load', return_value=self.serve)):
             manager.start(); self.addCleanup(manager.stop)
         self.run = self.work / 'demoapp-launch/r/20261101T000000Z-cafe'
@@ -45,6 +46,9 @@ class SharedDNSSDTests(unittest.TestCase):
         self.prefix = self.namespace / 'p'; self.prefix.mkdir(mode=0o700)
         self.helper_path = TOOL / 'arm-dnssd/serve.py'
         self.helper_sha = rv.sha(self.helper_path)
+        # This contract test pins the checkout's helper, which can advance separately from the launch pin.
+        manager = patch.object(self.cli, 'SHARED_DNS_SERVE_SHA', self.helper_sha)
+        manager.start(); self.addCleanup(manager.stop)
         self.out = self.work / 'arm-dnssd/runs' / self.run.name
         tree = ast.parse((TOOL / 'demoapp-launch/run.py').read_text())
         main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
@@ -65,14 +69,14 @@ class SharedDNSSDTests(unittest.TestCase):
 
     def parent_plan(self, shared=True):
         state = dict(args=self.options(shared), run=self.run, dns_namespace=self.namespace,
-            record={'dns_sd': {}}, workspace=self.cli.workspace, Path=Path,
+            record={'dns_sd': {}}, workspace=self.workspace, Path=Path, INFRA=TOOL,
             prepare_shared_dns_output=self.cli.prepare_shared_dns_output)
         exec(self.prepare_code, state)
         return state
 
     def argv(self, state):
-        state.update(workspace=self.cli.workspace, os=os, json=json, min=min,
-                     HERE=self.cli.HERE, check_shared_dns_output=self.cli.check_shared_dns_output)
+        state.update(workspace=self.workspace, os=os, json=json, min=min,
+                     INFRA=TOOL, check_shared_dns_output=self.cli.check_shared_dns_output)
         exec(self.startup_code, state)
         return state['daemon_argv']
 
@@ -101,8 +105,8 @@ class SharedDNSSDTests(unittest.TestCase):
             and any(isinstance(t, ast.Name) and t.id == 'argv' for t in n.targets)
             and 'source_guard.py' not in ast.unparse(n)
             and "'--allow-output'" in ast.unparse(n))
-        child_state = dict(LIMITS=[], os=os, guard=TOOL / 'arm-cpu-query/source_guard.py',
-            run=self.run, workspace=self.cli.workspace, dns_namespace=self.namespace, raw=['synthetic-mldr'])
+        child_state = dict(APP_LIMITS=[], os=os, guard=TOOL / 'arm-cpu-query/source_guard.py',
+            run=self.run, workspace=self.workspace, dns_namespace=self.namespace, raw=['synthetic-mldr'])
         exec(compile(ast.Module(body=[assignment], type_ignores=[]), '<app-argv-only>', 'exec'), child_state)
         argv = child_state['argv']
         child_roots = [argv[i+1] for i, word in enumerate(argv) if word == '--allow-output']
@@ -157,10 +161,10 @@ class SharedDNSSDTests(unittest.TestCase):
                  (self.run, self.namespace, self.helper_path, '0' * 64)]
         for args in cases:
             with self.subTest(args=args), self.assertRaises(AssertionError):
-                self.cli.prepare_shared_dns_output(*args)
+                self.cli.prepare_shared_dns_output(*args, TOOL, self.workspace)
             self.assertFalse(self.out.exists())
         with patch.object(self.cli, 'SHARED_DNS_GUARD_SHA', '0' * 64), self.assertRaisesRegex(AssertionError, 'guard differs'):
-            self.cli.prepare_shared_dns_output(self.run, self.namespace, self.helper_path, self.helper_sha)
+            self.cli.prepare_shared_dns_output(self.run, self.namespace, self.helper_path, self.helper_sha, TOOL, self.workspace)
         self.assertFalse(self.out.exists())
         self.out.mkdir(parents=True, mode=0o700)
         with self.assertRaisesRegex(AssertionError, 'fresh'):
@@ -172,7 +176,7 @@ class SharedDNSSDTests(unittest.TestCase):
         sibling = self.out.with_name('another-run'); sibling.mkdir(mode=0o700)
         forged = dict(path=str(sibling), identity=self.serve.preallocated_out_identity(sibling))
         with self.assertRaisesRegex(AssertionError, 'binding differs'):
-            self.cli.check_shared_dns_output(self.run, forged, self.helper_path, self.helper_sha)
+            self.cli.check_shared_dns_output(self.run, forged, self.helper_path, self.helper_sha, TOOL, self.workspace)
         fixtures.write(self.out / 'extra', b'synthetic', 0o600)
         with self.assertRaisesRegex(AssertionError, 'not empty'):
             self.argv(state)
@@ -180,26 +184,26 @@ class SharedDNSSDTests(unittest.TestCase):
         moved = self.out.with_name('moved'); self.out.rename(moved)
         self.out.mkdir(mode=0o700)
         with self.assertRaisesRegex(AssertionError, 'identity changed'):
-            self.cli.check_shared_dns_output(self.run, binding, self.helper_path, self.helper_sha)
+            self.cli.check_shared_dns_output(self.run, binding, self.helper_path, self.helper_sha, TOOL, self.workspace)
         self.out.rmdir(); moved.rename(self.out)
         # Equal inode leaf behind a changed symlink ancestor is also refused.
         parent = self.out.parent; moved_parent = parent.with_name('moved-runs')
         parent.rename(moved_parent); parent.symlink_to(moved_parent, target_is_directory=True)
         with self.assertRaises(AssertionError):
-            self.cli.check_shared_dns_output(self.run, binding, self.helper_path, self.helper_sha)
+            self.cli.check_shared_dns_output(self.run, binding, self.helper_path, self.helper_sha, TOOL, self.workspace)
 
     def test_after_output_inventory_identity_and_source_revalidation(self):
         state = self.parent_plan(); binding = state['shared_dns']
         for name in ('stdout.log', 'stderr.log', 'ready.json', 'result.json'):
             fixtures.write(self.out / name, b'synthetic', 0o600)
-        self.cli.check_shared_dns_output(self.run, binding, self.helper_path, self.helper_sha, finished=True)
+        self.cli.check_shared_dns_output(self.run, binding, self.helper_path, self.helper_sha, TOOL, self.workspace, finished=True)
         fixtures.write(self.out / 'extra', b'synthetic', 0o600)
         with self.assertRaisesRegex(AssertionError, 'inventory changed'):
-            self.cli.check_shared_dns_output(self.run, binding, self.helper_path, self.helper_sha, finished=True)
+            self.cli.check_shared_dns_output(self.run, binding, self.helper_path, self.helper_sha, TOOL, self.workspace, finished=True)
         (self.out / 'extra').unlink()
         node = self.out / 'stdout.log'; node.unlink(); node.symlink_to(self.icu / 'icudt78l.dat')
         with self.assertRaisesRegex(AssertionError, 'file type'):
-            self.cli.check_shared_dns_output(self.run, binding, self.helper_path, self.helper_sha, finished=True)
+            self.cli.check_shared_dns_output(self.run, binding, self.helper_path, self.helper_sha, TOOL, self.workspace, finished=True)
         node.unlink(); fixtures.write(node, b'synthetic', 0o600)
         with patch.object(rv, '_restrict_icu_writes', return_value=3):
             result = rv.install(self.font, self.font_digest, self.prefix, self.base,

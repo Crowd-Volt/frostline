@@ -73,9 +73,8 @@ class Devices(unittest.TestCase):
     def test_owner_and_read_only(self):
         d = self.dev('alice', 'alice')
         self.assertIsNone(U.device_check('down', 'alice', d, 'alice', True, False))
-        for cmd in ('status', 'screenshot', 'ui-tree', 'ocr', 'wait-for'):
-            self.assertIsNone(U.device_check(cmd, 'alice', d, 'bob', True, False), cmd)
-        for cmd in ('down', 'tap', 'type', 'relaunch', 'up', 'logs', 'report', 'push-file'):
+        self.assertIsNone(U.device_check('devices', 'alice', d, 'bob', True, False))
+        for cmd in ('down', 'tap', 'type', 'relaunch', 'up', 'screenshot', 'logs', 'report', 'push-file'):
             r = U.device_check(cmd, 'alice', d, 'bob', True, False)
             self.assertIsNotNone(r, cmd)
             self.assertIn('belongs to alice', r[0])
@@ -97,7 +96,7 @@ class Devices(unittest.TestCase):
     def test_solo_and_runtime_devices_belong_to_admins(self):
         self.assertIsNotNone(U.device_check('up', None, None, 'bob', False, False))
         self.assertIsNotNone(U.device_check('down', 'bgcache', self.dev('bgcache'), 'bob', True, False))
-        self.assertIsNone(U.device_check('status', None, None, 'bob', True, False))
+        self.assertIsNotNone(U.device_check('status', None, None, 'bob', True, False))
 
     def test_unowned_free_device_is_claimable_but_legacy_live_is_not(self):
         d = self.dev('d5')

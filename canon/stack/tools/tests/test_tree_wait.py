@@ -184,5 +184,81 @@ class WaitFor(unittest.TestCase):
         self.assertLessEqual(sim.t - sim.appear_at, fl.TREE_WAIT_CHECK_S + 1e-6)
 
 
+class TypedEcho(unittest.TestCase):
+    def setUp(self):
+        self.field = {'i': 1, 'field': True, 'vis': True, 'f': [20, 40, 200, 37], 'c': [120, 58],
+                      'label': 'Search', 'text': 'mango', 'value': 'mango'}
+        self.before = [dict(self.field, text='', value='')]
+        salt = 'private salt'
+        scope = fl.typed_echo_scope(self.before, [self.field], {}, 'mango', False)
+        self.evidence = {'kind': 'type', 'typed_scope': scope, 'salt': salt, 'echo': [5, fl.evidence_digest('mango', salt)]}
+
+    def test_scope_preserves_an_identical_value_elsewhere(self):
+        other = dict(self.field, i=2, f=[20, 100, 200, 37], c=[120, 118])
+        nested = {'i': 3, 'vis': True, 'label': 'mango', 'f': [22, 42, 80, 28], 'c': [62, 56]}
+        self.assertTrue(fl.is_typed_echo(self.field, self.evidence, 'man', True))
+        self.assertTrue(fl.is_typed_echo(nested, self.evidence, 'mango', False))
+        self.assertFalse(fl.is_typed_echo(other, self.evidence, 'mango', False))
+        self.assertFalse(fl.is_typed_echo(self.field, self.evidence, 'Search', False))
+
+    def test_secret_scope_contains_no_value(self):
+        before = [dict(self.field, secure=True, id='pw', label='Password', text='', value='')]
+        after = [dict(self.field, secure=True, id='pw', label='Password', text='••••', value='••••')]
+        salt = 'private salt'
+        scope = fl.typed_echo_scope(before, after, {}, None, True, salt=salt)
+        self.assertEqual(scope['f'], self.field['f'])
+        self.assertIsNone(scope['pid'])
+        self.assertTrue(scope['secure'])
+        self.assertNotIn('••••', str(scope))
+        self.assertNotIn('Password', str(scope))
+        self.assertNotIn('pw', str(scope))
+        # Own label, own id, and navigated secure field at same rect are NOT hidden; masked value IS hidden.
+        ev = {'kind': 'type', 'typed_scope': scope, 'salt': salt}
+        self.assertFalse(fl.is_typed_echo(after[0], ev, 'Password', False, nodes=after))
+        self.assertFalse(fl.is_typed_echo(after[0], ev, 'pw', False, nodes=after))
+        self.assertTrue(fl.is_typed_echo(after[0], ev, '••••', False, nodes=after))
+        navigated = dict(self.field, secure=True, id='pw2', label='Confirm Password', text='••••', value='••••')
+        self.assertFalse(fl.is_typed_echo(navigated, ev, 'Confirm Password', False, nodes=[navigated]))
+        self.assertFalse(fl.is_typed_echo(navigated, ev, '••••', False, nodes=[navigated]))
+
+    def test_cooccurring_unrelated_text_is_not_hidden(self):
+        # Typing 'mango' into a field that updates to 'mango — 5 results' must not hide '5 results' --contains.
+        updated = dict(self.field, text='mango — 5 results', value='mango — 5 results')
+        self.assertFalse(fl.is_typed_echo(updated, self.evidence, '5 results', True, nodes=[updated]))
+        self.assertTrue(fl.is_typed_echo(updated, self.evidence, 'mango', True, nodes=[updated]))
+        # Typing 'a' must not hide 'Invalid' --contains on 'Invalid email'.
+        salt = 'private salt'
+        ev_a = {'kind': 'type', 'typed_scope': self.evidence['typed_scope'], 'salt': salt,
+                'echo': [1, fl.evidence_digest('a', salt)]}
+        invalid = dict(self.field, text='Invalid email', value='Invalid email')
+        self.assertFalse(fl.is_typed_echo(invalid, ev_a, 'Invalid', True, nodes=[invalid]))
+
+    def test_non_editable_replacement_at_same_rect_is_not_hidden(self):
+        static_label = {'i': 9, 'cls': 'UILabel', 'vis': True, 'f': list(self.field['f']),
+                        'c': list(self.field['c']), 'label': 'mango', 'text': 'mango'}
+        self.assertFalse(fl.is_typed_echo(static_label, self.evidence, 'mango', False, nodes=[static_label]))
+        self.assertFalse(fl.is_typed_echo(static_label, self.evidence, 'mango', False))
+
+    def test_wait_override_and_timeout(self):
+        sim = Sim()
+        real = fl.TreeWait
+
+        def make(s, period):
+            return real(s, period, read=lambda: {'nodes': [self.field]}, count=lambda: 1, clock=sim.clock, sleep=sim.sleep)
+
+        args = dict(label='mango', contains=False, gone=False, timeout=0.3)
+        with mock.patch.object(fl, 'live_session', return_value={}), mock.patch.object(fl, 'session_time_scale', return_value=1), \
+                mock.patch.object(fl, 'TreeWait', make), mock.patch.object(fl.time, 'time', sim.clock), \
+                mock.patch.object(fl, 'scene_orientation', return_value=1), \
+                mock.patch.object(fl, 'read_action_evidence', return_value=self.evidence), \
+                mock.patch.object(fl, 'wait_alerts', return_value=[]):
+            with self.assertRaises(fl.Fail) as failure:
+                fl.cmd_wait_for(argparse.Namespace(**args))
+            self.assertTrue(failure.exception.extra['typed_echo_only'])
+            self.assertIn('--include-typed', str(failure.exception))
+            result = fl.cmd_wait_for(argparse.Namespace(**args, include_typed=True))
+            self.assertEqual(result['node']['i'], self.field['i'])
+
+
 if __name__ == '__main__':
     unittest.main()

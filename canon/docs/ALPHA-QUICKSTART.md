@@ -206,8 +206,14 @@ claude mcp add frostline -- ssh you@BOX frostline mcp   # an agent's MCP acts as
 frostline --device auto up MyApp          # another device of yours (you, you-2 ... you-16); shared names are refused
 ```
 
-Another person's device can be looked at (status, screenshot, ui-tree) but not changed (exit 2, `permission`, with the
-owner's name). Files you ask for (screenshots, recordings, reports, flow output) are written as your own files. A plain
+Device reads are private by default. This changes behavior for teams that watched each other's devices. The owner can
+share a live session with a named team member from the viewer's visitor command. The guest can read the screen, tree,
+logs and recordings through their own CLI, MCP and viewer. The share is bound to that session and expiration. Use
+`frostline view visitor revoke ID` to end it early.
+
+Run `frostline view visitor add` with `--device alice --member bob --expires 1h --json`.
+
+Files you ask for (screenshots, recordings, reports, flow output) are written as your own files. A plain
 `frostline up` goes to your own device, admins included; the whole-box session needs `--solo`. Root or the service user
 itself keeps the old single-session behaviour. From your own account `frostline exec --up` starts its app on your own
 device; as root or the service user it starts a tool device (a free slot that ends when idle), so it no longer blocks

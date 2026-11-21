@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frostline_config as FC   # noqa: E402
+import frostline_watch as FW    # noqa: E402
 ROOT = FC.resolve(export=False).state   # canon4.11 H13: one resolver
 PREFIX = Path(sys.argv[1])
 OUT = Path(sys.argv[2])
@@ -153,7 +154,7 @@ class Scanner:
 
     def scan(self):
         now = time.monotonic()
-        if now - self.t_full > 10:
+        if now - self.t_full > 60:
             self.ignore.clear(); self.t_full = now
         if not self.units and now - self.t_units > 0.5:
             self.t_units = now
@@ -164,6 +165,7 @@ class Scanner:
         except OSError:
             return found
         live = set()
+        wall_now = time.time()
         for name in names:
             if not name.isdigit():
                 continue
@@ -172,17 +174,21 @@ class Scanner:
             if pid in seen:
                 continue
             ig = self.ignore.get(pid)
-            if ig is True or (ig is not None and time.time() - ig > YOUNG_S):
+            if ig is True or (ig is not None and wall_now - ig > YOUNG_S):
                 continue
             try:
                 comm = Path('/proc/%d/comm' % pid).read_text().strip()
             except OSError:
                 continue
+            if comm not in TRACK_COMM:
+                try:
+                    start_t = os.lstat('/proc/%d' % pid).st_ctime
+                except OSError:
+                    continue
+                self.ignore[pid] = True if wall_now - start_t > YOUNG_S else start_t
+                continue
             st = read_stat(pid)
             if not st:
-                continue
-            if comm not in TRACK_COMM:
-                self.ignore[pid] = True if time.time() - st['start'] > YOUNG_S else st['start']
                 continue
             own = self.owned(pid, st)
             if own:
@@ -240,21 +246,55 @@ last_full_frame = 0.0
 last_change = time.monotonic()   # a frame change, new stderr or a new process: the loop stays at its fast period for ACTIVE_S
 frame_key = None
 reason = 'bound'
-# lab 4 L4-0242 (idle devices): MEASURED lab 4 t82, 4 idle Settings devices: this monitor was 0.10 cores per device (the largest
-# single cost of an idle device): a /proc scan with a comm read of every process and a read + sha256 of the 1.4 MB framebuffer
-# 12.5 times a second. Now, after the first UI frame: processes every SCAN_S, the framebuffer only when DisplayHost's present
-# record (FRAMES/display.present, L4-0152: seq + count) changed or every FULL_FRAME_S, CPU rows every CPU_IDLE_S once UI is
-# CPU_FAST_S old, and the loop sleeps IDLE_SLEEP_S after ACTIVE_S without a change. Before the first UI everything is as before.
-SCAN_S, FULL_FRAME_S, CPU_IDLE_S, CPU_FAST_S, ACTIVE_S, IDLE_SLEEP_S = 1.0, 1.0, 5.0, 60.0, 5.0, 0.25
+# lab 4 L4-0242 (idle devices) + tooling r32: after the first UI frame and ACTIVE_S without a change, sleep IDLE_SLEEP_S
+# (waking immediately via frostline_watch.PathWatch on OUT/release or stderr writes, poll()-based), scan /proc every
+# IDLE_SCAN_S, and read the 1.4 MB framebuffer when DisplayHost's present record (FRAMES/display.present) changed,
+# when display.rgba's stat changed (independent signal), or every PRESENT_FALLBACK_S (<= 2 s so late frames / visual
+# failures are never missed even if display.present freezes). Before the first UI everything is at the fast 0.08 s cadence.
+SCAN_S, IDLE_SCAN_S, FULL_FRAME_S, PRESENT_FALLBACK_S, CPU_IDLE_S, CPU_FAST_S, ACTIVE_S, IDLE_SLEEP_S = (
+    1.0, 5.0, 1.0, 2.0, 5.0, 60.0, 5.0, 1.0)
 PRESENT = PREFIX / 'frames/display.present'
+_present_fd = None
+_present_ino = None
+_rgba_sig = None
+_WATCH = FW.PathWatch([(OUT, FW.IN_CREATE | FW.IN_MOVED_TO)])
+
+
+def _watch_stderr(path):
+    _WATCH.set_path(1, path, FW.IN_MODIFY)
+
+
+def _close_present():
+    global _present_fd, _present_ino
+    if _present_fd is not None:
+        try:
+            os.close(_present_fd)
+        except OSError:
+            pass
+        _present_fd = None
+        _present_ino = None
+
+
+def rgba_sig(fp):
+    try:
+        st = os.stat(fp)
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
 
 
 def present_key():
     """(seq, count) of the present record, or None (no record: older kits, the record not written yet)"""
+    global _present_fd, _present_ino
     try:
-        with open(PRESENT, 'rb') as f:
-            b = f.read(24)
+        st = os.stat(PRESENT)
+        if _present_fd is None or st.st_ino != _present_ino:
+            _close_present()
+            _present_fd = os.open(PRESENT, os.O_RDONLY | os.O_CLOEXEC)
+            _present_ino = os.fstat(_present_fd).st_ino
+        b = os.pread(_present_fd, 24, 0)
     except OSError:
+        _close_present()
         return None
     if len(b) < 24 or int.from_bytes(b[0:4], 'little') != 0x52504c46 or int.from_bytes(b[4:8], 'little') != 1:
         return None
@@ -264,9 +304,11 @@ emit(event='monitor-start', prefix=str(PREFIX), bound=BOUND, frame_files=FRAME_F
 emit(event='clock-pair', mono=time.monotonic(), wall_now=time.time())
 
 while time.time() - T0 < BOUND:
+    _WATCH.drain()
     now = time.monotonic()
+    idle = ui_first is not None and now - last_change > ACTIVE_S
     new = {}
-    if ui_first is None or now - last_scan >= SCAN_S:
+    if ui_first is None or now - last_scan >= (IDLE_SCAN_S if idle else SCAN_S):
         last_scan = now
         new = scanner.scan()
     for pid, st in new.items():
@@ -298,8 +340,13 @@ while time.time() - T0 < BOUND:
     fp = PREFIX / 'frames/display.rgba'
     raw = b''
     key = present_key() if ui_first is not None else None
-    if key is None or key != frame_key or now - last_full_frame >= FULL_FRAME_S:
+    cur_rgba_sig = rgba_sig(fp) if ui_first is not None else None
+    releasing = bool(ui_first and (OUT / 'release').exists())
+    fallback_s = PRESENT_FALLBACK_S if key is not None else FULL_FRAME_S
+    if (key is None or key != frame_key or cur_rgba_sig != _rgba_sig
+            or releasing or now - last_full_frame >= fallback_s):
         frame_key = key
+        _rgba_sig = cur_rgba_sig
         last_full_frame = now
         try:
             raw = fp.read_bytes()
@@ -340,6 +387,7 @@ while time.time() - T0 < BOUND:
         if cand is not None:
             stderr = cand.open('rb')
             stderr_own = True
+            _watch_stderr(cand)
             emit(event='stderr-open', path=str(cand), own=True)
     elif not stderr_own:
         # canon4.19 r1: a run picked by the newest-run fallback below is provisional. MEASURED (valtools/c419/monrace.sh, and the
@@ -352,6 +400,7 @@ while time.time() - T0 < BOUND:
             stderr.close()
             stderr = cand.open('rb')
             stderr_own = True
+            _watch_stderr(cand)
             stderr_offset = 0; pending = b''; count_pending = b''; diag_total = 0; reply_total = 0
             markers_seen.clear(); eval_at = None; ui_first = None; ui_first_hash = None
             emit(event='stderr-open', path=str(cand), own=True, switched=True)
@@ -370,6 +419,7 @@ while time.time() - T0 < BOUND:
             cand = newest / 'stderr.log'
             if cand.is_file():
                 stderr = cand.open('rb')
+                _watch_stderr(cand)
                 emit(event='stderr-open', path=str(cand))
     if stderr is not None:
         try:
@@ -401,7 +451,11 @@ while time.time() - T0 < BOUND:
                         eval_at = time.time()
                     emit(event='marker', marker=name)
             pending = data[-4096:]
-    time.sleep(IDLE_SLEEP_S if ui_first is not None and now - last_change > ACTIVE_S else 0.08)
+    wait_s = IDLE_SLEEP_S if ui_first is not None and now - last_change > ACTIVE_S else 0.08
+    _WATCH.wait(armed_timeout=wait_s, unarmed_timeout=min(wait_s, 0.25))
+
+_close_present()
+_WATCH.close()
 
 emit(event='monitor-end', reason=reason, unique_frames=len(unique_frames),
      eval_seen=eval_at is not None, ui_hash=ui_first_hash,

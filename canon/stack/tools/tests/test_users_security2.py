@@ -385,7 +385,9 @@ class N7Reads(StageCase):
         for args in (['report', '--run', str(run), '--out', str(self.stage)], ['report', '--run', 'bob-run', '--out', str(self.stage)],
                      ['report', '--run', '/etc', '--out', str(self.stage)], ['doctor', str(run)]):
             rc, out, text = self.run_cli(args)
-            self.assertEqual(out.get('error'), 'permission', '%s: %s' % (args, text[-300:]))
+            # a folder that is no run at all is "not found"; every real run of another member is refused
+            self.assertEqual(out.get('error'), 'not-found', '%s: %s' % (args, text[-300:]))   # unreadable = absent, whichever way it is named
+            self.assertNotIn('private', text)
             self.assertNotIn('bob secret', text)
         src = (HERE / 'frostline.py').read_text()   # lab 4 t80 (MEASURED): a session id looked up from an unreadable cwd gave a
         body = src[src.index('def _own_run(arg):'):src.index('def _member_io(a):')]   # traceback; the lookup is inside the try now

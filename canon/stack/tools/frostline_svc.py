@@ -142,9 +142,12 @@ def write_job(name, job):
     os.replace(tmp, d / 'job.json')
 
 
-def boot_id():
+def boot_id(_cache={}):
+    if 'v' in _cache:
+        return _cache['v']
     try:
-        return Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        _cache['v'] = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        return _cache['v']
     except OSError:
         return ''
 

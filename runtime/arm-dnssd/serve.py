@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import select
 import signal
 import stat
 import subprocess
@@ -26,6 +27,34 @@ def host_cpus():
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _wait_child(child, timeout):
+    """Block in the kernel (pidfd + poll, no 1024 fd limit) instead of CPython Popen.wait(timeout)'s 50 ms poll loop."""
+    if child.poll() is not None:
+        return child.returncode
+    if hasattr(os, 'pidfd_open'):
+        try:
+            pfd = os.pidfd_open(child.pid)
+        except OSError:
+            pfd = None
+        if pfd is not None:
+            try:
+                poller = select.poll()
+                poller.register(pfd, select.POLLIN | select.POLLHUP | select.POLLERR)
+                end = time.monotonic() + max(0.0, float(timeout))
+                while True:
+                    rem = end - time.monotonic()
+                    if rem <= 0:
+                        break
+                    if poller.poll(max(1, int(rem * 1000.0))):
+                        return child.wait()
+            finally:
+                os.close(pfd)
+            if child.poll() is not None:
+                return child.returncode
+            raise subprocess.TimeoutExpired(child.args, timeout)
+    return child.wait(timeout=timeout)
 
 
 def owned(path):
@@ -247,7 +276,7 @@ def main():
                  'pid': child.pid, 'physical_uds': str(socket_path)}, indent=2) + '\n')
             os.replace(args.out / '.ready.json.tmp', args.out / 'ready.json')
             try:
-                record['exit'] = child.wait(timeout=max(0.1, start + args.seconds - time.monotonic()))
+                record['exit'] = _wait_child(child, max(0.1, start + args.seconds - time.monotonic()))
                 record['exited_before_deadline'] = True
             except subprocess.TimeoutExpired:
                 record['owned_deadline_reached'] = True
@@ -257,10 +286,10 @@ def main():
         if child is not None and child.poll() is None:
             os.killpg(child.pid, signal.SIGTERM)
             try:
-                record['exit'] = child.wait(timeout=5)
+                record['exit'] = _wait_child(child, 5)
             except subprocess.TimeoutExpired:
                 os.killpg(child.pid, signal.SIGKILL)
-                record.update(exit=child.wait(timeout=5), required_sigkill=True)
+                record.update(exit=_wait_child(child, 5), required_sigkill=True)
         try:
             record['host_dns_after'] = dns_input()
             record['host_dns_unchanged'] = record['host_dns_after'] == before

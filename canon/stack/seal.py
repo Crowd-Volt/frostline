@@ -9,7 +9,7 @@
                                   ran changed)
 
 core.json is the recipe: the frostline-canon3 core (libsystem_kernel + darlingserver built from the canon3 Darling
-series), the canon3 provider/observer tree (every UI source the runner compiles), the generated lab runner, the
+series), the canon3 provider/observer tree (every UI source the runner compiles), the lab runner entry points, the
 additions tree, the RN Skia headers, the DNS-SD wrapper and the shared lab launch infrastructure, each with its
 sha256. receipt.json binds core.json's own sha256; drive.py refuses to launch when they differ.
 """
@@ -400,16 +400,25 @@ def _runtime_base():
     return out
 
 
+def _runner(name):
+    path = STACK / 'runner' / name
+    source = PROVIDER / 'runtime/demoapp-launch/run.py'
+    digest = sha(path)
+    implementation_digest = sha(source)
+    gen = json.loads(path.with_suffix('.py.gen.json').read_text())
+    assert (gen['source_sha256'] == implementation_digest and gen['output_sha256'] == digest
+            and digest == sha(STACK / 'runner/entrypoint.py')), (
+                f'{name} or its implementation differs from the deployed entry point; '
+                'run runner/gen_runner.py and runner/gen_xct49.py')
+    return {'path': str(path), 'sha256': digest, 'implementation_sha256': implementation_digest, 'generated': gen}
+
+
 def _xct():
-    """canon4.9 H11 frostline test: the XCTest runner (generated from runner/run.py by runner/gen_xct49.py), the XCTest
-    additions tree (additions-glass + genuine Xcode 26.6 XCTest/Swift Testing files) and the lab 3 0174 configuration helper."""
-    gen = json.loads((STACK / 'runner/xct-run.py.gen.json').read_text())
-    assert gen['source_sha256'] == sha(STACK / 'runner/run.py') and gen['output_sha256'] == sha(STACK / 'runner/xct-run.py'), \
-        'xct-run.py not generated from the current runner/run.py; run runner/gen_xct49.py'
+    """Seal the XCTest entry point, additions tree and configuration helper."""
     ax = STACK / 'additions-xct'
     helper = json.loads((STACK / 'xct/helper.json').read_text())
     assert sha(STACK / 'xct' / helper['dylib']) == helper['sha256'] and sha(STACK / 'xct' / helper['source']) == helper['source_sha256']
-    return {'xct_runner': {'path': str(STACK / 'runner/xct-run.py'), 'sha256': sha(STACK / 'runner/xct-run.py'), 'generated': gen},
+    return {'xct_runner': _runner('xct-run.py'),
             'additions_xct': {'path': str(ax), 'receipt_sha256': sha(ax / 'receipt.json'),
                               'resources': len(json.loads((ax / 'receipt.json').read_text()).get('resources') or []), 'files': len(tree(ax)),
                               'use': 'frostline test only: additions-glass + the genuine Xcode 26.6 (17F113) iPhoneSimulator XCTest and Swift Testing files'},
@@ -422,9 +431,6 @@ def build():
     additions = STACK / 'additions'
     added = json.loads((additions / 'receipt.json').read_text())
     assert git(DARLING, 'status', '--porcelain') == '' and git(PROVIDER, 'status', '--porcelain') == '', 'canon3 trees dirty'
-    gen = json.loads((STACK / 'runner/run.py.gen.json').read_text())
-    assert gen['source_sha256'] == sha(PROVIDER / 'runtime/demoapp-launch/run.py') and gen['output_sha256'] == sha(STACK / 'runner/run.py'), \
-        'runner not generated from the current canon3 run.py; run runner/gen_runner.py'
     rnskia = STACK / 'rnskia'
     return {
         'kind': 'frostline-canon3-recipe',
@@ -440,7 +446,7 @@ def build():
         'provider_tree': {'path': str(PROVIDER), 'head': git(PROVIDER, 'rev-parse', 'HEAD'), 'tree': git(PROVIDER, 'rev-parse', 'HEAD^{tree}'),
                           'base': git(PROVIDER, 'rev-parse', 'base'),
                           'series': git(PROVIDER, 'log', '--reverse', '--format=%s', 'base..HEAD').splitlines()},
-        'runner': {'path': str(STACK / 'runner/run.py'), 'sha256': sha(STACK / 'runner/run.py'), 'generated': gen},
+        'runner': _runner('run.py'),
         'runner_files': tree(STACK / 'runner'),
         'tools_files': tree(STACK / 'tools'),
         'harness_files': tree(STACK / 'harness'),   # canon4.11 H13: lab app fixtures (stack/harness)

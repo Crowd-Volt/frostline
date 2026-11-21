@@ -10,8 +10,7 @@ from pathlib import Path
 from _names import RUNNER_PY
 
 STACK = Path(__file__).resolve().parents[2]
-CANDIDATES = (STACK / 'runner/run.py',   # the generated runner (lab, kit)
-              STACK.parents[1] / RUNNER_PY)   # its source in the repo
+CANDIDATES = (STACK.parents[1] / RUNNER_PY, STACK.parent / 'frostline' / RUNNER_PY)
 RUNNER = next((p for p in CANDIDATES if p.is_file()), None)
 NAMES = ('DARLINGSERVER_NOFILE_DEFAULT', 'darlingserver_nofile', 'darlingserver_nofile_argv')
 LIMITS = ['taskset', '-c', '4,5', 'prlimit', '--as=12884901888', '--', 'nice', '-n', '10']

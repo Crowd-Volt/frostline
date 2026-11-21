@@ -24,7 +24,11 @@ class BoundedResults(unittest.TestCase):
         lines = ['line %d %s' % (index, 'é"' * 400) for index in range(6)]
         lines.append('final ' + '字' * 4000)
         original = {'ok': True, 'source': 'native', 'lines': lines, 'cursor': 24780, 'count': len(lines)}
-        with patch.object(mcp, 'cli', return_value=(0, json.dumps(original), '')) as cli:
+        reply = dict(original, read_source={'run': 'run-1', 'session': 'sid-1'})
+
+        def answer(argv, timeout=None):   # each later page is first re-authorized with the hidden _read-run probe
+            return (0, '{"ok":true}', '') if '_read-run' in argv else (0, json.dumps(reply), '')
+        with patch.object(mcp, 'cli', side_effect=answer) as cli:
             result = mcp.call_tool('logs', {'source': 'native', 'device': 'd2'})
             reconstructed, partial = [], ''
             pages = 0
@@ -50,7 +54,9 @@ class BoundedResults(unittest.TestCase):
                 self.assertTrue(wrong['isError'])
                 result = mcp.call_tool('logs', {'device': 'd2', 'page': record['more']})
             self.assertEqual(reconstructed, lines)
-            cli.assert_called_once()
+            reads = [c.args[0] for c in cli.call_args_list if '_read-run' not in c.args[0]]
+            self.assertEqual(len(reads), 1)   # the log itself is read once; every further page only re-checks the grant
+            self.assertEqual(len(cli.call_args_list) - 1, pages - 1)
 
     def test_dj_expectation_prose_is_accompanied_by_a_callable_next(self):
         # DJ requested a navigation check but got a prose-only recovery on an unmet expectation.

@@ -16,6 +16,9 @@ class DevSource(unittest.TestCase):
         override = patch.object(DS, 'source_root', return_value=self.root / 'sources')
         override.start()
         self.addCleanup(override.stop)
+        floor = patch.object(DS, 'KEEP_MIN_FREE_BYTES', 0)
+        floor.start()
+        self.addCleanup(floor.stop)
 
     def repository(self):
         repo = self.root / 'repo'
@@ -37,13 +40,16 @@ class DevSource(unittest.TestCase):
         with DS.lock():
             path, receipt, reused = DS.checkout('d1', str(repo), 'main', 4 << 20, shown.append)
             again, other, reused_next = DS.checkout('d1', str(repo), 'main', 4 << 20, shown.append)
-        self.assertEqual((again, other, reused, reused_next), (path, dict(receipt, session=None), False, True))
+        self.assertEqual((again, other, reused, reused_next), (path, dict(receipt, session=None, generation=2), False, True))
         self.assertEqual(DS.visible('d1')['commit'], receipt['commit'])
         self.assertEqual(receipt['commit'], subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip())
         self.assertTrue(any('fetch --depth=1' in command for command in shown))
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o700)
         with patch('frostline_svc.names', return_value=[]):
-            DS.remove('d1')
+            self.assertTrue(DS.remove('d1')[0]['kept'])   # a plain down keeps the checkout for the next dev
+        self.assertTrue(path.exists())
+        with patch('frostline_svc.names', return_value=[]):
+            DS.remove('d1', purge=True)   # down --purge removes it
         self.assertFalse(path.exists())
 
     def test_changed_output_invalidates_prepare_receipt(self):

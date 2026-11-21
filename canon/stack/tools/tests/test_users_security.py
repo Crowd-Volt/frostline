@@ -34,6 +34,7 @@ SHIM = textwrap.dedent('''
     import frostline_users as U
     U.multi_user = lambda: True
     U.members = lambda: json.loads(os.environ.get('T_MEMBERS', '[]'))
+    U.read_actor = lambda: (os.environ.get('SUDO_USER') or 'frostline', not os.environ.get('SUDO_USER'))
     U.is_admin = lambda u: u is None or u == 'root' or u in %r
     if os.environ.get('T_STAGE'):   # lab 4 L4-0233: the member's stage roots (test accounts do not exist on the test box)
         from pathlib import Path
@@ -248,7 +249,7 @@ class H2ViewInput(StateCase):
 
     def test_socket_checks_before_writing(self):
         src = (HERE / 'frostline_view.py').read_text()
-        i = src.index('def _input(self, dev, q):')
+        i = src.index('def _input(self, dev, q, selected=NO_SESSION_GIVEN):')
         body = src[i:src.index('def _rotate(', i)]
         self.assertLess(body.index('input_refused('), body.index('PlanWriter('))
 

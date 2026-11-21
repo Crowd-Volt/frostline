@@ -2808,6 +2808,73 @@ def derive_stale():
         return True
 
 
+def refresh_base_layer_custody():
+    """tooling r32: refresh the installed kit's base-layer custody record at install/derive time so the first launch after a
+    kit upgrade gets a fresh custody hit instead of running base_layer_cache.py fingerprint during the launch. Safe no-op
+    when not an installed kit, no runtime is recorded in machine.json, or custody is already valid and fresh."""
+    home = os.environ.get('FROSTLINE_HOME')
+    if not home:
+        return {'skipped': 'not an installed kit'}
+    launch_module = HERE.parents[1] / 'frostline/runtime/ui-runtime-inputs/base_layer.py'
+    if not launch_module.is_file():
+        return {'skipped': 'launch base_layer.py not found'}
+    try:
+        m = json.loads((state_dir() / 'machine.json').read_text())
+        rb = m.get('runtime_base') or {}
+        rb_path, rb_receipt = rb.get('path'), rb.get('receipt_sha256')
+    except (OSError, ValueError):
+        return {'skipped': 'no machine.json'}
+    if not rb_path or not rb_receipt or not Path(rb_path).is_dir():
+        return {'skipped': 'no sealed runtime base layer'}
+    lc = launch_layer_cache(launch_module)
+    if isinstance(lc, str):
+        return {'skipped': lc}
+    blc, cache_dir, verdict_dir, guest_roots = lc
+    # If custody is already valid (matching receipt, current kit's module digests, directory identities) and fresh, do nothing.
+    force_full = False
+    verdicts = blc._verdicts_module()
+    refused = [r for r in (verdicts.protected(p, guest_roots) for p in (rb_path, cache_dir, verdict_dir)) if r]
+    if refused:
+        return {'skipped': 'refused: ' + '; '.join(refused)}
+    cpath = blc._custody_path(verdict_dir, rb_receipt)
+    mods = (blc._sha(launch_module), blc._sha(blc.__file__))
+    try:
+        rec = blc._load(cpath) if cpath.is_file() else None
+    except (OSError, EOFError, ValueError, TypeError):
+        rec = None
+    if (isinstance(rec, dict) and rec.get('receipt') == rb_receipt and tuple(rec.get('modules', ())) == mods
+            and rec.get('identities') == blc._custody_identities(rb_path)):
+        age_s = time.time() - rec.get('established', 0)
+        recheck_s = float(os.environ.get('FROSTLINE_CUSTODY_RECHECK_S', blc.CUSTODY_RECHECK_S))
+        vpath = Path(cache_dir) / (str(rec.get('key', '')) + '.verify')
+        if vpath.is_file() and vpath.with_suffix('.entries').is_file():
+            if recheck_s > 0 and 0 <= age_s < recheck_s and not rec.get('inconclusive'):
+                return {'state': 'fresh', 'age_s': round(age_s, 1)}
+            # Stale or inconclusive: confirm synchronously at low priority here at install time (no detached thread).
+            t0 = time.monotonic()
+            fp, n = blc.fingerprint(rb_path, processes=1, nice=19, ionice_idle=True)
+            if fp == rec['fingerprint']:
+                blc._store(cpath, dict({k: v for k, v in rec.items() if k != 'inconclusive'}, established=time.time()))
+                return {'state': 'confirmed', 'seconds': round(time.monotonic() - t0, 2), 'entries': n}
+            # Full fingerprint disagreed: drop custody, record revocation, and force a full base_layer.verify below
+            # (never reusing any fast seal or rotating slice, and propagating any verification failure).
+            try:
+                os.unlink(cpath)
+            except OSError:
+                pass
+            try:
+                blc._store(cpath.with_suffix('.revoked'), {'at': time.time(), 'expected': rec['fingerprint'], 'found': fp})
+            except OSError:
+                pass
+            force_full = True
+    spec = importlib.util.spec_from_file_location('runtime_base_layer_refresh', launch_module)
+    bl_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bl_mod)
+    _, info = blc.custody_verify(bl_mod, launch_module, rb_path, rb_receipt, cache_dir, verdict_dir, guest_roots,
+                                 force_full=force_full)
+    return {k: info.get(k) for k in ('cache', 'custody', 'seconds', 'custody_fingerprint_s')}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         prog='frostline setup', formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -2864,6 +2931,7 @@ def main(argv=None):
     ap.add_argument('--no-stream-apfs', action='store_true', help='download the DMG, then unpack it (the default before canon4.37.8)')
     ap.add_argument('--log', help='write the full log here (default $FROSTLINE_STATE/logs/setup-TIME.log)')
     ap.add_argument('--derive', action='store_true', help='only (re)build the launch inputs from the installed runtime')
+    ap.add_argument('--refresh-custody', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--xctest-platform', help='your Xcode (26.6 or later), copied from a Mac: Xcode.app, or its iPhoneSimulator.platform '
                     '(or that platform\'s Developer folder); only frostline test needs it')
     a = ap.parse_args(argv)
@@ -2936,9 +3004,14 @@ def main(argv=None):
                 ui.mark('ok' if res['pinned'] else 'warn'), res['image'], _hb(res['bytes']), res['sha256'][:12],
                 '' if res['pinned'] else ', NOT the kit pin: --import-image refuses it', _ht(res['seconds'])))
             return 0
+        if a.refresh_custody:
+            res = refresh_base_layer_custody()
+            ui.result(res, '%s Base-layer custody: %s.' % (ui.mark('ok'), res.get('state') or res.get('custody') or res.get('skipped')))
+            return 0
         if a.derive:
             res = derive_with_progress(a, ui)
             res['views_gc'] = gc_views_after_derive(res)   # canon4.34
+            res['base_layer_custody'] = refresh_base_layer_custody()
             ui.result(res, '%s Launch inputs ready.' % ui.mark('ok'))
             return 0
         key, row = (a.key, BUILDS[a.key]) if a.key else build_for(a.build, a.arch)
@@ -2986,6 +3059,8 @@ def main(argv=None):
                 res['lab2_verify'] = {'seconds': round(b['seconds'], 1), 'launch_cache': b.get('cache')}   # canon4.23
                 stg.ok(('{:,} entries in {}'.format(n, _ht(time.monotonic() - t))) if n else
                        ('base layer verified in {}'.format(_ht(time.monotonic() - t))))
+        else:
+            res['base_layer_custody'] = refresh_base_layer_custody()
         # canon4.12 r5: an already set-up runtime is prewarmed again when the kit's core changed since the last prewarm (the
         # shared cache holds the core's own libraries: lab 4 turn 12 measured a cache refusal on the first launch of a new core)
         # canon4.34 r8: and when this kit has not been prewarmed on this box (_prewarm_kits: a new runtime receipt, a new store key)

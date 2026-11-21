@@ -494,11 +494,15 @@ def fs_type(path):
 
 
 def tree_bytes(path):
+    """Scratch usage in bytes: max(st_size, st_blocks * 512) per entry, matching lane_run.py.
+    On ZFS, repetitive bytes compress and st_blocks updates lazily on TXG sync; logical size therefore counts
+    immediately, which also means sparse holes count toward SCRATCH_MAX (the same cap semantics as lane_run.py)."""
     total = 0
     for root, dirs, files in os.walk(path):
         for f in files + dirs:
             try:
-                total += os.lstat(os.path.join(root, f)).st_blocks * 512
+                st = os.lstat(os.path.join(root, f))
+                total += max(st.st_size, st.st_blocks * 512)
             except OSError:
                 pass
     return total
@@ -582,22 +586,28 @@ def budgeted(argv):
     def kill_scope(sig='SIGKILL'):
         subprocess.run(['systemctl', '--user', 'kill', '--signal=' + sig, unit + '.scope'], env=senv, capture_output=True, timeout=30)
 
-    def watch():
-        first = True
-        while not stop.wait(0.3 if first else BUDGET_WATCH_S):
-            first = False
-            if seen['cg'] is None:
+    def sample_cg(timeout=30):
+        if seen['cg'] is None:
+            try:
                 r = subprocess.run(['systemctl', '--user', 'show', '-p', 'ControlGroup', '--value', unit + '.scope'], env=senv,
-                                   capture_output=True, text=True, timeout=30)
+                                   capture_output=True, text=True, timeout=timeout)
                 if r.stdout.strip():
                     seen['cg'] = '/sys/fs/cgroup' + r.stdout.strip()
-            if seen['cg']:
-                seen['peak'] = max(seen['peak'], read_int(seen['cg'] + '/memory.peak') or 0)
-                try:
-                    ev = dict(l.split() for l in Path(seen['cg'] + '/memory.events').read_text().splitlines())
-                    seen['oom'] = max(seen['oom'], int(ev.get('oom_kill', 0)), int(ev.get('oom_group_kill', 0)))
-                except (OSError, ValueError):
-                    pass
+            except (OSError, subprocess.TimeoutExpired):
+                return
+        if seen['cg']:
+            seen['peak'] = max(seen['peak'], read_int(seen['cg'] + '/memory.peak') or 0)
+            try:
+                ev = dict(l.split() for l in Path(seen['cg'] + '/memory.events').read_text().splitlines())
+                seen['oom'] = max(seen['oom'], int(ev.get('oom_kill', 0)), int(ev.get('oom_group_kill', 0)))
+            except (OSError, ValueError):
+                pass
+
+    def watch():
+        first = True
+        while not stop.wait(0.05 if first else BUDGET_WATCH_S):
+            first = False
+            sample_cg()
             seen['scratch'] = max(seen['scratch'], tree_bytes(run_dir))
             if seen['scratch'] > cap and not seen['over']:
                 seen['over'] = 'scratch'
@@ -607,6 +617,7 @@ def budgeted(argv):
     p = subprocess.Popen(cmd, env=child_env)
     th = threading.Thread(target=watch, daemon=True)
     th.start()
+    res = ''
     try:
         rc = p.wait()
     except BaseException:   # SIGTERM / Ctrl-C reach here: the check gets SIGTERM and cleans up; a stuck scope is killed
@@ -620,12 +631,32 @@ def budgeted(argv):
     finally:
         stop.set()
         th.join(10)
-        force_rmtree(run_dir)
-        # systemd keeps why the scope ended: Result=oom-kill when the kernel's out-of-memory killer stopped it at MemoryMax
-        # (an OOM can come and go between two samples). A failed scope stays loaded until reset; reset it either way.
-        res = subprocess.run(['systemctl', '--user', 'show', '-p', 'Result', '--value', unit + '.scope'], env=senv,
-                             capture_output=True, text=True, timeout=30).stdout.strip()
-        subprocess.run(['systemctl', '--user', 'reset-failed', unit + '.scope'], env=senv, capture_output=True, timeout=30)
+        try:
+            # systemd transitions a killed/OOM'd scope asynchronously after p.wait() returns; reading Result while ActiveState
+            # is still 'active'/'deactivating' saw Result=success on 9/10 fast OOMs. Bound every status/cgroup query to one
+            # shared 3 s deadline so a slow/hung systemd call never masks the check result or skips scratch removal.
+            deadline = time.monotonic() + 3.0
+            rem = lambda: max(0.05, deadline - time.monotonic())
+            sample_cg(timeout=rem())
+            while time.monotonic() < deadline:
+                try:
+                    q = subprocess.run(['systemctl', '--user', 'show', '-p', 'Result', '-p', 'ActiveState', unit + '.scope'],
+                                       env=senv, capture_output=True, text=True, timeout=rem())
+                except (OSError, subprocess.TimeoutExpired):
+                    break
+                props = dict(l.split('=', 1) for l in q.stdout.splitlines() if '=' in l)
+                res = props.get('Result', '').strip()
+                active = props.get('ActiveState', '').strip()
+                if active not in ('active', 'activating', 'deactivating') or time.monotonic() >= deadline:
+                    break
+                sample_cg(timeout=rem())
+                time.sleep(min(0.05, rem()))
+        finally:
+            force_rmtree(run_dir)
+            try:
+                subprocess.run(['systemctl', '--user', 'reset-failed', unit + '.scope'], env=senv, capture_output=True, timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
     if seen['over'] == 'scratch':
         say(f'PR-CHECK FAIL budget: the scratch passed its cap ({human(seen["scratch"])} > {human(cap)} in {run_dir}); the whole '
             f'check was stopped and its folder removed. A test writes more than a check may: find it in the output above. '

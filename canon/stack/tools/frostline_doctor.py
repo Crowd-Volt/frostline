@@ -2421,6 +2421,20 @@ def discover(run, extras=(), siblings=True, max_bytes=400 << 20):
                     break
         except OSError:
             pass
+    for cand in ('run/launch.stdout', 'run/run/launch.stdout', 'launch.stdout'):
+        lo = os.path.join(run.root, cand)
+        if os.path.isfile(lo) and not os.path.islink(lo):
+            try:
+                with open(lo, errors='replace') as stream:
+                    rows = [json.loads(line) for line in stream if line.startswith('{"controller"')]
+                ctl = rows[-1].get('controller') if rows and isinstance(rows[-1], dict) else None
+                if isinstance(ctl, str) and ctl:
+                    ucg = os.path.join(ctl, 'unit-cgroup.json')
+                    if os.path.isfile(ucg) and not os.path.islink(ucg):
+                        roots.append(ucg)
+            except (OSError, ValueError):
+                pass
+            break
     if siblings:
         roots += sibling_paths(run.root)
     roots += list(extras)
@@ -3555,7 +3569,12 @@ def limits_of(run, files):
     try:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import frostline_runs as FRU
-        entries = FRU.limits_hit(FRU.limit_rows(files))
+        entries = FRU.limits_hit(FRU.limit_rows(files) + FRU.cgroup_rows_of_files(files))
+        for p in files:
+            if os.path.basename(str(p)) == 'unit-cgroup.json':
+                note = FRU.recorded_cgroup_note(p)
+                if note:
+                    run.notes.append('unit cgroup: %s' % note)
     except Exception as e:
         run.notes.append('limit lines not read: %s: %s' % (type(e).__name__, e))
         return []

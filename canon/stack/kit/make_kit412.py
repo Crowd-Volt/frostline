@@ -67,6 +67,18 @@ def put(rel, src=None, text=None, mode=0o644):
     return d
 
 
+def put_runner_entrypoints():
+    source_rel = 'frostline/runtime/demoapp-launch/run.py'
+    source_digest = sha(STAGE / source_rel)
+    entries = {}
+    for key, name in (('runner', 'run.py'), ('xct_runner', 'xct-run.py')):
+        rel = 'stack/runner/' + name
+        wrapper = put(rel, S / 'runner/entrypoint.py')
+        entries[key] = {'path': '${HOME}/' + rel, 'sha256': sha(wrapper),
+                        'implementation_sha256': source_digest}
+    return entries
+
+
 def sub(text, pairs, what):
     for a, b in pairs:
         assert text.count(a) == 1, (what, a[:90], text.count(a))
@@ -86,12 +98,12 @@ arch = subprocess.run(['git', 'archive', '--format=tar', 'HEAD', 'runtime'], cwd
 subprocess.run(['tar', 'xf', '-', '-C', str(STAGE / 'frostline')], input=arch, check=True)
 put('frostline/PROVIDER-HEAD', text=head + '\n')
 
-# 2. stack: tools, runner (kit-generated), setup inputs, xct helper, rnskia headers
+# 2. stack: tools, runner entry points, setup inputs, xct helper, rnskia headers
 TOOLS = ['frostline.py', 'frostline_shutdown.py', 'frostline_mcp.py', 'frostline_test.py', 'frostline_setup.py', 'frostline_doctor.py', 'killrun.py',
          'stallsnap.py', 'sigtrace.sh', 'sample.sh', 'monitor.py', 'metro-ws-front.py', 'make_additions_xct49.py', 'trust_roots.py',
-         'frostline_config.py', 'frostline_gc.py', 'frostline_stats.py', 'frostline_look.py', 'frostline_ps.py', 'frostline_wait.py', 'frostline_forward.py', 'frostline_forward_lease.py', 'frostline_fwdnames.py', 'frostline_bench.py', 'frostline_runs.py', 'frostline_errors.py', 'frostline_guard.py', 'frostline_cliux.py', 'verdict_store.py', 'readahead.py', 'dnssd_reuse.py', 'frostline_mount.py', 'frostline_ui.py', 'frostline_stream.py', 'frostline_apfs.py', 'frostline_extract.py', 'frostline_human.py', 'frostline_hostcheck.py', 'frostline_client.py', 'frostline_client_main.py', 'nsprune.py', 'kit_native_prebuilt.py', 'frostline_ocr.py', 'frostline_exec.py', 'appdata.py', 'frostline_record.py', 'frostline_audio.py', 'frostline_framelogs.py', 'frostline_report.py', 'frostline_update.py', 'frostline_views.py', 'frostline_skill.py', 'frostline_project.py', 'frostline_recipes.py', 'frostline_svc.py', 'frostline_dev.py', 'frostline_devsource.py', 'frostline_compare.py', 'frostline_compare_images.py', 'frostline_session.py', 'frostline_lookdiff.py',
-         'frostline_users.py', 'frostline_motion.py', 'frostline_maestro.py', 'frostline_flow_shards.py', 'frostline_view.py', 'frostline_watch.html',
-         'frostline_explore.py', 'frostline_nsguard.py', 'frostline_mcp_member.py', 'frostline_laptop.py', 'frostline_locate.py', 'frostline_run.py', 'frostline_mcpimg.py', 'frostline_guard_uninstall.py']   # canon4.37.7.1: lab 3 v143 #792's F1 helper (sudoers entry in install.sh)   # canon4.37.7: lab 5 #766 frostline explore (the take left it out of the kit; found by the import check below)   # canon4.34: lab 4 #312 report, #314 update, the view GC   # canon4.29: lab 2 C109 frostline audio (#226 left it out of the kit)   # canon4.25 goal 1 (run.sh saves app data)   # canon4.22: lab 3 v48 frostline exec (#43)   # canon4.16 lab 4 L4-0109 (OCR engine fetched on first use)   # canon4.15 lab 3 v34 0223   # canon4.12 r18 lab 4 L4-0095   # canon4.12 devx DX-0001..0006   # canon4.11 lab 4 L4-0050/0051/0054   # canon4.11 H13: one resolver. stack/harness (lab app fixtures) is never shipped
+         'frostline_config.py', 'frostline_gc.py', 'frostline_stats.py', 'frostline_look.py', 'frostline_ps.py', 'frostline_wait.py', 'frostline_forward.py', 'frostline_forward_lease.py', 'frostline_fwdnames.py', 'frostline_bench.py', 'frostline_runs.py', 'frostline_errors.py', 'frostline_guard.py', 'frostline_cliux.py', 'verdict_store.py', 'readahead.py', 'dnssd_reuse.py', 'frostline_mount.py', 'frostline_ui.py', 'frostline_stream.py', 'frostline_apfs.py', 'frostline_extract.py', 'frostline_human.py', 'frostline_hostcheck.py', 'frostline_client.py', 'frostline_client_main.py', 'nsprune.py', 'kit_native_prebuilt.py', 'frostline_ocr.py', 'frostline_exec.py', 'appdata.py', 'frostline_record.py', 'frostline_audio.py', 'frostline_framelogs.py', 'frostline_report.py', 'frostline_update.py', 'frostline_views.py', 'frostline_skill.py', 'frostline_project.py', 'frostline_recipes.py', 'frostline_svc.py', 'frostline_dev.py', 'frostline_devsource.py', 'frostline_compare.py', 'frostline_compare_images.py', 'frostline_session.py', 'frostline_lookdiff.py', 'frostline_surprise.py',
+         'frostline_users.py', 'frostline_motion.py', 'frostline_maestro.py', 'frostline_flow_shards.py', 'frostline_view.py', 'frostline_watch.html', 'frostline_watch.py', 'frostline_agent_device.py',
+         'frostline_explore.py', 'frostline_nsguard.py', 'frostline_mcp_member.py', 'frostline_laptop.py', 'frostline_locate.py', 'frostline_run.py', 'frostline_mcpimg.py', 'frostline_guard_uninstall.py', 'frostline_cgroup.py']   # canon4.37.7.1: lab 3 v143 #792's F1 helper (sudoers entry in install.sh)   # canon4.37.7: lab 5 #766 frostline explore (the take left it out of the kit; found by the import check below)   # canon4.34: lab 4 #312 report, #314 update, the view GC   # canon4.29: lab 2 C109 frostline audio (#226 left it out of the kit)   # canon4.25 goal 1 (run.sh saves app data)   # canon4.22: lab 3 v48 frostline exec (#43)   # canon4.16 lab 4 L4-0109 (OCR engine fetched on first use)   # canon4.15 lab 3 v34 0223   # canon4.12 r18 lab 4 L4-0095   # canon4.12 devx DX-0001..0006   # canon4.11 lab 4 L4-0050/0051/0054   # canon4.11 H13: one resolver. stack/harness (lab app fixtures) is never shipped
 for t in TOOLS:
     put('stack/tools/' + t, S / 'tools' / t, mode=0o755 if t.endswith('.sh') else 0o644)
 for t in ('kit_verify.py', 'frostline_derive.py'):
@@ -101,7 +113,7 @@ for t in ('kit_verify.py', 'frostline_derive.py'):
 import re as _re
 _shipped = set(TOOLS) | {'kit_verify.py', 'frostline_derive.py'}
 _missing = set()
-for _f in [S / 'tools' / t for t in sorted(_shipped) if t.endswith('.py')] + [S / 'runner/run.py']:
+for _f in [S / 'tools' / t for t in sorted(_shipped) if t.endswith('.py')] + [STAGE / 'frostline/runtime/demoapp-launch/run.py']:
     if _f.is_file():
         for _m in _re.finditer(r"with_name\('([\w.-]+\.py)'\)|tools/([\w.-]+\.py)", _f.read_text(errors='replace')):
             _n = _m.group(1) or _m.group(2)
@@ -127,18 +139,7 @@ if not (S.parent / 'remote/frostline').is_file():
 put('stack/remote/frostline', S.parent / 'remote/frostline', mode=0o755)
 put('stack/runner/launch.py', S / 'runner/launch.py')
 put('stack/runner/run.sh', S / 'runner/run.sh', mode=0o755)
-lab_runner = (S / 'runner/run.py').read_text()
-KIT_RUNNER = [
-    ("HERE = Path('/run/ios-linux-lab-1000/tool/fastloop-app5-taskBfix/runtime-verdict10/demoapp-launch')  # canon3 lab runner\n",
-     "HERE = Path(os.environ['FROSTLINE_HOME']) / 'infra/runtime-verdict10/demoapp-launch'  # canon4.10 kit runner\n"),
-    ("SRC = Path('/run/ios-linux-lab-1000/frostline-canon3/frostline/runtime')  # canon3 lab runner\n",
-     "SRC = Path(os.environ['FROSTLINE_HOME']) / 'frostline/runtime'  # canon4.10 kit runner\n"),
-    ("LAB = Path('/home/user/work/ios-linux-lab')\n", "LAB = Path(os.environ['FROSTLINE_HOME']) / 'infra/ios-linux-lab'  # canon4.10 kit runner\n"),
-]
-kit_runner = sub(lab_runner, KIT_RUNNER, 'run.py')
-put('stack/runner/run.py', text=kit_runner)
-lab_xct = (S / 'runner/xct-run.py').read_text()
-put('stack/runner/xct-run.py', text=sub(lab_xct, KIT_RUNNER, 'xct-run.py'))
+runner_entries = put_runner_entrypoints()
 for p in sorted((S / 'xct').rglob('*')):
     if p.is_file() and '__pycache__' not in p.parts:
         put('stack/xct/' + str(p.relative_to(S / 'xct')), p, mode=0o755 if os.access(p, os.X_OK) else 0o644)
@@ -430,8 +431,7 @@ kit = {
     'kind': 'frostline-canon3-recipe', 'version': VERSION, 'release': RELEASE or None, 'lab': 'installed kit (built on the main lab)',
     'core': {'name': 'frostline-canon3', 'path': '${STATE}/core/core.json', 'sha256': None,
              'artifacts': {k: v['sha256'] for k, v in core['build']['artifacts'].items()}},
-    'runner': {'path': '${HOME}/stack/runner/run.py', 'sha256': sha(STAGE / 'stack/runner/run.py')},
-    'xct_runner': {'path': '${HOME}/stack/runner/xct-run.py', 'sha256': sha(STAGE / 'stack/runner/xct-run.py')},
+    **runner_entries,
     'rnskia_include': dict(recipe_lab['rnskia_include'], path='${HOME}/stack/rnskia/cpp/skia'),
     'runtime_base': {k: recipe_lab['runtime_base'][k] for k in ('label', 'runtime_version', 'runtime_build', 'entries', 'files',
                      'symlinks', 'directories', 'bytes', 'manifest_sha256', 'inventory_sha256')},
@@ -451,7 +451,7 @@ for p in sorted(STAGE.rglob('*')):
     if p.is_file():
         files[str(p.relative_to(STAGE))] = sha(p)
 content = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
-kit['kit'] = {'recipe_content_sha256': content, 'files': len(files)}
+kit['kit'] = {'recipe_content_sha256': content, 'frostline_overlay_version': content, 'files': len(files)}
 put('stack/core.json', text=json.dumps(kit, indent=1, sort_keys=True) + '\n')
 put('stack/KIT-FILES.json', text=json.dumps({'version': VERSION, 'release': RELEASE or None, 'content_sha256': content, 'files': files}, indent=0, sort_keys=True) + '\n')
 # 9. hygiene: modes, no byte code

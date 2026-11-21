@@ -701,8 +701,8 @@
   },
   "runner_files": {
     "drive.py": "bdab7b71bfd555394cf331fa658b6ba7230443f1991f0d22af9400424263fdd5",
-    "gen_runner.py": "0e83f7fbe9ee5cd4339becb622367182ce90804ec846c41820f4330e3b98f856",
-    "gen_xct49.py": "654ffaa756751ccabfa3bfa619cfb3fb9c78737285b436074bcb475545b40ec9",
+    "gen_runner.py": "5e2e05a3bf771f1c77ba4a67bc7a606745c6ae16caab7b3e66929a1b98e8cc1e",
+    "gen_xct49.py": "5ab65f9fb17f972e9e0a4c9e9fee37fcdeeec5a75ddf8aa9c29b0b02ef46e415",
     "launch.py": "c13b8c18e84ed945d00582d0dc3712d8eeb480fe373528aab89390b613248f01",
     "run.py": "42f955f5fef92f7b2af5cd2d47c2438062da62995d9073c579237abe2722ba7c",
     "run.py.gen.json": "2ec5bfcbaced0929212a01ba44291c627899fe231c420d5f5b86ea66ca007219",
@@ -752,7 +752,7 @@
     "frostline_report.py": "a9894695904a2976b4920df8cdcd975c613388cf9a96a6bc19c5ace7e650cc06",
     "frostline_runs.py": "09f4aa6acdd0bc202890e7c4bf80e738cf7ade593bc9da9e91e35c69b0a4b7a3",
     "frostline_serve.py": "1cb4669bd01e535d0e17218412e38159c48163846f7d348e6792f68a634c9b71",
-    "frostline_setup.py": "a18a808d459b0cae6daa419bff8264e48b0f47bb921ee5a94ec529a706ca6faa",
+    "frostline_setup.py": "d2ca2760fe150e9057f393377bc79c5597cb3ff2086bfb72ad624098bc4d8c88",
     "frostline_shutdown.py": "7cea10d4824690160197b27f366c4c1d6453c4a3614f610ea0bcc26288458dba",
     "frostline_skill.py": "9846d0294cfdcfe8c413dbc98c2ba895a54dad2e3a142ed99b7cdf6b813374b4",
     "frostline_stats.py": "d22044b8d148d47f32d545f310b59151689f9793e5dccd897985664c733722aa",
@@ -989,7 +989,7 @@
   "launch": {
     "command": "/run/ios-linux-lab-1000/frostline-canon3/stack/launch.sh <N> [flow|session] [VARIANT] [CENSUS]",
     "sha256": "ae21d86b79bf9e253f5fe99f8ce0acf1f3c909842e23622ccc89c35d434c6c3e",
-    "seal_sha256": "f5c51cd3e2865184e0976adc4b98b39637c1786d28308cec704da490ddbffed4"
+    "seal_sha256": "05eda81a1b96e0ac5955d866218542c665d16e693717e4a52c60b4cb88a6ce48"
   },
   "additions": {
     "path": "/run/ios-linux-lab-1000/frostline-canon3/stack/additions",
@@ -1101,7 +1101,7 @@
   },
   "dns_sd_serve": {
     "path": "/run/ios-linux-lab-1000/frostline-canon3/frostline/runtime/arm-dnssd/serve.py",
-    "sha256": "c662fa44651a6d3766ea0608142693bf8b1dc4e884518833b7a42ad69dc07e66"
+    "sha256": "2d1dcf2f9a2eb308a71e900084bd6114a92eb4f76f4bf83db917c419f2093592"
   },
   "sources": {
     "arm-ca-fixture/adapter.py": "3e0e75688c2324af56032a529e869968abdd9b8e1bfe110fe690d0f4cdccfda9",
@@ -1154,7 +1154,7 @@
     "arm-dnssd/patches/0001-use-upstream-client-only-address-advertisement-mode.patch": "e1d3e2a2a42b2b6083cb395b1670fad1faab3bdaeadb1c9736d54f1009fc8452",
     "arm-dnssd/patches/0002-keep-AWDL-diagnostics-out-of-the-Linux-resolver-build.patch": "9aad16d96fe0470d01e6f23898c290e957caf4ebb1389470b32fcb325651fc4d",
     "arm-dnssd/patches/0003-register-localhost-in-posix-daemon.patch": "c5413efb40b38b46bd445967158be6c372e53c0db92986a671f148590ef2e1a2",
-    "arm-dnssd/serve.py": "c662fa44651a6d3766ea0608142693bf8b1dc4e884518833b7a42ad69dc07e66",
+    "arm-dnssd/serve.py": "2d1dcf2f9a2eb308a71e900084bd6114a92eb4f76f4bf83db917c419f2093592",
     "arm-frontboard-provider/cv_client_settings_consumer.h": "6470ea2c717f9165c6625370b59be90793fb8a6cb46391f73a51b8d7e0a3c737",
     "arm-frontboard-provider/cv_client_settings_consumer.m": "03708654e845dd6ad13cba76ced128285f9dcfab68d192d231325af317e92de6",
     "arm-frontboard-provider/host_scene.h": "a4388032331fe293889416933b77a4c2b12e4508edc004e8ff014514e1519d6a",
@@ -1169,7 +1169,7 @@
     "arm-genuine-ca/first_hosted_frame_fixture.m": "2160aff508da369d64679378bdba15589bfe5c610e673f76c926eef53d0f2264",
     "arm-genuine-ca/foreign_layer_fixture.m": "edb10bce9f6939774a8cbfd7baad9fa5bdfc10f51cf994f32789a353b6813de3",
     "arm-genuine-ca/genuine_ca_output.h": "0fcadcdbb3b7c9342e3f66f74858d2b4fd506cc92ec2b1829387a778913a38a1",
-    "arm-genuine-ca/genuine_ca_output.m": "01132a7251ae7c9fd5ed12a9fffddf334817ae9a4c4d3b07c851787b462dad28",
+    "arm-genuine-ca/genuine_ca_output.m": "fe78ca793648df4a4e845161f9b46bc8a7e5b8dc75847742d1e47569d1d3a44d",
     "arm-genuine-ca/genuine_ca_startup.h": "85ee3906ea8916518a000c64b6cfa3c6b51269e4d5bcc224acf9e2a5abe2b57d",
     "arm-genuine-ca/hid_init_control.h": "01a8c45f7cd560bfb4aca6967f2773bd17432d76f68f7731d845159dd1d48597",
     "arm-genuine-ca/hid_init_oracle.py": "a0c97ed2ed14fdab1e924645a3871f107d40e956e77725a4d22c058d24f4d11a",
@@ -1243,7 +1243,7 @@
     "indium-metal/msl/dialect-keywords.json": "0790a09762fd9c6330ba18b9cec1c26b86a7d965e27fc227f6cc1bbf5487a789",
     "indium-metal/msl/flmsl-plugin.cpp": "5725289e7dda50a3099a5093edad210ee3cb178121e0448b25748659ea5730a4",
     "indium-metal/msl/flmsl_service.py": "979be8ff6a50db817e840aa534e3502bb544bc7721dc92a7c8eaad0d79c01691",
-    "indium-metal/msl/flmslc.py": "3c67f723048ffa85a6b84e785e1b8b7c86a2e03eaf80182a2988465cef1cdeda",
+    "indium-metal/msl/flmslc.py": "77cc6b06484d405ed37c3e41f7f02187e34a0016dfb81003a90af92ea95fed71",
     "indium-metal/msl/gen_dialect_keywords.py": "ab92e94431735975706ce8c64cd13c32eb47e7626c2bd706afa99036a543e9be",
     "indium-metal/msl/gen_prelude.py": "656e2624aa03abddc2dbb14de70818dbc125ad50d06da92f5d2480316fec5ba9",
     "indium-metal/msl/make-metallib.py": "9ca055dbd5f86b7c58f957ac754d7ab71a9e22437d3211e19eb7a1d5b415d687",
@@ -1415,7 +1415,7 @@
     "ui-runtime-inputs/test_dyld_cache_trie.py": "69a2245fd866f622455b84aef3553e22eb8d4bdc0ea4faf2f4f273d587606420",
     "ui-runtime-inputs/test_leaf_aliases.py": "eeff60f3f15755c00795038943f22ce89354479416b4afc645f3aae820a819b7",
     "ui-runtime-inputs/test_resource_view.py": "ee3fb9e6fece4266ed479e8da2b9d7ad7602125ebe3adf808c6d4f3ce03e53fc",
-    "ui-runtime-inputs/test_shared_dnssd.py": "16a040bd4bcc6214562529ca65db1d4f611f74d8555f42dab06600ba6201a776",
+    "ui-runtime-inputs/test_shared_dnssd.py": "cb3eafcb5218e109ee7121961cf8383c55e1ed9aed33b6e6add82aaa5b00bbd7",
     "ui-runtime-inputs/test_shared_icu.py": "3504cc2a748d2b36e6b598de482282039b70da98a88477a8a9ab3952c60acf28",
     "ui-runtime-inputs/test_textinputui.py": "3ca9abaf3c69c5c42e2db227eaef103aad0665080b7fd82c36ef97f3b32ab334",
     "ui-runtime-inputs/test_textinputui_control.py": "06b4ef3257f3dc7a5399bcbef40d9add6d6491f539174baa3286b88952d0e862",

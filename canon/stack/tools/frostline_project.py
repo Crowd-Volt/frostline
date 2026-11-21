@@ -12,7 +12,7 @@ descriptions are cut to one short printable line each before they reach an agent
 import os
 import re
 import stat
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 RECIPE_DIR = ('.frostline', 'recipes')
 SUFFIXES = ('.yaml', '.yml')
@@ -166,13 +166,15 @@ def summary(start=None, home=None, uid=None):
         return None
     settings, problems = read_project_file(root, uid) if root is not None else ({}, [])
     services, service_problems = read_services(root, uid) if root is not None else ({}, [])
+    native, native_problems = read_native(root, uid) if root is not None else ([], [])
     return {'project': str(root) if root is not None else None, 'recipes': rows, 'cut': cut,
-            'settings': settings, 'settings_problems': problems + service_problems, 'services': services}
+            'settings': settings, 'settings_problems': problems + service_problems + native_problems, 'services': services,
+            'native': native}
 
 
 PROJECT_FILE = ('.frostline', 'project.yaml')
 MAX_PROJECT_BYTES = 8 * 1024
-PROJECT_KEYS = ('app', 'default_recipe', 'bundle', 'build', 'metro_service', 'ready_label', 'backend_env', 'backend_arg', 'reload_settle_s')
+PROJECT_KEYS = ('app', 'default_recipe', 'bundle', 'build', 'metro_service', 'ready_label', 'backend_env', 'backend_arg', 'reload_settle_s', 'visual_parity', 'surprise_mask')
 _ENV_RE = re.compile(r'^[A-Z_][A-Z0-9_]{0,63}$')
 _ARG_RE = re.compile(r'^--?[A-Za-z][A-Za-z0-9_.-]{0,62}$')
 BUNDLE_SUFFIXES = ('.app', '.zip', '.tar.gz', '.tgz')
@@ -222,7 +224,11 @@ def read_project_file(root, uid=None):
             continue
         if key not in PROJECT_KEYS:
             continue
-        if key == 'app' and not _APP_RE.match(value):
+        if key == 'visual_parity' and value not in ('true', 'false'):
+            problems.append('line %d: visual_parity takes true or false' % n)
+        elif key == 'surprise_mask' and len(value) > 512:
+            problems.append('line %d: surprise_mask is too long' % n)
+        elif key == 'app' and not _APP_RE.match(value):
             problems.append('line %d: app must be the name of an added app (letters, digits, . _ - and spaces)' % n)
         elif key in ('default_recipe', 'metro_service') and not NAME_RE.fullmatch(value):
             problems.append('line %d: %s must be a name' % (n, key))
@@ -243,6 +249,99 @@ def read_project_file(root, uid=None):
 
 SERVICE_KEYS = ('run', 'ready', 'port', 'ttl', 'env_file', 'cwd')
 MAX_SERVICES = 20
+MAX_NATIVE = 20
+
+
+def read_native(root, uid=None):
+    """the `native:` section of `.frostline/project.yaml`: tracked paths or globs inside the project whose change between two
+    source commits needs a native rebuild instead of a JavaScript reload:
+        native:
+          - ios/**
+          - native/src
+    Glob semantics: patterns are case-sensitive, additive (leading `!` exclusions are rejected), and relative to the project
+    root without `..`. `**/` matches zero or more directory segments; `*` uses fnmatch semantics and crosses `/`. A literal
+    path without wildcards (`*`, `?`, `[`) matches itself and all descendants. Untracked or generated files not committed to
+    Git (such as `node_modules/`, CocoaPods `Pods/`, or local build outputs) are out of scope; use `--build` when untracked
+    native inputs change. Returns ([patterns], [problems])."""
+    uid = os.getuid() if uid is None else uid
+    path = Path(root).joinpath(*PROJECT_FILE)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            mark = os.fstat(stream.fileno())
+            if not stat.S_ISREG(mark.st_mode) or not _owned(mark, uid):
+                return [], ['native: project file is not a regular file of yours']
+            data = stream.read(MAX_PROJECT_BYTES + 1)
+    except FileNotFoundError:
+        return [], []
+    except OSError:
+        return [], ['native: cannot read the project file']
+    if len(data) > MAX_PROJECT_BYTES:
+        return [], ['native: project file exceeds %d bytes' % MAX_PROJECT_BYTES]
+    return parse_native(data.decode('utf-8', 'replace'))
+
+
+def parse_native(text):
+    if not re.search(r'''(?m)^(?:native|"native"|'native')\s*:''', text):
+        return [], []
+    try:
+        import yaml
+        data = yaml.safe_load(text)
+    except ImportError:
+        return [], ['native: needs PyYAML (sudo apt install python3-yaml)']
+    except Exception as e:   # noqa: BLE001 - a YAML syntax error is the file's problem, not a crash
+        return [], ['native: %s' % str(e).splitlines()[0][:120]]
+    block = data.get('native') if isinstance(data, dict) else None
+    if block is None:
+        return [], []
+    if not isinstance(block, list) or len(block) > MAX_NATIVE:
+        return [], ['native: must be a list of at most %d paths or globs' % MAX_NATIVE]
+    out, problems = [], []
+    for n, pattern in enumerate(block, 1):
+        if isinstance(pattern, str) and pattern.startswith('!'):
+            problems.append('native: entry %d must not start with ! (exclusion patterns are not supported)' % n)
+            continue
+        if isinstance(pattern, str):
+            while pattern.startswith('./'):
+                pattern = pattern[2:]
+        if isinstance(pattern, str) and pattern.startswith('!'):
+            problems.append('native: entry %d must not start with ! (exclusion patterns are not supported)' % n)
+            continue
+        if (not isinstance(pattern, str) or not pattern or '\0' in pattern or len(pattern) > 200
+                or not all(c.isprintable() for c in pattern) or pattern.startswith(('/', '~'))
+                or not PurePosixPath(pattern).parts or '..' in PurePosixPath(pattern).parts):
+            problems.append('native: entry %d must be a relative path or glob inside the project (at most 200 characters)' % n)
+            continue
+        out.append(pattern)
+    return out, problems
+
+
+def native_hits(paths, patterns, *, submodules=()):
+    """the changed paths the native: list covers: case-sensitive and additive (no `!` negations). A wildcard pattern uses
+    fnmatch (`*` crosses `/`, `**/` matches zero or more directories); a literal path without `*?[` matches itself and any
+    descendant (`native/src` covers `native/src/one.m`). A changed submodule gitlink in `submodules` matches any pattern
+    covering its mount path or descendants under that mount path, reporting the mount path."""
+    from fnmatch import translate
+
+    globs, prefixes = [], []
+    for pattern in patterns:
+        if any(c in pattern for c in '*?['):
+            # NUL cannot appear in a validated pattern. Substitute the optional directory
+            # prefix after fnmatch translates the remaining glob syntax.
+            optional = re.sub(r'(?<![^/])\*\*/', lambda _: '\0', pattern)
+            globs.append((pattern, re.compile(translate(optional).replace('\0', '(?:.*/)?'))))
+        else:
+            prefixes.append(PurePosixPath(pattern).as_posix())
+    sub_set = set(submodules)
+    hits = []
+    for path in paths:
+        if any(rx.fullmatch(path) for _, rx in globs) or any(path == prefix or path.startswith(prefix + '/') for prefix in prefixes):
+            hits.append(path)
+        elif path in sub_set and (
+                any(rx.fullmatch(path + '/') or pat.startswith(path + '/') for pat, rx in globs)
+                or any(prefix.startswith(path + '/') for prefix in prefixes)):
+            hits.append(path)
+    return hits
 
 
 def read_services(root, uid=None):
@@ -339,6 +438,8 @@ def public(sm):
         out['recipes_cut'] = MAX_RECIPES
     if sm.get('services'):
         out['services'] = sorted(sm['services'])
+    if sm.get('native'):
+        out['native_paths'] = list(sm['native'])
     if sm.get('settings'):
         out['project_file'] = dict(sm['settings'])
     if sm.get('settings_problems'):

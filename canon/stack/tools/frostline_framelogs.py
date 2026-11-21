@@ -26,6 +26,7 @@ import json, os, re, stat, sys, threading, time
 from pathlib import Path
 
 PERIOD_S = 2.0
+IDLE_PERIOD_S = 10.0
 TAIL_PERIOD_S = 10.0
 NAME = re.compile(r'[A-Za-z0-9_.+-]{1,120}(\.stderr|-status\.txt)')
 RD = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -68,8 +69,19 @@ class FrameLogs:
         return self
 
     def _loop(self):
-        while not self.stop.wait(self.period):
+        quiet = 0
+        idle_period = max(self.period, min(IDLE_PERIOD_S, self.period * 5.0))
+        wait_s = self.period
+        while not self.stop.wait(wait_s):
+            before = self.kept
             self.tick(force=True)
+            if self.kept != before:
+                quiet = 0
+                wait_s = self.period
+            else:
+                quiet += 1
+                if quiet >= 3:
+                    wait_s = idle_period
 
     def tick(self, force=False):
         """cheap; copies at most every `period` seconds"""

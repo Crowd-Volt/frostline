@@ -56,9 +56,11 @@ import json
 import marshal
 import os
 import re
+import select
 import shutil
 import shlex
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -174,6 +176,8 @@ CALLER = USERS.caller()
 MULTI = CALLER is not None and USERS.multi_user()
 GATED = USERS.GATE_ENV in os.environ
 _DEV_GIVEN = bool(_DEV_ARG)   # r13: a device the caller (or the client, for its agent session) named, not the account's default one
+READ_GATE = False
+READ_SOURCES = {}
 if MULTI and not GATED and not _DEV_ARG and not SOLO and not any(x in ('setup', 'update') for x in sys.argv[1:2]):
     _DEV_ARG = USERS.default_device(CALLER)
 os.environ[USERS.GATE_ENV] = CALLER or '-'
@@ -530,7 +534,8 @@ def transcript(obj):
             with open(run / 'agent-calls.jsonl', 'a') as f:
                 # tap-label and OCR report raw display points. Record the orientation when the CLI wrote them.
                 orientation = scene_orientation(s) if s.get('frames') and obj.get('cmd') in ('tap', 'tap-label', 'double-tap') else None
-                entry = {'t': round(T_START, 3), 'argv': CALL['argv'], 'result': obj}
+                entry = {'t': round(T_START, 3), 'argv': CALL['argv'],
+                         'result': {k: v for k, v in obj.items() if k != '_surprise'} if '_surprise' in obj else obj}
                 if orientation and orientation != 1:
                     entry['orientation'] = orientation
                 f.write(json.dumps(entry,
@@ -555,9 +560,12 @@ def read_session():
         return None
 
 
-def _boot_id():
+def _boot_id(_cache={}):
+    if 'v' in _cache:
+        return _cache['v']
     try:
-        return Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        _cache['v'] = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        return _cache['v']
     except OSError:
         return None
 
@@ -653,8 +661,30 @@ def read_session_raw():
         return None
 
 
+def require_read(session, device=None):
+    device = device if device is not None else (session or {}).get('device', DEVICE)
+    if denied := USERS.read_denial(AGENT_ROOT, device, session):
+        raise Fail('permission', denied)
+    if USERS.multi_user():
+        READ_SOURCES[(device, (session or {}).get('id'), (session or {}).get('run'))] = session
+    return session
+
+
+def check_read_sources():
+    for (device, _, _), session in READ_SOURCES.items():
+        if denied := USERS.read_denial(AGENT_ROOT, device, session):
+            raise Fail('permission', denied)
+
+
+def visible_session():
+    s = read_session()
+    return None if USERS.read_denial(AGENT_ROOT, DEVICE, s) else s
+
+
 def live_session(need_ready=True):
     s = read_session()
+    if READ_GATE:
+        require_read(s, DEVICE)
     if not s or s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
         msg, extra = ERR.no_session(s, bool(s) and supervisor_alive(s), DEVICE, CU.session_limit(CANON))   # tooling lane: why, and the up line
         extra.setdefault('state', None)
@@ -3290,10 +3320,20 @@ def _repin_follow(sid, state=_FOLLOW):
     if time.time() < state.get('t', 0):
         return
     state['t'] = time.time() + 2
+    try:
+        st = os.stat(SESSION)
+        sig = (st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        sig = None
+    if sig is not None and sig == state.get('session_sig') and not state.get('active'):
+        return
     cur = read_session() or {}
+    state['session_sig'] = sig
     moved = (cur.get('cpu_budget') or {}).get('moved_at')
     if cur.get('id') != sid or not cur.get('cpus') or not moved or time.time() - moved > REPIN_FOLLOW_S:
+        state['active'] = False
         return
+    state['active'] = True
     want = set(cur['cpus'])
     pids, _ = _device_pids(cur)
     n = 0
@@ -5312,6 +5352,7 @@ class _PeriodicSave:
 
 def supervise_tail(s, proc, stop_file, update, run, watch):
     from frostline_forward import repair_names
+    import frostline_watch as FW
     psave = _PeriodicSave(s, run)
     prefix, forward_dir = s.get('prefix'), _forward_dir()
     own = None if s.get('app_run') else own_app_run(s)   # canon4.18: every session's own run first
@@ -5328,11 +5369,72 @@ def supervise_tail(s, proc, stop_file, update, run, watch):
     next_b = 0.0
     import frostline_runs as FRU
 
-    def record_app_exit():
+    app_pfd = {'pid': None, 'fd': None, 'ticks': None, 'sig': None}
+
+    def _close_app_pfd():
+        if app_pfd['fd'] is not None:
+            try:
+                os.close(app_pfd['fd'])
+            except OSError:
+                pass
+            app_pfd['pid'] = app_pfd['fd'] = app_pfd['ticks'] = app_pfd['sig'] = None
+
+    def _receipt_path():
+        return (Path(s['frames']) / 'client-pid.txt') if s.get('frames') else None
+
+    def _receipt_sig(rp):
+        if rp is None:
+            return None
+        try:
+            st = os.stat(rp)
+            return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def _bind_app_pfd(rp, sig):
+        if not hasattr(os, 'pidfd_open') or rp is None:
+            return
+        try:
+            pid = int(rp.read_text().strip())
+        except (OSError, ValueError):
+            _close_app_pfd()
+            return
+        if pid <= 1 or not FRU.below_session(s, pid):
+            _close_app_pfd()
+            return
+        ticks = _start_ticks(pid)
+        if ticks is None:
+            _close_app_pfd()
+            return
+        if app_pfd['fd'] is not None and app_pfd['pid'] == pid and app_pfd['ticks'] == ticks:
+            app_pfd['sig'] = sig
+            return
+        _close_app_pfd()
+        try:
+            fd = os.pidfd_open(pid)
+        except OSError:
+            return
+        if _start_ticks(pid) != ticks or not FRU.below_session(s, pid):
+            os.close(fd)
+            return
+        app_pfd.update(pid=pid, fd=fd, ticks=ticks, sig=sig)
+
+    def record_app_exit(track=True):
         if stop_file.exists() or s.get('state') != 'ready' or time.time() >= (s.get('bound_end') or float('inf')):
             return
+        rp = _receipt_path()
+        sig = _receipt_sig(rp)
+        # Re-read and rebind whenever the device-written PID receipt changes so a new PID's exit is never hidden by a stale pidfd.
+        if track and sig is not None and (app_pfd['fd'] is None or sig != app_pfd['sig']):
+            _bind_app_pfd(rp, sig)
+        if app_pfd['fd'] is not None:
+            if not FW.poll_fds([app_pfd['fd']], 0.0) and sig == app_pfd['sig']:
+                return   # validated current app process is still alive in the kernel
+            _close_app_pfd()
         pid = FRU.dead_app_pid(s)
         if pid is None:
+            if track and sig is not None:
+                _bind_app_pfd(rp, sig)
             return
         last = s.get('app_exit') or {}
         if last.get('pid') == pid and ('exit_status' in last or 'exit_signal' in last):
@@ -5344,7 +5446,32 @@ def supervise_tail(s, proc, stop_file, update, run, watch):
         if evt != last:
             update(app_exit=evt)
 
-    while proc.poll() is None:
+    runsh_pfd = None
+    if hasattr(os, 'pidfd_open') and isinstance(getattr(proc, 'pid', None), int) and proc.pid > 0:
+        try:
+            runsh_pfd = os.pidfd_open(proc.pid)
+        except OSError:
+            runsh_pfd = None
+    state_watch = FW.PathWatch([(stop_file.parent, FW.IN_CREATE | FW.IN_MOVED_TO)]) if runsh_pfd is not None else None
+    if state_watch is not None and _receipt_path() is not None:
+        state_watch.add(_receipt_path(), FW.IN_MODIFY, optional=True)
+
+    def _tail_wait(idle_s):
+        if runsh_pfd is None:
+            time.sleep(0.5)
+            return
+        extra = [runsh_pfd]
+        if app_pfd['fd'] is not None:
+            extra.append(app_pfd['fd'])
+        if state_watch is not None:
+            state_watch.wait(extra_fds=extra, armed_timeout=idle_s, unarmed_timeout=0.5)
+        else:
+            FW.poll_fds(extra, min(idle_s, 0.5))
+
+    try:
+      while proc.poll() is None:
+        if state_watch is not None:
+            state_watch.drain()
         record_app_exit()
         if prefix:
             repair_names(prefix, forward_dir)
@@ -5365,7 +5492,7 @@ def supervise_tail(s, proc, stop_file, update, run, watch):
                 psave.finish()
                 stop_run(s, proc)
                 break
-            time.sleep(0.5)
+            _tail_wait(5.0)
             continue
         if time.time() < late and (watch.pixel is None or watch.tree is None):
             watch.poll()
@@ -5381,8 +5508,21 @@ def supervise_tail(s, proc, stop_file, update, run, watch):
             psave.finish()
             stop_run(s, proc)
             break
-        time.sleep(0.5)
-    record_app_exit()
+        watching_late = time.time() < late and (watch.pixel is None or watch.tree is None)
+        _tail_wait(0.5 if watching_late else 5.0)
+    finally:
+        _close_app_pfd()
+        if state_watch is not None:
+            state_watch.close()
+        if runsh_pfd is not None:
+            try:
+                os.close(runsh_pfd)
+            except OSError:
+                pass
+    try:
+        record_app_exit(track=False)
+    finally:
+        _close_app_pfd()
     try:
         proc.wait(timeout=240)
     except subprocess.TimeoutExpired:
@@ -5802,11 +5942,13 @@ def _learn_services_at_down(s, alive):
     return row
 
 
-def _ps_sessions(include_internal=True):
+def _ps_sessions(include_internal=True, *, readable=False):
     """tooling lane (audit row 7): every live session as a row for ps / down --all"""
     rows = []
     for path, s in live_sessions():
         dname = s.get('device') or _session_device(path)
+        if readable and USERS.read_denial(AGENT_ROOT, dname, s):
+            continue
         if dname == BG_DEVICE and not include_internal:
             continue
         rows.append({'device': dname, 'owner': USERS.read_owner(path.parent) if dname else None, 'session': s.get('id'),
@@ -5831,7 +5973,10 @@ def _forward_rows(devdir, rows):
 def cmd_ps(a):
     """tooling lane (audit row 7): what is up on this box, whose, how old, and what is left over"""
     import frostline_ps as PS
-    out = PS.table(_ps_sessions(), PS.scan(), CALLER if MULTI else None)
+    sessions = _ps_sessions(readable=True)
+    out = PS.table(sessions, PS.scan(), CALLER if MULTI else None)
+    if USERS.multi_user() and not USERS.read_actor()[1]:
+        out['leftover'] = []  # process paths with no authorized session have no readable provenance
     try:   # lab 5 r16: forwards per device (address:port -> the owner's laptop)
         import frostline_forward as FWD
         for row in out['devices']:
@@ -6346,6 +6491,8 @@ def cmd_devices(a):
             continue
         alive = supervisor_alive(s)
         dname = s.get('device') or (None if p.parent == AGENT_ROOT else p.parent.name)
+        if USERS.read_denial(AGENT_ROOT, dname, s):
+            continue
         rows.append({'device': dname, 'session': s.get('id'),
                      # lab 4 L4-0224: who it belongs to (owner.json; None: the solo session, the runtime's devices, single-user)
                      'owner': USERS.read_owner(p.parent) if dname else None,
@@ -6445,7 +6592,7 @@ def _admitted_shared_cache():
         kit = json.loads(RECIPE.read_text())
         if machine['kit_recipe_sha256'] != kit['kit']['recipe_content_sha256']:
             return None
-        derived = machine['derived']['runtime']['receipt_sha256']
+        derived = machine['derived']['runtime']
         base = machine['runtime_base']['receipt_sha256']
         manifest = (CFG.home / 'KIT-MANIFEST.sha256').read_bytes()
         kit_id = 'manifest:' + hashlib.sha256(manifest).hexdigest()
@@ -6458,7 +6605,16 @@ def _admitted_shared_cache():
             return None
         receipt = json.loads(receipt_path.read_text())
         generation = receipt['generation']
-        if receipt['kind'] != 'frostline-derived-dyld-cache' or generation['runtime_receipts'] != [derived, base]:
+        if receipt['kind'] != 'frostline-derived-dyld-cache':
+            return None
+        if 'runtime_manifest' in generation:
+            runtime_receipt = (Path(derived['path']) / 'receipt.json').read_bytes()
+            if hashlib.sha256(runtime_receipt).hexdigest() != derived['receipt_sha256']:
+                return None
+            if (generation['runtime_manifest'], generation['base_receipt']) != (
+                    json.loads(runtime_receipt)['manifest_sha256'], base):
+                return None
+        elif generation['runtime_receipts'] != [derived['receipt_sha256'], base]:
             return None
         if hashlib.sha256(json.dumps(generation, sort_keys=True, separators=(',', ':')).encode()).hexdigest() != key:
             return None
@@ -6610,7 +6766,7 @@ def cmd_wait(a):
             alive = supervisor_alive(s)
             st = s.get('state') if alive or s.get('state') in ('ended', 'failed') else 'orphaned'
             return st in ('ended', 'failed', 'orphaned'), {'run': d.name, 'state': st, 'cause': s.get('reason')}
-        s = read_session()
+        s = require_read(read_session(), DEVICE)
         alive = bool(s) and supervisor_alive(s)
         st = (s or {}).get('state')
         if cond == 'device-gone':
@@ -6668,7 +6824,7 @@ def status_limits(s=None):
 
 
 def cmd_status(a):
-    s = read_session()
+    s = require_read(read_session(), DEVICE)
     if not s:
         bg = _background_state()
         sc = _shared_cache_state()
@@ -6888,6 +7044,10 @@ def cmd_gc(a):
     orphans = native_raw_orphans(remove=bool(a.yes))
     if orphans['count']:   # the raw frames of a killed native take: 12.6 MB a frame, written until the session ends
         out['native_raw'] = orphans
+    stale = GC.read_copies(R / 'tmp', older_than_s=3600, remove=bool(a.yes))   # private copies of members' folders a killed strip/motion/mux left
+    if stale:
+        out['read_copies'] = {'count': len(stale), 'gb': round(sum(x['bytes'] for x in stale) / 1e9, 2), 'folders': stale[:8],
+                              'rule': 'a private copy of a folder a member named, an hour old or more: its call is gone'}
     if a.yes:
         done, refused = GC.remove(pl['remove'], RUNS, launch_r, names, protected)
         st = os.statvfs(R if R.exists() else '/')
@@ -7118,12 +7278,13 @@ def next_rows_generation(doc):
 def _save_rows(s, rows, gen, scope='full', active=True):
     p = rows_path(s)
     if p is None or (not s.get('run') and not p.parent.is_dir()):
-        return
+        return False
     try:
         _write_rows(p, {'t': time.time(), 'gen': gen, 'active': active, 'scope': scope,
                         'rows': {x['base']: x for x in rows}})
+        return True
     except OSError:
-        pass
+        return False
 
 
 def expire_rows(s):
@@ -7353,6 +7514,7 @@ def cmd_screenshot(a, *, on_frame=None):
         if o != 1:
             out['orientation'] = o
         if a.path == '-':
+            check_read_sources()
             sys.stdout.buffer.write(png)
             sys.stdout.flush()
             out['path'] = '-'
@@ -7381,6 +7543,7 @@ def cmd_screenshot(a, *, on_frame=None):
     if o != 1:
         out['orientation'] = o
     if a.path == '-':
+        check_read_sources()
         sys.stdout.buffer.write(png)
         sys.stdout.flush()
         out['path'] = '-'
@@ -7427,25 +7590,58 @@ def _mux_window(FA, d, frames_dir):
             'basis': 'seconds from the take\'s first frame on the device CLOCK_MONOTONIC'}
 
 
+def _take_source(folder, *, allow_legacy=False):
+    """A take names a session. Only trusted run records provide source paths."""
+    p = Path(folder) / 'session.json'
+    try:
+        with os.fdopen(os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as handle:
+            ident = json.loads(handle.read(32769))
+    except FileNotFoundError:
+        if allow_legacy:
+            return {}, require_read(read_session(), DEVICE)
+        raise Fail('permission', 'The recording has no verifiable source session.') from None
+    except (OSError, ValueError):
+        raise Fail('permission', 'The recording source could not be verified.') from None
+    if not USERS.multi_user():
+        return ident, dict(ident, id=ident.get('session'))   # one account: nothing to check but the take's own manifest
+    if not isinstance(ident, dict) or not isinstance(ident.get('session'), str) or not isinstance(ident.get('run'), str) or not ident['run']:
+        raise Fail('permission', 'The recording source could not be verified.')
+    try:
+        _, _, _, session = _run_arg(ident['run'])
+    except Fail as failure:
+        if failure.kind != 'not-found':
+            raise
+        session = None
+    if not session or session.get('id') != ident['session']:
+        raise Fail('permission', 'The recording source could not be verified.')
+    return ident, session
+
+
 def cmd_audio(a):
-    """lab 2 C109: the device's audio capture (frames/audio/device.wav on the device clock; RUN/audio after down)"""
-    import frostline_audio as FA
-    s = read_session()
-    ident = None
-    if a.mux:
+    """Return or mux device audio from the authorized source session. A take folder named with --mux is read from a private, checked copy."""
+    if not a.mux:
+        return _cmd_audio(a)
+    original = a.mux
+    with _read_copy(original) as copy:
+        a.mux = copy
         try:
-            ident = json.loads((Path(a.mux) / 'session.json').read_text())
-        except (OSError, ValueError):
-            ident = None
-    if not s and not ident:
+            return _unmask(_cmd_audio(a), copy, original)
+        except Fail as f:
+            raise Fail(f.kind, f.message.replace(copy, str(original)), **{k: _unmask(v, copy, original) for k, v in f.extra.items()})
+        finally:
+            a.mux = original
+
+
+def _cmd_audio(a):
+    import frostline_audio as FA
+    ident, src = _take_source(a.mux, allow_legacy=True) if a.mux else ({}, require_read(read_session(), DEVICE))
+    if not src:
         raise Fail('no-session', 'no frostline session')
-    # L4-0171: a take muxes with ITS session's capture (live, else the copy its `down` left in RUN/audio), never the current one
-    src = ident if ident and ident.get('run') else s
     d = FA.find(src.get('frames'), src.get('run'))
     if not d:
         msg, extra = ERR.no_audio(src.get('frames'), src.get('run'), os.environ.get('FROSTLINE_AUDIO_CAPTURE'))
         raise Fail('not-found', msg, **extra)   # tooling lane: which of the three it is
-    out = {'ok': True, 'dir': str(d), 'session': src.get('session'),
+    out = {'ok': True, 'dir': str(d), 'session': src.get('id'),
            'capture': 'live' if src.get('frames') and Path(d) == Path(src['frames']) / 'audio' else 'run copy (after down)'}
     if a.mux:
         if not a.out:
@@ -7463,6 +7659,7 @@ def cmd_audio(a):
             raise Fail('mismatch', 'the audio capture does not overlap the take (audio %.1f..%.1f s, video 0..%.1f s)' % (
                 win['audio_start_s'], win['audio_end_s'], win['video_s']), window=win, dir=str(d))
         try:
+            check_read_sources()
             out['mux'] = FA.mux(d, a.mux, a.out, fps=a.fps)
         except (LookupError, ValueError, OSError) as error:
             raise Fail('tool-failed', 'mux failed: %s' % error, next='frostline doctor --host   (is ffmpeg installed?), then frostline audio --window 1')
@@ -8192,9 +8389,11 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
     """lab 4 L4-0152: every presented frame kept once with its present time (frostline_record.py). --stop DIR ends a
     --background recording and prints its summary."""
     import frostline_record as REC
+    if USERS.multi_user() and (getattr(a, 'status', False) or a.stop):
+        _take_source(a.out)
     try:   # a switch whose recorder was killed keeps the device writing raw frames: whoever looks first removes it
         _s0 = read_session()
-        if _s0 and _s0.get('frames'):
+        if _s0 and _s0.get('frames') and (not USERS.multi_user() or not USERS.read_denial(AGENT_ROOT, DEVICE, _s0)):
             REC.reap_switch(frames(_s0), own_pid=os.getpid())
     except Exception:   # noqa: BLE001 - advisory
         pass
@@ -8268,7 +8467,19 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
         raise Fail('usage', '--min-frames is 1 or more (1 keeps a take of a still screen; the default 2 fails it)')
     if not (0 < motion_timeout <= REC.MAX_SECONDS):
         raise Fail('usage', '--motion-timeout must be in (0, %d] app seconds' % REC.MAX_SECONDS)
-    s = session if session is not None else live_session()
+    s = require_read(session if session is not None else live_session(), DEVICE)
+    if expected := os.environ.get('FROSTLINE_RECORD_SESSION'):
+        if expected != s.get('id'):
+            raise Fail('permission', 'The recording source session changed.')
+    if os.environ.get('FROSTLINE_VIEW_LEASE'):
+        _control_check(s)
+
+    def authorize():
+        if USERS.multi_user():
+            require_read(s, DEVICE)
+            if (read_session_raw() or {}).get('id') != s.get('id'):
+                raise Fail('permission', 'The recording source session changed.')
+
     if a.raw and a.video:
         raise Fail('usage', '--raw writes unencoded frames and --video encodes PNGs: drop --raw (PNG is the default; a 3x raw frame is 12.6 MB)')
     interval_ms = record_interval_ms(a)
@@ -8309,7 +8520,8 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
         with open(out / 'recorder.json', 'wb') as record_log:
             # the worker's progress lines would land in recorder.json (its stdout): it reports through DIR/live.json only
             p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=record_log, stderr=subprocess.STDOUT,
-                                 start_new_session=True, close_fds=True, env=dict(os.environ, FROSTLINE_RECORD_WORKER='1'))
+                                 start_new_session=True, close_fds=True,
+                                 env=dict(os.environ, FROSTLINE_RECORD_WORKER='1', FROSTLINE_RECORD_SESSION=s['id']))
         # The worker publishes its own PID with the rest of the take identity.
         # A parent-created PID file would collide with repeat-start refusal.
         deadline = time.time() + 5
@@ -8349,21 +8561,29 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
         nscale = 0 if a.scale == 'native' else int(a.scale)
 
         def first_frame():   # frame 0: the screen as it is, the same render as `screenshot --native` (not rotated: nor is the take)
-            rgba, w, h, info = native_frame(s, scale=nscale, timeout=10.0 + 2.0 * session_time_scale(s))
+            timeout = 2.0 if USERS.multi_user() else 10.0 + 2.0 * session_time_scale(s)
+            rgba, w, h, info = native_frame(s, scale=nscale, timeout=timeout)
             return rgba, w, h, info.get('scale')
         rec = REC.NativeRecorder(frames(s), host, out, a.seconds, scale=nscale, raw=a.raw,
                                  max_mb=a.max_mb, time_scale=_record_time_scale(s), redact=redact, first_frame=first_frame,
                                  start_on_motion=start_on_motion, motion_timeout=motion_timeout, progress=progress,
                                  ended=session_watch(s.get('id')), interval_ms=interval_ms, stream=stream_cfg,
-                                 tree_changed=lambda since, until: record_tree_changed(s, since, until))
+                                 tree_changed=lambda since, until: record_tree_changed(s, since, until), authorize=authorize)
     else:
         rec = REC.Recorder(frames(s), out, a.seconds, region=region, raw=a.raw, max_mb=a.max_mb,
                            time_scale=_record_time_scale(s), redact=redact, start_on_motion=start_on_motion,
-                           motion_timeout=motion_timeout, progress=progress, ended=session_watch(s.get('id')), interval_ms=interval_ms)
+                           motion_timeout=motion_timeout, progress=progress, ended=session_watch(s.get('id')),
+                           interval_ms=interval_ms, authorize=authorize)
     old = signal.signal(signal.SIGTERM, lambda *x: setattr(rec, 'stop', True))
     old_int = signal.signal(signal.SIGINT, lambda *x: setattr(rec, 'stop', True))
     try:
+        authorize()
         summ = rec.run()
+        authorize()
+    except Fail:
+        if isinstance(rec, REC.NativeRecorder):
+            rec._cleanup()
+        raise
     except ValueError as e:
         raise Fail('usage', str(e))
     except REC.SessionEndedEmpty as e:
@@ -9161,6 +9381,122 @@ def motion_stop(s, out, max_mb=512):
     return summ
 
 
+READ_COPY_CAP_ENTRIES = 50000
+READ_COPY_PIN_BYTES = 256 << 20   # a file this large (frames.raw) is not copied: its verified descriptor is pinned and read through /proc/<pid>/fd
+READ_COPY_MAX_BYTES = 2 << 30     # the most one private copy may hold: a member's 40 GB folder must not push a shared box under its disk floor
+
+
+@contextlib.contextmanager
+def _read_copy(path, cap=READ_COPY_CAP_ENTRIES):
+    """A recording or motion folder a caller names is read by this process, which holds the service account's permissions, and what is
+    inside it may be a link to another member's frames, or become one the moment after it was checked (the folder is the caller's: they can
+    swap a file between a check and the read). For a caller that is not the service account (admins too) the folder is therefore COPIED
+    into a private folder of the service account, and the verb reads only the copy: every entry is opened without following links, relative
+    to the descriptor of the folder above it, and checked on the open descriptor (a plain file or folder owned by the caller) before one byte
+    is taken. A file over READ_COPY_PIN_BYTES is not copied: the verified descriptor stays open and the copy holds a link to /proc/<pid>/fd/N,
+    the same open file whatever the caller does to the name. Yields the copy's path (the original path when the caller is the service
+    account or the box has one user); the copy is removed on exit."""
+    if not USERS.multi_user():
+        yield str(path)
+        return
+    actor, service = USERS.read_actor()
+    if service:
+        yield str(path)
+        return
+    uid = USERS.user_uid(actor) if actor else None
+    refuse = Fail('permission', 'That folder holds something that is not yours to read: every file in a recording you name must be a '
+                  'plain file or folder owned by your account (no links).', next='copy the take into your own folder, then run it again')
+    if uid is None:
+        raise refuse
+    (R / 'tmp').mkdir(parents=True, exist_ok=True)
+    import frostline_gc as _GC
+    _GC.read_copies(R / 'tmp', older_than_s=3600, remove=True)   # a copy an earlier call left behind (killed by SIGTERM or SIGKILL) goes first
+    floor = (FC.min_free_gb(CFG) if INSTALLED else 2.0) * 1e9   # the installed box's own disk floor; a checkout keeps 2 GB
+    try:
+        vfs = os.statvfs(str(R / 'tmp'))
+        room = vfs.f_bavail * vfs.f_frsize - floor   # what may still be written before the box is under its disk floor
+    except OSError:
+        room = READ_COPY_MAX_BYTES
+    limit = int(min(READ_COPY_MAX_BYTES, max(0, room)))
+    work = Path(tempfile.mkdtemp(prefix='fl-read-', dir=str(R / 'tmp')))   # mode 0700, the service account's
+    held, seen, copied = [], [0], [0]
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+
+    def take(dirfd, name, dest, want_dir):
+        seen[0] += 1
+        if seen[0] > cap:
+            raise Fail('usage', 'that folder holds more than %d entries' % cap)
+        fd = os.open(name, flags | (os.O_DIRECTORY if want_dir else 0), dir_fd=dirfd)   # a link, a swap to a link: ELOOP
+        try:
+            info = os.fstat(fd)
+            if info.st_uid != uid or stat.S_ISLNK(info.st_mode) or stat.S_ISDIR(info.st_mode) != want_dir or \
+                    not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                raise refuse
+            if want_dir:
+                dest.mkdir(mode=0o700)
+                with os.scandir(fd) as it:
+                    entries = [(e.name, e.is_dir(follow_symlinks=False)) for e in it]
+                for entry, is_dir in entries:
+                    take(fd, entry, dest / entry, is_dir)
+            elif info.st_size > READ_COPY_PIN_BYTES:
+                held.append(fd)
+                os.symlink('/proc/%d/fd/%d' % (os.getpid(), fd), dest)
+                fd = None
+            else:
+                copied[0] += info.st_size
+                if copied[0] > limit:   # refuse with the numbers: the cap, or the disk floor, whichever is lower
+                    why = ('over the %d MB one private copy may hold' % (READ_COPY_MAX_BYTES >> 20) if limit == READ_COPY_MAX_BYTES else
+                           'which would leave %.1f GB free, under the %.0f GB floor (%.1f GB room)' % (
+                               (room + floor - copied[0]) / 1e9, floor / 1e9, max(0, room) / 1e9))
+                    raise Fail('disk' if limit != READ_COPY_MAX_BYTES else 'usage',
+                               'that folder holds more than %d MB of files to read (%d MB so far at %s), %s' % (limit >> 20, copied[0] >> 20, name, why),
+                               next='name a smaller folder: copy the take you need (frames.json and the frames) into your own folder, or strip it in parts with --from/--to')
+                with open(dest, 'wb') as out:
+                    while True:
+                        block = os.read(fd, 1 << 20)
+                        if not block:
+                            break
+                        out.write(block)
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    try:
+        try:
+            rootfd = os.open(str(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError:
+            raise refuse from None
+        try:
+            info = os.fstat(rootfd)
+            if info.st_uid != uid:
+                raise refuse
+            with os.scandir(rootfd) as it:
+                entries = [(e.name, e.is_dir(follow_symlinks=False)) for e in it]
+            for entry, is_dir in entries:
+                take(rootfd, entry, work / entry, is_dir)
+        except OSError:
+            raise refuse from None
+        finally:
+            os.close(rootfd)
+        yield str(work)
+    finally:
+        for fd in held:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _unmask(value, copy, original):
+    """a result that names the private copy names the folder the caller gave instead"""
+    if isinstance(value, str):
+        return value.replace(copy, str(original))
+    if isinstance(value, list):
+        return [_unmask(v, copy, original) for v in value]
+    if isinstance(value, dict):
+        return {k: _unmask(v, copy, original) for k, v in value.items()}
+    return value
+
+
 def _motion_dir(a):
     if getattr(a, 'dir', None):
         # lab 5 r6 (dogfood 1 item 14): a recording directory (record --motion / --slowmo) keeps its export in DIR/motion;
@@ -9182,7 +9518,22 @@ def _motion_dir(a):
 
 
 def cmd_motion(a):
-    """lab 4 L4-0197: per-element motion from the app's per-frame layer export (frostline_motion.py)"""
+    """lab 4 L4-0197: per-element motion from the app's per-frame layer export (frostline_motion.py). The readers read a private, checked copy of
+    the folder the caller names (_read_copy)"""
+    if a.action in ('start', 'stop', 'status') or not getattr(a, 'dir', None):
+        return _cmd_motion(a)
+    with _read_copy(a.dir) as copy:
+        original = a.dir
+        a.dir = copy
+        try:
+            return _unmask(_cmd_motion(a), copy, original)
+        except Fail as f:
+            raise Fail(f.kind, f.message.replace(copy, str(original)), **{k: _unmask(v, copy, original) for k, v in f.extra.items()})
+        finally:
+            a.dir = original
+
+
+def _cmd_motion(a):
     import frostline_motion as M
     act = a.action
     if act == 'start':
@@ -9237,6 +9588,30 @@ def cmd_motion(a):
     raise Fail('usage', 'motion start|stop DIR|status|list|timeline|analyze|stutter')
 
 
+def _read_crawl(path):
+    """A saved crawl is read only when the caller owns it. On a shared box this process holds the service account's
+    permissions, so a member naming another member's (or the service's) explore.json would otherwise read it."""
+    f = Path(path)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        if f.is_dir() and not f.is_symlink():
+            dfd = os.open(f, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                fd = os.open('explore.json', flags, dir_fd=dfd)
+            finally:
+                os.close(dfd)
+        else:
+            fd = os.open(f, flags)
+    except OSError as e:
+        raise OSError(2, 'no crawl at that path') from None   # one answer for a missing and an unreadable path: not a way to ask whether it exists
+    with os.fdopen(fd, 'rb') as handle:
+        if USERS.multi_user() and not USERS.read_actor()[1]:
+            actor = USERS.read_actor()[0]
+            if actor is None or USERS.user_uid(actor) != os.fstat(handle.fileno()).st_uid:
+                raise OSError(2, 'no crawl at that path') from None   # the same answer as a missing one
+        return json.loads(handle.read(64 * 1024 * 1024))
+
+
 def cmd_explore(a):
     """lab 5 r14: the hand walk as a tool (frostline_explore.py): crawl an app within a budget, record every screen, run the
     detectors, write explore.json + sheet.md + sheet.html; `explore diff A B` compares two crawls"""
@@ -9247,12 +9622,10 @@ def cmd_explore(a):
                        next='frostline explore diff /tmp/x3 /tmp/x1')
         docs = []
         for d in a.more:
-            f = Path(d)
-            f = f / 'explore.json' if f.is_dir() else f
             try:
-                docs.append(json.loads(f.read_text()))
+                docs.append(_read_crawl(d))
             except (OSError, ValueError) as e:
-                raise Fail('not-found', 'no crawl at %s (%s)' % (d, e), next='frostline explore APP --out %s' % d)
+                raise Fail('not-found', 'no crawl at %s' % d, next='frostline explore APP --out %s' % d)
         names = [x.strip() for x in (a.names or 'A,B').split(',')][:2]
         r = X.diff(docs[0], docs[1], *names)
         r['markdown'] = X.diff_md(r)
@@ -9268,7 +9641,7 @@ def cmd_explore(a):
             f = Path(d)
             f = f / 'explore.json' if f.is_dir() else f
             try:
-                named.append((f.parent.name, json.loads(f.read_text())))
+                named.append((f.parent.name, _read_crawl(d)))
             except (OSError, ValueError):
                 continue   # a crawl that left no explore.json (stopped from outside) is not in the board
         if not named:
@@ -9363,10 +9736,34 @@ def cmd_explore(a):
 
 
 def cmd_strip(a):
-    """lab 4 L4-0197: a contact sheet of a recording at fixed app-time steps, written with the kit's own PNG code"""
+    """lab 4 L4-0197: a contact sheet of a recording at fixed app-time steps, written with the kit's own PNG code. The recording and the
+    motion export are read from private, checked copies (_read_copy); the strip is written where the caller said (or into the recording)"""
+    with contextlib.ExitStack() as stack:
+        mapping = {}   # copy -> the folder the caller named
+        original = (a.recording, a.motion)
+        a.recording = stack.enter_context(_read_copy(original[0]))
+        mapping[a.recording] = original[0]
+        if original[1]:
+            a.motion = stack.enter_context(_read_copy(original[1]))
+            mapping[a.motion] = original[1]
+        try:
+            return _unmask_all(_cmd_strip(a, original[0]), mapping)
+        except Fail as f:
+            raise Fail(f.kind, _unmask_all(f.message, mapping), **{k: _unmask_all(v, mapping) for k, v in f.extra.items()})
+        finally:
+            a.recording, a.motion = original
+
+
+def _unmask_all(value, mapping):
+    for copy, original in mapping.items():
+        value = _unmask(value, copy, original)
+    return value
+
+
+def _cmd_strip(a, shown):
     import frostline_motion as M
     rec = Path(a.recording).resolve()
-    out = Path(a.out).resolve() if a.out else rec
+    out = Path(a.out).resolve() if a.out else Path(shown).resolve()   # no --out: next to the recording the caller named, not in the copy
     _stage_umask(out)
     crop = None
     if a.crop:
@@ -9568,13 +9965,13 @@ def evidence_node_key(node, salt):
     return evidence_digest(json.dumps([fold_label(node_name(node)), node.get('cls'), node.get('id')]), salt)
 
 
-def remember_action(s, nodes, typed=None, *, carry_echo=False, target=None):
+def remember_action(s, nodes, typed=None, *, carry_echo=False, target=None, kind=None, typed_scope=None, salt=None):
     """Keep only private fingerprints of the labels and input, scoped to this run."""
     if s is None:
         return
     previous = read_action_evidence(s) if carry_echo else None
     echo = previous.get('echo') if previous else None
-    salt = previous['salt'] if echo else os.urandom(16).hex()
+    salt = salt or (previous['salt'] if echo else os.urandom(16).hex())
     fp = collections.Counter(evidence_node_key(n, salt) for n in (nodes or ()) if n.get('vis') and node_name(n))
     record = {'before': fp if nodes is not None else None, 'salt': salt}
     if typed:
@@ -9584,6 +9981,10 @@ def remember_action(s, nodes, typed=None, *, carry_echo=False, target=None):
         record['echo'] = echo
     if target is not None:
         record['target'] = target
+    if kind is not None:
+        record['kind'] = kind
+    if typed_scope is not None:
+        record['typed_scope'] = typed_scope
     path = action_evidence_path(s)
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as f:
@@ -9616,6 +10017,122 @@ def fresh_nodes(nodes, evidence):
     return result
 
 
+def editable_nodes(nodes):
+    from frostline_look import FIELD_CLASSES
+
+    return [n for n in (nodes or ()) if n.get('vis') and n.get('c') and len(n.get('f') or ()) == 4
+            and (n.get('field') or n.get('secure') or n.get('isSecure') or
+                 any(part in str(n.get('cls')) for part in FIELD_CLASSES))]
+
+
+def field_surface(node):
+    return node.get('pid'), tuple(node['f'])
+
+
+def typed_echo_scope(before, after, out, typed, secret, *, salt=None):
+    """Identify one editable surface without storing its text or accessibility identifier."""
+    old = {field_surface(n): n for n in editable_nodes(before)}
+    into = (out.get('into') or {}).get('c')
+    wanted = fold_label(typed) if typed else ''
+    candidates = {}
+
+    def value(node):
+        return str(node.get('value') or node.get('text') or node.get('label') or '')
+
+    for node in editable_nodes(after):
+        surface = field_surface(node)
+        x, y, w, h = node['f']
+        secure = bool(node.get('secure') or node.get('isSecure'))
+        if secret and not secure:
+            continue
+        if not secret and (not wanted or wanted not in fold_label(value(node))):
+            continue
+        if into:
+            if not (x <= into[0] <= x + w and y <= into[1] <= y + h):
+                continue
+        elif surface not in old or value(old[surface]) == value(node):
+            continue
+        entry = {'f': list(node['f']), 'pid': node.get('pid'), 'secure': secure}
+        if secure and salt is not None:
+            entry['id_hash'] = evidence_digest(fold_label(node.get('id') or ''), salt)
+            entry['label_hash'] = evidence_digest(fold_label(node.get('label') or ''), salt)
+        candidates[surface] = entry
+    if len(candidates) == 1:
+        return next(iter(candidates.values()))
+    return None
+
+
+def _within_rect(rect, scope_rect):
+    x, y, w, h = scope_rect
+    nx, ny, nw, nh = rect
+    return x - 2 <= nx and y - 2 <= ny and nx + nw <= x + w + 2 and ny + nh <= y + h + 2
+
+
+def _text_matches(text, want, contains):
+    return bool(text) and (text == want or (contains and want in text))
+
+
+def is_typed_echo(node, evidence, label, contains, nodes=None):
+    scope = evidence['typed_scope']
+    rect = node.get('f') or ()
+    if node.get('pid') != scope['pid'] or len(rect) != 4 or not _within_rect(rect, scope['f']):
+        return False
+    # A non-editable replacement at the old rect (e.g. a static label after submit) is never echo.
+    if nodes is not None:
+        if not any(e.get('pid') == scope['pid'] and _within_rect(e['f'], scope['f']) for e in editable_nodes(nodes)):
+            return False
+    elif node.get('cls') and not editable_nodes([node]):
+        return False
+    want = fold_label(label)
+    ident = fold_label(node.get('id') or '')
+    if _text_matches(ident, want, contains):
+        return False
+    if scope['secure']:
+        if not (node.get('secure') or node.get('isSecure')):
+            return False
+        salt = evidence.get('salt') or ''
+        if 'id_hash' in scope and evidence_digest(ident, salt) != scope['id_hash']:
+            return False
+        lbl = fold_label(node.get('label') or '')
+        if 'label_hash' in scope and evidence_digest(lbl, salt) != scope['label_hash']:
+            return False
+        if _text_matches(lbl, want, contains) or want == SECURE_FIELD_LABEL:
+            return False
+        return _text_matches(fold_label(node.get('text') or ''), want, contains)
+    size, digest = evidence.get('echo', (0, ''))
+    if not size or not want:
+        return False
+    salt = evidence['salt']
+    matched_any = False
+    for key in ('label', 'text'):
+        name = fold_label(node.get(key) or '')
+        if not _text_matches(name, want, contains):
+            continue
+        matched_any = True
+        echo_spans = [(i, i + size) for i in range(len(name) - size + 1) if evidence_digest(name[i:i + size], salt) == digest]
+        if not echo_spans:
+            return False
+        if not contains:
+            occ = [(0, len(name))]
+        else:
+            occ, pos = [], 0
+            while True:
+                idx = name.find(want, pos)
+                if idx < 0:
+                    break
+                occ.append((idx, idx + len(want)))
+                pos = idx + 1
+        # Only hide if every occurrence of `want` in this text lies within a typed-echo span.
+        if any(not any(s <= a and b <= e for s, e in echo_spans) for a, b in occ):
+            return False
+    return matched_any
+
+
+def typed_wait_failure(label, contains):
+    return 'the only match is the text just typed into the input field; use --include-typed to accept it', (
+        'frostline wait-for %s%s --include-typed' % (json.dumps(label), ' --contains' if contains else ''))
+
+
 def wait_label_hints(nodes, label, contains):
     """Suggest visible selector spellings after a positive wait fails."""
     from difflib import get_close_matches
@@ -9646,13 +10163,19 @@ def cmd_wait_for(a):
     n = session_time_scale(s)
     a.timeout = dur(a.timeout, '--timeout', 's', n=n)
     deadline = time.time() + a.timeout * n
-    evidence = None
+    evidence = typed_evidence = None
     if getattr(a, 'new', False):
+        if getattr(a, 'include_typed', False):
+            raise Fail('usage', '--new and --include-typed cannot be combined')
         if a.gone:
             raise Fail('usage', '--new checks for an appearing label; use --appear-within with --gone')
         evidence = read_action_evidence(s)
         if not evidence or evidence.get('before') is None:
             raise Fail('expectation', 'no pre-action tree is available to check for a new label', next='frostline look')
+    elif not a.gone and not getattr(a, 'include_typed', False):
+        last = read_action_evidence(s) or {}
+        if last.get('kind') == 'type':
+            typed_evidence = last
     tw = TreeWait(s, 0.25)   # lab 5 r5: the tree is read only when the display presented since the last read
     watch = WaitWatch(getattr(a, 'fail_if', None))
     stop_on_alert = not getattr(a, 'ignore_alerts', False)
@@ -9668,6 +10191,15 @@ def cmd_wait_for(a):
         nodes = (tw.last() if time.time() >= deadline else tw.read()).get('nodes', [])   # at the deadline: never an older tree
         polls = tw.reads
         hits = match(fresh_nodes(nodes, evidence) if evidence is not None else nodes, a.label, a.contains)
+        echo_only = False
+        if hits and typed_evidence and typed_evidence.get('typed_scope'):
+            orient = scene_orientation(s)
+            upright = nodes_to_interface(orient, hits)
+            upright_all = nodes_to_interface(orient, nodes)
+            kept = [original for original, node in zip(hits, upright)
+                    if not is_typed_echo(node, typed_evidence, a.label, a.contains, nodes=upright_all)]
+            echo_only = not kept
+            hits = kept
         failed = watch.see(nodes)
         seen = seen or bool(hits)
         waited = round((time.time() - t0) / n, 1)
@@ -9697,7 +10229,10 @@ def cmd_wait_for(a):
             if GFLAGS['verbose']:
                 from frostline_look import hosted_owner
                 node.update(hosted_owner(h))
-            return {'ok': True, 'label': a.label, 'polls': polls, 'checks': tw.checks, 'node': node, 'matches': len(hits)}
+            answer = {'ok': True, 'label': a.label, 'polls': polls, 'checks': tw.checks, 'node': node, 'matches': len(hits)}
+            if typed_evidence and not typed_evidence.get('typed_scope') and GFLAGS['verbose']:
+                answer['typed_echo'] = 'field evidence was unavailable'
+            return answer
         if a.gone and not hits and (seen or appear_by is None):
             answer = {'ok': True, 'label': a.label, 'gone': True, 'seen': seen, 'polls': polls, 'checks': tw.checks}
             if not seen:
@@ -9715,6 +10250,9 @@ def cmd_wait_for(a):
                            polls=polls, checks=tw.checks, **more,
                            next=nxt or 'frostline wait-for %s --gone --timeout %d   (longer), or frostline screenshot to see why' % (
                                json.dumps(a.label), max(2 * a.timeout, 10)))
+            if echo_only and not line:
+                line, nxt = typed_wait_failure(a.label, a.contains)
+                more['typed_echo_only'] = True
             hints = wait_label_hints(nodes, a.label, a.contains) if evidence is None and not nxt else {}
             hints.setdefault('next', nxt or ('frostline look' if evidence is not None else
                 'frostline wait-for %s --contains --timeout %d, or tap --text %s (OCR) if it is drawn but not in the tree' %
@@ -9725,6 +10263,10 @@ def cmd_wait_for(a):
         if not a.gone and still_limit and tw.fresh:
             still_s = watch.still_for(nodes, frame_bytes(s)) / n
             if still_s >= still_limit:
+                if echo_only:
+                    line, nxt = typed_wait_failure(a.label, a.contains)
+                    raise Fail('expectation', line, stopped_early=True, waited_s=waited, still_s=round(still_s, 1),
+                               polls=polls, checks=tw.checks, visible=visible, typed_echo_only=True, next=nxt)
                 hints = wait_label_hints(nodes, a.label, a.contains) if evidence is None else {}
                 hints.setdefault('next', 'frostline look')
                 suggestion = ' Did you mean %r?' % hints['near_matches'][0] if hints.get('near_matches') else ''
@@ -9858,6 +10400,53 @@ def _submit_key(s, key):
     return out
 
 
+def _classify_focused_field_secure(s, focus=None, info=None, query_if_missing=True):
+    """Classify the currently focused text field for the journal: True (secure), False (proved non-secure), or 'unknown'.
+    Fail-closed: recipe save emits literal text ONLY when field_secure is False."""
+    if info:
+        if info.get('secure') or str(info.get('label') or '').strip().lower() == SECURE_FIELD_LABEL:
+            return True
+        if 'secure' in str(info.get('cls') or '').lower():
+            return True
+        if info.get('secure') is False:
+            return False
+    if focus is None and query_if_missing:
+        try:
+            focus = text_cmd(s, 'query', forget=True)
+        except (Fail, OSError):
+            return 'unknown'
+    if isinstance(focus, dict):
+        if focus.get('secure') is True or focus.get('isSecure') is True:
+            return True
+        cls = focus.get('responder') or focus.get('field_class')
+        if cls and 'secure' in str(cls).lower():
+            return True
+        if _secure(focus.get('after') or focus.get('field_text') or ''):
+            return True
+        has_focus_proof = focus.get('status') == 'ok' and bool(focus.get('still_first_responder') or cls)
+    else:
+        cls = None
+        has_focus_proof = False
+    try:
+        tree = get_tree(s, all_nodes=True, extra=' noweb', forget=True)
+    except (Fail, OSError, KeyError, TypeError):
+        return 'unknown'
+    if not isinstance(tree, dict) or tree.get('truncated'):
+        return 'unknown'
+    nodes = [n for n in (tree.get('nodes') or []) if n.get('vis') is not False and not n.get('synthetic')]
+    fields = [n for n in nodes if n.get('field') or n.get('secure') or n.get('isSecure')
+              or 'TextField' in str(n.get('cls') or '') or 'TextView' in str(n.get('cls') or '')]
+    if not fields:
+        return 'unknown'
+    matched = [n for n in fields if cls and n.get('cls') == cls] if cls else fields
+    if not matched:
+        return 'unknown'
+    if any(n.get('secure') or n.get('isSecure') or 'secure' in str(n.get('cls') or '').lower() for n in matched):
+        return True
+    # Only return False when focus is proved and every visible field of that class in a complete tree is non-secure.
+    return False if has_focus_proof else 'unknown'
+
+
 @_control_command
 def cmd_type(a, *, secret_text=None):
     """`type [TEXT] [--into LABEL] [--submit [KEY]]`: with --into the field is found by the label `look` prints and tapped first unless it
@@ -9900,6 +10489,11 @@ def cmd_type(a, *, secret_text=None):
         out['replaced'] = True
     if info:
         out['into'] = info
+        if (info.get('secure') or str(info.get('label') or '').strip().lower() == SECURE_FIELD_LABEL
+                or 'secure' in str(info.get('cls') or '').lower()):
+            out['field_secure'] = True
+        elif out.get('field_secure') in (None, 'unknown') and info.get('secure') is False:
+            out['field_secure'] = False
     if located_hit:
         out['located'] = located_hit
     if submit and out.get('ok', True):
@@ -9926,12 +10520,14 @@ def _type_text(a, *, secret_text=None):
     if a.secret and via != 'hid':
         raise Fail('usage', '--secret types HID key events only: the observer text path logs the field contents to the app stderr')
     out = {'text': ('<secret: %d chars>' % len(text)) if a.secret else text, 'via': via}
+    focus = None
     if via == 'hid':
         if not a.secret:
             focus = text_cmd(s, 'query', forget=True)
             if focus.get('status') != 'ok' or not focus.get('still_first_responder'):
                 raise Fail('no-effect', 'nothing was typed: no focused text input. Tap the field first',
                            next='frostline look')
+        field_secure = True if a.secret else _classify_focused_field_secure(s, focus=focus)
         keys = hid_keys(text)
         if keys is None:
             raise Fail('usage', 'no US-keyboard key for %s; use --via text' % (
@@ -9941,6 +10537,7 @@ def _type_text(a, *, secret_text=None):
         before = field_values(s) if check else None
         if check and type_echo_enabled(before, a.secret):
             out.update(type_echo(s, text, keys, before))
+            out['field_secure'] = True if out.get('compare') in ('hash', 'length') else field_secure
             return out
         n, r = send_plan(s, plan_text_keys(keys), timeout=10 + 0.12 * len(text), sensitive=bool(a.secret))
         if a.secret:
@@ -9976,6 +10573,10 @@ def _type_text(a, *, secret_text=None):
             raise Fail('no-effect', 'nothing was typed: no focused text input. Tap the field first',
                        next='frostline look')
         out.update(observer=r.get('status'), ok=r.get('status') == 'ok')
+        # Observer text path does not issue extra tree/query commands: fail closed ('unknown', or True on explicit secure signal).
+        cls = r.get('responder') or r.get('field_class')
+        field_secure = True if (r.get('secure') is True or r.get('isSecure') is True
+                                or (cls and 'secure' in str(cls).lower())) else 'unknown'
     if a.verify and a.secret:
         out['verify'] = 'skipped: the field query logs the field contents'
     elif a.verify:
@@ -9984,6 +10585,9 @@ def _type_text(a, *, secret_text=None):
         out['responder'] = q.get('responder')
         if q.get('status') == 'no-first-responder':
             out['warning'] = 'no focused text input'
+    if out.get('compare') in ('hash', 'length') or _secure(out.get('field') or ''):
+        field_secure = True
+    out['field_secure'] = field_secure
     return out
 
 
@@ -10641,20 +11245,69 @@ RUNTIME_LINE = re.compile(r'^(?:(?:linux-display|linux-ui-observer|frostline-[a-
                           r'|objc\[\d+\]: Class \S+ is implemented in both ' + _RT + r' \(0x[0-9a-f]+\) and ' + _RT + r')')
 
 
-def _run_arg(name):
-    """tooling lane (audit row 1): the run directory `last` or NAME means, the caller's own on a shared box"""
+def _run_source(run, current=None):
+    """Identify the exact run shown, including records predating the session mirror."""
     import frostline_runs as FRU
-    member = MULTI and not GATED and CALLER and not USERS.is_admin(CALLER)
-    d, how = FRU.resolve(name, RUNS, read_session_raw(), CALLER if member else None, USERS.read_owner if member else None)
+    root = AGENT_ROOT / 'devices'
+    cands = [AGENT_ROOT / 'session.json']
+    if root.is_dir():
+        cands.extend(p / 'session.json' for p in root.iterdir() if p.is_dir())
+    actual = Path(run).resolve()
+    saved = current if current and Path(current.get('run') or '.').resolve() == actual else FRU.session_of(actual, cands)[0]
+    if saved and Path(saved.get('run') or '.').resolve() != actual:
+        saved = None
+    device = (saved or {}).get('device')
+    if not device and saved:
+        for candidate in cands[1:]:
+            if candidate.is_file() and FRU.session_of(actual, [candidate])[1] == 'session file':
+                device = candidate.parent.name
+                break
+    return saved, {**(saved or {}), 'run': str(actual), 'device': device or 'solo'}
+
+
+def _run_arg(name):
+    """Resolve the read source first. Fallback only considers runs the caller may read."""
+    import frostline_runs as FRU
+    current = read_session()
+    if USERS.multi_user() and name in (None, '', 'last'):
+        if current and current.get('run') and Path(current['run']).is_dir() and not FRU.is_internal(Path(current['run']).name):
+            d = Path(current['run'])
+            _, source = _run_source(d, current)
+            if not USERS.read_denial(AGENT_ROOT, source['device'], source):
+                require_read(source, source['device'])
+                return FRU, d.resolve(), "this device's last session", current
+        rows = _readable_runs(1, own=True)   # the implicit "last" never lands on a run that was only shared with the caller
+        d, how = (Path(rows[0]['path']), 'the newest run record of yours') if rows else (None, 'no run records of yours yet')
+    else:
+        d, how = FRU.resolve(name, RUNS, current)
     if d is None:
-        raise Fail('not-found', '%s%s' % (how, ' (on a shared box only your own runs are listed)' if member else ''),
-                   next='frostline run list   (the runs on this box)')
-    if member and USERS.read_owner(d) != CALLER:
-        raise Fail('permission', 'run %s belongs to another member' % d.name, next='frostline run list   (your runs)')
-    cands = [AGENT_ROOT / 'session.json'] + ([p / 'session.json' for p in (AGENT_ROOT / 'devices').iterdir() if p.is_dir()]
-                                             if (AGENT_ROOT / 'devices').is_dir() else [])
-    s, _ = FRU.session_of(d, cands)
-    return FRU, d, how, s
+        raise Fail('not-found', how, next='frostline run list')
+    saved, source = _run_source(d, current)
+    try:
+        require_read(source, source['device'])
+    except Fail as failure:
+        if failure.kind == 'permission' and name not in (None, '', 'last') and USERS.multi_user() and not USERS.read_actor()[1]:
+            # a run the caller cannot read answers exactly as a run that does not exist: a guessed name confirms nothing
+            raise Fail('not-found', 'no run named %s' % name, next='frostline run list') from None
+        raise
+    return FRU, d.resolve(), how, saved
+
+
+def _readable_runs(limit, internal=False, own=False):
+    import frostline_runs as FRU
+    if not USERS.multi_user() or USERS.read_actor()[1]:
+        return FRU.list_runs(RUNS, limit, internal=internal)
+    rows = []
+    actor = USERS.read_actor()[0]
+    for row in FRU.list_runs(RUNS, None, internal=internal):
+        _, source = _run_source(row['path'])
+        if own and USERS.read_owner(Path(row['path'])) != actor:
+            continue
+        if not USERS.read_denial(AGENT_ROOT, source['device'], source):
+            rows.append(row)
+            if len(rows) >= limit:
+                break
+    return rows
 
 
 def cmd_run(a):
@@ -10662,42 +11315,45 @@ def cmd_run(a):
     if a.action not in ('show', 'list'):
         raise Fail('usage', 'run executes scripts as you, through the installed frostline command, never as the service account or root',
                    next='frostline help run')
-    import frostline_runs as FRU
     if a.action == 'list':
-        member = MULTI and not GATED and CALLER and not USERS.is_admin(CALLER)
-        rows = FRU.list_runs(RUNS, a.limit, internal=a.all, owner=CALLER if member else None,
-                             read_owner=USERS.read_owner if member else None)
+        rows = _readable_runs(a.limit, a.all)
         return {'ok': True, 'runs': rows, 'count': len(rows), 'next': 'frostline run show NAME'}
     FRU, d, how, s = _run_arg(a.name)
     v = kit_version()
-    dev = None
-    if s and s.get('prefix'):
-        for p, x in live_sessions():
-            if x.get('id') == s.get('id'):
-                dev = x.get('device') or (Path(p).parent.name if Path(p).parent.parent.name == 'devices' else None)
     import frostline_report as FR
-    secrets = FR.gather_secrets(CFG, d)   # the same scrubber as logs --run: launch line, renderer line, cache reason
+    secrets = FR.gather_secrets(CFG, d)
     return FRU.show(d, s, how, {'release': v.get('release'), 'kit_content': v.get('kit_content')},
-                    'installed' if INSTALLED else 'lab', str(Path(__file__).resolve()), device=dev or DEVICE,
+                    'installed' if INSTALLED else 'lab', str(Path(__file__).resolve()), device=(s or {}).get('device') or DEVICE,
                     alive=supervisor_alive(s) if s else None,
                     scrub=lambda b: FR.scrub_bytes(b, secrets, redact_ip_email=False))
 
 
+def cmd_read_run(a):
+    """Authorize an MCP continuation without loading any log text."""
+    _, run, _, s = _run_arg(a.run)
+    if a.session != (s or {}).get('id'):
+        raise Fail('permission', 'The log source session changed.')
+    return {'ok': True}
+
+
+def _log_source(run, session):
+    return {'run': Path(run).name, 'session': (session or {}).get('id')} if run else None
+
+
 def _logs_of_run(a):
-    """tooling lane (audit row 1): `frostline logs --run last|NAME [--native|--app-stdout|--launcher|--service S]`: a run
-    record's logs through the report's scrubber, readable by the caller without sudo"""
+    """Read the selected run's logs through the same grant check as live logs."""
     import frostline_report as FR
-    FRU, d, how, s = _run_arg(a.run or 'last')
+    FRU, d, _, s = _run_arg(a.run or 'last')
     source = 'launcher' if a.launcher else 'app-stdout' if a.app_stdout else 'native'
     if a.js:
         raise Fail('usage', 'the JS console lives on the running device: frostline logs --js (without --run)',
                    next='frostline logs --run %s --native   (the app process stderr of that run)' % d.name)
     try:
-        drop = (lambda l: bool(RUNTIME_LINE.match(l))) if not a.grep and not a.all else None   # DOGFOOD-1 #15
+        drop = (lambda l: bool(RUNTIME_LINE.match(l))) if not a.grep and not a.all else None
         out = FRU.logs(d, s, source, a.service, a.tail, a.grep, FR.gather_secrets(CFG, d), FR.scrub_bytes, drop, head=getattr(a, 'head', None))
     except LookupError as e:
         raise Fail('not-found', e.args[0], next=e.args[1], **e.args[2])
-    return out
+    return dict(out, read_source=_log_source(d, s))
 
 
 def _drop_runtime_lines(out):
@@ -10726,7 +11382,7 @@ def cmd_logs(a):
     try:
         size = path.stat().st_size
     except OSError:
-        out = {'ok': True, 'source': str(path), 'lines': [], 'cursor': 0}
+        out = {'ok': True, 'source': str(path), 'lines': [], 'cursor': 0, 'read_source': _log_source(s.get('run'), s)}
         if not (a.native or a.app_stdout):   # lab 5 r19: an app that never ran JavaScript has no console file, and that is when
             out['lines'] = _logs_metro_rows(s, a)   # the Metro side matters most
             out['count'] = len(out['lines'])
@@ -10790,6 +11446,7 @@ def cmd_logs(a):
         lines = lines[-a.tail:]
     # L4-0141: say when the view starts after the file's start, so a caller never takes a window for the whole log
     out = {'ok': True, 'source': 'app-stdout' if a.app_stdout else 'native' if a.native else 'js', 'path': str(path), 'cursor': end, 'count': len(lines),
+           'read_source': _log_source(s.get('run'), s),
            'start': start, 'size': size, 'truncated': truncated, 'lines': lines}
     if js:
         _logs_on_screen(s, out)
@@ -11206,7 +11863,8 @@ def action_rows_requested(a):
     if a.cmd not in ROW_ACTIONS:
         return False
     if (getattr(a, 'only', None) or isinstance(getattr(a, 'x', None), str)
-            or getattr(a, 'ref', None) or getattr(a, 'between', None) or getattr(a, 'locate', None)):
+            or getattr(a, 'ref', None) or getattr(a, 'between', None) or getattr(a, 'locate', None)
+            or getattr(a, 'surprise_config', None)):
         return True
     if a.cmd == 'type':
         from frostline_look import is_ref
@@ -11215,7 +11873,7 @@ def action_rows_requested(a):
     return False
 
 
-def tile_hashes(raw, *, full_frame=False):
+def tile_hashes(raw, *, full_frame=False, clock_rect=None):
     """one small hash per screen tile of a display.rgba frame (None without a frame). Full-frame mode includes every pixel"""
     if not raw:
         return None
@@ -11232,7 +11890,13 @@ def tile_hashes(raw, *, full_frame=False):
             base = y * ROW
             for tx in range(TILE_COLS):
                 x1 = SCREEN_W if tx == TILE_COLS - 1 else (tx + 1) * tw
-                crcs[tx] = zlib.crc32(mv[base + tx * tw * 4:base + x1 * 4], crcs[tx])
+                x0 = tx * tw
+                if clock_rect and clock_rect[1] <= y < clock_rect[3]:
+                    left = min(x1, max(x0, clock_rect[0]))
+                    right = min(x1, max(x0, clock_rect[2]))
+                    crcs[tx] = zlib.crc32(mv[base + x0 * 4:base + left * 4], crcs[tx])
+                    x0 = right
+                crcs[tx] = zlib.crc32(mv[base + x0 * 4:base + x1 * 4], crcs[tx])
         out.extend(crcs)
     return out
 
@@ -11252,10 +11916,11 @@ class ScreenWatch:
     """watch the screen until it has changed and is still again (or only a small loop keeps moving). Pure bookkeeping over
     (time, tiles) samples, so tests drive it with a fake frame source and clock."""
 
-    def __init__(self, base, quiet_s=SETTLE_QUIET_S, loops=True, watch=None, loop_share=LOOP_SHARE, early_regions=False):
+    def __init__(self, base, quiet_s=SETTLE_QUIET_S, loops=True, watch=None, loop_share=LOOP_SHARE, early_regions=False, start_row=STATUS_ROWS):
         # watch: the tile indexes that count (None: all). lab 5 r9: wait-stable --region / --ignore
         self.base, self.quiet, self.loops, self.watch, self.share = base, quiet_s, loops, watch, loop_share
         self.early_regions = early_regions
+        self.start_row = start_row
         self.motion_times = collections.deque()
         self.last, self.changed_at, self.t0 = base, {}, None
         self.changed, self.changes, self.loop_set = False, 0, None
@@ -11285,9 +11950,9 @@ class ScreenWatch:
         motion = self.moving()
         if not motion['tiles']:
             return None
-        rect = _tiles_rect(motion['tiles'])
+        rect = _tiles_rect(motion['tiles'], self.start_row)
         area = (set(range(len(self.last))) if self.watch is None else self.watch)
-        covered = tiles_in(rect) & area
+        covered = tiles_in(rect, self.start_row) & area
         if len(covered) <= REGIONAL_SHARE * len(area) or loop_ms:
             return {'still': bool(area - covered), 'animating': rect, 'regional': True, 'moving': motion, 'loop_ms': loop_ms}
         return None
@@ -11340,18 +12005,18 @@ class ScreenWatch:
         hold = max(self.quiet, LOOP_HOLD_S)
         outside = [at for i, at in self.changed_at.items() if i not in region]
         if t - max(outside + [self.t0]) >= hold:
-            return {'still': True, 'animating': _tiles_rect(region)}
+            return {'still': True, 'animating': _tiles_rect(region, self.start_row)}
         return None
 
 
-def tiles_in(rect):
+def tiles_in(rect, start_row=STATUS_ROWS):
     """the tile indexes a rectangle [x, y, w, h] (points) touches"""
     x, y, w, h = rect
-    rows = SCREEN_H - STATUS_ROWS
+    rows = SCREEN_H - start_row
     th, tw = rows // TILE_ROWS, SCREEN_W // TILE_COLS
     out = set()
     for ty in range(TILE_ROWS):
-        y0 = STATUS_ROWS + ty * th
+        y0 = start_row + ty * th
         y1 = SCREEN_H if ty == TILE_ROWS - 1 else y0 + th
         for tx in range(TILE_COLS):
             x0 = tx * tw
@@ -11362,14 +12027,18 @@ def tiles_in(rect):
 
 
 def watch_screen(s, quiet_s, limit_s, base=None, no_change_s=None, loops=True, poll=0.05, watch=None,
-                 loop_share=LOOP_SHARE, early_regions=False, full_frame=False):
+                 loop_share=LOOP_SHARE, early_regions=False, full_frame=False, verify=False, clock_rect=None):
     """block until the screen is still (see ScreenWatch). quiet_s / limit_s / no_change_s are app seconds. With
     no_change_s: return early when nothing at all changed in that time (an action with no visible effect). When it does
     not settle the result says what kept moving (`moving`: tiles and share, `loop_ms`)."""
     n = session_time_scale(s)
-    w = ScreenWatch(base, quiet_s, loops, watch, loop_share, early_regions)
+    if verify:
+        full_frame = True
+    w = ScreenWatch(base, quiet_s, loops, watch, loop_share, early_regions, 0 if full_frame else STATUS_ROWS)
     clock = time.monotonic if full_frame else time.time
     t0 = clock()
+    pending_at = pending_since = None
+    prev_changes = w.changes
     while True:
         t = (clock() - t0) / n
         raw = frame_bytes(s)
@@ -11377,8 +12046,29 @@ def watch_screen(s, quiet_s, limit_s, base=None, no_change_s=None, loops=True, p
             # A gap cannot count toward a continuous hold.
             w.t0 = None
             w.changed_at.clear()
-        r = w.feed(t, tile_hashes(raw, full_frame=True) if full_frame else tile_hashes(raw))
-        if r and (w.changed or no_change_s is None or t >= no_change_s):
+        pending_now = False
+        if verify:
+            pending_now = animation_pending(s)
+            if pending_now:
+                pending_at = t
+                if pending_since is None:
+                    pending_since = t
+            else:
+                pending_since = None
+            tiles = tile_hashes(raw, full_frame=True, clock_rect=clock_rect)
+        else:
+            tiles = tile_hashes(raw, full_frame=True) if full_frame else tile_hashes(raw)
+        r = w.feed(t, tiles)
+        if w.changes != prev_changes:
+            prev_changes = w.changes
+            pending_since = t if pending_now else None
+        # Only a proven repeating/looping animation (blinking caret, spinner with loop_ms) bypasses animation-pending=1.
+        # Non-repeating pending transitions (one-shots with pauses, delayed starts, or non-repeating small regions) stay
+        # unsettled until animation-pending clears for quiet_s or the wait budget runs out.
+        repeating = bool(r is not None and r['animating'] and (r.get('loop_ms') or w.loop_ms()))
+        anim_ok = (pending_at is None or t - pending_at >= quiet_s or repeating)
+        if (r and (not verify or t < limit_s) and anim_ok
+                and (w.changed or no_change_s is None or t >= no_change_s)):
             result = {'settled': r['still'], 'changed': w.changed, 'changes': w.changes, 'app_ms': round(t * 1000),
                       'wall_ms': round(t * 1000 * n), 'animating': r['animating']}
             if r['animating']:
@@ -11422,6 +12112,23 @@ def _point_target(nodes, x, y):
     return best, (best.get('hit') is False)
 
 
+def animation_pending(s):
+    try:
+        return (frames(s) / 'animation-pending').read_bytes() == b'1\n'
+    except OSError:
+        return False
+
+
+def settle_clock(nodes):
+    for node in nodes:
+        label, rect = node.get('label') or '', node.get('f') or ()
+        if (len(rect) == 4 and 0 <= rect[1] < rect[1] + rect[3] <= 54 and rect[2] < 85
+                and re.fullmatch(r'\d{1,2}:\d{2}(?:\s*[AP]M)?', label, re.IGNORECASE)):
+            x, y, w, h = rect
+            return math.floor(x), math.floor(y), math.ceil(x + w), math.ceil(y + h)
+    return None
+
+
 class Settle:
     """armed before an input verb, finished after it: waits for the screen and says what the action did"""
 
@@ -11433,7 +12140,22 @@ class Settle:
         self.limit = dur(getattr(a, 'settle_timeout', None) or SETTLE_MAX_S, '--settle-timeout', 's', n=self.n)
         self.base = self.sig = None
         self.nodes = []
+        self.after_nodes = []
         self.orientation = 1
+        self.verify = getattr(a, 'verify_settle', False)
+        self.clock_rect = None
+        self.surprise_config = getattr(a, 'surprise_config', None)
+        self.before_complete = self.after_complete = False
+
+    def tiles(self):
+        raw = frame_bytes(self.s)
+        return tile_hashes(raw, full_frame=True, clock_rect=self.clock_rect) if self.verify else tile_hashes(raw)
+
+    def tree(self):
+        orientation = scene_orientation(self.s)
+        observed = get_tree(self.s)
+        self.after_complete = not observed.get('truncated')
+        return orientation, nodes_to_interface(orientation, observed.get('nodes', []))
 
     @classmethod
     def from_args(cls, a):
@@ -11451,32 +12173,72 @@ class Settle:
     def arm(self):
         try:
             self.orientation = scene_orientation(self.s)
-            self.nodes = nodes_to_interface(self.orientation, get_tree(self.s).get('nodes', []))
+            observed = get_tree(self.s)
+            self.before_complete = not observed.get('truncated')
+            nodes = observed.get('nodes', [])
+            if self.verify:
+                self.clock_rect = settle_clock(nodes)
+            self.nodes = nodes_to_interface(self.orientation, nodes)
             self.sig = _tree_signature(self.nodes)
         except Fail:
             self.nodes, self.sig = [], None
-        self.base = tile_hashes(frame_bytes(self.s))
+        self.base = self.tiles()
         return self
+
+    def verified_wait(self):
+        start = time.monotonic()
+
+        def available():
+            return max(0, self.limit - (time.monotonic() - start) / self.n)
+
+        watch = {'verify': True, 'clock_rect': self.clock_rect}
+        w = watch_screen(self.s, SETTLE_QUIET_S, available(), base=self.base, no_change_s=SETTLE_NO_CHANGE_S, **watch)
+        observed = None
+        try:
+            observed = self.tree()
+            if self.sig is None or not available():
+                w['settled'] = False
+            if w['settled'] and self.sig != _tree_signature(observed[1]):
+                remaining = available()
+                if remaining >= SETTLE_QUIET_S:
+                    repeat = watch_screen(self.s, SETTLE_QUIET_S, remaining, base=self.tiles(), **watch)
+                    final = self.tree()
+                    w.update(settled=bool(repeat['settled'] and available() and _tree_signature(observed[1]) == _tree_signature(final[1])),
+                             changed=w['changed'] or repeat['changed'], animating=repeat['animating'])
+                    observed = final
+                else:
+                    w['settled'] = False
+        except Fail:
+            w['settled'] = False
+        elapsed = time.monotonic() - start
+        w.update(app_ms=round(elapsed * 1000 / self.n), wall_ms=round(elapsed * 1000))
+        return w, observed
 
     def finish(self, out):
         """the verb's result plus effect / settled / settle_ms; never raises (the action already happened)"""
         if not isinstance(out, dict) or out.get('ok') is False:
             return out
-        w = watch_screen(self.s, SETTLE_QUIET_S, self.limit, base=self.base, no_change_s=SETTLE_NO_CHANGE_S)
+        observed = None
+        if self.verify:
+            w, observed = self.verified_wait()
+        else:
+            w = watch_screen(self.s, SETTLE_QUIET_S, self.limit, base=self.base, no_change_s=SETTLE_NO_CHANGE_S)
         moving = w['animating']
         screen_changed = w['changed']
         if moving and self.base is not None:
-            after_tiles = tile_hashes(frame_bytes(self.s))
+            after_tiles = self.tiles()
             if after_tiles is not None:
-                ignored = tiles_in(moving)
+                ignored = tiles_in(moving, start_row=0 if self.verify else STATUS_ROWS)
                 screen_changed = any(a != b for i, (a, b) in enumerate(zip(self.base, after_tiles)) if i not in ignored)
         motion = rect_to_interface(self.orientation, moving)
         effect = {'screen_changed': screen_changed, 'tree_changed': None, 'navigated': None,
                   'target_hittable': None, 'covered': None}
-        settled_changes = settled_rows = settled_gen = settled_rows_total = None
+        settled_changes = settled_rows = settled_gen = settled_rows_total = surprise = None
+        pinned = False
+        ao = after_rows = None
         try:
-            ao = scene_orientation(self.s)
-            after = nodes_to_interface(ao, get_tree(self.s).get('nodes', []))
+            ao, after = observed if observed is not None else self.tree()
+            self.after_nodes = after
             if self.sig is not None:
                 effect['tree_changed'] = _tree_signature(after) != self.sig
                 effect['navigated'] = bool(nav_changed(self.nodes, after, motion, min_label_changes=2))
@@ -11486,7 +12248,7 @@ class Settle:
                 settled_changes, after_rows, settled_rows, settled_rows_total = LK.settled_diff(
                     self.nodes, after, *interface_size(ao), gen=settled_gen, only=self.only)
                 if self.s.get('run') and Path(self.s['run']).is_dir():
-                    _save_rows(self.s, after_rows, settled_gen, scope=self.only or 'settled', active=True)
+                    pinned = _save_rows(self.s, after_rows, settled_gen, scope=self.only or 'settled', active=True)
         except Fail:
             pass
         pt = out.get('tap') if isinstance(out.get('tap'), (list, tuple)) else (
@@ -11524,9 +12286,20 @@ class Settle:
                 effect['note'] = 'no effect: nothing tappable is at that point'
             else:
                 effect['note'] = 'no effect: neither the screen nor the tree changed'
+        submit = out.get('submit')
+        submit_bad = submit is False or (isinstance(submit, dict) and (
+            submit.get('ok') is False or bool(submit.get('error')) or bool(submit.get('note'))))
+        type_degraded = bool(out.get('warning')) or (isinstance(out.get('check'), str) and out['check'].startswith('unverified'))
+        if (pinned and self.surprise_config and w['settled'] and not w['animating'] and self.before_complete and self.after_complete
+                and not getattr(self.a, 'secret', False) and not none and not effect.get('covered')
+                and effect.get('target_hittable') is not False and not effect.get('screen_may_be_stale')
+                and not effect.get('note') and not submit_bad and not type_degraded and ao is not None and after_rows is not None):
+            surprise = self.surprise(out, ao, after_rows, settled_changes)
         out = dict(out, effect=effect, settled=w['settled'], settle_ms=w['app_ms'])
         if settled_gen is not None:
             out['gen'] = settled_gen
+        if surprise is not None:
+            out['_surprise'] = surprise
         if settled_changes:
             out['changes'] = settled_changes
         if settled_rows:
@@ -11545,6 +12318,43 @@ class Settle:
         return out
 
 
+    def surprise(self, out, orientation, after, changes):
+        import frostline_look as LK
+        import frostline_surprise as S
+
+        config = self.surprise_config
+        before = LK.rows_of(self.nodes, *interface_size(self.orientation))
+        full_after = LK.rows_of(self.after_nodes, *interface_size(orientation))
+        if orientation != self.orientation or max(len(before), len(full_after)) >= LK.MAX_ROWS:
+            return None
+        app = self.s.get('app') or {}
+        if not app.get('bundle_id') or not app.get('receipt_sha256'):
+            return None
+        pixels = None
+        if config['visual']:
+            raw, width, height = interface_frame(frame_bytes(self.s), orientation)
+            pixels = S.pixels_digest(raw, width, height, config['masks'])
+        action = {k: out[k] for k in ('x', 'y', 'tap', 'at', 'to', 'from', 'label', 'key', 'name',
+                                    'text', 'events', 'fingers', 'scale', 'hold_ms') if k in out}
+        return S.observe(before, after, changes, config, S.tree_digest(before, config['masks']),
+                         [self.cmd, action], [DEVICE, app['bundle_id'], app['receipt_sha256'], self.n, self.only], pixels,
+                         full_after=full_after)
+
+
+def surprise_config(value):
+    try:
+        config = json.loads(value)
+        masks, keep = config['masks'], config['keep']
+        if (not isinstance(config['visual'], bool) or not isinstance(masks, list) or not isinstance(keep, list)
+                or len(masks) > 64 or any(not isinstance(rect, list) or len(rect) != 4
+                                         or any(type(n) is not int or n < 0 for n in rect) for rect in masks)
+                or len(keep) > 6 or any(not isinstance(label, str) or len(label) > 120 for label in keep)):
+            raise ValueError
+        return config
+    except (TypeError, ValueError, KeyError) as error:
+        raise argparse.ArgumentTypeError('invalid surprise configuration') from error
+
+
 def add_settle_args(p, default):
     from frostline_look import ONLY_ROLES
     mode = 'on by default' if default else 'on when using a ref or --only'
@@ -11553,6 +12363,10 @@ def add_settle_args(p, default):
     g.add_argument('--no-wait', action='store_true', help='return as soon as the input is delivered (no effect, no settle_ms)')
     g.add_argument('--settle-timeout', type=dur_syntax, default=None,
                    help='app seconds to wait for the screen to be still (default %g); wall:S = host seconds' % SETTLE_MAX_S)
+    g.add_argument('--surprise-key', help='acknowledge repeated results using this project baseline key')
+    g.add_argument('--keep-target', action='append', help='keep a fresh pin for this exact label in acknowledgements')
+    g.add_argument('--surprise-config', type=surprise_config, help=argparse.SUPPRESS)
+    g.add_argument('--verify-settle', action='store_true', help='also watch the upper screen and recheck the tree and compositor before returning')
     g.add_argument('--strict', action='store_true', help='exit 18 (no-effect) when neither the screen nor the tree changed')
 
 
@@ -12995,7 +13809,7 @@ def _relaunch_after(s, staged):
 
 def cmd_snapshot(a):
     """canon4.7 H09: thread + darlingserver microthread snapshot of the running session (RUN/stallsnap/<n>-manual/)."""
-    s = read_session()
+    s = require_read(read_session(), DEVICE)
     if not s or s.get('state') in ('ended', 'failed'):
         raise Fail('no-session', 'no running session')
     run = Path(s['run'])
@@ -13029,7 +13843,7 @@ def cmd_doctor(a):
     if getattr(a, 'host', False) or (not run and not live and not failed and not getattr(a, 'last', False)):
         # devx: nothing running and nothing failed -> check this machine and say what to fix
         import frostline_hostcheck as HC
-        r = HC.run(CFG, read_session)
+        r = HC.run(CFG, visible_session)
         sc = _shared_cache_state()
         if sc.get('background') == 'failed':
             r['shared_cache'] = sc
@@ -13047,7 +13861,6 @@ def cmd_doctor(a):
             pass
         try:
             import frostline_run as RUN
-            import frostline_users as USERS
             sb = RUN.doctor_sandbox_check(multi_user=bool(USERS.multi_user()), run_check=False)
             r['run_sandbox'] = sb
             if sb.get('warnings'):
@@ -13064,7 +13877,11 @@ def cmd_doctor(a):
             print('\n'.join(HC.render(UIO, r)))
             sys.exit(0 if r['ok'] else EXIT['error'])
         return dict(r, cmd='doctor', mode='host')
-    if not run:
+    if USERS.multi_user():
+        _, selected_run, _, s = _run_arg(run or 'last')
+        run = str(selected_run)
+        live = bool(s) and s.get('state') not in ('ended', 'failed') and supervisor_alive(s)
+    elif not run:
         if not s:
             raise Fail('no-session', 'no launch to explain yet', next='frostline doctor --host')
         run = s['run']
@@ -13216,12 +14033,20 @@ def _doctor_bundle(a):
         raise Fail('permission', 'cannot write the bundle into %s (permission denied)' % out, next='frostline doctor --bundle --out /tmp')
     extra = {}
     try:
-        extra['host-check.json'] = json.dumps(HC.run(CFG, read_session), indent=1, default=str)
+        extra['host-check.json'] = json.dumps(HC.run(CFG), indent=1, default=str)
     except Exception as e:   # noqa: BLE001 - a broken check is itself worth sending
         extra['host-check.json'] = json.dumps({'error': repr(e)[:300]})
     import frostline_config as FC
-    s = None if a.run else read_session()   # the selected device's last launch first (--device), as plain `doctor` does
-    run = Path(s['run']) if s and s.get('run') and os.path.isdir(s['run']) else FR.find_run(a.run, FC.resolve(export=False))
+    if USERS.multi_user():
+        try:
+            _, run, _, _ = _run_arg(a.run or 'last')
+        except Fail as failure:
+            if a.run or failure.kind != 'not-found':
+                raise
+            run = None  # a host-only bundle never resolves another default
+    else:
+        s = None if a.run else read_session()
+        run = Path(s['run']) if s and s.get('run') and os.path.isdir(s['run']) else FR.find_run(a.run, FC.resolve(export=False))
     if run is not None:
         spec = importlib.util.spec_from_file_location('fl_doctor', str(Path(__file__).resolve().with_name('frostline_doctor.py')))
         mod = importlib.util.module_from_spec(spec)
@@ -13237,7 +14062,7 @@ def _doctor_bundle(a):
     ns = argparse.Namespace(run=str(run) if run else None, out=str(out), max_mb=25.0, shots=6, redact=getattr(a, 'redact', None),
                             allow_no_run=True, extra=extra)
     try:
-        res = FR.run(ns)
+        res = FR.run(ns, run_dir=run)
     except PermissionError as e:
         raise Fail('permission', 'cannot write %s (permission denied)' % (e.filename or out), next='frostline doctor --bundle --out /tmp')
     if not res.get('ok'):
@@ -13612,8 +14437,13 @@ def flow_matches(nodes, sel):
     for nd in nodes:
         if not nd.get('vis') or not nd.get('c'):
             continue
-        if 'text' in sel and not any(_name_matches(str(sel['text']), nd.get(k)) for k in ('label', 'text')):
-            continue
+        if 'text' in sel:
+            want_text = str(sel['text'])
+            if fold_label(want_text) == fold_label(SECURE_FIELD_LABEL):
+                if not (nd.get('secure') or nd.get('isSecure')):
+                    continue
+            elif not any(_name_matches(want_text, nd.get(k)) for k in ('label', 'text')):
+                continue
         if 'id' in sel and not _name_matches(str(sel['id']), nd.get('id')):
             continue
         # lab 4 t85: `enabled: true` skips nodes the tree marks "disabled" (the AX walk's
@@ -14331,6 +15161,21 @@ FLOW_STRICT_ACTIONS = ('tapOn', 'doubleTapOn', 'longPressOn', 'swipe', 'twoFinge
 FOCUSED_TAP_NOTE = 'The selected text field already had focus.'
 
 
+def flow_field_at_point(s, x, y):
+    """the topmost visible node whose frame holds the point, only when it is an unoccluded text field (a strict tapOn by
+    point on a field that already has focus is not a no-effect failure, unless another view covers that point)"""
+    try:
+        nodes = get_tree(s, forget=True).get('nodes', [])
+    except Fail:
+        return None
+    hits = [n for n in nodes if n.get('vis') is not False and not n.get('synthetic')
+            and n.get('f') and n['f'][0] <= x <= n['f'][0] + n['f'][2] and n['f'][1] <= y <= n['f'][1] + n['f'][3]]
+    if not hits:
+        return None
+    top = hits[-1]
+    return top if top.get('field') else None
+
+
 def flow_field_already_focused(s, nd):
     """Match the observer's first responder to the selected field in the full native tree."""
     cls = nd.get('cls')
@@ -14494,9 +15339,17 @@ def _flow_step(s, st, out_dir, state):
     if cmd == 'tapOn':
         if 'point' in arg:
             x, y = flow_point(arg['point'], state)
+            focused = False
+            if state.get('strict') and not arg.get('optional') and not arg.get('allowOccluded'):
+                # tooling r31: a tap by point on the field that already has focus is not a no-effect failure (checked before tap)
+                nd = flow_field_at_point(s, x, y)
+                focused = nd is not None and flow_field_already_focused(s, nd)
             send_plan(s, plan_tap(x, y))
             flow_settle(s)
-            return {'tap': [round(x, 1), round(y, 1)]}
+            out = {'tap': [round(x, 1), round(y, 1)]}
+            if focused:
+                out['_already_focused'] = True
+            return out
         nd, nodes = flow_find(s, arg, FLOW_LOOKUP_S)
         if not nd:
             raise StepFailed('no visible element matches %s within %.0f s; visible: %s'
@@ -14983,13 +15836,18 @@ def save_evidence(path, data, failure, what):
 
 
 def cmd_recipe(a):
-    """agent-loop lane: `recipe list` and `recipe NAME` (frostline_recipes.py). The installed client does this as you, because
-    the service user cannot read your repository; this is the same thing for a process that can (the CLI run as yourself)."""
+    """agent-loop lane: `recipe list`, `recipe NAME` and `recipe save NAME --last N` (frostline_recipes.py). The installed
+    client does this as you, because the service user cannot read your repository; this is the same thing for a process
+    that can (the CLI run as yourself)."""
     import frostline_project as PJ
     import frostline_recipes as RC
+    if a.name == 'save':
+        return cmd_recipe_save(a)
     if MULTI:   # a shared box: the installed client reads your repository as you and hands over `flow FILE`
         raise Fail('usage', 'recipe on a shared box runs through the frostline command as yourself, not as the service user',
                    next='frostline recipe list')
+    if a.last is not None or a.out or a.include_reads or a.save_name:
+        raise Fail('usage', '--last, --out and --include-reads go with `recipe save NAME`', next='frostline recipe save NAME --last 20')
     sm = PJ.summary()
     try:
         if a.name == 'list':
@@ -15023,6 +15881,40 @@ def cmd_recipe(a):
         raise Fail(shaped.get('error') or 'flow-failed', shaped.get('message') or 'the recipe failed',
                    **{k: v for k, v in shaped.items() if k not in ('ok', 'error', 'message', 'cmd')})
     return shaped
+
+
+def cmd_recipe_save(a):
+    """`recipe save NAME --last N` (tooling r31). Two modes: `--emit-steps` (what the installed client asks of the service
+    on a shared box: this session's journal becomes step rows, nothing is written — the caller writes its own file) and,
+    for a process that can read the caller's folders, the whole save. The journal rows are already redacted (a secret type
+    is '<secret: N chars>'), so the recipe never holds a raw secret."""
+    import frostline_project as PJ
+    import frostline_recipes as RC
+    if MULTI and not a.emit_steps:
+        raise Fail('usage', 'recipe save on a shared box runs through the frostline command as yourself, not as the service user',
+                   next='frostline recipe save NAME --last 20')
+    last = a.last if a.last is not None else RC.SAVE_LAST_DEFAULT
+    if not 1 <= last <= RC.SAVE_LAST_MAX:
+        raise Fail('usage', '--last is 1..%d' % RC.SAVE_LAST_MAX)
+    s = read_session()
+    journal = Path(s['run']) / 'agent-calls.jsonl' if s and s.get('run') else None
+    rows, scanned, complete = RC.rows_from_journal(journal) if journal else ([], 0, True)
+    payload = RC.steps_from_rows(rows, last, include_reads=bool(a.include_reads))
+    if not any(kind == 'step' for kind, _ in payload['items']):
+        raise Fail('no-session', 'this session recorded no actions to save yet (the journal is the CLI calls on this '
+                   'device; MCP `do` steps are one call)', next='frostline tap-label "..."   then frostline recipe save NAME --last 20')
+    payload['journal'] = {'scanned_bytes': scanned, 'complete': complete}
+    app_id = a.app_id or ((s.get('app') or {}).get('bundle_id') if s else None)
+    if a.emit_steps:
+        return dict({'ok': True, 'cmd': 'recipe', 'action': 'save-steps', 'app_id': app_id}, **payload)
+    if not a.save_name:
+        raise Fail('usage', 'recipe save needs a name for the recipe', next='frostline recipe save NAME --last 20')
+    try:
+        dest, where = RC.save_dest(PJ.summary(), a.save_name, a.out)
+        size = RC.write_recipe(dest, RC.recipe_document(app_id, payload['items'], payload['secrets']))
+    except RC.RecipeError as e:
+        raise Fail(e.kind, e.message, **dict(e.extra)) from None
+    return dict(RC.save_answer(a.save_name, dest, where, payload, app_id), bytes=size)
 
 
 def cmd_svc(a, verb=None):
@@ -15446,13 +16338,12 @@ def cmd_report(a):
     if not os.access(out, os.W_OK | os.X_OK):   # lab 4 L4-0189 (dogfood 4.34 #2): a bare PermissionError(13) before
         raise Fail('permission', 'cannot write the report into %s (permission denied)' % out, path=str(out),
                    next='frostline report --out /tmp')
-    if not getattr(a, 'run', None):   # DOGFOOD-2 N10: the caller's last run (the shared session file may be an older launch of the kit's own)
-        try:
-            a.run = str(_run_arg('last')[1])
-        except Fail:
-            pass   # no run of the caller's yet: the report's own answer stands
+    if USERS.multi_user() or not a.run:
+        _, run, _, _ = _run_arg(a.run or 'last')
+    else:
+        run = FR.find_run(a.run, CFG)
     try:
-        res = FR.run(a)
+        res = FR.run(a, run_dir=run)
     except FileNotFoundError as e:
         raise Fail('no-session', str(e))
     except PermissionError as e:
@@ -15605,6 +16496,9 @@ def parser():
     bn.add_argument('--allow-busy', action='store_true', help='measure although other devices are up')
     hp = sub.add_parser('help', help='all commands')
     hp.add_argument('topic', nargs='?', help='a command (frostline help up), or time: durations on a --time-scale device')   # canon4.37.5: `help time` parses (main() answers it before the parser)
+    permit = sub.add_parser('_read-run', help=argparse.SUPPRESS)
+    permit.add_argument('run')
+    permit.add_argument('--session')
     u = sub.add_parser('up', help='launch an app and wait for its first screen. Each agent passes its own --device NAME: agents that omit it share the device "default"',
                        description='Launch an app. The result includes wall seconds for preparation, device boot, '
                                    'app install, launch, first frame and settling, plus this launch’s cache admission. '
@@ -15720,6 +16614,8 @@ def parser():
     d.add_argument('--timeout', type=float, default=240)
     d.add_argument('--all', action='store_true', help='stop every device of yours (on a shared box only your own; never the '
                    'runtime\'s background device) and report what is left')
+    d.add_argument('--purge', action='store_true', help='also delete the kept dev source checkout (a plain down keeps it when '
+                   'it fits the keep cap and the filesystem has 50 GiB free; the next dev can reuse prepare)')
     d.add_argument('--wait', action='store_true', help='wait until no process of the device (with --all: of those devices) is left, up to --timeout, then say so')
     sub.add_parser('ps', help='what is up on this box: devices, whose, how old, time left, and processes left over from ended sessions',
                    **ex('frostline ps --json', 'frostline down --all --wait   (stop your devices and check nothing is left)'))
@@ -16045,6 +16941,7 @@ def parser():
     wf.add_argument('--fail-if', action='append', metavar='LABEL', help='stop at once (exit 16) when a visible label contains this, '
                     'e.g. the app\'s error text; repeat for more')
     wf.add_argument('--new', action='store_true', help='match only labels added since the last action, excluding typed text')
+    wf.add_argument('--include-typed', action='store_true', help='allow the input field to match the text just typed')
     wf.add_argument('--appear-within', help='with --gone, first require the label to appear within this app-time duration')
     wf.add_argument('--ignore-alerts', action='store_true', help='keep waiting through alerts and built-in error labels')
     wf.add_argument('--still-for', type=dur_syntax, default=WAIT_STILL_S,
@@ -16230,7 +17127,8 @@ def parser():
     dv.add_argument('--source', help='caller-owned worktree on this box')
     dv.add_argument('--repo', help='Git repository to fetch as the caller (default: the origin of this folder)')
     dv.add_argument('--ref', help='a branch, a full commit id or a pull request number (N or pull/N: its head through the repository\'s refs/pull/N/head); '
-                                  'another ref of the same repository on this device is a switch that keeps what prepare installed')
+                                  'another ref of the same repository on this device is a switch that keeps what prepare installed; a switch that changes a '
+                                  '`native:` path of the project file is refused until --build rebuilds the bundle')
     dv.add_argument('--app', metavar='NAME', help='the added app to run, instead of `app:` of the project file')
     dv.add_argument('--backend', metavar='URL', help='tell the app its backend the way the project file declares (backend_env or backend_arg); '
                                                       'refused when it declares none')
@@ -16274,9 +17172,12 @@ def parser():
     rcp = sub.add_parser('recipe', help='run a recipe (a flow kept in the app repository, .frostline/recipes/NAME.yaml), or list them', **ex(
         'frostline recipe list                         the recipes of this project and your own scratch ones',
         'frostline recipe open-dev                     run one: stops at the first step that no longer matches and says why',
+        'frostline recipe save login --last 8           the session\'s last 8 recorded actions as .frostline/recipes/login.yaml',
         'frostline recipe say -e MSG=hello             a ${MSG} value (secrets: --env-file FILE, mode 600)',
         'frostline recipe                              the project file\'s default_recipe'))
-    rcp.add_argument('name', nargs='?', help='a recipe name, or "list"; none = default_recipe of .frostline/project.yaml')
+    rcp.add_argument('name', nargs='?', help='a recipe name, or "list"; none = default_recipe of .frostline/project.yaml. '
+                                             '"save NAME --last N" writes the session\'s last N recorded actions as a new recipe')
+    rcp.add_argument('save_name', nargs='?', help=argparse.SUPPRESS)
     rcp.add_argument('-e', '--env', action='append', metavar='KEY=VALUE', help='a ${KEY} value (like flow -e)')
     rcp.add_argument('--env-file', action='append', metavar='FILE', help='KEY=VALUE lines from a mode-600 file of yours (secrets)')
     rcp.add_argument('--app', help='added app name (default: app in .frostline/project.yaml; a session already up is used as it is)')
@@ -16286,6 +17187,10 @@ def parser():
     rcp.add_argument('--strict', action='store_true', help='an input step that leaves the screen unchanged fails the recipe (like flow --strict)')
     rcp.add_argument('--dry-run', action='store_true', help='check the recipe file against the supported subset only')
     rcp.add_argument('--observe', action='store_true', help=argparse.SUPPRESS)   # r28: compare's per-step picture and rows, in OUTPUT/observe
+    rcp.add_argument('--last', type=int, metavar='N', help='with `recipe save NAME`: this many of the session\'s latest recorded actions (default 20)')
+    rcp.add_argument('--out', metavar='PATH', help='with `recipe save`: write the recipe to this file instead of .frostline/recipes/NAME.yaml')
+    rcp.add_argument('--include-reads', action='store_true', help='with `recipe save`: keep the looks and screenshots between the actions as comments')
+    rcp.add_argument('--emit-steps', action='store_true', help=argparse.SUPPRESS)
     sv = sub.add_parser('svc', help='the things your app needs around it (a backend, a tunnel), started detached with a readiness check and stopped by down. Each belongs to the '
                                     'device that started it (--device NAME; agents that omit it share "default"): a project service marked `shared: true` (one Metro for several devices) is '
                                     'started once, counted by the devices that use it, and stopped with the last of them; status shows the scope; down stops your device\'s, --every-device all of yours. Runs as you; '
@@ -17668,7 +18573,7 @@ def cmd_add(a):
             w = {'ok': bool(r.get('ok')), 'message': r.get('message'), 'first_frame_s': (r.get('boot') or {}).get('first_frame'),
                  'run': r.get('run')}
             if r.get('ok'):
-                shot = R / 'shots' / ('%s-first.png' % re.sub(r'[^0-9A-Za-z.-]+', '-', info['name']))
+                shot = warm_shots_dir(owner) / ('%s-first.png' % re.sub(r'[^0-9A-Za-z.-]+', '-', info['name']))
                 shot.parent.mkdir(parents=True, exist_ok=True)
                 subprocess.run(cli + ['screenshot', str(shot)], capture_output=True, env=env)
                 w['screenshot'] = str(shot) if shot.exists() else None
@@ -17711,9 +18616,21 @@ class _Null:
         return False
 
 
+def warm_shots_dir(member=None):
+    base = R / 'shots'
+    return base / 'users' / member if member else base
+
+
 def cmd_shot(a):
-    """devx: the bytes of a screenshot frostline saved in STATE/shots (the client copies it next to the caller)."""
-    p = R / 'shots' / Path(a.name).name
+    """Return the caller's saved first-screen screenshot for copying back after add."""
+    member = None
+    if USERS.multi_user():
+        actor, service = USERS.read_actor()
+        if actor is None:
+            raise Fail('permission', 'Frostline could not resolve the account requesting this screenshot.')
+        if not service:
+            member = actor
+    p = warm_shots_dir(member) / Path(a.name).name
     if p.suffix != '.png' or not p.is_file():
         raise Fail('not-found', 'no saved screenshot %s' % p.name)
     sys.stdout.buffer.write(p.read_bytes())
@@ -17731,7 +18648,9 @@ def cmd_evidence(a):
     p = Path(live_session()['run']) / 'expect' / name
     if p.is_symlink() or not p.is_file():
         raise Fail('not-found', 'no expectation evidence %s' % name)
-    sys.stdout.buffer.write(p.read_bytes())
+    data = p.read_bytes()
+    check_read_sources()
+    sys.stdout.buffer.write(data)
     sys.stdout.flush()
     return None
 
@@ -18038,6 +18957,8 @@ def kit_version():
     # canon4.35.1 (root, team box): `version` is the release number (4.35), as users compare it with the download; the recipe
     # format (4.12.0, which never moves) is `format`. Nothing reads `version` from this output (frostline_update reads the kit files).
     out = {'ok': True, 'cmd': 'version', 'release': release, 'version': release.split()[-1] if release else None}
+    if callable(getattr(USERS, 'read_denial', None)) and not {'status', 'ui-tree', 'wait-stable'} & USERS.READ_ONLY:
+        out['private_device_reads'] = True
     try:
         rc = json.loads((home / 'stack/core.json').read_text())
         out.update(format=rc.get('version'), recipe=((rc.get('kit') or {}).get('recipe_content_sha256') or '')[:12] or None)
@@ -18144,6 +19065,10 @@ def _member_io(a):
     global OUTS
     a._member_app_snapshot = None   # provenance from this invocation, never parsed from argv
     member_route = MULTI and not GATED and not USERS.is_admin(CALLER)
+    if MULTI and CALLER and a.cmd == 'record' and os.environ.get('FROSTLINE_VIEW_LEASE'):
+        from frostline_view import private_clip_dir
+        if private_clip_dir(a.out):
+            return  # the viewer creates and owns this exact temporary directory
     staged_admin_flow = False
     if MULTI and not GATED and CALLER and not member_route and a.cmd == 'flow' and a.output:
         # A matching path string alone grants nothing. Authenticate the admin's
@@ -18155,7 +19080,7 @@ def _member_io(a):
         else:
             os.close(fd)
             staged_admin_flow = True
-    caller_report = a.cmd == 'report' and CALLER and not GATED
+    caller_report = (a.cmd == 'report' or (a.cmd == 'doctor' and getattr(a, 'bundle', False))) and CALLER and not GATED
     caller_app = CALLER and not GATED and a.cmd in ('add', 'up', 'relaunch', 'push-file', 'flow') and bool(_member_inputs(a))
     if not (member_route or caller_report or caller_app or staged_admin_flow):
         return
@@ -18163,15 +19088,11 @@ def _member_io(a):
                          strict_acl=a.cmd in ('flow', 'report'))
     cmd = a.cmd
     try:
-        if cmd == 'report':
+        if cmd == 'report' or (cmd == 'doctor' and getattr(a, 'bundle', False)):   # the bundle is written as the caller, like report
             a.out = OUTS.dir(a.out or '.')
-            if a.run and MULTI and not USERS.is_admin(CALLER):
-                a.run = _own_run(a.run)
             if a.redact:
                 body = USERS.read_stage_file(CALLER, a.redact)
                 a.redact = str(OUTS.temp('redact.json', body))   # L4-0240 (review #3 R2): removed when the command ends
-        elif cmd == 'doctor' and a.run:
-            a.run = _own_run(a.run)
         elif cmd == 'record':
             raw = a.out
             if getattr(a, 'status', False):   # lab 5 r6: read the running take's live.json where it is; move nothing
@@ -18431,10 +19352,10 @@ def main():
         sys.exit(frostline_skill.run(argv[1:], json_out=not HUMAN))
     if not argv:   # devx: a short overview, not a usage error
         if HUMAN:
-            print('\n'.join(H.overview(UIO, CFG, read_session)))
+            print('\n'.join(H.overview(UIO, CFG, visible_session)))
         else:
             emit({'ok': True, 'cmd': 'overview', 'apps': [x['name'] for x in H.list_apps(CFG)],
-                  'runtime_ready': (R / 'machine.json').is_file(), 'session': (read_session() or {}).get('state')})
+                  'runtime_ready': (R / 'machine.json').is_file(), 'session': (visible_session() or {}).get('state')})
         sys.exit(0)
     if argv[:2] == ['help', 'first-hour']:   # tooling lane: the first-hour path, for a shell and (as JSON) for an agent
         if HUMAN:
@@ -18534,7 +19455,19 @@ def main():
     global OWNER_FORCE
     OWNER_FORCE = force
     _sessionless_device(a.cmd)
-    if a.cmd != '_supervise' and not (a.cmd == 'up' and _DEV_ARG == 'auto'):
+    global READ_GATE, OUTS
+    READ_GATE = a.cmd in USERS.DEVICE_READS or (a.cmd == 'control' and a.action == 'status')
+    read_command = READ_GATE or a.cmd in USERS.RESOLVED_READS or (a.cmd == 'explore' and a.app in ('diff', 'board'))
+    if a.cmd == 'doctor' and a.bisect:
+        read_command = False
+    READ_SOURCES.clear()
+    if read_command:
+        if USERS.multi_user() and USERS.read_actor()[0] is None:
+            _refuse(a.cmd, ('Frostline could not resolve the account requesting this read.', 'frostline devices'))
+        if READ_GATE and a.cmd not in ('logs', 'record', 'audio', 'status', 'snapshot'):
+            if denied := USERS.read_denial(AGENT_ROOT, DEVICE, read_session()):
+                _refuse(a.cmd, (denied, 'frostline devices'))
+    if not read_command and a.cmd != '_supervise' and not (a.cmd == 'up' and _DEV_ARG == 'auto'):
         _owner_gate(a.cmd, force, sub=getattr(a, 'action', None))
     if a.cmd == '_supervise':
         sys.exit(cmd_supervise(a.sid))
@@ -18543,7 +19476,7 @@ def main():
         sys.exit(EXIT['usage'])
     fn = {'prewarm': cmd_prewarm, 'add': cmd_add, 'apps': cmd_apps, 'data': cmd_data, 'push-file': cmd_push_file, 'trust': cmd_trust, '_shot': cmd_shot, '_evidence': cmd_evidence, '_front-source': cmd_front_source, 'up': cmd_up, 'down': cmd_down, 'status': cmd_status, 'control': cmd_control, 'screenshot': cmd_screenshot, 'tap': cmd_tap, 'double-tap': cmd_double_tap, 'rotate': cmd_rotate, 'appearance': cmd_appearance, 'pinch': cmd_pinch, 'multitouch': cmd_multitouch,
           'expect': cmd_expect, 'swipe': cmd_swipe, 'record': cmd_record, 'capture': cmd_capture, 'take': cmd_take, 'type': cmd_type, 'key': cmd_key, 'hold': cmd_hold, 'wait-stable': cmd_wait_stable, 'wait-home': cmd_wait_home,
-          'logs': cmd_logs, 'run': cmd_run, 'wait': cmd_wait, 'ps': cmd_ps, 'do': cmd_do, 'look': cmd_look, 'locate': cmd_locate, 'stats': cmd_stats, 'gc': cmd_gc, 'ui-tree': cmd_ui_tree, 'tap-label': cmd_tap_label, 'find': cmd_find, 'ocr': cmd_ocr, 'motion': cmd_motion, 'explore': cmd_explore, 'strip': cmd_strip, 'wait-for': cmd_wait_for, 'audio': cmd_audio,
+          'logs': cmd_logs, 'run': cmd_run, '_read-run': cmd_read_run, 'wait': cmd_wait, 'ps': cmd_ps, 'do': cmd_do, 'look': cmd_look, 'locate': cmd_locate, 'stats': cmd_stats, 'gc': cmd_gc, 'ui-tree': cmd_ui_tree, 'tap-label': cmd_tap_label, 'find': cmd_find, 'ocr': cmd_ocr, 'motion': cmd_motion, 'explore': cmd_explore, 'strip': cmd_strip, 'wait-for': cmd_wait_for, 'audio': cmd_audio,
           'restart-app': cmd_restart_app, 'relaunch': cmd_relaunch, 'doctor': cmd_doctor, 'back': cmd_back, 'flow': cmd_flow, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, 'sandbox': cmd_dev, '_scrub': cmd_scrub,
           'snapshot': cmd_snapshot, 'test': cmd_test, 'selftest': cmd_selftest, 'devices': cmd_devices, 'report': cmd_report,
           '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, 'remove': cmd_remove}[a.cmd]
@@ -18552,9 +19485,11 @@ def main():
         limit = G.limit_s(a, session_time_scale())
         given = getattr(a, 'hard_timeout', None) is not None or getattr(a, 'deadline', None) is not None
         disarm = G.arm(a.cmd, limit, given, G.waits_of(a))
-        if ((a.cmd in INPUT_COMMANDS and not (a.cmd == 'test' and a.list)) or
-                (a.cmd == 'record' and os.environ.get('FROSTLINE_VIEW_LEASE'))):
-            _control_check(read_session())
+        if a.cmd in INPUT_COMMANDS and not (a.cmd == 'test' and a.list):
+            selected = read_session()
+            if selected and selected.get('state') not in ('ended', 'failed'):
+                require_read(selected, DEVICE)
+            _control_check(selected)
         _member_io(a)
         if a.cmd in INPUT_COMMANDS - {'relaunch', 'test'}:
             _raise_if_app_exited(read_session() or {})
@@ -18567,7 +19502,7 @@ def main():
             if settle:
                 action_session = settle.s
                 action_nodes = settle.nodes if settle.sig is not None else None
-            elif a.cmd in EXPECT_ACTIONS or a.cmd in ('relaunch', 'restart-app', 'flow'):
+            elif a.cmd in INPUT_COMMANDS or a.cmd == 'flow':
                 try:
                     action_session = live_session()
                     if a.cmd in EXPECT_ACTIONS:
@@ -18575,13 +19510,26 @@ def main():
                 except Fail:
                     pass
             out = fn(a)
-            if action_session is not None and isinstance(out, dict) and out.get('ok', True):
+            action_ok = action_session is not None and isinstance(out, dict) and out.get('ok', True)
+            if action_ok:
                 typed = a.text if a.cmd == 'type' and not a.secret else None
                 orientation = settle.orientation if settle else scene_orientation(action_session)
+                target = action_target(out, orientation)
+                # Preserve action evidence even when a later settle assertion fails.
                 remember_action(action_session, action_nodes, typed, carry_echo=a.cmd in EXPECT_ACTIONS and a.cmd != 'type',
-                                target=action_target(out, orientation))
+                                target=target, kind=a.cmd)
             if settle:
                 out = settle.finish(out)
+            if action_ok and a.cmd == 'type':
+                before, after = action_nodes, settle.after_nodes if settle else []
+                if not settle:
+                    before = nodes_to_interface(orientation, before) if before is not None else None
+                    with contextlib.suppress(Fail):
+                        after = nodes_to_interface(scene_orientation(action_session), get_tree(action_session).get('nodes', []))
+                ev_salt = (read_action_evidence(action_session) or {}).get('salt')
+                scope = typed_echo_scope(before, after, out, typed, a.secret, salt=ev_salt)
+                if scope is not None:
+                    remember_action(action_session, action_nodes, typed, target=target, kind='type', typed_scope=scope, salt=ev_salt)
         if exp:
             if isinstance(out, dict) and out.get('ok') is False:
                 out['expect'] = {'skipped': 'the action itself failed'}
@@ -18595,6 +19543,7 @@ def main():
                         failure.extra.setdefault('effect', out['effect'])
                     raise
         disarm()
+        check_read_sources()
         if OUTS is not None:
             problems = _member_io_finish()
             if problems:
@@ -18611,6 +19560,13 @@ def main():
         sys.exit(EXIT['timeout'])
     except Fail as f:
         disarm()
+        try:
+            check_read_sources()
+        except Fail as denied:
+            f = denied
+        if f.kind == 'permission' and READ_SOURCES and OUTS is not None:
+            OUTS.discard()
+            OUTS = None
         _member_io_finish()
         extra = dict(f.extra)
         if not extra.get('next') and default_next(f.kind, a.cmd):   # lab 4 L4-0197: every error says what to do next

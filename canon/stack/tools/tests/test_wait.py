@@ -219,6 +219,11 @@ class Cli(unittest.TestCase):
         self.assertEqual((c.exception.kind, c.exception.extra['seen']['eta_s']), ('timeout', 400.0))
 
     def test_fresh_install_is_ready_during_background_passes(self):
+        for legacy in (True, False):
+            with self.subTest(legacy=legacy):
+                self.check_fresh_install_is_ready(legacy)
+
+    def check_fresh_install_is_ready(self, legacy):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             root = home / 'protected/dyld'
@@ -226,11 +231,15 @@ class Cli(unittest.TestCase):
             (home / 'KIT-MANIFEST.sha256').write_bytes(manifest)
             recipe = home / 'recipe.json'
             recipe.write_text(json.dumps({'kit': {'recipe_content_sha256': 'recipe'}}))
-            machine = {'kit_recipe_sha256': 'recipe', 'derived': {'runtime': {'receipt_sha256': 'runtime'}},
+            runtime_receipt = home / 'receipt.json'
+            runtime_receipt.write_text(json.dumps({'manifest_sha256': 'runtime-manifest'}))
+            derived = {'path': str(home), 'receipt_sha256': hashlib.sha256(runtime_receipt.read_bytes()).hexdigest()}
+            machine = {'kit_recipe_sha256': 'recipe', 'derived': {'runtime': derived},
                        'runtime_base': {'receipt_sha256': 'base'}}
             machine_path = home / 'machine.json'
             machine_path.write_text(json.dumps(machine))
-            generation = {'runtime_receipts': ['runtime', 'base'], 'generator': 'fixture'}
+            generation = {'runtime_receipts': [derived['receipt_sha256'], 'base']} if legacy else {
+                'version': 4, 'runtime_manifest': 'runtime-manifest', 'base_receipt': 'base'}
             key = hashlib.sha256(json.dumps(generation, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
             directory = root / key
             directory.mkdir(parents=True)
@@ -255,6 +264,11 @@ class Cli(unittest.TestCase):
                 (home / 'KIT-MANIFEST.sha256').write_bytes(b'different kit')
                 self.assertFalse(F._cache_ready(F._shared_cache_state()))
                 (home / 'KIT-MANIFEST.sha256').write_bytes(manifest)
+                if not legacy:
+                    original = runtime_receipt.read_text()
+                    runtime_receipt.write_text(json.dumps({'manifest_sha256': 'different manifest'}))
+                    self.assertFalse(F._cache_ready(F._shared_cache_state()))
+                    runtime_receipt.write_text(original)
                 machine['runtime_base']['receipt_sha256'] = 'different runtime'
                 machine_path.write_text(json.dumps(machine))
                 self.assertFalse(F._cache_ready(F._shared_cache_state()))

@@ -151,6 +151,50 @@ def shot():
     return b'\x10\x20\x30\xff' * (W * 3 * H * 3), W * 3, H * 3, 3
 
 
+class RevocationStopsCapture(unittest.TestCase):
+    """#897 finding 9: a take admitted before a revoke stops acquiring frames at the next check and raises the refusal"""
+
+    class Revoked(Exception):
+        pass
+
+    def authorizer(self, allowed_checks):
+        calls = [0]
+
+        def authorize():
+            calls[0] += 1
+            if calls[0] > allowed_checks:
+                raise self.Revoked('revoked')
+        return authorize, calls
+
+    def test_the_composed_recorder_stops_when_the_grant_goes(self):
+        with tempfile.TemporaryDirectory() as d:
+            fr, out = Path(d) / 'frames', Path(d) / 'out'
+            fr.mkdir()
+            comp = FakeCompositor(fr, 200, 1 / 100.0)
+            authorize, calls = self.authorizer(3)
+            comp.start()
+            started = time.monotonic()
+            with self.assertRaises(self.Revoked):
+                REC.Recorder(fr, out, 30.0, authorize=authorize).run()
+            comp.join()
+            self.assertLess(time.monotonic() - started, 5.0)   # not the 30 s the take asked for
+            self.assertLess(len(list((out / 'frames').glob('*.png'))), 200)
+
+    def test_the_native_recorder_stops_when_the_grant_goes(self):
+        saved, REC.ffmpeg = REC.ffmpeg, lambda: None
+        self.addCleanup(lambda: setattr(REC, 'ffmpeg', saved))
+        with tempfile.TemporaryDirectory() as d:
+            fr, host, out = Path(d) / 'frames', Path(d) / 'host', Path(d) / 'out'
+            fr.mkdir()
+            dh = FakeDisplayHost(fr, 200, 0.2)
+            dh.start()
+            authorize, calls = self.authorizer(4)
+            started = time.monotonic()
+            with self.assertRaises(self.Revoked):
+                REC.NativeRecorder(fr, host, out, 30.0, first_frame=shot, authorize=authorize).run()
+            self.assertLess(time.monotonic() - started, 5.0)
+
+
 class NativeTest(unittest.TestCase):
     def setUp(self):
         self._ffmpeg, REC.ffmpeg = REC.ffmpeg, lambda: None   # the pure-Python conversion: no host tool in the test

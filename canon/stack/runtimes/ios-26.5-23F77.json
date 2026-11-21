@@ -1,0 +1,395 @@
+{
+  "kind": "frostline-runtime-descriptor",
+  "schema_version": 1,
+  "key": "ios-26.5-23F77",
+  "label": "iOS 26.5 (23F77) arm64",
+  "runtime": {
+    "platform": "iOS",
+    "version": "26.5",
+    "build": "23F77",
+    "arch": "arm64",
+    "mach_o_cpu": 16777228,
+    "dvt_identifier": "com.apple.dmg.iPhoneSimulatorSDK26_5_arm64",
+    "asset_type": "com.apple.MobileAsset.iOSSimulatorRuntime",
+    "asset_audience": "02d8e57e-dd1c-4090-aa50-b4ed2aef0062",
+    "volume_runtime_root": "Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.5.simruntime/Contents/Resources/RuntimeRoot",
+    "cache_key": "ios-26.5-23F77-arm64",
+    "runtime_bytes": 16907322654,
+    "manifest": {
+      "path": "manifests/ios-26.5-23F77-arm64.manifest.jsonl.xz",
+      "sha256": "0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9",
+      "prefix": "Contents/Resources/RuntimeRoot/"
+    },
+    "archive": {
+      "bytes": 8522825728,
+      "sha256": "a0872c9d79380c56f1b3a6397bd15a59d8a50534ac67727d979e56a94e8f840b",
+      "dmg_member": "AssetData/Restore/094-56039-099.dmg",
+      "dmg_bytes": 8494282293
+    },
+    "apfs_layout": {
+      "path": "layouts/ios-26.5-23F77-arm64.apfs-layout.xz",
+      "sha256": "5e5832953adda7054b9698f93c57198065f38e9842f9cffa74fdf4cf3dffde3e"
+    },
+    "image": {
+      "sha256": "606fbdce8cc655af3b456028b1716edc6aa4d426dcfb5dc9d940cfbb0baeb7ba",
+      "bytes": 8654307328,
+      "mksquashfs": "4.6.1"
+    },
+    "sdk": {
+      "version": "26.5",
+      "build": "23F81a",
+      "link_min_version": "15.1",
+      "link_sdk_version": "26.5",
+      "note": "runtime build 23F77 is not the SDK build 23F81a (MEASURED runtime/arm-ca-fixture/source_config.py:32)"
+    }
+  },
+  "dyld_cache": {
+    "mode": "optional",
+    "note": "SLIM-PROFILE section 2: launches run without the shared cache; prewarm builds it.",
+    "root_relative": "System/Library/Caches/com.apple.dyld",
+    "builder": "update_dyld_sim_shared_cache",
+    "builder_sim": "update_dyld_sim_shared_cache.sim",
+    "order_files": [
+      "dylib-order.txt",
+      "dirty-data-segments-order.txt"
+    ],
+    "cache_stem": "dyld_sim_shared_cache_arm64",
+    "suffixes": [
+      ".dylddata",
+      ".dylddata.D",
+      ".symbols",
+      ".map"
+    ],
+    "builder_retarget": {
+      "platform": 7,
+      "minos": "0x1a0500",
+      "sdk": "0x1a0500"
+    }
+  },
+  "daemons": {
+    "default_route": [
+      {
+        "service": "com.apple.lsd",
+        "framework": "LaunchServices",
+        "reason": "LaunchServices half for share sheet and file coordination"
+      },
+      {
+        "service": "com.apple.extensionkitservice",
+        "framework": "ExtensionKit",
+        "reason": "extension discovery (lsd group)"
+      },
+      {
+        "service": "com.apple.pasteboard.pasted",
+        "framework": "Pasteboard",
+        "reason": "paste"
+      },
+      {
+        "service": "com.apple.tccd",
+        "framework": "TCC",
+        "reason": "privacy prompts"
+      },
+      {
+        "service": "com.apple.sharingd",
+        "framework": "ShareSheet",
+        "reason": "share sheet activity list"
+      },
+      {
+        "service": "com.apple.sharing.sharesheet",
+        "framework": "ShareSheet",
+        "reason": "in-process sheet and extension registry"
+      },
+      {
+        "service": "com.apple.TextInput.kbd",
+        "framework": "TextInput",
+        "reason": "keyboard preferences and input manager"
+      },
+      {
+        "service": "com.apple.iconservices.iconservicesagent",
+        "framework": "IconServices",
+        "reason": "icons"
+      },
+      {
+        "service": "com.apple.usernotificationsd",
+        "framework": "UserNotifications",
+        "reason": "notification center forwarding"
+      },
+      {
+        "service": "com.apple.FileCoordination",
+        "framework": "FileProvider",
+        "reason": "document coordination"
+      },
+      {
+        "service": "com.apple.cfprefsd.daemon",
+        "framework": "CFPreferences",
+        "reason": "preferences"
+      },
+      {
+        "service": "com.apple.system.notification_center",
+        "framework": "notifyd",
+        "reason": "notifyd"
+      },
+      {
+        "service": "com.apple.locationd",
+        "framework": "CoreLocation",
+        "reason": "location, demand-started"
+      },
+      {
+        "service": "com.apple.nanoregistryd",
+        "framework": "NanoRegistry",
+        "reason": "location client path"
+      },
+      {
+        "service": "com.apple.systemstatusd",
+        "framework": "SystemStatus",
+        "reason": "location client path"
+      }
+    ],
+    "services_opt_in": [
+      {
+        "service": "com.apple.assistant.dictation",
+        "framework": "AssistantServices",
+        "reason": "dictation"
+      },
+      {
+        "service": "com.apple.diagnosticd",
+        "framework": "DiagnosticLog",
+        "reason": "diagnosticd stub"
+      },
+      {
+        "service": "com.apple.trustd.plist",
+        "framework": "Trust",
+        "reason": "TLS trust evaluation"
+      },
+      {
+        "service": "com.apple.securityd",
+        "framework": "Security",
+        "reason": "keychain"
+      },
+      {
+        "service": "com.apple.containermanagerd",
+        "framework": "CoreSimulator",
+        "reason": "container lookup"
+      },
+      {
+        "service": "com.apple.installd",
+        "framework": "MobileInstallation",
+        "reason": "install"
+      },
+      {
+        "service": "com.apple.pkd",
+        "framework": "PassKit",
+        "reason": "passkit demand job"
+      },
+      {
+        "service": "com.apple.searchd",
+        "framework": "Spotlight",
+        "reason": "search"
+      },
+      {
+        "service": "com.apple.geod",
+        "framework": "GeoServices",
+        "reason": "geocoding"
+      },
+      {
+        "service": "com.apple.testmanagerd",
+        "framework": "XCTest",
+        "reason": "XCTest host"
+      }
+    ],
+    "view_services": [
+      {
+        "service": "com.apple.uikit.viewservice.SafariViewService",
+        "framework": "SafariViewService",
+        "reason": "SFSafariViewController / ASWebAuthenticationSession"
+      },
+      {
+        "service": "com.apple.uikit.viewservice.SecureControlService",
+        "framework": "UIKitCore.framework/XPCServices/SecureControlService.xpc",
+        "reason": "secure control"
+      }
+    ],
+    "hosted": [
+      {
+        "service": "com.apple.SpringBoard",
+        "reason": "scene host, status bar and notification UI"
+      },
+      {
+        "service": "com.apple.runningboard",
+        "reason": "process assertions"
+      },
+      {
+        "service": "com.apple.frontboard.systemappservices",
+        "reason": "scene workspace"
+      }
+    ]
+  },
+  "frameworks": {
+    "host_frameworks": [
+      "FrontBoard",
+      "BackBoardServices",
+      "RunningBoardServices",
+      "UIKitServices"
+    ],
+    "xpc_services": [
+      "Speech.framework/XPCServices/localspeechrecognition.xpc",
+      "UIKitCore.framework/XPCServices/SecureControlService.xpc"
+    ],
+    "native_build_frameworks": [
+      "Foundation",
+      "UIKit",
+      "QuartzCore",
+      "CoreFoundation",
+      "CoreGraphics",
+      "Metal",
+      "WebKit"
+    ]
+  },
+  "patch_anchors": [
+    {
+      "id": "uikitcore.gesture-environment.force-update",
+      "library": "UIKitCore.framework/UIKitCore",
+      "symbol": "-[UIGestureEnvironment _forceUpdateForSpringBoardOnly]",
+      "kind": "uuid_symbol_pattern",
+      "uuid": "12364677be3438f79e113421bbf362fc",
+      "offset_hint": 13158360,
+      "offset_hint_hex": "0xc8c7d8",
+      "pattern_hex": "d100c3ff a9014ff4 a9027bfd 910083fd b40004a0 aa0003f3 9000dfe8 f947d508",
+      "source": "runtime/linux-ui-observer/passthrough_gate.m:47"
+    },
+    {
+      "id": "corefoundation.runloop.observers",
+      "library": "CoreFoundation.framework/CoreFoundation",
+      "symbol": "__CFRunLoopRun",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 836,
+      "symbol_offset_hex": "0x344",
+      "uuid": "e74d7b620aac3013a55bf15135d4bd2e",
+      "offset_hint": 600148,
+      "offset_hint_hex": "0x92854",
+      "pattern_hex": "340003b7 39424268 362800a8 aa1403e0 aa1303e1 52800402",
+      "source": "runtime/linux-ui-observer/runloop_fairness.m:57",
+      "note": "The byte signature locates an interior site (__CFRunLoopRun+0x344) within __CFRunLoopRun."
+    },
+    {
+      "id": "glengine.gle-clip-poly.entry",
+      "library": "GLEngine",
+      "symbol": "_gleClipPoly",
+      "kind": "uuid_sha256_pattern",
+      "uuid": "6c96af096c813cf89de797c14ed310df",
+      "offset_hint": 77376,
+      "offset_hint_hex": "0x12e40",
+      "pattern_sha256": "29af224ce4f2bf745e2cb15fe9166e310878d20a4b7376233c0db80adcc502db",
+      "pattern_bytes": 16,
+      "source": "runtime/linux-ui-observer/gl_clip_edge.m:131"
+    },
+    {
+      "id": "libxpc.copy-listener-port-4sim",
+      "library": "/usr/lib/system/libxpc.dylib",
+      "symbol": "xpc_endpoint_copy_listener_port_4sim",
+      "kind": "image_sha256_symbol_pattern",
+      "image_sha256": "881bf664546a48e7a3ad84da34c794f76e2557ff5cd96ce8f987aa7baac22c5b",
+      "offset_hint": 142852,
+      "offset_hint_hex": "0x22e04",
+      "pattern_hex": "c1feff17 718dff17 080c40f9 290c40f9 1f0109eb e0179f1a c0035fd6 00600091",
+      "source": "runtime/arm-display/display.c:1077"
+    },
+    {
+      "id": "quartzcore.main-display",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "-[CADisplayMode preferredScale]",
+      "kind": "image_offset",
+      "offset_hint": 94208,
+      "offset_hint_hex": "0x17000",
+      "source": "runtime/arm-display/screen_geometry.h:34",
+      "site_type": "data",
+      "site_position": "interior",
+      "image_sha256": "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+      "note": "Main-display scale read site inside preferredScale."
+    },
+    {
+      "id": "coreservices.register-application",
+      "library": "CoreServices.framework/CoreServices",
+      "symbol": "-[LSApplicationWorkspace registerApplication:]",
+      "kind": "objc_method_offset",
+      "offset_hint": 1558476,
+      "offset_hint_hex": "0x17c7cc",
+      "source": "runtime/linux-ls-register/ls_register.m:265"
+    },
+    {
+      "id": "uikitcore.uiscreen.display-info",
+      "library": "UIKitCore.framework/UIKitCore",
+      "symbol": "-[UIScreen _displayInfoProvider]",
+      "kind": "image_offset",
+      "offset_hint": 14011620,
+      "offset_hint_hex": "0xd5cce4",
+      "source": "runtime/arm-uis-initialization/initialization.m:200",
+      "uuid": "12364677be3438f79e113421bbf362fc"
+    },
+    {
+      "id": "quartzcore.swcontext.blend-table",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CVIA_TABLE (SWContext blend kernels)",
+      "kind": "image_offset",
+      "offset_hint": 3371096,
+      "offset_hint_hex": "0x337058",
+      "source": "runtime/arm-genuine-ca/sw_ignore_alpha.h:19",
+      "site_type": "data",
+      "image_sha256": "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+      "note": "Blend kernel table indexed by draw_elements."
+    },
+    {
+      "id": "quartzcore.updater.add-background-filters",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::Render::Updater::add_background_filters_",
+      "kind": "symbol_pattern",
+      "offset_hint": 949976,
+      "offset_hint_hex": "0xe7ed8",
+      "pattern_hex": "d10283ff a9046ffc a90567fa a9065ff8",
+      "source": "runtime/arm-genuine-ca/sw_hidden_skip.h:20"
+    },
+    {
+      "id": "libxpc.init-pid-domain",
+      "library": "/usr/lib/system/libxpc.dylib",
+      "symbol": "_xpc_init_pid_domain",
+      "kind": "image_offset",
+      "offset_hint": 119548,
+      "offset_hint_hex": "0x1d2fc",
+      "source": "runtime/arm-display/display.c:1200",
+      "image_sha256": "881bf664546a48e7a3ad84da34c794f76e2557ff5cd96ce8f987aa7baac22c5b"
+    }
+  ],
+  "audit": {
+    "roots": [
+      "canon/stack",
+      "canon/darling",
+      "runtime"
+    ],
+    "code_extensions": [
+      ".py",
+      ".m",
+      ".c",
+      ".h",
+      ".mm",
+      ".sh",
+      ".S"
+    ],
+    "ignore_globs": [
+      "canon/stack/runtimes/",
+      "*/tests/*",
+      "*/fixtures/*",
+      "*/observed/*",
+      "*/receipts/*",
+      "*/metadata/*",
+      "*/docs/*"
+    ],
+    "version_patterns": [
+      "26\\.5",
+      "23F77",
+      "ios-26\\.5",
+      "ios26\\.5",
+      "26_5"
+    ],
+    "offset_pattern": "0x[0-9a-fA-F]{5,}"
+  }
+}

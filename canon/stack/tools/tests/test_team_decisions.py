@@ -83,6 +83,8 @@ class Team(TeamBase):
         rc, out, _ = cli(['up', 'settings', '--solo', '--force'], caller='carol', state=self.state)
         self.assertNotEqual(out.get('error'), 'permission')   # past the gate (this test state has no kit to launch)
         rc, out, _ = cli(['status', '--solo'], caller='carol', state=self.state)
+        self.assertEqual(out.get('error'), 'permission')
+        rc, out, _ = cli(['status', '--solo'], caller=None, state=self.state)
         self.assertNotEqual(out.get('error'), 'permission')
         self.assertIsNone(out.get('device'))
 

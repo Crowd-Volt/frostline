@@ -48,11 +48,21 @@ Loopback unless --listen names another address AND --i-understand-public is give
 or a reverse proxy with TLS). Tokens are kept as sha256 only (mode 600); every request is one audit line (0600; token name, verb,
 device, status, ms; never typed text or file contents).
 """
-import argparse, base64, fcntl, hashlib, hmac, http.client, json, math, os, re, secrets, shutil, socket, stat, subprocess, sys, \
+import argparse, base64, errno, fcntl, hashlib, hmac, http.client, json, math, os, re, secrets, shutil, socket, stat, subprocess, sys, \
     tarfile, threading, time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import ThreadingUnixStreamServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
+
+import frostline_users as USERS
+
+MEMBER_WRAPPER = '/usr/local/bin/frostline'
+AGENT_TOKEN_PREFIX = 'flad_'
+AGENT_TOKEN = re.compile(r'flad_[A-Za-z0-9_-]{43}')
+AGENT_TTL_MAX = 86400
+AGENT_JOURNAL_MAX = 4 << 20
 
 VERSION = '0.2.0'
 CONF = Path(os.environ.get('FROSTLINE_SERVE_HOME') or Path.home() / '.config' / 'frostline-serve')
@@ -62,6 +72,118 @@ SPOOL = Path(os.environ.get('FROSTLINE_SERVE_SPOOL') or Path.home() / '.local' /
 MAX_UPLOAD = 2 << 30
 MAX_JSON = 8 << 20
 AREA_QUOTA = int(os.environ.get('FROSTLINE_SERVE_SPOOL_GB', '20')) << 30   # per token: uploads, trees and outputs together
+UPLOAD_TTL_S = float(os.environ.get('FROSTLINE_SERVE_UPLOAD_TTL_S', '3600'))   # abandoned uploads swept after 1 h with no live session
+_LAST_SWEEP = [0.0]
+
+
+def _any_live_session(state_dir=None):
+    """True when an MCP session or live device session is active (so expired-upload sweep never deletes an in-use upload)."""
+    if MCP_SESSIONS:
+        return True
+    try:
+        if state_dir is None:
+            st_env = os.environ.get('FROSTLINE_STATE')
+            if st_env:
+                state_dir = Path(st_env) / 'frostline-agent'
+            else:
+                import frostline_config as FC
+                state_dir = FC.resolve(export=False).state / 'frostline-agent'
+        agent = Path(state_dir)
+        paths = [agent / 'session.json']
+        devs = agent / 'devices'
+        if devs.is_dir():
+            paths += [d / 'session.json' for d in devs.iterdir() if d.is_dir()]
+        for sp in paths:
+            if not sp.is_file():
+                continue
+            try:
+                rec = json.loads(sp.read_text())
+            except (OSError, ValueError):
+                continue
+            if rec.get('state') not in ('ended', 'failed'):
+                pid = rec.get('supervisor_pid')
+                if not pid or os.path.exists('/proc/%d' % int(pid)):
+                    return True
+    except (Exception, SystemExit):
+        return False   # no frostline state configured on this host (e.g. standalone serve test): no live device session
+    return False
+
+
+def sweep_expired_uploads(spool_root=None, ttl_s=None, now=None, has_live_session=None):
+    """Server-side expiry: remove per-upload dirs under SPOOL/<token>/up/* older than ttl_s when no live session exists."""
+    ttl = UPLOAD_TTL_S if ttl_s is None else float(ttl_s)
+    if ttl <= 0:
+        return []
+    if (has_live_session or _any_live_session)():
+        return []
+    t_now = time.time() if now is None else float(now)
+    root = Path(SPOOL if spool_root is None else spool_root)
+    removed = []
+    if not root.is_dir() or root.is_symlink():
+        return removed
+    for tok_dir in sorted(root.iterdir()):
+        if tok_dir.is_symlink() or not tok_dir.is_dir():
+            continue
+        up_dir = tok_dir / 'up'
+        if up_dir.is_symlink() or not up_dir.is_dir():
+            continue
+        try:
+            ufd = os.open(str(up_dir), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        try:
+            for name in os.listdir(ufd):
+                try:
+                    st = os.lstat(name, dir_fd=ufd)
+                except OSError:
+                    continue
+                if not stat.S_ISDIR(st.st_mode):
+                    continue
+                try:
+                    dfd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=ufd)
+                except OSError:
+                    continue
+                try:
+                    newest = st.st_mtime
+                    children = os.listdir(dfd)
+                    all_reg = True
+                    for child in children:
+                        cst = os.lstat(child, dir_fd=dfd)
+                        if not stat.S_ISREG(cst.st_mode):
+                            all_reg = False
+                            break
+                        newest = max(newest, cst.st_mtime)
+                    if all_reg and t_now - newest >= ttl:
+                        for child in children:
+                            try:
+                                os.unlink(child, dir_fd=dfd)
+                            except OSError:
+                                pass
+                        os.close(dfd)
+                        dfd = None
+                        try:
+                            os.rmdir(name, dir_fd=ufd)
+                            removed.append(str(up_dir / name))
+                        except OSError:
+                            pass
+                except OSError:
+                    pass
+                finally:
+                    if dfd is not None:
+                        os.close(dfd)
+        finally:
+            os.close(ufd)
+    return removed
+
+
+def _maybe_sweep_uploads():
+    now = time.monotonic()
+    if now - _LAST_SWEEP[0] >= 60.0:
+        _LAST_SWEEP[0] = now
+        try:
+            sweep_expired_uploads()
+        except Exception:
+            pass
 MIN_FREE = 10 << 30                                                          # never fill the box's disk below this
 MAX_CONNECTIONS = 1024     # open connections (beyond it: 503 at once)
 PREAUTH_MAX = 256          # connections still sending their request line + headers; a new one evicts the oldest (review 3 T1:
@@ -121,7 +243,7 @@ VERBS = {
     'ui-tree': ('drive', [], {'--all': 'F', '--compact': 'F', '--diff': 'F'}),
     'find': ('drive', ['T'], {'--contains': 'F', '--index': 'N', '--wait': 'N', '--hold': 'N', '--no-settle': 'F', '--drawn': 'F'}),
     'tap-label': ('drive', ['T'], {'--contains': 'F', '--index': 'N', '--wait': 'N', '--hold': 'N', '--no-settle': 'F', '--drawn': 'F'}),
-    'wait-for': ('drive', ['T'], {'--gone': 'F', '--contains': 'F', '--timeout': 'N', '--fail-if': 'T+', '--ignore-alerts': 'F', '--appear-within': 'N', '--still-for': 'N', '--new': 'F'}),
+    'wait-for': ('drive', ['T'], {'--gone': 'F', '--contains': 'F', '--timeout': 'N', '--fail-if': 'T+', '--ignore-alerts': 'F', '--appear-within': 'N', '--still-for': 'N', '--new': 'F', '--include-typed': 'F'}),
     'wait-stable': ('drive', ['N'], {'--timeout': 'N'}),
     'ocr': ('drive', [], {'--text': 'T', '--contains': 'F'}),
     'status': ('drive', [], {}),
@@ -386,16 +508,28 @@ def ttl_seconds(s):
 
 
 def valid(rec):
-    return rec is not None and not (rec.get('expires') and time.time() > rec['expires'])
+    if not isinstance(rec, dict):
+        return False
+    expires = rec.get('expires')
+    return not expires or (type(expires) in (int, float) and time.time() < expires)
+
+
+def agent_record_valid(rec):
+    if not valid(rec) or rec.get('surface') != 'agent-device' or rec.get('scopes') != ['drive']:
+        return False
+    created, expires = rec.get('created'), rec.get('expires')
+    return (type(created) in (int, float) and type(expires) in (int, float)
+            and created <= time.time() < expires and 0 < expires - created <= AGENT_TTL_MAX)
 
 
 def token_lookup(tok):
     """(record with its 'hash', or None)"""
     h = hashlib.sha256(tok.encode()).hexdigest()
+    found = None
     for k, rec in _load().items():
-        if hmac.compare_digest(k, h):
-            return dict(rec, hash=k) if valid(rec) else None
-    return None
+        if hmac.compare_digest(k, h) and valid(rec):
+            found = dict(rec, hash=k)
+    return found
 
 
 def valid_hashes():
@@ -407,7 +541,7 @@ _AUDIT_LOCK = threading.Lock()
 _UNAUTH = {'minute': 0, 'n': 0}
 
 
-def audit(rec, verb, device, rc, ms, phase=None):
+def audit(rec, verb, device, rc, ms, phase=None, surface=None, session=None):
     """one line per request (review 2 N8: also a start line for long calls). Lines without a valid token are rate-limited
     (UNAUTH_PER_MIN a minute, then one count line), and the file is renamed, never replaced, when it grows (review 2 N6)"""
     now = time.time()
@@ -415,6 +549,8 @@ def audit(rec, verb, device, rc, ms, phase=None):
             'device': None if device is None else str(device)[:64], 'rc': rc, 'ms': round(ms)}
     if phase:
         line['phase'] = phase
+    if surface:
+        line.update(surface=surface, session=session, status=rc)
     lines = []
     with _AUDIT_LOCK:
         if not rec:
@@ -465,7 +601,7 @@ def res(th):
         return RES.setdefault(th, {'children': set(), 'socks': set()})
 
 
-def revoker():
+def revoker(endpoint=None):
     """every 5 s: a revoked or expired token loses its MCP sessions, running CLI calls and proxied sockets"""
     while True:
         time.sleep(5)
@@ -473,6 +609,8 @@ def revoker():
             live = valid_hashes()
         except Exception:   # noqa: BLE001
             continue
+        if endpoint:
+            endpoint.sweep(live)
         with MCP_LOCK:
             for k in [k for k, s in MCP_SESSIONS.items() if s.token_hash not in live or time.time() - s.last > McpSession.IDLE_S
                       or s.p.poll() is not None]:
@@ -849,15 +987,17 @@ def only_my_devices(out, devs):
         return json.dumps({'ok': False, 'error': 'filtered', 'message': 'device list not readable'}).encode()
 
 
-def run_cli(rec, cmd, stdin, timeout, cwd):
+def run_cli(rec, cmd, stdin, timeout, cwd, *, connected=None, env=None):
     """one CLI call as a registered child of the token (killed if the token is revoked); at most MAX_CHILDREN at once"""
-    r = res(rec['hash'])
     with RES_LOCK:
+        if connected is not None and not agent_record_valid(_load().get(rec['hash'])):
+            raise Refused(401, 'unauthorized', 'A valid member and device token is required')
+        r = RES.setdefault(rec['hash'], {'children': set(), 'socks': set()})
         if len(r['children']) >= MAX_CHILDREN:
             raise Refused(429, 'busy', 'at most %d calls at once per token' % MAX_CHILDREN)
         # review 3 L3: its own process group, so a revoke or a timeout ends the CLI's children too
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, cwd=str(cwd), start_new_session=True)
+                             stderr=subprocess.PIPE, cwd=str(cwd), env=env, start_new_session=True)
         r['children'].add(p)
     bufs, over = {'out': [], 'err': []}, []
 
@@ -884,7 +1024,19 @@ def run_cli(rec, cmd, stdin, timeout, cwd):
             except OSError:
                 pass
         try:
-            p.wait(timeout=timeout)
+            if connected is None:
+                p.wait(timeout=timeout)
+            else:
+                deadline = time.monotonic() + timeout
+                while p.poll() is None:
+                    if not connected():
+                        terminate_group(p)
+                        raise Refused(499, 'cancelled', 'Client disconnected')
+                    try:
+                        p.wait(timeout=min(0.25, max(0, deadline - time.monotonic())))
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic() >= deadline:
+                            raise
             code = p.returncode
         except subprocess.TimeoutExpired:
             kill_group(p)
@@ -901,6 +1053,18 @@ def run_cli(rec, cmd, stdin, timeout, cwd):
 
 
 MAX_OUTPUT = 64 << 20
+
+
+def terminate_group(p):
+    import signal
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+        p.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        kill_group(p)
+        p.wait()
+    except ProcessLookupError:
+        p.wait()
 
 
 def kill_group(p):
@@ -1398,7 +1562,8 @@ class H(BaseHTTPRequestHandler):
 
     def token(self):
         a = self.headers.get('authorization') or ''
-        return token_lookup(a[7:].strip()) if a.lower().startswith('bearer ') else None
+        rec = token_lookup(a[7:].strip()) if a.lower().startswith('bearer ') else None
+        return rec if rec and rec.get('surface') != 'agent-device' else None
 
     def _run(self, method):
         self._in_run = True
@@ -1495,6 +1660,8 @@ class H(BaseHTTPRequestHandler):
             return
         if u.path == '/v1/files' and method == 'GET':
             return self.files(rec, (parse_qs(u.query).get('path') or [''])[0])
+        if u.path == '/v1/files' and method == 'DELETE':
+            return self.delete_upload(rec, (parse_qs(u.query).get('path') or [''])[0])
         if u.path == '/v1/upload' and method == 'POST':
             return self.upload(rec, (parse_qs(u.query).get('name') or [''])[0], n)
         if u.path == '/v1/sync' and method == 'POST':
@@ -1503,6 +1670,46 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/v1/cli' and method == 'POST':
             return self.cli(rec, n)
         raise Refused(404, 'no-route', 'no such route')
+
+    def delete_upload(self, rec, p):
+        """Delete one regular file the token uploaded under SPOOL/<token>/up/, without following symlinks."""
+        self._verb = 'files-delete'
+        if not p:
+            raise Refused(400, 'usage', 'path=')
+        full = check_path(p, rec, (), out=True)
+        root = area(rec) / 'up'
+        base = next((r for r in (str(root), os.path.realpath(root)) if full.startswith(r + '/')), None)
+        if base is None:
+            raise Refused(403, 'path', 'only uploaded files in your area may be deleted')
+        parts = os.path.relpath(full, base).split('/')
+        if any(x in ('', '.', '..') for x in parts):
+            raise Refused(403, 'path', 'a plain path in your upload area')
+        try:
+            rfd = os.open(str(root), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            raise Refused(404, 'not-found', 'no such file')
+        try:
+            try:
+                dfd = _open_dir(rfd, parts[:-1], False) if len(parts) > 1 else os.dup(rfd)
+            except OSError:
+                raise Refused(404, 'not-found', 'no such file')
+            try:
+                st = os.lstat(parts[-1], dir_fd=dfd)
+                if not stat.S_ISREG(st.st_mode):
+                    raise Refused(403, 'path', 'not a regular file')
+                os.unlink(parts[-1], dir_fd=dfd)
+            except FileNotFoundError:
+                raise Refused(404, 'not-found', 'no such file')
+            finally:
+                os.close(dfd)
+            if len(parts) == 2:   # reclaim the empty per-upload 0700 directory
+                try:
+                    os.rmdir(parts[0], dir_fd=rfd)
+                except OSError:
+                    pass
+        finally:
+            os.close(rfd)
+        return self.send_json(200, {'ok': True})
 
     def files(self, rec, p):
         """a file, or a folder as a tar of its regular files, from the token's area or its own MCP recordings; every step by
@@ -1608,6 +1815,7 @@ class H(BaseHTTPRequestHandler):
 
     def upload(self, rec, name, n):
         self._verb = 'upload'
+        _maybe_sweep_uploads()
         if not NAME.fullmatch(name):
             raise Refused(400, 'usage', 'name=FILE (a plain name)')
         if not ({'install', 'admin'} & scopes_of(rec)):
@@ -1917,7 +2125,7 @@ class H(BaseHTTPRequestHandler):
             r['socks'].difference_update((up, client))
 
 
-class Server(ThreadingHTTPServer):
+class ConnectionLimit:
     daemon_threads = True
     slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
 
@@ -1940,10 +2148,362 @@ class Server(ThreadingHTTPServer):
             self.slots.release()
 
 
+class Server(ConnectionLimit, ThreadingHTTPServer):
+    pass
+
+
+class AgentDeviceServer(ConnectionLimit, ThreadingUnixStreamServer):
+    journal_lock = threading.Lock()
+
+    def verify_request(self, request, client_address):
+        import struct
+        try:
+            credentials = request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('iII'))
+            _, uid, _ = struct.unpack('iII', credentials)
+            return uid == self.member[0]
+        except OSError:
+            return False
+
+
+def agent_device_member():
+    import pwd
+    uid = os.getuid()
+    name = pwd.getpwuid(uid).pw_name
+    if uid == 0 or os.geteuid() != uid or name == 'frostline' or USERS.is_admin(name) or not USERS.in_group(name, USERS.USERS_GROUP):
+        raise SystemExit('--agent-device must run under an ordinary frostline-users member account')
+    return uid, name
+
+
+def agent_device_pin(member, device):
+    return device in USERS.own_devices(member) and not (set(USERS.reserved_by(device)) - {member})
+
+
+class AgentDeviceHandler(H):
+    @property
+    def adapter(self):
+        return self.server.adapter
+
+    def send_error(self, code, message=None, explain=None):
+        # The HTTP parser's message can contain the original request line.
+        if code == 414:
+            message = f'Request target limit is {self.adapter.REQUEST_TARGET_BYTES} bytes'
+        else:
+            message = None
+        super().send_error(code, message)
+
+    def _run(self, method):
+        self._in_run = True
+        self._hdr_timer.cancel()
+        self._status = None
+        self.member_token = self.device = self.request_id = self.session_name = None
+        self.verb = 'http'
+        start = time.monotonic()
+        failure = None
+        try:
+            try:
+                data = self.agent_route(method, self.server.endpoint)
+            except self.adapter.Failure as err:
+                failure = err
+            except Refused as err:
+                failure = self.adapter.Failure(err.status, err.error.upper(), err.message)
+            except OSError:
+                failure = self.adapter.Failure(499, 'CANCELLED', 'Client disconnected')
+            except Exception:  # noqa: BLE001
+                sys.stderr.write('frostline-serve: internal agent-device error\n')
+                failure = self.adapter.Failure(500, 'INTERNAL_ERROR', 'Internal agent-device error')
+            if self.member_token and (not failure or failure.status != 429):
+                try:
+                    self.journal(failure.status if failure else 200)
+                except OSError:
+                    failure = self.adapter.Failure(503, 'JOURNAL_FAILED', 'Could not write the usage journal. Check device state before retrying.')
+            if failure:
+                self.rpc_error(failure)
+            else:
+                self.send_json(200, data)
+        except OSError:
+            pass
+        finally:
+            audit(self.member_token, self.verb, self.device, self._status, (time.monotonic() - start) * 1000,
+                  surface='agent-device', session=self.session_name)
+
+    def rpc_error(self, err):
+        if self._status is not None:
+            return
+        obj = json.dumps({'jsonrpc': '2.0', 'id': self.request_id, 'error': err.wire()}).encode()
+        try:
+            self.send_response(err.status)
+            if err.reason == 'instance_mismatch':
+                self.send_header('x-agent-device-instance-mismatch', 'true')
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(obj)))
+            self.end_headers()
+            self.wfile.write(obj)
+        except OSError:
+            pass
+
+    def authenticate(self):
+        auth = self.headers.get('Authorization', '')
+        presented = [auth[7:].strip() if auth.lower().startswith('bearer ') else None,
+                     self.headers.get('X-Agent-Device-Token')]
+        tokens = [t for t in presented if t is not None]
+        denied = self.adapter.Failure(401, 'UNAUTHORIZED', 'A valid member and device token header is required')
+        if not tokens or not all(AGENT_TOKEN.fullmatch(t) for t in tokens):
+            raise denied
+        if not all(hmac.compare_digest(tokens[0], other) for other in tokens):
+            raise denied
+        rec = token_lookup(tokens[0])
+        uid, member = self.server.member
+        devices = rec.get('devices') if rec else None
+        if (not agent_record_valid(rec) or rec.get('uid') != uid or not isinstance(devices, list)
+                or len(devices) != 1 or not agent_device_pin(member, devices[0])):
+            raise denied
+        self.member_token, self.device = rec, devices[0]
+        return rec
+
+    def read_request(self):
+        size = self.body_length(self.adapter.BODY_BYTES)
+        timer = threading.Timer(10, self._header_deadline)
+        timer.daemon = True
+        timer.start()
+        try:
+            body = self.rfile.read(size)
+        finally:
+            timer.cancel()
+        if len(body) != size:
+            raise self.adapter.Failure(400, 'INVALID_REQUEST', 'Incomplete request body')
+        try:
+            request = json.loads(body)
+        except (ValueError, RecursionError):
+            raise self.adapter.Failure(400, 'PARSE_ERROR', 'Invalid JSON body') from None
+        if not isinstance(request, dict) or request.get('jsonrpc') != '2.0' or not isinstance(request.get('params'), dict):
+            raise self.adapter.Failure(400, 'INVALID_REQUEST', 'Expected one JSON-RPC 2.0 request with object params')
+        params = request['params']
+        params_token = params.pop('token', None)
+        # Only the credential fields may carry a token. In particular never reflect one in an id or pass it to argv.
+        if AGENT_TOKEN_PREFIX in json.dumps(request):
+            raise self.adapter.invalid('Credentials belong in the authentication fields')
+        ident = request.get('id')
+        if not (type(ident) is int and abs(ident) <= 2**53 - 1 or isinstance(ident, str) and len(ident) <= 128):
+            raise self.adapter.Failure(400, 'INVALID_REQUEST', 'Expected a request id of at most 128 characters')
+        self.request_id = ident
+        return request, params, params_token
+
+    def agent_route(self, method, endpoint):
+        if len(self.path.encode('latin-1')) > self.adapter.REQUEST_TARGET_BYTES:
+            raise self.adapter.Failure(414, 'INVALID_REQUEST', f'Request target limit is {self.adapter.REQUEST_TARGET_BYTES} bytes')
+        path = self.path.removeprefix('/agent-device')
+        if path == '/health' and method == 'GET':
+            self.verb = 'health'
+            rec = self.authenticate()
+            with self.slot(rec):
+                endpoint.rate_limit(rec['hash'])
+                if self.body_length(self.adapter.BODY_BYTES):
+                    raise self.adapter.invalid('Health takes no request body')
+                return endpoint.health()
+        if path != '/rpc' or method != 'POST':
+            raise self.adapter.Failure(404, 'INVALID_REQUEST', 'No such agent-device route')
+        rec = self.authenticate()
+        with self.slot(rec):
+            endpoint.rate_limit(rec['hash'])
+            request, params, token = self.read_request()
+            if token is not None and (not isinstance(token, str) or not AGENT_TOKEN.fullmatch(token)
+                                      or not hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(), rec['hash'])):
+                raise self.adapter.Failure(401, 'UNAUTHORIZED', 'The body token must match the authenticated header')
+            instance = self.headers.get('x-agent-device-instance')
+            if instance is not None and instance != endpoint.instance:
+                raise self.adapter.Failure(409, 'INSTANCE_MISMATCH', 'Daemon instance changed', 'instance_mismatch')
+            if request.get('method') not in ('agent_device.command', 'agent-device.command'):
+                raise self.adapter.unsupported()
+            if params.get('command') in self.adapter.COMMANDS:
+                self.verb = params['command']
+            name = params.get('session') or 'default'
+            if isinstance(name, str) and self.adapter.SESSION_NAME.fullmatch(name):
+                self.session_name = name
+            with PREAUTH_LOCK:
+                PREAUTH.pop(id(self), None)
+            result = endpoint.command(rec['hash'], self.server.member[1], self.device, params, self.agent_cli)
+        return {'jsonrpc': '2.0', 'id': self.request_id, 'result': {'ok': True, 'data': result}}
+
+    def journal(self, status):
+        # The endpoint has a journal even when a device has no run yet.
+        record = {'t': round(time.time(), 3), 'via': 'agent-device', 'device': self.device,
+                  'argv': [self.verb], 'result': {'cmd': self.verb, 'status': status, 'ok': status == 200}}
+        line = (json.dumps(record) + '\n').encode()
+        path = self.server.journal_path
+        with self.server.journal_lock:
+            with open_agent_journal(path) as journal:
+                if os.fstat(journal.fileno()).st_size + len(line) <= AGENT_JOURNAL_MAX:
+                    journal.write(line)
+                    return
+            os.replace(path, path.with_suffix('.jsonl.1'))
+            with open_agent_journal(path) as journal:
+                journal.write(line)
+
+    def agent_cli(self, args, timeout):
+        import select
+        watch = select.poll()
+        events = select.POLLHUP | select.POLLERR | select.POLLNVAL | getattr(select, 'POLLRDHUP', 0)
+        watch.register(self.connection, events)
+        if watch.poll(0):
+            raise self.adapter.Failure(499, 'CANCELLED', 'Client disconnected')
+        argv = [MEMBER_WRAPPER, '--device', self.device, *args, '--json']
+        rc, out, _ = run_cli(self.member_token, argv, None, timeout, Path.home(),
+                             connected=lambda: not watch.poll(0), env=agent_wrapper_env())
+        if rc == 124:
+            raise self.adapter.Failure(504, 'TIMEOUT', 'The Frostline call reached its deadline')
+        try:
+            _, data = _last_json(out)
+        except (ValueError, IndexError):
+            data = {}
+        if not isinstance(data, dict) or rc or not data.get('ok', False):
+            code = data.get('error') if isinstance(data, dict) else None
+            if code == 'permission':
+                raise self.adapter.Failure(403, 'PERMISSION_DENIED', 'The member cannot access the pinned device')
+            raise self.adapter.Failure(409, 'COMMAND_FAILED', 'The Frostline command failed on the pinned device')
+        return data
+
+
+@contextmanager
+def open_agent_journal(path):
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, 'ab') as journal:
+        info = os.fstat(journal.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+            raise OSError('usage journal must be a private regular file')
+        yield journal
+
+
+def agent_wrapper_env():
+    return {k: v for k, v in os.environ.items()
+            if k not in ('FROSTLINE_HOME', 'FROSTLINE_SERVICE_USER') and not k.startswith('PYTHON')}
+
+
+def require_private_device_reads():
+    try:
+        result = subprocess.run([MEMBER_WRAPPER, '--version', '--json'], stdin=subprocess.DEVNULL,
+                                capture_output=True, check=True, timeout=5, env=agent_wrapper_env())
+        _, version = _last_json(result.stdout)
+        if isinstance(version, dict) and version.get('private_device_reads') is True:
+            return version.get('version') or VERSION
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    raise SystemExit('frostline serve --agent-device requires the installed kit with per-member device read rules (PR #897)')
+
+
+def agent_socket_path(uid):
+    import pwd
+    home = Path(pwd.getpwuid(uid).pw_dir)
+    for directory in (home, *home.parents):
+        info = directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, uid) or info.st_mode & 0o022
+                or directory == home and info.st_uid != uid):
+            raise OSError('member home and its parents must be trusted directories without group or world write access')
+    private = home / '.frostline-agent-device'
+    private.mkdir(mode=0o700, exist_ok=True)
+    info = private.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
+        raise OSError('agent-device socket directory must be owned by the member with mode 0700')
+    return private / 'http.sock'
+
+
+@contextmanager
+def agent_socket_lock(path):
+    fd = os.open(path.with_name('listener.lock'), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+            raise OSError('agent-device listener lock must be a private regular file')
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def socket_identity(info):
+    return info.st_dev, info.st_ino
+
+
+def bind_agent_socket(path):
+    try:
+        return AgentDeviceServer(str(path), AgentDeviceHandler)
+    except OSError as busy:
+        if busy.errno != errno.EADDRINUSE:
+            raise
+        info = path.lstat()
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+            raise
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.25)
+            try:
+                probe.connect(str(path))
+            except ConnectionRefusedError:
+                if socket_identity(path.lstat()) != socket_identity(info):
+                    raise busy from None
+                path.unlink()
+            except OSError:
+                raise busy from None
+            else:
+                raise busy
+        return AgentDeviceServer(str(path), AgentDeviceHandler)
+
+
+@contextmanager
+def agent_listener(path):
+    # Server startup and cleanup share a lock. A second starter cannot race stale socket removal.
+    with agent_socket_lock(path):
+        old_mask = os.umask(0o177)
+        try:
+            server = bind_agent_socket(path)
+        finally:
+            os.umask(old_mask)
+        identity = socket_identity(path.lstat())
+    with server:
+        try:
+            yield server
+        finally:
+            with agent_socket_lock(path):
+                try:
+                    if socket_identity(path.lstat()) == identity:
+                        path.unlink()
+                except FileNotFoundError:
+                    pass
+
+
+def serve_agent_device():
+    import signal
+    import frostline_agent_device as AD
+
+    member = agent_device_member()
+    version = require_private_device_reads()
+    os.umask(0o077)
+    os.close(_lock())
+    SPOOL.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(SPOOL, 0o700)
+    def stop(signum, frame):
+        raise SystemExit(0)
+
+    previous = signal.signal(signal.SIGTERM, stop)
+    try:
+        path = agent_socket_path(member[0])
+        with agent_listener(path) as server:
+            server.member = member
+            server.adapter = AD
+            server.journal_path = path.with_name('agent-calls.jsonl')
+            server.endpoint = AD.Endpoint(version)
+            threading.Thread(target=revoker, args=(server.endpoint,), daemon=True).start()
+            sys.stderr.write(f'frostline-serve agent-device on {path}\n')
+            server.serve_forever()
+    except OSError as err:
+        raise SystemExit(f'frostline serve --agent-device could not use its private socket: {err.strerror or err}') from None
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def main():
     ap = argparse.ArgumentParser(prog='frostline serve')
     sub = ap.add_subparsers(dest='cmd', required=True)
-    s = sub.add_parser('serve'); s.add_argument('--listen', default='127.0.0.1:4800'); s.add_argument('--i-understand-public', action='store_true')
+    s = sub.add_parser('serve'); s.add_argument('--listen'); s.add_argument('--i-understand-public', action='store_true')
+    s.add_argument('--agent-device', action='store_true', help='serve the agent-device protocol on a private Unix socket')
     s.add_argument('--view', help='this account\'s frostline view on loopback (http://127.0.0.1:PORT): /v1/view and device streams')
     s.add_argument('--view-token-file', help='the view token file (re-read on every request)')
     t = sub.add_parser('token'); ts = t.add_subparsers(dest='tcmd', required=True)
@@ -1951,7 +2511,8 @@ def main():
                                      'included: a build runs project code as this account). An unpinned drive token also gets '
                                      'the whole viewer: every device the account sees, open and stop.')
     c.add_argument('--name', required=True); c.add_argument('--scope', required=True)
-    c.add_argument('--device', action='append'); c.add_argument('--ttl', default='30d')
+    c.add_argument('--device', action='append'); c.add_argument('--ttl')
+    c.add_argument('--agent-device', action='store_true', help='issue a token for this member and one device (8h default, 24h max)')
     c.add_argument('--i-know-install-is-experimental', action='store_true',
                    help='allow an install-scope token while review 4 F1-F3 (disk floor, add cap, upload walk) are open')
     ts.add_parser('ls'); r = ts.add_parser('revoke'); r.add_argument('name')
@@ -1970,6 +2531,8 @@ def main():
                     raise SystemExit('token create: unknown scope %s, a bad name, or the name exists' % bad)
                 if any(not DEVICE.fullmatch(x) for x in (a.device or [])):
                     raise SystemExit('token create: --device takes device names')
+                if a.agent_device and scopes != ['drive']:
+                    raise SystemExit('agent-device tokens require exactly the drive scope')
                 if 'install' in scopes and not a.i_know_install_is_experimental:
                     raise SystemExit('token create: install tokens are experimental (an install token can fill the box disk and '
                                      'slow other tokens until review 4 F1-F3 land): give no outside user one; to make one '
@@ -1984,14 +2547,28 @@ def main():
                             raise SystemExit('token create: an older token named %s left recordings in %s: remove them first' % (a.name, root))
                     except OSError:
                         pass
-                tok = secrets.token_urlsafe(32)
+                ttl = ttl_seconds(a.ttl or ('8h' if a.agent_device else '30d'))
+                binding = {}
+                if a.agent_device:
+                    uid, member = agent_device_member()
+                    if len(a.device or []) != 1 or not agent_device_pin(member, a.device[0]):
+                        raise SystemExit('agent-device tokens need exactly 1 --device owned by this member')
+                    if AGENT_TOKEN_PREFIX in a.name:
+                        raise SystemExit('Use a name distinct from a credential')
+                    if not 0 < ttl <= AGENT_TTL_MAX:
+                        raise SystemExit('agent-device token TTL must be larger than 0 and at most 24h')
+                    binding = {'surface': 'agent-device', 'uid': uid}
+                tok = (AGENT_TOKEN_PREFIX if a.agent_device else '') + secrets.token_urlsafe(32)
+                created = time.time()
                 d[hashlib.sha256(tok.encode()).hexdigest()] = {'name': a.name, 'scopes': scopes, 'devices': a.device or None,
-                                                               'created': time.time(), 'expires': time.time() + ttl_seconds(a.ttl)}
+                                                               'created': created, 'expires': created + ttl, **binding}
                 _save(d)
                 print(tok)
                 return
             if a.tcmd == 'ls':
-                print(json.dumps([{k: v for k, v in r_.items()} for r_ in d.values()], indent=1))
+                print(json.dumps([{k: v for k, v in r_.items()
+                                   if r_.get('surface') != 'agent-device' or k in ('name', 'scopes', 'devices', 'expires')}
+                                  for r_ in d.values()], indent=1))
                 return
             if a.tcmd == 'revoke':
                 d = {k: v for k, v in d.items() if v.get('name') != a.name}
@@ -2019,7 +2596,11 @@ def main():
                 return
         finally:
             os.close(fd)
-    host, _, port = a.listen.rpartition(':')
+    if a.agent_device:
+        if a.listen is not None or a.i_understand_public or a.view or a.view_token_file:
+            raise SystemExit('--agent-device uses a private Unix socket and accepts no TCP or view options')
+        return serve_agent_device()
+    host, _, port = (a.listen if a.listen is not None else '127.0.0.1:4800').rpartition(':')
     host = host.strip('[]')
     try:
         socket.inet_pton(socket.AF_INET6 if ':' in host else socket.AF_INET, host)

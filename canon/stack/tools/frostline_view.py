@@ -99,6 +99,8 @@ AVCC_FPS = 60
 KEEPALIVE_S = 1.0
 WATCH_RETENTION_S = 3600
 WATCH_INTERVAL_S = 0.5
+READ_WRITE_TIMEOUT_S = 2.0
+NO_SESSION_GIVEN = object()
 FRAME_META = 5
 WATCH_SNAPSHOT = 'viewer-last-frame.bin'
 WATCH_CLIP = 'viewer-clip.mkv'
@@ -375,7 +377,7 @@ def _visitor_lock(state):
         yield
 
 
-def visitor_add(state, device, expires_s, label='', now=None, session=None, control=False):
+def visitor_add(state, device, expires_s, label='', now=None, session=None, control=False, member=None):
     """(key, record): a new visitor key for DEVICE, valid EXPIRES_S seconds. Only the key's hash is stored; the key is
     returned once."""
     if not VALID_DEV.fullmatch(device or ''):
@@ -383,9 +385,28 @@ def visitor_add(state, device, expires_s, label='', now=None, session=None, cont
     if not 60 <= expires_s <= 30 * 86400:
         raise ValueError('expiry must be between 1 minute and 30 days')
     now = time.time() if now is None else now
-    key = secrets.token_urlsafe(24)
-    rec = {'id': secrets.token_hex(4), 'hash': digest(key), 'device': device, 'label': str(label)[:80],
+    key = None if member else secrets.token_urlsafe(24)
+    rec = {'id': secrets.token_hex(4), 'device': device, 'label': str(label)[:80],
            'created': now, 'expires': now + expires_s}
+    if member:
+        import pwd
+        import frostline_users as USERS
+        if not session or not USERS.in_group(member, USERS.USERS_GROUP):
+            raise ValueError('choose a team member and a live device session')
+        path = Path(state) / ('session.json' if device == 'solo' else f'devices/{device}/session.json')
+        try:
+            source = json.loads(path.read_text())
+        except (OSError, ValueError):
+            raise ValueError('open the device before sharing it') from None
+        actor, _ = USERS.read_actor()
+        if not actor or source.get('id') != session or USERS.device_owner(state, device, source) != actor:
+            raise ValueError('named sharing requires a session with a member owner')
+        try:
+            rec.update(member=member, member_uid=pwd.getpwnam(member).pw_uid)
+        except KeyError:
+            raise ValueError('unknown team member') from None
+    else:
+        rec['hash'] = digest(key)
     if session:
         rec.update(session=session, control=control)
     with _visitor_lock(state):
@@ -394,6 +415,25 @@ def visitor_add(state, device, expires_s, label='', now=None, session=None, cont
         _save_visitors(state, recs)
     return key, rec
 
+
+
+def share_session(state, device):
+    """In team mode only the active session's owner can grant its reads."""
+    import frostline_users as USERS
+    if not USERS.multi_user():
+        return None
+    path = Path(state) / 'session.json' if device == 'solo' else Path(state) / 'devices' / device / 'session.json'
+    try:
+        current = json.loads(path.read_text())
+    except (OSError, ValueError):
+        raise ValueError('open the device before sharing it') from None
+    actor, service = USERS.read_actor()
+    owner = USERS.device_owner(state, device, current)
+    if not actor or (owner != actor and not (owner is None and service)):
+        raise ValueError('only the device owner can share this session')
+    if current.get('state') != 'ready' or not current.get('id'):
+        raise ValueError('open the device before sharing it')
+    return current['id']
 
 def visitor_revoke(state, vid):
     with _visitor_lock(state):
@@ -501,15 +541,21 @@ def same_origin(headers):
 
 # ------------------------------------------------------------------------------------------------ CLI calls
 
-def cli(args, binary=False, timeout=600, generation=None, private_clip=False):
+def private_clip_dir(folder):
+    path = Path(folder)
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return (path.parent == Path(tempfile.gettempdir()) and path.name.startswith('frostline-view-clip-')
+            and stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not (info.st_mode & 0o077))
+
+
+def cli(args, binary=False, timeout=600, generation=None):
     env = dict(os.environ, OS_ACTIVITY_MODE='disable', FROSTLINE_OUTPUT='json')
     env.pop(CONTROL_ENV, None)
     if generation:
         env[CONTROL_ENV] = generation
-    if private_clip:
-        # This route accepts no caller-supplied paths. The viewer provides a
-        # private service-owned output directory after its device-owner check.
-        env.pop('SUDO_USER', None)
     env.pop('FROSTLINE_GATED', None)   # lab 4 L4-0224: each call is checked for the account that started the viewer
     p = subprocess.run([sys.executable, '-B', str(CLI)] + [str(x) for x in args], capture_output=True, timeout=timeout, env=env,
                        stdin=subprocess.DEVNULL)
@@ -2012,21 +2058,21 @@ class View:
         s = session if session is not None else self.live(dev)
         return ControlLease(self.dev_state(dev), s, dev) if s and s.get('id') else None
 
-    def control_cli(self, dev, args, generation, timeout=120, private_clip=False):
+    def control_cli(self, dev, args, generation, timeout=120):
         if generation and self.cli is cli:
             # The viewer has already checked membership; the CLI repeats it.
             import frostline_users as USERS
             who = USERS.caller()
-            if who and USERS.multi_user() and USERS.is_admin(who):
+            if args[0] != 'record' and who and USERS.multi_user() and USERS.is_admin(who):
                 args = [*args, '--force']
-            return self.cli(pre(dev) + args, timeout=timeout, generation=generation, private_clip=private_clip)
+            return self.cli(pre(dev) + args, timeout=timeout, generation=generation)
         return self.cli(pre(dev) + args, timeout=timeout)
 
     def live(self, dev):
         s = self.session(dev)
         return s if s and s.get('state') not in ('ended', 'failed') and s.get('frames') else None
 
-    def devices(self, watch=False):
+    def devices(self, watch=False, read_denied=None):
         """lab 4 L4-0213: the live sessions, then the free slots d1..dN (--slots, default 2) as stopped devices to open. Ended
         and failed records are not listed (a host that ran many sessions listed every old one), and every device has its own
         name, since a client such as T3 Code shows the name as the title."""
@@ -2034,29 +2080,34 @@ class View:
         rows = []
         for d in (r.get('devices') or []) if code == 0 else []:
             did = d.get('device') or 'solo'
+            selected = self.session(did) if watch or read_denied else None
+            if read_denied and read_denied(did, selected):
+                continue
             if watch:
                 if d.get('internal') or not VALID_DEV.fullmatch(did):
                     continue
-                status, _ = self.watch_session(did)
-                if status['state'] != 'none':
-                    status['app'] = status.get('app') or d.get('app')
-                    row = self._row(did, status['state'] not in ('ended', 'failed'), d.get('app'), status['state'])
+                status, session = self.watch_session(did, (selected or {}).get('id'))
+                if status['state'] != 'none' and (not read_denied or not read_denied(did, session)):
+                    row = self._row(did, status['state'] not in ('ended', 'failed'), status.get('app'), status['state'])
                     row.update(status)
                     allowed = not input_refused(self.state, did)
-                    if row['booted'] and (lease := self.control(did)):
+                    if row['booted'] and (lease := self.control(did, session)):
                         row['holder'] = lease.status(allowed=allowed)['holder']
                     row['canManage'] = allowed
                     prior = self.archived_session(did)
-                    if prior and prior['id'] != status['session']:
-                        history, _ = self.watch_session(did, prior['id'])
-                        if history.get('endedAt'):
+                    if prior and prior['id'] != status['session'] and (not read_denied or not read_denied(did, prior)):
+                        history, source = self.watch_session(did, prior['id'])
+                        if history.get('endedAt') and (not read_denied or not read_denied(did, source)):
                             row['lastEnded'] = history
                     rows.append(row)
                 continue
             if d.get('internal') or d.get('state') in ('ended', 'failed', 'orphaned', None):
                 continue
-            rows.append(self._row(did, True, d.get('app'), d.get('state')))
+            if not read_denied or not selected or d.get('session') == selected.get('id'):
+                rows.append(self._row(did, True, d.get('app'), d.get('state')))
         for name in free_names(self.slots):
+            if read_denied and read_denied(name, self.session(name)):
+                continue
             if not any(x['id'] == name for x in rows):
                 rows.append(self._row(name, False, None, 'free'))
         return rows
@@ -2227,8 +2278,11 @@ class View:
 
         def run():
             code, r = self.cli(args, timeout=900)
+            candidate = self.session(dev)
+            source = candidate if candidate and (candidate.get('id') == r.get('session') or
+                                                  candidate.get('run') == r.get('run')) else None
             with self.lock:
-                self.ops[op].update(state='ready' if code == 0 else 'failed', result=r, ended=time.time())
+                self.ops[op].update(state='ready' if code == 0 else 'failed', result=r, ended=time.time(), _source=source)
             log('open', dev, 'ready' if code == 0 else 'failed', '%.1fs' % (time.time() - self.ops[op]['started']))
         threading.Thread(target=run, daemon=True).start()
         log('open', dev, app if not app.startswith('/') else '(path)')
@@ -2245,13 +2299,14 @@ class View:
 
     def avcc_join(self, dev, session, fps, crf):
         """the running encoder for (dev, fps, crf), or a new one; returns (encoder, subscription)"""
-        key = (dev, fps, crf)
+        key = (dev, session['id'], fps, crf)
         with self.lock:
             enc = self.encoders.get(key)
             if enc is None or enc.done.is_set():
                 enc = AvccEncoder(self, dev, session, fps, crf)
                 enc.key = key
                 self.encoders[key] = enc
+                enc.stats['_source'] = session
                 self.enc_stats[enc.id] = enc.stats
                 for k in [k for k, v in self.enc_stats.items() if v.get('ended') and time.time() - v['ended'] > 3600]:
                     self.enc_stats.pop(k)
@@ -2318,6 +2373,9 @@ def make_handler(view):
             pass
 
         def _send(self, code, body=b'', ctype='application/json', headers=()):
+            if code < 400 and getattr(self, '_content_source', None):
+                if denied := self._read_denied(*self._content_source):
+                    return self._err(403, 'permission', denied)
             if isinstance(body, (dict, list)):
                 body = json.dumps(body, separators=(',', ':')).encode()
             elif isinstance(body, str):
@@ -2356,6 +2414,11 @@ def make_handler(view):
 
         def _gate(self, state_changing):
             self.visitor = None
+            self._content_source = None
+            import frostline_users as USERS
+            if USERS.multi_user() and USERS.read_actor()[0] is None:
+                self._err(403, 'permission', 'Frostline could not resolve the account requesting this read.')
+                return None
             if not host_ok(self.headers.get('Host'), view.port, view.loopback, view.public):
                 self._err(421, 'bad-host', 'Host must be the loopback address')
                 return None
@@ -2420,7 +2483,7 @@ def make_handler(view):
                         host.update(visitExpires=self.visitor['expires'], visitorControl=self._visitor_can_drive(self.visitor['device']))
                 return self._send(200, host)
             if parts[1:] == ['devices']:
-                devs = view.devices(watch=q.get('watch') == '1')
+                devs = view.devices(watch=q.get('watch') == '1', read_denied=self._read_denied)
                 if self.visitor:   # lab 4 t89: a visitor sees only its own device
                     devs = [{k: v for k, v in d.items() if k not in ('lastEnded', 'canManage', 'holder')}
                             for d in devs if d.get('id') == self.visitor['device']]
@@ -2433,10 +2496,20 @@ def make_handler(view):
                 return self._send(200, {'apps': view.available_apps()})
             if parts[1:] == ['stats']:
                 with view.lock:
-                    return self._send(200, {'streams': list(view.stats.values()), 'encoders': list(view.enc_stats.values())})
+                    streams, encoders = list(view.stats.values()), list(view.enc_stats.values())
+                return self._send(200, {'streams': self._visible_stats(streams), 'encoders': self._visible_stats(encoders)})
             if len(parts) == 3 and parts[1] == 'ops':
                 op = view.ops.get(parts[2])
-                return self._send(200, op) if op else self._err(404, 'not-found')
+                if not op:
+                    return self._err(404, 'not-found')
+                dev, source = op['device'], op.get('_source')
+                self._content_source = (dev, source or view.session(dev))
+                payload = {k: v for k, v in op.items() if k != '_source'}
+                if not source:
+                    import frostline_users as USERS
+                    if USERS.multi_user() and not USERS.read_actor()[1]:
+                        payload.pop('result', None)
+                return self._send(200, payload)
             if len(parts) == 4 and parts[1] == 'devices':
                 dev, leaf = parts[2], parts[3]
                 if not VALID_DEV.fullmatch(dev):
@@ -2444,32 +2517,38 @@ def make_handler(view):
                 if (self.visitor and leaf in ('events', 'last-frame.jpg') and q.get('session')
                         and q['session'] != (view.session(dev) or {}).get('id')):
                     return self._err(403, 'visitor-scope', 'an invited visitor only sees the current session')
+                if leaf in ('session', 'steps', 'step-frame.jpg', 'tree', 'logs', 'stats', 'clip',
+                            'events', 'last-frame.jpg', 'screenshot.png', 'stream.mjpeg', 'stream.avcc', 'control', 'input'):
+                    status, selected = view.watch_session(dev, q.get('session'))
+                    source = selected or view.session(dev)
+                    if denied := self._read_denied(dev, source):
+                        return self._err(403, 'permission', denied)
+                    self._content_source = (dev, source)
                 if leaf in ('session', 'steps', 'step-frame.jpg', 'tree', 'logs', 'stats', 'clip'):
-                    return self._details(dev, leaf, q)
+                    return self._details(dev, leaf, q, status, selected)
                 if leaf == 'events':
                     return self._events(dev, q.get('session'), q.get('viewer'))
                 if leaf == 'control':
-                    lease = view.control(dev)
+                    lease = view.control(dev, selected) if selected and selected.get('state') not in ('ended', 'failed') else None
                     if not lease:
                         return self._err(404, 'no-session')
                     tab = q.get('viewer')
                     allowed = not input_refused(view.state, dev)
                     return self._send(200, lease.status(tab if allowed else None, allowed))
                 if leaf == 'last-frame.jpg':
-                    status, s = view.watch_session(dev, q.get('session'))
-                    frame = view.watch_frame(dev, s) if status.get('lastFrame') else None
+                    frame = view.watch_frame(dev, selected) if status.get('lastFrame') else None
                     if not frame:
                         return self._err(404, 'no-frame')
                     return self._send(200, frame[1], 'image/jpeg',
                                       [('X-Frostline-Frame', json.dumps(frame[0], separators=(',', ':')))])
                 if leaf == 'screenshot.png':
-                    return self._screenshot(dev, q)
+                    return self._screenshot(dev, q, selected)
                 if leaf == 'stream.mjpeg':
                     return self._mjpeg(dev, q)
                 if leaf == 'stream.avcc':
                     return self._avcc(dev, q)
                 if leaf == 'input' and ws:
-                    return self._input(dev, q)
+                    return self._input(dev, q, selected)
                 if leaf == 'agent':
                     launcher = ['frostline'] + pre(dev)
                     return self._send(200, {'kind': 'cli', 'argv': launcher, 'transport': 'local' if view.loopback else 'ssh',
@@ -2478,11 +2557,15 @@ def make_handler(view):
                                                           'logs. Start with ui-tree.' % ' '.join(launcher)})
             return self._err(404, 'not-found')
 
-        def _screenshot(self, dev, q):
+        def _visible_stats(self, rows):
+            return [{k: v for k, v in row.items() if k != '_source'} for row in rows
+                    if not self._read_denied(row['device'], row.get('_source'))]
+
+        def _screenshot(self, dev, q, session):
             native = q.get('native') == '1'
-            if native and (self.visitor or input_refused(view.state, dev)):
-                return self._err(403, 'permission', 'Only the device owner or a box admin can take native stills.')
-            selected = q.get('session') or (self.visitor or {}).get('session')
+            if native and self.visitor:
+                return self._err(403, 'permission', 'Use a member account to take native stills.')
+            selected = q.get('session') or (session or {}).get('id')
             if selected and selected != (view.live(dev) or {}).get('id'):
                 return self._err(409, 'no-session', 'The device session ended or changed.')
             args = ['screenshot', '-'] + (['--native', '--scale', '3'] if native else [])
@@ -2496,17 +2579,14 @@ def make_handler(view):
                 return self._send(200, png, 'image/png')
             return self._err(409, 'no-frame', 'The screenshot is unavailable.' if self.visitor else err.strip()[-300:])
 
-        def _details(self, dev, leaf, q):
-            if self.visitor or input_refused(view.state, dev):
-                return self._err(403, 'permission', 'Only the device owner or a box admin can open details.')
-            status, session = view.watch_session(dev, q.get('session'))
+        def _details(self, dev, leaf, q, status, session):
+            if self.visitor:
+                return self._err(403, 'permission', 'Use a member account to open details.')
             if not session or not session.get('run'):
                 return self._err(404, 'no-session', 'The device session ended or changed.')
             run = Path(session['run'])
-            import frostline_users as USERS
-            caller = USERS.caller()
-            if caller and USERS.multi_user() and not USERS.is_admin(caller) and USERS.read_owner(run) != caller:
-                return self._err(403, 'permission', 'This run belongs to another member.')
+            if denied := self._read_denied(dev, session):
+                return self._err(403, 'permission', denied)
             try:
                 if leaf == 'steps':
                     after = self._offset(q, 'after')
@@ -2649,7 +2729,11 @@ def make_handler(view):
                     except ValueError as e:
                         return self._err(400, 'usage', str(e))
                 if leaf == 'attach':
-                    return self._send(200, {'ok': True}) if view.live(dev) else self._err(404, 'no-session')
+                    session = view.live(dev)
+                    if denied := self._read_denied(dev, session or view.session(dev)):
+                        return self._err(403, 'permission', denied)
+                    self._content_source = (dev, session)
+                    return self._send(200, {'ok': True}) if session else self._err(404, 'no-session')
                 if leaf == 'close':
                     ok, r = view.close(dev, bool(body.get('shutdown')))
                     return self._send(200 if ok else 500, r)
@@ -2665,6 +2749,8 @@ def make_handler(view):
             if type(expiry) is not int or type(control) is not bool:
                 return self._err(400, 'usage', 'Use an expiry in seconds and a control setting.')
             try:
+                if share_session(view.state, dev) not in (None, session['id']):
+                    return self._err(409, 'no-session', 'The device session ended or changed.')
                 key, rec = visitor_add(view.state, dev, expiry, session=session['id'], control=control)
             except ValueError as error:
                 return self._err(400, 'usage', str(error))
@@ -2676,7 +2762,11 @@ def make_handler(view):
             tab, action = body.get('viewer'), body.get('action')
             if not isinstance(tab, str) or not CONTROL_VIEWER.fullmatch(tab):
                 return self._err(400, 'bad-viewer')
-            lease = view.control(dev)
+            session = view.live(dev)
+            if denied := self._read_denied(dev, session or view.session(dev)):
+                return self._err(403, 'permission', denied)
+            self._content_source = (dev, session)
+            lease = view.control(dev, session) if session else None
             if not lease or lease.session['id'] != body.get('session'):
                 return self._err(409, 'no-session', 'The device session ended or changed.')
             try:
@@ -2704,8 +2794,10 @@ def make_handler(view):
                 with lease.input(generation):
                     pass
                 code, result = view.control_cli(dev, ['record', folder, '--seconds', 'wall:5s', '--video',
-                                                      '--min-frames', '1', '--max-mb', '32'], generation, private_clip=True)
+                                                      '--min-frames', '1', '--max-mb', '32'], generation)
                 video = Path(folder) / 'video.mkv'
+                if denied := self._read_denied(dev, lease.session):
+                    return self._err(403, 'permission', denied)
                 if code or not video.is_file() or video.stat().st_size > CLIP_BYTES_LIMIT:
                     return self._err(409, 'record-failed', result.get('message') or 'The recorder did not produce a clip.')
                 data = video.read_bytes()
@@ -2764,6 +2856,10 @@ def make_handler(view):
                     self.wfile.write(b'0\r\n\r\n')
                     self.wfile.flush()
 
+        def _read_denied(self, dev, session):
+            import frostline_users as USERS
+            return USERS.read_denial(view.state, dev, session, visitor=self.visitor)
+
         def _watch_authorized(self):
             if self.visitor:
                 return self._visitor() is not None
@@ -2772,7 +2868,7 @@ def make_handler(view):
         def _events(self, dev, selected=None, tab=None):
             if self.command == 'HEAD':
                 return self._send(200, ctype='text/event-stream')
-            self.connection.settimeout(4)
+            self.connection.settimeout(READ_WRITE_TIMEOUT_S)
             chunked = self._stream_headers('text/event-stream')
             tail, app = ActionTail(), WatchApp()
             previous, sent_app, seq, sid = None, None, None, None
@@ -2789,6 +2885,9 @@ def make_handler(view):
                     if self.visitor and selected and selected != (view.session(dev) or {}).get('id'):
                         break
                     status, s = view.watch_session(dev, selected)
+                    if self._read_denied(dev, s):
+                        break
+                    self._content_source = (dev, s)
                     if status.get('session') != sid:
                         sid, tail, app = status.get('session'), ActionTail(), WatchApp()
                         sent_app, seq = None, None
@@ -2837,6 +2936,8 @@ def make_handler(view):
                     presence.presence(tab, None, connection, connected=False)
 
         def _event(self, chunked, kind, payload):
+            if self._read_denied(*self._content_source):
+                raise BrokenPipeError('stream share revoked')
             self._stream_write(chunked, ('event: %s\ndata: %s\n\n' % (
                 kind, json.dumps(payload, ensure_ascii=True, separators=(',', ':')))).encode())
 
@@ -2847,7 +2948,7 @@ def make_handler(view):
             principal = ('visitor', self.visitor['id']) if self.visitor else 'owner'
             return (dev, principal, tab)
 
-        def _stream_open(self, dev, kind, fps, tab=None):
+        def _stream_open(self, dev, kind, fps, tab=None, session=None):
             tab_key = self._stream_tab_key(dev, tab)
             evicted = None
             slot = None
@@ -2863,7 +2964,7 @@ def make_handler(view):
                     view.viewers[dev] = view.viewers.get(dev, 0) + 1
                     sid = uuid.uuid4().hex[:8]
                     st = {'id': sid, 'device': dev, 'kind': kind, 'fps_cap': fps, 'frames': 0, 'repeats': 0, 'bytes': 0,
-                          'started': time.time(), 'encode_ms': 0.0}
+                          'started': time.time(), 'encode_ms': 0.0, '_source': session}
                     view.stats[sid] = st
                     slot = {'id': sid, 'device': dev, 'tab_key': tab_key, 'cancel': threading.Event(),
                             'released': False, 'stats': st, 'wake': None}
@@ -2903,12 +3004,14 @@ def make_handler(view):
             s = view.live(dev)
             if not s or (q.get('session') and q['session'] != s.get('id')):
                 return self._err(404, 'no-session', 'open the device first')
+            if denied := self._read_denied(dev, s):
+                return self._err(403, 'permission', denied)
             try:
                 fps = min(60.0, max(1.0, float(q.get('fps') or AVCC_FPS)))
                 crf = min(40, max(18, int(q.get('crf') or 28)))
             except ValueError:
                 return self._err(400, 'usage', 'fps and crf are numbers')
-            slot = self._stream_open(dev, 'avcc', fps, q.get('viewer'))
+            slot = self._stream_open(dev, 'avcc', fps, q.get('viewer'), session=s)
             if slot is None:
                 return self._err(429, 'too-many-viewers')
             st = slot['stats']
@@ -2935,10 +3038,10 @@ def make_handler(view):
                 next_auth = 0
                 if watch:
                     enc.watch = True
-                    self.connection.settimeout(4)
+                self.connection.settimeout(READ_WRITE_TIMEOUT_S)
                 while not slot['cancel'].is_set():
-                    if (watch or self.visitor) and time.monotonic() >= next_auth:
-                        if not self._watch_authorized():
+                    if time.monotonic() >= next_auth:
+                        if not self._watch_authorized() or self._read_denied(dev, s):
                             break
                         next_auth = time.monotonic() + 1
                     try:
@@ -2948,6 +3051,8 @@ def make_handler(view):
                             break
                         continue
                     if item is None or slot['cancel'].is_set():   # encoder ended, superseded, or viewer fell behind
+                        break
+                    if self._read_denied(dev, s):
                         break
                     tag, payload, meta = item
                     buf = envelope(tag, payload)
@@ -2980,6 +3085,8 @@ def make_handler(view):
             s = view.live(dev)
             if not s or (q.get('session') and q['session'] != s.get('id')):
                 return self._err(404, 'no-session', 'open the device first')
+            if denied := self._read_denied(dev, s):
+                return self._err(403, 'permission', denied)
             try:
                 fps = min(60.0, max(1.0, float(q.get('fps') or view.fps)))
                 quality = min(90, max(30, int(q.get('q') or view.quality)))
@@ -2989,7 +3096,7 @@ def make_handler(view):
                 src = FrameSource(s['frames'], watch_clock(s))
             except (OSError, ValueError) as e:
                 return self._err(409, 'no-frames', 'the session has no readable frames yet (%s)' % type(e).__name__)
-            slot = self._stream_open(dev, 'mjpeg', fps, q.get('viewer'))
+            slot = self._stream_open(dev, 'mjpeg', fps, q.get('viewer'), session=s)
             if slot is None:
                 src.close()
                 return self._err(429, 'too-many-viewers')
@@ -3000,6 +3107,8 @@ def make_handler(view):
             clean = True
 
             def part(jpeg, frame):
+                if self._read_denied(dev, s):
+                    raise BrokenPipeError('stream share revoked')
                 if not meta_enabled:
                     return self._part(jpeg, chunked)
                 self._stream_write(chunked, envelope(FRAME_META, json.dumps(watch_frame_meta(*frame)).encode()) + envelope(4, jpeg))
@@ -3011,11 +3120,15 @@ def make_handler(view):
                 last, jpg, last_sent, repeated = None, None, 0.0, True
                 interval = 1.0 / fps
                 frame = None
-                if meta_enabled:
-                    self.connection.settimeout(4)
+                self.connection.settimeout(READ_WRITE_TIMEOUT_S)
+                next_auth = 0
                 while view.gen.get(dev, 0) == gen and not slot['cancel'].is_set():
                     if (meta_enabled or self.visitor) and (self._peer_gone() or not self._watch_authorized()):
                         break
+                    if time.monotonic() >= next_auth:
+                        if self._peer_gone() or not self._watch_authorized() or self._read_denied(dev, s):
+                            break
+                        next_auth = time.monotonic() + 1
                     wait_until = time.monotonic() + (0.12 if not repeated else 1.0)
                     got = src.next(last, wait_until, cancel=slot['cancel'])
                     if slot['cancel'].is_set():
@@ -3070,7 +3183,7 @@ def make_handler(view):
             self._stream_write(chunked, b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n' % len(jpg) + jpg + b'\r\n')
 
         # ---------------------------------------------------------------- input WebSocket
-        def _input(self, dev, q):
+        def _input(self, dev, q, selected=NO_SESSION_GIVEN):
             with view.lock:
                 count = view.inputs.get(dev, 0)
                 if count < view.max_viewers:
@@ -3078,7 +3191,7 @@ def make_handler(view):
             if count >= view.max_viewers:
                 return self._err(429, 'too-many-inputs')
             try:
-                return self._input_open(dev, q)
+                return self._input_open(dev, q, selected)
             except queue.Full:
                 if getattr(self, '_ws_sender', None):
                     self._ws_sender.send(struct.pack('>H', 1008) + b'pending input limit', 8)
@@ -3088,8 +3201,11 @@ def make_handler(view):
                 with view.lock:
                     view.inputs[dev] = max(0, view.inputs.get(dev, 1) - 1)
 
-        def _input_open(self, dev, q):
-            s = view.live(dev)
+        def _input_open(self, dev, q, s=NO_SESSION_GIVEN):
+            if s is NO_SESSION_GIVEN:
+                s = view.live(dev)
+            if s and (s.get('state') in ('ended', 'failed') or not s.get('frames')):
+                s = None
             key = self.headers.get('Sec-WebSocket-Key')
             if not key:
                 return self._err(400, 'bad-upgrade')
@@ -3158,7 +3274,11 @@ def make_handler(view):
             if writer:
                 writer.lease = lease
             try:
-                authorized_input = self._watch_authorized if self.visitor else None
+                def authorized_input():
+                    return self._watch_authorized() and not self._read_denied(dev, s)
+                import frostline_users as USERS
+                if not (self.visitor or USERS.multi_user()):
+                    authorized_input = None   # one account: nothing changes while the socket is open
                 self._input_loop(dev, gen, send, reply, iq, ctx, mode, writer, live_call, touch, authorized_input)
             finally:
                 if ctx['finger']:
@@ -3378,6 +3498,7 @@ def visitor_main(argv, state):
     ad.add_argument('--device', required=True)
     ad.add_argument('--expires', default='3d', help='how long the key works (default 3d; 1m..30d)')
     ad.add_argument('--label', default='', help='who it is for (shown in visitor list)')
+    ad.add_argument('--member', help='share this live session with a named team member across CLI, MCP and viewer')
     ad.add_argument('--link', default=None, help='the page the visitor opens; the key goes after #k= (default: the running '
                     "viewer's --public-page, else its --public-origin + /visit)")
     out = ad.add_mutually_exclusive_group(required=True)
@@ -3391,7 +3512,7 @@ def visitor_main(argv, state):
         now = time.time()
         for r in _load_visitors(state):
             print('%s  %-6s  %-8s  %s  %s' % (r['id'], r['device'], 'expired' if r['expires'] <= now else 'active',
-                                                _iso(r['expires']), r.get('label', '')))
+                                                _iso(r['expires']), r.get('member') or r.get('label', '')))
         return 0
     if a.cmd == 'revoke':
         n = visitor_revoke(state, a.id)
@@ -3408,12 +3529,19 @@ def visitor_main(argv, state):
             st = {}
         link = st.get('public_page') or ((st.get('public_origin') or '') + '/visit' if st.get('public_origin') else None)
     try:
-        key, rec = visitor_add(state, a.device, parse_duration(a.expires), a.label)
+        if not VALID_DEV.fullmatch(a.device):
+            raise ValueError('invalid device name')
+        session = share_session(state, a.device)
+        key, rec = visitor_add(state, a.device, parse_duration(a.expires), a.label, session=session, member=a.member)
     except ValueError as e:
         print('frostline view visitor add: %s' % e, file=sys.stderr)
         return 2
-    doc = {'id': rec['id'], 'device': rec['device'], 'label': rec['label'], 'expires': _iso(rec['expires']), 'key': key}
-    if link:
+    doc = {'id': rec['id'], 'device': rec['device'], 'label': rec['label'], 'expires': _iso(rec['expires'])}
+    if a.member:
+        doc['member'] = a.member
+    else:
+        doc['key'] = key
+    if link and key:
         doc['url'] = link.split('#')[0] + '#k=' + key
     text = json.dumps(doc, indent=1)
     if a.out:

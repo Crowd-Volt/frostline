@@ -1801,9 +1801,17 @@ def _call_tool(name, a):
         text = dumps(guide)
     if name == 'help' and code == 0:
         text = help_for_mcp(dict(a, verbose=verbose), text)   # DOGFOOD-2 N1: the help an MCP agent reads names the arguments MCP takes
+    log_source = None
+    if name == 'logs' and not code:
+        try:
+            log_result = json.loads(text)
+            log_source = log_result.pop('read_source', None)
+            text = dumps(log_result)
+        except (ValueError, AttributeError):
+            pass
     text = shape_result(name, dict(a, verbose=verbose, device=dev), text, code)   # DOGFOOD-1 #11 / #18; L1: lean unless verbose
     if name == 'logs' and not code and not verbose:
-        text = start_logs(pre, text)
+        text = start_logs(pre, text, log_source)
     res = {'content': [{'type': 'text', 'text': text}], 'isError': code != 0}
     if code != 0:   # lab 5 r9: an unmet expectation's screenshot is part of the answer, not a path in the service user's state
         res['content'][0]['text'], blocks = expect_evidence(text)
@@ -2255,7 +2263,7 @@ def pack_logs():
     return record
 
 
-def start_logs(pre, text):
+def start_logs(pre, text, source):
     global LOG_PAGE
     LOG_PAGE = None
     try:
@@ -2272,13 +2280,24 @@ def start_logs(pre, text):
     base = {k: v for k, v in original.items() if k not in ('lines', 'count')}
     if len(dumps(base).encode()) > 512:
         base = {k: v for k, v in base.items() if k in ('ok', 'cursor', 'start', 'size', 'truncated')}
-    LOG_PAGE = {'device': pre, 'token': None, 'base': base, 'lines': deque(original['lines'])}
+    if not isinstance(source, dict) or not source.get('run'):
+        return dumps({'ok': False, 'error': 'permission', 'message': 'The log source could not be verified.'})
+    LOG_PAGE = {'device': pre, 'token': None, 'base': base, 'lines': deque(original['lines']), 'source': source}
     return dumps(pack_logs())
 
 
 def resume_logs(pre, a):
+    global LOG_PAGE
     if (set(a) == {'page'} and isinstance(a['page'], str) and LOG_PAGE is not None and LOG_PAGE['device'] == pre
             and LOG_PAGE['token'] == a['page']):
+        source = LOG_PAGE['source']
+        args = ['_read-run']
+        if source.get('session') is not None:
+            args.append('--session=' + source['session'])
+        code, _, _ = cli(pre + args + ['--', source['run']], timeout=5)
+        if code:
+            LOG_PAGE = None
+            return {'ok': False, 'error': 'permission', 'message': 'This log source is no longer readable.'}
         return pack_logs()
     return {'ok': False, 'error': 'usage', 'message': 'pass the current more token on the same device, without other filters'}
 

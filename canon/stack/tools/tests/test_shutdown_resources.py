@@ -142,7 +142,7 @@ class PublicPaths(unittest.TestCase):
             write_session=lambda *a, **k: None, _comm=lambda p: b'', T_START=time.time(),
             _learn_services_at_down=lambda *a: None, _trace_abort=lambda s: None,
             _cache_reorder_kick=lambda: {'state': 'scheduled', 'kind': 'cache-builder'},
-            stop_execs=lambda: [])
+            stop_execs=lambda: [], require_read=lambda s, device=None: s)
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), ns)
         return ns, types.SimpleNamespace(timeout=1)
 

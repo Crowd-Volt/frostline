@@ -33,9 +33,12 @@ def member_tool(name, arguments):
         return bool(arguments.get('recipe') or arguments.get('env_file'))
     if name == 'cli':   # your own background processes and your repository's recipes: only you can see them
         argv = arguments.get('argv')
+        from frostline_surprise import configured
+
         return isinstance(argv, list) and bool(argv) and (
             argv[0] in ('svc', 'job', 'recipe', 'dev', 'project', 'use')
-            or (argv[0] == 'run' and argv[1:2] not in (['show'], ['list'])))
+            or (argv[0] == 'run' and argv[1:2] not in (['show'], ['list']))
+            or (all(isinstance(word, str) for word in argv) and configured(argv)))
     if name == 'look':   # a comparison with your last look or a baseline in your repository
         return bool(arguments.get('diff') or arguments.get('save_baseline'))
     if name == 'wait':   # `wait --for job:NAME` reads your job table

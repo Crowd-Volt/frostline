@@ -1377,6 +1377,7 @@ def stream_sources(argv2, sources, flags, interactive):
 
 
 OUTPUT_OPTS = {'report': {'--run', '--out', '--max-mb', '--shots', '--redact'},
+               'doctor': {'--out', '--redact', '--deadline', '--max-launches'},   # only `doctor --bundle` writes a file (below)
                'record': {'--seconds', '--region', '--scale', '--max-mb', '--slowmo', '--strip-every', '--strip-count',
                           '--motion-timeout', '--min-frames'},
                'strip': {'--out', '--every', '--count', '--from', '--to', '--cols', '--crop', '--element', '--motion', '--name'},
@@ -1734,7 +1735,7 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
     background = cmd == 'record' and '--background' in rest
     if cmd == 'audio':
         return audio_as_caller(head, rest, opts, json_out, interactive)
-    if cmd == 'report':
+    if cmd in ('report', 'doctor'):
         idx, val = opts.get('--out', (None, '.'))
         target = Path(val).expanduser().absolute()
         nxt = 'frostline report --out /tmp'
@@ -1793,7 +1794,7 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
             return _out_fail(cmd, json_out, '%s does not name a recording stage of yours' % mark, 'frostline record --stop DIR')
     else:
         probe = target if target.exists() else target.parent
-        if cmd == 'report' and not target.is_dir():
+        if cmd in ('report', 'doctor') and not target.is_dir():
             return _out_fail(cmd, json_out, 'no directory at %s' % target, nxt, error='usage')
         if not os.access(probe, os.W_OK | os.X_OK):
             return _out_fail(cmd, json_out, 'cannot write into %s as you (permission denied)' % probe, nxt)
@@ -1804,7 +1805,7 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
             return _out_fail(cmd, json_out, 'cannot make a staging dir under /var/tmp: %s' % e, nxt, code=125, error='stage')
     stage_stat = stage.lstat()
     stage_identity = (stage_stat.st_dev, stage_stat.st_ino)
-    new_rest = _set_value(rest, idx, '--out' if cmd in ('report', 'strip', 'explore') else None, str(stage)) if idx is not None else \
+    new_rest = _set_value(rest, idx, '--out' if cmd in ('report', 'doctor', 'strip', 'explore') else None, str(stage)) if idx is not None else \
         rest + ['--out', str(stage)]
     in_stage = None
     if cmd == 'strip':   # L4-0225: the recording it reads, from a folder the service user cannot read, is staged as you
@@ -1820,7 +1821,7 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
                 new_rest = _set_value(new_rest, rk, None, str(staged))
             except OSError as e:
                 return _out_fail(cmd, json_out, 'cannot read %s as you (%s)' % (rp, e.strerror or e), 'frostline strip', code=125)
-    if cmd == 'report' and '--redact' in opts:   # read as you, like every other input path
+    if cmd in ('report', 'doctor') and '--redact' in opts:   # read as you, like every other input path
         k, rv = opts['--redact']
         rp = Path(rv).expanduser()
         if caller_can_see(rp):
@@ -2248,6 +2249,14 @@ def project_note():
         return None
 
 
+def dev_source_line(checkout):
+    """the `status` line about a dev source checkout; a kept (cached) one says since when and how it goes away"""
+    kept = checkout.get('kept') or {}
+    when = time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(kept['at'])) if kept.get('at') else None
+    return '  Dev source  %s (%s, %d bytes%s)' % (checkout['path'], checkout['commit'], checkout['size_bytes'],
+                                                  ', kept %s, frostline down --purge removes it' % when if when else '')
+
+
 def run_with_project(passthrough, sm, json_out, interactive, *, journal=False, default_device=None, show_default=False, checkout=None):
     """run the command through the service user, then add the recipes line / fields, (optionally) default_device and the dev source checkout.
     The command's own output, errors and exit status are unchanged."""
@@ -2284,7 +2293,7 @@ def run_with_project(passthrough, sm, json_out, interactive, *, journal=False, d
         if sm and (line := P.line(sm)):
             extra_lines.append(line)
         if checkout:
-            extra_lines.append('  Dev source  %s (%s, %d bytes)' % (checkout['path'], checkout['commit'], checkout['size_bytes']))
+            extra_lines.append(dev_source_line(checkout))
         text = ('\n'.join(extra_lines) + '\n') if extra_lines else ''
     sys.stdout.write(text)
     sys.stdout.flush()
@@ -2317,11 +2326,53 @@ def _capture_flow(args, json_out, interactive):
     return rc, cap.buffer.getvalue().decode(errors='replace')
 
 
+def recipe_save_as_caller(argv, json_out, interactive):
+    """`frostline recipe save NAME --last N` (tooling r31): the service turns this session's journal into step rows
+    (`recipe save --emit-steps`, nothing written there), and the file is written as you into your repository or scratch
+    folder (the service user cannot read or write them)."""
+    import frostline_project as P
+    import frostline_recipes as RC
+    try:
+        name, opts = RC.split_save_args(argv[2:])
+    except RC.RecipeError as e:
+        return _out_fail('recipe', json_out, e.message, e.extra.get('next', 'frostline recipe save NAME --last 20'), code=2, error=e.kind)
+    args = ['recipe', 'save', '--emit-steps', '--last', str(opts['last'])]
+    if opts.get('include_reads'):
+        args.append('--include-reads')
+    if opts.get('app_id'):
+        args += ['--app-id', opts['app_id']]
+    p = subprocess.run(sudo_argv(args + ['--json'], interactive), stdout=subprocess.PIPE, env=env_for(True))
+    text = p.stdout.decode(errors='replace')
+    lines = text.rstrip('\n').split('\n') if text.strip() else []
+    try:
+        payload = json.loads(lines[-1])
+    except (ValueError, IndexError):
+        payload = None
+    if not isinstance(payload, dict) or p.returncode != 0 or payload.get('ok') is not True:
+        sys.stdout.write(text)
+        return p.returncode or 1
+    try:
+        dest, where = RC.save_dest(P.summary(), name, opts.get('out'))
+        doc = RC.recipe_document(payload.get('app_id'), payload.get('items') or [], payload.get('secrets') or [])
+        RC.write_recipe(dest, doc)
+    except RC.RecipeError as e:
+        return _out_fail('recipe', json_out, e.message, e.extra.get('next', 'frostline recipe save NAME --last 20'), code=2, error=e.kind)
+    out = RC.save_answer(name, dest, where, payload, payload.get('app_id'))
+    if json_out:
+        print(json.dumps(out))
+    else:
+        print('\n'.join(RC.saved_lines(out)))
+    sys.stdout.flush()
+    return 0
+
+
 def recipe_as_caller(argv, json_out, interactive):
     """agent-loop lane: `frostline recipe list` and `frostline recipe NAME`, read as you (the service user cannot read your
     repository) and run as `frostline flow FILE`; a failure says which step of which recipe, what it expected, what is on screen"""
     import frostline_project as P
     import frostline_recipes as RC
+    if argv[1:2] == ['save']:   # tooling r31: the journal is the service's, the recipe file is yours
+        return recipe_save_as_caller(argv, json_out, interactive)
     try:
         name, opts = RC.split_args(argv[1:])
         sm = P.summary()
@@ -2522,8 +2573,11 @@ def run_ps_with_jobs(passthrough, json_out, interactive):
 
 
 def run_down_with_jobs(passthrough, argv, json_out, interactive, *, explicit_device=None):
-    """`frostline down`: the service's answer, then the jobs tied to that session stopped too (and named in the answer)."""
+    """`frostline down`: the service's answer, then the jobs tied to that session stopped too (and named in the answer).
+    --purge is answered here and never reaches the service."""
+    import frostline_devsource as DS
     import frostline_svc as S
+    passthrough = [x for x in passthrough if x != '--purge']
     # a session's device name is what the service calls it: your own name on a shared box, `default` alone. Asked before the down, which ends it.
     key = DEVICE_ARG
     has_jobs = False
@@ -2534,21 +2588,34 @@ def run_down_with_jobs(passthrough, argv, json_out, interactive, *, explicit_dev
     if has_jobs and not key and '--all' not in argv and any(j and j.get('state') not in S.TERMINAL and j.get('session') for j in (S.current(n) for n in S.names())):
         info = session_info(interactive)
         key = info[0] if info else None
-    p = subprocess.run(sudo_argv(passthrough, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
+    target_dev = None if '--all' in argv else (key or dev_source_device())
+    dev_snap = DS.snapshot(target_dev)
+    prior_jobs = {}
+    if has_jobs:
+        for n in S.names():
+            j = S.current(n)
+            if j and j.get('state') not in S.TERMINAL:
+                prior_jobs[n] = (j.get('created'), j.get('token'))
+    p = subprocess.run(sudo_argv(passthrough, interactive), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env_for(json_out))
     text = p.stdout.decode(errors='replace')
+    err_text = (p.stderr or b'').decode(errors='replace')
     tied = [n for n in (S.names() if has_jobs else ()) for j in [S.current(n)] if j and j.get('state') not in S.TERMINAL and j.get('session')
+            and n in prior_jobs and (j.get('created'), j.get('token')) == prior_jobs[n]
             and j.get('scope') != 'shared' and ('--all' in argv or j['session'] == (key or 'default'))]
     shared = [n for n in (S.names() if has_jobs else ()) for j in [S.current(n)] if j and j.get('state') not in S.TERMINAL and j.get('scope') == 'shared'
+              and n in prior_jobs and (j.get('created'), j.get('token')) == prior_jobs[n]
               and ('--all' in argv or (key or scope_device()) in [u['device'] for u in S.read_users(n)])]
     answer = None
     try:
         answer = json.loads(text.rstrip('\n').split('\n')[-1]) if json_out else None
     except (ValueError, IndexError):
         pass
-    ok_down = (p.returncode == 0) or bool(answer and answer.get('error') in ('no-session', 'gone', 'not-ready'))
+    no_session = bool(answer and answer.get('error') in ('no-session', 'gone', 'not-ready')) if json_out else bool(
+        p.returncode in (3, 6) or re.search(r'\b(no[- ]session|no frostline session|session is .* not ready)\b', text + '\n' + err_text, re.I))
+    ok_down = (p.returncode == 0) or no_session
     if not ok_down:
         tied = []   # the service's own down failed (permission, busy, timeout): the session is still there, so its jobs stay
-    if p.returncode and not (answer and answer.get('error') in ('no-session', 'gone', 'not-ready')):
+    if p.returncode and not no_session:
         shared = []
     stopped = [S.public(x) for n in tied for x in [S.stop(n, 'session')] if x]
     for n in shared:   # the shared services this device used: the last device out stops them
@@ -2558,29 +2625,81 @@ def run_down_with_jobs(passthrough, argv, json_out, interactive, *, explicit_dev
             if did:
                 stopped.append(S.public(got))
     if ok_down:
-        import frostline_devsource as DS
-        DS.remove(None if '--all' in argv else key or dev_source_device())
+        outcomes = DS.remove(target_dev, purge='--purge' in argv, generations=dev_snap)
+    else:
+        outcomes = []
+    skipped_leased = [r for r in outcomes if r.get('skipped_leased')]
+    removed_rows = [r for r in outcomes if not r.get('kept') and not r.get('evicted') and not r.get('skipped_leased')]
+    purge_failed = '--purge' in argv and not ok_down
+    purge_leased = '--purge' in argv and bool(skipped_leased)
+    purged_only = '--purge' in argv and p.returncode != 0 and no_session and bool(removed_rows) and not purge_leased
+    if purged_only:
+        if json_out:
+            out_obj = {'ok': True, 'cmd': 'down', 'state': 'no-session', 'dev_source_purged': True,
+                       'dev_source_removed': [r['stage'] for r in removed_rows]}
+            if stopped:
+                out_obj['jobs_stopped'] = [x['name'] for x in stopped]
+            text = json.dumps(out_obj) + '\n'
+        else:
+            extra_lines = []
+            if stopped:
+                extra_lines.append('stopped with the session: %s' % ', '.join(x['name'] for x in stopped))
+            extra_lines.append('purged %d kept dev source checkout(s)' % len(removed_rows))
+            text = '\n'.join(extra_lines) + '\n'
+        sys.stdout.write(text)
+        sys.stdout.flush()
+        return 0
+    if err_text:
+        sys.stderr.write(err_text)
+        sys.stderr.flush()
+    exit_code = p.returncode
+    if purge_leased:
+        exit_code = p.returncode if p.returncode else 4
     if json_out:
         lines = text.rstrip('\n').split('\n')
         try:
             o = json.loads(lines[-1])
         except (ValueError, IndexError):
             o = None
-        if isinstance(o, dict) and stopped:
+        if isinstance(o, dict) and (stopped or outcomes or purge_failed or purge_leased):
             extra = {}
+            if purge_failed or purge_leased:
+                extra['dev_source_purged'] = False
+            if purge_leased:
+                extra['ok'] = False
+                extra['error'] = 'busy'
+                extra['dev_source_in_use'] = [r['stage'] for r in skipped_leased]
+                extra['message'] = 'dev source checkout was not purged because another dev command holds its lease'
             if stopped:
                 extra['jobs_stopped'] = [x['name'] for x in stopped]
+            if outcomes:
+                kept = [r for r in outcomes if r.get('kept')]
+                evicted = [r for r in outcomes if r.get('evicted')]
+                if kept:
+                    extra['dev_source_kept'] = kept
+                if evicted:
+                    extra['dev_source_evicted'] = [r['stage'] for r in evicted]
             lines[-1] = json.dumps(dict(o, **extra))
             text = '\n'.join(lines) + '\n'
     else:
         sys.stdout.write(text)
         extra_lines = []
+        if purge_failed:
+            extra_lines.append('dev source checkout was not purged because down failed')
+        if purge_leased:
+            extra_lines.append('dev source checkout was not purged because another dev command is using it (%s)'
+                               % ', '.join(r['stage'] for r in skipped_leased))
         if stopped:
             extra_lines.append('stopped with the session: %s' % ', '.join(x['name'] for x in stopped))
+        for row in (r for r in outcomes if r.get('kept')):
+            extra_lines.append('kept the dev source checkout (%s, %d bytes) for the next dev; down --purge removes it'
+                               % (row['commit'][:12], row['size_bytes']))
+        for row in (r for r in outcomes if r.get('evicted')):
+            extra_lines.append('evicted a kept checkout past the age or size limit (%s)' % row['stage'])
         text = ('\n'.join(extra_lines) + '\n') if extra_lines else ''
     sys.stdout.write(text)
     sys.stdout.flush()
-    return p.returncode
+    return exit_code
 
 
 def take_look_options(passthrough, argv):
@@ -2691,60 +2810,104 @@ def dev_from_source(options, say, multi_user):
     if device == 'auto' and repository:
         raise source.SourceError('pick a named device before fetching a source')
     fetched = None
-    with source.lock():   # the fetch and the claim only: a long dev never holds it, so down is never kept waiting
-        if repository:
-            def gate(commit):   # a switch changes the worktree that services run from: it needs the commit named first, even for --dry-run
-                why = source.trust_refusal({'commit': commit}, trust)
-                return why and why + ' (a switch changes the checkout your services are running from: nothing was changed)'
-            try:
-                path, receipt, reused = source.checkout(device, repository, ref, limit, say, gate=gate)
-            except source.Untrusted as e:
-                return 2, {'ok': False, 'error': 'untrusted-source', 'source_checkout': source.visible(device), 'commit': e.commit,
-                           'previous_commit': e.details.get('previous_commit'), 'message': str(e),
-                           'stages': [dict(stage='fetch', ok=True, took_s=round(time.monotonic() - begin, 3), detail='fetched, not checked out')]}
-            fetched = dict(stage='fetch', ok=True, took_s=round(time.monotonic() - begin, 3), skipped=reused,
-                           detail='reused pinned checkout' if reused else
-                           ('switched %s to %s' % (receipt['switched_from'][:12], receipt['commit'][:12]) if receipt.get('switched_from')
-                            else 'fetched pinned commit'))
-        elif fetched_stage:
-            receipt = source.claim(fetched_stage)
-            if not receipt:
-                raise source.SourceError('no receipt for this checkout: it is not one this tool fetched')
-            fetched = dict(stage='fetch', ok=True, took_s=0, detail='an existing pinned checkout', skipped=True)
-        if receipt and not options['dry_run'] and not receipt.get('switched_from'):
-            why = source.trust_refusal(receipt, trust)
-            if why:
-                return 2, {'ok': False, 'error': 'untrusted-source', 'source_checkout': source.visible(device),
-                           'commit': receipt['commit'], 'stages': [fetched], 'message': why}
-    root = Path(path).expanduser().resolve() if path else Path.cwd()
-    if not root.is_dir():
-        raise source.SourceError('source must be an existing project directory')
-    options['source_changed'] = bool(receipt and receipt.get('switched_from'))
-    options['app_name'] = options.pop('app', None)
-    with chdir(root):
-        sm = project.summary()
-        if path and not options['dry_run'] and sm and (unsafe := project.unsafe_project_file(sm['project'])):
-            raise source.SourceError(unsafe)
-        rc, out = dev.dev(sm, _self_cli, multi_user=multi_user, say=say, **options)
-    if receipt:
-        out.setdefault('stages', []).insert(0, fetched)
-        out['took_s'] = round(time.monotonic() - begin, 3)
-        out['timings'] = dict({x['stage']: x['took_s'] for x in out['stages'] if 'took_s' in x}, total=out['took_s'])
-        live = (out.get('running') or {}).get('device') or {}
-        with source.lock():
-            current = source.measure(device) or receipt
-            if live.get('up') and live.get('session') and not current.get('session'):
-                current['session'] = live['session']
-                source.write(source.checkout_at(device) / 'receipt.json', current)
-                # Wait under the caller's existing service supervisor, one reaper per session (a second dev in the same session
-                # finds it running). The down path also removes immediately.
-                tag = 'dev-source-%s-%s' % (source.checkout_at(device).name[:12], hashlib.sha256(live['session'].encode()).hexdigest()[:8])
-                held = services.current(services.scope_key(tag, device))
-                if not held or held.get('state') in services.TERMINAL:
-                    services.start(tag, [sys.executable, '-B', source.__file__, '_reap', os.path.abspath(ENTRY), device,
-                                         live['session']], kind='job', device=device,
-                                   ttl_s=min(services.MAX_TTL_S, (live.get('remaining_s') or 1380) + 90))
-        out['source_checkout'] = source.visible(device)
+    stale_stage = source.checkout_at(device) if repository else fetched_stage
+    my_identity = None
+    with contextlib.ExitStack() as stack:
+        with source.lock():   # the fetch and the claim only: a long dev never holds it, so down is never kept waiting
+            if repository:
+                def gate(commit):   # a switch changes the worktree that services run from: it needs the commit named first, even for --dry-run
+                    why = source.trust_refusal({'commit': commit}, trust)
+                    return why and why + ' (a switch changes the checkout your services are running from: nothing was changed)'
+                try:
+                    path, receipt, reused = source.checkout(device, repository, ref, limit, say, gate=gate)
+                except source.Untrusted as e:
+                    return 2, {'ok': False, 'error': 'untrusted-source', 'source_checkout': source.visible(device), 'commit': e.commit,
+                               'previous_commit': e.details.get('previous_commit'), 'message': str(e),
+                               'stages': [dict(stage='fetch', ok=True, took_s=round(time.monotonic() - begin, 3), detail='fetched, not checked out')]}
+                fetched = dict(stage='fetch', ok=True, took_s=round(time.monotonic() - begin, 3), skipped=reused,
+                               detail='reused pinned checkout' if reused else
+                               ('switched %s to %s' % (receipt['switched_from'][:12], receipt['commit'][:12]) if receipt.get('switched_from')
+                                else 'fetched pinned commit'))
+            elif fetched_stage:
+                receipt = source.claim(fetched_stage)
+                if not receipt:
+                    raise source.SourceError('no receipt for this checkout: it is not one this tool fetched')
+                fetched = dict(stage='fetch', ok=True, took_s=0, detail='an existing pinned checkout', skipped=True)
+            if receipt and not options['dry_run'] and not receipt.get('switched_from'):
+                why = source.trust_refusal(receipt, trust)
+                if why:
+                    return 2, {'ok': False, 'error': 'untrusted-source', 'source_checkout': source.visible(device),
+                               'commit': receipt['commit'], 'stages': [fetched], 'message': why}
+            if receipt and stale_stage:
+                my_identity = source.stage_identity(receipt)
+                if receipt.pop('prepare_stale', None):
+                    source.write(stale_stage / 'receipt.json', receipt)   # the flag was stored with the receipt; consume it here
+                    options['prepare_reset'] = True
+                    if fetched:
+                        fetched['detail'] += '; a lockfile changed while it was kept: prepare runs again'
+                stack.enter_context(source.stage_lease(stale_stage))
+        root = Path(path).expanduser().resolve() if path else Path.cwd()
+        if not root.is_dir():
+            raise source.SourceError('source must be an existing project directory')
+        options['source_changed'] = bool(receipt and receipt.get('switched_from'))
+        options['app_name'] = options.pop('app', None)
+        options['native_changed'] = []
+        with chdir(root):
+            sm = project.summary()
+            if path and not options['dry_run'] and sm and (unsafe := project.unsafe_project_file(sm['project'])):
+                raise source.SourceError(unsafe)
+            app = options['app_name'] or ((sm or {}).get('settings') or {}).get('app')
+            current_native = list((sm or {}).get('native') or [])
+            if receipt and app and (sm or {}).get('project'):
+                worktree = Path(receipt['path'])
+                project_root = Path(sm['project'])
+                if project_root.is_relative_to(worktree):
+                    with source.lock():
+                        if source.read(stale_stage / 'receipt.json').get('commit') != receipt['commit']:
+                            raise source.SourceError('the source checkout changed during dev; retry with the desired ref')
+                        baseline, saved_patterns = source.native_baseline(receipt, app, current_native)
+                        if baseline != receipt['commit'] and not options['build']:
+                            relative = project_root.relative_to(worktree)
+                            if saved_patterns is None:
+                                project_file = relative.joinpath(*project.PROJECT_FILE).as_posix()
+                                old_patterns, problems = source.baseline_project(worktree, receipt, baseline, project_file, limit, say)
+                                sm['settings_problems'].extend(problems)
+                            else:
+                                old_patterns = saved_patterns
+                            patterns = set(old_patterns) | set(current_native)
+                            if patterns and not sm['settings_problems']:
+                                source.ensure_baseline_commit(worktree, receipt, baseline, limit, say)
+                                paths, submodules = source.changed_paths_detail(worktree, baseline, receipt['commit'], limit, say)
+                                prefix = relative.as_posix() + '/' if relative.parts else ''
+                                paths = [name[len(prefix):] for name in paths if name.startswith(prefix)]
+                                submodules = {name[len(prefix):] for name in submodules if name.startswith(prefix)}
+                                options['native_changed'] = project.native_hits(paths, patterns, submodules=submodules)
+            rc, out = dev.dev(sm, _self_cli, multi_user=multi_user, say=say, **options)
+        if receipt:
+            out.setdefault('stages', []).insert(0, fetched)
+            out['took_s'] = round(time.monotonic() - begin, 3)
+            out['timings'] = dict({x['stage']: x['took_s'] for x in out['stages'] if 'took_s' in x}, total=out['took_s'])
+            live = (out.get('running') or {}).get('device') or {}
+            with source.lock():
+                build_ok = any(stage['stage'] == 'build' and stage['ok'] and not stage.get('skipped') for stage in out['stages'])
+                bundle_ok = any(stage['stage'] == 'bundle' and stage['ok'] for stage in out['stages'])
+                if app and options['build'] and not options['dry_run'] and build_ok and bundle_ok:
+                    current_receipt = source.read(stale_stage / 'receipt.json')
+                    if current_receipt.get('commit') == receipt['commit'] and source.stage_identity(current_receipt) == my_identity:
+                        source.native_built(receipt, app, current_native)
+                current = source.measure(device) or receipt
+                if source.stage_identity(current) == my_identity and live.get('up') and live.get('session') and not current.get('session'):
+                    current['session'] = live['session']
+                    source.write(source.checkout_at(device) / 'receipt.json', current)
+                    # Wait under the caller's existing service supervisor, one reaper per session (a second dev in the same session
+                    # finds it running). The down path also removes immediately.
+                    tag = 'dev-source-%s-%s' % (source.checkout_at(device).name[:12], hashlib.sha256(live['session'].encode()).hexdigest()[:8])
+                    held = services.current(services.scope_key(tag, device))
+                    if not held or held.get('state') in services.TERMINAL:
+                        services.start(tag, [sys.executable, '-B', source.__file__, '_reap', os.path.abspath(ENTRY), device,
+                                             live['session']], kind='job', device=device,
+                                       ttl_s=min(services.MAX_TTL_S, (live.get('remaining_s') or 1380) + 90))
+            out['source_checkout'] = source.visible(device)
     return rc, out
 
 
@@ -3080,6 +3243,70 @@ def run_as_caller(argv, json_out, interactive):
     return 0 if out.get('ok') else (5 if out.get('error') == 'timeout' else 1)
 
 
+def surprise_as_caller(passthrough, cmd, json_out, interactive):
+    from frostline_lookdiff import DiffError, parse_masks
+    import frostline_surprise as S
+    import frostline_ui as U
+    import frostline_human as H
+
+    argv, keep, key = [], [], None
+    words = iter(passthrough)
+    for item in words:
+        if item == '--':
+            argv.extend([item, *words])
+            break
+        flag, eq, value = item.partition('=')
+        if flag not in ('--surprise-key', '--keep-target'):
+            argv.append(item)
+            continue
+        value = value if eq else next(words, '')
+        if flag == '--surprise-key':
+            key = value
+        else:
+            keep.append(value)
+    if not key or not S.KEY.fullmatch(key) or len(keep) > S.MAX_PINS or any(not label or len(label) > 120 for label in keep):
+        return _out_fail(cmd, json_out, 'expected a baseline key and up to %d nonempty target labels' % S.MAX_PINS,
+                         'frostline help ' + cmd, code=2, error='usage')
+    summary = project_note() or {}
+    project = summary.get('project') if not summary.get('settings_problems') else None
+    settings = summary.get('settings') or {}
+    visual = settings.get('visual_parity') == 'true'
+    try:
+        masks = [rect for _, rect in parse_masks([settings['surprise_mask']])] if settings.get('surprise_mask') else []
+    except DiffError:
+        project = None
+        masks = []
+    if project:
+        sep = argv.index('--') if '--' in argv else len(argv)
+        argv.insert(sep, '--surprise-config=' + json.dumps({'visual': visual, 'masks': masks, 'keep': keep}))
+    done = subprocess.run(sudo_argv(argv, interactive), stdout=subprocess.PIPE, env=env_for(True))
+    lines = done.stdout.decode(errors='replace').splitlines()
+    try:
+        result = json.loads(lines[-1])
+        if not isinstance(result, dict):
+            raise ValueError
+    except (ValueError, IndexError):
+        sys.stdout.buffer.write(done.stdout)
+        return done.returncode
+    if result.get('error') == 'expectation':
+        result = fetch_evidence(result, interactive)
+    result = S.apply(project if done.returncode == 0 else None, key, visual, result)
+    if json_out:
+        lines[-1] = json.dumps(result, ensure_ascii=False, separators=(',', ':'))
+        print('\n'.join(lines))
+    elif result.get('surprise'):
+        from frostline_look import format_row
+        print('as expected · settled in %d ms' % result['settle_ms'])
+        print('\n'.join(format_row(row) for row in result['rows']))
+    else:
+        ui = U.UI(json_out=False)
+        if result.get('ok') is False and result.get('error'):
+            print('\n'.join(H.failure(ui, cmd, result['error'], result.get('message'), result)), file=sys.stderr)
+        else:
+            print('\n'.join(H.render(ui, cmd, result)))
+    return done.returncode
+
+
 def main():
     global DEVICE_ARG
     import frostline_human as H
@@ -3144,6 +3371,10 @@ def main():
     if argv and argv[0] not in ('exec', 'mcp', 'view') and CU.help_requested(argv[1:]):
         # --help wins over positionals: `frostline add --help` was staged as a path ("no file or folder at --help")
         handover(passthrough, interactive, env_for(json_out))
+    if any(arg.partition('=')[0] == '--surprise-key' for arg in argv[1:]):
+        from frostline_surprise import configured
+        if configured(argv):
+            sys.exit(surprise_as_caller(passthrough, cmd, json_out, interactive))
     if argv[:2] == ['forward', 'agent']:
         helper = os.path.join(HOME, 'stack/tools/frostline_mount.py')
         device = ['--device', DEVICE_ARG] if DEVICE_ARG else []
@@ -3263,7 +3494,7 @@ def main():
         except Exception:   # noqa: BLE001
             has_jobs = False
         import frostline_devsource as DS
-        if has_jobs or DS.source_root().is_dir():
+        if has_jobs or DS.source_root().is_dir() or '--purge' in argv:
             sys.exit(run_down_with_jobs(passthrough, argv, json_out, interactive,
                                         explicit_device=explicit_dev or env_dev))
     if argv and argv[0] == 'wait' and '--for' in argv and not CU.help_requested(argv[1:]):
@@ -3341,7 +3572,7 @@ def main():
         except ImportError:
             handover(passthrough, interactive, env_for(json_out))
         sys.exit(mcp_staged(passthrough, interactive, json_out))
-    if argv and argv[0] in OUTPUT_OPTS:   # lab 4 L4-0189: report/record outputs are written as yours
+    if argv and argv[0] in OUTPUT_OPTS and (argv[0] != 'doctor' or '--bundle' in argv):   # lab 4 L4-0189: report/record outputs are written as yours
         rc = outputs_as_caller(passthrough, argv[0], json_out, interactive)
         if rc is not None:
             sys.exit(rc)

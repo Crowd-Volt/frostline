@@ -103,7 +103,7 @@ class Cli(unittest.TestCase):
             state['live'] = [s for s in state['live'] if s['device'] != dev]
             res = (downs or {}).get(dev, {'ok': True, 'down_s': 1.5, 'leftover': [], 'reaped': []})
             return mock.Mock(stdout=json.dumps(res) + '\n', stderr='', returncode=0)
-        ps = [mock.patch.object(F, '_ps_sessions', lambda include_internal=True: [s for s in state['live'] if include_internal or not s['internal']]),
+        ps = [mock.patch.object(F, '_ps_sessions', lambda include_internal=True, readable=False: [s for s in state['live'] if include_internal or not s['internal']]),
               mock.patch.object(F.subprocess, 'run', fake_run), mock.patch.object(F, 'MULTI', bool(member)),
               mock.patch.object(F, 'GATED', False), mock.patch.object(F, 'CALLER', member),
               mock.patch.object(F.USERS, 'is_admin', lambda u: False),
@@ -143,7 +143,7 @@ class Cli(unittest.TestCase):
         self.assertEqual((out['ok'], out['count'], calls, out['note']), (True, 0, [], 'nothing of yours was up'))
 
     def test_ps_and_mcp(self):
-        with mock.patch.object(F, '_ps_sessions', lambda include_internal=True: [sess('d1', None, P1)]), \
+        with mock.patch.object(F, '_ps_sessions', lambda include_internal=True, readable=False: [sess('d1', None, P1)]), \
                 mock.patch('frostline_ps.scan', lambda *a, **k: [{'pid': 7, 'comm': 'mldr', 'prefix': P3, 'age_s': 99.0}]), \
                 mock.patch.object(F, 'MULTI', False):
             o = F.cmd_ps(F.parser().parse_args(['ps']))

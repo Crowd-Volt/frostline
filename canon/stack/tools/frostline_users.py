@@ -18,7 +18,7 @@ Off, nothing changes. On, for a caller who is not the service user or root:
   ownership    a device belongs to the caller whose `up` claimed it (devices/<name>/owner.json). Commands that change a
                device or its data (down, relaunch, input, data clear, push-file, ...) on another caller's device are refused
                (exit 2, error "permission") unless the caller is an admin (group frostline-admin, root or the service user)
-               and passes --force. Read-only commands (status, screenshot, ui-tree, ...) work on every device. The solo
+               and passes --force. Screen, log and recording reads require ownership or a session-scoped share. The solo
                session, the runtime's own devices and devices started before multi-user mode belong to the admins.
                `remove` and a re-`add` of another caller's app follow the same rule.
 
@@ -30,6 +30,7 @@ import json
 import os
 import pwd
 import re
+import time
 from pathlib import Path
 
 USERS_GROUP = 'frostline-users'
@@ -43,9 +44,11 @@ OWNER_RE = r'[A-Za-z0-9_][A-Za-z0-9._-]{0,%d}' % (MEMBER_NAME_LIMIT - 1)
 APP_ALIAS_LIMIT = 200
 # Reserve room in a 255-byte Linux basename for .source.json.<pid> (up to 10 decimal digits).
 APP_ALIAS_BYTES = 255 - len('.source.json.') - 10
-# commands any caller may run on any device: they only look (the view of another member's screen is part of a shared box)
-READ_ONLY = {'status', 'devices', 'screenshot', 'ui-tree', 'ocr', 'find', 'wait-for', 'wait-stable', 'wait-home', 'wait', 'ps', 'look', 'stats', 'apps',
-             'help', 'selftest', 'version', 'skill', '_shot'}
+# A read is authorized against the content source at delivery. Input keeps its own owner check.
+READ_ONLY = {'devices', 'wait', 'ps', 'apps', 'help', 'selftest', 'version', 'skill', '_shot'}
+DEVICE_READS = {'status', 'screenshot', 'ui-tree', 'ocr', 'find', 'wait-for', 'wait-stable', 'wait-home',
+                'look', 'stats', 'logs', 'record', 'audio', 'snapshot', '_evidence', 'expect'}
+RESOLVED_READS = {'devices', 'ps', 'run', 'wait', 'doctor', 'report', '_read-run', '_shot'}
 # commands that never act on a device (box-wide, or checked inside the command itself: add/remove check the app's owner)
 NO_DEVICE = {'apps', 'add', 'remove', 'help', 'selftest', 'version', 'skill', 'setup', 'update', 'mcp', 'view',
              'run'}   # tooling lane: `run show/list` checks the run's own owner (frostline.py _run_arg)
@@ -211,6 +214,68 @@ def read_owner(devdir):
         return None
 
 
+
+def read_actor(env=None, euid=None):
+    """Return a resolved account and whether it is acting as the service account or root."""
+    env = os.environ if env is None else env
+    euid = os.geteuid() if euid is None else euid
+    try:
+        service = Path('/etc/frostline/user').read_text().strip() or 'frostline'
+    except OSError:
+        service = 'frostline'
+    try:
+        actual = pwd.getpwuid(euid).pw_name
+        via = env.get('SUDO_USER')
+        if via is not None and actual in ('root', service):
+            if not re.fullmatch(OWNER_RE, via):
+                return None, False
+            pwd.getpwnam(via)
+            return via, via in ('root', service)
+        return actual, actual in ('root', service)
+    except KeyError:
+        return None, False
+
+
+def device_owner(state, device, session=None):
+    directory = Path(state) / 'devices' / device if device and device != 'solo' else None
+    if session and session.get('run'):
+        return read_owner(session['run'])
+    return read_owner(directory)
+
+
+def read_denial(state, device, session=None, *, visitor=None):
+    """Check the device or run whose content is being returned, at the point of delivery."""
+    device = device or 'solo'
+    if not multi_user():
+        return None
+    actor, service = read_actor()
+    if actor is None:
+        return 'Frostline could not resolve the account requesting this device read.'
+    owner = device_owner(state, device, session)
+    live_id = (session or {}).get('id')
+    if visitor is not None:
+        if visitor.get('device') == (device or 'solo') and live_id and visitor.get('session') == live_id and (
+                owner == actor or (service and owner is None)):
+            return None
+    elif service or owner == actor or (not session and owner is None and device == default_device(actor)):
+        return None
+    elif owner and live_id:
+        path = Path(state) / 'view' / 'users' / owner / 'visitors.json'
+        try:
+            uid = pwd.getpwnam(actor).pw_uid
+            with path.open() as handle:
+                if os.fstat(handle.fileno()).st_mode & 0o077:
+                    return 'This device share could not be verified.'
+                grants = json.load(handle).get('visitors', [])
+            now = time.time()
+            if any(isinstance(g, dict) and g.get('member') == actor and g.get('member_uid') == uid
+                   and g.get('device') == device and g.get('session') == live_id
+                   and isinstance(g.get('expires'), (int, float)) and g['expires'] > now for g in grants):
+                return None
+        except (OSError, KeyError, ValueError, TypeError, AttributeError):
+            pass
+    return 'Device %s is private. Ask its owner to share this session with your account.' % (device or 'solo')
+
 def claim(devdir, user):
     """record USER as the device's owner (an `up` that holds the device's lock)"""
     if devdir is None or user is None:
@@ -273,7 +338,7 @@ def device_check(cmd, device, devdir, user, live, force, sub=None):
 # lab 4 L4-0228 (#438 review H1): the hidden commands a member may type (through the client): _shot (the client's screenshot
 # copy) and _scrub (a scoreboard run's secret scrub, limited to the caller's own runs by cmd_scrub). The rest (_supervise,
 # _cache-build, _views-gc, ...) and prewarm/ls-prep are the runtime's own: the CLI starts them with GATE_ENV set.
-MEMBER_HIDDEN = {'_shot', '_scrub', '_evidence', '_front-source'}   # lab 5 r9: _evidence = an unmet expectation's files, own device only; r24: _front-source = the kit's Metro front, which the laptop's one-call loop runs locally
+MEMBER_HIDDEN = {'_shot', '_scrub', '_evidence', '_front-source', '_read-run'}   # lab 5 r9: _evidence = an unmet expectation's files, own device only; r24: _front-source = the kit's Metro front, which the laptop's one-call loop runs locally
 # lab 4 L4-0228 (#438 review C2): what a member may run of setup and update (they read; everything else changes the box)
 MEMBER_SETUP_FLAGS = {'setup': {'--status', '--list', '--json', '-h', '--help'}, 'update': {'--list', '--json', '-h', '--help'}}
 

@@ -156,7 +156,7 @@ class Wiring(unittest.TestCase):
             M.argv_for('stats', {'seconds': '--yes'})
         self.assertIn('--framestats', M.argv_for('up', {'app': 'Game', 'framestats': True}))
         import frostline_users as USERS
-        self.assertIn('stats', USERS.READ_ONLY)
+        self.assertIn('stats', USERS.DEVICE_READS)
 
     def test_the_line_format_is_the_runtimes(self):
         src = HERE.parent.parent.parent / 'runtime' / 'indium-metal' / 'FLIndiumMetal.mm'

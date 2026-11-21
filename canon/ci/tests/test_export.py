@@ -334,6 +334,42 @@ class TestChecks(Fixture):
         self.assertEqual(ex.file_format(b'\0\0\0\x18ftypmp42'), 'iso-media')
         self.assertIsNone(ex.file_format('# BMP is a format\n'.encode()))
 
+    def test_replay_cassette_is_refused_by_export_check(self):
+        cassette = json.dumps({
+            'format': 'frostline-http-replay-cassette',
+            'version': 4,
+            'upstream': 'http://127.0.0.1:1',
+            'requests': {'sha256:' + '0' * 64: [{'status': 200, 'reason': 'OK', 'headers': {}, 'body_b64': ''}]},
+        })
+        legacy = json.dumps({
+            'version': 2,
+            'upstream': 'http://127.0.0.1:1',
+            'requests': {'k': [{'status': 200, 'reason': 'OK', 'headers': {}, 'body_b64': ''}]},
+        })
+        key_doc = json.dumps({
+            'format': 'frostline-http-replay-key',
+            'version': 1,
+            'key_b64': 'QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=',
+        })
+        self.write('pub/run.cassette.json', '{}\n')
+        self.write('pub/renamed.json', cassette + '\n')
+        self.write('pub/legacy.json', legacy + '\n')
+        self.write('pub/lab.replay.key', '{}\n')
+        self.write('pub/renamed-key.json', key_doc + '\n')
+        self.write('pub/ok.json', '{"hello": "world"}\n')
+        self.commit('cassette')
+        self.export('pub/run.cassette.json\npub/renamed.json\npub/legacy.json\n'
+                    'pub/lab.replay.key\npub/renamed-key.json\npub/ok.json\n', ['--report'])
+        r = self.result('secrets')
+        self.assertEqual(r['status'], 'FAIL')
+        hits = {(f['path'], f['rule']) for f in r['findings'] if f['tool'] == 'own'}
+        self.assertIn(('pub/run.cassette.json', 'http-replay-cassette'), hits)
+        self.assertIn(('pub/renamed.json', 'http-replay-cassette'), hits)
+        self.assertIn(('pub/legacy.json', 'http-replay-cassette'), hits)
+        self.assertIn(('pub/lab.replay.key', 'http-replay-cassette'), hits)
+        self.assertIn(('pub/renamed-key.json', 'http-replay-cassette'), hits)
+        self.assertNotIn(('pub/ok.json', 'http-replay-cassette'), hits)
+
 
 class TestLabel(Fixture):
     def manifest(self, out='out'):

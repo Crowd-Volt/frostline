@@ -321,10 +321,11 @@ def check_session_end(rec, now, every=1.0):
 class Recorder:
     def __init__(self, frames_dir, out, seconds, region=None, raw=False, writers=3, max_frames=MAX_FRAMES, max_mb=4096,
                  log=lambda m: None, size=(402, 874), time_scale=None, redact=lambda value: value, start_on_motion=False,
-                 motion_timeout=MOTION_TIMEOUT, progress=None, ended=lambda: None, interval_ms=None):
+                 motion_timeout=MOTION_TIMEOUT, progress=None, ended=lambda: None, interval_ms=None, authorize=lambda: None):
         self.interval_ns = int(interval_ms * 1e6) if interval_ms else None   # --fps / --every: at most one kept frame per interval (app time)
         self.capped, self.last_kept_ns = 0, None
         self.session_end, self.session_ended, self._end_checked = ended, None, 0.0
+        self.authorize = authorize
         self.start_on_motion, self.motion_timeout, self.progress = bool(start_on_motion), float(motion_timeout), progress
         self.motion_wait_ms, self.motion_seen = None, not start_on_motion
         self.fr, self.out, self.seconds = Path(frames_dir), Path(out), min(float(seconds), MAX_SECONDS)
@@ -459,6 +460,7 @@ class Recorder:
                 elif now - t0 >= min(self.seconds * self.ts_n, MAX_SECONDS) or len(self.rows) >= self.max_frames:   # --seconds: app time
                     break
                 if now - tcheck > 0.1:
+                    self.authorize()
                     tcheck = now
                     dev_now = self.dev_ns(time.clock_gettime_ns(time.CLOCK_MONOTONIC))
                     live.update('recording' if self.motion_seen else 'waiting-for-motion', len(self.rows),
@@ -535,7 +537,12 @@ class Recorder:
                 row['flicker'] = len(recent) >= 2 and rh == recent[-2] and rh != recent[-1]   # A B A: two buffers alternating
                 self.region_hashes.append(rh)
                 self.rows.append(row)
-                self.q.put((i, data))
+                while True:
+                    try:
+                        self.q.put((i, data), timeout=0.1)
+                        break
+                    except queue.Full:
+                        self.authorize()
                 if not self.motion_seen and i >= 1:
                     # --start-on-motion: frame 0 is the still screen, this is the first new present. The take's clock starts
                     # one display period before it, so the video opens on the still frame and moves at once.
@@ -1579,7 +1586,7 @@ class FrameStream:
 class NativeRecorder:
     def __init__(self, frames_dir, host_dir, out, seconds, scale=0, raw=False, max_mb=4096, time_scale=None,
                  redact=lambda value: value, first_frame=None, start_on_motion=False, motion_timeout=MOTION_TIMEOUT,
-                 progress=None, ended=lambda: None, interval_ms=None, stream=None, watchdog=True, tree_changed=None):
+                 progress=None, ended=lambda: None, interval_ms=None, stream=None, watchdog=True, tree_changed=None, authorize=lambda: None):
         self.watchdog = watchdog
         self.interval_ns = int(interval_ms * 1e6) if interval_ms else None
         self.stream_cfg, self.fs = (stream if not raw else None), None   # {'mode': 'fast'|'full', 'cmd': override, 'behind_limit': N}
@@ -1593,6 +1600,7 @@ class NativeRecorder:
         # had no frame at all and a take that started still opened late; frame 0 is now always there.
         self.first_frame, self.start_on_motion, self.motion_timeout = first_frame, bool(start_on_motion), float(motion_timeout)
         self.progress, self.tree_changed = progress, tree_changed
+        self.authorize = authorize
         self.clock_known = self.ts_n <= 1 or self.ts_epoch is not None
 
     def dev_ns(self):
@@ -1636,6 +1644,7 @@ class NativeRecorder:
         poll = 0.1 * self.ts_n
         live = Live(self.out, self.seconds, self.ts_n, self.progress, self.tree_changed)
         c0, p0 = self._present()
+        self.authorize()
         self._switch(True)   # before the first-frame render: a present that lands meanwhile is recorded
         if self.watchdog:   # the switch must not outlive this process
             spawn_watchdog(os.getpid(), self.fr, self.host)
@@ -1657,11 +1666,13 @@ class NativeRecorder:
                     # the screen was already moving: DisplayHost has those frames, and a render made after them would
                     # show a later picture at t=0
                     first, self.first_note = None, 'not used: the screen was presenting while it was rendered'
+            self.authorize()
             if first:
                 self._keep_first(first)
             if self.stream_cfg:
                 self._start_stream(first)
             while True:
+                self.authorize()
                 now = time.monotonic()
                 n = self._idx_frames()
                 if end is None:   # --start-on-motion: the clock starts at the first recorded present

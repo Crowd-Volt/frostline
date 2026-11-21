@@ -1585,39 +1585,110 @@ def cache_key(src, macros, opts):
     return h.hexdigest()
 
 
+def _load_watch_module():
+    """Load canon/stack/tools/frostline_watch.py (repo or installed kit layout), or None."""
+    import importlib.util
+    here = os.path.abspath(__file__)
+    p3 = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(here))))
+    p4 = os.path.dirname(p3)
+    cands = [os.path.join(p3, 'canon', 'stack', 'tools', 'frostline_watch.py'),
+             os.path.join(p4, 'stack', 'tools', 'frostline_watch.py')]
+    if os.environ.get('FROSTLINE_HOME'):
+        cands.insert(0, os.path.join(os.environ['FROSTLINE_HOME'], 'stack', 'tools', 'frostline_watch.py'))
+    for cand in cands:
+        if os.path.isfile(cand):
+            try:
+                spec = importlib.util.spec_from_file_location('frostline_watch_msl', cand)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+            except Exception:
+                pass
+    return None
+
+
+def _quarantine_malformed(cache, req_path, key, reason, log):
+    """Consume/quarantine a malformed request so serve() never busy-loops on it and any waiting caller sees .err."""
+    try:
+        tmp = os.path.join(cache, f'.{key}.tmp')
+        with open(tmp, 'w') as ef:
+            ef.write('malformed request: ' + str(reason))
+        os.replace(tmp, os.path.join(cache, key + '.err'))
+    except OSError:
+        pass
+    quarantined = False
+    try:
+        os.replace(req_path, os.path.join(cache, key + '.bad.json'))
+        quarantined = True
+    except OSError:
+        try:
+            os.unlink(req_path)
+            quarantined = True
+        except OSError:
+            pass
+    log.write(f'{time.strftime("%FT%T")} BADREQ {key[:16]} {str(reason)[:200]!r} removed={quarantined}\n')
+    return quarantined
+
+
 def serve(cache):
     """compile CACHE/req/<key>.json {source, macros} -> CACHE/<key>.metallib (or <key>.err); atomic renames"""
     req = os.path.join(cache, 'req')
     os.makedirs(req, exist_ok=True)
     log = open(os.path.join(cache, 'serve.log'), 'a', buffering=1)
     log.write(f'{time.strftime("%FT%T")} serve pid={os.getpid()}\n')
-    while True:
-        jobs = sorted(f for f in os.listdir(req) if f.endswith('.json'))
-        for f in jobs:
-            key = f[:-5]
-            p = os.path.join(req, f)
+    wm = _load_watch_module()
+    watch = wm.PathWatch([(req, wm.IN_CREATE | wm.IN_MOVED_TO)]) if wm is not None else None
+    try:
+        while True:
+            if watch is not None:
+                watch.drain()
             try:
-                r = json.load(open(p))
-            except Exception:
+                jobs = sorted(f for f in os.listdir(req) if f.endswith('.json'))
+            except OSError:
+                jobs = []
+            processed = 0
+            for f in jobs:
+                key = f[:-5]
+                p = os.path.join(req, f)
+                try:
+                    with open(p) as rf:
+                        r = json.load(rf)
+                    if not isinstance(r, dict) or not isinstance(r.get('source'), str):
+                        raise ValueError('expected JSON object with string "source"')
+                except Exception as ex:
+                    if _quarantine_malformed(cache, p, key, ex, log):
+                        processed += 1
+                    continue
+                t0 = time.time()
+                try:
+                    keep = os.path.join(cache, 'work', key) if os.environ.get('FLMSL_KEEP') else None
+                    if keep:
+                        os.makedirs(keep, exist_ok=True); json.dump(r, open(os.path.join(keep, 'request.json'), 'w'))
+                    lib, t, ents = compile_msl(r['source'], r.get('macros'), keep=keep)
+                    tmp = os.path.join(cache, f'.{key}.tmp')
+                    open(tmp, 'wb').write(lib); os.rename(tmp, os.path.join(cache, key + '.metallib'))
+                    log.write(f'{time.strftime("%FT%T")} ok {key[:16]} {len(r["source"])}B {len(lib)}B {json.dumps({k: round(v * 1000) if isinstance(v, float) else v for k, v in t.items()})} {ents}\n')
+                except Exception as ex:
+                    tmp = os.path.join(cache, f'.{key}.tmp')
+                    open(tmp, 'w').write(str(ex)); os.rename(tmp, os.path.join(cache, key + '.err'))
+                    open(os.path.join(cache, key + '.metal'), 'w').write(r['source'])
+                    # lab 3 v115: and its macros, so `flmslc.py compile KEY.metal OUT -D ...` replays the failure offline
+                    json.dump(r.get('macros') or {}, open(os.path.join(cache, key + '.macros.json'), 'w'), sort_keys=True)
+                    log.write(f'{time.strftime("%FT%T")} FAIL {key[:16]} {round((time.time() - t0) * 1000)}ms {str(ex)[:300]!r}\n')
+                try:
+                    os.unlink(p)
+                    processed += 1
+                except OSError:
+                    pass
+            if processed > 0:
                 continue
-            t0 = time.time()
-            try:
-                keep = os.path.join(cache, 'work', key) if os.environ.get('FLMSL_KEEP') else None
-                if keep:
-                    os.makedirs(keep, exist_ok=True); json.dump(r, open(os.path.join(keep, 'request.json'), 'w'))
-                lib, t, ents = compile_msl(r['source'], r.get('macros'), keep=keep)
-                tmp = os.path.join(cache, f'.{key}.tmp')
-                open(tmp, 'wb').write(lib); os.rename(tmp, os.path.join(cache, key + '.metallib'))
-                log.write(f'{time.strftime("%FT%T")} ok {key[:16]} {len(r["source"])}B {len(lib)}B {json.dumps({k: round(v * 1000) if isinstance(v, float) else v for k, v in t.items()})} {ents}\n')
-            except Exception as ex:
-                tmp = os.path.join(cache, f'.{key}.tmp')
-                open(tmp, 'w').write(str(ex)); os.rename(tmp, os.path.join(cache, key + '.err'))
-                open(os.path.join(cache, key + '.metal'), 'w').write(r['source'])
-                # lab 3 v115: and its macros, so `flmslc.py compile KEY.metal OUT -D ...` replays the failure offline
-                json.dump(r.get('macros') or {}, open(os.path.join(cache, key + '.macros.json'), 'w'), sort_keys=True)
-                log.write(f'{time.strftime("%FT%T")} FAIL {key[:16]} {round((time.time() - t0) * 1000)}ms {str(ex)[:300]!r}\n')
-            os.unlink(p)
-        time.sleep(0.02)
+            if watch is not None:
+                watch.wait(armed_timeout=5.0, unarmed_timeout=0.5)
+            else:
+                time.sleep(0.05)
+    finally:
+        if watch is not None:
+            watch.close()
 
 
 def main(a):

@@ -63,6 +63,9 @@ class Base(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
+        floor = patch.object(DS, 'KEEP_MIN_FREE_BYTES', 0)
+        floor.start()
+        self.addCleanup(floor.stop)
         for target, value in (('source_root', self.root / 'sources'),):
             patcher = patch.object(DS, target, return_value=value)
             patcher.start()
@@ -189,9 +192,11 @@ class TheFetchIsBoundedAndOwned(Base):
                 self.source(trust_source=self.commit)
             self.assertEqual(DS.read(stage / 'receipt.json')['session'], 's2')
             self.assertEqual(start.call_count, 2)
-            DS.remove('d1', session='s1')           # the first reaper wakes up
+            DS.remove('d1', session='s1')           # the first reaper wakes up: not its session any more, the stage stays
             self.assertTrue((stage / 'worktree').is_dir())
-            DS.remove('d1', session='s2')
+            self.assertTrue(DS.remove('d1', session='s2')[0]['kept'])   # the second reaper keeps it (a cached checkout)
+            self.assertTrue((stage / 'worktree').is_dir())
+            DS.remove('d1', purge=True)             # down --purge removes it
             self.assertFalse(stage.exists())
 
     def test_a_reaper_waiting_on_the_lock_while_a_run_claims_finds_it_claimed(self):

@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('launch_under_test', HERE.parent / 'launch.py')
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
-RUNNER = HERE.parents[3] / RUNNER_PY   # the kit's stack/runner/run.py is a copy of it
+RUNNER = HERE.parents[3] / RUNNER_PY
 
 
 class RunnerSwitches(unittest.TestCase):

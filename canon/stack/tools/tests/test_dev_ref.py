@@ -101,6 +101,9 @@ class Remote(unittest.TestCase):
         sh('git', '-C', str(self.remote), 'update-ref', 'refs/pull/9/head', self.pr9)
         sh('git', '-C', str(self.remote), 'checkout', '-q', 'main')
         self.state = self.d / 'sources'
+        floor = patch.object(DS, 'KEEP_MIN_FREE_BYTES', 0)
+        floor.start()
+        self.addCleanup(floor.stop)
         patches = [patch.object(DS, 'source_root', return_value=self.state), patch.object(FCL, 'dev_source_device', return_value='d1'),
                    patch.dict(os.environ, {'HOME': str(self.d / 'home'), 'XDG_STATE_HOME': str(self.d / 'state')})]
         (self.d / 'home').mkdir()
@@ -338,6 +341,19 @@ class WarmPath(Remote):
         self.assertNotEqual(after['pid'], before['pid'])
         self.assertEqual(after['port'], before['port'])
         self.assertIn('restart-app', self.box.verbs())
+
+    def test_a_lockfile_that_changed_while_kept_runs_prepare_again(self):
+        self.run_dev(ref='7', trust_source=self.pr7)
+        (self.worktree / 'package-lock.json').write_text('{"lock": 1}')
+        with patch('frostline_svc.names', return_value=[]):
+            DS.remove('d1')   # `frostline down`: the checkout is kept
+        self.assertTrue(DS.visible('d1')['kept'])
+        (self.worktree / 'package-lock.json').write_text('{"lock": 2}')
+        rc, out = self.run_dev(ref='7', trust_source=self.pr7)   # the same ref again: the kept checkout is claimed
+        self.assertEqual(rc, 0, out)
+        stages = {s['stage']: s for s in out['stages']}
+        self.assertFalse(stages['prepare 1'].get('skipped', False), 'the lockfile changed under the kept checkout')
+        self.assertIn('prepare runs again', next(s for s in out['stages'] if s['stage'] == 'fetch')['detail'])
 
     def test_the_same_ref_again_does_not_reload(self):
         self.run_dev(ref='7', trust_source=self.pr7)

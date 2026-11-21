@@ -1,0 +1,371 @@
+"""tooling r32: runner python idle wakeups and event-driven waits (pidfd/inotify, monitor idle cadence, flmslc serve)."""
+from _scratch import scratch_dir
+import importlib.util
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parents[1]
+REPO = TOOLS.parents[2]
+sys.path.insert(0, str(TOOLS))
+sys.dont_write_bytecode = True
+os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-idle-'))
+
+
+def _vcs(pid):
+    for line in Path('/proc/%d/status' % pid).read_text().splitlines():
+        if line.startswith('voluntary_ctxt_switches:'):
+            return int(line.split()[1])
+    return 0
+
+
+class BlockingWaits(unittest.TestCase):
+    def test_serve_wait_child_blocks_without_50ms_poll(self):
+        spec = importlib.util.spec_from_file_location('arm_dnssd_serve_r32', REPO / 'runtime/arm-dnssd/serve.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        # Normal exit
+        child = subprocess.Popen([sys.executable, '-c', 'import sys; sys.exit(7)'])
+        self.assertEqual(mod._wait_child(child, 5.0), 7)
+        # Timeout raises subprocess.TimeoutExpired
+        sleeper = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        try:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                mod._wait_child(sleeper, 0.15)
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+        # No 20 Hz polling while blocked waiting on a child
+        helper = (
+            'import importlib.util, subprocess, sys\n'
+            'spec = importlib.util.spec_from_file_location("s", %r)\n'
+            'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
+            'c = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])\n'
+            'try: m._wait_child(c, 10.0)\n'
+            'finally: c.kill(); c.wait()\n'
+        ) % str(REPO / 'runtime/arm-dnssd/serve.py')
+        p = subprocess.Popen([sys.executable, '-B', '-c', helper])
+        try:
+            time.sleep(0.25)
+            v0 = _vcs(p.pid)
+            time.sleep(1.5)
+            v1 = _vcs(p.pid)
+            self.assertLessEqual(v1 - v0, 3, 'expected blocking wait, saw %d vcs in 1.5s' % (v1 - v0))
+        finally:
+            p.kill()
+            p.wait()
+
+    def test_device_channel_wait_uses_select_not_sleep_poll(self):
+        spec = importlib.util.spec_from_file_location('dev_chan_r32', REPO / 'runtime/demoapp-launch/device_channel.py')
+        dc = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dc)
+        ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(ours.close)
+        self.addCleanup(theirs.close)
+        gen = object.__new__(dc.DeviceGeneration)
+        gen.channel, gen.gen, gen.pid, gen.pidfd, gen.ticks, gen.returncode = ours, 1, None, None, None, None
+        with self.assertRaises(subprocess.TimeoutExpired):
+            gen.wait(timeout=0.1)
+        theirs.send(b'E 1 0')
+        t0 = time.monotonic()
+        self.assertEqual(gen.wait(timeout=2.0), 0)
+        self.assertLess(time.monotonic() - t0, 0.2)
+
+    def test_device_channel_eof_closes_pidfd(self):
+        spec = importlib.util.spec_from_file_location('dev_chan_eof_r32', REPO / 'runtime/demoapp-launch/device_channel.py')
+        dc = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dc)
+        ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(ours.close)
+        rfd, wfd = os.pipe()
+        self.addCleanup(lambda: os.close(wfd))
+        gen = object.__new__(dc.DeviceGeneration)
+        gen.channel, gen.gen, gen.pid, gen.pidfd, gen.ticks, gen.returncode = ours, 1, None, rfd, None, None
+        theirs.close()
+        self.assertEqual(gen.poll(), 99)
+        self.assertIsNone(gen.pidfd)
+        with self.assertRaises(OSError):
+            os.fstat(rfd)
+
+    def test_poll_fds_works_above_fd_1024(self):
+        import resource
+        import frostline_watch as FW
+        soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft <= 1030:
+            self.skipTest('RLIMIT_NOFILE too low for fd >= 1024 test')
+        rfd, wfd = os.pipe()
+        hi = 1028
+        try:
+            os.dup2(rfd, hi)
+            os.write(wfd, b'x')
+            self.assertEqual(FW.poll_fds([hi], 0.5), [hi])
+        finally:
+            for fd in (rfd, wfd, hi):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    def test_flmslc_serve_idles_with_inotify_and_quarantines_malformed_json_without_busy_loop(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = subprocess.Popen([sys.executable, '-B', str(REPO / 'runtime/indium-metal/msl/flmslc.py'), 'serve', td],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                time.sleep(0.25)
+                v0 = _vcs(p.pid)
+                time.sleep(1.2)
+                v1 = _vcs(p.pid)
+                self.assertLessEqual(v1 - v0, 3, 'flmslc serve woke %d times in 1.2s while idle' % (v1 - v0))
+                # Drop a malformed request: must be quarantined with .err and NOT busy-loop
+                bad = Path(td) / 'req' / 'deadbeef.json'
+                bad.write_text('{not valid json')
+                time.sleep(0.3)
+                self.assertFalse(bad.exists(), 'malformed request was not consumed/quarantined')
+                self.assertTrue((Path(td) / 'deadbeef.err').is_file())
+                self.assertTrue((Path(td) / 'deadbeef.bad.json').is_file())
+                st0 = Path('/proc/%d/stat' % p.pid).read_text().rsplit(')', 1)[-1].split()
+                t0 = int(st0[11]) + int(st0[12])
+                time.sleep(1.0)
+                st1 = Path('/proc/%d/stat' % p.pid).read_text().rsplit(')', 1)[-1].split()
+                t1 = int(st1[11]) + int(st1[12])
+                self.assertLessEqual(t1 - t0, 2, 'malformed request caused %d CPU ticks in 1s' % (t1 - t0))
+            finally:
+                p.kill()
+                p.wait()
+
+    def test_path_watch_returns_immediately_on_arm_transition_50ms_fixture(self):
+        import frostline_watch as FW
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / 'late-dir'
+            w = FW.PathWatch([(target, FW.IN_CREATE | FW.IN_MOVED_TO)])
+            try:
+                self.assertFalse(w.armed)
+                # Directory and persistent request appear after scan and before wait() arms the watch
+                target.mkdir()
+                (target / 'req.json').write_text('{}')
+                t0 = time.monotonic()
+                w.wait(armed_timeout=0.3, unarmed_timeout=0.05)
+                dt = time.monotonic() - t0
+                self.assertTrue(w.armed)
+                self.assertLess(dt, 0.05, 'arm transition waited %.3fs instead of returning to scan' % dt)
+            finally:
+                w.close()
+
+    def test_flmslc_unlink_error_counts_no_progress_and_waits(self):
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location('flmslc_unlink_test', REPO / 'runtime/indium-metal/msl/flmslc.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as td:
+            req = Path(td) / 'req'
+            req.mkdir()
+            (req / 'k1.json').write_text(json.dumps({'source': 'kernel void f() {}'}))
+            compiles = []
+            waits = []
+
+            class FakeWatch:
+                def drain(self):
+                    return False, False
+
+                def wait(self, **kw):
+                    waits.append(1)
+                    raise StopIteration('waited')
+
+                def close(self):
+                    pass
+
+            class FakeWM:
+                IN_CREATE = 0x100
+                IN_MOVED_TO = 0x80
+
+                def PathWatch(self, targets):
+                    return FakeWatch()
+
+            with mock.patch.object(mod, '_load_watch_module', return_value=FakeWM()), \
+                    mock.patch.object(mod, 'compile_msl', side_effect=lambda *a, **k: (compiles.append(1), (b'LIB', {}, []))[1]), \
+                    mock.patch.object(mod.os, 'unlink', side_effect=PermissionError('denied')):
+                with self.assertRaises(StopIteration):
+                    mod.serve(td)
+            self.assertEqual(len(compiles), 1, 'retained request recompiled without waiting')
+            self.assertEqual(len(waits), 1)
+
+    def test_install_sh_fails_install_on_custody_refresh_error(self):
+        src = (REPO / 'canon/stack/kit/install.sh').read_text()
+        line = next((l for l in src.splitlines() if '--refresh-custody' in l), '')
+        self.assertIn('doit "Base-layer custody"', line)
+        self.assertNotIn('|| true', line)
+
+
+class MonitorIdleAndRelease(unittest.TestCase):
+    def test_monitor_release_wakes_immediately_and_captures_late_frame_with_frozen_present(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            prefix, out = d / 'dn-00001111/p', d / 'run'
+            (prefix / 'frames').mkdir(parents=True)
+            out.mkdir()
+            ctl, apprun = d / 'ctl', d / 'apprun'
+            ctl.mkdir(); apprun.mkdir()
+            (out / 'launch.stdout').write_text(json.dumps({'controller': str(ctl), 'unit': 'ios-linux-app-h85-none'}) + '\n')
+            (ctl / 'app.stdout').write_text(str(apprun) + '\n')
+            (apprun / 'stderr.log').write_text('frostline-milestone name=did-finish-launching\n')
+            (prefix / 'frames/display.present').write_bytes(struct.pack('<IIQQ', 0x52504c46, 1, 2, 1) + b'\0' * 48)
+            (prefix / 'frames/display.rgba').write_bytes(b'\x11\x22\x33\xff' * (402 * 874))
+            env = dict(os.environ, FROSTLINE_HOME=str(TOOLS.parent), FROSTLINE_STATE=str(d),
+                       FROSTLINE_DEVICE='d1', FROSTLINE_UI_MARKER='ms:did-finish-launching')
+            p = subprocess.Popen([sys.executable, '-B', str(TOOLS / 'monitor.py'), str(prefix), str(out), '30'],
+                                 env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                time.sleep(0.4)
+                (prefix / 'frames/display.present').write_bytes(struct.pack('<IIQQ', 0x52504c46, 1, 4, 2) + b'\0' * 48)
+                (prefix / 'frames/display.rgba').write_bytes(b'\x44\x55\x66\xff' * (402 * 874))
+                # Wait past ACTIVE_S (5s) so monitor enters idle cadence
+                time.sleep(5.8)
+                v0 = _vcs(p.pid)
+                time.sleep(2.2)
+                v1 = _vcs(p.pid)
+                self.assertLessEqual((v1 - v0) / 2.2, 2.5, 'monitor woke too often while idle: %d in 2.2s' % (v1 - v0))
+                # Mutate display.rgba while display.present stays frozen, then release -> late frame must be in timeline
+                late_raw = b'\x77\x88\x99\xff' * (402 * 874)
+                (prefix / 'frames/display.rgba').write_bytes(late_raw)
+                t0 = time.monotonic()
+                (out / 'release').write_text('1')
+                p.wait(timeout=3.0)
+                self.assertLess(time.monotonic() - t0, 0.5, 'inotify release wakeup was slow')
+                import hashlib
+                late_sha = hashlib.sha256(late_raw).hexdigest()
+                rows = [json.loads(l) for l in (out / 'timeline.jsonl').read_text().splitlines()]
+                self.assertTrue(any(r.get('sha256') == late_sha for r in rows), 'late frame with frozen display.present was missed')
+            finally:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
+
+
+class SupervisorIdle(unittest.TestCase):
+    def test_boot_id_is_cached_and_repin_follow_is_stat_gated(self):
+        import frostline as F
+        b1 = F._boot_id()
+        self.assertIsNotNone(b1)
+        self.assertEqual(F._boot_id(), b1)
+        # _repin_follow skips read_session when SESSION stat signature is unchanged and not active
+        with tempfile.TemporaryDirectory() as td:
+            sess = Path(td) / 'session.json'
+            sess.write_text(json.dumps({'id': 's1', 'cpus': [0, 1]}))
+            st = {}
+            calls = []
+            old_sess, old_read = F.SESSION, F.read_session
+            try:
+                F.SESSION = sess
+                F.read_session = lambda: (calls.append(1), json.loads(sess.read_text()))[1]
+                F._repin_follow('s1', state=st)
+                st['t'] = 0
+                F._repin_follow('s1', state=st)
+                self.assertEqual(len(calls), 1)
+                sess.write_text(json.dumps({'id': 's1', 'cpus': [2, 3], 'cpu_budget': {'moved_at': time.time() - 1000}}))
+                st['t'] = 0
+                F._repin_follow('s1', state=st)
+                self.assertEqual(len(calls), 2)
+            finally:
+                F.SESSION, F.read_session = old_sess, old_read
+
+    def test_supervise_tail_stop_file_wakes_immediately_even_after_dir_replacement(self):
+        import frostline as F
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            state_dir = d / 'state'; state_dir.mkdir()
+            run = d / 'run'; run.mkdir()
+            stop_file = state_dir / 'stop-s1'
+            proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+            s = {'id': 's1', 'state': 'ready', 't_up': time.time(), 'run': str(run), 'app_run': str(run), 'boot': {}}
+            stopped = []
+            try:
+                old_stop, old_reap, old_fin = F.stop_run, F.reap_leftovers, F._frame_logs_finish
+                F.stop_run = lambda sess, p: (stopped.append(time.monotonic()), p.terminate())
+                F.reap_leftovers = lambda sess: ([], [])
+                F._frame_logs_finish = lambda: {}
+                try:
+                    import threading
+                    t_create = []
+
+                    def trigger():
+                        time.sleep(0.3)
+                        # Replace the watched state directory (IN_MOVE_SELF) before writing stop-s1
+                        state_dir.rename(d / 'state.old')
+                        state_dir.mkdir()
+                        time.sleep(0.15)
+                        t_create.append(time.monotonic())
+                        stop_file.write_text('1')
+
+                    th = threading.Thread(target=trigger, daemon=True)
+                    th.start()
+                    F.supervise_tail(s, proc, stop_file, lambda **kw: s.update(kw), run, None)
+                    th.join(timeout=3)
+                    self.assertTrue(stopped)
+                    self.assertLess(stopped[0] - t_create[0], 0.9, 'stop_file after dir replacement took too long')
+                finally:
+                    F.stop_run, F.reap_leftovers, F._frame_logs_finish = old_stop, old_reap, old_fin
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+
+    def test_supervise_tail_rebinds_app_pidfd_on_receipt_change_and_leaks_no_fd(self):
+        import frostline as F
+        import frostline_runs as FRU
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            run = d / 'run'; run.mkdir()
+            frames = d / 'frames'; frames.mkdir()
+            stop_file = d / 'stop-s2'
+            proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+            app1 = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+            app2 = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(0.4)'])
+            (frames / 'client-pid.txt').write_text('%d\n' % app1.pid)
+            s = {'id': 's2', 'state': 'ready', 't_up': time.time(), 'run': str(run), 'app_run': str(run),
+                 'frames': str(frames), 'boot': {}}
+            fds_before = len(os.listdir('/proc/self/fd'))
+            try:
+                old_stop, old_reap, old_fin, old_raw, old_below = (
+                    F.stop_run, F.reap_leftovers, F._frame_logs_finish, F.read_session_raw, FRU.below_session)
+                F.stop_run = lambda sess, p: p.terminate()
+                F.reap_leftovers = lambda sess: ([], [])
+                F._frame_logs_finish = lambda: {}
+                F.read_session_raw = lambda: dict(s)
+                FRU.below_session = lambda sess, pid: pid in (app1.pid, app2.pid)
+                try:
+                    import threading
+
+                    def swap_and_stop():
+                        time.sleep(0.2)
+                        # Swap receipt to app2 while app1 stays alive; wait for app2 to exit and get recorded, then stop
+                        (frames / 'client-pid.txt').write_text('%d\n' % app2.pid)
+                        app2.wait(timeout=5)
+                        time.sleep(0.6)
+                        stop_file.write_text('1')
+
+                    th = threading.Thread(target=swap_and_stop, daemon=True)
+                    th.start()
+                    F.supervise_tail(s, proc, stop_file, lambda **kw: s.update(kw), run, None)
+                    th.join(timeout=5)
+                    self.assertEqual((s.get('app_exit') or {}).get('pid'), app2.pid, s)
+                finally:
+                    F.stop_run, F.reap_leftovers, F._frame_logs_finish, F.read_session_raw, FRU.below_session = (
+                        old_stop, old_reap, old_fin, old_raw, old_below)
+            finally:
+                for p in (proc, app1, app2):
+                    if p.poll() is None:
+                        p.kill()
+                        p.wait()
+            self.assertLessEqual(len(os.listdir('/proc/self/fd')), fds_before, 'supervise_tail leaked an fd')
+
+
+if __name__ == '__main__':
+    unittest.main()

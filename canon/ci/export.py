@@ -448,6 +448,41 @@ def is_reserved(domain):
     return d.rsplit('.', 1)[-1] in RESERVED_TLDS or any(d == r or d.endswith('.' + r) for r in RESERVED_DOMAINS)
 
 
+CASSETTE_SUFFIXES = ('.cassette.json', '.cassette.jsonl', '.misses.jsonl', '.replay.key', '.cassette.key')
+
+
+def is_replay_cassette(path, data):
+    """True when a file path or JSON/JSONL payload is an http_replay cassette, miss log, or key."""
+    base = Path(path).name.lower()
+    if base.endswith(CASSETTE_SUFFIXES) or (base.startswith('.cassette-') and base.endswith('.tmp')):
+        return True
+    stripped = data.lstrip()
+    if stripped.startswith(b'{'):
+        try:
+            doc = json.loads(stripped.decode('utf-8'))
+        except (ValueError, UnicodeDecodeError):
+            doc = None
+        if isinstance(doc, dict):
+            if doc.get('format') in ('frostline-http-replay-cassette', 'frostline-http-replay-key'):
+                return True
+            if 'upstream' in doc and isinstance(doc.get('requests'), dict):
+                for entries in doc['requests'].values():
+                    if isinstance(entries, list) and any(isinstance(e, dict) and 'body_b64' in e for e in entries):
+                        return True
+        if base.endswith('.jsonl'):
+            for line in stripped.splitlines()[:20]:
+                line = line.strip()
+                if not line.startswith(b'{'):
+                    continue
+                try:
+                    rec = json.loads(line.decode('utf-8'))
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if isinstance(rec, dict) and rec.get('miss') is True and 'key' in rec and 'client' in rec:
+                    return True
+    return False
+
+
 def own_scan(files, emails):
     rules = [(n, re.compile(rx)) for n, rx in OWN_RULES]
     exact, domains = emails
@@ -455,6 +490,9 @@ def own_scan(files, emails):
     for p, data in sorted(files.items()):
         if data is None:
             continue
+        if is_replay_cassette(p, data):
+            out.append({'path': p, 'line': 1, 'rule': 'http-replay-cassette',
+                        'sha256': hashlib.sha256(data).hexdigest()})
         for name, rx in rules:
             for m in rx.finditer(data):
                 out.append({'path': p, 'line': data.count(b'\n', 0, m.start()) + 1, 'rule': name,

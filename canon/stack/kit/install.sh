@@ -726,7 +726,12 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   if [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ]; then optional_after_install   # canon4.35 r8: detached, after everything above
     printf '  %s%s%s %-30s %sstarted (%s); log: %s%s\n' "$G" "$OKM" "$N" "Shader compiler, video, gcc" "$D" "${sm[*]} ${vm[*]} ${bm[*]}" "$LOG.optional" "$N"; fi
 elif [ "$RUN_SETUP" = 1 ]; then would "runtime" "frostline setup (Apple iOS 26.5, about 12 min) + selftest"
-else say INFO "runtime" "skipped (--no-setup); later: frostline setup"; fi
+else
+  say INFO "runtime" "skipped (--no-setup); later: frostline setup"
+  if [ "$PHASE" = apply ] && [ -f "$STATE/machine.json" ] && [ -f "$PREFIX/stack/tools/frostline_setup.py" ]; then
+    doit "Base-layer custody" sudo -u "$SVC_USER" -H env FROSTLINE_HOME="$PREFIX" FROSTLINE_STATE="$STATE" /usr/bin/nice -n 19 /usr/bin/python3 -B "$PREFIX/stack/tools/frostline_setup.py" --refresh-custody --json
+  fi
+fi
 
 echo
 if [ "$MODE" = check ]; then

@@ -45,6 +45,28 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
 
+## New in 4.37.11
+
+A full release on the 4.37.9 core: the runtime, the launcher and the tools moved, the core and the Metal layer did not.
+`frostline update` builds the shared cache again, once (see "Updates").
+
+- **Reads are private by default on a shared box.** A member's device, its screen, tree, logs, recordings and the `frostline run`
+  records are readable by its owner only. Before, a team member could read another member's. The owner shares a live session
+  with a named member from the viewer's visitor command (bound to that session and an expiry; `frostline view visitor revoke ID`
+  ends it). A folder you name to `strip`, `motion` or `audio --mux` must be yours and hold no links: it is copied into a private
+  folder first and read there. A run you cannot read answers "not found", as a missing one does. A single-user box is unchanged.
+- **Agents.** `--verify-settle` makes an action wait until the screen and the tree have both settled; `wait-for` ignores the
+  text a `type` just entered in its own field (`--include-typed` brings it back); `--surprise-key` answers a repeated settled
+  action with a short acknowledgement, about half the tokens; `recipe save --last N` turns the last N steps into a recipe.
+- **`dev`:** `down` keeps the fetched checkout for the next `dev`; `down --purge` removes it. A change to a `native:` path in
+  the project file refuses a JavaScript reload and tells you to rebuild.
+- **From a laptop:** a secret you upload with a call stays in a folder only you can read and is removed when the call ends.
+- **Runs.** One entry point starts the app and the test runner. The runner no longer wakes to poll while it waits. The shared
+  cache is kept across a kit that does not change what it was built from. A run records the memory and task budget of its unit
+  at its end (`memory.peak`, `pids.peak`, any OOM kill), and `run show` names a cgroup OOM kill.
+- **Known:** the receipt a test run leaves for the DNS-SD daemon is missing when the run exits early (also in 4.37.10); the
+  fix is not in this release. `appearance dark` on Ice Cubes still gets no answer from the host (it works in Settings).
+
 ## New in 4.37.10
 
 A full release on the 4.37.9 line: the runtime, the launcher, the installer and the tools all moved. The core and the

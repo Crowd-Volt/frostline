@@ -182,7 +182,7 @@ class Live(unittest.TestCase):
         def fake_cli(args, binary=False, timeout=600):
             cls.calls.append([str(a) for a in args])
             if args[-1:] == ['devices']:
-                return 0, {'devices': [{'device': 'd1', 'state': 'ready', 'app': 'Settings'},
+                return 0, {'devices': [{'device': 'd1', 'session': 'sid1', 'state': 'ready', 'app': 'Settings'},
                                        {'device': 'bgcache', 'internal': True, 'state': 'ready'}]}
             if binary:
                 return 0, b'\x89PNG...', ''
@@ -323,7 +323,9 @@ class Live(unittest.TestCase):
             self.assertEqual(r.read(2), b'\xff\xd8')
         with self.get(path + 'steps' + query + '&after=' + str(row['seq'])) as r:
             self.assertEqual(json.load(r)['steps'], [])
-        with mock.patch.object(V, 'input_refused', return_value=('another member owns it', None)):
+        import frostline_users as USERS
+        with mock.patch.object(USERS, 'multi_user', return_value=True), mock.patch.object(
+                USERS, 'read_actor', return_value=('other-member', False)):
             with self.assertRaises(urllib.error.HTTPError) as refused:
                 self.get(path + 'steps' + query)
             self.assertEqual(refused.exception.code, 403)
