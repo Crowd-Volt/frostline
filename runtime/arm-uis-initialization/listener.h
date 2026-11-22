@@ -55,6 +55,8 @@ struct arm_uis_listener_inputs {
      * text of an open request for the hosted application's own bundle; returns 0 when an open-URL action was sent to its scene.
      * NULL = no open-application listener. */
     int (*frontboard_open_url)(void *, const char *);
+    /* Optional URL delivery to the authenticated scene of a hosted application job. */
+    int (*frontboard_open_job_url)(void *, long, const char *);
     /* lab 3 v75 (L3-0387): optional. Writes the identifier of the legacy scene the host will create for the next app child
      * (the same string the provider bridge assigns, cv_provider_bridge_scene_identifier) into buf; 0 on success. With it the
      * initialization context carries that scene's identity token as its defaultSceneToken, as FrontBoard's does. NULL = no

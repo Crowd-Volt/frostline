@@ -41,6 +41,34 @@ class PermissionRoutes(unittest.TestCase):
             info.write_bytes(plistlib.dumps({key: '  '}))
             self.assertIsNone(LAUNCH.app_tcc_prompt_need(root, set(), True, None))
 
+    def test_xctest_contacts_follows_the_app_under_test(self):
+        contacts = 'NSContactsUsageDescription'
+        microphone = 'NSMicrophoneUsageDescription'
+        hosted = {'mode': 'hosted'}
+        ui = {'mode': 'hosted', 'ui_target': {'app_name': 'Target.app'}}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            host = root / 'expanded' / 'Runner.app'
+            target = root / 'target' / 'Target.app'
+            for app in (host, target):
+                app.mkdir(parents=True)
+            (host / 'Info.plist').write_bytes(plistlib.dumps({contacts: 'Open Contacts'}))
+            target_info = target / 'Info.plist'
+            target_info.write_bytes(plistlib.dumps({microphone: 'Record audio'}))
+
+            self.assertEqual(LAUNCH.app_tcc_prompt_need(root, set(), True, hosted), (contacts,))
+            self.assertIsNone(LAUNCH.app_tcc_prompt_need(root, set(), True, ui))
+
+            target_info.write_bytes(plistlib.dumps({contacts: 'Choose a contact', microphone: 'Record audio'}))
+            self.assertEqual(LAUNCH.app_tcc_prompt_need(root, set(), True, ui), (contacts,))
+            self.assertIsNone(LAUNCH.app_tcc_prompt_need(root, set(), False, ui))
+            self.assertIsNone(LAUNCH.app_tcc_prompt_need(root, set(), True, {'mode': 'logic'}))
+            for opt_out in ('notestparity', 'notccprompt', 'noservices', 'notccd'):
+                with self.subTest(opt_out=opt_out):
+                    self.assertIsNone(LAUNCH.app_tcc_prompt_need(root, {opt_out}, True, ui))
+            target_info.unlink()
+            self.assertIsNone(LAUNCH.app_tcc_prompt_need(root, set(), True, ui))
+
 
 if __name__ == '__main__':
     unittest.main()

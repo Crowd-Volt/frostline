@@ -75,6 +75,7 @@ int cv_provider_bridge_configure_secondary(void *, void *, const audit_token_t *
 void cv_provider_bridge_close(void *);
 /* lab 2 C18: deliver an open-URL action to the hosted scene (FrontBoard's openApplication with a payload URL). */
 int cv_provider_bridge_open_url(void *, const char *);
+int cv_provider_bridge_open_job_url(void *, const audit_token_t *, const char *);
 int cv_provider_bridge_send_actions(void *, void *);   /* lab 2 C51: (bridge, NSSet of scene actions) */
 int cv_provider_bridge_set_foreground(void *, int, const char *);   /* lab 2 C106: (bridge, foreground, why) */
 int cv_provider_bridge_set_deactivation(void *, unsigned long long, int, const char *);   /* lab 2 t120: (bridge, reason mask, on, why) */

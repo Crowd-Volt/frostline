@@ -1122,7 +1122,7 @@
     "arm-display/bootstrap_wire.h": "17e0242e0a658447c3d105ec9af67bfdfcf7753d8bc05d87312c014515be6c85",
     "arm-display/ca_display_info.h": "4bbf9349c7e17de88e9290d647c108d64c5c5da642b7424f09812eb9321755db",
     "arm-display/ca_display_wire.h": "a854bd00c8885e9e111a9091e3fba8ffcbae3b10b8b9feb849696911dd296909",
-    "arm-display/display.c": "b40558c66628f0b52680aaa969dbf6a799da5f1b12fb5d156fe223b815f40051",
+    "arm-display/display.c": "cfa1ca832c48da7d20e9e6c2bf3ce4c6fe6759fb3f71d650bceae6a6935efde6",
     "arm-display/glass/glass_ca.c": "5c613ea50da456895cd775880af41b6c70560d01b2703682cc7d145ede915e10",
     "arm-display/glass/glass_cpu.c": "e6508d595b0dce92bb31924d0f2601af656c3ee0513893baa4cecf9599f3e099",
     "arm-display/glass/glass_cpu.h": "e43ee35197739a59e393c9dd18d884c7167bb8cbf1047e45ba00e81744cfb240",

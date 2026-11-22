@@ -954,7 +954,8 @@ extern int linux_display_job_is_view_service(long) __attribute__((weak));
 static struct { long pid; audit_token_t audit; } scene_job_audits[16];
 static pthread_mutex_t scene_job_audit_lock=PTHREAD_MUTEX_INITIALIZER;
 static _Atomic long scene_foreground_pid;
-static void *scene_foreground_owner;
+/* Scene owners stay retained for the provider lifetime, even after close. */
+static _Atomic(void *) scene_foreground_owner;
 static int scene_experiment(void){const char *v=getenv("LINUX_DISPLAY_UITEST_APP_SCENE");return v&&!strcmp(v,"1");}
 static void scene_capture_job_audit(audit_token_t token){
  long pid=token.val[5];if(!scene_experiment()||!token.val[7]||!linux_display_job_is_ui_application||
@@ -2312,6 +2313,14 @@ static void *ca_main(void *unused) {
  }
 }
 #ifdef ARM_FRONTBOARD_PROVIDER
+static int frontboard_open_job_url(void *unused, long pid, const char *url) {
+ (void)unused;
+ void *owner=atomic_load(&scene_foreground_owner);
+ if(!owner)return EAGAIN;
+ audit_token_t child;
+ int error=scene_read_child_audit(NULL,pid,&child);
+ return error ? error : cv_provider_bridge_open_job_url(owner,&child,url);
+}
 /* lab 3 v75 (L3-0387): the identifier of the scene the provider bridge will create for the app child that is now asking for its
  * initialization context: this provider and the current resource generation. Off with LINUX_DISPLAY_DEFAULT_SCENE_TOKEN=0. */
 static int frontboard_default_scene_identifier(void *unused,char *buf,size_t size) {
@@ -2469,15 +2478,16 @@ static int scene_configure_secondary(void *primary,void *connection,const audit_
   * freed; before, the count only grew and a UI-test run's 9th app launch got ENOSPC (no scene, no UI: MEASURED t59).
   * LINUX_DISPLAY_UIS_PRUNE=0 = the old fixed count. */
  const char *prune=getenv("LINUX_DISPLAY_UIS_PRUNE");unsigned closing=0;
- if(!(prune&&!strcmp(prune,"0"))&&scene_foreground_owner)for(unsigned i=0;i<count;i++)if(owners[i]==scene_foreground_owner){closing=1;break;}
+ void *previous=atomic_load(&scene_foreground_owner);
+ if(!(prune&&!strcmp(prune,"0"))&&previous)for(unsigned i=0;i<count;i++)if(owners[i]==previous){closing=1;break;}
  if(count-closing>=SCENE_LIVE_MAX){fl_limit_hit("live-scenes",(long)(count-closing)+1,SCENE_LIVE_MAX,"refused",&scene_cap_hits);return ENOSPC;}
+ atomic_store(&scene_foreground_owner,NULL);
  pthread_mutex_lock(&frontboard_lease_lock);atomic_store(&scene_foreground_pid,token->val[5]);pthread_mutex_unlock(&frontboard_lease_lock);
- if(scene_foreground_owner){cv_provider_bridge_close(scene_foreground_owner);
-  if(closing)for(unsigned i=0;i<count;i++)if(owners[i]==scene_foreground_owner){owners[i]=owners[--count];break;}
-  scene_foreground_owner=NULL;}
+ if(previous){cv_provider_bridge_close(previous);
+  if(closing)for(unsigned i=0;i<count;i++)if(owners[i]==previous){owners[i]=owners[--count];break;}}
  for(unsigned i=0;i<100;i++){e=cv_gca_reset_for_next_child(genuine_ca_owner);if(e!=EBUSY)break;usleep(10000);}
  void *made=NULL;if(!e)e=cv_provider_bridge_configure_secondary(primary,connection,token,&made);
- if(!e){owners[count++]=made;scene_foreground_owner=made;fl_limit_level("live-scenes",(long)count,SCENE_LIVE_MAX,&scene_cap_hw);}
+ if(!e){owners[count++]=made;atomic_store(&scene_foreground_owner,made);fl_limit_level("live-scenes",(long)count,SCENE_LIVE_MAX,&scene_cap_hw);}
  fprintf(stderr,"linux-display secondary-scene pid=%u result=%d count=%u\n",token->val[5],e,count);
  return e;
 }
@@ -2551,7 +2561,8 @@ __attribute__((visibility("default"))) int linux_display_host_home(int foregroun
  int se=ENOSYS,re=ENOSYS;
  cv_rb_set_foreground_fn cv_runningboard_set_foreground=(cv_rb_set_foreground_fn)dlsym(RTLD_DEFAULT,"cv_runningboard_set_foreground");
 #ifdef ARM_FRONTBOARD_PROVIDER
- void *front=scene_foreground_owner?scene_foreground_owner:frontboard_provider_owner;
+ void *front=atomic_load(&scene_foreground_owner);
+ if(!front)front=frontboard_provider_owner;
  se=front?cv_provider_bridge_set_foreground(front,foreground,why):EAGAIN;
 #endif
  if(cv_runningboard_set_foreground&&child>0)re=cv_runningboard_set_foreground(child,foreground);
@@ -2562,7 +2573,8 @@ __attribute__((visibility("default"))) int linux_display_host_home(int foregroun
 __attribute__((visibility("default"))) int linux_display_scene_deactivation(unsigned long long mask,int on,const char *why) {
  int se=ENOSYS;
 #ifdef ARM_FRONTBOARD_PROVIDER
- void *front=scene_foreground_owner?scene_foreground_owner:frontboard_provider_owner;
+ void *front=atomic_load(&scene_foreground_owner);
+ if(!front)front=frontboard_provider_owner;
  se=front?cv_provider_bridge_set_deactivation(front,mask,on,why):EAGAIN;
 #else
  (void)mask;(void)on;(void)why;
@@ -2969,6 +2981,7 @@ int linux_display_start(const char *path) {
    if(scene_experiment())inputs.frontboard_configure_secondary=scene_configure_secondary;
 #endif
    inputs.frontboard_open_url=cv_provider_bridge_open_url;   /* lab 2 C18 */
+   if(scene_experiment())inputs.frontboard_open_job_url=frontboard_open_job_url;
    {const char *t=getenv("LINUX_DISPLAY_DEFAULT_SCENE_TOKEN");   /* lab 3 v75 (L3-0387) */
     if(!t || strcmp(t,"0"))inputs.default_scene_identifier=frontboard_default_scene_identifier;}
   }

@@ -301,6 +301,7 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
 - (void)close;
 - (int)reopen;   /* lab 4 L4-0141 */
 - (CVFrontBoardHostScene *)openURLTarget;   /* lab 2 C18 */
+- (CVFrontBoardHostScene *)openURLTargetForChild:(const audit_token_t *)child;
 @end
 @implementation CVProviderBridge
 - (void)record:(NSDictionary *)details {
@@ -674,6 +675,12 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
 - (CVFrontBoardHostScene *)openURLTarget {   /* lab 2 C18 */
     @synchronized(self){return (closed || !loaded)?nil:scene;}
 }
+- (CVFrontBoardHostScene *)openURLTargetForChild:(const audit_token_t *)child {
+    @synchronized(self) {
+        if (closed || !loaded || !lease || memcmp(&lease->child, child, sizeof(*child))) return nil;
+        return scene;
+    }
+}
 - (void)close {
     CVFrontBoardHostScene *target;
     @synchronized(self){if(closed)return;closed=YES;loaded=NO;target=scene;scene=nil;lease=nil;genuineOwner=nil;}
@@ -749,20 +756,26 @@ int cv_provider_bridge_configure_secondary(void *opaque,void *connection,const a
         *out=made;return 0;
     }
 }
-int cv_provider_bridge_open_url(void *opaque,const char *url) {   /* lab 2 C18 */
+static int open_url(void *opaque, const audit_token_t *child, const char *url) {
     if(!opaque||!url||!*url||strnlen(url,8193)>8192)return EINVAL;
     @autoreleasepool {
         @try {
             CVProviderBridge *bridge=(__bridge CVProviderBridge *)opaque;
             NSURL *u=[NSURL URLWithString:[NSString stringWithUTF8String:url]];
             if(!u)return EINVAL;
-            CVFrontBoardHostScene *target=[bridge openURLTarget];
+            CVFrontBoardHostScene *target=child?[bridge openURLTargetForChild:child]:[bridge openURLTarget];
             if(!target)return EAGAIN;
             int e=[target deliverOpenURL:u];
             [bridge record:@{@"event":@"open-url-delivery",@"errno":@(e),@"scheme":u.scheme ?: [NSNull null]}];
             return e;
         } @catch(NSException *exception){(void)exception;return EPROTO;}
     }
+}
+int cv_provider_bridge_open_url(void *opaque, const char *url) {
+    return open_url(opaque, NULL, url);
+}
+int cv_provider_bridge_open_job_url(void *opaque, const audit_token_t *child, const char *url) {
+    return child ? open_url(opaque, child, url) : EINVAL;
 }
 int cv_provider_bridge_set_foreground(void *opaque,int foreground,const char *why) {   /* lab 2 C106: host Home */
     if(!opaque)return EINVAL;

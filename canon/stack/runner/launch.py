@@ -382,20 +382,21 @@ def main():
         if not services_auto and os.environ.get('FROSTLINE_SERVICES_LEARNED'):
             services_auto = 'learned: %s' % os.environ['FROSTLINE_SERVICES_LEARNED'][:160]
     # lab 3 v58 (L3-0323): an app-hosted test run may ask for the services with the token (they stay off by default there)
-    xct_hosted_run = bool(args.xct) and json.loads(Path(args.xct).read_text()).get('mode') == 'hosted'
+    xct = json.loads(Path(args.xct).read_text()) if args.xct else None
+    xct_mode = xct.get('mode') if xct is not None else None
+    xct_hosted_run = xct_mode == 'hosted'
     # lab 2 t148: route parity. A test run with an app (hosted or UI) hosts the same default demand jobs as an `up` launch of that
     # app: view services, location services, the system demand jobs (geod, fileproviderd, searchd, coreauthd, wcd, ...) and
     # UIKit's secure-control service, each gated `not args.xct` before. MEASURED lab 2 t148 (FSNotes, home-t147B): `frostline test`
     # 16 launchd jobs, `up` ~90; the parity board measures through `frostline test`. On by default since lab 2 t149 (root, 11-18);
     # notestparity = off.
-    xct_mode = json.loads(Path(args.xct).read_text()).get('mode') if args.xct else None
     app_route = test_route_parity(xct_mode, tokens)
     services_on = bool((not args.xct or (xct_hosted_run and 'services' in tokens)) and 'noservices' not in tokens and   # route-exception: services
                        ((SERVICES_DEFAULT and base_layer_default) or 'services' in tokens or services_auto))
     if services_auto:
         print('canon4.18 launch: services on for this app (%s; noservices = off)' % services_auto, flush=True)
     print('canon4.19 launch: services=%s auto=%s' % (services_on, bool(services_auto)), flush=True)   # read by frostline (learned rule)
-    tcc_prompts = None if services_on else app_tcc_prompt_need(args.app_directory, tokens, base_layer_default, args.xct)
+    tcc_prompts = None if services_on else app_tcc_prompt_need(args.app_directory, tokens, base_layer_default, xct)
     if tcc_prompts:
         tokens.add('tccdjob')
         print('canon C183 launch: genuine tccd for %s (notccprompt = off)' % ', '.join(tcc_prompts), flush=True)
@@ -1453,23 +1454,36 @@ def metal_readahead(paths):
 
 
 def app_tcc_prompt_need(app_directory, tokens, base_layer_default, xct):
-    """C183: declared microphone, motion and Contacts clients need the existing interactive TCC job, not the deny-without-UI stub.
+    """Select genuine TCC for eligible apps with a usage description for an interactive prompt.
 
-    Other permission classes keep their existing route. Explicit jobs/services and opt-outs retain precedence; XCTest
-    keeps its explicit service policy. Missing or malformed metadata must not prevent an app from launching.
+    XCTest uses the Contacts policy for the app under test. Explicit jobs and opt-outs retain precedence.
     """
-    if (not app_directory or not base_layer_default or xct or
+    if (not app_directory or not base_layer_default or
             tokens & {'tccdjob', 'services', 'noservices', 'noautoservices', 'notccd', 'nol3v27', 'notccprompt'}):
         return None
     import plistlib
-    apps = sorted(p for p in (Path(app_directory) / 'expanded').glob('*.app')
-                  if p.is_dir() and not p.name.startswith('._'))
-    if not apps:
-        return None
+    root = Path(app_directory)
+    keys = ('NSMicrophoneUsageDescription', 'NSMotionUsageDescription', 'NSContactsUsageDescription')
+    ui_target = None
+    if xct is not None:
+        if xct.get('mode') not in ('hosted', 'ui') or not test_route_parity(xct['mode'], tokens):
+            return None
+        keys = ('NSContactsUsageDescription',)
+        ui_target = xct.get('ui_target')
+    if ui_target is not None:
+        name = ui_target.get('app_name') if isinstance(ui_target, dict) else None
+        if not isinstance(name, str) or Path(name).name != name or not name.endswith('.app'):
+            return None
+        app = root / 'target' / name
+    else:
+        apps = sorted(p for p in (root / 'expanded').glob('*.app')
+                      if p.is_dir() and not p.name.startswith('._'))
+        if not apps:
+            return None
+        app = apps[0]
     try:
-        info = plistlib.loads((apps[0] / 'Info.plist').read_bytes())
-        needed = tuple(key for key in ('NSMicrophoneUsageDescription', 'NSMotionUsageDescription', 'NSContactsUsageDescription')
-                       if isinstance(info.get(key), str) and info[key].strip())
+        info = plistlib.loads((app / 'Info.plist').read_bytes())
+        needed = tuple(key for key in keys if isinstance(info.get(key), str) and info[key].strip())
     except Exception:
         return None
     return needed or None

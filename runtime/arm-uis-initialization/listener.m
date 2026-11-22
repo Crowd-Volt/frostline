@@ -170,6 +170,7 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
 @interface ArmOpenApplicationTarget : NSObject
 @property (nonatomic, copy) NSString *bundleIdentifier;
 @property (nonatomic, copy) int (^deliver)(NSURL *url);
+@property (nonatomic, copy) int (^deliverToJob)(long pid, NSURL *url);
 @property (nonatomic, copy) void (^record)(NSDictionary *row);
 @property (nonatomic) pid_t childPid;
 @end
@@ -216,6 +217,17 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
             /* lab 2 C154: a live pid only. After a terminate or exit the job's slot keeps the reaped pid until the next spawn
              * replaces it; answering with that pid made XCTest report the relaunch as "did launch, but has since exited". */
             long vpid=0; for(int k=0;k<100 && linux_display_job_pid && ((vpid=linux_display_job_pid(idx))<=0||vpid>=0x7F000000||kill((pid_t)vpid,0));k++)usleep(50000);   /* 0x7F000000+: a placeholder owner id */
+            if (url && ![tag hasPrefix:@"vs_"]) {
+                int error = vpid > 0 && vpid < 0x7F000000 && kill((pid_t)vpid, 0) == 0 && self.deliverToJob
+                    ? self.deliverToJob(vpid, url) : EAGAIN;
+                if (self.record) self.record(@{@"event": @"open-application-job-url", @"errno": @(error),
+                    @"pid": @(vpid), @"scheme": url.scheme ?: [NSNull null]});
+                if (error) {
+                    if (completion) completion(nil, [NSError errorWithDomain:@"FBSOpenApplicationServiceErrorDomain"
+                        code:1 userInfo:@{NSLocalizedDescriptionKey: @"open-URL delivery to the hosted job's scene failed"}]);
+                    return;
+                }
+            }
             id vproc=nil; Class ph=NSClassFromString(@"BSProcessHandle");
             if(vpid>0 && ph && [ph respondsToSelector:@selector(processHandleForPID:)])
                 vproc=((id (*)(id,SEL,pid_t))objc_msgSend)(ph,@selector(processHandleForPID:),(pid_t)vpid);
@@ -844,6 +856,10 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
     __weak ArmUISOwnedListener *weakSelf=self;
     int (*openURL)(void *,const char *)=_inputs.frontboard_open_url; void *fbOwner=_inputs.frontboard_owner;
     target.deliver=^int(NSURL *url){ return openURL?openURL(fbOwner,url.absoluteString.UTF8String):ENOSYS; };
+    int (*openJobURL)(void *, long, const char *) = _inputs.frontboard_open_job_url;
+    if (openJobURL) target.deliverToJob = ^int(long pid, NSURL *url) {
+        return openJobURL(fbOwner, pid, url.absoluteString.UTF8String);
+    };
     target.record=^(NSDictionary *row){ [weakSelf record:row]; };
     [connection configureConnection:^(id configuration){
         [configuration setInterface:interface];
