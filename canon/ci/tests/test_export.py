@@ -660,7 +660,7 @@ class TestPrCheck(unittest.TestCase):
         "import os, sys, fcntl\nSUITES = ['s/one']\nLINT_ROOTS = ['s']\ndef lint(env): return 0\n"
         "if __name__ == '__main__':\n"
         "    d = os.environ.get('FROSTLINE_PR_CHECK_SLOT_DIR'); locked = 0\n"
-        "    for i in range(2):\n"
+        "    for i in range(5):\n"
         "        f = open(os.path.join(d, 'slot-%d' % i), 'a+')\n"
         "        try:\n            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); fcntl.flock(f, fcntl.LOCK_UN)\n"
         "        except OSError:\n            locked += 1\n"
@@ -685,12 +685,12 @@ class TestPrCheck(unittest.TestCase):
         r, seen, slots = self.run_seen('none', drop=('FROSTLINE_PR_CHECK_SLOT_HELD',))
         self.assertIn('held=1', seen)
         self.assertIn('dir=' + slots, seen)
-        self.assertIn('locked=1', seen)                       # one of the two slots is held while the inner run executes
+        self.assertIn('locked=1', seen)                       # one of the five slots is held while the inner run executes
         self.assertIn('slot ', r['extra']['slot'])
         self.assertEqual(r['status'], 'PASS')
-        # and it is let go afterwards: both slots can be locked again
+        # and it is let go afterwards: every slot can be locked again
         import fcntl
-        for i in range(2):
+        for i in range(5):
             f = open(os.path.join(slots, 'slot-%d' % i), 'a+')
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             f.close()

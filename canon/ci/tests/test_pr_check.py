@@ -1,4 +1,4 @@
-"""canon/ci/pr_check.py: the three slots, the private temporary folder and its report, and the rerun names.
+"""canon/ci/pr_check.py: the five slots, the private temporary folder and its report, and the rerun names.
 
 Every test runs a COPY of pr_check.py inside a small made-up repository in a temporary folder, with its own slot folder
 (FROSTLINE_PR_CHECK_SLOT_DIR), so nothing here waits for the box's real slots or touches the real suites."""
@@ -118,7 +118,7 @@ class PrCheck(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn('PR-CHECK temp PASS: 0 leftover entries', out)
         self.assertRegex(out, r'PR-CHECK tests PASS suite=s unittest=1 scripts=0 \d+s')
-        self.assertIn('PR-CHECK slot 1 of 3 taken', out)
+        self.assertRegex(out, r'PR-CHECK slot [1-5] of 5 taken')
         self.assertEqual(os.listdir(self.tmp), [])
 
     def test_a_leftover_fails_the_run_names_its_test_and_is_removed(self):
@@ -199,34 +199,37 @@ class PrCheck(unittest.TestCase):
 
     # ---- the slots
 
-    def test_a_fourth_run_waits_for_a_slot_and_starts_when_one_is_free(self):
+    def hold_all_slots(self):
+        """five slow runs (each its own worktree: only one WAITING check per worktree is allowed) until all five slots are taken"""
         self.suite('slow', test_slow=SLOW)
         self.suite('quick', test_ok=OK)
-        a, b, b2 = self.start('--suite', 'slow'), self.start('--suite', 'slow'), self.start('--suite', 'slow')
+        holders = [self.start('--suite', 'slow') for _ in range(5)]
         slots = self.root / 'slots'
-        self.wait_for(lambda: all((slots / n).exists() and (slots / n).read_text().strip() for n in ('slot-0', 'slot-1', 'slot-2')), 'all three slots taken')
+        self.wait_for(lambda: all((slots / ('slot-%d' % i)).exists() and (slots / ('slot-%d' % i)).read_text().strip() for i in range(5)),
+                      'all five slots taken')
+        return holders
+
+    def test_a_sixth_run_waits_for_a_slot_and_starts_when_one_is_free(self):
+        a, *rest = self.hold_all_slots()
         c = self.start('--suite', 'quick')
         first = c.stdout.readline()
         while first.startswith('PR-CHECK budget'):   # the budget's line comes first (here: NONE, BUDGET=off)
             first = c.stdout.readline()
-        self.assertRegex(first, r'PR-CHECK slot WAIT: place 1 of 1 in the queue; all 3 slots are taken \(pids \d+, \d+, \d+\)')
+        self.assertRegex(first, r'PR-CHECK slot WAIT: place 1 of 1 in the queue; all 5 slots are taken \(pids \d+, \d+, \d+, \d+, \d+\)')
         self.assertIsNone(c.poll())
         a.send_signal(signal.SIGKILL)          # however a holder dies, the kernel frees its slot
         a.wait()
-        rest = c.communicate(timeout=60)[0]
-        self.assertEqual(c.returncode, 0, rest)
-        self.assertRegex(rest, r'PR-CHECK slot [123] of 3 taken after \d+s in the queue')
-        for x in (b, b2):
+        rest_out = c.communicate(timeout=60)[0]
+        self.assertEqual(c.returncode, 0, rest_out)
+        self.assertRegex(rest_out, r'PR-CHECK slot [1-5] of 5 taken after \d+s in the queue')
+        for x in rest:
             x.send_signal(signal.SIGTERM)
-        for x in (b, b2):
+        for x in rest:
             x.wait(timeout=30)
 
     def test_no_slot_in_time_is_cannot_run(self):
-        self.suite('slow', test_slow=SLOW)
-        self.suite('quick', test_ok=OK)
-        self.start('--suite', 'slow'), self.start('--suite', 'slow'), self.start('--suite', 'slow')
+        self.hold_all_slots()
         slots = self.root / 'slots'
-        self.wait_for(lambda: all((slots / n).exists() and (slots / n).read_text().strip() for n in ('slot-0', 'slot-1', 'slot-2')), 'all three slots taken')
         rc, out = self.run_check('--suite', 'quick', '--lock-wait', '3')
         self.assertEqual(rc, 2, out)
         self.assertIn('no slot came free in 3 s', out)
@@ -241,6 +244,102 @@ class PrCheck(unittest.TestCase):
         rc, out = self.run_check('--suite', s)
         self.assertEqual(rc, 0, out)
         self.assertIn('PR-CHECK slot: held by the run that started this one', out)
+
+    # ---- the queue (2026-11-22)
+
+    def queue_dir(self):
+        q = self.root / 'slots' / 'queue'
+        q.mkdir(parents=True, exist_ok=True)
+        os.chmod(q, 0o1777)
+        return q
+
+    def test_the_slots_of_an_older_branch_still_work_beside_the_two_extra_ones(self):
+        """a client with SLOTS=3 only knows slot-0..2: with those three held by it, a new check still gets slot 4 or 5 (and the reverse)"""
+        import fcntl
+        slots = self.root / 'slots'
+        slots.mkdir(exist_ok=True)
+        held = []
+        for i in range(3):                       # three old-style holders
+            f = open(slots / ('slot-%d' % i), 'a+')
+            fcntl.flock(f, fcntl.LOCK_EX)
+            held.append(f)
+        self.addCleanup(lambda: [f.close() for f in held])
+        rc, out = self.run_check('--suite', self.suite('s', test_ok=OK))
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r'PR-CHECK slot [45] of 5 taken after 0s')
+        # nothing held: a new check takes an extra slot first, so slots 1 to 3 stay free for the old clients
+        for f in held:
+            f.close()
+        held.clear()
+        rc, out = self.run_check('--suite', self.suite('s2', test_ok=OK))
+        self.assertRegex(out, r'PR-CHECK slot [45] of 5 taken')
+
+    def test_tickets_of_dead_waiters_are_skipped_and_removed(self):
+        q = self.queue_dir()
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        old = q / ('%020d-%d' % (time.time_ns() - 10**9, dead.pid))     # a waiter killed with SIGKILL
+        old.write_text('/somewhere/else\n')
+        other = subprocess.Popen(['sleep', '60'])
+        self.addCleanup(other.kill)
+        reused = q / ('%020d-%d' % (time.time_ns() - 100 * 10**9, other.pid))   # a live pid, but the process started after that ticket was made
+        reused.write_text('/another/tree\n')
+        rc, out = self.run_check('--suite', self.suite('s', test_ok=OK))
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r'PR-CHECK slot [1-5] of 5 taken after 0s')
+        self.assertEqual(sorted(os.listdir(q)), [], 'the dead and the reused-pid tickets are removed')
+
+    def test_a_live_waiter_of_another_worktree_keeps_its_place(self):
+        q = self.queue_dir()
+        sleeper = subprocess.Popen(['sleep', '60'])
+        self.addCleanup(sleeper.kill)
+        mine = q / ('%020d-%d' % (time.time_ns(), sleeper.pid))
+        mine.write_text('/other/worktree\n')
+        rc, out = self.run_check('--suite', self.suite('s', test_ok=OK))
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(mine.exists(), 'a live ticket is never removed by another check')
+
+    def test_a_second_check_of_a_worktree_with_a_waiting_check_is_refused_with_the_reason(self):
+        holders = self.hold_all_slots()
+        waiter = self.start('--suite', 'quick')
+        self.wait_for(lambda: len(os.listdir(self.root / 'slots' / 'queue')) == 1, 'the first check waiting')
+        rc, out = self.run_check('--suite', 'quick', timeout=60)
+        self.assertEqual(rc, 2, out)
+        self.assertRegex(out, r'PR-CHECK CANNOT RUN: another check of this worktree \(.*\) has been waiting in the queue since \d\d:\d\d:\d\dZ, pid %d, place 1 of 1' % waiter.pid)
+        self.assertIn('Nothing was tested', out)
+        self.assertEqual(len(os.listdir(self.root / 'slots' / 'queue')), 1, 'only the first one is queued; the refused one left no ticket')
+        waiter.send_signal(signal.SIGTERM)
+        waiter.wait(timeout=30)
+        for h in holders:
+            h.send_signal(signal.SIGTERM)
+        for h in holders:
+            h.wait(timeout=30)
+
+    def test_five_checks_of_one_worktree_start_at_once_when_slots_are_free(self):
+        """the one-waiter rule is for a check that has to wait: five at once into five free slots all run"""
+        self.suite('s', test_ok=OK)
+        ps = [self.start('--suite', 's') for _ in range(5)]
+        outs = [p.communicate(timeout=120)[0] for p in ps]
+        self.assertEqual([p.returncode for p in ps], [0] * 5, outs)
+
+    def test_old_waiters_ahead_do_not_hold_back_the_extra_slots(self):
+        """the queue on the day this was written: three old-style holders, many old-style waiters ahead, slots 4 and 5 idle"""
+        import fcntl
+        slots = self.root / 'slots'
+        q = self.queue_dir()
+        held = []
+        for i in range(3):
+            f = open(slots / ('slot-%d' % i), 'a+')
+            fcntl.flock(f, fcntl.LOCK_EX)
+            held.append(f)
+        self.addCleanup(lambda: [f.close() for f in held])
+        for k in range(7):                       # old clients: tickets with no v2 mark, pids that live
+            sl = subprocess.Popen(['sleep', '60'])
+            self.addCleanup(sl.kill)
+            (q / ('%020d-%d' % (time.time_ns() - (50 - k) * 10**9, sl.pid))).write_text('/old/worktree%d\n' % k)
+        rc, out = self.run_check('--suite', self.suite('s', test_ok=OK))
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r'PR-CHECK slot [45] of 5 taken after \d+s')
 
 
 if __name__ == '__main__':

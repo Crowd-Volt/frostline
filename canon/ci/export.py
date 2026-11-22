@@ -804,9 +804,13 @@ def take_machine_slot(note=say):
     pc = load_own_pr_check()
     if pc is None or not hasattr(pc, 'take_slot'):
         return None, 'this pr_check has no slots'
-    got = pc.take_slot(getattr(pc, 'SLOT_WAIT', 3600), note)
+    try:
+        got = pc.take_slot(getattr(pc, 'SLOT_WAIT', 3600), note)
+    except getattr(pc, 'AlreadyQueued', ()) as e:    # an older pr_check has no such class: the empty tuple catches nothing
+        raise Refuse('%s; nothing was tested' % e)
     if got is None:
-        raise Refuse('no pr_check slot came free in %ds (two runs at a time on this machine); nothing was tested' % getattr(pc, 'SLOT_WAIT', 3600))
+        raise Refuse('no pr_check slot came free in %ds (%s runs at a time on this machine); nothing was tested'
+                     % (getattr(pc, 'SLOT_WAIT', 3600), getattr(pc, 'SLOTS', 2)))
     return got[0], 'slot %s of %s taken after %ds in the queue' % (got[1], getattr(pc, 'SLOTS', 2), got[2])
 
 

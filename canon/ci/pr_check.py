@@ -13,7 +13,7 @@ since 2026-11-19; this local run is the check of record). Exit 0 = pass, 1 = a c
 2 = the check could not run (a tool is missing, or no slot came free; the message says which and what to do).
 
 Three things it does so that a busy box does not decide the result (2026-11-19):
-- One slot of three. A run that executes tests first takes one of three machine-wide slots (flock files under
+- One slot of five. A run that executes tests first takes one of five machine-wide slots (flock files under
   /tmp/frostline-pr-check-slots) and prints its place in the queue while it waits. The kernel frees a slot when its
   holder dies, however it dies. Do not wait by hand for a quiet box: start the check, it queues.
 - Its own temporary folder. Every suite gets a private TMPDIR inside one folder per run. That folder is removed when the
@@ -103,7 +103,11 @@ SUITE_TIMEOUT = 900
 # check is mostly serial, about 0.7 of one core (131 s of reaped CPU plus its running suite's 126 s in about 400 s) and
 # about 0.7 GB; the queue, not the box, was the cost (20 to 40 minutes per check). The wall-clock tests that fail on a loaded
 # box failed at load 40 to 60 from other work, which a third run (under one core) does not make.
-SLOTS = 3
+# Five since 2026-11-22 (were three): on 2026-11-21 the queue was 17 waiting, about 85 minutes, with the box (10 CPUs, 48 GB) at load 5 to 16. A check
+# is MemoryMax 2 GB, so five hold at most 10 GB. Clients of older branches still use slots 0 to 2 only (OLD_SLOTS): a new client takes the extra
+# slots 3 and 4 first, so the old ones can still get theirs, and the two kinds together are never more than five.
+SLOTS = 5
+OLD_SLOTS = 3
 SLOT_DIR = Path(os.environ.get('FROSTLINE_PR_CHECK_SLOT_DIR') or '/tmp/frostline-pr-check-slots')   # the variable is for this file's tests
 SLOT_WAIT = 3600
 RUN_PREFIX = 'frostline-pr-check-'
@@ -382,6 +386,62 @@ def alive(pid):
     return True
 
 
+def proc_started(pid):
+    """Wall-clock second the process PID started, from /proc, or None when /proc cannot say."""
+    try:
+        with open('/proc/%d/stat' % pid) as f:
+            ticks = int(f.read().rsplit(')', 1)[1].split()[19])
+        with open('/proc/stat') as f:
+            btime = next(int(l.split()[1]) for l in f if l.startswith('btime '))
+        return btime + ticks / os.sysconf('SC_CLK_TCK')
+    except (OSError, ValueError, IndexError, StopIteration):
+        return None
+
+
+def ticket_alive(name):
+    """A queue ticket is a waiter that is still there: its process lives AND started before the ticket was made (a pid the kernel has
+    reused for another process since started after it: that ticket is a killed waiter's, and the process is not a check)."""
+    pid = int(name.rsplit('-', 1)[1])
+    if not alive(pid):
+        return False
+    started = proc_started(pid)
+    return started is None or started <= int(name[:20]) / 1e9 + 5
+
+
+class AlreadyQueued(Exception):
+    """This worktree already has a check waiting in the queue (take_slot raises it; the message says which and what to do)."""
+
+
+def queue_names(queue, remove=True):
+    """The tickets of waiters that are still there, oldest first. A ticket of a dead waiter is removed (a SIGKILL leaves one)."""
+    names = []
+    for n in sorted(os.listdir(queue)):
+        if not re.fullmatch(r'\d{20}-\d+', n):
+            continue
+        if ticket_alive(n):
+            names.append(n)
+        elif remove:
+            try:
+                os.unlink(queue / n)       # only its owner or the folder's owner can: the others are skipped just the same
+            except OSError:
+                pass
+    return names
+
+
+def ticket_repo(queue, name):
+    try:
+        return os.path.realpath((queue / name).read_text().split('\n')[0].strip())
+    except OSError:
+        return None
+
+
+def ticket_knows_extra_slots(queue, name):
+    try:
+        return 'v2' in (queue / name).read_text().split('\n')[1:]
+    except OSError:
+        return False
+
+
 def shared_dir(path):
     path.mkdir(parents=True, exist_ok=True)
     try:
@@ -391,30 +451,35 @@ def shared_dir(path):
 
 
 def take_slot(wait_s, note=say):
-    """-> (open file holding the lock, slot number, seconds waited), or None when no slot came free in wait_s.
+    """-> (open file holding the lock, slot number, seconds waited), or None when no slot came free in wait_s. Raises AlreadyQueued when
+    all slots are taken and an older check of this same worktree is already waiting (one waiting check per worktree).
     The lock is a flock: it ends with this process, whatever ends it. Arrival order is kept by tickets in queue/."""
     shared_dir(SLOT_DIR)
     queue = SLOT_DIR / 'queue'
     shared_dir(queue)
     ticket = queue / ('%020d-%d' % (time.time_ns(), os.getpid()))
-    ticket.write_text(str(REPO) + '\n')
+    ticket.write_text(str(REPO) + '\nv2\n')    # v2: this client knows the extra slots; a ticket without the mark is an older client's
+    mine = os.path.realpath(REPO)
+    # the extra slots first: a client of an older branch only knows slots 0 to OLD_SLOTS-1, and must still find one free
+    order = list(range(OLD_SLOTS, SLOTS)) + list(range(min(OLD_SLOTS, SLOTS)))
     t0, last = time.time(), None
     try:
         while True:
-            # a ticket counts while its process lives; one older than two hours is a killed waiter whose pid was reused
-            fresh = time.time_ns() - 7200 * 10**9
-            names = sorted(n for n in os.listdir(queue) if re.fullmatch(r'\d{20}-\d+', n)
-                           and int(n[:20]) > fresh and alive(int(n.rsplit('-', 1)[1])))
+            names = queue_names(queue)
             pos = names.index(ticket.name) if ticket.name in names else 0
+            # The extra slots are only for clients that know them: the older ones queued ahead cannot use them and must not hold them back.
+            # So a check may take an extra slot when fewer than (extra slots) checks that know them are ahead of it, wherever it is in the
+            # queue; slots 0 to OLD_SLOTS-1 only as before, from the first SLOTS places.
+            ahead_v2 = sum(1 for n in names[:pos] if ticket_knows_extra_slots(queue, n))
             holders = []
-            for i in range(SLOTS):
+            for i in order:
                 f = open(SLOT_DIR / f'slot-{i}', 'a+')
                 try:
                     os.chmod(f.fileno(), 0o666)
                 except OSError:
                     pass
                 try:
-                    if pos < SLOTS:               # only the first in the queue reach for a free slot
+                    if (pos < SLOTS) if i < OLD_SLOTS else (ahead_v2 < SLOTS - OLD_SLOTS):
                         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         f.seek(0)
                         f.truncate()
@@ -426,13 +491,19 @@ def take_slot(wait_s, note=say):
                 f.seek(0)
                 holders.append((f.read().split() or ['?'])[0])
                 f.close()
+            for n in names[:pos]:                 # no slot for me now: is an older check of this worktree already waiting?
+                if ticket_repo(queue, n) == mine:
+                    others = [x for x in names if x != ticket.name]
+                    raise AlreadyQueued('another check of this worktree (%s) has been waiting in the queue since %s, pid %s, place %d of %d. '
+                                        'One waiting check per worktree: wait for that one (its log), or stop it, then start this again'
+                                        % (REPO, time.strftime('%H:%M:%SZ', time.gmtime(int(n[:20]) / 1e9)), n.rsplit('-', 1)[1], others.index(n) + 1, len(others)))
             waited = time.time() - t0
             if waited >= wait_s:
                 return None
             state = (pos, len(names), tuple(holders))
             if state != last:
                 note(f'PR-CHECK slot WAIT: place {pos + 1} of {len(names)} in the queue; all {SLOTS} slots are taken '
-                     f'(pids {", ".join(holders)}); waited {waited:.0f}s. It starts by itself: do not wait by hand')
+                     f'(pids {", ".join(sorted(set(holders) - {'?'})) or '?'}); waited {waited:.0f}s. It starts by itself: do not wait by hand')
                 last = state
             time.sleep(2)
     finally:
@@ -460,8 +531,8 @@ WAIT_LINES = 15
 # ---- the memory budget (see the docstring) ------------------------------------------------------------------------------
 # MEASURED 2026-11-21 on dev-box, two full checks of main cfa52d50 under umask 002 with TMPDIR=/dev/shm, in an unlimited
 # scope sampled every second (canon/valtools/release-driver/budget/measure_check.py): memory.peak 849 and 808 MB (of it page
-# cache 123 MB; anon + shmem 741 and 688 MB), scratch 123 MB both times. MEM_MAX is 2.4 x the higher peak; with three slots
-# Frostline's checks hold at most 6 GB of the box's 40. SCRATCH_MAX is 8 x the scratch (and counts inside MEM_MAX too).
+# cache 123 MB; anon + shmem 741 and 688 MB), scratch 123 MB both times. MEM_MAX is 2.4 x the higher peak; with five slots (2026-11-22)
+# Frostline's checks hold at most 10 GB of the box's 48 (6 of 40 with three). SCRATCH_MAX is 8 x the scratch (and counts inside MEM_MAX too).
 MEM_MAX = '2G'
 SCRATCH_MAX = '1G'
 BUDGET_WATCH_S = 2
@@ -785,7 +856,11 @@ def main(argv=None):
         if os.environ.get('FROSTLINE_PR_CHECK_SLOT_HELD'):
             say('PR-CHECK slot: held by the run that started this one')
         else:
-            slot = take_slot(a.lock_wait or SLOT_WAIT)
+            try:
+                slot = take_slot(a.lock_wait or SLOT_WAIT)
+            except AlreadyQueued as e:
+                say(f'PR-CHECK CANNOT RUN: {e}. Nothing was tested.')
+                return 2
             if slot is None:
                 say(f'PR-CHECK CANNOT RUN: no slot came free in {a.lock_wait or SLOT_WAIT} s ({SLOTS} runs at a time on this box). '
                     f'Run it again; it queues. Nothing was tested.')
