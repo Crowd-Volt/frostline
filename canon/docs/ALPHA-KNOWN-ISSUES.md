@@ -45,6 +45,11 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
 
+## New in 4.37.12
+
+- **Pasteboard and Contacts.** The simulator starts the pasteboard and permission services for apps that need them.
+- **Accessibility.** `frostline ui-tree` preserves long accessibility labels.
+
 ## New in 4.37.11
 
 A full release on the 4.37.9 core: the runtime, the launcher and the tools moved, the core and the Metal layer did not.

@@ -1,0 +1,12 @@
+create table inet frostline_board
+add chain inet frostline_board output { type filter hook output priority filter; policy accept; }
+add rule inet frostline_board output meta skuid $board_uid tcp dport 53 reject with tcp reset
+add rule inet frostline_board output meta skuid $board_uid udp dport 53 reject with icmpx type port-unreachable
+add rule inet frostline_board output meta skuid $board_uid ip daddr 127.0.0.0/8 return
+add rule inet frostline_board output meta skuid $board_uid ip6 daddr ::1 return
+add rule inet frostline_board output meta skuid $board_uid meta l4proto tcp reject with tcp reset
+add rule inet frostline_board output meta skuid $board_uid reject with icmpx type admin-prohibited
+add chain inet frostline_board dns { type nat hook output priority dstnat; policy accept; }
+add rule inet frostline_board dns meta skuid $board_uid tcp dport 53 redirect to :15353
+add rule inet frostline_board dns meta skuid $board_uid udp dport 53 redirect to :15353
+add rule inet frostline_board dns meta skuid $board_uid ip daddr 127.0.0.15 tcp dport 443 redirect to :15443

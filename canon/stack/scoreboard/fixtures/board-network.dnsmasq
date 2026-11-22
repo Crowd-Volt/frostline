@@ -1,0 +1,9 @@
+port=15353
+no-resolv
+no-poll
+no-hosts
+bind-interfaces
+listen-address=127.0.0.1,::1
+local=/#/
+host-record=localhost,127.0.0.1
+host-record=en.wikipedia.org,en.m.wikipedia.org,meta.wikimedia.org,127.0.0.15

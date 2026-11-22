@@ -202,6 +202,10 @@ def test_route_parity(xct_mode, tokens):
     return xct_mode in ('hosted', 'ui') and 'notestparity' not in set(tokens)
 
 
+def pasteboard_on_route(xct_mode, tokens, base_layer):
+    return base_layer and test_route_parity(xct_mode, tokens) and not {'noservices', 'nopaste'} & tokens
+
+
 def kbd_on_route(xct_mode, tokens, base_layer):
     """lab 2 t148: whether a launch hosts the keyboard daemon kbd (com.apple.TextInput.kbd) as a demand job: every launch with the
     runtime base layer, an app launch (xct_mode None) or a test run that has an app (hosted, ui); not a logic test run;
@@ -395,6 +399,10 @@ def main():
     if tcc_prompts:
         tokens.add('tccdjob')
         print('canon C183 launch: genuine tccd for %s (notccprompt = off)' % ', '.join(tcc_prompts), flush=True)
+    # The pasteboard is available to any app, even without the optional services
+    # group. Use the runtime's demand job so its MachServices come from its plist.
+    if not services_on and pasteboard_on_route(xct_mode, tokens, base_layer_default):
+        tokens |= {'pasted', 'demand'}
     if services_on:   # lab 2 C29: every app launch route
         if 'nolsd' not in tokens:
             tokens |= {'lsd', 'extkit'}
@@ -1445,7 +1453,7 @@ def metal_readahead(paths):
 
 
 def app_tcc_prompt_need(app_directory, tokens, base_layer_default, xct):
-    """C183: declared microphone/motion clients need the existing interactive TCC job, not the deny-without-UI stub.
+    """C183: declared microphone, motion and Contacts clients need the existing interactive TCC job, not the deny-without-UI stub.
 
     Other permission classes keep their existing route. Explicit jobs/services and opt-outs retain precedence; XCTest
     keeps its explicit service policy. Missing or malformed metadata must not prevent an app from launching.
@@ -1460,7 +1468,7 @@ def app_tcc_prompt_need(app_directory, tokens, base_layer_default, xct):
         return None
     try:
         info = plistlib.loads((apps[0] / 'Info.plist').read_bytes())
-        needed = tuple(key for key in ('NSMicrophoneUsageDescription', 'NSMotionUsageDescription')
+        needed = tuple(key for key in ('NSMicrophoneUsageDescription', 'NSMotionUsageDescription', 'NSContactsUsageDescription')
                        if isinstance(info.get(key), str) and info[key].strip())
     except Exception:
         return None

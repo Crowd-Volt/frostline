@@ -1,5 +1,6 @@
 {
  "alerts": "allow",
+ "fixtures": [{"name": "wikipedia", "exec": "fixtures/wikipedia/backend.py"}],
  "launch": {
   "timeout_s": 150,
   "expect_s": 90
