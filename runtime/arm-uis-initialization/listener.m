@@ -1,5 +1,6 @@
 #import "listener.h"
 #import "initialization.h"
+#include "../arm-display/secondary_open_auth.h"
 #include <errno.h>
 #include <signal.h>   /* lab 2 C154: kill(pid, 0) */
 #include <stdlib.h>   /* lab 3 v134: strtol */
@@ -11,6 +12,7 @@
 #include <CommonCrypto/CommonDigest.h>
 #import <objc/runtime.h>
 #import <objc/message.h>   /* lab 2 C18 */
+#include "../arm-genuine-ca/dh_image.h"   /* lab 2 t176: dh_code_same (pinned code bytes with a cached image) */
 #if CV_HID_TOLERANT
 #include <stdio.h>
 /* lab 3 0177c: bounded stderr log of tolerant HID decisions (the JSON evidence rows are capped per component). */
@@ -133,6 +135,7 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
 - (NSDictionary *)dictionary;
 @end
 extern int linux_display_job_start_tag(const char *tag) __attribute__((weak));   /* lab 2 C59b (launcher.c) */
+extern long linux_display_job_open_view_service(const char *bundle_id,int wait_ms) __attribute__((weak));   /* review of #1137 (launcher.c): typed, kind-checked */
 extern long linux_display_job_pid(int idx) __attribute__((weak));   /* lab 2 C59c (launcher.c) */
 extern int linux_display_job_set_launch_options(const char *tag,const char *args,size_t args_len,int argc,const char *env) __attribute__((weak));   /* lab 2 C153 */
 /* lab 2 C153: the open request's launch arguments and environment handed to the job's next spawn. testmanagerd puts
@@ -173,6 +176,13 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
 @property (nonatomic, copy) int (^deliverToJob)(long pid, NSURL *url);
 @property (nonatomic, copy) void (^record)(NSDictionary *row);
 @property (nonatomic) pid_t childPid;
+@property (nonatomic) BOOL viewServicesOnly;
+/* review of #1137: a view-services-only target (the XCTest target's restricted open) holds no standing authority. `authorize`
+ * asks the host again, at each request, whether the target that was granted this connection is still the committed foreground
+ * instance holding the audit token it was granted under; the first refusal revokes the target and invalidates the connection. */
+@property (nonatomic, copy) int (^authorize)(void);
+@property (nonatomic) BOOL revoked;
+@property (nonatomic, weak) id connection;
 @end
 @implementation ArmOpenApplicationTarget
 /* The server protocol's wire method (FBSOpenApplicationServiceServerInterface, 23F77 type
@@ -183,21 +193,55 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
     (void)requestID;
     [self openApplication:bundleID withOptions:options clientHandle:originator completion:completion];
 }
+/* review of #1137: the restricted open. A view-services-only target may only start a hosted VIEW SERVICE: the bundle id is resolved
+ * once by the launcher to its registered job record and the record's kind decides (not a label prefix here and another lookup
+ * there). The answer is typed: a live process, or an error; never "accepted" for a start that did not happen. */
+- (void)openRestrictedViewService:(NSString *)bundleID completion:(void (^)(id, NSError *))completion {
+    long vpid=([bundleID isKindOfClass:[NSString class]] && bundleID.length && getenv("LINUX_DISPLAY_VIEW_SERVICES") && linux_display_job_open_view_service)
+        ?linux_display_job_open_view_service(bundleID.UTF8String,5000):-1;
+    if(self.record)self.record(@{@"event":@"open-application-view-service",@"bundle":[bundleID isKindOfClass:[NSString class]]?bundleID:@"",
+        @"restricted":@YES,@"started":@(vpid>0),@"status":@(vpid>0?0:vpid)});
+    if(vpid<=0){
+        fprintf(stderr,"frostline-open-application view-service-refused bundle=%s status=%ld\n",[bundleID isKindOfClass:[NSString class]]?bundleID.UTF8String:"?",vpid);
+        if(completion)completion(nil,[NSError errorWithDomain:@"FBSOpenApplicationServiceErrorDomain" code:(vpid==-3||vpid==-4)?1:4
+            userInfo:@{NSLocalizedDescriptionKey:vpid==-3?@"the view service did not start":@"no such view service in this launch"}]);
+        return; }
+    id vproc=nil; Class ph=NSClassFromString(@"BSProcessHandle");
+    if(ph && [ph respondsToSelector:@selector(processHandleForPID:)])
+        vproc=((id (*)(id,SEL,pid_t))objc_msgSend)(ph,@selector(processHandleForPID:),(pid_t)vpid);
+    if(self.record)self.record(@{@"event":@"open-application-view-service-handle",@"pid":@(vpid),@"handle":@(vproc!=nil)});
+    if(completion)completion(vproc,nil);
+}
 - (void)openApplication:(NSString *)bundleID withOptions:(id)options clientHandle:(id)handle
              completion:(void (^)(id, NSError *))completion {
     (void)handle;
+    if(self.viewServicesOnly){
+        /* every request, not just the connection, is authorized against the host's committed foreground lease; the first refusal
+         * revokes this target for good and invalidates its connection */
+        int auth=self.revoked?EPERM:(self.authorize?self.authorize():ENOTSUP);
+        if(auth){
+            self.revoked=YES;
+            if(self.record)self.record(@{@"event":@"open-application-revoked",@"errno":@(auth)});
+            fprintf(stderr,"frostline-open-application refused bundle=%s reason=authority-gone errno=%d\n",[bundleID isKindOfClass:[NSString class]]?bundleID.UTF8String:"?",auth);
+            if(completion)completion(nil,[NSError errorWithDomain:@"FBSOpenApplicationServiceErrorDomain" code:4
+                userInfo:@{NSLocalizedDescriptionKey:@"this process may no longer open view services"}]);
+            id c=self.connection;if(c&&[c respondsToSelector:@selector(invalidate)])[c invalidate];
+            return; }
+        [self openRestrictedViewService:bundleID completion:completion];
+        return; }
     NSDictionary *dict=[options respondsToSelector:@selector(dictionary)]?[(id<ArmOpenApplicationOptions>)options dictionary]:nil;
     id payload=[dict isKindOfClass:[NSDictionary class]]?dict[@"__PayloadURL"]:nil;
     NSURL *url=[payload isKindOfClass:[NSURL class]]?payload:([payload isKindOfClass:[NSString class]]?[NSURL URLWithString:payload]:nil);
-    BOOL own=[bundleID isKindOfClass:[NSString class]] && [bundleID isEqualToString:self.bundleIdentifier];
+    BOOL own=!self.viewServicesOnly && [bundleID isKindOfClass:[NSString class]] && [bundleID isEqualToString:self.bundleIdentifier];
     /* lab 2 C59b: a hosted view service (run.py --view-services: LINUX_DISPLAY_JOB_LABELS tag=UIKitApplication:<bundle id>) is
      * started through its demand job; the host then connects to its SBMachServices */
     if(!own && [bundleID isKindOfClass:[NSString class]] && getenv("LINUX_DISPLAY_VIEW_SERVICES")){
         const char *labels=getenv("LINUX_DISPLAY_JOB_LABELS"); NSString *want=[@"UIKitApplication:" stringByAppendingString:bundleID]; NSString *tag=nil;
         for(NSString *pair in [[NSString stringWithUTF8String:labels?labels:""] componentsSeparatedByString:@","]){
             NSRange r=[pair rangeOfString:@"="]; if(r.location!=NSNotFound && [[pair substringFromIndex:r.location+1] isEqualToString:want]){tag=[pair substringToIndex:r.location];break;} }
+        if(tag && !fl_open_target_tag_allowed(tag.UTF8String,self.viewServicesOnly?1:0))tag=nil;
         NSUInteger optArgc=0; NSArray *optEnvKeys=nil, *optDebugKeys=nil;
-        int optStatus=tag?arm_open_set_launch_options(tag,[dict isKindOfClass:[NSDictionary class]]?dict:nil,&optArgc,&optEnvKeys,&optDebugKeys):0;   /* lab 2 C153 */
+        int optStatus=(tag && !self.viewServicesOnly)?arm_open_set_launch_options(tag,[dict isKindOfClass:[NSDictionary class]]?dict:nil,&optArgc,&optEnvKeys,&optDebugKeys):0;   /* lab 2 C153 */
         if(optStatus<0){   /* the request's options could not be carried: refuse it rather than launch without them */
             fprintf(stderr,"frostline-open-application launch-options-refused bundle=%s status=%d\n",bundleID.UTF8String,optStatus);
             if(completion)completion(nil,[NSError errorWithDomain:@"FBSOpenApplicationServiceErrorDomain" code:1
@@ -282,6 +326,7 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
 - (mach_port_t)sendRight;
 - (mach_port_t)openSendRight;   /* lab 2 C18 */
 - (int)startOpenApplicationListener;
+- (int)configureOpenConnection:(id)connection viewServicesOnly:(BOOL)viewServicesOnly;
 - (void)acceptedOpenConnection:(id)connection;
 - (int)startViewServiceListener;   /* lab 2 C64 */
 - (void)acceptedViewServiceConnection:(id)connection;
@@ -291,6 +336,9 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
 - (int)reopen;   /* lab 4 L4-0141 */
 @end
 
+/* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
+DH_CACHE_CODE("uis.uikit-services-initialization-context", "/System/Library/PrivateFrameworks/UIKitServices.framework/UIKitServices", 0x13920, 0x13920, 32);
+DH_CACHE_CODE("uis.bs-service-connection-listener", "/System/Library/PrivateFrameworks/BoardServices.framework/BoardServices", 0x46cac, 0x46cac, 32);
 @implementation ArmUISOwnedListener
 
 - (int)loadPinnedFramework:(const char *)path digest:(NSString *)expected
@@ -327,7 +375,7 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
         !dladdr((__bridge const void *)pinnedClass, &classBinding) ||
         !binding.dli_fname || binding.dli_fbase != classBinding.dli_fbase ||
         (uintptr_t)implementation - (uintptr_t)binding.dli_fbase != offset ||
-        memcmp((const void *)implementation, code, sizeof(code))) return EPROTO;
+        !dh_code_same((const void *)implementation, code, sizeof(code))) return EPROTO;   /* lab 2 t176: cache rewrites allowed */
     /* The original input and a resource-view image copy can have different
      * inodes. Authenticate the actual mapped file too, not only its input. */
     const char *mapped = binding.dli_fname;
@@ -825,13 +873,18 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
         @"clients":@"hosted daemons (provider-reserved owners)"}];
     return 0;
 }
-- (void)acceptedOpenConnection:(id)connection {
+- (int)configureOpenConnection:(id)connection viewServicesOnly:(BOOL)viewServicesOnly {
     Class interfaceClass=NSClassFromString(@"BSMutableServiceInterface"),protocolClass=NSClassFromString(@"BSObjCProtocol");
     Class queueClass=NSClassFromString(@"BSServiceDispatchQueue");
     Protocol *protocol=NSProtocolFromString(@"FBSOpenApplicationServiceServerInterface");
+    if(!interfaceClass||!protocolClass||!queueClass||!protocol)return ENOSYS;
     BOOL ok=NO;
-    @synchronized(self){ ok=!_closed && _openConnections.count<8; if(ok)[_openConnections addObject:connection]; }
-    if(!ok||!interfaceClass||!protocolClass||!queueClass||!protocol){[connection invalidate];return;}
+    @synchronized(self){
+        if(!_openConnections)_openConnections=[NSMutableArray array];
+        ok=!_closed && _openConnections.count<8;
+        if(ok)[_openConnections addObject:connection];
+    }
+    if(!ok)return EBUSY;
     /* The genuine service interface (FBSOpenApplicationServiceSpecification, its method and argument-class schema), copied so the
      * ManualSession domain's AfterHandshake expectation can be set (see initialization.m). A hand-built interface from the bare
      * runtime protocol was activated but never dispatched lsd's request (MEASURED fo3: lsd "InvalidResponse", target unreached). */
@@ -845,21 +898,27 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
     }
     [interface setClientMessagingExpectation:1];   /* ManualSession domains: AfterHandshake (see initialization.m) */
     [self record:@{@"event":@"open-application-interface",@"source":interfaceSource,
-        @"interface_class":interface?NSStringFromClass([interface class]):[NSNull null]}];
+        @"interface_class":interface?NSStringFromClass([interface class]):[NSNull null],
+        @"view_services_only":@(viewServicesOnly)}];
     id queue=[queueClass queueWithName:@"linux-open-application"];
     ArmOpenApplicationTarget *target=[ArmOpenApplicationTarget new];
-    const char *bid=getenv("LINUX_DISPLAY_APP_BUNDLE_ID");   /* the receipt bundle id (run.py), the launch's app */
-    if(!bid)bid=getenv("LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME");
-    target.bundleIdentifier=bid?[NSString stringWithUTF8String:bid]:@"";
-    audit_token_t child={{0}};
-    if(!_inputs.read_owned_child_audit(_inputs.owner,&child))target.childPid=(pid_t)child.val[5];
+    target.viewServicesOnly=viewServicesOnly;
+    if(!viewServicesOnly){
+        const char *bid=getenv("LINUX_DISPLAY_APP_BUNDLE_ID");   /* the receipt bundle id (run.py), the launch's app */
+        if(!bid)bid=getenv("LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME");
+        target.bundleIdentifier=bid?[NSString stringWithUTF8String:bid]:@"";
+        audit_token_t child={{0}};
+        if(!_inputs.read_owned_child_audit(_inputs.owner,&child))target.childPid=(pid_t)child.val[5];
+        int (*openURL)(void *,const char *)=_inputs.frontboard_open_url; void *fbOwner=_inputs.frontboard_owner;
+        target.deliver=^int(NSURL *url){ return openURL?openURL(fbOwner,url.absoluteString.UTF8String):ENOSYS; };
+        int (*openJobURL)(void *, long, const char *) = _inputs.frontboard_open_job_url;   /* the primary's own job URLs only */
+        if (openJobURL) target.deliverToJob = ^int(long pid, NSURL *url) {
+            return openJobURL(fbOwner, pid, url.absoluteString.UTF8String);
+        };
+    } else {
+        target.bundleIdentifier=@"";
+    }
     __weak ArmUISOwnedListener *weakSelf=self;
-    int (*openURL)(void *,const char *)=_inputs.frontboard_open_url; void *fbOwner=_inputs.frontboard_owner;
-    target.deliver=^int(NSURL *url){ return openURL?openURL(fbOwner,url.absoluteString.UTF8String):ENOSYS; };
-    int (*openJobURL)(void *, long, const char *) = _inputs.frontboard_open_job_url;
-    if (openJobURL) target.deliverToJob = ^int(long pid, NSURL *url) {
-        return openJobURL(fbOwner, pid, url.absoluteString.UTF8String);
-    };
     target.record=^(NSDictionary *row){ [weakSelf record:row]; };
     [connection configureConnection:^(id configuration){
         [configuration setInterface:interface];
@@ -869,6 +928,10 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
             if(o){@synchronized(o){[o->_openConnections removeObject:c];}} }];
     }];
     objc_setAssociatedObject(connection,(__bridge const void *)self,target,OBJC_ASSOCIATION_RETAIN);
+    return 0;
+}
+- (void)acceptedOpenConnection:(id)connection {
+    if([self configureOpenConnection:connection viewServicesOnly:NO]){[connection invalidate];return;}
     [connection activate];
     [self record:@{@"event":@"open-application-connection-activated"}];
 }
@@ -911,6 +974,23 @@ extern int linux_display_job_is_ui_application(long pid) __attribute__((weak));
                 if(sig && !strcmp(sig.methodReturnType,@encode(audit_token_t))){
                     audit_token_t token=((audit_token_t (*)(id,SEL))objc_msgSend)(object,@selector(realToken));
                     result=owner->_inputs.frontboard_configure_secondary(owner->_inputs.frontboard_owner,(__bridge void *)connection,&token);
+                }
+            } else if([r isEqualToString:@"com.apple.frontboard.open"] && owner && owner->_inputs.frontboard_authorize_secondary_open){
+                id process=[connection respondsToSelector:@selector(remoteProcess)]?((id (*)(id,SEL))objc_msgSend)(connection,@selector(remoteProcess)):nil;
+                id object=[process respondsToSelector:@selector(auditToken)]?((id (*)(id,SEL))objc_msgSend)(process,@selector(auditToken)):nil;
+                NSMethodSignature *sig=[object methodSignatureForSelector:@selector(realToken)];
+                if(sig && !strcmp(sig.methodReturnType,@encode(audit_token_t))){
+                    audit_token_t token=((audit_token_t (*)(id,SEL))objc_msgSend)(object,@selector(realToken));
+                    result=owner->_inputs.frontboard_authorize_secondary_open(owner->_inputs.frontboard_owner,&token);
+                    if(!result)result=[owner configureOpenConnection:connection viewServicesOnly:YES];
+                    if(!result){   /* review of #1137: the grant is re-checked at each request, under the token it was given to */
+                        ArmOpenApplicationTarget *granted=objc_getAssociatedObject(connection,(__bridge const void *)owner);
+                        audit_token_t given=token;__weak ArmUISOwnedListener *weakOwner=owner;
+                        granted.connection=connection;
+                        granted.authorize=^int{ ArmUISOwnedListener *o=weakOwner;
+                            if(!o||!o->_inputs.frontboard_authorize_secondary_open)return ENOTSUP;
+                            return o->_inputs.frontboard_authorize_secondary_open(o->_inputs.frontboard_owner,&given); };
+                        if(!granted)result=EPROTO; }
                 }
             }
             if(!result)[connection activate];else [connection invalidate];
@@ -1179,6 +1259,8 @@ int arm_uis_listener_start(const struct arm_uis_listener_inputs *inputs,
         !inputs->copy_listener_port || !inputs->record_json) return EINVAL;
     if((inputs->frontboard_configure || inputs->frontboard_close || inputs->frontboard_owner) &&
        (!inputs->frontboard_configure || !inputs->frontboard_close || !inputs->frontboard_owner))return EINVAL;
+    if(inputs->frontboard_authorize_secondary_open &&
+       (!inputs->frontboard_configure_secondary || !inputs->frontboard_configure))return EINVAL;
     if((inputs->hid_configure || inputs->hid_close || inputs->hid_owner) &&
        (!inputs->hid_configure || !inputs->hid_close || !inputs->hid_owner || !inputs->frontboard_configure))return EINVAL;
     if((inputs->hid_observer_configure || inputs->hid_observer_close || inputs->hid_observer_owner) &&

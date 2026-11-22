@@ -12,6 +12,9 @@
  * Every other update-mask rule (clones, mirroring, excluded processes) is unchanged. The pinned word is checked before it is
  * written; any mismatch leaves QuartzCore unchanged (one log line). FROSTLINE_SECURE_DISPLAY=0 keeps secure contexts off the frame. */
 #define CVSEC_RULE 0xdd484   /* CA::Render::Update::allowed_in_update: "and w10, w9, #0x2" (capture-class rule's mask bit) */
+/* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
+DH_CACHE_TEXT("secure-display.allowed-in-update", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", CVSEC_RULE - 4, 0xdd480, 20);   /* the rule word, its neighbour before, three after */
+
 static int cvsec_install(const void *qcBase){
     const char *e=getenv("FROSTLINE_SECURE_DISPLAY");if(e && !strcmp(e,"0")){fprintf(stderr,"frostline-secure-display off (FROSTLINE_SECURE_DISPLAY=0)\n");return 0;}
     uint32_t *w=(uint32_t *)((uintptr_t)qcBase+CVSEC_RULE);

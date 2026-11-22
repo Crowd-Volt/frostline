@@ -524,7 +524,7 @@ class StrictPointTap(unittest.TestCase):
               mock.patch.object(F, 'read_session', lambda: None),
               mock.patch.object(F, 'live_session', lambda **k: {}),
               mock.patch.object(F, 'send_plan', lambda s, plan, **k: (1, {'status': 'done'})),
-              mock.patch.object(F, 'flow_settle', lambda s: None),
+              mock.patch.object(F, 'flow_settle', lambda s, *a, **k: None),
               mock.patch.object(F, 'get_tree', lambda s, *a, **k: {'nodes': nodes}),
               mock.patch.object(F, 'text_cmd', lambda s, *a, **k: focus),
               mock.patch.object(F, 'frame_bytes', lambda s: raw)]

@@ -532,12 +532,19 @@ finally:
   printf '%s\n' "$SVC_USER ALL=(root) NOPASSWD: $svc_rule"
   printf '%s\n' "# The frostline command keeps these when it hands a command to the service user:"
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_OUTPUT FROSTLINE_CALLER NO_COLOR COLUMNS\""
+  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_TRACE_ABORT_ON_REFUSAL\""   # active density r2: its off switch, from any account
   # canon4.33: and the UI-test overrides and app-child variables (sudoers env_keep '*' wildcards; MEASURED build stream: without
   # them `frostline test` from the admin's client lost FROSTLINE_UITEST_* and FROSTLINE_CHILD_ENV_* on the way to the service user)
-  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_UITEST_* FROSTLINE_CHILD_ENV_*\""
+  # w3-fixes r6: and FROSTLINE_UITARGET_*, the off switches of the modules a UI test's app under test gets (UITARGET_SHARE_SHEET,
+  # UITARGET_STATUS_BAR, ...): MEASURED lab-m1 `FROSTLINE_UITARGET_SHARE_SHEET=0 sudo -n -u frostline env` printed nothing, so the
+  # switch set for `frostline test` never reached run.py (FROSTLINE_UITEST_* and FROSTLINE_CHILD_ENV_* crossed)
+  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_UITEST_* FROSTLINE_UITARGET_* FROSTLINE_CHILD_ENV_*\""
   # canon4.35.1 (build stream, team box: several frostline-users): the variables the docs tell callers to set; without them
   # FROSTLINE_DEVICE silently did nothing for anyone but the service user (--device worked)
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_DEVICE FROSTLINE_DEVICE_SLOTS FROSTLINE_EXEC_SLOTS\""
+  # active density r2 review (#1179): the bootstrap evidence layout's off switch (=0 keeps the flat names). Without this the plain spelling
+  # was dropped by sudo's env_reset from any account but the service user's; run.py reads only the value `0`, never a path.
+  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_BOOTSTRAP_EVIDENCE_DIR\""
   # canon4.37.2: the CPU split switch the known-issues page names (4.37.1: ignored from a user account, the name was dropped here)
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_RESERVE_ON_8\""
   # lab 3 v166 (root ruling): the per-call settings the user docs name. sudo's env_reset dropped them, so from any account but the
@@ -545,9 +552,11 @@ finally:
   # Only switches and numbers that change the caller's own launch: no path the service user would run, read or write, and no
   # machine policy. tools/tests/test_sudo_env_keep.py holds each user-documented name that stays out, with its reason.
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_APP_DATA_PERIOD FROSTLINE_DYLD_CACHE FROSTLINE_XCT_DYLD_CACHE FROSTLINE_XCT_DERIVED\""
-  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_EXEC_TIMEOUT FROSTLINE_FRAMELOGS FROSTLINE_NO_PROGRESS FROSTLINE_READY_ALERT_S FROSTLINE_TREE_WAIT\""
+  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_EXEC_TIMEOUT FROSTLINE_FRAMELOGS FROSTLINE_NO_PROGRESS FROSTLINE_READY_ALERT_S FROSTLINE_TREE_WAIT FROSTLINE_FLOW_AX_TREE\""
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_GLASS_NATIVE FROSTLINE_GLASS_GAUSS_ORIGINAL FROSTLINE_HOST_HOME FROSTLINE_INTERFACE_COORDS\""
-  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_IOHID_INJECTOR FROSTLINE_OCR_FETCH\""
+  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_IOHID_INJECTOR FROSTLINE_OCR_FETCH FROSTLINE_PREWARM_KBD\""
+  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_MONITOR_MIN_PERIOD_S\""   # active density r2: its off switch, from any account
+  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_ADAPTIVE_RATE\""   # active density r3: the adaptive frame rate's switch (FROSTLINE_ADAPTIVE_RATE=1), from any account
   # Forward setup enters the privileged supervisor directly so sudo still knows the member's uid.
   forward_rule="/usr/bin/python3 -I -B $PREFIX/stack/tools/frostline_mount.py forward-run *"
   # review 13 I1: on a team box a forward must come from the member's own account (request() refuses the service uid

@@ -20,6 +20,11 @@
 #include <sys/mman.h>
 #define CVSDF_RECT 0x10d0c0
 #define CVSDF_SUPER 0x10d2a8
+/* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
+DH_CACHE_TEXT("sdf-memo.rect", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", CVSDF_RECT, 0x10d0c0, 8);
+DH_CACHE_TEXT("sdf-memo.supercircle", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", CVSDF_SUPER, 0x10d2a8, 8);
+DH_CACHE_ISLAND("sdf-memo", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", CVSDF_RECT, 32, 0x10d0c0, 0x10d2a8);
+
 #define CVSDF_MAX_PX 448u
 #define CVSDF_KEY_WORDS 12
 typedef void (*cvsdf_fn)(const void *,unsigned,uint32_t *,unsigned);
@@ -75,17 +80,11 @@ static int cvsdf_install(const void *qcBase){
     if(mem==MAP_FAILED)return ENOMEM;
     cvsdf.slots=mem;cvsdf.mask=(uint32_t)slots-1;
     for(int i=0;i<2;i++)cvsdf.body[i]=(cvsdf_fn)((uintptr_t)qcBase+hooks[i].off+4);
-    size_t page=getpagesize();void *island=MAP_FAILED;
-    for(unsigned i=1;i<=16 && island==MAP_FAILED;i++){
-        uintptr_t hint=((uintptr_t)qcBase+0x400000u*i+0x3fe0000u)&~(uintptr_t)(page-1);
-        void *c=mmap((void *)hint,page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);if(c==MAP_FAILED)continue;
-        BOOL near=YES;for(int j=0;j<2;j++){intptr_t d=(intptr_t)c+j*16-(intptr_t)((uintptr_t)qcBase+hooks[j].off);if(d<=-(1ll<<27) || d>=(1ll<<27))near=NO;}
-        if(near)island=c;else munmap(c,page);
-    }
-    if(island==MAP_FAILED){fprintf(stderr,"frostline-sw-sdf-memo refused: no island in range\n");return ENOMEM;}
-    for(int j=0;j<2;j++){uint32_t code[4]={0x58000050u,0xd61f0200u,0,0};void *fn=hooks[j].fn;memcpy(code+2,&fn,8);memcpy((unsigned char *)island+j*16,code,16);}
-    sys_icache_invalidate(island,32);
-    if(mprotect(island,page,PROT_READ|PROT_EXEC))return errno;
+    size_t page=getpagesize();char why[120];uint32_t code[2][4];
+    for(int j=0;j<2;j++){code[j][0]=0x58000050u;code[j][1]=0xd61f0200u;void *fn=hooks[j].fn;memcpy(&code[j][2],&fn,8);}
+    uintptr_t s0=(uintptr_t)qcBase+hooks[0].off,s1=(uintptr_t)qcBase+hooks[1].off;
+    void *island=dh_island(qcBase,s0<s1?s0:s1,s0<s1?s1:s0,0x3fe0000u,16,code,32,why,sizeof(why));   /* lab 2 t176 */
+    if(!island){fprintf(stderr,"frostline-sw-sdf-memo refused: %s\n",why);return ENOMEM;}
     for(int j=0;j<2;j++){uint32_t *w=(uint32_t *)((uintptr_t)qcBase+hooks[j].off);
         intptr_t d=(intptr_t)island+j*16-(intptr_t)w;uintptr_t pg=(uintptr_t)w&~((uintptr_t)page-1);
         if(mprotect((void *)pg,page,PROT_READ|PROT_WRITE|PROT_EXEC))return errno;

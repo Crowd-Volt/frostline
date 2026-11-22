@@ -9,6 +9,7 @@
 #include <unistd.h>
 #import "hid_rule_inspector.inc"
 #import "hid_rule_registration.inc"
+#include "../arm-genuine-ca/dh_image.h"   /* lab 2 t176: dh_code_same (pinned code bytes with a cached image) */
 #if CV_HID_TOLERANT
 #include <stdio.h>
 /* lab 3 0177c: bounded stderr log of tolerant HID decisions (the JSON evidence rows are capped per component). */
@@ -76,6 +77,10 @@ static BOOL signature(id obj, SEL sel, const char *types) {
         if(strcmp([a getArgumentTypeAtIndex:i],[b getArgumentTypeAtIndex:i]))return NO;
     return YES;
 }
+/* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
+DH_CACHE_CODE("hid-delivery.bs-audit-token", "/System/Library/PrivateFrameworks/BaseBoard.framework/BaseBoard", 0x88be8, 0x88be8, 32);
+DH_CACHE_CODE("hid-delivery.bs-service-connection", "/System/Library/PrivateFrameworks/BoardServices.framework/BoardServices", 0x168d8, 0x168d8, 32);
+DH_CACHE_CODE("hid-delivery.bks-delivery-manager", "/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", 0x53554, 0x53554, 32);
 static BOOL methodOrigin(Class cls, SEL sel, BOOL isClass, uintptr_t offset, NSString *path) {
     Method m=isClass?class_getClassMethod(cls,sel):class_getInstanceMethod(cls,sel);
     IMP imp=m?method_getImplementation(m):NULL;Dl_info a={0},b={0};
@@ -84,7 +89,7 @@ static BOOL methodOrigin(Class cls, SEL sel, BOOL isClass, uintptr_t offset, NSS
        (uintptr_t)imp-(uintptr_t)a.dli_fbase!=offset)return NO;
     unsigned char code[32];int fd=open(path.fileSystemRepresentation,O_RDONLY);
     if(fd<0)return NO;ssize_t n=pread(fd,code,sizeof(code),(off_t)offset);close(fd);
-    if(n!=sizeof(code) || memcmp(code,(const void *)imp,sizeof(code)))return NO;
+    if(n!=sizeof(code) || !dh_code_same((const void *)imp,code,sizeof(code)))return NO;   /* lab 2 t176: cache rewrites allowed */
     NSString *mapped=@(a.dli_fname);
     if(access(mapped.fileSystemRepresentation,R_OK) && [mapped hasPrefix:@"/"] &&
        ![mapped hasPrefix:@"/Volumes/SystemRoot/"])

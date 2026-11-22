@@ -191,6 +191,7 @@ static int reserve_names(const char *list,long owner) {
 #define MAX_DAEMONS 160   /* lab 2 t149: was 96; a test run with route parity (testparity) asks for the ~92 demand jobs of `up` plus the
                                  * test jobs and stopped at the bound with a bare exit 13 (MEASURED FSNotes, home-t148B). */   /* lab 2 C59: the runtime view services (64 apps) as demand jobs */   /* lab 2 L2-LS-0002: was 8; the hosted LaunchServices stack adds lsd, pkd, containermanagerd(_system), installd; lab 2 C16: 24 (demand jobs) */
 static long daemon_pids[MAX_DAEMONS];
+static unsigned long long daemon_instance_seq;   /* review of #1137: the last instance number handed out */
 static int daemon_count;
 static char daemon_status_paths[MAX_DAEMONS][4096];
 static int daemons_stopping;   /* lab 2 L2-LS-0018 */
@@ -212,7 +213,10 @@ struct daemon_spec { char prog[4096]; char ppath[4096]; char *dargv[12]; char ta
                       * __Environment, as XCUIApplication.launchArguments/launchEnvironment reach SpringBoard): NUL-separated
                       * arguments and K=V\n lines, owned here (daemon_opt_lock), applied by its next spawn */
                      char *optargs; size_t optargs_len; int optargc; char *optenv;
-                     int terminating; };   /* lab 2 C154: a RunningBoard terminate request killed it (not a crash) */   /* lab 2 C95: an extension job (RunningBoard launch), its service name, its launch environment (K=V\n...) */
+                     int terminating;      /* lab 2 C154: a RunningBoard terminate request killed it (not a crash) */
+                     /* review of #1137: a number for each spawn of this job and whether that process is still running. A pid alone
+                      * names nobody: the slot keeps a reaped pid until the next spawn, and the kernel may give it to another process. */
+                     unsigned long long instance; int live; };   /* lab 2 C95: an extension job (RunningBoard launch), its service name, its launch environment (K=V\n...) */
 static struct daemon_spec daemon_specs[MAX_DAEMONS];
 extern int linux_display_job_watch_owner(long);
 extern int linux_display_job_reclaim(long,int,int);
@@ -235,7 +239,9 @@ static void daemon_env_capture_locked(void) {
  daemon_env_snapshot=v; daemon_env_n=n;
 }
 static void daemon_env_capture(void){ pthread_mutex_lock(&daemon_env_lock); daemon_env_capture_locked(); pthread_mutex_unlock(&daemon_env_lock); }
+#include "secondary_open_auth.h"   /* fl_job_is_view_service_kind (review of #1137) */
 #include "spawn_env.h"   /* struct denv, denv_init/get/set/unset/release, denv_add_uitarget_indium (lab 2 t70) */
+#include "../arm-genuine-ca/dh_image.h"   /* fix-1215: dh_islands_ready before DisplayHost maps its hooks into the cache */
 /* lab 2 t65 (security review 4.35 F11): a per-DisplayHost random token, given only to view-service jobs (vs_ tags, not a UI
  * test's top-level app) as FROSTLINE_GLASS_VS_TOKEN. A service's glass hint file must start with "W <token>" or DisplayHost
  * (glass_ca.c fg_vs_files) ignores it, so an app cannot plant service hint files in the shared tmp. */
@@ -280,6 +286,12 @@ static long daemon_spawn(int idx) {
       denv_unset(&e,"OS_ACTIVITY_MODE");
       /* lab 4 L4-0005 (canon P164): cfprefsd is the preferences daemon itself; it never runs CF's in-process direct mode. */
       if(!strcmp(tag,"cfprefsd"))denv_unset(&e,"__CFPREFERENCES_AVOID_DAEMON");
+      /* w3-fixes r6: an application job (a UI test's app under test) uses the genuine cfprefsd, as the app child of `up` does
+       * (LINUX_CHILD_CFPREFS_DAEMON, below). MEASURED lab-m1 (4.37.13, `frostline test`): cfprefsd ran, but the app under test
+       * had __CFPREFERENCES_AVOID_DAEMON=1, so its UserDefaults lived in the process (direct mode) until a sync and a SIGKILL ~4 s
+       * after a write lost them (the restore probe's flake); on iOS cfprefsd owns the write and survives the app. */
+      if(daemon_tag_is_top_app(tag)){ const char *cp=denv_get(&e,"LINUX_CHILD_CFPREFS_DAEMON");
+        if(cp&&!strcmp(cp,"1"))denv_unset(&e,"__CFPREFERENCES_AVOID_DAEMON"); }
       /* lab 2 C16: launchd's XPC_SERVICE_NAME = the job's Label (LINUX_DISPLAY_JOB_LABELS=<tag>=<label>,...); a daemon with no
        * label gets none (never the provider's or the app's). */
       denv_unset(&e,"XPC_SERVICE_NAME");
@@ -357,6 +369,15 @@ static long daemon_spawn(int idx) {
       const char *uag=(!sp->ext&&strncmp(tag,"vs_",3)&&wkjob&&!strncmp(wkjob,"UIKitApplication:",17))?denv_get(&e,"LINUX_DISPLAY_UITARGET_APP_GROUPS"):NULL;
       if(uag&&!*uag)uag=NULL;
       if(uag&&strcmp(uag,"/bin/FrostlineAppGroups.dylib")){goto env_fail;}
+      /* w3-fixes (DESIGN-w3-share-sheet.md): the share sheet in the UI test's app under test. The app child gets share_sheet.o and
+       * extension_registry.o inside LinuxUIObserver; this job runs no observer, so the same two objects come alone
+       * (FrostlineShareSheet.dylib, run.py LINUX_DISPLAY_UITARGET_SHARE_SHEET) with the same two switches the observer reads. Without
+       * it ShareSheet's in-process presenter reached a selector only its remote presenter has and the app died (MEASURED w3f-ss1).
+       * Only a top-level UIKitApplication job: not a view service, not an extension. FROSTLINE_UITARGET_SHARE_SHEET=0 = off. */
+      const char *uss=(!sp->ext&&strncmp(tag,"vs_",3)&&wkjob&&!strncmp(wkjob,"UIKitApplication:",17))?denv_get(&e,"LINUX_DISPLAY_UITARGET_SHARE_SHEET"):NULL;
+      if(uss&&!*uss)uss=NULL;
+      if(uss&&strcmp(uss,"/bin/FrostlineShareSheet.dylib")){goto env_fail;}
+      if(uss&&(denv_set(&e,"LINUX_UI_OBSERVER_SHARE_SHEET","1")||denv_set(&e,"LINUX_UI_OBSERVER_EXTENSION_REGISTRY","1"))){goto env_fail;}
       /* lab 2 C180: the Indium Metal layer (lab 3 0249) in a top-level UIKitApplication job (a UI test's app under test) when the
        * launch has it for that job (LINUX_DISPLAY_UITARGET_INDIUM_METAL, run.py --uitarget-indium-metal; launch.py applies the layer
        * rule to the target's own images). The app child's FROSTLINE_CHILD_ENV_DYLD_INSERT_LIBRARIES reaches the XCTest runner only,
@@ -418,9 +439,9 @@ static long daemon_spawn(int idx) {
       const char *nst=!strcmp(tag,"configd_sim")?denv_get(&e,"LINUX_DISPLAY_CONFIGD_INSERT"):NULL;
       if(nst&&!*nst)nst=NULL;
       if(nst&&strcmp(nst,"/bin/FrostlineNetState.dylib")){goto env_fail;}
-      if(uind||add_insert||diag||extreg||xsrole||tlsg||ukm||vwk||axc||vtree||jid||tdiag||usb||uag||nst){ char ins[1024]; const char *parts[15]={uind,add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk,axc,vtree,jid,tdiag,usb,uag,nst};
+      if(uind||add_insert||diag||extreg||xsrole||tlsg||ukm||vwk||axc||vtree||jid||tdiag||usb||uag||uss||nst){ char ins[1024]; const char *parts[16]={uind,add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk,axc,vtree,jid,tdiag,usb,uag,uss,nst};
         size_t used=0; ins[0]=0;
-        for(int k=0;k<15;k++){ if(!parts[k])continue;
+        for(int k=0;k<16;k++){ if(!parts[k])continue;
           int w=snprintf(ins+used,sizeof(ins)-used,"%s%s",used?":":"",parts[k]);
           if(w<0||(size_t)w>=sizeof(ins)-used){goto env_fail;} used+=(size_t)w; }
         if(denv_set(&e,"DYLD_INSERT_LIBRARIES",ins)){goto env_fail;} }
@@ -470,6 +491,12 @@ static long daemon_spawn(int idx) {
       char dcbuf[4096]={0}; if(add_cache)snprintf(dcbuf,sizeof(dcbuf),"%s",dcache);
       if(add_cache && (strncmp(dcbuf,"/Volumes/SystemRoot/",20) || denv_set(&e,"DYLD_SHARED_CACHE_DIR",dcbuf) ||
          denv_set(&e,"DYLD_SHARED_REGION","private"))){goto env_fail;}
+      /* lab 2 t176: DisplayHost itself maps the cache (LINUX_DISPLAYHOST_DYLD_CACHE=1, run.py's pin self-check passed), so the
+       * snapshot carries its two dyld variables; a daemon still maps the cache only with LINUX_DAEMON_DYLD_CACHE=1. */
+      if(!add_cache){ const char *dh=denv_get(&e,"LINUX_DISPLAYHOST_DYLD_CACHE");
+        if(dh&&!strcmp(dh,"1")){ denv_unset(&e,"DYLD_SHARED_CACHE_DIR"); denv_unset(&e,"DYLD_SHARED_REGION"); } }
+      denv_unset(&e,"LINUX_DISPLAYHOST_DYLD_CACHE");
+      denv_unset(&e,"LINUX_DISPLAYHOST_ISLANDS");   /* fix-1215: DisplayHost's own island reservations, never a daemon's */
       /* lab 2 C153: the open request's arguments (XCUIApplication.launchArguments) after the job's own program arguments */
       char *opt_argv[12+DAEMON_OPT_ARGS_MAX+1]; char *opt_copy=NULL; int opt_argc=0, base_argc=0;
       while(base_argc<12&&sp->dargv[base_argc]){ opt_argv[base_argc]=sp->dargv[base_argc]; base_argc++; }
@@ -490,7 +517,8 @@ static long daemon_spawn(int idx) {
       if(add_cache)fprintf(stderr,"linux-display daemon-dyld-cache tag=%s dir=%s\n",tag,dcbuf);
       denv_release(&e);
       pthread_mutex_unlock(&daemon_env_lock);
-      daemon_pids[idx]=pid; sp->started=daemon_mono_s(); }
+      daemon_pids[idx]=pid; sp->started=daemon_mono_s();
+      if(pid>0){ sp->instance=__atomic_add_fetch(&daemon_instance_seq,1,__ATOMIC_ACQ_REL); __atomic_store_n(&sp->live,1,__ATOMIC_RELEASE); } }
     if(0){ env_fail:   /* lab 2 t70 (review 4.36 #452): one exit for every refused or failed environment */
       denv_release(&e); pthread_mutex_unlock(&daemon_env_lock); return -15; }
     fprintf(stderr,"linux-display daemon-spawn tag=%s pid=%ld program=%s host=%s\n",tag,pid,sp->prog,sp->ppath);
@@ -544,19 +572,33 @@ static void daemon_demand(long old_owner) {
  * idle-on-clean-exit, the placeholder's queued messages) are unchanged; a lookup that comes first simply wins. */
 struct daemon_prewarm { int idx; int delay_ms; };
 static struct daemon_prewarm daemon_prewarm_after[MAX_DAEMONS]; static int daemon_prewarm_after_n;
+/* review of #1137: the start budget used to be a static array of MAX_DAEMONS entries that every call consumed, even for a job that was
+ * already running, so a caller that asks to open a job repeatedly spent it within a run and later opens were accepted although no
+ * start was queued. Now: one in-flight immediate start per job (a repeat request coalesces into it and costs nothing), and the
+ * timed starts armed at launch get their own bounded array. */
+static struct daemon_prewarm daemon_prewarm_slot[MAX_DAEMONS]; static int daemon_prewarm_busy[MAX_DAEMONS];
+static struct daemon_prewarm daemon_prewarm_later[MAX_DAEMONS]; static int daemon_prewarm_later_n;
 static void *daemon_prewarm_main(void *arg) {
- struct daemon_prewarm *pw=arg; if(pw->delay_ms>0)usleep((useconds_t)pw->delay_ms*1000);
- struct daemon_spec *sp=&daemon_specs[pw->idx]; long owner=daemon_pids[pw->idx];
+ struct daemon_prewarm *pw=arg; int idx=pw->idx, delay_ms=pw->delay_ms;
+ if(delay_ms>0)usleep((useconds_t)delay_ms*1000);
+ struct daemon_spec *sp=&daemon_specs[idx]; long owner=daemon_pids[idx];
  int before=__atomic_load_n(&sp->state,__ATOMIC_ACQUIRE);
  if(before==1&&!daemons_stopping)daemon_demand(owner);
- fprintf(stderr,"linux-display job-prewarm tag=%s idx=%d delay_ms=%d state_before=%d %s\n",sp->tag,pw->idx,pw->delay_ms,before,
+ fprintf(stderr,"linux-display job-prewarm tag=%s idx=%d delay_ms=%d state_before=%d %s\n",sp->tag,idx,delay_ms,before,
          before==1?"started":"already-running");
+ if(delay_ms<=0)__atomic_store_n(&daemon_prewarm_busy[idx],0,__ATOMIC_RELEASE);   /* the slot may be reused from here */
  return NULL;
 }
-static void daemon_prewarm_start(int idx,int delay_ms) {
- static struct daemon_prewarm now[MAX_DAEMONS]; static int nn;
- if(nn>=MAX_DAEMONS)return; now[nn]=(struct daemon_prewarm){idx,delay_ms};
- pthread_t th; if(!pthread_create(&th,NULL,daemon_prewarm_main,&now[nn]))pthread_detach(th); nn++;
+/* 1 started, 0 coalesced into the start already in flight for this job, -1 not started */
+static int daemon_prewarm_start(int idx,int delay_ms) {
+ if(idx<0||idx>=MAX_DAEMONS)return -1;
+ struct daemon_prewarm *slot;
+ if(delay_ms>0){ int n=__atomic_fetch_add(&daemon_prewarm_later_n,1,__ATOMIC_ACQ_REL); if(n>=MAX_DAEMONS)return -1; slot=&daemon_prewarm_later[n]; }
+ else { if(__atomic_exchange_n(&daemon_prewarm_busy[idx],1,__ATOMIC_ACQ_REL))return 0; slot=&daemon_prewarm_slot[idx]; }
+ *slot=(struct daemon_prewarm){idx,delay_ms};
+ pthread_t th;
+ if(pthread_create(&th,NULL,daemon_prewarm_main,slot)){ if(delay_ms<=0)__atomic_store_n(&daemon_prewarm_busy[idx],0,__ATOMIC_RELEASE); return -1; }
+ pthread_detach(th); return 1;
 }
 /* lab 2 C59b: start a demand job by its tag through the demand path (FrontBoard opening a view service for its host).
  * Returns the job index, or -1 when no such job is hosted here. */
@@ -586,9 +628,48 @@ int linux_display_job_is_ui_application(long pid) {
 }
 int linux_display_job_start_tag(const char *tag) {
  if(!tag||!*tag)return -1;
- for(int i=0;i<daemon_count;i++) if(!strcmp(daemon_specs[i].tag,tag)){ daemon_prewarm_start(i,0);
-   fprintf(stderr,"linux-display job-open tag=%s idx=%d state=%d\n",tag,i,daemon_specs[i].state); return i; }
+ for(int i=0;i<daemon_count;i++) if(!strcmp(daemon_specs[i].tag,tag)){ int started=daemon_prewarm_start(i,0);
+   fprintf(stderr,"linux-display job-open tag=%s idx=%d state=%d start=%d\n",tag,i,daemon_specs[i].state,started); return started<0?-1:i; }
  return -1;
+}
+/* review of #1137: the running instance of the hosted job whose process is <pid>, or 0 when no running job has that pid. Every spawn
+ * of a job gets a new number, and the number is gone as soon as the process is reaped, so (pid, instance) names one process: a pid
+ * the kernel recycled, or the next spawn of the same job, never matches an earlier grant. */
+unsigned long long linux_display_job_instance(long pid) {
+ if(pid<=0||pid>=DAEMON_DEMAND_PLACEHOLDER)return 0;
+ for(int i=0;i<daemon_count;i++){
+  if(__atomic_load_n(&daemon_pids[i],__ATOMIC_ACQUIRE)!=pid||!__atomic_load_n(&daemon_specs[i].live,__ATOMIC_ACQUIRE))continue;
+  unsigned long long n=__atomic_load_n(&daemon_specs[i].instance,__ATOMIC_ACQUIRE);
+  if(__atomic_load_n(&daemon_pids[i],__ATOMIC_ACQUIRE)==pid&&__atomic_load_n(&daemon_specs[i].live,__ATOMIC_ACQUIRE))return n;   /* unchanged underneath us */
+ }
+ return 0;
+}
+/* review of #1137: open a hosted VIEW SERVICE on behalf of a restricted caller (the XCTest target's view-service-only open). The
+ * job is resolved once, from the bundle id, to its registered record and accepted by that record's kind, not by a label prefix
+ * alone: an extension (`vs_x_*` or the launcher's ext flag) or a top-level application is refused even if its label looks right.
+ * The start is coalesced (daemon_prewarm_start) and the answer is typed. Returns the live pid (> 0), or
+ *   -1 no registered job for that bundle id, -2 the job is not a view service, -3 no live process within wait_ms, -4 not started. */
+long linux_display_job_open_view_service(const char *bundle_id,int wait_ms) {
+ if(!bundle_id||!*bundle_id||strlen(bundle_id)>200)return -1;
+ char want[256]; snprintf(want,sizeof(want),"UIKitApplication:%s",bundle_id); size_t wl=strlen(want);
+ int idx=-1;
+ for(const char *q=getenv("LINUX_DISPLAY_JOB_LABELS");q&&*q&&idx<0;){
+  const char *end=strchr(q,','); size_t n=end?(size_t)(end-q):strlen(q); const char *eq=memchr(q,'=',n);
+  if(eq&&n-(size_t)(eq-q)-1==wl&&!strncmp(eq+1,want,wl)){ size_t tl=(size_t)(eq-q);
+   for(int i=0;i<daemon_count;i++) if(strlen(daemon_specs[i].tag)==tl&&!strncmp(daemon_specs[i].tag,q,tl)){ idx=i; break; } }
+  q=end?end+1:NULL;
+ }
+ if(idx<0)return -1;
+ struct daemon_spec *sp=&daemon_specs[idx];
+ if(!fl_job_is_view_service_kind(sp->tag,sp->ext,daemon_tag_is_top_app(sp->tag)))return -2;
+ if(daemon_prewarm_start(idx,0)<0)return -4;
+ fprintf(stderr,"linux-display job-open-view-service tag=%s idx=%d state=%d\n",sp->tag,idx,sp->state);
+ for(int waited=0;;waited+=50){
+  long pid=__atomic_load_n(&daemon_pids[idx],__ATOMIC_ACQUIRE);
+  if(pid>0&&pid<DAEMON_DEMAND_PLACEHOLDER&&__atomic_load_n(&sp->live,__ATOMIC_ACQUIRE)&&!kill((pid_t)pid,0))return pid;
+  if(waited>=wait_ms)return -3;
+  usleep(50000);
+ }
 }
 /* lab 2 C153: set the launch options of top-level application job <tag> for its next spawn (listener.m, FrontBoard open request).
  * args: argc NUL-terminated strings back to back (args_len bytes); env: K=V\n lines. Replaces earlier options (none = cleared).
@@ -717,8 +798,10 @@ static void daemon_prewarm_app_launch(void) {
 }
 static void *daemon_reaper(void *arg) {
  long idx=(long)arg; pid_t pid=(pid_t)daemon_pids[idx];
+ unsigned long long reaped_instance=__atomic_load_n(&daemon_specs[idx].instance,__ATOMIC_ACQUIRE);   /* review of #1137 */
  int status=0;
  pid_t w=waitpid(pid,&status,0);
+ if(__atomic_load_n(&daemon_specs[idx].instance,__ATOMIC_ACQUIRE)==reaped_instance)__atomic_store_n(&daemon_specs[idx].live,0,__ATOMIC_RELEASE);   /* gone: its pid names nothing */
  int fd=daemon_status_paths[idx][0]?open(daemon_status_paths[idx],O_WRONLY|O_CREAT|O_EXCL,0600):-1;
  if(fd<0&&daemon_status_paths[idx][0]){ char alt[4200]; snprintf(alt,sizeof(alt),"%s.%d",daemon_status_paths[idx],(int)pid); fd=open(alt,O_WRONLY|O_CREAT|O_EXCL,0600); }
  if(fd>=0){dprintf(fd,"pid=%d waited=%d exit=%d signaled=%d signal=%d code=%d\n",(int)pid,(int)w,
@@ -981,7 +1064,9 @@ static int app_child_environment(void) {
     if(strncmp(cache,"/Volumes/SystemRoot/",20)||setenv("DYLD_SHARED_CACHE_DIR",cache,1)||setenv("DYLD_SHARED_REGION","private",1))return 6;
     fprintf(stderr,"linux-display app-child dyld-cache=%s\n",cache);
    }
-   unsetenv("LINUX_CHILD_DYLD_CACHE_DIR"); }
+   unsetenv("LINUX_CHILD_DYLD_CACHE_DIR");
+   unsetenv("LINUX_DISPLAYHOST_DYLD_CACHE");   /* lab 2 t176: DisplayHost's own marker, never the app's */
+   unsetenv("LINUX_DISPLAYHOST_ISLANDS"); }   /* fix-1215: nor its island reservations */
  /* This is set only after the provider has initialized, and takes effect in
   * the child's ordinary dyld launch. Never inject UIKit into the provider. */
  const char *observer=getenv("LINUX_CHILD_UI_OBSERVER");
@@ -1253,6 +1338,30 @@ static int device_host_loop(int argc,char **argv) {
 int main(int argc,char **argv) {
  setbuf(stdout,NULL);setbuf(stderr,NULL);
  ld_stamp_init();
+ /* fix-1215: an image this launcher re-executed (the uncached retry below) starts with an unnamed environment entry under
+  * Darling (MEASURED lab-p1: one "" entry in both DisplayHost images after the execv), and env_restore refuses that entry
+  * (EINVAL: "early-children restore failed 22"). getenv can never see such an entry and nothing should pass it on: drop it. */
+ { size_t w=0,dropped=0;
+   for(size_t r=0;environ[r];r++){ if(environ[r][0]&&environ[r][0]!='=')environ[w++]=environ[r]; else dropped++; }
+   environ[w]=NULL;
+   if(dropped)fprintf(stderr,"frostline-env dropped %zu unnamed entries pid=%d\n",dropped,getpid()); }
+ /* fix-1215 (review P1 "island writes"): DisplayHost maps the shared cache (LINUX_DISPLAYHOST_DYLD_CACHE=1: the runner's pin
+  * self-check passed and gave the island reservations it proved). Before any hook, the reservations must be usable in this
+  * process (dh_islands_ready: host loaded and cached, past its __TEXT on its last page, no loaded segment over it, zero, an
+  * RWX/RX probe of the page). If not, this image runs again uncached (the cache variables removed, so no loop): a reservation
+  * that fails at run time costs one exec, never a refused hook or a failed start after the runner recorded the cache. */
+ { const char *dh=getenv("LINUX_DISPLAYHOST_DYLD_CACHE");
+   if(dh&&!strcmp(dh,"1")){
+    char why[200]="";
+    if(!dh_islands_ready(why,sizeof(why)))fprintf(stderr,"frostline-dhcache islands ready pid=%d\n",getpid());
+    else{
+     fprintf(stderr,"frostline-dhcache uncached retry pid=%d: %s\n",getpid(),why);
+     if(unsetenv("DYLD_SHARED_CACHE_DIR")||unsetenv("DYLD_SHARED_REGION")||unsetenv("LINUX_DISPLAYHOST_DYLD_CACHE")||
+        unsetenv("LINUX_DISPLAYHOST_ISLANDS"))return 7;   /* nothing new reaches the app or a daemon */
+     char self[4096];uint32_t n=sizeof(self);
+     if(!_NSGetExecutablePath(self,&n))execv(self,argv);
+     fprintf(stderr,"frostline-dhcache uncached retry exec failed errno=%d\n",errno);return 7;
+    } } }
  /* Frostline reliability: the provider never dies of SIGPIPE; a write to a peer-closed pipe or
   * socket returns EPIPE to its caller. linux_child.c restores SIG_DFL in every raw clone child
   * before execve (SIG_IGN would otherwise survive the exec into the app or a daemon). */

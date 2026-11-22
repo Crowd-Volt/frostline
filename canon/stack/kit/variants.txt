@@ -24,6 +24,10 @@ hostedtree
 # canon4.37.1: the documented switch that turns the hosted tree off (ALPHA-KNOWN-ISSUES: `--variant nohostedtree`). It has
 # its own hosted-tree link, which the 4.26-4.37 kits never recorded, so the installed route refused it (build stream, 11-16)
 nohostedtree
+# lab 4 t129: `frostline up/test --location LAT,LON` (launch.py token location.<lat>_<lon>) runs the simulated-location helper,
+# whose location-sim-compile/link no kit recorded: every installed launch with a location stopped at "no prebuilt entry for
+# location-sim-compile" (MEASURED 4.37.12, ParityLab location-sim). The argv has no coordinate, so one token covers them all.
+location.37.334922_-122.009033
 # lab 3 0232: frostline test (logic: the xctest agent; hosted: a test host app). Recorded by build.sh --record-xct, not `up` variants
 xct.logic
 xct.hosted

@@ -256,6 +256,60 @@ class FlowShards(unittest.TestCase):
             with self.assertRaisesRegex(shards.ShardError, r'not ready for input after 90 s \(no CA context id yet\)'):
                 device.await_input_ready()
 
+    def test_flow_heartbeat_tolerates_the_flows_own_relaunch(self):
+        # launchApp with clearState relaunches the app; a heartbeat during that relaunch must not kill the flow.
+        device = self.ready_device()
+        live = {'ok': True, 'session': device.sid, 'supervisor_alive': True}
+        child = mock.MagicMock()
+        child.__enter__.return_value = child
+        child.communicate.side_effect = [shards.subprocess.TimeoutExpired('flow', 5), (b'{"ok": true}', None)]
+        child.returncode = 0
+        child.poll.return_value = 0
+        with mock.patch.object(shards.subprocess, 'Popen', return_value=child), \
+                mock.patch.object(shards.Device, 'command', side_effect=[dict(live, state='relaunching')]) as status:
+            self.assertEqual(device.run_flow(['flow'], 60, None), (b'{"ok": true}', 0))
+        self.assertEqual(status.call_count, 1)
+        for state in ('stopped', 'ended', 'starting'):
+            with mock.patch.object(shards.Device, 'command', return_value=dict(live, state=state)):
+                with self.assertRaisesRegex(shards.ShardError, 'device became unavailable'):
+                    device.check(in_flow=True)
+        # between flows the device must be ready again
+        with mock.patch.object(shards.Device, 'command', return_value=dict(live, state='relaunching')):
+            with self.assertRaisesRegex(shards.ShardError, r'device became unavailable \(relaunching\)'):
+                device.check()
+
+    def test_flow_heartbeat_accepts_the_relaunch_pid_gap_only_while_relaunching(self):
+        # `status` reports app_alive false while the old app is gone and the new one has no PID yet.
+        device = self.ready_device()
+        gap = {'ok': True, 'session': device.sid, 'supervisor_alive': True, 'state': 'relaunching', 'app_alive': False}
+        with mock.patch.object(shards.Device, 'command', return_value=dict(gap)):
+            device.check(in_flow=True)
+        # a dead app in a ready session, a dead supervisor and another session still fail
+        for change in ({'state': 'ready'}, {'supervisor_alive': False}, {'session': 'other'}, {'ok': False}):
+            with mock.patch.object(shards.Device, 'command', return_value=dict(gap, **change)):
+                with self.assertRaisesRegex(shards.ShardError, 'device became unavailable'):
+                    device.check(in_flow=True)
+        # between flows the PID gap is not a relaunch the flow is making
+        with mock.patch.object(shards.Device, 'command', return_value=dict(gap)):
+            with self.assertRaisesRegex(shards.ShardError, 'device became unavailable'):
+                device.check()
+
+    def test_a_flow_that_never_finishes_relaunching_still_hits_the_host_deadline(self):
+        device = self.ready_device()
+        gap = {'ok': True, 'session': device.sid, 'supervisor_alive': True, 'state': 'relaunching', 'app_alive': False}
+        child = mock.MagicMock()
+        child.__enter__.return_value = child
+        child.communicate.side_effect = shards.subprocess.TimeoutExpired('flow', 5)
+        child.poll.return_value = None
+        clock = iter(range(0, 1000, 6))
+        with mock.patch.object(shards.subprocess, 'Popen', return_value=child), \
+                mock.patch.object(shards.time, 'monotonic', lambda: next(clock)), \
+                mock.patch.object(shards.Device, 'command', return_value=dict(gap)) as status:
+            with self.assertRaisesRegex(shards.ShardError, 'host deadline'):
+                device.run_flow(['flow'], 20, None)
+        self.assertGreaterEqual(status.call_count, 1)
+        child.terminate.assert_called()
+
     def test_lead_first_defaults_on_only_for_a_recently_booted_host(self):
         def args(*extra):
             return shards.parser().parse_args(['--devices', '2', str(self.root), '--app', 'Hello', *extra])

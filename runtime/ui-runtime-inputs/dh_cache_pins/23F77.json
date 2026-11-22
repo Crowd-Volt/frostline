@@ -1,0 +1,503 @@
+{
+ "schema": "frostline-displayhost-cache-pins/2",
+ "runtime": "23F77",
+ "note": "lab 2 t176 + fix-1215: DisplayHost pins checked on the admitted shared cache before DisplayHost may map it (dh_cache_pins.py). The runtime is chosen by the view's ProductBuildVersion; the sites, code windows and islands must be exactly the DH_CACHE_* declarations of the DisplayHost sources. Offsets are on-disk, __TEXT-relative; bytes are the pinned words the C sources check. Every image has its on-disk SHA-256 and LC_UUID (libsystem_platform is the kit's host build, pinned by sw_fill18.h).",
+ "images": {
+  "QuartzCore": {
+   "install": "/System/Library/Frameworks/QuartzCore.framework/QuartzCore",
+   "sha256": "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+   "uuid": "8be360dff68a37c799eeddaf3da9a99f"
+  },
+  "libsystem_platform": {
+   "install": "/usr/lib/system/libsystem_platform.dylib",
+   "sha256": "0cd3361794fa14c3d222bf664585181ee293df6af4861714debd72e88d181418",
+   "uuid": "142da85d005832f39370b4321ae5c0a6"
+  },
+  "BaseBoard": {
+   "install": "/System/Library/PrivateFrameworks/BaseBoard.framework/BaseBoard",
+   "sha256": "e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc",
+   "uuid": "ef3a155d7fdc30f0ae49334bfde137c4"
+  },
+  "BoardServices": {
+   "install": "/System/Library/PrivateFrameworks/BoardServices.framework/BoardServices",
+   "sha256": "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+   "uuid": "81f6efdedf0d38db966e3eec0b02de41"
+  },
+  "BackBoardServices": {
+   "install": "/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices",
+   "sha256": "3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab",
+   "uuid": "9db8c3740cc23b5a966d02dc9d4bb870"
+  },
+  "UIKitServices": {
+   "install": "/System/Library/PrivateFrameworks/UIKitServices.framework/UIKitServices",
+   "sha256": "a06f3f3e1d34bdfc48c962ff0142a08255b9367042ae9a331e84d19d19a7f24e",
+   "uuid": "02076aed5b9a384c88e0b967a6164421"
+  },
+  "FrontBoardServices": {
+   "install": "/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices",
+   "sha256": "a24a988d18bb8b29db0bf6ddf61e1dfdd8893a91b46bdd13c4e68f3688404152",
+   "uuid": "e6e4db42d8c13edfa45ac15655031659"
+  },
+  "libxpc": {
+   "install": "/usr/lib/system/libxpc.dylib",
+   "sha256": "881bf664546a48e7a3ad84da34c794f76e2557ff5cd96ce8f987aa7baac22c5b",
+   "uuid": "ff603b08461e35c482e63ad8e5d12848"
+  },
+  "libsystem_networkextension": {
+   "install": "/usr/lib/system/libsystem_networkextension.dylib",
+   "sha256": "f69219fb91787bffb354f0024e4de85179ecf23b04ef9612ad579d6fcb381714",
+   "uuid": "e891b1d057b33a83ae97d1d96b2da2ec"
+  },
+  "libsystem_sanitizers": {
+   "install": "/usr/lib/system/libsystem_sanitizers.dylib",
+   "sha256": "eaac3b5c8d71f1cf0ba4cdad74bae730062a976c4472cb7ec3dbbe489f4b4717",
+   "uuid": "40b6bbaa61ac34c6a2e1fb3abc4f13d4"
+  },
+  "libsystem_sim_kernel": {
+   "install": "/usr/lib/system/libsystem_sim_kernel.dylib",
+   "sha256": "5075d2ab34708325d55b1c14d2b02d85c68aeae0fdeb45f378960d3b3db9f6eb",
+   "uuid": "488d759c27ac35449519c1e4514ffb61"
+  }
+ },
+ "sites": [
+  {
+   "id": "glass.vibrant.prepare-layer-image-1",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x06adb8",
+   "bytes": "f09dff97",
+   "words": [
+    "97ff9df0"
+   ],
+   "source": "arm-display/glass/glass_ca.c"
+  },
+  {
+   "id": "glass.vibrant.prepare-layer-image-2",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x06b978",
+   "bytes": "009bff97",
+   "words": [
+    "97ff9b00"
+   ],
+   "source": "arm-display/glass/glass_ca.c"
+  },
+  {
+   "id": "glass.vibrant.can-filter-in-place",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x0d0d14",
+   "bytes": "1906fe97",
+   "words": [
+    "97fe0619"
+   ],
+   "source": "arm-display/glass/glass_ca.c"
+  },
+  {
+   "id": "glass.vibrant.render-vibrant-color-matrix",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x0d340c",
+   "bytes": "5bfcfd97",
+   "words": [
+    "97fdfc5b"
+   ],
+   "source": "arm-display/glass/glass_ca.c"
+  },
+  {
+   "id": "glass.vibrant.filter-node-prepare",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x190064",
+   "bytes": "4509fb97",
+   "words": [
+    "97fb0945"
+   ],
+   "source": "arm-display/glass/glass_ca.c"
+  },
+  {
+   "id": "damage.union-call",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x239a5c",
+   "bytes": "8a7dff97",
+   "words": [
+    "97ff7d8a"
+   ],
+   "source": "arm-genuine-ca/genuine_ca_output.m"
+  },
+  {
+   "id": "damage.update-dtor-call",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x239c08",
+   "bytes": "7ebcfa97",
+   "words": [
+    "97fabc7e"
+   ],
+   "source": "arm-genuine-ca/genuine_ca_output.m"
+  },
+  {
+   "id": "damage.shape-get-bounds",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x21835c",
+   "bytes": "00010037080440b91f310071",
+   "words": [
+    "37000100",
+    "b9400408",
+    "7100311f"
+   ],
+   "source": "arm-genuine-ca/genuine_ca_output.m"
+  },
+  {
+   "id": "damage.show-object",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0xb91a8",
+   "bytes": "f44fbea9",
+   "words": [
+    "a9be4ff4"
+   ],
+   "source": "arm-genuine-ca/genuine_ca_output.m"
+  },
+  {
+   "id": "damage.x-stream-get",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0xa5f84",
+   "bytes": "f44fbea9",
+   "words": [
+    "a9be4ff4"
+   ],
+   "source": "arm-genuine-ca/genuine_ca_output.m"
+  },
+  {
+   "id": "sw-raster.dispatch-apply-call",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x1057fc",
+   "bytes": "e6b60694",
+   "words": [
+    "9406b6e6"
+   ],
+   "source": "arm-genuine-ca/sw_raster_pool.h"
+  },
+  {
+   "id": "sdf-memo.rect",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x10d0c0",
+   "bytes": "210f0034ff8300d1",
+   "words": [
+    "34000f21",
+    "d10083ff"
+   ],
+   "source": "arm-genuine-ca/sw_sdf_memo.h"
+  },
+  {
+   "id": "sdf-memo.supercircle",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x10d2a8",
+   "bytes": "c1200034ffc302d1",
+   "words": [
+    "340020c1",
+    "d102c3ff"
+   ],
+   "source": "arm-genuine-ca/sw_sdf_memo.h"
+  },
+  {
+   "id": "hidden-skip.add-background-filters",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0xe7ed8",
+   "bytes": "ff8302d1fc6f04a9fa6705a9f85f06a9",
+   "words": [
+    "d10283ff",
+    "a9046ffc",
+    "a90567fa",
+    "a9065ff8"
+   ],
+   "source": "arm-genuine-ca/sw_hidden_skip.h"
+  },
+  {
+   "id": "secure-display.allowed-in-update",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0xdd480",
+   "bytes": "890200342a011f120b00a5520b010b8a0c00a152",
+   "words": [
+    "34000289",
+    "121f012a",
+    "52a5000b",
+    "8a0b010b",
+    "52a1000c"
+   ],
+   "source": "arm-genuine-ca/sw_secure_display.h"
+  },
+  {
+   "id": "sw-fill.memset",
+   "kind": "text",
+   "image": "libsystem_platform",
+   "offset": "0xa7a8",
+   "bytes": "ffc300d1f44f01a9fd7b02a9fd830091",
+   "words": [
+    "d100c3ff",
+    "a9014ff4",
+    "a9027bfd",
+    "910083fd"
+   ],
+   "source": "arm-genuine-ca/sw_fill18.h"
+  },
+  {
+   "id": "sw-fill.bzero",
+   "kind": "text",
+   "image": "libsystem_platform",
+   "offset": "0xa7e8",
+   "bytes": "ff8300d1fd7b01a9fd430091e20301aa",
+   "words": [
+    "d10083ff",
+    "a9017bfd",
+    "910043fd",
+    "aa0103e2"
+   ],
+   "source": "arm-genuine-ca/sw_fill18.h"
+  },
+  {
+   "id": "sw-fill.memset-pattern4",
+   "kind": "text",
+   "image": "libsystem_platform",
+   "offset": "0xaf48",
+   "bytes": "f657bda9f44f01a9fd7b02a9fd830091",
+   "words": [
+    "a9bd57f6",
+    "a9014ff4",
+    "a9027bfd",
+    "910083fd"
+   ],
+   "source": "arm-genuine-ca/sw_fill18.h"
+  },
+  {
+   "id": "sw-fill.memset-pattern8",
+   "kind": "text",
+   "image": "libsystem_platform",
+   "offset": "0xafc4",
+   "bytes": "f657bda9f44f01a9fd7b02a9fd830091",
+   "words": [
+    "a9bd57f6",
+    "a9014ff4",
+    "a9027bfd",
+    "910083fd"
+   ],
+   "source": "arm-genuine-ca/sw_fill18.h"
+  },
+  {
+   "id": "sw-fill.memset-pattern16",
+   "kind": "text",
+   "image": "libsystem_platform",
+   "offset": "0xb040",
+   "bytes": "f657bda9f44f01a9fd7b02a9fd830091",
+   "words": [
+    "a9bd57f6",
+    "a9014ff4",
+    "a9027bfd",
+    "910083fd"
+   ],
+   "source": "arm-genuine-ca/sw_fill18.h"
+  },
+  {
+   "id": "glass.glass-background-filter-vtable",
+   "kind": "pointer-scan",
+   "image": "QuartzCore",
+   "offset": "0x335268",
+   "end": "0x3353a8",
+   "target": "0xccc24",
+   "source": "arm-display/glass/glass_ca.c"
+  },
+  {
+   "id": "glass.variable-blur-filter-vtable",
+   "kind": "pointer-scan",
+   "image": "QuartzCore",
+   "offset": "0x334db0",
+   "end": "0x334ef0",
+   "target": "0xcb22c",
+   "source": "arm-display/glass/glass_ca.c"
+  },
+  {
+   "id": "glass.gaussian-blur-filter-vtables",
+   "kind": "pointer-scan",
+   "image": "QuartzCore",
+   "offset": "0x330000",
+   "end": "0x340000",
+   "target": "0xca6c8",
+   "source": "arm-display/glass/glass_ca.c"
+  },
+  {
+   "id": "sw-ignore-alpha.blend-kernels",
+   "kind": "pointer",
+   "image": "QuartzCore",
+   "offset": "0x337058",
+   "slots": [
+    {
+     "index": 12,
+     "target": "0x10a48c"
+    },
+    {
+     "index": 13,
+     "target": "0x10a520"
+    },
+    {
+     "index": 26,
+     "target": "0x10ab8c"
+    },
+    {
+     "index": 22,
+     "target": null
+    },
+    {
+     "index": 23,
+     "target": null
+    },
+    {
+     "index": 27,
+     "target": null
+    }
+   ],
+   "source": "arm-genuine-ca/sw_ignore_alpha.h"
+  }
+ ],
+ "code": [
+  {
+   "id": "keyboard.bks-keyboard-service",
+   "image": "BackBoardServices",
+   "offset": "0x2c4c",
+   "length": 32
+  },
+  {
+   "id": "hid-observer.bks-event-observer",
+   "image": "BackBoardServices",
+   "offset": "0x23ac8",
+   "length": 32
+  },
+  {
+   "id": "keyboard.bks-sender-id",
+   "image": "BackBoardServices",
+   "offset": "0x4e838",
+   "length": 32
+  },
+  {
+   "id": "hid-delivery.bks-delivery-manager",
+   "image": "BackBoardServices",
+   "offset": "0x53554",
+   "length": 32
+  },
+  {
+   "id": "hid-observer.bs-objc-protocol",
+   "image": "BaseBoard",
+   "offset": "0x283ac",
+   "length": 32
+  },
+  {
+   "id": "hid-delivery.bs-audit-token",
+   "image": "BaseBoard",
+   "offset": "0x88be8",
+   "length": 32
+  },
+  {
+   "id": "hid-delivery.bs-service-connection",
+   "image": "BoardServices",
+   "offset": "0x168d8",
+   "length": 32
+  },
+  {
+   "id": "hid-observer.bs-dispatch-queue",
+   "image": "BoardServices",
+   "offset": "0x28e04",
+   "length": 32
+  },
+  {
+   "id": "hid-observer.bs-service-interface",
+   "image": "BoardServices",
+   "offset": "0x31d6c",
+   "length": 32
+  },
+  {
+   "id": "uis.bs-service-connection-listener",
+   "image": "BoardServices",
+   "offset": "0x46cac",
+   "length": 32
+  },
+  {
+   "id": "host-scene.fbs-orientation-setter",
+   "image": "FrontBoardServices",
+   "offset": "0x21450",
+   "length": 32
+  },
+  {
+   "id": "uis.uikit-services-initialization-context",
+   "image": "UIKitServices",
+   "offset": "0x13920",
+   "length": 32
+  },
+  {
+   "id": "display.libxpc-endpoint-binding",
+   "image": "libxpc",
+   "offset": "0x22e04",
+   "length": 32
+  }
+ ],
+ "islands": [
+  {
+   "id": "quartzcore",
+   "image": "QuartzCore",
+   "sites": [
+    "0x239c08",
+    "0x239a5c",
+    "0x1057fc",
+    "0x10d0c0",
+    "0x10d2a8",
+    "0xe7ed8"
+   ],
+   "sizes": [
+    16,
+    16,
+    16,
+    32,
+    48
+   ],
+   "hosts": [
+    "QuartzCore"
+   ],
+   "users": [
+    "genuine_ca_output.m cvdmg_island",
+    "genuine_ca_output.m cvdmg_hook",
+    "sw_raster_pool.h",
+    "sw_sdf_memo.h",
+    "sw_hidden_skip.h"
+   ]
+  },
+  {
+   "id": "libsystem-platform",
+   "image": "libsystem_platform",
+   "sites": [
+    "0xa7a8",
+    "0xa7e8",
+    "0xaf48",
+    "0xafc4",
+    "0xb040"
+   ],
+   "sizes": [
+    80
+   ],
+   "hosts": [
+    "libsystem_networkextension",
+    "libsystem_sanitizers",
+    "libsystem_sim_kernel"
+   ],
+   "users": [
+    "sw_fill18.h"
+   ]
+  }
+ ]
+}

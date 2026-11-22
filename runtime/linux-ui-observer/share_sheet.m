@@ -72,7 +72,25 @@ static id frostline_ss_init(id self, SEL _cmd, id avc, id items) {
     return ctx;
 }
 
+// w3-fixes (DESIGN-w3-share-sheet.md): in 23F77 only SHSheetRemoteSceneViewController implements -isSLMEnabled, and
+// -[UIActivityViewController _updateSheetPresentationController:] -> -[SHSheetPresenter isSLMEnabled] sends it to the in-process
+// SHSheetSceneViewController too: "unrecognized selector", the app dies (MEASURED w3f-ss1-034455, a UI test's app under test). On
+// iOS the sheet is always remote, so that path never runs there. The method is added only when the class lacks it, answering NO
+// (no on-device suggestion model, what the remote sheet answers without Apple Intelligence); nothing Apple implements is replaced.
+static BOOL frostline_ss_slm_off(id self, SEL _cmd) { (void)self; (void)_cmd; return NO; }
+static void frostline_ss_add_slm(void) {
+    static int done; if (done) return;
+    Class v = objc_getClass("SHSheetSceneViewController");
+    if (!v) return;
+    done = 1;
+    SEL s = sel_registerName("isSLMEnabled");
+    if (class_respondsToSelector(v, s)) { fprintf(stderr, "frostline-share-sheet SHSheetSceneViewController has isSLMEnabled, unchanged\n"); return; }
+    BOOL ok = class_addMethod(v, s, (IMP)frostline_ss_slm_off, "B16@0:8");
+    fprintf(stderr, "frostline-share-sheet added SHSheetSceneViewController isSLMEnabled=NO ok=%d\n", (int)ok);
+}
+
 static void frostline_ss_try_hook(const char *why) {
+    frostline_ss_add_slm();
     if (atomic_load(&frostline_ss_hooked)) return;
     Class c = objc_getClass("SHSheetContext");
     if (!c) return;

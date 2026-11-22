@@ -52,6 +52,13 @@ static BOOL cv18_patch(void *entry,void *island,const unsigned char expected[16]
     sys_icache_invalidate(entry,4);
     return !mprotect((void *)page,getpagesize(),PROT_READ|PROT_EXEC);
 }
+/* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
+DH_CACHE_TEXT("sw-fill.memset", "/usr/lib/system/libsystem_platform.dylib", 0xa7a8, 0xa7a8, 16);
+DH_CACHE_TEXT("sw-fill.bzero", "/usr/lib/system/libsystem_platform.dylib", 0xa7e8, 0xa7e8, 16);
+DH_CACHE_TEXT("sw-fill.memset-pattern4", "/usr/lib/system/libsystem_platform.dylib", 0xaf48, 0xaf48, 16);
+DH_CACHE_TEXT("sw-fill.memset-pattern8", "/usr/lib/system/libsystem_platform.dylib", 0xafc4, 0xafc4, 16);
+DH_CACHE_TEXT("sw-fill.memset-pattern16", "/usr/lib/system/libsystem_platform.dylib", 0xb040, 0xb040, 16);
+DH_CACHE_ISLAND("sw-fill", "/usr/lib/system/libsystem_platform.dylib", 0xa7a8, 80, 0xa7a8, 0xa7e8, 0xaf48, 0xafc4, 0xb040);   /* one 16-byte island per hook, one block */
 static int cv18_install_fill(void){
     const char *mode=getenv("FROSTLINE_SW_FILL");if(!mode)return 0;int m=atoi(mode);if(m<1 || m>2)return EINVAL;
     struct {const char *name;uintptr_t offset;void *fn;unsigned char bytes[16];int group;} hooks[]={
@@ -70,25 +77,16 @@ static int cv18_install_fill(void){
         base=(uintptr_t)di.dli_fbase;
         if(i==0 && ![sha([NSData dataWithContentsOfFile:readableImage(di.dli_fname)]) isEqual:@"0cd3361794fa14c3d222bf664585181ee293df6af4861714debd72e88d181418"])return EACCES;
     }
-    void *islands=MAP_FAILED;size_t page=getpagesize();
-    for(unsigned i=1;i<=8 && islands==MAP_FAILED;i++){
-        uintptr_t hint=base+(uintptr_t)i*0x400000;
-        void *candidate=mmap((void *)hint,page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
-        if(candidate==MAP_FAILED)continue;
-        BOOL near=YES;
-        for(unsigned j=0;j<count;j++)if(entries[j]){
-            intptr_t d=(intptr_t)candidate+j*16-(intptr_t)entries[j];
-            if((d&3) || d<-(1ll<<27) || d>=(1ll<<27))near=NO;
-        }
-        if(near)islands=candidate;else munmap(candidate,page);
-    }
-    if(islands==MAP_FAILED)return ENOMEM;
+    /* lab 2 t176: one 16-byte island per hook; dh_island = the former mmap placement for an uncached libsystem_platform, the
+     * nearest cache slack for a cached one (libsystem_platform has none: MEASURED 23F77, its neighbours do) */
+    uint32_t code[5][4];memset(code,0,sizeof(code));uintptr_t lo=UINTPTR_MAX,hi=0;
     for(unsigned i=0;i<count;i++)if(entries[i]){
-        uint32_t code[4]={0x58000050,0xd61f0200,0,0};memcpy(code+2,&hooks[i].fn,8);
-        memcpy((unsigned char *)islands+i*16,code,16);
+        code[i][0]=0x58000050;code[i][1]=0xd61f0200;memcpy(&code[i][2],&hooks[i].fn,8);
+        if((uintptr_t)entries[i]<lo)lo=(uintptr_t)entries[i];
+        if((uintptr_t)entries[i]>hi)hi=(uintptr_t)entries[i];
     }
-    sys_icache_invalidate(islands,page);
-    if(mprotect(islands,page,PROT_READ|PROT_EXEC))return errno;
+    char why[120];void *islands=dh_island((const void *)base,lo,hi,0,8,code,count*16,why,sizeof(why));
+    if(!islands){fprintf(stderr,"cv18-sw-fill refused: %s\n",why);return ENOMEM;}
     for(unsigned i=0;i<count;i++)if(entries[i] &&
         !cv18_patch(entries[i],(unsigned char *)islands+i*16,hooks[i].bytes))return EPROTO;
     fprintf(stderr,"MEASURED cv18-sw-fill installed mode=%d provider=%d\n",m,getpid());return 0;

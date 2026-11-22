@@ -45,7 +45,7 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
   grep -v "^#" "$HERE/variants.txt" | sed "s/#.*//" | while read -r v; do [ -n "$v" ] || continue
     case "$v" in xct.*) continue ;; esac   # lab 3 0232: recorded by --record-xct below
     t=pbrec; [ "$v" = default ] || t="pbrec+$v"
-    $F up --ephemeral --name "kitrec-$v-$(date +%s)" --minutes 10 --app "$RECAPP" --ui-timeout 240 --timeout 380 --variant "$t" < /dev/null | cut -c1-120   # canon4.12: stdin closed (a launch read the variant list)
+    $F up --ephemeral --name "kitrec-${v//_/-}-$(date +%s)" --minutes 10 --app "$RECAPP" --ui-timeout 240 --timeout 380 --variant "$t" < /dev/null | cut -c1-120   # canon4.12: stdin closed (a launch read the variant list)
     $F down < /dev/null | cut -c1-80
   done
   # lab 3 0232: XCTest launches run without the hosted services (launch.py: no services/share sheet for xct), so their observer

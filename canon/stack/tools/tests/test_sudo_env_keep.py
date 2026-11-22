@@ -41,6 +41,7 @@ NOT_KEPT = {
     'FROSTLINE_MAP0': 'set by frostline exec for the program it runs, not by the user',
     'FROSTLINE_BIN': 'set by the client extension dispatcher for child extensions, not read by the service user',
     'FROSTLINE_JSON': 'set by the client extension dispatcher for child extensions, not read by the service user',
+    'FROSTLINE_DEVICE_PROFILE': 'read on the caller side by frostline up, which turns it into the variant token lean before sudo',
     'FROSTLINE_SESSION': 'read on the caller side by frostline_client_main and mapped to --device before sudo',
     'FROSTLINE_SCOREBOARD': 'a folder name in the docs (FROSTLINE_SCOREBOARD/run.py), not a variable',
     'FROSTLINE_TREE_MODAL': 'removed (the docs say it is gone)',
@@ -87,6 +88,12 @@ class SudoEnvKeep(unittest.TestCase):
         keep = kept()
         self.assertEqual(sorted(n for n in NOT_KEPT if is_kept(n, keep)), [])
 
+    def test_the_bootstrap_evidence_switch_crosses_sudo_by_its_plain_name(self):
+        """active density r2 review of #1179: FROSTLINE_BOOTSTRAP_EVIDENCE_DIR=0 (the flat evidence names) was dropped by sudo from a
+        regular account. It is a switch (run.py reads only `0`), so keeping it does not let a caller choose a path."""
+        self.assertTrue(is_kept('FROSTLINE_BOOTSTRAP_EVIDENCE_DIR', kept()))
+        self.assertNotIn('FROSTLINE_BOOTSTRAP_EVIDENCE_DIR', NEVER)
+
     def test_nothing_that_chooses_a_path_a_program_or_the_caller_is_kept(self):
         keep = kept()
         self.assertEqual(sorted(n for n in NEVER if is_kept(n, keep)), [])
@@ -104,6 +111,18 @@ class SudoEnvKeep(unittest.TestCase):
         unread = [n for n in kept() if '*' not in n and n not in ('NO_COLOR', 'COLUMNS')
                   and not re.search(r'%s\b' % re.escape(n), text.replace(INSTALL, ''))]
         self.assertEqual(unread, [])
+
+    def test_every_ui_test_switch_the_runner_reads_crosses_sudo(self):
+        """w3-fixes r6 (MEASURED lab-m1): FROSTLINE_UITARGET_SHARE_SHEET=0 set for `frostline test` did not reach run.py because
+        sudoers kept FROSTLINE_UITEST_* but not FROSTLINE_UITARGET_*. Every FROSTLINE_UITEST_/_UITARGET_ switch run.py reads
+        through fl_switch must be kept."""
+        run = REPO / 'runtime/demoapp-launch/run.py'
+        if not run.exists():
+            self.skipTest('kit layout: runtime sources are not here')
+        names = sorted(set(re.findall(r"fl_switch\('(FROSTLINE_UI(?:TEST|TARGET)_[A-Z0-9_]+)'", run.read_text(errors='replace'))))
+        self.assertIn('FROSTLINE_UITARGET_SHARE_SHEET', names)   # the scan itself still sees the switch this test was written for
+        keep = kept()
+        self.assertEqual([n for n in names if not is_kept(n, keep)], [])
 
     def test_the_period_the_supervisor_reads(self):
         from _scratch import scratch_dir

@@ -37,9 +37,26 @@ def save_viewer_snapshot():
         pass
 
 
+class _Stop(Exception):
+    pass
+
+
+_stop = False
+_waiting = False   # True only while the loop sleeps between passes: the one place a SIGTERM may cut in
+
+
+def _on_term():
+    """active density r2 review: SIGTERM no longer exits in the middle of a pass. It ends the loop at the next safe point (at once
+    when the loop is only waiting); the final stderr drain and monitor-end below still run, then atexit saves the viewer frame."""
+    global _stop
+    _stop = True
+    if _waiting:
+        raise _Stop
+
+
 if OUT.name == 'run' and os.environ.get('FROSTLINE_DEVICE') != 'bgcache':
     atexit.register(save_viewer_snapshot)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGTERM, lambda *_: _on_term())
 
 CLK = os.sysconf('SC_CLK_TCK')
 BTIME = next(int(l.split()[1]) for l in open('/proc/stat') if l.startswith('btime '))
@@ -254,6 +271,27 @@ reason = 'bound'
 SCAN_S, IDLE_SCAN_S, FULL_FRAME_S, PRESENT_FALLBACK_S, CPU_IDLE_S, CPU_FAST_S, ACTIVE_S, IDLE_SLEEP_S = (
     1.0, 5.0, 1.0, 2.0, 5.0, 60.0, 5.0, 1.0)
 PRESENT = PREFIX / 'frames/display.present'
+# active density r2: after the first UI frame, one loop pass per LOOP_MIN_S at most. Every write to the run's stderr.log wakes
+# the watch (IN_MODIFY), and DisplayHost and the app write many short lines while a device animates: MEASURED (lab-parity2,
+# 4.37.11 + #1169/#1170, strace -c of a device's monitor over 4 Server List/Close tap pairs, 14 s): 2,198 polls, 12,428 reads,
+# 2,354 timeline writes (a bootstrap-count row per stderr chunk), ~0.11 core of the device's tap budget. Each pass still
+# reads everything written since the last one, so no line, marker or frame change is lost; they are seen up to LOOP_MIN_S
+# later. Before the first UI (marker and first-frame detection) nothing changes. FROSTLINE_MONITOR_MIN_PERIOD_S=0: every wake.
+
+
+def _loop_min_s(raw, default=0.08):
+    """The wake floor from FROSTLINE_MONITOR_MIN_PERIOD_S: a finite number of seconds, 0..1 (more is clamped to 1). Anything else
+    (unset, empty, text, nan, inf, negative) is the default: a typo must never stop the monitor before the first UI frame."""
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if v != v or v in (float('inf'), float('-inf')) or v < 0:
+        return default
+    return min(1.0, v)
+
+
+LOOP_MIN_S = _loop_min_s(os.environ.get('FROSTLINE_MONITOR_MIN_PERIOD_S'))
 _present_fd = None
 _present_ino = None
 _rgba_sig = None
@@ -299,11 +337,50 @@ def present_key():
     if len(b) < 24 or int.from_bytes(b[0:4], 'little') != 0x52504c46 or int.from_bytes(b[4:8], 'little') != 1:
         return None
     return b[8:24]
+def drain_stderr():
+    """Read what the run's stderr.log gained since the last read, count its complete lines and emit each marker first seen in it, in
+    file order (the plain markers and the ms: milestones share one offset order). Called every pass and once more after the loop
+    ends, so the last bytes written before the monitor's end are never left unread (active density r2 review)."""
+    global stderr_offset, pending, count_pending, diag_total, reply_total, eval_at, last_change
+    if stderr is None:
+        return
+    try:
+        stderr.seek(stderr_offset)
+        chunk = stderr.read()
+        stderr_offset = stderr.tell()
+    except OSError:
+        chunk = b''
+    if not chunk:
+        return
+    last_change = time.monotonic()
+    count_data = count_pending + chunk
+    lines = count_data.split(b'\n')
+    count_pending = lines.pop()
+    diag_total += sum(b'bootstrap-reply ' in line and b'service=com.apple.diagnosticd ' in line for line in lines)
+    reply_total += sum(b'bootstrap-reply ' in line for line in lines)
+    emit(event='bootstrap-count', diagnosticd=diag_total, replies=reply_total, stderr_bytes=stderr_offset)
+    data = pending + chunk
+    found = []
+    for marker, name in MARKERS.items():
+        at = data.find(marker)
+        if at >= 0:
+            found.append((at, name))
+    for m in MS_RX.finditer(data):
+        found.append((m.start(), 'ms:' + m.group(1).decode()))
+    for _at, name in sorted(found, key=lambda f: f[0]):   # stable: ties keep the plain-marker-first order
+        if name not in markers_seen:
+            markers_seen.add(name)
+            if name == UI_MARKER and eval_at is None:
+                eval_at = time.time()
+            emit(event='marker', marker=name)
+    pending = data[-4096:]
+
+
 emit(event='monitor-start', prefix=str(PREFIX), bound=BOUND, frame_files=FRAME_FILES)
 # canon4.7 H09: CLOCK_MONOTONIC <-> wall pair, so the runtime's mono_us= stamps (D38/D39/P72) map onto t.
 emit(event='clock-pair', mono=time.monotonic(), wall_now=time.time())
 
-while time.time() - T0 < BOUND:
+while time.time() - T0 < BOUND and not _stop:
     _WATCH.drain()
     now = time.monotonic()
     idle = ui_first is not None and now - last_change > ACTIVE_S
@@ -421,39 +498,31 @@ while time.time() - T0 < BOUND:
                 stderr = cand.open('rb')
                 _watch_stderr(cand)
                 emit(event='stderr-open', path=str(cand))
-    if stderr is not None:
-        try:
-            stderr.seek(stderr_offset)
-            chunk = stderr.read()
-            stderr_offset = stderr.tell()
-        except OSError:
-            chunk = b''
-        if chunk:
-            last_change = now
-            count_data = count_pending + chunk
-            lines = count_data.split(b'\n')
-            count_pending = lines.pop()
-            diag_total += sum(b'bootstrap-reply ' in line and b'service=com.apple.diagnosticd ' in line for line in lines)
-            reply_total += sum(b'bootstrap-reply ' in line for line in lines)
-            emit(event='bootstrap-count', diagnosticd=diag_total, replies=reply_total, stderr_bytes=stderr_offset)
-            data = pending + chunk
-            for marker, name in MARKERS.items():
-                if marker in data and name not in markers_seen:
-                    markers_seen.add(name)
-                    if name == UI_MARKER and eval_at is None:
-                        eval_at = time.time()
-                    emit(event='marker', marker=name)
-            for m in MS_RX.finditer(data):
-                name = 'ms:' + m.group(1).decode()
-                if name not in markers_seen:
-                    markers_seen.add(name)
-                    if name == UI_MARKER and eval_at is None:
-                        eval_at = time.time()
-                    emit(event='marker', marker=name)
-            pending = data[-4096:]
+    drain_stderr()
     wait_s = IDLE_SLEEP_S if ui_first is not None and now - last_change > ACTIVE_S else 0.08
-    _WATCH.wait(armed_timeout=wait_s, unarmed_timeout=min(wait_s, 0.25))
+    # active density r2: the wake floor and the sampling interval share one deadline. The interval is wait_s from the end of
+    # this pass, as before the floor existed; the floor only holds the NEXT pass back until LOOP_MIN_S after this one began,
+    # inside that same deadline, so a quiet active loop still passes every 0.08 s and an idle one every 1 s.
+    deadline = time.monotonic() + wait_s
+    _waiting = True
+    try:
+        if not _stop:
+            if ui_first is not None and LOOP_MIN_S:
+                rest = now + LOOP_MIN_S - time.monotonic()
+                if rest > 0:
+                    time.sleep(rest)
+            left = max(0.0, deadline - time.monotonic())
+            _WATCH.wait(armed_timeout=left, unarmed_timeout=min(left, 0.25))
+    except _Stop:
+        pass
+    finally:
+        _waiting = False
 
+# Every byte written to stderr.log before this point is read, whichever way the loop ended (release, the bound, SIGTERM): the
+# floor must not leave a late reply or milestone unread. What the run writes after this last read is not part of the timeline.
+drain_stderr()
+if _stop:
+    reason = 'terminated'
 _close_present()
 _WATCH.close()
 

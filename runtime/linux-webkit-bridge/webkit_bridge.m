@@ -843,7 +843,11 @@ static Class wkb_subclass(Class genuine) {
     class_addMethod(c, sel_registerName("invalidate"), imp_implementationWithBlock(^(id self) {
         NSNumber *pid = objc_getAssociatedObject(self, kWKBPid);
         WKB_LOG("ui invalidate %s pid=%d", [objc_getAssociatedObject(self, kWKBBundle) UTF8String], pid.intValue);
-        if (pid.intValue > 0) wkb_linux(WKB_L_KILL, pid.intValue, SIGTERM, 0, 0, 0);   /* exactly the helper this object spawned */
+        /* lab 4 t129: SIGKILL, not SIGTERM. WebKit can invalidate a helper right after spawning it (a WKWebView reading its
+         * cookie store), while the raw clone child is still a copy of the app before its execve: a SIGTERM then ran the app's
+         * own (Darling) signal handling in that copy and the app itself died, status 0xf (ParityLab cookies-ats-localnet,
+         * MEASURED t129: 3 of 3 UI-test runs and a CLI repro). iOS ends an invalidated extension process outright too. */
+        if (pid.intValue > 0) wkb_linux(WKB_L_KILL, pid.intValue, SIGKILL, 0, 0, 0);   /* exactly the helper this object spawned */
     }), "v@:");
     class_addMethod(c, sel_registerName("createVisibilityPropagationInteraction"), imp_implementationWithBlock(^id(id self) {
         (void)self; return [FrostlineWKInteraction new];

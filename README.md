@@ -1,26 +1,47 @@
 # Frostline
 
-An experimental compatibility layer for running ARM64 iOS Simulator applications on Linux, using Darling and genuine, externally supplied Simulator frameworks.
+Frostline is an experimental compatibility layer for running ARM64 iOS **simulator** applications on ARM64 Linux, using a modified Darling kernel-interface layer and externally supplied Apple Simulator frameworks. It runs apps directly in Linux processes (similar to Wine) rather than booting an iOS VM, renders in software (no GPU required), and provides a CLI and MCP server for driving apps, reading accessibility trees, and recording video.
 
-The approach is similar to Wine: run the application in Linux processes and implement the operating-system interfaces it needs. It does not boot an iOS virtual machine.
+> Frostline is an independent project. It is not affiliated with, endorsed by, or sponsored by Apple Inc. Apple, iOS, iPhone, Mac, and Xcode are trademarks of Apple Inc.
 
-Frostline is built agent-first: agents in VMs build, run, look at and test iOS apps with it. People are welcome to use it directly too.
+During setup, your machine downloads Apple's iOS 26.5 simulator runtime (~8.5 GB) directly from Apple and verifies every file against a pinned manifest. Frostline hosts no Apple runtime binaries, SDKs, or keys, and none are in this repository.
 
-## Status
+## Requirements (Summary)
 
-Native loading, selected Objective-C and Foundation paths, UIKit initialization, and real Metro bundle transport have working experiments. Full Demoapp JavaScript execution, normal activation, display presentation, and touch input remain unqualified. Offscreen diagnostic captures are separate from an interactive display.
+| | Minimum / Supported |
+|---|---|
+| **CPU** | **ARM64 (`aarch64`), ARMv8.4+** with `ilrcpc` and `jscvt` (Neoverse N2 / Azure Cobalt 100, Neoverse V1 / AWS Graviton3, Neoverse V2 / AWS Graviton4, Google Axion, NVIDIA Grace). **AWS Graviton2, Ampere Altra (Neoverse N1), and Raspberry Pi / Cortex-A7x boards fail with `SIGILL` and are refused by the installer.** |
+| **OS & Kernel** | **Ubuntu 24.04 LTS arm64**, Linux 6.8+ with **`PROCMAP_QUERY` ioctl (Linux 6.11+)** (Ubuntu HWE or rolling cloud kernel; 6.8 GA is refused), **4 KiB pages**, `systemd` as PID 1, `sudo`, Python 3.10+. |
+| **Compute & Disk** | **2 vCPUs** min (4+ recommended, 8 comfortable); **8 GiB RAM** min (warns below 12 GiB, 16 GiB tested); **45 GB free disk** min for first install (80 GB+ comfortable). |
+| **Network & GPU** | Outbound HTTPS. No GPU needed. |
 
-## Project layout
+**Tested on:** Azure Arm VMs (`Standard_D4ps_v6` and `Standard_D8ps_v6`, Cobalt 100 / Neoverse N2, Ubuntu 24.04 arm64). AWS Graviton3/4, Google Axion, NVIDIA Grace, and Apple-Silicon ARM64 Linux VMs match the CPU spec but are untested. Not tested in Docker or WSL.
 
-- [`runtime/`](runtime/): compatibility patches, focused probes, launchers, and input bindings.
-- [`native-build/`](native-build/): Linux toolchain and native dependency build experiments.
-- [`infra/`](infra/): lab infrastructure and setup notes.
-- `.local/`: untracked orchestration, acquired inputs, caches, and evidence archives.
+See [INSTALL.md](INSTALL.md) for the full requirements table, tested-on matrix, timings, and troubleshooting.
 
-Source, patches, manifests, and selected measured results live in Git. Large inputs and run archives stay outside the published history. Supply SDKs, Simulator runtimes, and app artifacts separately; do not add them to Git.
+## Quick Start
 
-## Working locations
+Download `install-RELEASE.sh`, `frostline-kit-RELEASE.tar`, and `SHA256SUMS` from the release page, verify checksums, then run:
 
-The canonical Mac checkout is `~/projects/frostline`. The original T3 scratch path remains a compatibility symlink so existing process arguments and evidence references continue to resolve. Historical ARM lab paths and sealed outputs retain their original locations.
+```sh
+sha256sum -c SHA256SUMS && sudo bash ./install-RELEASE.sh --yes --keep-prev
+frostline doctor --host
+frostline up settings
+frostline ui-tree
+frostline down --all --wait
+```
 
-`main` is the publication branch. Local export branches are lab handoffs and may contain private runtime or application artifacts; do not publish all refs or mirror the local repository.
+Full setup and driving guide: [INSTALL.md](INSTALL.md) and [canon/docs/ALPHA-QUICKSTART.md](canon/docs/ALPHA-QUICKSTART.md). Current capabilities and limitations: [canon/docs/ALPHA-KNOWN-ISSUES.md](canon/docs/ALPHA-KNOWN-ISSUES.md).
+
+## Security
+
+Read [SECURITY.md](SECURITY.md) before installing on any machine with sensitive data: the installer runs as root, installs scoped `sudo` helpers, and runs simulator apps without iOS sandbox confinement.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local verification (`umask 002 && python3 canon/ci/pr_check.py`), Conventional Commits, pull-request expectations, and what must never be committed.
+
+## Licensing & Notices
+
+- Frostline's project licence is currently **pending legal review** — see [LICENSE](LICENSE) (which also covers the GPL-3.0 / APSL-2.0 / ISC Darling core).
+- Third-party components and attributions are listed in [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES).

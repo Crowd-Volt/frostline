@@ -69,6 +69,7 @@ static NSString *readableImage(const char *path) {
     if(!path)return nil;NSString *s=@(path);
     if(access(path,R_OK) && [s hasPrefix:@"/"])s=[@"/Volumes/SystemRoot" stringByAppendingString:s];return s;
 }
+#include "dh_image.h"   /* lab 2 t176: pinned offsets and islands with a cached QuartzCore */
 #include "sw_fill18.h"
 #include "sw_sdf_memo.h"     /* lab 4 L4-0071 */
 #include "sw_raster_pool.h"   /* lab 4 L4-0071 */
@@ -248,21 +249,23 @@ static void cvdmg_post(void *upd) {
     if(cvclk.on && !cvdmg.verifierRender){double nt=cvclk.nextTime(upd);cvclk.next=nt==nt && nt<1e300?nt:HUGE_VAL;cvclk.media=*(const double *)((const char *)upd+0x50);cvclk.hits++;}
     cvdmg.dtor(upd);
 }
+/* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
+DH_CACHE_TEXT("damage.union-call", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239a5c, 0x239a5c, 4);
+DH_CACHE_TEXT("damage.update-dtor-call", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239c08, 0x239c08, 4);
+DH_CACHE_TEXT("damage.shape-get-bounds", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x21835c, 0x21835c, 12);
+DH_CACHE_TEXT("damage.show-object", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0xb91a8, 0xb91a8, 4);
+DH_CACHE_TEXT("damage.x-stream-get", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0xa5f84, 0xa5f84, 4);
+DH_CACHE_ISLAND("damage.post-render", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239c08, 16, 0x239c08);   /* cvdmg_island */
+DH_CACHE_ISLAND("damage.union", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239a5c, 16, 0x239a5c);   /* cvdmg_hook */
 static int cvdmg_island(const void *base,uint32_t siteOff,uint32_t targetOff,void *fn) {   /* bl at site -> fn (via an island) */
     uint32_t *site=(void *)((uintptr_t)base+siteOff);
     uint32_t expected=0x94000000u|((uint32_t)(((int64_t)targetOff-(int64_t)siteOff)>>2)&0x3ffffffu);
     if(*site!=expected)return EPROTO;
-    size_t page=getpagesize();void *island=MAP_FAILED;
-    for(unsigned i=1;i<=16 && island==MAP_FAILED;i++){
-        uintptr_t hint=((uintptr_t)base+0x400000u*i+0x3ff0000u+page*4)&~(uintptr_t)(page-1);
-        void *c=mmap((void *)hint,page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
-        if(c==MAP_FAILED)continue;
-        intptr_t d=(intptr_t)c-(intptr_t)site;
-        if(d>-(1ll<<27) && d<(1ll<<27))island=c;else munmap(c,page);
-    }
-    if(island==MAP_FAILED)return ENOMEM;
-    uint32_t words[4]={0x58000050u,0xd61f0200u,0,0};memcpy(words+2,&fn,8);memcpy(island,words,16);sys_icache_invalidate(island,16);
-    if(mprotect(island,page,PROT_READ|PROT_EXEC))return errno;
+    size_t page=getpagesize();char why[120];
+    uint32_t words[4]={0x58000050u,0xd61f0200u,0,0};memcpy(words+2,&fn,8);
+    /* lab 2 t176: dh_island = the former mmap placement for an uncached QuartzCore, the cache slack for a cached one */
+    void *island=dh_island(base,(uintptr_t)site,(uintptr_t)site,0x3ff0000u+page*4,16,words,16,why,sizeof(why));
+    if(!island){fprintf(stderr,"frostline-damage island refused: %s\n",why);return ENOMEM;}
     uintptr_t sp=(uintptr_t)site&~(uintptr_t)(page-1);
     if(mprotect((void *)sp,page,PROT_READ|PROT_WRITE|PROT_EXEC))return errno;
     intptr_t delta=(intptr_t)island-(intptr_t)site;
@@ -275,18 +278,11 @@ static int cvdmg_hook(const void *base) {
     uint32_t expected=0x94000000u|((uint32_t)((0x219084-0x239a5c)>>2)&0x3ffffffu);
     if(*site!=expected)return EPROTO;
     cvdmg.unite=(void *)((uintptr_t)base+0x219084);cvdmg.invalidate=(void *)((uintptr_t)base+0xe98c0);
-    size_t page=getpagesize();void *island=MAP_FAILED;
-    for(unsigned i=1;i<=16 && island==MAP_FAILED;i++){
-        uintptr_t hint=((uintptr_t)base+0x400000u*i+0x3ff0000u)&~(uintptr_t)(page-1);
-        void *c=mmap((void *)hint,page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
-        if(c==MAP_FAILED)continue;
-        intptr_t d=(intptr_t)c-(intptr_t)site;
-        if(d>-(1ll<<27) && d<(1ll<<27))island=c;else munmap(c,page);
-    }
-    if(island==MAP_FAILED)return ENOMEM;
+    size_t page=getpagesize();char why[120];
     uint32_t words[4]={0x58000050u,0xd61f0200u,0,0};void *fn=(void *)cvdmg_union;   /* ldr x16,#8; br x16; .quad fn */
-    memcpy(words+2,&fn,8);memcpy(island,words,16);sys_icache_invalidate(island,16);
-    if(mprotect(island,page,PROT_READ|PROT_EXEC))return errno;
+    memcpy(words+2,&fn,8);
+    void *island=dh_island(base,(uintptr_t)site,(uintptr_t)site,0x3ff0000u,16,words,16,why,sizeof(why));   /* lab 2 t176 */
+    if(!island){fprintf(stderr,"frostline-damage island refused: %s\n",why);return ENOMEM;}
     atomic_store(&cvdmg.force,1);
     uintptr_t sp=(uintptr_t)site&~(uintptr_t)(page-1);
     if(mprotect((void *)sp,page,PROT_READ|PROT_WRITE|PROT_EXEC))return errno;
@@ -419,7 +415,8 @@ static int cvPacingMode(void);
  * period after that render started (cap = the refresh rate). After a miss while frames are flowing (damage within 150 ms):
  * a quarter period, so the next render lands just after the app's next commit instead of beating against a fixed grid
  * (MEASURED lab 4: Wikipedia commits ~58 distinct frames/s; a fixed 60 Hz grid presented ~48). Idle: one period. */
-static struct { volatile int active, lastTickRendered, grid, calm; volatile uint64_t periodNS, lastRenderStartNS, lastDamageNS, holdUntilNS, gridNS, calmGen, beatNS; } cvPace;
+static struct { volatile int active, lastTickRendered, grid, calm; volatile uint64_t periodNS, lastRenderStartNS, lastDamageNS, holdUntilNS, gridNS, calmGen, beatNS, basePeriodNS, capUntilNS; } cvPace;
+static uint64_t cvRateDeferred;   /* active-density r3: renders moved to their grid point at a capped rate */
 /* lab 3 v171 quiet tick. On a still screen the clock above ticked every period forever (60 wakes/s of the scene queue, its
  * timer and two workers: 0.010-0.016 core, MEASURED v170). Once a tick finds nothing to do and nothing could change without an
  * event (no damage for CV_QUIET_CALM_MS, no input window or boost, no glass easing, no carried box, no settle, no settle-full,
@@ -587,6 +584,73 @@ static void cvpres_composed(uint32_t w,uint32_t h,uint64_t ns) {
     atomic_thread_fence(memory_order_seq_cst);   /* publish odd before any counter fields on ARM64 */
     c->version=1;c->count++;c->ns=ns;c->magic=0x4f434c46u;
     atomic_store_explicit(&c->seq,seq+2,memory_order_release);
+}
+/* flrate-page-begin
+ * The supervisor's adaptive-rate heartbeat page, /frames/display.rate (canon/stack/tools/frostline_rate_page.py has the contract):
+ * u32 magic 'FLRT', u32 version 1, u32 cap_hz, u32 reason, u64 seq, u64 changed_ns, u64 beat_ns, u64 check. The writer is Python, whose
+ * slice store is not atomic: a read can see half of one record and half of the next. A record counts only when its check word matches
+ * the words read (one coherent record); anything else is ignored and the last coherent record stays in force. Pure C, no ObjC: the
+ * canon test compiles exactly this region and feeds it pages. */
+struct cvrate {uint32_t magic,version,capHz,reason;uint64_t seq,changedNS,beatNS,check;};
+#define CV_FOURCC(s) ((uint32_t)(unsigned char)(s)[0]|(uint32_t)(unsigned char)(s)[1]<<8|(uint32_t)(unsigned char)(s)[2]<<16|(uint32_t)(unsigned char)(s)[3]<<24)
+static uint64_t cvrate_check(const uint64_t w[5]) {
+    uint64_t h=0xcbf29ce484222325ull;
+    for(int i=0;i<5;i++){h^=w[i];h*=0x9e3779b97f4a7c15ull;h^=h>>29;}
+    return h;
+}
+/* 1 and *out = one coherent record of the page, else 0 */
+static int cvrate_snapshot(const struct cvrate *pg, struct cvrate *out) {
+    uint64_t w[6];const uint64_t *p=(const uint64_t *)pg;
+    for(int i=0;i<6;i++)w[i]=__atomic_load_n(p+i,__ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if(w[5]!=cvrate_check(w))return 0;
+    memcpy(out,w,sizeof *out);
+    return out->magic==CV_FOURCC("FLRT") && out->version==1;
+}
+struct cvratebeat {struct cvrate last;int have;uint64_t beatSeenNS;};   /* the reader's memory: zero it once */
+/* The cap in force, 30 or 60. 30 only while the publisher is alive: its last coherent record's beat is under 10 s old on the host
+ * clock (and not over 1 s in its future), and the beat advanced within the last 10 s of this process's own clock. */
+static uint32_t cvrate_decide(struct cvratebeat *st, const struct cvrate *pg, uint64_t now) {
+    struct cvrate s;
+    if(cvrate_snapshot(pg,&s)){
+        if(!st->have || s.beatNS!=st->last.beatNS)st->beatSeenNS=now;
+        st->last=s;st->have=1;
+    }
+    if(!st->have || st->last.capHz!=30 || !st->last.beatNS)return 60;
+    uint64_t beat=st->last.beatNS;
+    if(beat>now?beat-now>=1000000000ull:now-beat>=10000000000ull)return 60;
+    if(now-st->beatSeenNS>=10000000000ull)return 60;
+    return 30;
+}
+/* flrate-page-end */
+/* lane active-density r3: adaptive frame rate. The device's supervisor (host side,
+ * canon/stack/tools/frostline_rate.py) writes one 4 KiB page, /frames/display.rate: u32 magic 'FLRT', u32 version 1, u32 cap_hz,
+ * u32 reason, u64 seq, u64 changed_ns, u64 beat_ns (host CLOCK_MONOTONIC of its last window). This process maps it read-only and
+ * reads cap_hz once per pacing tick (one load: no syscall, no path lookup). Only 60 and 30 exist: anything else is 60, and a 30 Hz
+ * cap whose publisher stopped (region flrate-page) is 60: a supervisor that died never leaves the device slowed down. Until the page exists it is
+ * looked for at most once a second. The effective rate is published at display.present + 128 for status and record: u32 magic
+ * 'FLRE', u32 version 1, u32 hz, u32 changes, u64 since_ns. FROSTLINE_ADAPTIVE_RATE=0 (or a frame-step take) = always 60. */
+struct cvrateeff {uint32_t magic,version,hz,changes;uint64_t sinceNS;};
+static const struct cvrate *cvRatePage;static struct cvratebeat cvRateBeat;static int cvRateOn=-1;static uint64_t cvRateNextOpenNS;
+static uint32_t cvRateHz=60,cvRateChanges;static uint64_t cvRateSinceNS;
+static void cvrate_publish(void) {
+    if(!cvPres)return;
+    struct cvrateeff *e=(void *)((char *)cvPres+128);
+    e->version=1;e->hz=cvRateHz;e->changes=cvRateChanges;e->sinceNS=cvRateSinceNS;
+    atomic_thread_fence(memory_order_release);e->magic=CV_FOURCC("FLRE");
+}
+static uint32_t cvrate_cap(uint64_t now) {
+    if(cvRateOn<0){const char *e=getenv("FROSTLINE_ADAPTIVE_RATE");cvRateOn=!(e && !strcmp(e,"0")) && !getenv("FROSTLINE_FRAME_STEP");}
+    if(!cvRateOn)return 60;
+    if(!cvRatePage){
+        if(now<cvRateNextOpenNS)return 60;
+        cvRateNextOpenNS=now+1000000000ull;
+        int fd=open("/frames/display.rate",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);if(fd<0)return 60;
+        struct stat st;if(fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<4096){close(fd);return 60;}
+        void *m=mmap(NULL,4096,PROT_READ,MAP_SHARED,fd,0);close(fd);if(m==MAP_FAILED)return 60;
+        cvRatePage=m;
+    }
+    return cvrate_decide(&cvRateBeat,cvRatePage,now);   /* one coherent record, expiry with its publisher: region flrate-page */
 }
 /* L4-0096 input boost. With damage pacing an idle display ticks once a period, so the first frame an input produces waits up to
  * a period (8 ms on average) for the next tick after the app's commit lands. The touch injector (same process, display.c) calls
@@ -768,6 +832,7 @@ double cv_gca_pacing_next_delay_q(_Atomic int *quiet) {
     if(!cvPace.active || !cvPace.periodNS)return -1;
     uint64_t now=nowNS(),P=cvPace.periodNS;
     if(cvBoostUntilNS && now<cvBoostUntilNS)return 0.002;   /* L4-0096 */
+    if(cvPace.capUntilNS>now)return (double)(cvPace.capUntilNS-now)/1e9;   /* active-density r3: a capped frame waits for its grid point */
     const _Atomic int *armed=atomic_load(&cvFramesArmed);
     if(quiet && cvQuietReady && cvPace.calm && atomic_load(&cvQuietKick) && armed && atomic_load(armed)){   /* lab 3 v171 quiet tick */
         atomic_store(quiet,1);atomic_fetch_add(&cvQuietChains,1);
@@ -2006,7 +2071,7 @@ static int cvPacingMode(void) {
     if(!_pcStatNS){_pcStatNS=now;return;}
     if(now-_pcStatNS<1000000000ull)return;
     if(lines++<4096)
-        fprintf(stderr,"frostline-pacing mode=%s window_ms=%llu ticks=%llu skips=%llu renders=%llu copies=%llu commits=%llu render_ms=%.1f max_render_ms=%.1f noop_holds=%llu anim_wakes=%llu anim_forced=%llu anim_dropped=%llu input_boosts=%llu boost_hits=%llu quiet_enters=%llu quiet_wakes=%llu/%llu/%llu/%llu quiet_chains=%d rest_beats=%llu rest_breaks=%llu/%llu glass_redraws=%llu/%llu\n",
+        fprintf(stderr,"frostline-pacing mode=%s window_ms=%llu ticks=%llu skips=%llu renders=%llu copies=%llu commits=%llu render_ms=%.1f max_render_ms=%.1f noop_holds=%llu anim_wakes=%llu anim_forced=%llu anim_dropped=%llu input_boosts=%llu boost_hits=%llu quiet_enters=%llu quiet_wakes=%llu/%llu/%llu/%llu quiet_chains=%d rest_beats=%llu rest_breaks=%llu/%llu glass_redraws=%llu/%llu rate_hz=%u rate_deferred=%llu\n",
             cvPacingMode()==2?"damage":"diag",(unsigned long long)((now-_pcStatNS)/1000000ull),(unsigned long long)_pcTicks,
             (unsigned long long)_pcSkips,(unsigned long long)_pcRenders,(unsigned long long)_pcCopies,(unsigned long long)_pcCommits,
             _pcRenderNS/1e6,_pcMaxRenderNS/1e6,(unsigned long long)_pcNoopHolds,(unsigned long long)cvclk.wakes,(unsigned long long)cvclk.forced,(unsigned long long)cvclk.dropped,
@@ -2014,7 +2079,7 @@ static int cvPacingMode(void) {
             (unsigned long long)atomic_load(&cvQuietWakes[0]),(unsigned long long)atomic_load(&cvQuietWakes[1]),(unsigned long long)atomic_load(&cvQuietWakes[2]),
             (unsigned long long)atomic_load(&cvQuietWakes[3]),atomic_load(&cvQuietChains),(unsigned long long)_pcRestBeats,
             (unsigned long long)atomic_load(&cvRestBreaks[0]),(unsigned long long)atomic_load(&cvRestBreaks[1]),
-            (unsigned long long)cvGlassRedraw.refreshes,(unsigned long long)cvGlassRedraw.redraws);
+            (unsigned long long)cvGlassRedraw.refreshes,(unsigned long long)cvGlassRedraw.redraws,cvRateHz,(unsigned long long)cvRateDeferred);
     _pcStatNS=now;_pcRestBeats=0;_pcTicks=_pcSkips=_pcRenders=_pcCopies=_pcCommits=_pcRenderNS=_pcMaxRenderNS=_pcNoopHolds=0;
 }
 /* L4-0071 diagnostic (FROSTLINE_COMMIT_PROBE=1 only): a 1 ms poll of the same render-context seeds the pacing gate reads,
@@ -2111,8 +2176,23 @@ static void *cvCommitProbe(void *unused){
     _pcPendingHash=h;
     if(mode==2) {
         if(!cvPace.periodNS){const char *us=getenv("FROSTLINE_HOSTED_FRAME_PERIOD_US");long u=us?strtol(us,NULL,10):16667;
-            if(u<8000)u=8000;cvPace.periodNS=(uint64_t)u*1000ull;
+            if(u<8000)u=8000;cvPace.periodNS=cvPace.basePeriodNS=(uint64_t)u*1000ull;
             const char *g=getenv("FROSTLINE_PACING_GRID");cvPace.grid=!(g && !strcmp(g,"off"));}
+        /* active-density r3: the supervisor's cap. 30 Hz doubles the period (never shorter than the configured one); the grid keeps
+         * its origin, so the switch lands on a grid point and never makes a short frame. QuartzCore samples media time at each
+         * render: CA animations are drawn where they are at the presented time, as on a 30 Hz display. */
+        {static int published;if(!published && cvPres){published=1;cvrate_publish();}   /* the effective rate is there from the first tick */
+         uint32_t hz=cvrate_cap(now);
+         if(hz!=cvRateHz){cvRateHz=hz;cvRateChanges++;cvRateSinceNS=now;
+            uint64_t slow=cvPace.basePeriodNS*2<33333000ull?33333000ull:cvPace.basePeriodNS*2;
+            cvPace.periodNS=hz==30?slow:cvPace.basePeriodNS;cvPace.capUntilNS=0;cvrate_publish();
+            if(cvRateChanges<=4096)fprintf(stderr,"frostline-rate hz=%u period_us=%llu changes=%u reason=%u\n",hz,
+                (unsigned long long)(cvPace.periodNS/1000),cvRateChanges,cvRatePage?cvRatePage->reason:0);}}
+        /* at a capped rate a damage poll or an input-window tick between grid points would render early: the frame waits for its
+         * grid point (the damage stays pending). Never during the input boost (first frame after a touch) or a native shot. */
+        if(cvRateHz!=60 && want && cvPace.lastRenderStartNS && now-cvPace.lastRenderStartNS<cvPace.periodNS-cvPace.periodNS/8 &&
+           !(cvBoostUntilNS && now<cvBoostUntilNS) && !cvNativeRequested()){
+            want=NO;cvPace.capUntilNS=cvPace.lastRenderStartNS+cvPace.periodNS;cvRateDeferred++;}
         {uint64_t P=cvPace.periodNS;   /* L4-0094: the grid point nearest this tick */
          if(!cvPace.gridNS || now<cvPace.gridNS)cvPace.gridNS=now;
          else cvPace.gridNS+=(now+P/2-cvPace.gridNS)/P*P;}

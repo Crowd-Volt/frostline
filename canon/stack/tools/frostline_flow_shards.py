@@ -265,7 +265,7 @@ class Device:
                         output, _ = child.communicate(timeout=min(5, remaining))
                         return output, child.returncode
                     except subprocess.TimeoutExpired:
-                        self.check()
+                        self.check(in_flow=True)
             finally:
                 if child.poll() is None:
                     child.terminate()
@@ -338,11 +338,20 @@ class Device:
             time.sleep(1)
         self.ready_s = seconds(start)
 
-    def check(self):
+    def check(self, *, in_flow=False):
+        """in_flow: the heartbeat while a flow command runs. The flow's own launchApp (clearState, permissions)
+        relaunches the app, and the session reads `relaunching` until the new process draws (DemoApp: about
+        6.3 s, longer than the 5 s heartbeat), so that state is the flow working, not the device failing."""
         status = self.command('status')
+        states = ('ready', 'relaunching') if in_flow else ('ready',)
+        # `status` derives app_alive from the current app PID, and a healthy relaunch exits the old process before the
+        # new one exists: app_alive is false for that window only. Tolerate it while the live supervisor of this session
+        # reads `relaunching` during a flow; a `ready` session with no app is a dead app, and a relaunch that never ends
+        # is bounded by the flow's host deadline.
+        relaunching = in_flow and status.get('state') == 'relaunching'
         if (not status.get('ok') or status.get('session') != self.sid
-                or status.get('state') != 'ready' or not status.get('supervisor_alive')
-                or status.get('app_alive') is False):
+                or status.get('state') not in states or not status.get('supervisor_alive')
+                or (status.get('app_alive') is False and not relaunching)):
             raise ShardError(f'device became unavailable ({status.get("reason") or status.get("state") or status.get("error")})')
 
     def reset(self):

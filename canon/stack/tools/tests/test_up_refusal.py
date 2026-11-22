@@ -40,6 +40,27 @@ class UpRefusal(unittest.TestCase):
                 self.assertEqual(args.metro_url, expected_url)
                 self.assertEqual(args.metro_bundle_sha256, expected_digest)
 
+    def test_refused_up_aborts_the_first_touch_tracer_it_started(self):
+        # active density r2: a busy refusal after readahead_start (r1: `up --device b1` on a running b1) must not leave the
+        # tracer polling to its 240 s deadline; FROSTLINE_TRACE_ABORT_ON_REFUSAL=0 keeps the 4.37.11 behaviour
+        for switch in ('1', '0'):
+            with self.subTest(switch=switch), tempfile.TemporaryDirectory() as td, \
+                    patch.dict(os.environ, {'FROSTLINE_TRACE_ABORT_ON_REFUSAL': switch}):
+                stop = Path(td) / '.trace-1.stop'
+                args = F.parser().parse_args(['up', 'Inert'])
+                busy = F.Fail('busy', 'b1 is already running')
+                with patch.object(F.H, 'resolve_app', return_value='/tmp/Inert.app'), \
+                        patch.object(F.H, 'launch_settings', return_value={}), \
+                        patch.object(F, 'DEVICE', None), patch.object(F, '_ls_prep_wait', return_value=None), \
+                        patch.object(F, '_require_metro_forward', return_value=None), \
+                        patch.object(F, 'readahead_start', return_value=str(stop)), \
+                        patch.object(F, 'read_session', side_effect=busy):
+                    with self.assertRaises(F.Fail) as caught:
+                        F.cmd_up(args)
+                self.assertIs(caught.exception, busy)
+                self.assertEqual(Path(str(stop) + '.abort').exists(), switch == '1')
+                self.assertFalse(stop.exists())
+
     def test_original_refusals_and_evidence(self):
         for case in ('stage', 'live-stage', 'missing-app', 'time-scale', 'capacity'):
             for evidence in (False, True):
@@ -69,7 +90,8 @@ class UpRefusal(unittest.TestCase):
                         CALLER='test', USERS=types.SimpleNamespace(claim=claim, is_admin=lambda c: True))
                     for key, value in values.items():
                         stack.enter_context(patch.object(F, key, value))
-                    for name, result in (('_ls_prep_wait', None), ('readahead_start', None),
+                    stop_path = str(root / '.trace-1-aa.stop')
+                    for name, result in (('_ls_prep_wait', None), ('readahead_start', stop_path),
                             ('read_session', None), ('live_sessions', []), ('preflight', 60),
                             ('capacity_check', None), ('_launch_secrets', (None, None))):
                         stack.enter_context(patch.object(F, name, return_value=result))
@@ -107,10 +129,97 @@ class UpRefusal(unittest.TestCase):
                             self.assertEqual((run / 'recovery.txt').read_text(), 'keep')
                         write.assert_not_called()
                         launch.assert_not_called()
+                        # active density r2 review (#1180): every one of these refusals comes after the tracer started
+                        self.assertTrue(Path(stop_path + '.abort').exists())
                     finally:
                         for fd in fds:
                             with contextlib.suppress(OSError):
                                 os.close(fd)
+
+    def _spawn_harness(self, stack, root, fault):
+        """cmd_up with staging done and the session written: it fails at `fault` ('log' = opening supervisor.log, 'spawn' =
+        starting the supervisor) or hands off ('ok'). Returns (args, stop_path, popen, write_session)."""
+        app = root / 'Inert.app'
+        app.mkdir()
+        (app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'test.inert', 'CFBundleExecutable': 'Inert'}))
+        recipe = root / 'recipe.json'
+        recipe.write_text('{}')
+        args = F.parser().parse_args(['up', '--app', str(app), '--name', 'spawn', '--no-wait'])
+        values = dict(STATE=root, RUNS=root / 'runs', AGENT_ROOT=root, R=root, RECIPE=recipe, CANON=root,
+                      LAUNCH_LOCK=root / 'launch.lock', DEVICE=None, SOLO=True, GATED=False, MULTI=False, _DEV_ARG=None,
+                      CALLER='test', USERS=types.SimpleNamespace(claim=lambda path, caller: None, is_admin=lambda c: True))
+        for key, value in values.items():
+            stack.enter_context(patch.object(F, key, value))
+        stop_path = str(root / '.trace-1-bb.stop')
+        rc = dict(bundle_id='test.inert', executable='Inert', app_name='Inert.app', version=None, embedded_js_bundle=False)
+        for name, result in (('_ls_prep_wait', None), ('readahead_start', stop_path), ('read_session', None), ('live_sessions', []),
+                             ('preflight', 60), ('capacity_check', None), ('_launch_secrets', (None, None)),
+                             ('stage_app', (root / 'staged', 'digest', rc)), ('prune_staged', []), ('_bg_processes', []),
+                             ('_bg_freeze', None), ('_bg_release_if_due', None), ('_bg_retune', None),
+                             ('_cache_launch_warning', None), ('allocate_cpus', (None, {'mode': 'none'}))):
+            stack.enter_context(patch.object(F, name, return_value=result))
+        stack.enter_context(patch.object(F.H, 'launch_settings', return_value={}))
+        stack.enter_context(patch.object(F, '_run_up_preparation', return_value=types.SimpleNamespace(returncode=0, stdout='', stderr='')))
+        write = stack.enter_context(patch.object(F, 'write_session'))
+        popen = stack.enter_context(patch.object(F.subprocess, 'Popen',
+                                                 side_effect=OSError('no supervisor') if fault == 'spawn' else None))
+        if fault == 'log':
+            real_open = open
+            def opener(path, *a, **kw):
+                if str(path).endswith('supervisor.log'):
+                    raise OSError('cannot open the supervisor log')
+                return real_open(path, *a, **kw)
+            stack.enter_context(patch.object(F, 'open', opener, create=True))
+        return args, stop_path, popen, write
+
+    def test_failures_after_staging_and_at_the_supervisor_spawn_still_abort_the_tracer(self):
+        # review of #1180: cmd_up used to forget the tracer once the session dict held the path, long before the supervisor
+        # existed; a failure while opening supervisor.log or spawning it (the session already written) left it to run its 240 s
+        for fault in ('log', 'spawn'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+                args, stop_path, popen, write = self._spawn_harness(stack, Path(td), fault)
+                with self.assertRaises(Exception):
+                    F.cmd_up(args)
+                write.assert_called()   # the booting session had been written
+                self.assertTrue(Path(stop_path + '.abort').exists(), fault)
+
+    def test_a_successful_handoff_leaves_the_abort_to_the_supervisor(self):
+        with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+            args, stop_path, popen, write = self._spawn_harness(stack, Path(td), 'ok')
+            popen.return_value = types.SimpleNamespace(pid=4242, poll=lambda: None)
+            F.cmd_up(args)
+            popen.assert_called()
+            self.assertFalse(Path(stop_path + '.abort').exists())   # the supervisor's end (_trace_abort) owns it now
+
+    def test_each_trace_has_its_own_stop_path(self):
+        # review of #1180: the path used only the launch pid, so a later invocation in the same process (or after pid reuse)
+        # cleared the pending abort of the older tracer or shared its marker
+        with tempfile.TemporaryDirectory() as td:
+            ra = Path(td)
+            started = []
+            with patch.object(F, 'readahead_dir', return_value=ra), patch.object(F, 'INSTALLED', True), \
+                    patch.object(F.subprocess, 'Popen', side_effect=lambda argv, **kw: started.append(argv) or None), \
+                    patch.dict(os.environ, {'FROSTLINE_READAHEAD_TRACE': '1'}):
+                first = F.readahead_start(types.SimpleNamespace(app=None, variant=None))
+                Path(first + '.abort').touch()   # the first invocation was refused: its tracer is told to quit
+                second = F.readahead_start(types.SimpleNamespace(app=None, variant=None))
+            self.assertNotEqual(first, second)
+            self.assertTrue(Path(first + '.abort').exists())    # the second start did not clear it
+            self.assertFalse(Path(second + '.abort').exists())
+            self.assertEqual([a[a.index('trace') + 2] for a in started], [first, second])
+
+    def test_old_stop_pairs_are_swept_and_live_ones_kept(self):
+        with tempfile.TemporaryDirectory() as td:
+            ra = Path(td)
+            old, fresh, other = ra / '.trace-1-aa.stop.abort', ra / '.trace-2-bb.stop', ra / 'keep.marshal'
+            for f in (old, fresh, other):
+                f.touch()
+            os.utime(old, (1, 1))
+            os.utime(other, (1, 1))
+            F._trace_stop_sweep(ra)
+            self.assertFalse(old.exists())
+            self.assertTrue(fresh.exists())
+            self.assertTrue(other.exists())
 
     def test_refused_metro_ends_the_launch_before_the_dev_launcher_can_draw(self):
         with socket.socket() as upstream, tempfile.TemporaryDirectory() as td:

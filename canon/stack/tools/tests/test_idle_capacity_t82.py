@@ -59,7 +59,57 @@ class MonitorOwnProcesses(unittest.TestCase):
         self.assertIn('1.0, 5.0, 1.0, 2.0, 5.0, 60.0, 5.0, 1.0)', src)
         self.assertIn("key = present_key() if ui_first is not None else None", src)   # before first UI: every loop, as before
         self.assertIn("wait_s = IDLE_SLEEP_S if ui_first is not None and now - last_change > ACTIVE_S else 0.08", src)
-        self.assertIn("_WATCH.wait(armed_timeout=wait_s", src)
+        self.assertIn("deadline = time.monotonic() + wait_s", src)   # the wake floor shares this deadline (r2 review)
+        self.assertIn("_WATCH.wait(armed_timeout=left", src)
+
+
+class MonitorWakeFloor(unittest.TestCase):
+    """active density r2: after the first UI, stderr writes wake the monitor at most once per LOOP_MIN_S (0.08 s); every line is
+    still read (the byte count reaches the end of the file). FROSTLINE_MONITOR_MIN_PERIOD_S=0 wakes on every write, as before."""
+
+    def passes(self, floor):
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            prefix, out = d / 'dn-0000cccc' / 'p', d / 'run'
+            (prefix / 'frames').mkdir(parents=True)
+            out.mkdir()
+            run = d / 'demoapp-launch' / 'r' / time.strftime('%Y%m%dT%H%M%SZ-test', time.gmtime())
+            run.mkdir(parents=True)
+            log = run / 'stderr.log'
+            log.write_bytes(b'evaluateJavaScript() with JS bundle\n')
+            stop = threading.Event()
+
+            def writer():   # ~400 short lines a second, as an animating device's DisplayHost and app do
+                time.sleep(0.5)   # an unknown frame after the UI marker was read: the first UI
+                (prefix / 'frames' / 'display.rgba').write_bytes(os.urandom(402 * 874 * 4))
+                time.sleep(0.5)
+                end = time.monotonic() + 1.5
+                with log.open('ab', buffering=0) as f:
+                    while not stop.is_set() and time.monotonic() < end:
+                        f.write(b'linux-display line\n')
+                        time.sleep(0.0025)
+            t = threading.Thread(target=writer)
+            t.start()
+            env = dict(os.environ, FROSTLINE_STATE=str(d), FROSTLINE_MONITOR_MIN_PERIOD_S=floor)
+            env.pop('FROSTLINE_DEVICE', None)
+            try:
+                subprocess.run([sys.executable, '-B', str(TOOLS / 'monitor.py'), str(prefix), str(out), '3.2'], env=env,
+                               timeout=30, capture_output=True)
+            finally:
+                stop.set()
+                t.join()
+            rows = [json.loads(l) for l in (out / 'timeline.jsonl').read_text().splitlines()]
+            self.assertTrue(any(r['event'] == 'first-ui-frame' for r in rows))
+            counts = [r for r in rows if r['event'] == 'bootstrap-count']
+            return len(counts), counts[-1]['stderr_bytes'], log.stat().st_size
+
+    def test_floor_bounds_passes_and_reads_everything(self):
+        n_floor, read, size = self.passes('0.08')
+        n_every, _, _ = self.passes('0')
+        self.assertLessEqual(n_floor, 40)            # ~2 s of writes at <= 12.5 passes a second
+        self.assertGreater(n_every, 2 * n_floor)     # without the floor: a pass per wake
+        self.assertEqual(read, size)                 # every byte written before the monitor ended was read (r2 review)
 
 
 class _Fl(unittest.TestCase):
@@ -175,3 +225,153 @@ class RepinKeepsCpus(_Fl):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def _monitor_fixture(d, lines=b'evaluateJavaScript() with JS bundle\n', floor=None):
+    d = Path(d)
+    prefix, out = d / 'dn-0000dddd' / 'p', d / 'run'
+    (prefix / 'frames').mkdir(parents=True)
+    out.mkdir()
+    run = d / 'demoapp-launch' / 'r' / time.strftime('%Y%m%dT%H%M%SZ-test', time.gmtime())
+    run.mkdir(parents=True)
+    log = run / 'stderr.log'
+    log.write_bytes(lines)
+    env = dict(os.environ, FROSTLINE_STATE=str(d))
+    env.pop('FROSTLINE_DEVICE', None)
+    env.pop('FROSTLINE_MONITOR_MIN_PERIOD_S', None)
+    if floor is not None:
+        env['FROSTLINE_MONITOR_MIN_PERIOD_S'] = floor
+    return prefix, out, log, env
+
+
+def _rows(out):
+    return [json.loads(l) for l in (out / 'timeline.jsonl').read_text().splitlines()]
+
+
+def _wait_row(out, event, limit=10.0):
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        try:
+            if any(r['event'] == event for r in _rows(out)):
+                return True
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.003)
+    return False
+
+
+class MonitorReviewFixes(unittest.TestCase):
+    """active density r2 review of #1178: the wake floor must not cost the final batch, reorder markers, take the monitor down on
+    a typo, or stretch the frame sampling interval."""
+
+    def test_the_last_reply_before_release_is_counted(self):
+        # a diagnostic reply written after the first UI frame and before the release marker. Before the fix the pass that saw
+        # `release` broke out of the loop before it read stderr.log, so the reply stayed unread (0 replies, 36 of 85 bytes).
+        with tempfile.TemporaryDirectory() as d:
+            prefix, out, log, env = _monitor_fixture(d)
+            p = subprocess.Popen([sys.executable, '-B', str(TOOLS / 'monitor.py'), str(prefix), str(out), '20'], env=env,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                time.sleep(0.4)
+                (prefix / 'frames' / 'display.rgba').write_bytes(os.urandom(402 * 874 * 4))
+                self.assertTrue(_wait_row(out, 'first-ui-frame'))
+                with log.open('ab', buffering=0) as f:
+                    f.write(b'linux-display bootstrap-reply service=com.apple.diagnosticd status=0\n')
+                    f.write(b'linux-display bootstrap-reply service=com.apple.other status=0\n')
+                    f.write(b'bootstrap-reply service=com.apple.diagnosticd split-half')   # no newline yet: not a line
+                (out / 'release').write_text('')
+                p.wait(timeout=15)
+            finally:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
+            rows = _rows(out)
+            counts = [r for r in rows if r['event'] == 'bootstrap-count']
+            self.assertEqual(counts[-1]['stderr_bytes'], log.stat().st_size)    # every byte written before release was read
+            self.assertEqual((counts[-1]['diagnosticd'], counts[-1]['replies']), (1, 2))   # complete lines only
+            self.assertEqual(rows[-1]['event'], 'monitor-end')
+            self.assertEqual(rows[-1]['reason'], 'explicit-keepalive-release')
+
+    def test_markers_come_out_in_file_order_across_both_matchers(self):
+        # a milestone line, then the bundle GET, then evaluateJavaScript, all in one read. Before the fix the plain markers were
+        # emitted first, whatever their offsets, so the milestones came last.
+        lines = (b'frostline-milestone name=app-ready \n'
+                 b'[RCTMultipartDataTask] GET http://127.0.0.1:18083/index.bundle\n'
+                 b'evaluateJavaScript() with JS bundle\n'
+                 b'frostline-milestone name=home-drawn \n')
+        with tempfile.TemporaryDirectory() as d:
+            prefix, out, log, env = _monitor_fixture(d, lines)
+            subprocess.run([sys.executable, '-B', str(TOOLS / 'monitor.py'), str(prefix), str(out), '1.2'], env=env, timeout=30,
+                           capture_output=True)
+            order = [r['marker'] for r in _rows(out) if r['event'] == 'marker']
+            self.assertEqual(order, ['ms:app-ready', 'bundle-GET', 'evaluateJavaScript', 'ms:home-drawn'])
+
+    def test_a_malformed_period_is_the_default_and_the_monitor_runs(self):
+        import ast
+        tree = ast.parse((TOOLS / 'monitor.py').read_text())
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_loop_min_s')
+        ns = {}
+        exec(compile(ast.Module([fn], []), 'monitor.py', 'exec'), ns)
+        f = ns['_loop_min_s']
+        for bad in (None, '', 'abc', 'nan', 'inf', '-inf', '-0.5', '0.08s'):
+            self.assertEqual(f(bad), 0.08, bad)
+        self.assertEqual(f('0'), 0.0)
+        self.assertEqual(f('0.25'), 0.25)
+        self.assertEqual(f('9'), 1.0)
+        with tempfile.TemporaryDirectory() as d:   # and a typo in the environment no longer ends the monitor before it starts
+            prefix, out, log, env = _monitor_fixture(d, floor='fast')
+            r = subprocess.run([sys.executable, '-B', str(TOOLS / 'monitor.py'), str(prefix), str(out), '1'], env=env, timeout=30,
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[-500:])
+            self.assertEqual(_rows(out)[0]['event'], 'monitor-start')
+            self.assertEqual(_rows(out)[-1]['event'], 'monitor-end')
+
+    def test_frame_sampling_keeps_its_interval_with_the_floor(self):
+        # frames that change every 120 ms must each be seen: the quiet active loop samples every 0.08 s, the floor sleep is
+        # charged to that same deadline. With the sleep added to the wait the period was ~0.16 s and many coalesced.
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            prefix, out, log, env = _monitor_fixture(d)
+            changes = 20
+
+            def painter():
+                time.sleep(0.4)
+                (prefix / 'frames' / 'display.rgba').write_bytes(os.urandom(402 * 874 * 4))   # the first UI
+                time.sleep(0.6)
+                for _ in range(changes):
+                    (prefix / 'frames' / 'display.rgba.new').write_bytes(os.urandom(402 * 874 * 4))
+                    os.replace(prefix / 'frames' / 'display.rgba.new', prefix / 'frames' / 'display.rgba')
+                    time.sleep(0.12)
+            t = threading.Thread(target=painter)
+            t.start()
+            try:
+                subprocess.run([sys.executable, '-B', str(TOOLS / 'monitor.py'), str(prefix), str(out), '4.2'], env=env, timeout=30,
+                               capture_output=True)
+            finally:
+                t.join()
+            frames = [r for r in _rows(out) if r['event'] == 'frame']
+            self.assertGreaterEqual(len(frames), 1 + int(changes * 0.9))   # the first UI frame plus nearly every change
+
+    def test_sigterm_ends_the_pass_and_drains(self):
+        with tempfile.TemporaryDirectory() as d:
+            prefix, out, log, env = _monitor_fixture(d)
+            self.assertEqual(out.name, 'run')   # SIGTERM handling is the device-run monitor's
+            p = subprocess.Popen([sys.executable, '-B', str(TOOLS / 'monitor.py'), str(prefix), str(out), '20'], env=env,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                time.sleep(0.4)
+                (prefix / 'frames' / 'display.rgba').write_bytes(os.urandom(402 * 874 * 4))
+                self.assertTrue(_wait_row(out, 'first-ui-frame'))
+                with log.open('ab', buffering=0) as f:
+                    f.write(b'bootstrap-reply service=com.apple.diagnosticd status=0\n')
+                p.terminate()
+                self.assertEqual(p.wait(timeout=10), 0)
+            finally:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
+            rows = _rows(out)
+            self.assertEqual(rows[-1]['event'], 'monitor-end')
+            self.assertEqual(rows[-1]['reason'], 'terminated')
+            counts = [r for r in rows if r['event'] == 'bootstrap-count']
+            self.assertEqual(counts[-1]['stderr_bytes'], log.stat().st_size)

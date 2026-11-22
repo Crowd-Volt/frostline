@@ -11,7 +11,8 @@
  *
  * What this does: it plays SpringBoard's part with the same UIKit classes SpringBoard uses, inside the app process
  * (the only process here that runs UIKit): one window at UIWindowLevelStatusBar on the app's window scene, with user
- * interaction off (touches fall through to the app; the device's tap-to-scroll-top is not provided), holding a genuine
+ * interaction on only for a tap in the status-bar band (a tap there is SpringBoard's on a device: the app never sees it, and
+ * UIKit scrolls the topmost scrollsToTop scroll view; below), holding a genuine
  * _UIStatusBar with the visual provider UIKit chooses for the screen. Data: +[_UIStatusBarData staticDisplayData]
  * (UIKit's own demo data: cellular 4 bars, wifi 3 bars, battery 100%) with the time entries replaced by the live local
  * time (genuine NSDateFormatter, short time style), refreshed at each minute boundary. No pixels are painted outside
@@ -265,6 +266,50 @@ static void fsb_sync_visibility(const char *why) {
     fsb_window.hidden = h;
     FSB_LOG("visibility app_hidden=%d window_hidden=%d why=%s", h, fsb_window.hidden, why);
 }
+/* w3-fixes r6: tap-to-scroll-top. On a device a tap in the status bar belongs to SpringBoard, not the app: it sends the app's scene
+ * a UIStatusBarTapAction, and UIKit answers with -[UIStatusBarManager _handleScrollToTopAtXPosition:] (the scroll views under that
+ * x whose scrollsToTop is on, topmost window first; the pinned runtime UIKitCore symbol strings, MEASURED). The band window is the only status-bar
+ * piece in this process, so a tap recognizer on it plays SpringBoard's part and calls that same genuine entry point. A tap in the
+ * band therefore no longer reaches the app's content, as on a device. FROSTLINE_STATUS_BAR_TAP_TO_TOP=0 (app child; set it with
+ * FROSTLINE_CHILD_ENV_FROSTLINE_STATUS_BAR_TAP_TO_TOP=0) leaves the band non-interactive as before. */
+/* The band window takes touches now, and a touched window becomes the key window unless it refuses (MEASURED r6: the band was
+ * the key window after the first tap and the genuine scroll-to-top then found no scroll view; INFERRED: the app window would also lose
+ * its first responder). SpringBoard's bar is never the app's key window. */
+@interface FSBBandWindow : UIWindow
+@end
+@implementation FSBBandWindow
+- (BOOL)canBecomeKeyWindow { return NO; }
+@end
+@interface FSBTapTarget : NSObject
+- (void)tapped:(UITapGestureRecognizer *)g;
+@end
+@implementation FSBTapTarget
+- (void)tapped:(UITapGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateEnded) return;
+    UIWindowScene *ws = fsb_window_scene;
+    UIStatusBarManager *m = ws.statusBarManager;
+    SEL sel = sel_registerName("_handleScrollToTopAtXPosition:");
+    Method me = m ? class_getInstanceMethod(object_getClass(m), sel) : NULL;
+    CGPoint p = [g locationInView:nil];
+    if (!me) { FSB_LOG("tap-to-top: no _handleScrollToTopAtXPosition: on %s", m ? class_getName(object_getClass(m)) : "(no manager)"); return; }
+    FSB_LOG("tap-to-top x=%.1f y=%.1f encoding=%s", p.x, p.y, method_getTypeEncoding(me));
+    ((void (*)(id, SEL, double))objc_msgSend)(m, sel, p.x);
+    FSB_LOG("tap-to-top done key_window=%s", ws.keyWindow ? class_getName(object_getClass(ws.keyWindow)) : "(none)");
+}
+@end
+static FSBTapTarget *fsb_tap_target;
+static void fsb_install_tap(UIWindow *w) {
+    const char *on = getenv("FROSTLINE_STATUS_BAR_TAP_TO_TOP");
+    if (on && !strcmp(on, "0")) { FSB_LOG("tap-to-top off (FROSTLINE_STATUS_BAR_TAP_TO_TOP=0)"); return; }
+    fsb_tap_target = [FSBTapTarget new];
+    UIView *hit = [[UIView alloc] initWithFrame:w.bounds];
+    hit.backgroundColor = UIColor.clearColor;
+    hit.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [hit addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:fsb_tap_target action:@selector(tapped:)]];
+    [w addSubview:hit];
+    w.userInteractionEnabled = YES;
+    FSB_LOG("tap-to-top on");
+}
 #define FSB_HOOKS 6
 static SEL fsb_hook_sel[FSB_HOOKS];
 static IMP fsb_hook_orig[FSB_HOOKS];
@@ -359,7 +404,7 @@ static BOOL fsb_install(void) {
     if (!(h > 0 && h < 120)) h = top > 0 ? top : 54;
     bar.frame = CGRectMake(0, 0, width, h);
 
-    UIWindow *w = [[UIWindow alloc] initWithWindowScene:ws];
+    UIWindow *w = [[FSBBandWindow alloc] initWithWindowScene:ws];
     w.frame = CGRectMake(0, 0, width, h);
     w.windowLevel = UIWindowLevelStatusBar;
     w.userInteractionEnabled = NO;
@@ -368,6 +413,7 @@ static BOOL fsb_install(void) {
     bar.userInteractionEnabled = NO;
     [w addSubview:bar];
     fsb_window_scene = ws;
+    fsb_install_tap(w);   /* w3-fixes r6 */
     fsb_hidden_state = fsb_app_hidden(ws);
     w.hidden = fsb_hidden_state;   /* ordered front, never made key; hidden while the app hides its status bar (L3-0276) */
 

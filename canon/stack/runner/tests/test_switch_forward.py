@@ -30,7 +30,8 @@ class RunnerSwitches(unittest.TestCase):
         unresolved = []
         names = launch.runner_switches(RUNNER, unresolved)
         self.assertEqual(unresolved, [], 'fl_switch calls with a name launch.py cannot read (run.py lines)')
-        for k in ('DARLINGSERVER_STRICT', 'DARLING_EXPORT_STALE_RETIRE', 'FROSTLINE_DYLD_HEAL', 'FROSTLINE_UITEST_TERMINATE'):
+        for k in ('DARLINGSERVER_STRICT', 'DARLING_EXPORT_STALE_RETIRE', 'FROSTLINE_DYLD_HEAL', 'FROSTLINE_UITEST_TERMINATE',
+                  'FROSTLINE_EXTENSION_PREWARM'):
             self.assertIn(k, names)
 
     def test_loader_variables_stay_out(self):

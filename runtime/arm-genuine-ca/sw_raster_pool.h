@@ -36,6 +36,10 @@ static inline void cvsw_relax(void){__asm__ volatile("yield");}
 #define CVSW_FUTEX_WAIT_PRIVATE 128
 #define CVSW_FUTEX_WAKE_PRIVATE 129
 #define CVSW_DRAW_POLYGON_APPLY 0x1057fc     /* bl _dispatch_apply in CA::OGL::SW::draw_polygon */
+/* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
+DH_CACHE_TEXT("sw-raster.dispatch-apply-call", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", CVSW_DRAW_POLYGON_APPLY, 0x1057fc, 4);
+DH_CACHE_ISLAND("sw-raster", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", CVSW_DRAW_POLYGON_APPLY, 16, 0x1057fc);
+
 #define CVSW_DISPATCH_APPLY_STUB 0x2b3394    /* __stubs entry bound to _dispatch_apply */
 typedef void (*cvsw_fn_t)(void *,size_t);
 static struct {
@@ -203,18 +207,10 @@ static int cvsw_install(const void *qcBase){
      uint64_t dt=cvsw_now()-t0;if(!dt)dt=1;cvsw.spinIters=200000ull*cvsw.spinNS/dt;}
     for(int i=0;i<cvsw.helpers;i++){pthread_t th;if(pthread_create(&th,NULL,cvsw_helper,NULL)){cvsw.mode=0;return EAGAIN;}pthread_detach(th);}
     /* RX island within branch range of QuartzCore: ldr x16,#8; br x16; .quad cvsw_apply */
-    void *island=MAP_FAILED;size_t page=getpagesize();
-    for(unsigned i=1;i<=16 && island==MAP_FAILED;i++){
-        uintptr_t hint=((uintptr_t)qcBase+0x400000u*i+0x3ff0000u)&~(uintptr_t)(page-1);
-        void *c=mmap((void *)hint,page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
-        if(c==MAP_FAILED)continue;
-        intptr_t d=(intptr_t)c-(intptr_t)site;
-        if(d>-(1ll<<27) && d<(1ll<<27))island=c;else munmap(c,page);
-    }
-    if(island==MAP_FAILED){cvsw.mode=0;fprintf(stderr,"frostline-sw-raster refused: no island in range\n");return ENOMEM;}
+    size_t page=getpagesize();char why[120];
     uint32_t code[4]={0x58000050u,0xd61f0200u,0,0};void *fn=(void *)cvsw_apply;memcpy(code+2,&fn,8);
-    memcpy(island,code,16);sys_icache_invalidate(island,16);
-    if(mprotect(island,page,PROT_READ|PROT_EXEC)){cvsw.mode=0;return errno;}
+    void *island=dh_island(qcBase,(uintptr_t)site,(uintptr_t)site,0x3ff0000u,16,code,16,why,sizeof(why));   /* lab 2 t176 */
+    if(!island){cvsw.mode=0;fprintf(stderr,"frostline-sw-raster refused: %s\n",why);return ENOMEM;}
     intptr_t delta=(intptr_t)island-(intptr_t)site;
     uintptr_t sp=(uintptr_t)site&~((uintptr_t)page-1);
     if(mprotect((void *)sp,page,PROT_READ|PROT_WRITE|PROT_EXEC)){cvsw.mode=0;return errno;}

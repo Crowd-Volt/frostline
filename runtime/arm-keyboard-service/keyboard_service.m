@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "../arm-genuine-ca/dh_image.h"   /* lab 2 t176: dh_code_same (pinned code bytes with a cached image) */
 /* Local declarations are compile-time ABI checking only. BS receives the
  * genuine image-owned protocols with their extended collection/block types. */
 @protocol CVKeyboardServerABI
@@ -59,6 +60,14 @@ static BOOL signature(id obj, SEL sel, const char *types) {
         if(strcmp([a getArgumentTypeAtIndex:i],[b getArgumentTypeAtIndex:i]))return NO;
     return YES;
 }
+/* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
+DH_CACHE_CODE("keyboard.bs-audit-token", "/System/Library/PrivateFrameworks/BaseBoard.framework/BaseBoard", 0x88be8, 0x88be8, 32);
+DH_CACHE_CODE("keyboard.bs-service-connection", "/System/Library/PrivateFrameworks/BoardServices.framework/BoardServices", 0x168d8, 0x168d8, 32);
+DH_CACHE_CODE("keyboard.bks-keyboard-service", "/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", 0x2c4c, 0x2c4c, 32);
+DH_CACHE_CODE("keyboard.bs-objc-protocol", "/System/Library/PrivateFrameworks/BaseBoard.framework/BaseBoard", 0x283ac, 0x283ac, 32);
+DH_CACHE_CODE("keyboard.bs-service-interface", "/System/Library/PrivateFrameworks/BoardServices.framework/BoardServices", 0x31d6c, 0x31d6c, 32);
+DH_CACHE_CODE("keyboard.bs-dispatch-queue", "/System/Library/PrivateFrameworks/BoardServices.framework/BoardServices", 0x28e04, 0x28e04, 32);
+DH_CACHE_CODE("keyboard.bks-sender-id", "/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", 0x4e838, 0x4e838, 32);
 /* Authenticate requested AND actual mapped images, genuine runtime class,
  * anchor type/IMP offset/live code32. No offset is ever directly invoked. */
 static BOOL methodOrigin(Class cls, SEL sel, BOOL isClass, const char *types,
@@ -72,7 +81,7 @@ static BOOL methodOrigin(Class cls, SEL sel, BOOL isClass, const char *types,
        (uintptr_t)imp-(uintptr_t)a.dli_fbase!=offset)return NO;
     unsigned char code[32];int fd=open(path.fileSystemRepresentation,O_RDONLY);
     if(fd<0)return NO;ssize_t n=pread(fd,code,sizeof(code),(off_t)offset);close(fd);
-    if(n!=sizeof(code) || memcmp(code,(const void *)imp,sizeof(code)))return NO;
+    if(n!=sizeof(code) || !dh_code_same((const void *)imp,code,sizeof(code)))return NO;   /* lab 2 t176: cache rewrites allowed */
     NSString *mapped=@(a.dli_fname);
     if(access(mapped.fileSystemRepresentation,R_OK) && [mapped hasPrefix:@"/"] &&
        ![mapped hasPrefix:@"/Volumes/SystemRoot/"])

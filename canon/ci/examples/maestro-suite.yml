@@ -1,0 +1,132 @@
+# EXAMPLE (not this repository's own CI): a mobile app's Maestro flows on Frostline, per pull request, on a
+# disposable ARM Linux runner. Copy it to the app repository's .github/workflows/ and adjust the marked values.
+# README.md next to this file has the trust model, the runner image recipe and the knobs.
+#
+# Shape of a job (one ARM runner, up to 4 Frostline devices):
+#   1. fixtures reset by a script that lives in the runner image, in the background
+#   2. the app's simulator build, from a trusted producer run, then `frostline add`
+#   3. `frostline flow --devices N` over the flattened suite
+#   4. JUnit and screenshots as artifacts
+#
+# Trust model (read README.md "Trust model" before changing any of this):
+#   - the job runs only for branches of THIS repository, never a fork (the job's own `if`: GitHub evaluates it before
+#     it hands the job to a runner), and only on `pull_request` (no `pull_request_target`, no `workflow_run`);
+#   - the runner is EPHEMERAL (one job, then the VM is destroyed), holds no secrets and reaches only the fixtures;
+#   - nothing from the checkout runs as root: the one privileged helper is owned by the image, not by the workspace;
+#   - no cache survives from one job to the next, so a job cannot plant anything for the next one.
+#
+# Runner: Neoverse N2/V2-class ARM (for example Azure Cobalt 100), Linux kernel 6.11 or newer. N1-class ARM runners
+# die on every iOS binary with an illegal instruction (the first step checks this in a second).
+
+name: maestro-frostline
+
+on:
+  pull_request:
+    paths: ['app/**', 'package.json', 'yarn.lock', '.github/workflows/maestro-frostline.yml']
+  workflow_dispatch:           # needs write access to the repository
+    inputs:
+      devices:
+        description: Frostline devices (vCPUs / 2; at most 4 per runner)
+        default: '4'
+
+concurrency:
+  group: maestro-frostline-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read          # download the simulator build of a trusted producer run
+
+jobs:
+  e2e:
+    # Same-repository branches only: a fork's pull request must never reach a self-hosted runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Labels of runners started from the prepared image (README: "Runner image"), one job per VM.
+    runs-on: [self-hosted, linux, arm64, frostline-e2e]
+    timeout-minutes: 20
+    env:
+      OS_ACTIVITY_MODE: disable
+      DEVICES: ${{ inputs.devices || '4' }}
+      PRODUCER: build-simulator-app.yml     # the workflow of THIS repository that builds the simulator .app on main
+      APP_NAME: MyApp                       # the .app bundle name the producer uploads
+      RESET_FIXTURES: /opt/e2e/reset-fixtures.sh   # image-owned; never a file of the checkout
+      OUT: ${{ github.workspace }}/frostline-out
+    steps:
+      - name: CPU and kernel can run Frostline
+        run: |
+          set -euo pipefail
+          features=$(awk -F: '/^Features/ {print $2; exit}' /proc/cpuinfo)
+          for need in lrcpc ilrcpc jscvt; do
+            case " $features " in *" $need "*) ;; *) echo "::error::CPU lacks $need (Neoverse N1 class): Frostline cannot run here"; exit 1;; esac
+          done
+          kernel=$(uname -r | cut -d. -f1,2)
+          python3 -c "import sys; sys.exit(0 if tuple(map(int,'$kernel'.split('.'))) >= (6,11) else 1)" ||
+            { echo "::error::kernel $kernel: Frostline devices need 6.11 or newer"; exit 1; }
+          frostline version | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["release"], d["recipe"])'
+          frostline devices --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["live"], d'
+
+      - uses: actions/checkout@v4      # pin to a commit SHA in your repository
+        with:
+          persist-credentials: false   # no token left in the workspace's git config for the PR's own code to read
+          clean: true
+
+      - name: Reset the fixtures (background)
+        # The script is the image's, so a pull request cannot change what the privileged helper runs. It writes this
+        # job's flow environment file (synthetic personas for disposable fixtures) under RUNNER_TEMP, mode 600.
+        run: |
+          nohup "$RESET_FIXTURES" "$RUNNER_TEMP/flow.env" > "$RUNNER_TEMP/fixtures.log" 2>&1 < /dev/null &
+          echo $! > "$RUNNER_TEMP/fixtures.pid"
+
+      - name: Simulator app from a trusted producer run
+        # Not "the newest artifact with this name": the run must be a successful push run of the producer workflow
+        # on the default branch, so a pull request (or a fork) cannot publish what this job installs.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          run_id=$(gh run list --workflow "$PRODUCER" --branch "$DEFAULT_BRANCH" --event push --status success \
+                     --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          [ -n "$run_id" ] || { echo "::error::no successful $PRODUCER run on $DEFAULT_BRANCH"; exit 1; }
+          app="$RUNNER_TEMP/$APP_NAME.app"
+          gh run download "$run_id" --name simulator-app --dir "$app"
+          # zip drops the execute bits: restore them on every Mach-O file
+          find "$app" -type f -size +4k -exec sh -c 'for f; do
+            case "$(head -c 4 "$f" | od -An -tx1 | tr -d " \n")" in cffaedfe|cafebabe) chmod 755 "$f";; esac
+          done' sh {} +
+          # app-specific: if the pull request only changes JavaScript, bundle it into $app here (the app's own tooling)
+          frostline add "$app" --shared
+
+      - name: Suite (flattened for the sharder)
+        # `frostline flow --devices` shards the top-level flows of one folder: flatten a nested Maestro tree first.
+        run: |
+          python3 .github/frostline/stage-maestro-suite.py app/.maestro "$RUNNER_TEMP/suite" \
+            --group flows --group smoke --skip warm-driver.yaml
+
+      - name: Wait for the fixtures
+        run: |
+          pid=$(cat "$RUNNER_TEMP/fixtures.pid"); while kill -0 "$pid" 2>/dev/null; do sleep 1; done
+          cat "$RUNNER_TEMP/fixtures.log"; tail -1 "$RUNNER_TEMP/fixtures.log" | grep -q '^fixtures ready'
+
+      - name: Run the suite on ${{ env.DEVICES }} devices
+        # The split uses the last run's flow times when the runner has them; a fresh VM splits by count.
+        run: |
+          frostline flow "$RUNNER_TEMP/suite" --devices "$DEVICES" \
+            --env-file "$RUNNER_TEMP/flow.env" --out "$OUT" --json > "$RUNNER_TEMP/flow.json"
+
+      - uses: actions/upload-artifact@v4   # pin to a commit SHA in your repository
+        if: always()
+        with:
+          name: frostline-maestro-${{ github.run_id }}
+          path: |
+            ${{ env.OUT }}/junit.xml
+            ${{ env.OUT }}/summary.json
+            ${{ env.OUT }}/summary.txt
+            ${{ env.OUT }}/shard-*/flows/**
+          retention-days: 14
+
+      - name: Clean up
+        if: always()
+        run: |
+          frostline devices --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("live devices:", d["live"])'
+          rm -rf "$RUNNER_TEMP/$APP_NAME.app" "$RUNNER_TEMP/suite" "$RUNNER_TEMP/flow.env"

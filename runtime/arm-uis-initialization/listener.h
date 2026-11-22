@@ -31,6 +31,7 @@ struct arm_uis_listener_inputs {
      * deallocation so concurrent close cannot dangle an in-flight callback. */
     int (*frontboard_configure)(void *, void *, const audit_token_t *);
     int (*frontboard_configure_secondary)(void *, void *, const audit_token_t *); /* C123: opt-in top-level app */
+    int (*frontboard_authorize_secondary_open)(void *, const audit_token_t *); /* opt-in foreground secondary app view-service open */
     void (*frontboard_close)(void *);
     void *frontboard_owner;
     /* Optional separate-domain HID transport/refusal target. All zero preserves

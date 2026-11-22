@@ -847,14 +847,18 @@ class SudoersEmission(unittest.TestCase):
     # r27 read fix: EVERY non-comment, non-blank emitted line is compared, not only the NOPASSWD ones - a Defaults line
     # or a grant emitted without the NOPASSWD tag (invisible to a NOPASSWD-filtered comparison) fails now.
     DEFAULTS = ['Defaults>frostline env_keep += "FROSTLINE_OUTPUT FROSTLINE_CALLER NO_COLOR COLUMNS"',
-                'Defaults>frostline env_keep += "FROSTLINE_UITEST_* FROSTLINE_CHILD_ENV_*"',
+                'Defaults>frostline env_keep += "FROSTLINE_TRACE_ABORT_ON_REFUSAL"',
+                'Defaults>frostline env_keep += "FROSTLINE_UITEST_* FROSTLINE_UITARGET_* FROSTLINE_CHILD_ENV_*"',
                 'Defaults>frostline env_keep += "FROSTLINE_DEVICE FROSTLINE_DEVICE_SLOTS FROSTLINE_EXEC_SLOTS"',
+                'Defaults>frostline env_keep += "FROSTLINE_BOOTSTRAP_EVIDENCE_DIR"',
                 'Defaults>frostline env_keep += "FROSTLINE_RESERVE_ON_8"',
                 # lab 3 v166 per-call settings (install.sh), on the Release B line since #1030
                 'Defaults>frostline env_keep += "FROSTLINE_APP_DATA_PERIOD FROSTLINE_DYLD_CACHE FROSTLINE_XCT_DYLD_CACHE FROSTLINE_XCT_DERIVED"',
-                'Defaults>frostline env_keep += "FROSTLINE_EXEC_TIMEOUT FROSTLINE_FRAMELOGS FROSTLINE_NO_PROGRESS FROSTLINE_READY_ALERT_S FROSTLINE_TREE_WAIT"',
+                'Defaults>frostline env_keep += "FROSTLINE_EXEC_TIMEOUT FROSTLINE_FRAMELOGS FROSTLINE_NO_PROGRESS FROSTLINE_READY_ALERT_S FROSTLINE_TREE_WAIT FROSTLINE_FLOW_AX_TREE"',
                 'Defaults>frostline env_keep += "FROSTLINE_GLASS_NATIVE FROSTLINE_GLASS_GAUSS_ORIGINAL FROSTLINE_HOST_HOME FROSTLINE_INTERFACE_COORDS"',
-                'Defaults>frostline env_keep += "FROSTLINE_IOHID_INJECTOR FROSTLINE_OCR_FETCH"']
+                'Defaults>frostline env_keep += "FROSTLINE_IOHID_INJECTOR FROSTLINE_OCR_FETCH FROSTLINE_PREWARM_KBD"',
+                'Defaults>frostline env_keep += "FROSTLINE_MONITOR_MIN_PERIOD_S"',
+                'Defaults>frostline env_keep += "FROSTLINE_ADAPTIVE_RATE"']
 
     def _block(self):
         sh = Path(KIT, 'install.sh').read_text()

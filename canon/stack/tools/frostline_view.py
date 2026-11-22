@@ -1035,12 +1035,24 @@ class ControlLease:
                 path.unlink(missing_ok=True)
 
     @contextlib.contextmanager
-    def _lock(self, blocking=True):
+    def _lock(self, blocking=True, deadline=None):
+        """deadline (a time.monotonic() instant): wait for the lock only until then, then TimeoutError (the device control socket's
+        calls share one deadline for every lock they take)"""
         import fcntl
         self.directory.mkdir(parents=True, exist_ok=True)
         with (self.directory / 'control.lock').open('a') as lock:
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+                if deadline is None:
+                    fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+                else:
+                    while True:
+                        try:
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            if time.monotonic() >= deadline:
+                                raise TimeoutError('the device control lock is busy') from None
+                            time.sleep(0.005)
             except BlockingIOError:
                 yield False
                 return
@@ -1182,9 +1194,9 @@ class ControlLease:
         raise ControlRefused('agent-has-control', 'Take control before sending input.')
 
     @contextlib.contextmanager
-    def input(self, generation=None, steps=None):
+    def input(self, generation=None, steps=None, deadline=None):
         self.check(generation)
-        with self._lock():
+        with self._lock(deadline=deadline):
             data, now = self._load(), self.clock()
             lease = self._fresh(data, now)
             self._admit(lease, now, generation)

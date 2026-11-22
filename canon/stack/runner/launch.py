@@ -45,6 +45,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'audio', 'audiowav', 'noaudio',   # lab 2 C78/C79: audiohald server in DisplayHost (default; `audio` kept as a no-op) / + a WAV per IO session / off
                       'noiosurfremote',   # lab 2 C77: no com.apple.IOSurface.Remote server (the pre-C77 route)
                       'noprewarmui',   # lab 2 C73: no @ui prewarm of sharingd/lsd
+                      'lean', 'pwkbd', 'pwpicker',   # lab 2 t175: the lean device profile (frostline up --profile lean) and its per-service opt-ins
                       'nosearchd', 'pwsearchd',   # lab 2 C172: no hosted searchd / searchd prewarmed after the first UI
                       'noliveact',   # lab 2 C183: no hosted liveactivitiesd/chronod
                       'nonetstate',   # lab 2 t143: no hosted configd_sim network state
@@ -59,6 +60,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'l3v27', 'nol3v27', 'notccd', 'nomcdef', 'nofbact', 'maphost',
                       'pace60', 'pace120', 'pacediag', 'nopace', 'noverdict', 'swpool', 'swserial', 'noswpool', 'sdfmemo', 'nosdfmemo',
                       'commitprobe', 'noophold0', 'daemoncache', 'nodaemoncache',
+                      'dhcache', 'nodhcache',   # lab 2 t176: DisplayHost on the shared cache (self-checked) / not
                       'monframes', 'monpng', 'fullrecord',   # lab 4 L4-0129 (diagnostic: monitor frame files, the full run record)
                       'noaxlazy', 'axlazy',   # lab 4 L4-0130: no lazy AX runtime; lazy with the AccessibilityBundles (L4-0132: the default)
                       'noaxneg',   # lab 4 L4-0139: no AX negative connect cache (LinuxAXLookupCache.dylib)
@@ -220,6 +222,33 @@ def kbd_on_route(xct_mode, tokens, base_layer):
     runtime base layer, an app launch (xct_mode None) or a test run that has an app (hosted, ui); not a logic test run;
     nokbd or noservices = off."""
     return bool(base_layer) and xct_mode in (None, 'hosted', 'ui') and not {'nokbd', 'noservices'} & set(tokens)
+
+
+def device_profile(tokens):
+    """lab 2 t175: the device profile. `warm` (the default) starts the keyboard daemon, the document picker's extension and
+    sharingd in the background after the first screen, so the first keyboard, picker and share sheet answer at once. `lean`
+    (frostline up --profile lean = the variant token `lean`) leaves them to start on their first request: about 70 MiB
+    less per idle device with the shared cache (MEASURED lab 2 t175), and a slower first use. `pwkbd`, `pwpicker` and `pwsharingd` keep one of them warm in lean."""
+    return 'lean' if 'lean' in tokens else 'warm'
+
+
+def kbd_prewarm_requested(tokens):
+    """The keyboard daemon after the first UI (lab 2 C182). Warm: on; lean: off unless pwkbd. FROSTLINE_PREWARM_KBD=0|1 sets
+    either profile's default; nopwkbd and noprewarmui always turn it off."""
+    if {'nopwkbd', 'noprewarmui'} & tokens:
+        return False
+    default = '1' if device_profile(tokens) == 'warm' or 'pwkbd' in tokens else '0'
+    return os.environ.get('FROSTLINE_PREWARM_KBD', default) != '0'
+
+
+def picker_prewarm_child_env(tokens, environ):
+    """lab 2 t175: run.py starts the document picker's extension (C97) one second after the app's handshake unless
+    FROSTLINE_EXTENSION_PREWARM is 0. The lean profile sets it to 0 for the app child unless the caller named a bundle list
+    (either spelling) or asked for pwpicker. Returns the child-env entry to add, or None."""
+    name = 'FROSTLINE_EXTENSION_PREWARM'
+    if device_profile(tokens) != 'lean' or 'pwpicker' in tokens or name in environ or 'FROSTLINE_CHILD_ENV_' + name in environ:
+        return None
+    return 'FROSTLINE_CHILD_ENV_%s=0' % name
 
 
 SYSTEM_DEMAND_JOBS = ('com.apple.CoreAuthentication.daemon', 'com.apple.wcd', 'com.apple.nanoregistryd',
@@ -485,7 +514,7 @@ def main():
     # TextInput preferences lookups answered 124 ("closed connection to keyboard daemon"): no auto-shift at the first focus and an
     # empty QuickType bar, where the Mac always has kbd. MEASURED lab 2 t148 (FSNotes new note, home-t147B, frostline mcp): default
     # route `q w e` + empty predictions; with kbd `Q W E` + I / The / I'm, the Mac board's tree. A demand job: a launch whose app
-    # never focuses a text field starts it only through the C182 prewarm after the first UI. nokbd (or noservices) = off.
+    # never needs the input manager leaves the daemon unstarted. nokbd (or noservices) = off.
     if kbd_on_route(xct_mode, tokens, base_layer_default):
         jobs = jobs + [j for j in ('com.apple.TextInput.kbd',) if j not in jobs]
         tokens |= {'demand'}
@@ -766,6 +795,8 @@ def main():
     if 'FROSTLINE_CHILD_ENV_FROSTLINE_GLASS_GAUSS_ORIGINAL' not in os.environ:
         _g = os.environ.get('FROSTLINE_GLASS_GAUSS_ORIGINAL', '1')
         os.environ['FROSTLINE_CHILD_ENV_FROSTLINE_GLASS_GAUSS_ORIGINAL'] = _g if _g in ('0', '1') else '1'
+    if (_pp := picker_prewarm_child_env(tokens, os.environ)):   # lab 2 t175: the lean profile leaves the picker's extension on demand
+        os.environ[_pp.split('=', 1)[0]] = _pp.split('=', 1)[1]
     # canon4.12 (lab 4 L4-0066, diagnostic): the caller's FROSTLINE_CHILD_ENV_<NAME> variables, app child only
     flags += ['--child-env=%s=%s' % (k, v) for k, v in sorted(os.environ.items())
               if k.startswith('FROSTLINE_CHILD_ENV_') and len(k) > 20 and '\0' not in v and "'" not in v and '\n' not in v]
@@ -936,20 +967,16 @@ def main():
         # lab 2 C58: pasted at arming (nopwpasted = off): its demand start (~0.7 s, lab 2 t19) was inside the first paste, which ran at
         # 1.5-2.0 s of CompatProbe's 2 s uikit.pasteboard budget under load
         pw += ['pasted@0'] if 'com.apple.pasteboard.pasted' in jobs and 'nopwpasted' not in tokens else []
-        # lab 2 C73: sharingd and lsd are demand jobs on the default route; a device keeps both running, so they start after the
-        # app's first UI (@ui) instead of during its launch: warm for the first share sheet / LaunchServices call (CompatProbe's
-        # uikit.share-sheet, document-picker and WebKit probes timed out on their cold start: MEASURED lab 2 t27 cp-def)
+        # lab 2 C73: Frostline warms sharingd and lsd after the first UI. The simulator plist for sharingd sets
+        # RunAtLoad and KeepAlive. CompatProbe's share-sheet, document-picker and WebKit probes timed out with
+        # both jobs cold (MEASURED lab 2 t27 cp-def).
         pw += ['sharingd@ui'] if 'sharingd' in tokens and 'noprewarmui' not in tokens else []
         pw += ['lsd@ui'] if 'com.apple.lsd' in jobs and 'pwlsd' not in tokens and 'noprewarmui' not in tokens else []
-        # lab 2 C182: the keyboard daemon kbd (C50, a demand job) after the first UI too. Its first lookup came from the first text
-        # field to take focus (kbd spawned 100-130 ms after begin-editing), so its cold start (~0.5-0.7 s of dyld: no shared cache)
-        # and its first input manager were inside the keyboard bring-up. MEASURED lab 2 t70, Wikipedia on the services route,
-        # keyboard did-show after begin-editing: on demand 2239-2295 ms (5), prewarmed 1721-1812 (3), prewarmed + the kbd warm of
-        # LinuxAXLookupCache.dylib (C182, the input manager's autofill singleton at kbd start) 1407-1515 (8). KeePassium: no change
-        # (1.17-1.58 s in every arm; its bring-up does not wait for kbd). nopwkbd (or noprewarmui, or FROSTLINE_PREWARM_KBD=0) = on
-        # demand only.
-        pw += ['kbd@ui'] if ('com.apple.TextInput.kbd' in jobs and 'nopwkbd' not in tokens and 'noprewarmui' not in tokens
-                             and os.environ.get('FROSTLINE_PREWARM_KBD', '1') != '0') else []
+        # lab 2 C182: the keyboard daemon kbd (a demand job) after the first UI too: its first lookup came from the first text
+        # field to take focus, so its cold start and first input manager were inside the keyboard bring-up. MEASURED lab 2 t70,
+        # Wikipedia: first keyboard 1.7-1.8 s prewarmed, 2.2-2.3 s on demand; t174 (4.37.11): 1,753 ms against 2,648 ms. The warm
+        # profile keeps it; the lean profile (--profile lean) leaves it to the first lookup (kbd_prewarm_requested).
+        pw += ['kbd@ui'] if 'com.apple.TextInput.kbd' in jobs and kbd_prewarm_requested(tokens) else []
         # lab 2 C172: searchd after the first UI is opt-in (pwsearchd). Prewarmed, it cost the CompatProbe AVPlayer timing probe
         # (avfoundation.avplayer-m4a FAIL 6 of 6; on demand only PASS 3 of 3, MEASURED lab 2 t63), and it did not make the
         # picker's first Recents query succeed: searchd builds its index on the first query (~3.7 s), not at start.
@@ -1114,6 +1141,10 @@ def main():
     # 297 MB (trustd and securityd map it too). Turn 11: -208 MB private dirty per app. 'nodaemoncache' is the A/B off switch.
     assert len(tokens & {'daemoncache', 'nodaemoncache'}) <= 1, args.variant
     flags += [] if 'nodaemoncache' in tokens else ['--daemon-dyld-cache']
+    # lab 2 t176: DisplayHost maps the admitted cache too when run.py's pin self-check passes (opt-in: dhcache or
+    # FROSTLINE_CHILD_ENV_FROSTLINE_DISPLAYHOST_CACHE=1); nodhcache forces it off.
+    assert len(tokens & {'dhcache', 'nodhcache'}) <= 1, args.variant
+    flags += ['--displayhost-dyld-cache'] if 'dhcache' in tokens else ['--no-displayhost-dyld-cache'] if 'nodhcache' in tokens else []
     # canon4.10 H12: XCTest runs get app group containers by default, as lab 3 runs them (xct_drive5.sh XCT_APPGROUP=1)
     if args.xct and 'appgroup' not in tokens and 'noappgroup' not in tokens:
         flags += ['--app-group-containers']

@@ -17,6 +17,9 @@
  * (12, 13, 26 at their offsets; 22, 23, 27 NULL) matches; any mismatch leaves QuartzCore unchanged (one log line).
  * FROSTLINE_SW_IGNORE_ALPHA=0 turns it off. */
 #define CVIA_TABLE 0x337058   /* CA::OGL::SWContext blend kernels by CA::OGL blend mode (draw_elements +0x103514) */
+/* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
+DH_CACHE_POINTERS("sw-ignore-alpha.blend-kernels", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", CVIA_TABLE, 0x337058, "12=0x10a48c,13=0x10a520,26=0x10ab8c,22=0,23=0,27=0");
+
 typedef void (*cvia_fn)(uint32_t *, const uint32_t *, const uint32_t *, unsigned long, const uint32_t *);
 static cvia_fn cvia_base[3];   /* plusL (Add), subtractS (SubS), plusD */
 static _Atomic unsigned long cvia_spans[3], cvia_px_translucent_dest;
@@ -45,7 +48,10 @@ static void cvia_subs(uint32_t *o,const uint32_t *d,const uint32_t *s,unsigned l
 static void cvia_plusd(uint32_t *o,const uint32_t *d,const uint32_t *s,unsigned long n,const uint32_t *x){cvia_run(2,o,d,s,n,x);}
 static int cvia_install(const void *qcBase){
     const char *e=getenv("FROSTLINE_SW_IGNORE_ALPHA");if(e && !strcmp(e,"0")){fprintf(stderr,"frostline-sw-ignore-alpha off (FROSTLINE_SW_IGNORE_ALPHA=0)\n");return 0;}
-    uintptr_t b=(uintptr_t)qcBase;uintptr_t *t=(uintptr_t *)(b+CVIA_TABLE);
+    /* lab 2 t176: the table is in __DATA_CONST, which the cache moves: its loaded address via dh_img_addr (identity uncached) */
+    struct dh_img qc;if(dh_img_for(&qc,qcBase)){fprintf(stderr,"frostline-sw-ignore-alpha refused: %s\n",qc.why);return EPROTO;}
+    uintptr_t b=(uintptr_t)qcBase;uintptr_t *t=(uintptr_t *)dh_img_addr(&qc,CVIA_TABLE,28*sizeof(uintptr_t));
+    if(!t){fprintf(stderr,"frostline-sw-ignore-alpha refused: table +0x%x not in a loaded segment\n",CVIA_TABLE);return EPROTO;}
     if(t[12]!=b+0x10a48c || t[13]!=b+0x10a520 || t[26]!=b+0x10ab8c || t[22] || t[23] || t[27]){
         fprintf(stderr,"frostline-sw-ignore-alpha refused: entries %lx %lx %lx %lx %lx %lx\n",(unsigned long)(t[12]-b),(unsigned long)(t[13]-b),
                 (unsigned long)(t[26]-b),(unsigned long)t[22],(unsigned long)t[23],(unsigned long)t[27]);return EPROTO;}

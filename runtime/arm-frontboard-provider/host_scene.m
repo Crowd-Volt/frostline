@@ -22,6 +22,7 @@
 #include "../arm-display/screen_geometry.h"
 #import <objc/message.h>
 #include "pin_memo.h"   /* lab 4 L4-0070: positive-only memo of per-frame pin lookups */
+#include "../arm-genuine-ca/dh_image.h"   /* lab 2 t176: dh_code_same (pinned code bytes with a cached image) */
 #define dladdr cvMemoDladdr
 #endif
 
@@ -343,6 +344,8 @@ static BOOL methodOrigin(const char *name, SEL selector, BOOL classMethod, uintp
 static const char *const CVOwnedSettingsCoreClass="FBSSceneSettingsCore";
 static NSString *const CVOwnedFBSImage=@"a24a988d18bb8b29db0bf6ddf61e1dfdd8893a91b46bdd13c4e68f3688404152";
 static const uintptr_t CVOwnedOrientationSetterOffset=0x21450;
+/* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
+DH_CACHE_CODE("host-scene.fbs-orientation-setter", "/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", 0x21450, 0x21450, 32);
 static const unsigned char CVOwnedOrientationSetterCode[32]={
     0xff,0xc3,0x00,0xd1,0xf4,0x4f,0x01,0xa9,0xfd,0x7b,0x02,0xa9,0xfd,0x83,0x00,0x91,
     0xf3,0x03,0x01,0xaa,0xf4,0x03,0x00,0xaa,0x02,0x02,0x00,0xb4,0x48,0x05,0x00,0xf0};
@@ -774,7 +777,7 @@ static void CVHostAuthorityWake(void);   /* lab 3 v176: below, with the quiet ti
     if (!ownedFBSDispatch(settings,@selector(setInterfaceOrientation:),"v24@0:8q16",CVOwnedOrientationSetterOffset,&setter))
         return fail(EPROTO,@"Live setInterfaceOrientation: does not resolve to the pinned FBSSceneSettingsCore IMP.");
     IMP imp=class_getMethodImplementation(object_getClass(settings),@selector(setInterfaceOrientation:));
-    if (memcmp((const void *)imp,CVOwnedOrientationSetterCode,sizeof(CVOwnedOrientationSetterCode)))
+    if (!dh_code_same((const void *)imp,CVOwnedOrientationSetterCode,sizeof(CVOwnedOrientationSetterCode)))   /* lab 2 t176 */
         return fail(EPROTO,@"Live orientation setter code bytes differ from the pinned FBS image.");
     id<CVPinnedOwnedPortraitSettings> typed=settings;
     long launchOrientation=CVLaunchInterfaceOrientation();

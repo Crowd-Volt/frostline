@@ -711,8 +711,9 @@ def _status_lines(ui, o):
         return ['No app is running.  Start one: frostline up NAME   (frostline apps lists them)']
     if st == 'ready':
         rem = o.get('remaining_s')
-        return [_ok(ui, 'Running  %s' % _dim(ui, '(session %s, up %s%s)' % (
-            o['session'], U.human_time(o.get('uptime_s') or 0), (', %s left' % U.human_time(rem)) if rem else '')))]
+        return [_ok(ui, 'Running  %s' % _dim(ui, '(session %s, up %s%s%s)' % (
+            o['session'], U.human_time(o.get('uptime_s') or 0), (', %s left' % U.human_time(rem)) if rem else '',
+            ', lean profile' if o.get('profile') == 'lean' else '')))]
     if o.get('app_gone') or o.get('server_died'):   # DOGFOOD-3 F4
         return ['%s The app is gone: %s  %s' % (ui.mark('warn'), o.get('app_gone') or o.get('server_died'), _dim(ui, '(session %s)' % o['session'])),
                 *_app_exit_lines(o.get('app_exit')), '  Next  %s' % o.get('next')]

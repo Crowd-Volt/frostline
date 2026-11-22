@@ -304,13 +304,13 @@ static CVTouchEventRef make_finger(uint64_t ticks, uint32_t index, uint32_t mask
  * UIKit sees it as the same touch at a new location (UITouchPhaseMoved). */
 static CVTouchEventRef make_touch(uint32_t context, double x, double y, int phase,
                                   uint64_t ticks, double initial_seconds, uint64_t sender_id,
-                                  char *attribute_stage, size_t attribute_stage_capacity, double major) {
+                                  char *attribute_stage, size_t attribute_stage_capacity, double major, uint32_t extra_mask) {
     BOOL active = phase != 2;
     /* A move marks only the position (kIOHIDDigitizerEventPosition); range and
      * touch are unchanged, so their bits must not be set. Down keeps the
      * previously qualified Range|Touch|Identity mask, up keeps the
      * Range|Touch|Position|Identity mask that ends the touch. */
-    uint32_t mask = phase == 0 ? 0x23 : (phase == 1 ? 0x04 : 0x27);
+    uint32_t mask = (phase == 0 ? 0x23 : (phase == 1 ? 0x04 : 0x27)) | extra_mask;
     CVTouchEventRef hand = IOHIDEventCreateDigitizerEvent(NULL, ticks, 3, 1, 1, mask, 0,
         x, y, 0, active ? 0.5 : 0, 0, active, active, 0);
     /* pathIndex 2: the value every lab flow (lab 3 flow35-53, canon1-14; lab 2 r/s/agent; main lab
@@ -556,12 +556,28 @@ void cv_iohid_touch_injector_set_router(cv_iohid_router router) { atomic_store(&
 
 /* C124: testmanagerd's virtual HID service supplies normalized digitizer input. Keep the hit-test route for
  * the entire contact, and use the same BKS attributes, authentic touch path and queue serializer as CLI input.
- * Multi-contact input is refused explicitly until its stream identities are tracked here. No key values are logged. */
+ * No key values are logged.
+ * lab 4 t129: multi-contact input (XCUIElement pinch(withScale:velocity:), rotate(_:withVelocity:), two-finger taps) is a hand
+ * event with one finger child per contact. Each child keeps its slot for its whole contact, keyed by its digitizer identity
+ * (kIOHIDEventFieldDigitizerIdentity), and the frame goes out through the same make_multitouch the CLI's multitouch plans use
+ * (finger index 2 + slot, one BKS path per finger), routed once at the gesture's first touch-down. A contact that is missing
+ * from a frame is lifted where it was last seen. Before, any frame with two children was refused (ENOTSUP), so pinch and
+ * rotate reached no recognizer (ParityLab multitouch-gestures, MEASURED t128). */
 extern uint32_t IOHIDEventGetType(CVTouchEventRef);
 extern double IOHIDEventGetFloatValue(CVTouchEventRef,uint32_t);
 extern long IOHIDEventGetIntegerValue(CVTouchEventRef,uint32_t);
 extern CFArrayRef IOHIDEventGetChildren(CVTouchEventRef);
 static pthread_mutex_t decoded_input_lock=PTHREAD_MUTEX_INITIALIZER;
+#define CV_FIELD_DIGITIZER_IDENTITY ((11u << 16) | 6u)
+/* lab 4 t129: the digitizer event mask's flags above the range/touch/position/identity/attribute/cancel/start bits. Recap
+ * (testmanagerd) sets edge bits on a touch that starts at the screen edge: a drag from x = 0 carried mask 0x8040022 instead of
+ * 0x22 (MEASURED, ParityLab multitouch-gestures 04-edge). UIScreenEdgePanGestureRecognizer starts from these HID edge flags,
+ * not from the location, so XCTest's flags are kept on the rebuilt touch (they were dropped, and the edge pan never began). */
+#define CV_FIELD_DIGITIZER_EVENT_MASK ((11u << 16) | 7u)
+#define CV_DIGITIZER_FLAG_BITS 0xFFFFFE00u
+#define CV_FIELD_DIGITIZER_TOUCH ((11u << 16) | 9u)
+static struct { BOOL on; long identity; double x, y; } synth_finger[CV_MAX_FINGERS];   /* lab 4 t129, under decoded_input_lock */
+static BOOL synth_multi;
 /* lab 2 t119: a system alert DisplayHost shows (arm-display/system_alert.m) is modal for XCTest's synthesized input too, as
  * SpringBoard's alert window is on a device: a contact that starts while an alert is up belongs to the alert (its down and
  * up points go to cv_system_alert_consume, which answers a tap on a button), and keys and text typed meanwhile reach no app.
@@ -587,7 +603,65 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
         struct cv_iohid_route route={0};uint64_t ticks=mach_absolute_time();char stage[96]={0};
         if(type==11){
             CFArrayRef children=IOHIDEventGetChildren(source);CFIndex count=children?CFArrayGetCount(children):0;
-            if(count>1){error=ENOTSUP;goto done;}
+            if(count>1||synth_multi){
+                /* lab 4 t129: one multi-contact frame (see above). raw[] are interface points before the route offset. */
+                if(count>CV_MAX_FINGERS){error=ENOTSUP;goto done;}
+                if(!synth_multi&&synth_alert_modal()){error=0;goto done;}   /* an alert is modal: the gesture reaches no app */
+                struct cv_finger f[CV_MAX_FINGERS];uint32_t n=0,seen=0,downs=0;double rx[CV_MAX_FINGERS],ry[CV_MAX_FINGERS];
+                if(!synth_multi&&touching){   /* a single contact became several: it keeps slot 0 (index 2, as make_touch's) */
+                    synth_finger[0].on=YES;synth_finger[0].identity=LONG_MIN;
+                }
+                for(CFIndex c=0;c<(count?count:1);++c){
+                    CVTouchEventRef child=count?(CVTouchEventRef)CFArrayGetValueAtIndex(children,c):source;
+                    double x=IOHIDEventGetFloatValue(child,(11<<16)|0),y=IOHIDEventGetFloatValue(child,(11<<16)|1);
+                    if(!isfinite(x)||!isfinite(y)||x<0||x>1||y<0||y>1){error=ERANGE;goto done;}
+                    x*=FL_SCREEN_PT_W;y*=FL_SCREEN_PT_H;
+                    long identity=IOHIDEventGetIntegerValue(child,CV_FIELD_DIGITIZER_IDENTITY);
+                    BOOL on=IOHIDEventGetIntegerValue(child,CV_FIELD_DIGITIZER_TOUCH)!=0;
+                    int slot=-1;
+                    for(int k=0;k<CV_MAX_FINGERS;++k)if(synth_finger[k].on&&synth_finger[k].identity==identity&&!(seen&(1u<<k))){slot=k;break;}
+                    if(slot<0&&synth_finger[0].on&&synth_finger[0].identity==LONG_MIN&&!(seen&1u)){slot=0;synth_finger[0].identity=identity;}
+                    if(slot<0){
+                        if(!on)continue;   /* a lift for a contact this stream never saw down */
+                        for(int k=0;k<CV_MAX_FINGERS;++k)if(!synth_finger[k].on&&!(seen&(1u<<k))){slot=k;break;}
+                        if(slot<0){error=ENOTSUP;goto done;}
+                        synth_finger[slot].identity=identity;
+                        f[n]=(struct cv_finger){x,y,(uint32_t)slot,0};++downs;
+                    }else f[n]=(struct cv_finger){x,y,(uint32_t)slot,on?1u:2u};
+                    seen|=1u<<slot;rx[n]=x;ry[n]=y;++n;
+                }
+                for(int k=0;k<CV_MAX_FINGERS;++k)if(synth_finger[k].on&&!(seen&(1u<<k))){   /* gone from the frame: lifted */
+                    rx[n]=synth_finger[k].x;ry[n]=synth_finger[k].y;f[n]=(struct cv_finger){rx[n],ry[n],(uint32_t)k,2};++n;
+                }
+                if(!n)goto done;
+                BOOL any_on=NO;for(int k=0;k<CV_MAX_FINGERS;++k)any_on|=synth_finger[k].on;
+                if(!any_on&&!touching){   /* the gesture's first frame: route at its first touch-down */
+                    uint32_t d=0;while(d<n&&f[d].phase!=0)++d;
+                    if(d==n)goto done;
+                    error=router(f[d].x,f[d].y,0,0,&contact);if(error)goto done;
+                    mach_timebase_info_data_t tb={0};mach_timebase_info(&tb);
+                    initial=(double)ticks*tb.numer/tb.denom/1e9;
+                }
+                route=contact;
+                if(!route.transport||!route.read_live_lease||!route.context_id){error=ENODEV;goto done;}
+                for(uint32_t k=0;k<n;++k){f[k].x+=route.dx;f[k].y+=route.dy;}
+                phase=(int)f[0].phase;
+                char stage_m[96]={0};
+                event=make_multitouch(route.context_id,f,n,ticks,initial,cv_iohid_transport_registry_id(route.transport),stage_m,sizeof(stage_m));
+                if(!event){error=EIO;goto done;}
+                audit_token_t audit={{0}};uint64_t generation=0;struct cv_iohid_publish_result result={0};
+                error=route.read_live_lease(route.lease_context,&audit,&generation);
+                if(!error){input_activity();error=cv_iohid_transport_publish(route.transport,event,&audit,generation,&result);}
+                if(!error&&result.ring_result)error=EIO;
+                if(!error){
+                    synth_multi=NO;
+                    for(uint32_t k=0;k<n;++k){uint32_t sl=f[k].slot;
+                        synth_finger[sl].on=f[k].phase!=2;synth_finger[sl].x=rx[k];synth_finger[sl].y=ry[k];synth_multi|=synth_finger[sl].on;}
+                    touching=synth_multi;
+                    if(rows<256)fprintf(stderr,"frostline-synth-input multitouch fingers=%u downs=%u active=%d\n",n,downs,(int)synth_multi);
+                }
+                goto done;
+            }
             if(count==1)source=(CVTouchEventRef)CFArrayGetValueAtIndex(children,0);
             double x=IOHIDEventGetFloatValue(source,(11<<16)|0),y=IOHIDEventGetFloatValue(source,(11<<16)|1);
             /* Wave 3 P0 (geo-safe-area-live): after a runtime rotation XCTest's point arrives in the scene's interface space,
@@ -631,7 +705,8 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
                         orientation,scene_x,scene_y,x,y,route.pid,rotated_pid,in_scene?"scene":"display");
             event=make_touch(route.context_id,(in_scene?scene_x:x)+route.dx,(in_scene?scene_y:y)+route.dy,phase,ticks,initial,
                              cv_iohid_transport_registry_id(route.transport),stage,sizeof(stage),
-                             IOHIDEventGetFloatValue(source,CV_FIELD_DIGITIZER_MAJOR_RADIUS));   /* C157: XCTest's own radius */
+                             IOHIDEventGetFloatValue(source,CV_FIELD_DIGITIZER_MAJOR_RADIUS),   /* C157: XCTest's own radius */
+                             (uint32_t)IOHIDEventGetIntegerValue(source,CV_FIELD_DIGITIZER_EVENT_MASK)&CV_DIGITIZER_FLAG_BITS);
         }else if((type==3||type==30)&&synth_alert_modal()){
             /* lab 2 t119: keys and text while a system alert is up reach no app */
             if(rows<256)fprintf(stderr,"frostline-synth-input alert-held type=%u\n",type);
@@ -867,7 +942,7 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
             double tx = s->x + rdx, ty = s->y + rdy;   /* C69: rdx/rdy */
             if (i != &routed) display_to_scene(&tx, &ty);   /* C90 */
             event = make_touch(context, tx, ty, phase, ticks, initial_seconds, sender_id,
-                               attribute_stage, sizeof(attribute_stage), -1);
+                               attribute_stage, sizeof(attribute_stage), -1, 0);
             if (phase == 1) ++moves;
             if (phase == 2) { to_x = s->x; to_y = s->y; }
             if (!event) {

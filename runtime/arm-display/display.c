@@ -30,6 +30,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include "bootstrap_wire.h"
+#include "bootstrap_evidence.h"
 
 /* The reserved MachService's owner is the spawned job; the process that actually
  * checks in is that job or a descendant of it (mldr execs the real binary), so
@@ -205,6 +206,7 @@ static pthread_mutex_t device_lock=PTHREAD_MUTEX_INITIALIZER;
 #include "ca_display_wire.h"
 #include "ca_display_info.h"
 #include "screen_geometry.h"
+#include "secondary_open_auth.h"
 #ifdef ARM_UIS_INITIALIZATION
 #include "../arm-uis-initialization/listener.h"
 #ifdef ARM_FRONTBOARD_PROVIDER
@@ -393,6 +395,21 @@ static char ca_display_uuid[37];
 static void die(const char *name, int rc) {
  fprintf(stderr,"linux-display fatal %s=%d\n",name,rc);fflush(stderr);_exit(90);
 }
+/* Active density r2: the raw bootstrap request files go to /frames/bootstrap/, not /frames itself. Under Darling every
+ * missed path lookup re-reads the whole parent directory, and /frames is probed many times a second (the app ~38/s and a
+ * DocumentManager plug-in ~40/s, MEASURED r1 strace); the up to 512 request files were ~490 of /frames' ~730 entries
+ * (MEASURED r2, Bark after 3 taps). LINUX_DISPLAY_BOOTSTRAP_FLAT=1 (runner: FROSTLINE_BOOTSTRAP_EVIDENCE_DIR=0) keeps the
+ * flat names; so does a directory the guest made unusable. The device-host mode keeps /device/bootstrap-<n>.msg. The layout,
+ * the pinned directory and the advisory failure handling are bootstrap_evidence.h's (bootstrap_evidence_store; review of #1179):
+ * a failure to keep evidence is reported here and the request is answered all the same. Only the bootstrap thread calls this. */
+static void bootstrap_evidence_keep(unsigned index,const void *bytes,size_t length) {
+ static struct bootstrap_evidence ev;static int ready,reported;
+ if(!ready){const char *flat=getenv("LINUX_DISPLAY_BOOTSTRAP_FLAT");
+  bootstrap_evidence_init(&ev,"/frames",device_host_mode?"/device":NULL,flat&&!strcmp(flat,"1"));ready=1;}
+ int err=bootstrap_evidence_store(&ev,index,bytes,length);
+ if(ev.state==2&&ev.pin_errno&&reported<1){reported=1;fprintf(stderr,"linux-display bootstrap-evidence-dir-unusable errno=%d flat=1\n",ev.pin_errno);}
+ if(err){static unsigned failed;if(failed++<8)fprintf(stderr,"linux-display bootstrap-evidence-unavailable index=%u errno=%d\n",index,err);}
+}
 #ifdef ARM_UIS_INITIALIZATION
 /* Frostline reliability: per-kind evidence cap. Each distinct "event" kind keeps its first
  * UIS_KIND_FILES rows as files; later rows of that kind are count-only (frostline-uis-counts.json
@@ -477,6 +494,7 @@ static void uis_record_json(void *unused,const char *bytes,size_t length) {
  * the tags it is told to relaunch); every other reserved name is unchanged. */
 #include <mach/notify.h>
 #include <limits.h>
+#include "../arm-genuine-ca/dh_image.h"   /* lab 2 t176: dh_code_same (pinned code bytes with a cached image) */
 static mach_port_t job_notify_port;
 static pthread_once_t job_notify_once=PTHREAD_ONCE_INIT;
 void (*linux_display_job_demand_hook)(long old_owner);
@@ -964,27 +982,37 @@ static int uis_sender_is_hosted_job(long pid) {
 extern int linux_display_job_is_ui_application(long pid) __attribute__((weak));   /* lab 2 C64 (launcher.c) */
 /* C123: independently captured kernel bootstrap audits, bounded to hosted top-level application jobs. */
 extern int linux_display_job_is_view_service(long) __attribute__((weak));
-static struct { long pid; audit_token_t audit; } scene_job_audits[16];
+extern unsigned long long linux_display_job_instance(long) __attribute__((weak));   /* review of #1137 (launcher.c): (pid, instance) names one process */
+static struct { long pid; unsigned long long instance; audit_token_t audit; } scene_job_audits[16];
 static pthread_mutex_t scene_job_audit_lock=PTHREAD_MUTEX_INITIALIZER;
 static _Atomic long scene_foreground_pid;
+/* review of #1137: the foreground lease (secondary_open_auth.h): the XCTest target instance granted the scene, committed only after
+ * the scene was configured. Guarded by frontboard_lease_lock. scene_foreground_pid above still gates presentation while the scene
+ * is being configured; the lease alone gates com.apple.frontboard.open. */
+static struct fl_open_lease scene_lease;
 /* Scene owners stay retained for the provider lifetime, even after close. */
 static _Atomic(void *) scene_foreground_owner;
 static int scene_experiment(void){const char *v=getenv("LINUX_DISPLAY_UITEST_APP_SCENE");return v&&!strcmp(v,"1");}
 static void scene_capture_job_audit(audit_token_t token){
  long pid=token.val[5];if(!scene_experiment()||!token.val[7]||!linux_display_job_is_ui_application||
     !linux_display_job_is_ui_application(pid)||!linux_display_job_is_view_service||linux_display_job_is_view_service(pid))return;
+ /* review of #1137: the capture belongs to the instance of the job that is running now; none running = nothing to record */
+ unsigned long long instance=linux_display_job_instance?linux_display_job_instance(pid):0;if(!instance)return;
  pthread_mutex_lock(&scene_job_audit_lock);int slot=-1;
  for(int i=0;i<16;i++){if(scene_job_audits[i].pid==pid){slot=i;break;}
-  if(slot<0&&(!scene_job_audits[i].pid||!linux_display_job_is_ui_application(scene_job_audits[i].pid)))slot=i;}
- if(slot>=0){scene_job_audits[slot].pid=pid;scene_job_audits[slot].audit=token;}
+  if(slot<0&&(!scene_job_audits[i].pid||!scene_job_audits[i].instance||
+     !linux_display_job_instance||linux_display_job_instance(scene_job_audits[i].pid)!=scene_job_audits[i].instance))slot=i;}
+ if(slot>=0){scene_job_audits[slot].pid=pid;scene_job_audits[slot].instance=instance;scene_job_audits[slot].audit=token;}
  pthread_mutex_unlock(&scene_job_audit_lock);
 }
 static int scene_read_child_audit(void *unused,long pid,audit_token_t *out){
  (void)unused;if(!out)return EINVAL;
  if(pid==atomic_load(&uis_actual_child))return uis_read_owned_child_audit(NULL,out);
  if(!scene_experiment()||!linux_display_job_is_ui_application||!linux_display_job_is_ui_application(pid))return EACCES;
+ /* review of #1137: an audit recorded for an earlier process (a recycled pid, the job's previous spawn) is not this process's */
+ unsigned long long instance=linux_display_job_instance?linux_display_job_instance(pid):0;if(!instance)return EACCES;
  int e=EACCES;pthread_mutex_lock(&scene_job_audit_lock);
- for(int i=0;i<16;i++)if(scene_job_audits[i].pid==pid){*out=scene_job_audits[i].audit;e=0;break;}
+ for(int i=0;i<16;i++)if(scene_job_audits[i].pid==pid&&scene_job_audits[i].instance==instance){*out=scene_job_audits[i].audit;e=0;break;}
  pthread_mutex_unlock(&scene_job_audit_lock);return e;
 }
 /* Wave 3 P0 (#1204 review): the pid of the selected foreground scene (the one a live rotation turns), else the app child; the
@@ -1666,7 +1694,7 @@ static void *registry_main(void *unused) {
     raw.h.msgh_local_port,raw.h.msgh_voucher_port,sizeof(raw));
    die("unsupported-bootstrap-framing",1);
   }
-  char path[96];snprintf(path,sizeof(path),device_host_mode?"/device/bootstrap-%u.msg":"/frames/bootstrap-%u.msg",request_index++);   /* lab 2 C55 */
+  unsigned evidence_index=request_index++;   /* lab 2 C55 */
   /* The measured preferences read completes despite hundreds of diagnostic
    * lookups; the full app exceeds 1024 during startup and its repeated
    * diagnosticd lookups reached 16384 after 122s on h71. Retain the raw bytes
@@ -1681,8 +1709,7 @@ static void *registry_main(void *unused) {
   size_t length=raw.h.msgh_size+52;
 #ifndef ARM_BOOTSTRAP_EVIDENCE_MAX_FILES
   if(request_index<=16384) {
-   FILE *evidence=fopen(path,"wbx");if(!evidence)die("bootstrap-evidence-open",errno);
-   if(fwrite(raw.bytes,1,length,evidence)!=length||fclose(evidence))die("bootstrap-evidence-write",1);
+   bootstrap_evidence_keep(evidence_index,raw.bytes,length);   /* advisory: never ends the service */
   } else if(request_index==16385) {
    fprintf(stderr,"linux-display bootstrap-evidence-retention-complete files=16384 later-requests-logged-only=1\n");
   }
@@ -1693,8 +1720,7 @@ static void *registry_main(void *unused) {
    * the unsupported-framing file and the UIS audit file are unchanged. */
   _Static_assert(ARM_BOOTSTRAP_EVIDENCE_MAX_FILES>=1&&ARM_BOOTSTRAP_EVIDENCE_MAX_FILES<=16384,"bootstrap evidence files must be 1..16384");
   if(request_index<=ARM_BOOTSTRAP_EVIDENCE_MAX_FILES) {
-   FILE *evidence=fopen(path,"wbx");if(!evidence)die("bootstrap-evidence-open",errno);
-   if(fwrite(raw.bytes,1,length,evidence)!=length||fclose(evidence))die("bootstrap-evidence-write",1);
+   bootstrap_evidence_keep(evidence_index,raw.bytes,length);   /* advisory: never ends the service */
   } else if(request_index==ARM_BOOTSTRAP_EVIDENCE_MAX_FILES+1) {
    fprintf(stderr,"linux-display bootstrap-evidence-retention-complete files=%u configured=1 later-requests-logged-only=1\n",
     (unsigned)ARM_BOOTSTRAP_EVIDENCE_MAX_FILES);
@@ -2096,6 +2122,8 @@ static void frontboard_xpc_peer_event(unsigned peer_index,xpc_object_t message) 
  xpc_retain(message);frontboard_xpc_messages[index]=message;
  frontboard_xpc_record(index,peer_index,message);
 }
+/* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
+DH_CACHE_CODE("display.libxpc-endpoint-binding", "/usr/lib/system/libxpc.dylib", 0x22e04, 0x22e04, 32);
 static int frontboard_xpc_start(void) {
  typedef mach_port_t (*copy_listener_port_fn)(xpc_endpoint_t);
  void *symbol=dlsym(RTLD_DEFAULT,"xpc_endpoint_copy_listener_port_4sim");
@@ -2104,7 +2132,7 @@ static int frontboard_xpc_start(void) {
  if(!symbol||!dladdr(symbol,&binding)||!dladdr((const void *)xpc_endpoint_create,&anchor)||
     !binding.dli_fname||binding.dli_fbase!=anchor.dli_fbase||
     (uintptr_t)symbol-(uintptr_t)binding.dli_fbase!=0x22e04||
-    memcmp(symbol,pinned_code,sizeof(pinned_code)))return ENOTSUP;
+    !dh_code_same(symbol,pinned_code,sizeof(pinned_code)))return ENOTSUP;   /* lab 2 t176: cache rewrites allowed (dh_image.h) */
  const char *suffix="/usr/lib/system/libxpc.dylib";size_t path_length=strlen(binding.dli_fname),suffix_length=strlen(suffix);
  if(path_length<suffix_length||strcmp(binding.dli_fname+path_length-suffix_length,suffix))return ENOTSUP;
  frontboard_xpc_queue=dispatch_queue_create("com.rowan.display.frontboard-xpc",DISPATCH_QUEUE_SERIAL);
@@ -2509,14 +2537,52 @@ static int scene_configure_secondary(void *primary,void *connection,const audit_
  void *previous=atomic_load(&scene_foreground_owner);
  if(!(prune&&!strcmp(prune,"0"))&&previous)for(unsigned i=0;i<count;i++)if(owners[i]==previous){closing=1;break;}
  if(count-closing>=SCENE_LIVE_MAX){fl_limit_hit("live-scenes",(long)(count-closing)+1,SCENE_LIVE_MAX,"refused",&scene_cap_hits);return ENOSPC;}
+ /* review of #1137: this grant names the target INSTANCE (pid, launcher instance, full audit token) in a lease that is not committed
+  * yet, and ends the previous target's authority at once. A target that is not a running job instance is refused. */
+ { unsigned long long instance=linux_display_job_instance?linux_display_job_instance(token->val[5]):0;
+   pthread_mutex_lock(&frontboard_lease_lock);int lb=fl_lease_begin(&scene_lease,token->val[5],instance,token->val);pthread_mutex_unlock(&frontboard_lease_lock);
+   if(lb)return EACCES; }
  atomic_store(&scene_foreground_owner,NULL);
  pthread_mutex_lock(&frontboard_lease_lock);atomic_store(&scene_foreground_pid,token->val[5]);pthread_mutex_unlock(&frontboard_lease_lock);
  if(previous){cv_provider_bridge_close(previous);
   if(closing)for(unsigned i=0;i<count;i++)if(owners[i]==previous){owners[i]=owners[--count];break;}}
  for(unsigned i=0;i<100;i++){e=cv_gca_reset_for_next_child(genuine_ca_owner);if(e!=EBUSY)break;usleep(10000);}
  void *made=NULL;if(!e)e=cv_provider_bridge_configure_secondary(primary,connection,token,&made);
+ /* review of #1137: the lease commits only now, after the scene was configured, and only while this very instance still runs. A
+  * grant that failed (reset, configure, a target that died meanwhile) leaves no foreground pid and no lease behind. */
+ pthread_mutex_lock(&frontboard_lease_lock);
+ if(!e)e=fl_lease_commit(&scene_lease,linux_display_job_instance?linux_display_job_instance(token->val[5]):0);
+ if(e){fl_lease_clear(&scene_lease);atomic_store(&scene_foreground_pid,0);}
+ pthread_mutex_unlock(&frontboard_lease_lock);
+ if(e&&made){cv_provider_bridge_close(made);made=NULL;}
  if(!e){owners[count++]=made;atomic_store(&scene_foreground_owner,made);fl_limit_level("live-scenes",(long)count,SCENE_LIVE_MAX,&scene_cap_hw);}
  fprintf(stderr,"linux-display secondary-scene pid=%u result=%d count=%u\n",token->val[5],e,count);
+ return e;
+}
+/* Authorize com.apple.frontboard.open on the view-service domain ONLY for the committed foreground lease: the authenticated top-level
+ * UI application job (XCTest target) that was granted the scene, still the same running instance, with the audit token it was granted
+ * under, never for view services (vs_*), extensions (vs_x_*), or unauthenticated children. Called when the connection is accepted AND
+ * again at every open request (listener.m), so a target that lost the foreground, exited, was replaced, or whose pid was recycled
+ * has no authority left (review of #1137). */
+static int scene_authorize_secondary_open(void *primary,const audit_token_t *token){
+ (void)primary;
+ _Static_assert(sizeof(((audit_token_t *)0)->val[0])==sizeof(uint32_t)&&sizeof(((audit_token_t *)0)->val)==32,"audit token layout");
+ long pid=token?(long)token->val[5]:0;
+ audit_token_t actual;memset(&actual,0,sizeof(actual));
+ int is_ui=pid>0&&linux_display_job_is_ui_application&&linux_display_job_is_ui_application(pid);
+ int is_vs=pid>0&&(!linux_display_job_is_view_service||linux_display_job_is_view_service(pid));
+ int audit_ok=pid>0&&scene_read_child_audit(NULL,pid,&actual)==0;
+ unsigned long long instance=pid>0&&linux_display_job_instance?linux_display_job_instance(pid):0;
+ pthread_mutex_lock(&frontboard_lease_lock);
+ struct fl_open_lease lease=scene_lease;
+ pthread_mutex_unlock(&frontboard_lease_lock);
+ int e=fl_authorize_secondary_open(
+  scene_experiment(),
+  token?token->val:NULL,
+  atomic_load_explicit(&uis_actual_child,memory_order_acquire),
+  &lease,instance,is_ui,is_vs,audit_ok,audit_ok?actual.val:NULL);
+ fprintf(stderr,"linux-display secondary-open-auth pid=%ld result=%d lease_pid=%ld committed=%d instance=%llu lease_instance=%llu ui=%d vs=%d audit_ok=%d\n",
+  pid,e,lease.pid,lease.committed,instance,lease.instance,is_ui,is_vs,audit_ok);
  return e;
 }
 #endif
@@ -3006,7 +3072,10 @@ int linux_display_start(const char *path) {
    inputs.frontboard_configure=cv_provider_bridge_configure;
    inputs.frontboard_close=cv_provider_bridge_close;inputs.frontboard_owner=frontboard_provider_owner;
 #ifdef ARM_GENUINE_CA_FIRST_FRAME
-   if(scene_experiment())inputs.frontboard_configure_secondary=scene_configure_secondary;
+   if(scene_experiment()){
+    inputs.frontboard_configure_secondary=scene_configure_secondary;
+    inputs.frontboard_authorize_secondary_open=scene_authorize_secondary_open;
+   }
 #endif
    inputs.frontboard_open_url=cv_provider_bridge_open_url;   /* lab 2 C18 */
    if(scene_experiment())inputs.frontboard_open_job_url=frontboard_open_job_url;

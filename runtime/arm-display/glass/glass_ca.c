@@ -55,6 +55,7 @@
 #include "glass_cpu.h"
 #include "hint_cache.h"   /* lab 3 v174: when the hint files are re-read */
 #include "../screen_geometry.h"
+#include "../../arm-genuine-ca/dh_image.h"   /* lab 2 t176: QuartzCore __DATA_CONST pins with a cached QuartzCore */
 #include <dlfcn.h>
 #include <libkern/OSCacheControl.h>
 #include <mach-o/dyld.h>
@@ -88,6 +89,17 @@ static const uint32_t fg_vba_sites[] = { /* bl get_int_key with w1 = 331 (inputB
     0x0d0d14,             /* can_filter_in_place */
     0x0d340c,             /* render_vibrant_color_matrix */
     0x190064 };           /* FilterNode::prepare */
+/* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
+DH_CACHE_TEXT("glass.vibrant.prepare-layer-image-1", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x06adb8, 0x06adb8, 4);
+DH_CACHE_TEXT("glass.vibrant.prepare-layer-image-2", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x06b978, 0x06b978, 4);
+DH_CACHE_TEXT("glass.vibrant.can-filter-in-place", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x0d0d14, 0x0d0d14, 4);
+DH_CACHE_TEXT("glass.vibrant.render-vibrant-color-matrix", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x0d340c, 0x0d340c, 4);
+DH_CACHE_TEXT("glass.vibrant.filter-node-prepare", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x190064, 0x190064, 4);
+DH_CACHE_SCAN("glass.glass-background-filter-vtable", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", QC_GB_VTABLE, 0x335268, 0x3353a8, 0x0ccc24, 1);
+DH_CACHE_SCAN("glass.variable-blur-filter-vtable", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", QC_VB_VTABLE, 0x334db0, 0x334ef0, 0x0cb22c, 1);
+DH_CACHE_SCAN("glass.gaussian-blur-filter-vtables", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", QC_VB_VTABLE & ~0xffff, 0x330000, 0x340000, 0x0ca6c8, 1);
+_Static_assert(QC_GB_RENDER == 0x0ccc24 && QC_VB_RENDER == 0x0cb22c && QC_GAUSS_RENDER == 0x0ca6c8, "dh cache scan targets");
+
 #define A_BLEED_AMOUNT 333
 #define A_FACE_SATURATION 376
 #define A_INNER_REFRACTION_HEIGHT 387
@@ -1393,23 +1405,16 @@ static void fg_gauss_render(const void *self, const void *filter, const void *la
 }
 /* every vtable slot in QuartzCore's constant data [lo, hi) that holds base + fn becomes replacement (the classes sharing that
  * render); returns the number patched, 0 none found */
-static int fg_patch_all(uintptr_t base, uintptr_t lo, uintptr_t hi, uintptr_t fn, void *replacement, void **orig) {
-    long page = sysconf(_SC_PAGESIZE); int n = 0;
-    {   /* clamp [lo, hi) to the mapped segment that holds lo (offsets are relative to the __TEXT vmaddr, as every pin here) */
-        const struct mach_header_64 *mh = (const struct mach_header_64 *)base;
-        const struct load_command *lc = (const struct load_command *)(mh + 1); uint64_t text = 0; int found = 0;
-        for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const struct load_command *)((const char *)lc + lc->cmdsize))
-            if (lc->cmd == LC_SEGMENT_64 && !strcmp(((const struct segment_command_64 *)lc)->segname, "__TEXT")) text = ((const struct segment_command_64 *)lc)->vmaddr;
-        lc = (const struct load_command *)(mh + 1);
-        for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const struct load_command *)((const char *)lc + lc->cmdsize)) {
-            if (lc->cmd != LC_SEGMENT_64) continue;
-            const struct segment_command_64 *sg = (const struct segment_command_64 *)lc;
-            uint64_t s0 = sg->vmaddr - text, s1 = s0 + sg->vmsize;
-            if (lo >= s0 && lo < s1) { if (hi > s1) hi = s1; found = 1; break; }
-        }
-        if (!found) return -1;
-    }
-    for (uintptr_t a = base + lo; a < base + hi; a += 8) {
+static int fg_patch_all(const struct dh_img *qc, uintptr_t lo, uintptr_t hi, uintptr_t fn, void *replacement, void **orig) {
+    long page = sysconf(_SC_PAGESIZE); int n = 0; uintptr_t base = qc->base;
+    /* clamp [lo, hi) to the segment that holds lo (on-disk offsets relative to the __TEXT vmaddr, as every pin here); lab 2
+     * t176: then the loaded address of that range, which a cached QuartzCore moves (dh_img_addr; identity uncached) */
+    uint64_t s1 = dh_img_seg_end(qc, lo);
+    if (!s1) return -1;
+    if (hi > s1) hi = s1;
+    uintptr_t at = dh_img_addr(qc, lo, hi - lo);
+    if (!at) return -1;
+    for (uintptr_t a = at; a < at + (hi - lo); a += 8) {
         if (*(uintptr_t *)a != base + fn) continue;
         uintptr_t pg = a & ~(uintptr_t)(page - 1);
         if (mprotect((void *)pg, (size_t)page, PROT_READ | PROT_WRITE)) continue;
@@ -1419,8 +1424,9 @@ static int fg_patch_all(uintptr_t base, uintptr_t lo, uintptr_t hi, uintptr_t fn
     return n;
 }
 
-static int fg_patch_slot(uintptr_t base, uintptr_t vtable, uintptr_t fn, void *replacement, void **orig) {
-    uintptr_t *vt = (uintptr_t *)(base + vtable);
+static int fg_patch_slot(const struct dh_img *qc, uintptr_t vtable, uintptr_t fn, void *replacement, void **orig) {
+    uintptr_t base = qc->base, *vt = (uintptr_t *)dh_img_addr(qc, vtable, 40 * sizeof(uintptr_t));   /* lab 2 t176 */
+    if (!vt) return -3;
     int slot = -1;
     for (int i = 0; i < 40; i++) if (vt[i] == base + fn) { slot = i; break; }
     if (slot < 0) return -1;
@@ -1476,16 +1482,21 @@ static void fg_image_added(const struct mach_header *mh, intptr_t slide) {
         fprintf(stderr, "frostline-glass-ca refuse: CARenderServerStart at +0x%lx, pinned +0x%x\n", (unsigned long)((uintptr_t)start - base), QC_START);
         return;
     }
+    struct dh_img qc;   /* lab 2 t176: the vtables are in __DATA_CONST, which a cached QuartzCore moves */
+    if (dh_img_open(&qc, mh, info.dli_fname)) {
+        fprintf(stderr, "frostline-glass-ca refuse: %s\n", qc.why);
+        return;
+    }
     fg_get_float = (kva_get_float_fn)(base + QC_KVA_GET_FLOAT);
     fg_qc_base = base;
-    int a = fg_patch_slot(base, QC_GB_VTABLE, QC_GB_RENDER, (void *)&fg_gb_render, (void **)&fg_gb_orig);
-    int b = fg_patch_slot(base, QC_VB_VTABLE, QC_VB_RENDER, (void *)&fg_vb_render, (void **)&fg_vb_orig);
+    int a = fg_patch_slot(&qc, QC_GB_VTABLE, QC_GB_RENDER, (void *)&fg_gb_render, (void **)&fg_gb_orig);
+    int b = fg_patch_slot(&qc, QC_VB_VTABLE, QC_VB_RENDER, (void *)&fg_vb_render, (void **)&fg_vb_orig);
     int v = fg_patch_vibrant(base);
     /* L4-0089: the vtables sit in [QC_VB_VTABLE & ~0xffff, +0x10000) with the two above (MEASURED 23F77) */
-    int g = fg_patch_all(base, QC_VB_VTABLE & ~(uintptr_t)0xffff, (QC_VB_VTABLE & ~(uintptr_t)0xffff) + 0x10000, QC_GAUSS_RENDER,
+    int g = fg_patch_all(&qc, QC_VB_VTABLE & ~(uintptr_t)0xffff, (QC_VB_VTABLE & ~(uintptr_t)0xffff) + 0x10000, QC_GAUSS_RENDER,
                          (void *)&fg_gauss_render, (void **)&fg_gauss_orig);
     fg_installed = 1;
-    fprintf(stderr, "frostline-glass-ca installed base=%p glass_slot=%d vblur_slot=%d vibrant_patch=%d gauss_slots=%d pid=%d\n", (void *)base, a, b, v, g, getpid());
+    fprintf(stderr, "frostline-glass-ca installed base=%p glass_slot=%d vblur_slot=%d vibrant_patch=%d gauss_slots=%d cached=%d pid=%d\n", (void *)base, a, b, v, g, qc.cached, getpid());
 }
 
 __attribute__((constructor)) static void frostline_glass_ca_install(void) {

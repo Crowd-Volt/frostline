@@ -18,18 +18,16 @@
  * continues at +0xe7edc. The 16 pinned bytes at the entry are checked before anything is written; any mismatch leaves QuartzCore
  * unchanged (one log line). FROSTLINE_HIDDEN_SKIP=0 turns it off. */
 #define CVHID_ABF 0xe7ed8   /* CA::Render::Updater::add_background_filters_(GlobalState&, LocalState&, Layer const*, LayerNode*, ...) */
+/* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
+DH_CACHE_TEXT("hidden-skip.add-background-filters", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", CVHID_ABF, 0xe7ed8, 16);
+DH_CACHE_ISLAND("hidden-skip", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", CVHID_ABF, 48, 0xe7ed8);
+
 static int cvhid_install(const void *qcBase){
     const char *e=getenv("FROSTLINE_HIDDEN_SKIP");if(e && !strcmp(e,"0")){fprintf(stderr,"frostline-hidden-skip off (FROSTLINE_HIDDEN_SKIP=0)\n");return 0;}
     static const uint32_t pin[4]={0xd10283ffu,0xa9046ffcu,0xa90567fau,0xa9065ff8u};   /* sub sp,#0xa0; stp x28,x27; stp x26,x25; stp x24,x23 */
     uint32_t *w=(uint32_t *)((uintptr_t)qcBase+CVHID_ABF);
     if(memcmp(w,pin,sizeof(pin))){fprintf(stderr,"frostline-hidden-skip refused: entry words %08x %08x\n",w[0],w[1]);return EPROTO;}
-    size_t page=getpagesize();void *island=MAP_FAILED;
-    for(unsigned i=1;i<=16 && island==MAP_FAILED;i++){
-        uintptr_t hint=((uintptr_t)qcBase+0x400000u*i+0x3fd0000u)&~(uintptr_t)(page-1);
-        void *c=mmap((void *)hint,page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);if(c==MAP_FAILED)continue;
-        intptr_t d=(intptr_t)c-(intptr_t)w;if(d>-(1ll<<27) && d<(1ll<<27))island=c;else munmap(c,page);
-    }
-    if(island==MAP_FAILED){fprintf(stderr,"frostline-hidden-skip refused: no island in range\n");return ENOMEM;}
+    size_t page=getpagesize();
     uint32_t code[12]={
         0xb40000e3u,   /* cbz  x3, 1f            (no node: original) */
         0xf9400c70u,   /* ldr  x16, [x3, #0x18]  (LayerNode flags) */
@@ -42,9 +40,9 @@ static int cvhid_install(const void *qcBase){
         0x58000050u,   /* ldr  x16, 2f */
         0xd61f0200u,   /* br   x16 */
         0,0};          /* 2: .quad entry + 4 */
-    uintptr_t back=(uintptr_t)w+4;memcpy(code+10,&back,8);memcpy(island,code,sizeof(code));
-    sys_icache_invalidate(island,sizeof(code));
-    if(mprotect(island,page,PROT_READ|PROT_EXEC))return errno;
+    uintptr_t back=(uintptr_t)w+4;memcpy(code+10,&back,8);
+    char why[120];void *island=dh_island(qcBase,(uintptr_t)w,(uintptr_t)w,0x3fd0000u,16,code,sizeof(code),why,sizeof(why));   /* lab 2 t176 */
+    if(!island){fprintf(stderr,"frostline-hidden-skip refused: %s\n",why);return ENOMEM;}
     intptr_t d=(intptr_t)island-(intptr_t)w;uintptr_t pg=(uintptr_t)w&~((uintptr_t)page-1);
     if(mprotect((void *)pg,page,PROT_READ|PROT_WRITE|PROT_EXEC))return errno;
     __atomic_store_n(w,0x14000000u|((uint32_t)(d>>2)&0x03ffffffu),__ATOMIC_RELEASE);sys_icache_invalidate(w,4);

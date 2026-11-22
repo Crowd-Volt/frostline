@@ -32,6 +32,9 @@ typedef signed char BOOL;
 #define NO ((BOOL)0)
 #define pthread_setname_np(name) pthread_setname_np(pthread_self(), (name))
 static inline void cvsw_relax(void) { sched_yield(); }
+/* fix-1215: the pool core states its cached-image pins with the DH_CACHE_* macros of dh_image.h; the host harness has no image, so each is a no-op declaration */
+#define DH_CACHE_TEXT(...) _Static_assert(1, "dh")
+#define DH_CACHE_ISLAND(...) _Static_assert(1, "dh")
 @@CORE@@
 static int linux_futex(int *u, int op, int v, const struct timespec *t, int *u2, int v3) {
     return (int)syscall(SYS_futex, u, op, v, t, u2, v3);

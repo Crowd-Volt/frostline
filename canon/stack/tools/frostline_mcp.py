@@ -329,6 +329,11 @@ DO_STEPS = {'type': 'array', 'maxItems': 20, 'minItems': 1,
 DO_TOOLS = THEN_LOOK_TOOLS + ('tap_text', 'hold', 'double_tap', 'pinch', 'multitouch', 'wait_stable', 'find', 'expect')
 
 
+SCROLL_PROP = {'type': 'integer', 'minimum': 0, 'maximum': 100, 'description': 'when the label is not on screen, scroll up to this many pages (at most 100) '
+               'and look again after each (default 0: do not scroll). The largest visible scroll view moves, the way its own content offset says; '
+               'the search ends at the end of its content or when a page does not move it. The view stays where the search stops; the result says where (scroll)'}
+SCROLL_DIR_PROP = {'type': 'string', 'enum': ['down', 'up'], 'description': 'with scroll: down = later content (default), up = earlier content'}
+
 TOOLS = [
     ('up', 'Launch an iOS simulator app on the Frostline box and return at its first screen (about 30-80 s). app = an added app\'s name '
            '(see apps), "settings" for iOS Settings, or a .app path on the Frostline box. One launch at a time per device: refuses (busy) '
@@ -408,6 +413,7 @@ TOOLS = [
      obj({'label': {'type': 'string'}, 'contains': {'type': 'boolean', 'description': 'substring match (default exact)'},
           'index': {'type': 'integer', 'description': 'pick the k-th match (0-based)'},
           'wait': num('seconds to keep looking (default 0)'),
+          'scroll': SCROLL_PROP, 'scroll_dir': SCROLL_DIR_PROP,
           'expect': obj({'navigated': {'type': 'boolean'}, 'visible': {'type': 'array', 'items': {'type': 'string'}},
                          'timeout': tdur('app seconds')})}, ('label',))),
     ('tap_text', 'Tap visible text when no label fits: unlabelled buttons, canvas and game UIs. Looks for a '
@@ -463,12 +469,13 @@ TOOLS = [
              'wait': num('app seconds to wait for the app to apply it (default 3)')}, ('style',)))]
       if cli_has('appearance') else []),
     ('ui_tree', 'The app\'s view tree: labelled/texted/identified views with frames and tap centres.',
-     obj({'all': {'type': 'boolean', 'description': 'every view, not only labelled ones'},
+     obj({'all': {'type': 'boolean', 'description': 'every view, not only labelled ones, and every element of a long list or table, unbanded (the default reads only the visible rows of a long table); still bounded: lists over 4000 elements are not read, slow containers are cut, one read stops after 1.5 s; slow on a long list (about 1 s of the app main thread for 3000 rows)'},
           'compact': {'type': 'boolean', 'description': 'short rows in screen order (default true)'},
           'hit': {'type': 'boolean', 'description': 'also test every visible node for hittable (XCUITest isHittable): a covered node '
                   'gets hit=false and hit_by, the node that receives a touch at its centre (costs ~30 ms per read)'}})),
     ('find', 'Like tap_label without the tap: is a visible element with this label/text on screen, and where.',
-     obj({'label': {'type': 'string'}, 'contains': {'type': 'boolean'}, 'wait': tdur('seconds to keep looking')}, ('label',))),
+     obj({'label': {'type': 'string'}, 'contains': {'type': 'boolean'}, 'wait': tdur('seconds to keep looking'),
+          'scroll': SCROLL_PROP, 'scroll_dir': SCROLL_DIR_PROP}, ('label',))),
     ('wait_stable', 'Wait until the screen settles or motion is confined to a region or repeats. Reports still_region, '
                     'moving_labels and covers_last_target when motion continues. whole requires every pixel to settle. '
                     'Use region and ignore to limit the area, or or_after to get motion evidence at a deadline.',
@@ -1414,6 +1421,8 @@ def _argv_for(name, a):
         flag(args, 'contains', bool(a.get('contains')))
         flag(args, 'index', a.get('index'))
         flag(args, 'wait', a.get('wait'))
+        flag(args, 'scroll', a.get('scroll'))
+        flag(args, 'scroll-dir', a.get('scroll_dir'))
         return tail(args, a['label'])
     if name == 'swipe':
         return ['swipe', a['x1'], a['y1'], a['x2'], a['y2'], a.get('ms', 300)]
