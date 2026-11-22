@@ -64,7 +64,9 @@ class Budget(unittest.TestCase):
         self.tmp = self.root / 'tmp'
         self.tmp.mkdir()
         self.mark = self.root / 'mark'
-        self.env = dict(os.environ, TMPDIR=str(self.tmp), FROSTLINE_PR_CHECK_SLOT_DIR=str(self.root / 'slots'), FL_TEST_MARK=str(self.mark))
+        self.short = self.root / 'short'
+        self.short.mkdir()
+        self.env = dict(os.environ, TMPDIR=str(self.tmp), FROSTLINE_PR_CHECK_SHORT_PARENT=str(self.short), FROSTLINE_PR_CHECK_SLOT_DIR=str(self.root / 'slots'), FL_TEST_MARK=str(self.mark))
         for k in ('FROSTLINE_PR_CHECK_SLOT_HELD', 'FROSTLINE_PR_CHECK_BUDGET_HELD', 'FROSTLINE_PR_CHECK_RUN_DIR', 'FROSTLINE_PR_CHECK_BUDGET',
                   'FROSTLINE_PR_CHECK_MEM_MAX', 'FROSTLINE_PR_CHECK_SCRATCH_MAX'):
             self.env.pop(k, None)
@@ -158,7 +160,7 @@ class Budget(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         first = next(l for l in out.splitlines() if l.startswith('PR-CHECK'))
         self.assertRegex(first, r'^PR-CHECK budget: MemoryMax \S+ \S+ \(RAM and tmpfs pages together, no swap; .* scratch at most '
-                                r'\S+ \S+ in \S+frostline-pr-check-\S+ \(\S+\), scope frostline-pr-check-\d+\.scope')
+                                r'\S+ \S+ in \S+frostline-pr-check-\S+ \(\S+\)(?: and \S+ \(test folders\))?, scope frostline-pr-check-\d+\.scope')
         self.assertRegex(out, r'PR-CHECK budget: peak memory \S+ \S+ of \S+ \S+, peak scratch \S+ \S+ of')
         self.assertEqual(os.listdir(self.tmp), [])
 

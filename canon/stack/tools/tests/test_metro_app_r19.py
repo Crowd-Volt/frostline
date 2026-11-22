@@ -248,6 +248,8 @@ class FrontApp(unittest.TestCase):
         d = result['d']
         self.assertEqual(m.n, 3)                                    # the front's fetch, the app's relay, and r24's own kick fetch
         self.assertIn(':%d/' % m.port, d['launchAsset']['url'])     # r26: the copy carries Metro's own address, untouched
+        # the front records the request's end just after it has sent the answer: on a busy box the app's state is read before that
+        self.wait(lambda: self.app(port).get('manifest', {}).get('from_manifest_copy'), 'the manifest request was not recorded as answered from the copy')
         self.assertTrue(self.app(port)['manifest']['from_manifest_copy'])
         self.assertTrue(any(r['level'] == 'warn' and 'had not answered the app manifest' in r['message'] for r in self.rows()))
 

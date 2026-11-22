@@ -136,7 +136,12 @@ class Limits(unittest.TestCase):
         cg = own_cgroup()
         with mock.patch.object(F, 'unit_cgroup', lambda unit, uid=None: cg), mock.patch.object(F, 'MAX_OPEN', 3):
             h = Harness({'id': 's1', 'unit': 'mine'})
-            held = [socket.create_connection((h.hello[1]['address'], h.port)) for _ in range(5)]
+            held = []
+            for _ in range(5):
+                try:
+                    held.append(socket.create_connection((h.hello[1]['address'], h.port)))
+                except ConnectionResetError:
+                    pass   # past the cap the forward resets a connection, on a busy box before connect() has returned
             for _ in range(3):
                 h.expect(F.OPEN)
             _, ev = h.expect(F.EVENT)

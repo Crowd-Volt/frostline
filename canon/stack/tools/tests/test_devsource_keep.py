@@ -92,10 +92,10 @@ class Keep(unittest.TestCase):
         repo = self.repository()
         self.checkout('d1', repo)
         self.remove('d1')
-        first = DS.visible('d1')['size_bytes']
+        first = 1000   # the sizes are fixed: the eviction reads allocated blocks, which ZFS reports late and unevenly (12 288 or 28 672 for one tree)
         self.checkout('d2', repo)
         self.remove('d2')
-        with patch.object(DS, 'keep_cap_bytes', return_value=2 * first - 1):
+        with patch.object(DS, 'keep_cap_bytes', return_value=2 * first - 1), patch.object(DS, 'kept_bytes', return_value=first):
             rows = self.remove('d3')   # no stage of its own: only the sweep runs
         self.assertIn(DS.checkout_at('d1').name, [r['stage'] for r in rows if r.get('evicted')])
         self.assertFalse(DS.checkout_at('d1').exists(), 'the oldest kept checkout goes first')
@@ -293,7 +293,10 @@ class Keep(unittest.TestCase):
             self.checkout(dev, repo)
             self.remove(dev)
         s1, s2, s3 = (DS.checkout_at(d) for d in ('d1', 'd2', 'd3'))
-        size = DS.visible('d1')['size_bytes']
+        # the eviction reads allocated blocks, which a copy-on-write file system (ZFS) reports late and unevenly (12 288, 20 480 or 28 672
+        # for the same tree, run to run): the sizes are fixed here, the cap fits two of the three, and what is tested is the order and
+        # the count of a failed removal, not the file system's accounting
+        size = 1000
         real_rmtree = shutil.rmtree
 
         def flaky_rmtree(path, *args, **kwargs):
@@ -301,7 +304,7 @@ class Keep(unittest.TestCase):
                 return   # simulate failed removal leaving s1 on disk
             return real_rmtree(path, *args, **kwargs)
 
-        with patch.object(DS, 'keep_cap_bytes', return_value=2 * size), \
+        with patch.object(DS, 'keep_cap_bytes', return_value=2 * size), patch.object(DS, 'kept_bytes', return_value=size), \
                 patch.object(DS.shutil, 'rmtree', side_effect=flaky_rmtree), \
                 patch('frostline_svc.names', return_value=[]):
             with DS.lock():

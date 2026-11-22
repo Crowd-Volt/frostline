@@ -1,11 +1,15 @@
 """canon4.24 (wave 4): tap-label skips matches the keyboard covers. Nodes shaped like the default ui-tree on the main lab
 (Ice Cubes with the keyboard up: _UIRemoteKeyboardPlaceholderView [0, 566, 402, 308], keys as UIAccessibilityElementKBKey)."""
+from _scratch import scratch_dir
 import importlib.util
+import os
 import sys
 import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
+os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))   # alone, as in a suite: frostline needs a kit to import
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='tap-occlusion-'))
 spec = importlib.util.spec_from_file_location('fl', HERE / 'frostline.py')
 fl = importlib.util.module_from_spec(spec)
 sys.argv = ['frostline']

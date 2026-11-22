@@ -409,6 +409,11 @@ class Client(Base):
         self.assertIn('stopped with the session: tied2', out)
 
 
+# the sleep arguments are unique to this test process: procs_with reads the box's process list, and two checks running these tests at
+# once (the slots allow three) would each see the other's `sleep 63102`
+SLEEP_BASE = str(10000 + os.getpid() % 80000)
+
+
 def procs_with(*argv):
     """pids of yours whose whole command line is exactly ARGV (a longer line that merely mentions it is not a match)"""
     out = []
@@ -585,53 +590,53 @@ class McpArguments(Base):
 
 class Tree(Base):
     def test_a_command_that_forks_and_exits_does_not_leave_its_child_behind(self):
-        S.run('job', ['run', 'fork', '--', 'sh', '-c', 'sleep 63101 & echo started'])
+        S.run('job', ['run', 'fork', '--', 'sh', '-c', f'sleep {SLEEP_BASE}1 & echo started'])
         got = S.wait('fork', 10)
         self.assertEqual((got['state'], got['exit_code']), ('exited', 0))
-        self.assertTrue(wait_gone('sleep', '63101'), 'the child outlived its command')
+        self.assertTrue(wait_gone('sleep', (SLEEP_BASE + '1')), 'the child outlived its command')
         self.assertEqual(S.current('fork')['reaped'], 1)
 
     def test_a_three_level_tree_ends_with_down(self):
-        self.up('deep', '--', 'sh', '-c', 'sh -c "sh -c \\"sleep 63102\\" & sleep 63103 & wait" & sleep 63104 & wait')
+        self.up('deep', '--', 'sh', '-c', f'sh -c "sh -c \\"sleep {SLEEP_BASE}2\\" & sleep {SLEEP_BASE}3 & wait" & sleep {SLEEP_BASE}4 & wait')
         time.sleep(0.6)
-        self.assertEqual([len(procs_with('sleep', d)) for d in ('63102', '63103', '63104')], [1, 1, 1])
+        self.assertEqual([len(procs_with('sleep', d)) for d in ((SLEEP_BASE + '2'), (SLEEP_BASE + '3'), (SLEEP_BASE + '4'))], [1, 1, 1])
         down = S.run('svc', ['down', 'deep'])
         self.assertEqual(down['was_running'], 1)
-        self.assertTrue(all(wait_gone('sleep', d) for d in ('63102', '63103', '63104')))
+        self.assertTrue(all(wait_gone('sleep', d) for d in ((SLEEP_BASE + '2'), (SLEEP_BASE + '3'), (SLEEP_BASE + '4'))))
 
     def test_a_killed_supervisor_leaves_the_tree_and_down_ends_it_and_says_so(self):
-        self.up('orph', '--', 'sh', '-c', 'sleep 63105 & sleep 63106 & wait')
+        self.up('orph', '--', 'sh', '-c', f'sleep {SLEEP_BASE}5 & sleep {SLEEP_BASE}6 & wait')
         job = S.current('orph')
         time.sleep(0.5)
         os.kill(job['supervisor']['pid'], signal.SIGKILL)
         time.sleep(0.8)
-        self.assertEqual([len(procs_with('sleep', d)) for d in ('63105', '63106')], [1, 1])   # grandchildren survive the leader
+        self.assertEqual([len(procs_with('sleep', d)) for d in ((SLEEP_BASE + '5'), (SLEEP_BASE + '6'))], [1, 1])   # grandchildren survive the leader
         row = S.run('svc', ['status', 'orph'])['jobs'][0]
         self.assertEqual((row['state'], row['leftover']), ('dead', 2))
         down = S.run('svc', ['down', 'orph'])
         self.assertEqual(down['was_running'], 1)   # `down` no longer says that nothing was running
         self.assertGreaterEqual(down['stopped'][0]['reaped'], 2)
-        self.assertTrue(all(wait_gone('sleep', d) for d in ('63105', '63106')))
+        self.assertTrue(all(wait_gone('sleep', d) for d in ((SLEEP_BASE + '5'), (SLEEP_BASE + '6'))))
         self.assertNotIn('leftover', S.run('svc', ['status', 'orph'])['jobs'][0])
 
     def test_a_process_that_leaves_the_session_is_still_found_by_its_token(self):
-        self.up('esc', '--', 'sh', '-c', 'setsid sleep 63107 & wait')
+        self.up('esc', '--', 'sh', '-c', f'setsid sleep {SLEEP_BASE}7 & wait')
         time.sleep(0.6)
         job = S.current('esc')
         os.kill(job['supervisor']['pid'], signal.SIGKILL)
         time.sleep(0.5)
-        self.assertEqual(len(procs_with('sleep', '63107')), 1)
+        self.assertEqual(len(procs_with('sleep', (SLEEP_BASE + '7'))), 1)
         S.run('svc', ['down', 'esc'])
-        self.assertTrue(wait_gone('sleep', '63107'))
+        self.assertTrue(wait_gone('sleep', (SLEEP_BASE + '7')))
 
     def test_a_job_that_ends_by_its_expiry_takes_its_children_too(self):
-        S.run('job', ['run', 'short', '--ttl', '2', '--', 'sh', '-c', 'sleep 63108 & wait'])
+        S.run('job', ['run', 'short', '--ttl', '2', '--', 'sh', '-c', f'sleep {SLEEP_BASE}8 & wait'])
         self.assertEqual(self.wait_state('short', S.TERMINAL, 12)['reason'], 'ttl')
-        self.assertTrue(wait_gone('sleep', '63108'))
+        self.assertTrue(wait_gone('sleep', (SLEEP_BASE + '8')))
 
     def test_a_reused_pid_is_not_signalled_and_not_taken_for_a_member(self):
         import subprocess
-        victim = subprocess.Popen(['sleep', '63109'])
+        victim = subprocess.Popen(['sleep', (SLEEP_BASE + '9')])
         self.addCleanup(victim.kill)
         start = S.proc_start(victim.pid)
         S.kill_members([(victim.pid, start + 1)], grace=0.2)   # the recorded start time is not this process's: another process

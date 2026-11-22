@@ -132,8 +132,11 @@ class EndpointHTTP(unittest.TestCase):
             headers['Authorization'] = 'Bearer ' + token
         conn = UnixConnection(self.socket_path)
         with contextlib.closing(conn):
-            conn.request(method or ('POST' if body is not None else 'GET'), path,
-                         body=body, headers=headers)
+            try:
+                conn.request(method or ('POST' if body is not None else 'GET'), path,
+                             body=body, headers=headers)
+            except BrokenPipeError:
+                pass   # the server refused (401) and closed before the whole request was written: what it answered is still readable
             response = conn.getresponse()
             return response.status, response.headers, json.loads(response.read())
 

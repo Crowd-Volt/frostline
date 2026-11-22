@@ -1,7 +1,10 @@
 """lab 4 t91: an Xcode 27.2 UI-test target (IsUITestBundle + IsXCTRunnerHostedTestBundle, no IsAppHostedTestBundle) is hosted."""
-import plistlib, sys, tempfile, unittest
+from _scratch import scratch_dir
+import os, plistlib, sys, tempfile, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ.setdefault('FROSTLINE_HOME', str(Path(__file__).resolve().parents[2]))   # alone, as in a suite: frostline_test needs a kit to import
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='l4t91-'))
 import frostline_test as ft   # noqa: E402
 
 XCODE272_UI = {'BlueprintName': 'ParityHarness', 'IsUITestBundle': True, 'IsXCTRunnerHostedTestBundle': True,

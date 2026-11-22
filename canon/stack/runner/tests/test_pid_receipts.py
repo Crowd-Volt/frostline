@@ -94,6 +94,11 @@ class PidReceipts(unittest.TestCase):
         self.write(self.app)
         pid, maps = PI.read_proc_file(self.receipt, self.root.pid, 'maps')
         self.assertEqual(pid, self.app)
+        for _ in range(100):   # the app is `sh -c ... sleep`: until its exec lands, its maps are the shell's
+            if 'sleep' in maps:
+                break
+            time.sleep(0.05)
+            pid, maps = PI.read_proc_file(self.receipt, self.root.pid, 'maps')
         self.assertIn('sleep', maps)
 
     def test_the_stage_receipt_is_not_an_input(self):

@@ -16,11 +16,27 @@ Three things it does so that a busy box does not decide the result (2026-11-19):
 - One slot of five. A run that executes tests first takes one of five machine-wide slots (flock files under
   /tmp/frostline-pr-check-slots) and prints its place in the queue while it waits. The kernel frees a slot when its
   holder dies, however it dies. Do not wait by hand for a quiet box: start the check, it queues.
-- Its own temporary folder. Every suite gets a private TMPDIR inside one folder per run. That folder is removed when the
+- Its own temporary folder. Every test process gets a private, SHORT TMPDIR (/tmp/fpc-XXXXXXXX/wN, about 22 bytes, whatever TMPDIR the run
+  was started with: a test that binds a unix socket under it must stay under AF_UNIX's 107 bytes; the folder counts in the scratch cap). That folder is removed when the
   run ends: pass, fail, Ctrl-C, SIGTERM, a suite's timeout. A run killed with SIGKILL cannot clean up; the next run
   removes its folder. What a suite left behind is listed before removal with the test that made it, and fails the run.
 - Reruns are named. A test that fails is run once more, alone, after its suite. If it passes then, the run can still
   pass, and the test's name is printed at the end as RERUN-PASSED: a test that needs a second try is a bug to report.
+
+Several test processes at once (2026-11-21). A suite's test files are cut into jobs, one file each (FROSTLINE_PR_CHECK_JOB_FILES
+files at most), and a few jobs run at the same time, biggest first, the small suites beside the big one. Each job is its own process
+with its own TMPDIR inside the run's folder, so a test that leaves something behind is still named, and a file cannot leak
+state into another (the process-wide first import, os.environ, a module global). How many at once: the box's CPUs shared out
+among the checks holding a slot right now (8 CPUs: 8 alone, 4 with two checks, 2 with three), at most MAX_WORKERS, read again every
+2 s as checks come and go. Tests that wait (a sleep, a socket, a child) use no CPU, so beyond that share a check may start one more process
+at a time, up to twice the share (never over 16), while the box's CPU is not busy: more than 25% of its CPU time idle and tasks waiting for a CPU
+less than 10% of the time (/proc/stat and /proc/pressure/cpu, read every second; other lanes' load counts). FROSTLINE_PR_CHECK_WORKERS=N fixes
+the number (no extras), =1 runs the files one after another. `--profile [FILE]` lists the 30 slowest tests with wall and CPU seconds. canon/ci/test_durations.json
+(`--record-durations` after a full passing run) says how long each file took, so the long ones start first; a file without a
+record is sized by its bytes. Files in SERIAL_UNITS run alone, after everything else (none today). The suite lines keep their format;
+their seconds are now the span from the suite's first job starting to its last ending, and suites overlap. The count of tests is the
+sum over the jobs (it was 2,971 + 6 scripts for canon/stack/tools before; test_read_route_roles.py, which ends in
+`unittest.main()` and takes its TestCase from another file, now counts as a unittest file: 2,986 + 5).
 
 A memory budget (2026-11-21). On a box with a systemd user manager the tests run in a transient user scope
 (`frostline-pr-check-PID.scope`) with MemoryMax (RAM and tmpfs pages together, no swap) and the whole scope killed at once
@@ -99,6 +115,8 @@ HOST_MODULES = {'PIL': 'sudo apt-get install -y python3-pil', 'numpy': 'sudo apt
 SUITE_TIMEOUT = 900
 
 # The machine-wide slots (see the docstring). The folder is fixed, not under TMPDIR: every lane on the box must meet in it.
+# (2026-11-21: a check is no longer one core: it runs worker_allowance() test processes, the CPUs divided among the slots held, so
+# the slots now bound how many checks start at once, and the CPUs bound how many test processes run.)
 # Three since 2026-11-20 (were two). MEASURED on the 8-core release box with both slots busy and seven more runs queued: a
 # check is mostly serial, about 0.7 of one core (131 s of reaped CPU plus its running suite's 126 s in about 400 s) and
 # about 0.7 GB; the queue, not the box, was the cost (20 to 40 minutes per check). The wall-clock tests that fail on a loaded
@@ -111,6 +129,13 @@ OLD_SLOTS = 3
 SLOT_DIR = Path(os.environ.get('FROSTLINE_PR_CHECK_SLOT_DIR') or '/tmp/frostline-pr-check-slots')   # the variable is for this file's tests
 SLOT_WAIT = 3600
 RUN_PREFIX = 'frostline-pr-check-'
+# Every test process gets a SHORT temporary folder, whatever TMPDIR the run was started with: <SHORT_PARENT>/fpc-XXXXXXXX/wN (about 22 bytes).
+# MEASURED 2026-11-22: under lane_run and a deep scratch parent the run folder alone was 80 to 100 bytes, and a test that binds a unix
+# socket under its TMPDIR failed with `AF_UNIX path too long` (limit 107): test_forward_review9, test_agent_device_endpoint and others.
+# The short folder is part of the run: counted in the scratch cap, listed for leftovers, removed at the end (and by the next run if this
+# one is killed with SIGKILL).
+SHORT_PREFIX = 'fpc-'
+SHORT_PARENT = os.environ.get('FROSTLINE_PR_CHECK_SHORT_PARENT') or '/tmp'   # the variable is for this file's tests
 
 # These legacy fixtures sit outside the tools-only lane. Scope their scratch
 # to the test subprocess until the scoreboard owns the fixture cleanup.
@@ -121,6 +146,34 @@ LEGACY_SCOREBOARD_SCRIPTS = {'test_drawn'}
 
 def say(msg):
     print(msg, flush=True)
+
+
+_short = {'dir': None, 'made': False, 'n': 0}
+_short_lock = threading.Lock()
+
+
+def make_short_dir():
+    """A new short run folder (fpc-XXXXXXXX) under SHORT_PARENT, with the pid of its owner (so a run killed with SIGKILL is swept)."""
+    Path(SHORT_PARENT).mkdir(parents=True, exist_ok=True)
+    d = tempfile.mkdtemp(prefix=SHORT_PREFIX, dir=SHORT_PARENT)
+    (Path(d) / 'owner.pid').write_text('%d\n' % os.getpid())
+    return d
+
+
+def short_tmp(label='w'):
+    """A new empty folder for one test process, with a path of about 22 bytes. The run's short folder is the supervisor's
+    (FROSTLINE_PR_CHECK_SHORT_DIR, removed by it) or, without a supervisor, this process's own (main() removes it)."""
+    with _short_lock:
+        if _short['dir'] is None:
+            given = os.environ.get('FROSTLINE_PR_CHECK_SHORT_DIR')
+            if given and os.path.isdir(given):
+                _short['dir'] = given
+            else:
+                _short['dir'], _short['made'] = make_short_dir(), True
+        _short['n'] += 1
+        d = Path(_short['dir']) / ('%s%d' % (label, _short['n']))
+    d.mkdir()
+    return d
 
 
 def ruff_cmd():
@@ -151,11 +204,13 @@ def lint(env):
 
 
 def split_tests(tests_dir):
-    """(unittest modules, script files). A script test defines no TestCase and runs its checks when executed."""
+    """(unittest modules, script files). A script test defines no TestCase and runs its checks when executed. A file that ends in
+    `unittest.main()` is a unittest module whoever its TestCase comes from (test_read_route_roles.py takes its Base from another file;
+    until 2026-11-21 it ran as a 150 s script, with no per-test rerun or leftover record)."""
     units, scripts = [], []
     for f in sorted(tests_dir.glob('test_*.py')):
         text = f.read_text(errors='replace')
-        if re.search(r'\bTestCase\b', text):
+        if re.search(r'\bTestCase\b|\bunittest\.main\(', text):
             units.append(f.stem)
         else:
             scripts.append(f)
@@ -180,8 +235,10 @@ def force_rmtree(path):
 def test_process(argv, *, base, env, timeout, legacy=False):
     """Run one test process in its own session; on a timeout or any way out of this function its whole group is killed."""
     scratch = tempfile.mkdtemp(prefix='scoreboard-fixtures-', dir=env['TMPDIR']) if legacy else env['TMPDIR']
-    p = subprocess.Popen(argv, cwd=base, env=dict(env, TMPDIR=scratch, TEMP=scratch, TMP=scratch), start_new_session=True,
+    p = subprocess.Popen(argv, cwd=scratch, env=dict(env, TMPDIR=scratch, TEMP=scratch, TMP=scratch), start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+    with LIVE_LOCK:
+        LIVE.add(p)
     try:
         out, _ = p.communicate(timeout=timeout)
         return subprocess.CompletedProcess(argv, p.returncode, out)
@@ -191,6 +248,8 @@ def test_process(argv, *, base, env, timeout, legacy=False):
         raise subprocess.TimeoutExpired(argv, timeout, output=out)
     finally:
         kill_group(p)      # a test's own children do not outlive the suite (and cannot keep writing into the folder)
+        with LIVE_LOCK:
+            LIVE.discard(p)
         if legacy:
             force_rmtree(scratch)
 
@@ -202,14 +261,28 @@ def kill_group(p):
         pass
 
 
+LIVE = set()          # the test processes running now: the workers' threads end with this process, their children must not
+LIVE_LOCK = threading.Lock()
+
+
+def kill_live():
+    with LIVE_LOCK:
+        procs = list(LIVE)
+    for p in procs:
+        kill_group(p)
+
+
 # ---- the unit runner: `python -m unittest NAMES` plus two records (who failed, who left what in TMPDIR) -----------------
 
 def run_units(result_path, names):
     """Runs in the test process (this file started with --_units). Same loader, runner and output as `python -m unittest`."""
-    sys.path[0] = os.getcwd()            # as `python -m unittest` in the suite folder, and never this file's folder
+    sys.path[0] = os.environ.get('FROSTLINE_PR_CHECK_BASE') or os.getcwd()   # as `python -m unittest` in the suite folder, and never this file's folder
     sys.argv = ['python -m unittest'] + list(names)
     tmp = os.environ.get('TMPDIR') or tempfile.gettempdir()
     made = {}
+    seconds = {}                         # module -> seconds from the end of the module's previous test (its set-up counts)
+    per_test = {}                        # test id -> [wall seconds, CPU seconds (this process and the children it waited for)]
+    clock = [None]
 
     def ls():
         try:
@@ -220,11 +293,21 @@ def run_units(result_path, names):
     class Tracking(unittest.TextTestResult):
         def startTest(self, test):
             self._fl_before = ls()
+            self._fl_t0 = (time.monotonic(), sum(os.times()[:4]))
+            if clock[0] is None:
+                clock[0] = time.monotonic()
             super().startTest(test)
 
         def stopTest(self, test):
             for n in ls() - getattr(self, '_fl_before', set()):
                 made.setdefault(n, test.id())
+            now = time.monotonic()
+            t0 = getattr(self, '_fl_t0', None)
+            if t0 and now - t0[0] >= PROFILE_MIN_S:
+                per_test[test.id()] = [round(now - t0[0], 2), round(sum(os.times()[:4]) - t0[1], 2)]
+            mod = type(test).__module__
+            seconds[mod] = seconds.get(mod, 0.0) + now - (clock[0] or now)
+            clock[0] = now
             super().stopTest(test)
 
     class Runner(unittest.TextTestRunner):
@@ -241,8 +324,43 @@ def run_units(result_path, names):
         else:
             not_rerunnable += 1                          # setUpClass, setUpModule, a module that does not import
     Path(result_path).write_text(json.dumps({'ran': res.testsRun, 'failed': failed, 'not_rerunnable': not_rerunnable,
+                                             'seconds': seconds, 'tests': per_test,
                                              'made': {n: t for n, t in made.items() if os.path.lexists(os.path.join(tmp, n))}}))
     return 0 if res.wasSuccessful() else 1
+
+
+def list_units(names):
+    """Runs in a process of its own (this file started with --_inventory): the ids `python -m unittest NAMES` would run, one per line."""
+    sys.path[0] = os.environ.get('FROSTLINE_PR_CHECK_BASE') or os.getcwd()
+
+    def ids(suite):
+        for t in suite:
+            if isinstance(t, unittest.TestSuite):
+                yield from ids(t)
+            else:
+                yield t.id()
+    for i in ids(unittest.TestLoader().loadTestsFromNames(names)):
+        print(i)
+    return 0
+
+
+def inventory(suites, only=None):
+    """{suite: {'unittest': {file: [test ids]}, 'scripts': [files]}} by the same split and the same loader as the run."""
+    out = {}
+    for suite in suites:
+        tests_dir = REPO / suite / 'tests'
+        units, scripts = split_tests(tests_dir)
+        if only:
+            units, scripts = [u for u in units if u in only], [f for f in scripts if f.stem in only]
+        got = {}
+        for u in units:
+            env = dict(os.environ, PYTHONPATH=str(tests_dir) + os.pathsep + os.environ.get('PYTHONPATH', ''), PYTHONDONTWRITEBYTECODE='1',
+                       FROSTLINE_PR_CHECK_BASE=str(REPO / suite))
+            r = subprocess.run([sys.executable, str(Path(__file__).resolve()), '--_inventory', u], env=env, cwd=tempfile.gettempdir(),
+                               capture_output=True, text=True, timeout=SUITE_TIMEOUT)
+            got[u] = sorted(l for l in r.stdout.splitlines() if l.strip())
+        out[suite] = {'unittest': got, 'scripts': [f.name for f in scripts]}
+    return out
 
 
 def units_process(names, *, base, env, result, legacy=False):
@@ -261,97 +379,496 @@ def units_process(names, *, base, env, result, legacy=False):
     return out, rc, rec
 
 
-def run_suite(suite, env, work, only=None):
-    """Returns (failed: bool, line: str, rerun_passed: [names], leftovers: [(entry, test or None)])."""
+# ---- the work list: a suite's test files cut into jobs, run by a few worker processes at a time ---------------------------
+# MEASURED 2026-11-21 (dev-box, 8 CPUs, other lanes running): canon/stack/tools alone took 853 s in one test process; the
+# other ten suites 83 s together; a check used about one core. Its 295 files now run as a few dozen jobs of a few files each,
+# several at a time, the small suites beside the big one. Each job is its own process with its own TMPDIR, so what a test
+# leaves behind is still named with the test that made it.
+
+DURATIONS_FILE = REPO / 'canon/ci/test_durations.json'   # {"suites": {suite: {file: seconds}}}, written by --record-durations
+MAX_WORKERS = int(os.environ.get('FROSTLINE_PR_CHECK_MAX_WORKERS') or 8)   # test processes at once, one check, an empty box
+WORKERS_PER_CPU = float(os.environ.get('FROSTLINE_PR_CHECK_WORKERS_PER_CPU') or 1.0)   # test processes per CPU, shared out among the checks
+EXTRA_FACTOR = float(os.environ.get('FROSTLINE_PR_CHECK_EXTRA_FACTOR') or 2.0)   # beyond its share a check may run up to this many times it...
+EXTRA_IDLE = float(os.environ.get('FROSTLINE_PR_CHECK_EXTRA_IDLE') or 0.25)      # ...one more process at a time, while this share of the box's CPU time was idle
+EXTRA_STALL = float(os.environ.get('FROSTLINE_PR_CHECK_EXTRA_STALL') or 0.10)    # ...and tasks waited for a CPU for less than this share of the time
+HARD_WORKERS = 16               # and never more than this many test processes
+BYTES_PER_SECOND = 40000        # a file with no recorded duration is sized by its bytes over this (or the rate of those that have one)
+SCRIPT_GUESS_S = 5
+JOB_PARTS = 24                  # a job is about 1/24 of all the work, or one file when that file is longer
+JOB_MIN_S = 6
+JOB_FILES = int(os.environ.get('FROSTLINE_PR_CHECK_JOB_FILES') or 1)   # test files in one process at most; 1 = each file alone
+# Test files that must not share the box with other tests (they read the machine's process list, or hold a fixed port): they run
+# alone, after everything else. suite -> file names. Add a file here only with the run that showed it failing beside others.
+SERIAL_UNITS = {}
+PROFILE_MIN_S = 0.5             # a test at least this long is kept, with its CPU seconds, in the job's record (--profile lists the slowest)
+
+_say_lock = threading.Lock()
+
+
+def load_durations(path=None):
+    """{suite: {file: seconds}} from the durations file; {} when it is missing or unreadable (the file sizes are used then)."""
+    try:
+        got = json.loads(Path(path or DURATIONS_FILE).read_text())['suites']
+        return {s: {k: float(v) for k, v in d.items()} for s, d in got.items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def cpu_count():
+    try:
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
+
+
+def active_checks():
+    """How many of the machine's slots are held right now (checks running tests, this one among them if it holds a slot).
+    A shared lock is tried and let go at once: it fails exactly when a check holds the slot's exclusive lock. Read-only: a slot file that
+    does not exist is not held, and is not created here (a file made by a probe would carry the caller's umask, and a check of another
+    account that cannot write it would fail opening it)."""
+    n = 0
+    for i in range(SLOTS):
+        try:
+            fd = os.open(SLOT_DIR / f'slot-{i}', os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            n += 1
+        finally:
+            os.close(fd)
+    return n
+
+
+def fixed_workers():
+    fixed = os.environ.get('FROSTLINE_PR_CHECK_WORKERS')
+    return int(fixed) if fixed and fixed.isdigit() and int(fixed) > 0 else None
+
+
+def worker_allowance(own_slot=True):
+    """Test processes this check may run at once: the CPUs shared out among the checks running now (re-read as they come and go),
+    at least 1, at most MAX_WORKERS. FROSTLINE_PR_CHECK_WORKERS=N fixes it."""
+    if fixed_workers():
+        return fixed_workers()
+    n = max(1, active_checks() + (0 if own_slot else 1))
+    return max(1, min(MAX_WORKERS, int(cpu_count() * WORKERS_PER_CPU) // n))
+
+
+class CpuMeter:
+    """How busy the whole box's CPU is, over windows of at least `window` seconds: `idle` = the share of CPU time idle (or waiting for
+    disk) from /proc/stat, `stall` = the share of wall time in which some task was runnable but had no CPU (pressure stall,
+    /proc/pressure/cpu; None where the kernel has none). Other checks, other lanes and a test's own sleeps all show here: this is the
+    box's CPU as it is, not as the slots say. `samples` counts the readings."""
+    def __init__(self, window=1.0, read=None):
+        self.window, self._read, self.samples, self.idle, self.stall = window, read or self._proc, 0, None, None
+        self.last, self.at = self._read(), time.monotonic()
+
+    @staticmethod
+    def _proc():
+        try:
+            with open('/proc/stat') as f:
+                v = [int(x) for x in f.readline().split()[1:9]]
+            cpu = (sum(v), v[3] + v[4])
+        except (OSError, ValueError, IndexError):
+            return None
+        try:
+            with open('/proc/pressure/cpu') as f:
+                psi = int(re.search(r'^some .*\btotal=(\d+)', f.read(), re.M).group(1))
+        except (OSError, ValueError, AttributeError):
+            psi = None
+        return cpu[0], cpu[1], psi
+
+    def idle_share(self):
+        now = time.monotonic()
+        if now - self.at >= self.window:
+            cur = self._read()
+            if cur and self.last and cur[0] > self.last[0]:
+                self.idle = (cur[1] - self.last[1]) / (cur[0] - self.last[0])
+                psi = cur[2] if len(cur) > 2 else None
+                old = self.last[2] if len(self.last) > 2 else None
+                self.stall = (psi - old) / 1e6 / (now - self.at) if psi is not None and old is not None else None
+                self.samples += 1
+            self.last, self.at = cur, now
+        return self.idle
+
+
+def extra_allowance(fair):
+    """The most test processes a check may run while the box has idle CPU: EXTRA_FACTOR times its fair share (tests that wait for a
+    sleep, a socket or a child use no CPU, so the share alone leaves cores idle), never more than HARD_WORKERS."""
+    return max(fair, min(HARD_WORKERS, int(fair * EXTRA_FACTOR)))
+
+
+class SuiteRun:
+    """One suite's work: its jobs, their results, and what the finished suite is told with."""
+    def __init__(self, suite, work, env, tests_dir, base):
+        self.suite, self.work, self.base, self.tests_dir = suite, work, base, tests_dir
+        self.env, self.jobs, self.scripts, self.units, self.durations = env, [], [], [], {}
+        self.t0 = None
+        self.left = 0
+        self.rleft = 0
+        self.bad, self.ran, self.retries = [], 0, []
+        self.lock = threading.Lock()
+        self.done = None             # (failed, line, rerun_passed, leftovers) when the suite has finished
+
+
+class Job:
+    def __init__(self, sr, n, kind, names=(), script=None, est=1.0, legacy=False, retry=False):
+        self.sr, self.n, self.kind, self.names, self.script, self.est, self.legacy, self.retry = sr, n, kind, list(names), script, est, legacy, retry
+        self.exclusive = kind == 'units' and not retry and any(x in SERIAL_UNITS.get(sr.suite, ()) for x in names)
+        self.tmp = None                  # made when the job starts: a short folder (short_tmp), whatever the run folder is
+        self.res = None
+
+
+def prepare_suite(suite, env, work, only, durations):
+    """-> (SuiteRun, None), or (None, the FAIL line) for a suite with nothing to run."""
     base = REPO / suite
     tests_dir = base / 'tests'
     if not tests_dir.is_dir():
-        return True, f'PR-CHECK tests FAIL suite={suite}: no tests folder at {tests_dir}', [], []
+        return None, f'PR-CHECK tests FAIL suite={suite}: no tests folder at {tests_dir}'
     units, scripts = split_tests(tests_dir)
     if only:
         units = [u for u in units if u in only]
         scripts = [f for f in scripts if f.stem in only]
         if not units and not scripts:
-            return True, f'PR-CHECK tests FAIL suite={suite}: --only names no test file in {tests_dir}', [], []
+            return None, f'PR-CHECK tests FAIL suite={suite}: --only names no test file in {tests_dir}'
     work.mkdir(parents=True)
-    tmp, retry_tmp = work / 'tmp', work / 'rerun-tmp'
-    tmp.mkdir()
-    retry_tmp.mkdir()
-    env = dict(env, TMPDIR=str(tmp), TEMP=str(tmp), TMP=str(tmp))
+    env = dict(env)
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     env['PYTHONPATH'] = str(tests_dir) + (os.pathsep + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
-    retry_env = dict(env, TMPDIR=str(retry_tmp), TEMP=str(retry_tmp), TMP=str(retry_tmp))
-    t0 = time.time()
-    bad, rerun_passed, made = [], [], {}
-    ran = 0
-    groups = [(units, False)]
-    if suite == SCOREBOARD_SUITE:
-        groups = [([name for name in units if name not in LEGACY_SCOREBOARD_UNITS], False),
-                  ([name for name in units if name in LEGACY_SCOREBOARD_UNITS], True)]
-    for n, (units, legacy) in enumerate(groups):
-        if not units:
-            continue
-        # Same shape as `python3 -m unittest discover -s tests` run in the suite folder, without the script tests.
-        out, rc, rec = units_process(units, base=base, env=env, result=work / f'units-{n}.json', legacy=legacy)
-        m = re.search(r'^Ran (\d+) tests? in', out, re.M)
-        count = int(m.group(1)) if m else 0
-        ran += count
-        made.update((rec or {}).get('made', {}))
-        if rc != 0:
-            heads = re.findall(r'^(?:ERROR|FAIL): .*$', out, re.M)
-            say(out[-12000:])
-            for h in heads[:40]:
-                say('  ' + h)
-            failed = (rec or {}).get('failed', [])
-            if rc == 124:
-                bad.append(f'unittest timed out after {SUITE_TIMEOUT}s')
-            elif rec is None or rec.get('not_rerunnable') or not failed:
-                bad.append(f'unittest {len(heads)} failed or errored')
+    sr = SuiteRun(suite, work, env, tests_dir, base)
+    sr.scripts, sr.units, sr.durations = scripts, units, durations.get(suite, {})
+    return sr, None
+
+
+def plan_jobs(runs):
+    """Cut every suite's files into jobs; fills sr.jobs. A job is a few files of one suite (the scoreboard's legacy files apart),
+    sized by the recorded seconds, or by file size where none was recorded."""
+    sized = []                                               # (suite run, file, seconds, legacy)
+    known_s = known_b = 0
+    for sr in runs:
+        for u in sr.units:
+            if u in sr.durations:
+                known_s += sr.durations[u]
+                known_b += (sr.tests_dir / f'{u}.py').stat().st_size
+    rate = (known_s / known_b) if known_s > 0 and known_b > 0 else 1.0 / BYTES_PER_SECOND
+    for sr in runs:
+        for u in sr.units:
+            secs = sr.durations.get(u)
+            if secs is None:
+                secs = (sr.tests_dir / f'{u}.py').stat().st_size * rate
+            sized.append((sr, u, max(secs, 0.05), sr.suite == SCOREBOARD_SUITE and u in LEGACY_SCOREBOARD_UNITS))
+    total = sum(s for _, _, s, _ in sized) + sum(SCRIPT_GUESS_S for sr in runs for _ in sr.scripts)
+    cap = max(JOB_MIN_S, total / JOB_PARTS)
+    for sr in runs:
+        bins = []                                            # [seconds, [files], legacy, alone]
+        for _, name, secs, legacy in sorted((x for x in sized if x[0] is sr), key=lambda x: -x[2]):
+            alone = name in SERIAL_UNITS.get(sr.suite, ())
+            for b in bins:
+                if b[2] == legacy and not b[3] and not alone and b[0] + secs <= cap and len(b[1]) < JOB_FILES:
+                    b[0] += secs
+                    b[1].append(name)
+                    break
             else:
-                # Once more, these tests alone. A test that passes now is named at the end of the run; one that fails again fails.
-                say(f'PR-CHECK rerun suite={suite}: {len(failed)} failed, running them once more, alone')
-                out2, rc2, rec2 = units_process(failed, base=base, env=retry_env, result=work / f'rerun-{n}.json', legacy=legacy)
-                again = (rec2 or {}).get('failed', failed) if rc2 != 0 else []
-                if rc2 != 0:
+                bins.append([secs, [name], legacy, alone])
+        for secs, names, legacy, _alone in bins:
+            sr.jobs.append(Job(sr, len(sr.jobs), 'units', sorted(names), est=secs, legacy=legacy))
+        for f in sr.scripts:
+            legacy = sr.suite == SCOREBOARD_SUITE and f.stem in LEGACY_SCOREBOARD_SCRIPTS
+            sr.jobs.append(Job(sr, len(sr.jobs), 'script', script=f, est=sr.durations.get('script ' + f.name, SCRIPT_GUESS_S), legacy=legacy))
+        sr.left = len(sr.jobs)
+
+
+def job_env(job):
+    """The environment of one job's process: its own short TMPDIR (also the working directory, so what a test writes by a relative path is
+    seen by the leftover scan), and its own HOME and XDG folders (made by the test if it wants them; counted and removed with the run).
+    The suite's folder (what `python -m unittest` would be run from) goes on sys.path through FROSTLINE_PR_CHECK_BASE."""
+    sr = job.sr
+    job.tmp = short_tmp('x' if job.retry else 'w')
+    home = short_tmp('h')
+    e = dict(sr.env, TMPDIR=str(job.tmp), TEMP=str(job.tmp), TMP=str(job.tmp), HOME=str(home), FROSTLINE_PR_CHECK_BASE=str(sr.base),
+             XDG_CONFIG_HOME=str(home / '.config'), XDG_CACHE_HOME=str(home / '.cache'), XDG_DATA_HOME=str(home / '.local/share'),
+             XDG_STATE_HOME=str(home / '.local/state'))
+    return e
+
+
+def run_job(job):
+    """Run one job in its own process, TMPDIR and working directory; the result is kept on the job. A job is run once: what failed is
+    run again later, as jobs of its own (analyze_first), under the same admission as the first attempts."""
+    sr = job.sr
+    e = job_env(job)
+    t0 = time.time()
+    if job.kind == 'units':
+        out, rc, rec = units_process(job.names, base=sr.base, env=e, result=sr.work / f'{"r" if job.retry else "u"}{job.n}.json', legacy=job.legacy)
+        job.res = {'out': out, 'rc': rc, 'rec': rec, 'seconds': time.time() - t0}
+        return
+    try:
+        r = test_process([sys.executable, str(job.script)], base=sr.base, env=e, timeout=300, legacy=job.legacy)
+        out, rc = r.stdout, r.returncode
+    except subprocess.TimeoutExpired:
+        out, rc = '', 124
+    made = {name: f'script {job.script.name}' for name in os.listdir(job.tmp)}
+    job.res = {'out': out, 'rc': rc, 'made': made, 'seconds': time.time() - t0}
+
+
+def analyze_first(sr):
+    """All of a suite's first-attempt jobs have ended: what failed, and the jobs that run it once more (sr.retries, possibly none).
+    Sets sr.bad (the failures that cannot be rerun) and sr.ran."""
+    sr.bad, sr.ran, sr.retries = [], 0, []
+    to_rerun = {False: [], True: []}
+    for job in sorted(sr.jobs, key=lambda j: j.n):
+        if job.kind == 'units':
+            out, rc, rec = job.res['out'], job.res['rc'], job.res['rec']
+            m = re.search(r'^Ran (\d+) tests? in', out, re.M)
+            n_ran = int(m.group(1)) if m else 0
+            sr.ran += n_ran
+            if rc == 0 and n_ran == 0:
+                sr.bad.append('unittest job ran 0 tests: ' + ', '.join(job.names[:6]))
+            if rc != 0:
+                heads = re.findall(r'^(?:ERROR|FAIL): .*$', out, re.M)
+                with _say_lock:
+                    say(f'PR-CHECK job exit {rc}: {len(job.names)} files: ' + ', '.join(job.names[:12]) + (', ...' if len(job.names) > 12 else ''))
+                    say(out[-12000:])
+                    for h in heads[:40]:
+                        say('  ' + h)
+                failed = (rec or {}).get('failed', [])
+                if rc == 124:
+                    sr.bad.append(f'unittest timed out after {SUITE_TIMEOUT}s')
+                elif rec is None or rec.get('not_rerunnable') or not failed:
+                    sr.bad.append(f'unittest {len(heads)} failed or errored')
+                else:
+                    to_rerun[job.legacy] += failed
+        elif job.res['rc'] != 0:
+            with _say_lock:
+                say(job.res['out'][-6000:])
+            sr.retries.append(Job(sr, 1000 + job.n, 'script', script=job.script, est=job.est, legacy=job.legacy, retry=True))
+    for legacy, failed in to_rerun.items():
+        if failed:
+            # Once more, these tests alone (one process for the suite's failures): a test that passes now is named at the end of the run
+            with _say_lock:
+                say(f'PR-CHECK rerun suite={sr.suite}: {len(failed)} failed, running them once more, alone')
+            sr.retries.append(Job(sr, 2000 + int(legacy), 'units', names=failed, est=SCRIPT_GUESS_S, legacy=legacy, retry=True))
+    return sr.retries
+
+
+def finish_suite(sr):
+    """The suite's reruns (if any) have ended: the verdict, the leftovers and the suite's line.
+    -> (failed: bool, line: str, rerun_passed: [names], leftovers: [(entry, test or None)])"""
+    suite = sr.suite
+    bad, rerun_passed = list(sr.bad), []
+    pairs = []                                               # (a job's TMPDIR, {entry: the test that made it}, whether a failed test may be excused)
+    for job in sr.jobs:
+        if job.tmp is not None:
+            pairs.append((job.tmp, (job.res.get('rec') or {}).get('made', {}) if job.kind == 'units' else job.res['made'], True))
+    first_failed_scripts = {j.script for j in sr.jobs if j.kind == 'script' and j.res['rc'] != 0}
+    for job in sorted(sr.retries, key=lambda j: j.n):
+        out2, rc2, rec2 = job.res.get('out'), job.res['rc'], job.res.get('rec')
+        if job.kind == 'units':
+            failed = job.names
+            again = (rec2 or {}).get('failed', failed) if rc2 != 0 else []
+            if rc2 != 0:
+                with _say_lock:
                     say(out2[-8000:])
-                    bad.append(f'unittest {len(again)} failed twice' + (' (and the rerun did not finish)' if rec2 is None else ''))
-                rerun_passed += [t for t in failed if t not in again]
-        elif count == 0:
-            bad.append('unittest ran 0 tests')
-    for f in scripts:
-        legacy = suite == SCOREBOARD_SUITE and f.stem in LEGACY_SCOREBOARD_SCRIPTS
-        before = set(os.listdir(tmp))
-        rc, out = 0, ''
-        for attempt, e in ((1, env), (2, retry_env)):
-            try:
-                r = test_process([sys.executable, str(f)], base=base, env=e, timeout=300, legacy=legacy)
-                out, rc = r.stdout, r.returncode
-            except subprocess.TimeoutExpired:
-                out, rc = '', 124
-            if rc == 0:
-                if attempt == 2:
-                    rerun_passed.append(f'script {f.name}')
-                break
-            say(out[-6000:])
-        for name in set(os.listdir(tmp)) - before:
-            made.setdefault(name, f'script {f.name}')
-        if rc != 0:
-            bad.append(f'script {f.name} exit {rc} twice')
-    # What is still in the suite's TMPDIR. A test that failed its first try may have skipped its own clean-up: its entries are
-    # listed with the rerun, not counted as a leak.
+                bad.append(f'unittest {len(again)} failed twice' + (' (and the rerun did not finish)' if rec2 is None else ''))
+            rerun_passed += [t for t in failed if t not in again]
+            pairs.append((job.tmp, (rec2 or {}).get('made', {}), False))
+        else:
+            if rc2 == 0:
+                rerun_passed.append(f'script {job.script.name}')
+            else:
+                with _say_lock:
+                    say(out2[-6000:])
+                bad.append(f'script {job.script.name} exit {rc2} twice')
+            pairs.append((job.tmp, job.res['made'], False))
+    # What is still in each job's TMPDIR. A test that failed its first try may have skipped its own clean-up: its entries are listed with
+    # the rerun, not counted as a leak. What a RERUN left behind is never excused: the retry passed, the folder must still be clean.
     excused = set(rerun_passed)
-    leftovers = [(name, made.get(name)) for name in sorted(os.listdir(tmp)) if made.get(name) not in excused]
-    dt = time.time() - t0
-    what = f'suite={suite} unittest={ran} scripts={len(scripts)} {dt:.0f}s'
+    leftovers = []
+    for tmp, made, may_excuse in pairs:
+        try:
+            names = sorted(os.listdir(tmp))
+        except OSError:
+            names = []
+        leftovers += [(name, made.get(name)) for name in names if not (may_excuse and made.get(name) in excused)]
+    dt = time.time() - (sr.t0 or time.time())
+    what = f'suite={suite} unittest={sr.ran} scripts={len(sr.scripts)} {dt:.0f}s'
     if rerun_passed:
         what += f' rerun_passed={len(rerun_passed)}'
+    if any(j.kind == 'units' for j in sr.jobs) and sr.ran == 0 and not bad:
+        bad.append('unittest ran 0 tests')
     if bad:
         return True, (f'PR-CHECK tests FAIL {what}: ' + '; '.join(bad)
                       + f' (same run locally: python3 canon/ci/pr_check.py --suite {suite})'), rerun_passed, leftovers
     return False, f'PR-CHECK tests PASS {what}', rerun_passed, leftovers
 
 
-def tests(suites, env, run_dir, only=None):
+def run_pool(jobs, own_slot, done):
+    """Run JOBS, biggest first, with as many processes at once as worker_allowance() says (and the extra ones the box's idle CPU allows);
+    DONE(job) is called by the worker that ended the job. Files named in SERIAL_UNITS run alone, at the end."""
+    pending = sorted(jobs, key=lambda j: (j.exclusive, -j.est))
+    cv = threading.Condition()
+    state = {'running': 0, 'alone': False, 'stop': False, 'allow': 1, 'asked': -10.0}
+
+    def allowance():
+        now = time.monotonic()
+        if now - state['asked'] > 2:
+            state['allow'], state['asked'] = worker_allowance(own_slot), now
+        return state['allow']
+
+    meter = CpuMeter()
+    extra_at = [0]                  # meter.samples when the last extra process was admitted: the next waits for a fresh reading
+
+    def admit():
+        """True when the first pending job may start now (cv held)."""
+        if state['alone'] or not pending:
+            return False
+        r = state['running']
+        if pending[0].exclusive and r:
+            return False
+        fair = allowance()
+        if r < fair:
+            return True
+        if not fixed_workers() and r < extra_allowance(fair):
+            idle = meter.idle_share()
+            if idle is not None and idle > EXTRA_IDLE and (meter.stall is None or meter.stall < EXTRA_STALL) and meter.samples > extra_at[0]:
+                extra_at[0] = meter.samples
+                return True
+        return False
+
+    def worker(idx):
+        while True:
+            with cv:
+                while True:
+                    if state['stop'] or not pending:
+                        return
+                    if admit():
+                        break
+                    cv.wait(0.5)
+                job = pending.pop(0)
+                state['running'] += 1
+                state['alone'] = job.exclusive
+            sr = job.sr
+            with sr.lock:
+                if sr.t0 is None:
+                    sr.t0 = time.time()
+            try:
+                run_job(job)
+            except BaseException as e:               # a bug here must fail the suite, not hang the check
+                job.res = {'out': f'pr_check: job crashed: {type(e).__name__}: {e}', 'rc': 1, 'rec': None, 'seconds': 0, 'made': {}}
+            with cv:
+                state['running'] -= 1
+                state['alone'] = False
+                cv.notify_all()
+            done(job)
+
+    threads = [threading.Thread(target=worker, args=(i,), daemon=True) for i in range(max(MAX_WORKERS, HARD_WORKERS))]
+    for t in threads:
+        t.start()
+    try:
+        while any(t.is_alive() for t in threads):
+            for t in threads:
+                t.join(0.5)
+    finally:                      # Ctrl-C, SIGTERM (a SystemExit here): nothing a test started outlives the check
+        with cv:
+            state['stop'] = True
+            cv.notify_all()
+        kill_live()
+        # the workers end with their test processes; the interpreter must not exit while one still holds stdout's lock (Python aborts
+        # with SIGABRT then: measured, a SIGTERM during a run came back as exit -6, not 143)
+        end = time.monotonic() + 10
+        for t in threads:
+            t.join(max(0.0, end - time.monotonic()))
+
+
+def run_jobs(runs, own_slot=True):
+    """Two passes through the same pool: every suite's first attempts; then, when ALL of them have ended (so a rerun never runs beside
+    another suite's tests, and counts against the same allowance), what failed, once more. A suite is finished (its line said) by the
+    worker that ended its last job: after the first pass when nothing failed, else after the rerun."""
+    def finish(sr):
+        try:
+            sr.done = finish_suite(sr)
+        except BaseException as e:
+            sr.done = (True, f'PR-CHECK tests FAIL suite={sr.suite}: pr_check could not finish the suite ({type(e).__name__}: {e})', [], [])
+        with _say_lock:
+            say(sr.done[1])
+
+    def first_done(job):
+        sr = job.sr
+        with sr.lock:
+            sr.left -= 1
+            last = sr.left == 0
+        if last:
+            try:
+                analyze_first(sr)
+            except BaseException as e:
+                sr.bad, sr.ran, sr.retries = [f'pr_check could not read the results ({type(e).__name__}: {e})'], 0, []
+            sr.rleft = len(sr.retries)
+            if not sr.retries:
+                finish(sr)
+
+    run_pool([j for sr in runs for j in sr.jobs], own_slot, first_done)
+
+    def retry_done(job):
+        sr = job.sr
+        with sr.lock:
+            sr.rleft -= 1
+            last = sr.rleft == 0
+        if last:
+            finish(sr)
+
+    run_pool([j for sr in runs for j in sr.retries], own_slot, retry_done)
+
+
+def write_durations(runs, path):
+    """The seconds each file took in this run, merged into the durations file (other suites' records are kept)."""
+    got = {}
+    try:
+        got = json.loads(Path(path).read_text()).get('suites', {})
+    except (OSError, ValueError, AttributeError):
+        pass
+    for sr in runs:
+        d = {}
+        for job in sr.jobs:
+            if not job.res:
+                continue
+            if job.kind == 'units':
+                d.update({k: round(v, 2) for k, v in ((job.res.get('rec') or {}).get('seconds') or {}).items()})
+            else:
+                d['script ' + job.script.name] = round(job.res['seconds'], 2)
+        if d:
+            got[sr.suite] = dict(sorted(d.items()))
+    Path(path).write_text(json.dumps({'_doc': 'Seconds each test file took in one full run of canon/ci/pr_check.py on dev-box. '
+                                      'pr_check.py cuts its jobs by these; a file without a record is sized by its bytes. '
+                                      'Rewrite: python3 canon/ci/pr_check.py --record-durations FILE', 'suites': got}, indent=1) + '\n')
+
+
+def print_profile(runs, top=30, dump=None):
+    """--profile: the slowest tests (wall seconds, CPU seconds, so what they wait on shows) and the slowest jobs of this run."""
+    rows, jobs = [], []
+    for sr in runs:
+        for job in sr.jobs:
+            if not job.res:
+                continue
+            jobs.append((job.res['seconds'], sr.suite, ', '.join(job.names) if job.kind == 'units' else 'script ' + job.script.name))
+            for tid, (wall, cpu) in ((job.res.get('rec') or {}).get('tests') or {}).items():
+                rows.append((wall, cpu, sr.suite, tid))
+    rows.sort(reverse=True)
+    say(f'PR-CHECK profile: the {min(top, len(rows))} slowest of {len(rows)} tests of {PROFILE_MIN_S:g} s or more (wall s, CPU s; '
+        f'CPU well under wall = the test waits: a sleep, a poll, a socket or a child process)')
+    for wall, cpu, suite, tid in rows[:top]:
+        say(f'  {wall:7.2f} {cpu:7.2f}  {suite.split("/", 2)[-1]}: {tid}')
+    jobs.sort(reverse=True)
+    say(f'PR-CHECK profile: the {min(10, len(jobs))} longest jobs (process seconds, {len(jobs)} jobs)')
+    for secs, suite, name in jobs[:10]:
+        say(f'  {secs:7.1f}  {suite.split("/", 2)[-1]}: {name}')
+    if dump:
+        Path(dump).write_text(json.dumps({'tests': [{'wall': w, 'cpu': c, 'suite': s_, 'test': t} for w, c, s_, t in rows],
+                                          'jobs': [{'seconds': round(a, 2), 'suite': b, 'files': c} for a, b, c in jobs]}, indent=1) + '\n')
+        say(f'PR-CHECK profile written to {dump}')
+
+
+def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=None):
     """-> (rc, rerun_passed: [(suite, name)], leftovers: [(suite, entry, test)])."""
     missing = [f'{t} (get it: {how})' for t, how in HOST_TOOLS.items() if not shutil.which(t)]
     missing += [f'python module {m} (get it: {how})' for m, how in HOST_MODULES.items()
@@ -361,14 +878,83 @@ def tests(suites, env, run_dir, only=None):
         return 2, [], []
     rc = 0
     reruns, left = [], []
+    durations = load_durations()
+    runs = []
     for n, s in enumerate(suites):
-        failed, line, rerun_passed, leftovers = run_suite(s, env, Path(run_dir) / f'suite-{n}', only)
-        say(line)
-        reruns += [(s, t) for t in rerun_passed]
-        left += [(s, name, test) for name, test in leftovers]
+        sr, line = prepare_suite(s, env, Path(run_dir) / f's{n}', only, durations)
+        if sr is None:
+            say(line)
+            rc = 1
+        else:
+            runs.append(sr)
+    plan_jobs(runs)
+    for sr in runs:
+        if not sr.jobs:
+            sr.done = finish_suite(sr)
+            say(sr.done[1])
+    run_jobs(runs, own_slot)
+    for sr in runs:
+        failed, _line, rerun_passed, leftovers = sr.done
+        reruns += [(sr.suite, t) for t in rerun_passed]
+        left += [(sr.suite, name, test) for name, test in leftovers]
         if failed:
             rc = 1
+    if profile:
+        print_profile(runs, dump=profile if isinstance(profile, str) and profile != '-' else None)
+    if record and not only and rc == 0:
+        write_durations(runs, record)
+        say(f'PR-CHECK durations written to {record}')
     return rc, reruns, left
+
+
+# ---- --changed: the test files a diff can affect (for iterating; never the check of record) -------------------------------
+
+def changed_paths(base=None):
+    """Paths (relative to the repo) that differ from the merge base with origin/main (or main), plus untracked files. None when git
+    cannot say."""
+    def git(*args):
+        r = subprocess.run(['git', '-C', str(REPO)] + list(args), capture_output=True, text=True)
+        return r.stdout.strip() if r.returncode == 0 else None
+    mb = None
+    for ref in ([base] if base else ['origin/main', 'main']):
+        mb = git('merge-base', 'HEAD', ref)
+        if mb:
+            break
+    if not mb:
+        return None
+    diff, new = git('diff', '--name-only', mb), git('ls-files', '--others', '--exclude-standard')
+    if diff is None or new is None:
+        return None
+    return sorted({p for p in (diff + '\n' + new).splitlines() if p})
+
+
+def affected_tests(changed, suites):
+    """{suite: [test file stems]}: the test files that changed, and those that name (as a whole word) a changed file's stem or the stem
+    of a non-test Python file that does, to a fixed point. A test file is named by its stem in --only, so an unreadable or unknown
+    change selects nothing it cannot name: a change outside every suite's folders and no module's name selects no test."""
+    stems = {Path(p).stem for p in changed}
+    sources = {}                                      # stem -> text of the non-test Python files next to the suites' tests
+    for s in suites:
+        for f in (REPO / s).glob('*.py'):
+            sources[f.stem] = f.read_text(errors='replace')
+    grew = True
+    while grew:
+        grew = False
+        for stem, text in sources.items():
+            if stem not in stems and any(re.search(r'\b%s\b' % re.escape(c), text) for c in stems if c != stem):
+                stems.add(stem)
+                grew = True
+    out = {}
+    for s in suites:
+        tests_dir = REPO / s / 'tests'
+        picked = []
+        for f in sorted(tests_dir.glob('test_*.py')):
+            text = f.read_text(errors='replace')
+            if f.stem in stems or any(re.search(r'\b%s\b' % re.escape(c), text) for c in stems if len(c) > 2):
+                picked.append(f.stem)
+        if picked:
+            out[s] = picked
+    return out
 
 
 # ---- the machine-wide slots ------------------------------------------------------------------------------------------
@@ -513,7 +1099,14 @@ def take_slot(wait_s, note=say):
 def sweep_stale(parent):
     """Remove run folders of this account whose run is dead (it was killed with SIGKILL and could not clean up)."""
     removed = 0
-    for d in Path(parent).glob(RUN_PREFIX + '*'):
+    for base, prefix in ((parent, RUN_PREFIX), (SHORT_PARENT, SHORT_PREFIX)):
+        removed += _sweep(base, prefix)
+    return removed
+
+
+def _sweep(parent, prefix):
+    removed = 0
+    for d in Path(parent).glob(prefix + '*'):
         try:
             if d.is_symlink() or not d.is_dir() or d.stat().st_uid != os.getuid():
                 continue
@@ -532,8 +1125,13 @@ WAIT_LINES = 15
 # MEASURED 2026-11-21 on dev-box, two full checks of main cfa52d50 under umask 002 with TMPDIR=/dev/shm, in an unlimited
 # scope sampled every second (canon/valtools/release-driver/budget/measure_check.py): memory.peak 849 and 808 MB (of it page
 # cache 123 MB; anon + shmem 741 and 688 MB), scratch 123 MB both times. MEM_MAX is 2.4 x the higher peak; with five slots (2026-11-22)
-# Frostline's checks hold at most 10 GB of the box's 48 (6 of 40 with three). SCRATCH_MAX is 8 x the scratch (and counts inside MEM_MAX too).
-MEM_MAX = '2G'
+# Frostline's checks hold at most 10 GB at 2G, 15 GB at 3G, of the box's 48 (6 of 40 with three). SCRATCH_MAX is 8 x the scratch (and counts inside MEM_MAX too).
+# 2026-11-21, with up to 8 test processes at once (one process a file): memory.peak (page cache included) 1.7, 1.5, 1.2, 1.1, 1.1 and
+# 1.2 GB in six checks alone, 0.78 GB each when three ran together (each then runs 2 processes); scratch 39 to 121 MB. MEM_MAX is
+# 3G, 1.75 x the highest. With the extra processes (2026-11-22, disk scratch): memory.peak 1.0 to 1.4 GB in six checks alone (112 s), 0.7 GB each when
+# three ran together; MEM_MAX stays 3G (2.1 x the highest). The processes of all checks together stay at the box's CPU count (worker_allowance), so five checks
+# hold about what one holds alone, not five times as much.
+MEM_MAX = '3G'
 SCRATCH_MAX = '1G'
 BUDGET_WATCH_S = 2
 
@@ -634,8 +1232,8 @@ def budgeted(argv):
     off = os.environ.get('FROSTLINE_PR_CHECK_BUDGET', '').lower() == 'off'
     senv, why = (None, 'FROSTLINE_PR_CHECK_BUDGET=off') if off else user_manager_env()
     if senv is None:
-        if kind == 'tmpfs' and not off:
-            say(f'PR-CHECK CANNOT RUN: no memory budget here ({why}) and the scratch {parent} is RAM (tmpfs). Run it where '
+        if (kind == 'tmpfs' or fs_type(SHORT_PARENT) == 'tmpfs') and not off:
+            say(f'PR-CHECK CANNOT RUN: no memory budget here ({why}) and the scratch {parent} (or {SHORT_PARENT}) is RAM (tmpfs). Run it where '
                 f'`systemctl --user` answers, or with TMPDIR on disk. Nothing was tested.')
             return 2
         say(f'PR-CHECK budget: NONE ({why}): this run can use all of the box\'s memory; scratch {parent} ({kind})')
@@ -643,15 +1241,16 @@ def budgeted(argv):
     sweep_stale(parent)
     run_dir = tempfile.mkdtemp(prefix=RUN_PREFIX, dir=parent)
     (Path(run_dir) / 'owner.pid').write_text('%d\n' % os.getpid())
+    short_dir = make_short_dir()
     unit = 'frostline-pr-check-%d' % os.getpid()
     say(f'PR-CHECK budget: MemoryMax {human(mem)} (RAM and tmpfs pages together, no swap; the whole check is stopped at once '
-        f'when it is reached), scratch at most {human(cap)} in {run_dir} ({kind}), scope {unit}.scope. Over either: '
+        f'when it is reached), scratch at most {human(cap)} in {run_dir} ({kind}) and {short_dir} (test folders), scope {unit}.scope. Over either: '
         f'PR-CHECK FAIL budget, and nothing outside the scope is touched')
-    child_env.update(senv, FROSTLINE_PR_CHECK_BUDGET_HELD='1', FROSTLINE_PR_CHECK_RUN_DIR=run_dir)
+    child_env.update(senv, FROSTLINE_PR_CHECK_BUDGET_HELD='1', FROSTLINE_PR_CHECK_RUN_DIR=run_dir, FROSTLINE_PR_CHECK_SHORT_DIR=short_dir)
     cmd = [os.environ.get('FROSTLINE_PR_CHECK_SYSTEMD_RUN', 'systemd-run'), '--user', '--scope', '--quiet', '--unit', unit,
            '-p', 'MemoryMax=%d' % mem, '-p', 'MemorySwapMax=0', '-p', 'OOMPolicy=kill', '--',
            sys.executable, str(Path(__file__).resolve())] + list(argv)
-    seen = {'peak': 0, 'scratch': 0, 'oom': 0, 'over': None, 'cg': None}
+    seen = {'peak': 0, 'scratch': 0, 'oom': 0, 'over': None, 'cg': None, 'cpu': 0}
     stop = threading.Event()
 
     def kill_scope(sig='SIGKILL'):
@@ -668,6 +1267,12 @@ def budgeted(argv):
                 return
         if seen['cg']:
             seen['peak'] = max(seen['peak'], read_int(seen['cg'] + '/memory.peak') or 0)
+            try:      # CPU the whole check used, in seconds (every test process and what it started)
+                for l in Path(seen['cg'] + '/cpu.stat').read_text().splitlines():
+                    if l.startswith('usage_usec '):
+                        seen['cpu'] = max(seen['cpu'], int(l.split()[1]) / 1e6)
+            except (OSError, ValueError):
+                pass
             try:
                 ev = dict(l.split() for l in Path(seen['cg'] + '/memory.events').read_text().splitlines())
                 seen['oom'] = max(seen['oom'], int(ev.get('oom_kill', 0)), int(ev.get('oom_group_kill', 0)))
@@ -679,7 +1284,7 @@ def budgeted(argv):
         while not stop.wait(0.05 if first else BUDGET_WATCH_S):
             first = False
             sample_cg()
-            seen['scratch'] = max(seen['scratch'], tree_bytes(run_dir))
+            seen['scratch'] = max(seen['scratch'], tree_bytes(run_dir) + tree_bytes(short_dir))
             if seen['scratch'] > cap and not seen['over']:
                 seen['over'] = 'scratch'
                 kill_scope()
@@ -724,6 +1329,7 @@ def budgeted(argv):
                 time.sleep(min(0.05, rem()))
         finally:
             force_rmtree(run_dir)
+            force_rmtree(short_dir)
             try:
                 subprocess.run(['systemctl', '--user', 'reset-failed', unit + '.scope'], env=senv, capture_output=True, timeout=5)
             except (OSError, subprocess.TimeoutExpired):
@@ -747,7 +1353,7 @@ def budgeted(argv):
             'its folder is removed' % (res or '?', human(seen['peak'])))
         return 1
     say(f'PR-CHECK budget: peak memory {human(seen["peak"])} of {human(mem)}, peak scratch {human(seen["scratch"])} of {human(cap)} '
-        f'(sampled every {BUDGET_WATCH_S} s)')
+        f'(sampled every {BUDGET_WATCH_S} s), CPU {seen["cpu"]:.0f} s')
     return rc if rc >= 0 else 128 - rc
 
 
@@ -828,12 +1434,25 @@ def main(argv=None):
     ap.add_argument('--wait', action='store_true',
                     help=f'queue and run with the output in a log file, then print at most {WAIT_LINES} lines: PASS or FAIL, the failing tests, the log path')
     ap.add_argument('--log', metavar='FILE', help='with --wait: the log file (default: $TMPDIR/pr-check-HEAD-TIME.log)')
+    ap.add_argument('--changed', action='store_true',
+                    help='tests only, and only the test files the diff from origin/main can affect (they name a changed file, or one that '
+                         'does). For iterating: takes no slot, is not the check of record, and a change it cannot connect to a test is not tested')
+    ap.add_argument('--record-durations', nargs='?', const=str(DURATIONS_FILE), metavar='FILE',
+                    help='after a passing run of every suite: write the seconds each test file took (default canon/ci/test_durations.json); '
+                         'the next runs cut their jobs by it')
+    ap.add_argument('--profile', nargs='?', const='-', metavar='FILE',
+                    help='after the tests: print the 30 slowest tests (wall and CPU seconds) and the 10 longest jobs; with FILE, write all of them there as JSON')
+    ap.add_argument('--inventory', nargs='?', const='-', metavar='FILE',
+                    help='list every test id each suite would run (the loader the check itself uses, one process per file), as JSON on stdout or in FILE; runs nothing')
+    ap.add_argument('--_inventory', nargs='+', metavar='X', help=argparse.SUPPRESS)   # NAMES...: print their test ids
     ap.add_argument('--_units', nargs='+', metavar='X', help=argparse.SUPPRESS)   # RESULT.json NAMES...: the test process
     a = ap.parse_args(argv)
     if a.wait:
         return wait_run(sys.argv[1:] if argv is None else list(argv))
     if a._units:
         return run_units(a._units[0], a._units[1:])
+    if a._inventory:
+        return list_units(a._inventory)
     if a.only and not a.suite:
         say('PR-CHECK CANNOT RUN: --only needs --suite DIR')
         return 2
@@ -845,6 +1464,33 @@ def main(argv=None):
         say('PR-CHECK CANNOT RUN: no tests folder in: ' + ', '.join(unknown) + '. Known suites: ' + ', '.join(SUITES))
         return 2
     only = [re.sub(r'\.py$', '', os.path.basename(o)) for o in a.only or []]
+    if a.inventory is not None:
+        inv = inventory(suites, only)
+        text = json.dumps({'suites': inv, 'tests': sum(len(v) for d in inv.values() for v in d['unittest'].values()),
+                           'scripts': sum(len(d['scripts']) for d in inv.values())}, indent=1)
+        if a.inventory == '-':
+            print(text)
+        else:
+            Path(a.inventory).write_text(text + '\n')
+        return 0
+    picked = None
+    if a.changed:
+        if a.only or a.lint:
+            say('PR-CHECK CANNOT RUN: --changed does not go with --only or --lint')
+            return 2
+        paths = changed_paths()
+        if paths is None:
+            say('PR-CHECK CANNOT RUN: --changed needs git and a merge base with origin/main or main')
+            return 2
+        picked = affected_tests(paths, suites)
+        suites = [s for s in suites if s in picked]
+        only = sorted({n for names in picked.values() for n in names})
+        do_lint, do_tests = False, True
+        say('PR-CHECK changed: %d files differ from the merge base; %d test files selected in %d suites%s' % (
+            len(paths), len(only), len(suites), ' (' + ', '.join('%s %d' % (s, len(picked[s])) for s in suites) + ')' if suites else ''))
+        if not suites:
+            say('PR-CHECK PASS 0s (--changed: nothing to run; not the check of record)')
+            return 0
     if do_tests and not os.environ.get('FROSTLINE_PR_CHECK_BUDGET_HELD'):
         brc = budgeted(sys.argv[1:] if argv is None else list(argv))
         if brc is not None:
@@ -880,11 +1526,13 @@ def main(argv=None):
         lint_tmp = Path(scratch) / 'lint'
         lint_tmp.mkdir()
         env = dict(os.environ, TMPDIR=str(lint_tmp), TEMP=str(lint_tmp), TMP=str(lint_tmp), FROSTLINE_PR_CHECK_SLOT_HELD='1')
+        env.pop('FROSTLINE_PR_CHECK_SHORT_DIR', None)
         env.pop('FROSTLINE_PR_CHECK_RUN_DIR', None)   # this run's folder: a nested check a test starts makes its own (inside this budget)
         if do_lint:
             rc = max(rc, lint(env))
         if do_tests:
-            trc, reruns, left = tests(suites, env, scratch, only)
+            trc, reruns, left = tests(suites, env, scratch, only, own_slot=bool(slot) or bool(os.environ.get('FROSTLINE_PR_CHECK_SLOT_HELD')),
+                                      record=a.record_durations, profile=a.profile)
             rc = max(rc, trc)
             if left:
                 say(f'PR-CHECK temp FAIL: {len(left)} entries left in the suites\' temporary folders (they are removed now; '
@@ -899,6 +1547,8 @@ def main(argv=None):
                 say('PR-CHECK temp PASS: 0 leftover entries')
     finally:
         force_rmtree(scratch)      # every way out: pass, fail, Ctrl-C, SIGTERM or SIGHUP (raised as SystemExit below)
+        if _short['made'] and _short['dir']:
+            force_rmtree(_short['dir'])
         if slot:
             slot[0].close()
     if reruns:
@@ -909,7 +1559,8 @@ def main(argv=None):
     verdict = {0: 'PASS', 1: 'FAIL', 2: 'CANNOT RUN'}[rc]
     tail = f' rerun_passed={len(reruns)}' if reruns else ''
     if only:
-        tail += ' (--only: not the check of record)'
+        tail += ' (--changed: ' if picked is not None else ' (--only: '
+        tail += 'not the check of record)'
     say(f'PR-CHECK {verdict} {time.time() - t0:.0f}s{tail}' + (f' (+{t0 - t_all:.0f}s in the queue)' if t0 - t_all >= 1 else ''))
     return rc
 

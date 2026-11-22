@@ -86,6 +86,9 @@ class PrivateByDevice(Base):
         out = self.svc('d1', 'down')
         self.assertEqual([x['device'] for x in out['stopped']], ['d1'])
         self.assertTrue(alive(S.current(S.scope_key('api', 'd2'))))
+        end = time.monotonic() + 10   # `down` has signalled it; the supervisor's exit can take a moment on a busy box
+        while alive(S.current(S.scope_key('api', 'd1'))) and time.monotonic() < end:
+            time.sleep(0.05)
         self.assertFalse(alive(S.current(S.scope_key('api', 'd1'))))
         self.assertEqual(len(self.svc('d2', 'down', '--every-device')['stopped']), 1)
 

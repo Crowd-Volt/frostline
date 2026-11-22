@@ -780,6 +780,7 @@ class R2N5Slots(unittest.TestCase):
                     self.skipTest('needs %d open files; this shell allows %d (ulimit -n)' % (need, hard))
                 resource.setrlimit(resource.RLIMIT_NOFILE, (need, hard))
                 self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+            b.srv.socket.listen(n + 64)   # the default backlog (5) makes the kernel drop most of a burst of n connects and the client retries after 1 s: 20 s of waiting that tests nothing
             idle = [socket.create_connection(('127.0.0.1', b.port)) for _ in range(n)]
             time.sleep(0.5)   # all accepted and holding a slot (serve's own header deadline is longer)
             try:

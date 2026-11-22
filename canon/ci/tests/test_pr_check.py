@@ -68,7 +68,9 @@ class PrCheck(unittest.TestCase):
         self.tmp = self.root / 'tmp'       # the "system" temporary folder of the runs under test
         self.tmp.mkdir()
         self.mark = self.root / 'mark'
-        self.env = dict(os.environ, TMPDIR=str(self.tmp), FROSTLINE_PR_CHECK_SLOT_DIR=str(self.root / 'slots'), FL_TEST_MARK=str(self.mark))
+        self.short = self.root / 'short'
+        self.short.mkdir()
+        self.env = dict(os.environ, TMPDIR=str(self.tmp), FROSTLINE_PR_CHECK_SHORT_PARENT=str(self.short), FROSTLINE_PR_CHECK_SLOT_DIR=str(self.root / 'slots'), FL_TEST_MARK=str(self.mark))
         self.env.pop('FROSTLINE_PR_CHECK_SLOT_HELD', None)      # this test itself runs inside a pr_check that holds a slot
         for k in ('FROSTLINE_PR_CHECK_BUDGET_HELD', 'FROSTLINE_PR_CHECK_RUN_DIR'):   # and inside its memory budget
             self.env.pop(k, None)
@@ -135,11 +137,14 @@ class PrCheck(unittest.TestCase):
         run_dirs = [d for d in self.tmp.iterdir() if d.name.startswith('frostline-pr-check-')]
         self.assertEqual(len(run_dirs), 1)
         pids = subprocess.run(['pgrep', '-f', re.escape(str(self.repo)) + '|time.sleep\\(300\\)'], capture_output=True, text=True).stdout.split()
-        mine = [int(x) for x in pids if self.is_ours(int(x), run_dirs[0])]
+        short_dirs = [d for d in self.short.iterdir() if d.name.startswith('fpc-')]
+        self.assertEqual(len(short_dirs), 1, 'the test folders are in one short folder')
+        mine = [int(x) for x in pids if self.is_ours(int(x), short_dirs[0])]
         self.assertGreaterEqual(len(mine), 2, 'the test process and its sleeping child are running')
         p.send_signal(signal.SIGTERM)
         self.assertEqual(p.wait(timeout=30), 128 + signal.SIGTERM)
         self.assertEqual(os.listdir(self.tmp), [])
+        self.assertEqual(os.listdir(self.short), [], 'the short folder is removed too')
         self.wait_for(lambda: not any(os.path.exists('/proc/%d' % x) and self.state(x) != 'Z' for x in mine), 'the test group is dead', 10)
 
     def is_ours(self, pid, run_dir):
