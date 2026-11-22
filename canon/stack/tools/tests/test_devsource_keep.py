@@ -465,5 +465,25 @@ class Keep(unittest.TestCase):
         self.assertFalse(stage.exists())
 
 
+class BytesUsed(unittest.TestCase):
+    def test_a_file_removed_during_the_walk_holds_nothing_and_is_not_an_error(self):
+        """git removes its index.lock while a checkout's size is read: the walk listed it, the lstat found it gone"""
+        d = Path(tempfile.mkdtemp(prefix='fl-bu-'))
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / 'a').write_bytes(b'x' * 100)
+        (d / 'gone').write_bytes(b'y' * 50)
+        (d / 'sub').mkdir()
+        (d / 'sub' / 'b').write_bytes(b'z' * 7)
+        real = os.lstat
+
+        def lstat(path, *args, **kwargs):
+            if Path(path).name == 'gone':
+                raise FileNotFoundError(path)
+            return real(path, *args, **kwargs)
+
+        with patch.object(os, 'lstat', lstat):
+            self.assertEqual(DS.bytes_used(d), 107)
+
+
 if __name__ == '__main__':
     unittest.main()

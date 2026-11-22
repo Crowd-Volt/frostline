@@ -6,7 +6,8 @@
  * CASDFLayer holds one CASDFElementLayer per shape (the tab bar: platter + search platter, a union), and whose
  * sibling "SDF" CASDFLayer carries the backdrop-aware vibrantColorMatrix (tint) when the glass is tinted.
  *
- * Every 100 ms on the main queue (full layer-tree rescan every 1 s), this writes, only when it changes,
+ * Every 100 ms on the main queue while the app is active (full layer-tree rescan every 1 s; at rest a 1 s check that writes
+ * nothing, see gh_tick), this writes, only when it changes,
  * /Users/runner/tmp/frostline-glass-hints.txt, else /private/tmp/... (atomic rename):
  *   G <bx> <by> <bw> <bh> <scale> <nshapes> <tinted> <m00..m34 x20 or 0>     (window points; 1x: points = px)
  *   S <x> <y> <w> <h> <r>
@@ -35,6 +36,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <stdlib.h>
+#include "anim_live.h"   /* lab 3 v175: the rest guard's animation-ended test, in layer-local time */
 
 /* lab 2 t65 (security review 4.35 F3): every trigger and opt-out file of this hinter lives in the guest TMPDIR
  * (/Users/runner/tmp), which the app can write. In the app's own process that is the app acting on itself. Built into a view
@@ -50,6 +52,14 @@ static int gh_tmpflag(const char *path) {
 #endif
 }
 
+/* lab 3 v173: on a rest tick (see gh_tick) every read is of the model layer. MEASURED (lab 3 v173, still Settings, one kit, env
+ * arms): reading a presentation layer opens an implicit CA transaction, and the app then commits it at the end of the run loop
+ * pass (main thread 81 -> 11 switches/s when the same tick reads model layers only). */
+static int gh_model_only;
+/* lab 3 v174 (review of #1099, M4): during a rest check no layer is written; a repair that is due is only noted, and the active
+ * tick that follows makes it (a layer write is a CA transaction whose commit wakes the run loop). */
+static int gh_no_writes, gh_repair_wanted;
+#define GH_PL(x) (gh_model_only ? (CALayer *)nil : (x).presentationLayer)
 static NSPointerArray *gh_backdrops;   /* weak CABackdropLayer references from the last rescan */
 static NSPointerArray *gh_vblurs;      /* weak CABackdropLayers whose filter is variableBlur (app header) */
 static NSString *gh_last;
@@ -77,13 +87,13 @@ static void gh_walk(UIView *v, int depth, int *budget) {
 static BOOL gh_visible(UIView *v) {
     for (UIView *u = v; u; u = u.superview) if (u.hidden || u.alpha < 0.01) return NO;
     /* phase C (MEASURED g38): the floating tab bar can be hidden by layer opacity with view alpha 1 */
-    for (CALayer *l = v.layer; l; l = l.superlayer) { CALayer *p = l.presentationLayer ?: l; if (l.hidden || p.opacity < 0.01f) return NO; }
+    for (CALayer *l = v.layer; l; l = l.superlayer) { CALayer *p = GH_PL(l) ?: l; if (l.hidden || p.opacity < 0.01f) return NO; }
     return v.window != nil;
 }
 
 static CGRect gh_rect(UIView *v, CALayer *root) {
-    CALayer *p = v.layer.presentationLayer ?: v.layer;
-    return [p convertRect:p.bounds toLayer:(root.presentationLayer ?: root)];
+    CALayer *p = GH_PL(v.layer) ?: v.layer;
+    return [p convertRect:p.bounds toLayer:(GH_PL(root) ?: root)];
 }
 
 static double gh_radius(UIView *v, CGRect r) {
@@ -138,6 +148,7 @@ static void gh_drop_vibrant(CALayer *l) {
         } else [keepf addObject:f];
     }
     if (!dropped) return;
+    if (gh_no_writes) { gh_repair_wanted = 1; return; }   /* lab 3 v174: a rest check notes it */
     /* lab 2 glass phase K: the glyph keeps the colour its vibrant matrix gives over the platter, as a contents multiply (no filter,
      * so the destOut lens sibling no longer erases it): c = clamp(M [g g g 1]), g = the platter's face grey for the appearance
      * (MEASURED parity probe glass faces: light ~0.88, dark ~0.20). Light: M offset 0 -> ~0.09 (the sim's dark glyphs; phase E's
@@ -183,6 +194,7 @@ static void gh_hidden_cf(CALayer *l) {
         if (cf || !gh_cf_held) return;
         id held = [gh_cf_held objectForKey:l];
         if (!held) return;
+        if (gh_no_writes) { gh_repair_wanted = 1; return; }   /* lab 3 v174 */
         [CATransaction begin]; [CATransaction setDisableActions:YES]; l.compositingFilter = held; [CATransaction commit];
         [gh_cf_held removeObjectForKey:l];
         if (gh_cf_logs++ < 24) fprintf(stderr, "frostline-hidden-cf restored %s <%s>\n", object_getClassName(l), l.delegate ? object_getClassName(l.delegate) : "-");
@@ -192,6 +204,7 @@ static void gh_hidden_cf(CALayer *l) {
     NSString *name = nil;
     @try { name = [cf isKindOfClass:[NSString class]] ? cf : [[cf valueForKey:@"type"] description]; } @catch (NSException *x) { (void)x; }
     if (![name isEqualToString:@"destIn"] && ![name isEqualToString:@"destOut"]) return;
+    if (gh_no_writes) { gh_repair_wanted = 1; return; }   /* lab 3 v174 */
     if (!gh_cf_held) gh_cf_held = [NSMapTable weakToStrongObjectsMapTable];
     [gh_cf_held setObject:cf forKey:l];
     [CATransaction begin]; [CATransaction setDisableActions:YES]; l.compositingFilter = nil; [CATransaction commit];
@@ -242,7 +255,7 @@ static BOOL gh_corner_any(gh_corner c) { return c.r[0] > 0 || c.r[1] > 0 || c.r[
 static gh_corner gh_corner_of(CALayer *l, char src) {
     gh_corner c = {{-1, -1, -1, -1}, 0, '-', {0, 0, 0, 0}};
     if (!l) return c;
-    CALayer *p = l.presentationLayer ?: l;
+    CALayer *p = GH_PL(l) ?: l;
     CGSize cs[4] = {{0, 0}, {0, 0}, {0, 0}, {0, 0}};
     id v = nil; @try { v = [p valueForKey:@"cornerRadii"]; } @catch (NSException *x) { (void)x; }
     BOOL got = NO;
@@ -270,8 +283,8 @@ static gh_corner gh_corner_of(CALayer *l, char src) {
     return c;
 }
 static CGRect gh_lrect(CALayer *l, CALayer *root) {
-    CALayer *p = l.presentationLayer ?: l;
-    return [p convertRect:p.bounds toLayer:(root.presentationLayer ?: root)];
+    CALayer *p = GH_PL(l) ?: l;
+    return [p convertRect:p.bounds toLayer:(GH_PL(root) ?: root)];
 }
 static BOOL gh_same(CGRect a, CGRect b) {
     return fabs(a.origin.x - b.origin.x) < 1.5 && fabs(a.origin.y - b.origin.y) < 1.5 && fabs(a.size.width - b.size.width) < 1.5 &&
@@ -323,11 +336,11 @@ static void gh_elements(CALayer *l, CALayer *root, CALayer *backdrop, NSMutableS
         CALayer *source = nil;
         @try { source = [[l animationForKey:@"match-bounds"] valueForKey:@"sourceLayer"]; } @catch (NSException *x) { (void)x; }
         if (source && source.hidden) return;
-        CALayer *p = source ? (source.presentationLayer ?: source) : (l.presentationLayer ?: l);
-        CGRect r = [p convertRect:p.bounds toLayer:(root.presentationLayer ?: root)];
+        CALayer *p = source ? (GH_PL(source) ?: source) : (GH_PL(l) ?: l);
+        CGRect r = [p convertRect:p.bounds toLayer:(GH_PL(root) ?: root)];
         /* lab 2 glass phase N: an element parked off-screen (MEASURED DemoApp Map tab: a 5-element group with two elements at
          * x -4080 / -4028) is not drawn and must not take one of the group's shape slots (the on-screen back plate was dropped) */
-        CGRect scr = CGRectInset((root.presentationLayer ?: root).bounds, -64, -64);
+        CGRect scr = CGRectInset((GH_PL(root) ?: root).bounds, -64, -64);
         if (r.size.width > 0.5 && r.size.height > 0.5 && CGRectIntersectsRect(r, scr)) {
             [out appendFormat:@"S %.2f %.2f %.2f %.2f %.2f", r.origin.x, r.origin.y, r.size.width, r.size.height, p.cornerRadius];
             gh_corner_fmt(out, gh_corner_find(l, source, backdrop, root, r));
@@ -433,8 +446,8 @@ static void gh_tint_elements(CALayer *l, CALayer *root, NSMutableString *out, in
         CALayer *source = nil;
         @try { source = [[l animationForKey:@"match-bounds"] valueForKey:@"sourceLayer"]; } @catch (NSException *x) { (void)x; }
         if (source && source.hidden) return;
-        CALayer *p = source ? (source.presentationLayer ?: source) : (l.presentationLayer ?: l);
-        CGRect r = [p convertRect:p.bounds toLayer:(root.presentationLayer ?: root)];
+        CALayer *p = source ? (GH_PL(source) ?: source) : (GH_PL(l) ?: l);
+        CGRect r = [p convertRect:p.bounds toLayer:(GH_PL(root) ?: root)];
         if (r.size.width > 0.5 && r.size.height > 0.5) [out appendFormat:@" @ %.2f %.2f %.2f %.2f", r.origin.x, r.origin.y, r.size.width, r.size.height];
         return;
     }
@@ -454,7 +467,7 @@ static NSString *gh_swiftui_tint(CALayer *b) {
                         NSValue *v = [f valueForKey:@"inputColorMatrix"]; float m[20] = {0};
                         if (![v isKindOfClass:[NSValue class]]) continue;
                         [v getValue:m size:sizeof(m)];
-                        CALayer *pd = d.presentationLayer ?: d, *pc = c.presentationLayer ?: c, *pa = a.presentationLayer ?: a;
+                        CALayer *pd = GH_PL(d) ?: d, *pc = GH_PL(c) ?: c, *pa = GH_PL(a) ?: a;
                         NSMutableString *t = [NSMutableString stringWithFormat:@"T %.4f", pd.opacity * pc.opacity * pa.opacity];
                         for (int i = 0; i < 20; i++) [t appendFormat:@" %.4f", m[i]];
                         [t appendString:@"\n"];
@@ -480,7 +493,7 @@ static NSString *gh_swiftui_tint(CALayer *b) {
                     NSValue *v = [f valueForKey:@"inputColorMatrix"]; float m[20] = {0};
                     if (![v isKindOfClass:[NSValue class]]) continue;
                     [v getValue:m size:sizeof(m)];
-                    CALayer *pd = d.presentationLayer ?: d;
+                    CALayer *pd = GH_PL(d) ?: d;
                     NSMutableString *t = [NSMutableString stringWithFormat:@"T %.4f", pd.opacity];
                     for (int i = 0; i < 20; i++) [t appendFormat:@" %.4f", m[i]];
                     /* lab 2 t140: the tint layer holds its own CASDFElementLayers, only the tinted ones (MEASURED NavProbe: a nav bar
@@ -499,7 +512,7 @@ static NSString *gh_swiftui_tint(CALayer *b) {
  * single shapes); GlassEffectContainer merges neighbouring shapes with it. "K <smoothness>" */
 static NSString *gh_smoothness(CALayer *src) {
     if (!src) return @"";
-    id v = nil; @try { v = [(src.presentationLayer ?: src) valueForKey:@"smoothness"]; } @catch (NSException *x) { (void)x; }
+    id v = nil; @try { v = [(GH_PL(src) ?: src) valueForKey:@"smoothness"]; } @catch (NSException *x) { (void)x; }
     if (![v isKindOfClass:[NSNumber class]]) return @"";
     return [NSString stringWithFormat:@"K %.3f\n", [v doubleValue]];
 }
@@ -530,6 +543,7 @@ static void gh_lift_scale(CALayer *b, double scale) {
     static int keep = -1;
     if (keep < 0) keep = gh_tmpflag("/Users/runner/tmp/frostline-glass-keep-scale");
     if (keep) return;
+    if (gh_no_writes) { gh_repair_wanted = 1; return; }   /* lab 3 v174: a rest check notes it */
     @try {
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         [b setValue:@(1.0) forKey:@"scale"];
@@ -551,7 +565,7 @@ static unsigned gh_probe_k;
 static void gh_ptree(NSMutableString *o, CALayer *l, CALayer *root, int depth, int maxd);
 static NSString *gh_s(id v) { return v ? [[[v description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] substringToIndex:MIN((NSUInteger)160, [[v description] length])] : @"nil"; }
 static void gh_pl(NSMutableString *o, CALayer *l, CALayer *root, int depth) {
-    CALayer *p = l.presentationLayer ?: l;
+    CALayer *p = GH_PL(l) ?: l;
     CGRect r = gh_lrect(l, root);
     NSMutableArray *ft = [NSMutableArray array];
     for (id f in l.filters) { @try { [ft addObject:[f valueForKey:@"type"] ?: @"?"]; } @catch (NSException *x) { [ft addObject:@"!"]; } }
@@ -624,7 +638,7 @@ static void gh_pl(NSMutableString *o, CALayer *l, CALayer *root, int depth) {
         @try { src = [a valueForKey:@"sourceLayer"]; } @catch (NSException *x) { (void)x; }
         [o appendFormat:@" anim[%@:%@ kp=%@ src=%@ %p]", k, NSStringFromClass([a class]), gh_s(kp), src ? NSStringFromClass([src class]) : @"-", (__bridge void *)src];
         if ([src isKindOfClass:[CALayer class]]) {
-            CALayer *s = src, *sp = s.presentationLayer ?: s; CGRect sr = gh_lrect(s, root);
+            CALayer *s = src, *sp = GH_PL(s) ?: s; CGRect sr = gh_lrect(s, root);
             [o appendFormat:@"{srcdel=%@ rect=%.2f,%.2f,%.2fx%.2f cr=%.2f mc=%lu curve=%@}", s.delegate ? NSStringFromClass([s.delegate class]) : @"-",
                 sr.origin.x, sr.origin.y, sr.size.width, sr.size.height, sp.cornerRadius, (unsigned long)s.maskedCorners, s.cornerCurve];
         }
@@ -671,7 +685,7 @@ static void gh_pl(NSMutableString *o, CALayer *l, CALayer *root, int depth) {
     }
     { id mt = nil; @try { mt = [l valueForKey:@"meshTransform"]; } @catch (NSException *x) { (void)x; }
       if (mt) [o appendFormat:@" MESH=%@ %@", NSStringFromClass([mt class]), gh_s(mt)];
-      CALayer *pp = l.presentationLayer; id pmt = nil; @try { pmt = [pp valueForKey:@"meshTransform"]; } @catch (NSException *x) { (void)x; }
+      CALayer *pp = GH_PL(l); id pmt = nil; @try { pmt = [pp valueForKey:@"meshTransform"]; } @catch (NSException *x) { (void)x; }
       if (pmt && pmt != mt) [o appendFormat:@" PMESH=%@", gh_s(pmt)]; }
     if (l.contents) { CFTypeRef c = (__bridge CFTypeRef)l.contents; CFStringRef d = CFCopyTypeIDDescription(CFGetTypeID(c));
       [o appendFormat:@" ctype=%@", (__bridge NSString *)d]; if (d) CFRelease(d); }
@@ -694,7 +708,7 @@ static void gh_portals(CALayer *l, CALayer *root, NSMutableString *o, int depth)
         [o appendString:@"    chain:"];
         int hops = 0;
         for (CALayer *u = l.superlayer; u && hops < 24; u = u.superlayer, hops++) {
-            CALayer *pu = u.presentationLayer ?: u;
+            CALayer *pu = GH_PL(u) ?: u;
             [o appendFormat:@" %@%s%s", u.delegate ? NSStringFromClass([u.delegate class]) : NSStringFromClass([u class]), u.hidden ? "[H]" : "",
                 pu.opacity < 0.01 ? "[A0]" : ""];
         }
@@ -856,7 +870,7 @@ static void gh_glyph_walk(CALayer *l, CALayer *root, NSString *path, int depth, 
     if (!l || depth > 7) return;
     id cf = nil; @try { cf = [l valueForKey:@"compositingFilter"]; } @catch (NSException *x) { (void)x; }
     if (l.contents || l.filters.count || cf || l.mask || [NSStringFromClass([l class]) containsString:@"Portal"]) {
-        CALayer *p = l.presentationLayer ?: l; CGRect r = gh_lrect(l, root);
+        CALayer *p = GH_PL(l) ?: l; CGRect r = gh_lrect(l, root);
         NSMutableArray *ft = [NSMutableArray array];
         for (id f in l.filters) { @try { [ft addObject:[f valueForKey:@"type"] ?: @"?"]; } @catch (NSException *x) { [ft addObject:@"!"]; } }
         NSString *src = @"";
@@ -1086,10 +1100,12 @@ static void gh_hosted_clear(void) {   /* lab 2 C174: the service's window went a
 }
 #endif
 static void gh_grad_diag_now(void);
-static void gh_tick(void) {
+/* One hint pass. force: rescan the tree now. dry: only report whether the hints differ from the file's (write nothing).
+ * diag: also look at the on-demand trigger files. Returns YES when the hints differ from the last written ones. */
+static BOOL gh_tick_work(BOOL force, BOOL dry, BOOL diag) {
 #ifndef FROSTLINE_GLASS_HINT_HOSTED   /* t65 (review F3): the on-demand diagnostics never run in a view service */
-    if (access("/Users/runner/tmp/frostline-image-diag-now", F_OK) == 0) { unlink("/Users/runner/tmp/frostline-image-diag-now"); gh_img_diag_now(); }
-    if (access("/Users/runner/tmp/frostline-grad-diag-now", F_OK) == 0) { unlink("/Users/runner/tmp/frostline-grad-diag-now"); gh_grad_diag_now(); }
+    if (diag && access("/Users/runner/tmp/frostline-image-diag-now", F_OK) == 0) { unlink("/Users/runner/tmp/frostline-image-diag-now"); gh_img_diag_now(); }
+    if (diag && access("/Users/runner/tmp/frostline-grad-diag-now", F_OK) == 0) { unlink("/Users/runner/tmp/frostline-grad-diag-now"); gh_grad_diag_now(); }
 #endif
     @try {
         UIWindow *key = nil;
@@ -1104,15 +1120,17 @@ static void gh_tick(void) {
          * bar (Recents / Shared / Browse) was not drawn. */
         if (!key) for (UIWindow *w in wins) if (!key || w.isKeyWindow) key = w;
 #ifdef FROSTLINE_GLASS_HINT_HOSTED
-        if (!key) { gh_hosted_clear(); return; }   /* lab 2 C174: a dismissed service's shapes must not match the app's glass */
+        /* lab 2 C174: a dismissed service's shapes must not match the app's glass. lab 3 v174 (review of #1099, H2): losing the
+         * last window while a hint is published is a change, also to a rest check (dry), so the next active pass unlinks it. */
+        if (!key) { if (!gh_last.length) return NO; if (!dry) gh_hosted_clear(); return YES; }
 #endif
-        if (!key) return;
+        if (!key) return NO;
         CALayer *root = key.layer;
         /* lab 2 glass phase M (MEASURED, GlassEffectContainer morph): SwiftUI replaces the group's backdrop at the transition's start
          * (scale 0.25); found only by the 1 s rescan, it stayed unlifted and DisplayHost skipped its glass for up to 1.6 s. While the
          * hints are changing (an animation in flight, gh_hot_until) the tree is rescanned every tick (100 ms); idle stays 1 s. */
         BOOL hot = gh_ticks < gh_hot_until;
-        if (!gh_backdrops || gh_ticks++ % 10 == 0 || hot) {
+        if (!gh_backdrops || gh_ticks++ % 10 == 0 || hot || force) {
             gh_backdrops = [NSPointerArray weakObjectsPointerArray];
             gh_vblurs = [NSPointerArray weakObjectsPointerArray];
             int budget = 30000;
@@ -1125,7 +1143,7 @@ static void gh_tick(void) {
             for (UIWindow *w in wins) gh_walk(w, 0, &vbudget);   /* lab 2 C43 */
             gh_glyphs(root, gh_ticks / 10.0);
         }
-        gh_probe();
+        if (diag) gh_probe();
         NSMutableString *out = [NSMutableString string];
         /* lab 2 glass phase K: the key window's appearance (1 light, 2 dark) */
         [out appendFormat:@"A %ld\n", (long)key.traitCollection.userInterfaceStyle];
@@ -1133,8 +1151,8 @@ static void gh_tick(void) {
         for (CALayer *b in gh_backdrops) {
             if (!b || !b.superlayer || b.hidden) continue;
             CALayer *root = gh_root_of(b);   /* lab 2 C43: the backdrop's own window */
-            CALayer *p = b.presentationLayer ?: b;
-            CGRect r = [p convertRect:p.bounds toLayer:(root.presentationLayer ?: root)];
+            CALayer *p = GH_PL(b) ?: b;
+            CGRect r = [p convertRect:p.bounds toLayer:(GH_PL(root) ?: root)];
             CALayer *src = nil;
             for (CALayer *s in b.sublayers) if ([s.name isEqualToString:@"@0"]) src = s;
             NSMutableString *shapes = [NSMutableString string];
@@ -1185,18 +1203,19 @@ static void gh_tick(void) {
         for (CALayer *b in gh_vblurs) {
             if (!b || !b.superlayer || b.hidden) continue;
             CALayer *root = gh_root_of(b);   /* lab 2 C43 */
-            CALayer *p = b.presentationLayer ?: b;
-            CGRect r = [p convertRect:p.bounds toLayer:(root.presentationLayer ?: root)];
+            CALayer *p = GH_PL(b) ?: b;
+            CGRect r = [p convertRect:p.bounds toLayer:(GH_PL(root) ?: root)];
             [out appendFormat:@"V %.2f %.2f %.2f %.2f %.3f\n", r.origin.x, r.origin.y, r.size.width, r.size.height, gh_vblur_radius(b)];
         }
-        if ([out isEqualToString:gh_last ?: @""]) return;
+        if ([out isEqualToString:gh_last ?: @""]) return NO;
+        if (dry) return YES;
         gh_last = [out copy];
         gh_hot_until = gh_ticks + 20;   /* phase M: 2 s of 100 ms rescans after any hint change */
         /* phase C (MEASURED g37): the Darling prefix has no private/tmp, so the original path never existed; the app
          * TMPDIR (/Users/runner/tmp, recipe --tmpdir) does and DisplayHost (same prefix) reads it */
         static const char *dirs[] = {"/Users/runner/tmp", "/private/tmp"};
 #ifdef FROSTLINE_GLASS_HINT_HOSTED
-        if (!gh_vs_token[0]) return;   /* t65: no DisplayHost token, no service file */
+        if (!gh_vs_token[0]) return YES;   /* t65: no DisplayHost token, no service file */
         out = [NSMutableString stringWithFormat:@"W %s\n%@", gh_vs_token, out];
 #endif
         NSData *bytes = [out dataUsingEncoding:NSUTF8StringEncoding];
@@ -1209,7 +1228,190 @@ static void gh_tick(void) {
             snprintf(dst, sizeof(dst), "%s/frostline-glass-hints.txt", dirs[i]);
 #endif
             if (gh_write_file(dirs[i], dst, bytes)) break;
-        }    } @catch (NSException *x) { (void)x; }
+        }
+        return YES;
+    } @catch (NSException *x) { (void)x; }
+    return NO;
+}
+
+/* ---- lab 3 v173/v174: the tick rests on a still screen ----
+ * MEASURED:
+ * the fixed 100 ms tick cost the app about 0.018 core (Preferences 0.021 -> 0.003 with the tick off), most of it the CA
+ * transaction each presentation-layer read opens and the app then commits (main thread 81 -> 11 switches/s with model
+ * reads only), and a bare 10 Hz main-queue timer alone still cost about 0.004 core. So:
+ *  - active: the 100 ms tick as before (presentation layers, rescan every 1 s or every tick while hot);
+ *  - after GH_IDLE_TICKS - 1 ticks with unchanged hints outside the hot window, the next tick runs the REST CHECK; if it finds
+ *    nothing, the tick rests: the timer runs every GH_REST_NS and every rest tick runs the same check and writes nothing;
+ *  - the rest check (gh_rest_check) is a full rescan that writes nothing (no hint file, no layer repair) and reports any of:
+ *     1. the hints differ from the written ones. MODEL layers only (no CA transaction, so no commit and no run loop pass after
+ *        it), except every GH_REST_REFRESH-th rest tick (5 s), which reads presentation layers (review of #1099, H1: a
+ *        bounded refresh for any change the other tests cannot see) when an animation of any state is attached where the
+ *        hints are read (re-check: with none, presentation equals model and the refresh opens no transaction);
+ *     2. a layer repair is due (gh_lift_scale, gh_drop_vibrant, gh_hidden_cf). Review M4: a dry pass never writes a layer
+ *        (a write is a CA transaction, its commit wakes the run loop); the active tick that follows makes the repair;
+ *     3. an animation is attached to a layer the hints are read from (gh_animating: every glass group's subtree and its
+ *        ancestors up to the window, the masks of all of them, and the sources of their match animations) and has not ended
+ *        in that layer's local time (re-check: CA timing is per layer; anim_live.h). Review H1: a delayed or
+ *        repeating animation can leave every model value unchanged while the render server moves or fades the glass; while
+ *        one is attached the tick stays active and samples presentation layers, as before v173;
+ *    any of them makes the tick active and it writes presentation-layer hints at once;
+ *  - any main run loop pass that is not a rest tick's own (a touch, a timer, a network callback, a scene or trait change,
+ *    a CA animation's start) makes the tick active at once: its next run is 100 ms later. This only shortens the reaction
+ *    (review M3: a pass can be shared with the rest tick, or run in a mode the observer misses); the rest check above is the
+ *    guarantee, at most GH_REST_NS later.
+ * The on-demand trigger files (probe, image and gradient diagnostics) are looked at on every rescan tick and every rest tick
+ * (at least once a second) instead of every tick. FROSTLINE_GLASS_HINT_QUIET=0 (app env, or the FROSTLINE_CHILD_ENV_ form; the
+ * runner forwards it) keeps the fixed 100 ms tick and its per-tick trigger checks. */
+#define GH_FAST_NS (NSEC_PER_SEC / 10)
+#define GH_REST_NS NSEC_PER_SEC
+#define GH_IDLE_TICKS 2
+#define GH_REST_REFRESH 5
+static dispatch_source_t gh_timer;
+static int gh_quiet = 1, gh_resting;
+static unsigned gh_idle;
+static unsigned long gh_passes, gh_rest_pass;   /* main run loop passes (before waiting); the rest tick's own */
+static unsigned long gh_rests, gh_wakes_up;
+static void gh_set_fast(uint64_t first_ns) {
+    gh_resting = 0; gh_idle = 0;
+    dispatch_source_set_timer(gh_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)first_ns), GH_FAST_NS, NSEC_PER_SEC / 50);
+}
+static void gh_set_rest(void) {   /* called from a tick: the pass that ends after it is the tick's own */
+    gh_resting = 1; gh_idle = 0; gh_rests++; gh_rest_pass = gh_passes + 1;
+    dispatch_source_set_timer(gh_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)GH_REST_NS), GH_REST_NS, GH_REST_NS / 10);
+}
+/* main run loop, before it sleeps: one pass done. A pass that did not run a rest tick wakes the tick. */
+static void gh_pass(CFRunLoopObserverRef o, CFRunLoopActivity act, void *info) {
+    (void)o; (void)act; (void)info;
+    gh_passes++;
+    if (gh_resting && gh_rest_pass != gh_passes) { gh_wakes_up++; gh_set_fast(GH_FAST_NS); }
+}
+
+/* Review H1: is an animation that has not ended attached to a layer the hints are read from? Match animations (the SDF elements'
+ * "match-bounds", CAMatch*) follow their source layer, so the source and its ancestors are looked at instead. An animation with no
+ * begin time yet (added, not committed) counts; a finished one that only holds its last value (removedOnCompletion NO) does not:
+ * it no longer moves, and a held value that differs from the model is caught by the rest check's hint comparison.
+ * Re-check of #1099: (1) an animation's beginTime is in its layer's LOCAL time, so the test runs at that layer's local now
+ * (convertTime:fromLayer:nil, through every ancestor's and its own beginTime/speed/timeOffset), with the animation's own speed
+ * and timeOffset (anim_live.h); (2) mask layers count: the corner reader samples ancestors' masks (gh_group_corner), so a mask's
+ * subtree is walked wherever its layer's is. `any` (the 5 s refresh): any attached animation at all, ended, held or paused, i.e.
+ * whether a presentation value can differ from the model one. */
+static unsigned gh_anim_logs;
+static BOOL gh_anim_tree(CALayer *l, int *budget, int depth, NSHashTable *seen, BOOL any);
+static BOOL gh_anim_on(CALayer *l, int *budget, int depth, BOOL any, NSHashTable *seen) {
+    if (!l || --*budget < 0) return NO;
+    NSArray<NSString *> *keys = l.animationKeys;
+    if (!keys.count) return NO;
+    CFTimeInterval local = [l convertTime:CACurrentMediaTime() fromLayer:nil];
+    for (NSString *k in keys) {
+        CAAnimation *a = [l animationForKey:k];
+        if (!a) continue;
+        if ([k hasPrefix:@"match-"] || [NSStringFromClass([a class]) hasPrefix:@"CAMatch"]) {
+            id src = nil; @try { src = [a valueForKey:@"sourceLayer"]; } @catch (NSException *x) { (void)x; }
+            if ([src isKindOfClass:[CALayer class]] && depth < 2)
+                for (CALayer *u = src; u; u = u.superlayer)
+                    if (gh_anim_on(u, budget, depth + 1, any, seen) || (u.mask && gh_anim_tree(u.mask, budget, 6, seen, any))) return YES;
+            continue;
+        }
+        if (any) return YES;
+        gh_anim_timing t = {a.beginTime, a.duration > 0 ? a.duration : 1.0, a.repeatCount, a.repeatDuration, a.speed, a.timeOffset,
+                            a.autoreverses};
+        if (!gh_anim_live(&t, local, 0.25)) continue;
+        if (gh_anim_logs++ < 12)
+            fprintf(stderr, "frostline-glass-hint animation keeps the tick active: key=%s class=%s layer=%s begin=%.3f local=%.3f dur=%.3f repeat=%.1f speed=%.2f\n",
+                    k.UTF8String, object_getClassName(a), object_getClassName(l), a.beginTime, local, a.duration, a.repeatCount, a.speed);
+        return YES;
+    }
+    return NO;
+}
+static BOOL gh_anim_tree(CALayer *l, int *budget, int depth, NSHashTable *seen, BOOL any) {
+    if (!l || depth > 8 || *budget < 0 || [seen containsObject:l]) return NO;
+    [seen addObject:l];
+    if (gh_anim_on(l, budget, 0, any, seen)) return YES;
+    if (l.mask && gh_anim_tree(l.mask, budget, depth + 1, seen, any)) return YES;
+    for (CALayer *s in l.sublayers) if (gh_anim_tree(s, budget, depth + 1, seen, any)) return YES;
+    return NO;
+}
+static BOOL gh_anim_chain(CALayer *top, int *budget, NSHashTable *seen, BOOL any) {   /* top's subtree, then its ancestors */
+    if (!top) return NO;
+    if (gh_anim_tree(top, budget, 0, seen, any)) return YES;
+    for (CALayer *u = top.superlayer; u && *budget >= 0; u = u.superlayer) {
+        if ([seen containsObject:u]) break;   /* the rest of the chain was looked at from another group */
+        [seen addObject:u];
+        if (gh_anim_on(u, budget, 0, any, seen)) return YES;
+        if (u.mask && gh_anim_tree(u.mask, budget, 6, seen, any)) return YES;
+    }
+    return NO;
+}
+static BOOL gh_animating(BOOL any) {
+    int budget = 2000;
+    NSHashTable *seen = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality | NSPointerFunctionsWeakMemory];
+    for (CALayer *b in gh_backdrops) {   /* a glass group: the backdrop's group layer (tint, SDF and element layers are under it) */
+        if (!b) continue;
+        CALayer *g = b.superlayer.superlayer ?: b.superlayer ?: b;
+        if (gh_anim_chain(g, &budget, seen, any)) return YES;
+    }
+    for (CALayer *b in gh_vblurs) if (b && gh_anim_chain(b, &budget, seen, any)) return YES;
+    NSPointerArray *views[] = {gh_glassviews, gh_platters, gh_lenses};
+    for (int i = 0; i < 3; i++) for (UIView *v in views[i]) if (v && gh_anim_chain(v.layer, &budget, seen, any)) return YES;
+    if (budget < 0) { static unsigned over; if (over++ < 4) fprintf(stderr, "frostline-glass-hint animation check over budget: kept active\n"); return YES; }
+    return NO;
+}
+enum { GH_REST_OK = 0, GH_REST_DIFF, GH_REST_REPAIR, GH_REST_ANIM };
+static unsigned gh_n_active, gh_n_changed, gh_n_hot, gh_n_why[4], gh_n_refresh_diff, gh_n_refresh_read, gh_n_refresh_skip;
+/* The rest check: what (if anything) keeps the tick active. Writes nothing.
+ * Re-check of #1099: the 5 s refresh reads presentation layers only when an animation (of any state) is attached where the hints
+ * are read: with none, every presentation value IS the model value, so the model pass already compared it, and the refresh opens
+ * no CA transaction (a presentation read opens one and the app commits it: v173). With one (held, paused, or a match source's),
+ * the presentation pass runs and its commit is the bounded cost (one per 5 s). */
+static int gh_rest_check(BOOL refresh) {
+    gh_model_only = 1; gh_no_writes = 1; gh_repair_wanted = 0;
+    BOOL changed = gh_tick_work(YES, YES, YES);
+    BOOL presented = NO;
+    if (!changed && !gh_repair_wanted && refresh) {
+        if (gh_animating(YES)) { gh_model_only = 0; presented = YES; gh_n_refresh_read++; changed = gh_tick_work(YES, YES, YES); }
+        else gh_n_refresh_skip++;
+    }
+    gh_model_only = 0; gh_no_writes = 0;
+    int why = changed ? GH_REST_DIFF : gh_repair_wanted ? GH_REST_REPAIR : gh_animating(NO) ? GH_REST_ANIM : GH_REST_OK;
+    gh_n_why[why]++;
+    if (why == GH_REST_DIFF && presented) gh_n_refresh_diff++;
+    return why;
+}
+static void gh_tick_log(const char *state, unsigned rest_ticks) {
+    static unsigned lines;
+    if (lines++ < 24) fprintf(stderr, "frostline-glass-hint ticks %s rest=%u active=%u changed=%u hot=%u rests=%lu woken=%lu checks ok=%u diff=%u repair=%u anim=%u refresh_diff=%u refresh_read=%u refresh_skip=%u\n",
+                              state, rest_ticks, gh_n_active, gh_n_changed, gh_n_hot, gh_rests, gh_wakes_up, gh_n_why[0], gh_n_why[1], gh_n_why[2],
+                              gh_n_why[3], gh_n_refresh_diff, gh_n_refresh_read, gh_n_refresh_skip);
+}
+static void gh_tick(void) {
+    static int observing;
+    static unsigned rest_ticks;
+    if (gh_quiet && !observing) {   /* first tick, on the main thread: count its run loop passes (common modes) */
+        CFRunLoopObserverRef ob = CFRunLoopObserverCreate(NULL, kCFRunLoopBeforeWaiting, true, LONG_MAX, gh_pass, NULL);
+        if (ob) { CFRunLoopAddObserver(CFRunLoopGetMain(), ob, kCFRunLoopCommonModes); observing = 1; } else gh_quiet = 0;
+    }
+    if (!gh_quiet) { gh_tick_work(NO, NO, YES); return; }
+    if (gh_resting) {
+        gh_rest_pass = gh_passes + 1;   /* this pass is the rest tick's own */
+        int why = gh_rest_check(++rest_ticks % GH_REST_REFRESH == 0);
+        if (why) { gh_set_fast(GH_FAST_NS); gh_tick_work(YES, NO, NO); }
+        if (rest_ticks % 60 == 0) gh_tick_log("resting", rest_ticks);
+        return;
+    }
+    gh_n_active++;
+    if (gh_n_active % 600 == 0 || (gh_rests && gh_rests <= 3 && gh_n_active % 20 == 0)) gh_tick_log("active", rest_ticks);
+    if (gh_idle + 1 >= GH_IDLE_TICKS && gh_ticks >= gh_hot_until) {
+        /* the check before resting: model reads open no CA transaction, so no commit and no run loop pass follows it (a
+         * presentation tick's commit is followed by such passes, which would wake the rest) */
+        if (gh_rest_check(NO) == GH_REST_OK) { gh_set_rest(); return; }
+        gh_idle = 0;   /* still moving: presentation hints, and the tick stays active */
+        gh_tick_work(NO, NO, NO);
+        return;
+    }
+    BOOL changed = gh_tick_work(NO, NO, gh_ticks % 10 == 0);
+    if (changed) gh_n_changed++;
+    if (changed || gh_ticks < gh_hot_until) { if (!changed) gh_n_hot++; gh_idle = 0; return; }
+    gh_idle++;
 }
 
 /* ---- lab 2 phase J (runtime): catalog system colour fallback ----
@@ -1388,10 +1590,12 @@ __attribute__((constructor)) static void frostline_glass_hint_install(void) {
 #else
     gh_gr_install();   /* t65 (review F3): the gesture trace is not built into view services */
 #endif
+    { const char *q = getenv("FROSTLINE_GLASS_HINT_QUIET") ?: getenv("FROSTLINE_CHILD_ENV_FROSTLINE_GLASS_HINT_QUIET");
+      gh_quiet = !(q && !strcmp(q, "0")); }   /* lab 3 v173 */
     dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    gh_timer = timer;
     dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), NSEC_PER_SEC / 10, NSEC_PER_SEC / 50);
     dispatch_source_set_event_handler(timer, ^{ gh_tick(); });
     dispatch_resume(timer);
-    static dispatch_source_t keep; keep = timer; (void)keep;
-    fprintf(stderr, "frostline-glass-hint installed\n");
+    fprintf(stderr, "frostline-glass-hint installed%s\n", gh_quiet ? " (rests on a still screen)" : " (fixed 100 ms tick)");
 }

@@ -51,5 +51,112 @@ class RunnerSwitches(unittest.TestCase):
         self.assertFalse(any(re.fullmatch(launch.SWITCH_VALUE, v) for v in bad))
 
 
+# lab 3 v176: every rollback switch reaches every consumer.
+# The images a consumer name stands for, as the sources run.py compiles into them (the step names are checked below).
+CONSUMER_SOURCES = {
+    'DisplayHost': ('arm-iohid-transport/iohid_touch_injector.m', 'arm-frontboard-provider/host_scene.m',
+                    'arm-genuine-ca/genuine_ca_output.m', 'arm-genuine-ca/sw_raster_pool.h', 'arm-display/glass/glass_ca.c',
+                    'arm-display/glass/hint_cache.h'),
+    'app': ('demoapp-launch/text_input.m', 'linux-ui-observer/glass/glass_hint.m'),            # LinuxUIObserver.dylib
+    'hosted': ('demoapp-launch/text_input.m', 'linux-ui-observer/glass/glass_hint.m'),         # FrostlineHostedTree.dylib
+}
+CONSUMER_STEPS = {'DisplayHost': ('iohid-touch-compile', 'genuine-ca-compile'), 'app': ('text-input-compile',),
+                  'hosted': ('hosted-tree-compile',)}
+
+
+def runner_defs(src, *names):
+    """The named module-level statements of run.py (ast), executed alone: the pure parts under test, without importing run.py."""
+    import ast
+    tree = ast.parse(src)
+    ns = {}
+    for st in tree.body:
+        target = st.name if isinstance(st, (ast.FunctionDef,)) else \
+            (st.targets[0].id if isinstance(st, ast.Assign) and isinstance(st.targets[0], ast.Name) else None)
+        if target in names:
+            exec(compile(ast.Module(body=[st], type_ignores=[]), 'run.py', 'exec'), ns)
+    return ns
+
+
+class RollbackSwitches(unittest.TestCase):
+    def setUp(self):
+        if not RUNNER.is_file():
+            self.skipTest(RUNNER_PY + ' is outside this buildkit-only copy')
+        self.src = RUNNER.read_text(errors='replace')
+        self.ns = runner_defs(self.src, 'ROLLBACK_SWITCHES', 'ROLLBACK_ALIASES', 'project_rollback_switches', 'fl_switch')
+        self.table = self.ns['ROLLBACK_SWITCHES']
+        self.runtime = HERE.parents[3] / 'runtime'
+
+    def test_every_switch_is_discovered_and_projected_plain(self):
+        names = launch.runner_switches(RUNNER)
+        self.assertTrue(self.table)
+        for name, value, consumers in self.table:
+            self.assertIn(name, names, name + ': launch.py would not forward the plain name')
+            for form in ('plain', 'child-env'):
+                env, record = {}, {}
+                if form == 'plain':
+                    get = lambda n, d='': {name: value}.get(n, d)   # noqa: E731
+                else:   # the real fl_switch, reading --child-env FROSTLINE_CHILD_ENV_<NAME>=V from argv
+                    import os
+                    import sys
+                    saved = sys.argv
+                    sys.argv = ['run.py', '--child-env', 'FROSTLINE_CHILD_ENV_%s=%s' % (name, value)]
+                    self.ns['os'], self.ns['sys'] = os, sys
+                    get = self.ns['fl_switch']
+                try:
+                    self.ns['project_rollback_switches'](get, env, record)
+                finally:
+                    if form != 'plain':
+                        sys.argv = saved
+                self.assertEqual(env.get(name), value, (name, form))
+                self.assertNotIn('FROSTLINE_CHILD_ENV_' + name, env, (name, form))
+                self.assertEqual(record['rollback_switches'][name], value)
+            env = {}
+            self.ns['project_rollback_switches'](lambda n, d='': d, env, {})   # unset: nothing
+            self.assertEqual(env, {})
+        self.assertIn('project_rollback_switches(fl_switch, env, record)', self.src)
+
+    def test_documented_aliases_project_the_rollback_value(self):
+        # v177 review: FROSTLINE_PACING_REST_BEAT_MS=0 is the design's off value; it reaches DisplayHost as 1000
+        rows = {name: value for name, value, _ in self.table}
+        aliases = self.ns['ROLLBACK_ALIASES']
+        self.assertIn('0', aliases['FROSTLINE_PACING_REST_BEAT_MS'])
+        for name, spellings in aliases.items():
+            for alias in spellings:
+                env, record = {}, {}
+                self.ns['project_rollback_switches'](lambda n, d='', a=alias, k=name: a if n == k else d, env, record)
+                self.assertEqual(env, {name: rows[name]}, (name, alias))
+        env = {}
+        self.ns['project_rollback_switches'](lambda n, d='': '2500' if n == 'FROSTLINE_PACING_REST_BEAT_MS' else d, env, {})
+        self.assertEqual(env, {})   # any other value keeps the default
+
+    def test_every_consumer_reads_the_switch(self):
+        for name, value, consumers in self.table:
+            self.assertTrue(consumers, name)
+            for c in consumers:
+                self.assertIn(c, CONSUMER_SOURCES, (name, c))
+                readers = [f for f in CONSUMER_SOURCES[c] if (self.runtime / f).is_file() and
+                           ('getenv("%s")' % name) in (self.runtime / f).read_text(errors='replace')]
+                self.assertTrue(readers, '%s: no %s source reads getenv("%s")' % (name, c, name))
+        for c, steps in CONSUMER_STEPS.items():   # and those sources are what run.py compiles into that image
+            for step in steps:
+                self.assertTrue("command('%s'" % step in self.src, (c, step))
+        for c, files in CONSUMER_SOURCES.items():   # compiled sources only (a header is read through its includer)
+            for f in files:
+                if f.endswith(('.m', '.c')) and (self.runtime / f).is_file():
+                    self.assertTrue(Path(f).name in self.src, '%s: run.py compiles no %s' % (c, f))
+
+    def test_the_launcher_hands_displayhost_environment_to_every_child(self):
+        launcher = (self.runtime / 'arm-display/launcher.c').read_text(errors='replace')
+        child = (self.runtime / 'arm-display/linux_child.c').read_text(errors='replace')
+        cap = launcher[launcher.index('static void daemon_env_capture_locked(void) {'):]
+        cap = cap[:cap.index('\n}') + 2]
+        self.assertIn('v[i]=strdup(environ[i])', cap)          # the daemons' snapshot copies the whole environment
+        self.assertNotIn('strncmp', cap)                         # unfiltered
+        call = launcher.index('daemon_env_capture(); }   /* lab 2 C16: before any child-only environment */')
+        unwrap = launcher.index('if(!strncmp(*e,"FROSTLINE_CHILD_ENV_",20))')
+        self.assertLess(call, unwrap, 'the snapshot must be taken before the app-only unwrap')
+        self.assertIn('linux_call(221,(long)mldr,(long)args,(long)environ,0,0)', child)   # the app child: the whole environment
+
+
 if __name__ == '__main__':
     unittest.main()

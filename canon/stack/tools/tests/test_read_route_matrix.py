@@ -64,7 +64,8 @@ def run_cli(args, state, actor, extra_env=None, cwd=None):
     resolve) or '' (the service account itself)"""
     env = {k: v for k, v in os.environ.items() if not k.startswith(('FROSTLINE_', 'SUDO_'))}
     env.update(FROSTLINE_HOME=str(state), FROSTLINE_STATE=str(state), FROSTLINE_OUTPUT='json', T_ARGV=json.dumps(args),
-               T_ACTOR=actor, T_UIDS=json.dumps(UIDS), OS_ACTIVITY_MODE='disable')
+               T_ACTOR=actor, T_UIDS=json.dumps(UIDS), OS_ACTIVITY_MODE='disable',
+               FROSTLINE_TEXT_CMD_TIMEOUT_S='2')   # no device answers here: a read that passes its grant waits this long for the app (default 10 s)
     if actor and actor != 'none':
         env['SUDO_USER'] = actor
     env.update(extra_env or {})

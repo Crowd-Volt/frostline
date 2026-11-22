@@ -47,4 +47,48 @@ static inline unsigned fl_screen_app_scale(void) {
     }
     return cached == 0xffffffffu ? 0 : cached;
 }
+/* Wave 3 P0 (geo-safe-area-live, #1204): rotated-scene points. UIKit interface orientation: 1 portrait, 2 upside down,
+ * 3 landscape right (scene top at the display's right), 4 landscape left. The scene of a rotated app is sw x sh points
+ * (874 x 402 in landscape). fl_display_to_scene is the CLI plans' C90 map; fl_scene_to_display its inverse. */
+static inline void fl_display_to_scene(long orientation, double *x, double *y) {
+    double dx = *x, dy = *y;
+    switch (orientation) {
+    case 3: *x = dy; *y = FL_SCREEN_PT_W - dx; break;
+    case 4: *x = FL_SCREEN_PT_H - dy; *y = dx; break;
+    case 2: *x = FL_SCREEN_PT_W - dx; *y = FL_SCREEN_PT_H - dy; break;
+    default: break;
+    }
+}
+static inline void fl_scene_to_display(long orientation, double *x, double *y) {
+    double sx = *x, sy = *y;
+    switch (orientation) {
+    case 3: *x = FL_SCREEN_PT_W - sy; *y = sx; break;
+    case 4: *x = sy; *y = FL_SCREEN_PT_H - sx; break;
+    case 2: *x = FL_SCREEN_PT_W - sx; *y = FL_SCREEN_PT_H - sy; break;
+    default: break;
+    }
+}
+/* An XCTest digitizer point (normalized by the PORTRAIT display size, in the scene's interface space) to a display point for
+ * the hit test and the same point in scene space for delivery. The scene point must lie in [0,sw] x [0,sh] (no slack: an
+ * out-of-scene point is refused, returns -1). Both results are then pinned inside the display's half-open bounds
+ * [0,W) x [0,H) (a scene edge point maps onto the display edge W or H, which no hit test covers), and the scene point is
+ * re-derived from the pinned display point, so both name the same place. */
+#define FL_SYNTH_EDGE_INSET (1.0 / 1024.0)
+static inline int fl_synth_point(long orientation, double nx, double ny, double *display_x, double *display_y,
+                                 double *scene_x, double *scene_y) {
+    if (orientation < 1 || orientation > 4) orientation = 1;
+    double sw = orientation >= 3 ? FL_SCREEN_PT_H : FL_SCREEN_PT_W, sh = orientation >= 3 ? FL_SCREEN_PT_W : FL_SCREEN_PT_H;
+    if (!(nx == nx) || !(ny == ny) || nx < 0 || ny < 0) return -1;   /* NaN (fails every comparison) or negative */
+    double x = nx * FL_SCREEN_PT_W, y = ny * FL_SCREEN_PT_H;
+    if (!(x <= sw) || !(y <= sh)) return -1;                          /* beyond the scene, or infinite */
+    fl_scene_to_display(orientation, &x, &y);
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x > FL_SCREEN_PT_W - FL_SYNTH_EDGE_INSET) x = FL_SCREEN_PT_W - FL_SYNTH_EDGE_INSET;
+    if (y > FL_SCREEN_PT_H - FL_SYNTH_EDGE_INSET) y = FL_SCREEN_PT_H - FL_SYNTH_EDGE_INSET;
+    *display_x = x; *display_y = y;
+    fl_display_to_scene(orientation, &x, &y);
+    *scene_x = x; *scene_y = y;
+    return 0;
+}
 #endif

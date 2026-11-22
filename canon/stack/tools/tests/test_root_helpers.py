@@ -174,11 +174,13 @@ class StallsnapLinks(unittest.TestCase):
     def test_pid_files_only_name_own_processes(self):
         (self.prefix / 'frames' / 'client-pid.txt').write_text('1\n')   # pid 1 is root's (or not ours)
         self.ss.PFD = os.open(self.prefix, self.ss.DIRF)
+        self.ss.RFD = os.open(self.run, self.ss.DIRF)
         self.ss.PREFIX = str(self.prefix)
         try:
             roles = self.ss.run_processes()
         finally:
             os.close(self.ss.PFD)
+            os.close(self.ss.RFD)
         if os.getuid() != 0:
             self.assertNotIn((1, 'app'), roles)
 

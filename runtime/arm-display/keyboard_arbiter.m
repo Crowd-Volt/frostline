@@ -16,6 +16,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#include <dlfcn.h>
 #include <xpc/xpc.h>
 #include <mach/mach.h>
 #include <stdatomic.h>
@@ -80,6 +81,15 @@ static void fl_log(const char *selector, NSString *detail) {
 @interface FLKeyboardArbiter : NSObject <FLKeyboardArbitration, NSXPCListenerDelegate>
 @end
 
+/* lab 3 v176 (review of #1095): the keyboard context is display authority with no commit of its own. A change (set, or cleared
+ * when the keyboard service's connection goes away) wakes DisplayHost's quiet clock, so the next sample folds it at once instead
+ * of at the heartbeat. Looked up once; absent (no genuine CA output in this DisplayHost): nothing. */
+static void fl_kb_authority_wake(void) {
+    static void (*wake)(void); static dispatch_once_t once;
+    dispatch_once(&once, ^{ wake = (void (*)(void))dlsym(RTLD_MAIN_ONLY, "cv_gca_pacing_authority_wake"); });
+    if (wake) wake();
+}
+
 @implementation FLKeyboardArbiter
 - (BOOL)listener:(NSXPCListener *)listener shouldAcceptNewConnection:(NSXPCConnection *)connection {
     (void)listener;
@@ -89,7 +99,7 @@ static void fl_log(const char *selector, NSString *detail) {
     int pid = connection.processIdentifier;
     connection.interruptionHandler = ^{ fprintf(stderr, "linux-display kb-arbiter connection-interrupted pid=%d\n", pid); };
     connection.invalidationHandler = ^{ fprintf(stderr, "linux-display kb-arbiter connection-invalidated pid=%d\n", pid);
-        if (atomic_load(&frostline_keyboard_context_pid) == pid) atomic_store(&frostline_keyboard_context_id, 0); };   /* P98 */
+        if (atomic_load(&frostline_keyboard_context_pid) == pid) { atomic_store(&frostline_keyboard_context_id, 0); fl_kb_authority_wake(); } };   /* P98 */
     [connection resume];
     fprintf(stderr, "linux-display kb-arbiter accept pid=%d classes changed=%d ui=%d focus=%d\n", pid,
             NSClassFromString(@"_UIKeyboardChangedInformation") != nil, NSClassFromString(@"_UIKeyboardUIInformation") != nil,
@@ -125,7 +135,10 @@ static void fl_log(const char *selector, NSString *detail) {
     }
     uint32_t old = atomic_exchange(&frostline_keyboard_context_id, value);
     atomic_store(&frostline_keyboard_context_pid, value ? [NSXPCConnection currentConnection].processIdentifier : 0);
-    if (old != value) fprintf(stderr, "linux-display kb-arbiter keyboard-context=%u state=%llu level=%g\n", value, state, level);
+    if (old != value) {
+        fprintf(stderr, "linux-display kb-arbiter keyboard-context=%u state=%llu level=%g\n", value, state, level);
+        fl_kb_authority_wake();
+    }
 }
 - (void)setWantsFencing:(BOOL)wantsFencing { FL_LOG(([NSString stringWithFormat:@"value=%d", wantsFencing])); }
 - (void)setClientFocusContext:(UIKBArbiterClientFocusContext *)context { FL_LOG(([NSString stringWithFormat:@"%@", FLC(context)])); }

@@ -25,6 +25,10 @@
 #include <dispatch/dispatch.h>
 #include <libkern/OSCacheControl.h>
 #include <mach/mach.h>   /* canon4.15 P203: host_info */
+static inline void cvsw_relax(void){__asm__ volatile("yield");}
+/* lab 3 v174: the pool's core, from here to cvsw-pool-core-end, is compiled on the host by
+ * canon/stack/runner/tests/test_sw_raster_pool.py (Linux futex and pthread condvar, every wake mode); keep it plain C. */
+/* cvsw-pool-core-begin */
 /* L4-0080: native Linux futex operations. The word is the job generation, not a
  * separate boolean: publishing between the check and wait returns EAGAIN.
  * Sequentially consistent sleeper registration and publication prevent lost wakes.
@@ -33,7 +37,6 @@
 #define CVSW_FUTEX_WAKE_PRIVATE 129
 #define CVSW_DRAW_POLYGON_APPLY 0x1057fc     /* bl _dispatch_apply in CA::OGL::SW::draw_polygon */
 #define CVSW_DISPATCH_APPLY_STUB 0x2b3394    /* __stubs entry bound to _dispatch_apply */
-typedef void (^cvsw_block_t)(size_t);
 typedef void (*cvsw_fn_t)(void *,size_t);
 static struct {
     int mode, helpers; uint64_t spinNS, spinIters;
@@ -48,14 +51,14 @@ static struct {
     pthread_mutex_t m; pthread_cond_t c;
     _Atomic int wake;
     int (*futex)(int *,int,int,const struct timespec *,int *,int);
-    _Atomic uint64_t applies, pooled, fallback, iterations;
+    _Atomic uint64_t applies, pooled, fallback, iterations, wakes;   /* wakes: helper wakeups REQUESTED (FUTEX_WAKE count) */
+    int wakeAll;   /* lab 3 v173: FROSTLINE_SW_RASTER_WAKE=all, every helper on every job (the old behaviour) */
 } cvsw={.m=PTHREAD_MUTEX_INITIALIZER,.c=PTHREAD_COND_INITIALIZER};
 /* Darling's clock_gettime(CLOCK_MONOTONIC) issues a kern.boottime sysctl per call (MEASURED: _handle_name_to_oid/
  * strtok_r/_sys_sysctl in the helpers' profile), and cntvct_el0 did not advance as read inside the Darling process
  * (MEASURED: helpers never reached their sleep). So spin budgets are iteration counts, calibrated once at install with
  * clock_gettime; cvsw_now() is used only for the once-a-second stats line. */
 static inline uint64_t cvsw_now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000000000ull+(uint64_t)t.tv_nsec;}
-static inline void cvsw_relax(void){__asm__ volatile("yield");}
 #define CVSW_GEN(w) ((w)>>40)
 #define CVSW_N(w) (((w)>>20)&0xfffffu)
 #define CVSW_IDX(w) ((w)&0xfffffu)
@@ -107,8 +110,14 @@ static BOOL cvsw_run(size_t n,cvsw_fn_t fn,void *ctx){
     atomic_store_explicit(&cvsw.ctr,(g<<40)|((uint64_t)n<<20),memory_order_seq_cst);
     atomic_store_explicit(&cvsw.wake,(int)g,memory_order_seq_cst);
     if(atomic_load_explicit(&cvsw.sleepers,memory_order_seq_cst)){
-        if(cvsw.futex)cvsw.futex((int *)&cvsw.wake,CVSW_FUTEX_WAKE_PRIVATE,cvsw.helpers,NULL,NULL,0);
-        else{pthread_mutex_lock(&cvsw.m);pthread_cond_broadcast(&cvsw.c);pthread_mutex_unlock(&cvsw.m);}}
+        /* lab 3 v173: wake only the helpers this job can use. The caller claims indices too, so n iterations keep at most
+         * n-1 helpers busy; the rest stay asleep (they see the new generation at their next wake and find nothing to claim, as
+         * before). MEASURED (v172, still screen): every render woke all 7 helpers, ~22 wakes/s each. Results are unchanged:
+         * the caller drains every index no helper claims and waits for done == n. FROSTLINE_SW_RASTER_WAKE=all wakes all. */
+        int want=cvsw.wakeAll?cvsw.helpers:(int)(n-1<(size_t)cvsw.helpers?n-1:(size_t)cvsw.helpers);
+        atomic_fetch_add_explicit(&cvsw.wakes,(uint64_t)want,memory_order_relaxed);
+        if(cvsw.futex)cvsw.futex((int *)&cvsw.wake,CVSW_FUTEX_WAKE_PRIVATE,want,NULL,NULL,0);
+        else{pthread_mutex_lock(&cvsw.m);if(cvsw.wakeAll)pthread_cond_broadcast(&cvsw.c);else for(int i=0;i<want;i++)pthread_cond_signal(&cvsw.c);pthread_mutex_unlock(&cvsw.m);}}
     size_t mine=cvsw_drain(g);
     if(mine)atomic_fetch_add_explicit(&cvsw.done,mine,memory_order_acq_rel);
     while(atomic_load_explicit(&cvsw.done,memory_order_acquire)<n)cvsw_relax();
@@ -117,6 +126,8 @@ static BOOL cvsw_run(size_t n,cvsw_fn_t fn,void *ctx){
     atomic_store_explicit(&cvsw.busy,0,memory_order_release);
     return YES;
 }
+/* cvsw-pool-core-end */
+typedef void (^cvsw_block_t)(size_t);
 static void cvsw_block_tramp(void *ctx,size_t i){((__bridge cvsw_block_t)ctx)(i);}
 static void cvsw_apply(size_t n,dispatch_queue_t q,cvsw_block_t blk){
     atomic_fetch_add_explicit(&cvsw.applies,1,memory_order_relaxed);
@@ -166,10 +177,10 @@ static void cvsw_stats(void){
     if(!cvsw.mode && !cvsdf.slots)return;static uint64_t lastNS;static unsigned lines;uint64_t now=cvsw_now();
     if(!lastNS){lastNS=now;return;}if(now-lastNS<1000000000ull || lines>=4096)return;lastNS=now;lines++;
     cvsdf_stats_line();   /* L4-0071 */
-    if(cvsw.mode)fprintf(stderr,"frostline-sw-raster mode=%s helpers=%d applies=%llu pooled=%llu fallback=%llu iterations=%llu\n",
+    if(cvsw.mode)fprintf(stderr,"frostline-sw-raster mode=%s helpers=%d applies=%llu pooled=%llu fallback=%llu iterations=%llu wakes=%llu\n",
         cvsw.mode==1?"serial":"pool",cvsw.helpers,(unsigned long long)atomic_exchange(&cvsw.applies,0),
         (unsigned long long)atomic_exchange(&cvsw.pooled,0),(unsigned long long)atomic_exchange(&cvsw.fallback,0),
-        (unsigned long long)atomic_exchange(&cvsw.iterations,0));
+        (unsigned long long)atomic_exchange(&cvsw.iterations,0),(unsigned long long)atomic_exchange(&cvsw.wakes,0));
 }
 static int cvsw_install(const void *qcBase){
     const char *mode=getenv("FROSTLINE_SW_RASTER");
@@ -185,6 +196,7 @@ static int cvsw_install(const void *qcBase){
     cvsw.futex=dlsym(RTLD_DEFAULT,"__linux_futex_reterr");
     const char *s=getenv("FROSTLINE_SW_RASTER_SPIN_US");long spin=s?strtol(s,NULL,10):(cvsw.futex?(cpus>1?300/(cpus-1):0):300);if(spin<0)spin=0;if(spin>20000)spin=20000;
     cvsw.mode=m;cvsw.spinNS=(uint64_t)spin*1000ull;cvsw.helpers=m==2?(int)cpus-1:0;
+    {const char *wk=getenv("FROSTLINE_SW_RASTER_WAKE");cvsw.wakeAll=wk && !strcmp(wk,"all");}   /* lab 3 v173 */
     atomic_store(&cvsw.active,cvsw.helpers);{const char *rz=getenv("FROSTLINE_SW_RASTER_RESIZE");cvsw.resize=!rz || strcmp(rz,"0");}   /* P203 */
     /* calibrate the spin loop once: iterations of (load + yield) per spin budget */
     {uint64_t t0=cvsw_now();for(volatile unsigned i=0;i<200000;i++){(void)atomic_load_explicit(&cvsw.ctr,memory_order_acquire);cvsw_relax();}
@@ -209,6 +221,6 @@ static int cvsw_install(const void *qcBase){
     __atomic_store_n(site,0x94000000u|((uint32_t)(delta>>2)&0x03ffffffu),__ATOMIC_RELEASE);
     sys_icache_invalidate(site,4);
     if(mprotect((void *)sp,page,PROT_READ|PROT_EXEC))return errno;
-    fprintf(stderr,"MEASURED frostline-sw-raster installed mode=%s helpers=%d wait=%s spin_us=%ld spin_iters=%llu provider=%d\n",m==1?"serial":"pool",cvsw.helpers,cvsw.futex?"futex":"condvar",spin,(unsigned long long)cvsw.spinIters,getpid());
+    fprintf(stderr,"MEASURED frostline-sw-raster installed mode=%s helpers=%d wait=%s wake=%s spin_us=%ld spin_iters=%llu provider=%d\n",m==1?"serial":"pool",cvsw.helpers,cvsw.futex?"futex":"condvar",cvsw.wakeAll?"all":"needed",spin,(unsigned long long)cvsw.spinIters,getpid());
     return 0;
 }

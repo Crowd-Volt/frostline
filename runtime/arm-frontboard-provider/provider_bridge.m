@@ -565,8 +565,13 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
     if(held && inputs.may_present_child && !inputs.may_present_child(inputs.owner,held->child.val[5])){
         if(error)*error=ownedDisposition(EAGAIN,@"Background scene has no foreground display grant.",YES);return NO;
     }
-    /* L4-0027: a paced tick with no damage does no capture, watchdog, render or record */
-    if([owner isKindOfClass:[CVGenuineCAOutput class]] && ![(CVGenuineCAOutput *)owner pacingWantsFrame] && ![host ownedChangePending]){
+    /* L4-0027: a paced tick with no damage does no capture, watchdog, render or record. lab 3 v175: nor while the lease the
+     * last frame was validated against is still the live one; a moved generation (display.c re-published the framebuffer or
+     * CA rights) renders at once instead of waiting for the rest beat (validate then refuses the stale lease, as before). */
+    static uint64_t (*liveGeneration)(void); static dispatch_once_t liveGenerationOnce;
+    dispatch_once(&liveGenerationOnce,^{liveGeneration=(uint64_t (*)(void))dlsym(RTLD_MAIN_ONLY,"cv_frontboard_resource_generation");});
+    BOOL sameLease=!liveGeneration || liveGeneration()==held->resource.generation;
+    if([owner isKindOfClass:[CVGenuineCAOutput class]] && ![(CVGenuineCAOutput *)owner pacingWantsFrame] && ![host ownedChangePending] && sameLease){
         if(error){NSError *d=ownedDisposition(EAGAIN,@"Frame pacing: no damage since the last render.",YES);
             NSMutableDictionary *u=[d.userInfo mutableCopy];u[@"frostline_pacing_skip"]=@YES;
             *error=[NSError errorWithDomain:d.domain code:d.code userInfo:u];}

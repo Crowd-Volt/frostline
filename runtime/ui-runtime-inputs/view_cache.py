@@ -331,11 +331,12 @@ def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, t
                                                    'identity': stored['identity'], 'entries': stored['entries']})
     info['state'] = info['state'] or 'reused'
     info['seconds'] = round(time.monotonic() - t0, 3)
-    info['background'] = _background_check(home, stored, tree_identity, revoke)
+    info['background'] = _background_check(home, stored['identity'], tree_identity, revoke)
     return record, info
 
 
-def _background_check(home, stored, tree_identity, revoke):
+def _background_check(home, expected_identity, tree_identity, revoke):
+    # lab 2 t174: the identity alone, not the whole stored record (46 MB of JSON, ~150 MiB decoded) for the 20 s the check waits
     status = {'state': 'scheduled', 'delay_s': float(os.environ.get('FROSTLINE_VIEW_CHECK_DELAY_S', 20))}
 
     def run():
@@ -346,9 +347,9 @@ def _background_check(home, stored, tree_identity, revoke):
         except OSError as error:
             identity = 'error: %r' % (error,)
         status['seconds'] = round(time.monotonic() - t0, 2)
-        print('frostline-integrity resource-view ' + json.dumps({'confirmed': identity == stored['identity'], 'seconds': status['seconds']}),
+        print('frostline-integrity resource-view ' + json.dumps({'confirmed': identity == expected_identity, 'seconds': status['seconds']}),
               file=sys.stderr, flush=True)
-        if identity == stored['identity']:
+        if identity == expected_identity:
             status['state'] = 'confirmed'
             return
         status.update(state='revoked', identity=identity)

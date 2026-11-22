@@ -419,7 +419,120 @@ static int cvPacingMode(void);
  * period after that render started (cap = the refresh rate). After a miss while frames are flowing (damage within 150 ms):
  * a quarter period, so the next render lands just after the app's next commit instead of beating against a fixed grid
  * (MEASURED lab 4: Wikipedia commits ~58 distinct frames/s; a fixed 60 Hz grid presented ~48). Idle: one period. */
-static struct { volatile int active, lastTickRendered, grid; volatile uint64_t periodNS, lastRenderStartNS, lastDamageNS, holdUntilNS, gridNS; } cvPace;
+static struct { volatile int active, lastTickRendered, grid, calm; volatile uint64_t periodNS, lastRenderStartNS, lastDamageNS, holdUntilNS, gridNS, calmGen, beatNS; } cvPace;
+/* lab 3 v171 quiet tick. On a still screen the clock above ticked every period forever (60 wakes/s of the scene queue, its
+ * timer and two workers: 0.010-0.016 core, MEASURED v170). Once a tick finds nothing to do and nothing could change without an
+ * event (no damage for CV_QUIET_CALM_MS, no input window or boost, no glass easing, no carried box, no settle, no settle-full,
+ * no native shot or record), the next delay is the 1 s render heartbeat or QuartzCore's next animation time, whichever is
+ * sooner. Every event that can change the screen wakes the clock at once:
+ *  - a commit: QuartzCore posts render notification 0 from CA::Render::Context::mark_changed (MEASURED 23F77 disassembly:
+ *    +0xb0048 bumps the changed seed at +0x2c, the one the pacing gate reads, then post_notification(0, context, info, 0),
+ *    which calls each observer synchronously on the committing thread as cb(object, observer context, info));
+ *  - input: cv_gca_pacing_input / cv_gca_input_boost (the injector);
+ *  - a native shot or record switch: cv_gca_pacing_wake from the injector's /frames watch.
+ * A wake bumps cvWakeGen and, only if some chain is asleep, asks the host (cv_gca_pacing_set_kick) to run the ticks now. The
+ * tick reads cvWakeGen before it collects seeds, and a chain re-checks it after it marks itself asleep, so a wake is never lost
+ * between the two (seq_cst on both sides). FROSTLINE_PACING_QUIET=0 restores the every-period clock.
+ * lab 3 v176 (review of #1095, design section 3):
+ *  - each paced scene chain has its own sleeping flag (the host's ivar, passed to cv_gca_pacing_next_delay_q) and cvQuietChains
+ *    counts the sleeping ones. A wake kicks while any chain sleeps; the host's kick fans out to every scene and each one whose
+ *    own flag it clears re-chains. One scene's delay can no longer clear another scene's arm (the 950 ms case);
+ *  - authority changes publish a wake too: the keyboard arbiter's context set and its connection loss (keyboard_arbiter.m), and
+ *    every owned-update epoch change (host_scene.m ownedBeginUpdate);
+ *  - a file wake (cv_gca_pacing_wake: a native shot request or record switch, from the host's /frames watch thread) clears the
+ *    100 ms probe caches first, so the woken tick reads the request and switch files instead of a cached negative;
+ *  - a recording that has just started is a want (pacingWantsFrame), so its first frame does not wait for the heartbeat;
+ *  - a chain sleeps only while the host's /frames watch is armed (cv_gca_pacing_set_armed): without it (setup refused, lost,
+ *    FROSTLINE_SCENE_FILE_POLL=1) nothing would wake the clock for a file, so it keeps the every-period clock and the 100 ms
+ *    probes. */
+enum { CV_QUIET_CALM_MS = 250 };
+static _Atomic int cvQuietChains;static _Atomic uint64_t cvWakeGen;static void (*_Atomic cvQuietKick)(void);
+static const _Atomic int *_Atomic cvFramesArmed;   /* the host's /frames watch: quiet only while it is armed */
+static _Atomic uint64_t cvQuietEnters,cvQuietWakes[4];static int cvQuietOn=-1;static volatile int cvQuietReady;   /* the commit observer is in */
+static int cvQuietEnabled(void) {
+    if(cvQuietOn<0){const char *e=getenv("FROSTLINE_PACING_QUIET");cvQuietOn=!(e && !strcmp(e,"0"));}
+    return cvQuietOn;
+}
+static void cvQuietWake(int why) {   /* why: 0 commit, 1 input, 2 /frames file, 3 authority change */
+    atomic_fetch_add(&cvWakeGen,1);
+    if(atomic_load(&cvQuietChains)>0){
+        atomic_fetch_add(&cvQuietWakes[why],1);
+        void (*k)(void)=atomic_load(&cvQuietKick);if(k)k();}
+}
+/* Clears one chain's sleeping flag; returns 1 when it was set (the caller re-chains that scene). */
+__attribute__((visibility("default"))) int cv_gca_pacing_quiet_clear(_Atomic int *quiet);
+int cv_gca_pacing_quiet_clear(_Atomic int *quiet) {
+    if(!quiet || !atomic_exchange(quiet,0))return 0;
+    atomic_fetch_sub(&cvQuietChains,1);return 1;
+}
+static void cvCommitObserved(void *object,void *context,void *info) {(void)object;(void)context;(void)info;cvQuietWake(0);}
+__attribute__((visibility("default"))) void cv_gca_pacing_set_kick(void (*kick)(void));
+void cv_gca_pacing_set_kick(void (*kick)(void)) {atomic_store(&cvQuietKick,kick);}
+__attribute__((visibility("default"))) void cv_gca_pacing_set_armed(const _Atomic int *armed);
+void cv_gca_pacing_set_armed(const _Atomic int *armed) {atomic_store(&cvFramesArmed,armed);}
+static uint64_t cvNativeCheckNS,cvNRecCheckNS;   /* the 100 ms request and switch probes below */
+__attribute__((visibility("default"))) void cv_gca_pacing_wake(void);
+void cv_gca_pacing_wake(void) {   /* a /frames file: re-read the request and switch files at the woken tick */
+    __atomic_store_n(&cvNativeCheckNS,0,__ATOMIC_SEQ_CST);__atomic_store_n(&cvNRecCheckNS,0,__ATOMIC_SEQ_CST);
+    cvQuietWake(2);
+}
+__attribute__((visibility("default"))) void cv_gca_pacing_authority_wake(void);
+void cv_gca_pacing_authority_wake(void) {cvQuietWake(3);}
+/* lab 3 v177 (whole-stack review): a native take's first frame. The gate asked for one render when the take opened; a render
+ * that then skipped (empty damage, the no-op box, an unchanged readback: a still screen) returned before recordNative, so the
+ * take stayed at zero frames until real damage. The first frame is now pending until a frame line is written (recorded or
+ * failed): the gate wants a render on every tick while it is pending, and a skipping render records the presented screen. */
+/* lab 3 v177 (whole-stack review of #1104): rest breaks. Two inputs change what a frame shows without a commit, input or
+ * authority signal: a lease generation move (display.c re-publishes or retires the framebuffer/CA rights) and a glass hint file
+ * (renamed in, replaced or unlinked in /Users/runner/tmp by the app's or a view service's hinter; glass_ca.c reads it inside a
+ * render). Each now calls cv_gca_pacing_rest_break: the clock wakes, the next gate tick wants a frame, and the rest beat ends
+ * (the 1 s heartbeat holds until a heartbeat render proves the screen still again), which is the pre-#1104 behaviour for
+ * them. The rest beat also requires the glass hint watch (host_scene.m) to be armed when glass is in, and no view-service hint
+ * file merged (their liveness is not a file event). */
+/* Review of the idle stack (11-22): a break is a bit per kind (CV_REST_BREAK_LEASE, CV_REST_BREAK_GLASS). A glass break is not
+ * spent by wanting one frame: a hint-only change can leave QuartzCore's damage empty (the render then returns before the glass
+ * hooks that load hints) and the hooks' 100 ms throttle can skip a fresh file. The gate re-reads the hints itself
+ * (glass_ca.c cv_glass_hint_refresh: no throttle, no directory shortcut) and, when they changed, keeps a glass redraw pending:
+ * a full render (cvdmg.settleFull) is asked for, re-asked once a second if a render fails before composing, and the rest beat
+ * stays off until a full render has composed (cvGlassRedrawDone). The glass watches (host_scene.m) cover the app tmp and the
+ * writer's /private/tmp fallback; each registers its armed flag here and the rest beat needs all of them armed. */
+enum { CV_REST_BREAK_LEASE = 1, CV_REST_BREAK_GLASS = 2, CV_GLASS_WATCH_SLOTS = 2 };
+static _Atomic int cvRestBreak;static _Atomic uint64_t cvRestBreaks[2];
+__attribute__((visibility("default"))) void cv_gca_pacing_rest_break(int why);
+void cv_gca_pacing_rest_break(int why) {   /* why: 0 lease generation (display.c), 1 glass hint file (host_scene.m) */
+    atomic_fetch_or(&cvRestBreak,(why&1)?CV_REST_BREAK_GLASS:CV_REST_BREAK_LEASE);atomic_fetch_add(&cvRestBreaks[why&1],1);cvQuietWake(3);
+}
+static const _Atomic int *_Atomic cvGlassWatchArmed[CV_GLASS_WATCH_SLOTS];   /* NULL slots: no such glass hint watch */
+static _Atomic int cvGlassWatchSlots;
+__attribute__((visibility("default"))) void cv_gca_pacing_set_glass_armed(const _Atomic int *armed);
+void cv_gca_pacing_set_glass_armed(const _Atomic int *armed) {   /* one call per glass watch; a NULL or a third one keeps 1 s */
+    int i=atomic_fetch_add(&cvGlassWatchSlots,1);
+    if(i<CV_GLASS_WATCH_SLOTS)atomic_store(&cvGlassWatchArmed[i],armed);
+}
+static inline int cvRestInputsQuiet(int glassIn,int services) {
+    if(!glassIn)return 1;
+    int n=atomic_load(&cvGlassWatchSlots);
+    if(n<1 || n>CV_GLASS_WATCH_SLOTS || services!=0)return 0;
+    for(int i=0;i<n;i++){const _Atomic int *a=atomic_load(&cvGlassWatchArmed[i]);if(!a || !atomic_load(a))return 0;}
+    return 1;
+}
+static struct { int pending; uint64_t retryNS; uint64_t refreshes, redraws; } cvGlassRedraw;
+/* Gate side, on the render thread. glassBroke: a glass break was taken this tick. refresh: cv_glass_hint_refresh (NULL: not
+ * linked, treated as changed). Returns 1 when this tick must render. */
+static inline int cvGlassRedrawGate(int glassBroke,int (*refresh)(void),uint64_t now,int *settleFull) {
+    if(glassBroke){cvGlassRedraw.refreshes++;if(!refresh || refresh()){cvGlassRedraw.pending=1;cvGlassRedraw.retryNS=0;}}
+    if(!cvGlassRedraw.pending)return 0;
+    if(*settleFull)return 1;   /* already asked: this tick's render is the full one */
+    if(now<cvGlassRedraw.retryNS)return 0;
+    *settleFull=1;cvGlassRedraw.retryNS=now+1000000000ull;cvGlassRedraw.redraws++;
+    return 1;
+}
+static inline void cvGlassRedrawDone(int fullRender) {if(fullRender)cvGlassRedraw.pending=0;}
+/* The rest beat's own conditions apart from the render state (pure, for the host test). animClock: QuartzCore's animation clock
+ * is installed (cvclk.on); without it a commit-free animation has no deadline, so the 1 s heartbeat stays its only probe. */
+static inline int cvRestSignalsQuiet(int animClock,int animDue,int glassPending) {return animClock && !animDue && !glassPending;}
+static inline int cvNRecFirstPending(int on,uint64_t frames,uint64_t failed) {return on && frames+failed==0;}
+static inline int cvNRecGateWants(int wasOn,int on,uint64_t frames,uint64_t failed) {return on && (!wasOn || cvNRecFirstPending(on,frames,failed));}
 /* L4-0094 tick grid. The next tick was "this tick's start + one period", and every tick fires a little after it was asked for
  * (timer and dispatch latency), so the real period was 17.0-17.1 ms instead of 16.67 (MEASURED, Wikipedia swipe: ticks 17.0-17.2
  * ms apart against app commits 16.6-16.7 ms apart). The two clocks beat: every ~40 frames a tick fell on the far side of a
@@ -440,6 +553,7 @@ void cv_gca_pacing_input(void) {
     static long windowMS = -1;
     if (windowMS < 0) { const char *e = getenv("FROSTLINE_INPUT_ACTIVE_MS"); windowMS = e ? strtol(e, NULL, 10) : 1500; if (windowMS < 0) windowMS = 0; }
     if (windowMS) cvInputUntilNS = nowNS() + (uint64_t)windowMS * 1000000ull;
+    cvQuietWake(1);   /* lab 3 v171: after the window is set, so the clock's re-check sees it */
 }
 __attribute__((visibility("default"))) double cv_gca_pacing_next_delay_s(void);
 static uint64_t nowNS(void);
@@ -486,6 +600,7 @@ void cv_gca_input_boost(void) {
     if(!cvBoostOn)return;
     struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return;
     cvBoostUntilNS=(uint64_t)t.tv_sec*1000000000ull+(uint64_t)t.tv_nsec+250000000ull;cvBoosts++;
+    cvQuietWake(1);   /* lab 3 v171 */
 }
 /* lab 2 C69: BackBoard's hit test for touch routing (display.c vs_hid_route). QuartzCore's own render-side hit test of DisplayHost's
  * output context, whose CALayerHosts host the app's scene layers, which host their own remote scenes (a view service's hosted
@@ -643,10 +758,28 @@ done:
     rel(hc);rel(root);
     return e;
 }
-double cv_gca_pacing_next_delay_s(void) {
+/* lab 3 v176: the delay for one scene chain. quiet: that chain's own sleeping flag (NULL: a chain that cannot be kicked, which
+ * never sleeps). The flag is cleared on entry (the chain is awake now) and set, with cvQuietChains, before the generation check,
+ * so a wake between the tick and this point is seen here or kicks this chain. */
+__attribute__((visibility("default"))) double cv_gca_pacing_next_delay_q(_Atomic int *quiet);
+double cv_gca_pacing_next_delay_s(void) {return cv_gca_pacing_next_delay_q(NULL);}
+double cv_gca_pacing_next_delay_q(_Atomic int *quiet) {
+    cv_gca_pacing_quiet_clear(quiet);
     if(!cvPace.active || !cvPace.periodNS)return -1;
     uint64_t now=nowNS(),P=cvPace.periodNS;
     if(cvBoostUntilNS && now<cvBoostUntilNS)return 0.002;   /* L4-0096 */
+    const _Atomic int *armed=atomic_load(&cvFramesArmed);
+    if(quiet && cvQuietReady && cvPace.calm && atomic_load(&cvQuietKick) && armed && atomic_load(armed)){   /* lab 3 v171 quiet tick */
+        atomic_store(quiet,1);atomic_fetch_add(&cvQuietChains,1);
+        if(atomic_load(&cvWakeGen)==cvPace.calmGen && now>=cvInputUntilNS && !(cvBoostUntilNS && now<cvBoostUntilNS)){
+            uint64_t beat=cvPace.lastRenderStartNS+(cvPace.beatNS?cvPace.beatNS:1000000000ull);   /* lab 3 v175: the rest beat too */
+            double d=beat>now?(double)(beat-now)/1e9:0;
+            if(cvclk.on && cvclk.next<1e300){double a=cvclk.next-cvclk.mediaTime();if(a<d)d=a;}
+            if(d<(double)P/1e9)d=(double)P/1e9;   /* never sooner than the every-period clock */
+            atomic_fetch_add(&cvQuietEnters,1);
+            return d;}
+        cv_gca_pacing_quiet_clear(quiet);cvPace.calm=0;
+    }
     if(cvPace.grid && cvPace.gridNS){uint64_t next=cvPace.gridNS+P;   /* L4-0094 */
         if(!cvPace.lastTickRendered && cvPace.holdUntilNS>now && now>=cvInputUntilNS)return (double)(cvPace.holdUntilNS-now)/1e9;
         if(!cvPace.lastTickRendered && now-cvPace.lastDamageNS<150000000ull)return (double)(P/4)/1e9;
@@ -676,11 +809,11 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
  * frostline-native-shot-<seq>.json. The request file is looked at no more than every 100 ms; the presented frame, the
  * framebuffer and recordings are not touched (the next presented frame is a full render, so damage tracking restarts). */
 #define CV_NATIVE_REQ "/frames/frostline-native-shot.req"
-static uint64_t cvNativeCheckNS; static int cvNativeWanted;
+static int cvNativeWanted;   /* cvNativeCheckNS: above (cv_gca_pacing_wake clears it) */
 static int cvNativeRequested(void) {
     struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);uint64_t n=(uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec;
-    if(n-cvNativeCheckNS<100000000ull)return cvNativeWanted;
-    cvNativeCheckNS=n;cvNativeWanted=!access(CV_NATIVE_REQ,F_OK);return cvNativeWanted;
+    if(n-__atomic_load_n(&cvNativeCheckNS,__ATOMIC_SEQ_CST)<100000000ull)return cvNativeWanted;
+    __atomic_store_n(&cvNativeCheckNS,n,__ATOMIC_SEQ_CST);cvNativeWanted=!access(CV_NATIVE_REQ,F_OK);return cvNativeWanted;
 }
 /* lab 2 t130: `frostline record --native` (native-scale recorder). While /frames/frostline-native-record exists ("<scale> [dir]",
  * scale 1..3, 0 = the apps' scale, dir default /frames), every presented frame is also rendered at the native scale right after its
@@ -690,7 +823,7 @@ static int cvNativeRequested(void) {
  * and DIR/native-rec.done appears. The switch is looked at no more than every 100 ms of the device clock; a recording frame
  * makes the next presented frame a full render, as a native shot does. Present counts with no native line are missed frames. */
 #define CV_NATIVE_REC "/frames/frostline-native-record"
-static uint64_t cvNRecCheckNS;static int cvNRecOn,cvNRecRaw=-1,cvNRecIdx=-1;static unsigned cvNRecScale;
+static int cvNRecOn,cvNRecRaw=-1,cvNRecIdx=-1;static unsigned cvNRecScale;
 static uint64_t cvNRecFrames,cvNRecFailed;static char cvNRecDir[256];
 static void cvNRecClose(void) {
     if(cvNRecIdx>=0){dprintf(cvNRecIdx,"end frames=%llu failed=%llu\n",(unsigned long long)cvNRecFrames,(unsigned long long)cvNRecFailed);close(cvNRecIdx);}
@@ -701,8 +834,8 @@ static void cvNRecClose(void) {
 }
 static int cvNativeRecording(void) {
     struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);uint64_t n=(uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec;
-    if(n-cvNRecCheckNS<100000000ull)return cvNRecOn;
-    cvNRecCheckNS=n;
+    if(n-__atomic_load_n(&cvNRecCheckNS,__ATOMIC_SEQ_CST)<100000000ull)return cvNRecOn;
+    __atomic_store_n(&cvNRecCheckNS,n,__ATOMIC_SEQ_CST);
     char req[300]={0};int fd=open(CV_NATIVE_REC,O_RDONLY|O_CLOEXEC);
     if(fd<0){if(cvNRecOn)cvNRecClose();return 0;}
     if(cvNRecOn){close(fd);return 1;}
@@ -742,6 +875,7 @@ static int cvNativeRecording(void) {
     void *(*_pcById)(uint32_t); uint32_t (*_pcChanged)(void *); uint32_t (*_pcCommit)(void *); void (*_pcRelease)(void *);
     BOOL _pcReady; uint64_t _pcSeedHash,_pcPendingHash; int _pcSettle; uint64_t _pcLastRenderNS,_pcStatNS;
     unsigned _pcNoop; uint64_t _pcNoopHolds;   /* L4-0071 */
+    BOOL _pcRestEqual,_pcFullRender; uint64_t _pcRestBeats;   /* lab 3 v175: the last render proved the screen still; heartbeats not taken */
     uint64_t _pcTicks,_pcSkips,_pcRenders,_pcCopies,_pcCommits,_pcRenderNS,_pcMaxRenderNS;
     uint32_t _pcLastCommit[CVGCAOwnedPortraitMaxLayers+1],_pcLastId[CVGCAOwnedPortraitMaxLayers+1];
     NSMutableData *_dmgComposed;   /* L4-0081 verifier scratch */
@@ -788,6 +922,14 @@ static int cvNativeRecording(void) {
     *(void **)&_pcCommit=dlsym(_image,"CARenderContextGetCommitSeed");*(void **)&_pcRelease=dlsym(_image,"CARenderRelease");
     _pcReady=at((const void *)_pcById,_base,0xa7e08) && at((const void *)_pcChanged,_base,0xa7e84) &&
         at((const void *)_pcCommit,_base,0xa7e7c) && at((const void *)_pcRelease,_base,0xa7d30);
+    /* lab 3 v171 quiet tick: the commit wake. CARenderNotificationAddObserver(name, object, callback, context) at its pinned
+     * 23F77 offset (+0xa83f0: mov w4,#0; b CA::Render::add_observer); a NULL object observes every context. Refused: the
+     * every-period clock stays. */
+    if(_pcReady && cvPacingMode()==2 && cvQuietEnabled()){
+        void (*addObs)(uint32_t,void *,void (*)(void *,void *,void *),void *)=dlsym(_image,"CARenderNotificationAddObserver");
+        if(at((const void *)addObs,_base,0xa83f0)){addObs(0,NULL,cvCommitObserved,NULL);cvQuietReady=1;}
+        fprintf(stderr,"frostline-pacing quiet %s\n",cvQuietReady?"on (commit, input and /frames wakes)":"refused: no pinned CARenderNotificationAddObserver");
+    }
     _renderDisplayLayer=(CVRenderDisplayLayer)dlsym(_image,"CARenderServerRenderDisplayLayerWithTransformTimeOffsetAndFlags");
     if(!at((const void *)_renderDisplayLayer,_base,0x142590) || !at(&CATransform3DIdentity,_base,0x2d1060))
         return fail(error,EPROTO,@"Pinned named-display render ABI mismatch.");
@@ -1419,6 +1561,7 @@ static BOOL cvAboveOverlay(double level) {
     __block uint64_t copyNS=0;
     NSDictionary *result=nil;
     int dmgRendered=0,dmgSettled=0;   /* L4-0085: a damage render that neither presented nor matched the presented frame */
+    _pcRestEqual=NO;   /* lab 3 v175: set below only by a render that proves the presented frame current */
     @try {
     struct cv_provider_resource frozen=*r;r=&frozen;
     struct stat st={0};
@@ -1475,6 +1618,7 @@ static BOOL cvAboveOverlay(double level) {
      * island) made clipped renders exact, so this is off by default. */
     int settle=cvdmg.settleFull;cvdmg.settleFull=0;if(settle)cvdmg.settles++;
     int clip=cvdmg.mode>=2 && dmgOk && _previous && _previous.length==(NSUInteger)_width*_height*4 && cvdmg.fallback<=0 && !settle;
+    _pcFullRender=!clip;   /* review 11-22: this render composes in full (a pending glass redraw ends when it composes) */
     if(cvdmg.fallback>0)cvdmg.fallback--;
     int32_t clipBox[4]={0};
     if(clip && dmgBox[2]>0){int32_t x0=dmgBox[0]-cvdmg.pad,y0=dmgBox[1]-cvdmg.pad,x1=dmgBox[0]+dmgBox[2]+cvdmg.pad,y1=dmgBox[1]+dmgBox[3]+cvdmg.pad;
@@ -1484,8 +1628,9 @@ static BOOL cvAboveOverlay(double level) {
     int32_t vBad[4]={0};int vDone=0;   /* this frame's verifier result: the box where composed != full (empty: equal) */
     if(clip && !clipBox[2] && cvdmg.mode==3){   /* nothing changed since the presented frame: no render */
         cvdmg.prev=dmgSeed;cvdmg.skipped++;cvdmg.frames++;
+        _pcRestEqual=YES;   /* lab 3 v175: QuartzCore's own damage since the presented frame is empty */
         _currentReadbackPending=_currentCalling && _currentMode;
-        fail(error,EAGAIN,@"Damage empty; framebuffer untouched.");return nil;}
+        [self recordFirstNativeFrame:root];fail(error,EAGAIN,@"Damage empty; framebuffer untouched.");return nil;}
     int memoHit=-1;   /* L4-0089: the memo entry of this damage box */
     if(clip && clipBox[2]>0)for(int i=0;i<CVDMG_MEMO;i++)if(cvdmg.memoCounts[i] && !memcmp(clipBox,cvdmg.memoBoxes[i],sizeof(clipBox))){memoHit=i;break;}
     if(memoHit>=0 && cvdmg.memoCounts[memoHit]>=4 && !cvclk.due &&   /* L4-0094: an animation that is due is never held */
@@ -1493,7 +1638,7 @@ static BOOL cvAboveOverlay(double level) {
         cvdmg.memoRenderNS=cvdmg.memoNS[memoHit];
         cvdmg_rect_union(cvdmg.carry,dmgBox);cvdmg.prev=dmgSeed;cvdmg.memoSkips++;cvdmg.frames++;
         _currentReadbackPending=_currentCalling && _currentMode;
-        fail(error,EAGAIN,@"Damage is the no-op box; held.");return nil;}
+        [self recordFirstNativeFrame:root];fail(error,EAGAIN,@"Damage is the no-op box; held.");return nil;}
     /* glass and blur elements sample the backdrop under and around them: a clip that touches an element's sample area covers
      * the whole sample area (repeated until stable: elements can overlap). L4-0089: the glass path records the sample area (the
      * backdrop CA captured for the element and every pixel the CPU path reads), so no proximity margin is added here (turn 16
@@ -1682,10 +1827,16 @@ static BOOL cvAboveOverlay(double level) {
     if(cvdmg.mode==2){if(dmgSettled && clip)noopRun++;else noopRun=0;
         if(noopRun>=42 && restShown<2 && treePrev && treeCur){restShown=2;cvdmg_tree_print("rest-prev",treePrev);cvdmg_tree_print("rest-cur",treeCur);
             fprintf(stderr,"frostline-damage-rest keep=%d,%d,%d,%d\n",keepBox[0],keepBox[1],keepBox[2],keepBox[3]);}}
+    /* lab 3 v175: the frame composed from this render (full, or QuartzCore's damage since the presented frame over the presented
+     * pixels) equals the presented frame. MEASURED (kit K, still Settings): the heartbeat re-renders the same no-op damage box
+     * (render_ms 7.5) every second, so a full-render-only proof never held. */
+    if(nonzero && _previous && !changed)_pcRestEqual=YES;
+    cvGlassRedrawDone(_pcFullRender);_pcFullRender=NO;
     if(!nonzero || (_previous && !changed) || (requireChanged && !_previous)) {
         _firstHostedReadbackPending=_firstHostedAttempted && root==_firstHostedRoot && !_previous;
         _nextHostedReadbackPending=_nextHostedCalling && root==_firstHostedRoot && _previous!=nil;
         _currentReadbackPending=_currentCalling && _currentMode;
+        if(nonzero && _previous)[self recordFirstNativeFrame:root];   /* lab 3 v177: unchanged = the presented screen */
         fail(error,nonzero?EAGAIN:ENODATA,@"No changed actual nonblank readback; framebuffer untouched.");return nil;}
     if(!_rgbaScratch || _rgbaScratch.length!=actual.length)_rgbaScratch=[NSMutableData dataWithLength:actual.length];
     __attribute__((objc_precise_lifetime)) NSMutableData *rgba=_rgbaScratch;
@@ -1764,6 +1915,15 @@ static BOOL cvAboveOverlay(double level) {
     if(glassScale)glassScale(1);
     if(!ok)*why="render failed";
     return ok;
+}
+/* lab 3 v177: a render that presents nothing while a take's first frame is pending records the presented screen (frame COUNT is
+ * still what the display shows). Called after the lane, lease-identity and generation checks at the top of the render, never
+ * before anything was presented, and never touches the framebuffer. */
+- (void)recordFirstNativeFrame:(CALayer *)root {
+    if(!_previous || !cvNRecFirstPending(cvNativeRecording(),cvNRecFrames,cvNRecFailed))return;
+    struct cvpres *pr=cvpres_get((uint32_t)_width,(uint32_t)_height);
+    [self recordNative:root count:pr?pr->count:0 presentNS:nowNS() media:cvclk.media];
+    static unsigned shown;if(shown++<8)fprintf(stderr,"frostline-native-record first frame from a still screen count=%llu\n",(unsigned long long)(pr?pr->count:0));
 }
 /* lab 2 t130: one recording frame (see CV_NATIVE_REC) after the presented frame COUNT. */
 - (void)recordNative:(CALayer *)root count:(uint64_t)count presentNS:(uint64_t)pns media:(double)media {
@@ -1846,12 +2006,16 @@ static int cvPacingMode(void) {
     if(!_pcStatNS){_pcStatNS=now;return;}
     if(now-_pcStatNS<1000000000ull)return;
     if(lines++<4096)
-        fprintf(stderr,"frostline-pacing mode=%s window_ms=%llu ticks=%llu skips=%llu renders=%llu copies=%llu commits=%llu render_ms=%.1f max_render_ms=%.1f noop_holds=%llu anim_wakes=%llu anim_forced=%llu anim_dropped=%llu input_boosts=%llu boost_hits=%llu\n",
+        fprintf(stderr,"frostline-pacing mode=%s window_ms=%llu ticks=%llu skips=%llu renders=%llu copies=%llu commits=%llu render_ms=%.1f max_render_ms=%.1f noop_holds=%llu anim_wakes=%llu anim_forced=%llu anim_dropped=%llu input_boosts=%llu boost_hits=%llu quiet_enters=%llu quiet_wakes=%llu/%llu/%llu/%llu quiet_chains=%d rest_beats=%llu rest_breaks=%llu/%llu glass_redraws=%llu/%llu\n",
             cvPacingMode()==2?"damage":"diag",(unsigned long long)((now-_pcStatNS)/1000000ull),(unsigned long long)_pcTicks,
             (unsigned long long)_pcSkips,(unsigned long long)_pcRenders,(unsigned long long)_pcCopies,(unsigned long long)_pcCommits,
             _pcRenderNS/1e6,_pcMaxRenderNS/1e6,(unsigned long long)_pcNoopHolds,(unsigned long long)cvclk.wakes,(unsigned long long)cvclk.forced,(unsigned long long)cvclk.dropped,
-            (unsigned long long)cvBoosts,(unsigned long long)cvBoostHits);
-    _pcStatNS=now;_pcTicks=_pcSkips=_pcRenders=_pcCopies=_pcCommits=_pcRenderNS=_pcMaxRenderNS=_pcNoopHolds=0;
+            (unsigned long long)cvBoosts,(unsigned long long)cvBoostHits,(unsigned long long)atomic_load(&cvQuietEnters),
+            (unsigned long long)atomic_load(&cvQuietWakes[0]),(unsigned long long)atomic_load(&cvQuietWakes[1]),(unsigned long long)atomic_load(&cvQuietWakes[2]),
+            (unsigned long long)atomic_load(&cvQuietWakes[3]),atomic_load(&cvQuietChains),(unsigned long long)_pcRestBeats,
+            (unsigned long long)atomic_load(&cvRestBreaks[0]),(unsigned long long)atomic_load(&cvRestBreaks[1]),
+            (unsigned long long)cvGlassRedraw.refreshes,(unsigned long long)cvGlassRedraw.redraws);
+    _pcStatNS=now;_pcRestBeats=0;_pcTicks=_pcSkips=_pcRenders=_pcCopies=_pcCommits=_pcRenderNS=_pcMaxRenderNS=_pcNoopHolds=0;
 }
 /* L4-0071 diagnostic (FROSTLINE_COMMIT_PROBE=1 only): a 1 ms poll of the same render-context seeds the pacing gate reads,
  * logging every changed-seed move with a monotonic timestamp (capped at 20000 lines). Measures the app's own frame cadence
@@ -1883,12 +2047,40 @@ static void *cvCommitProbe(void *unused){
         for(NSUInteger i=0;i<_portraitCount && n<CVGCAOwnedPortraitMaxLayers+1;i++)cvProbeIds[n++]=_portraitRecords[i].context_id;cvProbeCount=n;}
     int mode=cvPacingMode();
     if(!mode || !_pcReady)return YES;
+    uint64_t wakeGen=atomic_load(&cvWakeGen);   /* lab 3 v171: before the flush and the seed read (see cvQuietWake) */
     [CATransaction flush];
     uint64_t now=nowNS(),h=0,commits=0;
     [self pacingCollect:&h commits:&commits];
     _pcTicks++;_pcCommits+=commits;
     BOOL damage=h!=_pcSeedHash;
-    BOOL want=mode==1 || damage || _pcSettle>0 || now-_pcLastRenderNS>=1000000000ull || now<cvInputUntilNS;   /* canon4.12: input window */
+    /* lab 3 v175 rest beat. MEASURED (v174 profile, still Settings, kit J): the 1 s
+     * heartbeat below was the only render on a still screen: with damage on, it re-renders a no-op damage box (or nothing, when
+     * QuartzCore's damage is empty) after two lease validations (16 mach_port_type calls, ~80 Linux syscalls/s), two scene snapshots, a watchdog arm,
+     * a CA flush + synchronize and a record row. While the last render proved the presented frame current (_pcRestEqual: empty
+     * QuartzCore damage, or a composed frame equal to it) and nothing else asks for a frame (no seed damage, settle, input window
+     * or boost, animation-clock time, glass easing, carried box, settle-full, native shot or record), the heartbeat stretches
+     * to FROSTLINE_PACING_REST_BEAT_MS (default 5000). A commit or input wakes the quiet clock and its seeds or input window
+     * render at once, so a real change is not delayed; only a pixel change with none of those signals waits up to the rest
+     * beat. The bridge also renders at once when the live lease generation moves (provider_bridge.m). 1000 = the old heartbeat. */
+    static long restBeatMs=-1;
+    if(restBeatMs<0){const char *v=getenv("FROSTLINE_PACING_REST_BEAT_MS");restBeatMs=v?strtol(v,NULL,10):5000;
+        if(restBeatMs<1000)restBeatMs=1000;if(restBeatMs>60000)restBeatMs=60000;
+        fprintf(stderr,"frostline-pacing rest beat %ld ms%s\n",restBeatMs,restBeatMs==1000?" (off: the 1 s heartbeat)":"");}
+    int breaks=atomic_exchange(&cvRestBreak,0);BOOL broke=breaks!=0;   /* lab 3 v177: a lease or glass hint change since the last tick */
+    if(broke)_pcRestEqual=NO;
+    static int (*glassRefresh)(void);static int refreshLooked;
+    if(!refreshLooked){refreshLooked=1;glassRefresh=(int (*)(void))dlsym(RTLD_MAIN_ONLY,"cv_glass_hint_refresh");}
+    BOOL glassRedraw=cvGlassRedrawGate((breaks&CV_REST_BREAK_GLASS)!=0,glassRefresh,now,&cvdmg.settleFull);   /* review 11-22 */
+    static int (*glassServices)(void);static int glassLooked;
+    if(!glassLooked){glassLooked=1;glassServices=(int (*)(void))dlsym(RTLD_MAIN_ONLY,"cv_glass_hint_services");}
+    BOOL rest=restBeatMs>1000 && mode==2 && _pcRestEqual && !damage && cvRestInputsQuiet(glassServices!=NULL,glassServices?glassServices():0) && _pcSettle<=0 && now>=cvInputUntilNS &&
+        !(cvBoostUntilNS && now<cvBoostUntilNS) && cvRestSignalsQuiet(cvclk.on,cvclk.next<1e300,cvGlassRedraw.pending) && !cvNativeWanted && !cvNRecOn &&
+        !(cvdmg.mode>=2 && (cvdmg.carry[2]>0 || cvdmg.glassAnim || (cvdmg.settleMs && cvdmg.clippedSinceFull)));
+    uint64_t beatNS=rest?(uint64_t)restBeatMs*1000000ull:1000000000ull;
+    cvPace.beatNS=beatNS;
+    BOOL heartbeat=now-_pcLastRenderNS>=1000000000ull;
+    if(rest && heartbeat && now-_pcLastRenderNS<beatNS)_pcRestBeats++;
+    BOOL want=mode==1 || damage || broke || glassRedraw || _pcSettle>0 || now-_pcLastRenderNS>=beatNS || now<cvInputUntilNS;   /* canon4.12: input window */
     /* L4-0071: seeds that keep moving while every render reproduces the same pixels (MEASURED: a DemoApp event page
      * commits ~360 times/s at rest, DisplayHost rendered 53 frames/s and 8/s differed). After FROSTLINE_PACING_NOOP_STREAK
      * (default 4) unchanged damage renders in a row, render at most every FROSTLINE_PACING_NOOP_MS (default 4 periods)
@@ -1903,6 +2095,7 @@ static void *cvCommitProbe(void *unused){
     if(cvdmg.mode>=2 && cvdmg.carry[2]>0 && now-cvdmg.memoRenderNS>=4*(cvPace.periodNS?cvPace.periodNS:16667000ull))want=YES;
     if(cvdmg.mode>=2 && cvdmg.glassAnim)want=YES;   /* a glass face is easing (no commit drives it) */
     if(cvNativeRequested())want=YES;   /* lab 3 v126: screenshot --native */
+    {int wasRecording=cvNRecOn;if(cvNRecGateWants(wasRecording,cvNativeRecording(),cvNRecFrames,cvNRecFailed))want=YES;}   /* lab 3 v176/v177: a take's first frame */
     if(cvdmg.mode>=2 && cvdmg.settleMs && cvdmg.clippedSinceFull && now-cvdmg.lastChangeNS>=(uint64_t)cvdmg.settleMs*1000000ull){   /* L4-0089 */
         cvdmg.clippedSinceFull=0;cvdmg.settleFull=1;want=YES;}
     /* canon4.12 r14: L4-0071's hold is kept for the damage-off path (lab 4: without it dmgoff idles at 184-307 %). */
@@ -1925,6 +2118,11 @@ static void *cvCommitProbe(void *unused){
          else cvPace.gridNS+=(now+P/2-cvPace.gridNS)/P*P;}
         if(damage)cvPace.lastDamageNS=now;
         cvPace.lastTickRendered=want;if(want)cvPace.lastRenderStartNS=now;
+        /* lab 3 v171: nothing to do now and nothing can change without an event the quiet clock is woken by */
+        cvPace.calmGen=wakeGen;
+        cvPace.calm=cvQuietEnabled() && !want && !damage && _pcSettle<=0 && now>=cvInputUntilNS && !(cvBoostUntilNS && now<cvBoostUntilNS) &&
+            now-cvPace.lastDamageNS>=(uint64_t)CV_QUIET_CALM_MS*1000000ull && !cvNativeWanted && !cvNRecOn &&
+            !(cvdmg.mode>=2 && (cvdmg.carry[2]>0 || cvdmg.glassAnim || (cvdmg.settleMs && cvdmg.clippedSinceFull)));
         cvPace.active=1;
     }
     if(!want)_pcSkips++;
@@ -1965,7 +2163,7 @@ static void *cvCommitProbe(void *unused){
         _portraitPreviousRoot=nil;_portraitMode=NO;_portraitBound=NO;_portraitEpoch=0;_portraitCount=0;
         memset(_portraitRecords,0,sizeof(_portraitRecords));
         _root=nil;_previous=nil;_generation=0;memset(&_child,0,sizeof(_child));
-        _pcSeedHash=0;_pcPendingHash=0;_pcSettle=0;_pcNoop=0;
+        _pcSeedHash=0;_pcPendingHash=0;_pcSettle=0;_pcNoop=0;_pcRestEqual=NO;
         memset(_pcLastCommit,0,sizeof(_pcLastCommit));memset(_pcLastId,0,sizeof(_pcLastId));
         cvclk.next=HUGE_VAL;cvclk.due=0;cvclk.miss=0;
         cvPublishAnimationPending();

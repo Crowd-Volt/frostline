@@ -150,8 +150,14 @@ def read(path):
 
 
 def bytes_used(path):
-    return sum(os.lstat(Path(folder) / child).st_size for folder, dirs, files in os.walk(path)
-               for child in files)
+    total = 0
+    for folder, dirs, files in os.walk(path):
+        for child in files:
+            try:
+                total += os.lstat(Path(folder) / child).st_size
+            except FileNotFoundError:
+                pass   # a file git removed while this walk ran (its index.lock): it holds nothing now
+    return total
 
 
 def kept_bytes(path):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""canon4.7 H09 stall snapshot: stallsnap.py PREFIX RUN DEADLINE_S RUNSH_PID   (run as root via sudo -n; read-only on
+"""canon4.7 H09 stall snapshot: stallsnap.py PREFIX RUN DEADLINE_S RUNSH_PID [APP_MATCH]   (run as root via sudo -n; read-only on
 every process except one request file for darlingserver).
 
 Triggers (each snapshot goes to RUN/stallsnap/<n>-<trigger>/):
@@ -13,6 +13,9 @@ wchan, syscall line and kernel stack; app and DisplayHost maps; then darlingserv
 request file PREFIX/private/var/run/frostline-dserver-snapshot.req, answered on its stderr = the run's server.log).
 Caps: 3 automatic + 3 requested snapshots, 400 threads per process, 4 MB per maps copy, 1 s poll; exits at the
 deadline or when the run's run.sh (RUNSH_PID) is gone.
+Idle cost (lab 5 r34): the poll follows run/timeline.jsonl from where it stopped (it grows ~1-8 KB/s for the whole session,
+7 MB after 10 min on 4.37.11), stops the first-UI check once the first UI frame is seen, and looks up the app by its pid
+file instead of scanning all of /proc every second. FROSTLINE_STALLSNAP_FULL_READ=1 restores the old full reads.
 """
 import contextlib, json, os, re, sys, time
 from pathlib import Path
@@ -44,6 +47,7 @@ def _int_env(k):
 
 
 UID, GID = _int_env('SUDO_UID'), _int_env('SUDO_GID')
+APP_MATCH = 'DemoAppDev.app/DemoAppDev'
 DIRF = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
@@ -215,8 +219,8 @@ def rd_at(dfd, rel, limit=None, user=False):
 def _args(argv):
     if os.geteuid() == 0 and UID <= 0:
         refuse('no unprivileged SUDO_UID')
-    if len(argv) != 4 or not re.fullmatch(r'[0-9]{1,7}(\.[0-9]{1,6})?', argv[2]) or not re.fullmatch(r'[1-9][0-9]{0,9}', argv[3]):
-        refuse('usage: stallsnap.py PREFIX RUN DEADLINE_S RUNSH_PID')
+    if len(argv) not in (4, 5) or not re.fullmatch(r'[0-9]{1,7}(\.[0-9]{1,6})?', argv[2]) or not re.fullmatch(r'[1-9][0-9]{0,9}', argv[3]):
+        refuse('usage: stallsnap.py PREFIX RUN DEADLINE_S RUNSH_PID [APP_MATCH]')
     if os.geteuid() == 0:
         os.setgroups([])
     state = state_root()
@@ -234,6 +238,8 @@ def _args(argv):
 
 if __name__ == '__main__':
     PREFIX, RUN, PFD, RFD, DEADLINE, RUNSH = _args(sys.argv[1:])
+    if len(sys.argv) == 6:
+        APP_MATCH = sys.argv[5]
 OUT = None if __name__ != '__main__' else RUN / 'stallsnap'
 AUTO_CAP, REQ_CAP = 3, 3
 
@@ -255,6 +261,55 @@ def alive(pidfd):
     return not p.poll(0)
 
 
+def launch_unit():
+    # The installer launches each device in its own unit and names it in the controller record.
+    text = run_file('run/launch.stdout', 64 << 10) or ''
+    units = re.findall(r'"unit"\s*:\s*"(ios-linux-app-h85-[A-Za-z0-9_.@:-]+)"', text)
+    return units[-1] + '.service' if units else None
+
+
+def provider_app(status):
+    """The stage-two DisplayHost owns the app executable argument, including after relaunch --app."""
+    parent = re.search(r'^PPid:[ \t]*([1-9][0-9]*)$', status, re.M)
+    fd = proc_fd(parent[1]) if parent else None
+    if fd is None:
+        return None
+    try:
+        comm = (rd_at(fd, 'comm', 64) or '').strip()
+        argv = (rd_at(fd, 'cmdline', 8192) or '').split('\0', 6)
+        if (comm in ('mldr', 'mldr32') and len(argv) >= 6
+                and os.path.basename(argv[1]) == 'DisplayHost' and argv[5] == PREFIX):
+            return argv[3]
+    finally:
+        os.close(fd)
+    return None
+
+
+def is_live_app(pfd, unit, raw, comm, status):
+    if not status or not re.search(r'^State:\s+[^ZX\s]', status, re.M):
+        return False
+    argv = raw.split('\0', 2)[:2]
+    executable = APP_MATCH.rsplit('/', 1)[-1]
+    configured = (comm in ('mldr', 'mldr32', executable[:15])
+                  and any(arg == APP_MATCH or arg.endswith('/' + APP_MATCH) for arg in argv))
+    if not configured and (comm not in ('mldr', 'mldr32') or provider_app(status) not in argv):
+        return False
+    if unit:
+        cgroup = rd_at(pfd, 'cgroup', 8192) or ''
+        return any(unit in line.split(':', 2)[-1].split('/') for line in cgroup.splitlines())
+
+    # Standalone runs may not have a launch unit. Require an exact prefix binding.
+    env = rd_at(pfd, 'environ', 64 << 10) or ''
+    if '__mldr_vchroot=' + PREFIX in env.split('\0'):
+        return True
+    try:
+        with as_user():
+            cwd = os.readlink('cwd', dir_fd=pfd)
+    except OSError:
+        return False
+    return cwd == PREFIX or cwd.startswith(PREFIX + '/')
+
+
 def run_processes():
     """(pid, role): darlingserver (its argv names PREFIX), the app and DisplayHost stage two (PREFIX/frames/client-pid.txt,
     provider-stage-pid.txt; mldr images carry their Darwin argv, not the prefix) and DisplayHost's mldr children (daemons)."""
@@ -272,6 +327,7 @@ def run_processes():
     app, stage = pidfile('client-pid.txt'), pidfile('provider-stage-pid.txt')
     if ffd is not None:
         os.close(ffd)
+    unit = launch_unit() if app is not None else None
     for p in os.listdir('/proc'):
         if not p.isdigit():
             continue
@@ -283,6 +339,7 @@ def run_processes():
             raw = rd_at(pfd, 'cmdline') or ''
             comm = (rd_at(pfd, 'comm') or '').strip()
             status = rd_at(pfd, 'status') or ''
+            live_app = pid == app and is_live_app(pfd, unit, raw, comm, status)
         except CredsChanged:   # L4-0246: no longer wholly the caller's
             continue
         finally:
@@ -290,7 +347,7 @@ def run_processes():
         argv = raw.split('\0')
         if comm == 'darlingserver' and PREFIX in raw:
             out.append((pid, 'darlingserver'))
-        elif pid == app:
+        elif live_app:
             out.append((pid, 'app'))
         elif pid == stage:
             out.append((pid, 'displayhost'))
@@ -406,10 +463,10 @@ def capture(n, trigger, detail):
     print(json.dumps({'snapshot': str(d), 'trigger': trigger}), flush=True)
 
 
-def run_file(rel):
+def run_file(rel, limit=64 << 20):
     """RUN/rel (rel = name or run/name) as the caller, without following links"""
     if '/' not in rel:
-        return read_at(RFD, rel, 64 << 20)
+        return read_at(RFD, rel, limit)
     sub, name = rel.split('/', 1)
     try:
         with as_user():
@@ -417,35 +474,158 @@ def run_file(rel):
     except OSError:
         return None
     try:
-        return read_at(fd, name, 64 << 20)
+        return read_at(fd, name, limit)
     finally:
         os.close(fd)
 
 
+class TimelineTail:
+    """Follow run/timeline.jsonl through the run fd. Restart on replacement, shrink, or a change to bytes already read."""
+    STEP = 8 << 20
+    MAX_LINE = 64 << 10
+    CONTINUITY_BYTES = 128
+
+    def __init__(self):
+        self.dropped_lines = 0
+        self._reset(None)
+
+    def _reset(self, identity):
+        self.identity = identity
+        self.off = 0
+        self.head = b''
+        self.tail = b''
+        self.pending = b''
+        self.discarding = False
+        self.first_ui = False
+        self.stderr_open = None
+
+    def _scan(self, data):
+        if not self.first_ui and b'first-ui-frame' in data:   # the old full read's test, byte for byte
+            self.first_ui = True
+        if self.stderr_open is None and b'"stderr-open"' in data:
+            for line in data.split(b'\n'):
+                if b'"stderr-open"' in line:
+                    try:
+                        self.stderr_open = Path(json.loads(line)['path']).parent
+                    except (ValueError, KeyError, TypeError):
+                        continue
+                    break
+
+    def _consume(self, chunk):
+        data = self.pending + chunk
+        self.pending = b''
+        start = 0
+        while start < len(data):
+            newline = data.find(b'\n', start)
+            end = len(data) if newline < 0 else newline
+            if not self.discarding:
+                if end - start > self.MAX_LINE:
+                    self.dropped_lines += 1
+                    self.discarding = True
+                elif newline < 0:
+                    self.pending = data[start:end]
+                else:
+                    self._scan(data[start:end])
+            if newline < 0:
+                break
+            self.discarding = False
+            start = newline + 1
+
+    def poll(self):
+        if FULL_READ:
+            text = run_file('run/timeline.jsonl') or ''
+            self.__init__()
+            self._scan(text.encode(errors='replace'))
+            return
+        try:
+            with as_user():
+                dfd = os.open('run', DIRF, dir_fd=RFD)
+                try:
+                    fd = os.open('timeline.jsonl', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=dfd)
+                finally:
+                    os.close(dfd)
+        except OSError:
+            return
+        try:
+            st = os.fstat(fd)
+            if (st.st_mode & 0o170000) != 0o100000:
+                return
+            identity = (st.st_dev, st.st_ino)
+            if (identity != self.identity or st.st_size < self.off
+                    or (self.head and os.pread(fd, len(self.head), 0) != self.head)
+                    or (self.tail and os.pread(fd, len(self.tail), self.off - len(self.tail)) != self.tail)):
+                self._reset(identity)
+            if st.st_size == self.off:
+                return
+            chunk = os.pread(fd, min(st.st_size - self.off, self.STEP), self.off)
+        except OSError:
+            return
+        finally:
+            os.close(fd)
+        self.off += len(chunk)
+        if len(self.head) < self.CONTINUITY_BYTES:
+            self.head = (self.head + chunk[:self.CONTINUITY_BYTES])[:self.CONTINUITY_BYTES]
+        self.tail = (self.tail + chunk[-self.CONTINUITY_BYTES:])[-self.CONTINUITY_BYTES:]
+        self._consume(chunk)
+
+
+FULL_READ = os.environ.get('FROSTLINE_STALLSNAP_FULL_READ') == '1'
+TL = TimelineTail()
+_LAUNCH_START = []
+
+
 def first_ui_missing():
     try:
-        ls = None
-        for line in (run_file('run/phases.jsonl') or '').splitlines():
-            r = json.loads(line)
-            if r.get('phase') == 'launch-start':
-                ls = r.get('t')
+        if not _LAUNCH_START:
+            for line in (run_file('run/phases.jsonl') or '').splitlines():
+                r = json.loads(line)
+                if r.get('phase') == 'launch-start':
+                    _LAUNCH_START.append(r.get('t'))
+                    break
+        ls = _LAUNCH_START[0] if _LAUNCH_START else None
         if ls is None or time.time() - ls < 90:
             return False
-        return 'first-ui-frame' not in (run_file('run/timeline.jsonl') or '')
-    except (ValueError, AttributeError):
+        TL.poll()
+        return not TL.first_ui
+    except (ValueError, AttributeError, TypeError):
         return False
 
 
 def app_run_dir():
     """The app's launch directory (demoapp-launch/r/<id>/, where P70 keeps the relaunch .req/.taken files): the parent
     of the monitor's stderr-open path."""
+    TL.poll()
+    return TL.stderr_open
+
+
+def app_alive():
+    """lab 5 r34: what any(role == 'app' for run_processes()) answers, from the app's pid file alone (no /proc scan)"""
+    if FULL_READ:
+        return any(role == 'app' for _, role in run_processes())
     try:
-        for line in (run_file('run/timeline.jsonl') or '').splitlines():
-            if '"stderr-open"' in line:
-                return Path(json.loads(line)['path']).parent
-    except (ValueError, KeyError, TypeError):
-        pass
-    return None
+        with as_user():
+            ffd = os.open('frames', DIRF, dir_fd=PFD)
+    except OSError:
+        return False
+    try:
+        pid = int((read_at(ffd, 'client-pid.txt', 64) or '').strip())
+    except ValueError:
+        return False
+    finally:
+        os.close(ffd)
+    unit = launch_unit()
+    pfd = proc_fd(pid)
+    if pfd is None:
+        return False
+    try:
+        raw = rd_at(pfd, 'cmdline', 8192) or ''
+        comm = (rd_at(pfd, 'comm', 64) or '').strip()
+        status = rd_at(pfd, 'status', 8192)
+        return is_live_app(pfd, unit, raw, comm, status)
+    except CredsChanged:
+        return False
+    finally:
+        os.close(pfd)
 
 
 def relaunch_without_app():
@@ -464,7 +644,7 @@ def relaunch_without_app():
                 return None
     except OSError:
         return None
-    if any(role == 'app' for _, role in run_processes()):
+    if app_alive():
         return None
     return newest.name
 
@@ -493,6 +673,8 @@ def main():
             if not seen_first_ui_check and first_ui_missing():
                 seen_first_ui_check = True; auto += 1; n += 1
                 capture(n, 'no-first-ui-90s', {})
+            elif TL.first_ui:   # lab 5 r34: the first UI frame came; this check can never fire again
+                seen_first_ui_check = True
             name = relaunch_without_app()
             if name and name not in seen_relaunch:
                 seen_relaunch.add(name); auto += 1; n += 1

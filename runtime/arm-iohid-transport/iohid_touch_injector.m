@@ -19,6 +19,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <poll.h>
 #include <dlfcn.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
@@ -165,14 +166,11 @@ static long scene_orientation(void) {
     return o;
 }
 static void display_to_scene(double *x, double *y) {
-    double dx = *x, dy = *y;
-    switch (scene_orientation()) {
-    case 3: *x = dy; *y = FL_SCREEN_PT_W - dx; break;              /* C98: UIKit LandscapeRight = 3: scene top at the display's right */
-    case 4: *x = FL_SCREEN_PT_H - dy; *y = dx; break;              /* LandscapeLeft = 4 */
-    case 2: *x = FL_SCREEN_PT_W - dx; *y = FL_SCREEN_PT_H - dy; break;
-    default: break;
-    }
+    fl_display_to_scene(scene_orientation(), x, y);   /* C98/C90 (screen_geometry.h) */
 }
+/* Wave 3 P0 (#1204 review): the pid whose scene the live orientation rotates (DisplayHost's selected foreground scene, display.c);
+ * 0 when unknown. Only that pid's contexts hit-test in the rotated scene's space. */
+__attribute__((weak)) long cv_display_scene_foreground_pid(void);
 
 /* lab 2 C107: the window server's hit-test security analysis on every touch path, as backboardd attaches it
  * (BKSHIDEventDigitizerPathAttributes.securityAnalysis, built from CA's kCAWindowServerHitTestSecurityAnalysis* result). iOS 26's
@@ -592,8 +590,18 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
             if(count>1){error=ENOTSUP;goto done;}
             if(count==1)source=(CVTouchEventRef)CFArrayGetValueAtIndex(children,0);
             double x=IOHIDEventGetFloatValue(source,(11<<16)|0),y=IOHIDEventGetFloatValue(source,(11<<16)|1);
-            if(!isfinite(x)||!isfinite(y)||x<0||x>1||y<0||y>1){error=ERANGE;goto done;}
-            x*=FL_SCREEN_PT_W;y*=FL_SCREEN_PT_H;
+            /* Wave 3 P0 (geo-safe-area-live): after a runtime rotation XCTest's point arrives in the scene's interface space,
+             * normalized by the portrait display size. MEASURED 4.37.11: a tap on a landscape-left button centred at
+             * (437,348) arrived as x=1.0875 y=0.3986 and was refused here (ERANGE), so no XCUITest tap reached a rotated app.
+             * The point is hit-tested at its display position (the inverse of the CLI plans' C90 map) and delivered in scene
+             * space, as CLI taps are. Off: LINUX_DISPLAY_SYNTH_ROTATED=0 (display points, the old behaviour). */
+            static int rotatedOff=-1;
+            if(rotatedOff<0){const char *v=getenv("LINUX_DISPLAY_SYNTH_ROTATED");rotatedOff=v&&!strcmp(v,"0");}
+            long orientation=rotatedOff?1:scene_orientation();
+            /* #1204 review: the scene point must lie inside the rotated scene (no slack), and both the hit-test (display) point and
+             * the delivered (scene) point are pinned inside the display's half-open bounds (screen_geometry.h fl_synth_point). */
+            double scene_x=0,scene_y=0;
+            if(!isfinite(x)||!isfinite(y)||fl_synth_point(orientation,x,y,&x,&y,&scene_x,&scene_y)){error=ERANGE;goto done;}
             BOOL active=IOHIDEventGetIntegerValue(source,(11<<16)|9)!=0;
             /* lab 2 t119: the alert's own contact (see synth_alert_modal) */
             if(alert_contact||(active&&!touching&&synth_alert_modal())){
@@ -612,7 +620,16 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
             }
             route=contact;
             if(!route.transport||!route.read_live_lease||!route.context_id){error=ENODEV;goto done;}
-            event=make_touch(route.context_id,x+route.dx,y+route.dy,phase,ticks,initial,
+            /* #1204 review: a context of the rotated scene's own process takes the touch in scene space (as the CLI's unrouted C90
+             * plans deliver it); any other hit context (a hosted view service, a remote keyboard: their own processes) takes the
+             * display point plus the router's offset into that context, as the CLI's routed plans do. The router reports the hit
+             * context's pid; with no known scene owner (0) nothing is delivered in scene space. */
+            long rotated_pid=cv_display_scene_foreground_pid?cv_display_scene_foreground_pid():0;
+            int in_scene=orientation!=1&&rotated_pid>0&&route.pid==rotated_pid;
+            if(orientation!=1 && phase==0 && rows<256)
+                fprintf(stderr,"frostline-synth-input rotated orientation=%ld scene=%.1f,%.1f display=%.1f,%.1f pid=%ld scene_pid=%ld space=%s\n",
+                        orientation,scene_x,scene_y,x,y,route.pid,rotated_pid,in_scene?"scene":"display");
+            event=make_touch(route.context_id,(in_scene?scene_x:x)+route.dx,(in_scene?scene_y:y)+route.dy,phase,ticks,initial,
                              cv_iohid_transport_registry_id(route.transport),stage,sizeof(stage),
                              IOHIDEventGetFloatValue(source,CV_FIELD_DIGITIZER_MAJOR_RADIUS));   /* C157: XCTest's own radius */
         }else if((type==3||type==30)&&synth_alert_modal()){
@@ -930,6 +947,25 @@ static int system_alert_takes(const struct cv_plan *plan) {
     return cv_system_alert_consume(dx, dy, ux, uy);
 }
 
+/* lab 3 v169 (Track 6, idle wakeups): wait for the next plan on an inotify watch of CV_PLAN_DIR instead of an
+ * 8 ms (2 ms after a plan) usleep poll. MEASURED on a still Settings screen (lab 3, k4426, 3x): the poll was the costliest
+ * DisplayHost thread, 0.057 core of the device's 0.196, and its 112 timed waits/s (each one a darlingserver RPC that always
+ * timed out) plus the /frames lookup behind every failed rename were most of the idle churn. The watch is added before the
+ * first claim, so a plan published at any point wakes the reader: pickup is the event, not the next poll tick. Other /frames
+ * names are filtered out; a 1 s re-check stays as a safety net.
+ * lab 3 v176 (review of #1093): the watch is the shared fl_dir_watch.h. A queue overflow or a lost watch (directory moved,
+ * deleted or replaced) reopens the watch and claims at once instead of waiting up to 1 s, a dead descriptor cannot spin, and
+ * while the watch cannot be armed the reader keeps the old 2/8 ms cadence. FROSTLINE_PLAN_POLL=1 (a plain name in DisplayHost's
+ * environment: run.py ROLLBACK_SWITCHES) keeps the old poll and opens nothing. */
+#include "fl_dir_watch.h"
+
+static int cv_plan_watch_match(const char *name, void *unused) {
+    (void)unused;
+    return !strncmp(name, "frostline-input-plan-", 21);
+}
+
+enum { CV_PLAN_WATCH_RECHECK_MS = 1000 };
+
 static void *run(void *context) {
     struct injector *i = context;
     struct cv_plan *plan = calloc(1, sizeof(*plan));
@@ -942,6 +978,8 @@ static void *run(void *context) {
      * frostline.py finished writing it (O_EXCL create, then one write) reads short: it is re-read for up to 200 ms instead of
      * being consumed as an abort-read. */
     struct timespec last_plan = {0, 0};
+    fl_dir_watch watch;   /* opened before the first claim: no plan published after this point is missed */
+    fl_dir_watch_init(&watch, CV_PLAN_DIR, FL_IN_CLOSE_WRITE | FL_IN_MOVED_TO | FL_IN_CREATE, "plan", getenv("FROSTLINE_PLAN_POLL"));
     for (int index = 1; index <= INT_MAX - 1; ++index) {
         int pending = ENOENT;
         unsigned partial = 0;
@@ -955,7 +993,9 @@ static void *run(void *context) {
             if (pending == ENOENT) {
                 struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
                 long long since = (long long)(now.tv_sec - last_plan.tv_sec) * 1000 + (now.tv_nsec - last_plan.tv_nsec) / 1000000;
-                usleep((last_plan.tv_sec && since < CV_PLAN_ACTIVE_MS ? CV_PLAN_POLL_ACTIVE_MS : CV_PLAN_POLL_MS) * 1000);
+                /* armed: the next plan event or the 1 s re-check; unarmed or forced: the old 2/8 ms poll; RESCAN: claim at once */
+                fl_dir_watch_wait(&watch, last_plan.tv_sec && since < CV_PLAN_ACTIVE_MS ? CV_PLAN_POLL_ACTIVE_MS : CV_PLAN_POLL_MS,
+                                  CV_PLAN_WATCH_RECHECK_MS, cv_plan_watch_match, NULL);
             }
         }
         clock_gettime(CLOCK_MONOTONIC, &last_plan);
@@ -984,6 +1024,7 @@ static void *run(void *context) {
         write_result(index, error ? "abort" : "done", error);
         if (error) usleep(500000);   /* e.g. a lease mid-renewal: back off, keep serving plans */
     }
+    fl_dir_watch_close(&watch);
     free(plan);
     return NULL;
 }

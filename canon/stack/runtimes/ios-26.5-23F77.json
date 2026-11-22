@@ -292,7 +292,7 @@
       "offset_hint": 142852,
       "offset_hint_hex": "0x22e04",
       "pattern_hex": "c1feff17 718dff17 080c40f9 290c40f9 1f0109eb e0179f1a c0035fd6 00600091",
-      "source": "runtime/arm-display/display.c:1077"
+      "source": "runtime/arm-display/display.c:1097"
     },
     {
       "id": "quartzcore.main-display",
@@ -355,7 +355,7 @@
       "kind": "image_offset",
       "offset_hint": 119548,
       "offset_hint_hex": "0x1d2fc",
-      "source": "runtime/arm-display/display.c:1200",
+      "source": "runtime/arm-display/display.c:1221",
       "image_sha256": "881bf664546a48e7a3ad84da34c794f76e2557ff5cd96ce8f987aa7baac22c5b"
     }
   ],

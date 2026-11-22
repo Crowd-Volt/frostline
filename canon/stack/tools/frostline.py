@@ -1674,8 +1674,35 @@ def launch_controller_done(run):
     return '%s%s (%s)' % (ended, ': ' + line if line else '', stderr if line else ctl / 'completion.json')
 
 
-def text_cmd(s, verb, argument='', timeout=10.0, forget=False):
+TEXT_CMD_TIMEOUT_DEFAULT_S = 10.0   # how long a text command waits for the app's answer
+TEXT_CMD_TIMEOUT_MAX_S = 3600.0
+_text_cmd_timeout_warned = set()
+
+
+def text_cmd_timeout(environ=None):
+    """Seconds a text command waits for the app's answer: FROSTLINE_TEXT_CMD_TIMEOUT_S (tests with no device set it low) when it is a finite
+    number above 0 and at most an hour, else 10. An unset or empty variable is the default; any other value that is not such a number is the
+    default too, with ONE line on stderr naming it. Read when a command is sent, never at import: a bad value must not stop `frostline --help`."""
+    raw = (os.environ if environ is None else environ).get('FROSTLINE_TEXT_CMD_TIMEOUT_S')
+    if raw is None or not raw.strip():
+        return TEXT_CMD_TIMEOUT_DEFAULT_S
+    try:
+        v = float(raw)
+    except ValueError:
+        v = None
+    if v is None or not math.isfinite(v) or v <= 0 or v > TEXT_CMD_TIMEOUT_MAX_S:
+        if raw not in _text_cmd_timeout_warned:
+            _text_cmd_timeout_warned.add(raw)
+            print('frostline: FROSTLINE_TEXT_CMD_TIMEOUT_S=%r is not a number of seconds above 0 and at most %d; using %g'
+                  % (raw, TEXT_CMD_TIMEOUT_MAX_S, TEXT_CMD_TIMEOUT_DEFAULT_S), file=sys.stderr)
+        return TEXT_CMD_TIMEOUT_DEFAULT_S
+    return v
+
+
+def text_cmd(s, verb, argument='', timeout=None, forget=False):
     """forget (lab 4 L4-0175): remove the command and its result once read (type's keyed-hash reads)"""
+    if timeout is None:
+        timeout = text_cmd_timeout()
     _raise_if_app_exited(s)
     fr = frames(s)
     with Flock(STATE / 'text.lock'):
@@ -5330,7 +5357,8 @@ def cmd_supervise(sid):
     # canon4.7 H09: stall snapshots (first plan/text timeout, no first UI at +90 s, relaunch without app, on request)
     # and the optional signal trace. Both are bounded by the session length and exit with run.sh.
     bound = str(s['app_seconds'] + 300)
-    subprocess.Popen(['sudo', '-n', 'python3', '-B', str(CANON / 'tools/stallsnap.py'), prefix, str(run), bound, str(proc.pid)],
+    subprocess.Popen(['sudo', '-n', 'python3', '-B', str(CANON / 'tools/stallsnap.py'), prefix, str(run), bound, str(proc.pid),
+                      env.get('APP_MATCH', 'DemoAppDev.app/DemoAppDev')],
                      stdout=open(run / 'stallsnap.log', 'ab'), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                      start_new_session=True)
     if s.get('sigtrace') or s.get('doctor'):   # lab 2 H11 --doctor also turns the signal trace on
@@ -5511,7 +5539,24 @@ class _PeriodicSave:
                 pass
 
 
+def release_free_heap():
+    """lab 2 t174: the supervisor imports this whole module and prepares the launch before it settles into its wait loop; glibc keeps
+    the freed pages. One malloc_trim when it settles (about 1 ms; MEASURED lab 2 t173: -6.2 MiB USS). FROSTLINE_RUNNER_TRIM=0 = off."""
+    if os.environ.get('FROSTLINE_RUNNER_TRIM') == '0':
+        return False
+    try:
+        import ctypes
+        import gc
+        gc.collect()
+        trim = ctypes.CDLL(None).malloc_trim
+        trim.argtypes, trim.restype = (ctypes.c_size_t,), ctypes.c_int
+        return bool(trim(0))
+    except (OSError, AttributeError):   # not glibc: nothing to trim
+        return False
+
+
 def supervise_tail(s, proc, stop_file, update, run, watch):
+    release_free_heap()
     from frostline_forward import repair_names
     import frostline_watch as FW
     psave = _PeriodicSave(s, run)

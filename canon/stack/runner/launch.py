@@ -130,12 +130,21 @@ def runner_switches(runner_path, unresolved=None):
     `for var in ('NAME', ...)` (or `for var, x in (('NAME', ...), ...)`), and the 'FROSTLINE_CHILD_ENV_NAME' lookups of FROSTLINE_ /
     DARLING names (not DYLD_*: the caller's loader variables stay out). launch.py forwards a caller's plain NAME for each (the
     installed route gives run.py a fixed environment). An unreadable runner gives none (the FROSTLINE_CHILD_ENV_ form still
-    works). `unresolved` (a list) collects fl_switch calls whose name this cannot see (the unit test keeps it empty)."""
+    works). `unresolved` (a list) collects fl_switch calls whose name this cannot see (the unit test keeps it empty).
+    lab 3 v176: also the first element of every row of a module-level `<NAME>_SWITCHES = ((...), ...)` table (run.py's
+    ROLLBACK_SWITCHES, which run.py reads through fl_switch in project_rollback_switches)."""
     try:
         tree = ast.parse(Path(runner_path).read_text(errors='replace'))
     except (OSError, SyntaxError, ValueError):
         return set()
     names, seen = set(), set()
+    for st in tree.body:   # lab 3 v176: module-level switch tables
+        if isinstance(st, ast.Assign) and isinstance(st.value, (ast.Tuple, ast.List)) and \
+                any(isinstance(t, ast.Name) and t.id.endswith('_SWITCHES') for t in st.targets):
+            for e in st.value.elts:
+                e = e.elts[0] if isinstance(e, ast.Tuple) and e.elts else e
+                if isinstance(e, ast.Constant) and isinstance(e.value, str):
+                    names.add(e.value)
 
     def is_switch(n):
         return isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'fl_switch' and n.args

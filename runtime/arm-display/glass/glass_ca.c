@@ -53,6 +53,7 @@
  * get_int_key +0x52578 at that site); any mismatch -> nothing is patched, one log line. Opt-out FROSTLINE_GLASS_VIBRANT_ORIGINAL=1.
  */
 #include "glass_cpu.h"
+#include "hint_cache.h"   /* lab 3 v174: when the hint files are re-read */
 #include "../screen_geometry.h"
 #include <dlfcn.h>
 #include <libkern/OSCacheControl.h>
@@ -188,6 +189,10 @@ static uint64_t fg_hint_checked; static long fg_hint_mtime_ns; static long fg_hi
 #define FG_VS_MAX 4
 extern const char *cv_glass_vs_token(void);   /* launcher.c (same DisplayHost image) */
 static int fg_hint_nvs;
+/* lab 3 v177 (whole-stack review of #1104): view-service hint files merged by the last parse. Their liveness is checked here, not
+ * announced by a file event, so DisplayHost's rest beat stays at 1 s while any is merged (genuine_ca_output.m cvRestInputsQuiet). */
+__attribute__((visibility("default"))) int cv_glass_hint_services(void);
+int cv_glass_hint_services(void) { return __atomic_load_n(&fg_hint_nvs, __ATOMIC_RELAXED); }
 static FILE *fg_open_nofollow(const char *path) {   /* t65: the app's hint file too, never through a symlink */
     int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) return NULL;
@@ -200,7 +205,7 @@ static void fg_vs_reject(const char *name, const char *why) {   /* t65: evidence
     static int n;
     if (n++ < 16) fprintf(stderr, "frostline-glass vs-hints refused file=%.80s why=%s\n", name, why);
 }
-static int fg_vs_files(FILE *out[], unsigned long *m, long *sz) {
+static int fg_vs_files(FILE *out[], fg_hint_sig *sig) {
     const char *off = getenv("FROSTLINE_GLASS_VS_HINTS");
     if (off && !strcmp(off, "0")) return 0;
     const char *tok = cv_glass_vs_token();
@@ -223,8 +228,9 @@ static int fg_vs_files(FILE *out[], unsigned long *m, long *sz) {
         if (!f) { close(fd); continue; }
         char first[96];
         if (!fgets(first, sizeof(first), f) || strcmp(first, want)) { fg_vs_reject(e->d_name, "no-token"); fclose(f); continue; }
-        *m = *m * 31u + (unsigned long)st.st_mtimespec.tv_sec * 1000000000ul + (unsigned long)st.st_mtimespec.tv_nsec + (unsigned long)pid;
-        *sz += (long)st.st_size; out[k++] = f;
+        fg_hint_sig_add(sig, (unsigned long)st.st_mtimespec.tv_sec * 1000000000ul + (unsigned long)st.st_mtimespec.tv_nsec + (unsigned long)pid,
+                        (long)st.st_size, (unsigned long)st.st_dev, (unsigned long)st.st_ino);   /* lab 3 v174: identity too */
+        out[k++] = f;
     }
     closedir(d);
     return k;
@@ -522,8 +528,13 @@ static void fg_load_tuning(void) {
             fg_tune.ad_span, fg_tune.ad_f0, fg_tune.ad_f, fg_tune.ad_lmax, fg_tune.ad_lb0, fg_tune.ad_bl, fg_tune.ad_lf0, fg_tune.ad_fl, fg_tune.ad_lmax_l);
 }
 
+/* Review of the idle stack (11-22): cv_glass_hint_refresh (DisplayHost's pacing gate, after a glass hint file event) asks for one
+ * read with neither the 100 ms throttle nor the directory shortcut, so the app tmp's mtime cannot hide a change in the writer's
+ * /private/tmp fallback. fg_hint_gen moves whenever the drawn hints change (parsed or cleared). */
+static int fg_hint_force; static unsigned long fg_hint_gen;
 static void fg_load_hints(uint64_t now) {
-    if (now - fg_hint_checked < 100000000ull) return;
+    int force = fg_hint_force; fg_hint_force = 0;
+    if (!force && now - fg_hint_checked < 100000000ull) return;
     fg_hint_checked = now;
     struct stat st;
     if (!fg_tune_ready) { fg_default_tuning(&fg_tune); fg_tune_ready = 1; }
@@ -535,13 +546,30 @@ static void fg_load_hints(uint64_t now) {
     fg_vb_original = fg_env_on("FROSTLINE_GLASS_VBLUR_ORIGINAL");
     fg_gauss_original = fg_env_on("FROSTLINE_GLASS_GAUSS_ORIGINAL");
     fg_diag_on = fg_env_on("FROSTLINE_GLASS_DIAG");
-    const char *hp = HINTS;
-    if (stat(hp, &st)) { hp = HINTS_OLD; if (stat(hp, &st)) hp = NULL; }
-    unsigned long m = hp ? (unsigned long)st.st_mtimespec.tv_sec * 1000000000ul + (unsigned long)st.st_mtimespec.tv_nsec : 0;
-    long sz = hp ? (long)st.st_size : 0;
-    FILE *vsf[FG_VS_MAX]; int nvs = fg_vs_files(vsf, &m, &sz);   /* lab 2 C174, t65: verified, open */
-    if (!hp && !nvs) return;
-    if ((long)m == fg_hint_mtime_ns && sz == fg_hint_size && nvs == fg_hint_nvs) { for (int i = 0; i < nvs; i++) fclose(vsf[i]); return; }
+    /* lab 3 v173/v174: whether to look up and re-read the hint files at all (hint_cache.h). MEASURED (v172, still Settings): the
+     * lookups ran on every CA render, about 40 Linux syscalls per call under Darling; the directory shortcut skips them while
+     * /Users/runner/tmp is unchanged. FROSTLINE_GLASS_HINT_DIR_CACHE=0 (the runner forwards it) checks every time. */
+    static fg_hint_cache hc; static int hc_ready;
+    if (!hc_ready) { const char *e = getenv("FROSTLINE_GLASS_HINT_DIR_CACHE"); fg_hint_cache_init(&hc, !(e && !strcmp(e, "0"))); hc_ready = 1; }
+    if (hc.dir_cache && !force) {
+        struct stat ds;
+        long dm = stat(VS_HINTS_DIR, &ds) ? -2 : (long)ds.st_mtimespec.tv_sec * 1000000000L + ds.st_mtimespec.tv_nsec;
+        if (fg_hint_dir_unchanged(&hc, dm, now)) return;
+    }
+    const char *hp = HINTS; int primary = 1;   /* a flag, not a pointer comparison with the literal */
+    if (stat(hp, &st)) { hp = HINTS_OLD; primary = 0; if (stat(hp, &st)) hp = NULL; }
+    fg_hint_sig sig; memset(&sig, 0, sizeof(sig));
+    if (hp) fg_hint_sig_add(&sig, (unsigned long)st.st_mtimespec.tv_sec * 1000000000ul + (unsigned long)st.st_mtimespec.tv_nsec, (long)st.st_size,
+                            (unsigned long)st.st_dev, (unsigned long)st.st_ino);
+    FILE *vsf[FG_VS_MAX]; int nvs = fg_vs_files(vsf, &sig);   /* lab 2 C174, t65: verified, open */
+    sig.nvs = nvs;
+    int plan = fg_hint_decide(&hc, now, hp != NULL, primary, &sig);
+    if (plan == FG_HINT_CLEAR) {   /* lab 3 v174 (review M5): the last source is gone; its shapes are no longer drawn */
+        fg_nhints = fg_nvhints = fg_nlenses = 0; fg_style = 0; fg_hint_mtime_ns = 0; fg_hint_size = 0; fg_hint_nvs = 0; fg_hint_gen++;
+        static unsigned cleared; if (cleared++ < 16) fprintf(stderr, "frostline-glass-ca hints cleared: no hint file left\n");
+        return;
+    }
+    if (plan == FG_HINT_KEEP) { for (int i = 0; i < nvs; i++) fclose(vsf[i]); return; }
     char line[1024]; int n = 0, nv = 0, nl = 0, files = 0; fg_hint *cur = NULL;
     for (int fi = 0; fi <= nvs; fi++) {   /* lab 2 t65: each verified view service's file first (own slots), then the app's */
     int app = fi == nvs;
@@ -625,8 +653,15 @@ static void fg_load_hints(uint64_t now) {
     fclose(f);
     }
     if (!files) return;
-    fg_hint_mtime_ns = (long)m; fg_hint_size = sz; fg_hint_nvs = nvs;
-    fg_nhints = n; fg_nvhints = nv; fg_nlenses = nl;
+    fg_hint_mtime_ns = (long)sig.mtime; fg_hint_size = sig.size; fg_hint_nvs = nvs; fg_hint_parsed(&hc, &sig);
+    fg_nhints = n; fg_nvhints = nv; fg_nlenses = nl; fg_hint_gen++;
+}
+/* 1 when the forced read changed the hints DisplayHost draws (the gate then asks for a full render), 0 when they are current. */
+__attribute__((visibility("default"))) int cv_glass_hint_refresh(void);
+int cv_glass_hint_refresh(void) {
+    unsigned long before = fg_hint_gen;
+    fg_hint_force = 1; fg_load_hints(fg_now());
+    return fg_hint_gen != before;
 }
 
 /* ---- per-instance state, keyed by the matched shape position ---- */

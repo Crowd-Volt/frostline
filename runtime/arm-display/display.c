@@ -356,6 +356,14 @@ static void *genuine_ca_owner;
 static struct cv_gca_startup_result genuine_ca;
 #endif
 static _Atomic uint64_t frontboard_resource_generation;
+/* lab 3 v177 (whole-stack review of #1104): every lease generation move (a re-publish or a retirement) wakes the genuine CA clock
+ * and ends its rest beat (genuine_ca_output.m cv_gca_pacing_rest_break), so the bridge's lease check runs at once instead of at
+ * the next 5 s beat. Called after the lease lock is released; the wake only queues kicks. NULL in images without the clock. */
+static void frontboard_generation_moved(void){
+ static void (*_Atomic brk)(int); static _Atomic int looked;
+ if(!atomic_exchange(&looked,1))atomic_store(&brk,(void (*)(int))dlsym(RTLD_MAIN_ONLY,"cv_gca_pacing_rest_break"));
+ void (*b)(int)=atomic_load(&brk);if(b)b(0);
+}
 static _Atomic int frontboard_resource_live, frontboard_self_init_refused;
 #ifdef ARM_GENUINE_CA_FIRST_FRAME
 /* Lease and retirement share this lock: a copy into the framebuffer and the
@@ -739,6 +747,7 @@ void linux_display_child_exited(long child) {
   IOHID_LEASE_STORE(frontboard_resource_live,0,memory_order_release);
   IOHID_LEASE_STORE(frontboard_resource_generation,0,memory_order_release);
   pthread_mutex_unlock(&frontboard_lease_lock);
+  frontboard_generation_moved();
  } else {
   IOHID_LEASE_STORE(uis_child_alive,0,memory_order_release);
   IOHID_LEASE_STORE(uis_audit_state,2,memory_order_release);
@@ -775,6 +784,7 @@ void linux_display_child_exited(long child) {
 #ifdef ARM_GENUINE_CA_FIRST_FRAME
   pthread_mutex_unlock(&frontboard_lease_lock);
 #endif
+  frontboard_generation_moved();
   frontboard_admit_service(0);
  }
 #endif
@@ -886,6 +896,9 @@ int linux_display_child_replaced(long child,unsigned cycle) {
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
  if(frontboard_provider_enabled)pthread_mutex_unlock(&frontboard_lease_lock);
 #endif
+#ifdef ARM_FRONTBOARD_PROVIDER
+ if(frontboard_provider_enabled)frontboard_generation_moved();
+#endif
  if(MACH_PORT_VALID(uis_listener_port))frontboard_admit_service(uis_listener_port);
 #ifdef ARM_HID_DELIVERY_REFUSAL
  /* the old child's HID connection closing retired the HID delivery admission (non-tolerant builds): admit the same port again */
@@ -973,6 +986,12 @@ static int scene_read_child_audit(void *unused,long pid,audit_token_t *out){
  int e=EACCES;pthread_mutex_lock(&scene_job_audit_lock);
  for(int i=0;i<16;i++)if(scene_job_audits[i].pid==pid){*out=scene_job_audits[i].audit;e=0;break;}
  pthread_mutex_unlock(&scene_job_audit_lock);return e;
+}
+/* Wave 3 P0 (#1204 review): the pid of the selected foreground scene (the one a live rotation turns), else the app child; the
+ * touch injector delivers only that pid's hit contexts in the rotated scene's space. */
+__attribute__((visibility("default"))) long cv_display_scene_foreground_pid(void){
+ long selected=atomic_load(&scene_foreground_pid);
+ return selected?selected:atomic_load_explicit(&uis_actual_child,memory_order_acquire);
 }
 static int scene_may_present(void *unused,long pid){
  (void)unused;long selected=atomic_load(&scene_foreground_pid);
@@ -1110,6 +1129,7 @@ void linux_display_finish(void) {
 #ifdef ARM_GENUINE_CA_FIRST_FRAME
   pthread_mutex_unlock(&frontboard_lease_lock);
 #endif
+  frontboard_generation_moved();
  }
 #endif
  if(!uis_listener_owner){
@@ -2442,6 +2462,14 @@ static int frontboard_arm_render_watchdog(void *unused,uint32_t seconds,int *out
  *out=timer;return 0;
 }
 /* FIRST_FRAME_KERNEL_WATCHDOG_END */
+/* lab 3 v175: the live lease generation for the bridge's pacing skip (provider_bridge.m): one atomic read, no mach calls. 0 while
+ * the resource is not live or self-init was refused, so it never equals a held lease's (non-zero) generation then. */
+__attribute__((visibility("default"))) uint64_t cv_frontboard_resource_generation(void);
+uint64_t cv_frontboard_resource_generation(void){
+ if(!atomic_load_explicit(&frontboard_resource_live,memory_order_acquire) ||
+    atomic_load_explicit(&frontboard_self_init_refused,memory_order_acquire))return 0;
+ return atomic_load_explicit(&frontboard_resource_generation,memory_order_acquire);
+}
 /* The REAL linearized framebuffer lease: the existing MAP_SHARED mapping of
  * /frames/display.rgba (width*4 rows, no padding). Under the retirement lock it
  * revalidates the live generation/rights (frontboard_read_resource), the full
