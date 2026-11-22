@@ -152,6 +152,107 @@ class Budget(unittest.TestCase):
             run.return_value = subprocess.CompletedProcess([], 1, stdout='unavailable')
             self.assertFalse(PC.scope_oom_logged('test.scope', 1234.5, self.env))
 
+    def killed_scope(self, journal):
+        """budgeted() on a scope that was SIGKILLed with no sampled evidence and Result=success (the fast-OOM race of #1142), whose
+        journalctl answers as `journal` says: a list of results/exceptions, one per call, the last one repeated. -> (rc, output)"""
+        import contextlib
+        import io
+        from unittest import mock
+        real_run, calls = subprocess.run, []
+
+        class FakeProc:
+            def wait(self, timeout=None):
+                return -9
+
+        def fake_run(cmd, *args, **kwargs):
+            if cmd[:3] == ['systemctl', '--user', 'show']:
+                return subprocess.CompletedProcess(cmd, 0, 'Result=success\nActiveState=inactive\n', '')
+            if cmd[:3] == ['systemctl', '--user', 'reset-failed']:
+                return subprocess.CompletedProcess(cmd, 0, '', '')
+            if cmd[0] == 'journalctl':
+                calls.append(cmd)
+                item = journal[min(len(calls), len(journal)) - 1]
+                if isinstance(item, BaseException):
+                    raise item
+                return item
+            return real_run(cmd, *args, **kwargs)
+
+        out = io.StringIO()
+        with mock.patch.object(PC, 'user_manager_env', return_value=(dict(os.environ), None)), \
+                mock.patch.object(PC.subprocess, 'Popen', return_value=FakeProc()), \
+                mock.patch.object(PC.subprocess, 'run', side_effect=fake_run), \
+                mock.patch.dict(os.environ, {'TMPDIR': str(self.tmp)}), contextlib.redirect_stdout(out):
+            rc = PC.budgeted(['--suite', 's'])
+        self.calls = len(calls)
+        return rc, out.getvalue()
+
+    def test_a_slow_journalctl_does_not_turn_an_oom_into_an_outside_kill(self):
+        event = subprocess.CompletedProcess([], 0, stdout='OOM event\n')
+        slow = subprocess.TimeoutExpired('journalctl', 5)
+        empty = subprocess.CompletedProcess([], 0, stdout='')
+        for journal, calls in (([event], 1), ([slow, event], 2), ([empty, empty, slow, event], 4)):
+            rc, out = self.killed_scope(journal)
+            self.assertEqual(rc, 1, out)
+            self.assertIn('PR-CHECK FAIL budget: the check reached MemoryMax', out)
+            self.assertEqual(self.calls, calls)
+            self.assertEqual(os.listdir(self.tmp), [])
+
+    def test_a_kill_with_no_event_at_all_is_still_said_to_be_from_outside(self):
+        empty = subprocess.CompletedProcess([], 0, stdout='')
+        with patch.object(PC, 'OOM_JOURNAL_WAIT_S', 0.5):
+            rc, out = self.killed_scope([empty])
+        self.assertEqual(rc, 1, out)
+        self.assertIn('killed with SIGKILL from outside', out)
+        self.assertGreater(self.calls, 2)      # it did look more than once before saying so
+        self.assertEqual(os.listdir(self.tmp), [])
+
+    def test_the_journal_wait_never_passes_its_deadline(self):
+        """a fake clock: each journalctl call may use no more than the time that is left, and so may each sleep, whatever the call
+        timeout and the retry sleep are (three slow calls measured 14.75 s against a 10 s wait before this was bounded)"""
+        class Clock:
+            now = 100.0
+
+            @classmethod
+            def monotonic(cls):
+                return cls.now
+
+            @classmethod
+            def sleep(cls, s):
+                cls.sleeps.append(s)
+                cls.now += s
+            sleeps = []
+        timeouts = []
+
+        def slow(cmd, *a, **kw):
+            timeouts.append(kw['timeout'])
+            Clock.now += kw['timeout']       # the call uses all its time and times out
+            raise subprocess.TimeoutExpired(cmd, kw['timeout'])
+        for wait in (10, 0.3, 7.5):
+            Clock.now, Clock.sleeps[:], timeouts[:] = 100.0, [], []
+            with patch.object(PC, 'time', Clock), patch.object(PC.subprocess, 'run', side_effect=slow):
+                self.assertFalse(PC.scope_oom_logged('u.scope', 1.0, self.env, wait=wait))
+            self.assertLessEqual(Clock.now - 100.0, wait + 1e-6, 'finished after the deadline (wait %s)' % wait)
+            left = wait
+            for t_call in timeouts:
+                self.assertLessEqual(t_call, min(PC.OOM_JOURNAL_CALL_S, left) + 1e-6)
+                left -= t_call
+                left -= 0.1 if left > 0.1 else left
+            self.assertTrue(all(s > 0 for s in Clock.sleeps))
+        # the first call is always made, even for a wait too short for a sleep
+        Clock.now, Clock.sleeps[:], timeouts[:] = 100.0, [], []
+        with patch.object(PC, 'time', Clock), patch.object(PC.subprocess, 'run', side_effect=slow):
+            PC.scope_oom_logged('u.scope', 1.0, self.env, wait=0.05)
+        self.assertEqual(len(timeouts), 1)
+        self.assertLessEqual(timeouts[0], 0.05 + 1e-6)
+
+    def test_oom_journal_lookup_gives_up_at_once_when_journalctl_cannot_answer(self):
+        with patch.object(PC.subprocess, 'run', side_effect=FileNotFoundError('journalctl')) as run:
+            self.assertFalse(PC.scope_oom_logged('u.scope', 1.0, self.env, wait=5))
+            self.assertEqual(run.call_count, 1)
+        with patch.object(PC.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1, stdout='no journal')) as run:
+            self.assertFalse(PC.scope_oom_logged('u.scope', 1.0, self.env, wait=5))
+            self.assertEqual(run.call_count, 1)
+
     # ---- in a scope
 
     @unittest.skipUnless(HAVE_SCOPE, 'no systemd user manager here')
@@ -172,9 +273,10 @@ class Budget(unittest.TestCase):
             t0 = time.monotonic()
             rc, out = self.run_check('--suite', self.suite('s', test_greedy=GREEDY))
             self.assertEqual(rc, 1, out)
-            # A scope can disappear before the supervisor gets its OOM counters. The
-            # process itself attests the cgroup cap before deliberately exceeding it.
-            self.assertRegex(out, r'PR-CHECK FAIL(?: budget: the check reached MemoryMax 150 MB|: the check received SIGKILL without a retained OOM event)')
+            # A scope can disappear before the supervisor gets its OOM counters or the journal its event (the lookup now waits
+            # for it: PC.OOM_JOURNAL_WAIT_S). The process itself attests the cgroup cap before deliberately exceeding it, so the
+            # kill is the budget's even when the wording could not be proved; both lines are what pr_check prints for it.
+            self.assertRegex(out, r'PR-CHECK FAIL(?: budget: the check reached MemoryMax 150 MB|: the check was killed with SIGKILL from outside)')
             pid, cap = map(int, self.mark.read_text().split())
             self.assertEqual(cap, 150 << 20)
             self.assertLess(time.monotonic() - t0, 50, 'stopped at the limit, not after the test\'s 60 s')

@@ -1204,21 +1204,34 @@ def read_int(path):
         return None
 
 
-def scope_oom_logged(unit, started, env):
-    """Check for a short-lived scope's OOM event after cgroup sampling has stopped."""
+OOM_JOURNAL_WAIT_S = 10     # how long a SIGKILLed scope with no other evidence waits for its journal event
+OOM_JOURNAL_CALL_S = 5      # one journalctl call (a busy box or a big user journal answers slowly; one slow call is not "no event")
+
+
+def scope_oom_logged(unit, started, env, wait=None):
+    """Check for a short-lived scope's OOM event after cgroup sampling has stopped. Used only when the scope was SIGKILLed and
+    nothing else says why, so waiting is cheap and a miss turns a budget stop into "killed from outside": a journalctl call that
+    times out, or an event that systemd has not written yet, is tried again until WAIT seconds have passed."""
     cmd = ['journalctl', '--user', '-b', '--user-unit', unit, '--since', '@%.6f' % started,
            '--no-pager', '-q', '-n', '1', '-o', 'cat', 'MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef']
-    deadline = time.monotonic() + 1
+    deadline = time.monotonic() + (OOM_JOURNAL_WAIT_S if wait is None else wait)
     while True:
+        left = max(0.001, deadline - time.monotonic())      # the first call is always made, and no call or sleep outlasts the deadline
         try:
-            result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=2)
-        except (OSError, subprocess.TimeoutExpired):
+            result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=min(OOM_JOURNAL_CALL_S, left))
+        except subprocess.TimeoutExpired:
+            result = None
+        except OSError:
+            return False    # no journalctl: nothing to wait for
+        if result is not None:
+            if result.returncode:
+                return False    # journalctl itself failed (no user journal): no event will come
+            if result.stdout.strip():
+                return True
+        left = deadline - time.monotonic()
+        if left <= 0:
             return False
-        if result.returncode or result.stdout.strip():
-            return result.returncode == 0 and bool(result.stdout.strip())
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.1)
+        time.sleep(min(0.1, left))
 
 
 def budgeted(argv):
