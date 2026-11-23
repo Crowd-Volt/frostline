@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ParityLab Web Landmarks</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+      margin: 12px;
+      background: #ffffff;
+      color: #111111;
+    }
+    header, nav, main, aside, footer {
+      padding: 10px;
+      margin-bottom: 10px;
+      border: 1px solid #c7c7cc;
+      border-radius: 8px;
+    }
+    h1 { font-size: 20px; margin: 0 0 6px 0; }
+    h2 { font-size: 16px; margin: 0 0 8px 0; }
+    .controls { display: flex; flex-direction: column; gap: 8px; }
+    button {
+      padding: 8px 12px;
+      font-size: 15px;
+      border-radius: 6px;
+      border: 1px solid #007aff;
+      background: #007aff;
+      color: #ffffff;
+    }
+  </style>
+</head>
+<body>
+  <header role="banner" aria-label="Fixture Banner">
+    <h1>ParityLab Web Landmarks</h1>
+  </header>
+  <nav role="navigation" aria-label="Fixture Navigation">
+    <a id="web-nav-main" href="#main-controls">Skip to Controls</a>
+  </nav>
+  <main role="main" id="main-controls" aria-label="Fixture Main">
+    <h2>Localized Role Controls</h2>
+    <div class="controls">
+      <label for="web-search">Search Filter</label>
+      <input id="web-search" type="search" value="frostline" aria-label="Search Filter">
+      <label><input id="web-check" type="checkbox" checked> Deterministic Fixture</label>
+      <button id="web-ping-btn" type="button" onclick="window.webkit && window.webkit.messageHandlers.parityBridge.postMessage('ping-clicked')">Ping Bridge</button>
+    </div>
+  </main>
+  <aside role="complementary" aria-label="Fixture Aside">
+    <p>Zero external network egress.</p>
+  </aside>
+  <footer role="contentinfo" aria-label="Fixture Footer">
+    <p>ParityLab v1 Bundled Asset</p>
+  </footer>
+</body>
+</html>
