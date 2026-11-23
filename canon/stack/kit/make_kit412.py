@@ -214,6 +214,12 @@ for t in TOOLS:
     else:
         put('stack/tools/' + t, S / 'tools' / t, mode=0o755 if t.endswith('.sh') else 0o644)
 put('libexec/frostline/frostline-matrix', S / 'tools/frostline_matrix.py', mode=0o755)
+put('libexec/frostline/workflows.py', S / 'extensions/workflows.py')
+put('libexec/frostline/explore_workflow.py', S / 'extensions/explore_workflow.py')
+workflow_launcher = (S / 'extensions/launch.py').read_text()
+for verb in ('compare', 'dev', 'explore', 'project', 'session', 'use'):
+    put('libexec/frostline/frostline-' + verb, text=workflow_launcher.replace('@WORKFLOW@', verb), mode=0o755)
+
 for t in ('kit_verify.py', 'frostline_derive.py'):
     put('stack/tools/' + t, S / 'tools' / t)
 # canon4.17: every canon tool the shipped tools or the runner load by file name must be in the kit (canon4.17 r5 shipped

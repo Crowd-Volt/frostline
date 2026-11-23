@@ -29,6 +29,12 @@ class ScreenshotArgs:
         action="store_true",
         help="render the screen at the scale the app sees (3x: 1206x2622, Apple's @3x screenshot size) instead of the presented 402x874 frame; ~0.1-0.5 s",
     )
+    alpha: bool = flag(
+        False,
+        "--alpha",
+        action="store_true",
+        help="keep the captured alpha channel in the PNG",
+    )
     scale: int | None = flag(
         None,
         "--scale",
@@ -44,6 +50,13 @@ def screenshot(
     *,
     on_frame: Callable[[bytes, int, int], None] | None = None,
 ) -> Result | None:
+    encode = host.png_bytes
+    if getattr(a, "alpha", False):
+        from frostline_record import png
+
+        def encode(raw: bytes, *, w: int, h: int) -> bytes:
+            return png(raw, w, h, alpha=True)
+
     s = host.live_session(
         need_ready=False
     )  # L4-0183: a stuck "launching" session's frame is the most useful evidence
@@ -66,7 +79,7 @@ def screenshot(
         raw, w, h = host.rotate_upright(raw, w, h, o)
         if on_frame:
             on_frame(raw, w, h)
-        png = host.png_bytes(raw, w=w, h=h)
+        image = encode(raw, w=w, h=h)
         out = {
             "ok": True,
             "w": w,
@@ -75,13 +88,13 @@ def screenshot(
             "native": True,
             "render_ms": info.get("render_ms"),
             "total_ms": round((time.time() - t0) * 1000),
-            "png_bytes": len(png),
+            "png_bytes": len(image),
         }
         if o != 1:
             out["orientation"] = o
         if a.path == "-":
             host.check_read_sources()
-            sys.stdout.buffer.write(png)
+            sys.stdout.buffer.write(image)
             sys.stdout.flush()
             out["path"] = "-"
             host.emit(out, sys.stderr)
@@ -94,7 +107,7 @@ def screenshot(
             / ("{}-native.png".format(time.strftime("%H%M%S", time.gmtime())))
         )
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(png)
+        path.write_bytes(image)
         out["path"] = str(path)
         return out
     raw = host.frame_bytes(s)
@@ -110,13 +123,13 @@ def screenshot(
     up, w, h = host.interface_frame(raw, o, size=host.screen_size(s, raw=raw))
     if on_frame:
         on_frame(up, w, h)
-    png = host.png_bytes(up, w=w, h=h)
+    image = encode(up, w=w, h=h)
     out = {
         "ok": True,
         "w": w,
         "h": h,
         "sha256": hashlib.sha256(raw).hexdigest(),
-        "png_bytes": len(png),
+        "png_bytes": len(image),
     }
     if s.get("state") != "ready":
         out["state"] = s.get("state")
@@ -130,7 +143,7 @@ def screenshot(
         out["orientation"] = o
     if a.path == "-":
         host.check_read_sources()
-        sys.stdout.buffer.write(png)
+        sys.stdout.buffer.write(image)
         sys.stdout.flush()
         out["path"] = "-"
         host.emit(out, sys.stderr)
@@ -145,7 +158,7 @@ def screenshot(
     if not a.path:
         path = path.with_name(path.stem + f"-{int(time.time() % 1 * 1000):03d}.png")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(png)
+    path.write_bytes(image)
     out["path"] = str(path)
     return out
 
@@ -195,6 +208,7 @@ SCREENSHOT = Command(
                 "frostline_commands/schema.py",
                 "frostline_guard.py",
                 "frostline_human.py",
+                "frostline_record.py",
             ],
             "policy": ["screenshot", "free"],
             "skill": False,

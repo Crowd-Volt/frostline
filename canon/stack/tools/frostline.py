@@ -8503,126 +8503,13 @@ def _read_crawl(path):
 
 
 def cmd_explore(a):
-    """lab 5 r14: the hand walk as a tool (frostline_explore.py): crawl an app within a budget, record every screen, run the
-    detectors, write explore.json + sheet.md + sheet.html; `explore diff A B` compares two crawls"""
-    import frostline_explore as X
-    if a.app == 'diff':
-        if len(a.more) != 2:
-            raise Fail('usage', 'frostline explore diff A B: two explore output directories (or their explore.json)',
-                       next='frostline explore diff /tmp/x3 /tmp/x1')
-        docs = []
-        for d in a.more:
-            try:
-                docs.append(_read_crawl(d))
-            except (OSError, ValueError) as e:
-                raise Fail('not-found', 'no crawl at %s' % d, next='frostline explore APP --out %s' % d)
-        names = [x.strip() for x in (a.names or 'A,B').split(',')][:2]
-        r = X.diff(docs[0], docs[1], *names)
-        r['markdown'] = X.diff_md(r)
-        if a.out:
-            _stage_umask(Path(a.out).resolve())
-            Path(a.out).mkdir(parents=True, exist_ok=True)
-            (Path(a.out) / 'diff.json').write_text(json.dumps(r, indent=1))
-            (Path(a.out) / 'diff.md').write_text(r['markdown'])
-        return r
-    if a.app == 'board':   # lab 5 r15: many crawls, one ranking across apps and the findings clustered by kind
-        named = []
-        for d in a.more:
-            f = Path(d)
-            f = f / 'explore.json' if f.is_dir() else f
-            try:
-                named.append((f.parent.name, _read_crawl(d)))
-            except (OSError, ValueError):
-                continue   # a crawl that left no explore.json (stopped from outside) is not in the board
-        if not named:
-            raise Fail('usage', 'frostline explore board DIR [DIR ...]: explore output directories', next='frostline explore board /tmp/x/*')
-        r = X.board(named)
-        r['markdown'] = X.board_md(r)
-        if a.out:
-            _stage_umask(Path(a.out).resolve())
-            Path(a.out).mkdir(parents=True, exist_ok=True)
-            (Path(a.out) / 'board.json').write_text(json.dumps(r, indent=1))
-            (Path(a.out) / 'board.md').write_text(r['markdown'])
-            return {'ok': True, 'out': a.out, 'apps': len(r['apps']), 'findings': len(r['findings']), 'clusters': r['clusters'][:8]}
-        return r
-    if a.more:
-        raise Fail('usage', 'frostline explore APP --out DIR (one app)')
-    if not a.out:
-        raise Fail('usage', 'frostline explore APP --out DIR: where the sheet, the pictures and explore.json go',
-                   next='frostline explore %s --out /tmp/explore-%s' % (a.app, re.sub(r'[^0-9A-Za-z.-]', '-', a.app)))
-    if bool(a.sign_in_flow) != bool(a.signed_in) or (a.sign_in_env and not a.sign_in_flow):
-        raise Fail('usage', 'Use --sign-in-flow LOGIN.yaml with --signed-in LABEL and optional --sign-in-env FILE.',
-                   next='frostline help explore')
-    sign_in = []
-    sign_in_input = None
-    if a.sign_in_flow:
-        if Path(a.sign_in_flow).suffix.lower() not in ('.yaml', '.yml'):
-            raise Fail('usage', '--sign-in-flow takes a Maestro YAML flow.', next='frostline help flow')
-        sign_in = ['flow', '--', a.sign_in_flow]
-        if a.sign_in_env:
-            # Use the flow command's private-file rules and pass raw credentials through stdin.
-            if a.sign_in_env == '-':
-                sign_in_input = sys.stdin.read()
-                sign_in = ['flow', '--env-file', '-', '--', a.sign_in_flow]
-            else:
-                sign_in = ['flow', '--env-file', a.sign_in_env, '--', a.sign_in_flow]
-    out = Path(a.out).resolve()
-    _stage_umask(out)
-    for rx, what in ((a.skip, '--skip'), (a.only, '--only')):
-        if rx:
-            try:
-                re.compile(rx)
-            except re.error as e:
-                raise Fail('usage', '%s %r is not a regular expression: %s' % (what, rx, e))
-    try:
-        out.mkdir(parents=True, exist_ok=True)
-    except OSError as e:
-        raise Fail('permission', 'cannot write into %s (%s)' % (out, e.strerror or e), next='frostline explore %s --out /tmp/explore' % a.app)
-    me = [sys.executable, '-B', str(Path(__file__).resolve())] + (['--device', _DEV_ARG] if _DEV_ARG and _DEV_ARG != 'auto' else [])
-
-    def call(argv, timeout=120):
-        if argv[:2] == ['screenshot', '--native']:
-            # Analyze the very frame we save. Keep compositor alpha in memory for the holes detector.
-            frame = []
-            try:
-                result = cmd_screenshot(argparse.Namespace(path=argv[2], native=True),
-                                        on_frame=lambda raw, w, h: frame.append((w, h, raw)))
-            except Fail as e:
-                return {'ok': False, 'error': e.kind, 'message': e.message}
-            except OSError as e:
-                return {'ok': False, 'error': 'stage', 'message': str(e), 'next': 'frostline explore --help'}
-            return dict(result, _frame=frame[0])
-        try:
-            input_args = {'stdin': subprocess.DEVNULL}
-            env = None
-            if argv == sign_in:
-                # The flow and env-file names were supplied by the caller, so the child must check them itself.
-                env = os.environ.copy()
-                env.pop(USERS.GATE_ENV, None)
-                if sign_in_input is not None:
-                    input_args = {'input': sign_in_input}
-            p = subprocess.run(me + argv, capture_output=True, text=True, timeout=timeout + 60, env=env, **input_args)
-        except subprocess.TimeoutExpired:
-            return {'ok': False, 'error': 'timeout', 'message': 'frostline %s did not answer in %d s' % (argv[0], timeout + 60)}
-        for line in reversed(p.stdout.splitlines()):
-            if line.startswith('{'):
-                try:
-                    return json.loads(line)
-                except ValueError:
-                    break
-        return {'ok': False, 'error': 'invalid-result', 'message': (p.stderr or p.stdout)[-300:], 'next': 'frostline doctor --last'}
-    note = (lambda m: (sys.stderr.write('explore: %s\n' % m), sys.stderr.flush())) if not a.quiet_progress else None
-    ex = X.Explorer(call, out, a.app, screens=a.screens, minutes=a.minutes, per_screen=a.per_screen, scale=a.scale, skip=a.skip,
-                    only=a.only, alerts=a.alerts, clear_state=a.clear_state, note=note, depth=a.depth,
-                    sign_in=sign_in, signed_in=a.signed_in, device_type=getattr(a, 'device_type', None))
-    r = ex.run()
-    if r['run']['stop'] == 'sign-in failed':
-        raise Fail('flow-failed', 'The crawl stopped because the sign-in flow did not reach the signed-in screen.',
-                   next='Check the sign-in flow and its signed-in label.', out=str(out))
-    top = [{k: f.get(k) for k in ('rank', 'detector', 'confidence', 'screens', 'what')} for f in r['findings'][:10]]
-    return {'ok': True, 'out': str(out), 'json': str(out / 'explore.json'), 'sheet': str(out / 'sheet.md'), 'html': str(out / 'sheet.html'),
-            'run': r['run'], 'counts': r['counts'], 'top_findings': top,
-            'next': 'read %s/sheet.md; compare two crawls with: frostline explore diff DIR_A DIR_B' % out}
+    # The service keeps the checked reader for existing crawl evidence. New
+    # crawls run through the shipped caller extension.
+    if a.app in ('diff', 'board'):
+        import frostline_explore as X
+        return X.read_report(a, _read_crawl, Fail, _stage_umask)
+    raise Fail('usage', 'explore runs as you through the installed Frostline command',
+               next='frostline explore --help')
 
 
 def cmd_strip(a):

@@ -245,7 +245,7 @@ def left_alone(answer):
     return bool(answer.get('not_current') or answer.get('superseded_by'))
 
 
-def teardown(rec, client_path, say=lambda line: None, *, started_before=None, why=None):
+def teardown(rec, client_path, say=lambda line: None, *, started_before=None, why=None, public_wrapper: bool = False):
     """the session's device goes down (the member's own `down`: its session-tied jobs, shared services, the source checkout) and
     every service and job of the device stops. -> (exit code, stopped services, the down's answer)
 
@@ -256,7 +256,8 @@ def teardown(rec, client_path, say=lambda line: None, *, started_before=None, wh
     whatever runs on the session's device (REVIEW-1286 F3)."""
     import frostline_svc as S
     device = rec.get('device') or device_of(rec['id'])
-    argv = [sys.executable, '-B', client_path, '--device', device, 'down', '--json',
+    prefix = [client_path] if public_wrapper else [sys.executable, '-B', client_path]
+    argv = [*prefix, '--device', device, 'down', '--json',
             '--why', why or 'session end: agent session %s' % rec['id']]
     if started_before is not None:
         argv += ['--started-before', repr(float(started_before))]
@@ -273,7 +274,7 @@ def teardown(rec, client_path, say=lambda line: None, *, started_before=None, wh
     stopped = [x['name'] for x in S.stop_device(device, **({'before': started_before} if newer_caller else {}))]
     cleared = bool(rec.get('anon')) and not newer_caller
     if cleared:
-        subprocess.run([sys.executable, '-B', client_path, '--device', device, 'data', 'clear', '--all', '--json'], stdin=subprocess.DEVNULL,
+        subprocess.run([*prefix, '--device', device, 'data', 'clear', '--all', '--json'], stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300, env=dict(os.environ, FROSTLINE_SESSION=''))
     say('session %s left: device %s down (exit %d), stopped %s%s' % (rec['id'], device, done.returncode, ', '.join(stopped) or 'no services',
                                                                   ', saved data cleared' if cleared else ''))

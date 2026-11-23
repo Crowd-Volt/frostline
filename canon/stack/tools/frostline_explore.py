@@ -10,6 +10,7 @@ The device is driven only through the CLI's own verbs, handed in as `call(argv) 
 sees and a fake device can stand in for tests. It never types, never taps a secure field and never taps a label on the skip
 list.
 """
+import argparse
 import collections
 import hashlib
 import html
@@ -18,6 +19,7 @@ import re
 import struct
 import time
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 
 VERSION = 2
@@ -1235,3 +1237,52 @@ def board_md(b, top=40):
         L.append('| %s | %d | %s | %d | %s | %d | %s | %s | %s |' % (a['app'], a['screens'], a['max_depth'], a['taps'], a['step_s'], a['relaunches'], a['up_s'],
                                                                  a['stop'], ', '.join('%s %d' % kv for kv in sorted(a['by_detector'].items())) or 'none'))
     return '\n'.join(L) + '\n'
+
+
+def read_report(
+    a: argparse.Namespace,
+    read_crawl: Callable[[str], dict],
+    fail: Callable[..., Exception],
+    stage_output: Callable[[Path], None],
+) -> dict:
+    """Read previously saved crawl evidence through the caller's reader."""
+    if a.app == 'diff':
+        if len(a.more) != 2:
+            raise fail('usage', 'frostline explore diff A B: two explore output directories (or their explore.json)',
+                       next='frostline explore diff /tmp/x3 /tmp/x1')
+        docs = []
+        for d in a.more:
+            try:
+                docs.append(read_crawl(d))
+            except (OSError, ValueError):
+                raise fail('not-found', f'no crawl at {d}', next=f'frostline explore APP --out {d}') from None
+        names = [x.strip() for x in (a.names or 'A,B').split(',')][:2]
+        r = diff(docs[0], docs[1], *names)
+        r['markdown'] = diff_md(r)
+        if a.out:
+            stage_output(Path(a.out).resolve())
+            Path(a.out).mkdir(parents=True, exist_ok=True)
+            (Path(a.out) / 'diff.json').write_text(json.dumps(r, indent=1))
+            (Path(a.out) / 'diff.md').write_text(r['markdown'])
+        return r
+    if a.app == 'board':   # lab 5 r15: many crawls, one ranking across apps and the findings clustered by kind
+        named = []
+        for d in a.more:
+            f = Path(d)
+            f = f / 'explore.json' if f.is_dir() else f
+            try:
+                named.append((f.parent.name, read_crawl(d)))
+            except (OSError, ValueError):
+                continue   # a crawl that left no explore.json (stopped from outside) is not in the board
+        if not named:
+            raise fail('usage', 'frostline explore board DIR [DIR ...]: explore output directories', next='frostline explore board /tmp/x/*')
+        r = board(named)
+        r['markdown'] = board_md(r)
+        if a.out:
+            stage_output(Path(a.out).resolve())
+            Path(a.out).mkdir(parents=True, exist_ok=True)
+            (Path(a.out) / 'board.json').write_text(json.dumps(r, indent=1))
+            (Path(a.out) / 'board.md').write_text(r['markdown'])
+            return {'ok': True, 'out': a.out, 'apps': len(r['apps']), 'findings': len(r['findings']), 'clusters': r['clusters'][:8]}
+        return r
+    raise fail('usage', 'explore takes diff or board for saved crawl evidence')

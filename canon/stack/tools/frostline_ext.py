@@ -26,7 +26,8 @@ PARSER_VERBS = frozenset("""
     selftest session snapshot stats status strip svc swipe take tap tap-label test
     trust type ui-tree up use wait wait-for wait-home wait-stable watch
 """.split())
-RESTRICTED_SHIPPED_VERBS = frozenset()
+SHIPPED_WORKFLOWS = frozenset(("compare", "dev", "explore", "project", "session", "use"))
+RESTRICTED_SHIPPED_VERBS = SHIPPED_WORKFLOWS
 NAME = re.compile(r'[a-z][a-z0-9-]{0,31}')
 
 
@@ -186,7 +187,7 @@ def _path_candidates(filename, search_path, cwd):
         yield directory / filename
 
 
-def resolve_open(name, prefix, search_path, *, restricted):
+def resolve_open(name, prefix, search_path, *, restricted, shipped_only: bool = False):
     """Resolve an extension and return (path, pinned_fd) bound to the exact validated file object."""
     if not NAME.fullmatch(name) or (restricted and name not in RESTRICTED_SHIPPED_VERBS):
         return None
@@ -194,7 +195,7 @@ def resolve_open(name, prefix, search_path, *, restricted):
     shipped = Path(prefix) / 'libexec' / 'frostline' / filename
     if (fd := _open_pinned_file(shipped, shipped=True)) is not None:
         return shipped, fd
-    if restricted:
+    if restricted or shipped_only:
         return None
     try:
         shipped.lstat()

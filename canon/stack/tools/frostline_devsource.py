@@ -1190,8 +1190,8 @@ def remove(device=None, *, session=None, purge=False, generations=None):
     return rows
 
 
-def reap_after_session(client, device, session):
-    prefix = [sys.executable, '-B', client]
+def reap_after_session(client, device, session, *, public_wrapper: bool = False):
+    prefix = [client] if public_wrapper else [sys.executable, '-B', client]
     if device != 'default':
         prefix += ['--device', device]
     while True:
@@ -1285,5 +1285,5 @@ def preparation(root, entry, prior, previous):
     return key, current, bool(key and current and previous == {'key': key, 'outputs': current})
 
 
-if __name__ == '__main__' and len(sys.argv) == 5 and sys.argv[1] == '_reap':
-    reap_after_session(*sys.argv[2:])
+if __name__ == '__main__' and len(sys.argv) == 5 and sys.argv[1] in ('_reap', '_reap-wrapper'):
+    reap_after_session(*sys.argv[2:], public_wrapper=sys.argv[1] == '_reap-wrapper')

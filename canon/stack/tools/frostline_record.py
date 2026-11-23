@@ -52,17 +52,21 @@ RECENT = 4   # content_new: a frame equal to none of the last RECENT kept frames
 QUEUE_FRAMES = 240   # ~340 MB of 402x874 frames waiting for the PNG writers
 
 
-def png(raw, w, h, level=1):
-    """Encode a captured RGBA frame as RGB, preserving color even when its alpha is zero."""
+def png(raw, w, h, level=1, *, alpha: bool = False):
+    """Encode a captured RGBA frame, optionally retaining the alpha channel."""
     rgba = raw[:w * h * 4]
-    rgb = bytearray(w * h * 3)
-    rgb[0::3], rgb[1::3], rgb[2::3] = rgba[0::4], rgba[1::4], rgba[2::4]
-    row = w * 3
-    rows = b''.join(b'\x00' + rgb[y * row:(y + 1) * row] for y in range(h))
+    if alpha:
+        pixels, channels, color_type = rgba, 4, 6
+    else:
+        rgb = bytearray(w * h * 3)
+        rgb[0::3], rgb[1::3], rgb[2::3] = rgba[0::4], rgba[1::4], rgba[2::4]
+        pixels, channels, color_type = rgb, 3, 2
+    row = w * channels
+    rows = b''.join(b'\x00' + pixels[y * row:(y + 1) * row] for y in range(h))
 
     def chunk(tag, data):
         return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
-    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) +
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, color_type, 0, 0, 0)) +
             chunk(b'IDAT', zlib.compress(rows, level)) + chunk(b'IEND', b''))
 
 

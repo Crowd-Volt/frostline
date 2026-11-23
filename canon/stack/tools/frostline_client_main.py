@@ -40,7 +40,9 @@ import sys
 import tarfile
 import time
 from collections.abc import Callable
+from functools import cache
 from pathlib import Path
+from types import ModuleType
 from typing import NoReturn
 
 ENTRY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'frostline_client.py')   # the command's entry point: it runs from the bytecode cache
@@ -94,105 +96,29 @@ def clear_default_device():
     return write_default_device(None)
 
 
+@cache
+def caller_workflows() -> ModuleType:
+    """Support direct client entry points in unpacked and developer layouts."""
+    import importlib.util
+
+    stack = Path(__file__).resolve().parents[1]
+    candidate = stack.parent / 'libexec/frostline/workflows.py'
+    if not candidate.is_file():
+        candidate = stack / 'extensions/workflows.py'
+    spec = importlib.util.spec_from_file_location('frostline_workflows', candidate)
+    if spec is None or spec.loader is None:
+        raise ImportError(f'cannot load shipped workflows from {candidate}')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def use_as_caller(argv, json_out):
-    """`frostline use [NAME | --clear]`: show, set or clear the device of this caller's agent session (it needs a session)"""
-    import frostline_session as SES
-    import frostline_users as USERS
-    args = argv[1:]
-    try:
-        rec = SES.current()
-    except SES.SessionError as e:
-        return _out_fail('use', json_out, str(e), 'frostline session start', code=2, error='usage')
-    if not rec:
-        return _out_fail('use', json_out, 'no agent session: the default device belongs to a session, not to the account',
-                         'eval $(frostline session start)   (or FROSTLINE_SESSION=ID in the environment, or --device NAME on each call)',
-                         code=2, error='usage')
-    if not args:
-        cur = SES.device()
-        out = {'ok': True, 'cmd': 'use', 'default_device': cur, 'session': rec['id']}
-        print(json.dumps(out) if json_out else 'Session %s: default device %s' % (rec['id'], cur))
-        return 0
-    if args == ['--clear']:
-        write_default_device(None)
-        out = {'ok': True, 'cmd': 'use', 'default_device': SES.device(), 'session': rec['id']}
-        print(json.dumps(out) if json_out else '+ Session %s is back on %s' % (rec['id'], SES.device()))
-        return 0
-    if len(args) != 1 or args[0].startswith('-'):
-        return _out_fail('use', json_out, 'usage: frostline use [NAME | --clear]', 'frostline help use', code=2, error='usage')
-    name = args[0]
-    if problem := USERS.device_name_error(name, allow_auto=False):
-        return _out_fail('use', json_out, problem, 'frostline use NAME', code=2, error='usage')
-    write_default_device(name)
-    out = {'ok': True, 'cmd': 'use', 'default_device': name, 'session': rec['id']}
-    print(json.dumps(out) if json_out else '+ Session %s now defaults to device %s  (frostline use --clear: back to %s)' % (rec['id'], name, SES.device_of(rec['id'])))
-    return 0
+    return caller_workflows().use_as_caller(argv, json_out)
 
 
 def session_as_caller(argv, json_out):
-    """`frostline session [start [--name N] [--keep] [--grace S] | list | end [ID]]`: this caller's agent sessions"""
-    import frostline_session as SES
-    args = argv[1:]
-    verb = args[0] if args else 'show'
-    rest = args[1:]
-    try:
-        if verb == 'start':
-            opts = {'name': None, 'keep': False, 'grace': None}
-            k = 0
-            while k < len(rest):
-                if rest[k] == '--keep':
-                    opts['keep'] = True
-                elif rest[k] in ('--name', '--grace') and k + 1 < len(rest):
-                    k += 1
-                    opts[rest[k - 1][2:]] = rest[k]
-                else:
-                    return _out_fail('session', json_out, 'usage: frostline session start [--name NAME] [--keep] [--grace SECONDS]',
-                                     'frostline help session', code=2, error='usage')
-                k += 1
-            grace = int(opts['grace']) if opts['grace'] else None
-            rec = SES.start(opts['name'], keep=opts['keep'], grace=grace, kind='cli')
-            out = {'ok': True, 'cmd': 'session', 'session': rec['id'], 'device': rec.get('device'),
-                   'export': 'export FROSTLINE_SESSION=%s' % rec['id'],
-                   'next': 'export FROSTLINE_SESSION=%s   (every call of this agent then goes to device %s)' % (rec['id'], rec['device'])}
-            print(json.dumps(out) if json_out else out['export'])
-            return 0
-        if verb in ('list', 'show'):
-            rows = [dict(id=r['id'], device=r.get('device'), kind=r.get('kind'), keep=bool(r.get('keep')),
-                         connected=SES.connected(r), gone_at=r.get('gone_at'), created=r.get('created')) for r in SES.listing()]
-            mine = os.environ.get(SES.ENV)
-            out = {'ok': True, 'cmd': 'session', 'session': mine, 'device': SES.device() if mine else None, 'sessions': rows}
-            if json_out:
-                print(json.dumps(out))
-            else:
-                print('This shell: %s' % (('session %s, device %s' % (mine, out['device'])) if mine else 'no session (frostline session start)'))
-                for r in rows:
-                    print('  %-14s device %-16s %s%s' % (r['id'], r['device'], 'connected' if r['connected'] else ('gone' if r['gone_at'] else r['kind']),
-                                                       ', kept' if r['keep'] else ''))
-            return 0
-        if verb == 'end':
-            sid = rest[0] if rest else os.environ.get(SES.ENV)
-            if not sid or not SES.valid_id(sid) or not SES.read(sid):
-                return _out_fail('session', json_out, 'no such session of yours: %s' % sid, 'frostline session list', code=2, error='usage')
-            rec = SES.read(sid)
-            with SES.locked(sid):
-                # REVIEW-1286 F3: a person ending the session means whatever runs on its device now (no keeper time bound), and
-                # the record goes only when that device is down: a down that failed keeps it, says so and exits non-zero
-                rc, stopped, answer = SES.teardown(rec, os.path.abspath(ENTRY), why='session end: agent session %s' % sid)
-                down_ok = rc == 0 or answer.get('error') == 'no-session'
-                if down_ok:
-                    SES.end(sid)
-            device = rec.get('device') or SES.device_of(sid)
-            if not down_ok:
-                return _out_fail('session', json_out, 'device %s did not go down (exit %d: %s): session %s is kept; nothing was ended'
-                                 % (device, rc, str(answer.get('message') or answer.get('error') or 'no answer')[:200], sid),
-                                 'frostline --device %s down   (then frostline session end %s)' % (device, sid), code=1,
-                                 error=answer.get('error') or 'down-failed')
-            out = {'ok': True, 'cmd': 'session', 'ended': sid, 'device': device, 'down_exit': rc, 'stopped': stopped}
-            print(json.dumps(out) if json_out else 'Ended session %s: device %s down%s' % (
-                sid, device, (', stopped ' + ', '.join(stopped)) if stopped else ''))
-            return 0
-    except (SES.SessionError, ValueError) as e:
-        return _out_fail('session', json_out, str(e), 'frostline help session', code=2, error='usage')
-    return _out_fail('session', json_out, 'usage: frostline session [start | list | end [ID]]', 'frostline help session', code=2, error='usage')
+    return caller_workflows().session_as_caller(argv, json_out, client=os.path.abspath(ENTRY))
 
 
 def take_device(argv):
@@ -2903,267 +2829,25 @@ def dev_source_device():
 
 
 def dev_from_source(options, say, multi_user):
-    import hashlib
-    from contextlib import chdir
-    from pathlib import Path
-
-    import frostline_dev as dev
-    import frostline_devsource as source
-    import frostline_project as project
-    import frostline_svc as services
-
-    path, repository, ref = (options.pop(key, None) for key in ('source', 'repo', 'ref'))
-    trust = options.pop('trust_source', None)   # None: no flag; '': the flag without a commit; else the commit it names
-    limit = int(options.pop('source_limit_mib', 2048)) << 20
-    if limit < 1 << 20 or limit > 32 << 30:
-        raise source.SourceError('--source-limit-mib takes 1 to 32768')
-    fetched_stage = source.stage_of(path) if path else None   # --source pointed at a checkout this tool fetched
-    if repository and not ref:
-        raise source.SourceError('--repo needs --ref REF (a branch, a full commit id or a pull request number)')
-    if path and (repository or ref):
-        raise source.SourceError('choose --source PATH, or --ref REF (of --repo REPOSITORY, else of this folder\'s own repository)')
-    if trust is not None and not ref and not fetched_stage:
-        local_root = Path(path).expanduser().resolve() if path else Path.cwd()
-        local_sm = project.summary(local_root) if local_root.is_dir() else None
-        local_reload = (local_sm or {}).get('reload')
-        if not (local_reload and local_reload.get('kind') == 'exec'):
-            raise source.SourceError('choose --source PATH, or --ref REF (of --repo REPOSITORY, else of this folder\'s own repository)')
-    receipt = None
-    begin = time.monotonic()
-    device = dev_source_device()
-    if ref and not repository:
-        repository = source.default_repo()
-    if device == 'auto' and repository:
-        raise source.SourceError('pick a named device before fetching a source')
-    fetched = None
-    stale_stage = source.checkout_at(device) if repository else fetched_stage
-    my_identity = None
-    with contextlib.ExitStack() as stack:
-        with source.lock():   # the fetch and the claim only: a long dev never holds it, so down is never kept waiting
-            if repository:
-                def gate(commit):   # a switch changes the worktree that services run from: it needs the commit named first, even for --dry-run
-                    why = source.trust_refusal({'commit': commit}, trust)
-                    return why and why + ' (a switch changes the checkout your services are running from: nothing was changed)'
-                try:
-                    path, receipt, reused = source.checkout(device, repository, ref, limit, say, gate=gate)
-                except source.Untrusted as e:
-                    return 2, {'ok': False, 'error': 'untrusted-source', 'source_checkout': source.visible(device), 'commit': e.commit,
-                               'previous_commit': e.details.get('previous_commit'), 'message': str(e),
-                               'stages': [dict(stage='fetch', ok=True, took_s=round(time.monotonic() - begin, 3), detail='fetched, not checked out')]}
-                fetched = dict(stage='fetch', ok=True, took_s=round(time.monotonic() - begin, 3), skipped=reused,
-                               detail='reused pinned checkout' if reused else
-                               ('switched %s to %s' % (receipt['switched_from'][:12], receipt['commit'][:12]) if receipt.get('switched_from')
-                                else 'fetched pinned commit'))
-            elif fetched_stage:
-                receipt = source.claim(fetched_stage)
-                if not receipt:
-                    raise source.SourceError('no receipt for this checkout: it is not one this tool fetched')
-                fetched = dict(stage='fetch', ok=True, took_s=0, detail='an existing pinned checkout', skipped=True)
-            if receipt and not options['dry_run'] and not receipt.get('switched_from'):
-                why = source.trust_refusal(receipt, trust)
-                if why:
-                    return 2, {'ok': False, 'error': 'untrusted-source', 'source_checkout': source.visible(device),
-                               'commit': receipt['commit'], 'stages': [fetched], 'message': why}
-            if receipt and stale_stage:
-                my_identity = source.stage_identity(receipt)
-                if receipt.pop('prepare_stale', None):
-                    source.write(stale_stage / 'receipt.json', receipt)   # the flag was stored with the receipt; consume it here
-                    options['prepare_reset'] = True
-                    if fetched:
-                        fetched['detail'] += '; a lockfile changed while it was kept: prepare runs again'
-                stack.enter_context(source.stage_lease(stale_stage))
-        root = Path(path).expanduser().resolve() if path else Path.cwd()
-        if not root.is_dir():
-            raise source.SourceError('source must be an existing project directory')
-        options['source_changed'] = bool(receipt and receipt.get('switched_from'))
-        options['source_commit'] = receipt.get('commit') if receipt else None
-        options['app_name'] = options.pop('app', None)
-        options['trust_source'] = trust
-        options['native_changed'] = []
-        with chdir(root):
-            sm = project.summary()
-            if path and not options['dry_run'] and sm and (unsafe := project.unsafe_project_file(sm['project'])):
-                raise source.SourceError(unsafe)
-            app = options['app_name'] or ((sm or {}).get('settings') or {}).get('app')
-            current_native = list((sm or {}).get('native') or [])
-            if receipt and app and (sm or {}).get('project'):
-                worktree = Path(receipt['path'])
-                project_root = Path(sm['project'])
-                if project_root.is_relative_to(worktree):
-                    with source.lock():
-                        if source.read(stale_stage / 'receipt.json').get('commit') != receipt['commit']:
-                            raise source.SourceError('the source checkout changed during dev; retry with the desired ref')
-                        baseline, saved_patterns = source.native_baseline(receipt, app, current_native)
-                        if baseline != receipt['commit'] and not options['build']:
-                            relative = project_root.relative_to(worktree)
-                            if saved_patterns is None:
-                                project_file = relative.joinpath(*project.PROJECT_FILE).as_posix()
-                                old_patterns, problems = source.baseline_project(worktree, receipt, baseline, project_file, limit, say)
-                                sm['settings_problems'].extend(problems)
-                            else:
-                                old_patterns = saved_patterns
-                            patterns = set(old_patterns) | set(current_native)
-                            if patterns and not sm['settings_problems']:
-                                source.ensure_baseline_commit(worktree, receipt, baseline, limit, say)
-                                paths, submodules = source.changed_paths_detail(worktree, baseline, receipt['commit'], limit, say)
-                                prefix = relative.as_posix() + '/' if relative.parts else ''
-                                paths = [name[len(prefix):] for name in paths if name.startswith(prefix)]
-                                submodules = {name[len(prefix):] for name in submodules if name.startswith(prefix)}
-                                options['native_changed'] = project.native_hits(paths, patterns, submodules=submodules)
-            rc, out = dev.dev(sm, _self_cli, multi_user=multi_user, say=say, **options)
-        if receipt:
-            out.setdefault('stages', []).insert(0, fetched)
-            out['took_s'] = round(time.monotonic() - begin, 3)
-            out['timings'] = dict({x['stage']: x['took_s'] for x in out['stages'] if 'took_s' in x}, total=out['took_s'])
-            live = (out.get('running') or {}).get('device') or {}
-            with source.lock():
-                build_ok = any(stage['stage'] == 'build' and stage['ok'] and not stage.get('skipped') for stage in out['stages'])
-                bundle_ok = any(stage['stage'] == 'bundle' and stage['ok'] for stage in out['stages'])
-                if app and options['build'] and not options['dry_run'] and build_ok and bundle_ok:
-                    current_receipt = source.read(stale_stage / 'receipt.json')
-                    if current_receipt.get('commit') == receipt['commit'] and source.stage_identity(current_receipt) == my_identity:
-                        source.native_built(receipt, app, current_native)
-                current = source.measure(device) or receipt
-                if source.stage_identity(current) == my_identity and live.get('up') and live.get('session') and not current.get('session'):
-                    current['session'] = live['session']
-                    source.write(source.checkout_at(device) / 'receipt.json', current)
-                    # Wait under the caller's existing service supervisor, one reaper per session (a second dev in the same session
-                    # finds it running). The down path also removes immediately.
-                    tag = 'dev-source-%s-%s' % (source.checkout_at(device).name[:12], hashlib.sha256(live['session'].encode()).hexdigest()[:8])
-                    held = services.current(services.scope_key(tag, device))
-                    if not held or held.get('state') in services.TERMINAL:
-                        services.start(tag, [sys.executable, '-B', source.__file__, '_reap', os.path.abspath(ENTRY), device,
-                                             live['session']], kind='job', device=device,
-                                       ttl_s=min(services.MAX_TTL_S, (live.get('remaining_s') or 1380) + 90))
-            out['source_checkout'] = source.visible(device)
-    return rc, out
-
-
-DEV_SWITCHES = ('--build', '--no-recipe', '--dry-run', '--reload')
-DEV_VALUES = ('--recipe', '--minutes', '--build-timeout', '--source', '--repo', '--ref', '--source-limit-mib', '--expect-visible', '--app', '--backend')
+    return caller_workflows().dev_from_source(
+        options, say, multi_user, cli=_self_cli, choose_device=dev_source_device,
+        reaper=('_reap', os.path.abspath(ENTRY)),
+    )
 
 
 def dev_options(rest):
-    """the options of `frostline dev` from the words after it; DevError('usage') names what is wrong"""
-    import frostline_dev as DV
-    import frostline_devsource as DS
-    import frostline_project as P
-    opts = {'build': False, 'no_recipe': False, 'dry_run': False, 'recipe': None, 'minutes': None, 'build_timeout': 1800, 'launch': []}
-    k = 0
-    while k < len(rest):
-        name, eq, val = rest[k].partition('=')
-        if name in DEV_SWITCHES:
-            if eq:
-                raise DV.DevError('usage', '%s does not take a value' % name)
-            opts[name[2:].replace('-', '_')] = True
-        elif name == '--trust-source':
-            # trust names the commit it covers: --trust-source COMMIT. Bare, it is a refusal that prints the commit.
-            if not eq and k + 1 < len(rest) and not rest[k + 1].startswith('--'):
-                k += 1
-                val = rest[k]
-            if (eq or val) and not DS.COMMIT_WORD.fullmatch(val):
-                raise DV.DevError('usage', '--trust-source takes the commit id (7 to 64 hex digits) that dev printed, not %r' % val)
-            opts['trust_source'] = val.lower()
-        elif name in DEV_VALUES:
-            if not eq:
-                k += 1
-                val = rest[k] if k < len(rest) else ''
-            if not val:
-                raise DV.DevError('usage', name + ' requires a value')
-            if name == '--app' and not P._APP_RE.match(val):
-                raise DV.DevError('usage', '--app takes the name of an added app (frostline apps)')
-            opts[name[2:].replace('-', '_')] = DV.backend_url(val) if name == '--backend' else val
-        else:
-            next_index = DV.take_up_option(rest, k, opts['launch'])
-            if next_index is None:
-                raise DV.DevError('usage', 'dev has no option %s' % name)
-            k = next_index
-            continue
-        k += 1
-    return opts
+    return caller_workflows().dev_options(rest)
 
 
 def dev_as_caller(argv, json_out, interactive):
-    """agent-loop lane: `frostline dev` and `frostline project status`, as you (frostline_dev.py)"""
-    import frostline_dev as DV
-    import frostline_devsource as DS
-    import frostline_project as P
-    import frostline_svc as S
-    import frostline_users as USERS
-    verb, rest = argv[0], argv[1:]
-    sm = P.summary()
-    try:
-        S.refuse_service_account()
-        if verb == 'project':
-            if rest[:1] not in (['status'], []) or len(rest) > 1:
-                return _out_fail('project', json_out, 'project takes status', 'frostline project status', code=2, error='usage')
-            out = DV.project_status(sm, _self_cli, device=scope_device())
-            out['cmd'] = 'project'
-            rc = 0 if out.get('ok') else 2
-        else:
-            opts = dev_options(rest)
-            try:
-                import math
-                opts['build_timeout'] = float(opts['build_timeout'])
-                if not math.isfinite(opts['build_timeout']) or opts['build_timeout'] <= 0:
-                    raise ValueError
-                if 'source_limit_mib' in opts:
-                    opts['source_limit_mib'] = int(opts['source_limit_mib'])
-                if opts['minutes'] is not None and not str(opts['minutes']).isdigit():
-                    raise ValueError
-            except ValueError:
-                return _out_fail('dev', json_out, '--minutes and --build-timeout take numbers', 'frostline help dev', code=2, error='usage')
-            if opts['minutes'] is not None:   # r25 T5: refused before any stage runs, as `up` does (1..1440)
-                import argparse as _ap
-
-                import frostline_cliux as CU
-                try:
-                    opts['minutes'] = CU.minutes(opts['minutes'])
-                except _ap.ArgumentTypeError as e:
-                    return _out_fail('dev', json_out, '--minutes: %s' % e, 'frostline help dev', code=2, error='usage')
-            opts.update(device=scope_device(), live=live_device_names)
-            rc, out = dev_from_source(opts, lambda line: print(line, file=sys.stderr, flush=True), bool(USERS.multi_user()))
-            out['cmd'] = 'dev'
-    except DS.SourceError as e:
-        if json_out:
-            print(json.dumps(dict(ok=False, cmd=verb, error='source', message=str(e), **e.details)))
-        else:
-            print(str(e), file=sys.stderr)
-        return 2
-    except (DV.DevError, S.SvcError) as e:
-        return _out_fail(verb, json_out, e.message, e.extra.get('next', 'frostline help %s' % verb), code=2, error=e.kind)
-    if json_out:
-        print(json.dumps(out))
-    else:
-        print('\n'.join(DV.status_lines(out) if verb == 'project' else DV.lines_of(out)))
-    return rc
+    return caller_workflows().dev_as_caller(
+        argv, json_out, interactive, cli=_self_cli, scoped=scope_device,
+        live=live_device_names, source=dev_from_source,
+    )
 
 
 def compare_as_caller(argv, json_out, interactive):
-    """r28: `frostline compare` (frostline_compare.py), as you: the passes are `dev --ref`, `relaunch --clear-state` and `recipe` through this client"""
-    import frostline_compare as CMP
-    import frostline_devsource as DS
-    import frostline_svc as S
-    def cli(args):
-        rc, out = _self_cli(args)
-        return rc, out or {}
-    def say(line):
-        print(line, file=sys.stderr, flush=True)
-    try:
-        S.refuse_service_account()
-        o = CMP.parse(argv[1:])
-        code, res = CMP.compare(o, cli, say)
-    except CMP.CompareError as e:
-        return _out_fail('compare', json_out, e.message, e.extra.get('next', 'frostline help compare'), code=e.code, error=e.kind)
-    except S.SvcError as e:
-        return _out_fail('compare', json_out, e.message, e.extra.get('next', 'frostline help compare'), code=2, error=e.kind)
-    except DS.SourceError as e:
-        return _out_fail('compare', json_out, str(e), 'frostline help compare', code=2, error='source')
-    if json_out:
-        print(json.dumps({k: v for k, v in res.items() if k != 'steps'} | {'steps': [{k: v for k, v in s.items() if k != 'pixels'} | {'pixels': s.get('pixels')} for s in res.get('steps', [])]}))
-    else:
-        print('\n'.join(res['report']))
-    return code
+    return caller_workflows().compare_as_caller(argv, json_out, interactive, invoke=_self_cli)
 
 
 def run_device(device, cli):
@@ -3619,8 +3303,16 @@ def dispatch_extension(raw, env_dev, session):
     if command is None:
         return
     verb, tail, device, json_out = command
-    if verb in EXT.PARSER_VERBS or verb in CU.EXTRA_VERBS or verb in CU.ALIASES or verb == 'serve':
+    shipped = verb in EXT.SHIPPED_WORKFLOWS and not CU.help_requested(tail)
+    if not shipped and (verb in EXT.PARSER_VERBS or verb in CU.EXTRA_VERBS or verb in CU.ALIASES or verb == 'serve'):
         return
+    if shipped:
+        import frostline_human as H
+
+        tail, explicit_device = take_device(tail)
+        tail, flags = H.strip_global_flags(tail)
+        device = device or explicit_device or env_dev or read_default_device()
+        json_out = H.wants_json(json_out or flags['json'])
     uid = os.getuid()
     if not uid or uid != os.geteuid() or not not_service_user():
         return
@@ -3628,7 +3320,8 @@ def dispatch_extension(raw, env_dev, session):
         return
     restricted = team_member()
     kit = Path(__file__).resolve().parents[2]
-    resolved = EXT.resolve_open(verb, kit, os.environ.get('PATH', ''), restricted=restricted)
+    resolved = EXT.resolve_open(verb, kit, os.environ.get('PATH', ''),
+                                restricted=restricted, shipped_only=shipped)
     if resolved is None:
         return
     path, fd = resolved
@@ -3805,6 +3498,9 @@ def main():
             sys.exit(0 if out['ok'] else 5 if out.get('error') == 'timeout' else 1)
     if argv and argv[0] == 'compare' and not CU.help_requested(argv[1:]):   # r28: the same recipe on two builds
         sys.exit(compare_as_caller(argv, json_out, interactive))
+    if argv[:1] == ['explore'] and argv[1:2] not in (['diff'], ['board']) and not CU.help_requested(argv[1:]):
+        sys.exit(_out_fail('explore', json_out, 'the shipped explore extension is unavailable on this route',
+                           'frostline explore --help', code=2, error='usage'))
     if argv and argv[0] in ('dev', 'project') and not CU.help_requested(argv[1:]):   # agent-loop lane
         sys.exit(dev_as_caller(argv, json_out, interactive))
     if argv and argv[0] == 'run' and argv[1:2] not in (['show'], ['list']) and not CU.help_requested(argv[1:]):
