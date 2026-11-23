@@ -234,7 +234,7 @@ class C1Mcp(unittest.TestCase):
 DRIVE_VERBS = ['up', 'down', 'relaunch', 'tap', 'double-tap', 'swipe', 'pinch', 'multitouch', 'hold', 'type', 'key', 'back',
                'restart-app', 'snapshot', 'rotate', 'screenshot', 'record', 'ui-tree', 'find', 'tap-label', 'wait-for', 'wait-stable',
                'ocr', 'status', 'control', 'devices', 'logs', 'motion', 'strip', 'report', 'doctor', 'audio', 'apps', 'version',
-               'ps', 'look', 'stats', 'wait', 'expect', 'run', 'appearance', 'posture']
+               'ps', 'look', 'stats', 'wait', 'expect', 'run', 'appearance', 'posture', 'open-url']
 INSTALL_VERBS = ['add', 'remove', 'push-file', 'data']
 
 # The table is checked against this tree's CLI. Verbs and options whose CLI PR has not reached this tree yet (the tooling stack
@@ -257,9 +257,9 @@ def cli_calls():
     import re
     tools = Path(TREE) / 'canon/stack/tools' if TREE else TOOLS
     src = (tools / 'frostline.py').read_text()
-    display = tools / 'frostline_posture.py'
-    if display.is_file():
-        src += '\n' + re.sub(r"\(\s*'", "('", display.read_text().replace('"', "'"))
+    for path in (tools / 'frostline_open_url.py', tools / 'frostline_posture.py'):
+        if path.is_file():
+            src += '\n' + re.sub(r"\(\s*'", "('", path.read_text().replace('"', "'"))
     calls = {}
     starts = [(m.start(), m.group(1), [m.group(2)]) for m in re.finditer(r"^\s+(\w+) = sub\.add_parser\('([\w-]+)'", src, re.M)]
     starts += [(m.start(), 'tl', ['tap-label', 'find']) for m in re.finditer(r"for name in \('tap-label', 'find'\):", src)]

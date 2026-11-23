@@ -405,12 +405,20 @@
         return dismissed;
     }
 
-    function assert_clean() {
+    function assert_clean({check_logs = false} = {}) {
         const snap = snapshot();
         const alerts = snap.alerts(itemLimit);
         const issues = alerts.filter(alert => alert.error).map(alert => alert.title || "Error dialog");
         if (!snap.find({text_re: "\\S", max: 1}).length) issues.push("No visible content");
         if (!snap.complete || alerts.omitted) issues.push("Observation incomplete");
+        if (check_logs) {
+            const js = d.logs({source: "js", since_last: true});
+            const native = d.logs({source: "native", since_last: true});
+            if (js.lines.some(row => row.level === "error" || row.level === "fatal")) issues.push("JS errors in device logs");
+            const nativeFatal = /\b(?:fatal (?:error|exception)|uncaught exception|EXC_BAD_ACCESS|SIG(?:SEGV|ABRT|BUS|ILL|TRAP))\b/i;
+            if (native.lines.some(line => nativeFatal.test(line))) issues.push("Fatal errors in native logs");
+            if (js.truncated || native.truncated) issues.push("Log observation incomplete");
+        }
         return {ok: issues.length === 0, issues};
     }
 

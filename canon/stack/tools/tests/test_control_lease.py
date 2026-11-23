@@ -122,7 +122,7 @@ class ControlLeaseTests(unittest.TestCase):
             ['tap-label', 'Save', '--wait', '10'], ['type', 'hello'], ['type', '--secret'], ['key', 'return'],
             ['swipe', '1', '2', '30', '40', '100'], ['back'], ['hold', '1', '2'],
             ['pinch', '1', '2', '1.2', '100'], ['multitouch', 'plan.json'],
-            ['rotate', 'portrait'], ['appearance', 'dark'], ['posture', 'half'], ['relaunch'], ['restart-app'], ['test', 'Products'],
+            ['rotate', 'portrait'], ['appearance', 'dark'], ['posture', 'half'], ['open-url', 'toy://detail'], ['relaunch'], ['restart-app'], ['test', 'Products'],
         ]
         self.assertEqual({cmd[0] for cmd in commands}, f.INPUT_COMMANDS)
         with mock.patch.multiple(f, STATE=self.path, SESSION=self.session_file, DEVICE='d2', MULTI=False,

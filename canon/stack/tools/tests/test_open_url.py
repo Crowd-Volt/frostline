@@ -1,0 +1,185 @@
+import argparse
+import base64
+import json
+import plistlib
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import frostline_project as project
+from test_flow_maestro import F
+
+
+class OpenURL(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(tmp)
+        bundle = self.root / "expanded" / "Toy.app"
+        bundle.mkdir(parents=True)
+        (bundle / "Info.plist").write_bytes(
+            plistlib.dumps(
+                {
+                    "CFBundleURLTypes": [
+                        {"CFBundleURLSchemes": ["Toy", "toy", "demo"]},
+                        {"CFBundleURLSchemes": "malformed"},
+                    ],
+                },
+                fmt=plistlib.FMT_BINARY,
+            )
+        )
+        self.session = {
+            "app": {"dir": tmp, "app_name": "Toy.app"},
+            "run": tmp,
+            "fixture_routes": ["toy://fixture", "other://fixture"],
+        }
+
+    def test_reports_registered_schemes_and_matching_routes(self) -> None:
+        self.assertEqual(
+            F.url_routes(self.session),
+            {
+                "url_schemes": ["demo", "toy"],
+                "fixture_routes": ["toy://fixture"],
+            },
+        )
+
+    def test_profile_accepts_repeated_static_fixture_routes(self) -> None:
+        folder = self.root / ".frostline"
+        folder.mkdir()
+        (folder / "project.yaml").write_text(
+            "fixture_route: toy://one\nfixture_route: toy://two?scene=b\n"
+        )
+        settings, problems = project.read_project_file(self.root)
+        self.assertEqual(problems, [])
+        self.assertEqual(settings["fixture_routes"], ["toy://one", "toy://two?scene=b"])
+
+    def test_rejects_other_schemes_and_literal_whitespace_before_sending(self) -> None:
+        with patch.object(F, "text_cmd") as send:
+            for url in ("other://test", "toy://with space", "toy://one\nextra"):
+                with self.subTest(url=url), self.assertRaises(F.Fail) as err:
+                    F.deliver_url(self.session, url)
+                self.assertFalse(err.exception.extra["delivered"])
+            send.assert_not_called()
+
+    def test_native_refusal_is_not_a_delivery(self) -> None:
+        with patch.object(
+            F, "text_cmd", return_value={"status": "ok", "delivered": False}
+        ):
+            with self.assertRaises(F.Fail) as err:
+                F.deliver_url(self.session, "toy://test")
+        self.assertFalse(err.exception.extra["delivered"])
+
+    def test_delivers_without_variant_and_returns_new_frame(self) -> None:
+        before = {"source": [1, 2], "count": 4}
+        new = dict(before, count=5, present_ns=123)
+        with (
+            patch.object(F, "read_session", return_value=None),
+            patch.object(F, "live_session", return_value=self.session),
+            patch.object(
+                F, "text_cmd", return_value={"status": "ok", "delivered": True}
+            ) as send,
+            patch.object(
+                F,
+                "flow_frame",
+                side_effect=[(b"old", before), (b"old", before), (b"new", new)],
+            ),
+            patch.object(F, "scene_orientation", return_value=1),
+            patch.object(F, "interface_frame", return_value=(b"new", 1, 1)),
+            patch.object(F, "png_bytes", return_value=b"png"),
+        ):
+            result = F.open_url(argparse.Namespace(url="Toy://a%20b", inline_png=True))
+        send.assert_called_once_with(
+            self.session, "open-url", "Toy://a%20b", timeout=12, forget=True
+        )
+        self.assertTrue(result["delivered"])
+        self.assertEqual(result["frame"]["present_count"], 5)
+        self.assertEqual(base64.b64decode(result["frame"]["png_b64"]), b"png")
+
+    def test_default_returns_only_frame_metadata_without_writing_png(self) -> None:
+        source = [1, 2]
+        before = {"source": source}
+        new = {"source": source, "count": 1, "present_ns": 123}
+        args = F.parser().parse_args(["open-url", "--", "toy://test"])
+        with (
+            patch.object(F, "read_session", return_value=None),
+            patch.object(F, "live_session", return_value=self.session),
+            patch.object(F, "deliver_url", return_value="toy"),
+            patch.object(
+                F,
+                "flow_frame",
+                side_effect=[(None, before), (b"untracked", before), (b"new", new)],
+            ),
+            patch.object(F, "scene_orientation", return_value=1),
+            patch.object(F, "interface_frame", return_value=(b"new", 1, 1)),
+            patch.object(F, "png_bytes", return_value=b"png") as encode,
+        ):
+            result = F.open_url(args)
+        self.assertEqual(
+            result["frame"],
+            {"present_count": 1, "present_ns": 123, "skipped": 0, "w": 1, "h": 1},
+        )
+        encode.assert_not_called()
+        self.assertFalse((self.root / "shots").exists())
+
+    def test_reports_delivery_when_frame_is_unavailable(self) -> None:
+        with (
+            patch.object(F, "read_session", return_value=None),
+            patch.object(F, "live_session", return_value=self.session),
+            patch.object(F, "deliver_url", return_value="toy"),
+            patch.object(F, "flow_frame", return_value=(None, {"source": None})),
+        ):
+            with self.assertRaises(F.Fail) as err:
+                F.open_url(argparse.Namespace(url="toy://test", inline_png=True))
+        self.assertTrue(err.exception.extra["delivered"])
+        self.assertIsNone(err.exception.extra["frame"])
+
+    def test_explicit_png_skips_oversized_images_and_accepts_bare_separator(
+        self,
+    ) -> None:
+        args = F.parser().parse_args(["open-url", "--inline-png", "--", "toy://test"])
+        before = {"source": [1, 2], "count": 4}
+        new = dict(before, count=5, present_ns=123)
+        with (
+            patch.object(F, "read_session", return_value=None),
+            patch.object(F, "live_session", return_value=self.session),
+            patch.object(F, "deliver_url", return_value="toy"),
+            patch.object(F, "flow_frame", side_effect=[(None, before), (b"new", new)]),
+            patch.object(F, "scene_orientation", return_value=1),
+            patch.object(F, "interface_frame", return_value=(b"new", 1, 1)),
+            patch.object(F, "png_bytes", return_value=b"x" * (512 * 1024 + 1)),
+        ):
+            result = F.open_url(args)
+        self.assertEqual(result["frame"]["png_omitted"], "size-limit")
+        self.assertNotIn("png_b64", result["frame"])
+
+    def test_oversized_fixture_route_is_not_projected(self) -> None:
+        route = "toy://" + "x" * project.FIXTURE_ROUTE_MAX
+        routes = self.session["fixture_routes"]
+        assert isinstance(routes, list)
+        routes.append(route)
+        self.assertEqual(
+            F.url_routes(self.session)["fixture_routes"], ["toy://fixture"]
+        )
+        folder = self.root / ".frostline"
+        folder.mkdir()
+        (folder / "project.yaml").write_text(f"fixture_route: {route}\n")
+        settings, problems = project.read_project_file(self.root)
+        self.assertEqual(settings["fixture_routes"], [])
+        self.assertTrue(problems)
+
+    def test_transcript_keeps_delivery_evidence_without_url_or_png(self) -> None:
+        session_file = self.root / "session.json"
+        session_file.write_text(json.dumps(self.session))
+        result = {
+            "cmd": "open-url",
+            "delivered": True,
+            "frame": {"present_count": 1, "png_b64": "imagepayload"},
+        }
+        with (
+            patch.object(F, "SESSION", session_file),
+            patch.dict(F.CALL, {"argv": ["open-url", "toy://secret"]}),
+        ):
+            F.transcript(result)
+        row = json.loads((self.root / "agent-calls.jsonl").read_text())
+        self.assertEqual(row["argv"], ["open-url"])
+        self.assertEqual(row["result"]["frame"], {"present_count": 1})

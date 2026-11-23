@@ -233,6 +233,8 @@ runtime/demoapp-launch/hid_receipts.m
 runtime/demoapp-launch/input_observer.m
 runtime/demoapp-launch/job_identity.c
 runtime/demoapp-launch/js_console.m
+runtime/demoapp-launch/net_probe_policy.h
+runtime/demoapp-launch/net_probe_transport.h
 runtime/demoapp-launch/network_state.c
 runtime/demoapp-launch/resume_transfer.py
 runtime/demoapp-launch/run.py

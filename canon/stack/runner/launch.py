@@ -14,6 +14,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import time
@@ -1816,8 +1817,15 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
              '--textinputui-input', d['textinputui']['path'], '--textinputui-receipt', d['textinputui']['receipt_sha256'],
              '--prebuilt-store', str(FL_HOME / 'prebuilt')]
     name = 'app-h85-I-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(3)
-    ctl = FL_STATE / 'demoapp-launch/.local/controller-runs' / name
-    (ctl / 'tmp').mkdir(parents=True, mode=0o700)
+    # Controller files are host records. The native run below demoapp-launch is guest-writable.
+    controllers = FL_STATE / 'controller-runs'
+    controllers.mkdir(mode=0o700, exist_ok=True)
+    st = controllers.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
+        raise SystemExit('frostline: unsafe installed controller directory')
+    ctl = controllers / name
+    ctl.mkdir(mode=0o700)
+    (ctl / 'tmp').mkdir(mode=0o700)
     argv = child_env_to_file(argv, ctl / 'tmp')   # lane net-replay r2: the caller's child env off run.py's command line
     env = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C', 'PYTHONDONTWRITEBYTECODE': '1', 'GIT_OPTIONAL_LOCKS': '0',
            'ARM_RUNTIME_OUTPUT_ROOT': str(FL_STATE), 'TMPDIR': str(ctl / 'tmp'), 'FROSTLINE_HOME': str(FL_HOME),

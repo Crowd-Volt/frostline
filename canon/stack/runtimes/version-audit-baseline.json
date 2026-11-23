@@ -125,6 +125,18 @@
     "digest": "6e2d463d806fe6a51990b8320903af353b567cda9fa4a4b8a10e89646b44876c"
    }
   },
+  "canon/stack/tools/frostline_autopsy.py": {
+   "offset": {
+    "count": 7,
+    "digest": "df66896493ca0348455b585ec4e95ed02a80db109504543ee782c8844be6f42c"
+   }
+  },
+  "canon/stack/tools/frostline_backend_origin.py": {
+   "offset": {
+    "count": 1,
+    "digest": "67fa09b9c5219904366a38d40341ea988888d55d6441f6e226f5aa7d6dbbcb79"
+   }
+  },
   "canon/stack/tools/frostline_client_main.py": {
    "offset": {
     "count": 1,
@@ -1155,6 +1167,12 @@
    "version": {
     "count": 3,
     "digest": "81f7c9fca55b920ab5bd41c061499321d16efac292a180ed14541a9ae1173e83"
+   }
+  },
+  "runtime/demoapp-launch/net_probe_policy.h": {
+   "offset": {
+    "count": 6,
+    "digest": "5b3a41db6f28049861d95174f4ee99b58f8069e56ca487dd6085577f68589b0e"
    }
   },
   "runtime/demoapp-launch/run.py": {

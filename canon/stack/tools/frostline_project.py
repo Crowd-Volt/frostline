@@ -175,10 +175,13 @@ def summary(start=None, home=None, uid=None):
 
 PROJECT_FILE = ('.frostline', 'project.yaml')
 MAX_PROJECT_BYTES = 8 * 1024
+FIXTURE_ROUTE_MAX = 120
 PROJECT_KEYS = ('app', 'default_recipe', 'bundle', 'build', 'backend_env', 'backend_arg', 'visual_parity', 'surprise_mask')
+PROJECT_KEYS += ('fixture_route',)
 _ENV_RE = re.compile(r'^[A-Z_][A-Z0-9_]{0,63}$')
 _ARG_RE = re.compile(r'^--?[A-Za-z][A-Za-z0-9_.-]{0,62}$')
 BUNDLE_SUFFIXES = ('.app', '.zip', '.tar.gz', '.tgz')
+PROJECT_KEYS += ('backend_origin',)
 _APP_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$')
 
 
@@ -189,7 +192,9 @@ def read_project_file(root, uid=None):
         bundle: build/MyApp.app    # the built app (.app, .zip, .tar.gz) inside the project: `frostline dev` adds it when it changed
         build: ./scripts/build-sim.sh   # the project's own command that makes the bundle: `frostline dev --build` runs it, nothing else does
         backend_env: EXPO_PUBLIC_API_URL   # how `frostline dev --backend URL` tells the app: an environment variable of the commands dev starts
+        backend_origin: https://api.example.test/health   # default configured base or health URL (backend_preflight is accepted as the same setting)
         backend_arg: --api-url             # or a launch argument of the app, given before the URL (either or both)
+        fixture_route: myapp://fixture/list  # repeat for each static route; visible in status and look
     Returns ({key: value}, [problems]); an unreadable, oversized or foreign file is a problem and reads as empty. Unknown keys
     are ignored (a later release may read them)."""
     uid = os.getuid() if uid is None else uid
@@ -205,6 +210,9 @@ def read_project_file(root, uid=None):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, 'rb') as f:
+            opened = os.fstat(f.fileno())
+            if not stat.S_ISREG(opened.st_mode) or not _owned(opened, uid) or opened.st_size > MAX_PROJECT_BYTES:
+                return {}, ['%s changed while reading the project file' % path]
             text = f.read(MAX_PROJECT_BYTES + 1).decode('utf-8', 'replace')
     except OSError as e:
         return {}, ['cannot read %s: %s' % (path, e.strerror or e)]
@@ -225,7 +233,8 @@ def read_project_file(root, uid=None):
         if key in ('metro_service', 'ready_label', 'reload_settle_s'):
             problems.append('line %d: %s moved to reload: {kind: metro, service, settle_s, ready}' % (n, key))
             continue
-        if key not in PROJECT_KEYS:
+        backend_alias = key == 'backend_preflight'
+        if key not in PROJECT_KEYS and not backend_alias:
             continue
         if key == 'visual_parity' and value not in ('true', 'false'):
             problems.append('line %d: visual_parity takes true or false' % n)
@@ -241,6 +250,20 @@ def read_project_file(root, uid=None):
             problems.append('line %d: backend_env is an environment variable name (CAPITALS, digits, _)' % n)
         elif key == 'backend_arg' and not _ARG_RE.fullmatch(value):
             problems.append('line %d: backend_arg is a launch argument such as --api-url' % n)
+        elif key == 'fixture_route':
+            routes = out.setdefault('fixture_routes', [])
+            if len(routes) < 20 and re.fullmatch(r'[A-Za-z][A-Za-z0-9+.-]*:[^\s]+', value) and len(value) <= FIXTURE_ROUTE_MAX and value.isprintable():
+                routes.append(value)
+            else:
+                problems.append(f"line {n}: fixture_route is a URL without whitespace (up to 20 routes, {FIXTURE_ROUTE_MAX} characters each)")
+        elif key == 'backend_origin' or backend_alias:
+            if (not value.startswith(('http://', 'https://')) or len(value) > 300 or any(c in value for c in '?#@')
+                    or not value.isprintable() or any(c.isspace() for c in value)):
+                problems.append(f'line {n}: {key} must be a static HTTP(S) URL without credentials, whitespace, queries or fragments' )
+            elif backend_alias:
+                out.setdefault('backend_origin', value)
+            else:
+                out['backend_origin'] = value
         elif key == 'build' and (not value or len(value) > 400 or any(not c.isprintable() for c in value)):
             problems.append('line %d: build is one line, at most 400 characters' % n)
         else:

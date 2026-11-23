@@ -87,7 +87,7 @@ class UpRefusal(unittest.TestCase):
                     values = dict(STATE=root, RUNS=root / 'runs', AGENT_ROOT=root, R=root,
                         RECIPE=recipe, CANON=root, LAUNCH_LOCK=root / 'launch.lock',
                         DEVICE=None, SOLO=True, GATED=False, MULTI=True, _DEV_ARG=None,
-                        CALLER='test', USERS=types.SimpleNamespace(claim=claim, is_admin=lambda c: True))
+                        CALLER='test', USERS=types.SimpleNamespace(claim=claim, is_admin=lambda c: True, user_uid=lambda c: None))
                     for key, value in values.items():
                         stack.enter_context(patch.object(F, key, value))
                     stop_path = str(root / '.trace-1-aa.stop')
@@ -147,7 +147,7 @@ class UpRefusal(unittest.TestCase):
         args = F.parser().parse_args(['up', '--app', str(app), '--name', 'spawn', '--no-wait'])
         values = dict(STATE=root, RUNS=root / 'runs', AGENT_ROOT=root, R=root, RECIPE=recipe, CANON=root,
                       LAUNCH_LOCK=root / 'launch.lock', DEVICE=None, SOLO=True, GATED=False, MULTI=False, _DEV_ARG=None,
-                      CALLER='test', USERS=types.SimpleNamespace(claim=lambda path, caller: None, is_admin=lambda c: True))
+                      CALLER='test', USERS=types.SimpleNamespace(claim=lambda path, caller: None, is_admin=lambda c: True, user_uid=lambda c: None))
         for key, value in values.items():
             stack.enter_context(patch.object(F, key, value))
         stop_path = str(root / '.trace-1-bb.stop')

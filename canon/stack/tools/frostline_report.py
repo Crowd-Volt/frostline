@@ -38,6 +38,7 @@ import tarfile
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
@@ -854,6 +855,55 @@ def human_summary(res):
         '  audit    0 secret values · %d crash report(s) · ui-tree %s' % (res['ips'], res['ui_tree']['source']),
         '  send     the .tar.gz yourself (report never uploads)',
     ]
+
+
+JS_SECRET_RX = [(re.compile(r'(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}'), r'\1 <redacted>'),
+                (re.compile(r'eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]*'), '<redacted-jwt>'),
+                (re.compile(r'(?i)((?:access|refresh|id|auth|session|csrf|api|secret|private)?[_-]?(?:token|key|secret|password|passwd|pwd|cookie'
+                            r'|authorization|signature|sig)["\']?\s*[:=]\s*["\']?)[^\s"\'&,;}]{4,}'), r'\1<redacted>'),
+                (re.compile(r'[A-Za-z0-9+_=-]{40,}'), '<redacted>')]
+
+
+def js_redact(text: str) -> str:
+    """L4-0170: the same token filter the in-app sink applies, again at read time (older logs, rctlog rows from older kits)."""
+    if not isinstance(text, str):
+        return text
+    for rx, sub in JS_SECRET_RX:
+        text = rx.sub(sub, text)
+    return text
+
+
+def js_http_endpoint(url: object, secrets: tuple[bytes, ...] = ()) -> str | None:
+    from urllib.parse import urlsplit, urlunsplit
+
+    if not isinstance(url, str) or any(ord(c) < 32 or ord(c) == 127 for c in url):
+        return None
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    authority = parts.netloc.rsplit('@', 1)[-1]
+    if parts.scheme not in ('http', 'https') or not authority:
+        return None
+    endpoint = urlunsplit((parts.scheme, authority, parts.path, '', ''))
+    return js_redact(scrub_bytes(endpoint.encode('utf-8', 'replace'), secrets,
+                                    redact_ip_email=False).decode('utf-8', 'replace'))
+
+
+def js_log_matches(rx: re.Pattern[Any], row: dict[str, Any]) -> bool:
+    request = ' '.join(row[k] for k in ('method', 'url') if k in row)
+    return bool(rx.search(row['message']) or (request and rx.search(request)))
+
+
+def drop_runtime_lines(out: dict[str, Any], runtime_line: re.Pattern[str]) -> dict[str, Any]:
+    """DOGFOOD-1 #15: 188 of the last 400 native lines were the runtime's own (frostline-tick, linux-display ...). Without
+    --grep and without --all, `logs --native` shows the app's lines and says how many runtime lines it left out."""
+    kept = [line for line in out.get('lines') or [] if not (isinstance(line, str) and runtime_line.match(line))]
+    n = len(out.get('lines') or []) - len(kept)
+    if n:
+        out = dict(out, lines=kept, count=len(kept), runtime_lines_hidden=n,
+                   note=f'{n} runtime lines (frostline-*, linux-display, darling:) hidden: --all shows them, --grep RE searches them')
+    return out
 
 
 if __name__ == '__main__':

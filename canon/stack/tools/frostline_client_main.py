@@ -3279,11 +3279,14 @@ def run_as_caller(argv, json_out, interactive):
     def run_started():
         deadline[0] = time.monotonic() + run_seconds
 
-    def _exec_cli(cli_args, run_id, cleanup=False):
+    def _exec_cli(cli_args, run_id, cleanup=False, *, max_seconds: float | None = None):
         """one inner call as the member, within a wall budget (the run's deadline, at most RUN.MAX_CALL_S) and a byte budget on
         its reply, both enforced while it runs; the teardown of a run has its own budget past the run's deadline"""
         env = dict(env_for(True), FROSTLINE_RUN_ID=run_id)
         remaining = RUN.CLEANUP_BUDGET_S if cleanup else min(RUN.MAX_CALL_S, deadline[0] - time.monotonic())
+        call_limited = max_seconds is not None and max_seconds < remaining
+        if call_limited:
+            remaining = max_seconds
         if remaining <= 0:
             return {'ok': False, 'error': 'timeout', 'message': 'run deadline reached before the inner call'}
         try:
@@ -3292,7 +3295,7 @@ def run_as_caller(argv, json_out, interactive):
         except OSError as error:
             return {'ok': False, 'error': 'cli', 'message': 'inner call could not start: %s' % (error.strerror or error)}
         if status == 'timeout':
-            return {'ok': False, 'error': 'timeout', 'message': 'inner call reached the run deadline'}
+            return {'ok': False, 'error': 'timeout', 'message': ('inner call reached its wait limit' if call_limited else 'inner call reached the run deadline')}
         if status == 'too-large':
             return {'ok': False, 'error': 'budget', 'message': 'inner call reply exceeds %d bytes' % RUN.MAX_CALL_REPLY_BYTES}
         try:
@@ -3672,6 +3675,27 @@ def main():
     if argv and argv[0] == 'skill':   # the agent cheat sheet: read from the kit and installed as you, not the service user
         import frostline_skill
         sys.exit(frostline_skill.run(argv[1:], json_out=json_out))
+    if ((argv[:1] == ['up'] or (argv[:2] == ['net', 'probe'] and '--app-origin' in argv)) and
+            not CU.help_requested(argv[1:]) and not any(x.partition('=')[0] == '--project-origin' for x in argv)):
+        import frostline_dev as DV
+        import frostline_project as P
+        if root := P.find_root():
+            settings, _ = P.read_project_file(root)
+            app_args = []
+            if argv[0] == 'up':
+                for index, word in enumerate(argv[:-1] if argv[-1] == '--app-arg' else argv):
+                    if word == '--':
+                        break
+                    if word.startswith('--app-arg='):
+                        app_args.append(word.split('=', 1)[1])
+                    elif word == '--app-arg':
+                        app_args.append(argv[index + 1])
+            origin = DV.probe_origin(settings, P.read_services(root)[0],
+                                     backend=DV.launch_backend(settings.get('backend_arg'), app_args),
+                                     metro=(P.read_reload(root)[0] or {}).get('service'))
+            if origin is not None:
+                at = passthrough.index('--') if '--' in passthrough else len(passthrough)
+                passthrough[at:at] = ['--project-origin=' + origin]
     if argv and argv[0] == 'status' and not CU.help_requested(argv[1:]):   # agent-loop lane: recipes + default device + the dev source checkout
         from frostline_devsource import visible
         checkout = visible(dev_source_device()) if not os.environ.get('FROSTLINE_DEV_KEEPER') else None
@@ -3683,6 +3707,13 @@ def main():
             sys.stderr.write('frostline gc: removed %d abandoned app stage(s) from your account\n' % removed)
     if argv and argv[0] == 'exec':   # lab 3 v50: staged for the service user, outputs back as the caller's files
         sys.exit(exec_staged(passthrough, json_out, interactive))
+    if argv[:1] == ['up'] and not CU.help_requested(argv[1:]):
+        import frostline_project as P
+        project = P.find_root()
+        if project:
+            settings, _ = P.read_project_file(project)
+            at = passthrough.index('--') if '--' in passthrough else len(passthrough)
+            passthrough[at:at] = ['--fixture-route=' + route for route in settings.get('fixture_routes', [])]
     if argv and argv[0] in ('up', 'relaunch', 'test'):
         passthrough = staged_paths(passthrough, json_out, interactive)   # lab 3 v50: caller paths read as the caller
     try:

@@ -500,6 +500,7 @@ class LaunchExecStopPost(unittest.TestCase):
 
     def _launch_ns(self, fl_home, fl_state, fake_run):
         import secrets
+        import stat
         import time
         tree = ast.parse(self.LAUNCH_PY.read_text())
         want_fns = {'_systemd_exec_arg', 'cgroup_stop_post_property', 'installed_launch', 'resident_worker_path', 'child_env_to_file'}
@@ -509,7 +510,7 @@ class LaunchExecStopPost(unittest.TestCase):
                 or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '') in want_vars for t in n.targets))]
         fake_sub = types.SimpleNamespace(run=fake_run)
         ns = {
-            'Path': Path, 'json': json, 'os': os, 'secrets': secrets, 'time': time,
+            'Path': Path, 'json': json, 'os': os, 'secrets': secrets, 'stat': stat, 'time': time,
             'subprocess': fake_sub, 'sha': lambda p: '0' * 64, 'UNIT_MEMORY_MAX': 1 << 30,
             'FL_HOME': fl_home, 'FL_STATE': fl_state, 'FL_CACHE': fl_state / 'cache',
         }
@@ -517,6 +518,7 @@ class LaunchExecStopPost(unittest.TestCase):
         return ns
 
     def _run_installed_launch(self, fl_home, fl_state):
+        fl_state.mkdir(parents=True, exist_ok=True)
         (fl_home / 'frostline').mkdir(parents=True, exist_ok=True)
         (fl_home / 'frostline' / 'PROVIDER-HEAD').write_text('deadbeef\n')
         captured = []
@@ -554,7 +556,7 @@ class LaunchExecStopPost(unittest.TestCase):
             words = _parse_systemd_exec_words(prop[len('--property=ExecStopPost=-:'):])
             expected_tool = str(fl_home / 'stack/tools/frostline_cgroup.py')
             self.assertEqual(words[:5], ['/usr/bin/python3', '-B', '-I', expected_tool, '--stop-post'])
-            self.assertTrue(words[5].startswith(str(fl_state / 'demoapp-launch/.local/controller-runs')))
+            self.assertTrue(words[5].startswith(str(fl_state / 'controller-runs')))
             self.assertTrue(words[5].endswith('/unit-cgroup.json'))
             self.assertIn('%s', words[3])
             self.assertIn('${HOME}', words[3])

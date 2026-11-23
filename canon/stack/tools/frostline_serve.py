@@ -232,6 +232,7 @@ VERBS = {
     'hold': ('drive', ['N', 'N'], {'--ms': 'W', '--to': 'N2', '--move-ms': 'W', '--after-ms': 'W'}),
     'type': ('drive', ['T'], {'--via': 'W', '--no-verify': 'F', '--secret': 'F', '--no-check': 'F'}),
     'key': ('drive', ['W'], {'--count': 'N', '--hold': 'W', '--gap': 'W', '--down': 'F', '--up': 'F', '--timeline': 'W'}),
+    'open-url': ('drive', ['T'], {'--inline-png': 'F'}),
     'back': ('drive', [], dict(_DRIVE_WAIT)),
     'restart-app': ('drive', [], dict(_DRIVE_WAIT)),
     'snapshot': ('drive', [], dict(_DRIVE_WAIT)),

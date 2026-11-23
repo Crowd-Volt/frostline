@@ -18,6 +18,18 @@ import generate_fl_types as generate
 
 
 class RunTypes(unittest.TestCase):
+    def test_diagnostic_declarations_have_typed_arguments_and_replies(self) -> None:
+        declaration = run.typescript_declaration()
+        for call in (
+            'open_url: { args: { url: string; wait?: number }; reply:',
+            'net_probe: { args: { url: string; timeout?: number }; reply:',
+            'logs: { args: { source?: FrostlineLogSource; tail?: number; grep?: string; since_last?: boolean }; reply: FrostlineLogs',
+            'autopsy: { args: Record<string, never>; reply: FrostlineAutopsy',
+            'assert_clean(options?: { check_logs?: boolean })',
+        ):
+            with self.subTest(call=call):
+                self.assertIn(call, declaration)
+
     def test_checked_in_declaration_matches_broker_and_manifest(self):
         manifest = json.loads(Path(run.__file__).with_name('verbs.json').read_text())
         calls = manifest['code_mode']['calls']

@@ -9,6 +9,31 @@ import os
 import difflib
 import re
 
+# L4-0183: the `up` readiness budget. `--timeout` (default 240) is the whole-launch host budget and `--ui-timeout`
+# (default 300) is the first-screen wait. The supervisor decides a launch that never shows a first screen at ui_timeout
+# (state -> ready with ui=false), so the CLI budget must reach at least ui_timeout, or a larger --ui-timeout is silently
+# cut short by the --timeout default (MEASURED canon4.33 build stream: `frostline up Authenticator --ui-timeout 300`
+# returned "home not ready within 240 s" at 240 s while the session kept booting in state "launching").
+DEFAULT_UP_TIMEOUT = 240.0
+DEFAULT_UI_TIMEOUT = 300.0
+
+
+def up_readiness_budget(timeout: str | int | float | None, ui_timeout: str | int | float | None) -> float:
+    """The host seconds `frostline up` waits for 'ready' given the raw flag values (None = the default)."""
+    t = DEFAULT_UP_TIMEOUT if timeout is None else float(timeout)
+    u = DEFAULT_UI_TIMEOUT if ui_timeout is None else float(ui_timeout)
+    return max(t, u)
+
+
+def budget_args(p: argparse.ArgumentParser) -> None:
+    """lab 4 L4-0100"""
+    p.add_argument('--cpus', help='CPU budget: auto (devices: a fair block of the host CPUs; live devices are re-split), share '
+                   '(shared CPUs, pools sized to the fair share), all, a list like 0-2,5, or a count N (N dedicated CPUs, never '
+                   're-split: use it for motion and timing reviews). The JSON states the budget as app_cpus')
+    p.add_argument('--slots', type=int, choices=range(1, 65), metavar='N',
+                   help='with --cpus auto: split the host into at least N blocks (default: live devices + 1; FROSTLINE_DEVICE_SLOTS)')
+
+
 # A guessed verb that means exactly one existing verb and takes the same arguments runs as that verb.
 # Only verbs the installed client hands over untouched are aliased (it stages paths for add, up, screenshot, ...).
 ALIASES = {'list': 'apps', 'ls': 'apps', 'ui': 'ui-tree', 'tree': 'ui-tree', 'log': 'logs', 'stop': 'down'}

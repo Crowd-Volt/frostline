@@ -634,6 +634,9 @@ def render(ui, cmd, o, cfg=None):
     else:
         keys = [k for k in o if k not in ('ok', 'cmd', 'ms')]
         lines = [_ok(ui, cmd + (' · ' + ', '.join('%s %s' % (k, o[k]) for k in keys[:4] if not isinstance(o[k], (dict, list))) if keys else ''))]
+    if cmd in ('status', 'look') and o.get('url_schemes'):
+        lines = [*(lines or []), '  URL schemes  ' + ', '.join(o['url_schemes'])]
+        lines.extend('  Fixture  ' + url for url in o.get('fixture_routes', []))
     effect = o.get('effect') or {}
     if effect.get('screen_may_be_stale'):
         lines = [*(lines or []), '  ' + effect['note'], '  Check  ' + effect['check']]
@@ -656,6 +659,9 @@ def r_up(ui, o, cfg):
         lines.append('  Phases      ' + ' · '.join(times + ['cache ' + cache]))
     if o.get('screenshot'):
         lines.append('  Screenshot  %s' % o['screenshot'])
+    if probe := o.get('backend_probe'):
+        fallback = f"{probe.get('origin')} HTTP {probe.get('http_status')}"
+        lines.append('  Backend     ' + (probe.get('message') or fallback))
     if (o.get('metal') or {}).get('hint'):   # canon4.22: a Flutter app without the Metal layer (one line, never a failure)
         lines.append('  Metal       off: %s' % o['metal']['hint'])
     life = o.get('lifetime') or {}
@@ -989,12 +995,27 @@ def r_control(ui, o, cfg):
     return [_ok(ui, 'Agent is driving.')]
 
 
-RENDER = {'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'devices': r_devices, 'control': r_control, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
+def r_net(ui: object, o: dict, cfg: object) -> list[str]:
+    lines = [f"  {o.get('method')} {o.get('origin')} · HTTP {o.get('http_status') or 'unavailable'}"]
+    lines.extend(f"  {stage.upper()}  {(o.get(stage) or {}).get('state', 'unknown')}"
+                 for stage in ('dns', 'tcp', 'tls'))
+    lines.append('  Response check  ' + ('passed' if o['ok'] else 'failed'))
+    if o.get('error_code') is not None:
+        lines.append(f"  Network error  {o['error_domain']} {o['error_code']}")
+    return lines
+
+
+def r_autopsy(ui: object, o: dict, cfg: object) -> list[str]:
+    import frostline_autopsy as AU
+    return AU.render_human(o)
+
+
+RENDER = {'net': r_net, 'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'devices': r_devices, 'control': r_control, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
           'swipe': lambda ui, o, c: [_ok(ui, 'Swiped')], 'type': r_type, 'key': lambda ui, o, c: [_ok(ui, 'Pressed %s' % o.get('key', ''))],
           'look': r_look, 'locate': r_locate, 'ui-tree': r_tree, 'find': r_find, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
           'back': lambda ui, o, c: [_ok(ui, 'Went back')], 'wait-stable': lambda ui, o, c: [_ok(ui, 'Screen is still' if o.get('still', True) else _sentence(o.get('note') or 'still animating'))],
           'relaunch': lambda ui, o, c: [_ok(ui, 'Relaunched  %s' % _dim(ui, '(%s)' % U.human_time(o.get('relaunch_s') or 0)))],
-          'report': r_report, 'gc': r_gc}
+          'report': r_report, 'autopsy': r_autopsy, 'gc': r_gc}
 
 
 # ---------------------------------------------------------------------------------------------------- failures
@@ -1021,6 +1042,8 @@ def failure(ui, cmd, kind, message, extra=None):
     if extra and extra.get('why'):
         why = extra['why']
     lines = ['%s %s' % (ui.mark('fail'), ui.c('1', _sentence(message)))]
+    if cmd == 'net' and extra and extra.get('response_check'):
+        lines.extend(r_net(ui, dict(extra, ok=False), None))
     if why and why.rstrip('.') not in message:
         lines.append('  ' + why)
     if nxt:

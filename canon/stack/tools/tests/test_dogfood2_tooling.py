@@ -3,6 +3,7 @@ N6 a flow says it left its device up and the busy error names `frostline down`; 
 N10 report packs the caller's last run, not one of the kit's own launches; run-1 21 a slow launch says where it is.
 Run: python3 -m unittest canon/stack/tools/tests/test_dogfood2_tooling.py"""
 from _scratch import scratch_dir
+import inspect
 import io
 import json
 import os
@@ -91,8 +92,7 @@ class ReportPacksTheCallersRun(unittest.TestCase):
             self.assertEqual(got.name, 'agent-20261118T042745-x-amelia')
 
     def test_report_without_run_asks_for_the_callers_last(self):
-        src = (HERE / 'frostline.py').read_text()
-        body = src[src.index('def cmd_report(a):'):src.index('def budget_args(p):')]
+        body = inspect.getsource(F.cmd_report)
         self.assertIn("_, run, _, _ = _run_arg(a.run or 'last')", body)   # the run is resolved and authorized first
         self.assertLess(body.index("_run_arg(a.run or 'last')"), body.index('FR.run(a, run_dir=run)'))
 

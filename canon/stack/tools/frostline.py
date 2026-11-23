@@ -258,6 +258,9 @@ CALL = {'argv': sys.argv[1:]}
 # devx DX-0004: TTY-aware output. JSON (the agent contract) when stdout is not a terminal or with --json; on a terminal
 # the same objects are rendered as a few plain lines by frostline_human.py. --json/-v/-q are accepted anywhere.
 import frostline_posture as POSTURE  # noqa: E402
+import frostline_net_probe as NP  # noqa: E402
+import frostline_open_url as URL  # noqa: E402
+from frostline_report import drop_runtime_lines, js_http_endpoint, js_log_matches, js_redact  # noqa: E402
 import frostline_human as H   # noqa: E402
 H.CALLER = CALLER if MULTI else None   # lab 4 L4-0224: resolve_app looks in the caller's apps, then the shared ones
 import frostline_ui as U      # noqa: E402
@@ -543,8 +546,13 @@ def transcript(obj):
             with open(run / 'agent-calls.jsonl', 'a') as f:
                 # tap-label and OCR report raw display points. Record the orientation when the CLI wrote them.
                 orientation = scene_orientation(s) if s.get('frames') and obj.get('cmd') in ('tap', 'tap-label', 'double-tap') else None
-                entry = {'t': round(T_START, 3), 'argv': CALL['argv'],
-                         'result': {k: v for k, v in obj.items() if k != '_surprise'} if '_surprise' in obj else obj}
+                argv = CALL['argv']
+                result = {k: v for k, v in obj.items() if k != '_surprise'} if '_surprise' in obj else obj
+                if obj.get('cmd') == 'open-url':
+                    argv = ['open-url']
+                    if isinstance(obj.get('frame'), dict):
+                        result = dict(result, frame={k: v for k, v in obj['frame'].items() if k != 'png_b64'})
+                entry = {'t': round(T_START, 3), 'argv': argv, 'result': result}
                 if orientation and orientation != 1:
                     entry['orientation'] = orientation
                 f.write(json.dumps(entry,
@@ -1537,7 +1545,7 @@ def stall_request(s, trigger, **detail):
 
 INPUT_COMMANDS = {
     'tap', 'double-tap', 'tap-label', 'swipe', 'hold', 'pinch', 'multitouch',
-    'key', 'type', 'back', 'rotate', 'appearance', 'posture', 'restart-app', 'relaunch', 'test',
+    'key', 'type', 'back', 'rotate', 'appearance', 'posture', 'open-url', 'restart-app', 'relaunch', 'test',
 }
 _control_depth = 0
 
@@ -4105,21 +4113,9 @@ def _launch_lock(fd, mode, timeout=30):
             time.sleep(min(.1, remaining))
 
 
-# L4-0183: the `up` readiness budget. `--timeout` (default 240) is the whole-launch host budget and `--ui-timeout`
-# (default 300) is the first-screen wait. The supervisor decides a launch that never shows a first screen at ui_timeout
-# (state -> ready with ui=false), so the CLI budget must reach at least ui_timeout, or a larger --ui-timeout is silently
-# cut short by the --timeout default (MEASURED canon4.33 build stream: `frostline up Authenticator --ui-timeout 300`
-# returned "home not ready within 240 s" at 240 s while the session kept booting in state "launching").
-DEFAULT_UP_TIMEOUT = 240.0
-DEFAULT_UI_TIMEOUT = 300.0
-
-
-def up_readiness_budget(timeout, ui_timeout):
-    """The host seconds `frostline up` waits for 'ready' given the raw flag values (None = the default)."""
-    t = DEFAULT_UP_TIMEOUT if timeout is None else float(timeout)
-    u = DEFAULT_UI_TIMEOUT if ui_timeout is None else float(ui_timeout)
-    return max(t, u)
-
+DEFAULT_UP_TIMEOUT = CU.DEFAULT_UP_TIMEOUT
+DEFAULT_UI_TIMEOUT = CU.DEFAULT_UI_TIMEOUT
+up_readiness_budget = CU.up_readiness_budget
 
 _LANG_RE = r'[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}'
 _LOCALE_RE = r'[A-Za-z]{2,3}(_[A-Za-z0-9]{2,8}){0,3}'
@@ -4790,6 +4786,7 @@ def _cmd_up(a):
         s['ls_prep_wait'] = ls_wait   # canon4.20 goal 4
     if DEVICE:
         s['device'] = DEVICE   # lab 4 L4-0097
+    _probe().configure_session(a, s)
     if trace_stop:
         s['readahead_trace_stop'] = trace_stop   # lab 4 L4-0081: the supervisor creates it at first UI
     if getattr(a, 'app', None) and not getattr(a, 'xct', None) and not Path(a.app).is_dir():
@@ -4816,6 +4813,8 @@ def _cmd_up(a):
             s['pruned'] = prune_staged(rc['bundle_id'], also_keep=(str(d),))
         except Exception as e:
             s['pruned'] = {'error': repr(e)}
+    if routes := getattr(a, 'fixture_route', []):
+        s['fixture_routes'] = url_routes(dict(s, fixture_routes=routes[:20]))['fixture_routes']
     # canon4.25 goal 1 (root's rule: app data persists, as on the simulator): the app's home is seeded from its saved data on this
     # device and saved back when the launch ends (run.sh, before the prefix goes); --clear-state wipes it first (a fresh device;
     # the scoreboard and the gate pass it). Internal launches (cache, order records, LaunchServices prep), XCTest runs and
@@ -4936,7 +4935,9 @@ def _cmd_up(a):
     if a.no_wait:
         return {'ok': True, 'session': sid, 'state': 'booting', 'run': str(run), 'disk_free_gb': round(free_gb, 1), 'device': DEVICE,
                 'moved': getattr(a, '_moved', None), 'cpu_budget': s.get('cpu_budget'), 'phases': up_phase_times(),
-                **({'warnings': [cache_warning]} if cache_warning else {})}
+                **({'warnings': [cache_warning]} if cache_warning else {}),
+                **({'backend_probe': {'state': 'pending', 'next': 'frostline net probe --app-origin'}}
+                   if 'project_origin' in s or 'probe_project_backend' in s else {})}
     deadline = up_deadline
     stage = None
     frozen = s.get('bg_frozen')
@@ -5072,6 +5073,8 @@ def _cmd_up(a):
                     out['order_record'] = oc
             except Exception as error:   # noqa: BLE001 - advisory, never fails a launch
                 out['order_record'] = {'error': repr(error)[:200]}
+        if 'project_origin' in s or 'probe_project_backend' in s:
+            out['backend_probe'] = _probe().preflight(s, max(0, up_deadline - time.monotonic()))
         if HUMAN:   # devx: a person gets the first screen as a file at once (agents call screenshot themselves)
             try:
                 raw = frame_bytes(s)
@@ -8142,6 +8145,14 @@ def status_limits(s=None):
     return out
 
 
+def _probe() -> NP.Probe:
+    return NP.Probe(live_session, text_cmd, Fail, DEVICE, USERS.user_uid(CALLER) if CALLER else os.getuid())
+
+
+def net(a: argparse.Namespace) -> NP.Record:
+    return _probe().run(a)
+
+
 def cmd_status(a):
     s = require_read(read_session(), DEVICE)
     if not s:
@@ -8260,6 +8271,8 @@ def cmd_status(a):
         pass
     app = s.get('app') or {}   # lab 4 L4-0140 (build stream rung 2, ask 6): which app this session runs (it follows relaunch --app)
     out['app'] = {k: app.get(k) for k in ('display', 'source', 'dir', 'bundle_id', 'receipt_sha256', 'executable', 'metro_url')} if app else None
+    if app:
+        out.update(url_routes(s))
     out['dev'] = _device_host(s) if s.get('prefix') else None
     try:
         out['shared_cache'] = _shared_cache_state(s)   # canon4.24
@@ -8714,6 +8727,20 @@ def resolve_ref(s, ref):
     return dict(now, ref='%s~s%d' % (base, saved_gen))
 
 
+_link_scheme = URL.link_scheme
+registered_url_schemes = URL.registered_url_schemes
+url_routes = URL.url_routes
+
+
+def deliver_url(s: URL.Record, url: str) -> str:
+    return URL.deliver(s, url, text_cmd, Fail)
+
+
+@_control_command
+def open_url(a: argparse.Namespace) -> URL.Record:
+    return URL.run(a, live_session, flow_frame, deliver_url, scene_orientation, interface_frame, png_bytes, Fail)
+
+
 def cmd_look(a):
     """tooling lane (audit row 9): screenshot + what is on it, in one call (frostline_look.py)"""
     import base64
@@ -8732,7 +8759,7 @@ def cmd_look(a):
                    state=s.get('state'))
     sz = screen_size(s, raw=raw)
     sw, sh = sz
-    out = {'ok': True, 'state': s.get('state')}
+    out = dict(url_routes(s), ok=True, state=s.get('state'))
     if a.native or a.scale:   # the scale the app sees (3x: 1206x2622 on iPhone 17)
         shot = cmd_screenshot(argparse.Namespace(path=a.path if a.path != '-' else None, native=True, scale=a.scale))
         png = Path(shot['path']).read_bytes()
@@ -12920,19 +12947,13 @@ def _logs_of_run(a):
     return dict(out, read_source=_log_source(d, s))
 
 
-def _drop_runtime_lines(out):
-    """DOGFOOD-1 #15: 188 of the last 400 native lines were the runtime's own (frostline-tick, linux-display ...). Without
-    --grep and without --all, `logs --native` shows the app's lines and says how many runtime lines it left out."""
-    kept = [l for l in out.get('lines') or [] if not (isinstance(l, str) and RUNTIME_LINE.match(l))]
-    n = len(out.get('lines') or []) - len(kept)
-    if n:
-        out = dict(out, lines=kept, count=len(kept), runtime_lines_hidden=n,
-                   note='%d runtime lines (frostline-*, linux-display, darling:) hidden: --all shows them, --grep RE searches them' % n)
-    return out
-
-
 def cmd_logs(a):
+    broker_window = getattr(a, 'broker_window', None)
+    if broker_window is not None:
+        CALL['argv'] = ['logs']
     if getattr(a, 'run', None) or getattr(a, 'service', None) or getattr(a, 'launcher', False):
+        if broker_window is not None:
+            raise Fail('usage', 'bounded logs read only the selected device')
         return _logs_of_run(a)
     s = live_session(need_ready=False)
     if not s.get('frames'):
@@ -12943,6 +12964,10 @@ def cmd_logs(a):
         path = Path(s['app_run']) / ('stdout.log' if a.app_stdout else 'stderr.log')
     else:
         path = frames(s) / 'frostline-js-console.log'
+    if broker_window is not None:
+        source = 'native' if a.native else 'app-stdout' if a.app_stdout else 'js'
+        from frostline_run import broker_logs
+        return broker_logs(a, path, source, CFG, js_log_line, Fail)
     try:
         size = path.stat().st_size
     except OSError:
@@ -12971,7 +12996,7 @@ def cmd_logs(a):
             if js:
                 try:
                     row = json.loads(l)
-                    return isinstance(row, dict) and (not rx or js_log_matches(rx, js_log_line(row, known)))
+                    return isinstance(row, dict) and row.get('kind') != 'http-origin' and (not rx or js_log_matches(rx, js_log_line(row, known)))
                 except ValueError:
                     return False
             elif sc:
@@ -12991,7 +13016,9 @@ def cmd_logs(a):
         rows = []
         for l in lines:
             try:
-                rows.append(json.loads(l))
+                row = json.loads(l)
+                if isinstance(row, dict) and row.get('kind') != 'http-origin':
+                    rows.append(row)
             except ValueError:
                 continue
         if a.since is not None:
@@ -13019,7 +13046,7 @@ def cmd_logs(a):
         if not lines and '\\|' in a.grep:
             out['note'] = 'no line matched. This pattern has \\| in it, which here means a literal "|": for "a or b" write a|b'
     if hide:   # DOGFOOD-1 #15 (a --cursor read is filtered here; a --tail read was filtered while reading)
-        out = _drop_runtime_lines(out)
+        out = drop_runtime_lines(out, RUNTIME_LINE)
         if hidden[0]:
             out['runtime_lines_hidden'] = out.get('runtime_lines_hidden', 0) + hidden[0]
             out['note'] = '%d runtime lines (frostline-*, linux-display, darling: and their dumps) were skipped: --all shows them, --grep RE searches them' % out['runtime_lines_hidden']
@@ -13030,45 +13057,6 @@ def cmd_logs(a):
 # filter on 'error'. Exceptions are errors (fatal ones 'fatal'); an HTTP failure is a warning.
 JS_LEVELS = {0: 'trace', 1: 'info', 2: 'warn', 3: 'error', 4: 'fatal'}
 JS_KIND_LEVEL = {'js-error': 3, 'js-exception': 3, 'soft-exception': 3, 'http-failure': 2}
-JS_SECRET_RX = [(re.compile(r'(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}'), r'\1 <redacted>'),
-                (re.compile(r'eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]*'), '<redacted-jwt>'),
-                (re.compile(r'(?i)((?:access|refresh|id|auth|session|csrf|api|secret|private)?[_-]?(?:token|key|secret|password|passwd|pwd|cookie'
-                            r'|authorization|signature|sig)["\']?\s*[:=]\s*["\']?)[^\s"\'&,;}]{4,}'), r'\1<redacted>'),
-                (re.compile(r'[A-Za-z0-9+_=-]{40,}'), '<redacted>')]
-
-
-def js_redact(text):
-    """L4-0170: the same token filter the in-app sink applies, again at read time (older logs, rctlog rows from older kits)."""
-    if not isinstance(text, str):
-        return text
-    for rx, sub in JS_SECRET_RX:
-        text = rx.sub(sub, text)
-    return text
-
-
-def js_log_matches(rx, row):
-    request = ' '.join(row[k] for k in ('method', 'url') if k in row)
-    return bool(rx.search(row['message']) or (request and rx.search(request)))
-
-
-def js_http_endpoint(url, secrets):
-    from urllib.parse import urlsplit, urlunsplit
-    import frostline_report as FR
-
-    if not isinstance(url, str) or any(ord(c) < 32 or ord(c) == 127 for c in url):
-        return None
-    try:
-        parts = urlsplit(url)
-    except ValueError:
-        return None
-    authority = parts.netloc.rsplit('@', 1)[-1]
-    if parts.scheme not in ('http', 'https') or not authority:
-        return None
-    endpoint = urlunsplit((parts.scheme, authority, parts.path, '', ''))
-    return js_redact(FR.scrub_bytes(endpoint.encode('utf-8', 'replace'), secrets,
-                                    redact_ip_email=False).decode('utf-8', 'replace'))
-
-
 def js_log_line(r, secrets=()):
     """One js log row for `frostline logs`: named level, redacted message, and for exceptions the error name and the first JS
     stack frames as 'method (file:line:column)'."""
@@ -15870,6 +15858,11 @@ def _doctor_bundle(a):
     return res
 
 
+def autopsy(a: argparse.Namespace) -> dict:
+    import frostline_autopsy as AU
+    return AU.cli(a, SESSION, RUNS, R, CFG, DEVICE, CALLER if MULTI and not GATED and not USERS.is_admin(CALLER) else None, Fail)
+
+
 # ------------------------------------------------------------------------------------------------ Maestro-compatible flows
 # canon4.5: `frostline flow FILE.yaml` runs a subset of Maestro's flow format on the CLI's primitives, so the same flow
 # files also run under real Maestro on a Mac or in CI. Selectors come from the observer's view tree (P65): text matches
@@ -17559,17 +17552,16 @@ def _flow_step(s, st, out_dir, state):
 
 @_control_command
 def flow_open_link(s, a, state):
-    """lab 4 L4-0220: Maestro openLink on iOS opens the URL the way the system does (simctl openurl): here the app asks
-    UIApplication to open it, so it takes the device's URL path (LaunchServices -> the open-application listener ->
-    the app's scene, lab 2 C18), as a link tapped in another app would. Needs the observer's diagnostic message verb (the
-    diagverbs launch variant: frostline up NAME --variant diagverbs). A stopped app is launched first."""
+    """Use typed delivery for registered schemes. Keep the opt-in legacy diagnostic flow path."""
     url = str(a['link'])
-    if any(c.isspace() for c in url) or '%20' in url:
-        raise StepFailed('openLink: a link with spaces or %20 is not supported yet')
     if state.get('stopped'):
         cmd_relaunch(argparse.Namespace(timeout=120, clear_state=False))
         state['stopped'] = False
         s = state['session'] = live_session()
+    if _link_scheme(url) in registered_url_schemes(s) and 'diagverbs' not in (s.get('variant') or '').split('+'):
+        return {'opened': deliver_url(s, url) + ':', 'via': 'UIKit'}
+    if any(c.isspace() for c in url) or '%20' in url:
+        raise StepFailed('openLink: a link with spaces or %20 is not supported by the legacy diagnostic path')
     if 'diagverbs' not in (s.get('variant') or '').split('+'):
         raise StepFailed('openLink needs the session launched with --variant diagverbs (the observer opens the URL '
                          'through UIApplication)')
@@ -18361,13 +18353,7 @@ def cmd_report(a):
 
 # ------------------------------------------------------------------------------------------------ main
 
-def budget_args(p):
-    """lab 4 L4-0100"""
-    p.add_argument('--cpus', help='CPU budget: auto (devices: a fair block of the host CPUs; live devices are re-split), share '
-                   '(shared CPUs, pools sized to the fair share), all, a list like 0-2,5, or a count N (N dedicated CPUs, never '
-                   're-split: use it for motion and timing reviews). The JSON states the budget as app_cpus')
-    p.add_argument('--slots', type=int, choices=range(1, 65), metavar='N',
-                   help='with --cpus auto: split the host into at least N blocks (default: live devices + 1; FROSTLINE_DEVICE_SLOTS)')
+budget_args = CU.budget_args
 
 
 class JsonParser(argparse.ArgumentParser):
@@ -18517,6 +18503,7 @@ def parser():
                    '70 MiB less per idle device (two more idle devices on one host), a slower first keyboard (0.25 s), picker (1.3 s) and share sheet '
                    '(1.4 s); one shown in the first seconds can time out. Location services stay warm in both')
     u.add_argument('--timeout', type=float, default=None, help=adv('host seconds to wait for ready, independent of --time-scale (default 240)'))
+    u.add_argument('--fixture-route', action='append', default=[], help=argparse.SUPPRESS)
     u.add_argument('--framestats', action='store_true', help='an app that draws with Metal (games, Flutter, maps) logs its own frame '
                    'statistics, so `frostline stats` can report the app\'s frame rate; one log line every 30 frames')
     u.add_argument('--time-scale', type=int, default=1, metavar='N',
@@ -18583,8 +18570,10 @@ def parser():
                    "device's standby (up --standby) instead of a new launch; refused, with the reason, when there is none or it "
                    'cannot run APP'))
     u.add_argument('--location', help='the simulated location LAT,LON (default: none, as a fresh Mac Simulator reports no location)')
+    u.add_argument('--project-origin', help=argparse.SUPPRESS)
     u.add_argument('--sigtrace', action='store_true', help=adv('bpftrace signal trace into RUN/sigtrace.txt (capped at 2 MB)'))
     budget_args(u)   # lab 4 L4-0100
+    NP.add_parser(sub, ex)
     te = sub.add_parser('test', help='canon4.9: run an XCTest bundle (JUnit XML + summary)')
     te.add_argument('target', help='the test products directory (with the .xctestrun) or the .app / .xctest in it')
     te.add_argument('--xctestrun', help='the .xctestrun file (default: the only one next to TARGET)')
@@ -18692,6 +18681,7 @@ def parser():
                         **ex("frostline do --json - < steps.json"))
     do.add_argument('source', choices=('-',), help='read the JSON step sequence from stdin')
     do.add_argument('--only', choices=('buttons', 'fields', 'text', 'all'), help='return compact rows from the last screen')
+    URL.add_parser(sub, ex)
     lk = sub.add_parser('look', help='the screen in one call: saves a screenshot and returns its path, size, scale, hash, whether it changed since the last look, how blank it is, and the top labels with their centres',
                         **ex('frostline look --json', 'frostline look /tmp/home.png --labels 40', 'frostline look --diff   (what changed since your last look: labels and screen regions)', 'frostline look --save-baseline home', 'frostline look --diff baseline:home --mask status-bar', 'frostline look --native   (the picture at the app\'s own scale: 1206x2622, 3x is the default)'))
     lk.add_argument('path', nargs='?', help='where to save the PNG (default: a new file; the result names it)')
@@ -18933,6 +18923,7 @@ def parser():
     lg.add_argument('--all', action='store_true', help='--native: also the runtime\'s own lines (frostline-*, linux-display, darling:, FLIndiumMetal, unimplemented syscalls, the write guard, objc duplicates inside the runtime), hidden by default')
     lg.add_argument('--since', type=float, help='js only: the last S seconds')
     lg.add_argument('--cursor', type=int, help='byte offset from a previous call')
+    lg.add_argument('--broker-window', help=argparse.SUPPRESS)
     lg.add_argument('--tail', type=int, help='the last N lines (N matches with --grep), read back from the end of the whole file')
     lg.add_argument('--head', type=int, help='with --run: the first N lines (N matches with --grep) instead of the last')
     lg.add_argument('--grep', help='a Python regular expression (a|b for "a or b"). With --run the whole file is searched and the answer '
@@ -19109,6 +19100,8 @@ def parser():
     rp.add_argument('--usage', action='store_true', help='instead of a bundle: sum the call journal (FROSTLINE_JOURNAL) per verb: calls, wall ms, result bytes, images, errors by class; --run TAG (or --tag) picks one FROSTLINE_EVAL_RUN')
     rp.add_argument('--journal', help='with --usage: the journal file (default: $FROSTLINE_JOURNAL)')
     rp.add_argument('--tag', help='with --usage: only the calls of this FROSTLINE_EVAL_RUN tag')
+    from frostline_autopsy import add_parser as add_autopsy_parser
+    add_autopsy_parser(sub, ex)
     sh = sub.add_parser('_shot')
     sh.add_argument('name')
     ev = sub.add_parser('_evidence')   # lab 5 r9: an unmet expectation's screenshot / tree, for the client's copy
@@ -21329,9 +21322,9 @@ def _refuse(cmd, refused, **extra):
 # session that names no device works only when exactly one device of the account is live (that one); with two or more it is refused
 # and they are listed. `up` is not in the list: it starts the account's own default device, or says it is busy.
 ACTS_ON_LIVE_DEVICE = frozenset((
-    'status', 'look', 'tap', 'double-tap', 'swipe', 'type', 'key', 'back', 'hold', 'pinch', 'multitouch', 'tap-label', 'screenshot',
+    'net', 'status', 'look', 'tap', 'double-tap', 'swipe', 'type', 'key', 'back', 'hold', 'pinch', 'multitouch', 'tap-label', 'screenshot',
     'ui-tree', 'ocr', 'find', 'wait-for', 'wait-stable', 'wait-home', 'logs', 'down', 'relaunch', 'restart-app', 'record', 'take',
-    'capture', 'audio', 'motion', 'rotate', 'appearance', 'posture', 'expect', 'locate', 'do', 'strip', 'stats', 'explore', 'snapshot', 'run'))
+    'capture', 'audio', 'motion', 'rotate', 'appearance', 'posture', 'open-url', 'expect', 'locate', 'do', 'strip', 'stats', 'explore', 'snapshot', 'run'))
 
 
 def own_live_devices():
@@ -21526,6 +21519,8 @@ def main():
         except H.AddError as e:
             emit({'ok': False, 'cmd': 'add', 'error': 'usage', 'message': e.what, 'next': 'frostline help add'})
             sys.exit(EXIT['usage'])
+    if a.cmd == 'net':
+        CALL['argv'] = ['net', 'probe']
     a.owner_force = force
     global OWNER_FORCE
     OWNER_FORCE = force
@@ -21553,11 +21548,11 @@ def main():
     if _DEV_ARG == 'auto' and a.cmd != 'up':   # lab 4 L4-0097
         emit({'ok': False, 'cmd': a.cmd, 'error': 'usage', 'message': '--device auto is for up; name the device'})
         sys.exit(EXIT['usage'])
-    fn = {'prewarm': cmd_prewarm, 'add': cmd_add, 'apps': cmd_apps, 'data': cmd_data, 'push-file': cmd_push_file, 'trust': cmd_trust, '_shot': cmd_shot, '_evidence': cmd_evidence, '_front-source': cmd_front_source, 'up': cmd_up, 'down': cmd_down, 'status': cmd_status, 'control': cmd_control, 'screenshot': cmd_screenshot, 'tap': cmd_tap, 'double-tap': cmd_double_tap, 'rotate': cmd_rotate, 'appearance': cmd_appearance, 'posture': posture, 'pinch': cmd_pinch, 'multitouch': cmd_multitouch,
+    fn = {'prewarm': cmd_prewarm, 'add': cmd_add, 'apps': cmd_apps, 'data': cmd_data, 'push-file': cmd_push_file, 'trust': cmd_trust, '_shot': cmd_shot, '_evidence': cmd_evidence, '_front-source': cmd_front_source, 'up': cmd_up, 'down': cmd_down, 'status': cmd_status, 'control': cmd_control, 'screenshot': cmd_screenshot, 'tap': cmd_tap, 'double-tap': cmd_double_tap, 'rotate': cmd_rotate, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'pinch': cmd_pinch, 'multitouch': cmd_multitouch,
           'expect': cmd_expect, 'swipe': cmd_swipe, 'record': cmd_record, 'capture': cmd_capture, 'take': cmd_take, 'type': cmd_type, 'key': cmd_key, 'hold': cmd_hold, 'wait-stable': cmd_wait_stable, 'wait-home': cmd_wait_home,
           'logs': cmd_logs, 'run': cmd_run, '_read-run': cmd_read_run, 'wait': cmd_wait, 'ps': cmd_ps, 'do': cmd_do, 'look': cmd_look, 'locate': cmd_locate, 'stats': cmd_stats, 'gc': cmd_gc, 'ui-tree': cmd_ui_tree, 'tap-label': cmd_tap_label, 'find': cmd_find, 'ocr': cmd_ocr, 'motion': cmd_motion, 'explore': cmd_explore, 'strip': cmd_strip, 'wait-for': cmd_wait_for, 'audio': cmd_audio,
           'restart-app': cmd_restart_app, 'relaunch': cmd_relaunch, 'doctor': cmd_doctor, 'back': cmd_back, 'flow': cmd_flow, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, 'sandbox': cmd_dev, '_scrub': cmd_scrub,
-          'snapshot': cmd_snapshot, 'test': cmd_test, 'selftest': cmd_selftest, 'devices': cmd_devices, 'report': cmd_report,
+          'net': net, 'snapshot': cmd_snapshot, 'test': cmd_test, 'selftest': cmd_selftest, 'devices': cmd_devices, 'report': cmd_report, 'autopsy': autopsy,
           '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, 'remove': cmd_remove}[a.cmd]
     disarm = lambda: None   # noqa: E731
     try:

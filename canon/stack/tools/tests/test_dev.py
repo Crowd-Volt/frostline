@@ -67,6 +67,8 @@ class FakeBox:
                 return self.up_result
             self.session = {'app': {'bundle_id': self.apps.get(args[1].split('/')[-1]), 'display': args[1]}, 'remaining_s': 900}
             return 0, {'ok': True, 'state': 'ready'}
+        if args[:2] == ['net', 'probe']:
+            return 0, {'ok': True, 'http_status': 200}
         if v == 'recipe':
             return self.recipe
         raise AssertionError('unexpected call %s' % args)

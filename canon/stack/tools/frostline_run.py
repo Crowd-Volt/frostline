@@ -16,6 +16,7 @@ Design: a private note + a private note + root's binding rulings:
   - Kit ships no sandbox binary: `sudo frostline sandbox install` copies /usr/bin/bwrap to /opt/frostline/bin/frostline-bwrap
     and attaches the AppArmor profile /etc/apparmor.d/opt.frostline.bin.frostline-bwrap.
 """
+import argparse
 import contextlib
 import ctypes
 import errno
@@ -40,6 +41,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 BWRAP_COPY = Path('/opt/frostline/bin/frostline-bwrap')
@@ -104,6 +106,10 @@ SCOPE_CPU_QUOTA_PCT = 100
 MAX_MEMBER_RUNS = 4            # concurrent runs per member, whatever the number of devices up
 MAX_CALL_S = 300               # wall budget of ONE inner call (the run deadline can cut it shorter)
 MAX_CALL_REPLY_BYTES = MAX_REPLY_BYTES   # size budget of ONE inner call's reply, enforced while reading it
+RUN_LOG_LINES = 100
+RUN_LOG_BYTES = 16 * 1024
+RUN_LOG_SOURCES = ('js', 'native', 'app-stdout')
+AUTOPSY_BYTES = 128 * 1024      # the autopsy command's own JSON budget
 CLEANUP_BUDGET_S = 20          # wall budget of the teardown of what a run left running (a take)
 DEFAULT_TAKE_S, MAX_TAKE_S = 30, 120   # a run-started recording always ends itself (a killed client cannot stop it)
 MAX_OPEN_TAKES = 2             # recordings one run may have going at once (the teardown stops each)
@@ -883,6 +889,15 @@ def _str(v, name, max_len=512, non_empty=True):
     return v
 
 
+def _url(args: dict, byte_limit: int) -> str:
+    url = _str(args.get('url'), 'url', byte_limit)
+    scheme, sep, rest = url.partition(':')
+    if (not sep or not rest or not re.fullmatch(r'[A-Za-z][A-Za-z0-9+.-]*', scheme)
+            or len(url.encode('utf-8')) > byte_limit or any(not c.isprintable() or c.isspace() for c in url)):
+        raise ValueError(f'expected a URL with a scheme, no whitespace, and at most {byte_limit} bytes')
+    return url
+
+
 # The guest is untrusted, including callers using the socket without Device.
 ARG_KEYS = {
     'tap': 'ref label x y contains index wait hold_ms',
@@ -892,11 +907,99 @@ ARG_KEYS = {
     'rows': 'only diff', 'tree': 'all compact', 'look': 'image labels only',
     'locate': 'query', 'recipe': 'name env', 'svc': 'action name tail',
     'take': 'action seconds video dir',
+    'open_url': 'url wait', 'logs': 'source tail grep since_last',
+    'net_probe': 'url timeout', 'autopsy': '',
 }
-BOOL_KEYS = {'contains', 'replace', 'gone', 'still', 'diff', 'all', 'compact', 'image', 'video'}
+BOOL_KEYS = {'contains', 'replace', 'gone', 'still', 'diff', 'all', 'compact', 'image', 'video', 'since_last'}
 
 
 TAKE_ENDED_ERRORS = ('still', 'recorder-gone')   # `record --stop` verdicts of a take that is over
+
+
+def broker_logs(a: argparse.Namespace, path: Path, source: str, config: dict, js_log_line: Callable[[dict], dict], fail: Callable[..., Exception]) -> dict:
+    """Read a bounded window of complete, scrubbed lines for the run broker."""
+    import frostline_report as FR
+    import frostline_runs as FRU
+
+    raw_cursor = a.broker_window
+    if raw_cursor and not re.fullmatch(r'(?:[0-9]{1,20}:){2}[0-9]{1,20}', raw_cursor):
+        raise fail('usage', 'invalid log cursor')
+    if (a.tail is None or not 1 <= a.tail <= RUN_LOG_LINES or a.cursor is not None
+            or a.since is not None or a.level is not None or a.head is not None
+            or (a.grep is not None and (not a.grep or len(a.grep) > 256))):
+        raise fail('usage', 'bounded logs need a tail from 1 to 100 and an optional literal filter')
+
+    previous = tuple(map(int, raw_cursor.split(':'))) if raw_cursor else None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return {'ok': True, 'cursor': '0:0:0', 'lines': [], 'truncated': bool(previous and any(previous))}
+    except OSError:
+        raise fail('permission', 'could not safely open device log') from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise fail('permission', 'device log must be a regular file')
+        identity = (info.st_dev, info.st_ino)
+        reset = previous and any(previous) and (previous[:2] != identity or previous[2] > info.st_size)
+        start = previous[2] if previous and not reset else 0
+        # Include a byte before the window so an exact line boundary stays intact.
+        cap = 4 * RUN_LOG_BYTES
+        window = max(start, info.st_size - cap)
+        offset = max(0, window - 1)
+        data = os.pread(fd, info.st_size - offset, offset)
+    finally:
+        os.close(fd)
+    end = start
+    if window:
+        boundary, data = data[:1], data[1:]
+        if boundary != b'\n':
+            skip = data.find(b'\n') + 1
+            data = data[skip:] if skip else b''
+            window += skip
+            if skip:
+                end = window
+    complete, sep, _ = data.rpartition(b'\n')
+    # Leave a partial line for the next read. If a window clipped a giant line,
+    # keep its previous offset until a newline allows us to skip it.
+    if sep:
+        end = window + len(complete) + 1
+    truncated = bool(reset or (previous is not None and info.st_size - start > cap))
+    known = FR.gather_secrets(config, None)
+
+    def scrub(text: str) -> str:
+        return FR.scrub_bytes(text.encode('utf-8', 'replace'), known).decode('utf-8', 'replace')
+
+    lines = complete.decode('utf-8', 'replace').split('\n') if sep else []
+    lines_out: list[str] | list[dict[str, str]]
+    if source == 'js':
+        clean = []
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                truncated = True
+                continue
+            if isinstance(row, dict) and row.get('kind') == 'http-origin':
+                continue
+            if not isinstance(row, dict) or not isinstance(row.get('message'), str):
+                truncated = True
+                continue
+            # Legacy levels and fatal flags are normalized by the ordinary JS log reader.
+            row['message'] = '\n'.join(FRU.collapse_pem(scrub(row['message']).splitlines(), loose=True))
+            entry = js_log_line({k: row[k] for k in ('message', 'level', 'kind', 'fatal')
+                                 if isinstance(row.get(k), (str, int, bool))})
+            clean.append({k: scrub(v) for k, v in entry.items() if k in ('kind', 'level', 'message') and isinstance(v, str)})
+        lines_out = [row for row in clean if a.grep is None or a.grep in row['message']]
+    else:
+        lines_out = FRU.collapse_pem([scrub(line) for line in lines], loose=True)
+        if a.grep is not None:
+            lines_out = [line for line in lines_out if a.grep in line]
+    if previous is not None and len(lines_out) > a.tail:
+        truncated = True
+    if previous is None and info.st_size > cap and len(lines_out) < a.tail:
+        truncated = True
+    return {'ok': True, 'cursor': f"{identity[0]}:{identity[1]}:{end}", 'lines': lines_out[-a.tail:], 'truncated': truncated}
 
 
 class Broker:
@@ -916,6 +1019,7 @@ class Broker:
         self.trace = []
         self.limit_hit = False
         self.last_rows = None
+        self.log_cursors = {}
         self.started_takes = set()   # registered before the start call (goru review finding 5)
         self.take_seq = 0
         self.stopped_takes = set()
@@ -966,8 +1070,10 @@ class Broker:
         with open('/proc/self/stat') as f:
             return '%d:%s' % (os.getpid(), f.read().rsplit(')', 1)[1].split()[19])
 
-    def _run_cli(self, argv):
+    def _run_cli(self, argv, max_seconds: float | None = None):
         pre = ['--device', self.device] if self.device else []
+        if max_seconds is not None:
+            return self.exec_cli(['--json'] + pre + argv, self.run_id, max_seconds=max_seconds)
         return self.exec_cli(['--json'] + pre + argv, self.run_id)
 
     def _translate(self, op, args):
@@ -1134,6 +1240,38 @@ class Broker:
                 argv += ['--tail', str(_int(args['tail'], 'tail', 1, 200))]
             return argv, '%s%s' % (act, (':' + name) if name else ''), 'svc'
 
+        if op == 'open_url':
+            url = _url(args, 4096)
+            if 'wait' in args:
+                _num(args['wait'], 'wait', 0.1, 20)
+            return ['open-url', url], '', 'action'
+
+        if op == 'net_probe':
+            from frostline_backend_origin import backend_endpoint
+
+            url = _url(args, 300)
+            try:
+                backend_endpoint(url)
+            except ValueError:
+                raise ValueError('net_probe needs an HTTP(S) URL without credentials') from None
+            if 'timeout' in args:
+                _num(args['timeout'], 'timeout', 0.1, 12)
+            return ['net', 'probe', url], '', 'read'
+
+        if op == 'autopsy':
+            return ['autopsy'], '', 'read'
+
+        if op == 'logs':
+            source = _str(args.get('source', 'js'), 'source', 16)
+            if source not in RUN_LOG_SOURCES:
+                raise ValueError('logs source must be js, native, or app-stdout')
+            tail = _int(args.get('tail', RUN_LOG_LINES), 'tail', 1, RUN_LOG_LINES)
+            argv = ['logs', '--' + source, '--tail', str(tail)]
+            if 'grep' in args:
+                argv.append('--grep=' + _str(args['grep'], 'grep', 256))
+            cursor = self.log_cursors.get(source, '') if args.get('since_last') else ''
+            return [*argv, '--broker-window=' + cursor], source, 'logs'
+
         if op == 'take':
             act = _str(args.get('action', 'start'), 'action', 16)
             if act not in TAKE_ACTIONS:
@@ -1160,6 +1298,31 @@ class Broker:
             return ['record', '--stop', d], 'stop', 'take-stop'
 
         raise ValueError('operation %r is not allowed by the run broker' % (op,))
+
+    def _logs_reply(self, reply: dict, source: str, tail: int) -> dict:
+        cursor, lines = reply.get('cursor'), reply.get('lines')
+        if (not isinstance(cursor, str) or not re.fullmatch(r'(?:[0-9]{1,20}:){2}[0-9]{1,20}', cursor)
+                or not isinstance(lines, list) or type(reply.get('truncated')) is not bool):
+            return {'ok': False, 'error': 'protocol-error', 'message': 'invalid bounded logs reply'}
+        truncated = reply['truncated'] or len(lines) > tail
+        out: dict[str, object] = {'ok': True, 'source': source, 'truncated': truncated, 'lines': []}
+        available = RUN_LOG_BYTES - result_size(out)
+        newest = []
+        for line in reversed(lines[-tail:]):
+            if source == 'js':
+                if not isinstance(line, dict) or not isinstance(line.get('message'), str):
+                    return {'ok': False, 'error': 'protocol-error', 'message': 'invalid JS log row'}
+                line = {k: line[k] for k in ('kind', 'level', 'message') if isinstance(line.get(k), str)}
+            elif not isinstance(line, str):
+                return {'ok': False, 'error': 'protocol-error', 'message': 'invalid native log row'}
+            available -= result_size(line) + 1  # includes the comma between rows
+            if available < 0:
+                out['truncated'] = True
+                break
+            newest.append(line)
+        out['lines'] = list(reversed(newest))
+        self.log_cursors[source] = cursor
+        return out
 
     def _reject(self, op, seq, t0, message):
         dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
@@ -1204,12 +1367,20 @@ class Broker:
         except (ValueError, OverflowError, TypeError, RecursionError) as e:   # UnicodeError is a ValueError
             return self._reject(op, seq, t0, str(e)[:200] or 'invalid request')
 
-        res = self._run_cli(argv)
+        max_seconds = args.get('wait') if op == 'open_url' else args.get('timeout') if op == 'net_probe' else None
+        res = self._run_cli(argv, max_seconds=max_seconds)
         dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
         if not isinstance(res, dict):
             res = {'ok': False, 'error': 'protocol-error', 'message': 'inner call returned no result object'}
         elif result_size(res) > MAX_CALL_REPLY_BYTES:   # a reply is bounded as it is read; this is the last line for a fake or a bug
             res = {'ok': False, 'error': 'budget', 'message': 'inner call reply exceeds %d bytes' % MAX_CALL_REPLY_BYTES}
+        if res.get('ok') and op == 'autopsy':
+            if res.get('redacted') is not True:
+                res = {'ok': False, 'error': 'protocol-error', 'message': 'autopsy reply is missing its redaction marker'}
+            elif result_size(res) > AUTOPSY_BYTES:
+                res = {'ok': False, 'error': 'budget', 'message': 'autopsy reply exceeds its byte limit'}
+        if res.get('ok') and kind == 'logs':
+            res = self._logs_reply(res, target, args.get('tail', RUN_LOG_LINES))
         ok = bool(res.get('ok'))
         settled = res.get('settled')
         entry = {'verb': op, 'target': target, 'ms': dt_ms, 'settled': settled, 'ok': ok}
@@ -1256,7 +1427,7 @@ class Broker:
 
         if not ok and self.first_failure is None:
             fail_rows = res.get('rows')
-            if fail_rows is None and op not in ('rows', 'svc'):
+            if fail_rows is None and op not in ('rows', 'svc', 'logs', 'autopsy', 'net_probe'):
                 with self._lock:
                     self.calls += 1   # the diagnostic lookup is backend work: it is charged like a call
                     over = self.calls > self.max_calls
@@ -2004,7 +2175,7 @@ def _start_goru(worker, directory, deadline):
         start = _proc_start(host.pid)
         if start is None:
             raise OSError('goru worker exited after it was ready')
-        record = {'pid': host.pid, 'start': start, 'digest': digest, 'unit': unit_id, 'key': key}
+        record = {'pid': host.pid, 'start': start, 'digest': digest, 'operations': list(ARG_KEYS), 'unit': unit_id, 'key': key}
         _write_goru_record(directory, record)
         # Reap the idle worker in long-lived MCP callers.
         threading.Thread(target=host.wait, daemon=True).start()
@@ -2029,7 +2200,8 @@ def _goru_connection(worker, deadline):
     handshake; any other worker is retired by its scope first."""
     directory = goru_dir()
     record = _read_goru_record(directory)
-    if record is not None and record['digest'] == _goru_pin(worker) and _proc_start(record['pid']) == record['start']:
+    if (record is not None and record.get('operations') == list(ARG_KEYS)
+            and record['digest'] == _goru_pin(worker) and _proc_start(record['pid']) == record['start']):
         try:
             return _goru_handshake(directory / GORU_SOCKET, record, deadline), record
         except OSError:

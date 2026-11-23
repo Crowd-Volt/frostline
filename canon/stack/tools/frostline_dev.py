@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import frostline_backend_origin as BO
 import frostline_project as P
 import frostline_devsource as DS
 import frostline_svc as S
@@ -64,16 +65,58 @@ def take_up_option(words, index, launch):
 
 def backend_url(value):
     """a backend for the app: an http(s) URL with a host, no user info and no spaces (a query may carry a token: it is never printed)"""
-    parts = urlsplit(value)
-    if (parts.scheme not in ('http', 'https') or not parts.hostname or parts.username or parts.password or len(value) > 300
-            or any(c.isspace() or not c.isprintable() for c in value)):
-        raise DevError('usage', '--backend takes an http or https URL with a host, no user name or password and no spaces')
+    try:
+        BO.backend_endpoint(value)
+    except ValueError:
+        raise DevError('usage', '--backend takes an http or https URL with a host, no user name or password and no spaces') from None
     return value
 
 
 def backend_shown(value):
     parts = urlsplit(value)
     return '%s://%s%s' % (parts.scheme, parts.netloc, parts.path)
+
+
+def launch_backend(flag: str | None, args: list[str]) -> str | None:
+    if not flag:
+        return None
+    for index in range(len(args) - 1, -1, -1):
+        key, sep, value = args[index].partition('=')
+        if key == flag:
+            return value if sep else (args[index + 1] if index + 1 < len(args) else None)
+    return None
+
+
+def probe_origin(settings: dict, services: dict, *, backend: str | None = None, metro: str | None = None) -> str | None:
+    """Resolve the configured base URL without guessing what app or Metro code did at run time."""
+    flag, env = settings.get('backend_arg'), settings.get('backend_env')
+    declared = settings.get('backend_origin')
+    if not (flag or env or declared):
+        return None
+    if backend and flag:
+        value, source = backend, 'launch-argument'
+    else:
+        d = services.get(metro or 'metro', {})
+        values = {}
+        if env and d.get('env_file_abs'):
+            try:
+                values, _ = S.read_env_file(d['env_file_abs'])
+            except S.SvcError:
+                pass
+        if env and env in values:
+            value, source = values[env], 'metro-env-file'
+        elif backend and env:
+            value, source = backend, 'dev-backend'
+        elif env and os.environ.get(env):
+            value, source = os.environ[env], 'environment'
+        else:
+            value, source = declared, 'project'
+    if not value:
+        return ''
+    try:
+        return source + '|' + backend_shown(backend_url(value))
+    except DevError:
+        return ''
 
 
 def up_args(app, minutes, launch, metro_url=None):
@@ -308,6 +351,7 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
     stages = []
     plan = []
     backend_note = None
+    backend_receipt = None
     reload_wait = None
     prepared = False   # a prepare step that writes under node_modules ran this time: what a running service loaded from there is out of date
     cold_start = False
@@ -326,6 +370,8 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
                     'timings': {x['stage']: x['took_s'] for x in stages}}, **extra)
         if backend_note:
             out['backend'] = backend_note
+        if backend_receipt is not None:
+            out['backend_probe'] = backend_receipt
         if reload_wait:
             out['reload_wait_s'] = reload_wait   # the pause the reload keeps after the previous reload (a crash guard), inside the stage's time
         if not dry_run:
@@ -607,6 +653,7 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
             metro_url = '127.0.0.1:%s' % j['port']
         done('service ' + sname, True, '%s%s in %.1f s' % (j['state'], ' on port %s' % j['port'] if j.get('port') else '', time.time() - t),
              **shown, **({'warnings': [j[k] for k in ('exposed', 'shared_port') if j.get(k)]} if j.get('exposed') or j.get('shared_port') else {}))
+    origin = probe_origin(settings, defs, backend=backend, metro=metro)
     # ---- the app
     if metro and not dry_run and not metro_url:
         return refuse('metro ready', 'Metro has no ready service port', 'frostline svc status ' + metro)
@@ -681,9 +728,15 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
         done('app', True, '%s is already up' % app, skipped=True)
     elif dry_run:
         plan.append(shlex.join(up_args(app, minutes, list(launch) + (['--app-arg=' + bk_arg, '--app-arg=' + backend_shown(backend)] if backend and bk_arg else []))))
+        if origin is not None:
+            plan.append('backend probe: check the configured URL from inside the device')
     else:
         t = time.time()
-        rc, o = cli(up_args(name or app, minutes, list(launch) + (['--app-arg=' + bk_arg, '--app-arg=' + backend] if backend and bk_arg else []), metro_url))
+        options = list(launch) + (['--app-arg=' + bk_arg, '--app-arg=' + backend] if backend and bk_arg else [])
+        if origin is not None:
+            options.append('--project-origin=' + origin)
+        rc, o = cli(up_args(name or app, minutes, options, metro_url))
+        backend_receipt = (o or {}).get('backend_probe')
         if rc or (o or {}).get('state') != 'ready':
             done('app', False, (o or {}).get('message') or 'up did not reach a ready screen (exit %s)' % rc)
             return result(False, rc or 1, stopped_at='app', next=(o or {}).get('next') or 'frostline doctor')
@@ -716,6 +769,13 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
              bundle_response_s=served, bundle_to_app_ready_s=round(max(0, elapsed - requested), 3))
     # ---- the recipe
     rname = recipe or settings.get('default_recipe')
+    if origin is not None and not dry_run and backend_receipt is None:
+        _, backend_receipt = cli(['net', 'probe', '--app-origin', '--project-origin=' + origin])
+        if backend_receipt is None:
+            backend_receipt = {'ok': False, 'message': 'The device did not return a backend probe result.'}
+    if backend_receipt is not None:
+        done('backend probe', bool(backend_receipt.get('ok')), backend_receipt.get('message') or
+             f"HTTP {backend_receipt.get('http_status')}", advisory=True)
     if no_recipe or not rname:
         done('recipe', True, 'none asked for' if no_recipe else 'no default_recipe in the project file', skipped=True)
     elif dry_run:
