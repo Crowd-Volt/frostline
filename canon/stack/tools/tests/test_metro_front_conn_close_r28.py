@@ -22,7 +22,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent          # canon/stack/tools
-FRONT = HERE / 'metro-ws-front.py'
+FRONT = HERE.parent / 'harness' / 'metro-ws-front.py'
 HOLD_S = 6.0
 
 

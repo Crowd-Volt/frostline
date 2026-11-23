@@ -7,14 +7,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .host import Host
-from .schema import Command, Result, Route, Visibility, flag
+from .schema import Command, Result, Route
 
 
 @dataclass(frozen=True, slots=True)
 class StatusArgs:
-    bundle_proof: bool = flag(
-        False, "--bundle-proof", action="store_true", visibility=Visibility.HIDDEN
-    )
+    pass
 
 
 def run(a: StatusArgs, host: Host) -> Result:
@@ -177,12 +175,7 @@ def run(a: StatusArgs, host: Host) -> Result:
             )
         out["up_s"] = round(s["ready_at"] - s["t_up"], 1)
     out["shutdown_resources"] = host.shutdown_resources(s)
-    front = host.metro_front(s) if (s.get("app") or {}).get("metro") else s.get("front")
-    out["boot"] = (
-        host.boot_breakdown(s, s.get("home_wall"))
-        if getattr(a, "bundle_proof", False) and front
-        else s.get("boot")
-    )
+    out["boot"] = s.get("boot")
     out["context"] = s.get("context")
     try:  # tooling lane (CENSUS-fixed-limits): a bound of ours this run hit, live
         import frostline_runs as FRU
@@ -224,16 +217,6 @@ def run(a: StatusArgs, host: Host) -> Result:
         ).split("+")
     except (OSError, ValueError):
         pass
-    if front:
-        out["metro_front_port"] = front.get("port")
-    try:  # lab 5 r18: the Metro route of this launch and whether Metro answers now
-        m = host.metro_route(s["run"], live=out.get("state") == "ready")
-        if m:
-            out["metro"] = m
-            if m.get("front_port"):
-                out.setdefault("metro_front_port", m["front_port"])
-    except Exception:  # noqa: BLE001
-        pass
     app = (
         s.get("app") or {}
     )  # lab 4 L4-0140 (build stream rung 2, ask 6): which app this session runs (it follows relaunch --app)
@@ -247,7 +230,6 @@ def run(a: StatusArgs, host: Host) -> Result:
                 "bundle_id",
                 "receipt_sha256",
                 "executable",
-                "metro_url",
             )
         }
         if app

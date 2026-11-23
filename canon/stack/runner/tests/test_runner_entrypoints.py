@@ -114,7 +114,7 @@ class RunnerEntryPoints(unittest.TestCase):
                         self.assertIn('FROSTLINE_DYLD_CACHE', launch.runner_switches(resolved[2]))
                         result = subprocess.check_output([sys.executable, '-B', '-I', str(wrapper), '--help'],
                                                          env=env, text=True)
-                        for flag in ('--lab-census', '--js-location', '--initial-url', '--no-metro-args',
+                        for flag in ('--lab-census', '--app-argument',
                                      '--app-receipt-sha256', '--runtime-receipt'):
                             self.assertIn(flag, result)
                         self.assertEqual('--xct XCT' in result, key == 'xct_runner')
@@ -152,29 +152,7 @@ class RunnerEntryPoints(unittest.TestCase):
         plain = runner.DEFAULT_CONFIG
         self.assertEqual(plain.infrastructure, SOURCE.parent.parent)
         self.assertIsNone(plain.census_source)
-        self.assertFalse(plain.metro_options)
         self.assertNotIn('--nofile=4096', runner.launch_limits('6,7', plain.app_nofile)[1])
-
-    def test_metro_policy_preserves_arguments_and_record(self):
-        defaults = SimpleNamespace(no_metro_args=False)
-        app_argv = runner.app_launch_arguments(defaults, None)
-        self.assertEqual(app_argv, [
-            '-RCT_jsLocation', '127.0.0.1:18081', '--initialUrl', 'http://127.0.0.1:18081',
-            '-EXDevMenuIsOnboardingFinished', 'YES', '-EXDevMenuShowsAtLaunch', 'NO',
-            '-EXDevMenuDisableAutoLaunch', 'YES', '-EXDevMenuShowFloatingActionButton', 'NO',
-        ])
-        front = SimpleNamespace(no_metro_args=False, js_location='127.0.0.1:18092', initial_url='http://127.0.0.1:18092')
-        self.assertEqual(runner.app_launch_arguments(front, None)[:4],
-                         ['-RCT_jsLocation', front.js_location, '--initialUrl', front.initial_url])
-        route = runner.metro_route(front, True)
-        self.assertEqual(route, dict(runner.metro_route(defaults, False),
-                                     js_location=front.js_location, initial_url=front.initial_url))
-        front.no_metro_args = True
-        self.assertEqual(runner.app_launch_arguments(front, None), [])
-        xct_args = ['@APP@/Logic.xctest']
-        actual = runner.app_launch_arguments(front, {'arguments': xct_args})
-        self.assertEqual(actual, xct_args)
-        self.assertIsNot(actual, xct_args)
 
     def test_receipt_admission_requires_a_matching_xct_config_for_xct_hosts(self):
         with tempfile.TemporaryDirectory() as scratch:

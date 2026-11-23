@@ -2844,10 +2844,10 @@ def dev_from_source(options, say, multi_user):
     )
 
 
-def dev_as_caller(argv, json_out, interactive):
+def dev_as_caller(argv, json_out, interactive, *, restricted_route: str = "built-in fallback"):
     return caller_workflows().dev_as_caller(
         argv, json_out, interactive, cli=_self_cli, scoped=scope_device,
-        live=live_device_names, source=dev_from_source,
+        live=live_device_names, source=dev_from_source, restricted_route=restricted_route,
     )
 
 
@@ -3306,13 +3306,17 @@ def surprise_as_caller(passthrough, cmd, json_out, interactive):
 RESTRICTED_FORWARD_COMMANDS = frozenset(('forward', action) for action in ('add', 'allow', 'disallow', 'rm', 'agent'))
 
 
-def restricted_origin() -> bool:
+def restricted_origin() -> str | None:
     import frostline_users as USERS
 
-    return any(key in os.environ for key in (
-        'SSH_ORIGINAL_COMMAND', 'FROSTLINE_SERVE_CHILD', 'FROSTLINE_RUN_ID',
-        'FROSTLINE_MCP_RUN_AUTH', 'FROSTLINE_JOURNAL_VIA', USERS.GATE_ENV,
-    ))
+    return next((route for marker, route in (
+        ('SSH_ORIGINAL_COMMAND', 'SSH forced command'),
+        ('FROSTLINE_SERVE_CHILD', 'serve'),
+        ('FROSTLINE_RUN_ID', 'code mode'),
+        ('FROSTLINE_MCP_RUN_AUTH', 'MCP'),
+        ('FROSTLINE_JOURNAL_VIA', 'journal'),
+        (USERS.GATE_ENV, 'member gate'),
+    ) if marker in os.environ), None)
 
 
 def dispatch_extension(raw, env_dev, session):
@@ -3340,6 +3344,8 @@ def dispatch_extension(raw, env_dev, session):
     if restricted_origin():
         return
     restricted = team_member()
+    if restricted and verb == 'dev':
+        return
     kit = Path(__file__).resolve().parents[2]
     resolved = EXT.resolve_open(verb, kit, os.environ.get('PATH', ''),
                                 restricted=restricted, shipped_only=shipped)
@@ -3372,6 +3378,7 @@ def main():
     if session and not SES.valid_id(session):
         sys.stderr.write('frostline: FROSTLINE_SESSION is a session id: letters, digits and hyphens, at most 14 characters (frostline session start makes one)\n')
         sys.exit(2)
+    origin = restricted_origin()
     dispatch_extension(raw, env_dev, session)
     saved_dev = read_default_device()
     argv, flags = H.strip_global_flags(sys.argv[1:])
@@ -3437,7 +3444,7 @@ def main():
         from frostline_surprise import configured
         if configured(argv):
             sys.exit(surprise_as_caller(passthrough, cmd, json_out, interactive))
-    if tuple(argv[:2]) in RESTRICTED_FORWARD_COMMANDS and restricted_origin():
+    if tuple(argv[:2]) in RESTRICTED_FORWARD_COMMANDS and origin:
         sys.exit(_out_fail(cmd, json_out, 'forward changes require a direct shell as your Unix account',
                            'frostline forward ls', error='permission'))
     if argv[:2] == ['forward', 'agent']:
@@ -3523,7 +3530,8 @@ def main():
         sys.exit(_out_fail('explore', json_out, 'the shipped explore extension is unavailable on this route',
                            'frostline explore --help', code=2, error='usage'))
     if argv and argv[0] in ('dev', 'project') and not CU.help_requested(argv[1:]):   # agent-loop lane
-        sys.exit(dev_as_caller(argv, json_out, interactive))
+        route = origin or ('team member' if team_member() else 'built-in fallback')
+        sys.exit(dev_as_caller(argv, json_out, interactive, restricted_route=route))
     if argv and argv[0] == 'run' and argv[1:2] not in (['show'], ['list']) and not CU.help_requested(argv[1:]):
         sys.exit(run_as_caller(argv, json_out, interactive))
     if argv and argv[0] in ('svc', 'job') and not CU.help_requested(argv[1:]):   # agent-loop lane: your own background processes
@@ -3590,8 +3598,7 @@ def main():
                     elif word == '--app-arg':
                         app_args.append(argv[index + 1])
             origin = DV.probe_origin(settings, P.read_services(root)[0],
-                                     backend=DV.launch_backend(settings.get('backend_arg'), app_args),
-                                     metro=(P.read_reload(root)[0] or {}).get('service'))
+                                     backend=DV.launch_backend(settings.get('backend_arg'), app_args))
             if origin is not None:
                 at = passthrough.index('--') if '--' in passthrough else len(passthrough)
                 passthrough[at:at] = ['--project-origin=' + origin]
@@ -3662,22 +3669,18 @@ def main():
 
         src = Path(argv[1]).expanduser()
         rest = argv[2:]
-        class MetroOptions(argparse.ArgumentParser):
+        class AddOptions(argparse.ArgumentParser):
             def error(self, message):
                 # argparse exits directly for ambiguous long options, even with exit_on_error=False.
                 raise argparse.ArgumentError(None, message)
 
-        options = MetroOptions(prog='frostline add', add_help=False, allow_abbrev=True, exit_on_error=False)
+        options = AddOptions(prog='frostline add', add_help=False, allow_abbrev=True, exit_on_error=False)
         options.add_argument('--name')
-        options.add_argument('--metro-url')
-        options.add_argument('--metro-bundle-sha256')
-        options.add_argument('--no-metro', action='store_true')
         try:
-            metro, _ = options.parse_known_args(rest)
-            alias = src.name.split('.app')[0] if metro.name is None and src.suffix == '.app' else metro.name
+            parsed, _ = options.parse_known_args(rest)
+            alias = src.name.split('.app')[0] if parsed.name is None and src.suffix == '.app' else parsed.name
             if alias is not None and (problem := USERS.app_name_error(alias)):
                 raise H.AddError(problem)
-            H.add_metro_settings(metro)
         except (argparse.ArgumentError, H.AddError) as e:
             sys.exit(_out_fail(cmd, json_out, str(e), 'frostline help add', code=2, error='usage'))
         name = None

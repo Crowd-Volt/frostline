@@ -191,7 +191,7 @@ def read_project_file(root, uid=None):
         default_recipe: open-dev   # what `frostline recipe` with no name runs
         bundle: build/MyApp.app    # the built app (.app, .zip, .tar.gz) inside the project: `frostline dev` adds it when it changed
         build: ./scripts/build-sim.sh   # the project's own command that makes the bundle: `frostline dev --build` runs it, nothing else does
-        backend_env: EXPO_PUBLIC_API_URL   # how `frostline dev --backend URL` tells the app: an environment variable of the commands dev starts
+        backend_env: PUBLIC_API_URL   # how `frostline dev --backend URL` tells the app: an environment variable of the commands dev starts
         backend_origin: https://api.example.test/health   # default configured base or health URL (backend_preflight is accepted as the same setting)
         backend_arg: --api-url             # or a launch argument of the app, given before the URL (either or both)
         fixture_route: myapp://fixture/list  # repeat for each static route; visible in status and look
@@ -229,9 +229,6 @@ def read_project_file(root, uid=None):
             value = value[1:-1]
         if not sep or not key:
             problems.append('line %d is not "key: value"' % n)
-            continue
-        if key in ('metro_service', 'ready_label', 'reload_settle_s'):
-            problems.append('line %d: %s moved to reload: {kind: metro, service, settle_s, ready}' % (n, key))
             continue
         backend_alias = key == 'backend_preflight'
         if key not in PROJECT_KEYS and not backend_alias:
@@ -375,8 +372,8 @@ def read_services(root, uid=None):
             run: ./run-backend.sh --port ${PORT}
             ready: http://127.0.0.1:${PORT}/health     # or port:N, or log:REGEX
             port: auto
-            shared: true                               # one for every device of yours that uses this project (a Metro); default: one per device
-            kind: metro                               # optional: start Expo with Bonjour disabled by default
+            shared: true                               # one for every device of yours that uses this project (a packager); default: one per device
+            env: {FOO: bar}                           # optional: service environment
             env_file: .env.local                       # KEY=VALUE, mode 600: never printed, never in the log
     Needs PyYAML (the flow runner needs it too). A file or entry that does not fit is left out; the problems are returned too."""
     uid = os.getuid() if uid is None else uid
@@ -414,11 +411,16 @@ def read_services(root, uid=None):
             problems.append('services: %r needs a name like a word and a `run:` command' % (name,))
             continue
         entry = {'run': d['run'].strip()[:1024]}
-        if d.get('kind') is not None:
-            if d['kind'] not in ('metro', 'service'):
-                problems.append('services: %s kind must be metro or service' % name)
+        if d.get('kind') not in (None, 'service'):
+            problems.append('services: %s uses an unsupported kind. Set the service environment with env instead.' % name)
+            continue
+        if 'env' in d:
+            env = d['env']
+            if not isinstance(env, dict) or any(not isinstance(k, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', k)
+                                                or not isinstance(v, str) or '\0' in v for k, v in env.items()):
+                problems.append('services: %s env must map environment variable names to strings' % name)
                 continue
-            entry['kind'] = d['kind']
+            entry['env'] = env
         for key in ('ready', 'port'):
             if d.get(key) is not None:
                 entry[key] = str(d[key])
@@ -442,7 +444,7 @@ def read_services(root, uid=None):
     return out, problems
 
 
-RELOAD_KINDS = ('exec', 'metro')
+RELOAD_ADAPTER = re.compile(r'[a-z][a-z0-9-]{0,31}')
 RELOAD_MAX_CMD_BYTES = 400
 RELOAD_MAX_ARGV = 64
 RELOAD_MAX_ARGV_BYTES = 1024
@@ -495,45 +497,22 @@ def parse_reload_text(text, root):
     if block is None:
         return None, []
     if not isinstance(block, dict):
-        return None, ['reload: must be a mapping with `kind: exec` or `kind: metro`']
+        return None, ['reload: must be a mapping with an adapter kind']
     kind = block.get('kind')
-    if kind not in RELOAD_KINDS:
-        return None, ['reload: kind must be exec or metro (got %r)' % (kind,)]
+    if not isinstance(kind, str) or not RELOAD_ADAPTER.fullmatch(kind):
+        return None, ['reload: kind must be a lowercase adapter name']
     problems = []
-    if kind == 'metro':
-        if block.keys() - {'kind', 'service', 'settle_s', 'ready'}:
-            return None, ['reload: kind metro accepts kind, service, settle_s and ready']
-        service = block.get('service')
-        if service is not None:
-            if not isinstance(service, str) or not NAME_RE.fullmatch(service.strip()):
-                problems.append('reload: service must be a service name')
-                service = None
-            else:
-                service = service.strip()
-        settle = block.get('settle_s')
-        if settle is not None:
-            if isinstance(settle, bool) or not (isinstance(settle, int) or (isinstance(settle, str) and re.fullmatch(r'[0-9]{1,3}', settle.strip()))) or not 0 <= int(str(settle).strip()) <= 300:
-                problems.append('reload: settle_s must be a whole number of seconds, 0 to 300')
-                settle = None
-            else:
-                settle = str(int(str(settle).strip()))
-        ready = block.get('ready')
-        if ready is not None:
-            if not isinstance(ready, str) or not ready.strip() or len(ready.strip()) > RELOAD_MAX_READY_BYTES or any(not c.isprintable() for c in ready):
-                problems.append('reload: ready must be a printable label string')
-                ready = None
-            else:
-                ready = _clean(ready, RELOAD_MAX_READY_BYTES)
-        if problems:
-            return None, problems
-        entry = {'kind': 'metro'}
-        if service:
-            entry['service'] = service
-        if settle is not None:
-            entry['settle_s'] = settle
-        if ready:
-            entry['ready_label'] = ready
-        return entry, []
+    if kind != 'exec':
+        import json
+
+        config = block.get('config', {})
+        if block.keys() - {'kind', 'config'} or not isinstance(config, dict):
+            return None, ['reload: an adapter accepts kind and a config mapping']
+        try:
+            json.dumps(config, allow_nan=False)
+        except (TypeError, ValueError, RecursionError):
+            return None, ['reload: adapter config must contain JSON values']
+        return {'kind': kind, 'config': config}, []
     # kind == 'exec'
     raw_cmd = block.get('cmd')
     argv = None
@@ -611,10 +590,8 @@ def read_reload(root, uid=None):
           timeout_s: 60                   # optional 1..600
 
         reload:
-          kind: metro                     # opt-in RN/Expo adapter
-          service: metro                  # service name in `services:`
-          settle_s: 20                    # optional 0..300
-          ready: Home                     # optional ready label
+          kind: NAME                      # a shipped adapter: the kit's libexec/frostline/frostline-reload-NAME
+          config: {service: packager}     # the adapter's own settings (JSON values); gated by --trust-source too
     """
     uid = os.getuid() if uid is None else uid
     path = Path(root).joinpath(*PROJECT_FILE)

@@ -16,7 +16,7 @@ account's own: ~/.local/state/frostline/jobs/NAME/{job.json,log}, 0700 and 0600.
 the client and runs as the caller; this module is loaded there (the service user cannot read a member's home).
 
 Scope: a service or job belongs to the device that started it (`--device NAME`; the default device when none is named), so two agents
-of one account on two devices get two services, never each other's. A project may mark a service `shared: true` (one Metro for several
+of one account on two devices get two services, never each other's. A project may mark a service `shared: true` (one packager for several
 devices): it is started once per account and project, counted by the devices that use it, and stopped when the last of them goes down.
 State: jobs/KEY/ with KEY = NAME@DEVICE (device) or NAME@@HASH (shared); a job started before this scoping keeps its plain NAME folder.
 
@@ -835,7 +835,7 @@ def start_lock(name, wait=0.0):
 
 
 def start(name, argv, *, kind='svc', cwd=None, ready=None, ready_timeout=READY_TIMEOUT_S, ttl_s=None, port=None, session=None,
-          env_file=None, multi_user=False, wait_ready=True, device=None, scope='device', project_root=None, users=None, metro=False, extra_env=None):
+          env_file=None, multi_user=False, wait_ready=True, device=None, scope='device', project_root=None, users=None, extra_env=None):
     """start NAME and return its public record once it is running (a job) or ready (a service with a check). A start that fails leaves
     nothing running."""
     refuse_service_account()
@@ -847,8 +847,6 @@ def start(name, argv, *, kind='svc', cwd=None, ready=None, ready_timeout=READY_T
     if not 1 <= ttl_s <= MAX_TTL_S:
         raise SvcError('usage', '--ttl takes 1 to %d seconds' % MAX_TTL_S, next='frostline help svc')
     env = dict(os.environ)
-    if metro:
-        env.setdefault('EXPO_UNSTABLE_BONJOUR', '0')
     env.update(extra_env or {})   # dev's --backend: the variable the project file names (the project's own commands read it)
     secrets_, warnings = [], []
     if env_file:   # read first: a missing or open file is refused before the previous run's record is touched
@@ -1142,7 +1140,7 @@ def run(verb, argv, *, session=None, multi_user=False, project=None, device=None
                          session=session[0] if a.session else None, env_file=a.env_file or (d or {}).get('env_file_abs'),
                          multi_user=multi_user, wait_ready=True, device=device,
                          scope='shared' if shared else 'device', project_root=root if shared else None, users=[device],
-                         metro=(d or {}).get('kind') == 'metro', extra_env=(project or {}).get('env'))
+                         extra_env=dict((d or {}).get('env') or {}) | ((project or {}).get('env') or {}))
             try:
                 results.append(start(n, argv_, **begin))
             except SvcError as e:

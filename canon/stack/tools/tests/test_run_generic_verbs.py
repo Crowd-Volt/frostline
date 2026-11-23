@@ -106,24 +106,22 @@ class GenericVerbs(unittest.TestCase):
         self.assertEqual(push[0], "push-file")
         self.assertTrue(push[-2].endswith("/input/proof.txt"))
 
-    def test_launch_readiness_metro_clear_state_and_reset(self) -> None:
+    def test_launch_readiness_clear_state_and_reset(self) -> None:
         argv = self.entry(
             "up",
             pos=[],
             app="input/Fixture.app",
             minutes=5,
             name="trial",
-            metro=True,
             **{
                 "app-arg": ["-demo", "one"],
-                "metro-url": "127.0.0.1:12345",
                 "clear-state": True,
                 "no-wait": True,
             },
         )
         parsed = F.parser().parse_args(argv)
         self.assertTrue(parsed.app.endswith("Fixture.app"))
-        self.assertTrue(parsed.clear_state and parsed.no_wait and parsed.metro)
+        self.assertTrue(parsed.clear_state and parsed.no_wait)
         self.assertEqual(parsed.app_arg, ["-demo", "one"])
         argv = self.entry(
             "up", "admin", ["Fixture"], **{"from": "d3", "take-over-data": True}
@@ -203,8 +201,7 @@ class GenericVerbs(unittest.TestCase):
         plan.write_text('{"steps":[{"tap_label":"General"}]}')
         self.assertTrue(self.entry("do", "admin", ["input/do.json"])[-1] == "-")
 
-    def test_restart_and_recording_operations(self) -> None:
-        self.assertEqual(self.entry("restart-app"), ["restart-app"])
+    def test_recording_operations(self) -> None:
         self.assertIn(
             "--max-mb=20",
             self.entry("record", "admin", ["out/movie"], **{"max-mb": 20}),

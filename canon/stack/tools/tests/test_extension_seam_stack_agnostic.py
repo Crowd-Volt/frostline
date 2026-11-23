@@ -1,6 +1,6 @@
 """Extension Seam PR 2: stack-agnostic `compare` (--base-app/--head-app/--flow), stack-agnostic
-`reload:` hooks (`kind: exec` behind #972 immutable-SHA `--trust-source` gate, and `kind: metro`
-with its structured configuration), and RN/Metro-free default `--help`.
+`reload:` hooks (`kind: exec` behind #972 immutable-SHA `--trust-source` gate, and shipped adapters
+with their own configuration), and RN/Metro-free default `--help`.
 
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_extension_seam_stack_agnostic
 """
@@ -434,10 +434,10 @@ class ZeroConfigAppCompare(unittest.TestCase):
 
 
 class FakeDeviceBox:
-    def __init__(self, app_up=True, metro_url=None):
+    def __init__(self, app_up=True):
         self.calls = []
         self.apps = {'MyApp': 'com.example.MyApp'}
-        self.session = {'app': {'bundle_id': 'com.example.MyApp', 'display': 'MyApp', 'metro_url': metro_url},
+        self.session = {'app': {'bundle_id': 'com.example.MyApp', 'display': 'MyApp'},
                         'remaining_s': 900, 'session': 's1'} if app_up else None
         self.wait_for_ok = True
 
@@ -447,16 +447,11 @@ class FakeDeviceBox:
         if v == 'apps':
             return 0, {'ok': True, 'apps': [{'name': n, 'bundle_id': b} for n, b in self.apps.items()]}
         if v == 'status':
-            if '--bundle-proof' in args:
-                return 0, {'boot': {'app_bundle_request': 1.0, 'bundle_ok': 1.2}}
             return (0, dict(self.session, state='ready')) if self.session else (3, {'ok': False, 'error': 'no-session'})
         if v == 'up':
-            metro = args[args.index('--metro-url') + 1] if '--metro-url' in args else None
-            self.session = {'app': {'bundle_id': 'com.example.MyApp', 'display': 'MyApp', 'metro_url': metro},
+            self.session = {'app': {'bundle_id': 'com.example.MyApp', 'display': 'MyApp'},
                             'remaining_s': 900, 'session': 's1'}
             return 0, {'ok': True, 'state': 'ready'}
-        if v == 'restart-app':
-            return 0, {'ok': True, 'bundle_request_s': 1.0, 'bundle_ok_s': 1.3, 'restart_s': 1.9}
         if v == 'wait-for':
             return (0, {'ok': True}) if self.wait_for_ok else (16, {'ok': False, 'message': 'not visible'})
         if v == 'recipe':
@@ -465,7 +460,7 @@ class FakeDeviceBox:
 
 
 class StackAgnosticReloadHooks(unittest.TestCase):
-    """`reload: { kind: exec, cmd, ready }` gated by #972 immutable-SHA `--trust-source`, plus `kind: metro`."""
+    """`reload: { kind: exec, cmd, ready }` gated by #972 immutable-SHA `--trust-source`, plus shipped adapters."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -546,7 +541,8 @@ reload:
         for kw in ({'reload': True}, {'source_changed': True}):
             with self.subTest(stale_mode=kw):
                 canary.unlink(missing_ok=True)
-                rc, out = DV.dev(stale_sm, box, no_recipe=True, trust_source=commit, **kw)
+                rc, out = DV.dev(stale_sm, box, no_recipe=True, trust_source=commit,
+                                 reload=kw.get('reload', False), source_changed=kw.get('source_changed', False))
                 self.assertEqual((rc, out['ok']), (0, True), out)
                 self.assertEqual(canary.read_text().strip(), 'COMMITTED')
 
@@ -716,27 +712,6 @@ reload:
             self.assertEqual((rc, out['ok']), (0, True), out)
             self.assertEqual(canary.read_text().strip(), 'OK')
 
-    def test_reload_metro_uses_structured_config(self):
-        modern_dir = self.root / 'modern'
-        (modern_dir / '.frostline').mkdir(parents=True)
-        (modern_dir / '.frostline' / 'project.yaml').write_text(
-            'app: MyApp\n'
-            'reload:\n  kind: metro\n  service: bundler\n  settle_s: 7\n  ready: Home\n'
-            'services:\n  bundler:\n    run: sh -c "echo metro up; sleep 61"\n    ready: log:metro up\n    port: auto\n    ttl: 120\n'
-        )
-        sm_modern = P.summary(modern_dir, home=self.root / 'home')
-        self.assertEqual(sm_modern['settings_problems'], [])
-        self.assertEqual(sm_modern['reload'], {'kind': 'metro', 'service': 'bundler', 'settle_s': '7', 'ready_label': 'Home'})
-        box = FakeDeviceBox(app_up=False)
-        rc, out = DV.dev(sm_modern, box, no_recipe=True)
-        self.assertEqual((rc, out['ok']), (0, True), out)
-        # Now trigger reload with app up and verify settle_s=7 reaches restart-app
-        box.calls.clear()
-        rc, out = DV.dev(sm_modern, box, reload=True, no_recipe=True)
-        self.assertEqual((rc, out['ok']), (0, True), out)
-        restart = next(c for c in box.calls if c[0] == 'restart-app')
-        self.assertEqual(restart[restart.index('--settle') + 1], '7')
-        self.assertEqual(restart[restart.index('--expect-visible') + 1], 'Home')
 
     def test_reload_exec_ignores_git_replace_objects(self):
         canary = self.root / 'replace-canary.txt'
@@ -1040,23 +1015,14 @@ reload:
         self.assertIn('failed hash authentication', out.get('message', ''))
         self.assertFalse(canary.exists())
 
-    def test_project_status_reports_retired_reload_settings(self):
-        d = self.root / 'retired-proj'
-        (d / '.frostline').mkdir(parents=True)
-        (d / '.frostline/project.yaml').write_text(
-            'app: A\nmetro_service: m\nready_label: Ready\nreload_settle_s: 9\n')
-        sm = P.summary(d, home=self.root / 'home')
-        self.assertIsNone(sm['reload'])
-        for key in ('metro_service', 'ready_label', 'reload_settle_s'):
-            with self.subTest(key=key):
-                self.assertTrue(any(key in problem and 'reload:' in problem for problem in sm['settings_problems']))
 
     def test_reload_schema_rejects_invalid_configs(self):
         d = self.root / 'badproj'
         (d / '.frostline').mkdir(parents=True)
         pf = d / '.frostline' / 'project.yaml'
         bad_yamls = (
-            'app: A\nreload:\n  kind: magic\n',
+            'app: A\nreload:\n  kind: ../adapter\n',
+            'app: A\nreload:\n  kind: fixture\n  config: 4\n',
             'app: A\nreload:\n  kind: exec\n',
             'app: A\nreload:\n  kind: exec\n  cmd: echo hi\n  ready: http://example.com/health\n',
             'app: A\nreload:\n  kind: exec\n  cmd: echo hi\n  ready: ftp:123\n',
@@ -1076,7 +1042,7 @@ class StackAgnosticHelpSurface(unittest.TestCase):
 
     JARGON_RE = re.compile(r'\b(metro|react native|expo)\b', re.IGNORECASE)
 
-    def _run_help(self, *args):
+    def _run_cli(self, *args):
         with tempfile.TemporaryDirectory() as state:
             env = dict(os.environ, FROSTLINE_HOME=str(TOOLS_DIR.parent), FROSTLINE_STATE=state)
             p = subprocess.run([sys.executable, '-B', str(TOOLS_DIR / 'frostline.py'), *args],
@@ -1086,26 +1052,37 @@ class StackAgnosticHelpSurface(unittest.TestCase):
     def test_default_help_has_zero_rn_metro_jargon_and_no_suppress_leak(self):
         for argv in (('--help',), ('compare', '--help'), ('dev', '--help'), ('up', '--help'), ('add', '--help')):
             with self.subTest(argv=argv):
-                rc, out, err = self._run_help(*argv)
+                rc, out, err = self._run_cli(*argv)
                 self.assertEqual(rc, 0, err)
                 self.assertNotIn('==SUPPRESS==', out)
                 self.assertIsNone(self.JARGON_RE.search(out), f'RN/Metro jargon leaked in {argv}: {out}')
         # Verify new zero-config compare flags appear in default compare --help
-        _, cmp_help, _ = self._run_help('compare', '--help')
+        _, cmp_help, _ = self._run_cli('compare', '--help')
         for flag in ('--base-app', '--head-app', '--flow'):
             self.assertIn(flag, cmp_help)
 
-    def test_metro_flags_remain_in_help_all_and_still_parse_for_backward_compat(self):
-        for argv, expected in ((('dev', '--help-all'), '--metro-url'),
-                               (('up', '--help-all'), '--metro-url'),
-                               (('add', '--help-all'), '--metro-url'),
-                               (('help', 'react-native'), 'Metro')):
-            with self.subTest(argv=argv):
-                rc, out, err = self._run_help(*argv)
-                self.assertEqual(rc, 0, err)
-                self.assertIn(expected, out)
+    def test_generated_help_is_framework_agnostic(self) -> None:
+        rc, out, err = self._run_cli('help', '--json')
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(json.loads(out)['verbs'])
+        self.assertIsNone(self.JARGON_RE.search(out))
 
-        # Backward compatibility: flags still parse even without --help-all
+    def test_forward_usage_error_is_framework_agnostic(self) -> None:
+        rc, out, err = self._run_cli('forward', 'agent', '--json')
+        self.assertEqual(rc, 2, err)
+        error = json.loads(out)
+        self.assertEqual(error['error'], 'usage')
+        self.assertIn('frostline forward', error['next'])
+        self.assertIsNone(self.JARGON_RE.search(out))
+
+    def test_first_hour_is_framework_agnostic(self) -> None:
+        for args in ((), ('--json',)):
+            with self.subTest(args=args):
+                rc, out, err = self._run_cli('help', 'first-hour', *args)
+                self.assertEqual(rc, 0, err)
+                self.assertIsNone(self.JARGON_RE.search(out), out)
+
+    def test_packager_flags_and_the_reload_verb_are_gone_from_core(self):
         argv = sys.argv
         sys.argv = ['frostline']
         try:
@@ -1113,10 +1090,16 @@ class StackAgnosticHelpSurface(unittest.TestCase):
             p = FL.parser()
         finally:
             sys.argv = argv
-        self.assertEqual(p.parse_args(['up', 'MyApp', '--metro-url', '127.0.0.1:8081']).metro_url, '127.0.0.1:8081')
-        self.assertTrue(p.parse_args(['up', 'MyApp', '--metro']).metro)
-        self.assertTrue(p.parse_args(['add', 'MyApp.app', '--no-metro']).no_metro)
-        self.assertEqual(p.parse_args(['dev', '--metro-url', '127.0.0.1:8081']).metro_url, '127.0.0.1:8081')
+        for words in (['up', 'MyApp', '--metro-url', '127.0.0.1:8081'], ['up', 'MyApp', '--metro'], ['restart-app']):
+            with self.subTest(words=words), mock.patch('sys.stderr'), self.assertRaises(SystemExit):
+                p.parse_args(words)
+        rc, out, err = self._run_cli('dev', '--metro-url', '127.0.0.1:8081')
+        self.assertEqual(rc, 2, err)
+
+    def test_add_refuses_retired_packager_options(self) -> None:
+        rc, out, err = self._run_cli('add', 'MyApp.app', '--metro-url', '127.0.0.1:8081')
+        self.assertEqual(rc, 2, err)
+        self.assertEqual(json.loads(out)['error'], 'usage')
 
     def test_skill_md_stays_under_cap(self):
         self.assertLessEqual(len((KIT_DIR / 'docs/agent/SKILL.md').read_bytes()), 12000)
@@ -1171,7 +1154,7 @@ class PlantedBugMutationChecks(unittest.TestCase):
         """Planted bug: injecting Metro jargon into default help output is caught by StackAgnosticHelpSurface."""
         case = StackAgnosticHelpSurface('test_default_help_has_zero_rn_metro_jargon_and_no_suppress_leak')
         with mock.patch.object(case, 'subTest', side_effect=lambda **_: mock.MagicMock()), \
-                mock.patch.object(case, '_run_help', return_value=(0, 'usage: frostline dev --metro Metro packager', '')), \
+                mock.patch.object(case, '_run_cli', return_value=(0, 'usage: frostline dev --metro Metro packager', '')), \
                 self.assertRaises(AssertionError):
             case.test_default_help_has_zero_rn_metro_jargon_and_no_suppress_leak()
 

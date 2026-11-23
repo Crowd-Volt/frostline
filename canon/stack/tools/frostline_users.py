@@ -319,7 +319,7 @@ def device_check(cmd, device, devdir, user, live, force, sub=None):
 # lab 4 L4-0228 (#438 review H1): the hidden commands a member may type (through the client): _shot (the client's screenshot
 # copy) and _scrub (a scoreboard run's secret scrub, limited to the caller's own runs by cmd_scrub). The rest (_supervise,
 # _cache-build, _views-gc, ...) and prewarm/ls-prep are the runtime's own: the CLI starts them with GATE_ENV set.
-MEMBER_HIDDEN = {'_shot', '_scrub', '_evidence', '_front-source', '_read-run'}   # lab 5 r9: _evidence = an unmet expectation's files, own device only; r24: _front-source = the kit's Metro front, which the laptop's one-call loop runs locally
+MEMBER_HIDDEN = {'_shot', '_scrub', '_evidence', '_read-run'}   # lab 5 r9: _evidence = an unmet expectation's files, own device only
 # lab 4 L4-0228 (#438 review C2): what a member may run of setup and update (they read; everything else changes the box)
 MEMBER_SETUP_FLAGS = {'setup': {'--status', '--list', '--json', '-h', '--help'}, 'update': {'--list', '--json', '-h', '--help'}}
 

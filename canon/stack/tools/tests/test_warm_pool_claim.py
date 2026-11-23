@@ -40,7 +40,7 @@ class Gate(unittest.TestCase):
         a = args(standby=True, target='IceCubes')
         NS['_warm_pool_args'](a)
         self.assertEqual(a.target, 'IceCubes')
-        for kw in ({'variant': 'device'}, {'app_arg': ['-x']}, {'metro': True}, {'clear_state': True}, {'dev': True}, {'time_scale': 4}):
+        for kw in ({'variant': 'device'}, {'app_arg': ['-x']}, {'clear_state': True}, {'dev': True}, {'time_scale': 4}):
             with self.assertRaises(Fail):
                 NS['_warm_pool_args'](args(standby=True, **kw))
         with self.assertRaises(Fail):   # lab 3 v197: --no-warm is for a launch

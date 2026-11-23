@@ -42,9 +42,6 @@ class CLI(ModuleType):
 # no secrets), single-use (one claim, then an ordinary session) and ends with `down` like any session. lab 3 v197: the pool manager
 # (warm_pool_config, _pool_request_refill) boots one after an eligible `down`.
 STANDBY_REFUSED = (
-    ("metro", "--metro"),
-    ("metro_url", "--metro-url"),
-    ("metro_bundle_sha256", "--metro-bundle-sha256"),
     ("app_arg", "--app-arg"),
     ("secrets", "--secrets"),
     ("secret_env", "--secret-env"),
@@ -471,9 +468,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 ),
             )
         if expect is not None:
-            changed = fl._warm_mismatch(a, s) or fl._warm_app_settings_why(
-                a
-            )  # recheck the record under the claim lock
+            changed = fl._warm_mismatch(a, s)  # recheck the record under the claim lock
             if changed:
                 raise fl.Fail("unsupported", changed)
         if (
@@ -630,9 +625,6 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 "app_name": rc["app_name"],
                 "version": rc.get("version"),
                 "embedded_js_bundle": rc["embedded_js_bundle"],
-                "metro": False,
-                "metro_url": None,
-                "metro_bundle_sha256": None,
             },
         )
         try:
@@ -804,9 +796,6 @@ STANDBY_BOOTING = (
 # every `up` option by what it means for a claim (test_warm_pool_auto fails when an option is in none or two of these)
 WARM_PLAIN_ONLY = (
     "name",
-    "metro",
-    "metro_url",
-    "metro_bundle_sha256",
     "app_arg",
     "secrets",
     "secret_env",
@@ -1238,7 +1227,7 @@ def _pool_up(fl: ModuleType, a: argparse.Namespace) -> Record | None:
             s.get("state")
         )  # expiry or pressure won: wait for it to end, then plain
     else:
-        why = fl._warm_mismatch(a, s) or fl._warm_app_settings_why(a)
+        why = fl._warm_mismatch(a, s)
     if why is None and s.get("state") in STANDBY_BOOTING:
         if getattr(
             a, "no_wait", False
@@ -1295,23 +1284,6 @@ def _pool_up(fl: ModuleType, a: argparse.Namespace) -> Record | None:
         warm["discard_s"] = fl._pool_discard(
             cur, why
         )  # stops it if still free; waits for it to end either way
-    return None
-
-
-def _warm_app_settings_why(fl: ModuleType, a: argparse.Namespace) -> str | None:
-    """lab 3 v198 (REVIEW-1266 P2-5): the app's saved launch settings (an added dev-client's Metro) need the plain launch path,
-    which reads them; None when it has none"""
-    try:
-        app = getattr(a, "app", None) or (
-            fl._resolve_caller_app(a, a.target) if getattr(a, "target", None) else None
-        )
-        ls = fl.H.launch_settings(app) if app else {}
-    except (fl.Fail, OSError, ValueError):
-        return None  # the claim resolves the app itself and says what is wrong
-    if (ls or {}).get("metro_url"):
-        return "the app was added with Metro ({}): Metro launches are plain".format(
-            ls["metro_url"]
-        )
     return None
 
 
@@ -1401,13 +1373,7 @@ def _pool_refill_eligible(
         or not s.get("ready_at")
     ):
         return None
-    if (
-        s.get("xct")
-        or s.get("exec_host")
-        or s.get("doctor")
-        or (s.get("app") or {}).get("metro")
-        or s.get("time_scale")
-    ):
+    if s.get("xct") or s.get("exec_host") or s.get("doctor") or s.get("time_scale"):
         return None
     # lab 3 v198 (REVIEW-1266 P2-7): the session's staged copy (service-owned, content-addressed), not the caller's input path:
     # a member's input is a per-invocation snapshot that is gone once their up returned

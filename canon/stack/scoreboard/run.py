@@ -1419,15 +1419,14 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
         args += [app['name']]
         row['launch_by'] = 'name'
     elif inst:   # an installed kit has no lab product fixture: the product's own .app and launch flags (L4-0103)
-        # canon4.16: added once as any user's build is (`frostline add APP --metro-url ...`: the service user cannot read the
-        # caller's files), then launched by name; the add's flags are kept with the app
+        # Register the caller's build once, then pass the fixture's launch options to each launch.
         if app['name'] not in ADDED:
-            ADDED[app['name']] = fl(dev, ['add', inst['app'], '--name', app['name'], '--no-warm'] + list(inst.get('args', [])), 900)
+            ADDED[app['name']] = fl(dev, ['add', inst['app'], '--name', app['name'], '--no-warm'], 900)
         if not ADDED[app['name']].get('ok'):
             row.update(launch='launch-failed', launch_error='add failed: %s' % (ADDED[app['name']].get('message') or '')[:200],
                        usable=False, core='not-run', usable_detail={'why': 'add failed'})
             return row
-        args += [app['name']]
+        args += [app['name'], *inst.get('args', [])]
     elif app.get('app'):
         args += ['--app', app['app']]
         row['launch_by'] = 'path' + (' (add failed)' if app['name'] in ADDED else '')

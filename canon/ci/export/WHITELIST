@@ -26,6 +26,7 @@ canon/ci/release_check.py
 canon/ci/scrub_check.py
 canon/ci/tests/
 canon/remote/
+canon/extensions/rn/
 canon/darling/base.json
 canon/darling/build_canon3.py
 canon/darling/darling_series.py

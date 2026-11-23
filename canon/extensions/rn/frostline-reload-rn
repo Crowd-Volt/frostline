@@ -1,0 +1,3 @@
+#!/bin/sh
+# the shipped project adapter for `reload: {kind: rn}`: one JSON request from `frostline dev` on stdin
+exec /usr/local/bin/frostline ${FROSTLINE_DEVICE:+--device "$FROSTLINE_DEVICE"} rn adapter

@@ -105,25 +105,6 @@ class UpArgs:
         action="store_true",
         help="edit loop: keep the device host up, so `frostline relaunch --app PATH` swaps in a new build without a new session",
     )
-    metro: bool = flag(
-        False,
-        "--metro",
-        action="store_true",
-        help="React Native dev client (reload kind: metro): use the app’s stored Metro URL, or 127.0.0.1:8081 if none is stored",
-        visibility=Visibility.ADVANCED,
-    )
-    metro_url: str | None = flag(
-        None,
-        "--metro-url",
-        help="React Native dev client (reload kind: metro): your Metro at HOST:PORT, any port (Metro on your laptop: the ADDRESS:PORT that `frostline forward PORT` prints). The launch result and status say whether it answers",
-        visibility=Visibility.ADVANCED,
-    )
-    metro_bundle_sha256: str | None = flag(
-        None,
-        "--metro-bundle-sha256",
-        help="refuse the launch unless Metro serves this JS bundle",
-        visibility=Visibility.ADVANCED,
-    )
     ui_timeout: float | None = flag(
         None,
         "--ui-timeout",
@@ -414,12 +395,10 @@ COMMAND = Command[UpArgs, Host, Result](
                 "--keep-keychain": "F",
                 "--location": "W",
                 "--dev": "F",
-                "--metro": "F",
                 "--no-wait": "F",
                 "--app": "PI",
                 "--app-arg": "L+",
                 "--framestats": "F",
-                "--metro-url": "T",
                 "--scale": "N:3",
                 "--slots": "N:64",
                 "--cpus": "N:64",

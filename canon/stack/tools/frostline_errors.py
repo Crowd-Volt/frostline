@@ -412,7 +412,7 @@ BISECT_DEFAULT_MINUTES = 23
 
 
 def bisect_launch(failed, launch, max_launches=8, default_minutes=BISECT_DEFAULT_MINUTES):
-    """failed = {'app': path, 'minutes': N, 'tokens': [variant tokens], 'metro_url': str or None}; launch(params) ->
+    """failed = {'app': path, 'minutes': N, 'tokens': [variant tokens]}; launch(params) ->
     (ok, message) starts a device with those params and ends it. -> {'verdict', 'sentence', 'tried': [...], 'culprits': [...],
     'next'}. verdict: host | app | option | combination | not-reproduced | budget."""
     tried = []
@@ -420,12 +420,12 @@ def bisect_launch(failed, launch, max_launches=8, default_minutes=BISECT_DEFAULT
     def go(label, params):
         ok, msg = launch(params)
         tried.append({'what': label, 'ok': bool(ok), **({} if ok else {'message': (msg or '')[:300]}),
-                      'minutes': params['minutes'], 'variant': '+'.join(params['tokens']), **({'metro_url': params['metro_url']} if params.get('metro_url') else {})})
+                      'minutes': params['minutes'], 'variant': '+'.join(params['tokens'])})
         return bool(ok)
 
     def left():
         return max_launches - len(tried)
-    base = {'app': failed['app'], 'minutes': default_minutes, 'tokens': [], 'metro_url': None}
+    base = {'app': failed['app'], 'minutes': default_minutes, 'tokens': []}
     out = {'tried': tried, 'culprits': []}
     if not go('a plain app (settings) with default options', dict(base, app='settings')):
         return dict(out, verdict='host', sentence='nothing launches on this box now, not even Settings with default options: '
@@ -438,8 +438,6 @@ def bisect_launch(failed, launch, max_launches=8, default_minutes=BISECT_DEFAULT
         suspects.append(('minutes %s' % failed['minutes'], dict(base, minutes=failed['minutes'])))
     for t in failed.get('tokens') or []:
         suspects.append(('variant token %s' % t, dict(base, tokens=[t])))
-    if failed.get('metro_url'):
-        suspects.append(('metro url %s' % failed['metro_url'], dict(base, metro_url=failed['metro_url'])))
     if not suspects:
         return dict(out, verdict='not-reproduced', sentence='the failed launch used default options and the same launch works now: '
                     'not reproduced (it was the state of the box at that time, or it is intermittent)', next='frostline up NAME')
@@ -459,7 +457,7 @@ def bisect_launch(failed, launch, max_launches=8, default_minutes=BISECT_DEFAULT
                 hi = mid
         return dict(out, verdict='option', fails_from=hi, ok_up_to=lo,
                     sentence='it is the session length: failed at %d minutes, ok at %d (same app, every other option default; '
-                             'the variant, time zone and Metro options launch fine)' % (hi, lo),
+                             'the variant and time zone options launch fine)' % (hi, lo),
                     next='frostline up NAME --minutes %d   (with your other options)' % lo)
     if out['culprits']:
         return dict(out, verdict='option', sentence='it is %s: %s fail%s with every other option default; %s' % (
@@ -467,7 +465,7 @@ def bisect_launch(failed, launch, max_launches=8, default_minutes=BISECT_DEFAULT
             's' if len(out['culprits']) == 1 else '', _bisect_sentence(tried)),
             next='frostline up NAME   without %s' % ', '.join(out['culprits']))
     if left() > 0 and go('the failed launch again, all its options', dict(base, minutes=failed.get('minutes') or default_minutes,
-                                                                             tokens=list(failed.get('tokens') or []), metro_url=failed.get('metro_url'))):
+                                                                             tokens=list(failed.get('tokens') or []))):
         return dict(out, verdict='not-reproduced', sentence='every option launches alone and the same launch works now: not '
                     'reproduced (the state of the box at that time, or intermittent)', next='frostline up NAME   (as before)')
     return dict(out, verdict='combination', sentence='every option launches alone; the failure needs them together: ' + _bisect_sentence(tried),
@@ -506,7 +504,7 @@ ERROR_CLASSES = frozenset((
     'cleanup-failed', 'mismatch', 'not-navigated', 'not-running', 'member-cli', 'stopped', 'budget', 'disk', 'ambiguous', 'selection-changed', 'not-drawn',
     'metal-mismatch', 'session', 'flow-failed', 'missed-frames', 'cancelled', 'recording-not-ready', 'not-in-kit', 'update-refused',
     'internal', 'audit', 'still', 'not-ready', 'skipped', 'step-failed', 'unknown-tool', 'app-exited', 'covered',
-    'not-hittable', 'device-failed', 'tool-failed', 'script-error', 'cpu-limit', 'bundle-failed', 'metro-forward-missing',
+    'not-hittable', 'device-failed', 'tool-failed', 'script-error', 'cpu-limit',
     'session-ended', 'recorder-gone', 'uncertain-start', 'no-project', 'dev-partial', 'native-rebuild-needed',
     # agent check files
     'file-not-found', 'file-too-large', 'file-not-text', 'file-kind', 'file-not-resolved', 'flow-header-missing', 'flow-invalid',

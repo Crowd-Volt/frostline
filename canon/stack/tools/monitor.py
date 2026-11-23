@@ -104,7 +104,7 @@ def _resolve_frame_size():
 
 FRAME_W, FRAME_H = _resolve_frame_size()
 FRAME_BYTES = FRAME_W * FRAME_H * 4
-# canon4.11 H13: only the generic blank frame here; an app fixture (the lab's React Native product: run.sh FROSTLINE_FIXTURE)
+# canon4.11 H13: only the generic blank frame here; an app fixture (the lab's fixture app: run.sh FROSTLINE_FIXTURE)
 # adds its launcher/splash frames (its MONITOR_KNOWN).
 KNOWN = {'ff135e97aad8136253f1654eaded79f837404ac81719065c910e63faf8626c62': 'blank-402'}
 FIXTURE = None
@@ -115,7 +115,7 @@ if os.environ.get('FROSTLINE_FIXTURE'):
     _spec.loader.exec_module(FIXTURE)
     KNOWN.update(FIXTURE.MONITOR_KNOWN)
 # lab 2 wave 1 (H11): FROSTLINE_UI_MARKER names the stderr marker that opens UI detection for apps without a JS
-# evaluation (default: RN's evaluateJavaScript). The P75 observer's milestone lines become markers "ms:<name>".
+# evaluation (default: evaluateJavaScript, the script bundle's first evaluation). The P75 observer's milestone lines become markers "ms:<name>".
 UI_MARKER = os.environ.get('FROSTLINE_UI_MARKER') or 'evaluateJavaScript'
 MS_RX = __import__('re').compile(rb'frostline-milestone name=([a-z-]+)[ \n]')
 # lab 4 L4-0129: what the monitor keeps of each new unique frame. Detection only needs the frame hashes (timeline rows), so the
@@ -601,7 +601,7 @@ while not (RESUME is not None and RESUME.get('event') == 'end') and time.time() 
     if stderr is None:
         # lab 4 L4-0101: this launch's own native run first: RUN/launch.stdout (launch.py's output, RUN = OUT) names the
         # controller, whose app.stdout names the run (the supervisor's own_app_run). With concurrent devices "the newest
-        # run since T0" is often another device's: a device running a React Native app then never saw its evaluateJavaScript (no first UI
+        # run since T0" is often another device's: a device running a script-driven app then never saw its evaluateJavaScript (no first UI
         # although home was drawn), and a generic app could open UI detection on another app's did-finish-launching.
         # A device (FROSTLINE_DEVICE) uses only its own run; solo falls back to the newest run as before.
         cand = own_stderr()

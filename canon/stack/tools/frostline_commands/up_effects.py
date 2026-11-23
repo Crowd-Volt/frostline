@@ -236,18 +236,6 @@ def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result
         a.app = hit
     elif getattr(a, "app", None):
         a.app = host._checked_member_app_path(a, a.app)
-    if getattr(a, "metro_url", None):
-        a.metro_url = plan.metro_address(a.metro_url)
-    # lab 5 r18 (DJ trace audit L5-1): --metro alone no longer replaces the URL the app was added with by 127.0.0.1:8081;
-    # only an explicit --metro-url overrides the stored one
-    if getattr(a, "app", None) and not getattr(a, "metro_url", None):
-        ls = host.H.launch_settings(
-            a.app
-        )  # canon4.16: the Metro an added dev-client build was added with
-        if ls.get("metro_url"):
-            a.metro_url = ls["metro_url"]
-            if not getattr(a, "metro_bundle_sha256", None):
-                a.metro_bundle_sha256 = ls.get("metro_bundle_sha256")
     if getattr(a, "dev", False):
         a.variant = plan.development_variant(a.variant or "")
     return LaunchIntent(
@@ -352,7 +340,6 @@ def reserve_launch(
                 holders=held,
                 next="frostline devices   (who holds which device)",
             )
-    host._require_metro_forward(getattr(a, "metro_url", None))
     trace_stop = (
         host.readahead_start(a) if overlay_expected is None else None
     )  # lab 4 L4-0051/L4-0081: before seal verify (canon4.12 r7)
@@ -549,9 +536,6 @@ def stage_launch(
         )
         else (getattr(a, "app_arg", None) or [])
     )  # with a --secret-arg every argument goes through the secrets file, in order
-    auto_args = host.devmenu_launch_args(
-        a
-    )  # r27 (DJ ask): a Metro launch into a dev-menu app hides the overlay by default
     extra = (
         (["uis" + a.appearance] if getattr(a, "appearance", None) else [])
         + (["sb941"] if getattr(a, "status_bar_941", False) else [])
@@ -561,7 +545,7 @@ def stage_launch(
             for n, d in host.DEVICE_SETTING_FLAGS
             if getattr(a, d, None)
         ]
-        + ["arg." + x.encode().hex() for x in auto_args + plain_args]
+        + ["arg." + x.encode().hex() for x in plain_args]
     )  # lab 2 C188: device settings (--reduce-motion on|off, ...)
     if extra:
         a.variant = "+".join(([a.variant] if a.variant else []) + extra)
@@ -670,7 +654,6 @@ def stage_launch(
             "app_name": x["app_name"],
             "version": None,
             "embedded_js_bundle": False,
-            "metro": False,
         }
         s["xct"] = x["config"]
     elif getattr(a, "app", None):
@@ -692,9 +675,6 @@ def stage_launch(
             "app_name": rc["app_name"],
             "version": rc.get("version"),
             "embedded_js_bundle": rc["embedded_js_bundle"],
-            "metro": bool(getattr(a, "metro", False) or getattr(a, "metro_url", None)),
-            "metro_url": getattr(a, "metro_url", None),
-            "metro_bundle_sha256": getattr(a, "metro_bundle_sha256", None),
         }
         try:  # lab 4 L4-0140 (§4c step 6): each `up` of a new build used to leave its staged copy and LaunchServices store forever
             if overlay_expected is None:
@@ -1147,19 +1127,6 @@ def wait_for_launch(
     if cache_warning:
         out["warnings"] = [cache_warning]
     out["app_cpus"] = host.app_cpus_stated(s, run)  # lab 3 v131
-    try:  # lab 5 r18: a Metro that does not answer is said in the launch result, not left as a spinner on the device
-        m = host.metro_route(run)
-        if m:
-            out["metro"] = m
-            if m.get("answering") is False:
-                out["warning"] = (
-                    'Metro is not answering ({}): the app shows "Error loading app" / stays on the dev launcher until it does'.format(
-                        m.get("error")
-                    )
-                )
-                out["next"] = m.get("next")
-    except Exception:  # noqa: BLE001
-        pass
     # lab 4 L4-0129: say when a launch ran on the disk path. run.sh puts the prefix on a private tmpfs and the runner bind-mounts
     # the read-only resource view, both through the kit's mount helper; when it refuses (e.g. /etc/frostline/state is not the
     # file install.sh writes: MEASURED lab 4 turn 32, a symlink there), the whole prefix and a rebuilt ~28,000-entry view go to
@@ -1239,24 +1206,6 @@ def wait_for_launch(
             "end it with frostline down".format(s.get("reason_ui", "no first UI")),
             **out,
         )
-    if s.get("state") == "ready" and out.get("metro"):
-        # lab 5 r19 (DJ trace audit L5-1): a Metro launch is ok only when the app left the dev launcher with no error sheet
-        try:
-            chk = host.metro_app_check(
-                s, run, out["metro"], max(up_deadline, time.monotonic() + 15)
-            )
-        except host.Fail:
-            chk = None  # the tree could not be read: the launch result stands as it was
-        if chk:
-            out["metro"].update(chk.get("metro") or {})
-            if not chk["loaded"]:
-                out.update(state="app-error", session_kept=True, shows=chk.get("shows"))
-                out.pop("warning", None)
-                raise host.Fail(
-                    "bundle-failed", chk["message"], **dict(out, next=chk["next"])
-                )
-            if out["metro"].get("answering") is not False:
-                out.pop("warning", None)
     if s.get("state") == "ready":
         if recipe_app and (
             recipe := host.H.launch_recipe_result(host.CFG, recipe_app, given, replayed)

@@ -190,9 +190,9 @@ class Secrets(Base):
         check = [sys.executable, '-c', 'import os,sys; sys.exit(os.environ.get("EXPO_UNSTABLE_BONJOUR") != sys.argv[1])']
         with patch.dict(os.environ):
             os.environ.pop('EXPO_UNSTABLE_BONJOUR', None)
-            S.start('metro-default', check + ['0'], kind='job', metro=True)
+            S.start('metro-default', check + ['0'], kind='job', extra_env={'EXPO_UNSTABLE_BONJOUR': '0'})
             self.assertTrue(S.wait('metro-default', 5)['ok'])
-            S.start('metro-override', check + ['1'], kind='job', metro=True, env_file=file)
+            S.start('metro-override', check + ['1'], kind='job', extra_env={'EXPO_UNSTABLE_BONJOUR': '0'}, env_file=file)
             self.assertTrue(S.wait('metro-override', 5)['ok'])
 
     def test_an_env_file_others_can_read_is_refused(self):

@@ -114,7 +114,7 @@ class Motion:
     def describe(self, lid):
         L = self.layers.get(lid, {})
         d = {'id': lid, 'label': self.name(lid), 'class': L.get('v') or L.get('c'), 'layer_class': L.get('c'), 'parent': L.get('p')}
-        if not d['label']:   # React Native and SwiftUI leaves often have no label: name the nearest labelled ancestor
+        if not d['label']:   # script-driven and SwiftUI leaves often have no label: name the nearest labelled ancestor
             p, seen = L.get('p'), 0
             while p and seen < 40:
                 if self.name(p):

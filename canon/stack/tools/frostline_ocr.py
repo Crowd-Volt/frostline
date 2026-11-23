@@ -1,6 +1,6 @@
 """lab 4 L4-0109: visible text on the current frame, for `frostline tap --text` / `frostline ocr` (and MCP tap_text).
 
-A fallback for what the ui-tree cannot name: unlabelled React Native pressables, canvas and game UIs, anything the view
+A fallback for what the ui-tree cannot name: unlabelled script-driven pressables, canvas and game UIs, anything the view
 tree and the web-content splice miss. Agents go label first (`tap-label`, the ui-tree), then text (this), then coordinates.
 
 Engine: Tesseract (LSTM, eng), on the box. Found as FROSTLINE_OCR_HOME (an unpacked package root holding

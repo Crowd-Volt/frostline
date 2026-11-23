@@ -30,7 +30,7 @@ Short file names used below:
 1. **`frostline add SRC`** (`fl:cmd_add`, `flh:add_app`)
    - Unpacks SRC: a `.app`, a folder holding exactly one `.app`, or a zip/tar holding one (`flh:unpack_source`).
    - Checks it (`flh:check_build`) and moves it to `STATE/apps/<Name>.app`.
-   - Writes two sidecars: `<Name>.source.json` and, with `--metro-url`, `<Name>.launch.json`.
+   - Writes the `<Name>.source.json` sidecar.
    - Unless `--no-warm` is given, runs a traced warm-up `up`, takes a screenshot and runs `down`. Then one more launch records the first-touch order (`fl:_prewarm_order`).
    - If the app needs the hosted services, queues a LaunchServices prep in the background (`fl:_bg_ls_queue`). M
 2. **`frostline up NAME|PATH`** (`fl:cmd_up`)
@@ -117,7 +117,7 @@ Consequences for the build stream:
 |---|---|---|---|---|
 | The added copy | `add` (replaces an earlier one of the same name) | `STATE/apps/<Name>.app`. Name = `--name`, else the bundle's stem. | the source of truth for `up NAME` | M `flh:295-336` |
 | Add identity | `add`: `source_sig` (a `.app`: tree of relpath, size, mtime_ns, mode, link; an archive: size, mtime and first/last MiB) and a digest of the copy's tree | `STATE/apps/<Name>.source.json` `{sig, copy, at}` | derivable. When it matches and the copy is untouched, `add` returns `unchanged` (no copy, no warm-up), so the order records stay current. | M `flh:247-292`, `fl:5120-5144` |
-| Launch settings | `add --metro-url/--metro-bundle-sha256` | `STATE/apps/<Name>.launch.json` | optional | M `flh:217-224` |
+| Saved launch recipe | `up` | `STATE/apps/<Name>.launch.json` | optional | M `flh:217-224` |
 | Name mapping | `up NAME` matches an exact name, then normalised name, display name or bundle id, then a unique substring; also `settings` | - | derived on each call | M `flh:120-142` |
 | Staged input | every `up` (`stage_app`): receipt = kind, source path, app_name, bundle_id, executable, version, minimum_os, platforms, entries, embedded_js_bundle. Dir = sanitised bid + first 12 hex of sha256(receipt). An identical receipt reuses the dir; otherwise it is rebuilt. | `STATE/frostline-apps/<bid>-<d12>/{receipt.json, expanded/<Name>.app}`. **Never pruned** (no deleting code found). | derivable. `launch.py` and `run.py` assert the receipt sha256. | M `fl:775-838`, `launch:603-605`, `run.py:1466-1478` |
 | LaunchServices registration | `frostline-lsregister` (a provider helper with its own `__TEXT,__entitlements`), spawned by DisplayHost: `registerApplicationDictionary` with `ApplicationType=User`, `CFBundleIdentifier`, `Path=/Volumes/SystemRoot<staged path>`, `IsContainerized=NO`, `SignerIdentity="Apple Development"`, `CodeInfoIdentifier=bid`, `_LSBundlePlugins`. The app waits for `frames/lsregister.ready` for up to 30 s (120 s on a seed launch), retried once. | inside lsd's store | derivable. Runs whenever the `lsd` token is set: the default generic route (C72: share group plus the LaunchServices half) and the services route. `nolsd`/`noshare`/`noservices` turn it off. | M `launch:242-251`, `launch:444-446,488-499`, `run.py:2557-2600`, `ls_register.m:316-383` |

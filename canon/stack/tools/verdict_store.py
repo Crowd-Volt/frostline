@@ -1,6 +1,6 @@
 """lab 4 L4-0050: the launch harness's view of the protected verdict store (provider ui-runtime-inputs/verdicts.py).
 
-The CLI re-hashed every recipe pin (seal.py verify: runner, tools, 327 provider sources, RN Skia headers, setup
+The CLI re-hashed every recipe pin (seal.py verify: runner, tools, 327 provider sources, Skia view module headers, setup
 vendor binaries, shared infrastructure) and every byte of the app it stages on each `frostline up`; after a page-cache
 drop that was most of the 6.8 s before run.sh. The same identity-keyed verdicts as the runner apply: a recorded full
 hash is reused only while (dev, inode, size, mtime_ns, ctime_ns) is unchanged. FROSTLINE_VERDICTS=off, an

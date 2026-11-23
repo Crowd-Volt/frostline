@@ -68,10 +68,9 @@ VERBS = {
             "--keep-keychain": "F",
             "--location": "W",
             "--dev": "F",
-            "--metro": "F",
             "--no-wait": "F",
             "--app": "PI",
-            "--app-arg": "T",
+            "--app-arg": "T+",
         },
     ),
     # (review 2 N7: --secrets/--secret-env/--secret-arg set any environment variable of the app, DYLD_* included: admin only)
@@ -128,7 +127,6 @@ VERBS = {
         },
     ),
     "back": ("drive", [], dict(_DRIVE_WAIT)),
-    "restart-app": ("drive", [], dict(_DRIVE_WAIT)),
     "snapshot": ("drive", [], dict(_DRIVE_WAIT)),
     "rotate": ("drive", ["W"], {"--wait": "N"}),
     "screenshot": ("drive", ["PO-"], {"--native": "F", "--scale": "W"}),
@@ -277,8 +275,6 @@ VERBS = {
         {
             "--name": "W",
             "--no-warm": "F",
-            "--metro-url": "W",
-            "--no-metro": "F",
             "--replace": "F",
         },
     ),

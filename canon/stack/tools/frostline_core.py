@@ -2,8 +2,8 @@
 """frostline: agent CLI for one iOS simulator app session on ARM64 Linux (setup, up --app, test, mcp, ...; canon4.10).
 
   frostline up [--name N] [--minutes 10|23|60] [--variant V] [--timeout S]   boot stack + app, hold LAUNCH.lock, wait for home
-     [--app PATH.app [--metro]] [--ui-timeout S] [--doctor]   (lab 2 wave 1, H11) any simulator .app: bundle id and executable
-                                                           from its Info.plist, no Metro front unless --metro; ready at first UI
+     [--app PATH.app] [--ui-timeout S] [--doctor]           (lab 2 wave 1, H11) any simulator .app: bundle id and executable
+                                                           from its Info.plist; ready at first UI
                                                            (+ stable frame); --doctor = live probes (stall snapshots, signal trace)
                                                            and a doctor report at down
   frostline snapshot [--timeout S]                         thread snapshot of the session's processes (RUN/stallsnap/)
@@ -25,7 +25,6 @@
   frostline ocr [--text TEXT] [--contains]                 visible text on the frame (OCR lines, boxes in points; L4-0109)
   frostline back [--timeout S]                             tap the visible back control (+ edge swipe if the pop stalls)
   frostline flow FILE.yaml [--output DIR] [--dry-run]       run a Maestro-format flow (subset; docs/agent/SKILL.md)
-  frostline restart-app [--timeout S] [--settle S]         JS reload through the per-run Metro front; native stack stays warm
   frostline relaunch [--clear-state] [--timeout S]                         native app relaunch: app, DisplayHost chain, darlingserver re-spawned; rest kept
   frostline mcp                                            MCP server on stdio (tools/frostline_mcp.py; docs/agent/SKILL.md)
   frostline doctor [RUN] [--stdout]                        compatibility report of a run (tools/frostline_doctor.py)
@@ -78,7 +77,7 @@ from functools import partial as _warm_partial
 from typing import Any
 import frostline_warm_pool as WP
 import frostline_frame as FRAME   # noqa: E402
-import frostline_type_secret as TS   # cv-ci r2: flow secrets into React Native fields
+import frostline_type_secret as TS   # cv-ci r2: flow secrets into controlled fields
 from frostline_type_secret import _alnum, _subseq
 from frostline_commands import tap as TAP_COMMAND, up_effects as UP_EFFECTS  # noqa: E402
 from frostline_parser import build_parser, public_text as public_text  # noqa: E402
@@ -284,6 +283,7 @@ CALL = {'argv': sys.argv[1:]}
 import frostline_posture as POSTURE  # noqa: E402
 import frostline_net_probe as NP  # noqa: E402
 import frostline_open_url as URL  # noqa: E402
+import frostline_markers as MK  # noqa: E402
 from frostline_report import js_http_endpoint, js_redact  # noqa: E402
 import frostline_human as H   # noqa: E402
 H.RECIPE_GATED = GATED
@@ -321,8 +321,6 @@ NEXT_BY_KIND = {
     'not-found': 'frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10',
     'session-ended': 'frostline up NAME --minutes N   (a take records one session: start it with more --minutes; frostline status shows the time left)',
     'gone': 'frostline doctor --last   (why the app exited), then frostline up NAME',
-    'bundle-failed': 'frostline logs   (what Metro answered), fix it, then frostline relaunch   (same device, no new boot)',
-    'metro-forward-missing': 'On your laptop: frostline forward PORT, then retry up. Use the same port as the Metro URL.',
     'usage': 'frostline %s --help',
     'error': 'frostline doctor --last',
     'permission': 'write under /tmp, e.g. frostline %s /tmp/out',
@@ -373,7 +371,7 @@ def session_time_scale(s=None):
 # wall, wait-for --timeout 2 = 16.6 s). A value may say so: "app:4s" (the default, same as "4s") or "wall:64s" (host time,
 # divided by N). Limits are checked in app time and the message gives both. Every duration a command resolved is echoed in
 # its result as time.durations.NAME = {app_ms, wall_ms, given} with time.scale and time.base, so nobody converts by hand.
-# Launch-type timeouts (up, restart-app, relaunch, down, prewarm, snapshot) stay host seconds and say so in their help.
+# Launch-type timeouts (up, relaunch, down, prewarm, snapshot) stay host seconds and say so in their help.
 DUR_RE = CU.DUR_RE
 DUR_ECHO = {}
 dur_syntax = CU.dur_syntax
@@ -434,7 +432,7 @@ frostline help time: durations on a --time-scale device
 
   App time: tap, double-tap, swipe, pinch, hold, key --hold, multitouch, wait-for, wait-stable, wait-home, find --wait,
   tap-label --wait, tap --text --wait, rotate --wait, record --seconds, and every wait and timeout inside a flow.
-  Host time (the device is not running yet, or is being restarted): up --timeout, restart-app, relaunch, down, prewarm,
+  Host time (the device is not running yet, or is being restarted): up --timeout, relaunch, down, prewarm,
   snapshot.
 """
 
@@ -927,7 +925,7 @@ _FIXTURES = {}
 
 
 def fixture(s=None):
-    """canon4.11 H13: the session's app fixture from the lab harness (the lab harness's app fixture for the lab's React Native
+    """canon4.11 H13: the session's app fixture from the lab harness (the lab harness's app fixture for the lab's fixture
     product session), or None for a generic app and in installed mode. App-specific logic lives only there."""
     s = s if s is not None else (read_session() or {})
     key = bool(s.get('app'))
@@ -1008,7 +1006,7 @@ def ready_frame_wait(s):
 
 
 def home_tree(s, timeout=3.0):
-    """home with data, from the observer tree: the app fixture's criterion (the lab's React Native app: its harness's home_ready)."""
+    """home with data, from the observer tree: the app fixture's criterion (the lab's fixture app: its harness's home_ready)."""
     f = fixture(s)
     if not f:
         return False
@@ -1037,10 +1035,10 @@ class ReadyWatch:
     (a relaunch starts at the current end). No marker within `grace` s: frame-stable fallback, with the reason recorded.
     canon4.21 (goal 2, settle): an app that is drawn but never reports ui-ready (MEASURED canon4.20 VMs: iSH 3 of 8 `up`s,
     milestones up to main-runloop at 8.2 s, then 120 s; lab route: Kickstarter's onboarding, up 80-98 s with first UI at 10-15 s)
-    no longer waits out the grace. A native app (no React Native: no embedded JS bundle, no Metro, no rn-detected milestone) is
-    ready once `early` s have passed since its first UI without ui-ready and its frame has been quiet (L4-0095's small change)
-    for `quiet` s (ready_by "settled"), and at `cap` s whatever the frame does ("settle-cap"). React Native apps keep `grace`:
-    their JS mounts long after the native tree (the observer's own rn timeout is 45 s). FROSTLINE_READY_EARLY_S /
+    no longer waits out the grace. An app without deferred content (no embedded script bundle, no deferred-content milestone)
+    is ready once `early` s have passed since its first UI without ui-ready and its frame has been quiet (L4-0095's small
+    change) for `quiet` s (ready_by "settled"), and at `cap` s whatever the frame does ("settle-cap"). Apps with deferred
+    content keep `grace`: their script mounts long after the native tree (the observer's own content timeout is 45 s). FROSTLINE_READY_EARLY_S /
     FROSTLINE_READY_QUIET_S / FROSTLINE_READY_CAP_S (0 = off: the canon4.20 behaviour).
     lab 5 r9: an app that asks for a permission while it launches gets a system alert before it has ever been active, and
     since 4.37.5 the alert deactivates its scene as on a device, so ui-ready (which needs an active app) cannot come until
@@ -1064,8 +1062,8 @@ class ReadyWatch:
     def __init__(self, s, grace=60.0, from_end=False, settle=True):
         self.s, self.grace, self.t0 = s, grace, time.time()
         app = s.get('app') or {}
-        # canon4.21: React Native known from the bundle up front; the rn-detected milestone also flips it (below)
-        self.rn = bool(app.get('embedded_js_bundle') or app.get('metro') or s.get('metro'))
+        # canon4.21: deferred content known from the bundle up front; the deferred-content milestone also flips it (below)
+        self.deferred = bool(app.get('embedded_js_bundle'))
         self.settle = settle and self.EARLY_S > 0 and grace > 0
         self.path, self.offset, self.from_end = None, 0, from_end
         self.marker = self.detail = None
@@ -1106,8 +1104,8 @@ class ReadyWatch:
         now = time.time()
         if self.tree is None and self._find():
             data, self.offset = _milestone_lines(self.path, self.offset)
-            if not self.rn and b'frostline-milestone name=rn-detected' in data:
-                self.rn = True
+            if not self.deferred and b'frostline-milestone name=deferred-content' in data:
+                self.deferred = True
             if self.alert is None and self.ALERT_S > 0:
                 al = re.search(rb'frostline-system-alert show [^\n]*?title="([^"\n]*)"', data)
                 if al:
@@ -1118,7 +1116,7 @@ class ReadyWatch:
                 self.frame_wait = ready_frame_wait(self.s)
                 raw = frame_bytes(self.s)
                 self.tree, self.sha, self.by = time.time(), hashlib.sha256(raw).hexdigest() if raw else None, 'ui-ready'
-        early = self.settle and not self.rn and self.tree is None and self.pixel is None and now - self.t0 > min(self.EARLY_S, self.grace)
+        early = self.settle and not self.deferred and self.tree is None and self.pixel is None and now - self.t0 > min(self.EARLY_S, self.grace)
         raw = frame_bytes(self.s) if (self.first_ui is None or early or (self.tree is None and now - self.t0 > self.grace)) else None
         sw = screen_size(self.s, raw=raw)[0] if raw else SCREEN_W
         body = raw[STATUS_ROWS * sw * 4:] if raw else b''
@@ -1163,7 +1161,7 @@ class ReadyWatch:
     def interval(self):
         """canon4.23: the supervisor's sleep between polls: POLL_FAST_S while only the marker is awaited, 0.25 s once the
         settle (native, after EARLY_S) or grace (frame-stable) phase samples frames"""
-        window = min(self.EARLY_S, self.grace) if (self.settle and not self.rn) else self.grace
+        window = min(self.EARLY_S, self.grace) if (self.settle and not self.deferred) else self.grace
         if self.tree is None and self.pixel is None and time.time() - self.t0 < window:
             return max(0.01, min(self.POLL_FAST_S, 0.25))
         return 0.25
@@ -1494,7 +1492,7 @@ def plan_pinch(x, y, scale, ms, d0=None, angle=0.0, size=None):
 # lab 4 L4-0138 (TRIAGE #30 follow-up): a key's up goes right behind its down. UIKit opens the hardware-keyboard press-and-hold
 # accent popover when a letter's repeat timer fires before its key-up is handled; the next digit 1-8 then picks an accent and is
 # eaten ("u1e2" held 1.5 s types "ùé", MEASURED turn 38). A 30 ms hold left the key-up 30 ms behind the down: when the app's main
-# thread was busy rendering the key-down (SwiftUI, React Native), the key-up was handled after the timer. With both events
+# thread was busy rendering the key-down (SwiftUI, script-driven UIs), the key-up was handled after the timer. With both events
 # published together the key-up is in UIKit's event queue before the key-down's handler returns. FROSTLINE_KEY_HOLD_MS sets a
 # hold for an A/B (30 = the old pacing).
 KEY_HOLD_MS = max(0, int(os.environ.get('FROSTLINE_KEY_HOLD_MS', '0') or 0))
@@ -1549,7 +1547,7 @@ def stall_request(s, trigger, **detail):
 
 INPUT_COMMANDS = {
     'tap', 'double-tap', 'tap-label', 'swipe', 'hold', 'pinch', 'multitouch',
-    'key', 'type', 'back', 'rotate', 'appearance', 'posture', 'open-url', 'restart-app', 'relaunch', 'test',
+    'key', 'type', 'back', 'rotate', 'appearance', 'posture', 'open-url', 'relaunch', 'test',
 }
 
 def send_plan(s, steps, timeout=10.0, retry=True, sensitive=False):
@@ -2445,7 +2443,7 @@ def cmd_selftest(a):
     if im.get('provisioned') and msl and not msl.get('usable'):   # lab 4 L4-0197 (ERGONOMICS-PROPOSAL #7, dogfood 4.34)
         out['warnings'] = [{'check': 'indium_metal.msl_source_compilation', 'detail': msl.get('detail'),
                             'message': 'run-time shader compilation is unavailable: apps that compile Metal shaders while running '
-                                       '(React Native Skia, some games) come up ready but draw blank',
+                                       '(Skia canvases, some games) come up ready but draw blank',
                             'next': 'sudo apt install clang-19 llvm-19 llvm-19-dev'}]
     if not ok:
         raise Fail('verify', 'selftest failed: ' + ', '.join(k for k, c in checks.items() if not c.get('ok')), next='frostline doctor --host   (each failed check names its fix)', **out)
@@ -3487,14 +3485,6 @@ def _up_phase(s, run):
             c = _comm(p)
             if c in (b'darlingserver', b'mldr', b'DisplayHost'):
                 names.add(c)
-    if 'prewarm-start' in ph and 'prewarm-done' not in ph:   # lab 5 r19: Metro builds the app's bundle before the app starts
-        try:
-            pw = json.loads((run / 'run' / 'metro-prewarm.json').read_text())
-        except (OSError, ValueError):
-            pw = {}
-        if pw.get('modules_total'):
-            return 'Metro is building the JavaScript bundle (%s of %s modules)' % (pw.get('modules_done'), pw['modules_total'])
-        return 'Asking Metro for the app manifest' if pw.get('state') == 'manifest' else 'Metro is building the JavaScript bundle'
     if b'mldr' in names or b'DisplayHost' in names:
         return 'Starting the app'
     if b'darlingserver' in names:
@@ -4101,7 +4091,6 @@ def _timezone_variant(a):
     a.variant = '+'.join(x for x in (a.variant, 'tz.' + name.replace('/', '.')) if x)
 
 
-devmenu_default_args, devmenu_launch_args = H.devmenu_default_args, H.devmenu_launch_args
 
 
 def _checked_member_app_path(a, path):
@@ -4145,7 +4134,7 @@ _warm_cli = WP.CLI(lambda: dict(
     _session_device=_session_device, _standby_decisions=_standby_decisions, _standby_expire=_standby_expire,
     _standby_idle_s=_standby_idle_s, _standby_lock=_standby_lock, _standby_refusal=_standby_refusal,
     _standby_rules_key=_standby_rules_key, _standby_stop=_standby_stop, _up_warm=_up_warm,
-    _warm_app_settings_why=_warm_app_settings_why, _warm_env_settings=_warm_env_settings, _warm_given=_warm_given,
+    _warm_env_settings=_warm_env_settings, _warm_given=_warm_given,
     _warm_kit_id=_warm_kit_id, _warm_mismatch=_warm_mismatch, _warm_trust_digest=_warm_trust_digest,
     app_data_clear=app_data_clear, app_data_device=app_data_device, app_data_holder=app_data_holder,
     app_data_store=app_data_store, launch_up=_launch_up, control_dir=control_dir, control_write=control_write,
@@ -4196,7 +4185,6 @@ _standby_variant_refused = _warm_partial(WP._standby_variant_refused, _warm_cli)
 _supervise_standby = _warm_partial(WP._supervise_standby, _warm_cli)
 _up_warm = _warm_partial(WP._up_warm, _warm_cli)
 _visible_holders = _warm_partial(WP._visible_holders, _warm_cli)
-_warm_app_settings_why = _warm_partial(WP._warm_app_settings_why, _warm_cli)
 _warm_env_settings = _warm_partial(WP._warm_env_settings, _warm_cli)
 _warm_given = _warm_partial(WP._warm_given, _warm_cli)
 _warm_kit_id = _warm_partial(WP._warm_kit_id, _warm_cli)
@@ -4465,54 +4453,21 @@ def timeline(run_dir, exe=None):
     return ev
 
 
-def front_times(run_dir):
-    out = {}
-    try:
-        for line in (run_dir / 'metro-front.log').read_text(errors='replace').splitlines():
-            t, _, rest = line.partition(' ')
-            if rest.startswith('bundle-ok '):
-                out.setdefault('bundle-success', []).append(float(t))
-            elif '.bundle' in rest and 'role=' not in rest:
-                if rest.startswith('http-start GET') and 'bundle_req_n' not in out:
-                    out.setdefault('bundle-requests', []).append(float(t))
-                elif rest.startswith('http GET'):
-                    out.setdefault('bundle-sent', []).append(float(t))
-                    out.setdefault('bundle-notes', []).append(rest.rsplit(' down=', 1)[-1][:90])
-            elif rest.startswith('http GET / ') or rest.startswith('http-start GET / '):
-                out.setdefault('manifest', []).append(float(t))
-    except OSError:
-        pass
-    return out
 
-
-def metro_front(s):
-    if s.get('front'):
-        return s['front']
-    try:
-        front = json.loads((Path(s['run']) / 'run' / 'metro-front.json').read_text())
-        port = front.get('port')
-        return front if type(port) is int and 1 <= port <= 65535 else None
-    except (AttributeError, KeyError, OSError, ValueError):
-        return None
 
 
 def boot_breakdown(s, home_wall):
     run_dir = Path(s['run']) / 'run'
-    ph, tl, fr = phases(run_dir), timeline(run_dir, app_executable(s)), front_times(run_dir)
+    ph, tl = phases(run_dir), timeline(run_dir, app_executable(s))
     t0 = s['t_up']
 
     def rel(x):
         return round(x - t0, 2) if x else None
-    reqs, sent = fr.get('bundle-requests', []), fr.get('bundle-sent', [])
-    launch = ph.get('launch-start')
-    app_req = next((t for t in reqs if launch and t >= launch), None)
-    app_sent = next((t for t in sent if app_req and t >= app_req), None)
     b = {'t0': 'frostline up', 'dns_build_start': rel(ph.get('dns-build-start')), 'dns_build_done': rel(ph.get('dns-build-done')),
          'precheck_done': rel(ph.get('precheck-done')), 'launch_start': rel(ph.get('launch-start')),
          'darlingserver': rel(tl.get('darlingserver')), 'app_stderr_open': rel(tl.get('stderr-open')),
-         'app_bundle_request': rel(app_req), 'app_bundle_sent': rel(app_sent),
          'evaluate_js': rel(tl.get('marker:evaluateJavaScript')), 'first_ui': rel(tl.get('first-ui-frame')),
-         'home_ready': rel(home_wall), 'bundle_ok': rel(next((t for t in fr.get('bundle-success', []) if app_req and t >= app_req), None)), 'bundle_transport': (fr.get('bundle-notes') or [None, None])[1:2] or None}
+         'home_ready': rel(home_wall)}
     # lab 2 wave 1 (H11): how far the app got: the mldr process of the app (dyld starts), the P75 observer milestones
     # (observer-installed = dyld loaded the images and runs initializers; main-runloop = main() reached the run loop;
     # did-finish-launching, scene-connect, first-window, did-become-active), the first non-blank frame and first UI.
@@ -4570,25 +4525,6 @@ def up_phase_times(s=None, run=None):
     return result
 
 
-def metro_upstream_refused(upstream):
-    """A refused Metro connection would leave only the dev launcher's UI."""
-    import socket
-
-    host, _, port = upstream.rpartition(':')
-    if not re.fullmatch(r'[0-9A-Za-z.-]+', host) or not re.fullmatch(r'[0-9]{1,5}', port):
-        return False
-    if not 0 < int(port) <= 65535:
-        return False
-    try:
-        with socket.create_connection((host, int(port)), timeout=1):
-            return False
-    except ConnectionRefusedError:
-        return True
-    except OSError:
-        # A timeout or resolution error is a different diagnosis. Leave the
-        # launch and the front's existing handling in charge of these cases.
-        return False
-
 
 def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_source=None):
     if step:
@@ -4618,24 +4554,13 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
                RUN_VARIANT=str(CANON / 'runner/run.sh'), FRONT_GZIP='0' if 'nogz' in s['variant'].split('+') else '1')
     env.pop('FROSTLINE_LOCK_FD', None)
     app = s.get('app')
-    if app:   # lab 2 wave 1 (H11): a generic app input; no Metro front unless asked
-        env.update(APP_DIR=app['dir'], APP_RECEIPT_SHA=app['receipt_sha256'], NO_METRO='0' if app.get('metro') else '1',
+    if app:   # lab 2 wave 1 (H11): a generic app input
+        env.update(APP_DIR=app['dir'], APP_RECEIPT_SHA=app['receipt_sha256'],
                    FROSTLINE_UI_MARKER='ms:did-finish-launching', APP_MATCH='%s/%s' % (app['app_name'], app['executable']))
-        if app.get('metro'):   # canon4.11 H13: the app's own packager (--metro-url), its digest only when given, no backend
-            env.update(METRO_UPSTREAM=app.get('metro_url') or '127.0.0.1:8081', EXPECT_BUNDLE_SHA=app.get('metro_bundle_sha256') or '',
-                       METRO_PRECHECK='none', BACKEND_PRECHECK_URL='')
-            upstream = env['METRO_UPSTREAM']
-            if _metro_is_forward(app.get('metro_url')):   # lab 5 r18: only the device reaches its forward address: no front
-                env.update(METRO_DIRECT=app['metro_url'])
-            elif metro_upstream_refused(upstream):
-                update(state='failed', ended=time.time(),
-                       reason='Metro upstream %s refused the connection. Start Metro there or set --metro-url HOST:PORT.' % upstream)
-                return 4
-    else:   # canon4.11 H13: the lab's React Native product: its fixture names the Metro route, bundle digest and backend precheck
+    else:   # canon4.11 H13: the lab harness's app fixture: it names its own launch environment
         f = fixture(s)
         if f:
-            env.update(METRO_UPSTREAM=f.METRO['upstream'], EXPECT_BUNDLE_SHA=f.METRO['bundle_sha256'], METRO_PRECHECK=f.METRO['precheck'],
-                       BACKEND_PRECHECK_URL=f.METRO['backend_precheck_url'], FROSTLINE_FIXTURE=str(CANON / 'harness/demoapp.py'))
+            env.update(f.launch_env(), FROSTLINE_FIXTURE=f.__file__)
     if s.get('xct'):   # canon4.9 H11: run.sh -> launch.py --xct (the XCTest runner and additions-xct)
         env['XCT_CONFIG'] = s['xct']
     runlog = open(run / 'run-sh.log', 'wb')
@@ -4784,7 +4709,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         t_home, home_sha = rw.ready(), rw.sha
         update(ready_by=rw.by or 'timeout', ready_detail=rw.detail, ready_reason=rw.reason)
         ctx = None
-        for _ in range(40):   # lab 2 wave 1b (H13): as the React Native path, wait up to 10 s for the context id
+        for _ in range(40):   # lab 2 wave 1b (H13): as the fixture path, wait up to 10 s for the context id
             if (s.get('standby') or {}).get('claimed_at') and (time.time() >= limit or stop_file.exists()):
                 break
             ctx = context_id(Path(s['frames']))
@@ -4796,11 +4721,11 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
             return supervise_tail(s, proc, stop_file, update, run, None)
         boot = boot_breakdown(s, t_home)
         update(state='ready', ui=True, ready_at=time.time(), home_wall=t_home, home_sha=home_sha, boot=boot,
-               context=ctx, front=metro_front(s),
+               context=ctx,
                bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds']))
         (run / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
         return supervise_tail(s, proc, stop_file, update, run, None)
-    watch = HomeWatch(s)   # the lab's React Native product session (its harness's criteria)
+    watch = HomeWatch(s)   # the lab fixture's session (its harness's criteria)
     deadline = time.time() + 300
     while time.time() < deadline and proc.poll() is None and not stop_file.exists() and watch.ready() is None:
         watch.poll()
@@ -4824,12 +4749,11 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         app_runs = sorted((p for p in (R / 'demoapp-launch/r').iterdir() if p.is_dir() and _run_created(p) >= s['t_up'] - 2),
                           key=_run_created)
         app_run = str(app_runs[-1]) if app_runs else None
-    front = metro_front(s)
     boot = boot_breakdown(s, home_wall)
     boot['home_pixel'] = round(watch.pixel - s['t_up'], 2) if watch.pixel else None
     boot['home_tree'] = round(watch.tree - s['t_up'], 2) if watch.tree else None
     update(state='ready', ready_at=time.time(), home_wall=home_wall, home_sha=home_sha, context=ctx, app_run=app_run,
-           front=front, boot=boot, bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds']))
+           boot=boot, bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds']))
     (run / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
     return supervise_tail(s, proc, stop_file, update, run, watch)
 
@@ -6272,262 +6196,6 @@ def _comm(p):
         return None
 
 
-def _metro_is_forward(metro_url):
-    """lab 5 r18: is HOST of --metro-url this device's own forward address (frostline forward 8081 on the laptop)?"""
-    try:
-        import frostline_forward as FWD
-        return bool(metro_url) and metro_url.rsplit(':', 1)[0] == FWD.device_address(str(AGENT_ROOT), DEVICE)
-    except Exception:   # noqa: BLE001  (a kit without forward)
-        return False
-
-
-def _require_metro_forward(metro_url):
-    """Reject a launch aimed at this device's forward address if the forward is absent."""
-    if not _metro_is_forward(metro_url):
-        return
-    import frostline_forward as FWD
-    address, port = metro_url.rsplit(':', 1)
-    if any(row['address'] == address and row['port'] == int(port) for row in FWD.listing(SESSION.parent / 'forward')):
-        return
-    raise Fail('metro-forward-missing', 'No live forward for Metro at %s on this device.' % metro_url,
-               next='On your laptop: frostline forward %s, then retry up.' % port)
-
-
-def metro_route(run, live=False):
-    """lab 5 r18 (founder report 11-18): how this launch reaches Metro and whether Metro answers, for the launch result
-    and `status`. None for a launch without Metro. live=True asks the front again now (status); otherwise the answer run.sh
-    recorded when the front started."""
-    run = Path(run) / 'run'
-    try:
-        d = json.loads((run / 'metro-direct.json').read_text())
-        return {'route': 'direct', 'url': 'http://' + d['direct'], 'answering': None,
-                'note': 'the app goes straight to %s (your forward): only the device can reach it, so the box cannot check it. '
-                        'On the laptop: frostline forward ls shows its connections' % d['direct']}
-    except (OSError, ValueError, KeyError):
-        pass
-    try:
-        front = json.loads((run / 'metro-front.json').read_text())
-    except (OSError, ValueError):
-        return None
-    out = {'route': 'front', 'front_port': front.get('port'), 'upstream': front.get('upstream'),
-           'device': front.get('device'), 'answering': None}
-    try:   # lab 5 r19: the prewarm of the exact bundle variant (run.sh waits for it before the app starts)
-        pw = json.loads((run / 'metro-prewarm.json').read_text())
-        out['prewarm'] = {k: pw[k] for k in ('state', 'seconds', 'bytes', 'modules_total', 'variant', 'error', 'reason') if pw.get(k) is not None}
-    except (OSError, ValueError):
-        pass
-    try:   # lab 5 r24: the front's ready signal (the manifest it holds; run.sh opens the launcher only after it)
-        rd = json.loads((run / 'metro-ready.json').read_text())
-        out['ready'] = {k: rd[k] for k in ('state', 'detail') if rd.get(k) is not None}
-    except (OSError, ValueError):
-        pass
-    got = None
-    if live:
-        try:
-            import urllib.request
-            with urllib.request.urlopen('http://127.0.0.1:%d/__frostline/upstream' % int(front['port']), timeout=8) as r:
-                got = json.loads(r.read().decode())
-        except Exception:   # noqa: BLE001  (the front ends with the launch's monitor bound, or is an older kit's)
-            got = None
-    if got is None:
-        try:
-            got = json.loads((run / 'metro-upstream.json').read_text())
-            if live:
-                out['checked'] = 'at launch'
-        except (OSError, ValueError):
-            got = None
-    if got:
-        out.update(answering=bool(got.get('answering')), packager=got.get('packager'))
-        if live and isinstance(got.get('app'), dict):   # lab 5 r19: what the app's own manifest and bundle requests came to
-            for k in ('bundle', 'manifest'):
-                v = got['app'].get(k)
-                if v:
-                    out[k] = {x: v[x] for x in ('state', 'seconds', 'bytes', 'status', 'error', 'closed_by_app') if v.get(x) is not None}
-        if not got.get('answering'):
-            up = str(front.get('upstream') or '')
-            out['error'] = got.get('error') or 'Metro does not answer at %s' % up
-            out['next'] = ('start Metro at %s (npx expo start --dev-client --port %s), or launch against the address it really listens on: '
-                           'frostline up APP --metro-url HOST:PORT. Metro on your laptop: frostline forward PORT there, then '
-                           '--metro-url ADDRESS:PORT with the address it prints (frostline help react-native)' % (up, up.rsplit(':', 1)[-1]))
-        elif got.get('packager') is False:
-            out['note'] = 'something answers HTTP at %s but it does not look like Metro (no packager-status:running)' % front.get('upstream')
-    return out
-
-
-DEV_LAUNCHER_LABELS = {'Development Build', 'DEVELOPMENT SERVERS', 'Enter URL manually', 'No development servers found'}
-BUNDLE_ALERT_RX = re.compile(r'(?i)error loading app|failed to connect to|could not connect to (the )?development server|'
-                             r'no bundle url present|no script url provided|unable to load script')
-BUNDLE_REDBOX_RX = re.compile(r'(?i)could not connect to (the )?development server|no bundle url present|no script url provided|'
-                              r'unable to load script')
-METRO_LAUNCHER_CONFIRM_S, METRO_FIRST_REQUEST_S = 2.0, 8.0
-
-
-def metro_screen(nodes):
-    """lab 5 r19 (DJ trace audit L5-1/L5-2): what a React Native dev client shows, from its tree.
-    {'alert': 'Title: message'} = an error sheet about the bundle (expo-dev-launcher's "Error loading app / Failed to connect
-    to ...", React Native's "Could not connect to development server"); {'launcher': True} = expo-dev-launcher's home (the app's
-    JavaScript is not loaded; with a start URL that failed it shows no error at all); {} = anything else (the app)."""
-    vis = [n for n in nodes if n.get('vis', True)]
-    labels = [str(n.get('label') or n.get('text') or '') for n in vis]
-    out = {}
-    if len(DEV_LAUNCHER_LABELS.intersection(labels)) >= 2:
-        out['launcher'] = True
-    alerts = {n.get('i') for n in vis if 'AlertController' in (n.get('cls') or '')}
-    if alerts:
-        by_i = {n.get('i'): n for n in nodes}
-        text = []
-        for n in vis:
-            p, hops = n.get('p'), 0
-            while p is not None and p != -1 and p not in alerts and hops < 40:
-                p, hops = (by_i.get(p) or {}).get('p'), hops + 1
-            t = str(n.get('label') or n.get('text') or '')
-            if p in alerts and t and not n.get('button') and t not in text and 'ActionView' not in (n.get('cls') or ''):
-                text.append(t)
-        if not text:
-            text = [str(n.get('label') or '') for n in vis if n.get('i') in alerts and n.get('label')][:1]
-        joined = ': '.join(text[:2])
-        if joined and (BUNDLE_ALERT_RX.search(joined) or out.get('launcher')):
-            out['alert'] = joined[:400]
-    if 'alert' not in out:
-        red = [t for t in labels if BUNDLE_REDBOX_RX.search(t)]
-        if red:
-            out['alert'] = red[0][:400]
-    return out
-
-
-def _metro_front_app(port):
-    """what the per-run Metro front saw of the app's manifest and bundle requests (None: an older front, or it has ended)"""
-    try:
-        import urllib.request
-        with urllib.request.urlopen('http://127.0.0.1:%d/__frostline/app' % int(port), timeout=5) as r:
-            d = json.loads(r.read().decode())
-        return d if isinstance(d, dict) and 'bundle_active' in d else None
-    except Exception:   # noqa: BLE001
-        return None
-
-
-def metro_event(run, level, kind, message):
-    """one row in the run's metro-events.jsonl (shown by `frostline logs`)"""
-    try:
-        with open(Path(run) / 'run' / 'metro-events.jsonl', 'a') as f:
-            f.write(json.dumps({'t': round(time.time(), 3), 'level': level, 'kind': kind, 'message': message[:1000]}) + '\n')
-    except OSError:
-        pass
-
-
-def metro_events(run):
-    rows = []
-    try:
-        for l in (Path(run) / 'run' / 'metro-events.jsonl').read_text(errors='replace').splitlines()[-400:]:
-            try:
-                r = json.loads(l)
-            except ValueError:
-                continue
-            if isinstance(r, dict) and r.get('message'):
-                rows.append({'t': r.get('t'), 'level': r.get('level') or 'info', 'kind': r.get('kind') or 'metro', 'message': str(r['message'])[:2000]})
-    except OSError:
-        pass
-    return rows
-
-
-def _logs_metro_rows(s, a, filtered=True):
-    """lab 5 r19 (DJ audit L5-2): the run's Metro events as `logs` rows (not with --cursor: that is a byte offset in the
-    app's console file). filtered: apply --since/--level/--grep/--tail here (the caller has no rows of its own)."""
-    if a.cursor is not None or not s.get('run'):
-        return []
-    ev = metro_events(s['run'])
-    if a.since is not None:
-        ev = [r for r in ev if (r.get('t') or 0) >= time.time() - a.since]
-    if filtered:
-        if getattr(a, 'level', None):
-            rank = {v: k for k, v in JS_LEVELS.items()}
-            ev = [r for r in ev if rank.get(r['level'], -1) >= rank[a.level]]
-        if a.grep:
-            rx = re.compile(a.grep)
-            ev = [r for r in ev if rx.search(r['message'])]
-        if a.tail:
-            ev = ev[-a.tail:]
-    return ev
-
-
-def _logs_on_screen(s, out):
-    """lab 5 r19 (L5-2): the dev launcher logs nothing when a bundle does not load; `logs` says what the screen shows then"""
-    try:
-        if s.get('state') == 'ready' and s.get('run') and metro_route(s['run']):
-            scr = metro_screen(get_tree(s).get('nodes', []))
-            if scr:
-                out['on_screen'] = scr.get('alert') or ('the dev launcher: the app\'s JavaScript is not loaded (a start URL that '
-                                                        'fails shows no error there)')
-    except Exception:   # noqa: BLE001
-        pass
-
-
-def metro_app_check(s, run, m, deadline, read_tree=None, front=None, sleep=None, clock=None):
-    """lab 5 r19 (DJ trace audit L5-1): after first UI of a Metro launch, did the app load its JavaScript?
-    -> {'loaded': True, 'metro': {...}} or {'loaded': False, 'shows', 'message', 'next', 'metro': {...}}. The DJ session got ok
-    from `up` four times with the app on the dev launcher. The tree says what the app shows (metro_screen); the front says
-    whether a download is still running, so a slow bundle is waited for and a finished failure is not."""
-    read_tree = read_tree or (lambda: get_tree(s).get('nodes', []))
-    is_front = m.get('route') == 'front' and m.get('front_port')
-    front = front or ((lambda: _metro_front_app(m['front_port'])) if is_front else (lambda: None))
-    sleep, clock = sleep or time.sleep, clock or time.monotonic
-    t0, since = clock(), None
-    while True:
-        app = front()
-        scr = metro_screen(read_tree())
-        asked = bool(app and (app.get('manifest') or app.get('bundle')))
-        busy = bool(app and (app.get('bundle_active') or (app.get('manifest') or {}).get('state') == 'loading'))
-        now = clock()
-        info = {}
-        if app:
-            info = {k: {x: v[x] for x in ('state', 'seconds', 'bytes', 'status', 'error', 'closed_by_app') if v.get(x) is not None}
-                    for k, v in (('bundle', app.get('bundle')), ('manifest', app.get('manifest'))) if v}
-        if scr.get('alert') and not busy:
-            break
-        if scr.get('launcher'):
-            if busy:
-                since = None
-            else:
-                since = since if since is not None else now
-                grace = METRO_FIRST_REQUEST_S if (app is not None and not asked) else METRO_LAUNCHER_CONFIRM_S
-                if now - since >= grace:
-                    break
-        elif not scr.get('alert') and not busy:
-            b = (app or {}).get('bundle') or {}
-            if b.get('state') == 'failed' and b.get('status') and not b.get('closed_by_app'):
-                # Metro itself refused the bundle (a module that does not resolve, a syntax error): the screen is React
-                # Native's red error screen, whose first label is Metro's sentence
-                scr['alert'] = ' '.join(next((str(n.get('label') or n.get('text')) for n in read_tree() if n.get('vis', True)
-                                              and (n.get('label') or n.get('text')) and not n.get('button')), 'an error screen')
-                                        .split('\n\n')[0].split())[:300]
-                break
-            return {'loaded': True, 'metro': dict(info, app='loaded')}
-        if now >= deadline:
-            break
-        sleep(0.5)
-    url = m.get('url') or ('http://%s' % m.get('upstream') if m.get('upstream') else 'Metro')
-    if m.get('route') == 'direct' and not scr.get('alert'):   # the box cannot see the laptop: name the usual cause
-        m = dict(m, error='this address is your forward: it carries nothing unless the forward is up on the laptop and Metro runs '
-                          'there (a forward ends at frostline down). On the laptop: frostline forward ls, then frostline forward PORT')
-    why = ((app or {}).get('bundle') or {}).get('error') or ((app or {}).get('manifest') or {}).get('error') \
-        or (m.get('prewarm') or {}).get('error') or m.get('error')
-    if busy:
-        shows = 'still downloading the bundle'
-        msg = ('the app is still downloading its JavaScript from %s after %d s' % (url, now - t0))
-        nxt = 'frostline wait-for LABEL --timeout 120   (a label of your first screen); frostline status shows metro.bundle'
-    else:
-        shows = scr.get('alert') or 'the dev launcher ("No development servers found" / its server list), with no error on screen'
-        msg = ('the app did not load its JavaScript from %s: it shows "%s"' % (url, scr['alert']) if scr.get('alert') else
-               'the app did not load its JavaScript from %s and is on the dev launcher (expo-dev-launcher shows no error when its '
-               'start URL fails)' % url)
-        if why:
-            msg += '. Metro\'s side: %s' % why
-        nxt = ((m.get('next') + '; then frostline relaunch   (same device, no new boot)') if m.get('answering') is False and m.get('next')
-               else 'frostline logs   (what Metro answered); fix it, then frostline relaunch   (same device, no new boot)')
-        metro_event(run, 'error', 'dev-launcher', 'the app shows: %s%s' % (shows, ('. ' + why) if why else ''))
-    return {'loaded': False, 'shows': shows, 'message': msg, 'next': nxt, 'metro': dict(info, app='loading' if busy else 'not-loaded')}
-
-
 def cmd_status_config():
     return dict(CFG.as_dict(), resources=FC.resources(CFG))
 
@@ -6857,7 +6525,7 @@ def cmd_forward(a):
     if a.action == 'ls':
         ended = []
         out = {'ok': True, 'device': DEVICE, 'forwards': FWD.listing(_forward_dir(), stopped=ended),
-               'next': 'forwards are added from the laptop client: frostline forward 8081   (frostline help react-native)'}
+               'next': 'forwards are added from the laptop client: frostline forward 8081'}
         if ended:
             out['ended'] = ended
         return out
@@ -6875,7 +6543,7 @@ def cmd_forward(a):
                 'note': 'this device reaches its forwards at this address; nothing listens there until a forward is added'}
     if a.port is None or not a.id:
         raise Fail('usage', 'forward agent --id ID --port N [--name HOST] is started by the laptop client',
-                   next='on your laptop: frostline forward 8081   (frostline help react-native)')
+                   next='on your laptop: frostline forward 8081')
     owner_ok = None
     if MULTI:
         # review 8 H2: on a team box every device runs as one service user, and an unguarded process of that user can move
@@ -8506,7 +8174,7 @@ def slowmo_check(a, s):
 
 
 # ------------------------------------------------------------------------------------ wait-for, ui-tree --diff (L4-0197)
-ALERT_CLS = re.compile(r'AlertController|FrostlineSystemAlert|RCTRedBox|RedBox|LogBoxView')
+ALERT_CLS = re.compile('|'.join(['AlertController', 'FrostlineSystemAlert'] + [re.escape(c) for c in MK.load()['alert_classes']]))
 ALERT_WORDS = re.compile(r"\b(error|errors|failed|failure|fatal|unable to|could ?n[o']t|couldn’t|can ?not|can['’]t|not found|"
                          r"timed out|went wrong|try again|denied|invalid|no (?:internet|connection|network)|offline|crashed)\b", re.I)
 WAIT_FAILURE_PREFIXES = re.compile(r"^(?:error loading app\b|failed to connect\b|couldn['’]t load your feed\b)", re.I)
@@ -8519,7 +8187,7 @@ def node_name(n):
 def screen_alerts(nodes):
     """the alerts in a tree (best with every view: get_tree(s, True)): [{title, text: [...], buttons: [...]}], topmost last.
     An alert is a visible view whose class is an alert container (UIAlertController's views, the system alert DisplayHost
-    draws, React Native's red box) with the labelled views under it."""
+    draws, an in-app error overlay) with the labelled views under it."""
     by_i = {n.get('i'): n for n in nodes}
     groups, order = {}, []
     for n in nodes:
@@ -9046,9 +8714,9 @@ def _type_text(a, *, secret_text=None):
             if focus.get('status') != 'ok' or not focus.get('still_first_responder'):
                 raise Fail('no-effect', 'nothing was typed: no focused text input. Tap the field first',
                            next='frostline look')
-        elif RN_TYPE_ON and getattr(a, 'responder_hint', None):
+        elif CONTROLLED_PACE_ON and getattr(a, 'responder_hint', None):
             # flow-speed r2 (MEASURED board1, DemoApp buy/list: the flow's ${PHONE} comes from flow.env, so it is typed as a
-            # secret, and a secret had no responder class: 10 digits at 40 ms in 0.41 s, the RN pace never applied). A secret is
+            # secret, and a secret had no responder class: 10 digits at 40 ms in 0.41 s, the controlled-field pace never applied). A secret is
             # typed without any query (review 8), so the flow passes the class of the text input it last tapped; it sets only
             # the pace (a wrong hint types slower, never differently). Secret inputs are never learned from.
             focus = {'responder': str(a.responder_hint)}
@@ -9059,7 +8727,7 @@ def _type_text(a, *, secret_text=None):
                 'a character' if a.secret else repr(''.join(c for c in text if hid_keys(c) is None))))
         # lab 4 L4-0138: every HID type checks the field (L4-0137 did it for --secret only); --no-check skips it
         check = getattr(a, 'check', True)
-        paced = check and getattr(a, 'paced_check', False)   # cv-ci r2: a flow secret into a React Native field
+        paced = check and getattr(a, 'paced_check', False)   # cv-ci r2: a flow secret into a controlled text field
         before = (TS.settled(lambda: field_values(s)) if paced else field_values(s)) if check else None
         if check and not paced and type_echo_enabled(before, a.secret):
             out.update(type_echo(s, text, keys, before))
@@ -9134,7 +8802,7 @@ def _type_text(a, *, secret_text=None):
 # again (at most SECRET_RETYPES times). Only the result goes out: "ok", "retyped N", "mismatch" or "unverified" with a reason.
 SECRET_RETYPES = 2
 # lab 5 r14: ms between keys for the first and the second retype (the first try keeps plan_text_keys' 40 ms, 25 keys a second).
-# MEASURED canon 4.37.6 r2, T3 Code's search bars (a UISearchBar whose text React Native sets back from JavaScript), 10 words,
+# MEASURED canon 4.37.6 r2, T3 Code's search bars (a UISearchBar whose text the app's script sets back), 10 words,
 # right at 3x / at 1x: 40 ms 0/10, 1/10; 80 ms 9/10, 7/10; 120, 160 and 250 ms 10/10, 10/10. Every retype at 40 ms lost keys
 # the same way ("mismatch ... after 2 retypes", 12 of 12). FROSTLINE_RETYPE_GAPS_MS=40,40: the old pacing, for an A/B.
 try:
@@ -9247,23 +8915,24 @@ def _accented(v, text):
     return any(unicodedata.decomposition(c) and c not in text for c in v)
 
 
-# flow-speed r1: the first HID try's pace for a React Native text input. A controlled RN field (its JavaScript sets the value back
-# on every change, and a formatter reshapes it) drops keys that arrive faster than the app's JS round trip: the value JS sets
-# back overwrites keys the native field took meanwhile. MEASURED lab 5 r14 (T3 Code's search bars, React Native): 40 ms 0-1/10
+# flow-speed r1: the first HID try's pace for a controlled text field. A controlled field (the app's script sets the value back
+# on every change, and a formatter reshapes it) drops keys that arrive faster than the app's script round trip: the value set
+# back overwrites keys the native field took meanwhile. MEASURED lab 5 r14 (T3 Code's search bars): 40 ms 0-1/10
 # words right, 80 ms 7-9/10, 120 ms 10/10; cv-ci r1: DemoApp's formatted phone field kept 3-5 of 10 digits at 40 ms. Maestro's
-# iOS driver types at 30 keys/s (33 ms) after a slower first key; on a Mac the app's JS keeps up with that, here it does not. An
-# RN responder (class RCT...) is typed at RN_KEY_GAP_MS from the first key; any other field keeps 40 ms. An RN field that needed a
-# retype raises the pace for the same responder class to the gap that worked (learn_key_gap), so the next fill in the same flow
-# does not lose keys first.
-# r2 (review of #1200): learning is fenced to one device session and app generation (_type_scope) and to RN responder classes
-# only (never a secret input or an unknown responder), and every gap is capped at KEY_GAP_CAP_MS. FROSTLINE_RN_KEY_GAP_MS=40
-# (or less) is the rollback: the old 40 ms pace, no learning, and the old verification (no formatting-field rules).
+# iOS driver types at 30 keys/s (33 ms) after a slower first key; on a Mac the app's script keeps up with that, here it does not. A
+# responder whose class has a CONTROLLED_FIELD_CLASS_PREFIXES prefix is typed at CONTROLLED_KEY_GAP_MS from the first key; any
+# other field keeps 40 ms. A controlled field that needed a retype raises the pace for the same responder class to the gap that
+# worked (learn_key_gap), so the next fill in the same flow does not lose keys first.
+# r2 (review of #1200): learning is fenced to one device session and app generation (_type_scope) and to controlled responder
+# classes only (never a secret input or an unknown responder), and every gap is capped at KEY_GAP_CAP_MS.
+# FROSTLINE_CONTROLLED_KEY_GAP_MS=40 (or less) is the rollback: the old 40 ms pace, no learning, and the old verification.
 KEY_GAP_CAP_MS = 250
 try:
-    RN_KEY_GAP_MS = min(KEY_GAP_CAP_MS, max(0, int(os.environ.get('FROSTLINE_RN_KEY_GAP_MS', '120'))))
+    CONTROLLED_KEY_GAP_MS = min(KEY_GAP_CAP_MS, max(0, int(os.environ.get('FROSTLINE_CONTROLLED_KEY_GAP_MS', '120'))))
 except ValueError:
-    RN_KEY_GAP_MS = 120
-RN_TYPE_ON = RN_KEY_GAP_MS > 40
+    CONTROLLED_KEY_GAP_MS = 120
+CONTROLLED_PACE_ON = CONTROLLED_KEY_GAP_MS > 40
+CONTROLLED_FIELD_CLASS_PREFIXES = tuple(MK.load()['controlled_field_class_prefixes'])   # from the shipped extensions' markers
 LEARNED_KEY_GAP_MS = {}   # (scope, responder class) -> gap (ms) a retype needed
 
 
@@ -9275,23 +8944,23 @@ def _type_scope(s):
         return None
 
 
-def _rn_class(cls):
-    return bool(cls) and str(cls).startswith('RCT')
+def _controlled_field_class(cls):
+    return bool(cls) and bool(CONTROLLED_FIELD_CLASS_PREFIXES) and str(cls).startswith(CONTROLLED_FIELD_CLASS_PREFIXES)
 
 
 def first_key_gap(cls, default=40, scope=None):
     """ms between keys for the first try into a field of responder class CLS"""
-    if not RN_TYPE_ON or not _rn_class(cls):
+    if not CONTROLLED_PACE_ON or not _controlled_field_class(cls):
         return default
-    gap = max(default, RN_KEY_GAP_MS)
+    gap = max(default, CONTROLLED_KEY_GAP_MS)
     if scope is not None:
         gap = max(gap, LEARNED_KEY_GAP_MS.get((scope, str(cls)), 0))
     return min(gap, KEY_GAP_CAP_MS)
 
 
 def learn_key_gap(cls, scope, gap, secret=False):
-    """remember the gap a retype needed for this RN responder class in this session and generation (nothing else is learned)"""
-    if not RN_TYPE_ON or secret or scope is None or not _rn_class(cls):
+    """remember the gap a retype needed for this controlled responder class in this session and generation (nothing else is learned)"""
+    if not CONTROLLED_PACE_ON or secret or scope is None or not _controlled_field_class(cls):
         return
     k = (scope, str(cls))
     LEARNED_KEY_GAP_MS[k] = min(KEY_GAP_CAP_MS, max(LEARNED_KEY_GAP_MS.get(k, 0), int(gap)))
@@ -9304,7 +8973,7 @@ FORMAT_CHARS = frozenset(' ()-+./')
 
 def _format_verdict(got, text):
     """Compare the alphanumeric content of an observed formatted value."""
-    if not RN_TYPE_ON or not text.isalnum() or not any(c in FORMAT_CHARS for c in got):
+    if not CONTROLLED_PACE_ON or not text.isalnum() or not any(c in FORMAT_CHARS for c in got):
         return None
     if any(not c.isalnum() and c not in FORMAT_CHARS for c in got):
         return None
@@ -9438,7 +9107,7 @@ def type_unobserved(s, text, keys, before):
 
 def _formatted_echo(before, after, prefix, text, field=None):
     """Find one formatted field that echoes PREFIX after its starting content."""
-    if not RN_TYPE_ON or not text.isalnum() or any(_secure(v) and v != before.get(i) for i, v in after.items()):
+    if not CONTROLLED_PACE_ON or not text.isalnum() or any(_secure(v) and v != before.get(i) for i, v in after.items()):
         return None
     hits = []
     for i in (after if field is None else (field,)):
@@ -11318,7 +10987,6 @@ def cmd_tap_label(a):
 
 
 BACK_LABELS = ('Go back', 'Back')
-RELOAD_SETTLE_S = 20.0
 
 
 def screen_sig(nodes):
@@ -11438,79 +11106,6 @@ def cmd_back(a):
     return INPUT.back(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
-def cmd_restart_app(a):
-    settle = getattr(a, 'settle', None)
-    if settle is None:
-        settle = RELOAD_SETTLE_S
-    if not 0 <= settle <= 300:
-        raise Fail('usage', '--settle is 0 to 300 seconds, not %g' % settle, next='frostline restart-app --settle 20')
-    s = live_session()
-    if s.get('dev_overlay'):
-        raise Fail('unsupported', 'an overlay requires a fresh local up for every launch')
-    port = (metro_front(s) or {}).get('port')
-    if not port:
-        raise Fail('not-found', 'no Metro front port recorded for this session (it was not started with Metro)',
-                   next='frostline up APP --metro URL', reload_unavailable=True)
-    expire_rows(s)
-    import urllib.request
-    # c4.5-a3: a second reload sent right after the first one reached home crashed the app inside React Native
-    # (Scheduler::uiManagerDidFinishTransaction on the JS thread); spaced 30 s apart, 3 of 3 reloads passed (c4.5-a5).
-    # Keep RELOAD_SETTLE_S between a reload's home-ready and the next reload.
-    try:
-        last = float(counter_path(s, 'reload').read_text())
-    except (OSError, ValueError):
-        last = s.get('ready_at') or 0
-    waited = max(0.0, settle - (time.time() - last))   # `last` is the previous reload's app-ready (counter_set below), not its start
-    time.sleep(waited)
-    t0 = time.time()
-    with urllib.request.urlopen('http://127.0.0.1:%d/__frostline/reload' % port, timeout=5) as r:
-        sent = json.loads(r.read())
-    if not sent.get('reload_sent'):
-        raise Fail('not-found', 'no packager /message socket held by the front (Metro is not connected)',
-                   next='frostline restart-app', front=sent, reload_unavailable=True)
-    # the reload has started when the app asks the front for the bundle again
-    run_dir = Path(s['run']) / 'run'
-    deadline = t0 + 30
-    changed = False
-    while time.time() < deadline:
-        if not app_pid(s):
-            raise Fail('gone', 'app exited after the reload', front=sent)
-        if any(t >= t0 for t in front_times(run_dir).get('bundle-requests', [])):
-            changed = True
-            break
-        time.sleep(0.2)
-    if not changed:
-        raise Fail('timeout', 'the app did not re-request the bundle within 30 s of the reload', front=sent)
-    expected = getattr(a, 'expect_visible', None)
-    if expected:
-        while time.time() < deadline:
-            if any(t >= t0 for t in front_times(run_dir).get('bundle-success', [])):
-                break
-            time.sleep(0.2)
-        else:
-            raise Fail('timeout', 'missing successful bundle response after reload', front=sent)
-        try:
-            cmd_wait_for(argparse.Namespace(label=expected, contains=False, gone=False, timeout=a.timeout))
-        except Fail as failure:
-            raise Fail(failure.kind, 'missing app-ready observation after reload: ' + str(failure), front=sent) from failure
-        ready, home_by = time.time(), 'expected label'
-    else:
-        w = watch_home(s, a.timeout)
-        if w.ready() is None:
-            raise Fail('timeout', 'home not ready within %.0f s of the reload' % a.timeout, front=sent)
-        ready = w.ready()
-        home_by = 'tree' if w.tree and (not w.pixel or w.tree <= w.pixel) else 'pixel'
-    counter_set(s, 'reload', ready)
-    fr = front_times(run_dir)
-    req = [t for t in fr.get('bundle-requests', []) if t >= t0]
-    sent_t = [t for t in fr.get('bundle-sent', []) if t >= t0]
-    return {'ok': True, 'restart_s': round(ready - t0, 3), 'settle_wait_s': round(waited, 1), 'settle_s': settle, 'home_by': home_by,
-            'bundle_request_s': round(req[0] - t0, 1) if req else None, 'bundle_sent_s': round(sent_t[0] - t0, 1) if sent_t else None,
-            'bundle_ok_s': next((round(t - t0, 3) for t in fr.get('bundle-success', []) if t >= t0), None),
-            'front': sent,
-            'kind': 'js-reload (expo-dev-launcher packager reload via the per-run front; native app, DisplayHost, darlingserver and daemons kept)'}
-
-
 RELAUNCH_MIN_REMAINING_S = 90.0
 
 
@@ -11524,23 +11119,6 @@ def _mtime(p):
 # canon4.8 H10: application-home paths a plain relaunch resets to the seed (the named relaunch slow-mode cache; see
 # verdict canon4.8). Empty = keep everything (canon4.7 behaviour); --keep-all-state forces that.
 RELAUNCH_DEFAULT_RESET = []
-
-
-def _relaunch_metro_checked(s, out):
-    """lab 5 r19: a relaunch of a Metro launch is ok only when the app loaded its JavaScript (the same rule as `up`:
-    up's bundle-failed tells the caller to fix Metro and relaunch, so relaunch must say whether that worked)"""
-    try:
-        m = metro_route(s['run']) if isinstance(out, dict) and out.get('ok', True) and s.get('run') else None
-        chk = metro_app_check(read_session() or s, s['run'], m, time.monotonic() + 60) if m else None
-    except Exception:   # noqa: BLE001  (the tree could not be read: the relaunch result stands)
-        chk = None
-    if chk:
-        out['metro'] = dict(m, **(chk.get('metro') or {}))
-        if not chk['loaded']:
-            extra = {k: v for k, v in out.items() if k not in ('kind', 'message', 'ok')}   # a relaunch result has its own 'kind'
-            raise Fail('bundle-failed', chk['message'], **dict(extra, state='app-error', session_kept=True, shows=chk.get('shows'),
-                                                                next=chk['next']))
-    return out
 
 
 def cmd_relaunch(a):
@@ -11922,8 +11500,7 @@ def _doctor_bisect(a):
     if not app or not os.path.isdir(app):
         raise Fail('usage', 'the failed launch has no app on this box any more (%s)' % (app or 'none recorded'), next='frostline apps')
     tokens = [t for t in (rec.get('variant') or '').split('+') if t]
-    failed = {'app': app, 'minutes': round((rec.get('app_seconds') or 0) / 60) or None, 'tokens': tokens,
-              'metro_url': (rec.get('app') or {}).get('metro_url')}
+    failed = {'app': app, 'minutes': round((rec.get('app_seconds') or 0) / 60) or None, 'tokens': tokens}
     env = dict(os.environ, FROSTLINE_OUTPUT='json')
     cli = [sys.executable, '-B', str(Path(CLI_FILE).resolve())] + (['--device', DEVICE] if DEVICE else [])
     live = read_session()
@@ -11936,7 +11513,7 @@ def _doctor_bisect(a):
     def launch(p):
         args = cli + ['up'] + ([p['app']] if p['app'] == 'settings' else ['--app', p['app']]) + [
             '--minutes', str(p['minutes']), '--ui-timeout', '150', '--timeout', '240'] + (
-            ['--variant', '+'.join(p['tokens'])] if p['tokens'] else []) + (['--metro-url', p['metro_url']] if p.get('metro_url') else [])
+            ['--variant', '+'.join(p['tokens'])] if p['tokens'] else [])
         q = subprocess.run(args, capture_output=True, text=True, env=env)
         try:
             r = json.loads(q.stdout.strip().splitlines()[-1])
@@ -12016,7 +11593,7 @@ def autopsy(a: argparse.Namespace) -> dict:
 # ------------------------------------------------------------------------------------------------ Maestro-compatible flows
 # canon4.5: `frostline flow FILE.yaml` runs a subset of Maestro's flow format on the CLI's primitives, so the same flow
 # files also run under real Maestro on a Mac or in CI. Selectors come from the observer's view tree (P65): text matches
-# accessibilityLabel / visible text, id matches accessibilityIdentifier (React Native testID). The whole file is checked
+# accessibilityLabel / visible text, id matches accessibilityIdentifier (a test id). The whole file is checked
 # before the first step runs; anything outside the subset fails with exit 12 and names the command or key.
 FLOW_HEADER_KEYS = {'appId', 'name', 'tags', 'env', 'onFlowStart', 'onFlowComplete', 'shard'}   # lab 4 L4-0220: env and hooks
 # lab 4 L4-0220: enabled (true skips AX-walk "disabled" nodes, lab 4 t85; false is not checked) and Maestro's relative selectors
@@ -12315,9 +11892,9 @@ def flow_point(spec, state=None, size=None):
     return x, y
 
 
-# An inline image inside text (RN <Text>…<Image/></Text>, any NSTextAttachment) is an
+# An inline image inside text (any NSTextAttachment) is an
 # OBJECT REPLACEMENT CHARACTER in the attributed string, and our tree label keeps it:
-# A React Native app's "Connect your account" heading reads "Connect your account\u00a0\ufffc".
+# A script-driven app's "Connect your account" heading reads "Connect your account\u00a0\ufffc".
 # Flows written on iOS match it as "Connect your account[\u00a0 ]?", so XCUITest's
 # label has no U+FFFC (INFERRED from the flows passing on the iOS simulator).  Names are
 # also tried with it removed; a pattern that names U+FFFC itself still sees it.
@@ -12343,7 +11920,7 @@ def _name_matches(pattern, name):
 
 def flow_matches(nodes, sel):
     """visible nodes matching a selector: text = full match (case-insensitive, string or regex) of accessibilityLabel or
-    visible text; id = full match of accessibilityIdentifier (RN testID). Ordered by preference: exact text first,
+    visible text; id = full match of accessibilityIdentifier (a test id). Ordered by preference: exact text first,
     buttons first, then the topmost (latest in window-level / subview order)."""
     hits = []
     anchors = {}
@@ -12397,7 +11974,7 @@ def flow_matches(nodes, sel):
 
 def _grouped_by_labelled_button(n, by_index):
     """lab 4 t127: n is grouped into a button that carries its own label. UIKit lists an accessibility element as a leaf, so Apple's
-    tree has the button and not the text views inside it (React Native's accessible Pressable: Appium's "all the elements group
+    tree has the button and not the text views inside it (an accessible pressable view: Appium's "all the elements group
     into one element"); Frostline's view walk lists both. The tree does not say which containers group, so this is decided by what
     grouping does: the button's label is made of its children's text. n counts as grouped only when its own name is part of the label
     of a labelled button above it, and it is not interactive itself (a button or a field inside a card is its own element): an
@@ -12675,7 +12252,7 @@ UI_TRAIT_NOT_ENABLED = 1 << 8   # UIAccessibilityTraitNotEnabled
 
 
 def _node_disabled(s, nd):
-    """True/False when known, None when not. Kits before lab 4 t85 mark only AX-walk nodes; a React Native view
+    """True/False when known, None when not. Kits before lab 4 t85 mark only AX-walk nodes; a script-driven view
     (RCTViewComponentView with accessibilityState.disabled) carries the trait but no mark, so with the diag verbs
     the trait is read from the latest tree's object (N:i) directly."""
     if 'disabled' in nd:
@@ -12709,7 +12286,7 @@ def _container_button(nd, nodes):
 
 def _enabled_hits(s, hits, sel, nodes=()):
     """lab 4 t85: Maestro's `enabled: true` waits for an enabled match; drop hits known to be disabled.
-    lab 4 t88: a label that is its own element inside a button (a React Native button's text, which iOS folds into the
+    lab 4 t88: a label that is its own element inside a button (a script-driven button's text, which iOS folds into the
     button) is as enabled as that button. Without this the wait passed on the label while the button was still disabled
     (a checkout screen's "Continue to delivery": the tap went to the disabled button and was ignored; 4.37: 6 of 16 waits)."""
     if sel.get('enabled') is not True:
@@ -12873,7 +12450,7 @@ def _flow_change(previous, raw, size=None):
 
 # A blinking text caret (iOS fades it on a ~1 s cycle, so it changes several
 # times per second) keeps a thin column of pixels changing forever, and an exact
-# "no pixel changed" wait never settles while a text field has focus (a React Native app
+# "no pixel changed" wait never settles while a text field has focus (a script-driven app
 # quick-help 27.2: 32 changes in 5 s, every one inside [85,497,87,521]).  Changes
 # confined to one thin, fixed box (a caret or an underline cursor) do not reset the
 # quiet timer; any change outside the box still does.  FROSTLINE_PIXEL_QUIET_MASK=0
@@ -13396,10 +12973,7 @@ def _flow_step(s, st, out_dir, state):
             raise StepFailed('launchApp: ' + error.message) from error
         state['session'] = live_session()
         if a.get('stopApp', True) and not state.get('fresh'):
-            # canon4.6: Maestro's launchApp stops and starts the app: the native relaunch (P70); JS reload on norelaunch
-            if 'norelaunch' in (state['session'].get('variant') or '').split('+'):
-                r = cmd_restart_app(argparse.Namespace(timeout=90))
-                return {'relaunched': 'js-reload', 'restart_s': r.get('restart_s')}
+            # Maestro launchApp stops and starts the native app.
             r = cmd_relaunch(argparse.Namespace(timeout=120, clear_state=bool(a.get('clearState'))))
             state['session'] = live_session()
             return {'relaunched': 'native', 'relaunch_s': r.get('relaunch_s'), 'generation': r.get('generation')}
@@ -13503,7 +13077,7 @@ def _flow_step(s, st, out_dir, state):
         if uncovered_s is not None:
             out['waited_for_keyboard_s'] = uncovered_s
         # lab 4 t85: Maestro's tapOn defaults retryTapIfNoChange to true: when the hierarchy is the same after the
-        # tap settles, it taps once more. A button that becomes enabled a moment after its input is filled (a React Native app
+        # tap settles, it taps once more. A button that becomes enabled a moment after its input is filled (a script-driven app
         # "Text me a code") ignores the first tap; Maestro's retry is what makes such flows pass on iOS. Our tree has
         # less state than XCUITest's (no checked/enabled on plain views), so the screen's pixels must be unchanged too:
         # a checkbox that only redraws is never tapped twice (a blinking caret does not count as a change).
@@ -13559,8 +13133,8 @@ def _flow_step(s, st, out_dir, state):
         text = str(a.get('text') if isinstance(arg, dict) else arg)
         sensitive = bool(MAE.secret_spans(text, state.get('_secrets', [])))
         args = argparse.Namespace(text=None if sensitive else text, via=None,
-                                  secret=sensitive, verify=not sensitive, check=not sensitive or TS.flow_secret_check(state, RN_TYPE_ON, _rn_class),
-                                  paced_check=sensitive and TS.flow_secret_check(state, RN_TYPE_ON, _rn_class),
+                                  secret=sensitive, verify=not sensitive, check=not sensitive or TS.flow_secret_check(state, CONTROLLED_PACE_ON, _controlled_field_class),
+                                  paced_check=sensitive and TS.flow_secret_check(state, CONTROLLED_PACE_ON, _controlled_field_class),
                                   responder_hint=state.get('_field_cls') if sensitive else None)   # flow-speed r2
         r = cmd_type(args, secret_text=text) if sensitive else cmd_type(args)
         if not r.get('ok'):
@@ -14555,7 +14129,7 @@ def _input_options(choices: dict[str, argparse.ArgumentParser]) -> None:
 def parser():
     root = build_parser(
         JsonParser, __doc__.split('\n\n')[0], _add_registered_parser, adv, dur_syntax,
-        _input_options, PUSH_PLACES, RELOAD_SETTLE_S,
+        _input_options, PUSH_PLACES,
     )
     _ROOT_PARSER[:] = [root]
     return root
@@ -15746,18 +15320,6 @@ def cmd_evidence(a):
     return observation.evidence(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
-def cmd_front_source(a):
-    """lab 5 r24 (the one-call laptop loop): the bytes of this kit's Metro front (metro-ws-front.py), so the laptop client
-    can run the same front here-behind-a-forward. Hidden like _shot: the bytes are the answer; the kit that holds this
-    verb is the kit the laptop will run."""
-    p = Path(CLI_FILE).resolve().with_name('metro-ws-front.py')
-    if not p.is_file():
-        raise Fail('not-found', 'this kit has no metro-ws-front.py')
-    sys.stdout.buffer.write(p.read_bytes())
-    sys.stdout.flush()
-    return None
-
-
 def cmd_data(a):
     return LIFECYCLE.data(a, CommandHost(globals(), entry_file=CLI_FILE))
 
@@ -16296,7 +15858,7 @@ def _refuse(cmd, refused, **extra):
 # and they are listed. `up` is not in the list: it starts the account's own default device, or says it is busy.
 ACTS_ON_LIVE_DEVICE = frozenset((
     'net', 'status', 'look', 'tap', 'double-tap', 'swipe', 'type', 'key', 'back', 'hold', 'pinch', 'multitouch', 'tap-label', 'screenshot',
-    'ui-tree', 'ocr', 'find', 'wait-for', 'wait-stable', 'wait-home', 'logs', 'down', 'relaunch', 'restart-app', 'record', 'take',
+    'ui-tree', 'ocr', 'find', 'wait-for', 'wait-stable', 'wait-home', 'logs', 'down', 'relaunch', 'record', 'take',
     'capture', 'audio', 'motion', 'rotate', 'appearance', 'posture', 'open-url', 'expect', 'locate', 'do', 'strip', 'stats', 'explore', 'snapshot', 'run'))
 
 
@@ -16416,12 +15978,6 @@ def main():
         else:
             print(json.dumps(CU.loop(kit_version().get('release'))), flush=True)
         sys.exit(0)
-    if argv[:1] == ['help'] and 'react-native' in argv[1:]:   # lab 5 r16: Metro, forward and the one native build, said once
-        if GFLAGS['json']:
-            print(json.dumps(CU.react_native(kit_version().get('release'))), flush=True)
-        else:
-            print('\n'.join(CU.react_native_lines()))
-        sys.exit(0)
     if argv[:2] == ['help', 'time']:   # lab 5 r5
         print(TIME_HELP.strip('\n'))
         sys.exit(0)
@@ -16504,11 +16060,6 @@ def main():
         if a.name is not None and (problem := USERS.app_name_error(a.name)):
             emit({'ok': False, 'cmd': 'add', 'error': 'usage', 'message': problem, 'next': 'frostline help add'})
             sys.exit(EXIT['usage'])
-        try:
-            H.add_metro_settings(a)
-        except H.AddError as e:
-            emit({'ok': False, 'cmd': 'add', 'error': 'usage', 'message': e.what, 'next': 'frostline help add'})
-            sys.exit(EXIT['usage'])
     if a.cmd == 'net':
         CALL['argv'] = ['net', 'probe']
     a.owner_force = force
@@ -16577,10 +16128,10 @@ def main():
         if registered is not None:
             out = registered.handler(registered.bind(a), CommandHost(globals(), entry_file=CLI_FILE))
         else:
-            fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, '_front-source': cmd_front_source, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'multitouch': cmd_multitouch,
+            fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'multitouch': cmd_multitouch,
                   'capture': cmd_capture, 'take': cmd_take, 'frame': frame,
                   'locate': cmd_locate, 'find': cmd_find, 'ocr': cmd_ocr, 'explore': cmd_explore, 'strip': cmd_strip, 'audio': cmd_audio,
-                  'restart-app': cmd_restart_app, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, '_scrub': cmd_scrub,
+                  'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, '_scrub': cmd_scrub,
                   'net': net, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
                   '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check}[a.cmd]
             out = fn(a)

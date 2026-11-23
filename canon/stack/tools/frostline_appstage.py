@@ -73,7 +73,7 @@ def stage_app(
 ) -> tuple[Path, str, dict[str, object]]:
     """lab 2 wave 1 (H11): stage a simulator .app as a generic app input for the runner (P75): APPS/<bundle id>-<digest>/
     receipt.json + expanded/<Name>.app (a copy; the source is only read). The receipt lists every entry (path, kind, mode,
-    bytes, sha256, symlink target) the way the lab's React Native product receipt does; bundle id and executable come from
+    bytes, sha256, symlink target) the way the lab fixture's receipt does; bundle id and executable come from
     Info.plist. An existing staging dir with the same inventory is reused."""
     src = Path(path).resolve(strict=True)
     if not src.is_dir() or src.suffix != ".app":

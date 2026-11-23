@@ -173,7 +173,7 @@ class Native(TDR.Remote):
         sh('git', '-C', str(self.remote), 'checkout', '-q', 'main')
 
     def run_dev(self, **more):
-        return self.dev(**dict(dict(app='MyApp', backend='https://api.test.example/v1?token=secret'), **more))
+        return self.dev(**dict(dict(app='MyApp', backend='https://api.test.example/v1'), **more))
 
     def test_an_app_up_js_only_switch_still_reloads(self):
         rc, out = self.run_dev(ref='7', trust_source=self.pr7)
@@ -181,7 +181,7 @@ class Native(TDR.Remote):
         self.box.calls.clear()
         rc, out = self.run_dev(ref='8', trust_source=self.pr8)
         self.assertEqual(rc, 0, out)
-        self.assertIn('restart-app', self.box.verbs())
+        self.assertIn(['adapter', 'reload'], self.box.calls)
         self.assertNotIn('native', {s['stage'] for s in out['stages']})
 
     def test_an_app_up_native_switch_refuses_the_reload(self):
@@ -192,7 +192,7 @@ class Native(TDR.Remote):
         self.assertEqual((rc, out['error'], out['stopped_at']), (2, 'native-rebuild-needed', 'native'), out)
         self.assertEqual(out['native_paths'], ['ios/App/Resources/asset.bin'])
         self.assertIn('--build', out['message'])
-        self.assertNotIn('restart-app', self.box.verbs(), 'the native switch must not reload')
+        self.assertNotIn(['adapter', 'reload'], self.box.calls, 'the native switch must not reload')
         self.assertNotIn('up', self.box.verbs())
 
     def test_a_cold_native_switch_refuses_before_anything_starts(self):

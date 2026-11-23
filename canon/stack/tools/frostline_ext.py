@@ -22,7 +22,7 @@ PARSER_VERBS = frozenset("""
     add appearance apps artifacts audio autopsy back bench capture compare data dev devices do
     doctor double-tap down expect explore find flow forward frame gc help hold job key
     locate logs look ls-prep motion multitouch net ocr open-url pinch posture prewarm project ps push-file
-    recipe record relaunch remove report restart-app rotate run screenshot
+    recipe record relaunch remove report rotate run screenshot
     selftest session snapshot stats status strip svc swipe take tap tap-label test
     trust type ui-tree up use wait wait-for wait-home wait-stable watch
 """.split())
@@ -185,6 +185,14 @@ def _path_candidates(filename, search_path, cwd):
         if directory == cwd or '.frostline' in directory.parts:
             continue
         yield directory / filename
+
+
+def resolve_shipped_adapter(kind: str, prefix: Path) -> tuple[Path, int] | None:
+    if not NAME.fullmatch(kind):
+        return None
+    path = prefix / 'libexec' / 'frostline' / ('frostline-reload-' + kind)
+    fd = _open_pinned_file(path, shipped=True)
+    return (path, fd) if fd is not None else None
 
 
 def resolve_open(name, prefix, search_path, *, restricted, shipped_only: bool = False):

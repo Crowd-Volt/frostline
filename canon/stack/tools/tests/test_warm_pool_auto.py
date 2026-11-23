@@ -60,7 +60,6 @@ NAMES = {
     "_pool_withdraw",
     "_pool_withdraw_all",
     "_pool_staged_app",
-    "_warm_app_settings_why",
     "_member_view",
     "_visible_holders",
     "_device_trust_roots",

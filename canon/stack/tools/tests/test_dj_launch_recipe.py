@@ -87,14 +87,14 @@ class Store(unittest.TestCase):
         (self.apps / "DJ.app").mkdir(parents=True)
         self.app = self.apps / "DJ.app"
 
-    def test_the_recipe_is_kept_beside_the_app_with_the_metro_url(self) -> None:
+    def test_the_recipe_is_read_from_a_legacy_launch_file(self) -> None:
         (self.apps / "DJ.launch.json").write_text(
             json.dumps({"metro_url": "127.0.0.1:8081", "metro_bundle_sha256": None})
         )
         r = H.save_recipe(self.cfg, self.app, WORKED, now=100)
         self.assertEqual(r, dict(WORKED, at=100))
         kept = H.launch_settings(self.app, self.cfg)
-        self.assertEqual(kept["metro_url"], "127.0.0.1:8081")
+        self.assertNotIn("metro_url", kept)
         self.assertEqual(kept["recipe"], dict(WORKED, at=100))
         self.assertEqual(
             H.recipe_line(kept["recipe"]),

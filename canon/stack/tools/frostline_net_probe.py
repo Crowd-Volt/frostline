@@ -42,7 +42,7 @@ class Probe:
         source, sep, url = (setting or "").partition("|")
         if not sep or source not in (
             "launch-argument",
-            "metro-env-file",
+            "service-env-file",
             "dev-backend",
             "environment",
             "project",

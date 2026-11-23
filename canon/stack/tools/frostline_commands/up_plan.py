@@ -88,19 +88,6 @@ def target_plan(args: UpArgs, target: str | None) -> LaunchTarget:
     return LaunchTarget(target, idle, variant)
 
 
-def metro_address(url: str) -> str:
-    address = re.sub(r"^https?://", "", url.strip()).rstrip("/")
-    if not re.fullmatch(r"[0-9A-Za-z.-]+:[0-9]{1,5}", address) or not (
-        1 <= int(address.rsplit(":", 1)[1]) <= 65535
-    ):
-        raise LaunchUsage(
-            f"--metro-url takes HOST:PORT, for example 127.0.0.1:8081 (got {url[:80]!r})",
-            next="frostline up APP --metro-url 127.0.0.1:8081   "
-            "(Metro on your laptop: the ADDRESS:PORT that frostline forward PORT prints)",
-        )
-    return address
-
-
 def development_variant(variant: str) -> str:
     tokens = [token for token in variant.split("+") if token]
     if {"nodevice", "norelaunch"} & set(tokens):

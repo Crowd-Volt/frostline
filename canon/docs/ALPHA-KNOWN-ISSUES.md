@@ -212,8 +212,8 @@ tools and the installer changed. The update builds the shared cache again, once 
   command line `record` does the same and `take` does not yet: see "Known in 4.37.9".)
 - **A `--native` take that cannot fit is refused before it starts**, with the arithmetic (frames x bytes against
   `--max-mb`) and the longest duration that fits (at 3x with the default `--max-mb`: 5.3 seconds).
-- **`frostline up --metro` uses the Metro URL the app has stored**, and a Metro address that refuses the connection
-  fails in half a second with the address instead of reporting a ready app.
+- **`up` used the Metro URL the app had stored** (that release's packager route), and a Metro address that refused the
+  connection failed in half a second with the address instead of reporting a ready app.
 - **Flows on several devices at once.** The `flow` command takes `--devices N` with a folder of flows: it runs them on N
   devices at once and merges the results (JSON and JUnit). It is for a CI machine: it needs the shard accounts (`fl-shard-1` to `fl-shard-4`) and enough CPUs, and says
   so when they are missing. Measured on 8 CPUs, 20 flows: 75.6 s on one device, 33.9 s on three.

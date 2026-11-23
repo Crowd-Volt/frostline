@@ -39,7 +39,7 @@
     "digest": "84f5d96be3bf0368ec595ae0c390f1766078037a4b4adeb6d9d86cf9126c3ab7"
    }
   },
-  "canon/stack/runner/drive.py": {
+  "canon/stack/harness/drive.py": {
    "offset": {
     "count": 2,
     "digest": "78e1ac5d74ce2b9c23d14f4dd25722054406aac624cf579813b1be9fd00719f7"

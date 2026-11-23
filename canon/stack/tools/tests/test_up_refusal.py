@@ -2,7 +2,6 @@
 import contextlib
 import os
 import plistlib
-import socket
 import sys
 import tempfile
 import types
@@ -21,26 +20,6 @@ from frostline_commands import up_effects  # noqa: E402
 
 
 class UpRefusal(unittest.TestCase):
-    def test_metro_flag_uses_the_stored_route_unless_url_is_explicit(self):
-        url = '127.0.0.1:8097'
-        digest = 'ab' * 32
-        for flags, expected_url, expected_digest in (
-            ([], url, digest),
-            (['--metro'], url, digest),
-            (['--metro', '--metro-url', '127.0.0.1:8099'], '127.0.0.1:8099', None),
-            (['--metro', '--metro-bundle-sha256', 'cd' * 32], url, 'cd' * 32),
-        ):
-            with self.subTest(flags=flags):
-                args = F.parser().parse_args(['up', 'Inert', *flags])
-                done = F.Fail('usage', 'stop before launch')
-                with patch.object(F.H, 'resolve_app', return_value='/tmp/Inert.app'), \
-                        patch.object(F.H, 'launch_settings', return_value={'metro_url': url, 'metro_bundle_sha256': digest}), \
-                        patch.object(F, 'DEVICE', None), patch.object(F, '_ls_prep_wait', side_effect=done):
-                    with self.assertRaises(F.Fail) as caught:
-                        up_effects.execute(args, F.CommandHost(vars(F)))
-                self.assertIs(caught.exception, done)
-                self.assertEqual(args.metro_url, expected_url)
-                self.assertEqual(args.metro_bundle_sha256, expected_digest)
 
     def test_refused_up_aborts_the_first_touch_tracer_it_started(self):
         # active density r2: a busy refusal after readahead_start (r1: `up --device b1` on a running b1) must not leave the
@@ -54,7 +33,6 @@ class UpRefusal(unittest.TestCase):
                 with patch.object(F.H, 'resolve_app', return_value='/tmp/Inert.app'), \
                         patch.object(F.H, 'launch_settings', return_value={}), \
                         patch.object(F, 'DEVICE', None), patch.object(F, '_ls_prep_wait', return_value=None), \
-                        patch.object(F, '_require_metro_forward', return_value=None), \
                         patch.object(F, 'readahead_start', return_value=str(stop)), \
                         patch.object(F, 'read_session', side_effect=busy):
                     with self.assertRaises(F.Fail) as caught:
@@ -223,25 +201,6 @@ class UpRefusal(unittest.TestCase):
             self.assertTrue(fresh.exists())
             self.assertTrue(other.exists())
 
-    def test_refused_metro_ends_the_launch_before_the_dev_launcher_can_draw(self):
-        with socket.socket() as upstream, tempfile.TemporaryDirectory() as td:
-            upstream.bind(('127.0.0.1', 0))
-            addr = '127.0.0.1:%d' % upstream.getsockname()[1]
-            app = dict(dir='/app', receipt_sha256='x', app_name='App.app', executable='App', metro=True, metro_url=addr)
-            state = dict(id='metro', run=td, recipe_sha256='x', variant='stock', app_seconds=60, app=app)
-            with patch.object(F, 'STATE', Path(td)), patch.object(F, 'read_session', return_value=state), \
-                    patch.object(F, 'supervisor_merge') as update, patch.object(F.subprocess, 'Popen') as launch:
-                self.assertEqual(F.cmd_supervise('metro'), 4)
-            launch.assert_not_called()
-            row = update.call_args.args[-1]
-            self.assertEqual(row['state'], 'failed')
-            self.assertIn(f'Metro upstream {addr} refused the connection', row['reason'])
-            upstream.listen()
-            self.assertFalse(F.metro_upstream_refused(addr))
-
-    def test_metro_timeout_is_not_a_connection_refusal(self):
-        with patch('socket.create_connection', side_effect=TimeoutError):
-            self.assertFalse(F.metro_upstream_refused('127.0.0.1:8081'))
 
 if __name__ == '__main__':
     unittest.main()

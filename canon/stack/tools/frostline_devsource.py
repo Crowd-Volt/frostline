@@ -928,7 +928,7 @@ def exec_reload_trust_refusal(root, trust, *, _out=None):
     return commit, None
 
 
-def resolve_trusted_exec_reload(root, trust):
+def resolve_trusted_exec_reload(root, trust, *, kind: str = 'exec'):
     """Verify full-SHA trust and parse `reload: { kind: exec }` directly from the single verified committed blob.
 
     Returns (commit_or_None, reload_cfg_or_None, refusal_reason_or_None). Never executes configuration
@@ -944,9 +944,9 @@ def resolve_trusted_exec_reload(root, trust):
     if committed_bytes is None:
         return commit, None, 'could not read verified committed reload configuration'
     cfg, problems = P.parse_reload_text(committed_bytes.decode('utf-8', 'replace'), root)
-    if problems or not (isinstance(cfg, dict) and cfg.get('kind') == 'exec'):
-        detail = '; '.join(problems) if problems else 'committed project file does not declare reload: { kind: exec }'
-        return commit, None, f'trusted commit {commit} has no valid reload: {{ kind: exec }} hook ({detail})'
+    if problems or not (isinstance(cfg, dict) and cfg.get('kind') == kind):
+        detail = '; '.join(problems) if problems else f'committed project file does not declare reload: {{ kind: {kind} }}'
+        return commit, None, f'trusted commit {commit} has no valid reload: {{ kind: {kind} }} hook ({detail})'
     return commit, cfg, None
 
 

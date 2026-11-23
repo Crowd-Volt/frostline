@@ -120,7 +120,9 @@ class NetProbe(unittest.TestCase):
         self.assertFalse(unresolved["ok"])
         send.assert_not_called()
 
-    def test_configured_origin_prefers_launch_and_metro_over_local_env(self) -> None:
+    def test_configured_origin_prefers_launch_and_service_env_over_local_env(
+        self,
+    ) -> None:
         profile = {
             "backend_arg": "--api",
             "backend_env": "API_URL",
@@ -146,7 +148,7 @@ class NetProbe(unittest.TestCase):
             )
             self.assertEqual(
                 dev.probe_origin(profile, services),
-                "metro-env-file|https://metro.example.test",
+                "service-env-file|https://metro.example.test",
             )
             self.assertEqual(
                 dev.probe_origin(profile, {}), "environment|https://env.example.test"

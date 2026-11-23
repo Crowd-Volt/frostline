@@ -781,7 +781,7 @@ def _needs_full_start(res):
 
 
 def app_passes(o, cli, out, say, base_app, head_app, flow_path=None, timings=None):
-    """zero-config .app bundle compare: base (a1), base (a2), head (b), with no .frostline/project.yaml and no Metro."""
+    """zero-config .app bundle compare: base (a1), base (a2), head (b), with no .frostline/project.yaml and no packager."""
     seen = {}
     stop = time.monotonic() + o['deadline'] if o.get('deadline') else None
     for label, app_path in (('a1', base_app), ('a2', base_app), ('b', head_app)):

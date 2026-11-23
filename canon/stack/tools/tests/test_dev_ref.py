@@ -1,8 +1,10 @@
 """R11: `frostline dev --ref <sha | branch | pull request number> --app NAME --backend URL`: a pull request number is the head
 through the repository's own refs/pull/N/head, a second ref on the same device is a switch that keeps what prepare installed and
 leaves the running services alone until the new commit is named, --backend reaches the app the way the project file declares,
-and a switch with the app up reloads the same native app from the same Metro. Fixtures: real local Git repositories, real
+and a switch with the app up reloads the same native app through the project's shipped adapter. Fixtures: real local Git repositories, real
 supervised services, a fake device (test_dev.FakeBox)."""
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -37,9 +39,8 @@ def commit(repo, files, message='test: fixture'):
 
 PROJECT = """app: MyApp
 reload:
-  kind: metro
-  service: metro
-  ready: Ready
+  kind: fake
+  config: {service: metro, ready: Ready}
 backend_env: API_URL
 backend_arg: --api-url
 services:
@@ -59,29 +60,27 @@ prepare:
 
 
 class DeviceBox(FakeBox):
-    """test_dev.FakeBox plus what a reload asks of the device"""
+    """test_dev.FakeBox plus the project's shipped adapter (frostline_dev.run_adapter): its up and reload requests"""
     def __init__(self):
         super().__init__()
         self.apps['MyApp'] = 'com.x.app'
-        self.metro = None
+        self.requests = []
 
     def __call__(self, args, *, input_data: bytes | None = None):
         if args[0] == 'up':
             self.launch_input = input_data
             self.calls.append(list(args))
-            self.metro = args[args.index('--metro-url') + 1] if '--metro-url' in args else None
-            self.session = {'app': {'bundle_id': 'com.x.app', 'display': 'MyApp', 'metro_url': self.metro}, 'remaining_s': 900, 'session': 's1'}
+            self.session = {'app': {'bundle_id': 'com.x.app', 'display': 'MyApp'}, 'remaining_s': 900, 'session': 's1'}
             return 0, {'ok': True, 'state': 'ready'}
-        if args[0] == 'restart-app':
-            self.calls.append(list(args))
-            return 0, {'ok': True, 'bundle_request_s': 1.0, 'bundle_ok_s': 1.4, 'restart_s': 2.0}
-        if args[0] == 'wait-for':
-            self.calls.append(list(args))
-            return 0, {'ok': True}
-        if args[0] == 'status' and '--bundle-proof' in args:
-            self.calls.append(list(args))
-            return 0, {'boot': {'app_bundle_request': 1.0, 'bundle_ok': 1.2}}
         return super().__call__(args)
+
+    def adapter(self, config: dict, device: str | None, request: dict) -> dict:
+        self.requests.append(dict(request, kind=config['kind'], config=config.get('config')))
+        self.calls.append(['adapter', request['action']])
+        if request['action'] == 'up':
+            self.session = {'app': {'bundle_id': 'com.x.app', 'display': 'MyApp'}, 'remaining_s': 900, 'session': 's1'}
+            return {'ok': True, 'state': 'ready'}
+        return {'ok': True, 'bundle_ok_s': 1.4, 'ready_s': 2.0}
 
 
 class Remote(unittest.TestCase):
@@ -108,7 +107,9 @@ class Remote(unittest.TestCase):
         floor = patch.object(DS, 'KEEP_MIN_FREE_BYTES', 0)
         floor.start()
         self.addCleanup(floor.stop)
+        self.box = DeviceBox()
         patches = [patch.object(DS, 'source_root', return_value=self.state), patch.object(FCL, 'dev_source_device', return_value='d1'),
+                   patch.object(DV, 'run_adapter', self.box.adapter), patch.object(DV, 'adapter_available', return_value=True),
                    patch.dict(os.environ, {'HOME': str(self.d / 'home'), 'XDG_STATE_HOME': str(self.d / 'state')})]
         (self.d / 'home').mkdir()
         for each in patches:
@@ -117,7 +118,6 @@ class Remote(unittest.TestCase):
         self.previous = os.umask(0o022)
         self.addCleanup(os.umask, self.previous)
         self.addCleanup(self.stop_all)
-        self.box = DeviceBox()
         self.cwd = os.getcwd()
         self.addCleanup(os.chdir, self.cwd)
 
@@ -284,27 +284,49 @@ class Switching(Remote):
 
 
 class WarmPath(Remote):
-    """the native app is up on its Metro; the next ref changes only JavaScript"""
+    """the native app is up through the project's adapter; the next ref changes only JavaScript"""
     def project(self):
         return P.summary(self.worktree, home=self.d / 'home')
 
     def run_dev(self, **more):
-        return self.dev(**dict(dict(app='MyApp', backend='https://api.test.example/v1?token=secret'), **more))
+        return self.dev(**dict(dict(app='MyApp', backend='https://api.test.example/v1'), **more))
 
-    def test_the_first_call_starts_metro_with_the_backend_and_the_app_with_the_launch_argument(self):
+    def test_the_first_call_starts_the_service_with_the_backend_and_the_adapter_launches_with_the_launch_argument(self) -> None:
         rc, out = self.run_dev(ref='7', trust_source=self.pr7)
         self.assertEqual(rc, 0, out)
-        self.assertEqual((self.worktree / 'api.txt').read_text().strip(), 'https://api.test.example/v1?token=secret')
-        up = next(c for c in self.box.calls if c[0] == 'up')
-        self.assertIn('--app-arg=--api-url', up)
-        self.assertIn('--secret-arg=frostline.backend', up)
-        self.assertNotIn('token=secret', ' '.join(up))
-        assert self.box.launch_input is not None
-        self.assertEqual(json.loads(self.box.launch_input), {'frostline.backend': 'https://api.test.example/v1?token=secret'})
+        self.assertEqual((self.worktree / 'api.txt').read_text().strip(), 'https://api.test.example/v1')
+        self.assertNotIn('up', self.box.verbs())
+        up = next(r for r in self.box.requests if r['action'] == 'up')
+        self.assertEqual((up['kind'], up['config'], up['app']), ('fake', {'service': 'metro', 'ready': 'Ready'}, 'MyApp'))
+        self.assertIn('--app-arg=--api-url', up['launch'])
+        self.assertIn('--app-arg=https://api.test.example/v1', up['launch'])
+        self.assertEqual(set(up['services']), {'metro'})
         self.assertEqual(out['backend'], {'url': 'https://api.test.example/v1', 'env': 'API_URL', 'arg': '--api-url'})
-        self.assertNotIn('token=secret', repr(out))
-        self.assertNotIn('token=secret', next(s for s in out['stages'] if s['stage'] == 'project')['detail'])
         self.assertEqual(set(out['timings']) >= {'fetch', 'project', 'service metro', 'app', 'total'}, True)
+
+    def test_restricted_fallback_refuses_adapter_without_environment_markers(self) -> None:
+        marker = 'FROSTLINE_SERVE_CHILD'
+        argv = ['frostline', 'dev', '--repo', str(self.remote), '--ref', '7',
+                '--trust-source', self.pr7, '--json']
+        answer = io.StringIO()
+        with patch.dict(os.environ, {marker: '1'}), patch.object(sys, 'argv', argv), \
+                patch.object(FCL, 'dispatch_extension', side_effect=lambda *_: os.environ.pop(marker)), \
+                patch.object(FCL, 'read_default_device', return_value=None), \
+                patch.object(FCL, 'scope_device', return_value='d1'), \
+                patch.object(FCL, '_self_cli', self.box), contextlib.redirect_stdout(answer), \
+                self.assertRaises(SystemExit) as denied:
+            FCL.main()
+        out = json.loads(answer.getvalue())
+        self.assertEqual((denied.exception.code, out['error']), (2, 'scope'))
+        self.assertIn('serve', out['message'])
+        self.assertIn('unrestricted caller', out['message'])
+        self.assertEqual((S.names(), self.box.requests), ([], []))
+
+    def test_an_adapter_launch_refuses_a_secret_launch_argument_before_anything_starts(self) -> None:
+        rc, out = self.run_dev(ref='7', trust_source=self.pr7, backend='https://api.test.example/v1?token=secret')
+        self.assertEqual((rc, out['stopped_at']), (2, 'backend'))
+        self.assertNotIn('token=secret', repr(out))
+        self.assertEqual((S.names(), self.box.requests), ([], []))
 
     def test_dry_run_says_how_the_backend_would_be_told_and_does_nothing(self):
         rc, out = self.run_dev(ref='7', trust_source=self.pr7, dry_run=True)
@@ -319,16 +341,17 @@ class WarmPath(Remote):
         self.box.calls.clear()
         rc, out = self.run_dev(ref='8', trust_source=self.pr8)
         self.assertEqual(rc, 0, out)
+        self.assertEqual(self.box.calls[-1:] and [c for c in self.box.calls if c[0] == 'adapter'], [['adapter', 'reload']])
+        reload = next(r for r in self.box.requests if r['action'] == 'reload')
+        self.assertEqual((reload['config'], set(reload['services'])), ({'service': 'metro', 'ready': 'Ready'}, {'metro'}))
         verbs = self.box.verbs()
-        self.assertIn('restart-app', verbs)
-        self.assertNotIn('--settle', next(c for c in self.box.calls if c[0] == 'restart-app'))   # no settle_s: the command's default (20 s)
         self.assertNotIn('up', verbs)
         self.assertNotIn('add', verbs)
         stages = {s['stage']: s for s in out['stages']}
         self.assertTrue(stages['service metro']['skipped'])
-        self.assertEqual(stages['reload']['route'], 'packager')
+        self.assertEqual(stages['reload']['route'], 'fake')
         self.assertEqual((self.worktree / 'App.js').read_text(), 'three')
-        self.assertTrue(set(out['timings']) >= {'fetch', 'reload', 'reload proof', 'total'})
+        self.assertTrue(set(out['timings']) >= {'fetch', 'reload', 'total'})
         self.assertEqual(DS.visible('d1')['switched_from'], self.pr7)
 
     def test_a_service_is_kept_while_prepare_skips_and_restarted_on_its_port_when_prepare_replaced_its_files(self):
@@ -347,7 +370,7 @@ class WarmPath(Remote):
         after = S.current(key)
         self.assertNotEqual(after['pid'], before['pid'])
         self.assertEqual(after['port'], before['port'])
-        self.assertIn('restart-app', self.box.verbs())
+        self.assertIn(['adapter', 'reload'], self.box.calls)
 
     def test_a_lockfile_that_changed_while_kept_runs_prepare_again(self):
         self.run_dev(ref='7', trust_source=self.pr7)
@@ -366,7 +389,7 @@ class WarmPath(Remote):
         self.run_dev(ref='7', trust_source=self.pr7)
         self.box.calls.clear()
         self.run_dev(ref='7', trust_source=self.pr7)
-        self.assertNotIn('restart-app', self.box.verbs())
+        self.assertNotIn(['adapter', 'reload'], self.box.calls)
 
     def test_a_different_backend_is_refused_where_the_running_part_cannot_change_it(self):
         self.run_dev(ref='7', trust_source=self.pr7)
@@ -389,55 +412,51 @@ class WarmPath(Remote):
         self.assertIn('Other is not added', out['message'])
 
 
+class PlainLaunch(Remote):
+    """a project without a reload adapter: dev launches with `up`, and a backend URL with a query goes as a secret argument"""
+
+    def setUp(self) -> None:
+        keep = patch.object(sys.modules[__name__], 'PROJECT', PROJECT.replace('reload:\n  kind: fake\n  config: {service: metro, ready: Ready}\n', ''))
+        keep.start()
+        self.addCleanup(keep.stop)
+        super().setUp()
+
+    def test_the_first_call_starts_the_service_with_the_backend_and_the_app_with_the_launch_argument(self) -> None:
+        rc, out = self.dev(ref='7', trust_source=self.pr7, app='MyApp', backend='https://api.test.example/v1?token=secret')
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.worktree / 'api.txt').read_text().strip(), 'https://api.test.example/v1?token=secret')
+        up = next(c for c in self.box.calls if c[0] == 'up')
+        self.assertIn('--app-arg=--api-url', up)
+        self.assertIn('--secret-arg=frostline.backend', up)
+        self.assertNotIn('token=secret', ' '.join(up))
+        assert self.box.launch_input is not None
+        self.assertEqual(json.loads(self.box.launch_input), {'frostline.backend': 'https://api.test.example/v1?token=secret'})
+        self.assertNotIn('token=secret', repr(out))
+        self.assertEqual(self.box.requests, [])
+
+
 class ReloadSettle(Remote):
-    """r14 (r11 ruling a): the seconds kept between a reload's app-ready and the next reload are a project-file setting"""
+    """r14 (r11 ruling a): the seconds kept between a reload's app-ready and the next reload are the adapter's own setting"""
 
     def setUp(self):
-        keep = patch.object(sys.modules[__name__], 'PROJECT', PROJECT.replace('  ready: Ready\n', '  ready: Ready\n  settle_s: 5\n'))
+        keep = patch.object(sys.modules[__name__], 'PROJECT', PROJECT.replace('ready: Ready}', 'ready: Ready, settle_s: 5}'))
         keep.start()
         self.addCleanup(keep.stop)
         super().setUp()
 
     def run_dev(self, **more):
-        return self.dev(**dict(dict(app='MyApp', backend='https://api.test.example/v1?token=secret'), **more))
+        return self.dev(**dict(dict(app='MyApp', backend='https://api.test.example/v1'), **more))
 
     def test_the_project_value_reaches_the_reload(self):
         self.run_dev(ref='7', trust_source=self.pr7)
         self.box.calls.clear()
         rc, out = self.run_dev(ref='8', trust_source=self.pr8)
         self.assertEqual(rc, 0, out)
-        reload = next(c for c in self.box.calls if c[0] == 'restart-app')
-        self.assertEqual(reload[reload.index('--settle') + 1], '5')
+        reload = next(r for r in self.box.requests if r['action'] == 'reload')
+        self.assertEqual(reload['config']['settle_s'], 5)
 
 
 class OptionsAndProject(unittest.TestCase):
-    def test_reload_settle_is_a_whole_number_of_seconds_0_to_300(self):
-        for settle, want in ((7, '7'), (0, '0'), (300, '300'), (301, None),
-                             (-1, None), (2.5, None), ('soon', None), (True, None)):
-            with self.subTest(settle=settle):
-                text = f'reload:\n  kind: metro\n  settle_s: {str(settle).lower()}\n'
-                found, problems = P.parse_reload_text(text, '.')
-                self.assertEqual(((found or {}).get('settle_s'), bool(problems)), (want, want is None))
-
-    def test_restart_app_takes_settle_in_range_and_refuses_the_rest_before_touching_a_session(self):
-        import argparse
-        argv, sys.argv = sys.argv, ['frostline']
-        try:
-            import frostline_core as MAIN
-        finally:
-            sys.argv = argv
-        for value in (-1, 301, 1e9):
-            with self.assertRaises(MAIN.Fail) as caught:
-                MAIN.cmd_restart_app(argparse.Namespace(timeout=1, settle=value))
-            self.assertEqual(caught.exception.kind, 'usage')
-        with patch.object(MAIN, "live_session", side_effect=MAIN.Fail('no-session', 'none')):   # in range: it goes on to the session
-            for value in (0, 20, 300, None):
-                with self.assertRaises(MAIN.Fail) as caught:
-                    MAIN.cmd_restart_app(argparse.Namespace(timeout=1, settle=value))
-                self.assertEqual(caught.exception.kind, 'no-session')
-        self.assertEqual(MAIN.RELOAD_SETTLE_S, 20.0)
-
-
     def test_the_option_words(self):
         opts = FCL.caller_workflows().dev_options(['--ref', '12', '--app', 'MyApp', '--backend', 'https://api.test.example'])
         self.assertEqual((opts['ref'], opts['app'], opts['backend']), ('12', 'MyApp', 'https://api.test.example'))

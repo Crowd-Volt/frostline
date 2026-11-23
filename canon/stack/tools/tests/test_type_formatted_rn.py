@@ -1,5 +1,5 @@
 """flow-speed r1/r2: a formatting field that lost keys is key loss (it was "the app changed the text"), a React Native text input is
-typed at RN_KEY_GAP_MS from the first key, a gap a retype needed is kept for the next fill of that RN class in the same session and
+typed at CONTROLLED_KEY_GAP_MS from the first key, a gap a retype needed is kept for the next fill of that RN class in the same session and
 generation, and the per-key echo accepts a formatted echo of the typed letters and digits. r2 (review of #1200): only under the
 formatting policy (letters and digits typed, formatting characters only), never over a secure verdict, never across sessions."""
 import unittest
@@ -51,7 +51,7 @@ class FormattedLoss(unittest.TestCase):
         self.assertEqual(F._format_verdict('(205) 0', '2050'), 'same')
         self.assertIsNone(F._format_verdict('205_0', '2050'))     # '_' is not formatting
         self.assertIsNone(F._format_verdict('1.2', '1.2'))        # the caller typed punctuation
-        with mock.patch.object(F, 'RN_TYPE_ON', False):
+        with mock.patch.object(F, 'CONTROLLED_PACE_ON', False):
             self.assertIsNone(F._format_verdict('(205) 0', '2050'))
 
     def test_alnum_projection(self):
@@ -65,9 +65,9 @@ class FirstGap(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def test_rn_inputs_are_paced(self):
-        self.assertEqual(F.first_key_gap('RCTUITextField', scope=A), F.RN_KEY_GAP_MS)
-        self.assertEqual(F.first_key_gap('RCTUITextView'), F.RN_KEY_GAP_MS)
-        self.assertGreaterEqual(F.RN_KEY_GAP_MS, 120)
+        self.assertEqual(F.first_key_gap('RCTUITextField', scope=A), F.CONTROLLED_KEY_GAP_MS)
+        self.assertEqual(F.first_key_gap('RCTUITextView'), F.CONTROLLED_KEY_GAP_MS)
+        self.assertGreaterEqual(F.CONTROLLED_KEY_GAP_MS, 120)
 
     def test_other_fields_keep_40_ms(self):
         for cls in ('UITextField', 'UISearchBarTextField', None, ''):
@@ -78,8 +78,8 @@ class FirstGap(unittest.TestCase):
         # review of #1200 P2: a second session starts at the RN pace, not at the first one's learned gap
         F.learn_key_gap('RCTUITextField', A, 250)
         self.assertEqual(F.first_key_gap('RCTUITextField', scope=A), 250)
-        self.assertEqual(F.first_key_gap('RCTUITextField', scope=B), F.RN_KEY_GAP_MS)
-        self.assertEqual(F.first_key_gap('RCTUITextView', scope=A), F.RN_KEY_GAP_MS)
+        self.assertEqual(F.first_key_gap('RCTUITextField', scope=B), F.CONTROLLED_KEY_GAP_MS)
+        self.assertEqual(F.first_key_gap('RCTUITextView', scope=A), F.CONTROLLED_KEY_GAP_MS)
 
     def test_nothing_else_is_learned(self):
         for cls, scope, secret in (('UITextField', A, False), (None, A, False), ('RCTUITextField', None, False),
@@ -91,7 +91,7 @@ class FirstGap(unittest.TestCase):
     def test_gaps_are_capped(self):
         F.learn_key_gap('RCTUITextField', A, 5000)
         self.assertEqual(F.first_key_gap('RCTUITextField', scope=A), F.KEY_GAP_CAP_MS)
-        with mock.patch.object(F, 'RN_KEY_GAP_MS', 9000):
+        with mock.patch.object(F, 'CONTROLLED_KEY_GAP_MS', 9000):
             self.assertEqual(F.first_key_gap('RCTUITextField'), F.KEY_GAP_CAP_MS)
 
     def test_configured_retype_gap_is_capped_in_plans_and_result(self):
@@ -110,7 +110,7 @@ class FirstGap(unittest.TestCase):
             self.assertEqual([call.kwargs['gap_ms'] for call in plans.call_args_list], [F.KEY_GAP_CAP_MS] * 2)
 
     def test_kill_switch_bypasses_pace_and_learning(self):
-        with mock.patch.object(F, 'RN_KEY_GAP_MS', 40), mock.patch.object(F, 'RN_TYPE_ON', False):
+        with mock.patch.object(F, 'CONTROLLED_KEY_GAP_MS', 40), mock.patch.object(F, 'CONTROLLED_PACE_ON', False):
             F.learn_key_gap('RCTUITextField', A, 250)
             self.assertEqual(F.first_key_gap('RCTUITextField', scope=A), 40)
         self.assertEqual(F.LEARNED_KEY_GAP_MS, {})
@@ -204,7 +204,7 @@ class SecretPace(unittest.TestCase):
 
     def test_secret_into_an_rn_field_is_paced(self):
         gap, out = self.run_secret('RCTUITextField')
-        self.assertEqual(gap, F.RN_KEY_GAP_MS)
+        self.assertEqual(gap, F.CONTROLLED_KEY_GAP_MS)
         self.assertNotIn('2025550101', repr(out))
 
     def test_secret_elsewhere_or_unknown_keeps_40_ms(self):
@@ -213,7 +213,7 @@ class SecretPace(unittest.TestCase):
                 self.assertEqual(self.run_secret(hint)[0], 40)
 
     def test_kill_switch(self):
-        with mock.patch.object(F, 'RN_TYPE_ON', False), mock.patch.object(F, 'RN_KEY_GAP_MS', 40):
+        with mock.patch.object(F, 'CONTROLLED_PACE_ON', False), mock.patch.object(F, 'CONTROLLED_KEY_GAP_MS', 40):
             self.assertEqual(self.run_secret('RCTUITextField')[0], 40)
 
     def test_flow_remembers_the_text_input_it_tapped(self):

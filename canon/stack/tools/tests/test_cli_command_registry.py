@@ -127,9 +127,6 @@ class Plans(unittest.TestCase):
             up_plan.target_plan(UpArgs(idle="30m"), None)
         with self.assertRaisesRegex(up_plan.LaunchUsage, "give the location once"):
             up_plan.target_plan(UpArgs(variant="location.1_2", location="3,4"), "App")
-        self.assertEqual(
-            up_plan.metro_address(" https://127.0.0.1:8081/ "), "127.0.0.1:8081"
-        )
         self.assertEqual(up_plan.clock_variant("device", 8), ("device+timescale.8", 8))
         self.assertEqual(up_plan.development_variant("services"), "services")
 

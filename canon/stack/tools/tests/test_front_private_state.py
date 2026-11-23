@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-FRONT = Path(__file__).resolve().parents[1] / "metro-ws-front.py"
+FRONT = Path(__file__).resolve().parents[2] / "harness" / "metro-ws-front.py"
 
 
 class FrontPrivateState(unittest.TestCase):

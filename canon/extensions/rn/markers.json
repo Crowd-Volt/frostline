@@ -1,0 +1,10 @@
+{
+ "controlled_field_class_prefixes": ["RCT"],
+ "alert_classes": ["RCTRedBox", "RedBox", "LogBoxView"],
+ "app_log_prefixes": ["RCT", "EX", "Expo", "React", "MLRN", "RN", "Hermes"],
+ "deferred_content": [
+  {"classes": ["RCTSurfaceHostingProxyRootView", "RCTRootView", "RCTBridge", "RCTHost", "RCTRootViewFactory"],
+   "content": "RCTContentDidAppearNotification",
+   "loaded": "RCTJavaScriptDidLoadNotification"}
+ ]
+}

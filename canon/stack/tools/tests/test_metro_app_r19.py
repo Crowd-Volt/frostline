@@ -25,7 +25,6 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(HERE, '..')
@@ -83,7 +82,7 @@ class FrontApp(unittest.TestCase):
         env = dict(os.environ, FROSTLINE_STATE=self.tmp.name, FRONT_EVENTS_FILE=self.events)
         if prewarm:
             env.update(FRONT_PREWARM_FILE=self.prewarm, FRONT_PREWARM_S='20')
-        p = subprocess.Popen([sys.executable, '-B', os.path.join(TOOLS, 'metro-ws-front.py'), str(port), '127.0.0.1:%d' % upstream_port,
+        p = subprocess.Popen([sys.executable, '-B', os.path.join(TOOLS, '..', 'harness', 'metro-ws-front.py'), str(port), '127.0.0.1:%d' % upstream_port,
                               os.path.join(self.tmp.name, 'front.log'), '60'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: (p.kill(), p.wait()))
         end = time.time() + 10
@@ -278,100 +277,6 @@ ALERT = [node(24, 'Error loading app', '_UIAlertControllerPhoneTVMacView'), node
          node(26, 'Failed to connect to http://127.0.0.1:18471', p=24), node(27, None, '_UIInterfaceActionGroupView', p=24),
          node(28, 'OK', '_UIAlertControllerActionView', p=27, button=True)]
 APP = [node(0, 'Big bundle r18'), node(1, 'backend error: TypeError: Network request failed')]
-
-
-class UpCheck(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        os.environ['FROSTLINE_HOME'] = os.path.dirname(os.path.dirname(os.path.abspath(TOOLS)))
-        os.environ.setdefault('FROSTLINE_STATE', _tmpdir(prefix='metro-app-'))
-        sys.argv = ['frostline']
-        import frostline_core as F
-        cls.F = F
-
-    def check(self, trees, fronts, route='front', deadline=60.0):
-        clock = [0.0]
-        trees, fronts = list(trees), list(fronts)
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        os.mkdir(os.path.join(tmp.name, 'run'))
-        self.run_dir = tmp.name
-        m = {'route': route, 'front_port': 1, 'upstream': '127.0.0.1:8097'} if route == 'front' else {'route': 'direct', 'url': 'http://100.64.0.9:8081'}
-        return self.F.metro_app_check({}, tmp.name, m, deadline,
-                                      read_tree=lambda: trees.pop(0) if len(trees) > 1 else trees[0],
-                                      front=lambda: fronts.pop(0) if len(fronts) > 1 else fronts[0],
-                                      sleep=lambda d: clock.__setitem__(0, clock[0] + d), clock=lambda: clock[0])
-
-    def test_screens(self):
-        S = self.F.metro_screen
-        self.assertEqual(S(LAUNCHER), {'launcher': True})
-        self.assertEqual(S(LAUNCHER + ALERT), {'launcher': True, 'alert': 'Error loading app: Failed to connect to http://127.0.0.1:18471'})
-        self.assertEqual(S(APP), {})                               # an app's own "failed" text is not a bundle failure
-        self.assertEqual(S([node(0, 'Could not connect to development server.')]), {'alert': 'Could not connect to development server.'})
-        own = [node(5, 'Delete it?', '_UIAlertControllerPhoneTVMacView'), node(6, 'Delete it?', p=5)]
-        self.assertEqual(S(APP + own), {})                         # the app's own alert is the app, loaded
-
-    def test_the_app_on_screen_is_loaded(self):
-        r = self.check([APP], [{'bundle_active': 0, 'bundle': {'state': 'loaded', 'bytes': 9, 'seconds': 3.0, 'status': 200}, 'manifest': None}])
-        self.assertEqual((r['loaded'], r['metro']['app'], r['metro']['bundle']['bytes']), (True, 'loaded', 9))
-
-    def test_the_launcher_after_a_failed_start_url_is_not_ok(self):
-        dead = {'bundle_active': 0, 'bundle': None, 'manifest': {'state': 'failed', 'error': 'nothing answers at 127.0.0.1:8097 (Connection refused)'}}
-        r = self.check([LAUNCHER], [dead])
-        self.assertFalse(r['loaded'])
-        self.assertIn('is on the dev launcher', r['message'])
-        self.assertIn('nothing answers at 127.0.0.1:8097', r['message'])
-        self.assertIn('frostline relaunch', r['next'])
-        rows = [json.loads(l) for l in open(os.path.join(self.run_dir, 'run', 'metro-events.jsonl'))]
-        self.assertEqual((rows[0]['level'], rows[0]['kind']), ('error', 'dev-launcher'))
-
-    def test_the_apps_own_error_text_is_the_message(self):
-        r = self.check([LAUNCHER + ALERT], [{'bundle_active': 0, 'bundle': None, 'manifest': {'state': 'failed', 'error': 'x'}}])
-        self.assertFalse(r['loaded'])
-        self.assertIn('"Error loading app: Failed to connect to http://127.0.0.1:18471"', r['message'])
-        self.assertEqual(r['shows'], 'Error loading app: Failed to connect to http://127.0.0.1:18471')
-
-    def test_a_download_in_progress_is_waited_for(self):
-        busy = {'bundle_active': 1, 'bundle': {'state': 'loading', 'seconds': 5}, 'manifest': {'state': 'loaded'}}
-        done = {'bundle_active': 0, 'bundle': {'state': 'loaded', 'bytes': 5, 'seconds': 40, 'status': 200}, 'manifest': {'state': 'loaded'}}
-        r = self.check([LAUNCHER] * 20 + [APP], [busy] * 20 + [done])
-        self.assertTrue(r['loaded'])
-        r = self.check([LAUNCHER], [busy], deadline=30.0)          # never finishes: said as still downloading, not as ok
-        self.assertEqual((r['loaded'], r['metro']['app']), (False, 'loading'))
-
-    def test_a_launcher_gets_a_moment_before_its_first_request(self):
-        none = {'bundle_active': 0, 'bundle': None, 'manifest': None}
-        busy = {'bundle_active': 1, 'bundle': {'state': 'loading', 'seconds': 1}, 'manifest': {'state': 'loaded'}}
-        done = {'bundle_active': 0, 'bundle': {'state': 'loaded', 'bytes': 5, 'seconds': 4, 'status': 200}, 'manifest': {'state': 'loaded'}}
-        r = self.check([LAUNCHER] * 12 + [APP], [none] * 6 + [busy] * 6 + [done])
-        self.assertTrue(r['loaded'])
-        r = self.check([LAUNCHER], [none])                         # no request ever: not ok after the grace
-        self.assertFalse(r['loaded'])
-
-    def test_metro_refusing_the_bundle_is_not_ok_on_the_red_screen(self):
-        red = [node(0, 'Unable to resolve module ./nope from App.tsx'), node(1, 'Dismiss (ESC)', button=True)]
-        bad = {'bundle_active': 0, 'manifest': {'state': 'loaded'},
-               'bundle': {'state': 'failed', 'status': 500, 'error': 'Metro answered 500: UnableToResolveError: Unable to resolve module ./nope'}}
-        r = self.check([red], [bad])
-        self.assertFalse(r['loaded'])
-        self.assertIn('it shows "Unable to resolve module ./nope from App.tsx"', r['message'])
-        self.assertIn('UnableToResolveError', r['message'])
-
-    def test_metro_requires_a_live_forward_on_the_requested_port(self):
-        forward = mock.Mock()
-        forward.listing.return_value = [{'address': '127.150.1.2', 'port': 8081}]
-        with mock.patch.dict(sys.modules, frostline_forward=forward):
-            with mock.patch.object(self.F, '_metro_is_forward', return_value=True):
-                with self.assertRaises(self.F.Fail) as error:
-                    self.F._require_metro_forward('127.150.1.2:8097')
-                self.assertEqual(error.exception.kind, 'metro-forward-missing')
-                self.F._require_metro_forward('127.150.1.2:8081')
-
-    def test_the_direct_route_goes_by_the_screen(self):
-        self.assertTrue(self.check([APP], [None], route='direct')['loaded'])
-        r = self.check([LAUNCHER], [None], route='direct')
-        self.assertFalse(r['loaded'])
-        self.assertIn('http://100.64.0.9:8081', r['message'])
 
 
 if __name__ == '__main__':

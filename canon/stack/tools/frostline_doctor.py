@@ -22,6 +22,8 @@ Plugging into `frostline` (stack/tools/frostline.py):
 import argparse, bisect, collections, datetime, glob, gzip, hashlib, json, math, os, re, shutil
 import subprocess, sys, time
 
+import frostline_markers as MK   # log prefixes the kit's shipped extensions name as the app's own
+
 VERSION = '1.1.2'
 
 # ---------------------------------------------------------------------------------------------
@@ -644,6 +646,8 @@ class Run:
 # ---------------------------------------------------------------------------------------------
 # Line classifier for Darwin-side text logs (app stderr/stdout, daemon stderr)
 # ---------------------------------------------------------------------------------------------
+APP_LOG_PREFIXES = MK.load()['app_log_prefixes']
+APP_LOG_RX = re.compile(r'\[?(' + '|'.join(re.escape(p) for p in APP_LOG_PREFIXES) + ')') if APP_LOG_PREFIXES else None
 RX = {
     'bs_reply': re.compile(r'bootstrap-reply routine=(\d+) service=(\S+) decoded=(\d+) error=(-?\d+) provided=(\d+)'
                            r'(?: port=\S+)?(?: rc=(-?\d+))?(?: n=(\d+))?(?: sender=(\d+))?'),
@@ -735,10 +739,10 @@ RX = {
     'redbox': re.compile(r'RCTRedBox|Unhandled JS Exception|\[LogBox\]|uncaught exception|Unhandled promise rejection', re.I),
     'connect_fail': re.compile(r'Could not connect to the server|Connection refused'),
 }
-# lab 4 L4-0189 (dogfood 4.34 #11): the app's own error lines. A blank React Native Skia canvas logged 400+
+# lab 4 L4-0189 (dogfood 4.34 #11): the app's own error lines. A blank Skia canvas logged 400+
 # "[skia] ** ERROR ** Failed to create render pipeline ..." lines, and doctor's top five were bootstrap and dlopen noise.
 APP_ERROR = re.compile(r'^(?:\[([\w.+-]{1,32})\] )?\*\* (?:ERROR|CRITICAL|FATAL) \*\* (.+)')
-# Runtime lines every launch prints and the app runs past (MEASURED: on every alpha dogfood app, Ice Cubes and RN Skia alike).
+# Runtime lines every launch prints and the app runs past (MEASURED: on every alpha dogfood app, Ice Cubes and Skia canvases alike).
 # They keep their severity in doctor.json, but rank below other findings of the same severity (`known_noise` in the JSON).
 KNOWN_NOISE = (
     re.compile(r'^Bootstrap lookup failed: com\.apple\.(?:system\.notification_center|runningboard) '),
@@ -752,7 +756,7 @@ def known_noise(f):
 
 
 def rank_tier(f):
-    """0: the app's own errors (its `** ERROR **` lines, JS exceptions and RN js-exception rows), 1: everything else,
+    """0: the app's own errors (its `** ERROR **` lines, JS exceptions and js-exception rows), 1: everything else,
     2: KNOWN_NOISE. Ranking is (-severity, tier, -impact, first seen), so a fatal runtime fault still leads."""
     if f.key.startswith('app:error:') or (f.key.startswith('app:js:') and f.sev >= 3):
         return 0
@@ -1360,7 +1364,7 @@ class LogParser:
             return
         if line.startswith('frostline-skia-raster: INSTALLED'):
             t, ts = self.when(off, line)
-            run.add('gpu:skia-raster-fallback', 'gpu', 'RN Skia drawn by the CPU raster fallback (MTLCreateSystemDefaultDevice is nil)',
+            run.add('gpu:skia-raster-fallback', 'gpu', 'Skia drawn by the CPU raster fallback (MTLCreateSystemDefaultDevice is nil)',
                     'DisplayHost', 1, t, ts, src, line, nxt='expected on the lab: no GPU')
             return
         if 'sqlite-busy-retry' in line:
@@ -1524,7 +1528,7 @@ class LogParser:
         if m and m.group(1) in 'EF':
             t, ts = self.when(off, line)
             run.add('app:native:%s:%s' % (m.group(5), norm_msg(m.group(7), 60)), 'app',
-                    'React Native native %s: %s:%s %s' % ('error' if m.group(1) == 'E' else 'FATAL', m.group(5), m.group(6), norm_msg(m.group(7), 90)),
+                    'app native log %s: %s:%s %s' % ('error' if m.group(1) == 'E' else 'FATAL', m.group(5), m.group(6), norm_msg(m.group(7), 90)),
                     'app', 4 if m.group(1) == 'F' else 1, t, ts, src, line)
             return
         m = RX['redbox'].search(line)
@@ -1538,7 +1542,7 @@ class LogParser:
             msg = m.group(5)
             if re.search(r'[Ee]rror|[Ff]ail|[Uu]nable|[Cc]ould not|not available|invalid', msg):
                 t, ts = self.when(off, line)
-                app_side = bool(re.match(r'\[?(RCT|EX|Expo|React|MLRN|RN|Hermes)', msg))
+                app_side = bool(APP_LOG_RX and APP_LOG_RX.match(msg))
                 run.add('nslog:%s:%s' % (m.group(2), norm_msg(msg, 70)), 'app' if app_side else 'bootstrap',
                         '%s: %s' % (m.group(2), norm_msg(msg, 110)), 'app' if app_side else 'runtime additions',
                         2 if not app_side else 1, t, ts, src, line)
@@ -3329,11 +3333,8 @@ LAUNCH_KEYS = (('minutes', lambda s: (round(s['app_seconds'] / 60) if s.get('app
                ('variant', lambda s: s.get('variant') or ''),
                ('time_scale', lambda s: s.get('time_scale') or 1),
                ('timezone', lambda s: s.get('timezone') or s.get('tz')),
-               ('metro', lambda s: bool((s.get('app') or {}).get('metro'))),
-               ('metro_url', lambda s: (s.get('app') or {}).get('metro_url')),
                ('app', lambda s: (s.get('app') or {}).get('bundle_id')))
-LAUNCH_FLAG = {'minutes': '--minutes %s', 'variant': '--variant %s', 'time_scale': '--time-scale %s', 'timezone': '--timezone %s',
-               'metro_url': '--metro-url %s'}
+LAUNCH_FLAG = {'minutes': '--minutes %s', 'variant': '--variant %s', 'time_scale': '--time-scale %s', 'timezone': '--timezone %s'}
 
 
 def _session_of(run_dir):
@@ -3726,7 +3727,7 @@ CAT_TITLES = [('signature', 'Root-cause signatures'), ('fault', '6. Native fault
               ('hang', '7. Hangs and watchdog kills'), ('syscall', '1. Syscalls, traps, kqueue/workloop'),
               ('bootstrap', '2. Bootstrap/XPC/MIG'), ('dyld', '3. dyld / frameworks / resources'),
               ('security', '4. Entitlements, sandbox, keychain'), ('gpu', '5. GPU / Metal fallbacks'),
-              ('resource', '8. Resource trends'), ('app', '9. App level (JS, RN)'), ('perf', '10. Perf costs')]
+              ('resource', '8. Resource trends'), ('app', '9. App level (JS, app script)'), ('perf', '10. Perf costs')]
 
 
 def md_escape(s):

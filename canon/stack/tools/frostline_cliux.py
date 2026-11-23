@@ -72,7 +72,7 @@ VERB_HINTS = {
     'press': 'frostline key NAME   (or: frostline tap X Y)', 'click': 'frostline tap X Y   (or: frostline tap-label TEXT)',
     'scroll': 'frostline swipe X1 Y1 X2 Y2 [MS]', 'input': 'frostline type TEXT', 'text': 'frostline type TEXT',
     'info': 'frostline status', 'state': 'frostline status', 'sessions': 'frostline devices',
-    'reload': 'frostline restart-app   (JS reload; native: frostline relaunch)', 'restart': 'frostline relaunch',
+    'reload': 'frostline relaunch', 'restart': 'frostline relaunch',
     'upgrade': 'frostline update', 'check': 'frostline doctor', 'diagnose': 'frostline doctor',
 }
 
@@ -276,7 +276,6 @@ EXAMPLES = {
                     'frostline wait-stable 500 --ignore 0,100,402,300'],
     'wait-home': ['frostline wait-home --timeout 60'],
     'back': ['frostline back', 'frostline back --expect-visible "Home"'],
-    'restart-app': ['frostline restart-app'],
     'relaunch': ['frostline relaunch', 'frostline relaunch --clear-state'],
     'ls-prep': ['frostline ls-prep MyApp'],
     'setup': ['frostline setup --status --json', 'frostline setup --derive --xctest-platform /var/tmp/Xcode.app'],
@@ -356,91 +355,10 @@ def session_limit_line(limit):
     return 'Session length: --minutes 1 to %d, or exactly %s; %s.' % (limit['max'], ' or '.join(str(x) for x in limit['also']), limit['why'])
 
 
-# React Native and Expo from a laptop. Read with `frostline help react-native`.
-REACT_NATIVE = {'what': 'Develop a React Native / Expo app on a Frostline box from your laptop: the source and Metro stay on the laptop, the '
-         'app runs on your device on the box, and nothing needs a shell on the box.',
- 'needs': ['the laptop client `frostline` (canon/remote/frostline: one Python file, no install) with a context: frostline '
-           'context add box ssh://you@box',
-           "on the laptop: use the Node version in the project's package.json engines.node, then install its packages "
-           '(npm/yarn/pnpm)',
-           "flb selects Node from the project's engines.node and installs CocoaPods for a build on the box"],
- 'steps': [{'goal': 'a dev-client build of the app, once per NATIVE change (a JavaScript change never needs this step)',
-            'cli': 'frostline flb build ./apps/mobile',
-            'or': 'frostline add https://ci.example/MyApp-simulator.tar.gz --name MyApp   (a simulator .app from CI or EAS: eas '
-                  'build --profile development --platform ios with "simulator": true; or a local file: frostline add '
-                  './MyApp.app)',
-            'note': "flb build sends only what the build needs (git's file list, .gitignore applied; in a monorepo the app and "
-                    'the workspace packages it depends on), only what changed since the last time, and resumes if cut off. Its '
-                    'last line is the .app path on the box: frostline add THAT_PATH --name MyApp'},
-           {'goal': 'Metro on the laptop, next to the source',
-            'cli': 'npx expo start --dev-client --host localhost --port 8081',
-            'note': 'plain React Native: npx react-native start --port 8081. Leave it running. Any port works: use the same '
-                    'number in the next steps.'},
-           {'goal': 'let the laptop carry connections to Metro (once per laptop)',
-            'cli': 'frostline forward allow localhost:8081'},
-           {'goal': 'your device reaches Metro through the laptop',
-            'cli': 'frostline forward 8081',
-            'ok_when': 'the answer has reach (ADDRESS:8081): the address only your device can use. It can be run before `up`.'},
-           {'goal': 'launch the dev client straight at Metro (ADDRESS:8081 = the reach from the step before)',
-            'cli': 'frostline up MyApp --metro-url ADDRESS:8081 --minutes 60',
-            'ok_when': 'frostline wait-for "<a label of your first screen>" --timeout 180   (the first bundle is the slow one: a '
-                       'cold Metro cache can take minutes for a big app). The answer has metro: {route, answering}; a warning '
-                       'there means Metro did not answer, with the command to run',
-            'note': 'If the build links react-native-skia, add --variant indiummetal. On a shared box, members can reach Metro '
-                    "on the box's 127.0.0.1. The laptop forward is scoped to your device. By hand in the dev launcher, on a kit "
-                    'before 4.37.7: frostline tap-label "Enter URL manually" --wait 20 && frostline tap-label "exp://" && '
-                    'frostline type "http://ADDRESS:8081" && frostline tap-label "Connect" (tap the field first: type needs a '
-                    'focused field)'},
-           {'goal': 'edit a .js/.ts file on the laptop',
-            'cli': '(save the file)',
-            'ok_when': 'Fast Refresh shows it on the device in about a second: frostline wait-for "<the new text>" --timeout 20. '
-                       'No copy, no build, no relaunch.'},
-           {'goal': 'a backend only the laptop can reach (VPN, tailnet, localhost)',
-            'cli': 'frostline forward allow api.internal.example:443 && frostline forward api.internal.example:443',
-            'note': "NAME:PORT: on your device, and only there, the backend's own name resolves to the forward, so the app keeps "
-                    'its https://api.internal.example URL and the certificate matches (TLS stays between the app and the '
-                    'backend). A local stand-in for it: frostline forward 443 --as api.internal.example --to 127.0.0.1:9443, '
-                    'with a certificate for that name from a root you added (frostline trust add-root). A port below 1024 needs '
-                    'nftables on the box.'},
-           {'goal': 'see what is forwarded',
-            'cli': 'frostline forward ls',
-            'ok_when': 'connections, bytes and refused peers per forward; frostline status and ps list them too. They end at '
-                       'frostline down.'}],
- 'rules': ['A JavaScript or TypeScript change needs no source copy and no native build: save the file, Metro on the laptop does '
-           'the rest.',
-           'A native change (a new native module, a config plugin, the Podfile) needs step 1 again, then frostline relaunch '
-           '--app PATH or up.',
-           'Do not start Metro on the box and do not copy the repository there by hand; do not open tunnels by hand (ssh -R, a '
-           'relay): forward is the tunnel, it admits only your device, and the laptop decides what may be reached (forward '
-           'allow).',
-           'Expo on a box (not the laptop) needs EXPO_UNSTABLE_BONJOUR=0: with Bonjour on, the Expo CLI holds UDP 5353 and '
-           'frostline up refuses to start.']}
-
-
-def react_native(version=None):
-    return dict(REACT_NATIVE, ok=True, cmd='help', topic='react-native', version=version,
-                steps=[dict(step=i + 1, **st) for i, st in enumerate(REACT_NATIVE['steps'])])
-
-
-def react_native_lines():
-    out = ['React Native / Expo from your laptop', '', REACT_NATIVE['what'], '', 'You need:']
-    out += ['  - ' + x for x in REACT_NATIVE['needs']] + ['', 'In order:']
-    for i, st in enumerate(REACT_NATIVE['steps']):
-        out += ['', '  %d  %s' % (i + 1, st['goal']), '       ' + st['cli']]
-        for k, lead in (('or', 'or:   '), ('ok_when', 'ok:   '), ('note', 'note: ')):
-            if st.get(k):
-                out.append('       %s%s' % (lead, st[k]))
-    out += ['', 'Rules:'] + ['  - ' + r for r in REACT_NATIVE['rules']]
-    out += ['', 'As JSON: frostline help react-native --json  ']
-    return out
-
-
 def first_hour(version=None, limit=None, *, mcp_install='frostline mcp install --client claude --device you'):
     """the first-hour path as one object (frostline help first-hour --json; MCP first_hour). limit = session_limit()"""
     out = {'ok': True, 'cmd': 'help', 'topic': 'first-hour', 'version': version, 'laptop': dict(FIRST_HOUR_LAPTOP, mcp_install=mcp_install),
            'steps': [dict(step=i + 1, **st) for i, st in enumerate(FIRST_HOUR)], 'rules': list(FIRST_HOUR_RULES),
-           'branches': {'react-native': 'a React Native / Expo project on your laptop (Metro, forward, the one native build): '
-                                        'frostline help react-native  '},
            'more': 'frostline help --json   (every verb, option and example)',
            'then': 'help loop: the loop and the one-call form of the sequences you will repeat'}
     if limit:   # tooling r8: say the limit where an agent reads first, not at the failed launch
@@ -457,7 +375,6 @@ def first_hour_lines(limit=None, *, mcp_install='frostline mcp install --client 
     out += ['', 'Three rules:'] + ['  - ' + r for r in FIRST_HOUR_RULES]
     if limit:
         out += ['', session_limit_line(limit)]
-    out += ['', 'A React Native / Expo project on your laptop: frostline help react-native']
     out += ['', 'As JSON, with code-mode examples where available: frostline help first-hour --json',
             'Then the loop, and the one-call form of what you will repeat: frostline help loop']
     return out
@@ -595,7 +512,6 @@ SUMMARIES = {
     'wait-home': "wait until the app's first screen is ready", 'logs': "the app's logs: JS console, native stderr, stdout",
     'ui-tree': 'what is on screen: labels, buttons, positions', 'tap-label': 'tap the element with this label',
     'find': 'find the element with this label (like tap-label, without the tap)', 'back': 'go back one screen',
-    'restart-app': 'reload the JS bundle (React Native); the native app stays up',
     'relaunch': 'restart the app process on the running device', 'doctor': 'check this machine, or explain the last launch',
 }
 

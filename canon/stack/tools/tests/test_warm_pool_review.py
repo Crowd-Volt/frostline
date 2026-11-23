@@ -358,22 +358,6 @@ class P2MatchUsesRecordedSettings(unittest.TestCase):
         del s["standby"]["given"]
         self.assertIsNotNone(ns["_warm_mismatch"](T.up_args(), s))
 
-    def test_an_app_saved_with_metro_launches_plain(self) -> None:
-        box = T.Box(self)
-        ns = box_ns(
-            self,
-            box,
-            H=SimpleNamespace(
-                launch_settings=lambda app: {"metro_url": "127.0.0.1:8081"}
-            ),
-            _resolve_caller_app=lambda a, name: str(box.app),
-        )
-        box.standby(ns)
-        a = T.up_args()
-        self.assertIsNone(ns["_pool_up"](a))
-        self.assertEqual(box.claims, [])
-        self.assertIn("Metro", a._warm["why"] or "")
-
     def test_a_changed_runtime_receipt_changes_the_kit_id(self) -> None:
         box = T.Box(self)
         ns = box_ns(self, box)

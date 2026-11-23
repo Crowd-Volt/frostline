@@ -103,7 +103,7 @@ class Front(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         port = free_port()
         self.log = os.path.join(self.tmp.name, 'front.log')
-        p = subprocess.Popen([sys.executable, '-B', os.path.join(TOOLS, 'metro-ws-front.py'), str(port), '127.0.0.1:%d' % upstream_port,
+        p = subprocess.Popen([sys.executable, '-B', os.path.join(TOOLS, '..', 'harness', 'metro-ws-front.py'), str(port), '127.0.0.1:%d' % upstream_port,
                               self.log, '60'], env=dict(os.environ, FROSTLINE_STATE=self.tmp.name), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: (p.kill(), p.wait()))
         end = time.time() + 10

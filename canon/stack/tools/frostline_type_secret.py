@@ -1,9 +1,9 @@
-"""cv-ci r2: typing a flow secret into a React Native field, checked without revealing it.
+"""cv-ci r2: typing a flow secret into a controlled text field, checked without revealing it.
 
 MEASURED flow-speed r2, DemoApp at 4 devices: the flow's ${PHONE} from its env file is a secret, typed into a controlled,
-formatted React Native field with no check: 9-10 of 14 characters arrived at 120 ms per key, buy, list and wallet-connect failed
-3/3; at 1 device they passed. A flow secret typed into a field whose last tapped class is a React Native text input gets type's
-own check: once the field's values settled, the paced plan (RN_KEY_GAP_MS), a settled compare and slower retypes
+formatted text field with no check: 9-10 of 14 characters arrived at 120 ms per key, buy, list and wallet-connect failed
+3/3; at 1 device they passed. A flow secret typed into a field whose last tapped class is a controlled text input gets type's
+own check: once the field's values settled, the paced plan (CONTROLLED_KEY_GAP_MS), a settled compare and slower retypes
 (frostline.secret_check). Not the per-key echo (type_echo): MEASURED at 4 devices it confirmed 4 of 10 characters against a stale
 prefilled value and gave up without a retype. Its reads are forgotten (FORGET_READS) and no value, prefix or key reaches the
 report: lengths and verdicts only. Other secrets keep the unchecked HID plan.
@@ -29,9 +29,11 @@ def _alnum(v: object) -> str:
 
 
 def flow_secret_check(
-    state: Mapping[str, object], rn_type_on: bool, rn_class: Callable[[object], bool]
+    state: Mapping[str, object],
+    paced_on: bool,
+    controlled_class: Callable[[object], bool],
 ) -> bool:
-    return FLOW_SECRET_CHECK and rn_type_on and rn_class(state.get("_field_cls"))
+    return FLOW_SECRET_CHECK and paced_on and controlled_class(state.get("_field_cls"))
 
 
 def settled(

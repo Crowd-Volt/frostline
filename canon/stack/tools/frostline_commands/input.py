@@ -1435,7 +1435,7 @@ def tap_label(a: TapLabelArgs | argparse.Namespace, host: Host) -> Result:
                 )
     node = pick(pool)
     # lab 2 C60: tap once what is on screen has stopped moving. The ui-tree frame is the model frame, final as soon as a sheet starts
-    # presenting, while the sheet is still sliding into place (MEASURED canon4.17 seal A and lab 2 t21cvn3/4: a React Native app's "Share via"
+    # presenting, while the sheet is still sliding into place (MEASURED canon4.17 seal A and lab 2 t21cvn3/4: a script-driven app's "Share via"
     # tapped the moment it appeared, the system share sheet never came up: core step 7 "Copy not visible"). Give the target
     # area time to settle, re-read the node, and flag a target that was moving when the wait ran out.
     settle = {"waited_ms": 0, "stable": None}

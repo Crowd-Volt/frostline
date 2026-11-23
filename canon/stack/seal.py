@@ -47,7 +47,7 @@ PENDING = [
  {
   "name": "Metro route owner fix (lab 3 0120; canon4 carries the lab stand-in as harness H01)",
   "origin": "lab 3 / shared Metro route owner",
-  "state": "open. The shared Metro proxy (127.0.0.1:18081, plain HTTP, Connection: close) answers the RN /message WebSocket with 502 and RCTReconnectingWebSocket multiplies reconnect chains into a TCP storm. canon4 H01 (per-run front, stack/tools/metro-ws-front.py, bundle passthrough) removed it in c4-1..4: 90-136 front connections per run, 0 app connections to 18081, max 6-11 concurrent. The owner fix (WebSocket passthrough, or accept-and-hold when Metro is down) belongs in the shared route; then retire H01. The RN reconnect amplification is an upstream React Native bug."
+  "state": "open. The shared Metro proxy (127.0.0.1:18081, plain HTTP, Connection: close) answers the RN /message WebSocket with 502 and RCTReconnectingWebSocket multiplies reconnect chains into a TCP storm. canon4 H01 (per-run front, stack/harness/metro-ws-front.py, bundle passthrough) removed it in c4-1..4: 90-136 front connections per run, 0 app connections to 18081, max 6-11 concurrent. The owner fix (WebSocket passthrough, or accept-and-hold when Metro is down) belongs in the shared route; then retire H01. The RN reconnect amplification is an upstream React Native bug."
  },
  {
   "name": "Liquid Glass gate open: DisplayHost + app IPC abort 93-120 s after launch",

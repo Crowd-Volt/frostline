@@ -66,7 +66,7 @@ frostline motion timeline /tmp/m --element "Card" --fields cx,cy,opacity
 frostline motion stutter /tmp/m                  # app-clock gaps during main-thread hitches
 ```
 
-- `--element` takes an accessibility label, text or identifier, or a layer id from `motion list`. Unlabelled layers (React Native, SwiftUI) show `within`: the nearest labelled ancestor.
+- `--element` takes an accessibility label, text or identifier, or a layer id from `motion list`. Unlabelled layers (script-driven UIs, SwiftUI) show `within`: the nearest labelled ancestor.
 - `analyze` cuts each changing channel (cx, cy, w, h, opacity, sx, sy, rot) into moves and fits each: `linear`, `cubic-bezier` (control points, named when close to a standard curve) or `spring` (damping_ratio, response_s, overshoot_pct), with `duration_s`, `settle_s`, `residual_rms`; `truncated` when the export ended mid-move.
 - Motion driven on the main thread (JS, SwiftUI state) is sampled once per app frame; a main-thread hitch leaves a gap, which is what `stutter` reports. Layers per frame are capped at 2000 (`motion start --layers N`).
 
@@ -160,7 +160,7 @@ _When something goes wrong_
 ```sh
 frostline doctor --json                       # explain the last launch; --host checks the machine instead
 frostline run show --json                     # the last run as one object: how it started, how it ended, which logs it kept
-frostline logs --native --tail 40             # app stderr; --grep Error; --js for React Native
+frostline logs --native --tail 40             # app stderr; --grep Error; --js for the app's JavaScript console
 frostline logs --run last --native --tail 40  # the same for a run that has ended (run list names older ones)
 frostline logs --service list                 # device services that logged; --launcher = what the launcher wrote
 frostline status --json                       # is the session still there, and for how long

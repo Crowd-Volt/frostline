@@ -87,7 +87,7 @@ class LogsArgs:
         None,
         "--level",
         choices=["trace", "info", "warn", "error", "fatal"],
-        help="js only: this level and above (L4-0170; boundary-caught React Native errors are error)",
+        help="js only: this level and above (L4-0170; errors an app error boundary caught are error)",
     )
 
 
@@ -130,12 +130,6 @@ def logs(a: LogsArgs | argparse.Namespace, host: Host) -> Result:
             "cursor": 0,
             "read_source": host._log_source(s.get("run"), s),
         }
-        if not (
-            a.native or a.app_stdout
-        ):  # lab 5 r19: an app that never ran JavaScript has no console file, and that is when
-            out["lines"] = host._logs_metro_rows(s, a)  # the Metro side matters most
-            out["count"] = len(out["lines"])
-            host._logs_on_screen(s, out)
         return out
     js = not (a.native or a.app_stdout)
     pattern = a.grep
@@ -197,11 +191,6 @@ def logs(a: LogsArgs | argparse.Namespace, host: Host) -> Result:
             cut = time.time() - a.since
             rows = [r for r in rows if (r.get("t") or 0) >= cut]
         lines = [host.js_log_line(r, known) for r in rows]
-        ev = host._logs_metro_rows(
-            s, a, filtered=False
-        )  # lab 5 r19 (DJ audit L5-2): the Metro side of the bundle load, in time order
-        if ev:
-            lines = sorted(lines + ev, key=lambda r: r.get("t") or 0)
         if getattr(a, "level", None):
             rank = {v: k for k, v in host.JS_LEVELS.items()}
             lines = [
@@ -228,8 +217,6 @@ def logs(a: LogsArgs | argparse.Namespace, host: Host) -> Result:
         "truncated": truncated,
         "lines": lines,
     }
-    if js:
-        host._logs_on_screen(s, out)
     if rx:  # wishlist (lab 5): one stated dialect, and the usual slip named when nothing matched
         out["pattern"] = (
             "Python regular expression (alternation is a|b; \\| is a literal bar)"

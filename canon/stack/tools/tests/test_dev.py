@@ -436,9 +436,9 @@ class Client(Base):
     def test_launch_options_reach_up_and_appear_in_the_plan(self):
         self.project('app: MyApp\n')
         self.box.apps['MyApp'] = 'com.x.app'
-        options = ['--variant', 'alertallow', '--metro-url=127.0.0.1:8200', '--time-scale', '4',
+        options = ['--variant', 'alertallow', '--time-scale', '4',
                    '--device-time', '2026-11-19T09:41:00Z', '--status-bar-941']
-        expected = ['--variant=alertallow', '--metro-url=127.0.0.1:8200', '--time-scale=4',
+        expected = ['--variant=alertallow', '--time-scale=4',
                     '--device-time=2026-11-19T09:41:00Z', '--status-bar-941']
         rc, plan = self.run_client(['dev', '--dry-run', *options])
         self.assertEqual(rc, 0, plan)
@@ -460,11 +460,6 @@ class Client(Base):
             self.assertIn(expected, json.loads(out)['message'])
         self.assertEqual(self.box.calls, [])
 
-    def test_explicit_metro_selection_overrides_service_port(self):
-        configured = '127.0.0.1:9150'
-        for explicit in ('--metro', '--metro-url=127.0.0.1:9200'):
-            self.assertEqual(DV.up_args('App', 5, [explicit], configured), ['up', 'App', '--minutes', '5', explicit])
-        self.assertEqual(DV.up_args('App', None, [], configured), ['up', 'App', '--metro-url', configured])
 
     def test_bad_options_and_the_service_account_are_refused(self):
         self.project(FULL)
@@ -479,7 +474,6 @@ class Client(Base):
         self.assertEqual(rc, 2)
         self.assertIn('service account', json.loads(out)['message'])
         self.assertEqual(S.names(), [])
-
 
 
 if __name__ == '__main__':

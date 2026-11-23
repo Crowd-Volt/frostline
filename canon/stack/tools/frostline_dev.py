@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -27,6 +28,7 @@ import frostline_backend_origin as BO
 import frostline_cliux as CU
 import frostline_project as P
 import frostline_devsource as DS
+import frostline_ext as EXT
 import frostline_svc as S
 
 MAX_FILES = 20000
@@ -41,10 +43,10 @@ class DevError(Exception):
 
 
 # Dev owns the project app and stage order. These up options select how that app launches.
-UP_VALUE_OPTIONS = ('--variant', '--metro-url', '--metro-bundle-sha256', '--time-scale', '--scale',
+UP_VALUE_OPTIONS = ('--variant', '--time-scale', '--scale',
                     '--device-type', '--appearance', '--language', '--locale', '--timezone', '--location', '--device-time',
                     '--cpus', '--slots', '--timeout', '--ui-timeout')
-UP_SWITCH_OPTIONS = ('--metro', '--status-bar-941', '--auto-allow-alerts')
+UP_SWITCH_OPTIONS = ('--status-bar-941', '--auto-allow-alerts')
 
 
 def take_up_option(words, index, launch):
@@ -89,8 +91,8 @@ def launch_backend(flag: str | None, args: list[str]) -> str | None:
     return None
 
 
-def probe_origin(settings: dict, services: dict, *, backend: str | None = None, metro: str | None = None) -> str | None:
-    """Resolve the configured base URL without guessing what app or Metro code did at run time."""
+def probe_origin(settings: dict, services: dict, *, backend: str | None = None) -> str | None:
+    """Resolve the configured base URL without guessing what the app or a service did at run time."""
     flag, env = settings.get('backend_arg'), settings.get('backend_env')
     declared = settings.get('backend_origin')
     if not (flag or env or declared):
@@ -98,15 +100,18 @@ def probe_origin(settings: dict, services: dict, *, backend: str | None = None, 
     if backend and flag:
         value, source = backend, 'launch-argument'
     else:
-        d = services.get(metro or 'metro', {})
         values = {}
-        if env and d.get('env_file_abs'):
-            try:
-                values, _ = S.read_env_file(d['env_file_abs'])
-            except S.SvcError:
-                pass
+        for d in services.values():   # the first service whose env file names the variable (project order)
+            if env and d.get('env_file_abs'):
+                try:
+                    found, _ = S.read_env_file(d['env_file_abs'])
+                except S.SvcError:
+                    continue
+                if env in found:
+                    values = found
+                    break
         if env and env in values:
-            value, source = values[env], 'metro-env-file'
+            value, source = values[env], 'service-env-file'
         elif backend and env:
             value, source = backend, 'dev-backend'
         elif env and os.environ.get(env):
@@ -121,10 +126,8 @@ def probe_origin(settings: dict, services: dict, *, backend: str | None = None, 
         return ''
 
 
-def up_args(app, minutes, launch, metro_url=None):
-    args = ['up', app] + (['--minutes', str(minutes)] if minutes else []) + list(launch)
-    explicit = any(word.partition('=')[0] in ('--metro', '--metro-url') for word in launch)
-    return args + (['--metro-url', metro_url] if metro_url and not explicit else [])
+def up_args(app, minutes, launch):
+    return ['up', app] + (['--minutes', str(minutes)] if minutes else []) + list(launch)
 
 
 # ------------------------------------------------------------------------------------------------ small facts
@@ -209,7 +212,7 @@ def session_of(cli):
         return {'up': False, 'state': o.get('state')}
     app = o.get('app') or {}
     return {'up': True, 'state': 'ready', 'bundle_id': app.get('bundle_id'), 'display': app.get('display'), 'device': o.get('device'),
-            'remaining_s': o.get('remaining_s'), 'session': o.get('session'), 'metro_url': app.get('metro_url')}
+            'remaining_s': o.get('remaining_s'), 'session': o.get('session')}
 
 
 def live_jobs():
@@ -264,7 +267,8 @@ def project_status(sm, cli, device=None):
             add('reload', True, 'kind: exec — would run: %s%s (shown, not run; requires --trust-source COMMIT)' % (
                 rel['cmd'], ', ready ' + rel['ready'] if rel.get('ready') else ''))
         else:
-            add('reload', True, 'kind: metro%s' % (' (service %s)' % rel['service'] if rel.get('service') else ''))
+            add('reload', True, f"shipped adapter {rel['kind']} requires --trust-source COMMIT",
+                None if adapter_available(rel['kind']) else 'this kit ships no %s adapter' % rel['kind'])
     names = [r['name'] for r in sm.get('recipes', [])]
     default = settings.get('default_recipe')
     if default and default not in names:
@@ -342,9 +346,51 @@ def _check_exec_ready(spec, job_key, cli, timeout_s=30.0):
     return True, None
 
 
+def adapter_available(kind: str) -> bool:
+    pinned = EXT.resolve_shipped_adapter(kind, Path(__file__).resolve().parents[2])
+    if pinned is None:
+        return False
+    os.close(pinned[1])
+    return True
+
+
+ADAPTER_TIMEOUT_S = {'up': 600, 'reload': 180}
+
+
+def run_adapter(config: dict, device: str | None, request: dict) -> dict:
+    """run the kit's shipped adapter for config['kind'] as the caller: it reads one JSON request on stdin (action up or
+    reload, the adapter's own config, the app, launch options and the ports of the project's ready services) and answers
+    one JSON receipt. An adapter's `up` may leave its own session process running past dev (it ends with the device)."""
+    pinned = EXT.resolve_shipped_adapter(config['kind'], Path(__file__).resolve().parents[2])
+    if pinned is None:
+        return {'ok': False, 'message': 'the selected adapter is not shipped by this kit'}
+    path, fd = pinned
+    try:
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith(('LD_', 'PYTHON', 'FROSTLINE_')) and key not in ('ENV', 'BASH_ENV')}
+        env.update(PATH='/usr/bin:/bin', FROSTLINE_BIN='/usr/local/bin/frostline')
+        if device:
+            env['FROSTLINE_DEVICE'] = device
+        payload = dict(request, kind=config['kind'], config=config.get('config') or {})
+        result = subprocess.run([str(path)], executable=f'/proc/self/fd/{fd}', pass_fds=(fd,),
+                                input=json.dumps(payload).encode(), env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=ADAPTER_TIMEOUT_S.get(request.get('action'), 60))
+        receipt = json.loads(result.stdout.splitlines()[-1]) if result.stdout.strip() else None
+        if isinstance(receipt, dict) and result.returncode == 0:
+            return receipt
+        if isinstance(receipt, dict) and receipt.get('message'):
+            return dict(receipt, ok=False)
+        return {'ok': False, 'message': 'the shipped adapter refused the %s' % request.get('action', 'request')}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {'ok': False, 'message': 'the shipped adapter returned no valid result'}
+    finally:
+        os.close(fd)
+
+
 def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=False, minutes=None, dry_run=False,
         multi_user=False, say=None, device=None, live=None, reload=False, expect_visible=None, launch=(), app_name=None,
-        backend=None, source_changed=False, prepare_reset=False, native_changed=(), trust_source=None, source_commit=None):
+        backend=None, source_changed=False, prepare_reset=False, native_changed=(), trust_source=None, source_commit=None,
+        restricted_route: str | None = None):
     """run the stages; returns (exit code, answer). A refusal before anything started is exit 2; a stage that failed exits with its own code"""
     t0 = time.monotonic()
     previous_stage = t0
@@ -352,7 +398,6 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
     plan = []
     backend_note = None
     backend_receipt = None
-    reload_wait = None
     prepared = False   # a prepare step that writes under node_modules ran this time: what a running service loaded from there is out of date
     cold_start = False
     exec_commit = None
@@ -372,8 +417,6 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
             out['backend'] = backend_note
         if backend_receipt is not None:
             out['backend_probe'] = backend_receipt
-        if reload_wait:
-            out['reload_wait_s'] = reload_wait   # the pause the reload keeps after the previous reload (a crash guard), inside the stage's time
         if not dry_run:
             out['running'] = {'services': live_jobs(), 'device': session_of(cli)}
             if ok and cold_start and source_commit and sm and sm.get('project'):
@@ -404,18 +447,11 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
         return refuse('project', ('the project file has problems: ' + '; '.join(problems)) if problems else 'no `app:` in .frostline/project.yaml',
                       'frostline project status')
     reload_cfg = sm.get('reload')
-    is_metro = bool(reload_cfg and reload_cfg.get('kind') == 'metro')
     is_exec = bool(reload_cfg and reload_cfg.get('kind') == 'exec')
-    metro = reload_cfg.get('service') if is_metro else None
-    settle_s = reload_cfg.get('settle_s') if is_metro else None
-    expected = expect_visible or (reload_cfg.get('ready_label') if is_metro else None)
-    if reload:
-        if is_metro and (not metro or not expected):
-            return refuse('reload', 'reload (kind: metro) needs a metro service and an expected app label', 'frostline help dev')
-        if not is_metro and not is_exec:
-            return refuse('reload', 'reload needs a reload: section in .frostline/project.yaml (kind: exec or kind: metro)', 'frostline help dev')
-    if metro and (metro not in (sm.get('services') or {}) or not sm['services'][metro].get('ready')):
-        return refuse('service', 'metro service must name a service in `services:` with a readiness check', 'frostline project status')
+    is_adapter = bool(reload_cfg and not is_exec)
+    if reload and not (is_exec or is_adapter):
+        return refuse('reload', 'reload needs a reload: section in .frostline/project.yaml (kind: exec or a shipped adapter kind)',
+                      'frostline help dev')
     if (sm.get('services') or {} or build or reload or reload_cfg or recipe or settings.get('default_recipe')) and not dry_run:   # the repository's commands start as you: only from a file nobody else can change
         unsafe = P.unsafe_project_file(root)
         if unsafe:
@@ -428,7 +464,28 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
                           **({'commit': exec_commit} if exec_commit else {}),
                           next=('frostline dev --reload --trust-source %s' % exec_commit) if exec_commit else 'frostline help dev')
         reload_cfg = committed_reload
+    if is_adapter and not dry_run:
+        if restricted_route:
+            return result(False, 2, error='scope', stopped_at='reload',
+                          message=f'The {restricted_route} route cannot run project adapters. Run dev from an unrestricted caller.',
+                          next='frostline help dev')
+        adapter_kind = reload_cfg['kind']
+        if any(key in os.environ for key in ('SSH_ORIGINAL_COMMAND', 'FROSTLINE_SERVE_CHILD', 'FROSTLINE_RUN_ID',
+                                             'FROSTLINE_MCP_RUN_AUTH', 'FROSTLINE_JOURNAL_VIA', 'FROSTLINE_GATED')):
+            return refuse('reload', 'project adapters require a direct shell', 'frostline help dev')
+        exec_commit, verified, why = DS.resolve_trusted_exec_reload(root, trust_source, kind=adapter_kind)
+        if why:
+            done('reload', False, why)
+            return result(False, 2, error='untrusted-source', message=why, stopped_at='reload',
+                          **({'commit': exec_commit} if exec_commit else {}),
+                          next=('frostline dev --trust-source %s' % exec_commit) if exec_commit else 'frostline help dev')
+        if not adapter_available(adapter_kind):
+            return refuse('reload', 'the selected adapter is not shipped by this kit', 'frostline help dev')
+        reload_cfg = verified
     bk_env, bk_arg = settings.get('backend_env'), settings.get('backend_arg')
+    if is_adapter and backend and bk_arg and CU.app_arg_exposes_url(backend):
+        return refuse('backend', 'a shipped adapter launch takes no secret launch argument: give the backend without a query, '
+                      'or through backend_env', 'frostline help dev')
     if backend and not (bk_env or bk_arg):
         return refuse('backend', 'the project file does not say how the app is told its backend: --backend needs backend_env or backend_arg',
                       'add `backend_env: NAME` (an environment variable of the commands dev starts) or '
@@ -460,7 +517,7 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
                                   % shown_native,
                           next='frostline down   (then frostline dev --build)', stopped_at='native', native_paths=list(native_changed))
     pending_exec_reload = False
-    if app_up and is_exec and not dry_run:
+    if app_up and (is_exec or is_adapter) and not dry_run:
         saved_state = read_state(root)
         cur_session = st.get('session')
         pending_commit = saved_state.get('reload_pending_commit')
@@ -478,8 +535,8 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
             saved_state['reload_pending_session'] = cur_session
             write_state(root, saved_state)
     if (source_changed or pending_exec_reload) and app_up and not reload and not dry_run:
-        if is_metro and expected:
-            reload = True   # the checkout moved to another commit: reload via the configured metro adapter
+        if is_adapter:
+            reload = True   # the checkout moved to another commit: reload through the shipped adapter
         elif is_exec:
             exec_commit, committed_reload, why = DS.resolve_trusted_exec_reload(root, trust_source)
             if why:
@@ -598,9 +655,7 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
         done('bundle', True, 'nothing to add: %s is already added%s' % (app, ', bundle as last added' if path else ''), skipped=True)
     # ---- the services
     defs = dict(sm.get('services') or {})
-    if metro:
-        defs[metro] = dict(defs[metro], kind='metro')
-    metro_url = None
+    ports = {}   # the ready services' ports, for a shipped adapter
     for sname, d in defs.items():
         shared = bool(d.get('shared'))
         key = S.scope_key(sname, device, root if shared else None)
@@ -608,7 +663,7 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
         if cur and cur['state'] in ('ready', 'running'):
             want = shlex.split(d['run'])
             have = [a.replace(str(cur.get('port')), '${PORT}') if cur.get('port') else a for a in cur.get('argv') or []]
-            if (have != want and (cur.get('argv') or []) != want) or (sname == metro and cur.get('cwd') != d.get('cwd_abs')):
+            if have != want and (cur.get('argv') or []) != want:
                 return refuse('service ' + sname, '%s is already running another command (%s): dev never takes over a process it did not start' %
                               (sname, ' '.join(cur.get('argv') or [])), 'frostline svc down %s   (then frostline dev)' % sname)
             if prepared and not dry_run and cur.get('cwd') == d.get('cwd_abs', root):
@@ -627,8 +682,8 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
                               'frostline svc down %s   (then frostline dev --backend ...)' % sname)
             if shared and not dry_run:   # this device now uses it too: the service stops when the last device goes down
                 S.join_shared(key, device or 'default', live)
-            if sname == metro and cur.get('port') and cur.get('state') == 'ready':
-                metro_url = '127.0.0.1:%s' % cur['port']
+            if cur.get('port') and cur.get('state') == 'ready':
+                ports[sname] = {'port': cur['port']}
             done('service ' + sname, True, 'already %s%s%s' % (cur['state'], ' on port %s' % cur['port'] if cur.get('port') else '',
                                                               ' (shared: this device now uses it)' if shared else ''), skipped=True)
             continue
@@ -649,23 +704,34 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
         j = out['jobs'][0]
         if backend_env:
             write_state(root, dict(read_state(root), backend_env_url=backend))
-        if sname == metro and j.get('port') and j.get('state') == 'ready':
-            metro_url = '127.0.0.1:%s' % j['port']
+        if j.get('port') and j.get('state') == 'ready':
+            ports[sname] = {'port': j['port']}
         done('service ' + sname, True, '%s%s in %.1f s' % (j['state'], ' on port %s' % j['port'] if j.get('port') else '', time.time() - t),
              **shown, **({'warnings': [j[k] for k in ('exposed', 'shared_port') if j.get(k)]} if j.get('exposed') or j.get('shared_port') else {}))
-    origin = probe_origin(settings, defs, backend=backend, metro=metro)
+    origin = probe_origin(settings, defs, backend=backend)
     # ---- the app
-    if metro and not dry_run and not metro_url:
-        return refuse('metro ready', 'Metro has no ready service port', 'frostline svc status ' + metro)
-    bundle_proof = None
     if dry_run and reload:
         if is_exec:
             plan.append('reload (exec): run `%s`%s' % (reload_cfg['cmd'], ', ready ' + reload_cfg['ready'] if reload_cfg.get('ready') else ''))
-        else:
-            plan.append('reload and verify ' + expected)
+        elif is_adapter:
+            plan.append(f"reload using the shipped {reload_cfg['kind']} adapter")
     cold_start = not app_up and not dry_run
     if app_up and reload and not dry_run:
-        if is_exec:
+        if is_adapter:
+            response = run_adapter(reload_cfg, device, {'action': 'reload', 'app': name or app, 'expect_visible': expect_visible,
+                                                        'services': ports})
+            if not response.get('ok'):
+                done('reload', False, response.get('message') or 'the shipped adapter could not reload the app',
+                     route=reload_cfg['kind'], receipt=response)
+                return result(False, 1, stopped_at='reload', next=response.get('next') or 'frostline logs')
+            if exec_commit:
+                st_data = read_state(root)
+                st_data.update(applied_commit=exec_commit, applied_session=st.get('session'))
+                st_data.pop('reload_pending_commit', None)
+                st_data.pop('reload_pending_session', None)
+                write_state(root, st_data)
+            done('reload', True, 'shipped adapter reloaded the app', route=reload_cfg['kind'], receipt=response)
+        elif is_exec:
             reload_timeout = float(reload_cfg.get('timeout_s') or 60.0)
             reload_cwd = reload_cfg.get('cwd_abs') or root
             shown = {'command': reload_cfg['cmd'], 'cwd': reload_cwd}
@@ -704,30 +770,13 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
                 st_data.pop('reload_pending_session', None)
                 write_state(root, st_data)
             done('reload', True, 'exec', route='exec', **shown, **({'ready': ready_spec} if ready_spec else {}))
-        else:
-            if st.get('metro_url') != metro_url:
-                return refuse('reload', 'the running app uses a different Metro URL', 'frostline down')
-            rc, out = cli(['restart-app', '--expect-visible', expected] + (['--settle', settle_s] if settle_s else []))
-            out = out or {}
-            route = 'packager'
-            if rc and out.get('reload_unavailable'):
-                route = 'native relaunch'
-                rc, out = cli(['relaunch'])
-                out = out or {}
-            if rc:
-                done('reload', False, out.get('message') or 'reload missing fresh bundle request or app-ready proof', route=route)
-                return result(False, rc, stopped_at='reload')
-            if route == 'packager':
-                bundle_proof = (out.get('bundle_request_s'), out.get('bundle_ok_s'), out.get('restart_s'))
-            else:
-                phases = out.get('phases') or {}
-                bundle_proof = (phases.get('bundle_request'), phases.get('bundle_ok'), phases.get('home'))
-            reload_wait = out.get('settle_wait_s') or None
-            done('reload', True, route, route=route, **({'settle_wait_s': out['settle_wait_s']} if out.get('settle_wait_s') is not None else {}))
     elif app_up:
         done('app', True, '%s is already up' % app, skipped=True)
     elif dry_run:
-        plan.append(shlex.join(up_args(app, minutes, list(launch) + (['--app-arg=' + bk_arg, '--app-arg=' + backend_shown(backend)] if backend and bk_arg else []))))
+        if is_adapter:
+            plan.append(f"launch {app} using the shipped {reload_cfg['kind']} adapter")
+        else:
+            plan.append(shlex.join(up_args(app, minutes, list(launch) + (['--app-arg=' + bk_arg, '--app-arg=' + backend_shown(backend)] if backend and bk_arg else []))))
         if origin is not None:
             plan.append('backend probe: check the configured URL from inside the device')
     else:
@@ -743,7 +792,12 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
                 options.append('--app-arg=' + backend)
         if origin is not None:
             options.append('--project-origin=' + origin)
-        rc, o = cli(up_args(name or app, minutes, options, metro_url), **launch_io)
+        if is_adapter:
+            o = run_adapter(reload_cfg, device, {'action': 'up', 'app': name or app, 'minutes': minutes, 'launch': options,
+                                                 'expect_visible': expect_visible, 'services': ports})
+            rc = 0 if o.get('ok') else 1
+        else:
+            rc, o = cli(up_args(name or app, minutes, options), **launch_io)
         backend_receipt = (o or {}).get('backend_probe')
         if rc or (o or {}).get('state') != 'ready':
             done('app', False, (o or {}).get('message') or 'up did not reach a ready screen (exit %s)' % rc)
@@ -751,30 +805,6 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
         if backend and bk_arg:
             write_state(root, dict(read_state(root), backend_arg_url=backend))
         done('app', True, '%s up in %.1f s' % (app, time.time() - t))
-    external_metro = any(word.partition('=')[0] in ('--metro', '--metro-url') for word in launch)
-    if bundle_proof is not None or (cold_start and (metro or external_metro) and expected):
-        rc, visible = cli(['wait-for', expected, '--timeout', '30'])
-        if cold_start:
-            _, status = cli(['status', '--bundle-proof'])
-            boot = (status or {}).get('boot') or {}
-            requested, served = boot.get('app_bundle_request'), boot.get('bundle_ok')
-            elapsed = time.time() - t
-        else:
-            requested, served, ready = bundle_proof
-            elapsed = max(ready or 0, served or 0)
-        if requested is None:
-            missing = 'new bundle request'
-        elif served is None or served < requested:
-            missing = 'successful bundle response'
-        elif rc or not (visible or {}).get('ok'):
-            missing = 'app-ready observation (expected label %s)' % expected
-        else:
-            missing = None
-        if missing:
-            done('reload proof', False, 'missing ' + missing, missing=missing)
-            return result(False, 1, stopped_at='reload proof')
-        done('reload proof', True, 'bundle served and expected app label visible', bundle_request_s=requested,
-             bundle_response_s=served, bundle_to_app_ready_s=round(max(0, elapsed - requested), 3))
     # ---- the recipe
     rname = recipe or settings.get('default_recipe')
     if origin is not None and not dry_run and backend_receipt is None:

@@ -17,22 +17,32 @@ class FlowSecretCheck(unittest.TestCase):
     def test_only_a_react_native_field_is_checked(self) -> None:
         self.assertTrue(
             TS.flow_secret_check(
-                {"_field_cls": "RCTUITextField"}, F.RN_TYPE_ON, F._rn_class
+                {"_field_cls": "RCTUITextField"},
+                F.CONTROLLED_PACE_ON,
+                F._controlled_field_class,
             )
         )
         for cls in ("UITextField", None, ""):
             with self.subTest(cls=cls):
                 self.assertFalse(
-                    TS.flow_secret_check({"_field_cls": cls}, F.RN_TYPE_ON, F._rn_class)
+                    TS.flow_secret_check(
+                        {"_field_cls": cls},
+                        F.CONTROLLED_PACE_ON,
+                        F._controlled_field_class,
+                    )
                 )
         with mock.patch.object(TS, "FLOW_SECRET_CHECK", False):
             self.assertFalse(
                 TS.flow_secret_check(
-                    {"_field_cls": "RCTUITextField"}, F.RN_TYPE_ON, F._rn_class
+                    {"_field_cls": "RCTUITextField"},
+                    F.CONTROLLED_PACE_ON,
+                    F._controlled_field_class,
                 )
             )
         self.assertFalse(
-            TS.flow_secret_check({"_field_cls": "RCTUITextField"}, False, F._rn_class)
+            TS.flow_secret_check(
+                {"_field_cls": "RCTUITextField"}, False, F._controlled_field_class
+            )
         )
 
     def run_checked_secret(

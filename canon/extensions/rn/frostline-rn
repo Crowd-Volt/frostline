@@ -1,0 +1,1957 @@
+#!/usr/bin/python3 -IB
+"""Run a React Native development build through a private Frostline forward."""
+import argparse
+import base64
+import errno
+import fcntl
+import gzip
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import threading
+import time
+import zlib
+
+HELLO, OPEN, OPENED, FAIL, DATA, EOF, CLOSE, PING, PONG, EVENT, BYE = range(1, 12)
+HDR = struct.Struct('>BII')
+MAX_PAYLOAD = 256 * 1024
+CHUNK = 64 * 1024
+MAX_OPEN = 128
+QUEUE_CAP = 64 * 1024 * 1024
+OPEN_RATE, OPEN_BURST = 50, 100
+
+class Mux:
+    """frames over a pair of byte streams; send() is safe from any thread"""
+    def __init__(self, rfile, wfile):
+        self.r, self.w, self.lock, self.last_rx = rfile, wfile, threading.Lock(), time.time()
+
+    def send(self, typ, conn=0, payload=b''):
+        if isinstance(payload, (dict, list)):
+            payload = json.dumps(payload).encode()
+        with self.lock:
+            self.w.write(HDR.pack(typ, conn, len(payload)) + payload)
+            self.w.flush()
+
+    def _read(self, n):
+        buf = b''
+        while len(buf) < n:
+            d = self.r.read(n - len(buf))
+            if not d:
+                return None
+            buf += d
+        return buf
+
+    def recv(self):
+        """(type, conn, payload) or None at end of stream or on a malformed frame"""
+        h = self._read(HDR.size)
+        if h is None:
+            return None
+        typ, conn, n = HDR.unpack(h)
+        if n > MAX_PAYLOAD:
+            return None
+        p = self._read(n) if n else b''
+        if p is None:
+            return None
+        self.last_rx = time.time()
+        return typ, conn, p
+
+
+class Budget:
+    """what one forward may hold at a time (review 8 M2): queued bytes over all its connections, and new connections per
+    second (a token bucket). Shared by the forward's pipes."""
+    def __init__(self, cap=QUEUE_CAP, rate=OPEN_RATE, burst=OPEN_BURST):
+        self.cap, self.rate, self.burst = cap, rate, burst
+        self.queued, self.tokens, self.at, self.lock = 0, float(burst), time.monotonic(), threading.Lock()
+
+    def add(self, n):
+        """count n queued bytes (n < 0: written); True while the forward is within its cap"""
+        with self.lock:
+            self.queued += n
+            return self.queued <= self.cap
+
+    def may_open(self):
+        with self.lock:
+            now = time.monotonic()
+            self.tokens = min(float(self.burst), self.tokens + (now - self.at) * self.rate)
+            self.at = now
+            if self.tokens < 1:
+                return False
+            self.tokens -= 1
+            return True
+
+
+class Pipe:
+    """one carried TCP connection: socket -> DATA frames (a thread), frames -> socket (a queue and a thread)"""
+    def __init__(self, mux, cid, sock, on_done, budget=None):
+        self.mux, self.id, self.sock, self.on_done, self.budget = mux, cid, sock, on_done, budget
+        self.q, self.qbytes, self.cv = [], 0, threading.Condition()
+        self.rx_done = self.tx_done = self.closed = False
+        self.bytes_in = self.bytes_out = 0
+
+    def start(self):
+        threading.Thread(target=self._from_sock, daemon=True).start()
+        threading.Thread(target=self._to_sock, daemon=True).start()
+
+    def _from_sock(self):
+        try:
+            while True:
+                d = self.sock.recv(CHUNK)
+                if not d:
+                    break
+                self.bytes_out += len(d)
+                self.mux.send(DATA, self.id, d)
+            self.mux.send(EOF, self.id)
+        except (OSError, ValueError):
+            try:
+                self.mux.send(CLOSE, self.id)
+            except (OSError, ValueError):
+                pass
+            self.close()
+        self.rx_done = True
+        self._maybe_done()
+
+    def _to_sock(self):
+        while True:
+            with self.cv:
+                while not self.q and not self.closed:
+                    self.cv.wait()
+                if self.closed and not self.q:
+                    break
+                d = self.q.pop(0)
+                self.qbytes -= len(d or b'')
+            if d and self.budget:
+                self.budget.add(-len(d))
+            if d is None:   # the other side finished sending
+                try:
+                    self.sock.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+                break
+            try:
+                self.sock.sendall(d)
+                self.bytes_in += len(d)
+            except OSError:
+                try:
+                    self.mux.send(CLOSE, self.id)
+                except (OSError, ValueError):
+                    pass
+                self.close()
+                break
+        self.tx_done = True
+        self._maybe_done()
+
+    def feed(self, data):
+        """bytes (or None = end of data) from the other end"""
+        with self.cv:
+            if self.closed:
+                return
+            self.q.append(data)
+            self.qbytes += len(data or b'')
+            over = not self.budget.add(len(data or b'')) if self.budget else self.qbytes > QUEUE_CAP
+            self.cv.notify()
+        if over:
+            try:
+                self.mux.send(CLOSE, self.id)
+            except (OSError, ValueError):
+                pass
+            self.close()
+
+    def close(self):
+        with self.cv:
+            if self.closed:
+                return
+            self.closed = True
+            if self.budget and self.qbytes:
+                self.budget.add(-self.qbytes)
+            self.q[:], self.qbytes = [], 0
+            self.cv.notify()
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        self.on_done(self)
+
+    def _maybe_done(self):
+        if self.rx_done and self.tx_done and not self.closed:
+            self.close()
+
+
+def peer_socket(conn, lport=None):
+    """{'uid', 'inode', 'cgroup_id'} of the socket at the other end of an accepted loopback TCP connection, from the
+    kernel (sock_diag, exact 4-tuple; needs no privilege), or None when the kernel does not answer. cgroup_id is the id
+    of the cgroup the peer socket was created in (INET_DIAG_CGROUP_ID): the inode number of its /sys/fs/cgroup folder."""
+    try:
+        lhost, here = conn.getsockname()[:2]
+        lport = lport or here      # a redirected low port: the peer's own socket names the port it asked for
+        rhost, rport = conn.getpeername()[:2]
+        nl = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW | socket.SOCK_CLOEXEC, 4)   # NETLINK_SOCK_DIAG
+    except OSError:
+        return None
+    try:
+        nl.settimeout(2)
+        req = struct.pack('=BBBxI', socket.AF_INET, socket.IPPROTO_TCP, 0, 0xffffffff)
+        sockid = (struct.pack('!HH', rport, lport) + socket.inet_aton(rhost) + b'\0' * 12 + socket.inet_aton(lhost) + b'\0' * 12
+                  + struct.pack('=III', 0, 0xffffffff, 0xffffffff))
+        nl.send(struct.pack('=IHHII', 16 + len(req) + len(sockid), 20, 1, 1, 0) + req + sockid)   # SOCK_DIAG_BY_FAMILY, NLM_F_REQUEST
+        data = nl.recv(65536)
+    except OSError:
+        return None
+    finally:
+        nl.close()
+    return parse_diag(data)
+
+
+def parse_diag(data):
+    if len(data) < 16 + 72:
+        return None
+    n, typ = struct.unpack_from('=IH', data, 0)
+    if typ != 20:
+        return None
+    uid, inode = struct.unpack_from('=II', data, 16 + 64)
+    out, off, end = {'uid': uid, 'inode': inode, 'cgroup_id': None}, 16 + 72, min(n, len(data))
+    while off + 4 <= end:
+        alen, atype = struct.unpack_from('=HH', data, off)
+        if alen < 4:
+            break
+        if atype == 21 and alen >= 12:   # INET_DIAG_CGROUP_ID
+            out['cgroup_id'] = struct.unpack_from('=Q', data, off + 4)[0]
+        off += (alen + 3) & ~3
+    return out
+
+
+def cgroup_id(path):
+    """the kernel's id of a cgroup folder (cgroup v2: its inode number), or None"""
+    try:
+        return os.stat(path).st_ino
+    except OSError:
+        return None
+
+
+def unit_cgroup(unit, uid=None):
+    """the cgroup folder of a device's app unit under this user's systemd manager"""
+    uid = os.getuid() if uid is None else uid
+    p = '/sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service/app.slice/%s' % (uid, uid, unit)
+    if os.path.isdir(p):
+        return p
+    try:
+        import subprocess
+        cg = subprocess.run(['systemctl', '--user', 'show', unit, '-p', 'ControlGroup', '--value'], capture_output=True,
+                            text=True, timeout=10).stdout.strip()
+        return '/sys/fs/cgroup' + cg if cg and os.path.isdir('/sys/fs/cgroup' + cg) else None
+    except (OSError, ValueError, __import__('subprocess').TimeoutExpired):
+        return None
+
+
+# -------------------------------------------------------------------------------------------------- addresses, state
+
+def private_file(path: str, flags: int) -> int:
+    fd = os.open(path, (flags & ~os.O_TRUNC) | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+            raise PermissionError(errno.EACCES, 'front files must be caller-owned regular files', path)
+        if flags & os.O_WRONLY:
+            os.fchmod(fd, 0o600)
+        if flags & os.O_TRUNC:
+            os.ftruncate(fd, 0)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+GUID = b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+log_lock = threading.Lock()
+LOG_CAP = 50000
+STATS = {'lines': 0, 'dropped': 0, 'ws_open': 0, 'ws_active': 0, 'ws_frames': 0, 'http': 0,
+         'passthrough_js': 0, 'errors': 0, 'reload_sent': 0,
+         'streamed': 0, 'ws_relayed': 0, 'upstream_refused': 0}
+MESSAGE_SOCKETS = {}   # conn -> send lock, for /message sockets held open
+RELAYED = {'message': 0}   # /message sockets carried to a real Metro (its own POST /reload reaches them)
+UPSTREAM_STATE = {'answering': None, 'error': None, 'at': None}
+ms_lock = threading.Lock()
+APP = {'manifest': None, 'bundle': None, 'bundle_active': 0, 'prewarm': None}   # lab 5 r19: what the app's requests came to
+EVENTS, EVENT_CAP = None, 200
+PREWARM_FILE = None
+PREWARM_S = float(os.environ.get('FRONT_PREWARM_S') or 600)
+ev_lock = threading.Lock()
+MANIFEST_WAIT_S = float(os.environ.get('FRONT_MANIFEST_WAIT_S') or 4)
+EV = {'n': 0}
+# lab 5 r24 (root brief item 2, build stream FROM-build-metro-manifest-stall): the front holds the manifest itself.
+# A device manifest request is answered from the held copy at once and revalidated behind it; the copies are keyed by
+# the request line plus the headers that select the manifest (every expo-* header and Accept, with platform, runtime
+# version and expo-expect-signature as the equality selectors). No copy is ever served to a request with
+# expo-expect-signature (a signed manifest is time-limited); a copy is dropped when Metro restarts (a /status transition
+# to not-answering) or when a revalidation shows a different project on the same upstream.
+MANIFESTS = {}        # key -> {'key','path','headers','head','body','at','project'}
+REVALIDATING = {}     # key -> when the last revalidation of that key started
+MAN_LOCK = threading.Lock()
+MANIFEST_SERVE_S = float(os.environ.get('FRONT_MANIFEST_SERVE_S') or 600)      # the staleness window (seconds)
+MANIFEST_REVALIDATE_S = float(os.environ.get('FRONT_MANIFEST_REVALIDATE_S') or 20)
+MANIFEST_FETCH_S = float(os.environ.get('FRONT_MANIFEST_FETCH_S') or 90)       # the front's own (long) deadline
+READY_FILE = None
+READY = {'state': 'waiting', 'detail': 'the front has not fetched the manifest yet', 'at': None}
+# r27 read fix (A1): a front that refuses at start (the device-facing port cannot equal Metro's port) sets this and
+# ready stays failed - the prime/health threads must not overwrite the refusal with a later 'ready'.
+REFUSED = False
+FRONT_HEALTH_S = float(os.environ.get('FRONT_HEALTH_S') or 15)
+FETCHING = {}         # key -> when the last background fetch for that key started
+# lab 5 r24 (the one-call laptop loop): the host the app reaches this front at. On the box that is loopback; when the
+# front runs on the laptop and the device reaches it through a `frostline forward`, the client sets this to the device's
+# forward ADDRESS, so the key's host and the priming fetch name the address the device dials.
+PUBLIC_HOST = '127.0.0.1'
+
+
+def log(line, force=False):
+    with log_lock:
+        if STATS['lines'] >= LOG_CAP and not force:
+            STATS['dropped'] += 1
+            return
+        STATS['lines'] += 1
+        with open(LOG, 'a', opener=private_file) as f:
+            f.write('%.3f %s\n' % (time.time(), line))
+
+
+def stats():
+    with log_lock:
+        snap = dict(STATS)
+    log('stats ' + ' '.join('%s=%d' % kv for kv in sorted(snap.items())), force=True)
+
+
+def read_head(conn):
+    data = b''
+    while b'\r\n\r\n' not in data:
+        chunk = conn.recv(65536)
+        if not chunk:
+            return None, data
+        data += chunk
+        if len(data) > 262144:
+            return None, data
+    head, _, rest = data.partition(b'\r\n\r\n')
+    return head, rest
+
+
+def recv_exact(conn, n, buf):
+    while len(buf) < n:
+        chunk = conn.recv(65536)
+        if not chunk:
+            return None
+        buf += chunk
+    return buf
+
+
+def ws_text_frame(payload):
+    n = len(payload)
+    if n < 126:
+        head = bytes([0x81, n])
+    elif n < 65536:
+        head = bytes([0x81, 126]) + n.to_bytes(2, 'big')
+    else:
+        head = bytes([0x81, 127]) + n.to_bytes(8, 'big')
+    return head + payload
+
+
+def websocket(conn, first_line, headers, rest):
+    key = headers.get(b'sec-websocket-key', b'').strip()
+    accept = base64.b64encode(hashlib.sha1(key + GUID).digest())
+    conn.sendall(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                 b'Sec-WebSocket-Accept: ' + accept + b'\r\n\r\n')
+    path = first_line.split(b' ')[1] if first_line.count(b' ') >= 2 else b''
+    send_lock = threading.Lock()
+    if path.startswith(b'/message'):
+        with ms_lock:
+            MESSAGE_SOCKETS[conn] = (send_lock, path)
+    frames, buf = 0, rest
+    try:
+        while True:
+            buf = recv_exact(conn, 2, buf)
+            if buf is None:
+                break
+            op, ln = buf[0] & 0x0f, buf[1] & 0x7f
+            masked, hl = buf[1] & 0x80, 2
+            if ln == 126:
+                buf = recv_exact(conn, 4, buf)
+                if buf is None: break
+                ln, hl = int.from_bytes(buf[2:4], 'big'), 4
+            elif ln == 127:
+                buf = recv_exact(conn, 10, buf)
+                if buf is None: break
+                ln, hl = int.from_bytes(buf[2:10], 'big'), 10
+            total = hl + (4 if masked else 0) + ln
+            buf = recv_exact(conn, total, buf)
+            if buf is None:
+                break
+            mask = buf[hl:hl + 4] if masked else b'\0\0\0\0'
+            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(buf[hl + (4 if masked else 0):total]))
+            buf = buf[total:]
+            frames += 1
+            if op == 0x9:
+                with send_lock:
+                    conn.sendall(bytes([0x8A, len(payload)]) + payload if len(payload) < 126 else b'\x8a\x00')
+            elif op == 0x8:
+                with send_lock:
+                    conn.sendall(b'\x88\x02\x03\xe8')
+                break
+    finally:
+        with ms_lock:
+            MESSAGE_SOCKETS.pop(conn, None)
+    return frames
+
+
+def reload_all(everyone=True):
+    """React Native's packager connection is the plain /message socket; /message?role=ios is expo-dev-launcher's. The
+    app reloads through the dev launcher's socket (MEASURED c4.5-a4: the RN socket alone is ignored), so by default both
+    get the reload; everyone=False (?rn=1) sends it on the RN socket only."""
+    frame = ws_text_frame(json.dumps({'version': 2, 'method': 'reload'}).encode())
+    with ms_lock:
+        targets = [(c, lock) for c, (lock, path) in MESSAGE_SOCKETS.items() if everyone or path == b'/message']
+    sent = 0
+    for conn, lock in targets:
+        try:
+            with lock:
+                conn.sendall(frame)
+            sent += 1
+        except OSError:
+            pass
+    with log_lock:
+        STATS['reload_sent'] += sent
+    return sent, len(targets)
+
+
+def relay(src, dst, counter, idx):
+    try:
+        while True:
+            chunk = src.recv(65536)
+            if not chunk:
+                if len(counter) > 2:
+                    counter[2] = time.time()   # lab 5 r19: when the client ended its side
+                break
+            dst.sendall(chunk)
+            counter[idx] += len(chunk)
+    except OSError:
+        pass
+    finally:
+        try:
+            dst.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+
+def event(level, message):
+    """one row for `frostline logs` (the run's metro-events.jsonl): the app's own launcher logs nothing for these"""
+    log('event %s %s' % (level, message), force=True)
+    if not EVENTS:
+        return
+    with ev_lock:
+        if EV['n'] >= EVENT_CAP:
+            return
+        EV['n'] += 1
+        try:
+            with open(EVENTS, 'a', opener=private_file) as f:
+                f.write(json.dumps({'t': round(time.time(), 3), 'level': level, 'kind': 'metro', 'message': message[:1000]}) + '\n')
+        except OSError:
+            pass
+
+
+def app_state():
+    with log_lock:
+        out = {k: (dict(v) if isinstance(v, dict) else v) for k, v in APP.items()}
+    for k in ('manifest', 'bundle'):
+        if out[k] and out[k].get('state') == 'loading':
+            out[k]['seconds'] = round(time.time() - out[k]['started'], 1)
+    out['upstream'] = upstream_name()
+    out['upstream_answering'] = UPSTREAM_STATE['answering']
+    return out
+
+
+ANSI_RX = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
+
+
+def metro_error_text(body):
+    """Metro's own sentence from an error answer (JSON {"type", "message"}), or the first line of the body"""
+    text = body[-8192:].decode('utf-8', 'replace') if isinstance(body, bytes) else str(body)
+    i = text.find('{"')
+    while i >= 0:
+        try:
+            d = json.loads(text[i:].rsplit('}', 1)[0] + '}')
+            if isinstance(d, dict) and d.get('message'):   # Metro's sentence: no colour codes, no code frame
+                msg = ' '.join(ANSI_RX.sub('', str(d['message'])).split('\n\n')[0].split())
+                return ('%s: %s' % (d.get('type'), msg) if d.get('type') else msg)[:400]
+        except ValueError:
+            pass
+        i = text.find('{"', i + 1)
+    return ' '.join(text.strip().split())[:300]
+
+
+class Track:
+    """the life of one manifest or bundle request of the app, for /__frostline/app and the events file"""
+
+    def __init__(self, kind, path):
+        self.kind, self.open, self.t0 = kind, True, time.time()
+        self.rec = {'state': 'loading', 'path': path.decode('latin-1')[:400], 'started': round(self.t0, 3)}
+        with log_lock:
+            APP[kind] = self.rec
+            if kind == 'bundle':
+                APP['bundle_active'] += 1
+                pw = APP['prewarm'] or {}
+        if kind == 'bundle' and pw.get('path') and pw['path'] != self.rec['path']:
+            event('warn', 'the app asked Metro for a bundle variant that is not the one its manifest names (prewarmed: %s; asked: %s): '
+                          'this one may be cold' % (pw['path'][:300], self.rec['path'][:300]))
+
+    def end(self, state, error=None, **kw):
+        if not self.open:
+            return
+        self.open = False
+        secs = round(time.time() - self.t0, 1)
+        with log_lock:
+            self.rec.update(state=state, seconds=secs, **kw)
+            if error:
+                self.rec['error'] = error
+            if self.kind == 'bundle':
+                APP['bundle_active'] -= 1
+        what = 'the JavaScript bundle' if self.kind == 'bundle' else 'the manifest'
+        if state == 'loaded':
+            if self.kind == 'bundle':
+                event('info', 'the app loaded the JavaScript bundle from Metro at %s (%d bytes in %.1f s)' % (upstream_name(), kw.get('bytes') or 0, secs))
+        else:
+            event('error', 'the app did not get %s from Metro at %s: %s' % (what, upstream_name(), error or state))
+
+
+# --------------------------------------------------------------------------------------------- the held manifest (r24)
+# Review 16/17 (root's decision): a held copy is served only to a request identical in the request line, the full query
+# and every request header that is not hop-by-hop or connection-specific. There is no guess-list of "headers that
+# matter" beyond what is MEASURED to be client identity rather than representation: the dev launcher's per-install
+# `expo-dev-client-id` and its `user-agent`/`accept-language`/`accept-encoding` are unknowable before that launcher's
+# first request (lab-clean6 capture, inbox/lab5/r24/proof: `expo-platform: ios`, `expo-dev-client-id: <per-install uuid>`,
+# `user-agent: fwdrn/1 CFNetwork/...`, `accept-language`, `accept-encoding`, `accept`); keeping them in the key would
+# make the hold unable to answer ANY first request, which is the deadline bug the hold exists to fix. Everything else
+# (a single differing expo-* header included) is part of the key, and requests that carry credentials (Authorization,
+# Cookie) or ask for a signature are neither served from nor kept in the hold.
+HOP = (b'connection', b'keep-alive', b'proxy-connection', b'te', b'trailer', b'transfer-encoding', b'upgrade')
+CLIENT_IDENTITY = (b'expo-dev-client-id', b'user-agent', b'accept-language', b'accept-encoding')   # MEASURED, see above
+MANIFEST_MAX_VARIANTS = int(os.environ.get('FRONT_MANIFEST_MAX_VARIANTS') or 24)
+MANIFEST_MAX_BYTES = int(os.environ.get('FRONT_MANIFEST_MAX_BYTES') or 8 << 20)     # the whole hold
+MANIFEST_MAX_BODY = int(os.environ.get('FRONT_MANIFEST_MAX_BODY') or 2 << 20)       # one copy
+
+
+def manifest_key(path, headers):
+    """the request line, the full query and every header that is neither hop-by-hop/connection-specific nor measured
+    client identity. Host is part of it: the priming fetch sends the address the device itself will dial
+    (FRONT_PUBLIC_HOST), so both name the same URL."""
+    keep = tuple(sorted((k.lower(), v.strip()) for k, v in headers.items() if k not in HOP + CLIENT_IDENTITY))
+    return (path, keep)
+
+
+SIGNED_REQ = (b'authorization', b'cookie', b'proxy-authorization', b'signature', b'signature-input', b'expo-expect-signature')
+
+
+def manifest_holdable(headers):
+    """review 17: credentials and signatures on the REQUEST side are never served from or held (all the fields that can
+    carry them, not only Authorization/Cookie/Expo-Expect-Signature)"""
+    return not any(k in headers for k in SIGNED_REQ)
+
+
+def manifest_admissible(headers, head, body):
+    """the ONE hold-admission rule. The prime fetch (`store_manifest`) and the background revalidation both call it, so
+    they cannot drift apart: a holdable request (no credentials or signature headers), a body inside the per-copy cap,
+    and a JSON manifest with a launchAsset. The hold stores the exact response bytes; nothing is parsed for a signature,
+    a MIME type or a multipart structure. Returns the parsed document, or None - and None always means never held."""
+    if not manifest_holdable(headers) or not body or len(body) > MANIFEST_MAX_BODY:
+        return None
+    man = manifest_doc(body)
+    if man is None or manifest_launch(man) is None:
+        return None
+    return man
+
+
+def manifest_doc(body):
+    """the parsed manifest document, or None: a JSON object (or the JSON part of a multipart body)."""
+    if not body:
+        return None
+    try:
+        text = body.decode('utf-8', 'replace')
+        try:
+            man = json.loads(text)
+        except ValueError:
+            i, j = text.find('{'), text.rfind('}')
+            man = json.loads(text[i:j + 1]) if 0 <= i < j else None
+    except (ValueError, AttributeError):
+        return None
+    return man if isinstance(man, dict) else None
+
+
+def manifest_launch(man):
+    url = ((man or {}).get('launchAsset') or {}).get('url')
+    return url if isinstance(url, str) and '://' in url else None
+
+
+def manifest_project(man):
+    """the STABLE fields that say which project and configuration a manifest is for. MEASURED (lab-clean6, Metro, two
+    requests 19 ms apart): `id` and `createdAt` are re-generated per request, so they cannot decide identity; these can.
+    A revalidation whose project fields differ drops every held copy (a different project on the same upstream)."""
+    url = manifest_launch(man) or ''
+    ex = (man.get('extra') or {}).get('expoClient') or {}
+    return {'launch': url, 'runtime': man.get('runtimeVersion'), 'id': ex.get('id'), 'slug': ex.get('slug'),
+            'name': ex.get('name'), 'version': ex.get('version')}
+
+
+def project_fingerprint(body):
+    """the old name kept for the log/events: a short string of the project fields, or None"""
+    man = manifest_doc(body)
+    if man is None:
+        return None
+    p = manifest_project(man)
+    return '|'.join([p['launch'].split('?', 1)[0], str(p['id'] or ''), str(p['slug'] or ''), str(p['runtime'] or '')])
+
+
+def store_manifest(path, headers, head, body, peer=None):
+    """hold a 200 answer for this request: only an admissible Expo manifest (manifest_admissible: a holdable request,
+    no credentials or signature headers on it, inside the caps). r27: a copy larger than the WHOLE hold budget is never
+    inserted (the old code protected the new key even when it alone exceeded the budget); eviction prunes the evicted
+    keys' per-key bookkeeping; the insertion, the eviction and the accounting happen under ONE lock, at the moment of
+    storing; and a store that leaves a servable copy publishes `ready` again (recovery after a drop)."""
+    man = manifest_admissible(headers, head, body)
+    if man is None or len(body) > MANIFEST_MAX_BYTES:
+        return None
+    key = manifest_key(path, headers)
+    rec = {'key': key, 'path': path, 'headers': dict(headers), 'head': head, 'body': body, 'at': time.time(),
+           'project': manifest_project(man), 'peer': peer or (UPSTREAM_HOST, UPSTREAM)}
+    with MAN_LOCK:
+        MANIFESTS[key] = rec
+        dropped = []
+        order = sorted(MANIFESTS.values(), key=lambda r: r['at'])
+        total = sum(len(r['body']) for r in order)
+        while order and (len(MANIFESTS) > MANIFEST_MAX_VARIANTS or total > MANIFEST_MAX_BYTES):
+            victim = order.pop(0)
+            total -= len(victim['body'])
+            if victim['key'] != key:
+                MANIFESTS.pop(victim['key'], None)
+                FETCHING.pop(victim['key'], None)
+                REVALIDATING.pop(victim['key'], None)
+                dropped.append(victim)
+    if dropped:
+        event('info', 'the manifest hold is over its budget: evicted %d oldest variant(s) (%d held, %d bytes)'
+              % (len(dropped), len(MANIFESTS), total))
+    ready_publish_if_held()
+    return rec
+
+
+def ready_publish_if_held():
+    """r27: `ready` is derived from the hold. Whenever a servable copy exists and the state is not already `ready`,
+    publish it - a live or fetch-ahead store after a drop must not leave the launcher waiting on a copy that is there.
+    The reverse direction is ready_refresh_after_hold_change()."""
+    now = time.time()
+    with MAN_LOCK:
+        rec = None
+        for r in MANIFESTS.values():
+            if now - r['at'] <= MANIFEST_SERVE_S and (rec is None or r['at'] > rec['at']):
+                rec = r
+    if rec is None:
+        return
+    with log_lock:
+        state = READY.get('state')
+    if state != 'ready':
+        ready_write('ready', 'the manifest is held (%d bytes; launchAsset %s)'
+                    % (len(rec['body']), (manifest_launch(manifest_doc(rec['body'])) or '')[:120]), manifest_status=200)
+
+
+def ready_refresh_after_hold_change():
+    """r27: the other direction - a `ready` whose last servable copy expired, was evicted or was dropped goes back to
+    `waiting` instead of outliving the copy (the next request asks Metro again)."""
+    now = time.time()
+    with MAN_LOCK:
+        servable = any(now - r['at'] <= MANIFEST_SERVE_S for r in MANIFESTS.values())
+    with log_lock:
+        state = READY.get('state')
+    if state == 'ready' and not servable:
+        ready_write('waiting', 'the held manifest is no longer servable (expired or evicted); the next request asks Metro again')
+
+
+def prune_manifests():
+    """r27: remove copies past the staleness window (with their per-key bookkeeping) and settle `ready`. Called from the
+    health loop and from find_manifest, so an expired copy is never served, never blocks a fetch-ahead, and never keeps
+    `ready` alive."""
+    now, pruned = time.time(), []
+    with MAN_LOCK:
+        for k in [k for k, r in MANIFESTS.items() if now - r['at'] > MANIFEST_SERVE_S]:
+            MANIFESTS.pop(k, None)
+            FETCHING.pop(k, None)
+            REVALIDATING.pop(k, None)
+            pruned.append(k)
+    if pruned:
+        log('manifest hold: pruned %d expired variant(s)' % len(pruned), force=True)
+        ready_refresh_after_hold_change()
+    return len(pruned)
+
+
+def find_manifest(path, headers):
+    """the copy for this request: the exact key only (see manifest_key). None when nothing fits, the copy is past the
+    staleness window (r27: the expired record is REMOVED, not merely hidden), or the request carries credentials or asks
+    for a signature. HEAD may be answered from the same entry with the body omitted (manifest_serve)."""
+    if not manifest_holdable(headers):
+        return None
+    key = manifest_key(path, headers)
+    now = time.time()
+    expired = False
+    with MAN_LOCK:
+        rec = MANIFESTS.get(key)
+        if rec is None:
+            return None
+        if now - rec['at'] > MANIFEST_SERVE_S:
+            MANIFESTS.pop(key, None)
+            FETCHING.pop(key, None)
+            REVALIDATING.pop(key, None)
+            expired = True
+        else:
+            return dict(rec)
+    if expired:
+        log('manifest hold: %s expired (age %.0f s); removed' % (path.decode('latin-1'), now - rec['at']), force=True)
+        ready_refresh_after_hold_change()
+    return None
+
+
+def drop_all(reason, except_key=None):
+    """a Metro restart or a different project: nothing held may outlive it, and `ready` must not outlive the copy.
+    (Review 16/17: on any difference the revalidation or the health poll sees, drop everything held.)"""
+    with MAN_LOCK:
+        keys = [k for k in MANIFESTS if k != except_key]
+        for k in keys:
+            MANIFESTS.pop(k, None)
+            FETCHING.pop(k, None)
+            REVALIDATING.pop(k, None)
+    if keys:
+        event('warn', 'held manifests dropped (%d): %s' % (len(keys), reason))
+    with log_lock:
+        state = READY.get('state')
+    if state == 'ready':
+        ready_write('waiting', 'the held manifest was dropped (%s); the next request asks Metro again' % reason)
+
+
+def manifest_headers_out(rec):
+    """the held answer as it goes to the app: the SAME bytes Metro sent. The stored body is de-chunked and goes out with
+    a Content-Length; a stored Transfer-Encoding is never replayed. The body is not rewritten: the device-facing port
+    equals Metro's port, so the URLs Metro wrote already name the device's address."""
+    body = rec['body']
+    hl = [l for l in rec['head'].split(b'\r\n')
+          if not l.lower().startswith((b'transfer-encoding:', b'content-length:', b'connection:', b'keep-alive:'))]
+    return body, b'\r\n'.join(hl + [b'Content-Length: %d' % len(body), b'Connection: close']) + b'\r\n\r\n'
+
+
+def revalidate_manifest(rec):
+    """ask Metro for the same request again, behind the answer the app already got: the same project -> a fresh
+    timestamp (and the new bytes, if Metro changed them); a different project/configuration -> every held copy is
+    dropped (on any difference, nothing held may outlive it). The SAME admission rule as the prime fetch decides what
+    may be committed. The hold stores the exact bytes; nothing is parsed for a signature or a MIME type. id/createdAt
+    are per-request (MEASURED) and are not part of the identity. r27: the fetch is capped before it is buffered, the
+    budget check and the replacement happen in ONE critical section (concurrent refreshes cannot jointly exceed the
+    total), and a refreshed copy re-publishes `ready`."""
+    def run():
+        try:
+            host = rec['headers'].get(b'host')
+            pairs = [(k, v) for k, v in rec['headers'].items() if k not in HOP and k != b'accept-encoding']
+            pairs.append((b'accept-encoding', b'identity'))
+            status, head, body = upstream_get(rec['path'], pairs, MANIFEST_FETCH_S, host=host,
+                                              max_bytes=MANIFEST_MAX_BODY + (1 << 16))
+        except OSError as e:
+            log('manifest revalidate: %s did not answer (%s); the held copy stands' % (upstream_name(), e.strerror or e), force=True)
+            return
+        if status != 200 or body is None:
+            log('manifest revalidate: %s answered %s%s; the held copy stands'
+                % (upstream_name(), status, ' with an incomplete response (bad framing or over the cap)' if body is None else ' without a manifest'), force=True)
+            return
+        if not body:
+            log('manifest revalidate: %s answered %s without a manifest; the held copy stands' % (upstream_name(), status), force=True)
+            return
+        fresh = manifest_doc(body)
+        if manifest_launch(fresh) is None:
+            log('manifest revalidate: %s answered %s without a manifest; the held copy stands' % (upstream_name(), status), force=True)
+            return
+        fresh_project = manifest_project(fresh)
+        with MAN_LOCK:
+            cur = MANIFESTS.get(rec['key'])
+            project_changed = cur is not None and cur['project'] != fresh_project
+        if project_changed:
+            drop_all('Metro now answers a different project or configuration at %s (%s)'
+                     % (upstream_name(), json.dumps(fresh_project)[:240]))
+            return
+        man = manifest_admissible(rec['headers'], head, body)
+        outcome = None
+        with MAN_LOCK:
+            cur = MANIFESTS.get(rec['key'])
+            if cur is None:
+                return
+            others = sum(len(r['body']) for k, r in MANIFESTS.items() if k != rec['key'])
+            if len(body) > MANIFEST_MAX_BODY or others + len(body) > MANIFEST_MAX_BYTES:
+                MANIFESTS.pop(rec['key'], None)
+                FETCHING.pop(rec['key'], None)
+                outcome = 'over-budget'
+            elif man is None:
+                outcome = 'not-admitted'      # the held copy stands
+            else:
+                cur.update(head=head, body=body, at=time.time(), project=fresh_project)
+                outcome = 'refreshed'
+        if outcome == 'over-budget':
+            event('warn', 'the refreshed manifest at %s is over the hold budget (%d bytes); the variant was dropped and ready reset'
+                  % (upstream_name(), len(body)))
+            with log_lock:
+                was_ready = READY.get('state') == 'ready'
+            if was_ready:
+                ready_write('waiting', 'the refreshed manifest was over the hold budget; the next request asks Metro again')
+            return
+        if outcome == 'not-admitted':
+            log('manifest revalidate: %s answered a manifest the hold does not admit; the held copy stands' % upstream_name(), force=True)
+            return
+        changed = body != rec['body']
+        if changed:
+            event('info', 'the held manifest was refreshed at %s: Metro answers it differently now (same project)' % upstream_name())
+        log('manifest revalidated %s changed=%d' % (rec['path'].decode('latin-1'), changed), force=True)
+        ready_publish_if_held()
+    threading.Thread(target=run, daemon=True).start()
+
+
+def kick_manifest_fetch(path, headers):
+    """no copy for this request: fetch it with the device's own headers (the front's long deadline), so the launcher's
+    next try and the one-call loop's ready state have it. The device's own request is relayed meanwhile, as before; a
+    signed or credentialed request is not fetched ahead of itself."""
+    if not manifest_holdable(headers):
+        return
+    key = manifest_key(path, headers)
+    now = time.time()
+    with MAN_LOCK:
+        if key in MANIFESTS or now - FETCHING.get(key, 0) < 5:
+            return
+        FETCHING[key] = now
+
+    def run():
+        try:
+            pairs = [(k, v) for k, v in headers.items() if k not in HOP and k != b'accept-encoding']
+            pairs.append((b'accept-encoding', b'identity'))
+            status, head, body = upstream_get(path, pairs, MANIFEST_FETCH_S, host=headers.get(b'host'),
+                                              max_bytes=MANIFEST_MAX_BODY + (1 << 16))
+            rec = store_manifest(path, headers, head, body) if (status == 200 and body is not None) else None
+            if rec is not None:
+                log('manifest fetched ahead for %s (%d bytes)' % (path.decode('latin-1'), len(body)), force=True)
+            else:
+                log('manifest fetch for %s: %s answered %s (nothing held)' % (path.decode('latin-1'), upstream_name(),
+                    '%s with an incomplete response' % status if body is None and status == 200 else status), force=True)
+        except OSError as e:
+            log('manifest fetch for %s: %s did not answer (%s)' % (path.decode('latin-1'), upstream_name(), e.strerror or e), force=True)
+    threading.Thread(target=run, daemon=True).start()
+
+
+def manifest_serve(conn, first, headers):
+    """the device's manifest request with a held copy: answer at once, revalidate behind it -> True when served.
+    r27 method rule: entries are complete GET representations; a GET gets the stored body, a HEAD the SAME headers with
+    the body omitted (the standard rule - a HEAD may be answered from a GET entry; no HEAD response is ever held)."""
+    path = first.split(b' ')[1] if first.count(b' ') >= 2 else b'/'
+    rec = find_manifest(path, headers)
+    if rec is None:
+        return False
+    body, head = manifest_headers_out(rec)
+    try:
+        conn.sendall(head if first.startswith(b'HEAD') else head + body)
+        conn.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+    now, due = time.time(), False
+    with MAN_LOCK:
+        due = now - REVALIDATING.get(rec['key'], 0) >= MANIFEST_REVALIDATE_S
+        if due:
+            REVALIDATING[rec['key']] = now
+    if due:
+        revalidate_manifest(rec)
+    event('info', 'the app got the held manifest for %s at once (fetched %d s ago; Metro revalidated behind it)'
+          % (upstream_name(), int(now - rec['at'])))
+    return True
+
+
+def manifest_wait_fallback(conn, up, first, headers):
+    """lab 5 r19 (MEASURED DJ trace): expo-dev-launcher gives each request about 10 s. If Metro has not STARTED answering
+    this request after MANIFEST_WAIT_S and a copy that fits its selectors is held, the app gets it now instead of giving
+    up; not for a request that asks for a signature, and only inside the staleness window. r27: the same method rule as
+    manifest_serve (GET body, HEAD headers only)."""
+    if b'expo-expect-signature' in headers or first.split(b' ')[0] not in (b'GET', b'HEAD'):
+        return False
+    import select
+    if select.select([up], [], [], MANIFEST_WAIT_S)[0]:
+        return False
+    path = first.split(b' ')[1] if first.count(b' ') >= 2 else b'/'
+    rec = find_manifest(path, headers)
+    if rec is None:
+        return False
+    body, head = manifest_headers_out(rec)
+    try:
+        conn.sendall(head if first.startswith(b'HEAD') else head + body)
+        conn.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+    up.close()
+    event('warn', 'Metro at %s had not answered the app manifest after %d s (the dev launcher gives up at about 10 s): the app got '
+                  'the held copy fetched %d s ago. A manifest this slow usually means Metro is busy building a bundle'
+          % (upstream_name(), MANIFEST_WAIT_S, int(time.time() - rec['at'])))
+    return True
+
+
+def manifests_public():
+    with MAN_LOCK:
+        return [{'path': r['path'].decode('latin-1'), 'at': round(r['at'], 3), 'age_s': round(time.time() - r['at'], 1),
+                 'bytes': len(r['body']), 'project': r['project']} for r in MANIFESTS.values()]
+
+
+def http_status(head):
+    try:
+        return int(head.split(b'\r\n', 1)[0].split(b' ')[1])
+    except (IndexError, ValueError):
+        return None
+
+
+def prewarm_write(rec):
+    if PREWARM_FILE:
+        try:
+            with open(PREWARM_FILE + '.tmp', 'w', opener=private_file) as f:
+                f.write(json.dumps(rec) + '\n')
+            os.rename(PREWARM_FILE + '.tmp', PREWARM_FILE)
+        except OSError:
+            pass
+    with log_lock:
+        APP['prewarm'] = dict(rec)
+
+
+def ready_write(state, detail, **kw):
+    """lab 5 r24: the front's ready signal. `ready` means the manifest is held (a request is answered at once) OR the
+    upstream answered something that needs no holding (a bare packager); `waiting` and `failed` say what and why, and
+    the one-call loop / frostline dev flow wait on it (bounded) before opening the launcher."""
+    if REFUSED:
+        return                       # r27 read fix (A1): a refused start keeps ready failed; nothing later may overwrite it
+                                     # (a prime failure used to replace the refusal's reason - #906)
+    rec = {'state': state, 'detail': detail, 'upstream': upstream_name(), 'at': round(time.time(), 3)}
+    rec.update(kw)
+    with log_lock:
+        READY.update(rec)
+    if READY_FILE:
+        try:
+            with open(READY_FILE + '.tmp', 'w', opener=private_file) as f:
+                f.write(json.dumps(READY) + '\n')
+            os.rename(READY_FILE + '.tmp', READY_FILE)
+        except OSError:
+            pass
+    log('ready %s %s' % (state, json.dumps(rec)), force=True)
+
+
+def _port_listeners(port, states=('0A',)):
+    """r27 read fix (A2): who LISTENs on a TCP port on this box, best effort and bounded - the LISTEN rows of
+    /proc/net/tcp{,6} for that port, then a /proc scan for the sockets' owning pid/comm. Used only on the failing path
+    so the message can name the port, whether the holder is on the wildcard address, and what holds it."""
+    inodes, wildcard = set(), False
+    for name in ('/proc/net/tcp', '/proc/net/tcp6'):
+        try:
+            rows = open(name).read().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            f = row.split()
+            if len(f) < 10 or f[3] not in states:
+                continue
+            addr, _, port_hex = f[1].partition(':')
+            try:
+                if int(port_hex, 16) != port:
+                    continue
+            except ValueError:
+                continue
+            inodes.add(f[9])
+            if set(addr) == {'0'}:
+                wildcard = True
+    owners = []
+    if inodes:
+        for pid in os.listdir('/proc'):
+            if not pid.isdigit():
+                continue
+            try:
+                fds = os.listdir('/proc/%s/fd' % pid)
+            except OSError:
+                continue
+            for fd in fds:
+                try:
+                    target = os.readlink('/proc/%s/fd/%s' % (pid, fd))
+                except OSError:
+                    continue
+                if target.startswith('socket:[') and target[8:-1] in inodes:
+                    try:
+                        comm = open('/proc/%s/comm' % pid).read().strip()
+                    except OSError:
+                        comm = '?'
+                    owners.append((int(pid), comm))
+                    break
+    return wildcard, owners
+
+
+def health_loop():
+    """lab 5 r24: a Metro that stops answering may come back as a different process (another project, another runtime).
+    A check that does not answer - confirmed once, so a single busy blip does not drop the hold - drops every held copy,
+    whether or not an earlier check saw Metro answering (a front whose first check already finds Metro gone must not
+    keep the dead instance's manifest). The next request relays and re-primes through the fetch/store paths. r27: every
+    tick also prunes copies past the staleness window, so `ready` never outlives the last servable copy."""
+    last = None
+    while True:
+        time.sleep(FRONT_HEALTH_S)
+        prune_manifests()
+        try:
+            ok = check_upstream().get('answering', False)
+        except Exception:   # noqa: BLE001
+            ok = False
+        with MAN_LOCK:
+            held = len(MANIFESTS)
+        if not ok and held:
+            time.sleep(1)      # confirm: one refused/timed-out check can be a busy blip
+            try:
+                again = check_upstream().get('answering', False)
+            except Exception:   # noqa: BLE001
+                again = False
+            if not again:
+                drop_all('Metro at %s stopped answering (a restarted Metro may serve a different project)' % upstream_name())
+        last = ok
+
+
+def upstream_get(path, headers, timeout, on_data=None, host=None, max_bytes=None):
+    """GET path from the upstream: (status code, head bytes, body bytes or None when on_data took it). `host` is the Host
+    header to send (the manifest fetches send the address the device itself will dial, so their keys match); a `host`
+    pair in `headers` never doubles it. r27: a buffered body is only returned when its framing is COMPLETE - an
+    over-`max_bytes` read, a chunked stream that ended without its terminator or with trailing bytes, and a body shorter
+    or longer than its declared Content-Length all come back as None (never admissible for the hold), while the relay
+    path (on_data) is untouched."""
+    up = upstream_connect(timeout=timeout)
+    try:
+        pairs = [(k, v) for k, v in headers if k != b'host']
+        up.sendall(b'GET ' + path + b' HTTP/1.1\r\nHost: ' + (host if isinstance(host, bytes) else (host or upstream_name()).encode()) + b'\r\n'
+                   + b''.join(b'%s: %s\r\n' % kv for kv in pairs) + b'Connection: close\r\n\r\n')
+        got = b''
+        while b'\r\n\r\n' not in got and len(got) < 262144:
+            chunk = up.recv(1 << 20)
+            if not chunk:
+                break
+            got += chunk
+        head, _, body = got.partition(b'\r\n\r\n')
+        parts = [body]
+        if on_data:
+            on_data(body)
+        while True:
+            chunk = up.recv(1 << 20)
+            if not chunk:
+                break
+            if on_data:
+                on_data(chunk)
+            else:
+                parts.append(chunk)
+                if max_bytes is not None and sum(len(p) for p in parts) > max_bytes:
+                    return http_status(head), head, None
+        if on_data:
+            return http_status(head), head, None
+        body = b''.join(parts)
+        hl = head.lower()
+        if b'transfer-encoding:' in hl and b'chunked' in hl.split(b'transfer-encoding:', 1)[1].split(b'\r\n', 1)[0]:
+            plain = dechunk(body)
+            if plain is None:
+                return http_status(head), head, None
+            body = plain
+        else:
+            declared = None
+            for l in head.split(b'\r\n')[1:]:
+                if l.lower().startswith(b'content-length:'):
+                    try:
+                        declared = int(l.split(b':', 1)[1].strip())
+                    except ValueError:
+                        declared = None
+                    break
+            if declared is not None and len(body) != declared:
+                return http_status(head), head, None
+        return http_status(head), head, body
+    finally:
+        up.close()
+
+
+MANIFEST_REQUEST = (b'/', {b'expo-platform': b'ios', b'accept': b'application/expo+json,application/json', b'accept-encoding': b'identity'})
+
+
+def manifest_start():
+    """lab 5 r24 (root brief item 2; build stream FROM-build-metro-manifest-stall): fetch the manifest itself, with the
+    front's own long deadline, hold it for the device's requests and mark ready. Then (lab 5 r19, when this front serves
+    an app with its own Metro) request the manifest's exact launchAsset url once so the first device bundle request is
+    warm. Never fails a launch."""
+    t0 = time.time()
+    rec = {'state': 'manifest', 'upstream': upstream_name(), 'started': round(t0, 3), 'seconds': 0.0}
+    prewarm_write(rec)
+
+    def finish(state, **kw):
+        rec.update(state=state, seconds=round(time.time() - t0, 1), **kw)
+        prewarm_write(rec)
+        log('prewarm %s' % json.dumps(rec), force=True)
+
+    path, hdrs = MANIFEST_REQUEST
+    host = b'%s:%d' % (PUBLIC_HOST.encode(), UPSTREAM)     # the address the device itself dials: part of the request key
+    try:
+        status, head, body = upstream_get(path, sorted(hdrs.items()), MANIFEST_FETCH_S, host=host,
+                                          max_bytes=MANIFEST_MAX_BODY + (1 << 16))
+    except OSError as e:
+        why = 'nothing answers at %s (%s)' % (upstream_name(), e.strerror or e)
+        ready_write('failed', why)
+        return finish('failed', error=why)
+    if body is None:
+        why = '%s answered the manifest with an incomplete response (bad framing or over the cap)' % upstream_name()
+        ready_write('failed', why)
+        return finish('failed', error=why)
+    man = manifest_doc(body)
+    url = manifest_launch(man)
+    held = store_manifest(path, {**hdrs, b'host': host}, head, body) if (status == 200 and url) else None
+    if status == 200 and url and held is not None:
+        rec['manifest_seconds'] = round(time.time() - t0, 1)
+        ready_write('ready', 'the manifest is held (%d bytes; launchAsset %s)' % (len(body), url[:120]), manifest_status=status)
+    elif status == 200 and url:
+        # a manifest we did NOT hold (over the budget): it passes through untouched; ready must not promise a copy
+        # (review 17: ready is only for a currently servable entry)
+        ready_write('pass', 'the manifest is not held (the hold budget): it passes through untouched; the launcher talks to %s directly'
+                    % upstream_name(), manifest_status=status)
+    elif status == 200 and man is not None:
+        # a 200 whose body parses but is not a manifest with a launchAsset: a bare React Native packager (verified), or
+        # something else JSON. Nothing is held, and `ready` says which (review 16/17: ready only for a parsed manifest).
+        ready_write('plain', '%s answered 200 but not a manifest with a launchAsset (a bare React Native packager, or not Metro): nothing is held'
+                    % upstream_name(), manifest_status=status)
+        return finish('skipped', manifest_status=status,
+                      reason='%s did not answer an Expo manifest with a launchAsset (a bare React Native packager, or not Metro): '
+                             'nothing to prewarm, the app builds its bundle on first request' % upstream_name())
+    else:
+        ready_write('failed', '%s answered %s%s for the manifest' % (upstream_name(), status,
+                    '' if status != 200 else ' with a body that is not a manifest'), manifest_status=status)
+    if status != 200 or not url:
+        return finish('skipped', manifest_status=status,
+                      reason='%s answered %s for the manifest: nothing to prewarm' % (upstream_name(), status))
+    if not PREWARM_FILE:   # the lab fixture route runs its own bundle precheck; the manifest hold above applies to it too
+        return finish('done', bytes=0, status=200, note='manifest held; the bundle prewarm is off for this route')
+    path = '/' + url.split('://', 1)[1].split('/', 1)[-1] if '/' in url.split('://', 1)[1] else '/'
+    query = path.partition('?')[2]
+    rec.update(state='bundling', url=url, path=path[:400],
+               variant={k: v for k, _, v in (kv.partition('=') for kv in query.split('&')) if k.startswith(('transform.', 'unstable_', 'dev', 'minify', 'lazy'))})
+    prewarm_write(rec)
+    st = {'bytes': 0, 'tail': b'', 'inner': None, 'last': 0.0}
+
+    def on_data(chunk):
+        if time.time() - t0 > PREWARM_S:
+            raise socket.timeout()
+        st['bytes'] += len(chunk)
+        st['tail'] = (st['tail'] + chunk)[-8192:]
+        if st['inner'] is None:
+            i = chunk.find(b'X-Http-Status: ')
+            if i >= 0:
+                try:
+                    st['inner'] = int(chunk[i + 15:i + 18])
+                except ValueError:
+                    pass
+            j = chunk.rfind(b'{"done":')
+            if j >= 0:
+                try:
+                    d = json.loads(chunk[j:chunk.index(b'}', j) + 1])
+                    rec.update(modules_done=d.get('done'), modules_total=d.get('total'))
+                except ValueError:
+                    pass
+        now = time.time()
+        if now - st['last'] >= 0.5:
+            st['last'] = now
+            rec.update(seconds=round(now - t0, 1), bytes=st['bytes'])
+            prewarm_write(rec)
+
+    try:
+        status, head, _ = upstream_get(path.encode('latin-1'), [(b'Accept', b'multipart/mixed')], PREWARM_S, on_data)
+    except socket.timeout:
+        return finish('timeout', bytes=st['bytes'], error='Metro had not finished the bundle after %d s; the app waits for it itself' % PREWARM_S)
+    except OSError as e:
+        return finish('failed', bytes=st['bytes'], error='%s while Metro built the bundle' % (e.strerror or e))
+    code = st['inner'] if st['inner'] is not None else status
+    if code == 200:
+        return finish('done', bytes=st['bytes'], status=200)
+    finish('failed', bytes=st['bytes'], status=code, error='Metro answered %s for the bundle: %s' % (code, metro_error_text(st['tail'])))
+    event('error', 'Metro at %s cannot build the bundle the app will ask for: %s' % (upstream_name(), rec['error']))
+
+
+def upstream_name():
+    return '%s:%d' % (UPSTREAM_HOST, UPSTREAM)
+
+
+def note_upstream(ok, error=None):
+    with log_lock:
+        UPSTREAM_STATE.update(answering=ok, error=error, at=round(time.time(), 1))
+        if not ok:
+            STATS['upstream_refused'] += 1
+
+
+def upstream_connect(timeout=600):
+    try:
+        up = socket.create_connection((UPSTREAM_HOST, UPSTREAM), timeout=10)
+        if sys.platform == 'linux' and (peer_socket(up) or {}).get('uid') != os.getuid():
+            up.close()
+            raise PermissionError(errno.EACCES, 'the local packager must belong to your Unix account')
+    except OSError as e:
+        note_upstream(False, e.strerror or str(e))
+        raise
+    up.settimeout(timeout)
+    note_upstream(True)
+    return up
+
+
+def check_upstream():
+    """is Metro there now: {'upstream', 'answering', 'error', 'status'} from one GET /status"""
+    out = {'upstream': upstream_name(), 'answering': False, 'error': None, 'status': None}
+    try:
+        up = upstream_connect(timeout=5)
+    except OSError as e:
+        out['error'] = 'nothing answers at %s (%s)' % (upstream_name(), e.strerror or e)
+        return out
+    try:
+        up.sendall(b'GET /status HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' % upstream_name().encode())
+        data = b''
+        while len(data) < 4096:
+            chunk = up.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        out['status'] = data.split(b'\r\n', 1)[0].decode('latin-1')[:80]
+        out['answering'] = data.startswith(b'HTTP/')
+        out['packager'] = b'packager-status:running' in data
+        if not out['answering']:
+            out['error'] = '%s accepted the connection but did not answer HTTP' % upstream_name()
+    except OSError as e:
+        out['error'] = '%s did not answer (%s)' % (upstream_name(), e.strerror or e)
+    finally:
+        up.close()
+    return out
+
+
+def dechunk(body):
+    """the payload of a COMPLETE chunked body, or None when the framing is not: every chunk's data is followed by its
+    CRLF, the terminating zero chunk is followed by the trailer section's blank line (trailers are consumed and not
+    replayed), and nothing is left over. r27: the old decoder skipped delimiters without checking them, stopped at the
+    zero size without consuming trailers, and silently returned a prefix of a truncated stream - none of that is
+    admissible for the hold."""
+    out, off = [], 0
+    while True:
+        end = body.find(b'\r\n', off)
+        if end < 0:
+            return None
+        field = body[off:end].split(b';')[0].strip()
+        try:
+            size = int(field, 16)
+        except ValueError:
+            return None
+        if size < 0:
+            return None
+        off = end + 2
+        if size == 0:
+            while True:                       # the trailer section: header lines, then the blank line that ends it
+                end = body.find(b'\r\n', off)
+                if end < 0:
+                    return None
+                if end == off:
+                    return b''.join(out) if body[end + 2:] == b'' else None
+                off = end + 2
+        if off + size + 2 > len(body) or body[off + size:off + size + 2] != b'\r\n':
+            return None
+        out.append(body[off:off + size])
+        off += size + 2
+
+
+def request_head(head):
+    """the request as sent upstream: the same lines, with Connection: close (Metro then ends the answer by closing, so
+    nothing waits for its keep-alive)"""
+    lines = [l for l in head.split(b'\r\n') if not l.lower().startswith((b'connection:', b'keep-alive:', b'proxy-connection:'))]
+    return b'\r\n'.join(lines + [b'Connection: close']) + b'\r\n\r\n'
+
+
+def ws_relay(conn, head, rest, first):
+    """carry a WebSocket to the upstream when it takes the upgrade; False when it does not (then the stub answers)"""
+    try:
+        up = upstream_connect()
+    except OSError:
+        return False
+    try:
+        up.sendall(head + b'\r\n\r\n' + rest)
+        up.settimeout(10)
+        rhead, body = read_head(up)
+        if rhead is None or not rhead.split(b'\r\n')[0].split(b' ')[1:2] == [b'101']:
+            up.close()
+            return False
+        up.settimeout(None)
+        conn.sendall(rhead + b'\r\n\r\n' + body)
+    except (OSError, IndexError):
+        up.close()
+        return False
+    path = first.split(b' ')[1] if first.count(b' ') >= 2 else b''
+    is_message = path.startswith(b'/message')
+    with log_lock:
+        STATS['ws_relayed'] += 1
+        RELAYED['message'] += 1 if is_message else 0
+    counter = [0, 0]
+    t = threading.Thread(target=relay, args=(conn, up, counter, 0), daemon=True)
+    t.start()
+    relay(up, conn, counter, 1)
+    t.join(5)
+    up.close()
+    with log_lock:
+        RELAYED['message'] -= 1 if is_message else 0
+    log('ws relayed %s up=%d down=%d' % (first.decode('latin-1')[:120], counter[0], counter[1]))
+    return True
+
+
+def upstream_reload():
+    """a real Metro reloads its own clients: POST /reload"""
+    try:
+        up = upstream_connect(timeout=10)
+        up.sendall(b'POST /reload HTTP/1.1\r\nHost: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' % upstream_name().encode())
+        ok = up.recv(64).split(b' ')[1:2] == [b'200']
+        up.close()
+        return ok
+    except OSError:
+        return False
+
+
+def expo_reload() -> bool:
+    """Broadcast through the local packager's message socket."""
+    key = base64.b64encode(os.urandom(16))
+    accept = base64.b64encode(hashlib.sha1(key + GUID).digest())
+    request = (
+        b'GET /message HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\n'
+        b'Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n'
+        b'Sec-WebSocket-Key: %s\r\n\r\n'
+    ) % (upstream_name().encode(), key)
+    try:
+        with upstream_connect(timeout=3) as sock:
+            sock.settimeout(3)
+            sock.sendall(request)
+            header, _ = read_head(sock)
+            if not header or http_status(header) != 101:
+                return False
+            for line in header.split(b'\r\n')[1:]:
+                name, _, value = line.partition(b':')
+                if name.lower() == b'sec-websocket-accept' and value.strip() == accept:
+                    break
+            else:
+                return False
+            payload = b'{"version":2,"method":"reload"}'
+            mask = os.urandom(4)
+            encoded = bytes(value ^ mask[i % 4] for i, value in enumerate(payload))
+            sock.sendall(bytes((0x81, 0x80 | len(payload))) + mask + encoded)
+            return True
+    except OSError:
+        return False
+
+
+def refuse_502(conn, why):
+    body = ('Frostline Metro front: %s. Start Metro there (npx expo start --dev-client --port %d), or launch with the address '
+            'Metro really listens on: frostline rn up APP --port PORT\n' % (why, UPSTREAM)).encode()
+    try:
+        conn.sendall(b'HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\nContent-Length: %d\r\n\r\n'
+                     % len(body) + body)
+    except OSError:
+        pass
+
+
+def handle(conn):
+    first = b'?'
+    track = None
+    try:
+        head, rest = read_head(conn)
+        if head is None:
+            log('drop no-request bytes=%d' % len(rest))
+            return
+        lines = head.split(b'\r\n')
+        first = lines[0]
+        headers = {}
+        for l in lines[1:]:
+            k, _, v = l.partition(b':')
+            headers[k.strip().lower()] = v.strip()
+        path = first.split(b' ')[1] if first.count(b' ') >= 2 else b''
+        if path.startswith(b'/__frostline/'):
+            conn.sendall(b'HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+            return
+        if b'websocket' in headers.get(b'upgrade', b'').lower():
+            with log_lock:
+                STATS['ws_open'] += 1; STATS['ws_active'] += 1
+            log('ws open %s' % first.decode('latin-1')[:200])
+            try:
+                if ws_relay(conn, head, rest, first):
+                    return
+                frames = websocket(conn, first, headers, rest)
+            finally:
+                with log_lock:
+                    STATS['ws_active'] -= 1
+            with log_lock:
+                STATS['ws_frames'] += frames
+            log('ws close %s frames=%d' % (first.decode('latin-1')[:120], frames))
+            return
+        log('http-start %s' % first.decode('latin-1')[:200])
+        if b'.bundle' in path or path.split(b'?')[0] == b'/':   # lab 5 r19: the app's manifest and bundle requests are remembered
+            track = Track('bundle' if b'.bundle' in path else 'manifest', path)
+        if track and track.kind == 'manifest' and first.split(b' ')[0] in (b'GET', b'HEAD') and manifest_serve(conn, first, headers):
+            track.end('loaded', status=200, from_manifest_copy=True)   # lab 5 r24: held copy, answered at once
+            return
+        try:
+            up = upstream_connect()
+        except OSError as e:
+            why = 'nothing answers at %s (%s)' % (upstream_name(), e.strerror or e)
+            if track:
+                track.end('failed', error=why)
+            refuse_502(conn, why)
+            raise
+        up.sendall(request_head(head) + rest)
+        if track and track.kind == 'manifest' and first.split(b' ')[0] in (b'GET', b'HEAD'):
+            # r27: only GET/HEAD may trigger a fetch-ahead (the fetch itself is a GET; a later HEAD may read it)
+            kick_manifest_fetch(path, headers)
+            if manifest_wait_fallback(conn, up, first, headers):
+                track.end('loaded', status=200, from_manifest_copy=True)
+                return
+        counter = [len(head) + 4 + len(rest), 0, None]
+        t = threading.Thread(target=relay, args=(conn, up, counter, 0), daemon=True)
+        t.start()
+        chunks, got = [], b''
+        while b'\r\n\r\n' not in got and len(got) < 262144:   # the answer's head first: it decides relay-as-it-arrives or hold
+            chunk = up.recv(1 << 20)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            got += chunk
+        h0 = got.partition(b'\r\n\r\n')[0].lower()
+        chunked = b'transfer-encoding:' in h0 and b'chunked' in h0.split(b'transfer-encoding:', 1)[1].split(b'\r\n', 1)[0]
+        js = b'javascript' in h0 or b'.bundle' in path or b'.map' in path
+        if chunked and js and b'\r\n\r\n' in got:
+            # lab 5 r18: a real Metro's bundle (and its multipart progress): relayed as it arrives, byte for byte
+            sent, inner, tail, gone = 0, None, b'', None
+            try:
+                while True:
+                    if got:
+                        if track and inner is None:
+                            i = got.find(b'X-Http-Status: ')   # a multipart answer: the status of the bundle part
+                            if i >= 0 and got[i + 15:i + 18].isdigit():
+                                inner = int(got[i + 15:i + 18])
+                        if track:
+                            tail = (tail + got)[-8192:]
+                        try:
+                            conn.sendall(got)
+                        except OSError as e:
+                            gone = e
+                            raise
+                        sent += len(got)
+                    got = up.recv(1 << 20)
+                    if not got:
+                        break
+            finally:
+                up.close()
+                if track:
+                    code = inner if inner is not None else http_status(h0)
+                    if gone is not None or (counter[2] and time.time() - counter[2] > 0.5):
+                        track.end('failed', bytes=sent, closed_by_app=True,
+                                  error='the app closed the download after %.1f s, before Metro had finished it (%d bytes sent)'
+                                        % ((counter[2] or time.time()) - track.t0, sent))
+                    elif code == 200:
+                        track.end('loaded', bytes=sent, status=200)
+                    else:
+                        track.end('failed', bytes=sent, status=code, error='Metro answered %s: %s' % (code, metro_error_text(tail)))
+            try:
+                conn.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            t.join(5)
+            with log_lock:
+                STATS['http'] += 1; STATS['passthrough_js'] += 1; STATS['streamed'] += 1
+            log('http-upstream %s bytes=%d' % (first.decode('latin-1')[:120], sent))
+            log('http %s up=%d down=%d streamed' % (first.decode('latin-1')[:200], counter[0], sent))
+            return
+        while True:
+            chunk = up.recv(1 << 20)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        resp = b''.join(chunks)
+        del chunks, got
+        rhead, sep, body = resp.partition(b'\r\n\r\n')
+        framing_complete = True
+        if sep and chunked:
+            plain = dechunk(body)
+            if plain is None:
+                framing_complete = False      # r27: an incomplete chunked answer is served as received but never held
+            else:
+                body = plain
+                rhead = b'\r\n'.join([l for l in rhead.split(b'\r\n') if not l.lower().startswith((b'transfer-encoding:', b'content-length:'))]
+                                     + [b'Content-Length: %d' % len(body)])
+                resp = rhead + b'\r\n\r\n' + body
+        elif sep:
+            declared = None
+            for l in rhead.split(b'\r\n')[1:]:
+                if l.lower().startswith(b'content-length:'):
+                    try:
+                        declared = int(l.split(b':', 1)[1].strip())
+                    except ValueError:
+                        declared = None
+                    break
+            if declared is not None and len(body) != declared:
+                framing_complete = False      # a body shorter/longer than its Content-Length is truncated: never held
+        if (track and track.kind == 'manifest' and framing_complete and sep and http_status(rhead) == 200 and body
+                and first.split(b' ')[0] == b'GET'):
+            store_manifest(path, headers, rhead, body)   # r27: hold the exact bytes of a COMPLETE GET answer only
+        if sep:
+            hl = rhead.split(b'\r\n')
+            ctype = b''.join(l.split(b':', 1)[1].strip().lower() for l in hl[1:] if l.lower().startswith(b'content-type:'))
+            passthrough = b'javascript' in ctype or b'.bundle' in path or b'.map' in path
+            if passthrough:
+                with log_lock:
+                    STATS['passthrough_js'] += 1
+        log('http-upstream %s bytes=%d' % (first.decode('latin-1')[:120], len(resp)))
+        if track:
+            code = http_status(rhead)
+            if code != 200:
+                track.end('failed', status=code, error=('Metro answered %s: %s' % (code, metro_error_text(body))) if sep
+                          else '%s closed the connection without an answer' % upstream_name())
+            elif counter[2] and time.time() - counter[2] > 0.5:
+                track.end('failed', closed_by_app=True, error='the app closed the request after %.1f s, before Metro had answered'
+                                                                 % (counter[2] - track.t0))
+        conn.sendall(resp)
+        if b'.bundle' in path and b'role=' not in path and sep and body and rhead.split(b' ', 2)[1:2] == [b'200']:
+            log('bundle-ok bytes=%d' % len(body))
+        counter[1] = len(resp)
+        if track:
+            track.end('loaded', bytes=len(resp), status=200)
+        try:
+            conn.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        t.join(5)
+        up.close()
+        with log_lock:
+            STATS['http'] += 1
+        log('http %s up=%d down=%d' % (first.decode('latin-1')[:200], counter[0], counter[1]))
+    except OSError as e:
+        with log_lock:
+            STATS['errors'] += 1
+        log('error %s %s' % (first.decode('latin-1')[:120], e))
+        if track:
+            track.end('failed', closed_by_app=True, error='the connection to the app ended first (%s)' % (e.strerror or e))
+    finally:
+        if track:
+            track.end('failed', error='the request ended without an answer')
+        conn.close()
+
+
+
+class Forward:
+    """Carry one device-scoped forward directly into the front through socket pairs."""
+
+    def __init__(self, cli: list[str], port: int, stderr):
+        self.id = 'rn-%d' % port
+        self.process = subprocess.Popen(
+            [*cli, 'forward', 'agent', '--id', self.id, '--port', str(port)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+        )
+        self.mux = Mux(self.process.stdout, self.process.stdin)
+        self.hello = queue.Queue(maxsize=1)
+        self.closed = threading.Event()
+        self.pipes = {}
+        self.lock = threading.Lock()
+        self.budget = Budget()
+        threading.Thread(target=self.receive, daemon=True).start()
+        threading.Thread(target=self.ping, daemon=True).start()
+
+    def ping(self) -> None:
+        while not self.closed.wait(15):
+            try:
+                self.mux.send(PING)
+            except OSError:
+                return
+
+    def done(self, pipe) -> None:
+        with self.lock:
+            self.pipes.pop(pipe.id, None)
+
+    def open(self, cid: int, request: bytes) -> None:
+        with self.lock:
+            allowed = (json.loads(request).get('id') == self.id and cid not in self.pipes
+                       and len(self.pipes) < MAX_OPEN and self.budget.may_open())
+            if allowed:
+                channel, front = socket.socketpair()
+                pipe = self.pipes[cid] = Pipe(self.mux, cid, channel, self.done, self.budget)
+        if not allowed:
+            self.mux.send(FAIL, cid, b'forward connection refused')
+            return
+        self.mux.send(OPENED, cid)
+        pipe.start()
+        threading.Thread(target=handle, args=(front,), daemon=True).start()
+
+    def receive(self) -> None:
+        acknowledged = False
+        try:
+            while frame := self.mux.recv():
+                kind, cid, data = frame
+                if kind == HELLO and not acknowledged:
+                    self.hello.put(json.loads(data))
+                    acknowledged = True
+                elif kind == BYE:
+                    if not acknowledged:
+                        self.hello.put(json.loads(data))
+                        acknowledged = True
+                    break
+                elif kind == OPEN and acknowledged:
+                    self.open(cid, data)
+                elif kind in (DATA, EOF, CLOSE) and acknowledged:
+                    with self.lock:
+                        pipe = self.pipes.get(cid)
+                    if pipe is not None:
+                        if kind == CLOSE:
+                            pipe.close()
+                        else:
+                            pipe.feed(data if kind == DATA else None)
+        except (OSError, ValueError):
+            pass
+        finally:
+            if not acknowledged:
+                self.hello.put({'ok': False, 'message': 'the device forward closed before startup'})
+            with self.lock:
+                remaining = list(self.pipes.values())
+            for pipe in remaining:
+                pipe.close()
+            self.closed.set()
+
+    def close(self) -> None:
+        if self.process.stdin is not None:
+            self.process.stdin.close()
+        try:
+            self.process.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        if self.process.stdout is not None:
+            self.process.stdout.close()
+
+
+def private_directory(path: Path, *, parent: bool = False) -> Path:
+    path.mkdir(mode=0o700, exist_ok=True)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & (0o022 if parent else 0o077):
+        raise PermissionError('the RN state directory must be owned and secured by your Unix account')
+    return path
+
+
+def state_directory(device: str | None) -> Path:
+    state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+    state.mkdir(parents=True, exist_ok=True)
+    base = private_directory(private_directory(state / 'frostline', parent=True) / 'rn')
+    scope = '%s:%s' % (os.environ.get('FROSTLINE_CONTEXT') or os.environ.get('FROSTLINE_HOST', ''), device or 'default')
+    return private_directory(base / hashlib.sha256(scope.encode()).hexdigest()[:12])
+
+
+def same_user(conn: socket.socket) -> bool:
+    if sys.platform == 'linux':
+        data = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+        return struct.unpack('3i', data)[1] == os.getuid()
+    # The filesystem owner check and 0700 directory restrict access on other hosts.
+    return True
+
+
+def control_request(conn: socket.socket) -> dict:
+    conn.settimeout(5)
+    if not same_user(conn):
+        return {'ok': False, 'error': 'permission'}
+    command = conn.recv(64).strip()
+    if command == b'status':
+        return {'ok': True, 'front': dict(READY), 'app': app_state()}
+    if command == b'reload':
+        sent, held = reload_all()
+        with log_lock:
+            relayed = RELAYED['message']
+            manifest = APP['manifest']
+        reload_upstream = expo_reload if manifest and manifest.get('state') == 'loaded' else upstream_reload
+        if relayed and reload_upstream():
+            sent, held = sent + relayed, held + relayed
+        return {'ok': sent > 0, 'reload_sent': sent, 'message_sockets': held}
+    return {'ok': False, 'error': 'usage'}
+
+
+def control_loop(listener: socket.socket, closed: threading.Event) -> None:
+    listener.settimeout(0.5)
+    while not closed.is_set():
+        try:
+            client, _ = listener.accept()
+        except TimeoutError:
+            continue
+        except OSError:
+            return
+        with client:
+            try:
+                client.sendall(json.dumps(control_request(client)).encode() + b'\n')
+            except OSError:
+                pass
+
+
+def control(directory: Path, verb: str) -> dict:
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(10)
+        client.connect(str(directory / 'control'))
+        if not same_user(client):
+            raise PermissionError('the RN session belongs to another account')
+        client.sendall(verb.encode() + b'\n')
+        with client.makefile('rb') as reply:
+            return json.loads(reply.readline(65536))
+
+
+def cli_json(cli: list[str], args: list[str], timeout: int = 420) -> dict:
+    result = subprocess.run([*cli, *args, '--json'], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=timeout)
+    try:
+        return json.loads(result.stdout.splitlines()[-1])
+    except (IndexError, ValueError):
+        raise ValueError('frostline %s returned no result' % args[0]) from None
+
+
+def app_args(address: str, caller_args: list[str]) -> list[str]:
+    for arg in caller_args:
+        url = re.search(r'(?:^|=)[a-z][a-z0-9+.-]*://([^/?#]*)([^\s]*)', arg, re.IGNORECASE)
+        if url and ('@' in url[1] or '?' in url[2] or '#' in url[2]):
+            raise ValueError('app arguments may not carry URL userinfo, a query or a fragment')
+    opts = ['-RCT_jsLocation', address, '--initialUrl', 'http://' + address,
+            '-EXDevMenuIsOnboardingFinished', 'YES', '-EXDevMenuShowsAtLaunch', 'NO',
+            '-EXDevMenuDisableAutoLaunch', 'YES', '-EXDevMenuShowFloatingActionButton', 'NO']
+    return ['--app-arg=' + arg for arg in opts + caller_args]
+
+
+UP_OPTION_RX = re.compile(r'^--[a-z][a-z0-9-]*(=.*)?$')
+
+
+def up_options(words: list[str]) -> list[str]:
+    """generic `frostline up` options a project adapter passes through (--variant=V, --project-origin=..., ...)"""
+    for word in words:
+        if not UP_OPTION_RX.match(word) or word.partition('=')[0] in ('--app-arg', '--secrets', '--secret-arg', '--json'):
+            raise ValueError('not a plain up option: %s' % word.partition('=')[0][:40])
+    return list(words)
+
+
+RELOAD_SETTLE_S = 20.0   # c4.5-a3: a second reload right after the first reached home crashed the app; 30 s apart 3/3 passed
+
+
+def reload_with_proof(cli: list[str], directory: Path, expect: str | None, settle: float, timeout: float = 120.0) -> dict:
+    """reload through the front and prove it: a fresh bundle request after the reload, its successful response, then the
+    expected label on screen (when one is given)"""
+    last_file = directory / 'last-reload'
+    try:
+        last = float(last_file.read_text())
+    except (OSError, ValueError):
+        last = 0.0
+    waited = max(0.0, settle - (time.time() - last))
+    time.sleep(waited)
+    t0 = time.time()
+    sent = control(directory, 'reload')
+    if not sent.get('ok'):
+        return dict(sent, ok=False, message='the front holds no packager message socket: the reload was not sent')
+    deadline, bundle = t0 + timeout, None
+    while time.time() < deadline:
+        bundle = (control(directory, 'status').get('app') or {}).get('bundle') or {}
+        if (bundle.get('started') or 0) >= t0 and bundle.get('state') in ('loaded', 'failed', 'error'):
+            break
+        time.sleep(0.25)
+    else:
+        return {'ok': False, 'reload_sent': sent.get('reload_sent'), 'message': 'the app did not load a fresh bundle within %d s' % timeout}
+    out = {'reload_sent': sent.get('reload_sent'), 'settle_wait_s': round(waited, 1),
+           'bundle_request_s': round(bundle['started'] - t0, 3), 'bundle': bundle.get('state')}
+    if bundle.get('state') != 'loaded':
+        return dict(out, ok=False, message='the reloaded bundle failed: %s' % (bundle.get('error') or bundle.get('state')))
+    out['bundle_ok_s'] = round(bundle['started'] + (bundle.get('seconds') or 0) - t0, 3)
+    if expect:
+        seen = cli_json(cli, ['wait-for', expect, '--timeout', str(int(max(5, deadline - time.time())))], 180)
+        if not seen.get('ok'):
+            return dict(out, ok=False, message='the expected label %r is not on screen after the reload' % expect)
+        out['ready_s'] = round(time.time() - t0, 3)
+    with open(last_file, 'w', opener=private_file) as f:
+        f.write(str(time.time()))
+    return dict(out, ok=True)
+
+
+def adapter(cli: list[str], directory: Path) -> dict:
+    """the shipped project adapter (frostline-reload-rn): one JSON request from `frostline dev` on stdin.
+    up: fork the RN session as its own process (it holds the device forward until the device goes down) and answer its
+    launch result; reload: reload with proof. config: {service: NAME (the packager service), port: N, ready: LABEL,
+    settle_s: S}"""
+    request = json.loads(sys.stdin.read(1 << 20))
+    config = request.get('config') or {}
+    expect = request.get('expect_visible') or config.get('ready')
+    if expect is not None and not isinstance(expect, str):
+        raise ValueError('config ready must be a label')
+    if request.get('action') == 'reload':
+        settle = config.get('settle_s', RELOAD_SETTLE_S)
+        if isinstance(settle, bool) or not isinstance(settle, (int, float)) or not 0 <= settle <= 300:
+            raise ValueError('config settle_s must be 0 to 300 seconds')
+        return reload_with_proof(cli, directory, expect, float(settle))
+    if request.get('action') != 'up':
+        raise ValueError('unknown adapter action')
+    service = config.get('service')
+    port = ((request.get('services') or {}).get(service) or {}).get('port') if service else config.get('port', 8081)
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError('the packager service %s has no ready port' % service if service else 'config port must be 1 to 65535')
+    launch_args, up_words = [], []
+    for word in request.get('launch') or []:
+        key, _, value = str(word).partition('=')
+        (launch_args if key == '--app-arg' else up_words).append(value if key == '--app-arg' else str(word))
+    options = argparse.Namespace(app=str(request['app']), port=port, host='127.0.0.1', minutes=int(request.get('minutes') or 60),
+                                 wait_for=expect, app_arg=launch_args, up_option=up_options(up_words))
+    # the session is this process's own child: it holds the device forward and the front until the device goes down,
+    # past the adapter's answer (no re-exec: a shipped extension runs from a pinned descriptor)
+    import select
+    read_end, write_end = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(read_end)
+        os.setsid()
+        null = os.open(os.devnull, os.O_RDWR)
+        os.dup2(null, 0)
+        os.dup2(write_end, 1)
+        os.dup2(null, 2)
+        try:
+            code = launch(cli, options, directory)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            print(json.dumps({'ok': False, 'error': 'rn', 'message': str(error)}), flush=True)
+            code = 1
+        except BaseException:   # noqa: BLE001 - the forked session never returns into the adapter
+            code = 1
+        os._exit(code)
+    os.close(write_end)
+    line, deadline = b'', time.time() + 540
+    while not line.endswith(b'\n') and time.time() < deadline:
+        ready, _, _ = select.select([read_end], [], [], 1.0)
+        if ready:
+            chunk = os.read(read_end, 65536)
+            if not chunk:
+                break
+            line += chunk
+    os.close(read_end)
+    try:
+        result = json.loads(line.splitlines()[0]) if line.strip() else None
+    except ValueError:
+        result = None
+    alive = os.waitpid(pid, os.WNOHANG) == (0, 0)
+    if not isinstance(result, dict):
+        if alive:
+            os.kill(pid, signal.SIGTERM)
+        return {'ok': False, 'message': 'the RN session did not report a launch result'}
+    return dict(result, session_pid=pid if alive else None)
+
+
+def launch(cli: list[str], options: argparse.Namespace, directory: Path) -> int:
+    global LOG, EVENTS, PUBLIC_HOST, UPSTREAM, UPSTREAM_HOST
+    import tempfile
+
+    run = Path(tempfile.mkdtemp(prefix='run-', dir=directory))
+    LOG, EVENTS = str(run / 'front.log'), str(run / 'events.jsonl')
+    UPSTREAM_HOST, UPSTREAM = options.host, options.port
+    if not check_upstream()['answering']:
+        raise ValueError('start your packager on %s first' % upstream_name())
+    socket_path = directory / 'control'
+    with open(directory / 'lock', 'a', opener=private_file) as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('an RN session is already active for this device') from None
+        socket_path.unlink(missing_ok=True)
+        with socket.socket(socket.AF_UNIX) as listener, open(run / 'forward.log', 'a', opener=private_file) as log_file:
+            forward = Forward(cli, options.port, log_file)
+            try:
+                try:
+                    hello = forward.hello.get(timeout=25)
+                except queue.Empty:
+                    raise ValueError('the device forward did not start within 25 seconds') from None
+                if not hello.get('ok'):
+                    raise ValueError(hello.get('message') or 'the device forward refused the launch')
+                if not hello.get('armed'):
+                    raise ValueError('the selected device is already up. Run frostline down before starting the RN session.')
+                PUBLIC_HOST = str(ipaddress.IPv4Address(hello['address']))
+                address = '%s:%d' % (PUBLIC_HOST, options.port)
+                listener.bind(str(socket_path))
+                listener.listen(4)
+                threading.Thread(target=control_loop, args=(listener, forward.closed), daemon=True).start()
+                threading.Thread(target=manifest_start, daemon=True).start()
+                threading.Thread(target=health_loop, daemon=True).start()
+                result = cli_json(cli, ['up', options.app, '--minutes', str(options.minutes), *app_args(address, options.app_arg),
+                                        *up_options(options.up_option)])
+                if result.get('ok') and options.wait_for:
+                    result['app_ready'] = cli_json(cli, ['wait-for', options.wait_for, '--timeout', '60'], 90)
+                    result['ok'] = bool(result['app_ready'].get('ok'))
+                if forward.closed.is_set():
+                    result.update(ok=False, error='forward-ended', message='the forward ended while the app started')
+                print(json.dumps(dict(result, front_log=LOG)), flush=True)
+                if not result.get('ok'):
+                    return 1
+                forward.closed.wait()
+                return 0
+            finally:
+                forward.close()
+                socket_path.unlink(missing_ok=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog='frostline rn')
+    parser.add_argument('--device', default=os.environ.get('FROSTLINE_DEVICE'))
+    sub = parser.add_subparsers(dest='verb', required=True)
+    up = sub.add_parser('up')
+    up.add_argument('app')
+    up.add_argument('--port', type=int, default=8081, choices=range(1, 65536), metavar='PORT')
+    up.add_argument('--host', default='127.0.0.1')
+    up.add_argument('--minutes', type=int, default=60, choices=range(1, 1441), metavar='MINUTES')
+    up.add_argument('--wait-for', metavar='LABEL')
+    up.add_argument('--app-arg', action='append', default=[])
+    up.add_argument('--up-option', action='append', default=[], help='a plain `frostline up` option, passed through')
+    sub.add_parser('status')
+    reload = sub.add_parser('reload')
+    reload.add_argument('--expect', metavar='LABEL', help='prove the reload: a fresh bundle, then this label on screen')
+    reload.add_argument('--settle', type=float, default=None, metavar='S',
+                        help='seconds kept after the previous reload (default %g)' % RELOAD_SETTLE_S)
+    sub.add_parser('adapter', help='the project adapter (frostline dev): one JSON request on stdin')
+    options = parser.parse_args()
+    cli = [os.environ.get('FROSTLINE_BIN') or '/usr/local/bin/frostline']
+    if options.device:
+        cli.extend(('--device', options.device))
+    try:
+        if options.verb == 'up':
+            if not ipaddress.IPv4Address(options.host).is_loopback:
+                raise ValueError('the packager host must be an IPv4 loopback address')
+        directory = state_directory(options.device)
+        if options.verb == 'up':
+            up_options(options.up_option)
+            return launch(cli, options, directory)
+        if options.verb == 'adapter':
+            result = adapter(cli, directory)
+        elif options.verb == 'reload' and (options.expect or options.settle is not None):
+            result = reload_with_proof(cli, directory, options.expect, RELOAD_SETTLE_S if options.settle is None else options.settle)
+        else:
+            result = control(directory, options.verb)
+        print(json.dumps(result), flush=True)
+        return 0 if result.get('ok') else 1
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        print(json.dumps({'ok': False, 'error': 'rn', 'message': str(error)}), flush=True)
+        return 1
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None

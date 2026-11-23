@@ -242,17 +242,6 @@ class AddError(Exception):
         self.what, self.why, self.nxt = what, why, nxt
 
 
-def add_metro_settings(args):
-    url, digest = args.metro_url, args.metro_bundle_sha256
-    if getattr(args, 'no_metro', False) and (url or digest):
-        raise AddError('--no-metro removes the stored Metro URL; it cannot be combined with Metro settings')
-    if url and not re.fullmatch(r'[0-9A-Za-z.-]+:[0-9]{1,5}', url):
-        raise AddError('--metro-url takes HOST:PORT, for example 127.0.0.1:8081')
-    if digest and not re.fullmatch(r'[0-9a-f]{64}', digest):
-        raise AddError('--metro-bundle-sha256 takes a 64-digit hex sha256')
-    return {'metro_url': url or '127.0.0.1:8081', 'metro_bundle_sha256': digest} if url or digest else None
-
-
 APP_ARCHIVE_BYTES = 4 << 30
 APP_ARCHIVE_ENTRIES = 50000
 APP_ARCHIVE_DEPTH = 48
@@ -502,46 +491,6 @@ def _launch_settings(path: str | Path) -> dict:
         return {}
 
 
-def devmenu_default_args(app: str | Path | None) -> list[str]:
-    """r27 (root's DJ ask): a Metro launch into an app that carries the expo dev-menu should land with the dev overlay
-    OFF - the menu's first-launch onboarding and the floating button cost a dev 3-4 menu actions per session. Returns
-    the launch arguments to add: -EXDevMenuShowsAtLaunch NO, -EXDevMenuIsOnboardingFinished YES,
-    -EXDevMenuShowFloatingActionButton NO. The app is recognised from its BUNDLE'S CONTENTS (the dev-menu's own files),
-    never from a bundle id or a name; a key the app's Info.plist sets itself keeps its own value (its argument is not
-    added). A caller can still override any of them with an explicit --app-arg (appended after these)."""
-    if not app or not os.path.isdir(app):
-        return []
-    import glob as _glob
-    named = ('EXDevMenu.bundle', 'EXDevMenu.framework', 'ExpoDevMenu.framework',
-             'Frameworks/EXDevMenu.framework', 'Frameworks/ExpoDevMenu.framework')
-    found = any(os.path.exists(os.path.join(app, n)) for n in named) or bool(
-        _glob.glob(os.path.join(app, '*DevMenu*')) + _glob.glob(os.path.join(app, 'Frameworks', '*DevMenu*')))
-    if not found:
-        return []
-    keys = (('EXDevMenuShowsAtLaunch', 'NO'), ('EXDevMenuIsOnboardingFinished', 'YES'),
-            ('EXDevMenuShowFloatingActionButton', 'NO'))
-    set_by_app = set()
-    try:
-        with open(os.path.join(app, 'Info.plist'), 'rb') as f:
-            pl = plistlib.load(f)
-        set_by_app = {k for k, _ in keys if k in pl}
-    except Exception:   # noqa: BLE001  (no Info.plist or unreadable: no key counts as set)
-        pass
-    out = []
-    for k, v in keys:
-        if k not in set_by_app:
-            out += ['-' + k, v]
-    return out
-
-
-def devmenu_launch_args(a: argparse.Namespace | SimpleNamespace) -> list[str]:
-    """the dev-menu defaults, only for a Metro launch (--metro or --metro-url): a launch without Metro leaves every
-    default alone."""
-    if not (getattr(a, 'metro', False) or getattr(a, 'metro_url', None)):
-        return []
-    return devmenu_default_args(getattr(a, 'app', None))
-
-
 RECIPE_KEYS = ('variant', 'minutes', 'timezone')
 
 
@@ -557,11 +506,10 @@ def recipe_allowed(cfg: Config | SimpleNamespace, path: str | Path) -> bool:
 
 
 def launch_settings(path: str | Path, cfg: Config | SimpleNamespace | None = None) -> dict:
-    settings = _launch_settings(path)
-    recipe = settings.pop('recipe', None)
+    recipe = _launch_settings(path).get('recipe')
     if isinstance(recipe, dict) and cfg is not None and recipe_allowed(cfg, path) and recipe.get('_owner') == CALLER:
-        settings['recipe'] = {k: v for k, v in recipe.items() if k != '_owner'}
-    return settings
+        return {'recipe': {k: v for k, v in recipe.items() if k != '_owner'}}
+    return {}
 
 
 def explicit_flag(argv: list[str], flag: str) -> bool:
@@ -709,9 +657,8 @@ def added_unchanged(cfg, name, sig):
     return info
 
 
-def add_app(cfg, src, name=None, replace=True, shown=None, launch=None, sig=None, name_fn=None, check=None, added_by=None):
+def add_app(cfg, src, name=None, replace=True, shown=None, sig=None, name_fn=None, check=None, added_by=None):
     """Copy a simulator build into STATE/apps (readable by the service user), checked. Returns the app info.
-    launch: canon4.16 settings kept beside the app ({'metro_url', 'metro_bundle_sha256'}); None keeps what an earlier add stored.
     lab 4 L4-0224: name_fn maps the name to the one it is filed under (owner/name), check(dest) raises AddError when the caller
     may not replace an existing app there, added_by is recorded beside a shared app (its owner)."""
     import tempfile  # lab 4 L4-0233 (#438 second review N5): a fresh mkdtemp, never a pid name in the shared tmp
@@ -738,14 +685,6 @@ def add_app(cfg, src, name=None, replace=True, shown=None, launch=None, sig=None
             os.rename(dest, old)
             shutil.rmtree(old, ignore_errors=True)
         os.rename(app, dest)
-        side = dest.with_name(dest.stem + '.launch.json')
-        if launch:
-            kept_recipe = _launch_settings(dest).get('recipe')   # T7: a new Metro URL does not erase the launch recipe
-            if kept_recipe and 'recipe' not in launch:
-                launch = dict(launch, recipe=kept_recipe)
-            tmp = side.with_name(side.name + '.%d' % os.getpid())
-            tmp.write_text(json.dumps(launch, sort_keys=True) + '\n')
-            os.replace(tmp, side)
         src_rec = dest.with_name(dest.stem + '.source.json')   # lab 4 L4-0136: what `add` copied, so an unchanged build is kept
         if sig:
             tmp = src_rec.with_name(src_rec.name + '.%d' % os.getpid())
@@ -1023,8 +962,6 @@ def r_add(ui, o, cfg):
     elif w.get('message'):
         lines.append('%s The warm-up launch did not reach a first screen: %s' % (ui.mark('warn'), w['message'][:160]))
         lines.append('  Next:  frostline up %s --doctor   (then frostline doctor)' % json.dumps(o.get('name')))
-    if (o.get('launch') or {}).get('metro_url'):   # canon4.16
-        lines.append('  Metro       %s (every launch loads its JavaScript there)' % o['launch']['metro_url'])
     lines.append('  Launch it:  frostline up %s' % (json.dumps(o.get('name')) if ' ' in (o.get('name') or '') else o.get('name')))
     return lines
 
@@ -1034,8 +971,7 @@ def r_apps(ui, o, cfg):
     if not apps:
         return ['No apps added yet.  Add one: frostline add MyApp.app   (or try: frostline up settings)']
     w = max(len(a['name']) for a in apps)
-    return ['%-*s  %-10s %s%s' % (w, a['name'], a.get('version') or '', _dim(ui, a.get('bundle_id') or ''),
-                                 _dim(ui, '  Metro %s' % a['launch']['metro_url']) if (a.get('launch') or {}).get('metro_url') else '') +
+    return ['%-*s  %-10s %s' % (w, a['name'], a.get('version') or '', _dim(ui, a.get('bundle_id') or '')) +
             (_dim(ui, '  up replays: ' + recipe_line(a['launch']['recipe'])) if (a.get('launch') or {}).get('recipe') else '') for a in apps] + \
            [_dim(ui, 'Launch one: frostline up NAME')]
 

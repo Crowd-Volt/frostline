@@ -32,25 +32,6 @@ class AddArgs:
     no_warm: bool = flag(
         False, "--no-warm", action="store_true", help="skip the warm-up launch"
     )
-    metro_url: str | None = flag(
-        None,
-        "--metro-url",
-        visibility=Visibility.ADVANCED,
-        help="React Native dev client (reload kind: metro): launch against Metro at HOST:PORT (kept with the app)",
-    )
-    no_metro: bool = flag(
-        False,
-        "--no-metro",
-        visibility=Visibility.ADVANCED,
-        action="store_true",
-        help="remove the Metro URL an earlier add stored for this app",
-    )
-    metro_bundle_sha256: str | None = flag(
-        None,
-        "--metro-bundle-sha256",
-        visibility=Visibility.ADVANCED,
-        help="refuse its launches unless Metro serves this JS bundle (kept with the app)",
-    )
     replace: bool = flag(
         True, "--replace", visibility=Visibility.HIDDEN, action="store_true"
     )
@@ -76,10 +57,6 @@ def add(a: AddArgs | argparse.Namespace, host: Host) -> Result:
     lab 4 L4-0136: a build already added under this name from the same source (H.source_sig; the client sends it for a streamed
     add) whose copy is untouched is kept as it is ('unchanged': no copy, no warm-up), so its first-touch order records stay
     current; --force copies it again."""
-    try:
-        launch = host.H.add_metro_settings(a)
-    except host.H.AddError as e:
-        raise host.Fail("usage", e.what) from e
     assert a.source is not None
     src = Path(a.source).expanduser()
     keep_name = a.name or (
@@ -132,15 +109,6 @@ def add(a: AddArgs | argparse.Namespace, host: Host) -> Result:
             )
     kept = host.H.added_unchanged(host.CFG, keep_name, sig)
     if kept:  # before any stdin is read: a streamed add of an unchanged build ends here (the client stops on the closed pipe)
-        if launch and launch != kept.get("launch"):
-            side = Path(kept["path"]).with_name(
-                Path(kept["path"]).stem + ".launch.json"
-            )
-            tmp = side.with_name(side.name + f".{int(os.getpid()):d}")
-            tmp.write_text(json.dumps(launch, sort_keys=True) + "\n")
-            os.replace(tmp, side)
-            kept["launch"] = launch
-        _add_metro_note(a, kept)
         kept_result: Result = dict(kept, ok=True, unchanged=True)
         if host.INSTALLED and os.environ.get("FROSTLINE_LS_PREP", "on") != "off":
             need = host._app_needs_services(kept["path"], kept.get("bundle_id"))
@@ -208,7 +176,6 @@ def add(a: AddArgs | argparse.Namespace, host: Host) -> Result:
                 src,
                 a.name,
                 shown=getattr(a, "from_name", None),
-                launch=launch,
                 sig=sig,
                 name_fn=(lambda n: host.USERS.namespaced(n, owner, shared))
                 if owner
@@ -216,7 +183,6 @@ def add(a: AddArgs | argparse.Namespace, host: Host) -> Result:
                 check=_check if owner else None,
                 added_by=owner if shared else None,
             )
-            _add_metro_note(a, info)
     except host.H.AddError as e:
         raise host.Fail("usage", e.what, why=e.why, next=e.nxt) from e
     except PermissionError as e:
@@ -382,32 +348,6 @@ def add(a: AddArgs | argparse.Namespace, host: Host) -> Result:
                 else dict(host._bg_ls_queue(info["path"]), why=need)
             )
     return out
-
-
-def _add_metro_note(a: AddArgs | argparse.Namespace, info: dict) -> None:
-    """DJ trace audit 2026-11-18 (row 10): `add ... --force` without --metro-url answered ok with launch.metro_url
-    "127.0.0.1:8097", kept from an earlier add, and said nothing; the agent made a second app record to get rid of it. A kept
-    URL is now said, with the two ways to change it, and --no-metro removes it."""
-    stored = (info.get("launch") or {}).get("metro_url")
-    if getattr(a, "no_metro", False):
-        side = Path(info["path"]).with_name(Path(info["path"]).stem + ".launch.json")
-        try:
-            side.unlink()
-        except FileNotFoundError:
-            pass
-        info.pop("launch", None)
-        info["metro"] = (
-            {"removed": stored}
-            if stored
-            else {"removed": None, "note": "no Metro URL was stored"}
-        )
-    elif stored and not (a.metro_url or a.metro_bundle_sha256):
-        info["metro"] = {
-            "kept": stored,
-            "note": f"this app keeps the Metro URL an earlier add stored ({stored}): every launch loads its "
-            "JavaScript there. --no-metro removes it; --metro-url HOST:PORT replaces it",
-            "next": f"frostline add {a.source} --no-metro",
-        }
 
 
 ADD = Command(
@@ -1255,7 +1195,7 @@ class RelaunchArgs:
 
 
 def relaunch(a: RelaunchArgs | argparse.Namespace, host: Host) -> Result:
-    """canon4.6 (P70): native app relaunch inside the running launch. The DNS-SD daemon, the Metro front, the prefix
+    """canon4.6 (P70): native app relaunch inside the running launch. The DNS-SD daemon, the prefix
     and the caches stay up; the runner kills the app by its exact PID, then starts darlingserver and the DisplayHost chain
     (FrontBoard host, daemons, app) again on a fresh frames/ (the previous one is kept as frames.g<N>). The app data container is kept,
     as when an app is relaunched on a device. Also works within 60 s after the app died on its own."""
@@ -1282,7 +1222,7 @@ def relaunch(a: RelaunchArgs | argparse.Namespace, host: Host) -> Result:
         raise host.Fail(
             "unsupported",
             "this session runs variant norelaunch (no P70 generations)",
-            next="frostline restart-app",
+            next="frostline down; frostline up APP",
         )
     if (
         s.get("bound_end")
@@ -1308,10 +1248,8 @@ def relaunch(a: RelaunchArgs | argparse.Namespace, host: Host) -> Result:
         ) from None  # L4-0247
     try:
         if getattr(a, "app_only", False):  # lab 4 L4-0141
-            return host._relaunch_metro_checked(
-                s, _relaunch_app_only(host, s, a, app_run, fr)
-            )
-        return host._relaunch_metro_checked(s, _relaunch(host, s, a, app_run, fr))
+            return _relaunch_app_only(host, s, a, app_run, fr)
+        return _relaunch(host, s, a, app_run, fr)
     finally:
         os.close(lock_fd)
 
@@ -1508,17 +1446,7 @@ def _relaunch(
         if ctx:
             break
         host.time.sleep(0.25)
-    fts = host.front_times(Path(s["run"]) / "run")
-    req_t = [t for t in fts.get("bundle-requests", []) if t >= t0]
-    sent_t = [t for t in fts.get("bundle-sent", []) if t >= t0]
-    phase.update(
-        bundle_request=round(req_t[0] - t0, 2) if req_t else None,
-        bundle_ok=next(
-            (round(t - t0, 3) for t in fts.get("bundle-success", []) if t >= t0), None
-        ),
-        bundle_sent=round(sent_t[0] - t0, 2) if sent_t else None,
-        home=round(home - t0, 2),
-    )
+    phase.update(home=round(home - t0, 2))
     if isinstance(
         watch, host.ReadyWatch
     ):  # canon4.11 (lab 4 L4-0043): explicit observations, no backdating
@@ -1559,7 +1487,7 @@ def _relaunch(
         from_pid=old,
         context=ctx,
         **extra,
-        kind="native relaunch (app, DisplayHost chain and darlingserver re-spawned; DNS-SD, Metro front, prefix and caches kept)",
+        kind="native relaunch (app, DisplayHost chain and darlingserver re-spawned; DNS-SD, prefix and caches kept)",
     )
 
 
@@ -2188,7 +2116,6 @@ def _cmd_test(
                 timeout=60,
                 no_wait=True,
                 app=None,
-                metro=False,
                 language=getattr(a, "language", None),
                 locale=getattr(a, "locale", None),  # lab 4 t92
                 device_type=getattr(a, "device_type", None),  # device-sizes step 1

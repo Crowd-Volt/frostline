@@ -38,7 +38,6 @@ def build_parser(
     duration: Callable[[str], float | str],
     add_input_options: Callable[[dict[str, argparse.ArgumentParser]], None],
     push_places: Iterable[str],
-    reload_settle_s: float,
 ) -> argparse.ArgumentParser:
     p = parser_type(
         prog="frostline",
@@ -531,20 +530,6 @@ def build_parser(
     register(sub, INPUT.BACK)
     add_input_options(sub.choices)
     register(sub, CONDITIONS.EXPECT)
-    ra = sub.add_parser("restart-app")
-    ra.add_argument(
-        "--expect-visible",
-        help="exact app label that must be visible after a fresh bundle response",
-    )
-    ra.add_argument("--timeout", type=float, default=90)
-    ra.add_argument(
-        "--settle",
-        type=float,
-        default=None,
-        metavar="S",
-        help="seconds to keep after the previous reload reached home before this one starts "
-        f"(0 to 300; default {reload_settle_s:g}; `frostline dev` takes it from settle_s in the project reload section)",
-    )
     register(sub, host_reads.DOCTOR)
     rp = sub.add_parser(
         "report",
@@ -587,9 +572,6 @@ def build_parser(
     add_autopsy_parser(sub, legacy_examples)
     register(sub, observation.SHOT)
     register(sub, observation.EVIDENCE)
-    sub.add_parser(
-        "_front-source"
-    )  # lab 5 r24: this kit's metro-ws-front.py bytes, for the client's one-call loop
     register(sub, LIFECYCLE.RELAUNCH)
     register(sub, FLOWS.FLOW)
     dv = sub.add_parser(

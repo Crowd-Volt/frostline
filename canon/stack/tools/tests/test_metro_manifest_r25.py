@@ -215,7 +215,7 @@ class Front(unittest.TestCase):
         env = dict(os.environ, FROSTLINE_STATE=self.tmp.name, FRONT_READY_FILE=self.ready,
                    FRONT_MANIFEST_REVALIDATE_S='9999999999')   # keep the prime's bytes: no refresh behind the test
         env.update(extra_env or {})
-        self.p = subprocess.Popen([sys.executable, '-B', os.path.join(TOOLS, 'metro-ws-front.py'), str(self.port),
+        self.p = subprocess.Popen([sys.executable, '-B', os.path.join(TOOLS, '..', 'harness', 'metro-ws-front.py'), str(self.port),
                                    '127.0.0.1:%d' % upstream_port, self.log, '120'],
                                   env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.addCleanup(lambda: (self.p.kill(), self.p.wait()))

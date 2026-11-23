@@ -292,23 +292,6 @@ SERVICES_DEFAULT = False   # canon4.12 r12: lab 2 C22 hosted services opt-in (to
                            # +4-5 s to ready, seed launches 46-89 s (see the verdict)
 
 
-def metro_launcher_url(metro_direct=None, front_port=None, front_addr=None):
-    """the authority the dev launcher is started with (--js-location / --initial-url).
-
-    lab 5 r27 (the no-rewrite design): on the front route the launcher is pointed at the front's DEVICE-FACING authority
-    (--metro-front-addr, a loopback alias whose port equals Metro's port), so the URL Metro writes from the request's
-    Host header plus its own port already names the device's authority and nothing is rewritten. --metro-front-port
-    keeps the old 127.0.0.1:PORT form for callers with no device-facing listener; the direct route is the address only
-    the device reaches (a forward). None when no Metro is configured."""
-    if metro_direct:
-        return metro_direct
-    if front_addr:
-        return front_addr
-    if front_port:
-        return '127.0.0.1:%d' % front_port
-    return None
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--build-record', required=True)
@@ -326,17 +309,10 @@ def main():
                         '"idonly" omits --scene-safe-area; "scenelaunchactive" = the scene active from creation (L3-0306 off); "period2000" keeps the 2 s hosted frame clock; "core-<name>" runs on a '
                         'bisect core from the recipe\'s variants.json')
     parser.add_argument('--census', action='store_true', help='lab validation: link the read-only task_threads census')
-    parser.add_argument('--metro-direct', help='lab 5 r18: packager host and dev-launcher URL = this HOST:PORT, no front')
-    parser.add_argument('--metro-front-port', type=int, help='canon4 H01: packager host and dev-launcher URL on the per-run '
-                        'Metro front (127.0.0.1:PORT) instead of the shared 18081 proxy')
-    parser.add_argument('--metro-front-addr', help='lab 5 r27 (the no-rewrite design): the front\'s DEVICE-FACING HOST:PORT - '
-                        'the dev launcher is pointed at it instead of 127.0.0.1:PORT. The port equals Metro\'s port on this '
-                        'route (the front faces the device at a loopback alias, FRONT_DEVICE_HOSTS), so the URLs Metro '
-                        'writes already name the device\'s authority and nothing is rewritten')
     parser.add_argument('--app-directory', help='lab 2 wave 1 (H11): a generic app input (DIR/receipt.json + DIR/expanded/<Name>.app, '
                         'written by `frostline up --app`) instead of the DemoApp product of the baseline argv')
     parser.add_argument('--app-receipt-sha256', help='with --app-directory: sha256 of DIR/receipt.json')
-    parser.add_argument('--no-metro', action='store_true', help='lab 2 wave 1 (H11): no packager/dev-launcher arguments (embedded bundle or no JS)')
+    parser.add_argument('--app-argument', action='append', default=[], help='initial argument passed to the app; repeat in order')
     parser.add_argument('--xct', help='canon4.9 H11 frostline test: XCTest run config (JSON); the XCTest runner and additions-xct')
     parser.add_argument('--log')
     parser.add_argument('--dev-overlay-source', help=argparse.SUPPRESS)
@@ -737,7 +713,7 @@ def main():
     flags += ['--indium-metal'] if 'indiummetal' in tokens else []
     # lab 3 v126 (screen scale phase 2): apps are told 3x (iPhone 17: 402 x 874 pt, 1206 x 2622 px) while DisplayHost presents,
     # records and screenshots at 1x; an app that draws its own frames on the GPU is told 1x (screen_scale_auto). --scale N wins.
-    # canon4.37.2 shipped 1x unless asked: MEASURED r1 on the main lab's lab route, an Expo dev client aborted at 3x in UIKit's sheet
+    # canon4.37.2 shipped 1x unless asked: MEASURED r1 on the main lab's lab route, a dev client aborted at 3x in UIKit's sheet
     # layout ("Failed to load bounding path bitmap data ... BoundingPathBitmap-1206x2622-402x874-3.00x"). lab 3 v128: that bitmap is in
     # every full 23F77 runtime (UIKitCore.framework/BoundingPathData.bundle/Assets.car, idiom universal) and loads at 3x; the lab
     # route's runtime-memory-20261031 root is trimmed and has no BoundingPathData.bundle. run.py now gives a runtime without it 1x
@@ -770,12 +746,18 @@ def main():
     # (SPIR-V + reflection, content-addressed by the metallib and the layer build) and Mesa's own shader cache (llvmpipe's
     # compiled pipeline code). The state's tmp/ is the only host directory an app may write (sandbox + Landlock). Habo,
     # lab 3 (M): newLibrary 1.39 s -> 3 ms, first frame readback 0.78 -> 0.05 s. noshadercache = off (translate every launch).
-    # canon4.25 r5 (root's rule, lab 3 v55 L3-0307): the RN Skia CPU canvas (skia_raster_bg.mm, pinned to one DemoApp build) is
-    # retired as the default: with the layer on it stands aside for the layer's device, which now draws RN Skia (MEASURED
+    # canon4.25 r5 (root's rule, lab 3 v55 L3-0307): the Skia CPU canvas (skia_raster_bg.mm, pinned to one DemoApp build) is
+    # retired as the default: with the layer on it stands aside for the layer's device, which now draws those Skia canvases (MEASURED
     # installed route, DemoApp home: the header glow and chevron on the layer as with the CPU canvas, top-band mean 38.9-44.1
     # vs 41.6-46.5 over 4 frames each). skiaraster = the CPU canvas, opt-in for one release; noskiaraster is accepted (now the default).
     if 'skiaraster' not in tokens:
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_SKIA_RASTER=off']
+    # canon4.12 B15 (generic since #1334): the deferred-content stacks the kit's shipped extensions name (frostline_markers.py);
+    # the observer holds ui-ready for their content notification
+    import frostline_markers
+    deferred = frostline_markers.deferred_content_env(frostline_markers.load(FL_HOME if INSTALLED else Path(__file__).resolve().parents[2]))
+    if deferred:
+        flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_DEFERRED_CONTENT=' + deferred]
     # canon4.25 r4: lab 2 C96 (view-service sheets in ui-tree) was opt-in: on by default `type`'s check reported dropped
     # characters in SafariViewService's sign-in field (Ice Cubes, Mastodon; c425r3b-sb7/sb8). lab 2 C99: the keys were not
     # dropped; the check judged the web field while WebKit was still applying them, and one hosted job that could not answer
@@ -1135,7 +1117,7 @@ def main():
     flags += ['--status-bar-time', fixed_time] if fixed_time and 'nostatusbar' not in tokens else []
     for t in dset:   # lab 2 C188
         flags += ['--device-setting', '%s=%s' % tuple(t.split('.')[1:])]
-    for x in app_args:
+    for x in args.app_argument + app_args:
         flags += ['--app-argument=' + x]   # canon4.10 P87 (lab 2 P80)
     flags += ['--device-language', device_language, '--device-locale', device_locale] + \
         (['--device-locale-force'] if device_locale_force else [])   # lab 4 t92
@@ -1220,20 +1202,6 @@ def main():
     if args.app_directory:
         assert args.app_receipt_sha256 and sha(Path(args.app_directory) / 'receipt.json') == args.app_receipt_sha256, 'app receipt differs'
         flags += ['--app-receipt-sha256', args.app_receipt_sha256]
-    if args.no_metro:
-        assert not args.metro_front_port and not args.metro_front_addr, '--no-metro with a Metro front'
-        flags += ['--no-metro-args']
-    if args.metro_direct:   # lab 5 r18: the app's own packager at an address only the device reaches (a forward)
-        assert not args.metro_front_port and not args.metro_front_addr and not args.no_metro, '--metro-direct with a front or --no-metro'
-        assert re.fullmatch(r'[0-9A-Za-z.-]+:[0-9]{1,5}', args.metro_direct), args.metro_direct
-        flags += ['--js-location', args.metro_direct, '--initial-url', 'http://' + args.metro_direct]
-    if args.metro_front_port or args.metro_front_addr:
-        if args.metro_front_port:
-            assert 1024 < args.metro_front_port < 65536 and args.metro_front_port not in (18081, 18082, 18092), args.metro_front_port
-        if args.metro_front_addr:
-            assert re.fullmatch(r'[0-9A-Za-z.-]+:[0-9]{1,5}', args.metro_front_addr), args.metro_front_addr
-        launcher_at = metro_launcher_url(front_port=args.metro_front_port, front_addr=args.metro_front_addr)
-        flags += ['--js-location', launcher_at, '--initial-url', 'http://' + launcher_at]
     if not INSTALLED:   # canon4.10 H13: the lab launcher chain (main lab only)
         insertion = (" pin('" + runner + "','" + runner_sha + "')\n"
                      " app[app.index(str(TOOL/'demoapp-launch/run.py'))]='" + runner + "'\n"
@@ -1272,8 +1240,8 @@ def main():
                 " app[i+1]='" + additions_dir + "';app[i+3]='" + additions_sha + "'\n")
         worker = worker.replace(marker, swap + marker, 1)
         launcher['WORKER_SOURCE'] = worker
-        print('canon4.6 launch: app_seconds=%d variant=%s census=%s metro_front=%s additions=%s app=%s flags=%s' % (
-            args.app_seconds, args.variant or '-', args.census, args.metro_front_port or '-', additions_sha[:8], args.app_directory or 'demoapp', flags), flush=True)
+        print('canon4.6 launch: app_seconds=%d variant=%s census=%s additions=%s app=%s flags=%s' % (
+            args.app_seconds, args.variant or '-', args.census, additions_sha[:8], args.app_directory or 'demoapp', flags), flush=True)
 
         sys.argv = [
             'launcher.py',
@@ -1471,12 +1439,16 @@ def screen_scale_auto(app):
     if cat == 'public.app-category.games' or cat.endswith('-games'):
         return 1, 'whole-screen GPU canvas: games category (%s)' % cat
     own = [x for x in _bundle_execs(app) if x.parent == app]
-    # lab 3 v128: a React Native app draws with UIKit; its OpenGLES link is a module's view (expo-gl in DemoApp and Streamyfin,
-    # MEASURED). DemoApp at 3x: the core flow (share sheet) 2/2, first UI 9.2-11.2 s vs 9.2 s at 1x, 0 faults.
-    react_native = _images_containing(own, (b'RCTBridge',))
+    # lab 3 v128: an app on a deferred-content script stack (frostline_markers.py) draws with UIKit; its OpenGLES link is a
+    # module's view (a GL view module in DemoApp and Streamyfin, MEASURED). DemoApp at 3x: the core flow (share sheet)
+    # 2/2, first UI 9.2-11.2 s vs 9.2 s at 1x, 0 faults.
+    import frostline_markers
+    stack_classes = tuple(c.encode() for e in frostline_markers.load(FL_HOME if INSTALLED else Path(__file__).resolve().parents[2])
+                          ['deferred_content'] for c in e['classes'])
+    script_stack = _images_containing(own, stack_classes) if stack_classes else None
     for im in own:
         for lib in GAME_CANVAS_LINKS:
-            if lib == b'/OpenGLES.framework/' and react_native:
+            if lib == b'/OpenGLES.framework/' and script_stack:
                 continue
             if _image_links(im, (lib,)):
                 return 1, 'whole-screen GPU canvas: %s links %s' % (im.name, lib.decode().strip('/'))
@@ -1485,7 +1457,7 @@ def screen_scale_auto(app):
     skiko = _images_containing(own, (b'org.jetbrains.skiko',))
     if skiko:
         return 1, 'whole-screen GPU canvas: %s embeds Compose Multiplatform (Skiko)' % skiko
-    return 3, 'draws with UIKit/SwiftUI/WebKit' + (' (React Native)' if react_native else '')
+    return 3, 'draws with UIKit/SwiftUI/WebKit' + (' (a script stack)' if script_stack else '')
 
 
 def _images_containing(images, needles):
@@ -1526,7 +1498,7 @@ def flutter_metal_auto(app_directory, recipe, app=None):
     the recipe provisions the Indium layer (run.py refuses a launch otherwise) and the host can load lavapipe (ldd) and
     libLLVM 19 (the layer's Iridium compiler; frostline selftest's indium_metal check). Any error counts as off.
     canon4.24 goal 2: also on when one of the app's own images imports MTLCreateSystemDefaultDevice/MTLCopyAllDevices
-    (React Native Skia, MapLibre, games, camera apps): the layer creates its device only on that first call, so an app that
+    (Skia canvases, MapLibre, games, camera apps): the layer creates its device only on that first call, so an app that
     never asks pays only the layer's load. FROSTLINE_METAL_RULE=flutter: canon4.22's Flutter-only rule (the A/B)."""
     try:
         # lab 2 C180: app = one .app bundle (a UI test's app under test) instead of the receipt's expanded app
@@ -1837,7 +1809,7 @@ def child_env_to_file(argv, folder):
 
 def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sha, xct, additions_dir, additions_sha):
     m = recipe['_machine']
-    assert args.app_directory, 'installed mode launches a generic app (frostline up --app); DemoApp + Metro are lab-only'
+    assert args.app_directory, 'installed mode launches a generic app (frostline up --app); the lab fixture is lab-only'
     d = m['derived']
     cpus = flags[flags.index('--cpu-list') + 1]
     argv = ['taskset', '-c', cpus, 'prlimit', '--as=34359738368', '--', '/usr/bin/python3', '-B', '-I', runner]

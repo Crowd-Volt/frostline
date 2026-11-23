@@ -279,7 +279,7 @@ class C1Mcp(unittest.TestCase):
 
 
 DRIVE_VERBS = ['up', 'down', 'relaunch', 'tap', 'double-tap', 'swipe', 'pinch', 'multitouch', 'hold', 'type', 'key', 'back',
-               'restart-app', 'snapshot', 'rotate', 'screenshot', 'record', 'watch', 'ui-tree', 'find', 'tap-label', 'wait-for', 'wait-stable',
+               'snapshot', 'rotate', 'screenshot', 'record', 'watch', 'ui-tree', 'find', 'tap-label', 'wait-for', 'wait-stable',
                'ocr', 'status', 'devices', 'logs', 'motion', 'strip', 'report', 'doctor', 'audio', 'apps', 'version',
                'ps', 'look', 'stats', 'wait', 'expect', 'run', 'appearance', 'posture', 'open-url']
 INSTALL_VERBS = ['add', 'remove', 'push-file', 'data']
@@ -313,7 +313,7 @@ for verb, command in subparsers.choices.items():
     for action in command._actions:
         if isinstance(action, (argparse._StoreTrueAction, argparse._StoreFalseAction, argparse._CountAction)):
             kind = 'store_true'
-        elif isinstance(action, argparse._AppendAction):
+        elif isinstance(action, argparse._AppendAction) or type(action).__name__ == '_OrderedArg':
             kind = 'append'
         else:
             kind = 'store'
@@ -532,6 +532,14 @@ class SyncMembers(unittest.TestCase):
 
 
 class M1Options(unittest.TestCase):
+    def test_up_preserves_ordered_app_arguments(self) -> None:
+        args = ['up', 'settings', '--app-arg=-preference', '--app-arg=YES']
+        with Box() as box:
+            token = box.token('ordered-args', ['drive'])
+            self.assertEqual(box.cli(token, args)[0], 200)
+            checked = box.argvs()[-1]
+        self.assertEqual([arg for arg in checked if arg.startswith('--app-arg=')], args[2:])
+
     def test_options_outside_the_table_are_refused(self):
         with Box() as b:
             d, i = b.token('dr', ['drive']), b.token('in', ['install'])
@@ -875,7 +883,7 @@ class R2TableKinds(unittest.TestCase):
                     continue
                 flag = bool(re.search(r"action='store_(true|false)'|action='count'", c))
                 two = 'nargs=2' in c
-                many = "action='append'" in c
+                many = "action='append'" in c or "action=_OrderedArg" in c
                 cond = "nargs='+'" in c
                 if (kind == 'F') != flag or (kind == 'N2') != two or kind.endswith('+') != many or (kind == 'COND') != cond:
                     wrong.append((verb, opt, kind))

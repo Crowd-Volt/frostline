@@ -910,28 +910,6 @@
     "ty:invalid-argument-type": 1,
     "ty:missing-union-attribute": 2
   },
-  "canon/stack/tools/metro-ws-front.py": {
-    "ruff:ANN001": 81,
-    "ruff:ANN003": 3,
-    "ruff:ANN201": 50,
-    "ruff:ANN202": 5,
-    "ruff:ANN204": 1,
-    "ruff:E401": 1,
-    "ruff:E701": 2,
-    "ruff:E702": 3,
-    "ruff:E741": 9,
-    "ruff:F401": 1,
-    "ruff:F841": 1,
-    "ruff:I001": 1,
-    "ruff:UP031": 81,
-    "ruff:UP041": 3,
-    "ruff:unformatted": 1,
-    "ty:invalid-assignment": 5,
-    "ty:missing-union-attribute": 2,
-    "ty:no-matching-overload": 1,
-    "ty:not-subscriptable": 4,
-    "ty:unsupported-operator": 5
-  },
   "canon/stack/tools/mkcar.py": {
     "ruff:ANN001": 1,
     "ruff:ANN201": 1,

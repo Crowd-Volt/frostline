@@ -102,16 +102,6 @@ class Scope(unittest.TestCase):
         self.assertIsNone(R.workspace_scope(root, root))                       # the root itself: everything
         self.assertIsNone(R.workspace_scope(root / 'apps/mobile', root / 'apps/mobile'))
 
-    def test_react_native_and_node_version(self):
-        root = self.mono()
-        self.assertTrue(R.is_react_native(root / 'apps/mobile'))
-        self.assertFalse(R.is_react_native(root / 'packages/server'))
-        self.assertEqual(R.node_major(root / 'apps/mobile', root), 22)         # nothing said
-        (root / '.nvmrc').write_text('v20.11.1\n')
-        self.assertEqual(R.node_major(root / 'apps/mobile', root), 20)
-        (root / 'apps/mobile/.node-version').write_text('24\n')
-        self.assertEqual(R.node_major(root / 'apps/mobile', root), 24)         # the app's own word first
-
 
 if __name__ == '__main__':
     unittest.main()
