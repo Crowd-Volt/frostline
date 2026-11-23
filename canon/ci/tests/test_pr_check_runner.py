@@ -107,6 +107,26 @@ class Runner(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn('PR-CHECK runner ', out)
 
+    def test_the_quality_base_travels_with_the_check(self):
+        (self.repo / 's/tests/test_here.py').write_text('''
+import os, unittest
+class T(unittest.TestCase):
+    def test_base(self):
+        self.assertEqual(os.environ.get('FROSTLINE_CLI_QUALITY_BASE'), 'abc123')
+''')
+        rc, out = self.check('--runner', 'fake-host', '--suite', 's', FROSTLINE_CLI_QUALITY_BASE='abc123')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('FROSTLINE_CLI_QUALITY_BASE=abc123 bash -c', self.ssh_log.read_text())
+
+    def test_only_a_revision_is_forwarded(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('pr_check_src_probe2', SRC)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod.runner_env({'FROSTLINE_CLI_QUALITY_BASE': '6fe0be4fc'}), ['FROSTLINE_CLI_QUALITY_BASE=6fe0be4fc'])
+        self.assertEqual(mod.runner_env({'FROSTLINE_CLI_QUALITY_BASE': 'x; rm -rf ~'}), [])
+        self.assertEqual(mod.runner_env({}), [])
+
     def test_a_failure_on_the_runner_is_this_runs_failure(self):
         (self.repo / 's/tests/test_bad.py').write_text(FAILING)
         rc, out = self.check('--runner', 'fake-host', '--suite', 's')

@@ -1790,6 +1790,16 @@ RUNNER_ENV = 'FROSTLINE_PR_CHECK_RUNNER'
 RUNNER_REPO = '~/fl.git'
 RUNNER_WORKTREES = 3
 RUNNER_MARK = 'PR-CHECK runner '
+# Variables that decide what a check compares against travel with it: a frozen release line sets FROSTLINE_CLI_QUALITY_BASE to its
+# base so the CLI quality baseline and the entry-point ratchet compare with that, not with a main that moved on after the freeze.
+RUNNER_FORWARD_ENV = ('FROSTLINE_CLI_QUALITY_BASE',)
+
+
+def runner_env(environ=None):
+    """-> ['NAME=value', ...] for the RUNNER_FORWARD_ENV variables set here (a git revision: letters, digits and ._/@^~-)."""
+    environ = os.environ if environ is None else environ
+    return ['%s=%s' % (k, shlex.quote(environ[k])) for k in RUNNER_FORWARD_ENV
+            if re.fullmatch(r'[A-Za-z0-9._/@^~-]{1,200}', environ.get(k) or '')]
 
 RUNNER_SCRIPT = r'''
 set -u; umask 002
@@ -1936,7 +1946,7 @@ def run_on_runner(host, args, fetch=None):
         say(f'{RUNNER_MARK}{host} unreachable (git push: {(push.stderr.strip().splitlines() or ["exit %d" % push.returncode])[-1][:160]}); running here')
         return None
     script = RUNNER_SCRIPT % {'n': RUNNER_WORKTREES, 'repo': RUNNER_REPO, 'out': RUNNER_OUT}
-    remote = 'bash -c ' + shlex.quote(script) + ' pr-check-runner ' + ' '.join(shlex.quote(x) for x in [ref.split('/', 2)[2]] + list(args))
+    remote = ' '.join(runner_env() + ['bash -c']) + ' ' + shlex.quote(script) + ' pr-check-runner ' + ' '.join(shlex.quote(x) for x in [ref.split('/', 2)[2]] + list(args))
     p = subprocess.Popen(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=30', host, remote],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', bufsize=1)
     started = False
