@@ -3355,7 +3355,7 @@ def session_failed(s):
         return None
     if s.get('ui') is False:
         return s.get('reason_ui') or ('app exited before first UI' if s.get('app_exited_before_ui') else 'no first UI')
-    if s.get('state') == 'failed':
+    if s.get('state') == 'failed' or s.get('failure_kind'):
         return s.get('reason') or 'the launch failed with no reason recorded'
     return None
 
@@ -3429,8 +3429,12 @@ def launch_failure(run):
     f.examples = [why[:900]]
     f.details = {'launch': launch_params(me), **({'admin_only': hidden} if hidden else {'runner_error': me.get('runner_error')})}
     steps = []
+    if me.get('failure_kind'):
+        f.details['failure_kind'] = me['failure_kind']
+        if me.get('failure_next'):
+            steps.append(me['failure_next'])
     try:
-        cmp_ = launch_compare(run.root, me)
+        cmp_ = None if me.get("failure_kind") else launch_compare(run.root, me)
     except Exception as e:   # noqa: BLE001 - the comparison is a convenience
         cmp_ = None
         run.notes.append('launch comparison failed: %s: %s' % (type(e).__name__, e))
@@ -3444,8 +3448,9 @@ def launch_failure(run):
     if kept:
         f.details['service_logs'] = kept
         steps.append('frostline logs --run %s --service %s   (that helper\'s own log)' % (run.label, kept[0]))
-    steps.append('frostline doctor --bisect   (finds which launch option it is by launching: Settings, the app with default '
-                 'options, then one option at a time)')
+    if not me.get('failure_kind'):
+        steps.append('frostline doctor --bisect   (finds which launch option it is by launching: Settings, the app with default '
+                     'options, then one option at a time)')
     steps.append('frostline report --run %s   (a bundle for the administrator)' % run.label)
     f.next = '; '.join(steps)
     run.findings[f.key] = f

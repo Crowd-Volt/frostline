@@ -1,3 +1,4 @@
+import argparse
 import base64
 import hashlib
 import json
@@ -144,8 +145,125 @@ class RNExtension(unittest.TestCase):
                     "wait_for": "Home",
                     "app_arg": ["-flag"],
                     "up_option": ["--variant=x"],
+                    "prewarm_limit": 400,
                 },
             )
+
+    def test_launch_waits_for_cold_prewarm_before_arming_forward(self) -> None:
+        front = runpy.run_path(str(RN))
+        launch = front["launch"]
+        order: list[tuple[str, int]] = []
+        elapsed = 0
+        instance = mock.Mock()
+        instance.hello.get.return_value = {
+            "ok": True,
+            "armed": True,
+            "address": "127.150.2.3",
+        }
+        instance.closed.is_set.return_value = False
+
+        def prewarm() -> dict:
+            nonlocal elapsed
+            elapsed += 90
+            order.append(("prewarm", elapsed))
+            return {"state": "done"}
+
+        def command(cli: list[str], args: list[str], timeout: int = 420) -> dict:
+            order.append(("address" if args[0] == "forward" else args[0], elapsed))
+            return {"ok": True, "address": "127.150.2.3"}
+
+        def forward(*args: object) -> object:
+            order.append(("forward", elapsed))
+            return instance
+
+        options = argparse.Namespace(
+            app="Demo",
+            port=8081,
+            host="127.0.0.1",
+            minutes=30,
+            wait_for=None,
+            app_arg=[],
+            up_option=[],
+        )
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            mock.patch.dict(
+                launch.__globals__,
+                {
+                    "manifest_start": prewarm,
+                    "cli_json": command,
+                    "Forward": forward,
+                    "check_upstream": lambda: {"answering": True},
+                    "control_loop": lambda *_: None,
+                    "health_loop": lambda: None,
+                },
+            ),
+            mock.patch("builtins.print"),
+        ):
+            self.assertEqual(launch(["frostline"], options, Path(temp)), 0)
+        self.assertEqual(
+            order,
+            [
+                ("status", 0),
+                ("address", 0),
+                ("prewarm", 90),
+                ("forward", 90),
+                ("up", 90),
+            ],
+        )
+
+    def test_live_device_refuses_before_prearming_or_prewarm(self) -> None:
+        launch = runpy.run_path(str(RN))["launch"]
+        prewarm = mock.Mock()
+        arm = mock.Mock()
+        options = argparse.Namespace(port=8081, host="127.0.0.1")
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            mock.patch.dict(
+                launch.__globals__,
+                {
+                    "wait_for_prewarm": prewarm,
+                    "cli_json": lambda *_args, **_kwargs: {
+                        "ok": True,
+                        "supervisor_alive": True,
+                    },
+                    "Forward": arm,
+                    "check_upstream": lambda: {"answering": True},
+                },
+            ),
+            self.assertRaisesRegex(ValueError, "device is already up"),
+        ):
+            launch(["frostline"], options, Path(temp))
+        prewarm.assert_not_called()
+        arm.assert_not_called()
+
+    def test_prewarm_timeout_returns_typed_failure_before_arming(self) -> None:
+        front = runpy.run_path(str(RN))
+        launch = front["launch"]
+        arm = mock.Mock()
+        options = argparse.Namespace(port=8081, host="127.0.0.1")
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            mock.patch.dict(
+                launch.__globals__,
+                {
+                    "wait_for_prewarm": lambda _: {
+                        "state": "timeout",
+                        "error": "still bundling",
+                    },
+                    "cli_json": lambda *_args, **_kwargs: {
+                        "ok": True,
+                        "address": "127.150.2.3",
+                    },
+                    "Forward": arm,
+                    "check_upstream": lambda: {"answering": True},
+                },
+            ),
+            mock.patch("builtins.print") as output,
+        ):
+            self.assertEqual(launch(["frostline"], options, Path(temp)), 1)
+        arm.assert_not_called()
+        self.assertEqual(json.loads(output.call_args.args[0])["error"], "cold-bundle")
 
     def test_adapter_refuses_a_service_without_a_ready_port(self) -> None:
         front = runpy.run_path(str(RN))

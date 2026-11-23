@@ -1738,7 +1738,7 @@ def _test_launch_blocked(s, name, app_run):
 
 
 def failure_detail(run):
-    """canon4.11 (fresh-VM K4): the last lines of run.sh's log and of the DNS-SD build/patch-check stderr, with paths."""
+    """The last lines of the startup logs, labelled with file names."""
     out = []
     for p in (run / 'run-sh.log', run / 'run' / 'dns-build.stderr'):
         try:
@@ -1746,8 +1746,8 @@ def failure_detail(run):
         except OSError:
             continue
         if lines:
-            out.append('%s: %s' % (p, ' | '.join(lines[-3:])[-400:]))
-    return '; '.join(out) or 'see %s' % (run / 'run-sh.log')
+            out.append('%s: %s' % (p.name, ' | '.join(lines[-3:])[-400:]))
+    return '; '.join(out) or 'no startup lines in run-sh.log'
 
 
 def _keep_launch_helper_logs(run):
@@ -4288,7 +4288,7 @@ def up_poll_verdict(s, sid, supervisor_running):
         return 'foreign_reads'
     if supervisor_running and s.get('orphaned'):
         return 'orphan_reads'
-    if s.get('state') in ('ready', 'failed', 'ended') or (s.get('state') == 'standby' and s.get('standby')):   # lab 3 v193
+    if s.get('state') in ('ready', 'failed', 'ended', 'launch-pending') or (s.get('state') == 'standby' and s.get('standby')):   # lab 3 v193
         return 'stop'
     if not supervisor_running and s.get('state') != 'ready':
         return 'stop'
@@ -4606,6 +4606,70 @@ def up_phase_times(s=None, run=None):
 
 
 
+def _finish_unready_launch(s, sid, run, proc, stop_file, started, update):
+    from frostline_shutdown import wait_for_launch_stop
+
+    errors = []
+    launcher_root = str(run / 'run')
+
+    def remember_prefix():
+        try:
+            log = (run / 'run-sh.log').read_text(errors='replace')
+        except OSError:
+            return
+        partial = re.search(r'^prefix=(\S+)', log, re.M)
+        if partial:
+            prefix = partial.group(1)
+            s['prefix'] = prefix
+            update(prefix=prefix, frames=prefix + '/frames')
+
+    def escalate(sig):
+        remember_prefix()
+        try:
+            killrun(s, sig, extra_roots=(launcher_root,))
+        except (Fail, OSError, subprocess.TimeoutExpired) as error:
+            errors.append(f'{sig}: {error}')
+            update(launcher_cleanup_errors=list(errors))
+
+    alive = proc.poll() is None
+    detail = failure_detail(run)
+    if stop_file.exists():
+        kind, reason, state = 'stopped-by-down', 'down stopped the launch before its prefix', 'stopping'
+    elif alive:
+        age = time.monotonic() - started
+        kind, reason, state = 'launch-prefix-timeout', f'launch-prefix still running (pid {proc.pid}, age {age:.1f} s): {detail}', 'launch-pending'
+    else:
+        kind, reason, state = 'launch-prefix-exit', f'run.sh exited before the launch prefix: {detail}', 'stopping'
+    log_next = f'frostline doctor {sid} --bundle --out .'
+    if state == 'launch-pending':
+        log_next += ', then frostline down to stop the device'
+    s['reason'] = reason
+    update(state=state, reason=reason, failure_kind=kind, failure_next=log_next)
+    stopped = stop_file.exists()
+    cleanup_failed = False
+    try:
+        remember_prefix()
+        stopped = wait_for_launch_stop(proc, stop_file, escalate)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        errors.append(f'process group: {error}')
+        update(launcher_cleanup_errors=list(errors))
+    finally:
+        try:
+            remember_prefix()
+            _supervise_end(s, proc, stop_file, update, terminal_state='ended' if stopped else 'failed',
+                           extra_roots=(launcher_root,), wait_timeout=5)
+        except (Fail, OSError, subprocess.TimeoutExpired) as error:
+            cleanup_failed = True
+            errors.append(f'teardown: {error}')
+            update(state='failed', ended=time.time(), runsh_exit=proc.poll(),
+                   failure_kind='failed-cleanup', reason=f'launch cleanup failed: {error}',
+                   launcher_cleanup_errors=errors)
+        finally:
+            with contextlib.suppress(OSError):
+                stop_file.unlink()
+    return 0 if stopped and not cleanup_failed else 8
+
+
 def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_source=None):
     if step:
         return _supervise_step(sid, step)
@@ -4654,22 +4718,24 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         env.pop('FROSTLINE_APP_DATA_STORE', None)
         env.pop('FROSTLINE_GEO_CACHE_DIR', None)
         run_argv += ['off', overlay_source]
+    started = time.monotonic()
     proc = subprocess.Popen(run_argv,
                             stdout=runlog, stderr=runlog, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
     update(runsh_pid=proc.pid)
+    def launch_prefix():
+        match = re.search(r'prefix=(\S+) build_sha=(\S+)', (run / 'run-sh.log').read_text(errors='replace'))
+        return match.group(1) if match else None
+
     prefix = None
-    for _ in range(600):
-        m = re.search(r'prefix=(\S+) build_sha=(\S+)', (run / 'run-sh.log').read_text(errors='replace'))
-        if m:
-            prefix = m.group(1)
-            break
-        if proc.poll() is not None:
+    while time.monotonic() - started < 60 and not stop_file.exists():
+        prefix = launch_prefix()
+        if prefix or proc.poll() is not None:
             break
         time.sleep(0.1)
     if not prefix:
-        why = failure_detail(run)   # canon4.11 (fresh-VM K4): the failing step's own output and its path
-        update(state='failed', reason='run.sh exited before the launch prefix: %s' % why, ended=time.time())
-        return 8
+        prefix = launch_prefix() if not stop_file.exists() else None
+    if not prefix:
+        return _finish_unready_launch(s, sid, run, proc, stop_file, started, update)
     update(prefix=prefix, frames=prefix + '/frames', state='launching')
     # canon4.11 H13k: counters are keyed by the session name and outlive a session; a reused name (validate.sh, smoke and gate
     # scripts, agents re-running a named session) kept the last plan/text index, so the CLI wrote plan 6 while the new app's
@@ -5298,16 +5364,21 @@ def _record_dead_app(s, update, known_pid=None):
     return pid
 
 
-def _supervise_end(s, proc, stop_file, update):
+def _supervise_end(s, proc, stop_file, update, *, terminal_state='ended', extra_roots=(), wait_timeout=240):
     """The supervisor's end of life after its loop (run.sh exited, or the stop path ran): wait for run.sh, reap the launch's
     leftovers, record state=ended."""
     import frostline_runs as FRU
+    kw = {'extra_roots': extra_roots} if extra_roots else {}
     try:
-        proc.wait(timeout=240)
-    except subprocess.TimeoutExpired:
-        killrun(s, 'KILL')
-    left, reaped = reap_leftovers(s)   # lab 3 v53 L3-0299
-    update(state='ended', ended=time.time(), runsh_exit=proc.poll(), leftover=left, reaped=reaped, frame_logs=_frame_logs_finish(),
+        try:
+            proc.wait(timeout=wait_timeout)
+        except subprocess.TimeoutExpired:
+            killrun(s, 'KILL', **kw)
+    finally:
+        left, reaped = reap_leftovers(s, **kw)   # lab 3 v53 L3-0299
+    if extra_roots and left:
+        raise Fail('cleanup-failed', 'launch processes survived cleanup', leftover=left)
+    update(state=terminal_state, ended=time.time(), runsh_exit=proc.poll(), leftover=left, reaped=reaped, frame_logs=_frame_logs_finish(),
            reason=s.get('reason') or ('down' if stop_file.exists() else
                                       'app exited' if s.get('app_exit') and FRU.dead_app_pid(s) == s['app_exit']['pid']
                                       else 'app bound reached'))
@@ -5809,18 +5880,19 @@ def roots(s):
     return [prefix, ns, str(R / 'arm-dnssd' / ('task7-' + os.path.basename(ns)))]
 
 
-def reap_leftovers(s):
+def reap_leftovers(s, *, extra_roots=()):
     """lab 3 v53 L3-0299: the launch's processes still alive after its teardown (killrun --list: argv roots, descendants, and
     the device's __mldr_vchroot environment entry) are killed by exact PID, then listed again; returns (left, reaped)."""
-    left = killrun(s, None)
+    kw = {"extra_roots": extra_roots} if extra_roots else {}
+    left = killrun(s, None, **kw)
     if not left:
         return left, []
-    killrun(s, 'KILL')
-    return killrun(s, None), left
+    killrun(s, 'KILL', **kw)
+    return killrun(s, None, **kw), left
 
 
-def killrun(s, sig):
-    rs = roots(s)
+def killrun(s, sig, *, extra_roots=()):
+    rs = roots(s) + list(extra_roots)
     if not rs:
         return []
     argv = ['sudo', '-n', 'python3', '-B', str(CANON / 'tools/killrun.py')] + (['--state', str(R)] if INSTALLED else []) + (['--list', 'LIST'] if sig is None else [sig]) + rs

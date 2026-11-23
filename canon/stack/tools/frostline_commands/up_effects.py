@@ -1304,13 +1304,18 @@ def wait_for_launch(
         return out
     if any(transient.values()):
         out["transient_reads"] = transient  # L4-0250: what the wait ignored
-    if s.get("state") in ("failed", "ended") or (
+    if s.get("state") in ("failed", "ended", "launch-pending") or (
         proc.poll() is not None and s.get("state") != "ready"
     ):
         if s.get(
             "stop_by"
         ):  # down-by-session: a launch ended by a stop says who asked for it
             out["stopped_by"] = host.stop_by_brief(s["stop_by"])
+        if s.get("failure_kind"):
+            out.update(
+                why=s["failure_kind"],
+                next=s.get("failure_next") or "frostline doctor --last",
+            )
         raise host.Fail(
             "launch-failed", host.launch_failed_reason(s, proc, run), **out
         )  # L4-0250: a dead supervisor is a failure

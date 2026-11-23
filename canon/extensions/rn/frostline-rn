@@ -288,6 +288,7 @@ APP = {'manifest': None, 'bundle': None, 'bundle_active': 0, 'prewarm': None}   
 EVENTS, EVENT_CAP = None, 200
 PREWARM_FILE = None
 PREWARM_S = float(os.environ.get('FRONT_PREWARM_S') or 600)
+ADAPTER_PREWARM_S = 400  # leave time for the launch before the adapter's 540 s receipt deadline
 ev_lock = threading.Lock()
 MANIFEST_WAIT_S = float(os.environ.get('FRONT_MANIFEST_WAIT_S') or 4)
 EV = {'n': 0}
@@ -1090,7 +1091,7 @@ def manifest_start():
     """lab 5 r24 (root brief item 2; build stream FROM-build-metro-manifest-stall): fetch the manifest itself, with the
     front's own long deadline, hold it for the device's requests and mark ready. Then (lab 5 r19, when this front serves
     an app with its own Metro) request the manifest's exact launchAsset url once so the first device bundle request is
-    warm. Never fails a launch."""
+    warm. Return the receipt so the extension can decide whether to launch."""
     t0 = time.time()
     rec = {'state': 'manifest', 'upstream': upstream_name(), 'started': round(t0, 3), 'seconds': 0.0}
     prewarm_write(rec)
@@ -1099,6 +1100,7 @@ def manifest_start():
         rec.update(state=state, seconds=round(time.time() - t0, 1), **kw)
         prewarm_write(rec)
         log('prewarm %s' % json.dumps(rec), force=True)
+        return dict(rec)
 
     path, hdrs = MANIFEST_REQUEST
     host = b'%s:%d' % (PUBLIC_HOST.encode(), UPSTREAM)     # the address the device itself dials: part of the request key
@@ -1175,14 +1177,15 @@ def manifest_start():
     try:
         status, head, _ = upstream_get(path.encode('latin-1'), [(b'Accept', b'multipart/mixed')], PREWARM_S, on_data)
     except socket.timeout:
-        return finish('timeout', bytes=st['bytes'], error='Metro had not finished the bundle after %d s; the app waits for it itself' % PREWARM_S)
+        return finish('timeout', bytes=st['bytes'], error='Metro had not finished the bundle after %d s; retry once the packager has finished the bundle' % PREWARM_S)
     except OSError as e:
         return finish('failed', bytes=st['bytes'], error='%s while Metro built the bundle' % (e.strerror or e))
     code = st['inner'] if st['inner'] is not None else status
     if code == 200:
         return finish('done', bytes=st['bytes'], status=200)
-    finish('failed', bytes=st['bytes'], status=code, error='Metro answered %s for the bundle: %s' % (code, metro_error_text(st['tail'])))
-    event('error', 'Metro at %s cannot build the bundle the app will ask for: %s' % (upstream_name(), rec['error']))
+    error = 'Metro answered %s for the bundle: %s' % (code, metro_error_text(st['tail']))
+    event('error', 'Metro at %s cannot build the bundle the app will ask for: %s' % (upstream_name(), error))
+    return finish('failed', bytes=st['bytes'], status=code, error=error)
 
 
 def upstream_name():
@@ -1811,7 +1814,8 @@ def adapter(cli: list[str], directory: Path) -> dict:
         key, _, value = str(word).partition('=')
         (launch_args if key == '--app-arg' else up_words).append(value if key == '--app-arg' else str(word))
     options = argparse.Namespace(app=str(request['app']), port=port, host='127.0.0.1', minutes=int(request.get('minutes') or 60),
-                                 wait_for=expect, app_arg=launch_args, up_option=up_options(up_words))
+                                 wait_for=expect, app_arg=launch_args, up_option=up_options(up_words),
+                                 prewarm_limit=ADAPTER_PREWARM_S)
     # the session is this process's own child: it holds the device forward and the front until the device goes down,
     # past the adapter's answer (no re-exec: a shipped extension runs from a pinned descriptor)
     import select
@@ -1854,8 +1858,24 @@ def adapter(cli: list[str], directory: Path) -> dict:
     return dict(result, session_pid=pid if alive else None)
 
 
+def wait_for_prewarm(limit: float) -> dict:
+    result = queue.Queue(maxsize=1)
+
+    def prewarm() -> None:
+        try:
+            result.put(manifest_start())
+        except (OSError, ValueError) as error:
+            result.put({'state': 'failed', 'error': str(error)})
+
+    threading.Thread(target=prewarm, daemon=True).start()
+    try:
+        return result.get(timeout=limit)
+    except queue.Empty:
+        return {'state': 'timeout', 'error': f'Metro did not finish prewarming within {limit:g} s'}
+
+
 def launch(cli: list[str], options: argparse.Namespace, directory: Path) -> int:
-    global LOG, EVENTS, PUBLIC_HOST, UPSTREAM, UPSTREAM_HOST
+    global LOG, EVENTS, PUBLIC_HOST, UPSTREAM, UPSTREAM_HOST, PREWARM_FILE
     import tempfile
 
     run = Path(tempfile.mkdtemp(prefix='run-', dir=directory))
@@ -1870,6 +1890,26 @@ def launch(cli: list[str], options: argparse.Namespace, directory: Path) -> int:
         except BlockingIOError:
             raise ValueError('an RN session is already active for this device') from None
         socket_path.unlink(missing_ok=True)
+        # The unclaimed forward has a short lease. Prewarm using its stable address before arming it.
+        state = cli_json(cli, ['status'], timeout=30)
+        if state.get('supervisor_alive'):
+            raise ValueError('the selected device is already up. Run frostline down before starting the RN session.')
+        route = cli_json(cli, ['forward', 'address'], timeout=30)
+        if not route.get('ok'):
+            raise ValueError(route.get('message') or 'could not resolve the device forward address')
+        PUBLIC_HOST = str(ipaddress.IPv4Address(route['address']))
+        PREWARM_FILE = str(run / 'prewarm.json')
+        prewarm = wait_for_prewarm(min(PREWARM_S, getattr(options, 'prewarm_limit', PREWARM_S)))
+        if prewarm['state'] not in ('done', 'skipped'):
+            print(json.dumps({
+                'ok': False,
+                'error': 'cold-bundle',
+                'message': prewarm.get('error') or 'Metro did not finish prewarming',
+                'next': 'Check the packager output, then retry frostline rn up once Metro can serve the bundle.',
+                'prewarm': prewarm,
+                'front_log': LOG,
+            }), flush=True)
+            return 1
         with socket.socket(socket.AF_UNIX) as listener, open(run / 'forward.log', 'a', opener=private_file) as log_file:
             forward = Forward(cli, options.port, log_file)
             try:
@@ -1881,12 +1921,12 @@ def launch(cli: list[str], options: argparse.Namespace, directory: Path) -> int:
                     raise ValueError(hello.get('message') or 'the device forward refused the launch')
                 if not hello.get('armed'):
                     raise ValueError('the selected device is already up. Run frostline down before starting the RN session.')
-                PUBLIC_HOST = str(ipaddress.IPv4Address(hello['address']))
+                if str(ipaddress.IPv4Address(hello['address'])) != PUBLIC_HOST:
+                    raise ValueError('the device forward address changed during prewarm; retry the launch')
                 address = '%s:%d' % (PUBLIC_HOST, options.port)
                 listener.bind(str(socket_path))
                 listener.listen(4)
                 threading.Thread(target=control_loop, args=(listener, forward.closed), daemon=True).start()
-                threading.Thread(target=manifest_start, daemon=True).start()
                 threading.Thread(target=health_loop, daemon=True).start()
                 result = cli_json(cli, ['up', options.app, '--minutes', str(options.minutes), *app_args(address, options.app_arg),
                                         *up_options(options.up_option)])
@@ -1895,7 +1935,8 @@ def launch(cli: list[str], options: argparse.Namespace, directory: Path) -> int:
                     result['ok'] = bool(result['app_ready'].get('ok'))
                 if forward.closed.is_set():
                     result.update(ok=False, error='forward-ended', message='the forward ended while the app started')
-                print(json.dumps(dict(result, front_log=LOG)), flush=True)
+                prewarm_receipt = {key: prewarm[key] for key in ('state', 'seconds', 'status') if key in prewarm}
+                print(json.dumps(dict(result, front_log=LOG, prewarm=prewarm_receipt)), flush=True)
                 if not result.get('ok'):
                     return 1
                 forward.closed.wait()

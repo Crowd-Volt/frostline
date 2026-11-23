@@ -1,8 +1,42 @@
 """Observations for one session, not cache leases or permission to evict caches."""
+from collections.abc import Callable
+import contextlib
 import json
+import os
 from pathlib import Path
 import re
+import signal
 import stat
+import subprocess
+
+
+def wait_for_launch_stop(
+    proc: subprocess.Popen, stop_file: Path, escalate: Callable[[str], None]
+) -> bool:
+    """Keep a late launcher alive until down or natural exit, then stop its process group."""
+    while proc.poll() is None and not stop_file.exists():
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=0.25)
+    stopped = stop_file.exists()
+
+    def signal_group(sig: signal.Signals) -> None:
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            escalate(sig.name.removeprefix('SIG'))
+
+    if stopped and proc.poll() is None:
+        signal_group(signal.SIGTERM)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=2)
+    signal_group(signal.SIGKILL)
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        escalate('KILL')
+    return stopped
 
 
 def read_bounded(path, limit):
