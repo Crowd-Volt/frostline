@@ -65,6 +65,8 @@ What it runs
 Add a suite: put its folder in canon/ci/suites.json (`public` if it ships, else `private`). Add a lint root: the same file.
 """
 import argparse
+import ast
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import importlib.util
 import json
@@ -79,6 +81,7 @@ import tempfile
 import threading
 import time
 import unittest
+from itertools import chain
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -376,7 +379,8 @@ def set_base_path():
 def run_units(result_path, names):
     """Runs in the test process (this file started with --_units). Same loader, runner and output as `python -m unittest`."""
     set_base_path()                      # as `python -m unittest` in the suite folder, and never this file's folder
-    sys.argv = ['python -m unittest'] + list(names)
+    failfast = ['--failfast'] if os.environ.pop('FROSTLINE_PR_CHECK_FAST_TEST', None) else []
+    sys.argv = ['python -m unittest'] + failfast + list(names)
     tmp = os.environ.get('TMPDIR') or tempfile.gettempdir()
     made = {}
     seconds = {}                         # module -> seconds from the end of the module's previous test (its set-up counts)
@@ -1297,6 +1301,134 @@ def affected_tests(changed, suites):
     return out
 
 
+FAST_SECONDS = 15
+FAST_RATCHETS = {
+    'canon/stack/tools': 'test_cli_entrypoint_ratchet',
+    'canon/ci': 'test_compatibility_policy',
+}
+
+
+def fast_tests(changed, suites):
+    """Select unittest files by filename and direct Python imports."""
+    stems = {Path(path).stem for path in changed}
+    mentioned = re.compile(r'\b(?:' + '|'.join(map(re.escape, sorted(stems))) + r')\b') if stems else None
+    for suite in suites:
+        tests_dir = REPO / suite / 'tests'
+        ratchet = FAST_RATCHETS.get(suite)
+        for path in sorted(tests_dir.glob('test_*.py')):
+            name = path.stem
+            source = path.read_bytes()
+            text = source.decode(errors='replace')
+            if not re.search(r'\bTestCase\b|\bunittest\.main\(', text):
+                continue
+            if (name == ratchet or path.relative_to(REPO).as_posix() in changed
+                    or any(name.startswith('test_' + stem) for stem in stems)):
+                yield suite, name
+            elif mentioned:
+                if not mentioned.search(text):
+                    continue
+                try:
+                    tree = ast.parse(source, filename=str(path))
+                except SyntaxError:
+                    continue  # changed files have already been compiled
+                imports = set()
+                for node in ast.walk(tree):
+                    if isinstance(node, (ast.Import, ast.ImportFrom)):
+                        imports.update(alias.name.rsplit('.', 1)[-1] for alias in node.names)
+                    if isinstance(node, ast.ImportFrom) and node.module:
+                        imports.add(node.module.rsplit('.', 1)[-1])
+                if stems & imports:
+                    yield suite, name
+
+
+def fast_check(suites):
+    start = time.monotonic()
+    deadline = start + FAST_SECONDS
+    paths = changed_paths(os.environ.get('FROSTLINE_CLI_QUALITY_BASE'))
+    if paths is None:
+        say('PR-CHECK CANNOT RUN: fast pre-check needs git and a merge base with origin/main or main')
+        return 2
+    changed = {p for p in paths if p.endswith('.py')}
+    present = sorted(p for p in changed if (REPO / p).is_file())
+    for path in present:
+        try:
+            compile((REPO / path).read_bytes(), path, 'exec')
+        except (OSError, SyntaxError, ValueError) as e:
+            say(f'PR-CHECK FAIL fast compile: {path}: {e}')
+            return 1
+    if present:
+        cmd = ruff_cmd()
+        if cmd is None:
+            say('PR-CHECK CANNOT RUN: fast pre-check needs ruff or uvx')
+            return 2
+        try:
+            lint_result = subprocess.run(
+                cmd + ['check', '--isolated', '--select', LINT_RULES, '--no-cache', '--output-format', 'concise', '--'] + present,
+                cwd=REPO, timeout=max(0.1, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            say(f'PR-CHECK CANNOT RUN: fast Ruff check exceeded the {FAST_SECONDS}s budget')
+            return 2
+        if lint_result.returncode:
+            say('PR-CHECK FAIL fast Ruff')
+            return 1
+
+    selected = list(fast_tests(changed, suites))
+    ratchets = [job for job in selected if job[1] == FAST_RATCHETS.get(job[0])]
+    modules = [job for job in selected if job not in ratchets]
+    durations = load_durations()
+    modules.sort(key=lambda job: durations.get(job[0], {}).get(job[1], 1))
+
+    def run(job):
+        suite, name = job
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return job, None, ''
+        with tempfile.TemporaryDirectory(prefix='fpf-', dir=SHORT_PARENT) as scratch:
+            home_dir = Path(scratch) / 'home'
+            home_dir.mkdir()
+            home = str(home_dir)
+            tests_dir = str(REPO / suite / 'tests')
+            pythonpath = os.environ.get('PYTHONPATH')
+            env = dict(os.environ, TMPDIR=scratch, HOME=home, PYTHONDONTWRITEBYTECODE='1',
+                       XDG_CONFIG_HOME=home + '/.config', XDG_CACHE_HOME=home + '/.cache',
+                       XDG_DATA_HOME=home + '/.local/share', XDG_STATE_HOME=home + '/.local/state',
+                       FROSTLINE_PR_CHECK_BASE=str(REPO / suite), FROSTLINE_PR_CHECK_FAST_TEST='1',
+                       PYTHONPATH=tests_dir + (os.pathsep + pythonpath if pythonpath else ''))
+            env.pop(RUNNER_ENV, None)
+            argv = [sys.executable, '-P', str(Path(__file__).resolve()), '--_units',
+                    str(Path(scratch) / 'result.json'), name]
+            try:
+                result = test_process(argv, base=REPO / suite, env=env, timeout=remaining,
+                                      legacy=suite == 'canon/stack/scoreboard/tools')
+            except subprocess.TimeoutExpired as e:
+                return job, None, e.output or ''
+            return job, result.returncode, result.stdout
+
+    deferred = []
+    completed = 0
+    failed = False
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        # Finish the ratchets before starting the wider set of tests.
+        results = chain(list(pool.map(run, ratchets)), pool.map(run, modules))
+        for (suite, name), rc, output in results:
+            label = f'{suite}/{name}'
+            if rc is None:
+                deferred.append(label)
+                continue
+            completed += 1
+            if rc:
+                say(f'PR-CHECK tests FAIL fast: {label}')
+                print(output, end='', flush=True)
+                failed = True
+    if deferred:
+        say(f'PR-CHECK fast: time budget expired with {len(deferred)} modules left for the full check: '
+            + ', '.join(deferred))
+    verdict = 'FAIL' if failed else 'INCOMPLETE' if deferred else 'PASS'
+    say(f'PR-CHECK {verdict} fast {time.monotonic() - start:.2f}s '
+        f'(Python files={len(present)}, unittest modules completed={completed}/{len(selected)})')
+    return 1 if failed else 124 if deferred else 0
+
+
 # ---- the machine-wide slots ------------------------------------------------------------------------------------------
 # Until 2026-11-18 one copy ran per box (a lock); then none (tooling made the tests safe beside each other). On 2026-11-19
 # twelve lanes ran up to eight copies on eight CPUs and the timing-sensitive tests failed for load alone, so there are two
@@ -1574,7 +1706,7 @@ def scope_oom_logged(unit, started, env, wait=None):
         time.sleep(min(0.1, left))
 
 
-def budgeted(argv):
+def budgeted(argv, *, fast_checked=False):
     """Run this script again with ARGV inside a memory-capped scope; watch it; clean up; say what happened. -> exit status,
     or None when there is no budget to run under and the check may run without one (it then runs in the caller)"""
     mem = size_arg(os.environ.get('FROSTLINE_PR_CHECK_MEM_MAX') or MEM_MAX)
@@ -1582,6 +1714,8 @@ def budgeted(argv):
     parent = tempfile.gettempdir()
     kind = fs_type(parent)
     child_env = dict(os.environ, FROSTLINE_PR_CHECK_BUDGET_HELD='1')
+    if fast_checked:
+        child_env['FROSTLINE_PR_CHECK_FAST_DONE'] = '1'
     off = os.environ.get('FROSTLINE_PR_CHECK_BUDGET', '').lower() == 'off'
     senv, why = (None, 'FROSTLINE_PR_CHECK_BUDGET=off') if off else user_manager_env()
     if senv is None:
@@ -1783,7 +1917,8 @@ def wait_run(argv):
 # runs this same check there: the working tree as it is now (tracked and untracked files, not ignored ones) becomes one commit object
 # (a copy of the index, `git add -A`, `git commit-tree`), is pushed over ssh to a bare repository on the runner (no GitHub credentials there),
 # checked out in one of RUNNER_WORKTREES worktrees and run with the same arguments. Its output is passed through line by line and its exit
-# status is this run's. If the runner cannot be reached before the check starts there, the check runs here and says so.
+# status is this run's. Full checks on dev-box default to check-runner and require --local to run on the box.
+# Other invocations fall back to the calling host when the runner cannot start the check.
 # Runner set-up: a private note (a bare repo at ~/fl.git, python3, git, the HOST_TOOLS/HOST_MODULES below, a user manager).
 
 RUNNER_ENV = 'FROSTLINE_PR_CHECK_RUNNER'
@@ -1928,12 +2063,19 @@ def affected_selection(suites):
     return sel, why
 
 
-def run_on_runner(host, args, fetch=None):
-    """-> the exit status of the check run on HOST, or None when HOST could not be reached before the check started (run it here)."""
+def run_on_runner(host, args, fetch=None, *, allow_local=True):
+    """Return the runner's exit status, or None when the caller may fall back locally."""
+
+    def unavailable(reason):
+        if allow_local:
+            say(f'{RUNNER_MARK}{host} {reason}; running here')
+            return None
+        say(f'PR-CHECK CANNOT RUN: runner {host} {reason}; use --local to run the full check here')
+        return 2
+
     sha = snapshot_commit()
     if not sha:
-        say(f'{RUNNER_MARK}{host}: git could not snapshot this worktree; running here')
-        return None
+        return unavailable('could not snapshot this worktree')
     ref = 'refs/check/%s-%d-%s' % (time.strftime('%Y%m%dT%H%M%S', time.gmtime()), os.getpid(), sha[:12])
     url = f'ssh://{host}/{RUNNER_REPO}'
     refspecs = [f'{sha}:{ref}']
@@ -1943,8 +2085,8 @@ def run_on_runner(host, args, fetch=None):
     push = subprocess.run(['git', '-C', str(REPO), 'push', '-q', '--no-verify', url] + refspecs, capture_output=True, text=True,
                           env=dict(os.environ, GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=15'))
     if push.returncode != 0:
-        say(f'{RUNNER_MARK}{host} unreachable (git push: {(push.stderr.strip().splitlines() or ["exit %d" % push.returncode])[-1][:160]}); running here')
-        return None
+        detail = (push.stderr.strip().splitlines() or [f'exit {push.returncode}'])[-1][:160]
+        return unavailable(f'unreachable (git push: {detail})')
     script = RUNNER_SCRIPT % {'n': RUNNER_WORKTREES, 'repo': RUNNER_REPO, 'out': RUNNER_OUT}
     remote = ' '.join(runner_env() + ['bash -c']) + ' ' + shlex.quote(script) + ' pr-check-runner ' + ' '.join(shlex.quote(x) for x in [ref.split('/', 2)[2]] + list(args))
     p = subprocess.Popen(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=30', host, remote],
@@ -1971,8 +2113,7 @@ def run_on_runner(host, args, fetch=None):
             except subprocess.TimeoutExpired:
                 p.kill()
     if not started:
-        say(f'{RUNNER_MARK}{host}: the check did not start there (ssh exit {rc}); running here')
-        return None
+        return unavailable(f'did not start the check (ssh exit {rc})')
     if rc == 255:
         say(f'{RUNNER_MARK}{host}: the connection was lost during the check; nothing from it counts. Run it again.')
         return 2
@@ -1986,6 +2127,9 @@ def run_on_runner(host, args, fetch=None):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Pull-request check: lint and the CLI unit tests.')
+    ap.add_argument('--fast', action='store_true',
+                    help='compile and lint changed Python, run matching unittest modules and ratchets without a slot; '
+                         'returns 124 if selected modules need the full check')
     ap.add_argument('--lint', action='store_true', help='lint only')
     ap.add_argument('--tests', action='store_true', help='tests only')
     ap.add_argument('--suite', action='append', metavar='DIR',
@@ -2014,13 +2158,26 @@ def main(argv=None):
                          '(canon/ci/test_impact.py); every suite when no map fits. For iterating: takes no slot, not the check of record')
     ap.add_argument('--record-impact', nargs='?', const='', metavar='FILE',
                     help=f'run under strace and write the dependency map --affected reads (default {IMPACT_DIR}/BASE.json); needs strace')
-    ap.add_argument('--runner', metavar='HOST', default=os.environ.get(RUNNER_ENV) or None,
-                    help=f'run this check on HOST (an ssh name; also ${RUNNER_ENV}) with the working tree as it is; same output and exit status. '
-                         f'Runs here when HOST cannot be reached')
+    routing = ap.add_mutually_exclusive_group()
+    routing.add_argument('--runner', metavar='HOST',
+                         help=f'run on HOST with this working tree (also ${RUNNER_ENV}; full checks on dev-box default to check-runner)')
+    routing.add_argument('--local', action='store_true',
+                         help='run on this host, overriding the default runner and its environment setting')
     a = ap.parse_args(argv)
     if a.wait:
         return wait_run(sys.argv[1:] if argv is None else list(argv))
-    if a.runner and not os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER') and not (a._units or a._inventory or a.inventory is not None):
+    if a.fast:
+        return fast_check(SUITES)
+    full = not (a.lint or a.suite or a.only or a.changed or a.affected or a._units or a._inventory
+                or a.inventory is not None)
+    fast_done = os.environ.pop('FROSTLINE_PR_CHECK_FAST_DONE', None)
+    if full and not (fast_done or os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER')):
+        rc = fast_check(SUITES)
+        if rc not in (0, 124):
+            return rc
+    devbox_full = full and os.uname().nodename.split('.', 1)[0] == 'dev-box'
+    runner = None if a.local else (a.runner or os.environ.get(RUNNER_ENV) or ('check-runner' if devbox_full else None))
+    if runner and not os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER') and not (a._units or a._inventory or a.inventory is not None):
         raw = sys.argv[1:] if argv is None else list(argv)
         args, k = [], 0
         while k < len(raw):
@@ -2031,7 +2188,7 @@ def main(argv=None):
                 args.append(raw[k])
             k += 1
         args, fetch = runner_outputs(args, a)
-        rc = run_on_runner(a.runner, args, fetch)
+        rc = run_on_runner(runner, args, fetch, allow_local=not devbox_full)
         if rc is not None:
             return rc
     if a._units:
@@ -2097,7 +2254,7 @@ def main(argv=None):
             say('PR-CHECK PASS 0s (--changed: nothing to run; not the check of record)')
             return 0
     if do_tests and not os.environ.get('FROSTLINE_PR_CHECK_BUDGET_HELD'):
-        brc = budgeted(sys.argv[1:] if argv is None else list(argv))
+        brc = budgeted(sys.argv[1:] if argv is None else list(argv), fast_checked=full)
         if brc is not None:
             return brc
     rc = 0

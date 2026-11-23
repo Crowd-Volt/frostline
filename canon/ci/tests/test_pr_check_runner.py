@@ -2,6 +2,7 @@
 this worktree exactly as it is (an uncommitted edit and an untracked file included, an ignored file not), its output comes back line by
 line and its exit status is this run's, and a runner that cannot be reached means the check runs here and says so.
 A fake `ssh` on PATH runs the remote command on this box with HOME set to a folder of the test, so `~/fl.git` is a bare repository there."""
+import importlib.util
 import json
 import os
 import subprocess
@@ -9,6 +10,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 SRC = Path(os.environ.get('FL_PR_CHECK_SRC') or Path(__file__).resolve().parents[1] / 'pr_check.py')
 
@@ -102,6 +105,29 @@ class Runner(unittest.TestCase):
         refs = subprocess.run(['git', '--git-dir', str(self.runner_home / 'fl.git'), 'for-each-ref', 'refs/check'], capture_output=True, text=True).stdout
         self.assertEqual(refs, '', 'the runner removes the pushed ref once it is checked out')
 
+    def test_full_check_on_dev_box_defaults_to_remote_unless_local_is_explicit(self):
+        spec = importlib.util.spec_from_file_location('pr_check_default_runner', SRC)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with (patch.dict(os.environ, {}, clear=True),
+              patch.object(mod.os, 'uname', return_value=SimpleNamespace(nodename='dev-box')),
+              patch.object(mod, 'fast_check', return_value=0),
+              patch.object(mod, 'run_on_runner', return_value=2) as remote,
+              patch.object(mod, 'budgeted', return_value=0) as local):
+            self.assertEqual(mod.main([]), 2)
+            remote.assert_called_once_with('check-runner', [], {}, allow_local=False)
+            local.assert_not_called()
+            remote.reset_mock()
+            os.environ[mod.RUNNER_ENV] = 'other-runner'
+            self.assertEqual(mod.main(['--local']), 0)
+            remote.assert_not_called()
+            local.assert_called_once()
+
+        with patch.object(mod, 'snapshot_commit', return_value=None), patch.object(mod, 'say') as say:
+            self.assertEqual(mod.run_on_runner('check-runner', [], allow_local=False), 2)
+            say.assert_called_once()
+            self.assertIn('use --local', say.call_args.args[0])
+
     def test_the_environment_variable_names_the_runner_too(self):
         rc, out = self.check('--suite', 's', FROSTLINE_PR_CHECK_RUNNER='fake-host')
         self.assertEqual(rc, 0, out)
@@ -119,7 +145,6 @@ class T(unittest.TestCase):
         self.assertIn('FROSTLINE_CLI_QUALITY_BASE=abc123 bash -c', self.ssh_log.read_text())
 
     def test_only_a_revision_is_forwarded(self):
-        import importlib.util
         spec = importlib.util.spec_from_file_location('pr_check_src_probe2', SRC)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
