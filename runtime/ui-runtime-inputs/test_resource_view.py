@@ -266,6 +266,23 @@ class ResourceViewTests(unittest.TestCase):
         self.assertEqual(guest_link_target(view.parent, guest_parent, os.readlink(alias)), view / resource_view.GLYPH_RELATIVE)
         self.assertEqual(snapshot(self.base), before)
 
+    def test_absolute_runtime_link_keeps_its_target_inside_the_view(self):
+        """lab 3 v190: Apple's absolute '/System/...' link text in a branched directory (a complete runtime as the composition,
+        as 27.2) becomes the same link relative to the view; resolving it on the host found no /System (FileNotFoundError)."""
+        write(self.base / 'System/Library/Frameworks/QuickLookThumbnailing.framework/QuickLookThumbnailing', b'SYNTHETIC QLT')
+        link = self.base / 'System/Library/PrivateFrameworks/QuickLookThumbnailing.framework'
+        link.symlink_to('/System/Library/Frameworks/QuickLookThumbnailing.framework')
+        record = self.install()   # install() ends with after(), which re-checks the link
+        view = Path(record['view_root'])
+        q = view / 'System/Library/PrivateFrameworks/QuickLookThumbnailing.framework'
+        self.assertEqual(os.readlink(q), '../Frameworks/QuickLookThumbnailing.framework')
+        row = [x for x in record['symlinks'] if x['relative'] == 'System/Library/PrivateFrameworks/QuickLookThumbnailing.framework']
+        self.assertEqual(row[0]['absolute_target'], '/System/Library/Frameworks/QuickLookThumbnailing.framework')
+        os.unlink(q)
+        q.symlink_to('../../Frameworks/QuickLookThumbnailing.framework')
+        with self.assertRaises(AssertionError):
+            resource_view.after(record)
+
     def test_guest_root_clamps_the_former_native_relative_escape(self):
         record = self.install()
         view = Path(record['view_root'])

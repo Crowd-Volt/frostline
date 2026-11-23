@@ -1171,6 +1171,15 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
             if layer_only and layer_sibling_image(destination, p):   # canon4.13 P192
                 continue
             q = destination / p.name
+            if p.is_symlink() and os.readlink(p).startswith('/'):
+                # lab 3 v190: an absolute runtime link (Apple's '/System/...' text) keeps its own target, made relative inside the
+                # view as a base-layer symlink is (_view_symlink_target). Resolving it on the host would look for the host's
+                # /System (FileNotFoundError); it appears when a complete runtime is the composition (27.2 has no load closure).
+                absolute = os.readlink(p)
+                view_target, _ = _view_symlink_target(str(q)[root_cut:], absolute)
+                _symlink(q, view_target)
+                links.append({'relative': str(q)[root_cut:], 'target': view_target, 'source': str(p), 'absolute_target': absolute})
+                continue
             # Keep the loader's working relative base-image links. Their native
             # resolution is authenticated below; this does not establish that
             # an external relative link works from a bare guest resource path.
@@ -1361,6 +1370,14 @@ def after(r):
         assert {i['relative'] for i in r['image_copies']} == view_images, 'TextInputUI image copy set changed'
     if 'addition_copies' in r:
         expected |= {c['relative'] for c in r['addition_copies']}
+    for copy in r.get('nofollow_files', []):   # lab 3 v190: branch()'s O_NOFOLLOW flag files (lab 2 C46) are view entries too
+        q, m = root / copy['relative'], (root / copy['relative']).lstat()
+        assert stat.S_ISREG(m.st_mode) and m.st_size == copy['size'], 'nofollow flag file changed'
+        if copy.get('copied'):
+            assert _file_sha(q) == copy['sha256'], 'nofollow flag file copy bytes changed'
+        else:
+            assert (m.st_dev, m.st_ino) == (copy['device'], copy['inode']), 'nofollow flag file link changed'
+        expected.add(copy['relative'])
     if 'base_layer' in r:
         expected |= {x['relative'] for x in r['base_layer_links']} | {x['relative'] for x in r['base_layer_symlinks']}
         layer_root = Path(r['base_layer']['root'])
@@ -1476,6 +1493,11 @@ def after(r):
             assert destination.resolve(strict=True) == Path(r['view_root_resolved']) / relative, 'ICU copy escaped the view'
     for link in r['symlinks']:
         p = root / link['relative']
+        if 'absolute_target' in link:   # lab 3 v190
+            assert p.is_symlink() and os.readlink(p) == link['target'], 'absolute runtime link changed'
+            assert _view_symlink_target(link['relative'], link['absolute_target'])[0] == link['target']
+            assert _within(link['source'], str(base)) and os.readlink(link['source']) == link['absolute_target']
+            continue
         if link.get('escape'):   # lab 2 C14
             assert p.is_symlink() and os.readlink(p) == link['target'] == DARLING_HOST_ROOT + link['resolved']
             assert _within(link['source'], str(base)) and os.path.lexists(link['resolved'])
