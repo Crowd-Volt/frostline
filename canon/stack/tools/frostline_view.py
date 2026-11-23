@@ -202,10 +202,6 @@ def minted_path(state):
     return view_dir(state) / 'token.minted'
 
 
-def legacy_token_path(state):
-    return view_dir(state) / 'token'
-
-
 def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -230,24 +226,11 @@ def _shared_box():
 
 def ensure_token(state, rotate=False):
     """(token, created): a new token (returned once, to be shown once) when there is none or ROTATE, else (None, False). Only
-    its hash is written (0600, in a 0700 folder); a hash file anyone else can read is refused. A plaintext token file from an
-    older kit is turned into its hash and removed (that token keeps working; --new-token shows a new one); on a team box it
-    is removed and a new token made instead (L4-0240)."""
+    its hash is written (0600, in a 0700 folder)."""
     p = token_path(state)
     p.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(p.parent, 0o700)   # this one directory only
-    old = legacy_token_path(state)
-    if old.exists() and not p.exists() and not rotate and _shared_box():
-        # lab 4 L4-0240 (#438 review #3 R5): on a shared box any member's code could have copied the plaintext file before the
-        # upgrade, so it is not kept as the credential: removed, and a new token is made (shown once, like --new-token)
-        old.unlink()
-    if old.exists() and not p.exists() and not rotate:
-        tok = old.read_text().strip()
-        if len(tok) >= 32:
-            _write_private(p, digest(tok))
-        old.unlink()
-    elif old.exists():
-        old.unlink()
+    (p.parent / 'token').unlink(missing_ok=True)
     if p.exists() and not rotate and _shared_box():
         try:
             mark = minted_path(state).read_text().strip()

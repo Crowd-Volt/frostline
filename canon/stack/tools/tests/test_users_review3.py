@@ -201,43 +201,21 @@ class R4ChildEnv(StageCase):
         self.assertNotIn('dropped:', text)
 
 
-class R5LegacyToken(unittest.TestCase):
-    """R5: on a team box an old plaintext view token was turned into its hash and stayed valid (any member could have copied it)"""
-
-    def setUp(self):
-        self.td = tempfile.TemporaryDirectory()
-        self.state = Path(self.td.name)
+class ViewTokenIssuance(unittest.TestCase):
+    def test_plaintext_token_is_never_admitted(self):
         import frostline_view as V
-        self.V = V
-
-    def tearDown(self):
-        self.td.cleanup()
-
-    def plant(self):
-        old = self.V.legacy_token_path(self.state)
-        old.parent.mkdir(parents=True, exist_ok=True)
-        old.write_text('L' * 43 + '\n')
-        return old
-
-    def test_team_box_rotates(self):
-        old = self.plant()
-        with mock.patch.object(self.V, '_shared_box', lambda: True):
-            tok, created = self.V.ensure_token(self.state)
-        self.assertTrue(created)
-        self.assertNotEqual(tok, 'L' * 43)
-        self.assertFalse(old.exists())
-        cred = self.V.Credential(path=self.V.token_path(self.state))
-        self.assertIsNone(self.V.authorized({'Authorization': 'Bearer ' + 'L' * 43}, cred))
-        self.assertEqual(self.V.authorized({'Authorization': 'Bearer ' + tok}, cred), 'bearer')
-
-    def test_single_user_converts(self):
-        old = self.plant()
-        with mock.patch.object(self.V, '_shared_box', lambda: False):
-            tok, created = self.V.ensure_token(self.state)
-        self.assertFalse(created)
-        self.assertFalse(old.exists())
-        cred = self.V.Credential(path=self.V.token_path(self.state))
-        self.assertEqual(self.V.authorized({'Authorization': 'Bearer ' + 'L' * 43}, cred), 'bearer')
+        for shared in (False, True):
+            with self.subTest(shared=shared), tempfile.TemporaryDirectory() as state:
+                old = V.view_dir(state) / 'token'
+                old.parent.mkdir(parents=True)
+                old.write_text('L' * 43 + '\n')
+                with mock.patch.object(V, '_shared_box', return_value=shared):
+                    token, created = V.ensure_token(state)
+                self.assertTrue(created)
+                self.assertFalse(old.exists())
+                credential = V.Credential(path=V.token_path(state))
+                self.assertFalse(credential.bearer_ok('L' * 43))
+                self.assertTrue(credential.bearer_ok(token))
 
 
 if __name__ == '__main__':

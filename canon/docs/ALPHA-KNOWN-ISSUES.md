@@ -1146,8 +1146,7 @@ else changes (same runtime core, same compiled parts).
   `.app` given to `push-file`/`data clear`) must be in your stage or readable by you; one outside your stage may
   not hold links that lead outside it (copy the target in). `FROSTLINE_CHILD_ENV_*` and
   `FROSTLINE_UITEST_*` take short switch values only (paths are dropped). `frostline view` keeps only a hash of each token
-  (it is shown once: `frostline view --new-token` prints a new one); on a team box a plaintext token, or a token hash an
-  older kit wrote, is replaced, not kept. The service user's root helpers were hardened in 4.35.2: arguments are checked, mounts and writes use descriptors, and state folders never follow links. On 4.35.2 and later, member code is not known to reach root through them. Older kits should update to 4.35.2. Input paths a member names
+  (it is shown once: `frostline view --new-token` prints a new one); a team box replaces any token hash without its issuance marker. The service user's root helpers were hardened in 4.35.2: arguments are checked, mounts and writes use descriptors, and state folders never follow links. On 4.35.2 and later, member code is not known to reach root through them. Older kits should update to 4.35.2. Input paths a member names
   directly through sudo are checked when they are named; a member who swaps their own files during the call can still
   point the service user elsewhere (the `frostline` command stages inputs as you and is not affected).
 - **Every member can watch every device** (screen, ui-tree, screenshots, `frostline view` streams): looking is shared by

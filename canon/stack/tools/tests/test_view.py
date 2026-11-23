@@ -85,16 +85,6 @@ class Rules(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 V.ensure_token(d)
 
-    def test_legacy_plaintext_token_migrated(self):
-        with tempfile.TemporaryDirectory() as d:
-            old = V.legacy_token_path(d)
-            old.parent.mkdir(parents=True)
-            old.write_text('y' * 43 + '\n')
-            os.chmod(old, 0o600)
-            self.assertEqual(V.ensure_token(d), (None, False))
-            self.assertFalse(old.exists())
-            self.assertTrue(V.Credential(path=V.token_path(d)).bearer_ok('y' * 43))
-
     def test_host_and_origin(self):
         self.assertTrue(V.host_ok('127.0.0.1:7447', 7447, True))
         self.assertTrue(V.host_ok('localhost:7447', 7447, True))
