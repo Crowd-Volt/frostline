@@ -87,6 +87,25 @@ BUILDS = {
         'apfs_layout': 'layouts/ios-26.5-23F77-arm64.apfs-layout.xz',
         'apfs_layout_sha256': '5e5832953adda7054b9698f93c57198065f38e9842f9cffa74fdf4cf3dffde3e',
     },
+    # lab 3 v190: iOS 27.2 as a second row (version as data; 26.5 above unchanged). Pallas values MEASURED 2026-11-22
+    # (anonymous query: size and _Measurement-SHA256; v127 download: DMG member and size). The manifest is the v127
+    # extraction's with Apple's link targets restored (base_layer.MANIFESTS). No APFS layout yet: the DMG route.
+    'ios-27.2-24B8117-arm64': {
+        'platform': 'iOS', 'version': '27.2', 'build': '24B8117', 'arch': 'arm64',
+        'dvt_identifier': 'com.apple.dmg.iPhoneSimulatorSDK27_2_arm64',
+        'asset_type': 'com.apple.MobileAsset.iOSSimulatorRuntime',
+        'asset_audience': '02d8e57e-dd1c-4090-aa50-b4ed2aef0062',
+        'archive_bytes': 8321499136,
+        'archive_sha256': 'cf0271763d4ff4f1b3ed4623c0e74dae4d522b716e0e949bfbd4d7a9e6c9ff80',
+        'dmg_member': 'AssetData/Restore/141-80522-035.dmg',
+        'dmg_bytes': 8315434484,
+        'volume_runtime_root': 'Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot',
+        'manifest': 'manifests/ios-27.2-24B8117-arm64.manifest.jsonl.xz',
+        'manifest_sha256': '5bbe7e0fa294f72ad1d481224863bfefdcc026c710c5d5bc6eb7e8cd94af9eee',  # decompressed bytes
+        'manifest_prefix': 'Contents/Resources/RuntimeRoot/',
+        'runtime_bytes': 17855151104,
+        'mach_o_cpu': 0x0100000c,
+    },
 }
 DEFAULT_KEY = 'ios-26.5-23F77-arm64'
 KEY_FIELDS = ('ArchiveDecryptionKey',)
@@ -809,7 +828,10 @@ def verify_tree(root, manifest, row, jobs):
                 if 0 < n < 16:
                     step = 20 if head[3] == 0xbe else 32
                     cpus = [struct.unpack('>I', head[8 + i * step:12 + i * step])[0] for i in range(n)]
-                    kind = 'fat_with_arm64' if row['mach_o_cpu'] in cpus else 'fat_without_arm64'
+                    if cpus and all(c == 0x01000017 for c in cpus):
+                        kind = 'not_macho'   # lab 3 v190: a fat Metal library (GPU AIR slices only), as frostline_extract
+                    else:
+                        kind = 'fat_with_arm64' if row['mach_o_cpu'] in cpus else 'fat_without_arm64'
         with lock:
             census[kind] += 1
         return rel, h.hexdigest()
@@ -871,11 +893,19 @@ def base_layer_module(path=None):
     raise SetupError('base_layer.py (lab 2 P77 format) not found')
 
 
+def layer_manifest_pin(m, build):
+    """The full-manifest pin a base_layer.py module holds for a runtime build (older modules: 23F77 only)."""
+    pins = getattr(m, 'MANIFESTS', None)
+    if pins is not None:
+        return pins.get(build, (None, None))[1]
+    return m.FULL_MANIFEST if build == '23F77' else None
+
+
 def seal(staging, row, shas, jobs, module_path=None):
     """Seal staging/{RuntimeRoot} as a base layer. The file hashes from verify_tree() are reused (same process,
     same untouched tree) so the runtime is read once; anything not in the cache is hashed normally."""
     m, src = base_layer_module(module_path)
-    if m.FULL_MANIFEST != row['manifest_sha256']:
+    if layer_manifest_pin(m, row['build']) != row['manifest_sha256']:
         raise SetupError('base_layer.py pins a different manifest')
     real_sha = m.sha
     root = Path(staging).resolve() / m.ROOT
@@ -1282,7 +1312,7 @@ def seal_fast(staging, row, manifest, module_path=None, stats=None):
     what the in-flight verification already proved: no re-hash, no chmod pass (entries were created with their final
     modes), one stat walk for the digest. base_layer.verify() (lab 2's own check, unchanged) then accepts or refuses it."""
     m, src = base_layer_module(module_path)
-    if m.FULL_MANIFEST != row['manifest_sha256']:
+    if layer_manifest_pin(m, row['build']) != row['manifest_sha256']:
         raise SetupError('base_layer.py pins a different manifest')
     staging = Path(staging).resolve()
     root = staging / m.ROOT
@@ -1321,7 +1351,7 @@ def seal_fast(staging, row, manifest, module_path=None, stats=None):
     record = {
         'kind': m.KIND, 'version': 1, 'runtime_version': row['version'], 'runtime_build': row['build'],
         'label': 'frostline setup %s (%s %s %s)' % (VERSION, row['platform'], row['version'], row['build']), 'root': m.ROOT,
-        'source_full_manifest_sha256': m.FULL_MANIFEST,
+        'source_full_manifest_sha256': row['manifest_sha256'],
         'manifest_runtime_entries': len(manifest),
         'entries': len(manifest), 'files': counts['f'], 'directories': counts['d'], 'symlinks': counts['l'],
         'bytes': total, 'complete': True,
@@ -1329,7 +1359,8 @@ def seal_fast(staging, row, manifest, module_path=None, stats=None):
         'inventory_xz_sha256': hashlib.sha256(box['xz']).hexdigest(),
         'root_mode': root.lstat().st_mode,
         'stat_digest': stat_digest,
-        'checks': 'every entry is in the pinned 23F77 manifest with the same type; files match its size and sha256; '
+        'checks': m.checks_text(row['build']) if hasattr(m, 'checks_text') else
+                  'every entry is in the pinned 23F77 manifest with the same type; files match its size and sha256; '
                   'symlinks match its target text; parents present; tree made read-only before the stat digest',
     }
     (staging / 'receipt.json').write_text(json.dumps(record, indent=1, sort_keys=True) + '\n')

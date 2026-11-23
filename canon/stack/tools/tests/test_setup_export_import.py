@@ -65,7 +65,7 @@ class ExportImport(unittest.TestCase):
         (setup / 'manifests/t.jsonl.xz').write_bytes(lzma.compress(raw))
         pin = hashlib.sha256(raw).hexdigest()
         bl = (REPO / 'runtime/ui-runtime-inputs/base_layer.py').read_text()
-        bl = bl.replace(bl.split("FULL_MANIFEST = '")[1].split("'")[0], pin)
+        bl = bl.replace(S.BUILDS[S.DEFAULT_KEY]['manifest_sha256'], pin)   # lab 3 v190: the 23F77 row of base_layer.MANIFESTS
         (t / 'base_layer.py').write_text(bl)
         self.row = dict(S.BUILDS[S.DEFAULT_KEY], manifest='manifests/t.jsonl.xz', manifest_sha256=pin,
                         runtime_bytes=sum(map(len, files.values())), build='23F77')

@@ -374,6 +374,9 @@ def extract(sevenz, dmg, prefix, root, manifest, jobs=4, progress=None, log=lamb
     return report
 
 
+GPU_AIR64 = 0x01000017   # the cputype of Apple's fat .metallib slices (MEASURED 24B8117 CoreImage.metallib: two such slices)
+
+
 def _macho_kind(head, cpu=0x0100000c):
     import struct
     if len(head) < 8:
@@ -386,5 +389,7 @@ def _macho_kind(head, cpu=0x0100000c):
         if 0 < n < 16:
             step = 20 if head[3] == 0xbe else 32
             cpus = [struct.unpack('>I', head[8 + i * step:12 + i * step])[0] for i in range(n) if 12 + i * step <= len(head)]
+            if cpus and all(c == GPU_AIR64 for c in cpus):
+                return 'not_macho'   # lab 3 v190: a fat Metal library (27.2 CoreImage.metallib), GPU code, not a CPU image
             return 'fat_with_arm64' if cpu in cpus else 'fat_without_arm64'
     return 'not_macho'

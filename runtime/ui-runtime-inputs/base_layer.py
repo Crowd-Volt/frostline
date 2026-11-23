@@ -3,7 +3,8 @@
 The composed runtime the resource view links to is a DemoApp load closure (3,178 of 727,863 manifest entries).
 A base layer is any subset of the genuine RuntimeRoot (the wave-1 dependency closure today, the complete runtime
 later) laid out at its manifest-relative paths under DIR/RuntimeRoot. Every entry is checked against the pinned full
-manifest (FULL_MANIFEST: the decompressed manifest.jsonl, sha256 0bd90aa9...) when the layer is sealed: files by size
+manifest of its runtime build (MANIFESTS: the decompressed manifest.jsonl sha256 per build; FULL_MANIFEST is the
+26.5 23F77 default) when the layer is sealed: files by size
 and sha256, directories by type, symlinks by their exact target text. Nothing else may be present. Sealing makes the
 tree read-only (directories 0555, files 0444 or 0555 as in the manifest) and writes:
 
@@ -30,7 +31,15 @@ from pathlib import Path, PurePosixPath
 import stat
 
 KIND = 'frostline-runtime-base-layer'
-FULL_MANIFEST = '0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9'
+# The pinned full runtime manifests, as data: runtime build -> (runtime version, decompressed manifest sha256).
+# A manifest selects its row by its own digest; a new runtime is one more row (frostline_setup.BUILDS names the same pin).
+MANIFESTS = {
+    '23F77': ('26.5', '0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9'),
+    # lab 3 v190: the v127 27.2 extraction's manifest with Apple's 176 absolute link targets and the 3 links 7-Zip
+    # refuses put back (819,848 entries, 261 symlinks); a fresh `frostline setup` download verifies against it.
+    '24B8117': ('27.2', '5bbe7e0fa294f72ad1d481224863bfefdcc026c710c5d5bc6eb7e8cd94af9eee'),
+}
+FULL_MANIFEST = MANIFESTS['23F77'][1]
 MANIFEST_PREFIX = 'Contents/Resources/RuntimeRoot/'
 ROOT = 'RuntimeRoot'
 INVENTORY = 'inventory.jsonl.xz'
@@ -69,8 +78,17 @@ def _stat_digest(root, walked):
     return h.hexdigest()
 
 
-def manifest_entries(manifest):
-    """relative path -> manifest row for every RuntimeRoot entry; the decompressed bytes must be FULL_MANIFEST."""
+def build_of(manifest_sha256):
+    """(runtime build, runtime version) of a pinned full manifest digest."""
+    for build, (version, digest) in MANIFESTS.items():
+        if digest == manifest_sha256:
+            return build, version
+    raise AssertionError('manifest differs from every pinned full runtime manifest')
+
+
+def manifest_entries(manifest, with_pin=False):
+    """relative path -> manifest row for every RuntimeRoot entry; the decompressed bytes must be a MANIFESTS pin.
+    with_pin=True also returns (build, version, digest)."""
     digest = hashlib.sha256()
     rows = {}
     with lzma.open(manifest, 'rb') as f:
@@ -83,8 +101,8 @@ def manifest_entries(manifest):
             p = row.get('path', '')
             if p.startswith(MANIFEST_PREFIX):
                 rows[p[len(MANIFEST_PREFIX):]] = row
-    assert digest.hexdigest() == FULL_MANIFEST, 'manifest differs from the pinned full 23F77 manifest'
-    return rows
+    build, version = build_of(digest.hexdigest())
+    return (rows, (build, version, digest.hexdigest())) if with_pin else rows
 
 
 def make(directory, manifest, label=None, jobs=6):
@@ -92,13 +110,13 @@ def make(directory, manifest, label=None, jobs=6):
     root = directory / ROOT
     assert stat.S_ISDIR(root.lstat().st_mode), 'base layer root is not a real directory'
     assert {p.name for p in directory.iterdir()} == {ROOT}, 'base layer directory holds more than RuntimeRoot'
-    rows = manifest_entries(manifest)
+    rows, (build, version, manifest_sha) = manifest_entries(manifest, with_pin=True)
     walked = _walk(root)
     inventory, files = [], []
     for rel in sorted(walked):
         s = walked[rel]
         row = rows.get(rel)
-        assert row is not None, 'not in the 23F77 manifest: ' + rel
+        assert row is not None, 'not in the %s manifest: %s' % (build, rel)
         kind = TYPES.get(row.get('type'))
         if stat.S_ISDIR(s.st_mode):
             assert kind == 'd', 'type differs from manifest: ' + rel
@@ -132,9 +150,9 @@ def make(directory, manifest, label=None, jobs=6):
     walked = _walk(root)
     counts = {t: sum(1 for i in inventory if i['t'] == t) for t in ('f', 'd', 'l')}
     record = {
-        'kind': KIND, 'version': 1, 'runtime_version': '26.5', 'runtime_build': '23F77',
+        'kind': KIND, 'version': 1, 'runtime_version': version, 'runtime_build': build,
         'label': label or '', 'root': ROOT,
-        'source_full_manifest_sha256': FULL_MANIFEST,
+        'source_full_manifest_sha256': manifest_sha,
         'manifest_runtime_entries': len(rows),
         'entries': len(inventory), 'files': counts['f'], 'directories': counts['d'], 'symlinks': counts['l'],
         'bytes': sum(i.get('s', 0) for i in inventory),
@@ -143,8 +161,7 @@ def make(directory, manifest, label=None, jobs=6):
         'inventory_xz_sha256': sha(directory / INVENTORY),
         'root_mode': root.lstat().st_mode,
         'stat_digest': _stat_digest(root, walked),
-        'checks': 'every entry is in the pinned 23F77 manifest with the same type; files match its size and sha256; '
-                  'symlinks match its target text; parents present; tree made read-only before the stat digest',
+        'checks': checks_text(build),
     }
     (directory / 'receipt.json').write_text(json.dumps(record, indent=1, sort_keys=True) + '\n')
     os.chmod(directory / 'receipt.json', 0o444)
@@ -152,6 +169,12 @@ def make(directory, manifest, label=None, jobs=6):
     digest = sha(directory / 'receipt.json')
     verify(directory, digest)
     return digest, record
+
+
+def checks_text(build):
+    """The receipt's `checks` field (23F77 receipts keep their exact bytes)."""
+    return ('every entry is in the pinned %s manifest with the same type; files match its size and sha256; '
+            'symlinks match its target text; parents present; tree made read-only before the stat digest' % build)
 
 
 def _inventory(directory, record):
@@ -170,8 +193,8 @@ def verify(directory, digest, deep=False):
     assert sha(receipt) == digest, 'base layer receipt differs from its launch pin'
     record = json.loads(receipt.read_text())
     assert record['kind'] == KIND and record['version'] == 1
-    assert record['runtime_version'] == '26.5' and record['runtime_build'] == '23F77'
-    assert record['source_full_manifest_sha256'] == FULL_MANIFEST
+    assert MANIFESTS.get(record['runtime_build']) == (record['runtime_version'], record['source_full_manifest_sha256']), \
+        'base layer runtime is not a pinned build'
     assert {p.name for p in directory.iterdir()} == {ROOT, 'receipt.json', INVENTORY}, 'base layer directory contents changed'
     root = directory / ROOT
     assert root.lstat().st_mode == record['root_mode'], 'base layer root type or mode changed'

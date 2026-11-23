@@ -151,8 +151,8 @@
   },
   "canon/stack/tools/frostline_extract.py": {
    "offset": {
-    "count": 2,
-    "digest": "4891372bbec969b45cd9173ddf89362d805f31e3a13741dee92b614535efc64c"
+    "count": 3,
+    "digest": "a5e2efd665e4804051f780bd1fc706457bfabba7905c763e6d42d0b997fc3d63"
    }
   },
   "canon/stack/tools/frostline_forward.py": {
@@ -225,12 +225,12 @@
   },
   "canon/stack/tools/frostline_setup.py": {
    "offset": {
-    "count": 6,
-    "digest": "f1b4bad3958910d92dae572e7bf2e7ff1dffb6d7a1ac6a34f0cac4713f412b61"
+    "count": 8,
+    "digest": "ac09407a814bdddeef90f6efd7983e28b83480db91fbb36710de86fb65abba24"
    },
    "version": {
-    "count": 11,
-    "digest": "737f4e7a2550cbeb9a2c16613930627250b382355f2165e536e4957c1db46cce"
+    "count": 14,
+    "digest": "249d7440c56922ce5bf8f60ba1e023e4ebe0f9526521d65c81c01e5d6b4a5444"
    }
   },
   "canon/stack/tools/frostline_stats.py": {
@@ -1745,8 +1745,8 @@
   },
   "runtime/ui-runtime-inputs/base_layer.py": {
    "version": {
-    "count": 6,
-    "digest": "c6af3dde1f244b7b08c7c0f656938a62ac529704211ed5495575d4a6f93c29fc"
+    "count": 5,
+    "digest": "979cf3af6c57ca09753faaaff7c40ab31492e69f19f3bf83247b3e090fb4f5d2"
    }
   },
   "runtime/ui-runtime-inputs/dh_cache_pins.py": {
@@ -1815,6 +1815,12 @@
    "version": {
     "count": 6,
     "digest": "07d846cf0e61991d3258ee9ce8e6350ebe2cc48963e9f595dc9dc97fcaabfbc0"
+   }
+  },
+  "runtime/ui-runtime-inputs/test_base_layer_builds.py": {
+   "version": {
+    "count": 4,
+    "digest": "7373078cd8afd255334dd89fd5989615694a5932fa207d393f18d6217e9acead"
    }
   },
   "runtime/ui-runtime-inputs/test_dyld_cache_trie.py": {
