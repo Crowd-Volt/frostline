@@ -837,6 +837,15 @@ func (s *supervisor) safeIter() (code int, done bool) {
 	return s.iter()
 }
 
+func (s *supervisor) claimBoundWait(now, wait float64) (float64, bool) {
+	deadline := rNum(s.rec, "claim_bound_end")
+	if deadline == 0 {
+		return wait, false
+	}
+	remaining := deadline - now
+	return max(0, min(wait, remaining)), remaining <= 0
+}
+
 func (s *supervisor) iter() (int, bool) {
 	s.drain()
 	s.pollStep()
@@ -850,6 +859,9 @@ func (s *supervisor) iter() (int, bool) {
 		panic("test: a step is in flight")
 	}
 	now := wall()
+	if _, expired := s.claimBoundWait(now, 0); expired {
+		return s.resumeEnd("claim-bound"), true
+	}
 	s.appCheck()
 	if lexists(s.repairReal) {
 		s.request("repair", nil)
@@ -897,8 +909,9 @@ func (s *supervisor) iter() (int, bool) {
 	if s.cur != nil && wait > 1 {
 		wait = 1 // the 120 s step bound is checked at least every second
 	}
-	if wait < 0.05 {
-		wait = 0.05
+	wait, expired := s.claimBoundWait(wall(), max(wait, 0.05))
+	if expired {
+		return 0, false
 	}
 	fds := []int{}
 	if s.inotify >= 0 {

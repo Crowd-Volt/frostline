@@ -40,7 +40,11 @@ class Standby(unittest.TestCase):
         self.ctl = runner.control_dir_create(self.run, SimpleNamespace(output_root=lambda: self.r))
 
     def write(self, name, body):
-        (self.ctl / name).write_text(json.dumps(body))
+        # as control_write does: a reader woken by the create must never see an empty file (lab 3 v197: the wait test read
+        # one when the box was busy, RERUN-PASSED in pr_check)
+        tmp = self.ctl / ('.' + name + '.tmp')
+        tmp.write_text(json.dumps(body))
+        os.replace(tmp, self.ctl / name)
 
     def test_claim_is_taken_once(self):
         self.write(runner.STANDBY_CLAIM, {'app': '/x/A.app'})

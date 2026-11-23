@@ -232,7 +232,12 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
     NSDictionary *dict=[options respondsToSelector:@selector(dictionary)]?[(id<ArmOpenApplicationOptions>)options dictionary]:nil;
     id payload=[dict isKindOfClass:[NSDictionary class]]?dict[@"__PayloadURL"]:nil;
     NSURL *url=[payload isKindOfClass:[NSURL class]]?payload:([payload isKindOfClass:[NSString class]]?[NSURL URLWithString:payload]:nil);
-    BOOL own=!self.viewServicesOnly && [bundleID isKindOfClass:[NSString class]] && [bundleID isEqualToString:self.bundleIdentifier];
+    /* lab 3 v194: a warm-pool standby generation starts this listener before the claimed app is bound (no identity yet); the
+     * launch's app is then read when a request first needs it */
+    if(!self.viewServicesOnly && !self.bundleIdentifier.length){
+        const char *late=getenv("LINUX_DISPLAY_APP_BUNDLE_ID"); if(!late)late=getenv("LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME");
+        if(late&&*late)self.bundleIdentifier=[NSString stringWithUTF8String:late]; }
+    BOOL own=!self.viewServicesOnly && self.bundleIdentifier.length && [bundleID isKindOfClass:[NSString class]] && [bundleID isEqualToString:self.bundleIdentifier];
     /* lab 2 C59b: a hosted view service (run.py --view-services: LINUX_DISPLAY_JOB_LABELS tag=UIKitApplication:<bundle id>) is
      * started through its demand job; the host then connects to its SBMachServices */
     if(!own && [bundleID isKindOfClass:[NSString class]] && getenv("LINUX_DISPLAY_VIEW_SERVICES")){

@@ -201,8 +201,9 @@ class CapacityRefusal(_Fl):
 
     def test_checked_in_up_before_and_under_the_cpu_lock(self):
         src = (TOOLS / 'frostline.py').read_text()
-        self.assertIn('    capacity_check()   # lab 4 L4-0245: answer at once', src)
-        self.assertIn('            capacity_check()   # L4-0245: two `up`s racing', src)
+        # lab 3 v197: the early check may stop warm-pool standbys first; the one under CPUS.lock never does
+        self.assertIn("    capacity_check(evict=not getattr(a, 'standby', False))   # lab 4 L4-0245: answer at once", src)
+        self.assertIn('            capacity_check(evict=False)   # L4-0245: two `up`s racing', src)
 
 
 class RepinKeepsCpus(_Fl):

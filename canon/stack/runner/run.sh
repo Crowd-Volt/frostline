@@ -310,7 +310,10 @@ stop_front
 # that canon's run.sh never starts; dropped.)
 # canon4.9 H11 + P81: tell the runner this is a teardown, so it skips its 60 s wait for a relaunch request, and the periodic
 # app-data saves stop (lab 3 v163: in the run's host-owned control folder, not the prefix)
-TEARDOWN_CTL=$(control_dir) && : > "$TEARDOWN_CTL/teardown" 2>/dev/null || true
+# Standby restore and bind take the same control-directory lock.
+TEARDOWN_CTL=$(control_dir) && (
+  flock -x 9 && : > "$TEARDOWN_CTL/teardown"
+) 9< "$TEARDOWN_CTL" 2>/dev/null || true
 # lab 3 v193 (Wave 2C): a warm-pool standby boots with no app-data store; the runner names the claimed app's own store in
 # CONTROL/claim-appdata.json (host-owned) when `up --warm` claims it. Taken only when this launch had no store and only
 # when it is $R/appdata/<device>/<bundle id> (no link), so the save below and the cfprefsd flush follow the claimed app.

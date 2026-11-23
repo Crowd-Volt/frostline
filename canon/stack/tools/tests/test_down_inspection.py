@@ -31,7 +31,7 @@ def harness(results):
               supervisor_alive=lambda s: False,
               shutdown_resources=lambda s, left: {'cleanup_verified': not left},
               stop_execs=lambda **k: [], json=json, os=os, re=re, time=time, contextlib=contextlib, CALLER=None, sys=sys, math=__import__('math'), stat=__import__('stat'), fcntl=__import__('fcntl'), DEVICE=None,
-              write_session=lambda *a, **k: None, _bg_release_if_due=lambda: None, _bg_hold=lambda: None)
+              write_session=lambda *a, **k: None, _pool_down_cancel=lambda *_: (session, None), _bg_release_if_due=lambda: None, _bg_hold=lambda: None)
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), 'exec'), ns)
     return ns, run
 

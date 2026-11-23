@@ -1,0 +1,64 @@
+"""Load real warm-pool functions with fake CLI state and host operations."""
+
+from __future__ import annotations
+
+import ast
+from functools import partial
+from importlib import import_module
+from pathlib import Path
+from typing import Any
+
+
+class CLI:
+    def __init__(self, namespace: dict[str, Any]) -> None:
+        self.namespace = namespace
+
+    def __getattr__(self, name: str) -> object:
+        try:
+            return self.namespace[name]
+        except KeyError as error:
+            raise AttributeError(name) from error
+
+
+def load(
+    source: Path, names: set[str], constants: set[str], namespace: dict[str, Any]
+) -> dict[str, Any]:
+    for name in (
+        "contextlib",
+        "fcntl",
+        "hashlib",
+        "json",
+        "math",
+        "os",
+        "re",
+        "subprocess",
+        "sys",
+        "time",
+    ):
+        namespace.setdefault(name, import_module(name))
+    namespace.setdefault("Path", Path)
+    namespace.setdefault("DEFAULT_UI_TIMEOUT", 300)
+    namespace.setdefault("__file__", str(source))
+    for path in (source, source.with_name("frostline_warm_pool.py")):
+        tree = ast.parse(path.read_text())
+        keep: list[ast.stmt] = [
+            n
+            for n in tree.body
+            if (isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names)
+            or (
+                isinstance(n, ast.Assign)
+                and any(
+                    isinstance(t, ast.Name) and t.id in constants for t in n.targets
+                )
+            )
+        ]
+        exec(
+            compile(ast.Module(body=keep, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        if path != source:
+            cli = CLI(namespace)
+            for node in keep:
+                if isinstance(node, ast.FunctionDef):
+                    namespace[node.name] = partial(namespace[node.name], cli)
+    return namespace

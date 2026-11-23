@@ -1,0 +1,410 @@
+"""lab 3 v194: the runner's standby generation. Generation 1 starts in the
+standby with no app (argv[2] a missing path, the identity keys unset, the standby line that hands it the bind channel); the claim
+binds it over the private channel with exactly the lines a generation request carries; a claim that needs any other generation-start
+line (a launch orientation) is a fresh generation; the standby wait ends on the supervisor's idle expiry before a claim and on a
+dead standby generation; an unbound standby generation ends when the runner closes its end of the channel."""
+
+import fcntl
+import importlib.util
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[4]
+spec = importlib.util.spec_from_file_location('provider_runner_standby_gen', ROOT / 'runtime/demoapp-launch/run.py')
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+ENV = {'LINUX_DISPLAY_APP_BUNDLE_ID': 'com.apple.Preferences', 'LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME': 'com.apple.Preferences',
+       'LINUX_DISPLAY_WAIT_READY': '/frames/lsregister.ready:30:lsregister'}
+
+
+class Lines(unittest.TestCase):
+    def test_standby_generation_has_no_app(self):
+        lines = runner.standby_generation_lines(ENV)
+        self.assertEqual(lines[:2], ['standby\t1', 'argv\t2\t' + runner.STANDBY_UNBOUND])
+        self.assertIn('unset\tLINUX_DISPLAY_APP_BUNDLE_ID', lines)
+        self.assertNotIn('unset\tLINUX_UI_OBSERVER_BUNDLE', lines)   # only keys the launch has
+        self.assertFalse(os.path.exists(runner.STANDBY_UNBOUND))
+
+    def test_identity_and_registration_bind(self):
+        claim = ['argv\t2\t/a/Ice.app/Ice', 'env\tLINUX_DISPLAY_APP_BUNDLE_ID=x.ice', 'env\tLINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME=x.ice',
+                 'env\tLINUX_DISPLAY_DAEMONS=a|b|lsregister|/Volumes/SystemRoot/a/Ice.app', 'unset\tLINUX_DISPLAY_WAIT_READY']
+        self.assertEqual(runner.standby_bind_lines(claim), (claim, None))
+
+    def test_any_other_start_line_is_a_fresh_generation(self):
+        for extra in ('env\tFROSTLINE_SCENE_INTERFACE_ORIENTATION=4', 'unset\tFROSTLINE_SCENE_INTERFACE_ORIENTATION',
+                      'argv\t3\t/other', 'standby\t1', 'argc\t5'):
+            lines, why = runner.standby_bind_lines(['argv\t2\t/a/Ice.app/Ice', extra])
+            self.assertIsNone(lines)
+            self.assertIn(extra.split('\t')[1][:10], why)
+
+    def test_supported_reads_the_sealed_launcher(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'arm-display').mkdir()
+            self.assertFalse(runner.standby_generation_supported(d))
+            (Path(d) / 'arm-display/launcher.c').write_text('int main(){}')
+            self.assertFalse(runner.standby_generation_supported(d))
+            (Path(d) / 'arm-display/launcher.c').write_text('getenv("LINUX_DISPLAY_BIND_CHANNEL")')
+            self.assertTrue(runner.standby_generation_supported(d))
+        self.assertTrue(runner.standby_generation_supported(ROOT / 'runtime'))
+
+
+class FakeGeneration:
+    """the launcher's side of the bind channel (launcher.c standby_bind)"""
+
+    def __init__(self, chan):
+        self.chan, self.got, self.returncode, self.pid = chan, None, None, 4242
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        self.chan.send(b'R 4242\n')
+        data = self.chan.recv(65536)
+        if not data:
+            self.got = 'eof'
+        else:
+            self.got = data.decode()
+            lines = self.got.split('\n')[1:]
+            self.chan.send(b'B %d 0\n' % len([x for x in lines if x]))
+        self.chan.close()
+        self.returncode = 0
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        self.thread.join(timeout)
+        return self.returncode
+
+    def kill_tree(self):
+        return []
+
+
+class Bind(unittest.TestCase):
+    def pair(self):
+        ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(ours.close)
+        return SimpleNamespace(bind=ours), FakeGeneration(theirs)
+
+    def test_ready_then_bind_once(self):
+        device, gen = self.pair()
+        self.assertEqual(runner.standby_bind_message(device.bind, 5), ('R', ['4242']))
+        lines = ['argv\t2\t/a/Ice.app/Ice', 'env\tLINUX_DISPLAY_APP_BUNDLE_ID=x.ice']
+        self.assertEqual(runner.standby_bind_send(device.bind, lines), (2, 0))
+        gen.wait(5)
+        self.assertEqual(gen.got, 'bind 1\n' + ''.join(x + '\n' for x in lines))
+
+    def test_unbound_generation_ends_when_the_runner_closes(self):
+        device, gen = self.pair()
+        runner.standby_bind_message(device.bind, 5)
+        self.assertEqual(runner.standby_generation_end(device, gen, timeout=5), 0)
+        self.assertEqual(gen.got, 'eof')
+        self.assertIsNone(device.bind)
+
+    def test_a_silent_generation_is_an_error_not_a_hang(self):
+        ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(ours.close)
+        self.addCleanup(theirs.close)
+        self.assertEqual(runner.standby_bind_message(ours, 0.2)[0], 'error')
+        theirs.close()
+        self.assertEqual(runner.standby_bind_message(ours, 0.2), ('eof', []))
+
+
+class Reset(unittest.TestCase):
+    def test_fallback_archives_stage_receipt_and_restores_seed(self):
+        with tempfile.TemporaryDirectory() as d:
+            prefix = Path(d)
+            frames = prefix / 'frames'
+            frames.mkdir()
+            (frames / 'provider-stage-pid.txt').write_text('42')
+            runner.standby_reset_frames(prefix, {'seed': b'owned'})
+            self.assertFalse((frames / 'provider-stage-pid.txt').exists())
+            self.assertEqual((frames / 'seed').read_bytes(), b'owned')
+            self.assertEqual((prefix / 'frames.standby/provider-stage-pid.txt').read_text(), '42')
+
+
+class Fallback(unittest.TestCase):
+    def test_incompatible_bind_consumes_generation_and_launches_with_fresh_frames(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            control, users, seed = (root / name for name in ('control', 'users', 'seed'))
+            for folder in (control, users, seed, root / 'frames'):
+                folder.mkdir()
+            frames = root / 'frames'
+            (frames / 'provider-stage-pid.txt').write_text('42')
+            (root / 'stdout.log').touch()
+            (root / 'stderr.log').touch()
+            ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            self.addCleanup(ours.close)
+            child = FakeGeneration(theirs)
+            device = SimpleNamespace(bind=ours, pid=123, channel=Mock(), poll=lambda: None)
+            server = Mock()
+            server.__enter__ = lambda _self: server
+            server.proc.pid = 2
+            state = dict(
+                args=SimpleNamespace(standby_claim=True, relaunch_requests=True, relaunch_keep_server=True,
+                                     device_host=True, device_host_tags=None, seconds=100, textinputui_input=None,
+                                     lsd_register_app=False),
+                generation=1, start=runner.time.monotonic(), prefix=root, run=root, control=control, app=root,
+                app_copy=root, receipt={'executable': 'Profile', 'bundle_id': 'profile'}, users=users,
+                standby_seed=seed, argv=['Profile'], env={}, integrity={'revoked': None}, bootstrap=None,
+                record={'launch': {}, 'launch_orientation': {'orientation': 1}}, save=Mock(),
+                seeded={'seed': b'owned'}, h=SimpleNamespace(Server=lambda *_: server),
+            )
+            claim = {'body': {}, 'taken_wall': runner.time.time()}
+            generations = []
+
+            class StartedFallback(Exception):
+                pass
+
+            def device_generation(prefix, host, gen, lines):
+                generations.append(gen)
+                if gen == 1:
+                    return child
+                self.assertEqual(gen, 2)
+                self.assertEqual(child.got, 'eof')
+                self.assertFalse((frames / 'provider-stage-pid.txt').exists())
+                self.assertEqual((frames / 'seed').read_bytes(), b'owned')
+                self.assertIn('env\tFROSTLINE_SCENE_INTERFACE_ORIENTATION=4', lines)
+                raise StartedFallback
+
+            with patch.multiple(runner,
+                                device_host_start=Mock(return_value=device), standby_generation_supported=Mock(return_value=True),
+                                descendants=Mock(return_value=[]), standby_settle=Mock(return_value=(0, 0)),
+                                standby_wait=Mock(return_value=(claim, 'claimed')), device_generation=device_generation,
+                                launch_orientation=Mock(return_value={'orientation': 4}),
+                                pid_identity=Mock(return_value=SimpleNamespace(why_refused=lambda *_: None)),
+                                relaunch_app_verify=Mock(return_value=('/claimed.app', {'bundle_id': 'claim', 'executable': 'Claim'})),
+                                device_requests=Mock(return_value=['argv\t2\t/claimed.app/Claim']), device_reg_key=Mock(),
+                                standby_lsd_kept=Mock(return_value=[]), device_host_stop=Mock(), record_unit_cgroup=Mock()):
+                with self.assertRaises(StartedFallback):
+                    runner._generations(state)
+                runner._runner_end(state)
+                runner.device_host_stop.assert_called_once_with(device, root)
+            self.assertEqual(generations, [1, 2])
+            self.assertEqual((root / 'frames.standby/provider-stage-pid.txt').read_text(), '42')
+            device.channel.close.assert_called_once()
+            self.assertIn('device_generation_offset', runner._PARK_L_KEYS)
+
+
+class StandbyHome(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.users = Path(root.name) / 'runner'
+        self.staged = Path(root.name) / '.staged'
+        self.users.mkdir()
+        self.staged.mkdir()
+        self.db = self.users / 'database.sqlite'
+        self.db.write_bytes(b'standby')
+        (self.staged / self.db.name).write_bytes(b'saved')
+        self.identity = runner.pid_identity(ROOT / 'runtime')
+
+    def holder(self, job):
+        script = """
+import subprocess, sys
+with subprocess.Popen([sys.argv[1], '-c', sys.argv[2], sys.argv[3]], executable=sys.executable) as child:
+    child.wait()
+"""
+        hold = """
+import signal, sys
+with open(sys.argv[1], 'rb'):
+    print('holding', flush=True)
+    signal.pause()
+"""
+        parent = subprocess.Popen([sys.executable, '-c', script, job, hold, str(self.db)],
+                                  stdout=subprocess.PIPE, start_new_session=True)
+
+        def cleanup():
+            if parent.poll() is None:
+                os.killpg(parent.pid, 9)
+            parent.communicate(timeout=3)
+
+        self.addCleanup(cleanup)
+        self.assertEqual(parent.stdout.readline().strip(), b'holding')
+        return parent
+
+    def test_held_home_swaps_after_job_exits(self):
+        parent = self.holder('securityd')
+        original_inode = self.users.stat().st_ino
+        jobs, _, installed = runner.standby_exchange_home(self.users, self.staged, parent, self.identity, {'securityd'})
+        self.assertFalse(installed)
+        self.assertEqual(list(jobs.values()), ['securityd'])
+        self.assertEqual(self.db.read_bytes(), b'saved')
+        self.assertEqual(self.staged.stat().st_ino, original_inode)
+        self.assertEqual((self.staged / self.db.name).read_bytes(), b'standby')
+        self.assertEqual(parent.wait(timeout=3), 0)
+
+    def test_unknown_holder_leaves_home_intact_and_resumes_tree(self):
+        parent = self.holder('unknown')
+        with self.assertRaisesRegex(RuntimeError, 'cannot be restarted'):
+            runner.standby_exchange_home(self.users, self.staged, parent, self.identity, {'securityd'})
+        self.assertEqual(self.db.read_bytes(), b'standby')
+        self.assertEqual((self.staged / self.db.name).read_bytes(), b'saved')
+        self.assertTrue(all(not runner.standby_threads_stopped(pid) for pid in self.identity.tree(parent.pid)))
+
+    def lsd_store(self):
+        lsdb = self.users.parent / 'lsd'
+        kept = self.users.parent / 'kept'
+        lsdb.mkdir()
+        kept.mkdir()
+        for name in ('System-x-v2.csstore', 'SystemDataOnly-System-x-v2.csstore'):
+            (lsdb / name).write_bytes(b'system only')
+            (kept / name).write_bytes(b'system + app')
+        pairs = runner.standby_lsd_store_stage(lsdb, sorted(kept.iterdir()))
+        self.assertEqual({live.read_bytes() for _tmp, live in pairs}, {b'system only'})
+        return lsdb, pairs
+
+    def test_kept_lsd_store_goes_in_without_a_home_exchange(self):
+        # lab 3 v196: a claim with no saved data still freezes the tree for the LaunchServices store; home holders stay up
+        parent = self.holder('securityd')
+        lsdb, pairs = self.lsd_store()
+        jobs, _, installed = runner.standby_exchange_home(self.users, None, parent, self.identity, {'securityd', 'lsd'}, lsd_store=pairs)
+        self.assertTrue(installed)
+        self.assertEqual(jobs, {})
+        self.assertEqual({live.read_bytes() for _tmp, live in pairs}, {b'system + app'})
+        self.assertFalse(any(tmp.exists() for tmp, _live in pairs))
+        self.assertEqual(self.db.read_bytes(), b'standby')
+        self.assertIsNone(parent.poll(), 'securityd was not stopped: no home was exchanged')
+
+    def test_running_lsd_restarts_with_the_kept_store(self):
+        # lab 3 v196: the device host's ui prewarm starts lsd in a standby left 60 s; it must not keep (and later save) the old store
+        parent = self.holder('lsd')
+        lsdb, pairs = self.lsd_store()
+        jobs, _, installed = runner.standby_exchange_home(self.users, None, parent, self.identity, {'lsd'}, lsd_store=pairs)
+        self.assertTrue(installed)
+        self.assertEqual(list(jobs.values()), ['lsd'])
+        self.assertEqual({live.read_bytes() for _tmp, live in pairs}, {b'system + app'})
+        self.assertEqual(parent.wait(timeout=3), 0)
+
+    def test_running_lsd_without_relaunch_keeps_the_registration(self):
+        parent = self.holder('lsd')
+        lsdb, pairs = self.lsd_store()
+        jobs, _, installed = runner.standby_exchange_home(self.users, None, parent, self.identity, {'securityd'}, lsd_store=pairs)
+        self.assertFalse(installed)
+        self.assertEqual(jobs, {})
+        self.assertEqual({live.read_bytes() for _tmp, live in pairs}, {b'system only'})
+        self.assertIsNone(parent.poll())
+
+    def test_kept_store_only_where_plain_up_would_skip_registration(self):
+        import types
+        root = self.users.parent / 'stores'
+        args = types.SimpleNamespace(lsd_system_store=str(root), lsd_register_app=True, no_lsd_app_store=False,
+                                     paste_from_other_apps=None, daemon_logs=None)
+        record = {'lsd_system_store': {'source': 'cache', 'key': 'k1'}, 'lsd_register_app': {'bundles': ['/Volumes/SystemRoot/a.app']}}
+        app = self.users.parent / 'A.app'
+        app.mkdir()
+        (app / 'Info.plist').write_bytes(runner.plistlib.dumps({'CFBundleExecutable': 'A'}))
+        (app / 'A').write_bytes(b'exe')
+        source = self.users.parent / 'src'
+        self.assertEqual(runner.standby_lsd_kept(args, record, app, source), [], 'nothing kept yet')
+        adir = root / ('app-' + runner.lsd_app_store_key('k1', app, source))
+        adir.mkdir(parents=True)
+        (adir / 'System-x-v2.csstore').write_bytes(b's')
+        self.assertEqual(runner.standby_lsd_kept(args, record, app, source), [], 'an incomplete store is not used')
+        (adir / 'complete.json').write_text('{}')
+        self.assertEqual(runner.standby_lsd_kept(args, record, app, source), [adir / 'System-x-v2.csstore'])
+        for change in ({'paste_from_other_apps': 'allow'}, {'daemon_logs': 'lsregister'}, {'no_lsd_app_store': True}):
+            self.assertEqual(runner.standby_lsd_kept(types.SimpleNamespace(**dict(vars(args), **change)), record, app, source), [], change)
+        seeded = dict(record, lsd_system_store={'source': 'seed', 'key': 'k1'})
+        self.assertEqual(runner.standby_lsd_kept(args, seeded, app, source), [], 'a launch that seeds the system store registers')
+        two = dict(record, lsd_register_app={'bundles': ['a', 'b']})
+        self.assertEqual(runner.standby_lsd_kept(args, two, app, source), [], 'a UI test runner bundle is registered too')
+
+    def test_saved_alias_restores_without_rewriting_live_inode(self):
+        prefix = self.users.parent
+        for home in (self.users, self.staged):
+            (home / 'alias').symlink_to('.', target_is_directory=True)
+        store = prefix / 'store'
+        (store / 'home/alias').mkdir(parents=True)
+        (store / 'home/alias' / self.db.name).write_bytes(b'restored')
+        with self.db.open('rb') as old_fd:
+            restored = runner.app_data_restore(self.staged, store, set(), prefix, staged=True)
+            self.assertEqual(restored['files'], 1)
+            self.assertEqual(old_fd.read(), b'standby')
+        self.assertEqual((self.staged / self.db.name).read_bytes(), b'restored')
+
+    def test_staged_restore_keeps_seed_link_and_live_target(self):
+        prefix = self.users.parent
+        (self.staged / 'link').symlink_to(self.users, target_is_directory=True)
+        store = prefix / 'store'
+        (store / 'home/link').mkdir(parents=True)
+        (store / 'home/link' / self.db.name).write_bytes(b'overwrite')
+        restored = runner.app_data_restore(self.staged, store, set(), prefix, staged=True)
+        self.assertEqual(restored['files'], 0)
+        self.assertEqual(self.db.read_bytes(), b'standby')
+        self.assertFalse((prefix / '.frostline-appdata.json').exists())
+
+
+class ClaimTransition(unittest.TestCase):
+    def test_a_teardown_that_owns_the_control_lock_wins_over_bind(self):
+        with tempfile.TemporaryDirectory() as d:
+            control = Path(d)
+            fd = os.open(control, os.O_RDONLY | os.O_DIRECTORY)
+            self.addCleanup(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            started, finished = threading.Event(), threading.Event()
+            outcome = []
+
+            def claim():
+                started.set()
+                try:
+                    with runner.standby_transition(control):
+                        outcome.append('bind')
+                except Exception as error:
+                    outcome.append(str(error))
+                finally:
+                    finished.set()
+
+            worker = threading.Thread(target=claim)
+            worker.start()
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertFalse(finished.wait(0.1))
+                (control / 'teardown').touch()
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                worker.join(2)
+            self.assertEqual(outcome, ['the standby claim was cancelled'])
+
+
+class FakeDevice:
+    pid, returncode = 1, None
+
+    def poll(self):
+        return self.returncode
+
+
+class Wait(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ctl = Path(tmp.name)
+        self.dead = threading.Event()
+
+    def test_idle_expiry_ends_the_wait_before_a_claim(self):
+        (self.ctl / runner.STANDBY_EXPIRE).write_text('{}')
+        (self.ctl / runner.STANDBY_CLAIM).write_text('{}')
+        self.assertEqual(runner.standby_wait(self.ctl, FakeDevice(), 5, self.dead, None), (None, 'idle expiry'))
+        self.assertTrue((self.ctl / runner.STANDBY_CLAIM).exists())   # never taken
+
+    def test_a_dead_standby_generation_ends_the_wait(self):
+        pre = SimpleNamespace(poll=lambda: 9, returncode=9)
+        self.assertEqual(runner.standby_wait(self.ctl, FakeDevice(), 5, self.dead, None, pre=pre),
+                         (None, 'standby generation exited (9)'))
+
+    def test_teardown_still_first(self):
+        (self.ctl / 'teardown').write_text('')
+        (self.ctl / runner.STANDBY_EXPIRE).write_text('{}')
+        self.assertEqual(runner.standby_wait(self.ctl, FakeDevice(), 5, self.dead, None), (None, 'teardown'))
+
+
+if __name__ == '__main__':
+    unittest.main()

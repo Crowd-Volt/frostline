@@ -143,6 +143,7 @@ class Box:
             p.add_argument(flag)
         p.add_argument('--started-before', type=float)
         p.add_argument('--json', action='store_true')
+        p.add_argument('--no-refill', action='store_true')
         p.add_argument('--only-unclaimed', dest='unclaimed', action='store_true')
         o = p.parse_args(argv[i + 1:])
         self.downs.append(argv)
@@ -654,7 +655,7 @@ class Leftovers(unittest.TestCase):
         self.assertEqual(brief['why'], by['why'])
         self.assertEqual(brief['addressed'], by['addressed'])
         src = (TOOLS / 'frostline.py').read_text()
-        self.assertGreaterEqual(src.count("stopped_by'] = stop_by_brief(s['stop_by'])"), 2)   # _cmd_up, _up_warm
+        self.assertGreaterEqual((src + Path(F.WP.__file__).read_text()).count("stopped_by'] = "), 2)   # _cmd_up, _up_warm
         self.assertIn("**({'stopped_by': stop_by_brief(s['stop_by'])} if s.get('stop_by') else {})", src)   # up --standby
 
     def test_stop_saved_data_holder_records_who_asked(self):

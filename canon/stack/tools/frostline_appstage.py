@@ -13,6 +13,7 @@ from types import ModuleType
 from typing import Protocol, TypedDict
 
 GENERIC_KIND = "frostline-generic-simulator-app-input"
+STAGE_APP_TREE = "stage-app/1 " + GENERIC_KIND
 
 
 class FileDigests(Protocol):
@@ -86,6 +87,42 @@ def stage_app(
             bundle_id=bid,
             executable=exe,
         )
+    # Check the source tree before opening the full on-disk digest store.
+    trees = verdict_helper.trees() if verdict_helper else None
+    tree_name = f"stage-app:{src}"
+    before = None
+    if trees is not None:
+        hit, before = trees.tree_lookup(tree_name, STAGE_APP_TREE, src)
+        if isinstance(hit, dict):
+            name, cached_digest = hit.get("dir"), hit.get("digest")
+            if (
+                isinstance(name, str)
+                and name not in ("", ".", "..")
+                and "/" not in name
+            ):
+                d = staging / name
+                try:
+                    cached = (d / "receipt.json").read_bytes()
+                except OSError:
+                    pass
+                else:
+                    if hashlib.sha256(cached).hexdigest() == cached_digest:
+                        return d, cached_digest, json.loads(cached)
+
+    def remember(d: Path, digest: str) -> None:
+        if (
+            trees is not None
+            and before is not None
+            and trees.tree_record(
+                tree_name,
+                STAGE_APP_TREE,
+                src,
+                before,
+                {"digest": digest, "dir": d.name},
+            )
+        ):
+            trees.flush()
+
     verdicts = verdict_helper.store() if verdict_helper else None
     entries = app_inventory(src, verdicts, fail)
     receipt = {
@@ -110,6 +147,7 @@ def stage_app(
     if (d / "receipt.json").is_file() and hashlib.sha256(
         (d / "receipt.json").read_bytes()
     ).hexdigest() == digest:
+        remember(d, digest)
         return d, digest, receipt
     tmp = staging / f".stage-{os.getpid()}"
     if tmp.exists():
@@ -129,4 +167,5 @@ def stage_app(
     if d.exists():
         remove(d)
     os.rename(tmp, d)
+    remember(d, digest)
     return d, digest, receipt

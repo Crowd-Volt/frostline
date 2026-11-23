@@ -101,7 +101,7 @@ class Resolve(Box):
 
     def test_every_session_write_is_mirrored(self):   # MEASURED on lab-clean1: the supervisor writes through _write_session
         src = (HERE / 'frostline.py').read_text()
-        body = src[src.index('def _write_session(s):'):src.index('def write_session(s, fields=None):')]
+        body = src[src.index('def _write_session(s):'):src.index('def write_session(s, fields=None')]
         self.assertIn('_mirror_session(s)', body)
 
 

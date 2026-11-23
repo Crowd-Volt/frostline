@@ -1,11 +1,12 @@
 """lab 3 v193: `up --standby` / `up APP --warm` are opt-in flags
 (a plain `up` never reads a standby), take a plain launch only, and a claim is refused when the app needs a launch decision the standby
 did not start with (relaunch --app's rule: a need the standby has and the app lacks is fine)."""
-import ast
 import os
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+
+from warm_pool_fixture import load
 
 HERE = Path(__file__).resolve().parent
 
@@ -17,20 +18,13 @@ class Fail(Exception):
 
 
 def _load():
-    tree = ast.parse((HERE.parent / 'frostline.py').read_text())
-    keep = []
-    for n in tree.body:
-        if isinstance(n, ast.FunctionDef) and n.name in ('_warm_pool_args', '_standby_refusal', 'up_poll_verdict'):
-            keep.append(n)
-        elif isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in ('STANDBY_REFUSED',) for t in n.targets):
-            keep.append(n)
-    ns = {'os': os, 'Fail': Fail}
-    exec(compile(ast.Module(body=keep, type_ignores=[]), 'frostline.py', 'exec'), ns)
-    return ns
+    names = {'_warm_pool_args', '_standby_refusal', 'up_poll_verdict', '_standby_idle_s', '_warm_given'}
+    consts = {'STANDBY_REFUSED', 'STANDBY_IDLE_DEFAULT_MIN', 'WARM_DEFAULT_ONLY', 'WARM_PLAIN_ONLY'}
+    return load(HERE.parent / 'frostline.py', names, consts, {'os': os, 'Fail': Fail})
 
 
 NS = _load()
-PLAIN = {'standby': False, 'warm': False, 'target': None, 'app': None, 'variant': None, 'dev': False, 'clear_state': False,
+PLAIN = {'standby': False, 'target': None, 'app': None, 'variant': None, 'dev': False, 'clear_state': False,
          'app_arg': [], 'metro': False, 'ephemeral': False}
 
 
@@ -49,11 +43,8 @@ class Gate(unittest.TestCase):
         for kw in ({'variant': 'device'}, {'app_arg': ['-x']}, {'metro': True}, {'clear_state': True}, {'dev': True}, {'time_scale': 4}):
             with self.assertRaises(Fail):
                 NS['_warm_pool_args'](args(standby=True, **kw))
-        with self.assertRaises(Fail):
-            NS['_warm_pool_args'](args(standby=True, warm=True))
-        a = args(warm=True, target='IceCubes', clear_state=True)   # a claim may start from a fresh install
-        NS['_warm_pool_args'](a)
-        self.assertFalse(a.dev)
+        with self.assertRaises(Fail):   # lab 3 v197: --no-warm is for a launch
+            NS['_warm_pool_args'](args(standby=True, no_warm=True))
 
 
 class Refusal(unittest.TestCase):

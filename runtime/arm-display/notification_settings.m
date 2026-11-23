@@ -40,6 +40,7 @@ static id ns_send1(id o, const char *s, id a) { return o && [o respondsToSelecto
 @interface FrostlineSectionGateway : NSObject
 - (id)sectionForID:(NSString *)sectionID create:(BOOL)create;
 - (void)setSectionInfo:(id)info forSectionID:(NSString *)sectionID;
+- (void)reloadFromStore;   /* lab 3 v194 */
 @end
 
 @implementation FrostlineSectionGateway {
@@ -68,6 +69,26 @@ static id ns_send1(id o, const char *s, id a) { return o && [o respondsToSelecto
         NSET_LOG("restore path=%s sections=%lu error=%s\n", _path.UTF8String, (unsigned long)_sections.count, e ? e.description.UTF8String : "-");
     }
     return self;
+}
+
+/* lab 3 v194 (Wave 2C r2): a warm-pool standby generation made this gateway before the claim restored the app's saved home;
+ * the bind reads the store again, so the app's recorded answers (authorization) are the ones in effect, as in a plain launch. */
+- (void)reloadFromStore {
+    NSData *d = [NSData dataWithContentsOfFile:_path];
+    NSDictionary *saved = nil; NSError *e = nil;
+    if (d) {
+        NSSet *classes = [NSSet setWithObjects:NSDictionary.class, NSString.class, NSNumber.class, objc_getClass("BBSectionInfo"), nil];
+        saved = [NSKeyedUnarchiver unarchivedObjectOfClasses:classes fromData:d error:&e];
+    }
+    @synchronized (self) {
+        [_sections removeAllObjects]; [_globals removeAllObjects]; _enumerated = NO;
+        if ([saved isKindOfClass:NSDictionary.class]) {
+            [_sections addEntriesFromDictionary:saved[@"sections"] ?: @{}];
+            [_globals addEntriesFromDictionary:saved[@"globals"] ?: @{}];
+        }
+        NSET_LOG("reload path=%s sections=%lu error=%s\n", _path.UTF8String, (unsigned long)_sections.count,
+                 e ? e.description.UTF8String : "-");
+    }
 }
 
 - (void)persist {
@@ -197,6 +218,7 @@ static id ns_send1(id o, const char *s, id a) { return o && [o respondsToSelecto
 @interface FrostlineNotificationSettingsHost : NSObject <NSXPCListenerDelegate>
 - (BOOL)load;
 - (FrostlineSectionGateway *)gateway;
+- (void)reloadGateway;
 - (id)service;
 @end
 
@@ -217,7 +239,7 @@ static id ns_send1(id o, const char *s, id a) { return o && [o respondsToSelecto
             if (!dlopen(fw[i], RTLD_NOW | RTLD_GLOBAL)) NSET_LOG("dlopen-failed %s\n", dlerror());
         Class L = objc_getClass("UNSUserNotificationServerSettingsConnectionListener"), S = objc_getClass("UNSNotificationSettingsService");
         if (!L || !S || !objc_getClass("BBSectionInfo")) { NSET_LOG("classes-missing listener=%d service=%d\n", L != nil, S != nil); return; }
-        self->_gateway = [FrostlineSectionGateway new];
+        @synchronized (self) { self->_gateway = [FrostlineSectionGateway new]; }
         self->_service = ((id (*)(id, SEL, id))objc_msgSend)([S alloc], sel_registerName("initWithSettingsGateway:"), self->_gateway);
         self->_genuine = ((id (*)(id, SEL, id))objc_msgSend)([L alloc], sel_registerName("initWithNotificationSettingsService:"), self->_service);
         ok = self->_service && self->_genuine;
@@ -226,7 +248,8 @@ static id ns_send1(id o, const char *s, id a) { return o && [o respondsToSelecto
     return ok;
 }
 
-- (FrostlineSectionGateway *)gateway { return _gateway; }
+- (FrostlineSectionGateway *)gateway { @synchronized (self) { return _gateway; } }
+- (void)reloadGateway { @synchronized (self) { [_gateway reloadFromStore]; } }
 - (id)service { return _service; }
 
 - (BOOL)listener:(NSXPCListener *)listener shouldAcceptNewConnection:(NSXPCConnection *)connection {
@@ -630,6 +653,12 @@ static void nset_prewarm_try(FrostlineNotificationSettingsHost *h, int tries) {
         CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent(); BOOL ok = [h load];
         NSET_LOG("prewarm ok=%d ms=%.0f tries=%d\n", ok, (CFAbsoluteTimeGetCurrent() - t0) * 1e3, tries);
     });
+}
+
+/* lab 3 v194: the standby bind (launcher.c standby_bind) after the claim restored the app's home. Not loaded yet: the first
+ * load reads the store then. */
+__attribute__((visibility("default"))) void cv_notification_settings_reload(void) {
+    @autoreleasepool { [nset_host reloadGateway]; }
 }
 
 /* lab 2 C51 part 2: the same for com.apple.usernotifications.usernotificationservice (needs cv_notification_settings_start first). */

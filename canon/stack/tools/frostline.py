@@ -75,6 +75,8 @@ from pathlib import Path
 # canon4.11 H13: paths, mode and host resources come from one resolver (tools/frostline_config.py): FROSTLINE_HOME = an
 # installed kit (env, /etc/frostline/home or the kit this file is in), FROSTLINE_STATE = writable state; else the main lab.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from functools import partial as _warm_partial
+import frostline_warm_pool as WP
 import frostline_config as FC   # noqa: E402
 CFG = FC.resolve()
 INSTALLED, R, CANON, RUNS = CFG.installed, CFG.state, CFG.stack, CFG.runs
@@ -610,17 +612,18 @@ def _write_session(s):
     _mirror_session(s)
 
 
-def write_session(s, fields=None):
-    """Publish a new record or merge owned fields. The first stop sets stop_by."""
+def write_session(s, fields=None, expect=None):
+    """Publish a new record, or merge only the caller's explicitly owned fields. EXPECT (lab 3 v196, lifecycle N2): {field:
+    value} the stored record must still hold under the session lock, else nothing is written; returns whether it wrote."""
     STATE.mkdir(parents=True, exist_ok=True)
     with session_lock(SESSION):
         if fields is not None:
             try:
                 cur = json.loads(SESSION.read_text())
             except (OSError, ValueError):
-                return
-            if cur.get('id') != s.get('id'):
-                return
+                return False
+            if cur.get('id') != s.get('id') or any(cur.get(k) != v for k, v in (expect or {}).items()):
+                return False
             cur.update({k: s[k] for k in fields if k in s and (k != 'stop_by' or cur.get(k) is None)})
         else:
             cur = dict(s)
@@ -635,6 +638,7 @@ def write_session(s, fields=None):
                 frostline_runs.remember_viewer_end(cur, STATE, USERS.read_owner(STATE) if DEVICE else None)
         except Exception:   # noqa: BLE001 - advisory
             pass
+    return True
 
 
 def pid_argv(pid):
@@ -3149,25 +3153,39 @@ def _holders():
         row['up_for_min'] = round((time.time() - x.get('t_up', time.time())) / 60, 1)
         if x.get('exec_host'):
             row['exec_host'] = True
+        if x.get('standby') and not (x['standby'] or {}).get('claimed_at'):
+            row['pool'] = True   # lab 3 v197: a free standby: the host's memory, evicted before a real up is refused
         out.append(row)
     return sorted(out, key=lambda r: r['device'])
 
 
-def capacity_check():
+def _capacity_why(b, held):
+    if len(held) >= b['max_devices']:
+        return 'this box takes %d devices (%s) and %d are up' % (b['max_devices'], '%d CPUs' % b['cpus'] if b['max_from'] == 'cpus'
+                                                                   else 'FROSTLINE_MAX_DEVICES', len(held))
+    if b['mem_available_gb'] is not None and b['mem_available_gb'] < b['ram_needed_gb']:
+        return 'only %.1f GB of memory is free; a device needs about %.1f GB' % (b['mem_available_gb'], b['ram_needed_gb'])
+    return None
+
+
+def capacity_check(evict=True):
     """lab 4 L4-0245: refuse a new device at once when the box is full (CPU budget or free RAM), naming who holds which device
-    and how to free one, instead of starting a device that then starves (t80: a 4th device that never reached home in 300 s)."""
+    and how to free one, instead of starting a device that then starves (t80: a 4th device that never reached home in 300 s).
+    lab 3 v197: free warm-pool standbys yield first (EVICT; a standby's own boot never evicts another)."""
     if not DEVICE or DEVICE in (BG_DEVICE, LS_DEVICE):
         return None
     b = device_budget()
     held = _holders()
-    why = None
-    if len(held) >= b['max_devices']:
-        why = 'this box takes %d devices (%s) and %d are up' % (b['max_devices'], '%d CPUs' % b['cpus'] if b['max_from'] == 'cpus'
-                                                                  else 'FROSTLINE_MAX_DEVICES', len(held))
-    elif b['mem_available_gb'] is not None and b['mem_available_gb'] < b['ram_needed_gb']:
-        why = 'only %.1f GB of memory is free; a device needs about %.1f GB' % (b['mem_available_gb'], b['ram_needed_gb'])
+    why = _capacity_why(b, held)
+    if why is not None and evict and any(h.get('pool') for h in held):
+        evicted = _pool_evict_for_capacity(why)   # the standbys yield themselves (their own supervisors); none is stopped here
+        if evicted:
+            b, held = device_budget(), _holders()
+            why = _capacity_why(b, held)
+            b['pool_yielded'] = evicted   # lab 3 v198 (REVIEW-1266 P1-1/P3): how many, never whose
     if why is None:
         return b
+    held = [h for h in held if not h.get('pool')]   # a standby is the host's: never "ask bob to free a device" for one
     mine = [h['device'] for h in held if h.get('owner') in (None, _me())]
     nxt = [_next_down(h) for h in held if h['device'] in mine][:1]
     others = [h for h in held if h['device'] not in mine]
@@ -4202,213 +4220,88 @@ def _resolve_caller_app(a, name):
     return H.resolve_app(CFG, name)
 
 
-# lab 3 v193: the warm pool. `up --standby [APP]` boots a device up to
-# its device host (kept darlingserver, DeviceHost and the device jobs) with APP's launch decisions (default Settings; APP is never
-# started) and returns at state standby; `up APP --warm` claims it: the runner verifies APP, restores APP's own saved data and starts
-# generation 1 with APP. A standby is fresh (no app ran in it, no data store, no secrets), single-use (one claim, then an ordinary
-# session) and ends with `down` like any session. Opt-in only: nothing changes unless a caller passes --standby or --warm (the
-# client's sudo hand-over resets the environment, so the opt-in is the flag itself).
-STANDBY_REFUSED = (('metro', '--metro'), ('metro_url', '--metro-url'), ('metro_bundle_sha256', '--metro-bundle-sha256'),
-                   ('app_arg', '--app-arg'), ('secrets', '--secrets'), ('secret_env', '--secret-env'), ('secret_arg', '--secret-arg'),
-                   ('take_over_data', '--take-over-data'), ('from_device', '--from'), ('exec_host', '--exec-host'),
-                   ('variant', '--variant'), ('language', '--language'), ('locale', '--locale'), ('timezone', '--timezone'),
-                   ('appearance', '--appearance'), ('location', '--location'), ('scale', '--scale'),
-                   ('framestats', '--framestats'), ('status_bar_941', '--status-bar-941'), ('auto_allow_alerts', '--auto-allow-alerts'),
-                   ('doctor', '--doctor'), ('xct', '--xct'), ('dev', '--dev'), ('sigtrace', '--sigtrace'))
 
-
-def _warm_pool_args(a):
-    if a.standby and a.warm:
-        raise Fail('usage', 'give --standby (boot a standby) or --warm (claim it), not both')
-    used = [flag for dest, flag in STANDBY_REFUSED if getattr(a, dest, None) not in (None, False, [], '', 0)]
-    if getattr(a, 'time_scale', None) not in (None, 1):
-        used.append('--time-scale')
-    if a.standby and getattr(a, 'clear_state', False):
-        used.append('--clear-state')
-    if used:
-        raise Fail('usage', 'the warm pool takes a plain launch only; drop %s (or use a normal up)' % ', '.join(used), next='frostline up APP')
-    if a.standby:
-        if not getattr(a, 'target', None) and not getattr(a, 'app', None):
-            a.target = 'settings'   # the plain UIKit profile: no Metal, no WebKit bridge, scale 3
-        a.dev, a.ephemeral, a.variant = True, True, 'standby'   # the device host; no app data until the claim names an app
-
-
-def _standby_decisions(L, staged_dir, app_path, recipe):
-    """launch.py's own per-app rules (never copies of them) for one staged app dir: what a standby must already have"""
-    probe = Path(staged_dir)
-    out = {'services': L.app_services_need(str(probe)),
-           'bridge': L.app_links_webkit(str(probe)) or L.app_links_webkit(str(probe), (b'/SafariServices.framework/', b'/AuthenticationServices.framework/')),
-           'tcc': L.app_tcc_prompt_need(str(probe), set(), True, None),
-           'scale': L.screen_scale_auto(Path(app_path))[0]}
-    try:
-        out['metal'] = bool(L.flutter_metal_auto(str(probe), L.expand(recipe) if hasattr(L, 'expand') else recipe).get('on'))
-    except Exception:   # noqa: BLE001 - unknown: refuse below rather than guess
-        out['metal'] = None
-    return out
-
-
-def _standby_refusal(prof, want, learned):
-    """why a standby with decisions PROF cannot run an app with WANT, or None. A need the standby has and the app does not is fine
-    (relaunch --app's rule); a need it lacks, another screen scale or an unknown Metal answer is not."""
-    for key, name in (('services', 'the optional services'), ('bridge', 'the WebKit / view-service bridge'), ('tcc', 'the genuine tccd (permission prompts)')):
-        if want.get(key) and not prof.get(key):
-            return 'the app needs %s (%s) and this standby started without it' % (name, want[key])
-    if want.get('metal') is None or prof.get('metal') is None:
-        return 'the Metal rule could not be read for the standby or the app'
-    if want['metal'] and not prof['metal']:
-        return 'the app needs the Metal renderer and this standby started without it'
-    if want.get('scale') != prof.get('scale'):
-        return 'the app draws at scale %s and this standby runs scale %s' % (want.get('scale'), prof.get('scale'))
-    if learned and learned.get('state') in ('pending', 'on'):
-        return 'this app has learned services (%s); start it with a normal up' % learned.get('state')
-    return None
-
-
-def _supervise_standby(s, proc, stop_file, update):
-    """the supervisor's standby phase: state standby once the runner wrote CONTROL/standby.ready; True once the runner took the
-    claim (CONTROL/frostline-claim.taken), False on down, the end of run.sh or the bound. Waits on inotify, not a timer."""
-    import frostline_watch as W
-    ctl, watch, ready = None, None, False
-    bound = time.time() + float(s.get('app_seconds') or 600) + 60
-    try:
-        while time.time() < bound and proc.poll() is None and not stop_file.exists():
-            if ctl is None:
-                own = own_app_run(read_session() or s)
-                if own is not None and (R / 'control' / own.name).is_dir():
-                    ctl = R / 'control' / own.name
-                    watch = W.PathWatch([(ctl, W.IN_CREATE | W.IN_MOVED_TO), (stop_file.parent, W.IN_CREATE | W.IN_MOVED_TO)])
-                    update(app_run=str(own))
-            if launch_controller_done(Path(s['run'])) is not None:   # the launch unit's worker ended (a refused runner): stop
-                update(runner_error=launch_controller_done(Path(s['run'])), reason='the standby launch ended before it was ready')
-                return False
-            if ctl is not None:
-                if (ctl / 'frostline-claim.taken').exists():
-                    return True
-                if not ready and (ctl / 'standby.ready').is_file():
-                    ready = True
-                    try:
-                        info = json.loads((ctl / 'standby.ready').read_text())
-                    except (OSError, ValueError):
-                        info = {}
-                    cur = read_session() or s
-                    update(state='standby', standby=dict(cur.get('standby') or {}, ready_at=time.time(),
-                                                         ready_s=round(time.time() - s['t_up'], 2), device_host_processes=info.get('processes')))
-            if watch is not None:
-                watch.drain()
-                watch.wait(armed_timeout=5.0)
-            else:
-                time.sleep(0.25)
-    finally:
-        if watch is not None:
-            watch.close()
-    return False
-
-
-def _up_warm(a):
-    """`up APP --warm`: claim this device's standby for APP (see the warm-pool note above cmd_up)"""
-    t0 = time.time()
-    if getattr(a, 'target', None):
-        hit = _resolve_caller_app(a, a.target)
-        if not hit:
-            raise Fail('not-found', 'no app called %r' % a.target, apps=[x['name'] for x in H.list_apps(CFG)])
-        app = hit
-    elif getattr(a, 'app', None):
-        app = _checked_member_app_path(a, a.app)
-    else:
-        raise Fail('usage', 'up --warm needs the app: frostline up APP --warm')
-    if not (Path(app) / 'Info.plist').is_file():
-        raise Fail('usage', '%s is not a .app directory (with Info.plist)' % app)
-    dv = '--device %s ' % DEVICE if DEVICE else ''
-    lock_fd = os.open(STATE / 'standby-claim.lock', os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise Fail('busy', 'another claim of this device\'s standby is in progress')
-        s = read_session() or {}
-        if (STATE / ('stop-' + str(s.get('id')))).exists():   # REVIEW-1286 F2: a down asked for this standby before the claim began
-            raise Fail('no-session', 'the standby on this device is being stopped (a down asked for it first): it cannot be claimed',
-                       state='stopping', next='frostline %sup --standby   (or a normal: frostline %sup %s)' % (dv, dv, getattr(a, 'target', None) or app))
-        if s.get('dev_overlay') or not s.get('standby') or s.get('state') != 'standby' or not supervisor_alive(s) or s['standby'].get('claimed_at'):
-            raise Fail('no-session', 'this device has no free standby (state %s)' % s.get('state'), state=s.get('state'),
-                       next='frostline %sup --standby   (or a normal: frostline %sup %s)' % (dv, dv, getattr(a, 'target', None) or app))
-        run = Path(s['run'])
-        launch_t = phases(run / 'run').get('launch-start') or s['t_up']
-        left = launch_t + float(s['app_seconds']) - time.time()
-        if left < RELAUNCH_MIN_REMAINING_S:
-            raise Fail('session', 'the standby ends in %.0f s, too soon to claim' % left, next='frostline %sdown' % dv)
-        own = own_app_run(s)
-        if own is None:
-            raise Fail('no-session', 'the standby names no app run yet')
-        d, digest, rc = stage_app(app)
-        L = _launch_module()
-        recipe = json.loads((CANON / 'core.json').read_text())
-        prof_app = Path(s['app']['dir']) / 'expanded' / s['app']['app_name']
-        prof = _standby_decisions(L, s['app']['dir'], prof_app, recipe)
-        want = _standby_decisions(L, d, Path(d) / 'expanded' / rc['app_name'], recipe)
-        why = _standby_refusal(prof, want, _learned_all().get(rc['bundle_id']))
-        if why:
-            raise Fail('unsupported', 'this standby cannot run %s: %s' % (rc['app_name'], why), standby=prof, app_needs=want,
-                       next='frostline %sup %s   (a normal launch), or a standby with this app\'s decisions: frostline %sup --standby %s'
-                       % (dv, getattr(a, 'target', None) or app, dv, getattr(a, 'target', None) or app))
-        store, app_data = None, None
-        if os.environ.get('FROSTLINE_APP_DATA', '') != 'off' and not getattr(a, 'ephemeral', False):
-            store = app_data_store(rc['bundle_id'])
-        if store is not None:   # as `up`: the app's own saved home on this device, one live session per home
-            took = app_data_holder(store, s.get('id'), rc['bundle_id'], None)
-            app_data = {'store': str(store), 'device': app_data_device(), 'clear_state': bool(getattr(a, 'clear_state', False))}
-            if took and took.get('ended'):
-                app_data['took_over'] = took
-            if getattr(a, 'clear_state', False):
-                app_data.update(app_data_clear(store, keychain=_clear_keychain(a), force=bool(getattr(a, 'force', False))))
-        info = H.app_info(app) or {}
-        cur = read_session() or s
-        sb = dict(cur.get('standby') or {}, claimed_at=t0, claim_app=str(Path(app).resolve()), claim_bundle_id=rc['bundle_id'],
-                  standby_t_up=cur.get('t_up'), decisions=prof, app_needs=want)
-        cur.update(state='launching', standby=sb, app_data=app_data,   # t_up stays: the run was created at the standby's up
-                   app={'display': info.get('display'), 'source': str(Path(app).resolve()), 'dir': str(d), 'receipt_sha256': digest,
-                        'bundle_id': rc['bundle_id'], 'executable': rc['executable'], 'app_name': rc['app_name'], 'version': rc.get('version'),
-                        'embedded_js_bundle': rc['embedded_js_bundle'], 'metro': False, 'metro_url': None, 'metro_bundle_sha256': None})
-        write_session(cur, fields=('state', 'standby', 'app_data', 'app'))
-        cfd, _ctl = control_dir(own)
-        try:
-            control_write(cfd, 'frostline-claim.req', {'t': t0, 'app': str(Path(d) / 'expanded' / rc['app_name']), 'app_dir': str(d),
-                                                         'receipt_sha256': digest, 'app_data_store': str(store) if store else None,
-                                                         'clear_state': bool(getattr(a, 'clear_state', False))})
-        finally:
-            os.close(cfd)
-    finally:
-        os.close(lock_fd)
-    staged_s = round(time.time() - t0, 3)
-    deadline = time.time() + (float(a.timeout) if a.timeout is not None else DEFAULT_UP_TIMEOUT)
-    taken = None
-    while time.time() < deadline:
-        s = read_session() or {}
-        if taken is None and (_ctl / 'frostline-claim.taken').exists():
-            taken = round(time.time() - t0, 3)
-        if s.get('state') in ('ready', 'failed', 'ended') or not supervisor_alive(s):
-            break
-        time.sleep(0.05 if s.get('state') == 'first-ui' else 0.1)
-    s = read_session() or {}
-    boot = s.get('boot') or {}
-    off = t0 - (s.get('t_up') or t0)   # boot times count from the standby's up; the claim's from t0
-
-    def since_claim(v):
-        return round(v - off, 2) if isinstance(v, (int, float)) else None
-    out = {'ok': s.get('state') == 'ready' and s.get('ui') is not False, 'session': s.get('id'), 'state': s.get('state'), 'run': s.get('run'),
-           'device': DEVICE, 'up_s': round(time.time() - t0, 2), 'claim': {'staged_s': staged_s, 'request_taken_s': taken,
-           'first_frame_s': since_claim(boot.get('first_frame')), 'home_s': since_claim(boot.get('home_ready')),
-           'ready_s': round(s['ready_at'] - t0, 2) if s.get('ready_at') else None,
-           'milestones_s': {k: since_claim(v) for k, v in (boot.get('milestones') or {}).items()}},
-           'boot': boot, 'app': s.get('app'), 'ready_by': s.get('ready_by'), 'app_data': s.get('app_data'), 'standby': s.get('standby'),
-           'kind': 'warm-pool claim (the standby\'s darlingserver and device host kept; generation 1 started for this app)'}
-    if not out['ok']:
-        why = s.get('runner_error') or s.get('reason_ui') or s.get('reason') or 'see frostline status'
-        if s.get('stop_by'):   # REVIEW-1286 F9: a claim ended by a stop says who asked for it
-            out['stopped_by'] = stop_by_brief(s['stop_by'])
-        raise Fail('launch-failed' if s.get('state') in ('failed', 'ended', 'ready') else 'timeout',
-                   'the claimed app did not get ready (%s): %s' % (s.get('state'), str(why)[-300:]), **out)
-    return out
+# Pass the current CLI state and operations to the warm-pool module.
+_warm_cli = WP.CLI(lambda: dict(
+    AGENT_ROOT=AGENT_ROOT, APPS=APPS, BG_DEVICE=BG_DEVICE, CALLER=CALLER, CANON=CANON, CFG=CFG,
+    DEFAULT_UI_TIMEOUT=DEFAULT_UI_TIMEOUT, DEFAULT_UP_TIMEOUT=DEFAULT_UP_TIMEOUT, DEVICE=DEVICE,
+    DEVICE_MAX=DEVICE_MAX, DEVICE_RAM_GB=DEVICE_RAM_GB, Fail=Fail, H=H, LS_DEVICE=LS_DEVICE, MULTI=MULTI, R=R,
+    RAM_RESERVE_GB=RAM_RESERVE_GB, RECIPE=RECIPE, RELAUNCH_MIN_REMAINING_S=RELAUNCH_MIN_REMAINING_S, STATE=STATE,
+    USERS=USERS, _boot_id=_boot_id, _capacity_why=_capacity_why, _checked_member_app_path=_checked_member_app_path,
+    _claim_bound_check=_claim_bound_check, _clear_keychain=_clear_keychain,
+    _device_trust_roots=_device_trust_roots, _holders=_holders, _launch_lock=_launch_lock,
+    _launch_module=_launch_module, _learned_all=_learned_all, _mem_available_gb=_mem_available_gb,
+    _member_view=_member_view, _pool_cancel_request=_pool_cancel_request,
+    _pool_cgroup_headroom_gb=_pool_cgroup_headroom_gb, _pool_discard=_pool_discard, _pool_epoch=_pool_epoch,
+    _pool_lock=_pool_lock, _pool_memory=_pool_memory, _pool_psi_some10=_pool_psi_some10,
+    _pool_reclaim_path=_pool_reclaim_path, _pool_refill_decision=_pool_refill_decision,
+    _pool_refill_eligible=_pool_refill_eligible, _pool_request_path=_pool_request_path,
+    _pool_should_yield=_pool_should_yield, _pool_staged_app=_pool_staged_app, _pool_standbys=_pool_standbys,
+    _pool_wait_standby=_pool_wait_standby, _pool_withdraw=_pool_withdraw, _proc_start_wall=_proc_start_wall,
+    _process_age_s=_process_age_s, _resolve_caller_app=_resolve_caller_app, _session_bound_end=_session_bound_end,
+    _session_device=_session_device, _standby_decisions=_standby_decisions, _standby_expire=_standby_expire,
+    _standby_idle_s=_standby_idle_s, _standby_lock=_standby_lock, _standby_refusal=_standby_refusal,
+    _standby_rules_key=_standby_rules_key, _standby_stop=_standby_stop, _up_warm=_up_warm,
+    _warm_app_settings_why=_warm_app_settings_why, _warm_env_settings=_warm_env_settings, _warm_given=_warm_given,
+    _warm_kit_id=_warm_kit_id, _warm_mismatch=_warm_mismatch, _warm_trust_digest=_warm_trust_digest,
+    app_data_clear=app_data_clear, app_data_device=app_data_device, app_data_holder=app_data_holder,
+    app_data_store=app_data_store, cmd_up=cmd_up, control_dir=control_dir, control_write=control_write,
+    device_budget=device_budget, down_mismatch=down_mismatch, host_timezone=host_timezone, killrun=killrun,
+    launch_controller_done=launch_controller_done, live_sessions=live_sessions, own_app_run=own_app_run,
+    parser=parser, phases=phases, read_session=read_session, reap_leftovers=reap_leftovers, stage_app=stage_app,
+    stop_by_brief=stop_by_brief, stop_run=stop_run, supervisor_alive=supervisor_alive,
+    warm_pool_config=warm_pool_config, warm_pool_file_read=warm_pool_file_read, write_session=write_session,
+))
+_claim_bound_check = _warm_partial(WP._claim_bound_check, _warm_cli)
+_claim_ui_deadline = _warm_partial(WP._claim_ui_deadline, _warm_cli)
+_device_trust_roots = _warm_partial(WP._device_trust_roots, _warm_cli)
+_member_view = _warm_partial(WP._member_view, _warm_cli)
+_pool_cancel_request = _warm_partial(WP._pool_cancel_request, _warm_cli)
+_pool_cgroup_headroom_gb = _warm_partial(WP._pool_cgroup_headroom_gb, _warm_cli)
+_pool_discard = _warm_partial(WP._pool_discard, _warm_cli)
+_pool_down_cancel = _warm_partial(WP._pool_down_cancel, _warm_cli)
+_pool_epoch = _warm_partial(WP._pool_epoch, _warm_cli)
+_pool_evict_for_capacity = _warm_partial(WP._pool_evict_for_capacity, _warm_cli)
+_pool_lock = _warm_partial(WP._pool_lock, _warm_cli)
+_pool_memory = _warm_partial(WP._pool_memory, _warm_cli)
+_pool_psi_some10 = _warm_partial(WP._pool_psi_some10, _warm_cli)
+_pool_reclaim_path = _warm_partial(WP._pool_reclaim_path, _warm_cli)
+_pool_refill = _warm_partial(WP._pool_refill, _warm_cli)
+_pool_refill_decision = _warm_partial(WP._pool_refill_decision, _warm_cli)
+_pool_refill_eligible = _warm_partial(WP._pool_refill_eligible, _warm_cli)
+_pool_request_path = _warm_partial(WP._pool_request_path, _warm_cli)
+_pool_request_refill = _warm_partial(WP._pool_request_refill, _warm_cli)
+_pool_should_yield = _warm_partial(WP._pool_should_yield, _warm_cli)
+_pool_staged_app = _warm_partial(WP._pool_staged_app, _warm_cli)
+_pool_standbys = _warm_partial(WP._pool_standbys, _warm_cli)
+_pool_up = _warm_partial(WP._pool_up, _warm_cli)
+_pool_wait_standby = _warm_partial(WP._pool_wait_standby, _warm_cli)
+_pool_withdraw = _warm_partial(WP._pool_withdraw, _warm_cli)
+_pool_withdraw_all = _warm_partial(WP._pool_withdraw_all, _warm_cli)
+_proc_start_wall = _warm_partial(WP._proc_start_wall, _warm_cli)
+_process_age_s = _warm_partial(WP._process_age_s, _warm_cli)
+_session_bound_end = _warm_partial(WP._session_bound_end, _warm_cli)
+_standby_decisions = _warm_partial(WP._standby_decisions, _warm_cli)
+_standby_expire = _warm_partial(WP._standby_expire, _warm_cli)
+_standby_idle_s = _warm_partial(WP._standby_idle_s, _warm_cli)
+_standby_lock = _warm_partial(WP._standby_lock, _warm_cli)
+_standby_profile_decisions = _warm_partial(WP._standby_profile_decisions, _warm_cli)
+_standby_refusal = _warm_partial(WP._standby_refusal, _warm_cli)
+_standby_rules_key = _warm_partial(WP._standby_rules_key, _warm_cli)
+_standby_stop = _warm_partial(WP._standby_stop, _warm_cli)
+_standby_variant_refused = _warm_partial(WP._standby_variant_refused, _warm_cli)
+_supervise_standby = _warm_partial(WP._supervise_standby, _warm_cli)
+_up_warm = _warm_partial(WP._up_warm, _warm_cli)
+_visible_holders = _warm_partial(WP._visible_holders, _warm_cli)
+_warm_app_settings_why = _warm_partial(WP._warm_app_settings_why, _warm_cli)
+_warm_env_settings = _warm_partial(WP._warm_env_settings, _warm_cli)
+_warm_given = _warm_partial(WP._warm_given, _warm_cli)
+_warm_kit_id = _warm_partial(WP._warm_kit_id, _warm_cli)
+_warm_mismatch = _warm_partial(WP._warm_mismatch, _warm_cli)
+_warm_pool_args = _warm_partial(WP._warm_pool_args, _warm_cli)
+_warm_trust_digest = _warm_partial(WP._warm_trust_digest, _warm_cli)
+warm_pool_config = _warm_partial(WP.warm_pool_config, _warm_cli)
+warm_pool_file_read = _warm_partial(WP.warm_pool_file_read, _warm_cli)
 
 
 def cmd_up(a):
@@ -4418,6 +4311,8 @@ def cmd_up(a):
     except Exception as error:
         if isinstance(error, Fail):
             error.extra.setdefault('phases', up_phase_times())
+            if getattr(a, '_warm', None):
+                error.extra.setdefault('warm', a._warm)   # lab 3 v197
         stop = getattr(a, '_trace_stop_unrecorded', None)   # active density r2: a tracer this refused up started (see below)
         if stop and os.environ.get('FROSTLINE_TRACE_ABORT_ON_REFUSAL', '1') != '0':
             try:
@@ -4434,6 +4329,7 @@ def cmd_up(a):
 
 
 def _cmd_up(a):
+    a._t_begin = time.time()
     overlay_source = getattr(a, 'dev_overlay', None)
     overlay_expected = None
     if overlay_source is not None:
@@ -4449,10 +4345,9 @@ def _cmd_up(a):
             a.ephemeral = True
         except (OSError, ValueError, KeyError) as error:
             raise Fail('permission', str(error)) from error
-    if getattr(a, 'standby', False) or getattr(a, 'warm', False):   # lab 3 v193 (Wave 2C part 1)
+    _standby_variant_refused(a)   # lab 3 v194 (F3)
+    if getattr(a, 'standby', False):   # lab 3 v193 (Wave 2C part 1)
         _warm_pool_args(a)
-        if a.warm:
-            return _up_warm(a)
     host_timeout = DEFAULT_UP_TIMEOUT if a.timeout is None else float(a.timeout)
     ui_timeout = DEFAULT_UI_TIMEOUT if getattr(a, 'ui_timeout', None) is None else float(a.ui_timeout)
     budget = up_readiness_budget(a.timeout, getattr(a, 'ui_timeout', None))
@@ -4466,6 +4361,10 @@ def _cmd_up(a):
         if cannot:
             raise Fail('usage', cannot[0], why='session-limit', minutes_max=CU.session_limit(CANON)['max'],
                        next='frostline up %s --minutes %d' % (getattr(a, 'target', None) or getattr(a, 'app', None) or 'NAME', cannot[1]))
+    if not getattr(a, 'standby', False) and DEVICE and DEVICE not in (BG_DEVICE, LS_DEVICE):   # lab 3 v197: this device's standby, when it can serve this up
+        claimed = _pool_up(a)
+        if claimed is not None:
+            return claimed
     if getattr(a, 'from_device', None) and not (getattr(a, 'app', None) or getattr(a, 'target', None)):
         a.target = _snapshot_app_target(a.from_device)
     up_deadline = time.monotonic() + budget   # C149: one host readiness budget (L4-0183: also honours --ui-timeout)
@@ -4554,7 +4453,9 @@ def _cmd_up(a):
                     continue
                 break
         if lock_fd is None:   # L4-0247 (was: 'no free device (d1..dN all live)')
-            held = [_holder(p, x) for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE)]
+            held = _visible_holders([dict(_holder(p, x), **({'pool': True} if x.get('standby') and not (x['standby'] or {}).get('claimed_at')
+                                                             else {}))
+                                     for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE)])   # lab 3 v198 (P3)
             if MULTI and CALLER:
                 raise Fail('busy', 'All %d of your devices (%s ... %s) are in use. End one you no longer need (`frostline --device '
                            '%s down`), then try again.' % (len(names), names[0], names[-1], names[0]), holders=held,
@@ -4584,7 +4485,7 @@ def _cmd_up(a):
                        _another_device_text()),
                    session=s.get('id'), device=DEVICE, holders=[h], next=nxt,
                    why='One app runs per device (or in the solo session) at a time.')
-    capacity_check()   # lab 4 L4-0245: answer at once when the box is full (checked again under CPUS.lock below)
+    capacity_check(evict=not getattr(a, 'standby', False))   # lab 4 L4-0245: answer at once when the box is full (checked again under CPUS.lock below)
     free_gb = preflight()
     if lock_fd is None:
         if DEVICE:
@@ -4790,7 +4691,7 @@ def _cmd_up(a):
         cpu_fd = os.open(AGENT_ROOT / 'devices' / 'CPUS.lock', os.O_RDWR | os.O_CREAT, 0o644)
         fcntl.flock(cpu_fd, fcntl.LOCK_EX)   # held until this session (with its budget) is written
         try:
-            capacity_check()   # L4-0245: two `up`s racing past the early check: the second is refused here
+            capacity_check(evict=False)   # L4-0245: two `up`s racing past the early check: the second is refused here
             cpus, s['cpu_budget'] = allocate_cpus(want, slots)
         except Fail:
             os.close(cpu_fd)
@@ -4798,7 +4699,16 @@ def _cmd_up(a):
         if cpus is not None:
             s['cpus'] = cpus
     if getattr(a, 'standby', False):   # lab 3 v193: the supervisor waits for the claim; `up` returns at standby
-        s['standby'] = {'profile_app': (s.get('app') or {}).get('source'), 'profile_bundle_id': (s.get('app') or {}).get('bundle_id')}
+        s['standby'] = {'profile_app': (s.get('app') or {}).get('source'), 'profile_bundle_id': (s.get('app') or {}).get('bundle_id'),
+                        'idle_s': a.standby_idle_s,   # lab 3 v194 (F5)
+                        'profile_decisions': _standby_profile_decisions(s['app']),   # lab 3 v196
+                        # lab 3 v197: what a claim must match (_warm_mismatch) and who may claim it (team hosts)
+                        'settings': _warm_env_settings(), 'owner': CALLER if MULTI else None,
+                        'given': getattr(a, '_standby_given', None) or []}   # lab 3 v198 (REVIEW-1266 P2-5)
+        if getattr(a, '_pool', None):
+            s['standby']['pool'] = a._pool   # booted by the pool manager (the host's, not a member's, until claimed)
+    elif getattr(a, '_warm', None):
+        s['warm'] = a._warm   # lab 3 v197: why this up launched plain (and what discarding a standby cost)
     write_session(s)
     if cpu_fd is not None:
         os.close(cpu_fd)
@@ -4907,7 +4817,7 @@ def _cmd_up(a):
             dv = '--device %s ' % DEVICE if DEVICE else ''
             return {'ok': True, 'session': sid, 'state': 'standby', 'run': str(run), 'device': DEVICE,
                     'standby_s': round(time.time() - T_START, 1), 'standby': s.get('standby'), 'disk_free_gb': round(free_gb, 1),
-                    'next': 'frostline %sup APP --warm' % dv}
+                    'next': 'frostline %sup APP   (claims this standby)' % dv}
         raise Fail('launch-failed', 'the standby did not get ready (%s): %s' % (s.get('state'), s.get('reason') or 'see frostline status'),
                    session=sid, state=s.get('state'), run=str(run),
                    **({'stopped_by': stop_by_brief(s['stop_by'])} if s.get('stop_by') else {}))   # REVIEW-1286 F9
@@ -4921,6 +4831,8 @@ def _cmd_up(a):
            'app_data': s.get('app_data'), 'exec_host': s.get('exec_host')}   # canon4.25 goals 1 and 6
     if s.get('dev_overlay'):
         out['dev_overlay'] = s['dev_overlay']
+    if getattr(a, '_warm', None):
+        out['warm'] = a._warm   # lab 3 v197: plain, and why
     if cache_warning:
         out['warnings'] = [cache_warning]
     out['app_cpus'] = app_cpus_stated(s, run)   # lab 3 v131
@@ -5700,10 +5612,9 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     assert s and s['id'] == sid, 'session mismatch'
     run = Path(s['run'])
     stop_file = STATE / ('stop-' + sid)
-    try:
-        stop_file.unlink()
-    except OSError:
-        pass
+    if stop_file.exists():   # lab 3 v198 (REVIEW-1266 P1-4): a down or discard accepted before this supervisor ran: honour it
+        supervisor_merge(sid, s, {'state': 'ended', 'ended': time.time(), 'reason': 'stopped before the launch started'})
+        return
 
     def update(**kw):
         supervisor_merge(sid, s, kw)   # L4-0250
@@ -5773,9 +5684,9 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     subprocess.Popen(['bash', str(CANON / 'tools/sample.sh'), prefix, str(run / 'sample.jsonl'), '15'],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
     _frame_logs_start(prefix, run)   # frames/*.stderr follow into RUN/frames-logs from here on (they are gone at teardown)
-    if s.get('standby'):   # lab 3 v193 (Wave 2C): state standby until `up --warm` claims the device, then on as a normal up
+    if s.get('standby'):   # lab 3 v193 (Wave 2C): state standby until an `up` claims the device (v197: no flag), then on as a normal up
         if not _supervise_standby(s, proc, stop_file, update):
-            return supervise_tail(s, proc, stop_file, update, run, None)   # down (or the end) before any claim
+            return supervise_tail(read_session() or s, proc, stop_file, update, run, None)   # down (or the end) before any claim; keeps its reason
         s = read_session() or s   # the claim named the app
         app = s.get('app')
         env['APP_MATCH'] = '%s/%s' % (app['app_name'], app['executable'])
@@ -5794,7 +5705,8 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         update(sigtrace_pid=sig.pid)
     tl_path = run / 'run' / 'timeline.jsonl'
     first_ui = None
-    deadline = time.time() + (s.get('ui_timeout') or 300)
+    deadline = (_claim_ui_deadline(s, time.time()) if (s.get('standby') or {}).get('claimed_at')   # lab 3 v198 (P2-9)
+                else time.time() + (s.get('ui_timeout') or 300))
     while time.time() < deadline and proc.poll() is None and not stop_file.exists():
         if DEVICE:
             _repin_follow(s['id'])   # canon4.20 goal 3: moved while booting
@@ -5830,6 +5742,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
             update(state='failed', ended=time.time())
             return 8
         update(dev_overlay={'requested': requested, 'applied': applied})
+    _claim_bound_check(s, stop_file, update)
     if first_ui is None and app and proc.poll() is None and not stop_file.exists():
         # lab 2 wave 1 (H11): a generic app without UI keeps its session (screenshots, logs, snapshot, doctor) to the bound
         s = read_session() or s
@@ -5837,7 +5750,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         loader = early_exit_loader_line(s) if s.get('app_exited_before_ui') else (None, None)   # tooling r8: dyld's own words
         update(state='ready', ui=False, ready_at=time.time(), boot=boot, reason_ui=(('app exited before first UI' + (': runner: ' + s['runner_error'] if s.get('runner_error') else '') + (': ' + loader[0] if loader[0] else '')) if s.get('app_exited_before_ui') else 'no first UI within %d s' % s['ui_timeout']),
                **({'loader_line': loader[0], 'loader_next': loader[1]} if loader[0] else {}),
-               bound_end=(phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds'])
+               bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds']))
         (run / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
         ra = readahead_dir() if overlay_source is None else None   # lab 4 L4-0051: stock pages touched up to first UI
         if ra is not None and s.get('prefix'):
@@ -5847,7 +5760,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
                              stdin=subprocess.DEVNULL, start_new_session=True)
         return supervise_tail(s, proc, stop_file, update, run, None)
     if first_ui is None:
-        reason = 'stop requested' if stop_file.exists() else 'no first UI frame within 300 s' if proc.poll() is None else 'run.sh exited before first UI'
+        reason = (s.get('reason') or 'stop requested') if stop_file.exists() else 'no first UI frame within 300 s' if proc.poll() is None else 'run.sh exited before first UI'
         if reason.startswith('run.sh exited'):
             # tooling lane (wishlist 11-18, lab 5 and tooling): the launcher's own last line is the cause (an option it does not
             # take, a missing file); it was only in RUN/run/launch.stderr, which the caller cannot read, and doctor found nothing
@@ -5868,7 +5781,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         # canon4.11 H13: generic app: ready at the app's own ui-ready milestone (P115) and the next frame; without it
         # within 60 s of first UI, frame-stable (1.5 s) with the reason recorded (was: frame-stable, or 60 s anyway)
         rw = ReadyWatch(s, grace=60.0)
-        limit = time.time() + 120
+        limit = min(time.time() + 120, deadline) if (s.get('standby') or {}).get('claimed_at') else time.time() + 120
         while time.time() < limit and proc.poll() is None and rw.ready() is None and not stop_file.exists():
             if DEVICE:
                 _repin_follow(s['id'])   # canon4.20 goal 3 (self-limited to every 2 s)
@@ -5878,14 +5791,19 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         update(ready_by=rw.by or 'timeout', ready_detail=rw.detail, ready_reason=rw.reason)
         ctx = None
         for _ in range(40):   # lab 2 wave 1b (H13): as the React Native path, wait up to 10 s for the context id
+            if (s.get('standby') or {}).get('claimed_at') and (time.time() >= limit or stop_file.exists()):
+                break
             ctx = context_id(Path(s['frames']))
             if ctx:
                 break
             time.sleep(0.25)
+        _claim_bound_check(s, stop_file, update)
+        if stop_file.exists():
+            return supervise_tail(s, proc, stop_file, update, run, None)
         boot = boot_breakdown(s, t_home)
         update(state='ready', ui=True, ready_at=time.time(), home_wall=t_home, home_sha=home_sha, boot=boot,
                context=ctx, front=metro_front(s),
-               bound_end=(phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds'])
+               bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds']))
         (run / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
         return supervise_tail(s, proc, stop_file, update, run, None)
     watch = HomeWatch(s)   # the lab's React Native product session (its harness's criteria)
@@ -5917,7 +5835,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     boot['home_pixel'] = round(watch.pixel - s['t_up'], 2) if watch.pixel else None
     boot['home_tree'] = round(watch.tree - s['t_up'], 2) if watch.tree else None
     update(state='ready', ready_at=time.time(), home_wall=home_wall, home_sha=home_sha, context=ctx, app_run=app_run,
-           front=front, boot=boot, bound_end=(phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds'])
+           front=front, boot=boot, bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds']))
     (run / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
     return supervise_tail(s, proc, stop_file, update, run, watch)
 
@@ -6289,8 +6207,9 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
         state_watch.add(_receipt_path(), FW.IN_MODIFY, optional=True)
 
     def _tail_wait(idle_s):
+        idle_s = max(0, _session_bound_end(s, time.time() + idle_s) - time.time())
         if runsh_pfd is None:
-            time.sleep(0.5)
+            time.sleep(min(0.5, idle_s))
             return
         extra = [runsh_pfd]
         if app_pfd['fd'] is not None:
@@ -6319,6 +6238,7 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
                     update(boot=boot)
                     (run / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
             _exec_idle_check(s, stop_file, update)   # canon4.25 goal 6
+            _claim_bound_check(s, stop_file, update)   # lab 3 v197
             psave.tick()
             if stop_file.exists():
                 update(state='stopping')
@@ -6340,6 +6260,7 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
                 update(boot=boot)
                 (run / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
         _exec_idle_check(s, stop_file, update)   # canon4.25 goal 6
+        _claim_bound_check(s, stop_file, update)   # lab 3 v197
         psave.tick()
         if stop_file.exists():
             update(state='stopping')
@@ -6446,6 +6367,9 @@ def _park_supervisor(s, proc, stop_file, run, psave, owned):
     import frostline_resident as FR
     import frostline_runs as FRU
     from frostline_fwdnames import REAL
+    standby = s.get('standby') or {}
+    if standby and not standby.get('claimed_at'):
+        return 'unclaimed standby stays with its Python supervisor'
     if not FR.enabled():
         return 'FROSTLINE_GO_WORKER=0'
     if not isinstance(getattr(proc, 'pid', None), int):
@@ -6497,7 +6421,7 @@ def _park_supervisor(s, proc, stop_file, run, psave, owned):
            'repair_real': os.path.join(prefix, 'var', 'run', REAL) if prefix else '',
            'timeline': str(Path(run) / 'run' / 'timeline.jsonl'), 'device': bool(DEVICE), 'runsh_pid': proc.pid,
            'keep_fds': keep_fds, 'step_argv': [sys.executable, '-B', me, '_supervise', s['id'], '--step'],
-           'framelogs': flstate,
+           'framelogs': flstate, 'claim_bound_end': standby.get('claim_bound_end'),
            # go-device-worker r4: stop_run's first signal, sent by the worker itself on a stop (9.6)
            'stop_monitor': ([str(CANON / 'tools/monitor.py'), prefix, str(Path(s['run']) / 'run')] if prefix and s.get('run') else None),
            'psave': {'on': psave.on, 'period': APP_DATA_PERIOD_S, 'next': psave.next,
@@ -6603,7 +6527,9 @@ def _supervise_resume(sid, fd, digest):
     _FRAME_LOGS = _framelogs_restore(rec.get('framelogs'))
     psave = _PeriodicSave(s, run)
     _psave_adopt(psave, rec)
-    if rec.get('event') == 'stop' and proc.poll() is None:
+    if rec.get('event') == 'claim-bound':
+        _claim_bound_check(s, stop_file, update)
+    if rec.get('event') in ('stop', 'claim-bound') and proc.poll() is None:
         update(state='stopping')
         psave.finish()
         stop_run(s, proc, monitor_signalled=bool(rec.get('monitor_signalled')))
@@ -7019,6 +6945,11 @@ def _learn_services_at_down(s, alive):
     m = re.search(r'canon4\.19 launch: services=(True|False) auto=(True|False)', lo)
     if not m or not s.get('ready_at'):
         return None
+    # lab 3 v197: a launch that never ran its app teaches nothing. The supervisor writes ready (ui false, ready_at) for a launch
+    # whose launch unit ended before any UI (runner_error: v196's kit missing display-link trained a row), and an unclaimed
+    # standby's app is a profile it never started.
+    if s.get('runner_error') or (s.get('standby') and not (s['standby'] or {}).get('claimed_at')):
+        return None
     cur = _learned_all().get(bid) or {}
     on = m.group(1) == 'True'
     if s.get('services_learned') == 'pending':
@@ -7090,8 +7021,11 @@ def _down_all(a):
     own; never the runtime's background device), then check that none of their processes is left and report what is"""
     import frostline_ps as PS
     member = MULTI and not GATED and CALLER and not USERS.is_admin(CALLER)
+    withdrawn = _pool_withdraw_all(member)   # lab 3 v198 (REVIEW-1266 P1-3): before the snapshot, so no refill starts after it
     mine = [r for r in _ps_sessions(include_internal=False) if not member or r.get('owner') == CALLER]
-    skipped = [r['device'] for r in _ps_sessions(include_internal=False) if r not in mine]
+    # lab 3 v198 (REVIEW-1266 P3, MEASURED in the two-user proof): another member's free pool standby is not named either
+    pool_free = {d for d, x in _pool_standbys() if (x.get('standby') or {}).get('pool')} if member else set()
+    skipped = [r['device'] for r in _ps_sessions(include_internal=False) if r not in mine and r['device'] not in pool_free]
     stopped, t0 = [], time.time()
     env = dict(os.environ)
     env.pop('FROSTLINE_DEVICE', None)
@@ -7099,7 +7033,7 @@ def _down_all(a):
         # down-by-session: each device's down names the session this listing saw, so a session that started on that device
         # after the listing (another agent's `up`, a warm claim) is not stopped by a down --all that never saw it
         argv = [sys.executable, '-B', str(Path(__file__).resolve())] + (['--device', r['device']] if r['device'] else []) + \
-            ['down', '--timeout', str(a.timeout), '--json', '--why', 'down --all'] + (['--session', str(r['session'])] if r.get('session') else []) + \
+            ['down', '--timeout', str(a.timeout), '--json', '--no-refill', '--why', 'down --all'] + (['--session', str(r['session'])] if r.get('session') else []) + \
             (['--only-unclaimed'] if r.get('state') == 'standby' else [])   # REVIEW-1286 F2: a standby claimed since keeps its id: not ours
         try:
             p = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env, timeout=a.timeout + 60)
@@ -7130,6 +7064,8 @@ def _down_all(a):
            'still_live': live, 'left_processes': [{k: p[k] for k in ('pid', 'comm', 'prefix', 'age_s')} for p in left][:40],
            'cleanup_verified': bool(ok and a.wait), 'waited_s': waited, 'total_s': round(time.time() - t0, 1),
            'other_leftover': [l for l in others if l['prefix'] not in prefixes]}
+    if withdrawn:
+        out['refills_withdrawn'] = withdrawn
     if skipped:
         out['not_yours'] = skipped
     started = sorted(newer, key=str)
@@ -7156,12 +7092,12 @@ def cmd_down(a):
     before = getattr(a, 'started_before', None)
     if before is not None and not (isinstance(before, (int, float)) and math.isfinite(before) and 0 <= before < 1e11):
         raise Fail('usage', '--started-before takes a time in seconds since 1970 (got %r)' % (before,))   # REVIEW-1286 F9
-    s = read_session()
+    s, pool_epoch = _pool_down_cancel(a)
     if (s or {}).get('dev_overlay'):
         return _cmd_down(a, s)
     _bg_release_if_due()   # canon4.15/4.16
     try:
-        return _cmd_down(a, s)
+        return _cmd_down(a, s, pool_epoch)
     finally:
         _bg_hold()   # canon4.16: the hold counts from the user's last down
 
@@ -7186,6 +7122,13 @@ def shutdown_resources(s, left=None):
     out['errors'].extend(errors)
     out['cleanup_verified'] = out['cleanup_verified'] and not errors
     return out
+
+
+def _same_session(s):
+    """lab 3 v198 (REVIEW-1266 P2-6): the current record when it is still S's session, else S (a successor is not this down's)"""
+    cur = read_session()
+    return cur if cur and cur.get('id') == s.get('id') else s
+
 
 
 # ---- down-by-session (REVIEW-1263 F4/F5, the B8 "stop requested" kill): a stop names the session it means, and says who asked
@@ -7363,6 +7306,16 @@ def _down_ask(a, s, by):
     stopped_execs = stop_execs(sid=s['id'])   # lab 4 t86: a stuck exec must not keep the device (or this down) waiting; F6: this session's
     alive_at_down = app_pid(s) is not None   # canon4.19 goal 4 (learned services)
     out_audio = _keep_audio(s)   # lab 2 C109: before the stop (the teardown removes the device's frames)
+    if s.get('standby') and (own := own_app_run(s)) is not None:
+        try:
+            cfd, _ = control_dir(own)
+            try:
+                fcntl.flock(cfd, fcntl.LOCK_EX)
+                control_write(cfd, 'teardown', {'t': time.time()})
+            finally:
+                os.close(cfd)
+        except (Fail, OSError):
+            pass   # run.sh also publishes teardown when the supervisor stops it
     (STATE / ('stop-' + s['id'])).write_text(json.dumps(by, default=str) + '\n')
     # REVIEW-1286 F9: the first stop asked is the one that ended it; a second down during the teardown does not rename it
     write_session(dict(s, stop_by=by), fields=('stop_by',))   # merged only while the record is still this session's
@@ -7370,11 +7323,14 @@ def _down_ask(a, s, by):
     return None, (s, stopped_execs, alive_at_down, out_audio)
 
 
-def _cmd_down(a, s):
+def _cmd_down(a, s, pool_epoch=None):
     by = dict(stop_requester(getattr(a, 'why', None)), addressed=_down_addressed(a))
     with _standby_claim_held(s, getattr(a, 'timeout', None)) as held:
-        if held:
-            s = read_session()   # as it is under the claim lock: a claim is either not begun or done
+        if held and s is not None:
+            current = read_session()
+            if current is None or current.get('id') != s['id']:
+                return {'ok': True, 'already': True, 'session': s['id'], 'superseded_by': (current or {}).get('id')}
+            s = current
         early, asked = _down_ask(a, s, by)
     if early is not None:
         return early
@@ -7437,6 +7393,13 @@ def _cmd_down(a, s):
         kick = {'error': repr(error)[:200]}
     if kick:
         out['order_records'] = kick
+    try:   # lab 3 v197: the warm pool boots this device's next standby (advisory, never fails down)
+        # lab 3 v198 (REVIEW-1266 P1-3): `down --all` asks its children for none
+        pool = None if getattr(a, 'no_refill', False) else _pool_request_refill(s, out, pool_epoch)
+        if pool:
+            out['warm_pool'] = pool
+    except Exception as error:   # noqa: BLE001
+        out['warm_pool'] = {'error': repr(error)[:200]}
     return out
 
 
@@ -18469,12 +18432,13 @@ def parser():
                    'name an app, no session bound (24 h cap); it ends after --idle without an exec call')
     u.add_argument('--idle', help='with --exec-host: end the device after this long without an exec call (default 30m; e.g. 2h)')
     u.add_argument('--ephemeral', action='store_true', help=adv('neither read nor save app data (internal launches)'))
-    u.add_argument('--standby', action='store_true', help=adv('Wave 2C warm pool (opt-in, prototype): boot this device '
-                   'up to its device host and wait for `up APP --warm`. APP (default settings) only sets the launch decisions '
-                   '(screen scale, Metal, WebKit bridge); it is never started'))
-    u.add_argument('--warm', action='store_true', help=adv('Wave 2C warm pool (opt-in, prototype): start APP on this '
-                   "device's standby (up --standby) instead of a new launch; refused, with the reason, when there is none or it "
-                   'cannot run APP'))
+    u.add_argument('--standby', action='store_true', help=adv('warm pool: boot this device up to its device host and wait for '
+                   'the next `up APP` on it (the pool does this after a `down` by itself). APP (default settings) only sets the launch '
+                   'decisions (screen scale, Metal, WebKit bridge); it is never started'))
+    u.add_argument('--standby-idle', metavar='MIN', help=adv('with --standby: end the standby after MIN minutes without a claim '
+                   '(default 30; 0 = at the session bound)'))
+    u.add_argument('--no-warm', action='store_true', help=adv("launch plain even when this device has a ready standby (the warm "
+                   "pool: an `up` takes the device's standby by itself when its settings match; the result's warm.path says which)"))
     u.add_argument('--location', help='the simulated location LAT,LON (default: none, as a fresh Mac Simulator reports no location)')
     u.add_argument('--project-origin', help=argparse.SUPPRESS)
     u.add_argument('--sigtrace', action='store_true', help=adv('bpftrace signal trace into RUN/sigtrace.txt (capped at 2 MB)'))
@@ -18544,6 +18508,7 @@ def parser():
     save.add_argument('--force', action='store_true', default=argparse.SUPPRESS, help='replace a snapshot of this name (default: refuse)')
     d = sub.add_parser('down', **ex('frostline down', 'frostline down --all --wait   (every device of yours, and check that nothing is left)'))
     d.add_argument('--timeout', type=float, default=240)
+    d.add_argument('--no-refill', action='store_true', help=argparse.SUPPRESS)   # lab 3 v198: down --all's children boot no standby
     d.add_argument('--all', action='store_true', help='stop every device of yours (on a shared box only your own; never the '
                    'runtime\'s background device) and report what is left')
     d.add_argument('--purge', action='store_true', help='also delete the kept dev source checkout (a plain down keeps it when '
@@ -19205,6 +19170,7 @@ def parser():
     sv.add_argument('--resume-fd', type=int, default=None)   # go-device-worker: back from the parked Go supervisor
     sv.add_argument('--resume-sha256', default=None)
     sv.add_argument('overlay_source', nargs='?', help=argparse.SUPPRESS)
+    sv.add_argument('--pool-refill', action='store_true', help=argparse.SUPPRESS)
     G.add_timeouts(sub.choices)   # tooling lane: every verb takes --timeout
     public_help(p)
     _ROOT_PARSER[:] = [p]
@@ -21254,7 +21220,9 @@ ACTS_ON_LIVE_DEVICE = frozenset((
 def own_live_devices():
     """the devices of the caller that have a live session"""
     out = []
-    for p, _o in live_sessions():
+    for p, x in live_sessions():
+        if (x.get('standby') or {}).get('pool') and not x['standby'].get('claimed_at'):
+            continue   # lab 3 v198 (REVIEW-1266 P1-3): the pool's standby is no device the member acts on
         if p.parent.parent.name == 'devices' and USERS.read_owner(p.parent) == CALLER:
             out.append(p.parent.name)
     return sorted(out)
@@ -21485,8 +21453,12 @@ def main():
         _refuse(a.cmd, refused)
     if not read_command and a.dev_overlay is None and a.cmd != '_supervise' and not (a.cmd == 'up' and _DEV_ARG == 'auto'):
         _owner_gate(a.cmd, force, sub=getattr(a, 'action', None))
-    if a.cmd == '_supervise':
+    if a.cmd == '_supervise' and not a.pool_refill:
         sys.exit(cmd_supervise(a.sid, step=a.step, resume_fd=a.resume_fd, resume_sha256=a.resume_sha256, overlay_source=a.overlay_source))
+    if a.cmd == '_supervise':
+        _owner_gate('up', False)
+        emit(_pool_refill(a))
+        return
     if _DEV_ARG == 'auto' and a.cmd != 'up':   # lab 4 L4-0097
         emit({'ok': False, 'cmd': a.cmd, 'error': 'usage', 'message': '--device auto is for up; name the device'})
         sys.exit(EXIT['usage'])

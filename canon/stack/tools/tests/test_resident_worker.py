@@ -305,7 +305,7 @@ if '--resume-fd' in args:
             os.kill(k.pid, 9)
             k.wait()
     child = FR.AdoptedChild(int(open(os.path.join(T, 'runsh.pid')).read()))
-    if rec['event'] == 'stop' and child.poll() is None:
+    if rec['event'] in ('stop', 'claim-bound') and child.poll() is None:
         os.kill(child.pid, 15)
     log('runsh_exit=%s' % child.wait(10))
     sys.exit(0)
@@ -356,6 +356,8 @@ if os.environ.get('T_APP_CARRY'):   # #1184 review 5: the bound app dies and its
     while os.path.exists(rp):
         time.sleep(0.01)
     log('app carried %d' % app)
+if os.environ.get('T_CLAIM_BOUND'):
+    rec['claim_bound_end'] = time.time() + float(os.environ['T_CLAIM_BOUND'])
 if os.environ.get('T_BAD_DIGEST'):
     fd, digest = FR.seal(dict(rec, kind='supervise', v=1))
     os.execv(os.environ['T_BIN'], [os.environ['T_BIN'], 'supervise', '--handoff-fd', str(fd), '--handoff-sha256', '0' * 64, '--',
@@ -454,6 +456,12 @@ class ParkedSupervisor(unittest.TestCase):
         # r4: the worker sent stop_run's SIGTERM to the run's monitor itself (exact argv elements only)
         self.assertIn('monitor_signalled=True monitor_exit=-15', ev)
         self.assertIn('other_alive=True', ev)   # another run's monitor is never signalled
+
+    def test_claim_bound_returns_to_python_without_a_stop_file(self) -> None:
+        p = self.start(T_CLAIM_BOUND='0.5')
+        self.assertEqual(p.wait(4), 0)
+        self.assertIn(f"resume claim-bound pid={p.pid} lock=True", self.events())
+        self.assertFalse((self.t / 'state' / 'stop-sid1').exists())
 
     def test_runsh_exit_returns_to_python(self):
         p = self.start()

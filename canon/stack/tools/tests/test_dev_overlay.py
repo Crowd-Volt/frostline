@@ -1142,7 +1142,7 @@ class CacheAndProvenance(unittest.TestCase):
 
     def test_claim_refuses_a_marked_overlay_even_if_standby_is_ready(self) -> None:
         condition = block(
-            TOOLS / "frostline.py",
+            TOOLS / "frostline_warm_pool.py",
             lambda node: (
                 isinstance(node, ast.If)
                 and isinstance(node.body[0], ast.Raise)
@@ -1157,11 +1157,10 @@ class CacheAndProvenance(unittest.TestCase):
         alive = Mock(return_value=True)
         ctx = dict(
             s=session,
-            Fail=RuntimeError,
+            fl=SimpleNamespace(Fail=RuntimeError, supervisor_alive=alive),
             dv="",
             a=SimpleNamespace(),
             app="Example",
-            supervisor_alive=alive,
         )
         # The ready stock fixture reaches the ordinary claim path.
         execute(
@@ -1178,7 +1177,13 @@ class CacheAndProvenance(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no free standby"):
             execute(
                 [condition],
-                dict(ctx, Fail=Mock(side_effect=RuntimeError("no free standby"))),
+                dict(
+                    ctx,
+                    fl=SimpleNamespace(
+                        Fail=Mock(side_effect=RuntimeError("no free standby")),
+                        supervisor_alive=alive,
+                    ),
+                ),
             )
         alive.assert_not_called()
 

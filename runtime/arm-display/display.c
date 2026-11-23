@@ -554,13 +554,22 @@ int linux_display_job_watch_owner(long pid) {
 /* After the job (owner pid) died: wait up to wait_ms for its receive rights to come back; a right that did not
  * (no notification) is replaced by a fresh one, so later lookups still name a live service. demand>0 marks the
  * job's names as demand-launched (owner = -pid) until the launcher starts it again. Returns rights recovered. */
+/* lab 3 v196: the right is gone for good: the name this provider keeps for lookups (the receive right's own name) is a dead name,
+ * so the port was destroyed with the job instead of coming back through its port-destroyed request. */
+static int reserved_port_dead(mach_port_t name) {
+ mach_port_type_t type=0;
+ return name&&!mach_port_type(mach_task_self(),name,&type)&&(type&MACH_PORT_TYPE_DEAD_NAME);
+}
 int linux_display_job_reclaim(long pid,int wait_ms,int demand) {
- int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire),back=0,fresh=0;
+ int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire),back=0,fresh=0,dead=0,waited=0;
+ /* lab 3 v196: wait only for rights that can still come back. MEASURED (lab 3 v195, 479 runs): no port-destroyed notification
+  * ever returned a right on this Darling; each of a warm claim's three stopped jobs waited the full 2000 ms for nothing. */
  for(int t=0;t<=wait_ms;t+=50) {
-  int pending=0;
-  for(int i=0;i<n;i++) if(bootstrap_reserved[i].owner==pid&&bootstrap_reserved[i].moved)pending++;
-  if(!pending)break;
-  usleep(50000);
+  int pending=0; dead=0;
+  for(int i=0;i<n;i++) if(bootstrap_reserved[i].owner==pid&&bootstrap_reserved[i].moved){ pending++; dead+=reserved_port_dead(bootstrap_reserved[i].send_port); }
+  if(pending==dead)break;
+  if(t+50>wait_ms)break;
+  usleep(50000); waited=t+50;
  }
  for(int i=0;i<n;i++) if(bootstrap_reserved[i].owner==pid) {
   if(bootstrap_reserved[i].moved) {
@@ -572,7 +581,7 @@ int linux_display_job_reclaim(long pid,int wait_ms,int demand) {
   } else back++;
   if(demand)bootstrap_reserved[i].owner=-pid;
  }
- fprintf(stderr,"linux-display job-reclaim owner=%ld returned=%d fresh=%d demand=%d\n",pid,back,fresh,demand);
+ fprintf(stderr,"linux-display job-reclaim owner=%ld returned=%d fresh=%d demand=%d dead=%d waited_ms=%d\n",pid,back,fresh,demand,dead,waited);
  return back;
 }
 /* lab 2 C74: launchd's answer when a job cannot serve its names. Without it, a job that died before checking in left its

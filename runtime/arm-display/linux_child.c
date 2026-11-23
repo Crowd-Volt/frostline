@@ -55,12 +55,39 @@ static int generation_channel(int retain) {
 }
 
 int linux_display_generation_channel(void) { return generation_channel_fd; }
+
+/* lab 3 v194: a warm-pool standby's bind channel, a second private
+ * AF_UNIX SOCK_SEQPACKET descriptor from the runner. The device host holds it close-on-exec and hands it to generation 1 only,
+ * when that request asks for a standby generation, then closes its own copy (one bind per launch). The generation's serving
+ * image keeps it close-on-exec, waits on it for the claimed app's identity and closes it once bound. No path names it. */
+static int bind_channel_fd = -1;
+static int bind_channel(int retain) {
+ const char *value = getenv("LINUX_DISPLAY_BIND_CHANNEL");
+ if(!value)return 0;
+ char *end = NULL;
+ long fd = strtol(value,&end,10);
+ int type = 0;
+ unsigned length = sizeof(type);
+ if(end==value || *end || fd<3 || fd>INT32_MAX || unsetenv("LINUX_DISPLAY_BIND_CHANNEL") ||
+    linux_call(209,fd,1,3,(long)&type,(long)&length) || type!=5 || linux_call(25,fd,2,1,0,0)<0) {
+  fprintf(stderr,"linux-display bind-channel rejected\n");
+  return guest_policy_exit;
+ }
+ if(retain)bind_channel_fd=(int)fd;
+ else linux_call(57,fd,0,0,0,0);
+ return 0;
+}
+int linux_display_bind_channel(void) { return bind_channel_fd; }
+void linux_display_bind_channel_close(void) {
+ if(bind_channel_fd>=0)linux_call(57,bind_channel_fd,0,0,0,0);
+ bind_channel_fd=-1;
+}
 int linux_display_guest_policy_held(void) { return guest_policy_fd>=0; }
 int linux_display_guest_policy_number(void) { return guest_policy_fd; }
 const char *linux_display_protected_image(void) { return protected_image[0] ? protected_image : NULL; }
 
 int linux_display_guest_policy(int retain) {
- if(generation_channel(retain))return guest_policy_exit;
+ if(generation_channel(retain)||bind_channel(retain))return guest_policy_exit;
  const char *image = getenv("LINUX_DISPLAY_PROTECTED_BOOTSTRAP");
  const char *value = getenv("LINUX_DISPLAY_GUEST_POLICY_FD");
  if(!image && !value)return 0; /* standalone fixtures; the runner always sets both for a software display */
@@ -205,11 +232,18 @@ long linux_display_clone_image_envp_session(const char *mldr,char *const *args,c
 /* The persistent DeviceHost's generation: a trusted DisplayHost image in the outer domain, in its own session. The device host's
  * ruleset descriptor is inherited by this exec only (close-on-exec cleared in the child), with its number and the verified image
  * in envp, so the generation's own stage images nest its guests exactly as an ordinary launch does. */
+long linux_display_clone_generation_fd(const char *mldr,char *const *args,char *const *envp,int pass_fd);
 long linux_display_clone_generation(const char *mldr,char *const *args,char *const *envp) {
+ return linux_display_clone_generation_fd(mldr,args,envp,-1);
+}
+/* lab 3 v194: PASS_FD (the bind channel of a standby generation, or -1) is inherited by this exec too, close-on-exec cleared in the
+ * child only, as the ruleset descriptor is. */
+long linux_display_clone_generation_fd(const char *mldr,char *const *args,char *const *envp,int pass_fd) {
  long child=linux_call(220,17,0,0,0,0);
  if(child==0){
   child_default_sigpipe();
   if(guest_policy_fd>=0 && linux_call(25,guest_policy_fd,2,0,0,0)<0){linux_call(93,guest_policy_exit,0,0,0,0);__builtin_unreachable();}
+  if(pass_fd>=0 && linux_call(25,pass_fd,2,0,0,0)<0){linux_call(93,guest_policy_exit,0,0,0,0);__builtin_unreachable();}
   linux_call(157,0,0,0,0,0);
   linux_call(221,(long)mldr,(long)args,(long)envp,0,0);linux_call(93,127,0,0,0,0);__builtin_unreachable();
  }

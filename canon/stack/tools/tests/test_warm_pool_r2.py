@@ -1,0 +1,588 @@
+"""lab 3 v194: the warm-pool claim and the supervisor's
+standby phase, run on a fake session. A second claim and an incompatible claim are refused and leave the standby as it was; a claim
+whose control folder is missing (F1) or whose request cannot be written leaves the standby free; a device with no state folder is
+`no-session` (F2); the standby variant token is refused outside `up --standby` (F3); a claimed session's periodic save sees the
+claimed app's store (F4); an unclaimed standby expires under the claim lock and the runner is told through CONTROL (F5); a `down`
+(stop file) of an unclaimed standby ends the standby phase without a claim."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import unittest
+from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(
+    0, str(HERE.parent)
+)  # frostline_watch for the supervisor's standby phase
+
+from warm_pool_fixture import load  # noqa: E402
+
+Record = dict[str, Any]
+
+NAMES = {
+    "_warm_pool_args",
+    "_standby_refusal",
+    "_standby_lock",
+    "_standby_variant_refused",
+    "_standby_idle_s",
+    "_standby_expire",
+    "_supervise_standby",
+    "_up_warm",
+    "control_dir",
+    "control_write",
+    "_PeriodicSave",
+    "_app_data_period",
+    "_standby_rules_key",
+    "_process_age_s",
+    "_warm_given",
+    "_claim_bound_check",
+    "_session_bound_end",
+}
+CONSTS = {
+    "STANDBY_REFUSED",
+    "STANDBY_IDLE_DEFAULT_MIN",
+    "WARM_DEFAULT_ONLY",
+    "WARM_PLAIN_ONLY",
+}
+
+
+class Fail(Exception):
+    def __init__(self, kind: str, message: str, **extra: object) -> None:
+        super().__init__(message)
+        self.kind, self.extra = kind, extra
+
+
+def _load(**fakes: object) -> Record:
+    ns: Record = {
+        "os": os,
+        "re": re,
+        "json": json,
+        "time": time,
+        "hashlib": __import__("hashlib"),
+        "fcntl": fcntl,
+        "Path": Path,
+        "sys": sys,
+        "Fail": Fail,
+        "subprocess": __import__("subprocess"),
+        "APP_DATA_PERIOD_S": 300.0,
+    }
+    ns.update(fakes)
+    return load(HERE.parent / "frostline.py", NAMES, CONSTS, ns)
+
+
+PROF = {"services": None, "bridge": None, "tcc": None, "scale": 3, "metal": False}
+RUN_NAME = "20261122T170000Z-abcd"
+
+
+class Box:
+    """a fake device: STATE, R/control/<run>, one session record"""
+
+    def __init__(
+        self,
+        test: unittest.TestCase,
+        state: str = "standby",
+        claimed: bool = False,
+        make_control: bool = True,
+    ) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        test.addCleanup(tmp.cleanup)
+        old = os.umask(0o022)
+        test.addCleanup(os.umask, old)
+        self.root = Path(tmp.name)
+        self.state = self.root / "state"
+        self.state.mkdir()
+        self.r = self.root / "r"
+        self.run = self.r / "demoapp-launch/r" / RUN_NAME
+        self.run.mkdir(parents=True)
+        self.ctl = self.r / "control" / RUN_NAME
+        if make_control:
+            self.ctl.mkdir(parents=True, mode=0o700)
+            os.chmod(self.ctl, 0o700)
+        app = self.root / "IceCubes.app"
+        app.mkdir()
+        (app / "Info.plist").write_bytes(b"x")
+        self.app = app
+        sb = {"profile_app": "/x/Preferences.app"}
+        if claimed:
+            sb["claimed_at"] = 1.0
+        self.session: Record = {
+            "id": "agent-1",
+            "state": state,
+            "standby": sb,
+            "t_up": time.time() - 10,
+            "app_seconds": 600,
+            "run": str(self.root / "sessrun"),
+            "app": {"dir": str(self.root / "prof"), "app_name": "Preferences.app"},
+        }
+        self.writes = []
+        self.decisions = {}
+        self.decided = []
+        self.controller_done, self.stopped = None, []
+
+    def ns(self, **over: object) -> Record:
+        box = self
+
+        def write_session(
+            s: Record,
+            fields: tuple[str, ...] | None = None,
+            expect: Record | None = None,
+        ) -> bool:
+            if any(box.session.get(k) != v for k, v in (expect or {}).items()):
+                return False
+            box.writes.append((s.get("state"), dict(s.get("standby") or {})))
+            box.session = json.loads(json.dumps(s))
+            return True
+
+        def stage_app(app: object) -> object:
+            return (
+                str(box.root / "staged"),
+                "sha",
+                {
+                    "bundle_id": "com.example.ice",
+                    "app_name": "IceCubes.app",
+                    "executable": "IceCubes",
+                    "embedded_js_bundle": False,
+                },
+            )
+
+        def decisions(L: object, d: Path, app_path: Path, recipe: Record) -> Record:
+            box.decided.append("app" if "staged" in str(d) else "prof")
+            return dict(
+                box.decisions.get("app" if "staged" in str(d) else "prof", PROF)
+            )
+
+        fakes: Record = dict(
+            STATE=self.state,
+            R=self.r,
+            DEVICE=None,
+            CANON=self.root,
+            RELAUNCH_MIN_REMAINING_S=120,
+            DEFAULT_UP_TIMEOUT=5,
+            read_session=lambda: json.loads(json.dumps(box.session)),
+            write_session=write_session,
+            supervisor_alive=lambda s: True,
+            phases=lambda run: {},
+            own_app_run=lambda s: box.run,
+            _resolve_caller_app=lambda a, name: str(box.app),
+            _checked_member_app_path=lambda a, p: p,
+            stage_app=stage_app,
+            _launch_module=lambda: None,
+            _standby_decisions=decisions,
+            _learned_all=lambda: {},
+            app_data_store=lambda bid: box.root / "appdata/dev" / bid,
+            app_data_holder=lambda *x: None,
+            app_data_device=lambda: "dev",
+            app_data_clear=lambda *x, **k: {},
+            _clear_keychain=lambda a: False,
+            H=SimpleNamespace(
+                app_info=lambda app: {"display": "Ice Cubes"},
+                list_apps=lambda cfg: [],
+                resolve_app=None,
+            ),
+            CFG=None,
+            launch_controller_done=lambda run: box.controller_done,
+            stop_run=lambda s, proc: box.stopped.append(s.get("id")),
+            _pool_memory=lambda adding=0.0: (True, {}),
+            _pool_should_yield=lambda s: False,
+        )  # v198
+        (self.root / "core.json").write_text("{}")
+        (self.root / "runner").mkdir(exist_ok=True)
+        (self.root / "runner/launch.py").write_text("# rules v1\n")
+        fakes.update(over)
+        return _load(**fakes)
+
+
+def warm_args(**kw: object) -> SimpleNamespace:
+    base: Record = dict(
+        standby=False,
+        target="IceCubes",
+        app=None,
+        variant=None,
+        dev=False,
+        clear_state=False,
+        app_arg=[],
+        metro=False,
+        ephemeral=False,
+        timeout=2,
+        force=False,
+    )
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+class Claim(unittest.TestCase):
+    def test_second_claim_is_refused_and_changes_nothing(self) -> None:
+        for state, claimed in (
+            ("launching", True),
+            ("standby", True),
+            ("ready", False),
+        ):
+            box = Box(self, state=state, claimed=claimed)
+            ns = box.ns()
+            with self.assertRaises(Fail) as e:
+                ns["_up_warm"](warm_args())
+            self.assertEqual(e.exception.kind, "no-session")
+            self.assertEqual(box.writes, [])
+            self.assertFalse((box.ctl / "frostline-claim.req").exists())
+
+    def test_incompatible_claim_is_refused_and_the_standby_stays_free(self) -> None:
+        box = Box(self)
+        box.decisions["app"] = dict(PROF, metal=True)
+        ns = box.ns()
+        with self.assertRaises(Fail) as e:
+            ns["_up_warm"](warm_args())
+        self.assertEqual(e.exception.kind, "unsupported")
+        self.assertIn("Metal", str(e.exception))
+        self.assertEqual((box.writes, box.session["state"]), ([], "standby"))
+
+    def test_f1_missing_control_folder_does_not_burn_the_standby(self) -> None:
+        box = Box(self, make_control=False)
+        ns = box.ns()
+        with self.assertRaises(Fail) as e:
+            ns["_up_warm"](warm_args())
+        self.assertEqual(e.exception.kind, "no-session")
+        self.assertEqual(box.writes, [])  # never flipped to launching
+        self.assertNotIn("claimed_at", box.session["standby"])
+
+    def test_f1_a_request_that_cannot_be_written_resets_the_session(self) -> None:
+        box = Box(self)
+
+        def broken(fd: int, name: str, body: Record) -> None:
+            raise OSError("disk full")
+
+        ns = box.ns()
+        ns["control_write"] = broken
+        with self.assertRaises(OSError):
+            ns["_up_warm"](warm_args())
+        self.assertEqual(box.writes[0][0], "launching")
+        self.assertEqual(box.session["state"], "standby")
+        self.assertNotIn("claimed_at", box.session["standby"])
+        self.assertIsNone(
+            box.session.get("app_data")
+        )  # the hold on the claimed app's data store goes with it
+
+    def test_claim_writes_one_request_and_flips_once(self) -> None:
+        box = Box(self)
+        ns = box.ns()
+        real_write = ns["control_write"]
+
+        def write_then_ready(fd: int, name: str, body: Record) -> None:
+            real_write(fd, name, body)
+            box.session.update(state="ready", ready_at=time.time(), ui=True)
+
+        ns["control_write"] = write_then_ready
+        out = ns["_up_warm"](warm_args())
+        self.assertTrue(out["ok"])
+        body = json.loads((box.ctl / "frostline-claim.req").read_text())
+        self.assertEqual(
+            (body["receipt_sha256"], body["app_data_store"]),
+            ("sha", str(box.root / "appdata/dev/com.example.ice")),
+        )
+        self.assertEqual([w[0] for w in box.writes], ["launching"])
+        with self.assertRaises(Fail):  # and the standby is gone
+            box.session.update(state="launching")
+            ns["_up_warm"](warm_args())
+
+    def claim_ready(self, box: Box) -> tuple[Record, Record]:
+        ns = box.ns()
+        real_write = ns["control_write"]
+
+        def write_then_ready(fd: int, name: str, body: Record) -> None:
+            real_write(fd, name, body)
+            box.session.update(state="ready", ready_at=time.time(), ui=True)
+
+        ns["control_write"] = write_then_ready
+        return ns, ns["_up_warm"](warm_args())
+
+    def test_v196_kept_profile_decisions_and_the_same_app_skip_both_rule_runs(
+        self,
+    ) -> None:
+        box = Box(self)
+        ns = box.ns()
+        box.session["app"].update(
+            receipt_sha256="sha"
+        )  # the standby's profile app is the claimed staged app
+        box.session["standby"]["profile_decisions"] = {
+            "rules": ns["_standby_rules_key"](),
+            "receipt_sha256": "sha",
+            "decisions": PROF,
+        }
+        _ns, out = self.claim_ready(box)
+        self.assertTrue(out["ok"])
+        self.assertEqual(box.decided, [], "neither launch.py rule run is repeated")
+        self.assertEqual(box.session["standby"]["app_needs"], PROF)
+        cli = out["claim"]["cli_s"]
+        self.assertEqual(list(cli)[-1], "request_published")
+        self.assertLessEqual(cli["app_staged"], cli["request_published"])
+
+    def test_v196_stale_kept_decisions_are_worked_out_again(self) -> None:
+        for change in (
+            {"rules": "old rules"},
+            {"receipt_sha256": "another profile build"},
+        ):
+            box = Box(self)
+            ns = box.ns()
+            box.session["app"].update(receipt_sha256="sha")
+            kept = {
+                "rules": ns["_standby_rules_key"](),
+                "receipt_sha256": "sha",
+                "decisions": dict(PROF, metal=True),
+            }
+            box.session["standby"]["profile_decisions"] = dict(kept, **change)
+            _ns, out = self.claim_ready(box)
+            self.assertTrue(out["ok"], change)
+            self.assertEqual(box.decided, ["prof"], change)
+            self.assertEqual(box.session["standby"]["decisions"], PROF)
+
+    def test_v196_another_app_gets_its_own_decisions(self) -> None:
+        box = Box(self)
+        ns = box.ns()
+        box.session["app"].update(receipt_sha256="profile build")
+        box.session["standby"]["profile_decisions"] = {
+            "rules": ns["_standby_rules_key"](),
+            "receipt_sha256": "profile build",
+            "decisions": PROF,
+        }
+        box.decisions["app"] = dict(PROF, metal=True)
+        with self.assertRaises(Fail) as e:
+            box.ns()["_up_warm"](warm_args())
+        self.assertEqual(e.exception.kind, "unsupported")
+        self.assertEqual(box.decided, ["app"])
+
+    def test_a_claim_whose_app_fails_is_a_clean_launch_failed(self) -> None:
+        box = Box(self)
+        ns = box.ns()
+        real_write = ns["control_write"]
+
+        def write_then_fail(fd: int, name: str, body: Record) -> None:
+            real_write(fd, name, body)
+            box.session.update(state="failed", runner_error="the app exited")
+
+        ns["control_write"] = write_then_fail
+        with self.assertRaises(Fail) as e:
+            ns["_up_warm"](warm_args())
+        self.assertEqual(e.exception.kind, "launch-failed")
+        self.assertIn("the app exited", str(e.exception))
+
+    def test_f2_no_device_state_is_no_session(self) -> None:
+        box = Box(self)
+        ns = box.ns(STATE=box.root / "no-such-device")
+        with self.assertRaises(Fail) as e:
+            ns["_up_warm"](warm_args())
+        self.assertEqual(e.exception.kind, "no-session")
+
+
+class ClaimPublication(unittest.TestCase):
+    def test_interrupted_after_publication_keeps_the_committed_claim(self) -> None:
+        for taken in (False, True):
+            box = Box(self)
+            ns = box.ns()
+            publish = ns["control_write"]
+
+            def interrupt(
+                fd: int,
+                name: str,
+                body: Record,
+                write: Callable[[int, str, Record], None] = publish,
+                take: bool = taken,
+                ctl: Path = box.ctl,
+            ) -> None:
+                write(fd, name, body)
+                if take:
+                    os.rename(ctl / name, ctl / "frostline-claim.taken")
+                raise KeyboardInterrupt
+
+            ns["control_write"] = interrupt
+            with self.assertRaises(KeyboardInterrupt):
+                ns["_up_warm"](warm_args())
+            self.assertEqual(box.session["state"], "launching")
+            self.assertTrue(
+                box.session["app_data"]["store"].endswith("com.example.ice")
+            )
+
+    def test_withdrawn_control_path_after_publication_keeps_the_claim(self) -> None:
+        box = Box(self)
+        ns = box.ns()
+        publish = ns["control_write"]
+
+        def interrupt(fd: int, name: str, body: Record) -> None:
+            publish(fd, name, body)
+            os.rename(box.ctl / name, box.ctl / "frostline-claim.taken")
+            box.ctl.rename(box.ctl.with_name("withdrawn"))
+            raise KeyboardInterrupt
+
+        ns["control_write"] = interrupt
+        with self.assertRaises(KeyboardInterrupt):
+            ns["_up_warm"](warm_args())
+        self.assertEqual(box.session["state"], "launching")
+
+
+class Options(unittest.TestCase):
+    def test_f3_standby_token_only_through_up_standby(self) -> None:
+        ns = _load()
+        for v in ("standby", "device+standby", "standby+device"):
+            with self.assertRaises(Fail) as e:
+                ns["_standby_variant_refused"](
+                    SimpleNamespace(standby=False, variant=v)
+                )
+            self.assertEqual(e.exception.kind, "usage")
+        ns["_standby_variant_refused"](
+            SimpleNamespace(standby=False, variant="device+standbyx")
+        )
+        ns["_standby_variant_refused"](SimpleNamespace(standby=True, variant="standby"))
+        ns["_standby_variant_refused"](SimpleNamespace(variant=None))
+
+    def test_f5_idle_minutes(self) -> None:
+        ns = _load()
+        self.assertEqual(ns["_standby_idle_s"](None), 1800)
+        self.assertEqual(ns["_standby_idle_s"]("0"), 0)
+        self.assertEqual(ns["_standby_idle_s"]("1.5"), 90)
+        for bad in ("-1", "x", "nan"):
+            with self.assertRaises(Fail):
+                ns["_standby_idle_s"](bad)
+        a = SimpleNamespace(
+            standby=False, standby_idle="5", target="x", app=None, variant=None
+        )
+        with self.assertRaises(
+            Fail
+        ):  # lab 3 v197: refused for every plain up, before any launch work
+            ns["_standby_variant_refused"](a)
+        a = SimpleNamespace(
+            standby=True,
+            standby_idle="5",
+            target=None,
+            app=None,
+            variant=None,
+            dev=False,
+            clear_state=False,
+            app_arg=[],
+            metro=False,
+            ephemeral=False,
+        )
+        ns["_warm_pool_args"](a)
+        self.assertEqual(a.standby_idle_s, 300)
+
+    def test_f4_claimed_session_saves_periodically(self) -> None:
+        ns = _load()
+        before = {"prefix": "/p", "app_data": None}
+        after = {
+            "prefix": "/p",
+            "app_data": {"store": "/s/appdata/dev/com.example.ice"},
+        }
+        self.assertFalse(ns["_PeriodicSave"](before, Path("/tmp")).on)
+        self.assertTrue(ns["_PeriodicSave"](after, Path("/tmp")).on)
+
+
+class FakeProc:
+    def __init__(self, ends_when: Callable[[], bool] | None = None) -> None:
+        self.ends_when = ends_when
+
+    def poll(self) -> int | None:
+        return 0 if self.ends_when is not None and self.ends_when() else None
+
+
+class SupervisorPhase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.box = Box(self)
+        self.updates = []
+
+    def update(self, **kw: object) -> None:
+        self.updates.append(kw)
+        self.box.session.update(kw)
+
+    def test_ready_then_claim_taken(self) -> None:
+        box = self.box
+        (box.ctl / "standby.ready").write_text(json.dumps({"processes": 7}))
+        (box.ctl / "frostline-claim.taken").write_text("{}")
+        ns = box.ns()
+        stop = box.root / "stop"
+        self.assertTrue(
+            ns["_supervise_standby"](dict(box.session), FakeProc(), stop, self.update)
+        )
+
+    def test_ready_sets_standby_and_down_ends_it_unclaimed(self) -> None:
+        box = self.box
+        (box.ctl / "standby.ready").write_text(json.dumps({"processes": 7}))
+        stop = box.root / "stop"
+        ns = box.ns()
+        calls = {"n": 0}
+
+        def proc_poll() -> bool:  # `down` writes the stop file once the standby is up
+            calls["n"] += 1
+            if box.session.get("state") == "standby":
+                stop.write_text("down")
+            return False
+
+        self.assertFalse(
+            ns["_supervise_standby"](
+                dict(box.session), FakeProc(proc_poll), stop, self.update
+            )
+        )
+        self.assertEqual(box.session["state"], "standby")
+        self.assertFalse((box.ctl / "standby.expire").exists())
+
+    def test_f5_idle_expiry_marks_ending_and_tells_the_runner(self) -> None:
+        box = self.box
+        box.session["standby"]["idle_s"] = 0.2
+        (box.ctl / "standby.ready").write_text("{}")
+        ns = box.ns()
+        stop = box.root / "stop"
+        t0 = time.time()
+
+        def runner_ends() -> (
+            bool
+        ):  # the runner ends on the marker; run.sh does not (its monitor waits for the session bound)
+            if (box.ctl / "standby.expire").exists():
+                box.controller_done = {"exit": 0}
+            return False
+
+        out = ns["_supervise_standby"](
+            dict(box.session), FakeProc(runner_ends), stop, self.update
+        )
+        self.assertFalse(out)
+        self.assertLess(time.time() - t0, 5)
+        self.assertEqual(
+            (box.session["state"], box.session["reason"]),
+            ("stopping", "standby idle expiry"),
+        )
+        self.assertEqual(
+            json.loads((box.ctl / "standby.expire").read_text())["why"], "idle expiry"
+        )
+        self.assertEqual(box.stopped, ["agent-1"])  # stopped now, as down stops it
+
+    def test_a_launch_that_ends_before_a_claim_is_stopped_now(self) -> None:
+        box = self.box
+        box.controller_done = {"exit": 3}
+        ns = box.ns()
+        self.assertFalse(
+            ns["_supervise_standby"](
+                dict(box.session), FakeProc(), box.root / "stop", self.update
+            )
+        )
+        self.assertEqual(
+            box.session["reason"], "the standby launch ended before it was ready"
+        )
+        self.assertEqual(box.stopped, ["agent-1"])
+
+    def test_f5_expiry_never_ends_a_claimed_standby(self) -> None:
+        box = self.box
+        box.session["standby"]["claimed_at"] = time.time()
+        box.session["state"] = "launching"
+        ns = box.ns()
+        self.assertFalse(ns["_standby_expire"](dict(box.session), box.run, self.update))
+        self.assertFalse((box.ctl / "standby.expire").exists())
+        self.assertEqual(self.updates, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

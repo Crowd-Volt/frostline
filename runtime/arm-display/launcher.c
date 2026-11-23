@@ -207,7 +207,7 @@ static void daemons_stop(void) {
 static const char *daemon_image, *daemon_prefix;
 struct daemon_spec { char prog[4096]; char ppath[4096]; char *dargv[12]; char tag[128]; char plist[4096]; char d_out[4096]; char d_err[4096];
                      int relaunch, relaunches, state;   /* state: 0 running/idle, 1 demand (exited cleanly), 2 launching */
-                     int crashes, loops; long started;   /* lab 2 C74: consecutive crashes, crash loops, spawn time (monotonic s) */
+                     int crashes, loops; long started; unsigned long long started_ms;   /* lab 2 C74: consecutive crashes, crash loops, spawn time (monotonic s; lab 3 v196: and ms) */
                      int ext; char xpcname[256]; char extenv[2048]; long prev_pid;
                      /* lab 2 C153: a top-level UIKitApplication job's launch options (FrontBoard open request __Arguments /
                       * __Environment, as XCUIApplication.launchArguments/launchEnvironment reach SpringBoard): NUL-separated
@@ -223,6 +223,7 @@ extern int linux_display_job_reclaim(long,int,int);
 extern int linux_display_job_fail(long,int);   /* lab 2 C74 */
 extern int linux_display_job_drain_orphans(long);   /* lab 2 C74 */
 static long daemon_mono_s(void){ struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts); return (long)ts.tv_sec; }
+static unsigned long long daemon_mono_ms(void){ struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts); return (unsigned long long)ts.tv_sec*1000ULL+(unsigned long long)ts.tv_nsec/1000000ULL; }
 extern void (*linux_display_job_demand_hook)(long);
 static void *daemon_reaper(void *arg);
 static void daemon_demand(long old_owner);   /* lab 2 C50: companions */
@@ -517,7 +518,7 @@ static long daemon_spawn(int idx) {
       if(add_cache)fprintf(stderr,"linux-display daemon-dyld-cache tag=%s dir=%s\n",tag,dcbuf);
       denv_release(&e);
       pthread_mutex_unlock(&daemon_env_lock);
-      daemon_pids[idx]=pid; sp->started=daemon_mono_s();
+      daemon_pids[idx]=pid; sp->started=daemon_mono_s(); sp->started_ms=daemon_mono_ms();
       if(pid>0){ sp->instance=__atomic_add_fetch(&daemon_instance_seq,1,__ATOMIC_ACQ_REL); __atomic_store_n(&sp->live,1,__ATOMIC_RELEASE); } }
     if(0){ env_fail:   /* lab 2 t70 (review 4.36 #452): one exit for every refused or failed environment */
       denv_release(&e); pthread_mutex_unlock(&daemon_env_lock); return -15; }
@@ -543,6 +544,16 @@ static long daemon_spawn(int idx) {
 }
 #define DAEMON_RELAUNCH_MAX 5          /* lab 2 C74: consecutive crashes before the job counts as crash-looping (was: per launch) */
 #define DAEMON_RELAUNCH_THROTTLE_S 1   /* launchd's ThrottleInterval is 10 s; a launch here lasts minutes */
+/* lab 3 v196: launchd's ThrottleInterval spaces a job's spawns, it is not a pause after every exit: a job that ran longer than the
+ * interval is spawned again at once, one that died sooner waits out the rest of it. MEASURED (lab 3 v195): a warm claim's three
+ * home-holding jobs, up for ~10 s, each slept the full second after the claim stopped them. Returns the ms slept. */
+static unsigned daemon_relaunch_throttle(const struct daemon_spec *sp) {
+ unsigned long long now=daemon_mono_ms(),until=sp->started_ms+DAEMON_RELAUNCH_THROTTLE_S*1000ULL;
+ if(!sp->started_ms||now>=until)return 0;
+ unsigned left=(unsigned)(until-now);
+ usleep(left*1000U);
+ return left;
+}
 #define DAEMON_CRASH_RESET_S 30        /* lab 2 C74: a job that stayed up this long starts a fresh crash count */
 #define DAEMON_CRASH_COOLDOWN_S 10     /* lab 2 C74: after a crash loop its names answer 124 this long, then demand-start again */
 #define DAEMON_CRASH_LOOPS_MAX 3       /* lab 2 C74: after this many crash loops its names answer 124 for the rest of the launch */
@@ -838,11 +849,11 @@ static void *daemon_reaper(void *arg) {
    int k=linux_display_job_fail((long)pid,cool);
    fprintf(stderr,"linux-display job-crash-loop tag=%s idx=%ld loops=%d names_failed=%d cooldown_s=%d status=%x\n",sp->tag,idx,sp->loops,k,cool,status);
   } else if(!demand) {
-   sleep(DAEMON_RELAUNCH_THROTTLE_S);
+   unsigned throttled=daemon_relaunch_throttle(sp);
    if(!daemons_stopping&&daemon_tag_is_top_app(sp->tag)){ sp->state=1;   /* lab 2 C154: an application is started by its next open request, never behind the test's back */
     fprintf(stderr,"linux-display job-idle tag=%s idx=%ld reason=application-crash status=%x\n",sp->tag,idx,status); }
    else if(!daemons_stopping){ sp->relaunches++; long np=daemon_spawn((int)idx);
-    fprintf(stderr,"linux-display job-relaunch tag=%s idx=%ld pid=%ld relaunches=%d reason=crash status=%x\n",sp->tag,idx,np,sp->relaunches,status); }
+    fprintf(stderr,"linux-display job-relaunch tag=%s idx=%ld pid=%ld relaunches=%d reason=crash status=%x throttled_ms=%u\n",sp->tag,idx,np,sp->relaunches,status,throttled); }
   } else { sp->state=1; fprintf(stderr,"linux-display job-idle tag=%s idx=%ld relaunches=%d (next lookup launches it)\n",sp->tag,idx,sp->relaunches); }
   if(terminated)__atomic_store_n(&sp->terminating,0,__ATOMIC_RELEASE);   /* lab 2 C154: idle (state 1) before the terminate returns */
  } else if(!sp->relaunch&&!daemons_stopping&&w==pid) {
@@ -1270,6 +1281,9 @@ static int app_child_wait_loop(const char *mldr,char **child_argv,long child) {
  * Replies: "S <n> <pid> <start ticks>" once the generation runs, "E <n> <wait status>" when it ends; the runner checks the
  * identity with the kernel and signals it through a pidfd. End of stream ends the device host. */
 extern long linux_display_clone_generation(const char *,char *const *,char *const *);
+extern long linux_display_clone_generation_fd(const char *,char *const *,char *const *,int);   /* lab 3 v194 */
+extern int linux_display_bind_channel(void);
+extern void linux_display_bind_channel_close(void);
 extern void linux_display_device_set_generation(long);
 extern int linux_display_wait_image(long,int);
 extern int linux_display_generation_channel(void);
@@ -1281,7 +1295,8 @@ static int env_is(const char *k,const char *v){ const char *e=getenv(k); return 
 static int device_key_reserved(const char *k){
  return !strncmp(k,"LINUX_DISPLAY_GUEST_POLICY_FD",29)||!strncmp(k,"LINUX_DISPLAY_PROTECTED_BOOTSTRAP",33)||
         !strncmp(k,"LINUX_DISPLAY_GENERATION_CHANNEL",32)||!strncmp(k,"LINUX_DISPLAY_NATIVE_RING_CHANNEL",33)||
-        !strcmp(k,"LINUX_DISPLAY_DEVICE_HOST")||!strcmp(k,"LINUX_DISPLAY_DEVICE_CHILD")||!strcmp(k,"LINUX_DISPLAY_DEVICE_HOST_PID");
+        !strcmp(k,"LINUX_DISPLAY_DEVICE_HOST")||!strcmp(k,"LINUX_DISPLAY_DEVICE_CHILD")||!strcmp(k,"LINUX_DISPLAY_DEVICE_HOST_PID")||
+        !strncmp(k,"LINUX_DISPLAY_BIND_CHANNEL",26);   /* lab 3 v194 */
 }
 static void device_reply(int ch,const char *fmt,unsigned gen,long a,unsigned long long b){
  char m[96]; int n=snprintf(m,sizeof(m),fmt,gen,a,b);
@@ -1312,9 +1327,11 @@ static int device_host_loop(int argc,char **argv) {
   denv_unset(&e,"LINUX_DISPLAY_DEVICE_HOST"); denv_set(&e,"LINUX_DISPLAY_DEVICE_CHILD","1");
   denv_set(&e,"LINUX_DISPLAY_DEVICE_HOST_PID",hostpid);
   char *av[64]; int ac=0; av[ac++]=argv[1]; av[ac++]=self; for(int i=1;i<argc&&ac<62;i++)av[ac++]=argv[i]; av[ac]=NULL;
-  int napplied=0,refused=0;
+  int napplied=0,refused=0,standby=0;
   for(char *save=NULL,*l=strtok_r(lines+head,"\n",&save);l;l=strtok_r(NULL,"\n",&save)) {
    char *t=strchr(l,'\t'); if(!t)continue; *t++=0;
+   /* lab 3 v194 (Wave 2C r2): "standby\t1" = generation 1 of a warm-pool standby: it gets the bind channel (below) */
+   if(!strcmp(l,"standby")){ if(gen==1&&!strcmp(t,"1")&&linux_display_bind_channel()>=0)standby=1; else refused++; continue; }
    if(!strcmp(l,"env")){ char *eq=strchr(t,'='); if(!eq)continue; *eq=0; if(device_key_reserved(t)){refused++;continue;} denv_set(&e,t,eq+1); napplied++; }
    else if(!strcmp(l,"unset")){ if(device_key_reserved(t)){refused++;continue;} denv_unset(&e,t); napplied++; }
    else if(!strcmp(l,"argv")){ char *t2=strchr(t,'\t'); if(!t2)continue; *t2++=0; int i=atoi(t); if(i>=1&&i<61){ while(ac<=i+1)av[ac++]=(char *)""; av[i+1]=strdup(t2); av[ac]=NULL; napplied++; } }
@@ -1323,7 +1340,13 @@ static int device_host_loop(int argc,char **argv) {
   /* The generation's own stage images nest its guests: the inherited ruleset and the verified image, set here, never by a request. */
   { extern int linux_display_guest_policy_number(void); char fdtext[16]; snprintf(fdtext,sizeof(fdtext),"%d",linux_display_guest_policy_number());
     if(denv_set(&e,"LINUX_DISPLAY_GUEST_POLICY_FD",fdtext)||denv_set(&e,"LINUX_DISPLAY_PROTECTED_BOOTSTRAP",self))return 22; }
-  long child=linux_display_clone_generation(argv[1],av,e.v);
+  /* lab 3 v194: the standby generation inherits the bind channel; this host closes its own copy after the clone, so the
+   * channel reaches one generation once. A request without the line, or any later generation, never sees it. */
+  int bfd=standby?linux_display_bind_channel():-1;
+  if(bfd>=0){ char btext[16]; snprintf(btext,sizeof(btext),"%d",bfd); if(denv_set(&e,"LINUX_DISPLAY_BIND_CHANNEL",btext))return 22; }
+  long child=linux_display_clone_generation_fd(argv[1],av,e.v,bfd);
+  if(gen==1)linux_display_bind_channel_close();
+  if(bfd>=0)fprintf(stderr,"linux-display device-generation gen=%u standby=1 bind-channel=handed pid=%ld\n",gen,child);
   linux_display_device_set_generation(child);
   device_reply(ch,"S %u %ld %llu\n",gen,child,child>0?linux_display_start_ticks(child):0);
   fprintf(stderr,"linux-display device-generation gen=%u pid=%ld request-lines=%d refused-lines=%d\n",gen,child,napplied,refused);
@@ -1333,6 +1356,66 @@ static int device_host_loop(int argc,char **argv) {
   fprintf(stderr,"linux-display device-generation-exit gen=%u pid=%ld status=%d\n",gen,child,st);
   denv_release(&e);
  }
+}
+
+/* lab 3 v194 (Wave 2C r2): a warm-pool standby generation. DisplayHost, its display, render server and FrontBoard host are
+ * up; nothing that names the app has run (its identity keys are unset and argv[2] is a missing path). Tell the runner, then
+ * block on the bind channel for the claimed app: one message "bind 1\n" + request lines in the device request grammar
+ * (env/unset/argv; the same reserved keys refused), applied to this image's own environment and argv. The rest of main()
+ * then runs exactly as in any device generation. Returns 0 (no channel, or bound), -1 (the runner closed it: no claim, end
+ * without an app), or an exit code. */
+static int standby_bind(int argc,char **argv) {
+ int ch=linux_display_bind_channel();
+ if(ch<0)return 0;
+ char m[96]; int n=snprintf(m,sizeof(m),"R %d\n",(int)getpid());
+ if(linux_display_channel_send(ch,m,(unsigned long)n)!=n){fprintf(stderr,"linux-display standby-bind ready-send failed\n");linux_display_bind_channel_close();return 23;}
+ fprintf(stderr,"linux-display standby-bind waiting pid=%d\n",(int)getpid());
+ static char lines[65536];
+ long got=linux_display_channel_recv(ch,lines,sizeof(lines)-1);
+ if(got==0){fprintf(stderr,"linux-display standby-bind channel-closed (no claim)\n");linux_display_bind_channel_close();return -1;}
+ int head=0; unsigned asked=0;
+ if(got<0||got>=(long)sizeof(lines)||(lines[got]=0,sscanf(lines,"bind %u\n%n",&asked,&head)!=1)||!head||asked!=1){
+  fprintf(stderr,"linux-display standby-bind refused bytes=%ld\n",got);linux_display_bind_channel_close();return 24; }
+ int napplied=0,refused=0;
+ char *program=NULL;
+ for(char *save=NULL,*l=strtok_r(lines+head,"\n",&save);l;l=strtok_r(NULL,"\n",&save)) {
+  char *t=strchr(l,'\t');
+  if(!t){refused++;continue;}
+  *t++=0;
+  if(!strcmp(l,"argv")){
+   if(argc<=2||program||strncmp(t,"2\t/",3)||!t[3]||!(program=strdup(t+2))){refused++;continue;}
+  } else if(!strcmp(l,"env")||!strcmp(l,"unset")){
+   int unset=!strcmp(l,"unset");
+   char *eq=unset?NULL:strchr(t,'=');
+   if(!unset&&!eq){refused++;continue;}
+   if(eq)*eq++=0;
+   int wait=!strcmp(t,"LINUX_DISPLAY_WAIT_READY");
+   if(device_key_reserved(t)||(unset&&!wait)||(!wait&&strcmp(t,"LINUX_DISPLAY_DAEMONS")&&
+      strcmp(t,"LINUX_DISPLAY_APP_BUNDLE_ID")&&strcmp(t,"LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME")&&
+      strcmp(t,"LINUX_UI_OBSERVER_BUNDLE"))||(unset?unsetenv(t):setenv(t,eq,1))){refused++;continue;}
+  } else {refused++;continue;}
+  napplied++;
+ }
+ const char *bid=getenv("LINUX_DISPLAY_APP_BUNDLE_ID");
+ const char *service=getenv("LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME");
+ const char *observer=getenv("LINUX_UI_OBSERVER_BUNDLE");
+ if(!program||!bid||!*bid||(service&&strcmp(service,bid))||(observer&&strcmp(observer,bid)))refused++;
+ if(!refused){
+  /* The claimed home has been restored. Re-read state DisplayHost loaded from the standby home. */
+  extern void cv_notification_settings_reload(void) __attribute__((weak_import));
+  if(cv_notification_settings_reload)cv_notification_settings_reload();
+ }
+ n=snprintf(m,sizeof(m),"B %d %d\n",napplied,refused);
+ long sent=linux_display_channel_send(ch,m,(unsigned long)n);
+ linux_display_bind_channel_close();
+ if(refused||sent!=n){
+  fprintf(stderr,"linux-display standby-bind failed lines=%d refused=%d ack=%d\n",napplied,refused,sent==n);
+  free(program);
+  return 24;
+ }
+ argv[2]=program;
+ fprintf(stderr,"linux-display standby-bind bound lines=%d program=%s\n",napplied,program);
+ return 0;
 }
 
 int main(int argc,char **argv) {
@@ -1407,6 +1490,13 @@ int main(int argc,char **argv) {
  { extern int linux_display_start_diagnosticd_stub(void);
    const char *ds=getenv("LINUX_DISPLAY_DIAGNOSTICD_STUB");
    if(ds&&!strcmp(ds,"1")){ int dr=linux_display_start_diagnosticd_stub(); unsetenv("LINUX_DISPLAY_DIAGNOSTICD_STUB"); if(dr)return 14; } }
+ if(device_child){ int b=standby_bind(argc,argv);   /* lab 3 v194: a standby generation waits here for its app */
+   if(b<0){
+#ifdef ARM_UIS_INITIALIZATION
+    linux_display_finish();
+#endif
+    return 0; }
+   if(b)return b; }
  if((rc=child_service_environment())||(rc=mldr_environment(argv))||(rc=spawn_daemons(argv)))return rc;
  if(device_host)return device_host_loop(argc,argv);   /* lab 2 C55: the device host serves its registry and jobs from here on */
  if((rc=app_child_environment()))return rc;

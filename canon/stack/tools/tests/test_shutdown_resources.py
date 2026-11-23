@@ -168,7 +168,8 @@ class PublicPaths(unittest.TestCase):
             _bg_release_if_due=lambda: None, _bg_hold=lambda: None,
             stop_execs=lambda **k: [], require_read=lambda s, device=None: s,
             re=__import__('re'), contextlib=__import__('contextlib'), CALLER=None, sys=__import__('sys'),
-            math=__import__('math'), stat=__import__('stat'), fcntl=__import__('fcntl'))
+            math=__import__('math'), stat=__import__('stat'), fcntl=__import__('fcntl'),
+            _pool_down_cancel=lambda *_: (session, None), _pool_request_refill=lambda *a: None)
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), ns)
         return ns, types.SimpleNamespace(timeout=1)
 

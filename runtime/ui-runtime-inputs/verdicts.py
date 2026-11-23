@@ -161,9 +161,11 @@ def _load(path):
 
 
 class Store:
-    """File and tree verdicts in DIR (content-verdicts-v1.marshal, tree-verdicts-v1.marshal)."""
+    """File and tree verdicts in DIR (content-verdicts-v1.marshal, tree-verdicts-v1.marshal). CONTENT False (lab 3 v196): tree
+    verdicts only. The file verdicts are one marshal of every file the machine checked (MEASURED lab 3: 107,299 entries, 16 MB,
+    0.87 s to load), which a caller that only asks whether one tree is unchanged need not read; sha() then hashes every file."""
 
-    def __init__(self, directory, writable_roots, *, read_only=False):
+    def __init__(self, directory, writable_roots, *, read_only=False, content=True):
         self.directory = Path(directory) if directory is not None else None
         self.reason = 'no verdict store' if directory is None else protected(directory, writable_roots)
         self.enabled = self.reason is None
@@ -173,15 +175,18 @@ class Store:
         self._files, self._trees, self._dirty = {}, {}, set()
         self._used, self._new, self._touched = {}, {}, {}   # L4-0129: last use per file key; this process's new and used keys
         self.compacted = None
+        self.content = content
         self._types = _mount_types()
         if self.enabled:
             for name, attr in (('content', '_files'), ('tree', '_trees')):
+                if name == 'content' and not content:
+                    continue
                 data = _load(self.directory / ('%s-verdicts-v%d.marshal' % (name, VERSION)))
                 if data:
                     setattr(self, attr, data['entries'])
                     if name == 'content':
                         self._used = data.get('used') or {}
-            for path in self._deltas():
+            for path in self._deltas() if content else ():
                 data = _load(path)
                 if data:
                     self._files.update(data['entries'])
@@ -200,7 +205,7 @@ class Store:
         """sha256 of the regular file path names (links followed), from a verdict when that file's identity is unchanged.
         Verdicts are keyed by (st_dev, st_ino): the identity of the file actually read, whatever path reached it."""
         now = time.time()
-        if self.enabled:
+        if self.enabled and self.content:
             s = os.stat(path)
             hit = self._files.get((s.st_dev, s.st_ino))
             if (hit is not None and stat.S_ISREG(s.st_mode) and hit[0] == _identity(s) and now - hit[2] < MAX_AGE_S
@@ -226,7 +231,7 @@ class Store:
             os.close(fd)
         self.misses += 1
         self.read_bytes += before.st_size
-        if (self.enabled and _identity(before) == _identity(after) and self._local(before.st_dev)
+        if (self.enabled and self.content and _identity(before) == _identity(after) and self._local(before.st_dev)
                 and now - before.st_ctime > RACY_S):
             self._files[(before.st_dev, before.st_ino)] = self._new[(before.st_dev, before.st_ino)] = (_identity(before), digest, now)
             self._dirty.add('content')
