@@ -217,6 +217,11 @@ def lint(env):
     dt = time.time() - t0
     if r.returncode == 0:
         say(f'PR-CHECK lint PASS rules={LINT_RULES} roots={len(roots)} {dt:.0f}s')
+        proof_tool = REPO / 'canon/proofs/frostline-proof'
+        if proof_tool.is_file():
+            rc = subprocess.run([sys.executable, str(proof_tool), 'lint'], cwd=REPO, env=env).returncode
+            if rc:
+                return rc
         quality = REPO / 'canon/ci/cli_quality.py'
         if quality.is_file():
             if not shutil.which('uv'):
