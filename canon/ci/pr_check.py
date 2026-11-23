@@ -145,7 +145,7 @@ SUITE_TIMEOUT = 900
 # Five since 2026-11-22 (were three): on 2026-11-21 the queue was 17 waiting, about 85 minutes, with the box (10 CPUs, 48 GB) at load 5 to 16. A check
 # is MemoryMax 2 GB, so five hold at most 10 GB. Clients of older branches still use slots 0 to 2 only (OLD_SLOTS): a new client takes the extra
 # slots 3 and 4 first, so the old ones can still get theirs, and the two kinds together are never more than five.
-SLOTS = 5
+SLOTS = 6 if os.environ.get('FROSTLINE_PR_CHECK_RUNNER_SLOTS') == '6' else 5
 OLD_SLOTS = 3
 SLOT_DIR = Path(os.environ.get('FROSTLINE_PR_CHECK_SLOT_DIR') or '/tmp/frostline-pr-check-slots')   # the variable is for this file's tests
 SLOT_WAIT = 3600
@@ -1923,15 +1923,17 @@ def wait_run(argv):
 # runs this same check there: the working tree as it is now (tracked and untracked files, not ignored ones) becomes one commit object
 # (a copy of the index, `git add -A`, `git commit-tree`), is pushed over ssh to a bare repository on the runner (no GitHub credentials there),
 # checked out in one of RUNNER_WORKTREES worktrees and run with the same arguments. Its output is passed through line by line and its exit
-# status is this run's. Full checks on dev-box default to check-runner and require --local to run on the box.
+# status is this run's. Full checks on dev-box default to check-pool and require --local to run on the box.
 # Other invocations fall back to the calling host when the runner cannot start the check.
 # Runner set-up: a private note (a bare repo at ~/fl.git, python3, git, the HOST_TOOLS/HOST_MODULES below, a user manager).
 
 RUNNER_ENV = 'FROSTLINE_PR_CHECK_RUNNER'
 RUNNER_REPO = '~/fl.git'
 RUNNER_WORKTREES = 3
+RUNNER_POOLS = {'check-pool': 'check-runner,check-runner2'}
 RUNNER_MARK = 'PR-CHECK runner '
 RUNNER_HEARTBEAT = RUNNER_MARK + 'heartbeat'
+RUNNER_ADMITTED = RUNNER_MARK + 'admitted'
 RUNNER_SILENCE_S = 100
 RUNNER_SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15',
               '-o', 'ServerAliveInterval=20', '-o', 'ServerAliveCountMax=4']
@@ -1946,10 +1948,69 @@ def runner_env(environ=None):
     return ['%s=%s' % (k, shlex.quote(environ[k])) for k in RUNNER_FORWARD_ENV
             if re.fullmatch(r'[A-Za-z0-9._/@^~-]{1,200}', environ.get(k) or '')]
 
+# Linux exposes both holders and blocked flock requests, including requests from older clients.
+# Key by device and inode so unrelated locks on the runner do not affect routing.
+RUNNER_LOAD = r'''
+import os
+from pathlib import Path
+
+root = Path.home() / 'wt'
+count_file = root / 'count'
+count = int(count_file.read_text()) if count_file.exists() else 3
+if count not in (3, 6):
+    raise ValueError('invalid worktree count')
+depths = {}
+for line in Path('/proc/locks').read_text().splitlines():
+    fields = line.split()
+    if 'FLOCK' in fields:
+        major, minor, inode = fields[-3].split(':')
+        key = (int(major, 16), int(minor, 16), int(inode))
+        depths[key] = depths.get(key, 0) + 1
+loads = []
+for i in range(1, count + 1):
+    try:
+        stat = (root / f'lock{i}').stat()
+    except FileNotFoundError:
+        loads.append(0)
+    else:
+        loads.append(depths.get((os.major(stat.st_dev), os.minor(stat.st_dev), stat.st_ino), 0))
+print(*loads)
+'''
+
+
+def runner_hosts(value):
+    hosts = [host.strip() for host in RUNNER_POOLS.get(value, value).split(',')]
+    if any(not re.fullmatch(r'(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?(?:[A-Za-z0-9_][A-Za-z0-9_.-]*|\[[0-9a-fA-F:]+\])', host)
+           for host in hosts):
+        raise ValueError('expected an SSH host, a comma-separated host list, or a named runner pool')
+    return list(dict.fromkeys(hosts))
+
+
+def runner_load(host):
+    remote = 'python3 -c ' + shlex.quote(RUNNER_LOAD)
+    try:
+        result = subprocess.run([*RUNNER_SSH, host, remote], capture_output=True, text=True, timeout=20)
+        loads = tuple(map(int, result.stdout.split())) if result.returncode == 0 else ()
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return ()
+    return loads if len(loads) in (3, 6) and min(loads) >= 0 else ()
+
+
+def select_runner(hosts):
+    with ThreadPoolExecutor(max_workers=min(8, len(hosts))) as pool:
+        loads = list(pool.map(runner_load, hosts))
+    candidates = [(depth, host, number) for host, load in zip(hosts, loads)
+                  for number, depth in enumerate(load, 1)]
+    if not candidates:
+        return None
+    _, host, number = min(candidates, key=lambda candidate: candidate[0])
+    return host, number
+
+
 RUNNER_SCRIPT = r'''
 set -u; umask 002
 exec 3<&0
-id=$1; shift
+id=$1; preferred=$2; shift 2
 cd ~ || exit 97
 # Keep a separate heartbeat, including while a busy runner is waiting for its worktree.
 (
@@ -1965,16 +2026,28 @@ pulse=$!
 trap 'kill "$pulse" 2>/dev/null; git -C %(repo)s update-ref -d "refs/check/$id"' EXIT
 mkdir -p ~/wt
 W=; n=%(n)d
+if [ -f ~/wt/count ]; then
+  read -r n < ~/wt/count || exit 97
+  case "$n" in 3|6) ;; *) exit 97 ;; esac
+fi
+queued_at=$(date +%%s%%N)
 for i in $(seq 1 $n); do
   exec 9>~/wt/lock$i
   if flock -n 9; then W=~/wt/w$i; break; fi
   exec 9>&-
 done
 if [ -z "$W" ]; then
-  i=$(( $(printf %%s "$id" | cksum | cut -d' ' -f1) %% n + 1 ))
+  i=$preferred
+  if [ "$i" -lt 1 ] || [ "$i" -gt "$n" ]; then
+    i=$(( $(printf %%s "$id" | cksum | cut -d' ' -f1) %% n + 1 ))
+  fi
   echo "PR-CHECK runner $(hostname): all $n worktrees busy, waiting for w$i"
   exec 9>~/wt/lock$i; flock 9 || exit 97; W=~/wt/w$i
 fi
+echo "PR-CHECK runner admitted"
+wait_ms=$(( ($(date +%%s%%N) - queued_at) / 1000000 ))
+queue_record="job=$id worktree=w$i wait_ms=$wait_ms"
+logger -t frostline-pr-check -- "$queue_record"
 [ -d "$W" ] || git -C %(repo)s worktree add -q --detach "$W" "refs/check/$id" || exit 97
 cd "$W" || exit 97
 git checkout -q -f --detach "refs/check/$id" && git clean -q -ffdx && mkdir -p %(out)s || exit 97
@@ -1982,6 +2055,7 @@ git -C %(repo)s update-ref -d "refs/check/$id"
 echo "PR-CHECK runner $(hostname): commit $(git rev-parse --short=12 HEAD) (this worktree, as it was when the check started) in $W"
 # Keep sharing the runner by active check count. The higher allowance covers time spent waiting on child processes.
 export FROSTLINE_PR_CHECK_WORKERS_PER_CPU=${FROSTLINE_PR_CHECK_WORKERS_PER_CPU:-1.5}
+export FROSTLINE_PR_CHECK_RUNNER_SLOTS=$n
 export FROSTLINE_PR_CHECK_MAX_WORKERS=${FROSTLINE_PR_CHECK_MAX_WORKERS:-12}
 # Non-interactive Bash ignores SIGINT for asynchronous commands. Restore the default before Python starts.
 FROSTLINE_PR_CHECK_ON_RUNNER=1 env --default-signal=INT python3 canon/ci/pr_check.py "$@" < /dev/null 9>&- &
@@ -2103,15 +2177,34 @@ def runner_lines(stream, silence=RUNNER_SILENCE_S):
 
 def run_on_runner(host, args, fetch=None, *, allow_local=True):
     """Return the runner's exit status, or None when the caller may fall back locally."""
+    hosts = runner_hosts(host)
+    if len(hosts) == 1:
+        return run_on_selected_runner(hosts[0], args, fetch, allow_local=allow_local)
 
-    require_runner = bool(os.environ.get('FROSTLINE_PR_CHECK_REQUIRE_RUNNER'))
+    # Concurrent callers on this box should see the previous dispatch's worktree lock.
+    state = Path.home() / '.local/state/frostline'
+    state.mkdir(parents=True, exist_ok=True)
+    with (state / 'pr-check-dispatch.lock').open('a') as dispatch:
+        fcntl.flock(dispatch, fcntl.LOCK_EX)
+        selection = select_runner(hosts)
+        if selection is None:
+            return runner_unavailable(host, 'has no reachable pool members', allow_local)
+        selected, preferred = selection
+        return run_on_selected_runner(selected, args, fetch, allow_local=allow_local,
+                                      preferred=preferred, dispatch=dispatch)
 
+
+def runner_unavailable(host, reason, allow_local):
+    if allow_local and not os.environ.get('FROSTLINE_PR_CHECK_REQUIRE_RUNNER'):
+        say(f'{RUNNER_MARK}{host} {reason}; running here')
+        return None
+    say(f'PR-CHECK CANNOT RUN: runner {host} {reason}; use --local to run the full check here')
+    return 2
+
+
+def run_on_selected_runner(host, args, fetch, *, allow_local, preferred=0, dispatch=None):
     def unavailable(reason):
-        if allow_local and not require_runner:
-            say(f'{RUNNER_MARK}{host} {reason}; running here')
-            return None
-        say(f'PR-CHECK CANNOT RUN: runner {host} {reason}; use --local to run the full check here')
-        return 2
+        return runner_unavailable(host, reason, allow_local)
 
     sha = snapshot_commit()
     if not sha:
@@ -2132,14 +2225,20 @@ def run_on_runner(host, args, fetch=None, *, allow_local=True):
         detail = (push.stderr.strip().splitlines() or [f'exit {push.returncode}'])[-1][:160]
         return unavailable(f'unreachable (git push: {detail})')
     script = RUNNER_SCRIPT % {'n': RUNNER_WORKTREES, 'repo': RUNNER_REPO, 'out': RUNNER_OUT}
-    remote = ' '.join(runner_env() + ['bash -c']) + ' ' + shlex.quote(script) + ' pr-check-runner ' + ' '.join(shlex.quote(x) for x in [ref.split('/', 2)[2]] + list(args))
+    remote = ' '.join(runner_env() + ['bash -c']) + ' ' + shlex.quote(script) + ' pr-check-runner ' + ' '.join(shlex.quote(x) for x in [ref.split('/', 2)[2], str(preferred)] + list(args))
     p = subprocess.Popen([*RUNNER_SSH, host, remote],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     started = False
     where = None
     try:
         for line in runner_lines(p.stdout):
-            if line.rstrip() == RUNNER_HEARTBEAT:
+            mark = line.rstrip()
+            if mark == RUNNER_HEARTBEAT:
+                continue
+            if dispatch is not None and (mark == RUNNER_ADMITTED or (mark.startswith(RUNNER_MARK) and 'worktrees busy, waiting for' in mark)):
+                fcntl.flock(dispatch, fcntl.LOCK_UN)
+                dispatch = None
+            if mark == RUNNER_ADMITTED:
                 continue
             if not started and line.startswith(RUNNER_MARK) and ': commit ' in line:
                 started = True
@@ -2210,8 +2309,8 @@ def main(argv=None):
     ap.add_argument('--record-impact', nargs='?', const='', metavar='FILE',
                     help=f'run under strace and write the dependency map --affected reads (default {IMPACT_DIR}/BASE.json); needs strace')
     routing = ap.add_mutually_exclusive_group()
-    routing.add_argument('--runner', metavar='HOST',
-                         help=f'run on HOST with this working tree (also ${RUNNER_ENV}; full checks on dev-box default to check-runner)')
+    routing.add_argument('--runner', metavar='HOSTS',
+                         help=f'run this working tree on an SSH host, a comma-separated list, or check-pool (also ${RUNNER_ENV}; full checks on dev-box default to check-pool)')
     routing.add_argument('--local', action='store_true',
                          help='run on this host, overriding the default runner and its environment setting')
     a = ap.parse_args(argv)
@@ -2227,7 +2326,7 @@ def main(argv=None):
         if rc not in (0, 124):
             return rc
     devbox_full = full and os.uname().nodename.split('.', 1)[0] == 'dev-box'
-    runner = None if a.local else (a.runner or os.environ.get(RUNNER_ENV) or ('check-runner' if devbox_full else None))
+    runner = None if a.local else (a.runner or os.environ.get(RUNNER_ENV) or ('check-pool' if devbox_full else None))
     if runner and not os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER') and not (a._units or a._inventory or a.inventory is not None):
         raw = sys.argv[1:] if argv is None else list(argv)
         args, k = [], 0
@@ -2239,6 +2338,10 @@ def main(argv=None):
                 args.append(raw[k])
             k += 1
         args, fetch = runner_outputs(args, a)
+        try:
+            runner_hosts(runner)
+        except ValueError as exc:
+            ap.error(str(exc))
         rc = run_on_runner(runner, args, fetch, allow_local=not devbox_full)
         if rc is not None:
             return rc
@@ -2340,6 +2443,7 @@ def main(argv=None):
         lint_tmp.mkdir()
         env = dict(os.environ, TMPDIR=str(lint_tmp), TEMP=str(lint_tmp), TMP=str(lint_tmp), FROSTLINE_PR_CHECK_SLOT_HELD='1')
         env.pop('FROSTLINE_PR_CHECK_SHORT_DIR', None)
+        env.pop('FROSTLINE_PR_CHECK_RUNNER_SLOTS', None)  # fixture checks have their own slot directory and default capacity
         env.pop('FROSTLINE_PR_CHECK_RUN_DIR', None)   # this run's folder: a nested check a test starts makes its own (inside this budget)
         env.pop(RUNNER_ENV, None)                    # a local fallback must also keep nested fixture checks local
         env.pop('FROSTLINE_PR_CHECK_REQUIRE_RUNNER', None)

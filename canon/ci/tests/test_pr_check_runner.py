@@ -21,6 +21,10 @@ FAKE_SSH = r'''#!/bin/sh
 # ssh [-o X]... HOST COMMAND: runs COMMAND here with the runner's HOME; FL_FAKE_SSH_DOWN=1 is a host that cannot be reached
 while [ "$1" = "-o" ]; do shift 2; done
 [ "${FL_FAKE_SSH_DOWN:-}" = 1 ] && { echo "ssh: connect to host $1 port 22: No route to host" >&2; exit 255; }
+case "$1" in
+    second-host) FL_RUNNER_HOME=$FL_SECOND_RUNNER_HOME ;;
+    lost-host) exit 255 ;;
+esac
 shift
 echo "$*" >> "$FL_FAKE_SSH_LOG"
 cd "$FL_RUNNER_HOME" && HOME="$FL_RUNNER_HOME" exec sh -c "$*"
@@ -31,6 +35,7 @@ import os, unittest
 class T(unittest.TestCase):
     def test_sees_the_worktree_as_it_is(self):
         self.assertEqual(os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER'), '1')
+        self.assertNotIn('FROSTLINE_PR_CHECK_RUNNER_SLOTS', os.environ)
         here = os.path.dirname(os.path.abspath(__file__))
         with open(os.path.join(here, 'value.txt')) as f:
             self.assertEqual(f.read().strip(), 'uncommitted')
@@ -117,7 +122,7 @@ class Runner(unittest.TestCase):
               patch.object(mod, 'run_on_runner', return_value=2) as remote,
               patch.object(mod, 'budgeted', return_value=0) as local):
             self.assertEqual(mod.main([]), 2)
-            remote.assert_called_once_with('check-runner', [], {}, allow_local=False)
+            remote.assert_called_once_with('check-pool', [], {}, allow_local=False)
             local.assert_not_called()
             remote.reset_mock()
             os.environ[mod.RUNNER_ENV] = 'other-runner'
@@ -129,6 +134,47 @@ class Runner(unittest.TestCase):
             self.assertEqual(mod.run_on_runner('check-runner', [], allow_local=False), 2)
             say.assert_called_once()
             self.assertIn('use --local', say.call_args.args[0])
+
+    def test_pool_runs_on_first_reachable_runner_with_a_free_worktree(self):
+        second = self.root / 'second'
+        (second / 'wt').mkdir(parents=True)
+        (second / 'wt/count').write_text('6\n')
+        self.git('init', '-q', '--bare', str(second / 'fl.git'), cwd=self.root)
+        (self.runner_home / 'wt').mkdir()
+        for number in range(1, 4):
+            lock = (self.runner_home / f'wt/lock{number}').open('w')
+            self.addCleanup(lock.close)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        rc, out = self.check('--runner', 'lost-host,fake-host,second-host', '--suite', 's',
+                             FL_SECOND_RUNNER_HOME=str(second))
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f'in {second}/wt/w1', out)
+        self.assertRegex(out, r'PR-CHECK slot [456] of 6 taken')
+        self.assertFalse((self.runner_home / 'wt/w1').exists())
+
+    def test_pool_chooses_the_first_free_worktree_or_the_shortest_queue(self):
+        spec = importlib.util.spec_from_file_location('pr_check_pool', SRC)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod.runner_hosts('check-pool'), ['check-runner', 'check-runner2'])
+        self.assertEqual(mod.runner_hosts('check-runner, check-runner2,check-runner'), ['check-runner', 'check-runner2'])
+        with self.assertRaises(ValueError):
+            mod.runner_hosts('check-runner,-F')
+        hosts = ['a', 'b', 'c']
+        loads = {'a': (3, 2, 3), 'b': (1, 2, 1, 3, 1, 3), 'c': ()}
+        with patch.object(mod, 'runner_load', side_effect=loads.__getitem__):
+            self.assertEqual(mod.select_runner(hosts), ('b', 1))
+            loads['a'] = (3, 0, 0)
+            loads['b'] = (0, 0, 0)
+            self.assertEqual(mod.select_runner(hosts), ('a', 2))
+            self.assertIsNone(mod.select_runner(['c']))
+
+    def test_a_pool_with_no_reachable_members_fails_closed(self):
+        rc, out = self.check('--runner', 'fake-host,second-host', '--suite', 's',
+                             FL_FAKE_SSH_DOWN='1', FROSTLINE_PR_CHECK_REQUIRE_RUNNER='1')
+        self.assertEqual(rc, 2, out)
+        self.assertIn('has no reachable pool members', out)
+        self.assertNotIn('PR-CHECK tests', out)
 
     def test_the_environment_variable_names_the_runner_too(self):
         rc, out = self.check('--suite', 's', FROSTLINE_PR_CHECK_RUNNER='fake-host')
