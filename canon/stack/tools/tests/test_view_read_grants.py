@@ -115,7 +115,7 @@ class ViewReadGrants(unittest.TestCase):
         request = urllib.request.Request(self.base + path, headers={'Authorization': 'Bearer ' + self.tok})
         try:
             with urllib.request.urlopen(request, timeout=10) as r:
-                return r.status, r.read()
+                return r.status, r.read1(64) if '/stream' in path else r.read()
         except urllib.error.HTTPError as e:
             return e.code, e.read()
 
