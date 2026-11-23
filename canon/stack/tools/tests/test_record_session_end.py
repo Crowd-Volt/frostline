@@ -152,6 +152,31 @@ class Cli(unittest.TestCase):
                         self.assertEqual(got['reason'], want[1])
         self.assertIsNone(F.session_end_info(None))
 
+    def test_a_dead_app_ends_the_take_with_its_cause(self) -> None:
+        """dj-field B14: the session stayed up but its app was killed (our render watchdog): the take stops and says so"""
+        F = self.F
+        gone = {'why': 'app-exited', 'killed_by': 'render-watchdog', 'what': "the app (pid 5) exited: Frostline's render watchdog killed it",
+                'next': 'x'}
+        p1, p2 = self.sessions([{'id': 'a', 'state': 'ready'}], True)
+        import frostline_runs as FRU
+        with p1, p2, mock.patch.object(FRU, 'app_gone', return_value=gone):
+            got = F.session_end_info('a')
+        self.assertEqual((got['state'], got['killed_by']), ('app-exited', 'render-watchdog'))
+        self.assertIn('render watchdog', got['reason'])
+        p1, p2 = self.sessions([{'id': 'a', 'state': 'ready'}], True)
+        with p1, p2, mock.patch.object(FRU, 'app_gone', return_value=None):
+            self.assertIsNone(F.session_end_info('a'))
+
+    def test_the_take_note_names_a_dead_app(self) -> None:
+        import frostline_record as REC
+        n = REC.session_ended_note({'seconds': 12.25, 'frames': 300, 'session_ended': {
+            'state': 'app-exited', 'reason': "Frostline's render watchdog killed it", 'killed_by': 'render-watchdog'}})
+        self.assertTrue(n['note'].startswith("the app stopped after 12.2 app s (Frostline's render watchdog killed it): the take stopped"))
+        self.assertEqual(n['killed_by'], 'render-watchdog')
+        n = REC.session_ended_note({'seconds': 3, 'frames': 2, 'session_ended': {'state': 'ended', 'reason': 'down'}})
+        self.assertTrue(n['note'].startswith('the device session ended after 3.0 app s (down)'))
+        self.assertNotIn('killed_by', n)
+
     def test_a_device_started_again_or_removed_ends_the_watch(self):
         F = self.F
         d = Path(tempfile.mkdtemp(prefix='fl-rse-w-'))

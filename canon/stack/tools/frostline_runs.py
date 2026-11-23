@@ -247,6 +247,46 @@ def server_death_line(d):
 
 
 REAL_CHILD_EXIT = re.compile(rb'^linux-display real-child pid=(\d+) waited=(\d+) status=([0-9a-f]+)$', re.M)
+# dj-field B14: DisplayHost's provider image ended by a SIGKILL nobody outside sent (killed=0) = its own render watchdog
+# (display.c FIRST_FRAME_KERNEL_WATCHDOG); display.c logs the budget it armed when host pressure moved it.
+# lab 3 device A/B (2026-11-23): the line carries more fields after killed= (mono_us=...), so the anchor allows them
+STAGE_IMAGE_EXIT = re.compile(rb'^linux-display bootstrap-stage image pid=(\d+) waited=(-?\d+) status=([0-9a-f]+) killed=(\d+)(?: [^\n]*)?$', re.M)
+WATCHDOG_BUDGET = re.compile(rb'^linux-display render-watchdog budget=(\d+)s base=(\d+)s stall=(\d+)%$', re.M)
+WATCHDOG_BASE_S = 25
+
+
+def watchdog_kill(raw: bytes) -> dict | None:
+    """the render watchdog's kill in this stderr tail, or None: {budget_s, stall_pct} from the last budget line before the kill
+    (no line = the calm 25 s budget). Only a provider image that died by SIGKILL its launcher did not send counts."""
+    for m in reversed(list(STAGE_IMAGE_EXIT.finditer(raw or b''))):
+        status = int(m[3], 16)
+        if m[1] != m[2] or m[4] != b'0' or not os.WIFSIGNALED(status) or os.WTERMSIG(status) != signal.SIGKILL:
+            continue
+        budgets = list(WATCHDOG_BUDGET.finditer(raw, 0, m.start()))
+        last = budgets[-1] if budgets else None
+        return {'budget_s': int(last[1]) if last else WATCHDOG_BASE_S, 'stall_pct': int(last[3]) if last else None,
+                'pid': int(m[1])}
+    return None
+
+
+def watchdog_text(k: dict) -> str:
+    """one line for a person: who killed it and why"""
+    stall = f" (host stall {k['stall_pct']}% when it was armed)" if k.get('stall_pct') is not None else ''
+    return (f"Frostline's render watchdog killed the device's DisplayHost, not your app: no frame finished within its "
+            f"{k['budget_s']} s budget{stall}. The host was too busy (or a render hung)")
+
+
+def take_end_for_dead_app(cur: dict) -> dict | None:
+    """dj-field B14: a recorder's end check for a session that is up while its app is gone (a crash, our render watchdog)"""
+    gone = app_gone(cur)
+    if not gone:
+        return None
+    return {'state': 'app-exited', 'reason': gone['what'], 'ended_unix': time.time(),
+            **({'killed_by': gone['killed_by']} if gone.get('killed_by') else {})}
+
+
+WATCHDOG_NEXT = ('frostline ps   (fewer devices, takes or builds at once on this host), then frostline relaunch; '
+                 'frostline doctor --last shows the evidence')
 
 
 def launch_unit(s):
@@ -311,7 +351,8 @@ def app_exit(s, pid, scrub=None):
     exit_ = dict(s.get('app_exit') or {})
     if exit_.get('pid') != pid:
         exit_ = {'pid': pid, 'observed_at': _iso(time.time())}
-    if not s.get('app_run') or 'exit_status' in exit_ or 'exit_signal' in exit_:
+    known = 'exit_status' in exit_ or 'exit_signal' in exit_
+    if not s.get('app_run') or (known and 'killed_by' in exit_):
         return exit_
     try:
         with (Path(s['app_run']) / 'stderr.log').open('rb') as log:
@@ -319,7 +360,12 @@ def app_exit(s, pid, scrub=None):
             raw = log.read(128 << 10)
     except OSError:
         return exit_
-    for receipt in reversed(list(REAL_CHILD_EXIT.finditer(raw))):
+    k = watchdog_kill(raw)
+    if k:
+        exit_.update(killed_by='render-watchdog', watchdog=k)
+    elif STAGE_IMAGE_EXIT.search(raw):   # the provider image's end is logged: not the watchdog. No line yet = ask again later
+        exit_['killed_by'] = None
+    for receipt in [] if known else reversed(list(REAL_CHILD_EXIT.finditer(raw))):
         if receipt[1] != str(pid).encode() or receipt[1] != receipt[2]:
             continue
         status = int(receipt[3], 16)
@@ -358,6 +404,10 @@ def app_gone(s, alive=None, scrub=None):
     if 'exit_status' in exit_:
         how = 'exit status %d' % exit_['exit_status']
     detail = ' (%s)' % how if how else ''
+    if exit_.get('killed_by') == 'render-watchdog':
+        return {'why': 'app-exited', 'killed_by': 'render-watchdog', 'pid': pid, 'app_exit': exit_,
+                'what': f"the app (pid {pid}) exited while the session stayed up{detail}: {watchdog_text(exit_['watchdog'])}",
+                'next': WATCHDOG_NEXT}
     return {'why': 'app-exited', 'pid': pid, 'what': 'the app (pid %d) exited while the session stayed up%s' % (pid, detail),
             'app_exit': exit_,
             'next': 'frostline doctor --last   (why it exited; frostline logs --native --tail 40 shows its last lines), '

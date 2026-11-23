@@ -2513,6 +2513,7 @@ static int frontboard_same_resource(const struct cv_provider_resource *a,const s
   a->genuine_ca_server==b->genuine_ca_server &&
   !strncmp(a->genuine_display_name,b->genuine_display_name,sizeof(a->genuine_display_name));
 }
+#include "render_watchdog_budget.h"
 /* FIRST_FRAME_KERNEL_WATCHDOG_BEGIN
  * Linux process-owned monotonic timer, independent of Darwin RPC and queues.
  * SIGKILL cannot be blocked by the framework/RPC signal masks. Timer lifetime
@@ -2543,15 +2544,58 @@ static void frontboard_disarm_render_watchdog(void *unused,int timer) {
   frontboard_watchdog_linux_call(94,90,0,0,0);__builtin_unreachable();
  }
 }
+/* dj-field B14: host stall share (max of PSI cpu/io/memory "some avg10"), raw Linux syscalls only (no Darwin RPC: the
+ * thing a hang would block), read at most once a second; 0 (base budget) when /proc/pressure cannot be read.
+ * openat=56 read=63 close=57 write=64 clock_gettime=113, AT_FDCWD=-100, O_CLOEXEC=02000000. */
+static unsigned frontboard_watchdog_stall_pct(void) {
+ static long checked_s=-1; static unsigned cached;
+ struct { int64_t s,ns; } now={0,0};
+ if(frontboard_watchdog_linux_call(113,1,(long)&now,0,0)<0)return __atomic_load_n(&cached,__ATOMIC_RELAXED);
+ long last=__atomic_load_n(&checked_s,__ATOMIC_RELAXED);
+ if(last>=0 && now.s-last<1)return __atomic_load_n(&cached,__ATOMIC_RELAXED);
+ __atomic_store_n(&checked_s,(long)now.s,__ATOMIC_RELAXED);
+ static const char *const files[]={"/proc/pressure/cpu","/proc/pressure/io","/proc/pressure/memory",
+  "/Volumes/SystemRoot/proc/pressure/cpu","/Volumes/SystemRoot/proc/pressure/io","/Volumes/SystemRoot/proc/pressure/memory"};
+ unsigned worst=0; int read_any=0;
+ for(unsigned i=0;i<sizeof(files)/sizeof(files[0]);i++){
+  if(i==3 && read_any)break;   /* the vchroot spelling only when the Linux one is not visible */
+  long fd=frontboard_watchdog_linux_call(56,-100,(long)files[i],02000000,0);
+  if(fd<0)continue;
+  char text[256];long n=frontboard_watchdog_linux_call(63,fd,(long)text,sizeof(text)-1,0);
+  frontboard_watchdog_linux_call(57,fd,0,0,0);
+  if(n<=0)continue;
+  text[n]=0;unsigned pct;
+  if(!rwb_some_avg10_pct(text,&pct)){read_any=1;if(pct>worst)worst=pct;}
+ }
+ __atomic_store_n(&cached,worst,__ATOMIC_RELAXED);
+ return worst;
+}
+/* The budget actually armed, logged when it moves (at most once per 5 s while it moves; always when it returns to the base),
+ * so a kill can be named with the budget and pressure it had: `linux-display render-watchdog budget=..` (frostline_runs). */
+static void frontboard_watchdog_note(unsigned base,unsigned budget,unsigned stall) {
+ static unsigned logged; static long logged_s=-10;
+ struct { int64_t s,ns; } now={0,0};
+ frontboard_watchdog_linux_call(113,1,(long)&now,0,0);
+ unsigned prev=__atomic_load_n(&logged,__ATOMIC_RELAXED);
+ if(budget==prev || (budget!=base && prev && now.s-__atomic_load_n(&logged_s,__ATOMIC_RELAXED)<5))return;
+ if(!prev && budget==base)return;   /* the calm default is not news */
+ __atomic_store_n(&logged,budget,__ATOMIC_RELAXED);__atomic_store_n(&logged_s,(long)now.s,__ATOMIC_RELAXED);
+ char line[128];
+ int n=snprintf(line,sizeof(line),"linux-display render-watchdog budget=%us base=%us stall=%u%%\n",budget,base,stall);
+ if(n>0)frontboard_watchdog_linux_call(64,2,(long)line,n<(int)sizeof(line)?n:(int)sizeof(line)-1,0);
+}
 static int frontboard_arm_render_watchdog(void *unused,uint32_t seconds,int *out) {
  (void)unused;
  if(!out || !seconds || seconds>25)return EINVAL;
  *out=-1;
+ unsigned stall=frontboard_watchdog_stall_pct();
+ unsigned budget=rwb_budget_seconds(seconds,stall);
+ frontboard_watchdog_note(seconds,budget,stall);
  struct cv_ff_linux_sigevent event={.signo=9,.notify=0};
  int timer=-1;
  long rc=frontboard_watchdog_linux_call(107,1,(long)&event,(long)&timer,0);
  if(rc<0)return (int)-rc;
- struct cv_ff_linux_itimerspec spec={.value_s=seconds};
+ struct cv_ff_linux_itimerspec spec={.value_s=budget};
  rc=frontboard_watchdog_linux_call(110,timer,0,(long)&spec,0);
  if(rc<0) {frontboard_disarm_render_watchdog(NULL,timer);return (int)-rc;}
  *out=timer;return 0;

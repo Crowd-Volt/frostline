@@ -305,6 +305,15 @@ class SessionEndedEmpty(Exception):
         self.info = info
 
 
+def session_ended_note(summ: dict) -> dict:
+    """the note of a take cut short by its session's end, or by its app's death (dj-field B14: our render watchdog names itself)"""
+    ended = summ.get('session_ended') or {}
+    what = 'app stopped' if ended.get('state') == 'app-exited' else 'device session ended'
+    note = (f"the {what} after {summ.get('seconds') or 0.0:.1f} app s ({ended.get('reason')}): the take stopped and holds the "
+            f"{summ.get('frames', 0)} frames captured until then")
+    return {'note': note, **({'killed_by': ended['killed_by']} if ended.get('killed_by') else {})}
+
+
 def check_session_end(rec, now, every=1.0):
     """once a second: has the session this take records ended (the --minutes limit, down, a crash, another up)? Sets
     rec.session_ended to the callback's answer and returns True. The take then ends with what it has: a recorder that keeps

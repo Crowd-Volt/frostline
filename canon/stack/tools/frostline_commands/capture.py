@@ -824,9 +824,7 @@ def record(
     if (
         summ.get("ended_by") == "session-ended"
     ):  # cut short, not still: the take returns what it kept and says why it is short
-        summ["note"] = (
-            f"the device session ended after {summ.get('seconds') or 0.0:.1f} app s ({(summ.get('session_ended') or {}).get('reason')!s}): the take holds the {int(summ.get('frames', 0)):d} frames captured until then"
-        )
+        summ.update(REC.session_ended_note(summ))
     elif summ.get("frames", summ.get("kept", 0)) < min_frames or (
         summ.get("still") and min_frames > 1
     ):

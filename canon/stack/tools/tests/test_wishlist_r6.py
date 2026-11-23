@@ -153,6 +153,55 @@ class AppGone(unittest.TestCase):
                 F.send_plan(s, [])
             self.assertIn('SIGKILL', refused.exception.message)
 
+    def test_the_render_watchdog_names_itself(self) -> None:
+        """dj-field B14: a provider image killed by its own watchdog (SIGKILL its launcher did not send) is named, with the
+        budget and host stall display.c logged; the step failure (ERR.app_gone) and look (_raise_if_app_exited) say it."""
+        import frostline_core as F
+        import frostline_errors as ERR
+        pid = self.dead_pid()
+        d, s = self.session(pid)
+        stderr = Path(s['app_run']) / 'stderr.log'
+        stderr.write_text('linux-display render-watchdog budget=100s base=25s stall=75%\n'
+                          'linux-display bootstrap-stage image pid=4242 waited=4242 status=9 killed=0\n'
+                          f'linux-display real-child pid={pid} waited={pid} status=9\n')
+        g = R.app_gone(s, True)
+        self.assertEqual((g['why'], g['killed_by']), ('app-exited', 'render-watchdog'))
+        self.assertIn("Frostline's render watchdog killed", g['what'])
+        self.assertIn('100 s budget (host stall 75%', g['what'])
+        self.assertIn('frostline ps', g['next'])
+        msg, extra = ERR.app_gone(s)
+        self.assertIn('render watchdog', msg)
+        self.assertEqual(extra['killed_by'], 'render-watchdog')
+        with mock.patch.object(F, 'app_exit_scrubber', return_value=lambda b: b):
+            with self.assertRaises(F.Fail) as refused:
+                F._raise_if_app_exited(s)
+        self.assertIn('render watchdog', refused.exception.message)
+
+    def test_the_device_line_with_trailing_fields_is_named(self) -> None:
+        """lab 3 device A/B (2026-11-23, 4.37.16 + this PR): the real stage-exit line ends in mono_us=...; the anchored
+        pattern missed it, so look and the take never named the kill"""
+        raw = (b'linux-display render-watchdog budget=31s base=25s stall=19%\n'
+               b'linux-display render-watchdog budget=37s base=25s stall=31%\n'
+               b'linux-display bootstrap-stage image pid=3295843 waited=3295843 status=9 killed=0 mono_us=1462781531299\n')
+        self.assertEqual(R.watchdog_kill(raw), {'budget_s': 37, 'stall_pct': 31, 'pid': 3295843})
+        self.assertIsNone(R.watchdog_kill(raw.replace(b'killed=0 mono_us', b'killed=1 mono_us')))
+
+    def test_a_stage_kill_we_sent_or_a_calm_budget(self) -> None:
+        pid = self.dead_pid()
+        _, s = self.session(pid)
+        stderr = Path(s['app_run']) / 'stderr.log'
+        stderr.write_text('linux-display bootstrap-stage image pid=4242 waited=4242 status=9 killed=1\n')   # the launcher's own kill
+        g = R.app_gone(s, True)
+        self.assertNotIn('killed_by', g)
+        self.assertNotIn('watchdog', g['what'])
+        _, s = self.session(self.dead_pid())
+        Path(s['app_run'], 'stderr.log').write_text('linux-display bootstrap-stage image pid=7 waited=7 status=9 killed=0\n')
+        g = R.app_gone(s, True)
+        self.assertIn('25 s budget. The host', g['what'])   # no budget line: the calm default
+        _, s = self.session(self.dead_pid())
+        Path(s['app_run'], 'stderr.log').write_text('linux-display bootstrap-stage image pid=7 waited=7 status=b00 killed=0\n')
+        self.assertNotIn('killed_by', R.app_gone(s, True))   # an exit status, not a signal
+
     def test_run_show_says_the_app_exited(self):
         d, s = self.session(self.dead_pid())
         out = R.show(d, s, 'last', None, 'lab', 'frostline', alive=True, now=10.0)
@@ -191,10 +240,21 @@ class AppGone(unittest.TestCase):
     def test_the_doctor_command_asks_too(self):
         """the whole command on a live session (the device proof of this test's first version found an import error here)"""
         import time
+        supervisor = subprocess.Popen(
+            [sys.executable, '-c', 'import sys; sys.stdin.read()', str(HERE / 'frostline.py'), '_supervise', 'x'],
+            stdin=subprocess.PIPE,
+        )
+
+        def stop_supervisor() -> None:
+            assert supervisor.stdin is not None
+            supervisor.stdin.close()
+            supervisor.wait(timeout=5)
+
+        self.addCleanup(stop_supervisor)
         state = scratch_dir(self.addCleanup)
         for pid, want in ((self.dead_pid(), 'app gone: the app (pid %d) exited while the session stayed up'), (os.getpid(), 'alive at end of logs')):
             d, s = self.session(pid)
-            s.update(supervisor_pid=os.getpid(), supervisor_t=time.time(), t_up=time.time())
+            s.update(supervisor_pid=supervisor.pid, t_up=time.time())
             Path(state, 'frostline-agent').mkdir(exist_ok=True)
             Path(state, 'frostline-agent', 'session.json').write_text(json.dumps(s))
             env = dict({k: v for k, v in os.environ.items() if not k.startswith('FROSTLINE_')}, FROSTLINE_HOME=str(HERE.parent.parent),

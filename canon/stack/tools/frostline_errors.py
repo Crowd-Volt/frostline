@@ -104,6 +104,14 @@ FLOW_UNSUPPORTED_NEXT = ('frostline flow --help   (the commands and keys this ki
 def app_gone(s, device=None):
     """the session is up but the app process is not"""
     app = _app_name(s) or 'the app'
+    try:   # dj-field B14: a kill of ours names itself in the failing step
+        import frostline_runs as FRU
+        gone = FRU.app_gone(s) if s else None
+    except Exception:
+        gone = None
+    if gone and gone.get('killed_by'):
+        return (f"{app} is not running: {gone['what']} (run record {(s or {}).get('run')})",
+                {'why': 'app-exited', 'killed_by': gone['killed_by'], 'run': (s or {}).get('run'), 'next': gone['next']})
     return ('%s is not running: its process exited while the session stayed up (run record %s)' % (app, (s or {}).get('run')),
             {'why': 'app-exited', 'run': (s or {}).get('run'),
              'next': 'frostline doctor --last   (why it exited; frostline logs --native --tail 40 shows its last lines), '

@@ -7348,7 +7348,7 @@ def session_end_info(session_id, home=None):
         reason = cur.get('reason') or ''
         return {'state': state if state in ('ended', 'failed') else 'orphaned',
                 'reason': SESSION_END_WORDS.get(reason, reason or 'its supervisor stopped'), 'ended_unix': cur.get('ended')}
-    return None
+    return __import__('frostline_runs').take_end_for_dead_app(cur) if state == 'ready' else None
 
 
 def _take_ended(session_end, owner_gone):

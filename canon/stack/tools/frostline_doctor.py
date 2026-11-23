@@ -296,13 +296,16 @@ SIGNATURES = {
         title='__simple_abort / abort_with_payload in a runtime library', owner='libsystem_kernel', sev=5,
         cause='A Darwin library hit an internal consistency check.', next='Symbolize the aborting stack.'),
     'render-watchdog': dict(
-        title='DisplayHost render watchdog SIGKILL (25 s first-frame/render timer, SI_TIMER)',
+        title='DisplayHost render watchdog SIGKILL (first-frame/render timer: 25 s on a calm host, longer under host '
+              'pressure; SI_TIMER)',
         owner='darlingserver', sev=5,
-        cause='DisplayHost\'s render waits on a synchronous CA request that never gets a reply; in lab 2 g89 the CA '
-              'render-server thread was stranded in a darlingserver mach_msg receive after an S2C round trip '
-              '(lost microthread wakeup, MEASURED by lab 2; fixed by its patch 0012).',
-        next='Check the core has lab 2 0012 (thread_block_parameter wait window); if it does, snapshot DisplayHost '
-             'threads + darlingserver microthreads at the first plan timeout to find the stranded receive.'),
+        cause='No frame finished within the watchdog budget. Two known causes: the host was starved (dj-field B14, DJ '
+              'pass 11-23: the app sat in disk wait, state D, for 37 s while two 30 fps takes and four Metros ran; '
+              'MEASURED), or DisplayHost\'s render waited on a CA request that never got a reply (lab 2 g89: a '
+              'darlingserver mach_msg receive stranded after an S2C round trip, fixed by its patch 0012).',
+        next='Look for app/DisplayHost threads in state D or a `render-watchdog budget=` line (host pressure) first: '
+             'run fewer devices, takes or builds at once. If the host was calm, snapshot DisplayHost threads + '
+             'darlingserver microthreads at the first plan timeout to find the stranded receive.'),
     'startup-stall': dict(
         title='Startup stall: no first UI before the run bound', owner='darlingserver', sev=5,
         cause='Every process idles while the app never reaches JS evaluation/first frame (lab 3 147/148: DisplayHost '
