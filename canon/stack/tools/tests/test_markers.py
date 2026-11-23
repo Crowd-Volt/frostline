@@ -58,6 +58,17 @@ class Markers(unittest.TestCase):
                 m = MK.load(self.tree(temp, dict(DOC, **bad)))
                 self.assertEqual((m["alert_classes"], m["deferred_content"]), ([], []))
 
+    def test_falsy_ready_hold_values_are_invalid(self) -> None:
+        for value in ({}, "", [], 0, False):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as temp:
+                entry = {
+                    "classes": ["RootA"],
+                    "content": "ContentShown",
+                    "ready_hold": value,
+                }
+                parsed = MK.load(self.tree(temp, dict(DOC, deferred_content=[entry])))
+                self.assertEqual(parsed["deferred_content"], [])
+
     def test_an_installed_kit_reads_only_root_owned_files_that_no_one_else_can_write(
         self,
     ) -> None:

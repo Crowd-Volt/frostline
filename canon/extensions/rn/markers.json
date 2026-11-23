@@ -5,6 +5,7 @@
  "deferred_content": [
   {"classes": ["RCTSurfaceHostingProxyRootView", "RCTRootView", "RCTBridge", "RCTHost", "RCTRootViewFactory"],
    "content": "RCTContentDidAppearNotification",
-   "loaded": "RCTJavaScriptDidLoadNotification"}
+   "loaded": "RCTJavaScriptDidLoadNotification",
+   "ready_hold": {"milestone": "content-did-appear"}}
  ]
 }

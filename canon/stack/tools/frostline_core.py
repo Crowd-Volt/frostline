@@ -1074,6 +1074,53 @@ class ReadyWatch:
         self.first_ui = None   # canon4.11 (lab 4 L4-0043): first nonblank frame with a scene context
         self.alert = None   # lab 5 r9: (time, title) of a system alert shown before the app reported ui-ready
         self.frame_wait = None   # flow-speed r1: how the marker's frame was met (ready_frame_wait)
+        self.hold_config = None
+        self.hold_started = self.hold_sampled = self.hold_changed_at = 0.0
+        self.hold_first = self.hold_last = self.hold_detail = None
+
+    def _mark_ready(self, detail, now):
+        self.marker, self.detail = now, detail.decode(errors='replace')[:300]
+        self.frame_wait = ready_frame_wait(self.s)
+        raw = frame_bytes(self.s)
+        self.tree, self.sha, self.by = time.time(), hashlib.sha256(raw).hexdigest() if raw else None, 'ui-ready'
+
+    def hold_deadline(self):
+        if self.hold_detail is None or self.hold_config is None:
+            return 0.0
+        return self.hold_started + self.hold_config['cap_s']
+
+    def _hold_frame(self):
+        raw = frame_bytes(self.s)
+        return content_sha(raw, w=screen_size(self.s, raw=raw)[0]) if raw else None
+
+    def _poll_hold(self, data, now):
+        config = self.hold_config
+        if self.hold_detail is None or config is None:
+            return
+        marker = config['milestone'].encode()
+        if re.search(rb'frostline-milestone name=' + re.escape(marker) + rb'(?:\s|$)', data):
+            reason = f'deferred content appeared after {now - self.hold_started:.1f} s'
+        else:
+            if now - self.hold_sampled >= 0.25:
+                self.hold_sampled = now
+                current = self._hold_frame()
+                if current is not None:
+                    if self.hold_first is None:
+                        self.hold_first = current
+                    if current != self.hold_last:
+                        self.hold_last, self.hold_changed_at = current, now
+                else:
+                    self.hold_changed_at = now
+            quiet = config['quiet_s']
+            if self.hold_last != self.hold_first and now - self.hold_changed_at >= quiet:
+                reason = f'the screen changed and stayed still for {quiet:g} s'
+            elif now >= self.hold_deadline():
+                reason = f'no deferred-content readiness signal within {config["cap_s"]:g} s'
+            else:
+                return
+        self._mark_ready(self.hold_detail, now)
+        self.hold_detail = None
+        self.reason = f'ui-ready held: {reason}'
 
     def _find(self):
         if self.path is None:
@@ -1104,18 +1151,30 @@ class ReadyWatch:
         now = time.time()
         if self.tree is None and self._find():
             data, self.offset = _milestone_lines(self.path, self.offset)
-            if not self.deferred and b'frostline-milestone name=deferred-content' in data:
+            if b'frostline-milestone name=deferred-content' in data:
                 self.deferred = True
+            deferred = re.search(rb'frostline-milestone name=deferred-content (\S+)', data)
+            if deferred:
+                cls = deferred.group(1).decode(errors='replace')
+                self.hold_config = next((group.get('ready_hold') for group in MK.load()['deferred_content']
+                                         if cls in group['classes']), None)
             if self.alert is None and self.ALERT_S > 0:
                 al = re.search(rb'frostline-system-alert show [^\n]*?title="([^"\n]*)"', data)
                 if al:
                     self.alert = (now, al.group(1).decode(errors='replace')[:120])
             m = re.search(rb'frostline-milestone name=ui-ready ([^\n]*)', data)
-            if m:
-                self.marker, self.detail = now, m.group(1).decode(errors='replace')[:300]
-                self.frame_wait = ready_frame_wait(self.s)
-                raw = frame_bytes(self.s)
-                self.tree, self.sha, self.by = time.time(), hashlib.sha256(raw).hexdigest() if raw else None, 'ui-ready'
+            if m and self.hold_detail is None:
+                if self.hold_config and re.search(rb'(?:^| )content=timeout(?: |$)', m.group(1)):
+                    self.hold_detail = m.group(1)
+                    self.hold_started = self.hold_sampled = self.hold_changed_at = now
+                    self.hold_first = self.hold_last = self._hold_frame()
+                    data = data[m.end():]
+                else:
+                    self._mark_ready(m.group(1), now)
+            self._poll_hold(data, now)
+        if self.hold_detail is not None:
+            self.poll_first()
+            return
         early = self.settle and not self.deferred and self.tree is None and self.pixel is None and now - self.t0 > min(self.EARLY_S, self.grace)
         raw = frame_bytes(self.s) if (self.first_ui is None or early or (self.tree is None and now - self.t0 > self.grace)) else None
         sw = screen_size(self.s, raw=raw)[0] if raw else SCREEN_W
@@ -1162,9 +1221,25 @@ class ReadyWatch:
         """canon4.23: the supervisor's sleep between polls: POLL_FAST_S while only the marker is awaited, 0.25 s once the
         settle (native, after EARLY_S) or grace (frame-stable) phase samples frames"""
         window = min(self.EARLY_S, self.grace) if (self.settle and not self.deferred) else self.grace
+        if self.hold_detail is not None:
+            return 0.25
         if self.tree is None and self.pixel is None and time.time() - self.t0 < window:
             return max(0.01, min(self.POLL_FAST_S, 0.25))
         return 0.25
+
+
+def _wait_app_ready(watch, proc, stop_file, limit, claim_deadline=math.inf):
+    while proc.poll() is None and watch.ready() is None and not stop_file.exists():
+        hold_deadline = watch.hold_deadline()
+        now = time.time()
+        if now >= max(limit, min(hold_deadline, claim_deadline)):
+            if hold_deadline and now >= hold_deadline:
+                watch.poll()
+            break
+        if DEVICE:
+            _repin_follow(watch.s['id'])   # self-limited to every 2 s
+        watch.poll()
+        time.sleep(watch.interval())
 
 
 def small_change(a, b, limit, w=None):
@@ -4706,13 +4781,11 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         # within 60 s of first UI, frame-stable (1.5 s) with the reason recorded (was: frame-stable, or 60 s anyway)
         rw = ReadyWatch(s, grace=60.0)
         limit = min(time.time() + 120, deadline) if (s.get('standby') or {}).get('claimed_at') else time.time() + 120
-        while time.time() < limit and proc.poll() is None and rw.ready() is None and not stop_file.exists():
-            if DEVICE:
-                _repin_follow(s['id'])   # canon4.20 goal 3 (self-limited to every 2 s)
-            rw.poll()
-            time.sleep(rw.interval())   # canon4.23: 0.05 s while the marker is awaited (was 0.25 s)
+        _wait_app_ready(rw, proc, stop_file, limit,
+                        deadline if (s.get('standby') or {}).get('claimed_at') else math.inf)
         t_home, home_sha = rw.ready(), rw.sha
-        update(ready_by=rw.by or 'timeout', ready_detail=rw.detail, ready_reason=rw.reason)
+        update(ready_by=rw.by or 'timeout', ready_detail=rw.detail, ready_reason=rw.reason,
+               **({'ready_hold': rw.hold_config} if rw.hold_started else {}))
         ctx = None
         for _ in range(40):   # lab 2 wave 1b (H13): as the fixture path, wait up to 10 s for the context id
             if (s.get('standby') or {}).get('claimed_at') and (time.time() >= limit or stop_file.exists()):

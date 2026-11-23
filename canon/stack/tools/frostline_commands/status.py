@@ -74,6 +74,9 @@ def run(a: StatusArgs, host: Host) -> Result:
         "device": host.DEVICE,
         "label": LBL.shown(s, alive=alive),
     }
+    if s.get("ready_hold"):
+        out["ready_hold"] = s["ready_hold"]
+        out["ready_reason"] = s.get("ready_reason")
     if hasattr(host, "session_device_type"):
         dt = host.session_device_type(s)
         dw, dh = dt["points"]

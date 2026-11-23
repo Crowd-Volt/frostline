@@ -10,7 +10,8 @@ but no stack's names. A shipped extension names them in `libexec/frostline/<name
      "app_log_prefixes": ["Prefix"],                           # NSLog message prefixes that are the app's own
      "deferred_content": [{"classes": ["RootView"],            # an app that registers one of these classes ...
                            "content": "ContentDidAppear",      # ... is ui-ready after this notification (and content)
-                           "loaded": "ScriptDidLoad"}]}        # optional: a milestone only
+                           "loaded": "ScriptDidLoad",         # optional: a milestone only
+                           "ready_hold": {"milestone": "content-did-appear", "quiet_s": 2, "cap_s": 30}}]}
 
 Only files the kit installed are read (installed: owned by root, not writable by group or others; never through a symlink).
 Unknown keys are ignored; a file that does not fit is skipped whole. Nothing here runs extension code.
@@ -25,6 +26,8 @@ import stat
 from pathlib import Path
 
 MAX_BYTES = 64 * 1024
+HOLD_QUIET_S, HOLD_CAP_S, HOLD_MAX_S = 2.0, 30.0, 120.0
+MILESTONE_RX = re.compile(r"[a-z][a-z0-9-]{0,63}")
 NAME_RX = re.compile(r"^[A-Za-z_][A-Za-z0-9_$.]{0,127}$")
 LIST_KEYS = ("controlled_field_class_prefixes", "alert_classes", "app_log_prefixes")
 KIT_ROOT = Path(__file__).resolve().parents[2]
@@ -71,6 +74,25 @@ def _valid(doc: dict) -> dict:
         }
         if entry.get("loaded") is not None:
             item["loaded"] = _names([entry["loaded"]])[0]
+        if (hold := entry.get("ready_hold")) is not None:
+            if not isinstance(hold, dict):
+                raise ValueError
+            milestone = hold.get("milestone")
+            if not isinstance(milestone, str) or not MILESTONE_RX.fullmatch(milestone):
+                raise ValueError
+            quiet = hold.get("quiet_s", HOLD_QUIET_S)
+            cap = hold.get("cap_s", HOLD_CAP_S)
+            if (
+                type(quiet) not in (float, int)
+                or type(cap) not in (float, int)
+                or not 0 < quiet <= cap <= HOLD_MAX_S
+            ):
+                raise ValueError
+            item["ready_hold"] = {
+                "milestone": milestone,
+                "quiet_s": float(quiet),
+                "cap_s": float(cap),
+            }
         if not item["classes"]:
             raise ValueError
         deferred.append(item)
