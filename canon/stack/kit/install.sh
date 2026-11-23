@@ -33,7 +33,7 @@
 # What it does: checks the machine (arm64 with ARMv8.4 RCPC2 and JSCVT, Ubuntu 24.04, kernel >= 6.8 with PROCMAP_QUERY (6.11+), 4 KiB pages, >= 2 CPUs, an 8 GiB machine or larger,
 # >= 45 GB free for a first install: the floors are one block, FLOOR_MEM_MIB .. FLOOR_DISK_GB, below), installs packages (python3, git, xz-utils, zstd, curl, ca-certificates, iproute2, util-linux,
 # binutils; in the background, optional: mesa-vulkan-drivers libllvm19 for Metal; after the install: clang-19/llvm-19 for
-# Metal shaders, ffmpeg for record --video, build-essential for the DNS-SD fallback build), raises fs.inotify.max_user_watches, creates the service user (lingering on), adds one sudo
+# Metal shaders, ffmpeg for record --video, build-essential for the DNS-SD fallback build), raises fs.inotify.max_user_watches and max_user_instances, creates the service user (lingering on), adds one sudo
 # drop-in (PID-scoped teardown helpers for the service user; `frostline` for the admin), unpacks the kit, adds the
 # `frostline` command and the daily cleanup timer, then runs `frostline setup` and `frostline selftest`.
 set -euo pipefail
@@ -362,12 +362,155 @@ mo=(); for p in "${OPT[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || mo+=("$p"); done
 [ ${#mo[@]} -eq 0 ] && ok "diagnostics (optional)" "${OPT[*]}" || say INFO "diagnostics (optional)" "not installed: ${mo[*]} (frostline snapshot / doctor --sigtrace)"
 
 # ---- 3. kernel settings ----------------------------------------------------------------------------------------------
-SYSCTL_FILE=/etc/sysctl.d/60-frostline.conf; want=()
-chk(){ local k=$1 min=$2 cur; cur=$(sysctl -n "$k" 2>/dev/null || echo 0)
-  if [ "$cur" -ge "$min" ]; then ok "sysctl $k" "$cur"; else want+=("$k = $min"); fi; }
+SYSCTL_FILE=/etc/sysctl.d/60-frostline.conf; want=(); floors=()
+SYSCTL_DIRS=(/etc/sysctl.d /run/sysctl.d /usr/local/lib/sysctl.d /usr/lib/sysctl.d /lib/sysctl.d); SYSCTL_CONF=/etc/sysctl.conf
+chk() {
+  local k=$1 min=$2 cur
+  cur=$(sysctl -n "$k" 2>/dev/null) || cur=0
+  if [[ "$cur" =~ ^[0-9]+$ ]] && [ "$cur" -ge "$min" ]; then
+    ok "sysctl $k" "$cur"
+    floors+=("$k = $cur")
+  else
+    want+=("$k")
+    floors+=("$k = $min")
+  fi
+}
 chk fs.inotify.max_user_watches 262144
+# MEASURED on lab 5: the shared service user exhausted the default 128 at 22 devices. Later devices' displays fell
+# back to 60 Hz polling. MEASURED with the idle stack (11-22, lab 5, Settings): about 9 instances per device (111 at 12,
+# 201 at 22 devices for the service user), so the default 128 runs out near 14 devices; 8192 leaves ample headroom for
+# dense hosts and other users of inotify. This is a ceiling, not an allocation.
+chk fs.inotify.max_user_instances 8192
 chk vm.max_map_count 1048576
 chk kernel.pid_max 4194304
+
+sysctl_config() {
+  local input=$SYSCTL_FILE
+  [ -e "$input" ] || input=/dev/null
+  awk -v newfile="$([ "$input" = /dev/null ] && echo 1)" -v settings="$(printf '%s\n' "${floors[@]}")" '
+    BEGIN {
+      n = split(settings, rows, "\n")
+      for (i = 1; i <= n; i++) {
+        split(rows[i], fields, " = ")
+        keys[i] = fields[1]
+        floor[fields[1]] = fields[2]
+      }
+      if (newfile) print "# Frostline (install.sh)"
+    }
+    /^[[:space:]]*[^#;=[:space:]][^=]*=/ {
+      eq = index($0, "=")
+      key = substr($0, 1, eq - 1)
+      gsub(/^[[:space:]]*-?[[:space:]]*|[[:space:]]+$/, "", key)
+      # sysctl treats slash-first keys as path syntax.
+      if (index(key, "/") && !index(key, ".")) gsub(/\//, ".", key)
+      if (key in floor) {
+        seen[key] = 1
+        rhs = substr($0, eq + 1)
+        value = rhs
+        sub(/[;#].*$/, "", value)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+        if (value !~ /^[0-9]+$/ || value + 0 < floor[key] + 0) {
+          suffix = match(rhs, /[[:space:]]*[;#]/) ? substr(rhs, RSTART) : ""
+          $0 = substr($0, 1, eq) " " floor[key] suffix
+        }
+      }
+    }
+    { print }
+    END {
+      for (i = 1; i <= n; i++) if (!(keys[i] in seen)) print rows[i]
+    }
+  ' "$input"
+}
+
+# Persisted settings that sysctl --system would replay AFTER our file and that set a managed key below its floor.
+# Read-only: prints "file:line: key = value" for each one. Order follows sysctl --system: drop-ins sorted by name
+# (the first directory wins for a repeated name), then /etc/sysctl.conf last.
+sysctl_later_overrides() {
+  local LC_ALL=C dir f base seen=" " rows="" later=()
+  for dir in "${SYSCTL_DIRS[@]}"; do
+    for f in "$dir"/*.conf; do
+      [ -f "$f" ] || continue
+      base=${f##*/}
+      case "$seen" in *" $base "*) continue ;; esac
+      seen+="$base "
+      [[ "$base" > "${SYSCTL_FILE##*/}" ]] && rows+="$base"$'\t'"$f"$'\n'
+    done
+  done
+  while IFS=$'\t' read -r base f; do [ -n "$f" ] && later+=("$f"); done < <(printf '%s' "$rows" | sort -t $'\t' -k1,1)
+  [ -f "$SYSCTL_CONF" ] && later+=("$SYSCTL_CONF")
+  [ ${#later[@]} -gt 0 ] || return 0
+  awk -v settings="$(printf '%s\n' "${floors[@]}")" '
+    BEGIN { n = split(settings, rows, "\n"); for (i = 1; i <= n; i++) { split(rows[i], f, " = "); floor[f[1]] = f[2] } }
+    /^[[:space:]]*[^#;=[:space:]][^=]*=/ {
+      eq = index($0, "="); key = substr($0, 1, eq - 1); gsub(/^[[:space:]]*-?[[:space:]]*|[[:space:]]+$/, "", key)
+      if (index(key, "/") && !index(key, ".")) gsub(/\//, ".", key)
+      value = substr($0, eq + 1); sub(/[;#].*$/, "", value); gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+      if ((key in floor) && value ~ /^[0-9]+$/) { last[key] = FILENAME ":" FNR ": " key " = " value; lastv[key] = value + 0 }
+    }
+    END { for (k in last) if (lastv[k] < floor[k] + 0) print last[k] }
+  ' "${later[@]}" 2>/dev/null | sort
+}
+
+# Raises the persisted floors in Frostline's own drop-in and, for each managed key whose live value is below its floor,
+# that key alone with sysctl -w. It never runs sysctl --system or -p (that replays every drop-in on the box and can
+# change settings Frostline does not own), and it never replaces a symlink or any file other than its own.
+apply_sysctl_floors() {
+  local tmp entry key minimum actual rc=0 changed=0 line
+  if [ -L "$SYSCTL_FILE" ] || { [ -e "$SYSCTL_FILE" ] && [ ! -f "$SYSCTL_FILE" ]; }; then
+    printf '%s is %s, not a regular file. Frostline will not replace it or write through it, so nothing was changed. Remove it or make it a regular file, then run the installer again; the settings Frostline needs are:\n' \
+      "$SYSCTL_FILE" "$([ -L "$SYSCTL_FILE" ] && echo "a symlink to $(readlink -- "$SYSCTL_FILE")" || echo "not a regular file")" >&2
+    printf '  %s\n' "${floors[@]}" >&2
+    return 1
+  fi
+  if ! cmp -s "$SYSCTL_FILE" <(sysctl_config); then
+    tmp=$(mktemp "$SYSCTL_FILE.XXXXXX") || return 1
+    if ! { sysctl_config > "$tmp" &&
+           { if [ -e "$SYSCTL_FILE" ]; then
+               chown --reference="$SYSCTL_FILE" "$tmp" && chmod --reference="$SYSCTL_FILE" "$tmp"
+             else
+               chmod 0644 "$tmp"
+             fi; } &&
+           mv -f -- "$tmp" "$SYSCTL_FILE"; }; then
+      rm -f -- "$tmp"
+      return 1
+    fi
+    echo "sysctl: updated $SYSCTL_FILE"
+    changed=1
+  fi
+  for entry in "${floors[@]}"; do
+    key=${entry%% = *}
+    minimum=${entry##* = }
+    actual=$(sysctl -n "$key" 2>/dev/null) || actual=unavailable
+    if ! [[ "$actual" =~ ^[0-9]+$ ]] || [ "$actual" -lt "$minimum" ]; then
+      if sysctl -w "$key=$minimum" >/dev/null; then
+        echo "sysctl: raised $key from $actual to $minimum"
+        changed=1
+      else
+        printf 'sysctl -w %s=%s failed\n' "$key" "$minimum" >&2
+        rc=1
+      fi
+    fi
+  done
+  for entry in "${floors[@]}"; do
+    key=${entry%% = *}
+    minimum=${entry##* = }
+    actual=$(sysctl -n "$key" 2>/dev/null) || actual=unavailable
+    if ! [[ "$actual" =~ ^[0-9]+$ ]] || [ "$actual" -lt "$minimum" ]; then
+      printf 'sysctl %s is %s after setting it (needs at least %s).\n' "$key" "$actual" "$minimum" >&2
+      rc=1
+    fi
+  done
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    key=${line##*: }; key=${key%% = *}
+    for entry in "${floors[@]}"; do [ "${entry%% = *}" = "$key" ] && minimum=${entry##* = }; done
+    printf 'sysctl: %s is loaded after %s and sets a value below the floor (needs at least %s); it would lower the setting again at boot. Raise or remove it.\n' \
+      "$line" "$SYSCTL_FILE" "$minimum" >&2
+    rc=1
+  done < <(sysctl_later_overrides)
+  [ "$changed" = 1 ] || echo "sysctl: nothing to change"
+  return "$rc"
+}
 
 # ---- preflight result: stop before any change ---------------------------------------------------------------------------
 if [ "$FAIL" -gt 0 ]; then
@@ -467,8 +610,8 @@ optional_after_install(){   # writes and starts the detached optional-packages j
 if [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ] && [ "$PHASE" = apply ]; then
   printf '  %s%s%s %-30s %safter the install, in the background (run-time Metal shaders, record --video, C compiler; optional)%s\n' "$G" "$OKM" "$N" "Shader compiler, video, gcc" "$D" "$N"
 elif [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ]; then say INFO "Shader compiler, video, gcc (optional)" "after the install: ${sm[*]} ${vm[*]} ${bm[*]}"; fi
-if [ ${#want[@]} -gt 0 ]; then
-  doit "Kernel setting (inotify watches)" sh -c "printf '%s\n' '# Frostline (install.sh)' $(printf "'%s' " "${want[@]}") > $SYSCTL_FILE && sysctl --system >/dev/null"
+if [ ${#want[@]} -gt 0 ] || ! cmp -s "$SYSCTL_FILE" <(sysctl_config); then
+  doit "Kernel settings (inotify, map count, pids)" apply_sysctl_floors
 fi
 
 # ---- 4. user and lingering --------------------------------------------------------------------------------------------
