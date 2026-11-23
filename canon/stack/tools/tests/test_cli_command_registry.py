@@ -1,0 +1,131 @@
+"""Exercise the generated flags, contracts, and plans without a device."""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from dataclasses import FrozenInstanceError, fields
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+
+from frostline_commands import tap, up_plan  # noqa: E402
+from frostline_commands.registry import COMMANDS  # noqa: E402
+from frostline_commands.schema import Route, code_mode_contracts  # noqa: E402
+from frostline_commands.up import UpArgs  # noqa: E402
+from generate_fl_types import render  # noqa: E402
+
+
+class RegistryContract(unittest.TestCase):
+    def test_advertised_flags_and_defaults(self) -> None:
+        env = dict(
+            os.environ, FROSTLINE_HOME=str(TOOLS.parent), FROSTLINE_OUTPUT="json"
+        )
+        args = [
+            sys.executable,
+            "-B",
+            "-c",
+            """import argparse, json, frostline
+from frostline_commands.registry import COMMANDS
+parser = frostline.parser()
+subparsers = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
+print(json.dumps({
+    command.name: {
+        "options": [action.dest for action in subparsers.choices[command.name]._actions],
+        "defaults": vars(parser.parse_args([command.name])),
+    }
+    for command in COMMANDS
+}))
+""",
+        ]
+        with tempfile.TemporaryDirectory() as state:
+            env["FROSTLINE_STATE"] = state
+            result = subprocess.run(
+                args, cwd=TOOLS, env=env, capture_output=True, text=True
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        advertised = json.loads(result.stdout)
+        for command in COMMANDS:
+            with self.subTest(command=command.name):
+                self.assertIn(Route.LOCAL, command.routes)
+                self.assertEqual(
+                    Route.CODE_MODE in command.routes, command.code_mode is not None
+                )
+                for option in fields(command.args_type):
+                    if flag := option.metadata.get("flag"):
+                        self.assertIn(
+                            flag.dest or option.name,
+                            advertised[command.name]["options"],
+                        )
+                parsed_defaults = argparse.Namespace(
+                    **advertised[command.name]["defaults"]
+                )
+                args_object = command.bind(parsed_defaults)
+                self.assertEqual(args_object, command.bind(argparse.Namespace()))
+                first = fields(args_object)[0].name
+                with self.assertRaises(FrozenInstanceError):
+                    setattr(args_object, first, getattr(args_object, first))
+
+    def test_skill_and_code_mode_contract(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "-B", str(TOOLS / "generate_cli_reference.py"), "--check"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        contracts = code_mode_contracts(COMMANDS)
+        self.assertEqual(set(contracts), {"tap", "up"})
+        manifest = json.loads((TOOLS / "verbs.json").read_text())
+        self.assertEqual(
+            {key: manifest["code_mode"]["calls"][key] for key in contracts},
+            contracts,
+        )
+        self.assertEqual(render(manifest), (TOOLS / "fl.d.ts").read_text())
+
+    def test_ordered_app_arguments_are_immutable(self) -> None:
+        from frostline_commands.up import COMMAND
+
+        values = ["first", "secret-name", "last"]
+        args = COMMAND.bind(argparse.Namespace(app_arg=values))
+        values.clear()
+        self.assertEqual(args.app_arg, ("first", "secret-name", "last"))
+
+
+class Plans(unittest.TestCase):
+    def test_up_uses_one_host_budget(self) -> None:
+        self.assertEqual(up_plan.readiness(None, None), up_plan.Readiness(300, None))
+        longer_ui = up_plan.readiness(40, 60)
+        self.assertEqual(longer_ui.seconds, 60)
+        self.assertIn("--ui-timeout 60 s is longer", longer_ui.warning or "")
+
+    def test_up_target_and_variant(self) -> None:
+        args = UpArgs(exec_host=True, auto_allow_alerts=True, location="12.5,-13")
+        expected = up_plan.LaunchTarget(
+            "settings", 1800, "alertallow+location.12.5_-13"
+        )
+        self.assertEqual(up_plan.target_plan(args, None), expected)
+        with self.assertRaisesRegex(
+            up_plan.LaunchUsage, "--idle goes with --exec-host"
+        ):
+            up_plan.target_plan(UpArgs(idle="30m"), None)
+        with self.assertRaisesRegex(up_plan.LaunchUsage, "give the location once"):
+            up_plan.target_plan(UpArgs(variant="location.1_2", location="3,4"), "App")
+        self.assertEqual(
+            up_plan.metro_address(" https://127.0.0.1:8081/ "), "127.0.0.1:8081"
+        )
+        self.assertEqual(up_plan.clock_variant("device", 8), ("device+timescale.8", 8))
+        self.assertEqual(up_plan.development_variant("services"), "services")
+
+    def test_tap_selects_one_target(self) -> None:
+        self.assertEqual(tap.plan(tap.TapArgs(x=1, y=2)), tap.Target.POINT)
+        self.assertEqual(tap.plan(tap.TapArgs(x="@e5~s1")), tap.Target.POINT)
+        self.assertEqual(tap.plan(tap.TapArgs(text="Example")), tap.Target.TEXT)
+        self.assertEqual(
+            tap.plan(tap.TapArgs(locate="the list button")), tap.Target.LOCATOR
+        )
+        with self.assertRaisesRegex(ValueError, "takes --text or --locate"):
+            tap.plan(tap.TapArgs(text="text", locate="button"))

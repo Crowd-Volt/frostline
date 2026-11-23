@@ -1,11 +1,12 @@
 """up reports intervals from this run and leaves missing observations unknown."""
+import argparse
 import json
-from pathlib import Path
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from test_wait import F
 from _scratch import scratch_dir
+from test_wait import F
 
 
 class UpPhases(unittest.TestCase):
@@ -31,7 +32,9 @@ class UpPhases(unittest.TestCase):
         self.assertEqual(result, dict(F.up_phase_times(), prepare_s=0.5))
 
     def test_refusal_returns_the_same_fields_with_unknown_values(self):
-        with mock.patch.object(F, '_cmd_up', side_effect=F.Fail('usage', 'invalid app')):
+        from frostline_commands import up_effects
+
+        with mock.patch.object(up_effects, 'launch', side_effect=F.Fail('usage', 'invalid app')):
             with self.assertRaises(F.Fail) as raised:
-                F.cmd_up(object())
+                up_effects.execute(argparse.Namespace(), F.CommandHost(vars(F)))
         self.assertEqual(raised.exception.extra['phases'], F.up_phase_times())

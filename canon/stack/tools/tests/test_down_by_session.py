@@ -654,9 +654,10 @@ class Leftovers(unittest.TestCase):
         brief = F.stop_by_brief(by)
         self.assertEqual(brief['why'], by['why'])
         self.assertEqual(brief['addressed'], by['addressed'])
-        src = (TOOLS / 'frostline.py').read_text()
-        self.assertGreaterEqual((src + Path(F.WP.__file__).read_text()).count("stopped_by'] = "), 2)   # _cmd_up, _up_warm
-        self.assertIn("**({'stopped_by': stop_by_brief(s['stop_by'])} if s.get('stop_by') else {})", src)   # up --standby
+        src = (TOOLS / 'frostline_commands/up_effects.py').read_text()
+        self.assertIn('out["stopped_by"] = host.stop_by_brief(s["stop_by"])', src)
+        self.assertIn('{"stopped_by": host.stop_by_brief(s["stop_by"])}', src)
+        self.assertIn('out["stopped_by"] = fl.stop_by_brief', Path(F.WP.__file__).read_text())
 
     def test_stop_saved_data_holder_records_who_asked(self):
         box = self.box

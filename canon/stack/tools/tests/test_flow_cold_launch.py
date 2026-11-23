@@ -11,28 +11,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ['FROSTLINE_HOME'] = str(Path(__file__).resolve().parents[2])
 os.environ['FROSTLINE_STATE'] = scratch_dir(prefix='flow-cold-')
 sys.argv = ['frostline']
-import frostline as F
+import frostline as F  # noqa: E402
+from frostline_commands import up_effects  # noqa: E402
 
 class ColdLaunch(unittest.TestCase):
     def launch(self, state):
         return F.flow_step(None, {'cmd': 'launchApp', 'arg': {}}, Path('/tmp'), state)
 
     def test_defaults_for_missing_ended_failed_and_dead_session(self):
-        expected = vars(F.parser().parse_args(['up', '--timeout', '240']))
+        expected = F.UP_SPEC.bind(F.parser().parse_args(['up', '--timeout', '240']))
         for session in (None, {'state': 'ended'}, {'state': 'failed'}, {'state': 'running'}):
             with self.subTest(session=session), patch.object(F, 'read_session', return_value=session), \
                  patch.object(F, 'supervisor_alive', return_value=False), \
-                 patch.object(F, 'cmd_up', return_value={'ok': True, 'session': 'new'}) as up, \
+                 patch.object(up_effects, 'execute', return_value={'ok': True, 'session': 'new'}) as up, \
                  patch.object(F, 'live_session', return_value={'id': 'new'}):
                 state = {}
                 self.launch(state)
-                self.assertEqual(vars(up.call_args.args[0]), expected)
+                self.assertEqual(F.UP_SPEC.bind(up.call_args.args[0]), expected)
                 self.assertEqual(state['session']['id'], 'new')
 
     def test_a_code_mode_run_never_cold_launches(self):
         """goru review finding 5: a recipe forwarded by a run must not start a session that outlives the run."""
         with patch.object(F, 'IN_RUN', True), patch.object(F, 'read_session', return_value=None), \
-                patch.object(F, 'cmd_up') as up:
+                patch.object(F.UP_EFFECTS, 'execute') as up:
             with self.assertRaisesRegex(F.StepFailed, 'does not start a session'):
                 self.launch({})
             up.assert_not_called()
@@ -40,7 +41,7 @@ class ColdLaunch(unittest.TestCase):
     def test_failed_boot_does_not_continue(self):
         for failure in ({'ok': False, 'error': 'boot failed'}, F.Fail('boot', 'boot failed')):
             with self.subTest(failure=failure), patch.object(F, 'read_session', return_value=None), \
-                 patch.object(F, 'cmd_up', **({'side_effect': failure} if isinstance(failure, Exception) else {'return_value': failure})), \
+                 patch.object(up_effects, 'execute', **({'side_effect': failure} if isinstance(failure, Exception) else {'return_value': failure})), \
                  patch.object(F, 'live_session') as live:
                 with self.assertRaises((F.StepFailed, F.Fail)):
                     self.launch({})
@@ -49,11 +50,11 @@ class ColdLaunch(unittest.TestCase):
     def test_in_process_launch_preserves_selected_device(self):
         with patch.object(F, 'DEVICE', 'owned'), patch.object(F, 'read_session', return_value=None), \
              patch.object(F, 'live_session', return_value={'id': 'new'}):
-            def up(args):
+            def up(args, host: up_effects.Host):
                 self.assertEqual(F.DEVICE, 'owned')
                 self.assertFalse(args.sigtrace)
                 return {'ok': True}
-            with patch.object(F, 'cmd_up', side_effect=up):
+            with patch.object(up_effects, 'execute', side_effect=up):
                 self.launch({})
 
 
@@ -80,7 +81,7 @@ class PublicSelection(unittest.TestCase):
         self.stack.enter_context(patch.object(F, 'supervisor_alive', return_value=False))
         self.stack.enter_context(patch.object(F, 'live_session', return_value=self.session))
         self.stack.enter_context(patch.object(F, 'frame_bytes', return_value=None))
-        self.up = self.stack.enter_context(patch.object(F, 'cmd_up', return_value={'ok': True, 'session': 'new'}))
+        self.up = self.stack.enter_context(patch.object(up_effects, 'execute', return_value={'ok': True, 'session': 'new'}))
         self.relaunch = self.stack.enter_context(patch.object(F, 'cmd_relaunch', return_value={}))
 
     def run_flow(self, *flags):
@@ -90,13 +91,13 @@ class PublicSelection(unittest.TestCase):
         for target in ('Example', str(self.app)):
             for session in (None, {'state': 'ended'}, {'state': 'failed'}, {'state': 'ready'}):
                 with self.subTest(target=target, session=session), patch.object(F, 'read_session', return_value=session):
-                    def up(a):
+                    def up(a, host: up_effects.Host):
                         self.assertEqual(F.DEVICE, 'owned')
                         return {'ok': True, 'session': 'new'}
                     self.up.side_effect = up
                     self.assertTrue(self.run_flow('--app', target, '--variant', 'device', '--app-id', 'test.example')['ok'])
                     expected = F.parser().parse_args(['up', '--timeout', '240', '--app', str(self.app), '--variant', 'device'])
-                    self.assertEqual(vars(self.up.call_args.args[0]), vars(expected))
+                    self.assertEqual(F.UP_SPEC.bind(self.up.call_args.args[0]), F.UP_SPEC.bind(expected))
 
     def test_missing_ambiguous_and_conflicting_identity(self):
         for flags in ((), ('--app', 'missing')):
@@ -162,7 +163,7 @@ class PublicSelection(unittest.TestCase):
 
     def cold_session_after_up(self):
         started = []
-        def up(args):
+        def up(args, host: up_effects.Host):
             started.append(args)
             return {'ok': True, 'session': 'new'}
         def live(*args, **kwargs):

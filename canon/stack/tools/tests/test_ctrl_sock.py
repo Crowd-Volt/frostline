@@ -450,14 +450,14 @@ class CliBridge(unittest.TestCase):
             with mock.patch.object(self.cli, 'name_tabs'), mock.patch.object(self.cli, 'hosted_trees', return_value=[]):
                 self.assertEqual(self.cli.get_tree(self.session)['nodes'], [])
             tap = argparse.Namespace(x=10, y=20, text=None, hold=80)
-            self.assertEqual(self.cli.cmd_tap(tap)['injector'], 'done')
+            self.assertEqual(self.cli.TAP_SPEC.handler(self.cli.TAP_SPEC.bind(tap), self.cli.CommandHost(vars(self.cli)))['injector'], 'done')
             job.result(timeout=3)
         with mock.patch.object(self.cli, 'text_cmd', return_value={'status': 'ok', 'nodes': []}) as legacy, \
                 mock.patch.object(self.cli, 'name_tabs'), mock.patch.object(self.cli, 'hosted_trees', return_value=[]):
             self.cli.get_tree(self.session)
             legacy.assert_called_once_with(self.session, 'tree', '', forget=False)
         with mock.patch.object(self.cli, 'send_plan', return_value=(2, {'status': 'done'})) as legacy:
-            self.assertEqual(self.cli.cmd_tap(tap)['plan'], 2)
+            self.assertEqual(self.cli.TAP_SPEC.handler(self.cli.TAP_SPEC.bind(tap), self.cli.CommandHost(vars(self.cli)))['plan'], 2)
             legacy.assert_called_once()
 
     def test_lost_tap_reply_never_uses_legacy_fallback(self):
@@ -465,7 +465,7 @@ class CliBridge(unittest.TestCase):
         with self.cli._control_server(self.session), mock.patch.object(CTRL.Client, 'call', side_effect=TimeoutError), \
                 mock.patch.object(self.cli, 'send_plan') as legacy:
             with self.assertRaisesRegex(self.cli.Fail, 'control socket interrupted'):
-                self.cli.cmd_tap(tap)
+                self.cli.TAP_SPEC.handler(self.cli.TAP_SPEC.bind(tap), self.cli.CommandHost(vars(self.cli)))
             legacy.assert_not_called()
 
     def test_present_wait_samples_the_bound_frames_directory(self):

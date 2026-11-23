@@ -1,10 +1,10 @@
 """Shutdown observations never authorize eviction or hide unknown cleanup."""
 import json
-from pathlib import Path
-from typing import Any
 import sys
 import tempfile
 import unittest
+from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -148,10 +148,10 @@ class PublicPaths(unittest.TestCase):
     write = Resources.write
     def cli(self, state='ended'):
         import ast
-        import types
         import time
+        import types
         source = Path(__file__).resolve().parents[1] / 'frostline.py'
-        names = {'cmd_down', '_cmd_down', 'cmd_status', 'shutdown_resources', 'Fail'} | {'stop_requester', '_proc_ppid_uid', '_proc_comm', '_why_text', 'note_stop', 'session_started', '_epoch_text', 'down_mismatch', '_down_addressed', '_standby_claim_held', '_down_ask', 'STOP_REQUESTS', 'STOP_REQUESTS_MAX_BYTES'}
+        names = {'cmd_down', '_cmd_down', 'shutdown_resources', 'Fail'} | {'stop_requester', '_proc_ppid_uid', '_proc_comm', '_why_text', 'note_stop', 'session_started', '_epoch_text', 'down_mismatch', '_down_addressed', '_standby_claim_held', '_down_ask', 'STOP_REQUESTS', 'STOP_REQUESTS_MAX_BYTES'}
         nodes = [n for n in ast.parse(source.read_text()).body if getattr(n, 'name', None) in names
                  or (isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', None) in names)]
         session = dict(self.session, id='selected', run=str(self.run), state=state, t_up=0)
@@ -173,6 +173,12 @@ class PublicPaths(unittest.TestCase):
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), ns)
         return ns, types.SimpleNamespace(timeout=1)
 
+    def status(self, namespace: dict[str, object]) -> dict[str, object]:
+        from frostline_commands.host import Host
+        from frostline_commands.status import StatusArgs, run
+
+        return run(StatusArgs(), Host(namespace))
+
     def test_actual_public_down_status_and_repeat(self):
         ns, args = self.cli()
         with patch.object(S, 'mount_census', return_value=[self.mount]):
@@ -180,7 +186,7 @@ class PublicPaths(unittest.TestCase):
                 out = ns['cmd_down'](args)
                 self.assertTrue(out['ok'])
                 self.assertTrue(out['shutdown_resources']['runtime_stopped'])
-            self.assertEqual(ns['cmd_status'](args)['shutdown_resources'], out['shutdown_resources'])
+            self.assertEqual(self.status(ns)['shutdown_resources'], out['shutdown_resources'])
 
     def test_active_dead_supervisor_and_cache_builder_separate(self):
         ns, args = self.cli('running')
@@ -198,7 +204,8 @@ class PublicPaths(unittest.TestCase):
             raise ns['Fail']('cleanup-failed', 'denied')
         ns['killrun'] = denied
         with patch.object(S, 'mount_census', return_value=[self.mount]):
-            out = ns['cmd_status'](args)['shutdown_resources']
+            out = self.status(ns)['shutdown_resources']
+            assert isinstance(out, dict)
             self.assertIsNone(out['runtime_stopped'])
             self.assertFalse(out['cleanup_verified'])
 

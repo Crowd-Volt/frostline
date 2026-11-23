@@ -48,9 +48,9 @@ class UpResult(unittest.TestCase):
         self.assertEqual(s['state'], 'ready')   # what the session file holds, and what the trace's result repeated
         self.assertEqual(ERR.launch_failed_state(s), 'app-exited')
         self.assertEqual(ERR.launch_failed_state({'state': 'ready', 'ui': False}), 'no-ui')
-        src = (HERE / 'frostline.py').read_text()
-        at = src.index("raise Fail('launch-failed', '%s; the session is kept")
-        self.assertIn('state=ERR.launch_failed_state(s)', src[at - 900:at])   # the failing branch sets it before it raises
+        src = (HERE / 'frostline_commands/up_effects.py').read_text()
+        at = src.index("state=host.ERR.launch_failed_state(s)")
+        self.assertIn("the session is kept", src[at:at + 900])   # the failing branch sets it before it raises
 
     def test_the_message_does_not_send_a_member_to_the_daemon_log_they_cannot_open(self):
         def stat_fn(p):

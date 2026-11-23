@@ -117,9 +117,8 @@ class ASlowLaunchSaysWhereItIs(unittest.TestCase):
         self.assertEqual(sorted(o), ['elapsed_s', 'note', 'phase'])
         self.assertGreaterEqual(o['elapsed_s'], 40)
         self.assertNotIn('note', F.up_progress({'t_up': time.time() - 3}, Path(scratch_dir(self.addCleanup))))
-        src = (HERE / 'frostline.py').read_text()
-        body = src[src.index('def cmd_status(a):'):src.index('def native_frame(')]
-        self.assertIn("out['progress'] = up_progress(s, Path(s['run']))", body)
+        body = (HERE / 'frostline_commands/status.py').read_text()
+        self.assertIn('out["progress"] = host.up_progress(s, Path(s["run"]))', body)
 
 
 if __name__ == '__main__':

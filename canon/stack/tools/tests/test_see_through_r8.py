@@ -347,7 +347,9 @@ class SessionLimit(unittest.TestCase):
         a = F.parser().parse_args(['up', 'MyApp', '--minutes', '120'])
         with mock.patch.object(CU, 'session_limit', lambda stack: lim):
             with self.assertRaises(F.Fail) as c:
-                F._cmd_up(a)
+                from frostline_commands import up_effects
+
+                up_effects.execute(a, F.CommandHost(vars(F)))
         e = c.exception
         self.assertEqual((e.kind, e.extra['why'], e.extra['next']), ('usage', 'session-limit', 'frostline up MyApp --minutes 60'))
         self.assertIn('61 to 1439', e.message)

@@ -1,0 +1,1332 @@
+"""Device reservation, staging, and readiness for up."""
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from . import up_plan as plan
+from .host import Host
+from .schema import Result
+from .up import COMMAND as UP
+
+
+def execute(a: argparse.Namespace, host: Host) -> Result:
+    # Own refused-run cleanup here so it cannot replace the original startup error.
+    try:
+        try:
+            return launch(a, host)
+        except plan.LaunchUsage as error:
+            raise host.Fail("usage", str(error), **error.extra) from error
+    except Exception as error:
+        if isinstance(error, host.Fail):
+            error.extra.setdefault("phases", host.up_phase_times())
+            if getattr(a, "_warm", None):
+                error.extra.setdefault("warm", a._warm)  # lab 3 v197
+        stop = getattr(
+            a, "_trace_stop_unrecorded", None
+        )  # active density r2: a tracer this refused up started (see below)
+        if stop and os.environ.get("FROSTLINE_TRACE_ABORT_ON_REFUSAL", "1") != "0":
+            try:
+                open(
+                    stop + ".abort", "a"
+                ).close()  # the tracer polls STOP.abort (L4-0143) and quits without a record
+            except OSError:
+                pass
+        pending = getattr(a, "_pending_run", None)
+        if pending is not None:
+            try:
+                pending.rmdir()  # only an empty, refused run; never erase launch evidence
+            except OSError:
+                pass
+        raise
+
+
+@dataclass(frozen=True, slots=True)
+class LaunchIntent:
+    overlay_source: Path | None
+    overlay_expected: dict[str, str] | None
+    device_type_info: dict[str, object] | None
+    deadline: float
+    budget: float
+    recipe_app: str | None
+    given: dict[str, object]
+    replayed: dict[str, object]
+
+
+@dataclass(frozen=True, slots=True)
+class Reservation:
+    lock_fd: int
+    host_fd: int | None
+    free_gb: float
+    trace_stop: str | None
+    ls_wait: object
+    bg_stopped: object
+    ns_prune: object
+
+
+@dataclass(frozen=True, slots=True)
+class StagedLaunch:
+    session: dict[str, Any]
+    sid: str
+    run: Path
+    launch_secrets_file: Path | None
+    app_seconds: int
+    lifetime: dict[str, object] | None
+
+
+def launch(a: argparse.Namespace, host: Host) -> Result:
+    intent = configure_launch(a, host)
+    if isinstance(intent, dict):
+        return intent
+    reservation = reserve_launch(a, host, intent)
+    staged = stage_launch(a, host, intent, reservation)
+    proc, cache_warning = start_supervisor(a, host, intent, reservation, staged)
+    return wait_for_launch(
+        a, host, intent, staged, proc, cache_warning, reservation.free_gb
+    )
+
+
+def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result:
+    a._t_begin = time.time()
+    overlay_source = getattr(a, "dev_overlay", None)
+    overlay_expected = None
+    if overlay_source is not None:
+        import frostline_overlay as overlay
+
+        try:
+            overlay.require_local(
+                host.INSTALLED,
+                background=host.GATED
+                or a.no_wait
+                or getattr(a, "exec_host", False)
+                or bool(getattr(a, "xct", None)),
+            )
+            overlay.session_options(a)
+            overlay_source = overlay.source_path(overlay_source)
+            content = json.loads((host.CFG.home / "stack/KIT-FILES.json").read_text())[
+                "content_sha256"
+            ]
+            overlay_expected = overlay.requested(overlay_source, content)
+            a.ephemeral = True
+        except (OSError, ValueError, KeyError) as error:
+            raise host.Fail("permission", str(error)) from error
+    host._standby_variant_refused(a)  # lab 3 v194 (F3)
+    if getattr(a, "standby", False):  # lab 3 v193 (Wave 2C part 1)
+        host._warm_pool_args(a)
+    recipe_app = None
+    given, replayed = {}, {}
+    if (
+        getattr(a, "target", None)
+        and not getattr(a, "app", None)
+        and not host.GATED
+        and host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
+        and not any(
+            getattr(a, k, False) for k in ("standby", "exec_host", "xct", "ui_test")
+        )
+    ):
+        hit = host._resolve_caller_app(a, a.target)
+        if hit and host.H.recipe_allowed(host.CFG, hit):
+            recipe_app = hit
+            given, replayed = host.H.up_recipe(
+                a, host.H.launch_settings(hit, host.CFG).get("recipe"), sys.argv[1:]
+            )
+    readiness = plan.readiness(a.timeout, getattr(a, "ui_timeout", None))
+    budget = readiness.seconds
+    if readiness.warning:
+        print(readiness.warning, file=sys.stderr)
+    if (
+        getattr(a, "keychain", False)
+        or getattr(a, "keep_keychain", False)
+        or getattr(a, "force", False)
+    ) and not getattr(a, "clear_state", False):
+        raise host.Fail(
+            "usage",
+            "--keychain / --keep-keychain / --force go with --clear-state (they decide how much of the app data the clear keeps)",
+        )
+    if not getattr(
+        a, "exec_host", False
+    ):  # tooling r8: a length this kit cannot start is refused here, not 8 s into the launch
+        cannot = host.CU.session_minutes_refusal(
+            a.minutes, host.CU.session_limit(host.CANON)
+        )
+        if cannot:
+            target = getattr(a, "target", None) or getattr(a, "app", None) or "NAME"
+            raise host.Fail(
+                "usage",
+                cannot[0],
+                why="session-limit",
+                minutes_max=host.CU.session_limit(host.CANON)["max"],
+                next=f"frostline up {target} --minutes {cannot[1]:d}",
+            )
+    if (
+        not getattr(a, "standby", False)
+        and host.DEVICE
+        and host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
+    ):  # lab 3 v197: this device's standby, when it can serve this up
+        claimed = host._pool_up(a)
+        if claimed is not None:
+            if (
+                claimed.get("state") == "ready"
+                and recipe_app
+                and (
+                    recipe := host.H.launch_recipe_result(
+                        host.CFG, recipe_app, given, replayed
+                    )
+                )
+            ):
+                claimed["recipe"] = recipe
+            return claimed
+    if getattr(a, "from_device", None) and not (
+        getattr(a, "app", None) or getattr(a, "target", None)
+    ):
+        a.target = host._snapshot_app_target(a.from_device)
+    up_deadline = (
+        time.monotonic() + budget
+    )  # C149: one host readiness budget (L4-0183: also honours --ui-timeout)
+    launch_args = UP.bind(a)
+    target = plan.target_plan(launch_args, launch_args.target)
+    a.target, a.variant = target.target, target.variant
+    if target.idle_seconds is not None:
+        a.exec_idle_s = target.idle_seconds
+    host._profile_variant(a)  # lab 2 t175
+    host._locale_variant(a)  # lab 4 t92
+    host._timezone_variant(a)  # lab 5 r11
+    device_type_info = host._device_type_variant(a)  # device-sizes step 1
+    if (
+        getattr(a, "app", None)
+        and not getattr(a, "target", None)
+        and "/" not in a.app
+        and not Path(a.app).exists()
+    ):
+        # tooling lane r6 (lab 4 wishlist): `up --app settings` was read as a path in the current folder and answered with a
+        # permission error about /. A bare word that is no path is a name, as `up NAME`
+        a.target, a.app = a.app, None
+    if getattr(a, "target", None):
+        if a.app:
+            raise host.Fail(
+                "usage", "give the app once: frostline up NAME (or --app PATH)"
+            )
+        hit = recipe_app or host._resolve_caller_app(a, a.target)
+        if not hit:
+            names = [x["name"] for x in host.H.list_apps(host.CFG)]
+            raise host.Fail(
+                "not-found",
+                f"no app called {a.target!r}",
+                apps=names,
+                next=host.ERR.up_not_found_next(
+                    a.target, names
+                ),  # DOGFOOD-3 F18: from the name asked for
+                why=("Added apps: {}.".format(", ".join(names)))
+                if names
+                else "No apps are added yet.",
+            )
+        a.app = hit
+    elif getattr(a, "app", None):
+        a.app = host._checked_member_app_path(a, a.app)
+    if getattr(a, "metro_url", None):
+        a.metro_url = plan.metro_address(a.metro_url)
+    # lab 5 r18 (DJ trace audit L5-1): --metro alone no longer replaces the URL the app was added with by 127.0.0.1:8081;
+    # only an explicit --metro-url overrides the stored one
+    if getattr(a, "app", None) and not getattr(a, "metro_url", None):
+        ls = host.H.launch_settings(
+            a.app
+        )  # canon4.16: the Metro an added dev-client build was added with
+        if ls.get("metro_url"):
+            a.metro_url = ls["metro_url"]
+            if not getattr(a, "metro_bundle_sha256", None):
+                a.metro_bundle_sha256 = ls.get("metro_bundle_sha256")
+    if getattr(a, "dev", False):
+        a.variant = plan.development_variant(a.variant or "")
+    return LaunchIntent(
+        overlay_source,
+        overlay_expected,
+        device_type_info,
+        up_deadline,
+        budget,
+        recipe_app,
+        given,
+        replayed,
+    )
+
+
+def reserve_launch(
+    a: argparse.Namespace, host: Host, intent: LaunchIntent
+) -> Reservation:
+    overlay_expected = intent.overlay_expected
+    up_deadline = intent.deadline
+    ls_wait = (
+        host._ls_prep_wait(a, deadline=up_deadline)
+        if overlay_expected is None
+        and host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
+        else None
+    )  # canon4.20 goal 4
+    if time.monotonic() >= up_deadline and not a.no_wait:
+        raise host.Fail(
+            "timeout",
+            "launch preparation exhausted the host timeout",
+            ls_prep_wait=ls_wait,
+        )
+    bg_stopped = (
+        host._bg_stop_recording()
+        if overlay_expected is None
+        and host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
+        else None
+    )  # lab 2 t114 (before any lock)
+    lock_fd = host_fd = None
+    if host.DEVICE is None and not host.SOLO and not host.GATED:
+        # lab 4 L4-0232 (team decision c): a plain up while only tool devices (exec-host) are up takes a free device (as
+        # --device auto) instead of waiting 30 s on their host lock and failing busy; --solo still waits for the whole box
+        live = host.live_sessions()
+        if (
+            live
+            and all(x.get("exec_host") or x.get("xct") for _, x in live)
+            and all(Path(p).parent != host.AGENT_ROOT for p, _ in live)
+        ):
+            host.select_auto_device()
+            os.environ["FROSTLINE_DEVICE"] = "auto"
+            a._moved = (
+                "only tool devices (exec-host) were up: this launch took a free device"
+            )
+    if host._DEV_ARG == "auto":  # lab 4 L4-0097: first free d1..d16
+        names = host._auto_names()
+        for name in names:
+            lock_fd = host._lock_device(name)
+            if lock_fd is not None:
+                s = host.read_session()
+                if (
+                    s
+                    and s.get("state") not in ("ended", "failed")
+                    and host.supervisor_alive(s)
+                ) or (
+                    host.MULTI
+                    and host.USERS.device_check(
+                        "up", name, host.STATE, host.CALLER, False, False
+                    )
+                ):
+                    os.close(
+                        lock_fd
+                    )  # live, or (shared box) not this caller's to start
+                    lock_fd = None
+                    continue
+                break
+        if lock_fd is None:  # L4-0247 (was: 'no free device (d1..dN all live)')
+            held = host._visible_holders(
+                [
+                    dict(
+                        host._holder(p, x),
+                        **(
+                            {"pool": True}
+                            if x.get("standby")
+                            and not (x["standby"] or {}).get("claimed_at")
+                            else {}
+                        ),
+                    )
+                    for p, x in host.live_sessions()
+                    if host._session_device(p) not in (None, host.BG_DEVICE)
+                ]
+            )  # lab 3 v198 (P3)
+            if host.MULTI and host.CALLER:
+                raise host.Fail(
+                    "busy",
+                    f"All {len(names)} of your devices ({names[0]} ... {names[-1]}) are in use. End one you no longer need (`frostline --device "
+                    f"{names[0]} down`), then try again.",
+                    holders=held,
+                    next="frostline devices   (who holds which device)",
+                )
+            raise host.Fail(
+                "busy",
+                f"All {host.DEVICE_MAX:d} devices are in use. End one you no longer need (`frostline --device dN down`), then try again.",
+                holders=held,
+                next="frostline devices   (who holds which device)",
+            )
+    host._require_metro_forward(getattr(a, "metro_url", None))
+    trace_stop = (
+        host.readahead_start(a) if overlay_expected is None else None
+    )  # lab 4 L4-0051/L4-0081: before seal verify (canon4.12 r7)
+    # active density r2: cmd_up aborts it if this up fails before the supervisor has been started (the review of #1180: not merely
+    # before the session dict holds the path; staging, the capacity check, the supervisor log and the spawn still run after that).
+    # MEASURED (r1, 4.37.11): `up --device b1` on a running b1 left the tracer at 100% of a core until its 240 s deadline.
+    # FROSTLINE_TRACE_ABORT_ON_REFUSAL=0: as before.
+    a._trace_stop_unrecorded = trace_stop
+    s = host.read_session()
+    if s and s.get("state") not in ("ended", "failed") and host.supervisor_alive(s):
+        h = host._holder(
+            host.SESSION, s
+        )  # L4-0247: say where, since when, and what to do
+        cmd = host._down_cmd(h)
+        nxt = host._next_down(h)
+        if (
+            not host.DEVICE
+            and not host.MULTI
+            and not (h.get("owner") and h["owner"] == host._me())
+        ):
+            nxt = host.busy_next()  # canon4.35.1 (kept in 4.36): a caller that is not the service user gets a device of its own
+        raise host.Fail(
+            "busy",
+            "{} is already {} {}({}). End it first ({}), or start another on {}.".format(
+                h["app"],
+                "running" if s.get("state") == "ready" else s.get("state"),
+                f"on device {host.DEVICE} " if host.DEVICE else "",
+                ", ".join(
+                    x
+                    for x in (
+                        ("{}'s".format(h["owner"]))
+                        if h.get("owner") and h["owner"] != host._me()
+                        else None,
+                        "started {}".format(h["started"]) if h.get("started") else None,
+                        "ends by {}".format(h["ends_by"]) if h.get("ends_by") else None,
+                    )
+                    if x
+                )
+                or "live",
+                host._ask(h, cmd),
+                host._another_device_text(),
+            ),
+            session=s.get("id"),
+            device=host.DEVICE,
+            holders=[h],
+            next=nxt,
+            why="One app runs per device (or in the solo session) at a time.",
+        )
+    host.capacity_check(
+        evict=not getattr(a, "standby", False)
+    )  # lab 4 L4-0245: answer at once when the box is full (checked again under CPUS.lock below)
+    free_gb = host.preflight()
+    if lock_fd is None:
+        if host.DEVICE:
+            host.STATE.mkdir(parents=True, exist_ok=True)
+        lock_fd = os.open(host.LAUNCH_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            host._launch_lock(lock_fd, fcntl.LOCK_EX)
+        except OSError:
+            os.close(lock_fd)
+            if host.DEVICE:  # L4-0247 (was: 'device dN is held by another launch')
+                raise host.Fail(
+                    "busy",
+                    f"Device {host.DEVICE} is busy: another `up` or `down` on it is in progress. Pick {host._another_device_text()}, or wait a moment "
+                    "and try again.",
+                    next=host._same_up_on_device(),
+                ) from None
+            host.busy_if_devices()  # devices hold the host lock shared
+            raise host.Fail(
+                "busy",
+                "Another `frostline up` is starting on this box right now. Wait for it (`frostline status`), "
+                "then try again.",
+                why="A solo launch runs alone on the box.",
+                next="frostline status",
+            ) from None
+    if (
+        host.MULTI and host.DEVICE and not host.GATED
+    ):  # lab 4 L4-0224: the device is the caller's while its lock is held (owner.json)
+        if (
+            host._DEV_ARG == "auto"
+        ):  # a slot taken by auto: checked here, now that it is known
+            refused = host.USERS.device_check(
+                "up",
+                host.DEVICE,
+                host.STATE,
+                host.CALLER,
+                False,
+                getattr(a, "owner_force", False),
+            )
+            if refused:
+                os.close(lock_fd)
+                raise host.Fail("permission", refused[0], next=refused[1])
+        host.USERS.claim(host.STATE, host.CALLER)
+    if (
+        host.DEVICE and host.DEVICE != host.BG_DEVICE
+    ):  # lab 4 L4-0097: devices share the host; a solo session holds LAUNCH.lock exclusive and excludes them
+        host_fd = os.open(host.HOST_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            host._launch_lock(host_fd, fcntl.LOCK_SH)
+        except OSError:
+            os.close(host_fd)
+            os.close(lock_fd)
+            host.busy_solo_holds_box()  # L4-0247 (was: 'a solo launch holds LAUNCH.lock (devices wait for it to end)')
+    # Prune only stale, unused namespaces and keep every live session's namespace.
+    keep = sorted(
+        {
+            os.path.dirname(x["prefix"])
+            for _, x in host.live_sessions()
+            if x.get("prefix")
+        }
+    )
+    try:
+        pr = host._run_up_preparation(
+            ["python3", "-B", str(host.CANON / "tools/nsprune.py"), "stale", *keep],
+            up_deadline,
+            limit=900,
+            capture_output=True,
+            text=True,
+            env=dict(os.environ, FROSTLINE_STATE=str(host.R)),
+        )
+        ns_prune = (
+            json.loads(pr.stdout.strip().splitlines()[-1])
+            if pr.returncode == 0 and pr.stdout.strip()
+            else {"rc": pr.returncode, "stderr": pr.stderr[-300:]}
+        )
+    except (subprocess.TimeoutExpired, ValueError) as e:
+        ns_prune = {"error": repr(e)}
+    verifier = (
+        host.CANON / "tools/kit_verify.py" if host.INSTALLED else host.CANON / "seal.py"
+    )  # canon4.10 H13: the kit + setup outputs
+    verify_args = ["--read-only"] if overlay_expected is not None else []
+    v = host._run_up_preparation(
+        ["python3", "-B", str(verifier), "verify", *verify_args],
+        up_deadline,
+        capture_output=True,
+        text=True,
+        cwd=host.CANON,
+    )
+    if v.returncode:
+        msg, extra = host.ERR.verify_failed(
+            verifier.name, v.stdout + v.stderr
+        )  # tooling lane: the first file that differs
+        raise host.Fail("verify", msg, output=(v.stdout + v.stderr)[-600:], **extra)
+    return Reservation(
+        lock_fd, host_fd, free_gb, trace_stop, ls_wait, bg_stopped, ns_prune
+    )
+
+
+def stage_launch(
+    a: argparse.Namespace, host: Host, intent: LaunchIntent, reservation: Reservation
+) -> StagedLaunch:
+    overlay_expected = intent.overlay_expected
+    device_type_info = intent.device_type_info
+    ls_wait = reservation.ls_wait
+    ns_prune = reservation.ns_prune
+    trace_stop = reservation.trace_stop
+    sid = a.name or host._unique_sid()
+    if not re.fullmatch(r"[0-9A-Za-z.-]+", sid):
+        raise host.Fail("usage", "name must match [0-9A-Za-z.-]+")
+    run = host.RUNS / sid
+    if (
+        run.exists()
+    ):  # lab 4 L4-0171: a run name is used once; its evidence is never overwritten
+        raise host.Fail(
+            "usage",
+            f"run name {sid!r} was already used: run names are single-use and its run directory stays ({run}); "
+            "pass a new --name, or omit it for agent-<UTC time>",
+            run=str(run),
+        )
+    launch_secrets_file, secrets_kept = host._launch_secrets(
+        a, sid
+    )  # canon4.26 goal 2 (raises before anything starts)
+    run.mkdir(parents=True)
+    if host.MULTI:
+        host.USERS.claim(
+            run, host.CALLER
+        )  # L4-0228: the run is the caller's (their _scrub may redact it)
+    a._pending_run = run
+    ts_life = int(getattr(a, "time_scale", 1) or 1)
+    app_seconds = (
+        host.EXEC_HOST_BOUND_S if getattr(a, "exec_host", False) else a.minutes * 60
+    )
+    lifetime = (
+        None
+        if getattr(a, "exec_host", False)
+        else host.session_lifetime(a.minutes, ts_life)
+    )
+    # canon4.10 H12 (lab 2 H14): scene appearance, the Mac status-bar override and extra app arguments become variant tokens
+    plain_args = (
+        []
+        if launch_secrets_file
+        and any(
+            isinstance(x, host._SecretRef) for x in (getattr(a, "app_arg", None) or [])
+        )
+        else (getattr(a, "app_arg", None) or [])
+    )  # with a --secret-arg every argument goes through the secrets file, in order
+    auto_args = host.devmenu_launch_args(
+        a
+    )  # r27 (DJ ask): a Metro launch into a dev-menu app hides the overlay by default
+    extra = (
+        (["uis" + a.appearance] if getattr(a, "appearance", None) else [])
+        + (["sb941"] if getattr(a, "status_bar_941", False) else [])
+        + (["posture." + a.posture] if getattr(a, "posture", None) else [])
+        + [
+            f"set.{n}.{getattr(a, d)}"
+            for n, d in host.DEVICE_SETTING_FLAGS
+            if getattr(a, d, None)
+        ]
+        + ["arg." + x.encode().hex() for x in auto_args + plain_args]
+    )  # lab 2 C188: device settings (--reduce-motion on|off, ...)
+    if extra:
+        a.variant = "+".join(([a.variant] if a.variant else []) + extra)
+    if getattr(a, "scale", None):  # lab 3 v126: frostline up --scale N
+        a.variant = "+".join(x for x in (a.variant, f"screenscale.{a.scale:d}") if x)
+    # canon4.37.6: without --scale no token is added, so launch.py's own default applies: 3x, and 1x by rule for apps that draw
+    # their whole screen on the GPU. 4.37.5 forced 1x here because XCUITest found fewer elements hittable at 3x; #730 (hit test
+    # answered by DisplayHost) and #739 (web-view helpers are not AX apps) fixed that (parity gate at 3x: hittable 57/57).
+    # `--scale 1` is the opt-out.
+    ts_n = int(
+        getattr(a, "time_scale", 1) or 1
+    )  # lab 3 v61 L3-0331: frostline up --time-scale N
+    if ts_n != 1:
+        a.variant, ts_n = plan.clock_variant(a.variant or "", ts_n)
+        # C146: these are host wall-clock budgets. Slowing device clocks must
+        # not turn --timeout 240 into a 960-second CLI wait. Callers may ask for
+        # longer host budgets explicitly when testing a slow device clock.
+    s: dict[str, Any] = {
+        "id": sid,
+        "state": "booting",
+        "run": str(run),
+        "variant": a.variant or "",
+        "profile": "lean" if "lean" in (a.variant or "").split("+") else "warm",
+        "app_seconds": app_seconds,
+        "t_up": host.T_START,
+        "recipe_sha256": hashlib.sha256(host.RECIPE.read_bytes()).hexdigest(),
+        "sigtrace": bool(a.sigtrace),
+        "doctor": bool(getattr(a, "doctor", False)),
+        "ui_timeout": float(getattr(a, "ui_timeout", None) or 300),
+    }
+    if getattr(
+        a, "frame_rate", None
+    ):  # lane active-density r3: per-device choice of the adaptive frame rate
+        s["frame_rate_mode"] = a.frame_rate
+    if device_type_info:
+        s["device_type"] = device_type_info
+    if getattr(a, "framestats", False):
+        # tooling lane (audit row 8): the Metal layer logs its present-to-present statistics every N frames; `frostline stats`
+        # reads them as the app's frame rate. The switch reaches the app as every FROSTLINE_CHILD_ENV_* variable does.
+        import frostline_stats as ST
+
+        os.environ.setdefault(ST.FRAMESTATS_ENV, str(ST.FRAMESTATS_WINDOW))
+        s["framestats"] = (
+            int(os.environ[ST.FRAMESTATS_ENV])
+            if os.environ[ST.FRAMESTATS_ENV].isdigit()
+            else ST.FRAMESTATS_WINDOW
+        )
+    if ts_n != 1:  # lab 3 v61 L3-0331
+        s["time_scale"] = {
+            "n": ts_n,
+            "token": f"timescale.{ts_n:d}",
+            "clocks": "device time = epoch + (host - epoch) / N",
+        }
+        if getattr(a, "app", None) and Path(a.app).is_dir():
+            reads = host.direct_timer_reads(a.app)
+            s["time_scale"]["direct_timer_reads"] = reads
+            if reads:
+                print(
+                    f"frostline: --time-scale: {Path(a.app).name} reads the hardware counter directly in "
+                    f"{sum(reads.values()):d} place(s) ({', '.join(sorted(reads)[:3])}); that code sees real time, not app time",
+                    file=sys.stderr,
+                )
+    if overlay_expected is not None:
+        s["dev_overlay"] = {"requested": overlay_expected}
+    s["ns_prune"] = ns_prune  # lab 4 L4-0095
+    if secrets_kept:
+        s["secrets"] = secrets_kept  # names only
+    if getattr(a, "exec_host", False):  # canon4.25 goal 6
+        s["exec_host"] = {"idle_s": a.exec_idle_s, "bound_s": host.EXEC_HOST_BOUND_S}
+        with contextlib.suppress(OSError):
+            (host.STATE / host.EXEC_ACTIVITY).unlink()
+    if ls_wait:
+        s["ls_prep_wait"] = ls_wait  # canon4.20 goal 4
+    if host.DEVICE:
+        s["device"] = host.DEVICE  # lab 4 L4-0097
+    host._probe().configure_session(a, s)
+    if trace_stop:
+        s["readahead_trace_stop"] = (
+            trace_stop  # lab 4 L4-0081: the supervisor creates it at first UI
+        )
+    if (
+        getattr(a, "app", None)
+        and not getattr(a, "xct", None)
+        and not Path(a.app).is_dir()
+    ):
+        why = host.unreadable_why(
+            a.app
+        )  # lab 3 v50: a permission problem is not "no app"
+        if why:
+            raise host.Fail("usage", why)
+        raise host.Fail(
+            "usage",
+            f"no app at {a.app}",
+            next="frostline apps   (or: frostline add PATH.app)",
+        )
+    if getattr(
+        a, "xct", None
+    ):  # canon4.9 H11: frostline test (an XCTest host / test root input, its run config)
+        x = a.xct
+        s["app"] = {
+            "source": x["xctestrun"],
+            "dir": x["dir"],
+            "receipt_sha256": x["receipt_sha256"],
+            "bundle_id": x["bundle_id"],
+            "executable": x["executable"],
+            "app_name": x["app_name"],
+            "version": None,
+            "embedded_js_bundle": False,
+            "metro": False,
+        }
+        s["xct"] = x["config"]
+    elif getattr(a, "app", None):
+        if (
+            getattr(a, "dev", False) and not getattr(a, "standby", False)
+        ):  # lab 4 L4-0140: the live slot, so the first relaunch --app keeps the path (no re-registration); a standby's profile app is only read (lab 3 v193)
+            d, digest, rc, s["stage"] = host.stage_live(a.app)
+        elif overlay_expected is not None:
+            d, digest, rc = host.stage_app(a.app, staging=run / "overlay-app")
+        else:
+            d, digest, rc = host.stage_app(a.app)
+        s["app"] = {
+            "display": (host.H.app_info(a.app) or {}).get("display"),
+            "source": str(Path(a.app).resolve()),
+            "dir": str(d),
+            "receipt_sha256": digest,
+            "bundle_id": rc["bundle_id"],
+            "executable": rc["executable"],
+            "app_name": rc["app_name"],
+            "version": rc.get("version"),
+            "embedded_js_bundle": rc["embedded_js_bundle"],
+            "metro": bool(getattr(a, "metro", False) or getattr(a, "metro_url", None)),
+            "metro_url": getattr(a, "metro_url", None),
+            "metro_bundle_sha256": getattr(a, "metro_bundle_sha256", None),
+        }
+        try:  # lab 4 L4-0140 (§4c step 6): each `up` of a new build used to leave its staged copy and LaunchServices store forever
+            if overlay_expected is None:
+                s["pruned"] = host.prune_staged(rc["bundle_id"], also_keep=(str(d),))
+        except Exception as e:
+            s["pruned"] = {"error": repr(e)}
+    if routes := getattr(a, "fixture_route", []):
+        s["fixture_routes"] = host.url_routes(dict(s, fixture_routes=routes[:20]))[
+            "fixture_routes"
+        ]
+    # canon4.25 goal 1 (root's rule: app data persists, as on the simulator): the app's home is seeded from its saved data on this
+    # device and saved back when the launch ends (run.sh, before the prefix goes); --clear-state wipes it first (a fresh device;
+    # the scoreboard and the gate pass it). Internal launches (cache, order records, LaunchServices prep), XCTest runs and
+    # FROSTLINE_APP_DATA=off neither read nor write it (--ephemeral).
+    store = None
+    if (
+        s.get("app")
+        and not getattr(a, "xct", None)
+        and host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
+        and not getattr(a, "ephemeral", False)
+        and os.environ.get("FROSTLINE_APP_DATA", "") != "off"
+    ):
+        store = host.app_data_store(s["app"]["bundle_id"])
+    if getattr(a, "take_over_data", None) and (
+        store is None or getattr(a, "clear_state", False)
+    ):
+        raise host.Fail(
+            "usage",
+            "--take-over-data requires the existing saved app data. Drop --ephemeral and --clear-state.",
+        )
+    source = getattr(a, "from_device", None)
+    if source and (
+        store is None
+        or getattr(a, "clear_state", False)
+        or getattr(a, "take_over_data", None)
+    ):
+        raise host.Fail(
+            "usage",
+            "--from copies saved app data into this device: drop --ephemeral, --clear-state and --take-over-data",
+        )
+    if store is not None:
+        # canon4.36 (lab 2 t104): one live session per saved home (a solo `up` and --device auto share device 'default');
+        # two would each restore the same data and the later save would silently replace the other's
+        took = host.app_data_holder(
+            store,
+            s.get("id"),
+            s["app"]["bundle_id"],
+            getattr(a, "take_over_data", None),
+        )
+        s["app_data"] = {
+            "store": str(store),
+            "device": host.app_data_device(),
+            "clear_state": bool(getattr(a, "clear_state", False)),
+        }
+        if took and took.get("ended"):
+            s["app_data"]["took_over"] = took
+            if took.get("session"):
+                s["app_data"]["note"] = (
+                    "ended session {} on {} and restored its saved app data".format(
+                        took["session"], took["device"]
+                    )
+                )
+            else:
+                s["app_data"]["note"] = (
+                    "ended flb's idle build helper (device {}, idle {:.0f} s) that held this app's saved data".format(
+                        took["device"], took.get("idle_s") or 0
+                    )
+                )
+        if getattr(a, "clear_state", False):
+            s["app_data"].update(
+                host.app_data_clear(
+                    store,
+                    keychain=host._clear_keychain(a),
+                    force=bool(getattr(a, "force", False)),
+                )
+            )
+        if source:
+            s["app_data"]["forked_from"] = host.app_data_fork(
+                source, store, s["app"]["bundle_id"], getattr(a, "from_limit_mib", None)
+            )
+        s["app_data"]["restore"] = (
+            "saved data"
+            if (store / "home").is_dir() or (store / "home.old").is_dir()
+            else "none saved"
+        )
+    elif getattr(a, "clear_state", False):
+        s["app_data"] = {
+            "store": None,
+            "clear_state": True,
+            "why": "this launch keeps no app data (ephemeral)",
+        }
+    # canon4.27 r1: --clear-state is a fresh device for this app, so it also forgets what frostline learned about the app's services
+    # (canon4.19 goal 4). MEASURED main lab: one TapLedger exit at c425r4b-sb10 (not a services fault) left it learned "on" for every
+    # later scoreboard; with the services its HID keys dropped under load (the kbd job: "Keyboard queue task timeout") and its Photos
+    # authorization (genuine tccd) let PhotoLibraryServices abort the app (nil CoreData model): core failed first try in 9 of 9 runs.
+    if (
+        getattr(a, "clear_state", False)
+        and s.get("app")
+        and not getattr(a, "xct", None)
+        and host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
+        and os.environ.get("FROSTLINE_LEARNED_CLEAR", "1") != "0"
+    ):
+        gone = host._learned_forget(s["app"].get("bundle_id") or "")
+        if gone:
+            s["services_learned_cleared"] = gone.get("state")
+    # lab 4 L4-0100: the CPU budget. Devices default to auto (a fair block); solo only with an explicit --cpus.
+    want = getattr(a, "cpus", None) or ("auto" if host.DEVICE else None)
+    slots = getattr(a, "slots", None) or int(
+        os.environ.get("FROSTLINE_DEVICE_SLOTS", "0") or 0
+    )
+    if host.MULTI and not host.USERS.is_admin(
+        host.CALLER
+    ):  # L4-0228 (#438 review L1): a member cannot shrink everyone's CPU blocks
+        slots = min(max(slots, 0), os.cpu_count() or 1)
+    cpu_fd = None
+    if want:
+        (host.AGENT_ROOT / "devices").mkdir(parents=True, exist_ok=True)
+        cpu_fd = os.open(
+            host.AGENT_ROOT / "devices" / "CPUS.lock", os.O_RDWR | os.O_CREAT, 0o644
+        )
+        fcntl.flock(
+            cpu_fd, fcntl.LOCK_EX
+        )  # held until this session (with its budget) is written
+        try:
+            host.capacity_check(
+                evict=False
+            )  # L4-0245: two `up`s racing past the early check: the second is refused here
+            cpus, s["cpu_budget"] = host.allocate_cpus(want, slots)
+        except host.Fail:
+            os.close(cpu_fd)
+            raise
+        if cpus is not None:
+            s["cpus"] = cpus
+    if getattr(
+        a, "standby", False
+    ):  # lab 3 v193: the supervisor waits for the claim; `up` returns at standby
+        s["standby"] = {
+            "profile_app": (s.get("app") or {}).get("source"),
+            "profile_bundle_id": (s.get("app") or {}).get("bundle_id"),
+            "idle_s": a.standby_idle_s,  # lab 3 v194 (F5)
+            "profile_decisions": host._standby_profile_decisions(
+                s["app"]
+            ),  # lab 3 v196
+            # lab 3 v197: what a claim must match (_warm_mismatch) and who may claim it (team hosts)
+            "settings": host._warm_env_settings(),
+            "owner": host.CALLER if host.MULTI else None,
+            "given": getattr(a, "_standby_given", None) or [],
+        }  # lab 3 v198 (REVIEW-1266 P2-5)
+        if getattr(a, "_pool", None):
+            s["standby"]["pool"] = (
+                a._pool
+            )  # booted by the pool manager (the host's, not a member's, until claimed)
+    elif getattr(a, "_warm", None):
+        s["warm"] = (
+            a._warm
+        )  # lab 3 v197: why this up launched plain (and what discarding a standby cost)
+    host.write_session(s)
+    if cpu_fd is not None:
+        os.close(cpu_fd)
+    return StagedLaunch(s, sid, run, launch_secrets_file, app_seconds, lifetime)
+
+
+def start_supervisor(
+    a: argparse.Namespace,
+    host: Host,
+    intent: LaunchIntent,
+    reservation: Reservation,
+    staged: StagedLaunch,
+) -> tuple[subprocess.Popen[bytes], str | None]:
+    s, sid, run = staged.session, staged.sid, staged.run
+    launch_secrets_file = staged.launch_secrets_file
+    overlay_source, overlay_expected = intent.overlay_source, intent.overlay_expected
+    lock_fd, host_fd = reservation.lock_fd, reservation.host_fd
+    bg_stopped = reservation.bg_stopped
+    log = open(run / "supervisor.log", "ab")
+    env = dict(os.environ, FROSTLINE_LOCK_FD=str(lock_fd), OS_ACTIVITY_MODE="disable")
+    env.pop("FROSTLINE_SERVICES_LEARNED", None)
+    env.pop("FROSTLINE_APP_DATA_STORE", None)
+    env.pop("FROSTLINE_LAUNCH_SECRETS", None)
+    if launch_secrets_file:  # canon4.26 goal 2: the runner reads it once and deletes it
+        env["FROSTLINE_LAUNCH_SECRETS"] = str(launch_secrets_file)
+    env.pop("FROSTLINE_GEO_CACHE_DIR", None)
+    if (
+        overlay_expected is None and host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
+    ):  # lab 2 t147: geod's cache is the device's (as on the simulator), for up and test
+        env["FROSTLINE_GEO_CACHE_DIR"] = str(
+            host.APP_DATA / host.app_data_device() / ".frostline-geo"
+        )
+    store = (s.get("app_data") or {}).get("store")
+    if store:  # canon4.25 goal 1: run.sh saves to it, launch.py hands it to the runner
+        env["FROSTLINE_APP_DATA_STORE"] = store
+    lr = (
+        host._learned_all().get((s.get("app") or {}).get("bundle_id") or "")
+        if host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
+        else None
+    )
+    if lr and lr.get("state") in (
+        "pending",
+        "on",
+    ):  # canon4.19 goal 4: launch.py turns the services on (unless a token decides)
+        env["FROSTLINE_SERVICES_LEARNED"] = "{} ({})".format(
+            lr["state"],
+            lr.get("why") or "",
+        )
+        s["services_learned"] = lr["state"]
+        host.write_session(s, fields=("services_learned",))
+    if host.DEVICE:
+        env["FROSTLINE_DEVICE"] = (
+            host.DEVICE
+        )  # lab 4 L4-0097: the supervisor, run.sh and its children act for this device
+    elif host._bg_processes():  # canon4.15: the background shared-cache build is live: share UDP/5353 with its mdnsd (run.sh)
+        env["FROSTLINE_SHARE_5353"] = "1"
+    else:
+        env.pop("FROSTLINE_SHARE_5353", None)
+    env.pop("FROSTLINE_CPU_LIST", None)
+    env.pop("FROSTLINE_CPU_BUDGET", None)
+    if s.get("cpus"):
+        env["FROSTLINE_CPU_LIST"] = host.cpu_text(
+            s["cpus"]
+        )  # lab 4 L4-0100: run.sh -> launch.py -> the runner's --cpu-list
+    elif (s.get("cpu_budget") or {}).get("mode") == "share":
+        env["FROSTLINE_CPU_BUDGET"] = str(
+            s["cpu_budget"]["pool_cpus"]
+        )  # L4-0100: -> the runner's --cpu-budget (pool size)
+    # lab 4 L4-0100: with a pinned budget the supervisor and everything it starts outside the app unit inherit the device's CPUs
+    pin = (lambda: os.sched_setaffinity(0, s["cpus"])) if s.get("cpus") else None
+    if (
+        overlay_expected is None and host.DEVICE != host.BG_DEVICE and not a.no_wait
+    ):  # canon4.15: the background cache build pauses while this launch boots (held below)
+        host._bg_release_if_due()
+        s["bg_frozen"] = host._bg_freeze()
+        if bg_stopped:
+            s["bg_stopped"] = bg_stopped
+    if (
+        overlay_expected is None
+        and host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
+        and not s.get("bg_frozen")
+    ):
+        with contextlib.suppress(
+            Exception
+        ):  # canon4.37.9 (setup 4c): not paused (--no-wait, FROSTLINE_BG_FREEZE=off): the quarter
+            host._bg_retune(booting=True)
+    xct = s.get("xct")
+    cache_warning = host._cache_launch_warning(
+        s.get("variant"),
+        xct=bool(xct),
+        ui_test=bool(getattr(a, "ui_test", False)),
+        generic_app=bool(s.get("app") or xct),
+    )
+    supervisor_argv = [
+        "python3",
+        "-B",
+        str(Path(host.entry_file).resolve()),
+        "_supervise",
+        sid,
+    ]
+    if overlay_source is not None:
+        import frostline_overlay as overlay
+
+        assert overlay_expected is not None
+        env.update(overlay.worker_environment(overlay_expected))
+        supervisor_argv.append(str(overlay_source))
+    proc = subprocess.Popen(
+        supervisor_argv,
+        stdin=subprocess.DEVNULL,
+        stdout=log,
+        stderr=log,
+        start_new_session=True,
+        pass_fds=(lock_fd,) + ((host_fd,) if host_fd is not None else ()),
+        env=env,
+        preexec_fn=pin,
+    )
+    os.close(
+        lock_fd
+    )  # the supervisor's copy of the open file description keeps LAUNCH.lock
+    if host_fd is not None:
+        os.close(host_fd)  # L4-0097: and its shared hold on the solo LAUNCH.lock
+    a._trace_stop_unrecorded = None  # the supervisor runs: the session (readahead_trace_stop) and its own end own the abort (_trace_abort)
+    s["supervisor_pid"] = proc.pid
+    s["supervisor_t"] = time.time()
+    host.write_session(
+        s, fields=("supervisor_pid", "bg_frozen", "supervisor_t", "bg_stopped")
+    )
+    return proc, cache_warning
+
+
+def wait_for_launch(
+    a: argparse.Namespace,
+    host: Host,
+    intent: LaunchIntent,
+    staged: StagedLaunch,
+    proc: subprocess.Popen[bytes],
+    cache_warning: str | None,
+    free_gb: float,
+) -> Result:
+    s: dict[str, Any] = staged.session
+    sid, run = staged.sid, staged.run
+    app_seconds, lifetime = staged.app_seconds, staged.lifetime
+    budget, up_deadline = intent.budget, intent.deadline
+    recipe_app, given, replayed = intent.recipe_app, intent.given, intent.replayed
+    if a.no_wait:
+        return {
+            "ok": True,
+            "session": sid,
+            "state": "booting",
+            "run": str(run),
+            "disk_free_gb": round(free_gb, 1),
+            "device": host.DEVICE,
+            "moved": getattr(a, "_moved", None),
+            "cpu_budget": s.get("cpu_budget"),
+            "phases": host.up_phase_times(),
+            **({"warnings": [cache_warning]} if cache_warning else {}),
+            **(
+                {
+                    "backend_probe": {
+                        "state": "pending",
+                        "next": "frostline net probe --app-origin",
+                    }
+                }
+                if "project_origin" in s or "probe_project_backend" in s
+                else {}
+            ),
+        }
+    deadline = up_deadline
+    stage = None
+    frozen = s.get("bg_frozen")
+    if (
+        host.UIO.live
+        and not host.GFLAGS["quiet"]
+        and not os.environ.get("FROSTLINE_NO_PROGRESS")
+    ):
+        stage = host.UIO.stage(
+            "Launching %s"
+            % (
+                (s.get("app") or {}).get("display")
+                or Path((s.get("app") or {}).get("app_name") or "the app").stem
+            )
+        ).__enter__()
+    last_phase = 0.0
+    transient = {"orphan_reads": 0, "foreign_reads": 0}  # L4-0250
+    try:
+        while time.monotonic() < deadline:
+            s = host.read_session() or {}
+            verdict = host.up_poll_verdict(s, sid, proc.poll() is None)
+            if verdict in transient:
+                transient[verdict] += 1
+                time.sleep(0.05)
+                continue
+            if verdict == "stop":
+                break
+            if stage and time.time() - last_phase > 0.5:
+                last_phase = time.time()
+                stage.progress(
+                    0,
+                    None,
+                    f"{host._up_phase(s, run)} · {host.U.human_time(time.time() - host.T_START)}",
+                )
+            elif (
+                not stage
+                and not host.GFLAGS["quiet"]
+                and not os.environ.get("FROSTLINE_NO_PROGRESS")
+            ):
+                last_phase = host.up_progress_line(s, run, last_phase)
+            time.sleep(
+                0.05 if s.get("state") == "first-ui" else 0.25
+            )  # canon4.23: return within 50 ms of ready (was 0.25 s)
+    finally:
+        if frozen:  # canon4.15; canon4.16: held BG_HOLD_S after the launch (resumed by _bg_release_if_due)
+            host._bg_hold()
+        if stage:
+            host.read_session()
+            stage.closed = True
+            stage._stop.set()
+            with host.UIO.lock:
+                host.UIO.stage_open = None
+                if host.UIO.live:
+                    sys.stderr.write("\r\033[K")
+                    sys.stderr.flush()
+    s = host.read_session() or {}
+    if s.get("id") not in (
+        None,
+        sid,
+    ):  # L4-0250: never report another session's record as this launch
+        s = {
+            "state": "failed",
+            "reason": "the session record now belongs to session {}".format(
+                s.get("id")
+            ),
+        }
+    if getattr(
+        a, "standby", False
+    ):  # lab 3 v193 (Wave 2C): the device is up and waits for its app
+        if s.get("state") == "standby":
+            dv = f"--device {host.DEVICE} " if host.DEVICE else ""
+            return {
+                "ok": True,
+                "session": sid,
+                "state": "standby",
+                "run": str(run),
+                "device": host.DEVICE,
+                "standby_s": round(time.time() - host.T_START, 1),
+                "standby": s.get("standby"),
+                "disk_free_gb": round(free_gb, 1),
+                "next": f"frostline {dv}up APP   (claims this standby)",
+            }
+        raise host.Fail(
+            "launch-failed",
+            "the standby did not get ready ({}): {}".format(
+                s.get("state"), s.get("reason") or "see frostline status"
+            ),
+            session=sid,
+            state=s.get("state"),
+            run=str(run),
+            **(
+                {"stopped_by": host.stop_by_brief(s["stop_by"])}
+                if s.get("stop_by")
+                else {}
+            ),
+        )  # REVIEW-1286 F9
+    out: dict[str, Any] = {
+        "ok": s.get("state") == "ready",
+        "session": sid,
+        "state": s.get("state"),
+        "run": str(run),
+        "up_s": round(time.time() - host.T_START, 1),
+        "boot": s.get("boot"),
+        "context": s.get("context"),
+        "phases": host.up_phase_times(s, run),
+        "app_seconds": app_seconds,
+        "lifetime": lifetime,
+        "disk_free_gb": round(free_gb, 1),
+        "app": s.get("app"),
+        "ui": s.get("ui", True),
+        "ns_prune": s.get("ns_prune"),
+        "device": host.DEVICE,
+        "device_type": host.session_device_type(s),
+        "moved": getattr(a, "_moved", None),
+        "cpu_budget": s.get("cpu_budget"),
+        "ready_by": s.get("ready_by"),
+        "ready_reason": s.get(
+            "ready_reason"
+        ),  # canon4.21 goal 2: how readiness was decided
+        "app_data": s.get("app_data"),
+        "exec_host": s.get("exec_host"),
+    }  # canon4.25 goals 1 and 6
+    if s.get("dev_overlay"):
+        out["dev_overlay"] = s["dev_overlay"]
+    if getattr(a, "_warm", None):
+        out["warm"] = a._warm  # lab 3 v197: plain, and why
+    if cache_warning:
+        out["warnings"] = [cache_warning]
+    out["app_cpus"] = host.app_cpus_stated(s, run)  # lab 3 v131
+    try:  # lab 5 r18: a Metro that does not answer is said in the launch result, not left as a spinner on the device
+        m = host.metro_route(run)
+        if m:
+            out["metro"] = m
+            if m.get("answering") is False:
+                out["warning"] = (
+                    'Metro is not answering ({}): the app shows "Error loading app" / stays on the dev launcher until it does'.format(
+                        m.get("error")
+                    )
+                )
+                out["next"] = m.get("next")
+    except Exception:  # noqa: BLE001
+        pass
+    # lab 4 L4-0129: say when a launch ran on the disk path. run.sh puts the prefix on a private tmpfs and the runner bind-mounts
+    # the read-only resource view, both through the kit's mount helper; when it refuses (e.g. /etc/frostline/state is not the
+    # file install.sh writes: MEASURED lab 4 turn 32, a symlink there), the whole prefix and a rebuilt ~28,000-entry view go to
+    # disk silently (turn 32 measured that path as "the launch's own" ~350 discards/s).
+    try:
+        storage = json.loads((run / "run/prefix-storage.json").read_text())
+        out["storage"] = {"prefix_tmpfs": bool(storage.get("prefix_tmpfs"))}
+        if host.INSTALLED and not storage.get("prefix_tmpfs"):
+            storage_warning = (
+                "this launch ran on the disk path: the launch prefix is not on its private tmpfs, so the resource view "
+                "was rebuilt on disk too. The kit mount helper refused (sudo -n %s/tools/frostline_mount.py; "
+                "/etc/frostline/state must be a file naming the state root, as install.sh writes it), or "
+                "FROSTLINE_PREFIX_TMPFS=off."
+            )
+            out["warning"] = storage_warning % host.CANON
+    except (OSError, ValueError):
+        pass
+    # canon4.22 goal 1: the Flutter Metal rule's decision (launch.py: on, or the one-line fallback hint)
+    try:
+        lo = (run / "run/launch.stdout").read_text(errors="replace")
+        le = (
+            (run / "run/launch.stderr").read_text(errors="replace")
+            if (run / "run/launch.stderr").exists()
+            else ""
+        )
+        m = re.search(
+            r"canon4\.22 launch: indiummetal on for this (?:Flutter|Metal) app \(([^;]*);",
+            lo,
+        )
+        h = re.search(
+            r"frostline: this (?:Flutter|Metal) app launches without Metal and may draw blank \(([^\n]*)\); `frostline selftest`",
+            le,
+        )
+        if m:  # canon4.24: 'flutter-auto' (Flutter.framework) or 'metal-auto' (the app imports MTLCreateSystemDefaultDevice)
+            out["metal"] = {
+                "on": True,
+                "by": "flutter-auto"
+                if m.group(1) == "Flutter.framework"
+                else "metal-auto",
+                "why": m.group(1)[:200],
+            }
+        elif h:
+            out["metal"] = {
+                "on": False,
+                "by": "flutter-auto",
+                "hint": h.group(1)[:200] + "; `frostline selftest` checks indium_metal",
+            }
+        elif re.search(r"(?:^|[+ ])indiummetal(?:$|[+ ])", s.get("variant") or ""):
+            out["metal"] = {"on": True, "by": "variant"}
+    except OSError:
+        pass
+    if s.get("state") == "ready" and s.get("ui") is False:
+        if s.get(
+            "loader_next"
+        ):  # tooling r8: the loader said why; say what to do about it
+            out.update(
+                why="loader",
+                loader=s.get("loader_line"),
+                next=s["loader_next"] + "; then frostline down",
+            )
+        # DJ trace audit (row 5): ok:false came with state:"ready". The result says what happened; the session file keeps
+        # its state (session_state) because the kept session still answers logs, screenshot and doctor.
+        out.update(
+            session_state=out.get("state") or s.get("state"),
+            state=host.ERR.launch_failed_state(s),
+        )
+        if s.get(
+            "runner_error"
+        ):  # a helper of the launch failed: its own log, by name, through the product
+            out.setdefault(
+                "next",
+                "frostline doctor --last   (why), frostline logs --service list   (the launch helpers' own logs); then frostline down",
+            )
+        raise host.Fail(
+            "launch-failed",
+            "{}; the session is kept (screenshot, logs, snapshot, doctor); "
+            "end it with frostline down".format(s.get("reason_ui", "no first UI")),
+            **out,
+        )
+    if s.get("state") == "ready" and out.get("metro"):
+        # lab 5 r19 (DJ trace audit L5-1): a Metro launch is ok only when the app left the dev launcher with no error sheet
+        try:
+            chk = host.metro_app_check(
+                s, run, out["metro"], max(up_deadline, time.monotonic() + 15)
+            )
+        except host.Fail:
+            chk = None  # the tree could not be read: the launch result stands as it was
+        if chk:
+            out["metro"].update(chk.get("metro") or {})
+            if not chk["loaded"]:
+                out.update(state="app-error", session_kept=True, shows=chk.get("shows"))
+                out.pop("warning", None)
+                raise host.Fail(
+                    "bundle-failed", chk["message"], **dict(out, next=chk["next"])
+                )
+            if out["metro"].get("answering") is not False:
+                out.pop("warning", None)
+    if s.get("state") == "ready":
+        if recipe_app and (
+            recipe := host.H.launch_recipe_result(host.CFG, recipe_app, given, replayed)
+        ):
+            out.update(recipe=recipe)
+        out["mcp"] = host.H.mcp_line(host.CFG)
+        if (
+            host.DEVICE != host.BG_DEVICE
+        ):  # canon4.15: no shared cache for this view yet: build it in the background (bounded retries)
+            try:
+                bg = host._cache_lazy(s, a)
+                if bg:
+                    out["shared_cache"] = bg
+            except Exception:  # noqa: BLE001 - never fails a launch
+                pass
+            try:  # lab 4 L4-0133: a stale order record is queued for the background pass (started by the next down)
+                oc = host._order_check_spawn(
+                    s, a
+                )  # lab 4 L4-0134: detached, after first UI
+                if oc:
+                    out["order_record"] = oc
+            except Exception as error:  # noqa: BLE001 - advisory, never fails a launch
+                out["order_record"] = {"error": repr(error)[:200]}
+        if "project_origin" in s or "probe_project_backend" in s:
+            out["backend_probe"] = host._probe().preflight(
+                s, max(0, up_deadline - time.monotonic())
+            )
+        if host.HUMAN:  # devx: a person gets the first screen as a file at once (agents call screenshot themselves)
+            try:
+                raw = host.frame_bytes(s)
+                if raw:
+                    shots = host.R / "shots"
+                    shots.mkdir(parents=True, exist_ok=True)
+                    p = shots / (
+                        "{}-{}.png".format(
+                            re.sub(
+                                r"[^0-9A-Za-z.-]+",
+                                "-",
+                                Path(
+                                    (s.get("app") or {}).get("app_name") or "app"
+                                ).stem,
+                            ),
+                            time.strftime("%H%M%S"),
+                        )
+                    )
+                    sw, sh = host.screen_size(s, raw=raw)
+                    p.write_bytes(host.png_bytes(raw, w=sw, h=sh))
+                    out["screenshot"] = str(p)
+            except Exception:  # noqa: BLE001 - a screenshot is a convenience here
+                pass
+        return out
+    if any(transient.values()):
+        out["transient_reads"] = transient  # L4-0250: what the wait ignored
+    if s.get("state") in ("failed", "ended") or (
+        proc.poll() is not None and s.get("state") != "ready"
+    ):
+        if s.get(
+            "stop_by"
+        ):  # down-by-session: a launch ended by a stop says who asked for it
+            out["stopped_by"] = host.stop_by_brief(s["stop_by"])
+        raise host.Fail(
+            "launch-failed", host.launch_failed_reason(s, proc, run), **out
+        )  # L4-0250: a dead supervisor is a failure
+    try:  # tooling lane: the stage reached, the cache state, and whether to wait or stop
+        msg, extra = host.ERR.home_not_ready(
+            budget,
+            host.phases(run / "run"),
+            host._shared_cache_state(s),
+            s.get("state"),
+        )
+    except Exception:  # noqa: BLE001 - the plain message is still right
+        msg, extra = (
+            f"home not ready within {budget:.0f} s (session keeps booting; see status)",
+            {},
+        )
+    raise host.Fail("timeout", msg, **dict(out, **extra))

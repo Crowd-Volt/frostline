@@ -143,7 +143,7 @@ class CliLocate(unittest.TestCase):
              mock.patch.object(F, 'scene_orientation', return_value=1), \
              mock.patch.object(F, 'send_plan') as sp:
             with self.assertRaises(F.Fail) as ctx:
-                F.cmd_tap(a_amb)
+                F.TAP_SPEC.handler(F.TAP_SPEC.bind(a_amb), F.CommandHost(vars(F)))
             self.assertEqual(ctx.exception.kind, 'ambiguous')
             self.assertTrue(ctx.exception.extra['ambiguous'])
             self.assertFalse(ctx.exception.extra['resolved'])
@@ -154,7 +154,7 @@ class CliLocate(unittest.TestCase):
              mock.patch.object(F, 'get_tree', return_value={'nodes': NODES}), \
              mock.patch.object(F, 'scene_orientation', return_value=1), \
              mock.patch.object(F, 'send_plan', return_value=(1, {'status': 'done'})) as sp:
-            out = F.cmd_tap(a_ok)
+            out = F.TAP_SPEC.handler(F.TAP_SPEC.bind(a_ok), F.CommandHost(vars(F)))
             self.assertTrue(out['ok'])
             self.assertEqual((out['x'], out['y']), (201.0, 822.0))
             self.assertEqual(out['located']['label'], 'Past')
@@ -173,7 +173,7 @@ class CliLocate(unittest.TestCase):
              mock.patch.object(F, 'get_tree', return_value={'nodes': NODES}), \
              mock.patch.object(F, 'scene_orientation', return_value=1), \
              mock.patch.object(F, 'text_cmd', return_value={'status': 'ok', 'still_first_responder': True}), \
-             mock.patch.object(F, 'cmd_tap', return_value={'ok': True}), \
+             mock.patch.object(F.TAP_COMMAND, 'tap_point', return_value={'ok': True}), \
              mock.patch.object(F, '_type_text', return_value={'ok': True, 'text': 'alice'}):
             out = F.cmd_type(p.parse_args(['type', '--locate', 'field next to Email', 'alice']))
             self.assertTrue(out['ok'])

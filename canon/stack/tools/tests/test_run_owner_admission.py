@@ -110,7 +110,7 @@ class OwnerOnlyDispatch(unittest.TestCase):
 class IdleInspect(unittest.TestCase):
     def test_generated_member_device_allows_idle_inspect_until_claimed(self) -> None:
         import tempfile
-        from types import SimpleNamespace
+        from argparse import Namespace
 
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='fl-idle-inspect-')))
         device = 'as-bob-abcdef'
@@ -121,10 +121,10 @@ class IdleInspect(unittest.TestCase):
               mock.patch.object(F.USERS, 'read_actor', return_value=('bob', False)),
               mock.patch.object(F.USERS, 'may_start', return_value=True),
               mock.patch.object(F, 'read_session', return_value=None)):
-            self.assertEqual(F.cmd_status(SimpleNamespace()), {'ok': True, 'state': 'none'})
+            self.assertEqual(F.STATUS_SPEC.handler(F.STATUS_SPEC.bind(Namespace()), F.CommandHost(vars(F))), {'ok': True, 'state': 'none'})
             (target / 'owner.json').write_text('{"owner":"alice"}')
             with self.assertRaises(F.Fail) as error:
-                F.cmd_status(SimpleNamespace())
+                F.STATUS_SPEC.handler(F.STATUS_SPEC.bind(Namespace()), F.CommandHost(vars(F)))
             self.assertEqual(error.exception.kind, 'permission')
 
 

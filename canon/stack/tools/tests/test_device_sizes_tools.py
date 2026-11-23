@@ -244,10 +244,10 @@ class DynamicFrameAndReadiness(unittest.TestCase):
         with mock.patch.object(F, 'live_session', return_value=s393), \
                 mock.patch.object(F, 'scene_orientation', return_value=1), \
                 mock.patch.object(F, 'send_plan', side_effect=lambda s, p: (sent.append(p) or 1, {'status': 'done'})):
-            r = F.cmd_tap(argparse.Namespace(x=392.0, y=851.0, hold=80, text=None))
+            r = F.TAP_COMMAND.run(F.TAP_COMMAND.TapArgs(x=392.0, y=851.0), F.CommandHost(vars(F)))
             self.assertTrue(r['ok'])
             with self.assertRaises(F.Fail) as cm:
-                F.cmd_tap(argparse.Namespace(x=395.0, y=851.0, hold=80, text=None))
+                F.TAP_COMMAND.run(F.TAP_COMMAND.TapArgs(x=395.0, y=851.0), F.CommandHost(vars(F)))
             self.assertEqual(cm.exception.kind, 'usage')
             self.assertEqual(cm.exception.extra['screen'], [393, 852])
 
@@ -255,7 +255,7 @@ class DynamicFrameAndReadiness(unittest.TestCase):
         with mock.patch.object(F, 'live_session', return_value=s440), \
                 mock.patch.object(F, 'scene_orientation', return_value=1), \
                 mock.patch.object(F, 'send_plan', return_value=(1, {'status': 'done'})):
-            r = F.cmd_tap(argparse.Namespace(x=435.0, y=950.0, hold=80, text=None))
+            r = F.TAP_COMMAND.run(F.TAP_COMMAND.TapArgs(x=435.0, y=950.0), F.CommandHost(vars(F)))
             self.assertTrue(r['ok'])
 
         # Round-trip orientation mapping at 393x852

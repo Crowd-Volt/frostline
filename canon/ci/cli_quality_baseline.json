@@ -1910,7 +1910,6 @@
     "ruff:ANN003": 1,
     "ruff:ANN201": 23,
     "ruff:ANN202": 4,
-    "ruff:E402": 1,
     "ruff:I001": 2,
     "ruff:unformatted": 1,
     "ty:invalid-assignment": 1,
@@ -3406,7 +3405,6 @@
     "ruff:ANN002": 1,
     "ruff:ANN201": 22,
     "ruff:ANN202": 1,
-    "ruff:I001": 2,
     "ruff:UP031": 1,
     "ruff:unformatted": 1,
     "ty:invalid-argument-type": 3,
@@ -3680,7 +3678,6 @@
   },
   "canon/stack/tools/tests/test_up_phases.py": {
     "ruff:ANN201": 3,
-    "ruff:I001": 1,
     "ruff:unformatted": 1
   },
   "canon/stack/tools/tests/test_up_refusal.py": {

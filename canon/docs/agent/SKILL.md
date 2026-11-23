@@ -71,7 +71,7 @@ frostline up MyApp --timezone America/New_York --json   # the device time zone (
 frostline data clear MyApp                    # erase saved data without launching
 ```
 
-- Success = `"ok": true` and `"state": "ready"`. `"ui": false` or `error: launch-failed` means no first screen: the session is kept, so run `frostline doctor` and `frostline ui-tree` before `down`. An app that asks for a permission at launch is ready with the alert on screen: `"ready_by": "system-alert"`, and `ready_reason` says how to answer it (4.37.6).
+- Success has `state: ready` and `ok: true`. A failed first screen keeps the session for `frostline doctor` and `frostline ui-tree`. For `ready_by: system-alert`, see `ready_reason`.
 - First launch can take a minute. Read stderr or `status` for progress. Use `frostline wait --for cache-ready --timeout 1800` for the shared cache. `add --no-warm` skips the warm launch.
 - Sessions end after 23 min by default; `--minutes N` takes any whole number from 1 to 1440 (4.37.5). Check `remaining_s` in `status`.
 - `error: busy` = an app is already up on this device: `frostline down`, or use another device (`frostline devices` lists them).
@@ -135,3 +135,7 @@ Keep the frames with `frostline record /tmp/take --element "Card"` or `--rect x,
 `frostline help TOPIC`: `check` (is the machine ready), `trouble` (when something goes wrong), `record` (every flag and the recipe), `motion`, `test` (XCTest and XCUITest), `update`, `mcp`, `view` (the live page), `shared` (a team box), `releases` (which release added what).
 For Maestro, use `frostline flow FILE.yaml` or pipe inline steps to `frostline do -`. UI tests: `help test` first (the XCTest prerequisites). `--time-scale N` is set at `up` only; a take of A app seconds costs A x N host seconds.
 App and input paths are on the Linux machine. Pass launch secrets through a mode-0600 file with `frostline up --secrets FILE --secret-env VAR=NAME`. Keep secret values out of tool arguments. Flow secrets are redacted from text and reports; screenshots and videos can still show secret pixels.
+
+<!-- cli -->
+Examples: `frostline status`, `frostline tap 200 400`, `frostline up "Ice Cubes"`.
+<!-- /cli -->

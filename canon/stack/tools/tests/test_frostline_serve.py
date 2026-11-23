@@ -289,6 +289,32 @@ def cli_calls():
         watch = region.read_text().split('def add_watch_arguments(', 1)[1].split('def point_rect', 1)[0]
         for arg in re.finditer(r'''(?:parser|target)\.add_argument\(\s*['"](\-\-[\w-]+)['"](.*?)\)''', watch, re.S):
             calls[('watch', arg[1])] = arg[2]
+    parser_tools = Path(TREE) / 'canon/stack/tools' if TREE else TOOLS
+    if (parser_tools / 'frostline_commands').is_dir():
+        with tempfile.TemporaryDirectory() as state:
+            env = dict(os.environ, FROSTLINE_HOME=str(parser_tools.parent), FROSTLINE_STATE=state)
+            probe = """import argparse, json, sys
+sys.path.insert(0, sys.argv[1])
+import frostline
+from frostline_commands.registry import COMMANDS
+parser = frostline.parser()
+subparsers = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
+rows = []
+for command in COMMANDS:
+    for action in subparsers.choices[command.name]._actions:
+        if isinstance(action, (argparse._StoreTrueAction, argparse._StoreFalseAction, argparse._CountAction)):
+            kind = 'store_true'
+        elif isinstance(action, argparse._AppendAction):
+            kind = 'append'
+        else:
+            kind = 'store'
+        rows.extend((command.name, opt, f'action={kind!r}, nargs={action.nargs!r}')
+                    for opt in action.option_strings)
+print(json.dumps(rows))
+"""
+            data = subprocess.check_output([sys.executable, '-B', '-c', probe, str(parser_tools)], env=env)
+        for verb, option, kind in json.loads(data):
+            calls[(verb, option)] = kind
     return calls
 
 

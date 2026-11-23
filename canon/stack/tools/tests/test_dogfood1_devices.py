@@ -67,8 +67,9 @@ class CliWiring(unittest.TestCase):
     def test_auto_uses_own_names_on_a_shared_box(self):
         body = self.SRC[self.SRC.index('def _auto_names'):self.SRC.index('def _another_device_text')]
         self.assertIn('USERS.own_devices(CALLER)', body)
-        self.assertIn("if _DEV_ARG == 'auto':", self.SRC)
-        self.assertIn('names = _auto_names()', self.SRC)
+        launch = (TOOLS / 'frostline_commands/up_effects.py').read_text()
+        self.assertIn('if host._DEV_ARG == "auto":', launch)
+        self.assertIn('names = host._auto_names()', launch)
 
     def test_busy_messages_do_not_hard_code_auto(self):
         self.assertEqual(re.findall(r"start another on a free device with `--device auto`", self.SRC), [])

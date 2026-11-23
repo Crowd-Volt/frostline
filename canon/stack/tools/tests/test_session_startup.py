@@ -1,20 +1,22 @@
 """L4-0160: reboot recovery, bounded lock contention and refused-run retention."""
+import argparse
 import ast
 import fcntl
 import json
 import os
 from pathlib import Path
 import tempfile
+import sys
+from unittest.mock import patch
 import threading
 import time
-import types
 import unittest
 
 SOURCE = Path(__file__).resolve().parents[1] / 'frostline.py'
 
 
 def functions(**extra):
-    names = {'Fail', 'read_session', '_boot_id', '_launch_lock', 'cmd_up', '_unique_sid', '_sessions_reserving'}
+    names = {'Fail', 'read_session', '_boot_id', '_launch_lock', '_unique_sid', '_sessions_reserving'}
     nodes = [n for n in ast.parse(SOURCE.read_text()).body
              if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names]
     ns = dict(Path=Path, json=json, fcntl=fcntl, time=time, os=os, DEVICE=None)
@@ -74,16 +76,20 @@ class SessionStartupTest(unittest.TestCase):
     def test_refused_empty_run_removed_evidence_kept(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / 'run'
-            def refuse(a):
+            sys.path.insert(0, str(SOURCE.parent))
+            self.addCleanup(sys.path.remove, str(SOURCE.parent))
+            from frostline_commands import up_effects
+
+            def refuse(a, host: up_effects.Host):
                 p.mkdir()
                 a._pending_run = p
                 if a.evidence:
                     (p / 'receipt.json').write_text('{}')
                 raise ValueError('refused')
-            ns = functions(_cmd_up=refuse)
+            host = up_effects.Host(functions())
             for evidence in (False, True):
-                with self.assertRaises(ValueError):
-                    ns['cmd_up'](types.SimpleNamespace(evidence=evidence))
+                with patch.object(up_effects, 'launch', refuse), self.assertRaises(ValueError):
+                    up_effects.execute(argparse.Namespace(evidence=evidence), host)
                 self.assertEqual(p.exists(), evidence)
 
     def test_names_unique_at_subsecond_resolution(self):

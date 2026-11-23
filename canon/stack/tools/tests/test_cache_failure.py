@@ -64,7 +64,9 @@ class CacheFailure(unittest.TestCase):
         self.assertEqual(result['exit_status'], 0)
         self.assertIn(str(base) + '.tools', result['message'])
         self.assertEqual(result['next'], F.CACHE_TOOLS_REPAIR)
-        self.assertEqual(F.cmd_status(argparse.Namespace())['shared_cache']['next'], F.CACHE_TOOLS_REPAIR)
+        cache = F.STATUS_SPEC.handler(F.STATUS_SPEC.args_type(), F.CommandHost(vars(F)))['shared_cache']
+        assert isinstance(cache, dict)
+        self.assertEqual(cache['next'], F.CACHE_TOOLS_REPAIR)
 
     def test_exit_timeout_and_no_result_have_reasons(self):
         for exit_status, error, stderr, expected in (
@@ -82,7 +84,8 @@ class CacheFailure(unittest.TestCase):
 
     def test_status_doctor_and_mcp_keep_failed_cache_reason(self):
         self.write_failure()
-        status = F.cmd_status(argparse.Namespace())
+        status = F.STATUS_SPEC.handler(F.STATUS_SPEC.args_type(), F.CommandHost(vars(F)))
+        assert isinstance(status["shared_cache"], dict)
         note = 'cache: failed (builder inputs missing), launches are uncached'
         self.assertEqual(status['shared_cache']['note'], note)
         self.assertFalse(status['shared_cache']['ready'])

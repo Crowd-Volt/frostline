@@ -89,11 +89,9 @@ class Team(TeamBase):
         self.assertIsNone(out.get('device'))
 
     def test_c_plain_up_moves_off_tool_devices(self):
-        src = (HERE / 'frostline.py').read_text()
-        i = src.index('def cmd_up(a):')
-        body = src[i:i + 12000]
-        self.assertLess(body.index("_DEV_ARG = 'auto'"), body.index("if _DEV_ARG == 'auto':   # lab 4 L4-0097"))
-        self.assertIn("all(x.get('exec_host') or x.get('xct') for _, x in live)", body)
+        body = (HERE / 'frostline_commands/up_effects.py').read_text()
+        self.assertLess(body.index('host.select_auto_device()'), body.index('if host._DEV_ARG == "auto":'))
+        self.assertIn('all(x.get("exec_host") or x.get("xct") for _, x in live)', body)
 
     def test_c_exec_finds_and_starts_tool_devices(self):
         import frostline_exec as E

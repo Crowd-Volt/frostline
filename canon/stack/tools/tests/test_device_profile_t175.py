@@ -55,15 +55,15 @@ class Selection(unittest.TestCase):
             variant(profile='warm', variant='lean')
 
     def test_the_up_parser_has_the_flag_with_no_default(self):
-        src = (HERE / 'frostline.py').read_text()
-        self.assertIn("u.add_argument('--profile', choices=_PROFILES, default=None", src)
+        self.assertIsNone(F.parser().parse_args(['up']).profile)
+        self.assertEqual(F.parser().parse_args(['up', '--profile', 'lean']).profile, 'lean')
         self.assertEqual(F._PROFILES, ('warm', 'lean'))
 
     def test_the_session_record_and_launch_call_site(self):
-        src = (HERE / 'frostline.py').read_text()
-        self.assertEqual(src.count('\n    _profile_variant(a)   # lab 2 t175'), 1, 'one call site, in the up path before the variant is recorded')
-        self.assertLess(src.index('    _profile_variant(a)   # lab 2 t175'), src.index("s = {'id': sid, 'state': 'booting'"))
-        self.assertIn("'profile': 'lean' if 'lean' in (a.variant or '').split('+') else 'warm'", src)
+        src = (HERE / 'frostline_commands/up_effects.py').read_text()
+        self.assertEqual(src.count('host._profile_variant(a)'), 1)
+        self.assertLess(src.index('host._profile_variant(a)'), src.index('s: dict[str, Any] = {'))
+        self.assertIn('"profile": "lean" if "lean" in (a.variant or "").split("+") else "warm"', src)
 
 
 class Status(unittest.TestCase):
@@ -76,8 +76,10 @@ class Status(unittest.TestCase):
 
     def test_status_json_carries_the_profile(self):
         src = (HERE / 'frostline.py').read_text()
-        # inline expressions: tests exec slices of cmd_status / the device rows without module helpers
-        self.assertEqual(src.count("'profile': " + self.EXPR + ","), 2, 'status and the device rows')
+        status = (HERE / 'frostline_commands/status.py').read_text()
+        self.assertIn('"profile":', status)
+        self.assertIn(self.EXPR.replace("'", '"'), status)
+        self.assertEqual(src.count("'profile': " + self.EXPR + ","), 1, 'device rows')
 
     def test_human_status_names_lean_only(self):
         ui = mock.Mock()

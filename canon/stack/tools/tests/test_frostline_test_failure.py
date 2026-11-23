@@ -45,7 +45,7 @@ class TestFailureResult(unittest.TestCase):
                     mock.patch.object(F, 'supervisor_alive', return_value=True),
                     mock.patch.object(F, 'own_app_run', return_value=runner),
                     mock.patch.object(F.time, 'sleep'),
-                    mock.patch.object(F, 'cmd_up'),
+                    mock.patch('frostline_commands.up_effects.execute'),
                     mock.patch.object(F, 'cmd_down'),
                     mock.patch.object(F, '_test_launch_blocked', return_value=blocked),
             ):

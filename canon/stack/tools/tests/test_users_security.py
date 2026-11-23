@@ -414,8 +414,8 @@ class L1Slots(unittest.TestCase):
     """L1: FROSTLINE_DEVICE_SLOTS (kept by sudo) let a member shrink everyone's CPU blocks"""
 
     def test_slots_clamped_for_members(self):
-        src = (HERE / 'frostline.py').read_text()
-        self.assertIn('if MULTI and not USERS.is_admin(CALLER):   # L4-0228 (#438 review L1)', src)
+        src = (HERE / 'frostline_commands/up_effects.py').read_text()
+        self.assertRegex(src, r'if host\.MULTI and not host\.USERS\.is_admin\(\s*host\.CALLER\s*\):')
         self.assertIn('slots = min(max(slots, 0), os.cpu_count() or 1)', src)
 
 

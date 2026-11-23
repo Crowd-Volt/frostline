@@ -176,17 +176,17 @@ class AppGone(unittest.TestCase):
                                  (os.getpid(), ServerDeath.DEATH, ('ended', 'server-died'))):
             d, s = self.session(pid, death=death)
             with mock_session(F, s):
-                st = F.cmd_status(None)
+                st = F.STATUS_SPEC.handler(F.STATUS_SPEC.args_type(), F.CommandHost(vars(F)))
                 self.assertEqual((st['state'], st['reason']), want, st)
                 self.assertEqual(st['app_alive'], pid == os.getpid())
                 show = R.show(d, s, 'last', None, 'lab', 'frostline', alive=True)
                 self.assertEqual(show['state'], st['state'])                     # one source of truth
                 if want[0] == 'app-exited':
-                    self.assertIn('frostline relaunch', st['next'])
+                    self.assertIn('frostline relaunch', str(st['next']))
                     self.assertEqual(st['app_gone'], show['end']['cause'])
                 if want[1] == 'server-died':
                     self.assertEqual(st['server_died'], 'darlingserver died (SIGKILL) 6.3 s into generation 1')
-                    self.assertIn('frostline run show', st['next'])
+                    self.assertIn('frostline run show', str(st['next']))
 
     def test_the_doctor_command_asks_too(self):
         """the whole command on a live session (the device proof of this test's first version found an import error here)"""

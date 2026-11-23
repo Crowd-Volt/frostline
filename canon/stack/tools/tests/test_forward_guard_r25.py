@@ -389,6 +389,7 @@ class SudoersVerbCoverage(unittest.TestCase):
         'tools/frostline_hostcheck.py',        # forward-guard --check (the doctor's inspection)
         'tools/frostline_client_main.py',      # forward-run (the client's code since #1061; frostline_client.py is the entry file)
         'tools/frostline.py',                  # forward-run
+        'tools/frostline_commands/up_effects.py',  # audited display hint
         'tools/frostline_views.py',            # umount
         'tools/frostline_net.py',              # net-lock (lane net-replay r2: a replaying device's loopback-only egress)
     }
@@ -413,8 +414,8 @@ class SudoersVerbCoverage(unittest.TestCase):
     # `MNT_HELPER=(...)` used to add its mentions to the "allowed" side and could call the helper with any verb unseen.
     MNT_DEF = 'MNT_HELPER=(sudo -n /usr/bin/python3 -B "$FROSTLINE_HOME/stack/tools/frostline_mount.py")'
     # r27 read fix 2: the ONE benign mention, pinned by file and exact value and exempted at most once - the storage
-    # warning's display text in frostline.py. Everything else naming the helper outside the parsed argv lists fails.
-    DISPLAY_HINT = ('tools/frostline.py',
+    # warning's display text in up_effects.py. Everything else naming the helper outside the parsed argv lists fails.
+    DISPLAY_HINT = ('tools/frostline_commands/up_effects.py',
                     'this launch ran on the disk path: the launch prefix is not on its private tmpfs, so the resource view '
                     'was rebuilt on disk too. The kit mount helper refused (sudo -n %s/tools/frostline_mount.py; '
                     '/etc/frostline/state must be a file naming the state root, as install.sh writes it), or '

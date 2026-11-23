@@ -16,6 +16,7 @@ os.environ['FROSTLINE_HOME'] = str(Path(__file__).resolve().parents[2])
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='up-refusal-'))
 sys.argv = ['frostline']
 import frostline as F
+from frostline_commands import up_effects  # noqa: E402
 
 
 class UpRefusal(unittest.TestCase):
@@ -35,7 +36,7 @@ class UpRefusal(unittest.TestCase):
                         patch.object(F.H, 'launch_settings', return_value={'metro_url': url, 'metro_bundle_sha256': digest}), \
                         patch.object(F, 'DEVICE', None), patch.object(F, '_ls_prep_wait', side_effect=done):
                     with self.assertRaises(F.Fail) as caught:
-                        F.cmd_up(args)
+                        up_effects.execute(args, F.CommandHost(vars(F)))
                 self.assertIs(caught.exception, done)
                 self.assertEqual(args.metro_url, expected_url)
                 self.assertEqual(args.metro_bundle_sha256, expected_digest)
@@ -56,7 +57,7 @@ class UpRefusal(unittest.TestCase):
                         patch.object(F, 'readahead_start', return_value=str(stop)), \
                         patch.object(F, 'read_session', side_effect=busy):
                     with self.assertRaises(F.Fail) as caught:
-                        F.cmd_up(args)
+                        up_effects.execute(args, F.CommandHost(vars(F)))
                 self.assertIs(caught.exception, busy)
                 self.assertEqual(Path(str(stop) + '.abort').exists(), switch == '1')
                 self.assertFalse(stop.exists())
@@ -111,7 +112,7 @@ class UpRefusal(unittest.TestCase):
                     stack.enter_context(patch.object(F.os, 'open', side_effect=opened))
                     try:
                         with self.assertRaises(F.Fail) as caught:
-                            F.cmd_up(args)
+                            up_effects.execute(args, F.CommandHost(vars(F)))
                         error = caught.exception
                         if case == 'stage':
                             self.assertIn('executable is missing', error.message)
@@ -169,7 +170,7 @@ class UpRefusal(unittest.TestCase):
                 if str(path).endswith('supervisor.log'):
                     raise OSError('cannot open the supervisor log')
                 return real_open(path, *a, **kw)
-            stack.enter_context(patch.object(F, 'open', opener, create=True))
+            stack.enter_context(patch.object(up_effects, 'open', opener, create=True))
         return args, stop_path, popen, write
 
     def test_failures_after_staging_and_at_the_supervisor_spawn_still_abort_the_tracer(self):
@@ -179,7 +180,7 @@ class UpRefusal(unittest.TestCase):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
                 args, stop_path, popen, write = self._spawn_harness(stack, Path(td), fault)
                 with self.assertRaises(Exception):
-                    F.cmd_up(args)
+                    up_effects.execute(args, F.CommandHost(vars(F)))
                 write.assert_called()   # the booting session had been written
                 self.assertTrue(Path(stop_path + '.abort').exists(), fault)
 
@@ -187,7 +188,7 @@ class UpRefusal(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
             args, stop_path, popen, write = self._spawn_harness(stack, Path(td), 'ok')
             popen.return_value = types.SimpleNamespace(pid=4242, poll=lambda: None)
-            F.cmd_up(args)
+            up_effects.execute(args, F.CommandHost(vars(F)))
             popen.assert_called()
             self.assertFalse(Path(stop_path + '.abort').exists())   # the supervisor's end (_trace_abort) owns it now
 

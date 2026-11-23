@@ -279,7 +279,7 @@ class ResolveAndVerbs(unittest.TestCase):
             F.screen_rows(self.s)
         p = F.parser()
         with self.assertRaises(F.Fail) as ctx:
-            F.cmd_tap(p.parse_args(['tap', '@e5~s1', '200']))
+            F.TAP_SPEC.handler(F.TAP_SPEC.bind(p.parse_args(['tap', '@e5~s1', '200'])), F.CommandHost(vars(F)))
         self.assertEqual(ctx.exception.kind, 'usage')
 
         # @e5~s1 is Sign In (button), refused by type
@@ -296,7 +296,7 @@ class ResolveAndVerbs(unittest.TestCase):
              mock.patch.object(F, 'get_tree', return_value={'nodes': SAMPLE_NODES}), \
              mock.patch.object(F, 'scene_orientation', return_value=1), \
              mock.patch.object(F, 'text_cmd', return_value={'status': 'ok', 'still_first_responder': True}), \
-             mock.patch.object(F, 'cmd_tap', return_value={'ok': True}) as tap_mock, \
+             mock.patch.object(F.TAP_COMMAND, 'tap_point', return_value={'ok': True}) as tap_mock, \
              mock.patch.object(F, '_type_text', return_value={'ok': True, 'text': 'alice'}) as type_mock:
             out = F.cmd_type(p.parse_args(['type', '@e3~s1', 'alice']))
             self.assertTrue(out['ok'])

@@ -236,7 +236,7 @@ class Box:
             _holders=lambda: list(box.holders),
             USERS=SimpleNamespace(read_owner=lambda d: None),
             parser=None,
-            cmd_up=None,
+            launch_up=None,
             R=self.root / "R",
             APPS=self.root / "apps",
             _boot_id=lambda: "boot-1",
@@ -757,7 +757,7 @@ class Refill(unittest.TestCase):
 
         ns = self.box.ns(
             parser=lambda: Parser(),
-            cmd_up=lambda a: booted.append(a) or {"ok": True, "session": "sb-2"},
+            launch_up=lambda a: booted.append(a) or {"ok": True, "session": "sb-2"},
         )
         res = ns["_pool_refill"](SimpleNamespace(sid=out["requested"]))
         self.assertTrue(res["refilled"])

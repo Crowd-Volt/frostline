@@ -90,8 +90,8 @@ class FlowAppAsMember(unittest.TestCase):
             (self.cwd / name).mkdir()
             target = str((self.cwd / name).resolve())
             for argv, call in (
-                (['up', name], F.cmd_up),
-                (['up', '--app', name], F.cmd_up),
+                (['up', name], lambda a: F.UP_SPEC.handler(F.UP_SPEC.bind(a), F.CommandHost(vars(F)))),
+                (['up', '--app', name], lambda a: F.UP_SPEC.handler(F.UP_SPEC.bind(a), F.CommandHost(vars(F)))),
                 (['relaunch', '--app', name], lambda a: F._relaunch_stage({}, a)),
                 (['push-file', name, '-'], F.cmd_push_file),
                 (['data', 'clear', name], F.cmd_data),

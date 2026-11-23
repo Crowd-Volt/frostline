@@ -164,14 +164,14 @@ class Store(unittest.TestCase):
                     mock.patch.object(fl, "IN_RUN", True),
                     mock.patch.object(fl, "CU", mock.Mock()),
                     mock.patch.object(
-                        fl,
-                        "up_readiness_budget",
+                        fl.UP_EFFECTS.plan,
+                        "readiness",
                         side_effect=RuntimeError("end before launch"),
                     ),
                 ):
                     a = ns(target="alice/DJ", app=None, timeout=None)
                     with self.assertRaisesRegex(RuntimeError, "end before launch"):
-                        fl._cmd_up(a)
+                        fl.UP_EFFECTS.configure_launch(a, fl.CommandHost(vars(fl)))
                     self.assertEqual(a.minutes, 60 if expected else 23)
         with mock.patch.object(H, "CALLER", "alice"):
             self.assertEqual(

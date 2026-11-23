@@ -1591,7 +1591,7 @@ def _pool_refill(fl: ModuleType, a: argparse.Namespace) -> Record:
                     "decided": round(time.time(), 3),
                 },
             }
-            out = fl.cmd_up(ns)
+            out = fl.launch_up(ns)
             return {
                 "ok": bool(out.get("ok")),
                 "refilled": True,
