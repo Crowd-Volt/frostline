@@ -7938,14 +7938,11 @@ def _admitted_shared_cache():
         generation = receipt['generation']
         if receipt['kind'] != 'frostline-derived-dyld-cache':
             return None
-        if 'runtime_manifest' in generation:
-            runtime_receipt = (Path(derived['path']) / 'receipt.json').read_bytes()
-            if hashlib.sha256(runtime_receipt).hexdigest() != derived['receipt_sha256']:
-                return None
-            if (generation['runtime_manifest'], generation['base_receipt']) != (
-                    json.loads(runtime_receipt)['manifest_sha256'], base):
-                return None
-        elif generation['runtime_receipts'] != [derived['receipt_sha256'], base]:
+        runtime_receipt = (Path(derived['path']) / 'receipt.json').read_bytes()
+        if hashlib.sha256(runtime_receipt).hexdigest() != derived['receipt_sha256']:
+            return None
+        if (generation['runtime_manifest'], generation['base_receipt']) != (
+                json.loads(runtime_receipt)['manifest_sha256'], base):
             return None
         if hashlib.sha256(json.dumps(generation, sort_keys=True, separators=(',', ':')).encode()).hexdigest() != key:
             return None
