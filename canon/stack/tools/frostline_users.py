@@ -25,11 +25,13 @@ Off, nothing changes. On, for a caller who is not the service user or root:
 The service user and root (no SUDO_USER, or SUDO_USER=root) keep the single-user behaviour exactly: solo session by
 default, every device and app theirs to manage.
 """
+import errno
 import grp
 import json
 import os
 import pwd
 import re
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -729,9 +731,10 @@ def _acl(entries):
 
 def grant(fd, uid, is_dir, *, strict=False, read_only=False):
     """give UID read and write on the object FD (a file or folder the service user made for a member's output), so the member's
-    client can copy it out and remove it; a folder's default ACL passes that on. Falls back to modes (the stage folder it lands
-    in is the member's own, 0700). READ_ONLY keeps the named caller's write bit
-    and the ACL write mask clear, preserving a receipt's ownership checks."""
+    client can copy it out and remove it; a folder's default ACL passes that on. READ_ONLY keeps the named caller's write bit
+    and the ACL write mask clear, preserving a receipt's ownership checks. dj-field (B7 review, High 2): an ACL failure raises
+    (STRICT or not); the old fallback to 0777/0666 (0755/0644 read-only) let every other account on the box read or change
+    the output. The caller keeps the output in its private scratch and reports it for recovery."""
     undef = 0xFFFFFFFF
     p = (5 if is_dir else 4) if read_only else (7 if is_dir else 6)
     try:
@@ -741,9 +744,7 @@ def grant(fd, uid, is_dir, *, strict=False, read_only=False):
             os.setxattr(fd, 'system.posix_acl_default', _acl([(1, 7, undef), (2, p, uid), (4, 0, undef), (0x10, p, undef),
                                                               (0x20, 0, undef)]))
     except OSError:
-        if strict:
-            raise
-        os.fchmod(fd, (0o755 if is_dir else 0o644) if read_only else (0o777 if is_dir else 0o666))
+        raise
 
 
 def member_area(agent_root, user):
@@ -786,6 +787,7 @@ class Outputs:
         self.root = Path(scratch_root)
         self.agent_root = agent_root   # the member area under it (the MCP server's outputs for this member) is written as is
         self.recovery = []
+        self.created = set()   # (st_dev, st_ino) of the folders this request made in the stage (only those are granted)
         self.items = []    # (kind, requested, scratch, copy_only)
         self.map = {}      # scratch path -> requested path (for messages)
 
@@ -876,22 +878,99 @@ class Outputs:
         return text
 
     # -- finish
-    def _target(self, path, mkdir):
-        root, rel = stage_split(self.user, path)
+    @staticmethod
+    def _ident(fd: int) -> tuple[int, int]:
+        st = os.fstat(fd)
+        return st.st_dev, st.st_ino
+
+    def _mkdir(self, dfd: int, name: str) -> None:
+        """make NAME in DFD; remember it as this request's only when the folder opened afterwards is a new empty one of the
+        service user's (a folder swapped in between is entered by the ownership rule like any existing one)"""
         try:
-            if mkdir and rel:
-                parent, leaf = os.path.split(rel)
-                pfd = open_beneath(root, parent, os.O_PATH | os.O_DIRECTORY)
-                try:
-                    try:
-                        os.mkdir(leaf, 0o700, dir_fd=pfd)
-                    except FileExistsError:
-                        pass
-                finally:
-                    os.close(pfd)
-            return open_beneath(root, rel, os.O_RDONLY | os.O_DIRECTORY)
+            os.mkdir(name, 0o700, dir_fd=dfd)
+        except FileExistsError:
+            return
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
+        try:
+            if os.fstat(fd).st_uid == os.geteuid() and not os.listdir(fd):
+                self.created.add(self._ident(fd))
         finally:
+            os.close(fd)
+
+    def _may_enter(self, fd: int) -> bool:
+        """dj-field (B7 review, High 1): an existing folder on the way to an output is the member's own, one this request made,
+        or one the service user made for this member before (its ACL names their uid); anything else is refused, so a folder
+        of another principal is never written into or granted"""
+        st = os.fstat(fd)
+        if st.st_uid == self.uid or (st.st_dev, st.st_ino) in self.created:
+            return True
+        if st.st_uid != os.geteuid():
+            return False
+        import struct
+        try:
+            data = os.getxattr(f'/proc/self/fd/{fd}', 'system.posix_acl_access')   # works for an O_PATH fd too
+        except OSError:
+            return False
+        return any(struct.unpack_from('<HHI', data, k)[0::2] == (2, self.uid) for k in range(4, len(data) - 7, 8))
+
+    def _target(self, path: str, mkdir: bool) -> int:
+        """the member's folder PATH, opened one component at a time beneath their stage root with no link, every existing
+        component passing _may_enter; MKDIR makes the last component when it is missing"""
+        root, rel = stage_split(self.user, path)
+        cur = None
+        try:
+            parts = [x for x in rel.split('/') if x not in ('', '.')]
+            if '..' in parts:
+                raise OSError(18, 'a path with .. is refused', rel)
+            last = len(parts) - 1
+            cur = os.open('.', (os.O_RDONLY if last < 0 else os.O_PATH) | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=root)
+            for i, name in enumerate(parts):
+                if mkdir and i == last:
+                    self._mkdir(cur, name)
+                nxt = os.open(name, (os.O_RDONLY if i == last else os.O_PATH) | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                              dir_fd=cur)
+                os.close(cur)
+                cur = nxt
+                if not self._may_enter(cur):
+                    raise StageError(13, 'a folder on the way to the output is not yours', str(path))
+            out, cur = cur, None
+            return out
+        finally:
+            if cur is not None:
+                os.close(cur)
             os.close(root)
+
+    @staticmethod
+    def _entry_ident(fd: int, name: str) -> tuple[int, int]:
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        return st.st_dev, st.st_ino
+
+    def _rollback(self, entries: list[tuple[int, str, tuple[int, int], int | None]]) -> None:
+        error = None
+        for tfd, name, identity, sfd in reversed(entries):
+            try:
+                if self._entry_ident(tfd, name) != identity:
+                    continue
+                if sfd is None:
+                    os.unlink(name, dir_fd=tfd)
+                else:
+                    os.rename(name, name, src_dir_fd=tfd, dst_dir_fd=sfd)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                error = exc
+        if error is not None:
+            raise OSError(error.errno, f'could not roll back output publication: {error.strerror}') from error
+
+    def _still(self, path: str, fd: int) -> None:
+        """raise unless PATH still leads (beneath the stage, through folders that pass _may_enter) to the folder FD: a folder
+        renamed, replaced or moved out of the stage after it was opened gets no output"""
+        cur = self._target(path, False)
+        try:
+            if self._ident(cur) != self._ident(fd):
+                raise OSError(116, 'the output folder changed during publication')
+        finally:
+            os.close(cur)
 
     def _grant(self, fd, uid, is_dir, *, read_only=False):
         if self.strict_acl:
@@ -991,48 +1070,103 @@ class Outputs:
             if not sfd_is_file:
                 os.close(src)
 
-    def _publish_copy(self, sfd, sname, tfd, name, uid, *, source_fd=False):
+    def _publish_copy(self, sfd: int, sname: str | None, tfd: int, name: str, path: str,
+                      entries: list[tuple[int, str, tuple[int, int], int | None]], *,
+                      source_fd: bool = False) -> None:
+        self._still(path, tfd)
         try:
             os.unlink(name, dir_fd=tfd)
         except FileNotFoundError:
             pass
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=tfd)
         try:
+            identity = self._ident(fd)
+            entries.append((tfd, name, identity, None))  # a copy leaves the original available for recovery
             self._copy_file(sfd, sname, tfd, name, sfd_is_file=source_fd, destination_fd=fd)
             st = os.fstat(fd)
-            current = os.stat(name, dir_fd=tfd, follow_symlinks=False)
-            if st.st_uid != os.geteuid() or st.st_nlink != 1 or (st.st_dev, st.st_ino) != (current.st_dev, current.st_ino):
-                raise OSError(116, 'output file identity changed during publication')
-            self._grant(fd, uid, False)
+            if st.st_uid != os.geteuid() or st.st_nlink != 1 or self._entry_ident(tfd, name) != identity:
+                raise OSError(errno.ESTALE, 'output file identity changed during publication')
+            self._still(path, tfd)
+            self._grant(fd, self.uid, False)
+            self._still(path, tfd)
         finally:
             os.close(fd)
 
-    def _move(self, sfd, name, tfd, uid):
+    def _move(self, sfd: int, name: str, tfd: int, path: str,
+              entries: list[tuple[int, str, tuple[int, int], int | None]],
+              directories: ExitStack, merged: list[tuple[str, int]]) -> None:
         import stat as st_
+        self._still(path, tfd)
+        identity = self._entry_ident(sfd, name)
         try:
             os.rename(name, name, src_dir_fd=sfd, dst_dir_fd=tfd)   # rename replaces a planted link, it never follows one
-            return
         except OSError as e:
-            if e.errno not in (18, 39, 21, 20, 17):   # EXDEV, ENOTEMPTY, EISDIR, ENOTDIR, EEXIST: merge or copy below
+            if e.errno not in (errno.EXDEV, errno.ENOTEMPTY, errno.EISDIR, errno.ENOTDIR, errno.EEXIST):
                 raise
-        st = os.stat(name, dir_fd=sfd, follow_symlinks=False)
-        if st_.S_ISDIR(st.st_mode):
-            try:
-                os.mkdir(name, 0o700, dir_fd=tfd)
-            except FileExistsError:
-                pass
-            s2 = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=sfd)
-            t2 = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=tfd)
-            try:
-                if os.fstat(t2).st_uid == os.geteuid():
-                    self._grant(t2, uid, True)
-                for n in os.listdir(s2):
-                    self._move(s2, n, t2, uid)
-            finally:
-                os.close(s2)
-                os.close(t2)
         else:
-            self._publish_copy(sfd, name, tfd, name, uid)
+            entries.append((tfd, name, identity, sfd))
+            self._still(path, tfd)
+            return
+        st = os.stat(name, dir_fd=sfd, follow_symlinks=False)
+        if not st_.S_ISDIR(st.st_mode):
+            self._publish_copy(sfd, name, tfd, name, path, entries)
+            return
+        self._still(path, tfd)
+        self._mkdir(tfd, name)
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        s2 = os.open(name, flags, dir_fd=sfd)
+        directories.callback(os.close, s2)
+        t2 = os.open(name, flags, dir_fd=tfd)
+        directories.callback(os.close, t2)
+        child_path = os.path.join(path, name)
+        merged.append((child_path, t2))
+        self._still(child_path, t2)
+        if self._ident(t2) in self.created:
+            self._grant(t2, self.uid, True)
+        for child in os.listdir(s2):
+            self._move(s2, child, t2, child_path, entries, directories, merged)
+        self._still(child_path, t2)
+
+    def _publish(self, kind: str, path: str, source: Path, copy_only: bool) -> None:
+        folder = os.path.dirname(path) if kind == 'file' else path
+        with ExitStack() as directories:
+            tfd = self._target(folder, kind == 'dir')
+            directories.callback(os.close, tfd)
+            entries: list[tuple[int, str, tuple[int, int], int | None]] = []
+            merged: list[tuple[str, int]] = []
+            try:
+                self._still(folder, tfd)
+                if kind == 'dir' and self._ident(tfd) in self.created:
+                    self._grant(tfd, self.uid, True)
+                    self._still(folder, tfd)
+                if copy_only:
+                    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+                    directories.callback(os.close, fd)
+                    if os.fstat(fd).st_nlink != 1:
+                        raise OSError(errno.EMLINK, 'the file has other names (a hard link): not copied', str(source))
+                    self._publish_copy(fd, None, tfd, os.path.basename(path), folder, entries, source_fd=True)
+                    return
+                scratch = source.parent if kind == 'file' else source
+                sfd = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+                directories.callback(os.close, sfd)
+                if kind == 'file':
+                    leaf = os.path.basename(path)
+                    if source.name != leaf:
+                        os.rename(source.name, leaf, src_dir_fd=sfd, dst_dir_fd=sfd)
+                    self._prepare(sfd, leaf)
+                    if os.path.lexists(scratch / leaf):
+                        self._move(sfd, leaf, tfd, folder, entries, directories, merged)
+                else:
+                    for name in os.listdir(sfd):
+                        self._prepare(sfd, name)
+                    for name in os.listdir(sfd):
+                        self._move(sfd, name, tfd, folder, entries, directories, merged)
+                for child_path, child_fd in merged:
+                    self._still(child_path, child_fd)
+                self._still(folder, tfd)
+            except OSError:
+                self._rollback(entries)
+                raise
 
     def finish(self):
         """move every result into the member's stage; returns a list of problems (empty: all done)"""
@@ -1044,48 +1178,8 @@ class Outputs:
                 if kind == 'temp':   # L4-0240: an input copy: only removed (finally)
                     complete = True
                     continue
-                if kind == 'file':
-                    if not os.path.lexists(s):
-                        complete = True
-                        continue
-                    tfd = self._target(os.path.dirname(p), False)
-                    try:
-                        leaf = os.path.basename(p)
-                        if copy_only:   # written by someone else (a tool): content only, from a regular file with one name
-                            fd = os.open(str(s), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-                            try:
-                                if os.fstat(fd).st_nlink != 1:
-                                    raise OSError(31, 'the file has other names (a hard link): not copied', str(s))
-                                self._publish_copy(fd, None, tfd, leaf, self.uid, source_fd=True)
-                            finally:
-                                os.close(fd)
-                        else:
-                            sfd = os.open(str(s.parent), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-                            try:
-                                if s.name != leaf:
-                                    os.rename(s.name, leaf, src_dir_fd=sfd, dst_dir_fd=sfd)
-                                self._prepare(sfd, leaf)
-                                if os.path.lexists(os.path.join(str(s.parent), leaf)):
-                                    self._move(sfd, leaf, tfd, self.uid)
-                            finally:
-                                os.close(sfd)
-                    finally:
-                        os.close(tfd)
-                else:
-                    tfd = self._target(p, True)
-                    sfd = None
-                    try:
-                        if os.fstat(tfd).st_uid == os.geteuid():   # lab 4 t95: a folder this step made in the member's stage (the
-                            self._grant(tfd, self.uid, True)      # MCP server's record DIR) is theirs to open, not just its files
-                        sfd = os.open(str(s), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-                        for n in os.listdir(sfd):
-                            self._prepare(sfd, n)
-                        for n in os.listdir(sfd):
-                            self._move(sfd, n, tfd, self.uid)
-                    finally:
-                        if sfd is not None:
-                            os.close(sfd)
-                        os.close(tfd)
+                if kind != 'file' or os.path.lexists(s):
+                    self._publish(kind, p, s, copy_only)
                 complete = True
             except OSError as e:
                 problems.append('%s: %s; unpublished output retained at %s' % (p, e.strerror or e, s))
