@@ -658,6 +658,36 @@ class ResourceViewTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             resource_view.after(record)
 
+    def test_runtime_dangling_link_is_kept_as_the_runtime_has_it(self):
+        # lab 3 v192: iOS 27.2 ships links whose target the runtime lacks (Frameworks/ServiceExtensions.framework ->
+        # ../PrivateFrameworks/ServiceExtensions.framework); a materialised directory holding one must not fail the view
+        core = self.base / 'System/Library/Fonts/Core'
+        (core / 'Gone.ttf').symlink_to('../Missing/Gone.ttf')
+        before = snapshot(self.base)
+        record = self.install()
+        view = Path(record['view_root'])
+        link = view / 'System/Library/Fonts/Core/Gone.ttf'
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(os.path.exists(link))
+        self.assertEqual(os.path.realpath(link), os.path.realpath(core / 'Gone.ttf'))
+        self.assertEqual([x['relative'] for x in record['dangling_links']], ['System/Library/Fonts/Core/Gone.ttf'])
+        self.assertNotIn('System/Library/Fonts/Core/Gone.ttf', {x['relative'] for x in record['symlinks']})
+        self.assertEqual(resource_view.after(record), record)
+        self.assertEqual(snapshot(self.base), before)
+        # the runtime gains the target: the view no longer describes it
+        write(self.base / 'System/Library/Fonts/Missing/Gone.ttf', b'NOW PRESENT')
+        with self.assertRaises(AssertionError):
+            resource_view.after(record)
+
+    def test_after_detects_a_changed_runtime_dangling_link(self):
+        core = self.base / 'System/Library/Fonts/Core'
+        (core / 'Gone.ttf').symlink_to('../Missing/Gone.ttf')
+        record = self.install()
+        (core / 'Gone.ttf').unlink()
+        (core / 'Gone.ttf').symlink_to('../Elsewhere/Gone.ttf')
+        with self.assertRaises(AssertionError):
+            resource_view.after(record)
+
     def test_extra_fonts_are_independent_read_only_copies_with_and_without_glyphs(self):
         before = {str(p): snapshot(p) for p in (self.base, self.font, self.glyph, self.extra_fonts)}
         for glyph in (False, True):

@@ -479,6 +479,21 @@ int main(int argc, char **argv) {
 				  fprintf(stderr, "frostline-lsregister entitlements bundle=%s from=%s keys=%lu\n", bid.UTF8String, from, (unsigned long)ents.count); }
 				ok = [ws registerApplicationDictionary:d];
 				fprintf(stderr, "frostline-lsregister registerApplicationDictionary bundle=%s ok=%d ms=%.0f at=%.0f\n", bid.UTF8String, ok, -[t0 timeIntervalSinceNow] * 1000, -[h0 timeIntervalSinceNow] * 1000);
+				// lab 3 v192: iOS 27 removed the legacy installer entry point. 24B8117's -registerApplicationDictionary:withObserverNotification:
+				// only logs a fault ("You cannot use -[LSApplicationWorkspace registerApplicationDictionary:] to register applications
+				// anymore") and returns NO (MEASURED: every 27.2 app registration failed, -10661/-10814). The same installer
+				// dictionary goes to the entry point installd uses there, -registerContainerizedApplicationWithInfoDictionaries:..., which
+				// takes an array of them (-[LSInstallInfo initWithLegacyDictionaries:personasWithAttributes:] enumerates it and reads each
+				// element's ApplicationType) and answers a record promise. Used only when the runtime has it and the legacy call refused,
+				// so a runtime whose legacy call registers keeps its route.
+				SEL modern = NSSelectorFromString(@"registerContainerizedApplicationWithInfoDictionaries:operationUUID:requestContext:saveObserver:registrationError:");
+				if (!ok && [ws respondsToSelector:modern]) {
+					NSDate *tm = [NSDate date]; NSError *me = nil;
+					id promise = ((id (*)(id, SEL, id, id, id, id, NSError **))objc_msgSend)(ws, modern, @[d], [NSUUID UUID], nil, nil, &me);
+					ok = promise != nil;
+					fprintf(stderr, "frostline-lsregister registerContainerizedApplicationWithInfoDictionaries bundle=%s ok=%d ms=%.0f at=%.0f%s%s\n", bid.UTF8String, ok,
+					        -[tm timeIntervalSinceNow] * 1000, -[h0 timeIntervalSinceNow] * 1000, me ? " " : "", me ? [[me description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String : "");
+				}
 			}
 			{ Class rc = NSClassFromString(@"LSApplicationRecord"); NSError *re = nil;
 			  id rec = rc ? [[rc alloc] initWithBundleIdentifier:bid allowPlaceholder:NO error:&re] : nil;

@@ -817,6 +817,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     root = Path(prefix) / 'runtime-resources'
     root.mkdir(mode=0o700)
     links = []
+    dangling_links = []   # lab 3 v192: relative runtime links whose target the runtime itself does not have
     additions = [(Path(RELATIVE).parts, 'font')]
     additions += [(Path(relative).parts, 'extra_font') for relative in extra_sources]
     additions += [(Path(relative).parts, 'icu') for relative in icu_sources]
@@ -1162,6 +1163,19 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                     _symlink(q, target)   # lab 3 v73 (L3-0380)
                     inroot_links.append({'relative': str(q)[root_cut:], 'target': target, 'composed': str(p)})
                     continue
+            if p.is_symlink() and not os.readlink(p).startswith('/') and not os.path.exists(p):   # lab 3 v192
+                # A relative link that dangles in the runtime itself. iOS 27.2 (24B8117) ships them under the LaunchServices scan
+                # roots, e.g. System/Library/Frameworks/ServiceExtensions.framework -> ../PrivateFrameworks/ServiceExtensions.framework
+                # (MEASURED: 226 links there dangle, 2 directly in Frameworks). The ls_bundles view (L2-LS-0019) materialises
+                # Frameworks, the strict resolution of each entry raised FileNotFoundError, and so no 27.2 launch could seed the
+                # LaunchServices store (no system types: every app registration -10661). The view link names the runtime's own link
+                # (the default relative target), so a guest sees the same dangling entry a simulator has; after() checks the link
+                # text and that it still dangles.
+                q = destination / p.name
+                target = _link_target(p, q.parent, relative_parents)
+                _symlink(q, target)
+                dangling_links.append({'relative': str(q)[root_cut:], 'target': target, 'source': str(p), 'link': os.readlink(p)})
+                continue
             if framework_executable(destination, p):   # canon4.11 P116
                 continue
             if plan is not None and plan.get('ls_bundles') and ls_bundle_file(destination, p):   # lab 2 L2-LS-0019
@@ -1276,6 +1290,8 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         r.update(inroot_links=inroot_links)   # lab 2 C181
     if nofollow_copies:
         r.update(nofollow_files=nofollow_copies)   # lab 2 C46
+    if dangling_links:
+        r.update(dangling_links=dangling_links)   # lab 3 v192
     r.update(view_root=str(root), base_runtime_root=str(base), symlinks=links,
              view_root_resolved=str(root.resolve(strict=True)),
              installed_font=str(root / RELATIVE),
@@ -1429,6 +1445,13 @@ def after(r):
         assert _inroot_link(_parent(link['relative']), link['target'], set(r.get('base_layer_merge_dirs', ()))) == link['target'], 'in-view link target is not a merged bundle'
         assert os.readlink(link['composed']) == link['target'] and _within(link['composed'], str(base)), 'in-view link no longer the composed link'
     expected |= {x['relative'] for x in r.get('inroot_links', [])}
+    for link in r.get('dangling_links', []):   # lab 3 v192: the runtime's own dangling link, unchanged and still dangling
+        q = root / link['relative']
+        assert q.is_symlink() and os.readlink(q) == link['target'], 'dangling view link changed'
+        assert link['target'] == _link_target(link['source'], q.parent, relative_parents), 'dangling view link target moved'
+        assert _within(link['source'], str(base)) and os.readlink(link['source']) == link['link'], 'runtime dangling link changed'
+        assert not os.path.exists(link['source']), 'runtime dangling link now resolves (rebuild the view)'
+    expected |= {x['relative'] for x in r.get('dangling_links', [])}
     directories = _ancestor_directories(expected)
     actual = inventory(root)
     for copy in r.get('addition_copies', []):
