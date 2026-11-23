@@ -33,13 +33,13 @@ class RegistryContract(unittest.TestCase):
 from frostline_commands.registry import COMMANDS
 parser = frostline.parser()
 subparsers = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
+positionals = {"_shot": ["capture.png"], "_evidence": ["capture.png"], "rotate": ["portrait"], "double-tap": ["1"], "pinch": ["1"], "hold": ["1"], "tap-label": ["Settings"]}
 print(json.dumps({
     command.name: {
         "options": [action.dest for action in subparsers.choices[command.name]._actions],
-        "defaults": vars(parser.parse_args([command.name])),
+        "defaults": vars(parser.parse_args([command.name, *positionals.get(command.name, [])])),
     }
     for command in COMMANDS
-    if not command.name.startswith("_")
 }))
 """,
         ]
@@ -51,8 +51,6 @@ print(json.dumps({
         self.assertEqual(result.returncode, 0, result.stderr)
         advertised = json.loads(result.stdout)
         for command in COMMANDS:
-            if command.name.startswith("_"):
-                continue
             with self.subTest(command=command.name):
                 self.assertIn(Route.LOCAL, command.routes)
                 self.assertEqual(
@@ -68,7 +66,19 @@ print(json.dumps({
                     **advertised[command.name]["defaults"]
                 )
                 args_object = command.bind(parsed_defaults)
-                self.assertEqual(args_object, command.bind(argparse.Namespace()))
+                defaults = vars(parsed_defaults).copy()
+                for option in fields(args_object):
+                    flag = option.metadata.get("flag")
+                    if (
+                        flag
+                        and not flag.names[0].startswith("-")
+                        and flag.nargs is None
+                    ):
+                        defaults.pop(option.name, None)
+                self.assertEqual(
+                    command.bind(argparse.Namespace(**defaults)),
+                    command.bind(argparse.Namespace()),
+                )
                 if arguments := fields(args_object):
                     first = arguments[0].name
                     with self.assertRaises(FrozenInstanceError):

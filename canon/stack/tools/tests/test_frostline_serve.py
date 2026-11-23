@@ -300,15 +300,16 @@ from frostline_commands.registry import COMMANDS
 parser = frostline.parser()
 subparsers = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
 rows = []
-for command in COMMANDS:
-    for action in subparsers.choices[command.name]._actions:
+# find reuses the tap-label declaration while keeping its own dispatch.
+for verb in ('find', *(command.name for command in COMMANDS)):
+    for action in subparsers.choices[verb]._actions:
         if isinstance(action, (argparse._StoreTrueAction, argparse._StoreFalseAction, argparse._CountAction)):
             kind = 'store_true'
         elif isinstance(action, argparse._AppendAction):
             kind = 'append'
         else:
             kind = 'store'
-        rows.extend((command.name, opt, f'action={kind!r}, nargs={action.nargs!r}')
+        rows.extend((verb, opt, f'action={kind!r}, nargs={action.nargs!r}')
                     for opt in action.option_strings)
 print(json.dumps(rows))
 """

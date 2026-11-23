@@ -85,25 +85,6 @@ def add_display_parsers(
     ex: Callable[..., dict[str, Any]],
     dur_syntax: Callable[[str], float | int | str],
 ) -> None:
-    ro = sub.add_parser(
-        "rotate",
-        help="turn the device; the app's interface follows if the app supports it (lab 2 C170)",
-        **ex(
-            "frostline rotate landscape-left",
-            "frostline rotate portrait",
-            "frostline rotate 4   (UIDeviceOrientation)",
-        ),
-    )
-    ro.add_argument(
-        "orientation",
-        help="portrait, landscape-left, landscape-right, upside-down, face-up, face-down, or 1..6",
-    )
-    ro.add_argument(
-        "--wait",
-        type=dur_syntax,
-        default=3.0,
-        help="app seconds to wait for the interface to turn (default 3)",
-    )
     po = sub.add_parser(
         "posture",
         help="foldable posture of the running device (iOS 27.1+; started with up --posture): half grants the "

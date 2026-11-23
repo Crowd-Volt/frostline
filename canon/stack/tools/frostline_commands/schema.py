@@ -25,6 +25,7 @@ class Converter(Enum):
     COORD_OR_REF = "coord_or_ref"
     DURATION = "dur_syntax"
     MINUTES = "minutes"
+    MILLISECONDS = "dur_ms"
     ORDERED_ARG = "_OrderedArg"
 
 
@@ -41,10 +42,11 @@ class FlagOptions(TypedDict, total=False):
     choices: Iterable[object]
     action: Converter | str | type[argparse.Action]
     nargs: int | str
-    metavar: str
+    metavar: str | tuple[str, ...]
     const: object
     required: bool
     dest: str
+    group: str
 
 
 class ArgparseOptions(TypedDict, total=False):
@@ -55,7 +57,7 @@ class ArgparseOptions(TypedDict, total=False):
     action: str | type[argparse.Action]
     nargs: int | str
     dest: str
-    metavar: str
+    metavar: str | tuple[str, ...]
     const: object
     required: bool
 
@@ -69,14 +71,15 @@ class Flag:
     choices: Iterable[object] | None = None
     action: Converter | str | type[argparse.Action] | None = None
     nargs: int | str | None = None
-    metavar: str | None = None
+    metavar: str | tuple[str, ...] | None = None
     const: object = None
     required: bool = False
     dest: str | None = None
+    group: str | None = None
 
     def add(
         self,
-        parser: argparse.ArgumentParser,
+        parser: argparse._ActionsContainer,
         destination: str,
         default: object,
         *,
@@ -176,22 +179,29 @@ class Command(Generic[Args, Effect, Reply]):
         converters: Mapping[Converter, Callable[[str], object]],
         actions: Mapping[Converter, type[argparse.Action]],
         help_suffixes: Mapping[str, str],
+        name: str | None = None,
+        examples: tuple[str, ...] | None = None,
     ) -> argparse.ArgumentParser:
         options: dict[str, object] = {}
         if self.summary is not None:
             options["help"] = self.summary
         if self.description is not None:
             options["description"] = self.description
-        if self.examples:
+        examples = self.examples if examples is None else examples
+        if examples:
             options["formatter_class"] = argparse.RawDescriptionHelpFormatter
             options["epilog"] = "examples:\n" + "\n".join(
-                f"  {line}" for line in self.examples
+                f"  {line}" for line in examples
             )
-        parser = add(self.name, **options)
+        parser = add(name or self.name, **options)
+        groups: dict[str, argparse._MutuallyExclusiveGroup] = {}
         for option in command_fields(self.args_type):
             specification: Flag = option.metadata["flag"]
+            group = specification.group
+            if group is not None and group not in groups:
+                groups[group] = parser.add_mutually_exclusive_group()
             specification.add(
-                parser,
+                parser if group is None else groups[group],
                 option.name,
                 option.default,
                 advanced=advanced,
