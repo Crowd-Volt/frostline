@@ -391,7 +391,7 @@ class Live(unittest.TestCase):
                                      'result': {'cmd': 'type', 'ok': True, 'text': 'plain-secret'}}) + '\n')
         pidfile = frames / 'client-pid.txt'
         pidfile.write_text(str(os.getpid()))
-        update(state='launching', boot={'darlingserver': 1.2, 'private': 'omit this'})
+        update(state='launching', runsh_pid=os.getppid(), boot={'darlingserver': 1.2, 'private': 'omit this'})
         with self.assertRaises(urllib.error.HTTPError) as unauthorized:
             self.get('/v1/devices/watched/events', auth=False)
         self.assertEqual(unauthorized.exception.code, 401)

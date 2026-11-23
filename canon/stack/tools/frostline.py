@@ -6314,11 +6314,14 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
         # Re-read and rebind whenever the device-written PID receipt changes so a new PID's exit is never hidden by a stale pidfd.
         if track and sig is not None and (app_pfd['fd'] is None or sig != app_pfd['sig']):
             _bind_app_pfd(rp, sig)
+        known_pid = None
         if app_pfd['fd'] is not None:
-            if not FW.poll_fds([app_pfd['fd']], 0.0) and sig == app_pfd['sig']:
+            if FW.poll_fds([app_pfd['fd']], 0.0):
+                known_pid = app_pfd['pid']
+            elif sig == app_pfd['sig']:
                 return   # validated current app process is still alive in the kernel
             _close_app_pfd()
-        if _record_dead_app(s, update) is None and track and sig is not None:
+        if _record_dead_app(s, update, known_pid=known_pid) is None and track and sig is not None:
             _bind_app_pfd(rp, sig)
 
     runsh_pfd = None
@@ -6419,12 +6422,12 @@ def _record_dead_app(s, update, known_pid=None):
     if pid is None:
         return None
     last = s.get('app_exit') or {}
-    if last.get('pid') == pid and ('exit_status' in last or 'exit_signal' in last):
+    if last.get('pid') == pid and last.get('verified') is True and ('exit_status' in last or 'exit_signal' in last):
         return pid
     current = read_session_raw() or {}
     if current.get('id') != s['id'] or current.get('state') != 'ready' or (known_pid is None and FRU.dead_app_pid(current) != pid):
         return pid
-    evt = FRU.app_exit(current, pid, app_exit_scrubber(current))
+    evt = dict(FRU.app_exit(current, pid, app_exit_scrubber(current)), verified=True)
     if evt != last:
         update(app_exit=evt)
     return pid
@@ -15058,15 +15061,12 @@ def _generation(fr):
     return 1 + sum(1 for p in fr.parent.glob('frames.g*') if p.name[8:].isdigit())
 
 
-def _new_app(fr, old, timeout):
+def _new_app(s, old, timeout):
     deadline = time.time() + timeout
     while time.time() < deadline:
-        try:
-            pid = int((fr / 'client-pid.txt').read_text().strip())
-            if pid != old and os.path.exists('/proc/%d' % pid):
-                return pid
-        except (OSError, ValueError):
-            pass
+        pid = app_pid(s)
+        if pid is not None and pid != old:
+            return pid
         time.sleep(0.05)
     return None
 
@@ -15176,10 +15176,10 @@ def _relaunch(s, a, app_run, fr):
     while time.time() < deadline and new is None:
         if 'displayhost' not in phase and (fr / 'provider-stage-pid.txt').exists():
             phase['displayhost'] = round(time.time() - t0, 2)
-        new = _new_app(fr, old, 0.1)
+        new = _new_app(s, old, 0.1)
     if new is None:
         # the runner starts a relaunched generation that dies early once more (P70 auto-retry): a further frames switch
-        new = _new_app(fr, old, 90)
+        new = _new_app(s, old, 90)
         phase['auto_retry'] = _generation(fr) > gen + 1
         if new is None:
             fail('launch-failed', 'no new app process within 120 s of the frames switch')
@@ -15200,7 +15200,7 @@ def _relaunch(s, a, app_run, fr):
         if not app_pid(s):
             if phase.get('auto_retry_home'):
                 fail('gone', 'the relaunched app exited twice')
-            nxt = _new_app(fr, new, 90)   # P70 auto-retry of an early death
+            nxt = _new_app(s, new, 90)   # P70 auto-retry of an early death
             if nxt is None:
                 fail('gone', 'the relaunched app exited')
             phase['auto_retry_home'] = round(time.time() - t0, 2)

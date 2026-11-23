@@ -25,7 +25,7 @@ class BelowSession(unittest.TestCase):
         self.assertFalse(FRU.below_session(s, decoy.pid))
         self.assertFalse(FRU.below_session(s, os.getpid()))
         self.assertFalse(FRU.below_session(s, 99999999))
-        self.assertTrue(FRU.below_session({}, decoy.pid))   # a record without the runner's PID keeps the old reading
+        self.assertFalse(FRU.below_session({}, decoy.pid))
 
     def test_installed_launch_unit_decides_by_cgroup(self):
         import tempfile

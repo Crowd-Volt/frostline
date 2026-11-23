@@ -92,13 +92,31 @@ class AppGone(unittest.TestCase):
         (app_run / 'result.json').write_text(json.dumps({'server_death': death} if death else {}))
         if pid:
             (frames / 'client-pid.txt').write_text('%d\n' % pid)
-        return d, {'id': 'x', 'state': state, 'run': d, 'app_run': str(app_run), 'frames': str(frames), 't_up': 1.0,
-                   'ready_at': 2.0, 'bound_end': 900.0}
+        session = {'id': 'x', 'state': state, 'run': d, 'app_run': str(app_run), 'frames': str(frames), 't_up': 1.0,
+                   'ready_at': 2.0, 'bound_end': 900.0, 'runsh_pid': os.getppid()}
+        if pid in getattr(self, 'observed_dead_apps', ()):
+            session['app_exit'] = {'pid': pid, 'verified': True, 'observed_at': '2026-11-22T00:00:00Z'}
+        return d, session
 
     def dead_pid(self):
         p = subprocess.Popen([sys.executable, '-c', 'pass'])
         p.wait()
+        self.observed_dead_apps = getattr(self, 'observed_dead_apps', set()) | {p.pid}
         return p.pid
+
+    def test_unknown_missing_process_is_not_an_app_exit(self) -> None:
+        pid = self.dead_pid()
+        self.observed_dead_apps.remove(pid)
+        _, session = self.session(pid)
+        self.assertIsNone(R.dead_app_pid(session))
+
+    def test_relaunch_only_reports_a_process_in_the_session(self) -> None:
+        import frostline as F
+        _, session = self.session(os.getppid())
+        session['runsh_pid'] = os.getpid()
+        self.assertIsNone(F._new_app(session, old=None, timeout=0.1))
+        _, session = self.session(os.getpid())
+        self.assertEqual(F._new_app(session, old=None, timeout=0.1), os.getpid())
 
     def test_one_answer(self):
         _, s = self.session(os.getpid())

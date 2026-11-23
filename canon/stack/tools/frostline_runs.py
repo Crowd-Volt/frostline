@@ -274,8 +274,7 @@ def below_session(s, pid):
     """lab 3 v163: whether the kernel places PID inside this session's launch. frames/client-pid.txt is device-written, so the
     metrics read for "the app" must not be another process's. An installed kit's launch runs in its own systemd unit: PID's
     cgroup must be that unit's (the device cannot move a process into it; its writes are confined). Otherwise PID must be below
-    the session's runner (s['runsh_pid'], a process the CLI started). A session record with neither (older records, tests)
-    keeps the old reading."""
+    the session's runner (s['runsh_pid'], a process the CLI started). Without a unit or runner PID, membership is unknown."""
     unit = launch_unit(s) if s.get('run') else None
     if unit:
         try:
@@ -285,7 +284,7 @@ def below_session(s, pid):
         return any(line.rsplit('/', 1)[-1] == unit + '.service' for line in cgroups.splitlines())
     root = s.get('runsh_pid')
     if not root:
-        return True
+        return False
     cur = pid
     for _ in range(32):
         try:
@@ -306,12 +305,13 @@ def dead_app_pid(s):
         pid = int((Path(s['frames']) / 'client-pid.txt').read_text())
     except (OSError, ValueError):
         return None
-    if pid < 1:
+    if pid <= 1:
         return None
     try:
         state = Path('/proc/%d/stat' % pid).read_text().rsplit(')', 1)[-1].split()[:1]
     except FileNotFoundError:
-        return pid
+        exit_ = s.get('app_exit') or {}
+        return pid if exit_.get('pid') == pid and exit_.get('verified') is True else None
     except OSError:
         return None
     return pid if state in (['Z'], ['X']) and below_session(s, pid) else None
