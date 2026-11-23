@@ -118,13 +118,12 @@ SWITCH_VALUE = r'[A-Za-z0-9_.,:/+=-]{0,200}'   # lab 2 t140: switch values (word
 
 
 def verified_runner(entry, installed_home):
+    assert 'implementation_sha256' in entry, 'runner recipe lacks an implementation digest: reseal with seal.py'
     runner, digest = entry['path'], entry['sha256']
     assert sha(runner) == digest, 'canon3 runner differs from the recipe'
-    implementation = runner
-    if 'implementation_sha256' in entry:
-        home = installed_home if installed_home is not None else Path(runner).resolve().parents[2]
-        implementation = str(home / 'frostline/runtime/demoapp-launch/run.py')
-        assert sha(implementation) == entry['implementation_sha256'], 'canon3 runner implementation differs from the recipe'
+    home = installed_home if installed_home is not None else Path(runner).resolve().parents[2]
+    implementation = str(home / 'frostline/runtime/demoapp-launch/run.py')
+    assert sha(implementation) == entry['implementation_sha256'], 'canon3 runner implementation differs from the recipe'
     return runner, digest, implementation
 
 
@@ -1184,8 +1183,7 @@ def main():
         insertion = (" pin('" + runner + "','" + runner_sha + "')\n"
                      " app[app.index(str(TOOL/'demoapp-launch/run.py'))]='" + runner + "'\n"
                      " app[app.index('" + runner + "')+1:app.index('" + runner + "')+1]=" + repr(flags) + "\n")
-        if runner_source != runner:
-            insertion = " pin(%r,%r)\n" % (runner_source, runner_entry['implementation_sha256']) + insertion
+        insertion = " pin(%r,%r)\n" % (runner_source, runner_entry['implementation_sha256']) + insertion
         if args.app_directory:
             insertion += " app[app.index('--app-directory')+1]=" + repr(str(args.app_directory)) + "\n"
         if xct:

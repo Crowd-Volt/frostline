@@ -1,5 +1,5 @@
 # canon4.11: the variant sets a user can select by default (frostline up --variant/--appearance/--status-bar-941, MCP up).
-# build.sh --record-prebuilt records each one; make_kit411.py refuses a store that misses one.
+# build.sh --record-prebuilt records each one; make_kit412.py refuses a store that misses one.
 default
 swkbd
 uisdark

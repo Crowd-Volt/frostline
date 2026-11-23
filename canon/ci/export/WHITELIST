@@ -52,7 +52,7 @@ canon/stack/core.json
 canon/stack/runtime-base.json
 canon/stack/runner-names.json
 canon/stack/seal.py
-# canon/stack/kit: the current kit builder; make_kit410.py and make_kit411.py (superseded, lab paths) stay private
+# canon/stack/kit: the current kit builder
 canon/stack/kit/alpha_doc_check.py
 canon/stack/kit/build.sh
 canon/stack/kit/docs/ALPHA-KNOWN-ISSUES.md

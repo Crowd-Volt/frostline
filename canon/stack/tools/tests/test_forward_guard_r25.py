@@ -400,7 +400,6 @@ class SudoersVerbCoverage(unittest.TestCase):
         'tools/frostline_mount.py',
         'tools/frostline_nsguard.py',
         'kit/install.sh',                                          # the grants' own source (read by _grants())
-        'kit/make_kit411.py',                                      # the packers' file lists
         'kit/make_kit412.py',
     }
     HELPER = 'frostline_mount.py'

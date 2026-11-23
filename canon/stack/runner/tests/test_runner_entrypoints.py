@@ -122,8 +122,8 @@ class RunnerEntryPoints(unittest.TestCase):
                             self.assertEqual(result, help_text[key])
                         else:
                             help_text[key] = result
-                legacy = {k: entry[k] for k in ('path', 'sha256')}
-                self.assertEqual(launch.verified_runner(legacy, home if installed else None)[2], entry['path'])
+                with self.assertRaisesRegex(AssertionError, 'reseal'):
+                    launch.verified_runner({'path': entry['path'], 'sha256': entry['sha256']}, None)
                 source.write_text('print("changed")\n')
                 with self.assertRaisesRegex(AssertionError, 'implementation differs'):
                     launch.verified_runner(entry, home if installed else None)
