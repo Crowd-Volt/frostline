@@ -10,7 +10,7 @@ from .schema import Command, Converter, Result, Route, flag
 
 EXPECT_TIMEOUT_S = 10.0
 LOOP_SHARE = 0.12  # a looping region may cover at most this share of the tiles
-WAIT_STILL_S = 10.0
+WAIT_STILL_S = 0.0  # dj-field B13 (#1313): a still screen is not a failure (a splash, a model turn): the timeout is honoured
 
 
 @dataclass(frozen=True, slots=True)
@@ -359,7 +359,7 @@ class WaitForArgs:
         WAIT_STILL_S,
         "--still-for",
         convert=Converter.DURATION,
-        help="stop after this many app seconds of a still screen with the requested label absent (default 10; 0 disables)",
+        help="opt in: stop after this many app seconds of a still screen with the label absent (default off: wait the timeout)",
     )
 
 

@@ -191,6 +191,7 @@
       "key": "@@call:key@@",
       "back": "@@call:back@@",
       "wait": {
+        "doc": "Wait until label is on screen (gone: true waits until it is not; contains matches a substring) for up to timeout seconds (default 10); a still screen does not end the wait early. Or wait for a still screen: {still: true, ms} (or_after ends it after that many seconds anyway). Throws with the screen rows when the condition never holds. Short form: d.wait(\"Done\", {timeout: 30}).",
         "args": [
           {
             "label": "string",
@@ -208,6 +209,7 @@
         "reply": "FrostlineResult & { run_elapsed_ms: number }"
       },
       "rows": {
+        "doc": "Read the screen as rows (role, label, ref, centre c). only keeps buttons, fields or text; diff: true also returns rows added and removed since the last read.",
         "args": [
           {
             "only?": "\"buttons\" | \"fields\" | \"text\" | \"all\"",
@@ -217,6 +219,7 @@
         "reply": "FrostlineRows"
       },
       "tree": {
+        "doc": "Read the accessibility tree, compact by default; all: true includes nodes that are not visible.",
         "args": [
           {
             "all?": "boolean",
@@ -238,6 +241,7 @@
       },
       "screenshot": "@@call:screenshot@@",
       "locate": {
+        "doc": "Find an element from a plain description (label, role, position, next-to, ordinal) over the current rows; returns up to 5 candidates with scores.",
         "args": [
           {
             "query": "string"
@@ -246,6 +250,7 @@
         "reply": "FrostlineResult"
       },
       "recipe": {
+        "doc": "Run a recipe kept in the app repository (.frostline/recipes/NAME.yaml), such as a sign-in. env passes variables to it.",
         "args": [
           {
             "name": "string",
@@ -255,6 +260,7 @@
         "reply": "FrostlineResult"
       },
       "svc": {
+        "doc": "The app's services (a backend, a tunnel): their status, or one service's logs with {action: \"logs\", name, tail}.",
         "args": [
           {
             "action?": "\"status\"",
@@ -269,6 +275,7 @@
         "reply": "FrostlineResult"
       },
       "take": {
+        "doc": "Start a take (a background recording of the screen, bounded by seconds), then keep it with {action: \"stop\", dir}. A take still running when the script ends is stopped.",
         "args": [
           {
             "action?": "\"start\"",

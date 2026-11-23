@@ -223,6 +223,13 @@ class RecordArgs:
     raw_out: str | None = None
 
 
+def watch_window_seconds(
+    seconds: float, max_mb: float, frame_mb: float, interval_ms: float
+) -> float:
+    """the longest 1x watch window whose frames fit max_mb (a 2% margin under the record fit check)"""
+    return min(seconds, 0.98 * max_mb / (frame_mb * 1000.0 / interval_ms))
+
+
 def record(
     a: RecordArgs | argparse.Namespace,
     host: Host,
@@ -452,6 +459,11 @@ def record(
             a.max_mb, frame_mb, start_on_motion, rate=host.native_pacing_rate(s)
         )
         a.seconds = min(a.seconds, max_s or 0.001)
+    elif getattr(a, "watch_window", False) and interval_ms:
+        # d.watch at 1x: the window is what fits --max-mb, as at native scale (agent-checks r2, MEASURED on 4.37.16: 8 s at
+        # 15 frames/s of 1.41 MB frames is 169 MB, over the watch's 96, so every 1x watch answered capture-start)
+        frame_mb, _ = host.record_frame_mb(s, a, host.frames(s))
+        a.seconds = watch_window_seconds(a.seconds, a.max_mb, frame_mb, interval_ms)
     fit = (
         host.record_fit(
             a,

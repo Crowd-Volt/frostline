@@ -198,6 +198,7 @@
         "reply": "FrostlineAutopsy"
       },
       "tap": {
+        "doc": "Tap an element by its exact accessibility label (contains: true matches a substring, index picks the Nth match, wait is seconds to wait for it to appear), by ref from d.rows(), or at x, y in points. hold_ms makes a long press. Short forms: d.tap(\"Save\"), d.tap(120, 300).",
         "args": [
           {
             "x": "number",
@@ -219,22 +220,27 @@
         "reply": "FrostlineResult"
       },
       "type": {
+        "doc": "Type text into the focused field, or into target (a field label or placeholder; tapped first unless it has focus). submit presses a key after typing (\"return\"); replace clears the field first. Short form: d.type(\"hello\", {target: \"Name\"}).",
         "args": [{"text": "string", "target?": "string", "submit?": "string", "replace?": "boolean", "via?": "\"hid\" | \"text\""}],
         "reply": "FrostlineResult"
       },
       "swipe": {
+        "doc": "Swipe from x1,y1 to x2,y2 in points over ms milliseconds (default 300). To scroll a list down, swipe upward.",
         "args": [{"x1": "number", "y1": "number", "x2": "number", "y2": "number", "ms?": "number"}],
         "reply": "FrostlineResult"
       },
       "key": {
+        "doc": "Press a keyboard key by name (return, backspace, escape, tab, space, up, down, left, right, a letter or digit). count repeats it; hold keeps it down (\"500ms\"). Short form: d.key(\"return\").",
         "args": [{"name": "string", "count?": "number", "hold?": "string"}],
         "reply": "FrostlineResult"
       },
       "back": {
+        "doc": "Go back one screen (the navigation back button or the edge swipe). timeout bounds the wait for the change, in seconds.",
         "args": [{"timeout?": "number"}],
         "reply": "FrostlineResult"
       },
       "wait": {
+        "doc": "Wait until label is on screen (gone: true waits until it is not; contains matches a substring) for up to timeout seconds (default 10); a still screen does not end the wait early. Or wait for a still screen: {still: true, ms} (or_after ends it after that many seconds anyway). Throws with the screen rows when the condition never holds. Short form: d.wait(\"Done\", {timeout: 30}).",
         "args": [
           {
             "label": "string",
@@ -252,6 +258,7 @@
         "reply": "FrostlineResult & { run_elapsed_ms: number }"
       },
       "rows": {
+        "doc": "Read the screen as rows (role, label, ref, centre c). only keeps buttons, fields or text; diff: true also returns rows added and removed since the last read.",
         "args": [
           {
             "only?": "\"buttons\" | \"fields\" | \"text\" | \"all\"",
@@ -261,6 +268,7 @@
         "reply": "FrostlineRows"
       },
       "tree": {
+        "doc": "Read the accessibility tree, compact by default; all: true includes nodes that are not visible.",
         "args": [
           {
             "all?": "boolean",
@@ -290,6 +298,7 @@
         "reply": "FrostlineResult & { artifact: FrostlineArtifact }"
       },
       "locate": {
+        "doc": "Find an element from a plain description (label, role, position, next-to, ordinal) over the current rows; returns up to 5 candidates with scores.",
         "args": [
           {
             "query": "string"
@@ -298,6 +307,7 @@
         "reply": "FrostlineResult"
       },
       "recipe": {
+        "doc": "Run a recipe kept in the app repository (.frostline/recipes/NAME.yaml), such as a sign-in. env passes variables to it.",
         "args": [
           {
             "name": "string",
@@ -307,6 +317,7 @@
         "reply": "FrostlineResult"
       },
       "svc": {
+        "doc": "The app's services (a backend, a tunnel): their status, or one service's logs with {action: \"logs\", name, tail}.",
         "args": [
           {
             "action?": "\"status\"",
@@ -321,6 +332,7 @@
         "reply": "FrostlineResult"
       },
       "take": {
+        "doc": "Start a take (a background recording of the screen, bounded by seconds), then keep it with {action: \"stop\", dir}. A take still running when the script ends is stopped.",
         "args": [
           {
             "action?": "\"start\"",

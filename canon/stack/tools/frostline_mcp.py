@@ -17,6 +17,7 @@ import frostline_artifacts as ART
 import frostline_config as FC
 import frostline_errors as ERR
 import frostline_run as RUN
+import frostline_run_verbs as VERBS
 import frostline_users as USERS
 
 RUN_TYPES_RESOURCE = {
@@ -38,9 +39,10 @@ ARTIFACT_TEMPLATE = {
 }
 PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 INSTRUCTIONS = (
-    'Use execute to drive your device with JavaScript or TypeScript. '
+    'Use execute to drive your device with JavaScript or TypeScript. The script is an async function body: '
+    'return a value to print it. d.* calls are synchronous and throw an error that names the fix. '
     'To keep a check, save it as a file on your machine and run that file: execute({file: PATH}). '
-    'Read frostline://run/fl.d.ts for declarations, or search for device operations. '
+    'search returns each operation with its TypeScript declaration; frostline://run/fl.d.ts has them all. '
     'Read frostline://artifacts for retained files from this caller’s runs. '
     'Read the result before issuing another call. d.look({image: true}) attaches PNG images. '
     'A scope refusal returns ok: false and error: scope. The script can handle it and continue.'
@@ -186,11 +188,12 @@ def search(args):
         text = spec.get('doc', '')
         terms = (name.replace('_', ' ') + ' ' + name + ' ' + text).casefold()
         if all(token in terms for token in tokens):
-            operations.append({'operation': 'd.' + name, 'description': text})
+            operations.append({'operation': 'd.' + name, 'description': text, 'declaration': RUN.call_declaration(name),
+                               'returns': spec['reply']})
     for name in contract.get('routes', {}):
         terms = name.replace('-', ' ') + ' ' + name + ' cli verb'
         if all(token in terms for token in tokens):
-            operations.append({'operation': 'd.verb', 'verb': name})
+            operations.append({'operation': 'd.verb', 'verb': name, 'declaration': VERBS.verb_usage(name)})
     return {'ok': True, 'operations': operations[:64], 'types': RUN_TYPES_RESOURCE['uri']}
 
 

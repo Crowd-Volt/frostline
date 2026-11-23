@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -526,6 +527,7 @@ SWIPE = Command(
             ),
         ),
         "FrostlineResult",
+        doc="Swipe from x1,y1 to x2,y2 in points over ms milliseconds (default 300). To scroll a list down, swipe upward.",
     ),
     manifest_routes={
         "swipe": {
@@ -769,6 +771,7 @@ TYPE = Command(
             ),
         ),
         "FrostlineResult",
+        doc='Type text into the focused field, or into target (a field label or placeholder; tapped first unless it has focus). submit presses a key after typing ("return"); replace clears the field first. Short form: d.type("hello", {target: "Name"}).',
     ),
     manifest_routes={
         "type": {
@@ -1101,6 +1104,7 @@ KEY = Command(
     code_mode=CodeMode(
         ((("name", "string"), ("count?", "number"), ("hold?", "string")),),
         "FrostlineResult",
+        doc='Press a keyboard key by name (return, backspace, escape, tab, space, up, down, left, right, a letter or digit). count repeats it; hold keeps it down ("500ms"). Short form: d.key("return").',
     ),
     manifest_routes={
         "key": {
@@ -1219,6 +1223,69 @@ class TapLabelArgs:
         choices=("down", "up"),
         help="with --scroll: down = later content (the default), up = earlier content, along the scroll view's own axis",
     )
+
+
+def status_band(host: Host, session: dict, nodes: list[dict], y: float) -> float:
+    """Return the portrait band only when the device profile and visible UI confirm it."""
+    if host.scene_orientation(session) in (3, 4):
+        return 0.0
+    try:
+        profile = host.DEV.resolve_type(
+            host.session_device_type(session)["id"], devices=host._devices_dir()
+        )
+    except ValueError:
+        return 0.0
+    band = float(profile.get("chrome", {}).get("status_bar_height") or 0)
+    if not band or y >= band:
+        return 0.0
+    if any(
+        node.get("vis")
+        and str(node.get("cls", "")).startswith(("_UIStatusBar", "UIStatusBar"))
+        for node in nodes
+    ):
+        return band
+    windows = host.get_tree(session).get("windows") or ()
+    for window in windows:
+        if window.get("hidden") is not False or window.get("alpha", 0) <= 0:
+            continue
+        if window.get("cls") in (
+            "FSBBandWindow",
+            "UIStatusBarWindow",
+            "_UIStatusBarWindow",
+        ):
+            return band
+        frame = window.get("f") or ()
+        if (
+            window.get("level") == 1000
+            and len(frame) == 4
+            and frame[1] == 0
+            and 0 < frame[3] <= band
+        ):
+            return band
+    return 0.0
+
+
+def below_status_bar(
+    node: dict, y: float, band: float, label: str, fail: Callable[..., Exception]
+) -> tuple[float, str | None]:
+    if not band:
+        return y, None
+    _, top, _, height = node["f"]
+    bottom = top + height
+    if bottom - band < 4 and node.get("hit") is not True:
+        raise fail(
+            "occluded",
+            f"{label!r} lies under the status bar, where a tap goes to the system",
+            blocked_by="system-overlay",
+            frames=[node.get("f")],
+        )
+    if bottom > band:
+        depth = max(band, top)
+        return (
+            depth + bottom
+        ) / 2, f"y {y:g} is under the status bar (band {band:g} pt): tapped below it"
+    # UIKit already confirmed the receiver. Use the bottom half of the node.
+    return (y + bottom) / 2, None
 
 
 def tap_label(a: TapLabelArgs | argparse.Namespace, host: Host) -> Result:
@@ -1434,6 +1501,10 @@ def tap_label(a: TapLabelArgs | argparse.Namespace, host: Host) -> Result:
             )
         occluded_tap = f"not hittable: the touch goes to {who}"
     x, y = node["c"]
+    moved = None
+    if not allow_covered:
+        band = status_band(host, s, nodes, y)
+        y, moved = below_status_bar(node, y, band, a.label, host.Fail)
     n, r = host.send_plan(s, host.plan_tap(x, y, a.hold))
     out = {
         "ok": r.get("status") == "done",
@@ -1463,6 +1534,8 @@ def tap_label(a: TapLabelArgs | argparse.Namespace, host: Host) -> Result:
         out["skipped_unhittable"] = len(covered_nodes)
     if node.get("hit") is True:
         out["selected_hittable"] = True
+    if moved:
+        out["hit_moved"] = moved
     if occluded_tap:
         out["occluded_receiver"] = receiver
         out["occluded_tap"] = occluded_tap  # lab 2 t115: a warning, the tap was sent
@@ -1690,7 +1763,11 @@ BACK = Command(
     args_type=BackArgs,
     handler=back,
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
-    code_mode=CodeMode(((("timeout?", "number"),),), "FrostlineResult"),
+    code_mode=CodeMode(
+        ((("timeout?", "number"),),),
+        "FrostlineResult",
+        doc="Go back one screen (the navigation back button or the edge swipe). timeout bounds the wait for the change, in seconds.",
+    ),
     manifest_routes={
         "back": {
             "cli": ["back"],

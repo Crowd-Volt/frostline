@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -81,6 +82,46 @@ class TapLabelCoverage(unittest.TestCase):
                 F.cmd_tap_label(self.args)
         self.assertEqual(result.exception.kind, 'selection-changed')
         send.assert_not_called()
+
+
+class StatusBarCoverage(unittest.TestCase):
+    def tap(self, orientation: int, visible: bool, profile: dict[str, Any], node: dict[str, Any]) -> list[float]:
+        node = {'label': 'Go', 'cls': 'UIButton', 'button': True, 'vis': True, **node}
+        tree = {'windows': [{'hidden': not visible, 'alpha': 1, 'cls': 'FSBBandWindow'}]}
+        args = argparse.Namespace(label='Go', wait=0, index=None, hold=80, no_settle=True, unique=True)
+        with (mock.patch.object(F, 'live_session', return_value={}),
+              mock.patch.object(F, 'find_nodes', return_value=([node], [node])),
+              mock.patch.object(F, 'get_tree', return_value=tree),
+              mock.patch.object(F, 'scene_orientation', return_value=orientation),
+              mock.patch.object(F, 'screen_size', return_value=tuple(profile['screen']['points'])),
+              mock.patch.object(F, 'session_device_type', return_value={'id': profile['id']}),
+              mock.patch.object(F.DEV, 'resolve_type', return_value=profile),
+              mock.patch.object(F, 'plan_tap', side_effect=lambda *point: point),
+              mock.patch.object(F, 'send_plan', return_value=(1, {'status': 'done'})) as send):
+            result = F.cmd_tap_label(args)
+        self.assertTrue(result['ok'])
+        self.assertEqual(send.call_args.args[1], (*result['tap'], 80))
+        return result['tap']
+
+    def test_portrait_landscape_and_hidden_status_bar(self) -> None:
+        phone = F.DEV.resolve_type('iphone-17', devices=F._devices_dir())
+        node = {'f': [100, 30, 80, 32], 'c': [140, 46]}
+        self.assertEqual(self.tap(1, True, phone, node), [140, 58])
+        self.assertEqual(self.tap(3, True, phone, node), [140, 46])
+        self.assertEqual(self.tap(1, False, phone, node), [140, 46])
+
+    def test_ipad_uses_its_profile_band(self) -> None:
+        tablet = {'id': 'ipad-fixture', 'screen': {'points': [820, 1180]}, 'chrome': {'status_bar_height': 24}}
+        node = {'f': [100, 12, 80, 20], 'c': [140, 22]}
+        self.assertEqual(self.tap(1, True, tablet, node), [140, 28])
+
+    def test_hittable_node_inside_visible_band_can_still_be_tapped(self) -> None:
+        phone = F.DEV.resolve_type('iphone-17', devices=F._devices_dir())
+        node = {'f': [100, 18, 80, 26], 'c': [140, 31]}
+        with self.assertRaises(F.Fail) as refused:
+            self.tap(1, True, phone, node)
+        self.assertEqual(refused.exception.kind, 'occluded')
+        self.assertEqual(self.tap(1, True, phone, {**node, 'hit': True}), [140, 37.5])
 
 
 if __name__ == '__main__':

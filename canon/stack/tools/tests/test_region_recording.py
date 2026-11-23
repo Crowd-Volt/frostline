@@ -141,7 +141,9 @@ class Regions(unittest.TestCase):
         with self.assertRaisesRegex(region.RegionError, "positive size"):
             region.point_rect("1,2,-3,4")
 
-    def test_record_cli_publishes_only_the_crop(self) -> None:
+    def test_watch_window_fits_the_record_budget_and_publishes_only_the_crop(
+        self,
+    ) -> None:
         card_capture(self.raw)
         state = self.path / "service"
         session = {"id": "r-region"}
@@ -157,6 +159,8 @@ class Regions(unittest.TestCase):
                 control_out: Path | None,
                 **options: object,
             ) -> None:
+                self.assertGreater(seconds, 4)
+                self.assertLessEqual(seconds * 15 * 1.405, 96)
                 self.assertEqual(control_out, destination)
                 self.assertNotEqual(out.parent, destination)
                 inner.out = out
@@ -173,7 +177,18 @@ class Regions(unittest.TestCase):
                 }
 
         args = F.parser().parse_args(
-            ["record", str(destination), "--rect", "10,16,8,8", "--min-frames", "1"]
+            [
+                "record",
+                str(destination),
+                "--rect",
+                "10,16,8,8",
+                "--min-frames",
+                "1",
+                "--watch-window",
+                "--fps=15",
+                "--seconds=8",
+                "--max-mb=96",
+            ]
         )
         with (
             mock.patch.multiple(
@@ -181,7 +196,7 @@ class Regions(unittest.TestCase):
                 R=state,
                 require_read=lambda s, _: s,
                 frames=lambda _: self.raw,
-                record_fit=lambda *a, **kw: {},
+                record_frame_mb=lambda *a: (1.405, 1),
                 _record_identity=lambda *a: {},
                 _record_publish_receipt=lambda *a: None,
                 _record_rate_hold=lambda *a: {},

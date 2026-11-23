@@ -3090,7 +3090,7 @@ def run_as_caller(argv, json_out, interactive):
         except OSError as error:
             return {'ok': False, 'error': 'cli', 'message': 'inner call could not start: %s' % (error.strerror or error)}
         if status == 'timeout':
-            return {'ok': False, 'error': 'timeout', 'message': ('inner call reached its wait limit' if call_limited else 'inner call reached the run deadline')}
+            return {'ok': False, 'error': 'timeout', 'message': ('inner call reached its wait limit' if call_limited else f'inner call reached the run deadline: give the run a longer timeout (execute timeout, up to {RUN.MAX_TIMEOUT_S:g} s)')}
         if status == 'too-large':
             return {'ok': False, 'error': 'budget', 'message': 'inner call reply exceeds %d bytes' % RUN.MAX_CALL_REPLY_BYTES}
         try:

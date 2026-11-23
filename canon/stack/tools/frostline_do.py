@@ -337,7 +337,7 @@ STEP_SCHEMAS = {
                 "description": "wait through alerts and built-in error labels",
             },
             "still_for": tdur(
-                "stop after this long with a still screen and no target (default 10; 0 disables)"
+                "opt in: stop after this long with a still screen and no target (default off: the timeout is honoured)"
             ),
             "timeout": tdur("seconds (default 10)"),
         },

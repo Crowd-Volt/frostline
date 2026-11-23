@@ -187,11 +187,22 @@ class TraceRow12(unittest.TestCase):
     def test_still_screen_names_the_visible_spelling_without_matching_it(self):
         node = {'i': 0, 'label': 'Development Build', 'vis': True, 'c': [200, 90]}
         with self.assertRaises(fl.Fail) as failure:
-            Dev(([node], [node])).run(label='Developement Build', gone=False, timeout=30.0)
+            Dev(([node], [node])).run(label='Developement Build', gone=False, timeout=30.0, still_for=10)
         error = failure.exception
         self.assertTrue(error.extra['stopped_early'])
         self.assertEqual(error.extra['near_matches'], ['Development Build'])
         self.assertEqual(error.extra['next'], 'frostline wait-for "Development Build"')
+
+    def test_a_still_screen_does_not_end_a_wait_that_names_a_timeout(self) -> None:
+        """dj-field B13: DJ's wait-for --timeout 120 ended at ~19 s on a dev client's still splash; the label came later"""
+        splash = launcher()
+        dev = Dev(splash, launcher(sheet=('Home', 'Feed')), at=60.0)   # 60 s of a still screen, then the first real screen
+        self.assertEqual(dev.run(label='Home', timeout=120.0, gone=False)['node']['label'], 'Home')
+        self.assertGreaterEqual(dev.t - 100.0, 60.0)
+        with self.assertRaises(fl.Fail) as failure:
+            Dev(splash).run(label='Home', timeout=30.0, gone=False)
+        self.assertEqual(failure.exception.kind, 'timeout')               # still all along: the timeout, not stopped_early
+        self.assertNotIn('stopped_early', failure.exception.extra)
 
     def test_gone_distinguishes_initial_absence_from_a_seen_transition(self):
         absent = ([], [])
@@ -224,11 +235,11 @@ class TraceRow12(unittest.TestCase):
 
 
     def test_still_home_feed_stops_buy_now_wait_with_visible_labels(self):
-        # Masked DJ seq 547: “Buy now” never appeared on this feed.
+        # Masked DJ seq 547: “Buy now” never appeared on this feed. dj-field B13: the early stop is opt-in (--still-for).
         screen = launcher(sheet=('This weekend', 'Time Warp NYC'))
         dev = Dev(screen)
         with self.assertRaises(fl.Fail) as err:
-            dev.run(label='Buy now', timeout=60, gone=False)
+            dev.run(label='Buy now', timeout=60, gone=False, still_for=10)
         self.assertEqual(err.exception.kind, 'expectation')
         self.assertIn('Time Warp NYC', err.exception.extra['visible'])
         self.assertGreaterEqual(dev.t - 100, 10)

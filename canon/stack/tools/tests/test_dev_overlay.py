@@ -697,7 +697,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             ({"op": "up", "args": {"app": "--dev-overlay=/unused"}}, "added app alias"),
             (
                 {"op": "up", "args": {"app": "Example", "dev_overlay": "/unused"}},
-                "unsupported arguments",
+                "d.up does not take dev_overlay",
             ),
             ({"op": "_supervise", "args": {}}, "not allowed"),
         ]

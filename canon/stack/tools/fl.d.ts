@@ -1,6 +1,14 @@
 // Generated from verbs.json by generate_fl_types.py.
 // Run JavaScript and TypeScript with frostline run.
 
+/** How a script runs
+ * The script is the body of an async function: top-level await and return work, and a returned value is printed
+ * (text as is, anything else as JSON). Each d.* call is synchronous: it finishes before it returns. Results can also be
+ * awaited or chained with .then and .catch. A failed call throws an Error that names the fix (a scope refusal returns
+ * ok: false instead). An unknown d.* name throws with the operation to use. There are no timers: wait with d.wait.
+ * Short forms: d.tap("Save"), d.tap(x, y), d.type("text", {target}), d.wait("Label", {timeout}), d.key("return"),
+ * d.up("App"). d.verb(name, {pos, flags}) also takes its flags at the top level and in camelCase or snake_case. */
+
 type FrostlineRegionTarget = string | FrostlineRect | { label: string } | { id: string } | { rect: FrostlineRect };
 interface FrostlineMotionMove { channel: string; class: string; duration_s: number; overshoot_pct: number; curve?: string; residual_rms: number }
 interface FrostlineWatch extends FrostlineResult {
@@ -179,13 +187,21 @@ declare const d: {
   readonly net_probe: (...args: FrostlineParameters<"net_probe">) => FrostlineReply<"net_probe"> | FrostlineScopeFailure;
   /** Read the selected device's active or most recent run autopsy. */
   readonly autopsy: (...args: FrostlineParameters<"autopsy">) => FrostlineReply<"autopsy"> | FrostlineScopeFailure;
+  /** Tap an element by its exact accessibility label (contains: true matches a substring, index picks the Nth match, wait is seconds to wait for it to appear), by ref from d.rows(), or at x, y in points. hold_ms makes a long press. Short forms: d.tap("Save"), d.tap(120, 300). */
   readonly tap: (...args: FrostlineParameters<"tap">) => FrostlineReply<"tap"> | FrostlineScopeFailure;
+  /** Type text into the focused field, or into target (a field label or placeholder; tapped first unless it has focus). submit presses a key after typing ("return"); replace clears the field first. Short form: d.type("hello", {target: "Name"}). */
   readonly type: (...args: FrostlineParameters<"type">) => FrostlineReply<"type"> | FrostlineScopeFailure;
+  /** Swipe from x1,y1 to x2,y2 in points over ms milliseconds (default 300). To scroll a list down, swipe upward. */
   readonly swipe: (...args: FrostlineParameters<"swipe">) => FrostlineReply<"swipe"> | FrostlineScopeFailure;
+  /** Press a keyboard key by name (return, backspace, escape, tab, space, up, down, left, right, a letter or digit). count repeats it; hold keeps it down ("500ms"). Short form: d.key("return"). */
   readonly key: (...args: FrostlineParameters<"key">) => FrostlineReply<"key"> | FrostlineScopeFailure;
+  /** Go back one screen (the navigation back button or the edge swipe). timeout bounds the wait for the change, in seconds. */
   readonly back: (...args: FrostlineParameters<"back">) => FrostlineReply<"back"> | FrostlineScopeFailure;
+  /** Wait until label is on screen (gone: true waits until it is not; contains matches a substring) for up to timeout seconds (default 10); a still screen does not end the wait early. Or wait for a still screen: {still: true, ms} (or_after ends it after that many seconds anyway). Throws with the screen rows when the condition never holds. Short form: d.wait("Done", {timeout: 30}). */
   readonly wait: (...args: FrostlineParameters<"wait">) => FrostlineReply<"wait"> | FrostlineScopeFailure;
+  /** Read the screen as rows (role, label, ref, centre c). only keeps buttons, fields or text; diff: true also returns rows added and removed since the last read. */
   readonly rows: (...args: FrostlineParameters<"rows">) => FrostlineReply<"rows"> | FrostlineScopeFailure;
+  /** Read the accessibility tree, compact by default; all: true includes nodes that are not visible. */
   readonly tree: (...args: FrostlineParameters<"tree">) => FrostlineReply<"tree"> | FrostlineScopeFailure;
   /** Perceive the screen. Zoom takes an exact label, accessibility id or region in points. Choose one image, zoom or diff mode. */
   readonly look: (...args: FrostlineParameters<"look">) => FrostlineReply<"look"> | FrostlineFailure;
@@ -195,9 +211,13 @@ declare const d: {
   readonly watch: (...args: FrostlineParameters<"watch">) => FrostlineReply<"watch"> | FrostlineFailure;
   /** Save a PNG to out/ in the caller artifact area for sharing or comparison. */
   readonly screenshot: (...args: FrostlineParameters<"screenshot">) => FrostlineReply<"screenshot"> | FrostlineFailure;
+  /** Find an element from a plain description (label, role, position, next-to, ordinal) over the current rows; returns up to 5 candidates with scores. */
   readonly locate: (...args: FrostlineParameters<"locate">) => FrostlineReply<"locate"> | FrostlineScopeFailure;
+  /** Run a recipe kept in the app repository (.frostline/recipes/NAME.yaml), such as a sign-in. env passes variables to it. */
   readonly recipe: (...args: FrostlineParameters<"recipe">) => FrostlineReply<"recipe"> | FrostlineScopeFailure;
+  /** The app's services (a backend, a tunnel): their status, or one service's logs with {action: "logs", name, tail}. */
   readonly svc: (...args: FrostlineParameters<"svc">) => FrostlineReply<"svc"> | FrostlineScopeFailure;
+  /** Start a take (a background recording of the screen, bounded by seconds), then keep it with {action: "stop", dir}. A take still running when the script ends is stopped. */
   readonly take: (...args: FrostlineParameters<"take">) => FrostlineReply<"take"> | FrostlineScopeFailure;
   /** Dispatch a declared verb on the selected device. Paths are relative to the caller output area.
    * forward lists tunnels or shows the device address. To create one, run frostline --device DEVICE forward 8081 on the laptop.

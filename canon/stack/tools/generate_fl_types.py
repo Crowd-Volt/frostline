@@ -4,24 +4,10 @@ from typing import Any
 import json
 from pathlib import Path
 
+from frostline_run_verbs import option_type
+
 
 TOOLS = Path(__file__).resolve().parent
-
-
-def option_type(kind):
-    if kind == 'F':
-        return 'boolean'
-    if kind == 'N2':
-        return '[number, number]'
-    if kind == 'COND':
-        return '["first-ui" | "ready" | "device-gone" | "cache-ready" | "background-idle"] | ["run-done" | "file", string]'
-    if kind.startswith('N'):
-        return 'number'
-    if kind == 'C':
-        return 'number | string'
-    if kind.endswith('+'):
-        return 'string[]'
-    return 'string'
 
 
 def route_types(routes: dict[str, Any]) -> list[str]:
@@ -58,7 +44,14 @@ def route_types(routes: dict[str, Any]) -> list[str]:
 def render(manifest: dict[str, Any]) -> str:
     contract = manifest['code_mode']
     lines = ['// Generated from verbs.json by generate_fl_types.py.',
-             '// Run JavaScript and TypeScript with frostline run.', '']
+             '// Run JavaScript and TypeScript with frostline run.', '',
+             '/** How a script runs',
+             ' * The script is the body of an async function: top-level await and return work, and a returned value is printed',
+             ' * (text as is, anything else as JSON). Each d.* call is synchronous: it finishes before it returns. Results can also be',
+             ' * awaited or chained with .then and .catch. A failed call throws an Error that names the fix (a scope refusal returns',
+             ' * ok: false instead). An unknown d.* name throws with the operation to use. There are no timers: wait with d.wait.',
+             ' * Short forms: d.tap("Save"), d.tap(x, y), d.type("text", {target}), d.wait("Label", {timeout}), d.key("return"),',
+             ' * d.up("App"). d.verb(name, {pos, flags}) also takes its flags at the top level and in camelCase or snake_case. */', '']
     lines.extend(contract['types'])
     lines += [
         'interface FrostlineArtifact {',

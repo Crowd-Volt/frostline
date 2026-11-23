@@ -74,9 +74,37 @@ def artifact_path(root: Path, value: object, *, output: bool = False) -> str:
     return str(dest)
 
 
+def caller_path(kind: str, value: object) -> object:
+    """a path an agent writes the way it would on its own machine (/tmp/motion, motion) names the same file in its area:
+    out/motion. Only the last part of an absolute path is kept; the area check in artifact_path still applies."""
+    if kind not in ("PI", "PO", "PO-") or not isinstance(value, str) or not value:
+        return value
+    if value.startswith("/"):
+        tail = Path(value).name
+        value = f"out/{tail}" if tail and tail not in ("..", ".") else value
+    elif (
+        kind != "PI"
+        and not value.startswith("out/")
+        and not value.startswith(("-", "~", "."))
+    ):
+        value = f"out/{value}"
+    return value
+
+
+NUMBER = re.compile(r"-?[0-9]{1,9}(\.[0-9]{1,6})?")
+
+
+def coerce_number(value: object) -> object:
+    if isinstance(value, str) and NUMBER.fullmatch(value):
+        return float(value) if "." in value else int(value)
+    return value
+
+
 def value_for(kind: str, value: object, root: Path) -> str:
     if kind == "C" and type(value) in (int, float):
         return value_for("N", value, root)
+    if kind.startswith("N"):
+        value = coerce_number(value)
     if kind.startswith("N"):
         if (
             isinstance(value, bool)
@@ -115,15 +143,214 @@ def vector(value: object, count: int) -> list[Any]:
     return value
 
 
-def translate(
-    name: str,
-    args: dict[str, Any],
-    root: Path,
-    rec: dict[str, Any] | None,
-    device: str | None,
-) -> tuple[dict[str, Any], list[str]]:
+def option_type(kind: str) -> str:
+    """the TypeScript type of a route option kind (fl.d.ts and the verb-argument errors use the same words)"""
+    if kind == "F":
+        return "boolean"
+    if kind == "N2":
+        return "[number, number]"
+    if kind == "COND":
+        return '["first-ui" | "ready" | "device-gone" | "cache-ready" | "background-idle"] | ["run-done" | "file", string]'
+    if kind.startswith("N"):
+        return "number"
+    if kind == "C":
+        return "number | string"
+    if kind.endswith("+"):
+        return "string[]"
+    return "string"
+
+
+def verb_usage(name: str) -> str:
+    """one line: how to call d.verb(NAME, ...), from the route record"""
+    route = routes()[name]
+    params = [option_type(kind) for kind in route["pos"]]
+    for i, choices in enumerate(route.get("choices", [])):
+        params[i] = " | ".join(json.dumps(x) for x in choices)
+    required = route.get("min_pos", 0)
+    fields = []
+    if params:
+        fields.append(
+            "pos: ["
+            + ", ".join(
+                f"{kind}{'' if i < required else '?'}" for i, kind in enumerate(params)
+            )
+            + "]"
+        )
+    flags = route["flags"]
+    if flags:
+        need = route.get("required_flags", [])
+        shown = sorted(flags.items(), key=lambda item: (item[0] not in need, item[0]))[
+            :24
+        ]
+        more = "; ..." if len(flags) > len(shown) else ""
+        fields.append(
+            ("flags: {" if need else "flags?: {")
+            + "; ".join(
+                f'"{flag[2:]}"{"" if flag in need else "?"}: {option_type(kind)}'
+                for flag, kind in shown
+            )
+            + more
+            + "}"
+        )
+    return f'd.verb("{name}"' + (", {" + ", ".join(fields) + "})" if fields else ")")
+
+
+SAFE_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,39}")
+CAMEL = re.compile(r"(?<=[a-z0-9])([A-Z])")
+
+
+def shown_key(key: object) -> str:
+    """a guest-supplied key name, only when it is a plain identifier (never echo arbitrary text)"""
+    return key if isinstance(key, str) and SAFE_KEY.fullmatch(key) else "<an option>"
+
+
+def flag_name(key: str) -> str:
+    """clearState, clear_state and clear-state all name --clear-state"""
+    return CAMEL.sub(r"-\1", key).replace("_", "-").lower()
+
+
+class VerbArgsError(ValueError):
+    """d.verb arguments that do not fit the route: names the argument, says what is wrong and prints the accepted shape"""
+
+    kind = "usage"
+
+    def __init__(
+        self,
+        verb: object,
+        argument: str,
+        problem: str,
+        did_you_mean: list[str] | None = None,
+    ) -> None:
+        self.verb = shown_key(verb)
+        self.argument = argument
+        self.accepted = (
+            verb_usage(verb) if isinstance(verb, str) and verb in routes() else None
+        )
+        self.did_you_mean = did_you_mean or []
+        hint = (
+            f" Did you mean {', '.join(self.did_you_mean)}?"
+            if self.did_you_mean
+            else ""
+        )
+        shape = f" Accepted: {self.accepted}" if self.accepted else ""
+        super().__init__(f'd.verb("{self.verb}"): {argument} {problem}.{hint}{shape}')
+
+    def record(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"argument": self.argument}
+        if self.accepted:
+            out["accepted"] = self.accepted
+        if self.did_you_mean:
+            out["did_you_mean"] = self.did_you_mean
+        return out
+
+
+def _close(word: str, names: list[str]) -> list[str]:
+    import difflib
+
+    return difflib.get_close_matches(word, names, n=3, cutoff=0.6)
+
+
+def normal_args(
+    name: str, route: dict[str, Any], args: object, *, admin: bool = True
+) -> tuple[list[Any], dict[str, Any], dict[str, Any]]:
+    """(pos, flags, rest) from what an agent writes: {pos, flags}, a bare list or value for pos, flags at the top level,
+    opts/options for flags, camelCase or snake_case flag names and one string for a list flag"""
+    if isinstance(args, list):
+        args = {"pos": args}
+    elif isinstance(args, (str, int, float)) and not isinstance(args, bool):
+        args = {"pos": [args]}
+    if not isinstance(args, dict):
+        raise VerbArgsError(name, "the second argument", "is not an object")
+    admin_flags = route.get("admin_flags", {})
+    declared = route["flags"] | (admin_flags if admin else {})
+    holders = [key for key in ("flags", "opts", "options") if key in args]
+    if len(holders) > 1:
+        raise VerbArgsError(
+            name, " and ".join(holders), "both hold flags: use flags only"
+        )
+    raw = args.get(holders[0], {}) if holders else {}
+    if not isinstance(raw, dict):
+        raise VerbArgsError(name, holders[0], "is not an object of flags")
+    loose = {
+        key: value
+        for key, value in args.items()
+        if key not in ("pos", "image", *holders)
+    }
+    flags: dict[str, Any] = {}
+    for key, value in [*raw.items(), *loose.items()]:
+        if not isinstance(key, str):
+            raise VerbArgsError(name, "a flag name", "is not text")
+        flag = flag_name(key)
+        if not admin and "--" + flag in admin_flags:
+            raise auth.Refused(
+                403, "scope", f"{name} needs admin permission for this option"
+            )
+        if "--" + flag not in declared:
+            where = (
+                "is not an option of this verb"
+                if key in raw
+                else "is not pos, flags, image or an option of this verb"
+            )
+            raise VerbArgsError(
+                name,
+                shown_key(key),
+                where,
+                [f'flags["{c[2:]}"]' for c in _close("--" + flag, sorted(declared))],
+            )
+        if flag in flags:
+            raise VerbArgsError(name, shown_key(key), "is given twice")
+        kind = declared["--" + flag]
+        if kind.endswith("+") and isinstance(value, str):
+            value = [value]
+        flags[flag] = (
+            coerce_number(value) if kind.startswith("N") and kind != "N2" else value
+        )
+    pos = args.get("pos", route.get("default_pos", []))
+    if isinstance(pos, (str, int, float)) and not isinstance(pos, bool):
+        pos = [pos]
+    return pos, flags, {"image": args["image"]} if "image" in args else {}
+
+
+def normalized(name: object, args: object, *, admin: bool = True) -> dict[str, Any]:
+    """the {pos, flags[, image]} an agent meant: normal_args, then path arguments as caller paths (/tmp/mp -> out/mp; flag paths stay
+    strict) and the default
+    output folder (motion stop -> out/motion). The broker derives outputs and budgets from this, the same as translate."""
     if not isinstance(name, str) or name not in routes():
-        raise ValueError("unknown code-mode verb")
+        raise VerbArgsError(
+            name,
+            "the verb name",
+            "is not a code-mode verb",
+            _close(name, sorted(routes())) if isinstance(name, str) else None,
+        )
+    route = routes()[name]
+    pos, flags, extra = normal_args(name, route, args, admin=admin)
+    if isinstance(pos, list):
+        kinds = list(route["pos"])
+        outputs = route.get("outputs_on") or {}
+        if pos and isinstance(pos[0], str) and pos[0] in outputs:
+            index = outputs[pos[0]]
+            if (
+                len(pos) == index
+            ):  # motion stop with no folder: out/motion, the folder a later analyze names
+                pos = [*pos, f"out/{name}"]
+            if index < len(kinds):
+                kinds[index] = "PO"
+        pos = [
+            caller_path(kind, value) for kind, value in zip(kinds, pos, strict=False)
+        ] + pos[len(kinds) :]
+    return {"pos": pos, "flags": flags, **extra}
+
+
+def checked_route(
+    name: object, rec: dict[str, Any] | None, device: str | None
+) -> dict[str, Any]:
+    if not isinstance(name, str) or name not in routes():
+        raise VerbArgsError(
+            name,
+            "the verb name",
+            "is not a code-mode verb",
+            _close(name, sorted(routes())) if isinstance(name, str) else None,
+        )
     route = routes()[name]
     if rec is not None and not auth.is_admin(rec):
         if auth.device_for(rec, device) != device:
@@ -138,17 +365,34 @@ def translate(
                 "scope",
                 "{} requires {} permission".format(name, " or ".join(required)),
             )
-    if not isinstance(args, dict) or args.keys() - {"pos", "flags", "image"}:
-        raise ValueError("verb options contain pos, flags and image")
-    pos, flags = args.get("pos", route.get("default_pos", [])), args.get("flags", {})
-    if (
-        not isinstance(pos, list)
-        or not route.get("min_pos", 0) <= len(pos) <= len(route["pos"])
-        or not isinstance(flags, dict)
+    return route
+
+
+def translate(
+    name: str,
+    args: dict[str, Any],
+    root: Path,
+    rec: dict[str, Any] | None,
+    device: str | None,
+) -> tuple[dict[str, Any], list[str]]:
+    route = checked_route(name, rec, device)
+    norm = normalized(name, args, admin=rec is None or auth.is_admin(rec))
+    pos, flags = norm["pos"], norm["flags"]
+    extra = {"image": norm["image"]} if "image" in norm else {}
+    if not isinstance(pos, list):
+        raise VerbArgsError(name, "pos", "is not a list")
+    if not route.get("min_pos", 0) <= len(pos) <= len(route["pos"]):
+        least, most = route.get("min_pos", 0), len(route["pos"])
+        raise VerbArgsError(
+            name,
+            "pos",
+            f"has {len(pos)} value(s); this verb takes {least}"
+            + (f" to {most}" if most != least else ""),
+        )
+    if "image" in extra and (
+        not route.get("screen") or type(extra["image"]) is not bool
     ):
-        raise ValueError("arguments do not match the declared route")
-    if "image" in args and (not route.get("screen") or type(args["image"]) is not bool):
-        raise ValueError("image is a boolean on a screen route")
+        raise VerbArgsError(name, "image", "is a boolean, and only on a screen verb")
     fixed = route["cli"]
     kinds = list(route["pos"])
     if (
@@ -158,60 +402,37 @@ def translate(
         and pos[0] in route["outputs_on"]
     ):
         index = route["outputs_on"][pos[0]]
-        if len(pos) <= index:
-            raise ValueError("output path is required")
+        if len(pos) < index:
+            raise VerbArgsError(
+                name,
+                f"pos[{index}]",
+                f"is required after {json.dumps(pos[0])}: an output folder under out/",
+            )
         kinds[index] = "PO"
-    parsed_pos = [
-        value_for(kind, value, root) for kind, value in zip(kinds, pos, strict=False)
-    ]
+    parsed_pos = []
+    for i, (kind, value) in enumerate(zip(kinds, pos, strict=False)):
+        try:
+            parsed_pos.append(value_for(kind, caller_path(kind, value), root))
+        except ValueError as error:
+            raise VerbArgsError(name, f"pos[{i}]", f"was refused ({error})") from None
     for index, choices in enumerate(route.get("choices", [])):
         if len(parsed_pos) <= index or parsed_pos[index] not in choices:
-            raise ValueError("positional argument must be one of the declared choices")
-    opts = []
-    tail = []
-    for key, value in flags.items():
-        flag = "--" + key
-        kind = route["flags"].get(flag)
-        if kind is None:
-            kind = route.get("admin_flags", {}).get(flag)
-            if kind is None:
-                raise ValueError("option is not declared for this verb")
-            if rec is not None and not auth.is_admin(rec):
-                raise auth.Refused(
-                    403,
-                    "scope",
-                    f"{name} needs admin permission for this option",
-                )
-        if kind == "F":
-            if type(value) is not bool:
-                raise ValueError("flag requires a boolean")
-            if value:
-                opts.append(flag)
-        elif kind == "N2":
-            opts += [flag, *(value_for("N", v, root) for v in vector(value, 2))]
-        elif kind == "COND":
-            if (
-                not isinstance(value, list)
-                or not value
-                or not isinstance(value[0], str)
-                or value[0] not in auth.WAIT_CONDS
-            ):
-                raise ValueError("expected a declared wait condition")
-            extra = auth.WAIT_CONDS[value[0]]
-            vector(value, 2 if extra else 1)
-            tail = [
-                flag,
-                value[0],
-                *([value_for(extra, value[1], root)] if extra else []),
-            ]
-        elif kind.endswith("+"):
-            if not isinstance(value, list) or len(value) > 32:
-                raise ValueError("expected at most 32 option values")
-            opts.extend(flag + "=" + value_for(kind[:-1], v, root) for v in value)
-        else:
-            opts.append(flag + "=" + value_for(kind, value, root))
-    if any(flag[2:] not in flags for flag in route.get("required_flags", [])):
-        raise ValueError("a required verb option is missing")
+            raise VerbArgsError(
+                name,
+                f"pos[{index}]",
+                "must be one of " + ", ".join(json.dumps(c) for c in choices),
+            )
+    try:
+        opts, tail = _flag_argv(name, route, flags, root, rec)
+    except VerbArgsError:
+        raise
+    except ValueError as error:
+        raise VerbArgsError(name, "flags", f"were refused ({error})") from None
+    missing = [
+        flag[2:] for flag in route.get("required_flags", []) if flag[2:] not in flags
+    ]
+    if missing:
+        raise VerbArgsError(name, "flags." + missing[0], "is required")
     # The subcommand selector is a fixed manifest entry, never guest argv.
     if route.get("pos_first"):
         argv = [*fixed, *parsed_pos, *opts, *tail]
@@ -224,6 +445,72 @@ def translate(
             *tail,
         ]
     return route, argv
+
+
+def _flag_argv(
+    name: str,
+    route: dict[str, Any],
+    flags: dict[str, Any],
+    root: Path,
+    rec: dict[str, Any] | None,
+) -> tuple[list[str], list[str]]:
+    opts: list[str] = []
+    tail: list[str] = []
+    for key, value in flags.items():
+        flag = "--" + key
+        kind = route["flags"].get(flag)
+        if kind is None:
+            kind = route.get("admin_flags", {}).get(flag)
+            if kind is None:
+                raise VerbArgsError(
+                    name, "flags." + shown_key(key), "is not an option of this verb"
+                )
+            if rec is not None and not auth.is_admin(rec):
+                raise auth.Refused(
+                    403,
+                    "scope",
+                    f"{name} needs admin permission for this option",
+                )
+        try:
+            tail = _one_flag(flag, kind, value, root, opts) or tail
+        except ValueError as error:
+            raise VerbArgsError(
+                name,
+                "flags." + shown_key(key),
+                f"was refused ({error}); it takes {option_type(kind)}",
+            ) from None
+    return opts, tail
+
+
+def _one_flag(
+    flag: str, kind: str, value: object, root: Path, opts: list[str]
+) -> list[str] | None:
+    """append FLAG's argv to OPTS; a wait condition returns its tail instead"""
+    if kind == "F":
+        if type(value) is not bool:
+            raise ValueError("flag requires a boolean")
+        if value:
+            opts.append(flag)
+    elif kind == "N2":
+        opts += [flag, *(value_for("N", v, root) for v in vector(value, 2))]
+    elif kind == "COND":
+        if (
+            not isinstance(value, list)
+            or not value
+            or not isinstance(value[0], str)
+            or value[0] not in auth.WAIT_CONDS
+        ):
+            raise ValueError("expected a declared wait condition")
+        extra = auth.WAIT_CONDS[value[0]]
+        vector(value, 2 if extra else 1)
+        return [flag, value[0], *([value_for(extra, value[1], root)] if extra else [])]
+    elif kind.endswith("+"):
+        if not isinstance(value, list) or len(value) > 32:
+            raise ValueError("expected at most 32 option values")
+        opts.extend(flag + "=" + value_for(kind[:-1], v, root) for v in value)
+    else:
+        opts.append(flag + "=" + value_for(kind, value, root))
+    return None
 
 
 def read_plan(path: Path | str) -> bytes:
