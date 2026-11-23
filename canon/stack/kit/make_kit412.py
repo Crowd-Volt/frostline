@@ -153,6 +153,7 @@ TOOLS = ['frostline.py', 'frostline_shutdown.py', 'frostline_mcp.py', 'frostline
          'frostline_posture.py', 'frostline_devices.py', 'frostline_autopsy.py', 'frostline_frame.py',
          'frostline_explore.py', 'frostline_nsguard.py', 'frostline_mcp_member.py', 'frostline_laptop.py', 'frostline_locate.py', 'frostline_run.py', 'frostline_run_verbs.py', 'frostline_artifacts.py', 'frostline_resident.py', 'frostline-resident', 'frostline_region_record.py', 'verbs.json', 'frostline-goru', 'fl.js', 'fl.d.ts', 'frostline_mcpimg.py', 'frostline_guard_uninstall.py', 'frostline_cgroup.py', 'frostline_ksm.py', 'frostline_ctrl_sock.py', 'frostline_warm_pool.py', 'frostline_runtimes.py']   # canon4.37.7.1: lab 3 v143 #792's F1 helper (sudoers entry in install.sh)   # canon4.37.7: lab 5 #766 frostline explore (the take left it out of the kit; found by the import check below)   # canon4.34: lab 4 #312 report, #314 update, the view GC   # canon4.29: lab 2 C109 frostline audio (#226 left it out of the kit)   # canon4.25 goal 1 (run.sh saves app data)   # canon4.22: lab 3 v48 frostline exec (#43)   # canon4.16 lab 4 L4-0109 (OCR engine fetched on first use)   # canon4.15 lab 3 v34 0223   # canon4.12 r18 lab 4 L4-0095   # canon4.12 devx DX-0001..0006   # canon4.11 lab 4 L4-0050/0051/0054   # canon4.11 H13: one resolver. stack/harness (lab app fixtures) is never shipped
 COMMAND_TOOLS = [
+    'frostline_commands/flows.py',
     'frostline_commands/conditions.py',
     'frostline_commands/logs.py',
     'frostline_commands/__init__.py',

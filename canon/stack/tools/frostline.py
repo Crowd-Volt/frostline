@@ -89,6 +89,7 @@ from frostline_commands.input import KICK_MS, KICK_PT, SCROLL_MAX_PAGES  # noqa:
 from frostline_commands import conditions as CONDITIONS, logs as LOGS  # noqa: E402
 from frostline_commands.conditions import EXPECT_TIMEOUT_S, LOOP_SHARE  # noqa: E402
 from frostline_commands import lifecycle as LIFECYCLE  # noqa: E402
+from frostline_commands import flows as FLOWS  # noqa: E402
 from frostline_commands import capture as CAPTURE  # noqa: E402
 from frostline_commands.host import Host as CommandHost  # noqa: E402
 from frostline_commands.registry import COMMANDS  # noqa: E402
@@ -6987,11 +6988,6 @@ def cmd_forward(a):
     os._exit(rc)
 
 
-def cmd_do(a):
-    import frostline_do as DO
-    return DO.command(a, _DEV_ARG, cmd_flow, Fail, FOCUSED_TAP_NOTE)
-
-
 ROWS_KEEP_S = 3600
 
 
@@ -10050,29 +10046,7 @@ def _readable_runs(limit, internal=False, own=False):
 
 
 def cmd_run(a):
-    """tooling lane (audit row 1): `frostline run show [last|NAME]` and `frostline run list`; agent-loop lane: `frostline run (-|-c SCRIPT)`"""
-    if a.action not in ('show', 'list'):
-        raise Fail('usage', 'run executes scripts as you, through the installed frostline command, never as the service account or root',
-                   next='frostline help run')
-    if a.action == 'list':
-        rows = _readable_runs(a.limit, a.all)
-        return {'ok': True, 'runs': rows, 'count': len(rows), 'next': 'frostline run show NAME'}
-    FRU, d, how, s = _run_arg(a.name)
-    v = kit_version()
-    import frostline_report as FR
-    secrets = FR.gather_secrets(CFG, d)
-    return FRU.show(d, s, how, {'release': v.get('release'), 'kit_content': v.get('kit_content')},
-                    'installed' if INSTALLED else 'lab', str(Path(__file__).resolve()), device=(s or {}).get('device') or DEVICE,
-                    alive=supervisor_alive(s) if s else None,
-                    scrub=lambda b: FR.scrub_bytes(b, secrets, redact_ip_email=False))
-
-
-def cmd_read_run(a):
-    """Authorize an MCP continuation without loading any log text."""
-    _, run, _, s = _run_arg(a.run)
-    if a.session != (s or {}).get('id'):
-        raise Fail('permission', 'The log source session changed.')
-    return {'ok': True}
+    return FLOWS.run(a, CommandHost(globals(), entry_file=__file__))
 
 
 def _log_source(run, session):
@@ -14326,31 +14300,7 @@ def cmd_dev(a):
 
 
 def cmd_flow(a, *, inline=None):
-    cli_env = {}
-    for path in getattr(a, 'env_file', None) or []:
-        cli_env.update(flow_env_file(path))
-    for kv in getattr(a, 'env', None) or []:
-        k, sep, v = kv.partition('=')
-        if not sep or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', k):
-            raise Fail('usage', '-e takes KEY=VALUE')
-        cli_env[k] = v
-    # Available before parsing, so YAML excerpts, metadata and all error paths share it.
-    secrets = MAE.Env(cli_env).secret_values()
-    red = lambda value: MAE.redact_values(value, secrets)
-    try:
-        old_term = signal.signal(signal.SIGTERM, _flow_cancel)
-        try:
-            return red(_cmd_flow_loaded(a, cli_env, red, inline=inline))
-        finally:
-            try:
-                for recorder in list(_FLOW_RECORDERS):
-                    recorder.stop()
-            finally:
-                signal.signal(signal.SIGTERM, old_term)
-    except Fail as e:
-        raise Fail(e.kind, red(e.message), **red(e.extra)) from None
-    except Exception as e:
-        raise Fail('internal', red(str(e)), next='frostline report --out /tmp   (a bundle to attach)') from None
+    return FLOWS.flow(a, CommandHost(globals(), entry_file=__file__), inline=inline)
 
 
 def flow_launch_options(session, variant, clock):
@@ -14858,9 +14808,7 @@ def parser():
     bn.add_argument('--allow-busy', action='store_true', help='measure although other devices are up')
     hp = sub.add_parser('help', help='all commands')
     hp.add_argument('topic', nargs='?', help='a command (frostline help up), or time: durations on a --time-scale device')   # canon4.37.5: `help time` parses (main() answers it before the parser)
-    permit = sub.add_parser('_read-run', help=argparse.SUPPRESS)
-    permit.add_argument('run')
-    permit.add_argument('--session')
+    _add_registered_parser(sub, FLOWS.READ_RUN)
     u = _add_registered_parser(sub, UP_SPEC)
     NP.add_parser(sub, ex)
     _add_registered_parser(sub, LIFECYCLE.TEST)
@@ -14900,10 +14848,7 @@ def parser():
     fwp.add_argument('--name', help=argparse.SUPPRESS)
     fwp.add_argument('--why', help=argparse.SUPPRESS)
     _add_registered_parser(sub, observation.STATS)
-    do = sub.add_parser('do', help='run a JSON sequence of input actions and label checks from stdin',
-                        **ex("frostline do --json - < steps.json"))
-    do.add_argument('source', choices=('-',), help='read the JSON step sequence from stdin')
-    do.add_argument('--only', choices=('buttons', 'fields', 'text', 'all'), help='return compact rows from the last screen')
+    _add_registered_parser(sub, FLOWS.DO_COMMAND)
     URL.add_parser(sub, ex)
     _add_registered_parser(sub, observation.LOOK)
     _add_registered_parser(sub, TAP_SPEC)
@@ -14969,21 +14914,7 @@ def parser():
     _add_registered_parser(sub, CONDITIONS.WAIT_HOME)
     _add_registered_parser(sub, LOGS.LOGS)
     _add_registered_parser(sub, CONDITIONS.WAIT)
-    rn = sub.add_parser('run', help='run sandboxed JavaScript or TypeScript next to the device (`run -c SCRIPT | -`), or inspect past runs (`run show|list`)',
-                        **ex('frostline run show --json            the last run of this device', 'frostline run list',
-                             "frostline run -c 'console.log(d.rows({only: \"buttons\"}))'",
-                             'frostline run - --timeout 60 --out-tokens 3000 < script.py'))
-    rn.add_argument('action', nargs='?', help='show | list | - (script from stdin) | FILE.js | FILE.ts')
-    rn.add_argument('name', nargs='?', default='last', help='show: last (default) or a run name')
-    rn.add_argument('-c', dest='code', help='inline script for code mode')
-    rn.add_argument('--types', action='store_true', help='print the code-mode TypeScript declaration')
-    rn.add_argument('--lang', choices=('js', 'ts'), help='script language (default: file extension or js)')
-    rn.add_argument('--timeout', type=float, default=60.0, help='code mode: wall timeout in seconds (default 60, max 600)')
-    rn.add_argument('--out-tokens', type=int, default=3000, help='code mode: result cap in tokens (default 3000, range 256 to 20000)')
-    rn.add_argument('--wait', type=float, default=0, help='code mode: queue up to this many seconds behind a script already running on this device '
-                    '(default 0: answer busy at once; scripts on other devices of your account run in parallel)')
-    rn.add_argument('--limit', type=int, default=20, help='list: at most this many (default 20)')
-    rn.add_argument('--all', action='store_true', help="list: also the kit's own launches (warm-up and cache builds)")
+    _add_registered_parser(sub, FLOWS.RUN)
     _add_registered_parser(sub, observation.UI_TREE)
     _add_registered_parser(sub, CONDITIONS.WAIT_FOR)
     _add_registered_parser(sub, CAPTURE.MOTION)
@@ -15053,34 +14984,7 @@ def parser():
     _add_registered_parser(sub, observation.EVIDENCE)
     sub.add_parser('_front-source')    # lab 5 r24: this kit's metro-ws-front.py bytes, for the client's one-call loop
     _add_registered_parser(sub, LIFECYCLE.RELAUNCH)
-    fw = sub.add_parser('flow', help='run a flow: a scoreboard flow (.json, the canonical format) or a Maestro subset (.yaml)', **ex(
-        'frostline flow flows/enteauth.json --app "Ente Auth"     its fixtures up, the app up, steps, down',
-        'frostline flow flows/enteauth.json --live            the app that is up now (no up/down)',
-        'frostline flow flows/x.json --app X --secrets s.json   values for {"secret": "FIXTURE.KEY"} steps (stdin: -)',
-        'frostline flow flows/x.json --dry-run                check the file only',
-        'frostline flow login.yaml                            a Maestro subset flow on the live session'))
-    fw.add_argument('file', help='a scoreboard flow (.json steps; run by the scoreboard next to '
-                    'it, see docs/agent/SKILL.md) or a Maestro subset flow (.yaml)')
-    fw.add_argument('--output', help='directory for screenshots and report.json (default RUN/flows/<name>-<time>; .json: '
-                    'scoreboard/results/flows/<time>-flow-<name>)')
-    fw.add_argument('--dry-run', action='store_true', help='check the file against the supported subset only')
-    fw.add_argument('--failure-as', help=argparse.SUPPRESS)     # the path the client will give that copy (what the result names)
-    fw.add_argument('--failure-copy', help=argparse.SUPPRESS)   # the installed client's own folder for failure.png (no --output)
-    fw.add_argument('--observe', action='store_true', help=argparse.SUPPRESS)   # r28 (compare): after each top-level step, OUTPUT/observe/NNN.png and NNN.json
-    fw.add_argument('--strict', action='store_true',
-                    help='.yaml: an input step (tapOn, swipe, inputText, pressKey, back...) that leaves the screen unchanged fails '
-                         'the flow at that step (no effect) instead of passing; optional steps are exempt')
-    fw.add_argument('--app', help='added app name or authorized .app path; YAML cold launch requires this unless a lab default is configured (appId asserts identity)')
-    fw.add_argument('--live', action='store_true', help='.json: run on the app that is up now (no up, no down)')
-    fw.add_argument('--status-bar-time', type=H.status_bar_time, metavar='H:MM', help=H.STATUS_BAR_TIME_HELP)
-    fw.add_argument('--secrets', help='.json: JSON {"FIXTURE.KEY": value} for the flow\'s secret steps ("-" = stdin); never printed')
-    fw.add_argument('--no-fixtures', action='store_true', help='.json: do not start the flow\'s fixtures (your own servers)')
-    fw.add_argument('--variant', help=adv('launch variant tokens; YAML applies these on cold launch and refuses changes to an active session'))
-    fw.add_argument('-e', '--env', action='append', metavar='KEY=VALUE', help='.yaml: a ${KEY} value (Maestro -e); overrides '
-                    'the flow\'s env. Put secrets in --env-file instead (a command line is visible to other processes)')
-    fw.add_argument('--env-file', action='append', metavar='FILE', help='.yaml: KEY=VALUE lines from a mode-600 file of yours '
-                    '(secrets: never printed; redacted in the report)')
-    fw.add_argument('--app-id', help='.yaml: the flow\'s appId names this session\'s app (a dev build with another bundle id)')
+    _add_registered_parser(sub, FLOWS.FLOW)
     dv = sub.add_parser('dev', help='from a fresh session to app running, services up, on the screen you work on, in one call: the project file\'s bundle (added when it '
                                     'changed), services, app and default recipe; --build runs the project\'s own build command; leaves what started running when a stage fails', **ex(
         'frostline dev', 'frostline dev --build', 'frostline dev --recipe open-dev --minutes 60', 'frostline dev --dry-run',
@@ -17286,8 +17190,8 @@ def main():
             else:
                 fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, '_front-source': cmd_front_source, 'control': cmd_control, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'multitouch': cmd_multitouch,
                       'capture': cmd_capture, 'take': cmd_take, 'frame': frame,
-                      'run': cmd_run, '_read-run': cmd_read_run, 'do': cmd_do, 'locate': cmd_locate, 'find': cmd_find, 'ocr': cmd_ocr, 'explore': cmd_explore, 'strip': cmd_strip, 'audio': cmd_audio,
-                      'restart-app': cmd_restart_app, 'flow': cmd_flow, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, '_scrub': cmd_scrub,
+                      'locate': cmd_locate, 'find': cmd_find, 'ocr': cmd_ocr, 'explore': cmd_explore, 'strip': cmd_strip, 'audio': cmd_audio,
+                      'restart-app': cmd_restart_app, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, '_scrub': cmd_scrub,
                       'net': net, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
                       '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check}[a.cmd]
                 out = fn(a)

@@ -2,6 +2,7 @@
 
 from .capture import COMMANDS as CAPTURE
 from .conditions import COMMANDS as CONDITIONS
+from .flows import COMMANDS as FLOWS
 from .host_reads import COMMANDS as HOST_READS
 from .input import COMMANDS as INPUT
 from .lifecycle import COMMANDS as LIFECYCLE
@@ -22,4 +23,5 @@ COMMANDS = (
     *LOGS,
     *LIFECYCLE,
     *CAPTURE,
+    *FLOWS,
 )

@@ -144,8 +144,8 @@ class Scrub(unittest.TestCase):
         self.assertNotIn('hunter2-value', FRU._text('cache refused: hunter2-value', self.scrub))
 
     def test_run_show_passes_the_scrubber(self):
-        src = (HERE / 'frostline.py').read_text()
-        body = src[src.index('def cmd_run(a):'):src.index('def _logs_of_run(a):')]
+        src = (HERE / 'frostline_commands/flows.py').read_text()
+        body = src[src.index('def run('):src.index('RUN = Command(')]
         self.assertIn('scrub=lambda b: FR.scrub_bytes(b, secrets, redact_ip_email=False)', body)
 
 
