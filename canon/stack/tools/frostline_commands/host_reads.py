@@ -51,7 +51,6 @@ APPS = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 30,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -150,7 +149,6 @@ PS = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -311,7 +309,6 @@ DEVICES = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 30,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -557,7 +554,6 @@ GC = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -823,7 +819,6 @@ DOCTOR = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",

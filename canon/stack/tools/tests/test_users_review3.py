@@ -201,22 +201,6 @@ class R4ChildEnv(StageCase):
         self.assertNotIn('dropped:', text)
 
 
-class ViewTokenIssuance(unittest.TestCase):
-    def test_plaintext_token_is_never_admitted(self):
-        import frostline_view as V
-        for shared in (False, True):
-            with self.subTest(shared=shared), tempfile.TemporaryDirectory() as state:
-                old = V.view_dir(state) / 'token'
-                old.parent.mkdir(parents=True)
-                old.write_text('L' * 43 + '\n')
-                with mock.patch.object(V, '_shared_box', return_value=shared):
-                    token, created = V.ensure_token(state)
-                self.assertTrue(created)
-                self.assertFalse(old.exists())
-                credential = V.Credential(path=V.token_path(state))
-                self.assertFalse(credential.bearer_ok('L' * 43))
-                self.assertTrue(credential.bearer_ok(token))
-
 
 if __name__ == '__main__':
     unittest.main()

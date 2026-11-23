@@ -78,6 +78,11 @@ keep the Python runner. The launch worker log records why the runner stayed in P
 
 - **Pasteboard and Contacts.** The simulator starts the pasteboard and permission services for apps that need them.
 - **Accessibility.** `frostline ui-tree` preserves long accessibility labels.
+- **The live viewer is removed.** Frostline is for agents. The browser viewer (MJPEG and H.264 streams, touch input, visitor
+  links), the `view` and `control` commands, the `view-url` code-mode call, the `--view` option of the serve endpoint with its
+  `/v1/view` proxy, and the device streams `stream.avcc` and `stream.mjpeg` and the WebSocket `input` route are gone.
+  Agents read the screen with `look`, `screenshot` and `record`; the serve endpoint still answers
+  `GET /v1/devices/DEV/screenshot.png`. Input from several CLI processes is still serialised by the native input lock.
 
 ## New in 4.37.11
 
@@ -85,9 +90,7 @@ A full release on the 4.37.9 core: the runtime, the launcher and the tools moved
 `frostline update` builds the shared cache again, once (see "Updates").
 
 - **Reads are private by default on a shared box.** A member's device, its screen, tree, logs, recordings and the `frostline run`
-  records are readable by its owner only. Before, a team member could read another member's. The owner shares a live session
-  with a named member from the viewer's visitor command (bound to that session and an expiry; `frostline view visitor revoke ID`
-  ends it). A folder you name to `strip`, `motion` or `audio --mux` must be yours and hold no links: it is copied into a private
+  records are readable by its owner only. Before, a team member could read another member's. A folder you name to `strip`, `motion` or `audio --mux` must be yours and hold no links: it is copied into a private
   folder first and read there. A run you cannot read answers "not found", as a missing one does. A single-user box is unchanged.
 - **Agents.** `--verify-settle` makes an action wait until the screen and the tree have both settled; `wait-for` ignores the
   text a `type` just entered in its own field (`--include-typed` brings it back); `--surprise-key` answers a repeated settled
@@ -121,8 +124,6 @@ Metal layer are the same as 4.37.9's. `frostline update` builds the shared cache
 - **`capture` and `flow`:** an app's clock runs in real time unless you ask for a slowed one; `flow --lead-first` is on by
   default for a host that booted under 30 minutes ago (it is opt-in later).
 - **`run`:** an exception in a script is one documented error class, `script-error`, with the Python class in `exception`.
-- **`frostline view`** streams with HTTP/1.1 chunked encoding, so the live viewer works behind a reverse proxy or
-  Cloudflare, and a tab that reconnects replaces its own old slot instead of filling the limit.
 - **Test runs host the same services as `up`** (location, keyboard), so an app that waits for them is not stuck on a test
   route. ActivityKit's daemons (`liveactivitiesd`, `chronod`) run as system jobs, so Live Activity rows have their text.
 - **Fewer leftovers.** Two devices that start in the same second no longer race for the stable simulator root's mount; the
@@ -446,7 +447,6 @@ keeps the shared cache and takes seconds. What changed is what the `frostline` c
   `test` takes `same_path` mappings.
 - **`frostline add`** refuses a name that is too long before it stages anything; `doctor` names the namespace permission
   when a launch failed for lack of it.
-- **The viewer** has session details, replay of saved frames, sharing permissions and zoom.
 - The tools clean up their temporary folders.
 
 ## New in 4.37.8
@@ -782,9 +782,6 @@ else changes (same runtime core, same compiled parts).
   control or the navigation title changed, or the screen's labels did. Pixels that changed without a navigation give
   the new result `not-navigated` (exit 15, `screen_changed: true`); nothing changing at all is still `timeout`. The
   result carries `navigated`. `tap` and `swipe` report delivery only, as before: they never claimed an effect.
-- **`frostline view` follows the app after `frostline relaunch`.** Every open stream (the view page and tools that embed
-  it) kept showing the previous process's last picture until the viewer reconnected. Streams now switch to the new
-  process's frames by themselves.
 - **Recording through `frostline mcp` works for team members.** On a shared box a member's `record` was refused its
   output folder, or its files landed where the member could not read them. Recordings now go to the member's own
   stage folder (`/var/tmp/frostline-stage-UID/mcp/records`), readable and removable by the member. A folder outside
@@ -859,9 +856,6 @@ else changes (same runtime core, same compiled parts).
 - **`frostline test` runs UI tests built by Xcode 27.2** without editing the `.xctestrun`.
 - **`frostline flow` works on a clean box:** the installer adds `python3-pil` and `python3-numpy`. Where they are
   missing, a flow stops before launching and names the `apt` line, and `frostline doctor --host` warns.
-- **`frostline view` can hand out visitor links:** `frostline view visitor` (`add`, `list`, `revoke`) makes a link for one
-  device with an expiry, for use behind a tunnel (`--public-origin`, `--public-page`). A visitor sees and touches that one
-  device and nothing else.
 - **Rust and Bevy apps start.** The run-loop helper that keeps busy apps responsive now pairs every forced "about to
   wait" with a "woke up", which those apps' event loops require.
 - **Two switches named in earlier notes now work on an installed kit:** `FROSTLINE_CHILD_ENV_FROSTLINE_RUNLOOP_FAIRNESS=0`
@@ -968,7 +962,7 @@ else changes (same runtime core, same compiled parts).
   pixels before each step.
 - **Recording:** a background recording belongs to the session that started it, a second recording into the same folder is
   refused, and `frostline down` checks its own cleanup and says what it kept (caches) and what it could not remove.
-- **`frostline view`** (a live browser view with taps, drags and the keyboard), **`frostline motion`** and
+- **`frostline motion`** and
   **`frostline strip`** (per-element motion timelines and frame strips from a recording), and more of the CLI over MCP.
 - **Permission prompts:** apps that declare microphone or motion use get the system's real permission prompt
   (`--variant notccprompt` turns the automatic part off).
@@ -1057,8 +1051,6 @@ else changes (same runtime core, same compiled parts).
   window reaches an unmarked listener. The follow-up that removes the window entirely is a per-member cgroup
   bind/connect hook.
 
-- **`frostline view` on a shared box:** a member opening many unfinished logins can prevent other remote users from logging in. Open streams are unaffected; local browsers usually remain usable. Team members are trusted; per-user fairness is planned.
-
 - **UI tests of apps that show web pages** (WKWebView) work: Wikipedia's 84-test UI suite passed 81, skipped 2 and failed 1.
   A UI-test session stops after 60 minutes, so run long suites in parts: `frostline test DIR --max-tests-per-session 7`.
 - **Wikipedia's home tab sometimes waits about a minute in UI tests.** That is the app's own refresh spinner never
@@ -1092,12 +1084,6 @@ else changes (same runtime core, same compiled parts).
   account) still takes the solo session, which holds the whole box: members' launches wait 30 s and fail `busy` until it
   ends. From your own account, admins included, a plain `up` goes to your own device; `--solo` asks for the whole box.
   Devices started before the upgrade belong to the admins until they end.
-- **`frostline view` on a shared box: cookies and ports (until per-member isolation).** Browsers do not separate cookies
-  by port, so a page another member serves on 127.0.0.1 gets your viewer's login cookie if you open it in the browser
-  profile you use for your own viewer, and that cookie works on your viewer until it restarts. Any account can also bind
-  your usual port first: your viewer then takes the next free one and prints it (or, with all 20 taken, does not start).
-  Open only the URL your own `frostline view` prints, and open anything a teammate sends in another browser profile or a
-  private window. A per-member socket (`ssh -L 7447:/run/frostline/view-UID.sock`) is planned.
 - **If the simulator's server process dies, the session holds its device until you run `frostline down`.** The app and
   its screen are gone; `frostline status` and `run show` say `ended` with the reason `server-died`. Run `frostline
   down` and start again. (On 4.37.7 they said `app-exited` and nothing named the server. Fixed in 4.37.7.1.)
@@ -1136,11 +1122,10 @@ else changes (same runtime core, same compiled parts).
   POSIX ACLs refuses to stage. Input paths (`add`, `up`/`relaunch --app`, `test`, `trust add-root`, `exec PROGRAM`, a
   `.app` given to `push-file`/`data clear`) must be in your stage or readable by you; one outside your stage may
   not hold links that lead outside it (copy the target in). `FROSTLINE_CHILD_ENV_*` and
-  `FROSTLINE_UITEST_*` take short switch values only (paths are dropped). `frostline view` keeps only a hash of each token
-  (it is shown once: `frostline view --new-token` prints a new one); a team box replaces any token hash without its issuance marker. The service user's root helpers were hardened in 4.35.2: arguments are checked, mounts and writes use descriptors, and state folders never follow links. On 4.35.2 and later, member code is not known to reach root through them. Older kits should update to 4.35.2. Input paths a member names
+  `FROSTLINE_UITEST_*` take short switch values only (paths are dropped).  The service user's root helpers were hardened in 4.35.2: arguments are checked, mounts and writes use descriptors, and state folders never follow links. On 4.35.2 and later, member code is not known to reach root through them. Older kits should update to 4.35.2. Input paths a member names
   directly through sudo are checked when they are named; a member who swaps their own files during the call can still
   point the service user elsewhere (the `frostline` command stages inputs as you and is not affected).
-- **Every member can watch every device** (screen, ui-tree, screenshots, `frostline view` streams): looking is shared by
+- **Every member can watch every device** (screen, ui-tree, screenshots): looking is shared by
   design. Saved app data moved to per-account folders in 4.36: data saved before the upgrade under a device name stays
   where it was; an admin removes it with `frostline data clear` (or leaves it).
 

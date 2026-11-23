@@ -112,26 +112,13 @@ _12. MCP (an agent on a laptop, the device on the Linux machine)_
 - Paths in arguments are paths on the Linux machine, not on yours. Secrets: `up secrets_file=` an absolute 0600 JSON path
   there + `secret_env: ["VAR=NAME"]`. Never put a secret value in a tool argument (clients log them).
 
-## guide: view
-
-_13. Watch the device live: `frostline view`_
-
-```sh
-frostline view                     # http://127.0.0.1:7447, loopback only; the token is shown once, on the terminal
-ssh -L 7447:127.0.0.1:7447 BOX     # on the laptop; open http://127.0.0.1:7447/ and paste it (lost it: frostline view --new-token)
-```
-
-- The default page is watch only. It shows the agent’s last action, stream health and the last frame after the session ends. Open `/classic` for the existing interactive viewer, where you can select a device, click, drag and type.
-- `--listen IP:PORT` changes the bind; a wildcard also needs `--i-understand-public`. No exec, file or install routes.
-
 ## guide: shared
 
 _14. A shared box (several people)_
 
 - **Team members are trusted.** Team mode keeps members from tripping over each other (own devices, own apps, refusals
   on others' devices), but any member's app or tool code can read shared state. Only add people you'd give admin access.
-- Your default device is yours and `add` files `you/NAME`. Device reads require ownership or a session share.
-  Owners use `frostline view visitor add` with `--device alice --member bob --expires 1h --json`.
+- Your default device is yours and `add` files `you/NAME`. Device reads require ownership.
 
 ## guide: releases
 
@@ -187,7 +174,7 @@ frostline report --out /tmp --json            # scrubbed .tar.gz bug bundle; pri
 - A command that hangs: every verb takes `--deadline S` (wall seconds) and fails with `timeout` (exit 5) instead. On verbs that wait for a condition (`wait-for`, `expect`, `wait`, `wait-stable`) `--timeout` is that condition's limit; on the others it is the same option as `--deadline`. To bound an `--expect-*` check use `--expect-timeout`, a label wait `--wait` (4.37.6; `--timeout` alone since 4.37.5).
 '''
 
-GUIDE_TOPICS = ('record', 'motion', 'test', 'update', 'mcp', 'view', 'shared', 'releases', 'check', 'trouble')
+GUIDE_TOPICS = ('record', 'motion', 'test', 'update', 'mcp', 'shared', 'releases', 'check', 'trouble')
 
 
 def guide(topic, root=None):

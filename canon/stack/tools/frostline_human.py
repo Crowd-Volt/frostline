@@ -1152,12 +1152,6 @@ def r_devices(ui, o, cfg):
     return lines
 
 
-def r_control(ui, o, cfg):
-    if o.get('holder') == 'viewer':
-        return [_ok(ui, '%s has control.' % o['name'])]
-    return [_ok(ui, 'Agent is driving.')]
-
-
 def r_net(ui: object, o: dict, cfg: object) -> list[str]:
     lines = [f"  {o.get('method')} {o.get('origin')} · HTTP {o.get('http_status') or 'unavailable'}"]
     lines.extend(f"  {stage.upper()}  {(o.get(stage) or {}).get('state', 'unknown')}"
@@ -1173,7 +1167,7 @@ def r_autopsy(ui: object, o: dict, cfg: object) -> list[str]:
     return AU.render_human(o)
 
 
-RENDER = {'net': r_net, 'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'devices': r_devices, 'control': r_control, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
+RENDER = {'net': r_net, 'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'devices': r_devices, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
           'swipe': lambda ui, o, c: [_ok(ui, 'Swiped')], 'type': r_type, 'key': lambda ui, o, c: [_ok(ui, 'Pressed %s' % o.get('key', ''))],
           'look': r_look, 'locate': r_locate, 'ui-tree': r_tree, 'find': r_find, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
           'back': lambda ui, o, c: [_ok(ui, 'Went back')], 'wait-stable': lambda ui, o, c: [_ok(ui, 'Screen is still' if o.get('still', True) else _sentence(o.get('note') or 'still animating'))],

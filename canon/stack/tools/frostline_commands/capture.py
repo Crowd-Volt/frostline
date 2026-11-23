@@ -11,7 +11,6 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Never
 
 from .host import Host
 from .schema import Command, Converter, Result, Route, Visibility, flag
@@ -431,8 +430,6 @@ def record(
     if expected := os.environ.get("FROSTLINE_RECORD_SESSION"):
         if expected != s.get("id"):
             raise host.Fail("permission", "The recording source session changed.")
-    if os.environ.get("FROSTLINE_VIEW_LEASE"):
-        host._control_check(s)
 
     def authorize() -> None:
         if host.USERS.multi_user():
@@ -917,7 +914,6 @@ RECORD = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": None,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -1188,7 +1184,6 @@ MOTION = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -1215,7 +1210,6 @@ MOTION = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -1243,7 +1237,6 @@ MOTION = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -1271,7 +1264,6 @@ MOTION = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -1299,7 +1291,6 @@ MOTION = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -1327,7 +1318,6 @@ MOTION = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -1355,7 +1345,6 @@ MOTION = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -1383,7 +1372,6 @@ MOTION = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -1403,14 +1391,6 @@ MOTION = Command(
         },
     },
 )
-
-
-def view(host: Host) -> Never:
-    entry = Path(host.entry_file).resolve().with_name("frostline_view.py")
-    os.execv(
-        sys.executable,
-        [sys.executable, "-B", str(entry)] + sys.argv[sys.argv.index("view") + 1 :],
-    )
 
 
 COMMANDS = (

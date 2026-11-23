@@ -6,7 +6,6 @@ from unittest import mock
 
 from _scratch import scratch_dir
 import frostline_users as USERS
-import frostline_view as VIEW
 
 
 class DeviceReadGrants(unittest.TestCase):
@@ -28,47 +27,18 @@ class DeviceReadGrants(unittest.TestCase):
         self.pw = pw.start()
         self.addCleanup(pw.stop)
 
-    def can_read(self, actor, *, service=False, session=None, visitor=None):
+    def can_read(self, actor, *, service=False, session=None):
         with mock.patch.object(USERS, 'read_actor', return_value=(actor, service)):
-            return USERS.read_denial(self.state, 'alice', session or self.session, visitor=visitor) is None
-
-    def named_share(self):
-        with mock.patch.object(USERS, 'caller', return_value='alice'), mock.patch.object(
-                USERS, 'read_actor', return_value=('alice', False)):
-            session = VIEW.share_session(self.state, 'alice')
-            key, grant = VIEW.visitor_add(self.state, 'alice', 60, session=session, member='bob')
-        self.assertIsNone(key)
-        return grant
+            return USERS.read_denial(self.state, 'alice', session or self.session) is None
 
     def test_owner_service_and_missing_identity(self):
         self.assertTrue(self.can_read('alice'))
         self.assertTrue(self.can_read('frostline', service=True))
         self.assertFalse(self.can_read(None))
 
-    def test_named_share_and_revocation(self):
+    def test_another_member_cannot_read_a_private_device(self):
         self.assertFalse(self.can_read('bob'))
-        grant = self.named_share()
-        self.assertTrue(self.can_read('bob'))
         self.assertFalse(self.can_read('carol'))
-        self.assertFalse(self.can_read('bob', session=dict(self.session, id='new-session')))
-        self.pw.return_value = SimpleNamespace(pw_uid=124)
-        self.assertFalse(self.can_read('bob'))
-        self.pw.return_value = SimpleNamespace(pw_uid=123)
-        with mock.patch.object(USERS, 'caller', return_value='alice'):
-            VIEW.visitor_revoke(self.state, grant['id'])
-        self.assertFalse(self.can_read('bob'))
-
-    def test_only_session_owner_can_share(self):
-        with mock.patch.object(USERS, 'read_actor', return_value=('bob', False)):
-            with self.assertRaisesRegex(ValueError, 'only the device owner'):
-                VIEW.share_session(self.state, 'alice')
-
-    def test_visitor_is_bound_to_the_owner_and_session(self):
-        visitor = {'device': 'alice', 'session': self.session['id']}
-        self.assertTrue(self.can_read('alice', visitor=visitor))
-        self.assertFalse(self.can_read('bob', visitor=visitor))
-        self.assertFalse(self.can_read(None, visitor=visitor))
-        self.assertFalse(self.can_read('alice', visitor=visitor, session=dict(self.session, id='new-session')))
 
     def test_sudo_identity_must_resolve(self):
         with mock.patch.object(USERS.pwd, 'getpwuid', return_value=SimpleNamespace(pw_name='frostline')):

@@ -1053,9 +1053,6 @@ class Broker:
         if self.capture_images and (want_image or zoom) and not self._image_room():
             return self._reject(name, seq, started, 'execute may attach at most three images', error='budget', terminal=False)
         sidecar = bool(rec and rec.get('name') and rec.get('hash'))
-        is_viewer = route.get('builtin') == 'viewer'
-        if is_viewer:
-            argv = ['status', '--broker-view-url']
         writes = route.get('writes') or any(flags.get(flag[2:]) for flag in route.get('writes_flags', []))
         targets = generic_outputs(route, options, root) if writes else []
         amount = 64 << 20 if writes else 0
@@ -1154,7 +1151,7 @@ class Broker:
         self.trace.append(entry)
         if self.journal:
             append_journal(dict(entry, ts=time.time(), kind='run_call', run_id=self.run_id, seq=seq, device=self.device))
-        projected = device_reply('snapshot', reply) if name == 'snapshot' else project(reply, viewer=is_viewer)
+        projected = device_reply('snapshot', reply) if name == 'snapshot' else project(reply)
         return projected | kept
 
     def handle(self, req):

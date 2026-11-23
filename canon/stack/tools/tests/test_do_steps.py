@@ -95,22 +95,3 @@ class Do(unittest.TestCase):
         plan = mcp.step_plan(steps, "d2")
         self.assertEqual(plan[0][0], ["tap", 10, 20])
         self.assertIn("--or-after=2", plan[1][0])
-
-    def test_human_lease_refuses_do_without_an_extra_tree_call(self) -> None:
-        refusal = {
-            "ok": False,
-            "error": "human-has-control",
-            "holder": "Owner",
-            "since": "2026-11-19T00:00:00Z",
-            "idle_remaining_s": 42,
-            "next": "frostline control take",
-        }
-        with patch.object(
-            mcp, "cli", return_value=(19, json.dumps(refusal), "")
-        ) as cli:
-            result = mcp.run_steps([], [{"tool": "back"}, {"tool": "back"}])
-        cli.assert_called_once()
-        record = result
-        self.assertFalse(result["ok"])
-        expected = dict(refusal, failed_step=1, steps_done=0, failed_at="action")
-        self.assertEqual(record, expected)

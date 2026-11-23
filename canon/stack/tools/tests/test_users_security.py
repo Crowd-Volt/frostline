@@ -231,29 +231,6 @@ class H1HiddenCommands(StateCase):
                 self.assertIsNotNone(U.device_check('up', 'bob', dd, 'alice', False, False))
 
 
-class H2ViewInput(StateCase):
-    """H2: view's live input WebSocket wrote plans into any device's folder with no owner check"""
-
-    def test_input_refused_on_another_members_device(self):
-        import frostline_view as V
-        agent = self.state / 'frostline-agent'
-        self.device('flbob', 'flbob')
-        self.device('flalice', 'flalice')
-        env = {'SUDO_USER': 'flalice'}
-        with mock.patch.dict(os.environ, env), mock.patch.object(U, 'multi_user', lambda: True), \
-                mock.patch.object(U, 'is_admin', lambda u: u in (None, 'root') + ADMINS), mock.patch.object(U, 'members', lambda: []):
-            self.assertIsNotNone(V.input_refused(agent, 'flbob'))
-            self.assertIsNotNone(V.input_refused(agent, 'solo'))
-            self.assertIsNone(V.input_refused(agent, 'flalice'))
-        with mock.patch.dict(os.environ, {'SUDO_USER': ''}):
-            self.assertIsNone(V.input_refused(agent, 'flbob'))   # single user: unchanged
-
-    def test_socket_checks_before_writing(self):
-        src = (HERE / 'frostline_view.py').read_text()
-        i = src.index('def _input(self, dev, q, selected=NO_SESSION_GIVEN):')
-        body = src[i:src.index('def _rotate(', i)]
-        self.assertLess(body.index('input_refused('), body.index('PlanWriter('))
-
 
 class H3StagePermissions(unittest.TestCase):
     """H3/M2: stages were world-readable (inputs) or world-writable (outputs); a flow's folder was copied whole, secrets and home"""

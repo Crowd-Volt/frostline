@@ -74,30 +74,6 @@ class N1Diag(StageCase):
         self.assertIn('a.diag_member, a.diag = a.diag, None', src)   # a member's diag file is written in the exec's scratch
 
 
-class N2ViewTokens(StateCase):
-    """N2: any member's code (the service user) read view/users/<bob>/token and drove Bob's devices with it"""
-
-    def test_no_usable_token_on_disk(self):
-        import frostline_view as V
-        with mock.patch.dict(os.environ, {'SUDO_USER': 'flbob'}), mock.patch.object(U, 'multi_user', lambda: True):
-            tok, created = V.ensure_token(self.state)
-            self.assertTrue(created)
-            vd = V.view_dir(self.state)
-            files = {p.name: p.read_bytes() for p in vd.iterdir() if p.is_file()}
-        self.assertNotIn('token', files)
-        self.assertTrue(all(tok.encode() not in b for b in files.values()), 'the token is stored in the state')
-        cred = V.Credential(path=vd / 'token.sha256')
-        stolen = files['token.sha256'].decode().strip()
-        self.assertIsNone(V.authorized({'Authorization': 'Bearer ' + stolen}, cred))   # what Alice's code can read is not the token
-        self.assertEqual(V.authorized({'Authorization': 'Bearer ' + tok}, cred), 'bearer')
-
-    def test_cookie_key_is_in_memory(self):
-        import frostline_view as V
-        src = (HERE / 'frostline_view.py').read_text()
-        self.assertIn('self.key = secrets.token_bytes(32)', src)
-        a, b = V.Credential(token='t' * 43), V.Credential(token='t' * 43)
-        self.assertNotEqual(a.cookie(), b.cookie())
-
 
 class N3Outputs(StageCase):
     """N3: every output option wrote as the unconfined service user wherever the member said (owner.json, machine.json)"""

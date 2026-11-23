@@ -6,7 +6,6 @@ output directory. UI detection starts only after the app logs
 evaluateJavaScript: an unknown (non-launcher/non-splash) frame that then stays
 unchanged for 15 s ends the monitor.
 """
-import atexit
 import hashlib
 import json
 import os
@@ -57,15 +56,6 @@ if RESUME is not None:
 LOG = (OUT / 'timeline.jsonl').open('a')
 
 
-def save_viewer_snapshot():
-    # The parent waits for this monitor before it removes the prefix. Keep one frame per run, including unwatched runs.
-    try:
-        from frostline_view import save_watch_frame
-        save_watch_frame(PREFIX / 'frames', OUT.parent)
-    except (OSError, ValueError):
-        pass
-
-
 class _Stop(Exception):
     pass
 
@@ -76,7 +66,7 @@ _waiting = False   # True only while the loop sleeps between passes: the one pla
 
 def _on_term():
     """active density r2 review: SIGTERM no longer exits in the middle of a pass. It ends the loop at the next safe point (at once
-    when the loop is only waiting); the final stderr drain and monitor-end below still run, then atexit saves the viewer frame."""
+    when the loop is only waiting); the final stderr drain and monitor-end below still run."""
     global _stop
     _stop = True
     if _waiting:
@@ -84,7 +74,6 @@ def _on_term():
 
 
 if OUT.name == 'run' and os.environ.get('FROSTLINE_DEVICE') != 'bgcache':
-    atexit.register(save_viewer_snapshot)
     signal.signal(signal.SIGTERM, lambda *_: _on_term())
     if RESUME is not None and RESUME.get('event') == 'terminate':   # SIGTERM reached the parked monitor
         _on_term()

@@ -226,10 +226,6 @@ def build_parser(
     register(sub, LIFECYCLE.DOWN)
     register(sub, host_reads.PS)
     register(sub, STATUS_SPEC)
-    ctrl = sub.add_parser(
-        "control", help="Check, take or give control of the running device"
-    )
-    ctrl.add_argument("action", choices=("status", "take", "give"))
     register(sub, host_reads.DEVICES)
     register(sub, observation.SCREENSHOT)
     register(sub, host_reads.GC)

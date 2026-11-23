@@ -6,7 +6,6 @@ import math
 import os
 import re
 import stat
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -239,7 +238,7 @@ def read_plan(path: Path | str) -> bytes:
     return data
 
 
-def project(result: dict[str, Any], *, viewer: bool = False) -> dict[str, Any]:
+def project(result: dict[str, Any]) -> dict[str, Any]:
     """A total projection with no unbounded tool fields, paths or credentials."""
 
     def clean(node: object, depth: int) -> object:
@@ -276,12 +275,6 @@ def project(result: dict[str, Any], *, viewer: bool = False) -> dict[str, Any]:
         {key: value for key, value in result.items() if key in RESULT_FIELDS}, 6
     )
     assert isinstance(projected, dict)
-    if (
-        viewer
-        and isinstance(result.get("url"), str)
-        and re.fullmatch(r"https?://[a-zA-Z0-9.\[\]:-]+/?", result["url"])
-    ):
-        projected["url"] = result["url"]
     if len(json.dumps(projected, ensure_ascii=False).encode()) > 64 * 1024:
         return {
             key: projected[key]
@@ -298,37 +291,6 @@ def artifact_root(rec: dict[str, Any] | None, state: Path) -> Path:
     from frostline_serve import area
 
     return area(rec).resolve()
-
-
-def viewer_url() -> dict[str, Any]:
-    import frostline_config as config
-    import frostline_users as users
-
-    state = config.resolve(export=False).state
-    account = users.caller()
-    directory = state / "view"
-    if account is not None and users.multi_user():
-        directory = directory / "users" / account
-    try:
-        path = directory / "status.json"
-        if path.is_symlink() or path.stat().st_size > 8192:
-            raise OSError("invalid status")
-        status = json.loads(path.read_text())
-        pid = status.get("pid")
-        if type(pid) is not int or pid <= 1:
-            raise ValueError("invalid viewer process")
-        os.kill(pid, 0)
-        return {
-            "ok": True,
-            "url": status.get("url"),
-            "loopback": status.get("loopback"),
-        }
-    except (OSError, ValueError, AttributeError):
-        return {
-            "ok": False,
-            "error": "not-running",
-            "message": "the account viewer is not running",
-        }
 
 
 def compare_screen(
@@ -402,16 +364,3 @@ def generic_outputs(
         if route["flags"].get("--" + key) in ("PO", "PO-")
     )
     return [Path(artifact_path(root, value, output=True)) for value in sources]
-
-
-def checked_viewer_url(
-    device: str | None,
-    session: dict[str, Any] | None,
-    run_owner_refusal: Callable[..., Any],
-    require_read: Callable[..., Any],
-    fail: Callable[..., Exception],
-) -> dict[str, Any]:
-    if refused := run_owner_refusal(device, "status"):
-        raise fail("permission", refused[0])
-    require_read(session, device)
-    return viewer_url()

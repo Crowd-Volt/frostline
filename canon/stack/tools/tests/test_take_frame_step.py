@@ -554,7 +554,6 @@ class HeldClockInput(unittest.TestCase):
         with (
             mock.patch.object(F, "_raise_if_app_exited", lambda s: None),
             mock.patch.object(F, "expire_rows", lambda s: None),
-            mock.patch.object(F, "_control_for", lambda s: None),
         ):
             n, r = F.send_plan(
                 self.s, [F.step(F.STEP_DOWN, 1, 2, 0), F.step(F.STEP_UP, 1, 2, 0)]
@@ -565,6 +564,61 @@ class HeldClockInput(unittest.TestCase):
             (self.t / "frames" / (f"frostline-input-plan-{n}.bin")).is_file()
         )
         self.assertTrue(FRAME.plan_done(r))
+
+    def test_concurrent_senders_are_serialised_by_the_native_input_lock(self) -> None:
+        """the live viewer's control lock is gone: STATE/input.lock (the native input lock) alone orders the plans that
+        several CLI processes write into one device, so each gets its own number and none is written while another is"""
+        import threading
+
+        self.status("paused")
+        F.counter_path(self.s, "context").parent.mkdir(parents=True, exist_ok=True)
+        F.counter_path(self.s, "context").write_text("77")
+        inside, worst, errors, numbers = [0], [0], [], []
+        guard = threading.Lock()
+        real = F.Flock
+
+        class Watched(real):
+            def __enter__(self_) -> object:
+                out = real.__enter__(self_)
+                with guard:
+                    inside[0] += 1
+                    worst[0] = max(worst[0], inside[0])
+                time.sleep(0.01)
+                return out
+
+            def __exit__(self_, *exc: object) -> None:
+                with guard:
+                    inside[0] -= 1
+                real.__exit__(self_, *exc)
+
+        def send() -> None:
+            try:
+                n, _ = F.send_plan(
+                    self.s, [F.step(F.STEP_DOWN, 1, 2, 0), F.step(F.STEP_UP, 1, 2, 0)]
+                )
+                with guard:
+                    numbers.append(n)
+            except BaseException as e:  # noqa: BLE001
+                errors.append(e)
+
+        with (
+            mock.patch.object(F, "_raise_if_app_exited", lambda s: None),
+            mock.patch.object(F, "expire_rows", lambda s: None),
+            mock.patch.object(F, "Flock", Watched),
+        ):
+            threads = [threading.Thread(target=send) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(30)
+        self.assertEqual(errors, [])
+        self.assertEqual(worst[0], 1)
+        self.assertEqual(sorted(numbers), list(range(min(numbers), min(numbers) + 8)))
+        for n in numbers:
+            self.assertEqual(
+                (self.t / "frames" / f"frostline-input-plan-{n}.bin").stat().st_size,
+                16 + 2 * len(F.step(F.STEP_UP, 1, 2, 0)),
+            )
 
     def test_tap_label_refuses_at_once_under_a_held_clock(self) -> None:
         self.status("paused")

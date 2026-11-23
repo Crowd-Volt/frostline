@@ -433,7 +433,6 @@ ADD = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": None,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -547,7 +546,6 @@ REMOVE = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 120,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -710,7 +708,6 @@ DATA = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 120,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -737,7 +734,6 @@ DATA = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 120,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -764,7 +760,6 @@ DATA = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 120,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -1171,7 +1166,6 @@ DOWN = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -1742,7 +1736,6 @@ RELAUNCH = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": True,
             },
             "kit": [
                 "frostline.py",
@@ -2501,7 +2494,6 @@ TEST = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": None,
-                "control_lease": True,
             },
             "kit": [
                 "frostline.py",
@@ -2529,7 +2521,6 @@ TEST = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": None,
-                "control_lease": True,
             },
             "kit": [
                 "frostline.py",

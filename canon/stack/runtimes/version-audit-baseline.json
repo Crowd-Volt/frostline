@@ -99,16 +99,6 @@
     "digest": "3fb054ea471fa221e28299ee5c1484d56107bdbcfcb668f2d81051035297ae14"
    }
   },
-  "canon/stack/tools/frostline_core.py": {
-   "offset": {
-    "count": 14,
-    "digest": "ac3aee3c4032f31f34c01365e669f1e98b0d879793d683195a0365dd8561b694"
-   },
-   "version": {
-    "count": 1,
-    "digest": "83a14616e9fa6b8969ed5242c18d40d0c408b73e1d9025282e5bf0bf9f9eed36"
-   }
-  },
   "canon/stack/tools/frostline_agent_device.py": {
    "version": {
     "count": 1,
@@ -147,6 +137,16 @@
    "offset": {
     "count": 1,
     "digest": "5f015369b2da6733744efc2ea4144bcc396a3572e851b377d8dd55e4a0de8310"
+   }
+  },
+  "canon/stack/tools/frostline_core.py": {
+   "offset": {
+    "count": 14,
+    "digest": "ac3aee3c4032f31f34c01365e669f1e98b0d879793d683195a0365dd8561b694"
+   },
+   "version": {
+    "count": 1,
+    "digest": "83a14616e9fa6b8969ed5242c18d40d0c408b73e1d9025282e5bf0bf9f9eed36"
    }
   },
   "canon/stack/tools/frostline_doctor.py": {
@@ -251,12 +251,6 @@
    "offset": {
     "count": 1,
     "digest": "edea69bcccbd3fc856846741f5fc04a7c98b0ca2a678876f86b22cb536931d57"
-   }
-  },
-  "canon/stack/tools/frostline_view.py": {
-   "offset": {
-    "count": 1,
-    "digest": "a663c6747a3cf791e7b1acbad62a996e17ce3d060c3a1c14f587de1ff6d0ba92"
    }
   },
   "canon/stack/tools/frostline_watch.py": {

@@ -148,11 +148,10 @@ class AppGone(unittest.TestCase):
         self.assertIn('last line [redacted]', out['app_exit']['log_tail'])
 
         import frostline_core as F
-        with mock.patch.object(F, 'app_exit_scrubber', return_value=scrub), mock.patch.object(F, '_control_input') as control:
+        with mock.patch.object(F, 'app_exit_scrubber', return_value=scrub):
             with self.assertRaises(F.Fail) as refused:
                 F.send_plan(s, [])
             self.assertIn('SIGKILL', refused.exception.message)
-            control.assert_not_called()
 
     def test_run_show_says_the_app_exited(self):
         d, s = self.session(self.dead_pid())

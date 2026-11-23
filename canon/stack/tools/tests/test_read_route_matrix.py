@@ -1,7 +1,6 @@
-"""#897 review: one rule, enforced where the content is returned. The grant is checked against the device or run whose content
+"""#897 review: one rule, enforced where the content is returned. The read is checked against the device or run whose content
 is RETURNED, at the time it is returned. Every read route below runs the real CLI as a member (SUDO_USER, as the client does)
-over a state tree with two members' devices, for each role: the owner, a member the owner shared the session with, an unshared
-member, a member whose share was revoked, a caller whose account cannot be resolved, and the service account. A refused role
+over a state tree with two members' devices, for each role: the owner, another member, a caller whose account cannot be resolved, and the service account. A refused role
 gets the refusal and NONE of the owner's content (the marker text is asserted absent from everything the call printed or wrote).
 Run: python3 -m unittest canon/stack/tools/tests/test_read_route_matrix.py"""
 import json
@@ -123,37 +122,12 @@ class Base(unittest.TestCase):
         os.utime(run, (t, t))
         return s
 
-    def grant(self, owner, member, device=None, session=None, expires=None):
-        path = self.agent / 'view' / 'users' / owner
-        path.mkdir(parents=True, exist_ok=True)
-        f = path / 'visitors.json'
-        try:
-            rows = json.loads(f.read_text())['visitors']
-        except (OSError, ValueError):
-            rows = []
-        rows.append({'id': 'g%d' % len(rows), 'member': member, 'member_uid': UIDS[member], 'device': device or owner,
-                     'session': session or self.sessions[owner]['id'], 'expires': expires or time.time() + 600})
-        f.write_text(json.dumps({'visitors': rows}))
-        f.chmod(0o600)
-
-    def revoke_all(self, owner):
-        f = self.agent / 'view' / 'users' / owner / 'visitors.json'
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(json.dumps({'visitors': []}))
-        f.chmod(0o600)
-
     def role(self, name):
         """(actor, allowed to read flalice's device) after arranging the share state for NAME"""
-        if name == 'shared':
-            self.grant('flalice', 'flbob')
-        if name == 'revoked':
-            self.grant('flalice', 'flbob')
-            self.revoke_all('flalice')
-        return {'owner': 'flalice', 'shared': 'flbob', 'unshared': 'flbob', 'revoked': 'flbob', 'missing': 'none',
-                'service': ''}[name], name in ('owner', 'shared', 'service')
+        return {'owner': 'flalice', 'unshared': 'flbob', 'missing': 'none', 'service': ''}[name], name in ('owner', 'service')
 
 
-ROLES = ('owner', 'shared', 'unshared', 'revoked', 'missing', 'service')
+ROLES = ('owner', 'unshared', 'missing', 'service')
 # (arguments for a read of ALICE's device, what the allowed answer contains)
 DEVICE_ROUTES = {
     'status': (['--device', 'flalice', 'status'], 'sess-flalice'),
@@ -187,17 +161,11 @@ class RouteMatrix(Base):
         for route, (args, marker) in DEVICE_ROUTES.items():
             for role in ROLES:
                 with self.subTest(route=route, role=role):
-                    self.setUp_fresh()
                     self.check(route, args, marker, role)
-
-    def setUp_fresh(self):
-        # shares from a previous subtest must not leak into the next
-        self.revoke_all('flalice')
 
     def test_run_list_never_names_another_members_run(self):
         for role in ROLES:
             with self.subTest(role=role):
-                self.setUp_fresh()
                 actor, allowed = self.role(role)
                 rc, out, text = run_cli(['run', 'list'], self.state, actor)
                 names = [r['run'] for r in out.get('runs', [])]
@@ -209,7 +177,6 @@ class RouteMatrix(Base):
     def test_devices_and_ps_omit_unreadable_rows(self):
         for role in ROLES:
             with self.subTest(role=role):
-                self.setUp_fresh()
                 actor, allowed = self.role(role)
                 for args in (['devices'], ['ps']):
                     rc, out, text = run_cli(args, self.state, actor)
@@ -250,9 +217,8 @@ class DiagnosticFallback(Base):
         self.assertNotIn('sess-flalice', self.collected(out))
 
     def test_report_names_a_run_only_when_readable(self):
-        for role, allowed in (('unshared', False), ('shared', True)):
+        for role, allowed in (('unshared', False), ('owner', True)):
             with self.subTest(role=role):
-                self.revoke_all('flalice')
                 actor, _ = self.role(role)
                 out = self.state / ('out-%s' % role)
                 out.mkdir()
@@ -356,7 +322,6 @@ class ReadRunProbe(Base):
     def test_by_role(self):
         for role in ROLES:
             with self.subTest(role=role):
-                self.revoke_all('flalice')
                 actor, allowed = self.role(role)
                 rc, out, text = run_cli(['_read-run', '--session=sess-flalice', 'sess-flalice'], self.state, actor,
                                         extra_env={'FROSTLINE_GATED': ''})

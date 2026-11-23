@@ -190,9 +190,6 @@ class CLI:
             port = toks[2:] if toks[1:2] == ['rm'] else toks[1:]
             if len(port) == 1 and re.fullmatch(r'[0-9]{1,5}', port[0]):
                 return None if 1 <= int(port[0]) <= 65535 else 'forward needs a port from 1 to 65535'
-        if cmd == 'view':
-            m = _load('frostline_view_doccheck', TOOLS / 'frostline_view.py')
-            return self._guarded(lambda: m.main(toks[1:]))
         if cmd == 'test' and '--headless' in toks:   # a logic bundle through exec: its own parser
             m = _load('frostline_exec_doccheck', TOOLS / 'frostline_exec.py')
             return self._guarded(lambda: m.test_main(toks[1:], self.fl))
@@ -209,10 +206,6 @@ class CLI:
             return 'use mcp --connect or mcp install --client claude --device NAME'
         if toks[0] == 'client':
             return None if toks[1:] in ([], ['--file'], ['--script']) else 'client takes --file or --script'
-        if cmd == 'view':   # lab 4 L4-0227: frostline_view.py's own options (it starts a server, so not run here)
-            opts = {'--listen', '--i-understand-public', '--fps', '--quality', '--max-viewers', '--slots', '--show-token', '--new-token'}
-            bad = [t for t in toks[1:] if t.startswith('-') and t.split('=', 1)[0] not in opts]
-            return 'view does not take %s' % ' '.join(bad) if bad else None
         if cmd != 'add':   # lab 4 L4-0224: --force is the CLI's global owner override (add keeps its own --force)
             toks = [t for t in toks if t != '--force']
         toks = [t for t in toks if t != '--solo']   # lab 4 L4-0232: the CLI's global whole-box flag (taken before the parser)

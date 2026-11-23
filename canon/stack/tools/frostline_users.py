@@ -30,7 +30,6 @@ import json
 import os
 import pwd
 import re
-import time
 from pathlib import Path
 from typing import Any
 
@@ -51,7 +50,7 @@ DEVICE_READS = {'status', 'screenshot', 'ui-tree', 'ocr', 'find', 'wait-for', 'w
                 'look', 'stats', 'logs', 'record', 'audio', 'snapshot', '_evidence', 'expect'}
 RESOLVED_READS = {'devices', 'ps', 'run', 'wait', 'doctor', 'report', '_read-run', '_shot'}
 # commands that never act on a device (box-wide, or checked inside the command itself: add/remove check the app's owner)
-NO_DEVICE = {'artifacts', 'apps', 'add', 'remove', 'help', 'selftest', 'version', 'skill', 'setup', 'update', 'mcp', 'view',
+NO_DEVICE = {'artifacts', 'apps', 'add', 'remove', 'help', 'selftest', 'version', 'skill', 'setup', 'update', 'mcp',
              'run'}   # tooling lane: `run show/list` checks the run's own owner (frostline.py _run_arg)
 # the runtime's own commands (spawned by the CLI itself; never reached directly: the gate marker is not passed by sudo)
 INTERNAL = {'prewarm', 'ls-prep'}
@@ -244,7 +243,7 @@ def device_owner(state, device, session=None):
     return read_owner(directory)
 
 
-def read_denial(state, device, session=None, *, visitor=None):
+def read_denial(state, device, session=None):
     """Check the device or run whose content is being returned, at the point of delivery."""
     device = device or 'solo'
     if not multi_user():
@@ -253,29 +252,10 @@ def read_denial(state, device, session=None, *, visitor=None):
     if actor is None:
         return 'Frostline could not resolve the account requesting this device read.'
     owner = device_owner(state, device, session)
-    live_id = (session or {}).get('id')
-    if visitor is not None:
-        if visitor.get('device') == (device or 'solo') and live_id and visitor.get('session') == live_id and (
-                owner == actor or (service and owner is None)):
-            return None
-    elif service or owner == actor or (not session and owner is None and device == default_device(actor)):
+    if service or owner == actor or (not session and owner is None and device == default_device(actor)):
         return None
-    elif owner and live_id:
-        path = Path(state) / 'view' / 'users' / owner / 'visitors.json'
-        try:
-            uid = pwd.getpwnam(actor).pw_uid
-            with path.open() as handle:
-                if os.fstat(handle.fileno()).st_mode & 0o077:
-                    return 'This device share could not be verified.'
-                grants = json.load(handle).get('visitors', [])
-            now = time.time()
-            if any(isinstance(g, dict) and g.get('member') == actor and g.get('member_uid') == uid
-                   and g.get('device') == device and g.get('session') == live_id
-                   and isinstance(g.get('expires'), (int, float)) and g['expires'] > now for g in grants):
-                return None
-        except (OSError, KeyError, ValueError, TypeError, AttributeError):
-            pass
-    return 'Device %s is private. Ask its owner to share this session with your account.' % (device or 'solo')
+    return 'Device %s is private to its owner.' % (device or 'solo')
+
 
 def claim(devdir, user):
     """record USER as the device's owner (an `up` that holds the device's lock)"""

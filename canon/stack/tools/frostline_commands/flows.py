@@ -59,7 +59,6 @@ DO_COMMAND = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -189,7 +188,6 @@ RUN = Command(
                 "shared_box": "member",
                 "stdin": True,
                 "default_deadline_s": 300,
-                "control_lease": False,
                 "run_owner_check": "_run_arg / list_runs(owner=...)",
             },
             "kit": [
@@ -217,7 +215,6 @@ RUN = Command(
                 "shared_box": "member",
                 "stdin": True,
                 "default_deadline_s": 300,
-                "control_lease": False,
                 "caller_handler": "run_as_caller",
             },
             "kit": [
@@ -262,7 +259,6 @@ RUN = Command(
                 "shared_box": "member",
                 "stdin": True,
                 "default_deadline_s": 300,
-                "control_lease": False,
                 "caller_handler": "run_as_caller",
             },
             "kit": [
@@ -298,7 +294,6 @@ RUN = Command(
                 "shared_box": "member",
                 "stdin": True,
                 "default_deadline_s": 300,
-                "control_lease": False,
                 "caller_handler": "run_as_caller",
             },
             "kit": [
@@ -343,7 +338,6 @@ RUN = Command(
                 "shared_box": "member",
                 "stdin": True,
                 "default_deadline_s": 300,
-                "control_lease": False,
                 "run_owner_check": "_run_arg / list_runs(owner=...)",
             },
             "kit": [
@@ -372,7 +366,6 @@ RUN = Command(
                 "shared_box": "member",
                 "stdin": True,
                 "default_deadline_s": 300,
-                "control_lease": False,
                 "run_owner_check": "_run_arg / list_runs(owner=...)",
             },
             "kit": [
@@ -426,7 +419,6 @@ READ_RUN = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -598,7 +590,6 @@ FLOW = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": None,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",

@@ -119,7 +119,6 @@ ROTATE = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
-                "control_lease": True,
             },
             "kit": [
                 "frostline.py",
@@ -212,7 +211,6 @@ DOUBLE_TAP = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
-                "control_lease": True,
             },
             "kit": [
                 "frostline.py",
@@ -351,7 +349,6 @@ PINCH = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
-                "control_lease": True,
             },
             "kit": [
                 "frostline.py",
@@ -564,7 +561,6 @@ SWIPE = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
-                "control_lease": True,
             },
             "kit": [
                 "frostline.py",
@@ -814,7 +810,6 @@ TYPE = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 120,
-                "control_lease": True,
             },
             "kit": [
                 "frostline.py",
@@ -937,7 +932,6 @@ HOLD = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
-                "control_lease": True,
             },
             "kit": [
                 "frostline.py",
@@ -1144,7 +1138,6 @@ KEY = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
-                "control_lease": True,
             },
             "kit": [
                 "frostline.py",
@@ -1530,7 +1523,6 @@ TAP_LABEL = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
-                "control_lease": True,
             },
             "kit": [
                 "frostline.py",
@@ -1730,7 +1722,6 @@ BACK = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": True,
             },
             "kit": [
                 "frostline.py",

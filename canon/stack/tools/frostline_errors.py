@@ -505,7 +505,7 @@ ERROR_CLASSES = frozenset((
     'expectation', 'occluded', 'launch-failed', 'ownership', 'no-effect', 'invalid-result', 'filtered', 'test-failed', 'cleanup', 'no-json',
     'cleanup-failed', 'mismatch', 'not-navigated', 'not-running', 'member-cli', 'stopped', 'budget', 'disk', 'ambiguous', 'selection-changed', 'not-drawn',
     'metal-mismatch', 'session', 'flow-failed', 'missed-frames', 'cancelled', 'recording-not-ready', 'not-in-kit', 'update-refused',
-    'internal', 'audit', 'human-has-control', 'still', 'not-ready', 'skipped', 'step-failed', 'unknown-tool', 'app-exited', 'covered',
+    'internal', 'audit', 'still', 'not-ready', 'skipped', 'step-failed', 'unknown-tool', 'app-exited', 'covered',
     'not-hittable', 'device-failed', 'tool-failed', 'script-error', 'cpu-limit', 'bundle-failed', 'metro-forward-missing',
     'session-ended', 'recorder-gone', 'uncertain-start', 'no-project', 'dev-partial', 'native-rebuild-needed',
     # agent check files
@@ -533,7 +533,7 @@ def journal_path(env=None):
 
 JOURNAL_FIELD_MAX = 64   # a journal line is about 350 bytes: no field is whatever a caller sent
 CLASS_BY_EXIT = {2: 'usage', 3: 'no-session', 4: 'busy', 5: 'timeout', 6: 'gone', 7: 'not-found', 8: 'launch-failed', 9: 'disk', 10: 'verify', 11: 'flow-failed',
-                 12: 'unsupported', 13: 'ambiguous', 14: 'audit', 15: 'not-navigated', 16: 'expectation', 17: 'still', 18: 'no-effect', 19: 'human-has-control',
+                 12: 'unsupported', 13: 'ambiguous', 14: 'audit', 15: 'not-navigated', 16: 'expectation', 17: 'still', 18: 'no-effect',
                  20: 'device-failed', 21: 'tool-failed', 22: 'internal', 125: 'publication'}   # a CLI call outside MCP: its exit code is its class (1 = other)
 
 

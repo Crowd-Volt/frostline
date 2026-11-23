@@ -86,6 +86,8 @@ if 'run' in argv and 'list' in argv:
     print(runlist()); sys.exit(0)
 if argv[-1:] == ['ps'] or argv[-2:] == ['ps', '--json']:
     print(PS); sys.exit(0)
+if argv[-2:] == ['screenshot', '-']:
+    sys.stdout.buffer.write(bytes.fromhex('89504e470d0a1a0a') + b'fake png body'); sys.stdout.flush(); sys.exit(0)
 print(json.dumps({'ok': True, 'argv': argv}))
 '''
 
@@ -230,7 +232,7 @@ class C1Mcp(unittest.TestCase):
 
 DRIVE_VERBS = ['up', 'down', 'relaunch', 'tap', 'double-tap', 'swipe', 'pinch', 'multitouch', 'hold', 'type', 'key', 'back',
                'restart-app', 'snapshot', 'rotate', 'screenshot', 'record', 'watch', 'ui-tree', 'find', 'tap-label', 'wait-for', 'wait-stable',
-               'ocr', 'status', 'control', 'devices', 'logs', 'motion', 'strip', 'report', 'doctor', 'audio', 'apps', 'version',
+               'ocr', 'status', 'devices', 'logs', 'motion', 'strip', 'report', 'doctor', 'audio', 'apps', 'version',
                'ps', 'look', 'stats', 'wait', 'expect', 'run', 'appearance', 'posture', 'open-url']
 INSTALL_VERBS = ['add', 'remove', 'push-file', 'data']
 
@@ -568,44 +570,55 @@ class M3Limits(unittest.TestCase):
             self.assertEqual(r['spool'], str(S.SPOOL / 'dr'))
 
 
-class FakeView(S.BaseHTTPRequestHandler):
-    protocol_version = 'HTTP/1.1'
-    seen = []
+class ScreenshotRoute(unittest.TestCase):
+    """GET /v1/devices/DEV/screenshot.png runs `screenshot -` for that device through the path /v1/cli uses; the viewer's other
+    device routes (streams, the input WebSocket) and the /v1/view proxy are gone"""
+    PNG = bytes.fromhex('89504e470d0a1a0a')
 
-    def log_message(self, *a):
-        pass
+    def test_png_through_the_cli_path(self):
+        with Box() as b:
+            t = b.token('dr', ['drive'])
+            st, body, h = b.req('GET', '/v1/devices/d1/screenshot.png', t)
+            self.assertEqual(st, 200)
+            self.assertEqual(h['Content-Type'], 'image/png')
+            self.assertTrue(body.startswith(self.PNG))
+            self.assertEqual(b.argvs()[-1], ['frostline', '--device', 'd1', 'screenshot', '-'])
+            same = b.cli(t, ['screenshot', '-'], 'd1')
+            self.assertEqual(same[0], 200)
+            self.assertEqual(b.argvs()[-1], ['frostline', '--device', 'd1', 'screenshot', '-'])
+            lines = [x for x in b.audit() if x.get('verb') == 'screenshot' and x.get('phase') != 'start']
+            self.assertEqual([x['device'] for x in lines], ['d1', 'd1'])
 
-    def do_GET(self):
-        FakeView.seen.append((self.command, self.path, self.headers.get('Authorization')))
-        b = b'{"ok": true}'
-        self.send_response(200); self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
+    def test_token_scope_and_device_pin_are_the_cli_paths(self):
+        with Box() as b:
+            pin = b.token('pin', ['drive'], ['d1'])
+            self.assertEqual(b.req('GET', '/v1/devices/d1/screenshot.png', pin)[0], 200)
+            n = len(b.argvs())
+            self.assertEqual(b.req('GET', '/v1/devices/d2/screenshot.png', pin)[0], 403)
+            self.assertEqual(b.req('GET', '/v1/devices/d1/screenshot.png')[0], 401)
+            self.assertEqual(b.req('GET', '/v1/devices/d1/screenshot.png', b.token('inst', ['install']))[0], 403)
+            self.assertEqual(len(b.argvs()), n)
 
-    do_POST = do_GET
+    def test_only_get_and_never_a_browser(self):
+        with Box() as b:
+            t = b.token('dr', ['drive'])
+            self.assertEqual(b.req('POST', '/v1/devices/d1/screenshot.png', t, {})[0], 405)
+            self.assertEqual(b.req('GET', '/v1/devices/d1/screenshot.png', t, None, {'Origin': 'https://attacker.example'})[0], 403)
 
+    def test_the_viewer_routes_are_gone(self):
+        with Box() as b:
+            t = b.token('dr', ['drive'])
+            for path in ('/v1/view/v1/devices', '/v1/devices/d1/stream.avcc', '/v1/devices/d1/stream.mjpeg', '/v1/devices/d1/input'):
+                self.assertEqual(b.req('GET', path, t)[0], 404, path)
+            self.assertFalse(hasattr(S, 'VIEW_ROUTES') or hasattr(S, 'ViewTarget'))
 
-class H6View(unittest.TestCase):
-    def test_view_routes(self):
-        with tempfile.TemporaryDirectory() as d:
-            (Path(d) / 'vt').write_text('VIEWTOKEN\n')
-            view = S.ThreadingHTTPServer(('127.0.0.1', 0), FakeView)
-            threading.Thread(target=view.serve_forever, daemon=True).start()
-            try:
-                with Box() as b, mock.patch.object(S, 'VIEW', S.ViewTarget('http://127.0.0.1:%d' % view.server_address[1], str(Path(d) / 'vt'))):
-                    t, p = b.token('dr', ['drive']), b.token('pin', ['drive'], ['d1'])
-                    n = len(FakeView.seen)
-                    self.assertEqual(b.req('POST', '/v1/view/v1/devices/d7/close', t, {'shutdown': True},
-                                           {'Origin': 'https://attacker.example'})[0], 403)
-                    self.assertEqual(b.req('POST', '/v1/view/v1/devices/d1/open', t, {'app': '/any/host/path.app'})[0], 403)
-                    self.assertEqual(b.req('GET', '/v1/view/v1/stats', t)[0], 404)
-                    self.assertEqual(b.req('GET', '/v1/view/v1/devices', p)[0], 403)
-                    self.assertEqual(b.req('GET', '/v1/devices/d2/stream.avcc', p)[0], 403)
-                    self.assertEqual(len(FakeView.seen), n)
-                    self.assertEqual(b.req('GET', '/v1/view/v1/devices', t)[0], 200)
-                    self.assertEqual(b.req('POST', '/v1/view/v1/devices/d1/open', t, {'app': 'settings'})[0], 200)
-                    self.assertEqual(b.req('GET', '/v1/devices/d1/stream.avcc', p)[0], 200)
-                    self.assertEqual(FakeView.seen[-1][2], 'Bearer VIEWTOKEN')
-            finally:
-                view.shutdown(); view.server_close()
+    def test_a_failed_screenshot_is_a_gateway_error_not_a_png(self):
+        with Box() as b:
+            t = b.token('dr', ['drive'])
+            with mock.patch.object(S, 'run_cli', return_value=(1, b'', b'no session')):
+                st, body, _ = b.req('GET', '/v1/devices/d1/screenshot.png', t)
+            self.assertEqual(st, 502)
+            self.assertEqual(body['error'], 'screenshot')
 
 
 class Redirect(S.BaseHTTPRequestHandler):
@@ -696,72 +709,6 @@ class R2N3Quota(unittest.TestCase):
             self.assertEqual(b.cli(d, ['record', 'take', '--seconds', '5'])[0], 200)
             self.assertIn('--max-mb=512', b.argvs()[-1])
 
-
-
-class StreamView(S.BaseHTTPRequestHandler):
-    protocol_version = 'HTTP/1.1'
-
-    def log_message(self, *a):
-        pass
-
-    def do_GET(self):
-        if self.path.endswith('/input'):
-            self.send_response(101); self.send_header('Upgrade', 'websocket'); self.send_header('Connection', 'Upgrade'); self.end_headers()
-            self.wfile.flush()
-            return
-        self.send_response(200); self.send_header('Content-Type', 'application/octet-stream'); self.end_headers()
-        try:
-            for _ in range(600):
-                self.wfile.write(b'F' * 1000); self.wfile.flush(); time.sleep(0.05)
-        except OSError:
-            pass
-
-    do_POST = do_GET
-
-
-class R2N4N11View(unittest.TestCase):
-    def setUp(self):
-        self.td = tempfile.TemporaryDirectory()
-        (Path(self.td.name) / 'vt').write_text('VT\n')
-        self.view = S.ThreadingHTTPServer(('127.0.0.1', 0), StreamView)
-        self.view.daemon_threads = True
-        threading.Thread(target=self.view.serve_forever, daemon=True).start()
-
-    def tearDown(self):
-        self.view.shutdown(); self.view.server_close(); self.td.cleanup()
-
-    def target(self):
-        return mock.patch.object(S, 'VIEW', S.ViewTarget('http://127.0.0.1:%d' % self.view.server_address[1], str(Path(self.td.name) / 'vt')))
-
-    def test_revoke_ends_a_stream(self):
-        with Box() as b, self.target():
-            p = b.token('p', ['drive'], ['d1'])
-            s = socket.create_connection(('127.0.0.1', b.port), timeout=10)
-            s.sendall(('GET /v1/devices/d1/stream.avcc HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\n\r\n' % p).encode())
-            self.assertTrue(s.recv(100).startswith(b'HTTP/1.1 200'))
-            S._save({})
-            threading.Thread(target=S.revoker, daemon=True).start()
-            end, closed = time.time() + 12, False
-            while time.time() < end:
-                try:
-                    if not s.recv(65536):
-                        closed = True
-                        break
-                except OSError:
-                    closed = True
-                    break
-            s.close()
-            self.assertTrue(closed)
-
-    def test_upgrade_only_on_input(self):
-        with Box() as b, self.target():
-            t = b.token('dr', ['drive'])
-            out = b.raw(('POST /v1/view/v1/devices/d2/close HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nUpgrade: websocket\r\n'
-                         'Connection: Upgrade\r\nContent-Length: 0\r\n\r\n' % t).encode())
-            self.assertIn(b' 400 ', out.split(b'\r\n')[0])
-            out = b.raw(('GET /v1/devices/d1/input HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nUpgrade: websocket\r\n'
-                         'Connection: Upgrade\r\nSec-WebSocket-Key: a2V5\r\nSec-WebSocket-Version: 13\r\n\r\n' % t).encode(), wait=2)
-            self.assertIn(b' 101 ', out.split(b'\r\n')[0])
 
 
 class R2N5Slots(unittest.TestCase):

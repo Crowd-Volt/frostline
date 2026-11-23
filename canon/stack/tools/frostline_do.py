@@ -957,11 +957,7 @@ def run_steps(
             if code or record.get("ok") is not True or reason:
                 if reason:
                     record.setdefault("error", reason)
-                context = (
-                    {}
-                    if record.get("error") == "human-has-control"
-                    else last_screen(pre, only)
-                )
+                context = last_screen(pre, only)
                 return dict(
                     record,
                     **{k: v for k, v in context.items() if k not in record},
@@ -1087,14 +1083,6 @@ def command(
             try:
                 report = flow(args, inline=plan["steps"])
             except fail as e:
-                if e.kind == "human-has-control":
-                    return dict(
-                        e.extra,
-                        ok=False,
-                        error=e.kind,
-                        message=e.message,
-                        failed_step=e.extra.get("step"),
-                    )
                 step = (e.extra.get("failure") or {}).get("step")
                 return {
                     "ok": False,

@@ -15,19 +15,10 @@ class StatusArgs:
     bundle_proof: bool = flag(
         False, "--bundle-proof", action="store_true", visibility=Visibility.HIDDEN
     )
-    broker_view_url: bool = flag(
-        False, "--broker-view-url", action="store_true", visibility=Visibility.HIDDEN
-    )
 
 
 def run(a: StatusArgs, host: Host) -> Result:
     session = host.read_session()
-    if getattr(a, "broker_view_url", False):
-        from frostline_run_verbs import checked_viewer_url
-
-        return checked_viewer_url(
-            host.DEVICE, session, host.run_owner_refusal, host.require_read, host.Fail
-        )
     if host.RUN_OWNER_ONLY and host.MULTI and session is None:
         if refused := host.run_owner_refusal(host.DEVICE, "status"):
             raise host.Fail("permission", refused[0])
@@ -296,7 +287,6 @@ COMMAND = Command[StatusArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 30,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -309,7 +299,6 @@ COMMAND = Command[StatusArgs, Host, Result](
                 "frostline_human.py",
                 "frostline_parser.py",
                 "frostline_record.py",
-                "frostline_run_verbs.py",
                 "frostline_runs.py",
             ],
             "policy": ["status", "free"],

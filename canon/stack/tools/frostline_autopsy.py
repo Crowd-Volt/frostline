@@ -1609,7 +1609,6 @@ def analyze_run(
 
             # Frame / retained JPEG discovery
             kind = FRAME_EXTS.get(ext) or {
-                "viewer-last-frame.bin": "viewer-frame",
                 "display.rgba": "rgba",
             }.get(low)
             if kind:

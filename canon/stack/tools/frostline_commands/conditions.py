@@ -280,7 +280,6 @@ WAIT = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -651,7 +650,6 @@ WAIT_FOR = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -859,7 +857,6 @@ WAIT_STABLE = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -918,7 +915,6 @@ WAIT_HOME = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -1038,7 +1034,6 @@ EXPECT = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",

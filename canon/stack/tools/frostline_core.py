@@ -28,7 +28,6 @@
   frostline restart-app [--timeout S] [--settle S]         JS reload through the per-run Metro front; native stack stays warm
   frostline relaunch [--clear-state] [--timeout S]                         native app relaunch: app, DisplayHost chain, darlingserver re-spawned; rest kept
   frostline mcp                                            MCP server on stdio (tools/frostline_mcp.py; docs/agent/SKILL.md)
-  frostline view                                           watch and touch the devices in a browser (loopback + token; tools/frostline_view.py)
   frostline doctor [RUN] [--stdout]                        compatibility report of a run (tools/frostline_doctor.py)
   frostline devices                                        every device's session and CPU budget (lab 4 L4-0097/L4-0100)
   frostline bench [--quick] [--app NAME] [--budgets FILE]  time launch, start-up, ui-tree, screenshot and tap; pass or fail against the budgets
@@ -151,7 +150,7 @@ def _device_from_argv():
     d = os.environ.get('FROSTLINE_DEVICE') or None
     argv = sys.argv
     for i in range(1, len(argv)):
-        if argv[i] == '--' or argv[i:i + 2] == ['view', 'visitor']:
+        if argv[i] == '--':
             break
         if argv[i] == '--device' and i + 1 < len(argv):
             d = argv[i + 1]
@@ -270,7 +269,6 @@ EXIT = {'ok': 0, 'error': 1, 'session': 3, 'device-failed': 20, 'tool-failed': 2
         'expectation': 16,   # lab 5 r5: a step's expected result did not happen (frostline expect, --expect-*); canon4.37.5: 16, 15 is not-navigated
         'still': 17,   # lab 5 r6: a recording in which the screen never changed (canon4.37.5: 15 not-navigated, 16 expectation)
         'no-effect': 18,   # lab 5 r6: --strict on an input verb whose action changed nothing (16 expectation, 17 still recording)
-        'human-has-control': 19,
         'dev-partial': 23,   # r25 T5: frostline dev ran some stages and one failed (its answer names it: stopped_at, stage_exit)
         'stage': 125,   # r25 T8: the client could not stage an input as you (a path that is not there is `usage`, a second staged call `busy`)
         'permission': 2}   # lab 4 L4-0189: an output path the CLI may not write (a usage problem: pick another path)
@@ -621,8 +619,6 @@ def _mirror_session(s):
     try:
         import frostline_runs
         frostline_runs.mirror_session(s)
-        if s.get('state') in ('ended', 'failed') and DEVICE != BG_DEVICE:
-            frostline_runs.remember_viewer_end(s, STATE, USERS.read_owner(STATE) if DEVICE else None)
     except Exception:   # noqa: BLE001 - advisory
         pass
 
@@ -658,8 +654,6 @@ def write_session(s, fields=None, expect=None):
         try:   # tooling lane (audit row 1): the record also stays in its run (inline: test_session_merge runs this function alone)
             import frostline_runs
             frostline_runs.mirror_session(cur)
-            if cur.get('state') in ('ended', 'failed') and DEVICE != BG_DEVICE:
-                frostline_runs.remember_viewer_end(cur, STATE, USERS.read_owner(STATE) if DEVICE else None)
         except Exception:   # noqa: BLE001 - advisory
             pass
     return True
@@ -1557,80 +1551,12 @@ INPUT_COMMANDS = {
     'tap', 'double-tap', 'tap-label', 'swipe', 'hold', 'pinch', 'multitouch',
     'key', 'type', 'back', 'rotate', 'appearance', 'posture', 'open-url', 'restart-app', 'relaunch', 'test',
 }
-_control_depth = 0
-
-
-def _control_for(s):
-    if s and s.get('id') and s.get('state') not in ('ended', 'failed'):
-        from frostline_view import ControlLease
-        return ControlLease(STATE, s, DEVICE)
-    return None
-
-
-def _control_check(s):
-    lease = _control_for(s)
-    if lease:
-        from frostline_view import CONTROL_ENV, ControlRefused
-        try:
-            lease.check(os.environ.get(CONTROL_ENV))
-        except ControlRefused as e:
-            _control_fail(e)
-
-
-def _control_fail(e):
-    details = dict(e.result)
-    details.pop('ok')
-    raise Fail(details.pop('error'), details.pop('message'), **details)
-
-
-@contextlib.contextmanager
-def _control_input(s):
-    global _control_depth
-    lease = None if _control_depth else _control_for(s)
-    if not lease:
-        yield
-        return
-    from frostline_view import CONTROL_ENV, ControlRefused
-    try:
-        with lease.input(os.environ.get(CONTROL_ENV)):
-            _control_depth += 1
-            try:
-                yield
-            finally:
-                _control_depth -= 1
-    except ControlRefused as e:
-        _control_fail(e)
-
-
-def _control_command(fn):
-    from functools import wraps
-
-    @wraps(fn)
-    def guarded(*args, **kwargs):
-        with _control_input(read_session()):
-            return fn(*args, **kwargs)
-    return guarded
-
-
-def cmd_control(a):
-    from frostline_view import ControlRefused
-
-    lease = _control_for(live_session(need_ready=False))
-    if not lease:
-        raise Fail('no-session', 'No session to control.')
-    try:
-        result = lease.status() if a.action == 'status' else lease.change(a.action)
-    except ControlRefused as e:
-        _control_fail(e)
-    return dict(result, ok=True)
-
 
 def send_plan(s, steps, timeout=10.0, retry=True, sensitive=False):
     _raise_if_app_exited(s)
     held = FRAME.frame_step_hold(_frame_cli(), s)
-    with _control_input(s):
-        expire_rows(s)
-        return _send_plan(s, steps, timeout, retry, sensitive, held)
+    expire_rows(s)
+    return _send_plan(s, steps, timeout, retry, sensitive, held)
 
 
 # The device control socket serves a guest-writable frames directory: the searches for the next free mailbox name are bounded
@@ -5044,7 +4970,6 @@ def _control_server(s):
         return
     import threading
     import frostline_ctrl_sock as CTRL
-    from frostline_view import ControlRefused
 
     if not CTRL.native_process(os.getpid()):
         # a supervisor an extension started inherits NoNewPrivs (frostline_ext.py): the CLI refuses such a server, so publishing an
@@ -5126,15 +5051,10 @@ def _control_server(s):
                     return text_cmd(current, 'tree', argument, pinned_frames=fr, deadline=deadline, cancelled=cancelled)
                 x, y = params['x'], params['y']
                 point_check(SCREEN_W, SCREEN_H, (x, y))
-                with _control_for(current).input(deadline=deadline):
-                    expire_rows(current)
-                    n, result = _send_plan(current, plan_tap(x, y, params['hold_ms']), 10.0,
-                                           True, False, pinned_frames=fr, deadline=deadline, cancelled=cancelled)
+                expire_rows(current)
+                n, result = _send_plan(current, plan_tap(x, y, params['hold_ms']), 10.0,
+                                       True, False, pinned_frames=fr, deadline=deadline, cancelled=cancelled)
                 return {'plan': n, 'injector': result.get('status')}
-        except ControlRefused as exc:
-            details = dict(exc.result)
-            details.pop('ok')
-            raise CTRL.RemoteError(details.pop('error'), details.pop('message'), details) from exc
         except TimeoutError as exc:
             raise CTRL.RemoteError('busy', str(exc) + '; nothing was sent', {}) from exc
         except Fail as exc:
@@ -7060,31 +6980,16 @@ def expire_rows(s):
             raise Fail('internal', 'could not invalidate the screen ref frame', next='frostline look --only buttons') from e
 
 
-@contextlib.contextmanager
-def rows_read(s):
-    lease = None if _control_depth else _control_for(s)
-    if lease is None:
-        yield
-        return
-    from frostline_view import ControlRefused
-    try:
-        with lease._lock():
-            yield
-    except ControlRefused as e:
-        _control_fail(e)
-
-
 def screen_rows(s, *, return_tree=False, scope='full'):
-    """Publish a generation of rows under the same lock used by input."""
+    """Publish a generation of rows."""
     import frostline_look as LK
-    with rows_read(s):
-        r = get_tree(s, False)
-        o = scene_orientation(s)
-        nodes = nodes_to_interface(o, r.get('nodes', []))
-        gen = next_rows_generation(_rows_doc(s))
-        rows = LK.rows_of(nodes, *interface_size(o), gen=gen, only=scope if scope in LK.ONLY_ROLES else 'all')
-        if not (MULTI and CALLER and not GATED and USERS.device_check('tap', DEVICE, STATE, CALLER, True, False)):
-            _save_rows(s, rows, gen, scope=scope)
+    r = get_tree(s, False)
+    o = scene_orientation(s)
+    nodes = nodes_to_interface(o, r.get('nodes', []))
+    gen = next_rows_generation(_rows_doc(s))
+    rows = LK.rows_of(nodes, *interface_size(o), gen=gen, only=scope if scope in LK.ONLY_ROLES else 'all')
+    if not (MULTI and CALLER and not GATED and USERS.device_check('tap', DEVICE, STATE, CALLER, True, False)):
+        _save_rows(s, rows, gen, scope=scope)
     return (rows, gen, r) if return_tree else (rows, gen)
 
 
@@ -7148,7 +7053,6 @@ def deliver_url(s: URL.Record, url: str) -> str:
     return URL.deliver(s, url, text_cmd, Fail)
 
 
-@_control_command
 def open_url(a: argparse.Namespace) -> URL.Record:
     return URL.run(a, live_session, flow_frame, deliver_url, scene_orientation, interface_frame, png_bytes, Fail)
 
@@ -9111,7 +9015,6 @@ def _classify_focused_field_secure(s, focus=None, info=None, query_if_missing=Tr
     return False if has_focus_proof else 'unknown'
 
 
-@_control_command
 def cmd_type(a, *, secret_text=None):
     return INPUT.type_text(a, CommandHost(globals(), entry_file=CLI_FILE), secret_text=secret_text)
 
@@ -11535,7 +11438,6 @@ def cmd_back(a):
     return INPUT.back(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
-@_control_command
 def cmd_restart_app(a):
     settle = getattr(a, 'settle', None)
     if settle is None:
@@ -11641,7 +11543,6 @@ def _relaunch_metro_checked(s, out):
     return out
 
 
-@_control_command
 def cmd_relaunch(a):
     return LIFECYCLE.relaunch(a, CommandHost(globals(), entry_file=CLI_FILE))
 
@@ -13445,8 +13346,6 @@ def _flow_step(s, st, out_dir, state):
     cmd, arg = st['cmd'], st['arg']
     if cmd != 'waitForAnimationToEnd':   # flow-speed r2: a settle floor belongs to the step right before the wait only
         state.pop('_settle_floor', None)
-    if cmd in (*FLOW_STRICT_ACTIONS, 'launchApp', 'stopApp', 'openLink', 'scrollUntilVisible'):
-        _control_check(s or state.get('session') or read_session())
     if state.get('launch_failed'):
         raise StepFailed('launchApp failed; no further actions are allowed')
     if cmd in ('launchApp', 'stopApp', 'openLink'):
@@ -13798,7 +13697,6 @@ def _flow_step(s, st, out_dir, state):
     raise StepFailed('internal: no handler for %s' % cmd)
 
 
-@_control_command
 def flow_open_link(s, a, state):
     """Use typed delivery for registered schemes. Keep the opt-in legacy diagnostic flow path."""
     url = str(a['link'])
@@ -13899,11 +13797,6 @@ class _FlowRun:
                 row.update(status='failed', error='step %s failed' % stop.row['n'])
                 raise
         except (StepFailed, Fail, MAE.ExprError, FlowSpecError, RecursionError) as e:
-            if isinstance(e, Fail) and e.kind in ('human-has-control', 'agent-has-control'):
-                row.update(status='failed', error=e.kind)
-                self.state['control_refused'] = True
-                e.extra.setdefault('step', sid)
-                raise
             if isinstance(e, RecursionError):   # L4-0253: a cyclic YAML alias or runaway nesting fails the step, not the report
                 e = FlowSpecError('%s: nesting too deep or cyclic (a YAML alias that contains itself?)' % st['cmd'])
             msg = self.red(e.message if isinstance(e, Fail) else str(e))
@@ -14317,7 +14210,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
         failed = stop.row
     finally:
         try:
-            if header.get('onFlowComplete') and not (runner.state.get('launch_failed') or runner.state.get('control_refused')):
+            if header.get('onFlowComplete') and not runner.state.get('launch_failed'):
                 try:
                     runner.run(header['onFlowComplete'], env, 'complete.')
                 except _FlowStop as stop:
@@ -16196,10 +16089,6 @@ def _member_io(a):
     global OUTS
     a._member_app_snapshot = None   # provenance from this invocation, never parsed from argv
     member_route = MULTI and not GATED and not USERS.is_admin(CALLER)
-    if MULTI and CALLER and a.cmd == 'record' and os.environ.get('FROSTLINE_VIEW_LEASE'):
-        from frostline_view import private_clip_dir
-        if private_clip_dir(a.out):
-            return  # the viewer creates and owns this exact temporary directory
     staged_admin_flow = False
     if MULTI and not GATED and CALLER and not member_route and a.cmd == 'flow' and a.output:
         # A matching path string alone grants nothing. Authenticate the admin's
@@ -16499,8 +16388,6 @@ def main():
                 server += ['--device', _DEV_ARG]
             sys.exit(one_shot(server, os.environ, argv[2:], sys.stdout.buffer))
         os.execv(sys.executable, [sys.executable, '-B', str(mcp)] + sys.argv[2:])
-    if argv[:1] == ['view']:
-        CAPTURE.view(CommandHost(globals(), entry_file=CLI_FILE))
     if argv[:1] == ['bench'] and not CU.help_requested(argv[1:]):   # tooling lane: the performance census's user-space part (frostline_bench.py)
         import frostline_bench
         sys.exit(frostline_bench.main(argv[1:], [sys.executable, '-B', str(Path(CLI_FILE).resolve())], json_out=not HUMAN))
@@ -16665,7 +16552,6 @@ def main():
             selected = read_session()
             if selected and selected.get('state') not in ('ended', 'failed'):
                 require_read(selected, DEVICE)
-            _control_check(selected)
         _member_io(a)
         if a.cmd in INPUT_COMMANDS - {'relaunch', 'test'}:
             _raise_if_app_exited(read_session() or {})
@@ -16676,53 +16562,52 @@ def main():
                        'it steps on): check the take\'s frames instead', next='frostline take DIR --frame-step 60 --step "tap X Y"')
         if exp:
             exp.arm()
-        with _control_input(read_session() if action_rows_requested(a) else None):
-            settle = None if held else Settle.from_args(a)   # lab 5 r6: input verbs wait for "changed, then still" and report their effect
-            action_session = action_nodes = None
-            if settle:
-                action_session = settle.s
-                action_nodes = settle.nodes if settle.sig is not None else None
-            elif not held and (a.cmd in INPUT_COMMANDS or a.cmd == 'flow'):
-                try:
-                    action_session = live_session()
-                    if a.cmd in EXPECT_ACTIONS:
-                        action_nodes = get_tree(action_session).get('nodes')
-                except Fail:
-                    pass
-            if registered is not None:
-                out = registered.handler(registered.bind(a), CommandHost(globals(), entry_file=CLI_FILE))
-            else:
-                fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, '_front-source': cmd_front_source, 'control': cmd_control, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'multitouch': cmd_multitouch,
-                      'capture': cmd_capture, 'take': cmd_take, 'frame': frame,
-                      'locate': cmd_locate, 'find': cmd_find, 'ocr': cmd_ocr, 'explore': cmd_explore, 'strip': cmd_strip, 'audio': cmd_audio,
-                      'restart-app': cmd_restart_app, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, '_scrub': cmd_scrub,
-                      'net': net, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
-                      '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check}[a.cmd]
-                out = fn(a)
-            action_ok = action_session is not None and isinstance(out, dict) and out.get('ok', True)
-            if action_ok:
-                typed = None
-                if a.cmd == 'type' and not a.secret:
-                    typed = a.text2 if a.text2 is not None else a.text
-                orientation = settle.orientation if settle else scene_orientation(action_session)
-                target = action_target(out, orientation, size=screen_size(action_session))
-                # Preserve action evidence even when a later settle assertion fails.
-                remember_action(action_session, action_nodes, typed, carry_echo=a.cmd in EXPECT_ACTIONS and a.cmd != 'type',
-                                target=target, kind=a.cmd)
-            if settle:
-                out = settle.finish(out)
-            if action_ok and a.cmd == 'type':
-                before, after = action_nodes, settle.after_nodes if settle else []
-                if not settle:
-                    before = nodes_to_interface(orientation, before) if before is not None else None
-                    with contextlib.suppress(Fail):
-                        after = nodes_to_interface(scene_orientation(action_session), get_tree(action_session).get('nodes', []))
-                ev_salt = (read_action_evidence(action_session) or {}).get('salt')
-                scope = typed_echo_scope(before, after, out, typed, a.secret, salt=ev_salt)
-                if scope is not None:
-                    remember_action(action_session, action_nodes, typed, target=target, kind='type', typed_scope=scope, salt=ev_salt)
-            if held and isinstance(out, dict):
-                out['frame_step'] = {k: held.get(k) for k in ('id', 'state', 'step')}
+        settle = None if held else Settle.from_args(a)   # lab 5 r6: input verbs wait for "changed, then still" and report their effect
+        action_session = action_nodes = None
+        if settle:
+            action_session = settle.s
+            action_nodes = settle.nodes if settle.sig is not None else None
+        elif not held and (a.cmd in INPUT_COMMANDS or a.cmd == 'flow'):
+            try:
+                action_session = live_session()
+                if a.cmd in EXPECT_ACTIONS:
+                    action_nodes = get_tree(action_session).get('nodes')
+            except Fail:
+                pass
+        if registered is not None:
+            out = registered.handler(registered.bind(a), CommandHost(globals(), entry_file=CLI_FILE))
+        else:
+            fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, '_front-source': cmd_front_source, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'multitouch': cmd_multitouch,
+                  'capture': cmd_capture, 'take': cmd_take, 'frame': frame,
+                  'locate': cmd_locate, 'find': cmd_find, 'ocr': cmd_ocr, 'explore': cmd_explore, 'strip': cmd_strip, 'audio': cmd_audio,
+                  'restart-app': cmd_restart_app, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, '_scrub': cmd_scrub,
+                  'net': net, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
+                  '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check}[a.cmd]
+            out = fn(a)
+        action_ok = action_session is not None and isinstance(out, dict) and out.get('ok', True)
+        if action_ok:
+            typed = None
+            if a.cmd == 'type' and not a.secret:
+                typed = a.text2 if a.text2 is not None else a.text
+            orientation = settle.orientation if settle else scene_orientation(action_session)
+            target = action_target(out, orientation, size=screen_size(action_session))
+            # Preserve action evidence even when a later settle assertion fails.
+            remember_action(action_session, action_nodes, typed, carry_echo=a.cmd in EXPECT_ACTIONS and a.cmd != 'type',
+                            target=target, kind=a.cmd)
+        if settle:
+            out = settle.finish(out)
+        if action_ok and a.cmd == 'type':
+            before, after = action_nodes, settle.after_nodes if settle else []
+            if not settle:
+                before = nodes_to_interface(orientation, before) if before is not None else None
+                with contextlib.suppress(Fail):
+                    after = nodes_to_interface(scene_orientation(action_session), get_tree(action_session).get('nodes', []))
+            ev_salt = (read_action_evidence(action_session) or {}).get('salt')
+            scope = typed_echo_scope(before, after, out, typed, a.secret, salt=ev_salt)
+            if scope is not None:
+                remember_action(action_session, action_nodes, typed, target=target, kind='type', typed_scope=scope, salt=ev_salt)
+        if held and isinstance(out, dict):
+            out['frame_step'] = {k: held.get(k) for k in ('id', 'state', 'step')}
         if exp:
             if isinstance(out, dict) and out.get('ok') is False:
                 out['expect'] = {'skipped': 'the action itself failed'}

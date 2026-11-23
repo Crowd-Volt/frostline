@@ -126,7 +126,7 @@ def take_device(argv):
     out, dev, k = [], None, 0
     while k < len(argv):
         x = argv[k]
-        if x in ('--', 'exec') or argv[k:k + 2] == ['view', 'visitor']:
+        if x in ('--', 'exec'):
             return out + argv[k:], dev
         if dev is None and x == '--device' and k + 1 < len(argv):
             dev = argv[k + 1]
@@ -3414,7 +3414,7 @@ def main():
                                    'frostline flow --devices N DIR --app NAME', error='usage'))
             sys.exit(shards.main(argv[1:], json_out, '/usr/local/bin/frostline', SUDO, _copy_flow_tree,
                                  Path(os.environ.get('FROSTLINE_STATE') or '/var/lib/frostline')))
-    if argv and argv[0] not in ('exec', 'mcp', 'view') and CU.help_requested(argv[1:]):
+    if argv and argv[0] not in ('exec', 'mcp') and CU.help_requested(argv[1:]):
         # --help wins over positionals: `frostline add --help` was staged as a path ("no file or folder at --help")
         handover(passthrough, interactive, env_for(json_out))
     if any(arg.partition('=')[0] == '--surprise-key' for arg in argv[1:]):

@@ -59,7 +59,6 @@ interface FrostlineVerbs {
   "appearance": { pos: [arg1: string]; flags?: { "wait"?: number } };
   "apps": Record<string, never>;
   "back": { flags?: { "expect-change"?: boolean; "expect-contains"?: boolean; "expect-gone"?: string[]; "expect-navigated"?: boolean; "expect-timeout"?: string; "expect-visible"?: string[]; "no-wait"?: boolean; "settle-timeout"?: string; "step"?: string; "strict"?: boolean; "timeout"?: number } };
-  "control": { pos: [arg1: "take" | "give" | "status"] };
   "devices": Record<string, never>;
   "do": { pos: [arg1: string]; flags?: { "only"?: string } };
   "doctor": { pos?: [arg1?: string]; flags?: { "bisect"?: boolean; "bundle"?: boolean; "host"?: boolean; "last"?: boolean; "max-launches"?: number; "out"?: string } };
@@ -107,7 +106,6 @@ interface FrostlineVerbs {
   "type": { pos: [arg1: string, arg2?: string]; flags?: { "expect-change"?: boolean; "expect-contains"?: boolean; "expect-gone"?: string[]; "expect-navigated"?: boolean; "expect-timeout"?: string; "expect-visible"?: string[]; "index"?: number; "into"?: string; "into-wait"?: string; "locate"?: string; "no-check"?: boolean; "no-verify"?: boolean; "no-wait"?: boolean; "replace"?: boolean; "settle-timeout"?: string; "step"?: string; "strict"?: boolean; "submit"?: string; "via"?: string } };
   "ui-tree": { flags?: { "all"?: boolean; "compact"?: boolean; "diff"?: boolean } };
   "up": { pos?: [arg1?: string]; flags?: { "app"?: string; "app-arg"?: string[]; "appearance"?: string; "auto-allow-alerts"?: boolean; "clear-state"?: boolean; "cpus"?: number; "dev"?: boolean; "doctor"?: boolean; "framestats"?: boolean; "from"?: string; "from-limit-mib"?: number; "keep-keychain"?: boolean; "keychain"?: boolean; "language"?: string; "locale"?: string; "location"?: string; "metro"?: boolean; "metro-url"?: string; "minutes"?: number; "name"?: string; "no-recipe"?: boolean; "no-wait"?: boolean; "scale"?: number; "secret-arg"?: string[]; "secret-env"?: string[]; "secrets"?: string; "slots"?: number; "status-bar-941"?: boolean; "status-bar-time"?: string; "take-over-data"?: boolean; "time-scale"?: number; "timeout"?: number; "timezone"?: string; "ui-timeout"?: number; "variant"?: string } };
-  "view-url": Record<string, never>;
   "wait": { flags: { "for": ["first-ui" | "ready" | "device-gone" | "cache-ready" | "background-idle"] | ["run-done" | "file", string]; "hold"?: number; "timeout"?: number } };
   "wait-for": { pos: [arg1: string]; flags?: { "appear-within"?: number; "contains"?: boolean; "fail-if"?: string[]; "gone"?: boolean; "ignore-alerts"?: boolean; "include-typed"?: boolean; "new"?: boolean; "still-for"?: number; "timeout"?: number } };
   "wait-stable": { pos?: [arg1?: number]; flags?: { "timeout"?: number; "whole"?: boolean } };

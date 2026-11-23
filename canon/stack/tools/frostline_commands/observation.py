@@ -199,7 +199,6 @@ SCREENSHOT = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -289,7 +288,6 @@ STATS = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -465,7 +463,6 @@ LOOK = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -658,7 +655,6 @@ UI_TREE = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -721,7 +717,6 @@ SHOT = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",
@@ -782,7 +777,6 @@ EVIDENCE = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",

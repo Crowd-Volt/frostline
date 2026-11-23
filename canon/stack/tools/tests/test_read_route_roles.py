@@ -1,7 +1,6 @@
 """#897 second review (root, 11-19): the folders a caller names are read as the service account and may hold links; `doctor --bundle` is
-written as the caller and never falls back to a run that was only shared; a run the caller cannot read answers as one that does not
-exist; and every read route is tested for the owner, a member it was shared with, an unshared one, a revoked one, an account that does
-not resolve, and (where it differs) an admin. Real CLI as a member over a state tree (see test_read_route_matrix).
+written as the caller and never falls back to another member's run; a run the caller cannot read answers as one that does not
+exist; and every read route is tested for the owner, another member, an account that does not resolve, and (where it differs) an admin. Real CLI as a member over a state tree (see test_read_route_matrix).
 Run: python3 -m unittest canon/stack/tools/tests/test_read_route_roles.py"""
 import json
 import os
@@ -81,10 +80,9 @@ class DoctorBundle(Base):
         self.assertIn("'doctor': {'--out'", client_src)
         self.assertIn("(argv[0] != 'doctor' or '--bundle' in argv)", client_src)   # only the bundle is staged
 
-    def test_the_implicit_last_run_is_the_callers_own_never_one_shared_with_them(self):
-        self.grant('flalice', 'flbob')
+    def test_the_implicit_last_run_is_the_callers_own_never_another_members(self):
         import shutil
-        shutil.rmtree(self.state / 'runs' / 'sess-flbob')   # bob has no run of his own; alice shared hers with him
+        shutil.rmtree(self.state / 'runs' / 'sess-flbob')   # bob has no run of his own
         (self.agent / 'devices' / 'flbob' / 'session.json').unlink()
         out = self.state / 'o1'
         out.mkdir()
@@ -97,24 +95,10 @@ class DoctorBundle(Base):
         self.assertNotIn(SECRET, text + self.collected(out2))
         self.assertNotIn('sess-flalice', self.collected(out2))
 
-    def test_a_shared_run_named_is_bundled_and_a_revoked_one_is_not_found(self):
-        self.grant('flalice', 'flbob')
-        out = self.state / 'o3'
-        out.mkdir()
-        rc, res, text = run_cli(['report', '--run', 'sess-flalice', '--out', str(out)], self.state, 'flbob')
-        self.assertEqual(rc, 0, text[-300:])
-        self.revoke_all('flalice')
-        out2 = self.state / 'o4'
-        out2.mkdir()
-        rc, res, text = run_cli(['report', '--run', 'sess-flalice', '--out', str(out2)], self.state, 'flbob')
-        self.assertEqual(res.get('error'), 'not-found', text[-300:])
-        self.assertNotIn('private', text)
-
     def test_every_role_on_report_and_doctor_bundle(self):
         for route in ('report', 'doctor'):
             for role in ROLES:
                 with self.subTest(route=route, role=role):
-                    self.revoke_all('flalice')
                     actor, allowed = self.role(role)
                     out = self.state / ('out-%s-%s' % (route, role))
                     out.mkdir()
@@ -133,7 +117,6 @@ class AudioMuxRoles(Base):
     def test_every_role_on_a_take_that_names_alices_session(self):
         for role in ROLES:
             with self.subTest(role=role):
-                self.revoke_all('flalice')
                 actor, allowed = self.role(role)
                 s = self.sessions['flalice']
                 take = self.state / ('take-' + role)
@@ -150,14 +133,13 @@ class AudioMuxRoles(Base):
 
 
 class ExploreRoles(Base):
-    def test_a_crawl_is_the_callers_whoever_the_sessions_were_shared_with(self):
+    def test_a_crawl_is_the_callers(self):
         d = self.state / 'crawl'
         d.mkdir()
         (d / 'explore.json').write_text(json.dumps({'ok': True, 'run': {'app': 'x', 'seconds': 1, 'relaunches': 0, 'stop': 'b', 'up_s': 1},
                                                    'counts': {'screens': 0, 'taps': 0, 'findings': 0, 'by_detector': {}}, 'screens': [], 'findings': []}))
         for role in ROLES:
             with self.subTest(role=role):
-                self.revoke_all('flalice')
                 actor, allowed = self.role(role)
                 rc, res, text = run_cli(['explore', 'diff', str(d), str(d)], self.state, actor, extra_env={'T_OTHER_UID_USER': 'flbob'})
                 # files are the runner's: a crawl is readable by the account that owns it (flalice, the runner), whatever a share says
@@ -177,7 +159,6 @@ class DeviceVerbRoles(Base):
         for verb, argv in self.VERBS.items():
             for role in ROLES[:-1]:   # the service account is covered by the route matrix
                 with self.subTest(verb=verb, role=role):
-                    self.revoke_all('flalice')
                     actor, allowed = self.role(role)
                     rc, res, text = run_cli(['--device', 'flalice'] + argv, self.state, actor)
                     if allowed:
@@ -194,9 +175,8 @@ class RecordTakeRoles(Base):
         member role, the owner of the session too, is refused a folder it did not record into; only the service account reads any"""
         s = self.sessions['flalice']
         for verb in ('--status', '--stop'):
-            for role in ('unshared', 'shared', 'revoked', 'missing', 'service'):
+            for role in ('unshared', 'missing', 'service'):
                 with self.subTest(verb=verb, role=role):
-                    self.revoke_all('flalice')
                     actor, _ = self.role(role)
                     allowed = role == 'service'
                     take = self.state / ('t-%s-%s' % (verb.strip('-'), role))
@@ -225,11 +205,10 @@ class LookSuccessAndRoot(Base):
         (fr / 'display.rgba').write_bytes(b'\x20\x40\x60\xff' * (402 * 874))
         (fr / 'display.present').write_bytes(struct.pack('<IIQQQddIIII', 0x52504c46, 1, 2, 1, 1, 0, 0, 402, 874, 1, 0) + b'\0' * 64)
 
-    def test_look_answers_for_the_owner_and_a_member_it_was_shared_with_and_for_no_one_else(self):
+    def test_look_answers_for_the_owner_and_for_no_one_else(self):
         self.put_frame()
-        for role in ('shared', 'unshared'):
+        for role in ('owner', 'unshared'):
             with self.subTest(role=role):
-                self.revoke_all('flalice')
                 actor, allowed = self.role(role)
                 rc, res, text = run_cli(['--device', 'flalice', 'look'], self.state, actor)
                 if allowed:

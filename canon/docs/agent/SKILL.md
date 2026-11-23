@@ -139,7 +139,7 @@ Keep the frames with `frostline record /tmp/take --element "Card"` or `--rect x,
 
 ## 7. More, by topic
 
-`frostline help TOPIC`: `check` (is the machine ready), `trouble` (when something goes wrong), `record` (every flag and the recipe), `motion`, `test` (XCTest and XCUITest), `update`, `mcp`, `view` (the live page), `shared` (a team box), `releases` (which release added what).
+`frostline help TOPIC`: `check` (is the machine ready), `trouble` (when something goes wrong), `record` (every flag and the recipe), `motion`, `test` (XCTest and XCUITest), `update`, `mcp`, `shared` (a team box), `releases` (which release added what).
 UI tests: `help test` first (the XCTest prerequisites). `--time-scale N` is set at `up` only; a take of A app seconds costs A x N host seconds.
 App and input paths are on the Linux machine. Pass launch secrets through a mode-0600 file with `frostline up --secrets FILE --secret-env VAR=NAME`. Keep secret values out of tool arguments. Flow secrets are redacted from text and reports; screenshots and videos can still show secret pixels.
 

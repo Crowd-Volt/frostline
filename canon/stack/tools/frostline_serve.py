@@ -11,7 +11,7 @@ through a tunnel).
 
   frostline_serve.py token create --name ci --scope drive,install [--device d1 ...] [--ttl 8h]   prints the token once
   frostline_serve.py token ls | revoke NAME
-  frostline_serve.py serve [--listen 127.0.0.1:4800] [--i-understand-public] [--view URL --view-token-file F]
+  frostline_serve.py serve [--listen 127.0.0.1:4800] [--i-understand-public]
 
 Scopes:
   drive    the device verbs in VERBS (up, down, tap, type, screenshot, record, ui-tree, logs ...), each with its own options
@@ -27,10 +27,10 @@ Boundaries (second review): an app installed or launched through serve is native
 single-user box the service user is the account that runs serve, so such an app can read the token store, the audit log and
 every token's area: there `install` (and `drive` of an app someone else installed) is not a boundary. It is one only on a
 team box where serve runs as a member account (not an admin, not the service user). Tokens of one account share its app store,
-session history; an unpinned drive token has the whole viewer.
+session history.
 
 Each token has its own area, SPOOL/<token name>/ (uploads in up/, outputs in out/; mode 700): uploads, outputs and /v1/files stay
-inside it. The spool is not the remote client's ~/.frostline-remote (which holds a viewer token).
+inside it. The spool is not the remote client's ~/.frostline-remote .
 
 Routes (Bearer token on all but a bare /v1/health; one request per connection):
   GET  /v1/health                 {ok, service}; with a token also version, release, format, spool (the token's area), user
@@ -38,23 +38,20 @@ Routes (Bearer token on all but a bare /v1/health; one request per connection):
   POST /v1/upload?name=FILE       raw body -> {path}  (in the token's area; 2 GiB max)
   GET  /v1/files?path=P           a file (bytes) or a folder (tar, regular files only) in the token's area
   POST /v1/sync?tree=NAME&base=H  (admin) a plain tar of changed source files + .frostline-manifest.json -> {tree, written, ...}
-  ANY  /v1/view/PATH              (with --view) the viewer routes in VIEW_ROUTES, proxied with the viewer's token; drive tokens
-                                  that are not device-pinned. A request carrying Origin (a browser) is refused: browsers come
-                                  through the client's forwarder, which checks Host, Origin and its own login cookie
-  GET  /v1/devices/DEV/{stream.avcc,stream.mjpeg,screenshot.png}, WS /v1/devices/DEV/input   one device (pinned tokens too)
+  GET  /v1/devices/DEV/screenshot.png   one device's screen as a PNG (runs `screenshot -` like /v1/cli; pinned tokens too)
   POST /mcp                       MCP streamable HTTP (JSON responses; Mcp-Session-Id): one `frostline mcp` per session, bound to
                                   its token; every tools/call needs an id and is checked through VERBS like /v1/cli; DELETE ends it
 Loopback unless --listen names another address AND --i-understand-public is given (put it behind Tailscale, a Cloudflare tunnel
 or a reverse proxy with TLS). Tokens are kept as sha256 only (mode 600); every request is one audit line (0600; token name, verb,
 device, status, ms; never typed text or file contents).
 """
-import argparse, base64, errno, fcntl, hashlib, hmac, http.client, json, math, os, re, secrets, shutil, socket, stat, subprocess, sys, \
+import argparse, base64, errno, fcntl, hashlib, hmac, json, math, os, re, secrets, shutil, socket, stat, subprocess, sys, \
     tarfile, threading, time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import ThreadingUnixStreamServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import frostline_artifacts as ART
 import frostline_users as USERS
@@ -1231,33 +1228,9 @@ def token_id(rec):
     return 't' + hashlib.sha256(rec['name'].encode()).hexdigest()[:16]
 
 
-# ------------------------------------------------------------------------------------------------------------------- view
-class ViewTarget:
-    """the account's own `frostline view` on loopback (--view URL --view-token-file F); its token is read on every request"""
-    def __init__(self, url, token_file):
-        u = urlsplit(url)
-        if u.scheme != 'http' or u.hostname not in ('127.0.0.1', '::1'):
-            raise SystemExit('--view must be the loopback URL (127.0.0.1 or ::1) of this account\'s frostline view')
-        self.host, self.port, self.token_file = u.hostname, u.port or 80, token_file
-
-    def token(self):
-        try:
-            return Path(self.token_file).read_text().strip()
-        except OSError:
-            return ''
-
-
-VIEW = None
-HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade',
-       'authorization', 'cookie', 'host', 'set-cookie', 'content-length', 'origin', 'referer'}
 _DEV = r'[0-9A-Za-z][0-9A-Za-z-]{0,39}'
-VIEW_ROUTES = [   # (method, path pattern, kind) the whole-viewer proxy passes; anything else is 404
-    ('GET', r'/', 'page'), ('GET', r'/v1/host', 'read'), ('GET', r'/v1/devices', 'read'), ('GET', r'/v1/ops/[0-9A-Za-z-]{1,64}', 'read'),
-    ('POST', r'/v1/devices/%s/open' % _DEV, 'open'), ('POST', r'/v1/devices/%s/attach' % _DEV, 'act'),
-    ('POST', r'/v1/devices/%s/close' % _DEV, 'act'), ('GET', r'/v1/devices/%s/screenshot\.png' % _DEV, 'read'),
-    ('GET', r'/v1/devices/%s/stream\.(avcc|mjpeg)' % _DEV, 'read'), ('GET', r'/v1/devices/%s/input' % _DEV, 'ws'),
-]
-DEVICE_ROUTE = re.compile(r'/v1/devices/(%s)/(stream\.avcc|stream\.mjpeg|screenshot\.png|input)' % _DEV)
+SCREENSHOT_ROUTE = re.compile(r'/v1/devices/(%s)/screenshot\.png' % _DEV)
+PNG_MAGIC = b'\x89PNG\r\n\x1a\n'
 
 
 # ------------------------------------------------------------------------------------------------------------- the server
@@ -1437,8 +1410,8 @@ class H(BaseHTTPRequestHandler):
         return Slot()
 
     def route(self, method, u, rec, n):
-        if self.view_route(rec, method, u):
-            return
+        if SCREENSHOT_ROUTE.fullmatch(u.path):
+            return self.screenshot_route(rec, method, SCREENSHOT_ROUTE.fullmatch(u.path).group(1))
         if u.path == '/mcp':
             self._verb = 'mcp'
             if method == 'POST':
@@ -1661,12 +1634,36 @@ class H(BaseHTTPRequestHandler):
             req = json.loads(self.rfile.read(n) or b'{}')
         except ValueError:
             raise Refused(400, 'usage', 'a JSON object')
+        if isinstance(req, dict) and isinstance(req.get('argv'), list) and [str(x) for x in req['argv']][:1] == ['artifacts']:
+            self._verb = 'artifacts'
+            return self.artifacts_cli(rec, [str(x) for x in req['argv']])
+        rc, out, err, ms, argv = self.cli_call(rec, req)
+        return self.send_json(200, {'ok': rc == 0, 'rc': rc, 'stdout_b64': base64.b64encode(out).decode(),
+                                    'stderr': err.decode(errors='replace')[-20000:], 'ms': ms})
+
+    def screenshot_route(self, rec, method, name):
+        """GET /v1/devices/DEV/screenshot.png: the same path as POST /v1/cli {argv: ['screenshot', '-'], device: DEV}: the
+        token's scope and device pin are checked by device_for and checked_argv, the audit lines are the same, and the PNG is
+        the verb's stdout"""
+        self._verb = 'screenshot'
+        if method != 'GET':
+            raise Refused(405, 'usage', 'GET only')
+        if self.headers.get('origin') is not None:
+            raise Refused(403, 'origin', 'a browser cannot read a device screen through this endpoint')
+        rc, out, err, ms, argv = self.cli_call(rec, {'argv': ['screenshot', '-'], 'device': name, 'timeout': 60})
+        if rc != 0 or not out.startswith(PNG_MAGIC):
+            raise Refused(502, 'screenshot', (err.decode(errors='replace').strip() or 'the device gave no screenshot')[-300:])
+        self.send_response(200)
+        self.send_header('Content-Type', 'image/png'); self.send_header('Content-Length', str(len(out)))
+        self.send_header('Cache-Control', 'no-store'); self.end_headers()
+        self.wfile.write(out)
+
+    def cli_call(self, rec, req):
+        """run one checked CLI call for a token; (rc, stdout, stderr, ms, argv)"""
         if not isinstance(req, dict) or not isinstance(req.get('argv'), list):
             raise Refused(400, 'usage', '{argv: [verb, ...]}')
         argv = [str(x) for x in req['argv']]
         self._verb = (argv[0] if argv else '')[:40]
-        if argv[:1] == ['artifacts']:
-            return self.artifacts_cli(rec, argv)
         device = device_for(rec, req.get('device'))
         self._dev = device
         if argv and argv[0] == 'flb' and not is_admin(rec):
@@ -1703,8 +1700,7 @@ class H(BaseHTTPRequestHandler):
         out = filter_output(rec, argv, device, out, want)   # review 2 N12 (devices); ps and run list the same way
         if argv[0] == 'flb' and rc == 0:
             note_built(rec['hash'], out)
-        return self.send_json(200, {'ok': rc == 0, 'rc': rc, 'stdout_b64': base64.b64encode(out).decode(),
-                                    'stderr': err.decode(errors='replace')[-20000:], 'ms': round((time.time() - t0) * 1000)})
+        return rc, out, err, round((time.time() - t0) * 1000), argv
 
     # -- MCP
     def mcp_post(self, rec, n):
@@ -1771,131 +1767,6 @@ class H(BaseHTTPRequestHandler):
                 MCP_SESSIONS.pop(sid).close()
                 return self.send_json(200, {'ok': True})
         raise Refused(404, 'no-session', 'no such session')
-
-    # -- view
-    def view_route(self, rec, method, u):
-        """True when the request was a view request (answered here)"""
-        m = DEVICE_ROUTE.fullmatch(u.path)
-        if not (u.path.startswith('/v1/view/') or u.path == '/v1/view' or m):
-            return False
-        self._verb = 'view ' + u.path[:120]
-        if VIEW is None:
-            raise Refused(501, 'no-view', 'start serve with --view URL --view-token-file F')
-        if self.headers.get('origin') is not None:
-            # review H6: a browser request (it always carries Origin on POST and websockets); browsers come through the client's
-            # forwarder, which checks Host, Origin and its own login cookie, then drops Origin
-            raise Refused(403, 'origin', 'browser requests go through `frostline view` on your machine')
-        if not ({'drive', 'admin'} & scopes_of(rec)):
-            raise Refused(403, 'scope', 'the viewer needs drive')
-        if m:
-            dev = device_for(rec, m.group(1))
-            self._dev = dev
-            if method != 'GET':
-                raise Refused(405, 'usage', 'GET only')
-            return self.view_proxy(method, '/v1/devices/%s/%s' % (quote(m.group(1)), m.group(2)), rec,
-                                   'ws' if m.group(2) == 'input' else 'read') or True
-        if rec.get('devices') and not is_admin(rec):
-            raise Refused(403, 'scope', 'the whole viewer needs a drive token for every device (this one is pinned): use '
-                                        '/v1/devices/DEV/stream.avcc and /input')
-        rest = u.path[len('/v1/view'):] or '/'
-        kind = next((k for meth, pat, k in VIEW_ROUTES if meth == method and re.fullmatch(pat, rest)), None)
-        if kind is None:
-            raise Refused(404, 'no-route', 'not a viewer route this endpoint passes')
-        if kind == 'ws' and (self.headers.get('upgrade') or '').lower() != 'websocket':
-            raise Refused(400, 'usage', 'websocket expected')
-        self.view_proxy(method, rest + (('?' + u.query) if u.query else ''), rec, kind)
-        return True
-
-    def view_proxy(self, method, vpath, rec, kind='read'):
-        if (self.headers.get('upgrade') or '').lower() == 'websocket' or self.headers.get('upgrade'):
-            if kind != 'ws':   # review 2 N11: a tunnel only for the input route
-                raise Refused(400, 'usage', 'Upgrade only on the input route')
-            return self.view_ws(vpath, rec)
-        if kind == 'ws':
-            raise Refused(400, 'usage', 'websocket expected')
-        n = self.body_length(MAX_JSON)
-        body = self.rfile.read(n) if n else None
-        if kind == 'open' and body:
-            try:
-                b = json.loads(body)
-            except ValueError:
-                raise Refused(400, 'usage', 'a JSON body')
-            if not isinstance(b, dict) or ('app' in b and (not isinstance(b['app'], str) or not APPNAME.fullmatch(b['app']))):
-                # review M4: the viewer's open takes an app path too; through serve only an added app's name
-                raise Refused(403, 'path', 'open takes an added app name here, not a path')
-        h = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
-        h.update({'Authorization': 'Bearer ' + VIEW.token(), 'Host': '%s:%d' % (VIEW.host, VIEW.port)})
-        c = http.client.HTTPConnection(VIEW.host, VIEW.port, timeout=60)
-        try:
-            c.request(method, vpath, body=body, headers=h)
-            r = c.getresponse()
-            self.send_response(r.status)
-            for k, v in r.getheaders():
-                if k.lower() not in HOP:
-                    self.send_header(k, v)
-            if r.getheader('Content-Length') is not None:
-                self.send_header('Content-Length', r.getheader('Content-Length'))
-            self.end_headers()
-            while True:   # streams (AVCC, MJPEG) pass through as they come
-                b = r.read1(65536) if hasattr(r, 'read1') else r.read(65536)
-                if not b:
-                    break
-                self.wfile.write(b); self.wfile.flush()
-        except OSError:
-            self.close_connection = True
-        finally:
-            c.close()
-
-    def view_ws(self, vpath, rec):
-        up = socket.create_connection((VIEW.host, VIEW.port), timeout=30)
-        lines = ['GET %s HTTP/1.1' % vpath, 'Host: %s:%d' % (VIEW.host, VIEW.port), 'Authorization: Bearer ' + VIEW.token(),
-                 'Upgrade: websocket', 'Connection: Upgrade']
-        for k in ('Sec-WebSocket-Key', 'Sec-WebSocket-Version', 'Sec-WebSocket-Protocol', 'Sec-WebSocket-Extensions'):
-            v = self.headers.get(k)
-            if v:
-                lines.append('%s: %s' % (k, v.replace('\r', '').replace('\n', '')))
-        up.sendall(('\r\n'.join(lines) + '\r\n\r\n').encode())
-        head = b''
-        while b'\r\n\r\n' not in head and len(head) < 16384:   # the viewer's answer first: tunnel only after its 101
-            b = up.recv(1)
-            if not b:
-                break
-            head += b
-        first = head.split(b'\r\n', 1)[0]
-        self.close_connection = True
-        if b' 101 ' not in first + b' ':
-            up.close()
-            raise Refused(502, 'view', 'the viewer did not switch protocols: %s' % first.decode(errors='replace')[:80])
-        self._status = 101
-        self.connection.sendall(head)
-        self.wfile.flush()
-        client = self.connection
-        up.settimeout(None); client.settimeout(None)
-        r = res(rec['hash'])
-        with RES_LOCK:
-            r['socks'].update((up, client))
-
-        def pump(a, b):
-            try:
-                while True:
-                    d = a.recv(65536)
-                    if not d:
-                        break
-                    b.sendall(d)
-            except OSError:
-                pass
-            finally:
-                for s in (a, b):
-                    try:
-                        s.shutdown(socket.SHUT_RDWR)
-                    except OSError:
-                        pass
-        th = threading.Thread(target=pump, args=(up, client), daemon=True)
-        th.start()
-        pump(client, up)
-        th.join(5)
-        with RES_LOCK:
-            r['socks'].difference_update((up, client))
 
 
 class ConnectionLimit:
@@ -2277,12 +2148,9 @@ def main():
     sub = ap.add_subparsers(dest='cmd', required=True)
     s = sub.add_parser('serve'); s.add_argument('--listen'); s.add_argument('--i-understand-public', action='store_true')
     s.add_argument('--agent-device', action='store_true', help='serve the agent-device protocol on a private Unix socket')
-    s.add_argument('--view', help='this account\'s frostline view on loopback (http://127.0.0.1:PORT): /v1/view and device streams')
-    s.add_argument('--view-token-file', help='the view token file (re-read on every request)')
     t = sub.add_parser('token'); ts = t.add_subparsers(dest='tcmd', required=True)
     c = ts.add_parser('create', help='drive: the device verbs; install: add/remove apps; admin: everything (flb and source sync '
-                                     'included: a build runs project code as this account). An unpinned drive token also gets '
-                                     'the whole viewer: every device the account sees, open and stop.')
+                                     'included: a build runs project code as this account).')
     c.add_argument('--name', required=True); c.add_argument('--scope', required=True)
     c.add_argument('--device', action='append'); c.add_argument('--ttl')
     c.add_argument('--agent-device', action='store_true', help='issue a token for this member and one device (8h default, 24h max)')
@@ -2355,8 +2223,8 @@ def main():
         finally:
             os.close(fd)
     if a.agent_device:
-        if a.listen is not None or a.i_understand_public or a.view or a.view_token_file:
-            raise SystemExit('--agent-device uses a private Unix socket and accepts no TCP or view options')
+        if a.listen is not None or a.i_understand_public:
+            raise SystemExit('--agent-device uses a private Unix socket and accepts no TCP options')
         return serve_agent_device()
     host, _, port = (a.listen if a.listen is not None else '127.0.0.1:4800').rpartition(':')
     host = host.strip('[]')
@@ -2369,14 +2237,9 @@ def main():
     if host not in ('127.0.0.1', '::1'):
         sys.stderr.write('frostline serve: WARNING: plain HTTP on %s: tokens travel in clear text unless a TLS proxy or Tailscale '
                          'carries them\n' % host)
-    global VIEW
     # the CLI and flb run as children: a 077 umask inherited from the shell made flb's .app folders 700, which the CLI (as the
     # service user) cannot read; secrets here are written with explicit modes
     os.umask(0o022)
-    if a.view:
-        if not a.view_token_file:
-            raise SystemExit('--view needs --view-token-file')
-        VIEW = ViewTarget(a.view, a.view_token_file)
     SPOOL.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(SPOOL, 0o700)
     threading.Thread(target=revoker, daemon=True).start()

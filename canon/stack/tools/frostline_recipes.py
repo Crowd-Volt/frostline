@@ -238,7 +238,7 @@ SECRET_TEXT_RE = re.compile(r'^<secret: \d+ chars>$')
 
 # journal verbs that watch but never change the screen: skipped unless --include-reads (then kept as comments)
 SAVE_READS = {'look', 'ui-tree', 'screenshot', 'status', 'find', 'ocr', 'locate', 'apps', 'devices', 'ps', 'logs',
-              'expect', 'compare', 'motion', 'stats', 'doctor', 'report', 'wait-for', 'view', 'watch', 'listen',
+              'expect', 'compare', 'motion', 'stats', 'doctor', 'report', 'wait-for', 'watch', 'listen',
               'version', 'help', 'run', 'project', 'skill', 'check'}
 # session and tooling verbs around the actions (the recipe's appId header replaces the launch): silently not steps
 SAVE_SESSION = {'up', 'down', 'relaunch', 'restart-app', 'stop', 'add', 'remove', 'use', 'dev', 'svc', 'job', 'wait',

@@ -208,7 +208,6 @@ VERBS = {
     "wait-stable": ("drive", ["N"], {"--timeout": "N"}),
     "ocr": ("drive", [], {"--text": "T", "--contains": "F"}),
     "status": ("drive", [], {}),
-    "control": ("drive", ["W"], {}),
     "devices": ("drive", ["W"], {}),
     "logs": (
         "drive",

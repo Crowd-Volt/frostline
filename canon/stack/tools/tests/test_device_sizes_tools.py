@@ -1,6 +1,6 @@
 """Device sizes step 1 (tools): dynamic screen geometry across all 5 iPhone profiles,
 `up --device-type`, `devices types`, status geometry, readiness/screenshot/tap/flow,
-viewer name fix, MCP/serve/dev/report/lookdiff/explore contracts."""
+MCP/serve/dev/report/lookdiff/explore contracts."""
 import argparse
 import importlib.util
 import json
@@ -31,7 +31,6 @@ import frostline_human as FH  # noqa: E402
 import frostline_lookdiff as LD  # noqa: E402
 import frostline_report as FR  # noqa: E402
 import frostline_serve as FS  # noqa: E402
-import frostline_view as FV  # noqa: E402
 
 FIVE = {
     'iphone-16': (393, 852),
@@ -344,28 +343,6 @@ class CliAndStatusContracts(unittest.TestCase):
 
 
 class CrossToolContracts(unittest.TestCase):
-    def test_viewer_name_fix_and_dynamic_screen_config(self):
-        # Default name is iPhone 17 (not iPhone 17 Pro)
-        self.assertEqual(FV.View._row('solo', True, 'Demo', 'ready')['name'], 'iPhone 17')
-        self.assertEqual(FV.View._row('d1', True, 'Demo', 'ready')['name'], 'iPhone 17 (d1)')
-        self.assertEqual(FV.View._row('d2', True, 'Demo', 'ready', device_name='iPhone 16')['name'], 'iPhone 16 (d2)')
-
-        # screen_config sends dynamic 393x852 (and landscape 852x393)
-        with tempfile.TemporaryDirectory() as td:
-            fr = Path(td)
-            sent = []
-            s = {'frames': str(fr), 'variant': 'devicetype.iphone-16'}
-            o, sz = FV.screen_config(s, sent.append)
-            self.assertEqual((o, sz), (1, (393, 852)))
-            self.assertEqual(json.loads(sent[-1][1:])['width'], 393)
-            self.assertEqual(json.loads(sent[-1][1:])['height'], 852)
-
-            (fr / 'scene-orientation').write_text('3\n')
-            o2, sz2 = FV.screen_config(s, sent.append)
-            self.assertEqual((o2, sz2), (3, (852, 393)))
-            self.assertEqual(json.loads(sent[-1][1:])['width'], 852)
-            self.assertEqual(json.loads(sent[-1][1:])['height'], 393)
-
     def test_report_collect_live_frame_accepts_393x852(self):
         with tempfile.TemporaryDirectory() as td:
             fr = Path(td) / 'frames'

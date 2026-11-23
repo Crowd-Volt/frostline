@@ -79,12 +79,5 @@ class CliWiring(unittest.TestCase):
 
 
 
-    def test_viewer_offers_own_names(self):
-        v = (TOOLS / 'frostline_view.py').read_text()
-        body = v[v.index('def free_names'):v.index('def input_refused')]
-        self.assertIn('USERS.own_devices(who)', body)
-        self.assertIn('for name in free_names(self.slots):', v)
-
-
 if __name__ == '__main__':
     unittest.main()

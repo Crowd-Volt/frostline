@@ -1,6 +1,6 @@
 """lab 4 L4-0232: root's team-box decisions. (a) a plain command from any caller, admins included, goes to the caller's own
 device; the whole-box session only with --solo (admins; refused while other members' devices are up unless --force).
-(b) each member's `frostline view` gets its own port. (c) exec --up starts its own tool device (exec-host, a free slot), later
+(c) exec --up starts its own tool device (exec-host, a free slot), later
 execs find it, and a plain up while only tool devices are up takes a free device.
 Run: python3 -m unittest canon/stack/tools/tests/test_team_decisions.py"""
 import json
@@ -145,21 +145,6 @@ class P4Solo(TeamBase):
         q = (HERE.parents[1] / 'docs' / 'ALPHA-QUICKSTART.md').read_text()
         self.assertNotIn('starts a tool device of its own (a free slot', q)
         self.assertIn('`frostline exec --up` starts its app on your own\ndevice', q)
-
-
-class ViewPorts(unittest.TestCase):
-    def test_b_member_ports(self):
-        import frostline_view as V
-        with mock.patch.object(U, 'caller', lambda: 'flalice'), mock.patch.object(U, 'multi_user', lambda: True), \
-                mock.patch('pwd.getpwnam', lambda n: mock.Mock(pw_uid={'flalice': 1001, 'flbob': 1002}[n])):
-            a = V.member_port_range()
-        with mock.patch.object(U, 'caller', lambda: 'flbob'), mock.patch.object(U, 'multi_user', lambda: True), \
-                mock.patch('pwd.getpwnam', lambda n: mock.Mock(pw_uid={'flalice': 1001, 'flbob': 1002}[n])):
-            b = V.member_port_range()
-        self.assertEqual((a[0], b[0]), (7449, 7450))
-        self.assertEqual(len(a), 20)
-        with mock.patch.object(U, 'caller', lambda: None):
-            self.assertIsNone(V.member_port_range())   # single user: 7447 as before
 
 
 if __name__ == '__main__':

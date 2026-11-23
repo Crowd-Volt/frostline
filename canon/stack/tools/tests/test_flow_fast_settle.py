@@ -124,7 +124,7 @@ class Floor(unittest.TestCase):
                     patch.object(F, 'flow_settle', sample_settle), patch.object(F, 'time', clock), \
                     patch.object(F, '_ui_generation', return_value=('f', '1')), \
                     patch.object(F, 'session_time_scale', return_value=1), \
-                    patch.object(F, '_control_check'), patch.object(F, 'send_plan'):
+                    patch.object(F, 'send_plan'):
                 F._flow_step({}, {'cmd': 'tapOn', 'arg': {'point': '10,20'}}, None, state)
                 self.assertGreaterEqual(clock.t, 101.1)
                 wait = F._flow_step({}, {'cmd': 'waitForAnimationToEnd', 'arg': {}}, None, state)
@@ -157,9 +157,8 @@ class Floor(unittest.TestCase):
     def test_any_other_step_clears_the_floor(self):
         # observer inputText (no HID plan) between the tap and the wait: the wait must sample fresh
         state = {'_settle_floor': (('f', '1'), 99.5), 'launch_failed': True}
-        with patch.object(F, '_control_check', lambda s: None):
-            with self.assertRaises(F.StepFailed):
-                F._flow_step({}, {'cmd': 'inputText', 'arg': 'x'}, None, state)
+        with self.assertRaises(F.StepFailed):
+            F._flow_step({}, {'cmd': 'inputText', 'arg': 'x'}, None, state)
         self.assertNotIn('_settle_floor', state)
         state.pop('launch_failed')
         self.assertIsNone(self.wait(state))

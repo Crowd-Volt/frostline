@@ -374,7 +374,6 @@ class Cli(unittest.TestCase):
 
         from frostline_record import Recorder
         from frostline_report import _frame_to_png
-        from frostline_view import jpeg_encoder
         from PIL import Image
 
         color = (38, 87, 175)
@@ -408,11 +407,6 @@ class Cli(unittest.TestCase):
         rec._writer()
         check_png((root / 'frames/000000.png').read_bytes(), (4, 4))
         check_png(_frame_to_png(self.raw), (W, H))
-
-        enc = jpeg_encoder()
-        with Image.open(io.BytesIO(enc(native[0], 4, 4, 95))) as jpg:
-            self.assertEqual(jpg.mode, 'RGB')
-            self.assertTrue(all(abs(actual - expected) <= 3 for actual, expected in zip(jpg.getpixel((0, 0)), color)))
 
 
 

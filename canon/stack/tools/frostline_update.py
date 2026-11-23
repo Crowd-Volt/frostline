@@ -866,49 +866,6 @@ def installed_update(a, home):
         import shutil
         shutil.rmtree(work, ignore_errors=True)
 
-def running_views(proc='/proc'):
-    """canon4.37.6: the `frostline view` servers running on this box: [{pid, user, since}]. A view is a long-lived process
-    that keeps the kit's code it started with, so after an update or a rollback it still answers as the old kit (the team
-    box's view reported 4.37.3 after the update to 4.37.5). `update` names them; it does not stop another account's server."""
-    import pwd
-    out = []
-    try:
-        pids = [d for d in Path(proc).iterdir() if d.name.isdigit()]
-    except OSError:
-        return out
-    for d in pids:
-        try:
-            argv = (d / 'cmdline').read_bytes().split(b'\0')
-            if not os.path.basename(argv[0]).startswith(b'python'):
-                continue
-            rest = [x for x in argv[1:] if not x.startswith(b'-')]   # the script is the interpreter's first plain argument
-            if not rest or os.path.basename(rest[0]) != b'frostline_view.py' or rest[1:2] == [b'visitor']:
-                continue
-            st = d.stat()
-        except OSError:
-            continue
-        try:
-            user = pwd.getpwuid(st.st_uid).pw_name
-        except KeyError:
-            user = str(st.st_uid)
-        out.append({'pid': int(d.name), 'user': user, 'since': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(st.st_mtime))})
-    return sorted(out, key=lambda r: r['pid'])
-
-
-def flag_views(res, proc='/proc'):
-    """add the running views to a finished update or rollback that changed the kit"""
-    if not res.get('ok') or res.get('unchanged') or res.get('cmd') not in ('update', 'rollback') or res.get('empty'):
-        return res
-    views = running_views(proc)
-    if views:
-        res['views_running'] = views
-        res['views_note'] = ('%d `frostline view` server%s started before this change and still run%s the old kit (%s): stop each '
-                             '(Ctrl-C in its terminal, or kill the pid as its owner) and start `frostline view` again'
-                             % (len(views), '' if len(views) == 1 else 's', 's' if len(views) == 1 else '',
-                                ', '.join('pid %d of %s' % (v['pid'], v['user']) for v in views[:6])))
-    return res
-
-
 def installer_failed_message(home, prev, frm, prev_before):
     """canon4.35 (DOGFOOD-4.34 row 15): name PREFIX.prev only when it exists and holds the kit we came from."""
     msg = 'the kit installer failed (see above)'
@@ -954,7 +911,7 @@ def main(argv=None):
         if home is not None and os.geteuid() != 0:
             if _etc('user', 'frostline') == (os.environ.get('USER') or subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()):
                 raise UpdateError('on an installed box run `frostline update` from your admin account: it needs sudo for %s' % home)
-            res = flag_views(installed_update(a, home))
+            res = installed_update(a, home)
             emit(res)
             return 0 if res.get('ok', True) else 1
         cfg = resolve()
@@ -963,9 +920,9 @@ def main(argv=None):
         elif a.rollback:
             if a.src:
                 raise UpdateError('--rollback and --from are mutually exclusive')
-            res = flag_views(cmd_rollback(a, cfg))
+            res = cmd_rollback(a, cfg)
         elif a.src:
-            res = flag_views(cmd_update(a, cfg))
+            res = cmd_update(a, cfg)
         else:
             res = list_kits(cfg)
             res.update(ok=True, cmd='update', empty=True,

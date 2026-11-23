@@ -265,7 +265,6 @@ LOGS = Command(
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
-                "control_lease": False,
             },
             "kit": [
                 "frostline.py",

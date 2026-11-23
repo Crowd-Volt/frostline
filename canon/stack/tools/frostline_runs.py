@@ -121,17 +121,6 @@ def mirror_session(s):
         pass
 
 
-def remember_viewer_end(session, folder, owner):
-    """Keep the last ended run addressable while a new session uses this slot."""
-    run = session.get('run')
-    if not run:
-        return
-    index = Path(folder) / 'viewer-ended.json'
-    tmp = index.with_suffix('.tmp.%d' % os.getpid())
-    tmp.write_text(json.dumps({'run': run, 'session': session['id'], 'owner': owner}))
-    os.replace(tmp, index)
-
-
 def _first_call(run_dir):
     try:
         with open(Path(run_dir) / 'agent-calls.jsonl', 'rb') as f:

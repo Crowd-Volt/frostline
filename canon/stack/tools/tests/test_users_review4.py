@@ -87,40 +87,6 @@ class F8MayReadPinned(unittest.TestCase):
         # L4-0248 (review #5 N3): links leaving the input (readable or dangling) are refused now: test_users_review5.py
 
 
-class R5OlderKitHash(unittest.TestCase):
-    def setUp(self):
-        self.td = tempfile.TemporaryDirectory()
-        self.state = Path(self.td.name)
-        import frostline_view as V
-        self.V = V
-
-    def tearDown(self):
-        self.td.cleanup()
-
-    def plant_hash(self, tok='C' * 43):
-        p = self.V.token_path(self.state)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(p.parent, 0o700)
-        self.V._write_private(p, self.V.digest(tok))   # what a 6435f6d4-era kit left (a converted, maybe copied token)
-        return tok
-
-    def test_team_box_rotates_an_unmarked_hash(self):
-        old = self.plant_hash()
-        with mock.patch.object(self.V, '_shared_box', lambda: True):
-            tok, created = self.V.ensure_token(self.state)
-            self.assertTrue(created)
-            cred = self.V.Credential(path=self.V.token_path(self.state))
-            self.assertIsNone(self.V.authorized({'Authorization': 'Bearer ' + old}, cred))
-            self.assertEqual(self.V.authorized({'Authorization': 'Bearer ' + tok}, cred), 'bearer')
-            self.assertEqual(self.V.ensure_token(self.state), (None, False))   # minted by this kit: kept from now on
-
-    def test_single_user_keeps_it(self):
-        old = self.plant_hash()
-        with mock.patch.object(self.V, '_shared_box', lambda: False):
-            self.assertEqual(self.V.ensure_token(self.state), (None, False))
-        cred = self.V.Credential(path=self.V.token_path(self.state))
-        self.assertEqual(self.V.authorized({'Authorization': 'Bearer ' + old}, cred), 'bearer')
-
 
 class DocsSoftened(unittest.TestCase):
     def test_no_cannot_become_root_claim(self):

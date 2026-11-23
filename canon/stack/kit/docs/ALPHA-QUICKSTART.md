@@ -201,17 +201,11 @@ frostline up bob/MyApp                    # someone else's app, on your device
 frostline remove MyApp                    # remove an app you added
 frostline --device bob down --force       # admins only: act on someone else's device
 frostline up MyApp --solo                 # admins only: the whole-box session (refused while others' devices are up)
-frostline view                            # your own viewer on your own port; it prints the URL
 claude mcp add frostline -- ssh you@BOX frostline mcp   # an agent's MCP acts as you, on your own device
 frostline --device auto up MyApp          # another device of yours (you, you-2 ... you-16); shared names are refused
 ```
 
-Device reads are private by default. This changes behavior for teams that watched each other's devices. The owner can
-share a live session with a named team member from the viewer's visitor command. The guest can read the screen, tree,
-logs and recordings through their own CLI, MCP and viewer. The share is bound to that session and expiration. Use
-`frostline view visitor revoke ID` to end it early.
-
-Run `frostline view visitor add` with `--device alice --member bob --expires 1h --json`.
+Device reads are private by default: a member's screen, tree, logs and recordings are readable by its owner only.
 
 Files you ask for (screenshots, recordings, reports, flow output) are written as your own files. A plain
 `frostline up` goes to your own device, admins included; the whole-box session needs `--solo`. Root or the service user

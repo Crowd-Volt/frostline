@@ -426,7 +426,7 @@ class CliBridge(unittest.TestCase):
                                              MULTI=False, CALLER=None, DEVICE=None))
         self.enterContext(mock.patch.object(self.cli.USERS, 'multi_user', return_value=False))
         self.enterContext(mock.patch.object(self.cli, 'supervisor_alive', return_value=True))
-        self.enterContext(mock.patch.dict(os.environ, {'FROSTLINE_CTRL_SOCKET': '1', 'FROSTLINE_VIEW_LEASE': ''}))
+        self.enterContext(mock.patch.dict(os.environ, {'FROSTLINE_CTRL_SOCKET': '1'}))
         self.cli.SESSION.write_text(json.dumps(self.session))
 
     def test_tree_and_coordinate_tap_through_supervisor_and_absence_fallback(self):

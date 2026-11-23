@@ -19,7 +19,7 @@ import sys
 # Keep in sync with frostline.py's top-level parser. Early verbs, aliases and the
 # separate serve entry point are reserved by the client too.
 PARSER_VERBS = frozenset("""
-    add appearance apps artifacts audio autopsy back bench capture compare control data dev devices do
+    add appearance apps artifacts audio autopsy back bench capture compare data dev devices do
     doctor double-tap down expect explore find flow forward frame gc help hold job key
     locate logs look ls-prep motion multitouch net ocr open-url pinch posture prewarm project ps push-file
     recipe record relaunch remove report restart-app rotate run screenshot

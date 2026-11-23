@@ -12,7 +12,6 @@
   - `up ./My.app` adds, then ups;
   - `screenshot out.png`, `record DIR` (and `--background` / `--stop`), `motion stop DIR`, `report --out`, `test --junit` and `logs` land on the laptop;
   - `flb build ./src` syncs the tree (rsync, .gitignore) and builds on the box;
-  - `view` forwards the viewer port and prints the local URL.
 - **MCP:** `frostline mcp --context NAME` runs code mode on the box. Read retained files through the artifacts resource or `frostline artifacts list|read`.
 - **Defaults:** device = the member's own name on a team box (`--device` overrides).
 - **Errors say which:**
@@ -41,12 +40,12 @@
 - **Process:** a daemon in front of the existing CLI on the box, loopback by default.
 - **API:** versioned HTTP (`/v1/...`):
   - JSON verbs mirror the CLI;
-  - websocket/streams for view (serve-sim AVCC + input, as #670 already proxies), record frames, logs;
+  - record frames, logs;
   - upload (apps, source tarballs, chunked and resumable) and artifact download URLs (screenshots, recordings, reports).
 - **MCP:** `frostline mcp --context NAME` runs code mode on the box. Read retained files through the artifacts resource or `frostline artifacts list|read`.
 - **Tokens:** `frostline token create --scope drive|install|build|admin --devices N --ttl 8h [--device NAME]`.
   - Scoped, with device and time quotas.
-  - Stored as sha256 only (as `frostline view` and #670 do).
+  - Stored as sha256 only.
   - `token ls/revoke`; an audit log line per call (who, verb, device, result; never typed text).
 
 ## 4. Tenancy, honestly
@@ -58,7 +57,7 @@
 - **Several tenants on one box:** only after isolation v2. Until then, a token for tenant A on a shared box can reach B's devices and data through app code, and we say so in the docs.
 
 ## 5. TLS and exposure
-- Default listen is 127.0.0.1, never 0.0.0.0 without `--i-understand-public` (the view's rule).
+- Default listen is 127.0.0.1, never 0.0.0.0 without `--i-understand-public`.
 - Recommended: Tailscale, a Cloudflare tunnel, or a reverse proxy with TLS. Built-in TLS (`--tls-cert/--tls-key`, ACME later) after.
 
 ## 6. A hosted pool (not building it)
@@ -69,8 +68,8 @@
 | step | days |
 |---|---|
 | **ssh first cut**: contexts, add/up/tap/ui-tree/screenshot/record/mcp proxy, errors (today, below) | 1 |
-| ssh complete: every verb's file mapping, flb sync, view forward, motion/report/test/logs, macOS check, docs | 2-3 |
-| `frostline serve` + HttpsTransport: verbs, upload, artifacts, view/record streams | 4-6 |
+| ssh complete: every verb's file mapping, flb sync, motion/report/test/logs, macOS check, docs | 2-3 |
+| `frostline serve` + HttpsTransport: verbs, upload, artifacts, record streams | 4-6 |
 | tokens: scopes, quotas, revoke, audit | 2-3 |
 | `/mcp` streamable HTTP + local proxy over https | 2 |
 | TLS + exposure docs, packaging (single file, `pipx`/brew later) | 1-2 |

@@ -522,8 +522,7 @@ class StrictPointTap(unittest.TestCase):
 
     def run_tap(self, nodes, focus, strict=True):
         raw = bytes(F.FB_BYTES)
-        ps = [mock.patch.object(F, '_control_check', lambda s: None),
-              mock.patch.object(F, 'read_session', lambda: None),
+        ps = [mock.patch.object(F, 'read_session', lambda: None),
               mock.patch.object(F, 'live_session', lambda **k: {}),
               mock.patch.object(F, 'send_plan', lambda s, plan, **k: (1, {'status': 'done'})),
               mock.patch.object(F, 'flow_settle', lambda s, *a, **k: None),

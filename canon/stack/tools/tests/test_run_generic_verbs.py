@@ -134,11 +134,9 @@ class GenericVerbs(unittest.TestCase):
         self.assertIn("--wait", self.entry("down", wait=True))
         self.assertIn("--all", self.entry("down-all", "admin"))
 
-    def test_control_and_viewer_routes(self) -> None:
-        self.assertEqual(self.entry("control", pos=["status"]), ["control", "status"])
+    def test_forward_routes(self) -> None:
         self.assertEqual(self.entry("forward"), ["forward", "ls"])
         self.assertEqual(self.entry("forward", pos=["address"]), ["forward", "address"])
-        self.assertEqual(self.entry("view-url"), ["status", "--broker-view-url"])
 
     def test_device_inventory_and_stats(self) -> None:
         for name in ("status", "devices", "ps", "stats", "snapshot"):

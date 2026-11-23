@@ -1,6 +1,5 @@
 """Declaration and handler for frostline tap."""
 
-import os
 from dataclasses import dataclass, replace
 from enum import Enum
 
@@ -118,9 +117,7 @@ def tap_point(args: TapArgs, host: Host) -> Result:
     dx, dy = host.to_display(orientation, x, y, size=size)
     control = None
     if (
-        not host._control_depth
-        and not os.environ.get("FROSTLINE_VIEW_LEASE")
-        and 0 <= args.hold <= 10_000
+        0 <= args.hold <= 10_000
         # frame-step: while a take holds the clock the plan is queued for its next step (send_plan), never the socket's 10 s wait
         and not host.FRAME.frame_step_hold(host._frame_cli(), session)
     ):
@@ -229,7 +226,6 @@ COMMAND = Command[TapArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
-                "control_lease": True,
             },
             "kit": [
                 "frostline.py",
