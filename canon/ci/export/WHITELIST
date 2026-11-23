@@ -7,8 +7,12 @@ README.md
 SECURITY.md
 THIRD-PARTY-NOTICES
 .github/workflows/pr-check.yml
+pyproject.toml
+uv.lock
 canon/LABEL
 canon/ci/FAST-LANE.md
+canon/ci/cli_quality.py
+canon/ci/cli_quality_baseline.json
 canon/ci/export.py
 canon/ci/export/EMAILS-REVIEWED
 canon/ci/export/FINDINGS-REVIEWED

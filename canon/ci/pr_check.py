@@ -57,8 +57,8 @@ its last line says it is not the check of record). Use it instead of `python3 -m
 folders in /tmp when it is interrupted.
 
 What it runs
-- Lint: ruff on the Python the CLI, the runners, the scoreboard and the lane tools are made of, with the rules that only
-  flag real defects (a file that does not parse, an undefined name, a comparison that is always wrong). Style is not checked.
+- Lint: ruff correctness rules across all lint roots. The CLI tree also runs locked Ruff lint and format checks and ty
+  against a checked-in baseline.
 - Tests: every `tests/test_*.py` in the suites below. A file that defines a `TestCase` runs under unittest; a file that
   does not is a script test and passes when it exits 0.
 
@@ -192,11 +192,17 @@ def lint(env):
         return 2
     roots = [r for r in LINT_ROOTS if (REPO / r).exists()]
     t0 = time.time()
-    r = subprocess.run(cmd + ['check', '--select', LINT_RULES, '--no-cache', '--output-format', 'concise'] + roots,
+    r = subprocess.run(cmd + ['check', '--isolated', '--select', LINT_RULES, '--no-cache', '--output-format', 'concise'] + roots,
                        cwd=REPO, env=env)
     dt = time.time() - t0
     if r.returncode == 0:
         say(f'PR-CHECK lint PASS rules={LINT_RULES} roots={len(roots)} {dt:.0f}s')
+        quality = REPO / 'canon/ci/cli_quality.py'
+        if quality.is_file():
+            if not shutil.which('uv'):
+                say('PR-CHECK lint CANNOT RUN: install uv for the locked CLI quality tools.')
+                return 2
+            return subprocess.run([sys.executable, str(quality)], cwd=REPO, env=env).returncode
         return 0
     say(f'PR-CHECK lint FAIL rules={LINT_RULES} {dt:.0f}s: fix the lines above '
         f'(same command locally: python3 canon/ci/pr_check.py --lint)')

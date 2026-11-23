@@ -23,7 +23,8 @@ While iterating on a single test file (faster, takes no slot, **not** the check 
 python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_look
 ```
 
-- **Requirements:** `python3` (3.10+), `zstd`, `python3-pil`, `python3-numpy`, and `ruff` (or `uv`, in which case `pr_check.py` invokes `uvx ruff`). No Apple files, kit tarball, or ARM64 device are needed.
+- **Requirements:** Python 3.12, `uv`, `zstd`, `python3-pil` and `python3-numpy`. The CLI quality checks use Ruff and ty from `uv.lock`. No Apple files, kit tarball, or ARM64 device are needed.
+- **CLI quality baseline:** New files under `canon/stack/tools` must pass Ruff lint, Ruff format and ty. As you clear findings on existing files, run `python3 canon/ci/cli_quality.py --prune` to lower their allowances.
 - **Duration and queueing:** A full run takes roughly 5–6 minutes on a quiet machine. On shared hosts `pr_check.py` self-queues to at most two concurrent runs machine-wide — start it once and wait rather than launching duplicates.
 - **Output and flaky tests:** The final line prints `PR-CHECK PASS`, `FAIL`, or `CANNOT RUN`. If a test fails once and passes when retried alone, `pr_check.py` prints `RERUN-PASSED` with the test name. Do **not** rerun the suite to hide `RERUN-PASSED` lines; include them in your PR description.
 - **Test hygiene:** Put new unit tests under the relevant suite's `tests/` directory (see `canon/ci/suites.json`). Always clean up temporary files and directories (`tempfile.TemporaryDirectory` or `addCleanup`) — `pr_check.py` fails any suite that leaves stray files in its `TMPDIR`.
