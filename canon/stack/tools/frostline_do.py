@@ -974,6 +974,15 @@ def run_steps(
     return dict(result, steps_done=len(plan))
 
 
+def unsettled_effect(effect: dict[str, Any]) -> bool:
+    """the action's effect says the screen may still change: pixels behind the tree, or a target that was animating"""
+    return bool(
+        effect.get("screen_may_be_stale")
+        or effect.get("target_animating")
+        or effect.get("unjudged")
+    )
+
+
 def then_look(
     pre: list[str], action_text: str, *, only: str | None = None
 ) -> dict[str, Any]:
@@ -988,20 +997,23 @@ def then_look(
         reason = action_failure(action)
         if reason:
             return dict(action, ok=False, error=reason, failed_at="action")
-        settled = action.get("settled") is True
+        # dj-field B11: the action's own settle does not stand when its effect says the screen was not done (pixels behind
+        # the tree, or the target still animating): DJ's next tap landed on a link that scrolled under rows read too early.
+        settled = action.get("settled") is True and not unsettled_effect(effect)
         for step, argv in [
             ("settle", ["wait-stable", "500", "--or-after", "wall:5s"]),
+            ("settle-again", ["wait-stable", "500", "--or-after", "wall:5s"]),
             ("look", screen_args(only)),
         ]:
             stage = step
-            if step == "settle" and settled:
+            if step.startswith("settle") and settled:
                 continue
             code, out, err = cli(pre + argv, timeout=120)
             record = json.loads(out.splitlines()[-1])
             if code or record.get("ok") is not True:
                 record.update(ok=False, failed_at=stage, action_completed=True)
                 break
-            if step == "settle":
+            if step.startswith("settle"):
                 settled = record.get("still") is True
         else:
             diagnostics = {
