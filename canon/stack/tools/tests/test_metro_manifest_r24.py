@@ -431,8 +431,9 @@ class HeldManifest(Front):
         m = FakeMetro()
         port = self.start(m.port)
         self.wait_ready('ready')
-        request(port, self.device_headers())                       # a served answer triggers the revalidation
         m.project = {'id': 'proj-b', 'slug': 'fwdrn-b', 'launch': '/index.ts.bundle?platform=ios&dev=true&other=1'}
+        _, body = request(port, self.device_headers())             # the held answer triggers revalidation against the new project
+        self.assertEqual(json.loads(body)['extra']['expoClient']['id'], 'proj-a')
         end = time.time() + 8
         while time.time() < end:
             d = self.ready_state()

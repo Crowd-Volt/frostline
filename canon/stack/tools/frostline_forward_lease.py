@@ -51,6 +51,7 @@ import select
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -514,6 +515,10 @@ def monitor(stop=None, fw=None):
             else:
                 time.sleep(5)
             continue
+        if stop is not None:
+            # a set stop ends `nft monitor` at once: the loop below is blocked reading its output, and a caller that exits right after
+            # setting stop left the subscriber running (check-speed 2026-11-22: 49 orphaned `nft monitor` on dev-box from the tests)
+            threading.Thread(target=lambda p=p: (stop.wait(), p.poll() is None and p.terminate()), daemon=True).start()
         try:
             heal()      # review 17: subscribed FIRST, then reconcile, so a delete during startup is an event too
             for line in p.stdout:

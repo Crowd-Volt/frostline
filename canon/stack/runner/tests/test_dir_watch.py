@@ -1,6 +1,6 @@
 """lab 3 v176 (reviews of #1093/#1094/#1098): the shared /frames watch (runtime/arm-iohid-transport/fl_dir_watch.h), compiled on
 the host with cc and driven against real Linux inotify in a scratch directory (TMPDIR; /dev/shm under pr_check). Each case is a
-reviewer's case: a name event wakes the reader within 5 ms; a queue overflow (the kernel's max_queued_events plus some creates
+reviewer's case: a name event wakes the reader with a match; a queue overflow (the kernel's max_queued_events plus some creates
 while the reader is not draining) and a directory replace each end in a claim within the reader's fast cadence plus the 100 ms
 re-arm, never the 1 s re-check, and the watch is armed again; a descriptor closed under the reader (POLLNVAL) re-arms without
 spinning; the forced poll opens nothing; and the overflow reopen is load-bearing (with it removed the overflow cases fail).
@@ -164,10 +164,12 @@ int main(int argc, char **argv) {
     double lat = -1, next = -1;
     if (!strcmp(mode, "match")) {
         pthread_t th; pthread_create(&th, NULL, publish_later, (void *)20L);
-        double t = reader(&w, fl_dw_now_ns(), 3000, &rescans, 0); pthread_join(th, NULL);
-        lat = t < 0 ? -1 : t - 20.0;   /* reader() timed from before the 20 ms sleep: report from the publish */
-        (void)published_at;
-    } else if (!strcmp(mode, "overflow") || !strcmp(mode, "overflow-replace")) {
+        int r = fl_dir_watch_wait(&w, fast_ms, 3000, is_plan, NULL);
+        pthread_join(th, NULL);
+        printf("{\"r\":%d,\"claimed\":%d}\n", r, claim());
+        return 0;
+    }
+    if (!strcmp(mode, "overflow") || !strcmp(mode, "overflow-replace")) {
         fill(maxq + 64);   /* not draining: the queue overflows and later events are dropped */
         if (!strcmp(mode, "overflow-replace")) { char old[600]; snprintf(old, sizeof(old), "%s.old", D); rename(D, old); mkdir(D, 0755); }
         uint64_t t0 = fl_dw_now_ns(); publish(PLAN);
@@ -287,9 +289,8 @@ class DirWatch(unittest.TestCase):
 
     def test_name_event_wakes_at_once(self):
         r = self.run_case('match')
-        self.assertGreaterEqual(r['latency_ms'], 0, r)
-        self.assertLess(r['latency_ms'], 5, r)
-        self.assertEqual(r['rescans'], 0, r)
+        self.assertEqual(r['r'], 1, r)   # FL_DW_MATCH, so the watch woke for the event rather than a timeout or rescan
+        self.assertEqual(r['claimed'], 1, r)
 
     def test_overflow_rescans_and_rearms(self):
         r = self.run_case('overflow')

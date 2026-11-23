@@ -159,6 +159,69 @@ class T(unittest.TestCase):
 '''
 
 
+MANY_CLASSES = '''
+import os, unittest
+def mark(t):
+    open(os.path.join(os.environ['FL_MARKS'], '%s.%s-%d' % (type(t).__name__, t._testMethodName, os.getpid())), 'w').close()
+def setUpModule():
+    os.environ['FL_MODULE_SET_UP'] = '1'
+class Base(unittest.TestCase):
+    def test_base(self):
+        mark(self)
+''' + ''.join('''
+class %s(unittest.TestCase):
+    def test_1(self):
+        assert os.environ.get('FL_MODULE_SET_UP') == '1'
+        mark(self)
+    def test_2(self):
+        mark(self)
+''' % c for c in 'ABCD')
+TWO_LONG_CLASSES = '''
+import os, unittest
+def mark(t):
+    open(os.path.join(os.environ['FL_MARKS'], '%s.%s-%d' % (type(t).__name__, t._testMethodName, os.getpid())), 'w').close()
+class Loose(unittest.TestCase):
+    def test_1(self): mark(self)
+    def test_2(self): mark(self)
+    def test_3(self): mark(self)
+class Fixtured(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.ready = True
+    def test_1(self): mark(self)
+    def test_2(self): mark(self)
+    def test_3(self): mark(self)
+class Together(unittest.TestCase):
+    pr_check_keep_together = True
+    def test_1(self): mark(self)
+    def test_2(self): mark(self)
+'''
+LOAD_TESTS = '''
+import unittest
+class A(unittest.TestCase):
+    def test_kept(self):
+        pass
+    def test_dropped(self):
+        self.fail('load_tests leaves this out')
+class B(unittest.TestCase):
+    def test_kept(self):
+        pass
+def load_tests(loader, tests, pattern):
+    return unittest.TestSuite([A('test_kept'), B('test_kept')])
+'''
+# a module whose classes depend on how many times it was imported: its parts cannot add up to one file
+SHIFTY = '''
+import os, unittest
+n = len(os.listdir(os.environ['FL_MARKS']))
+open(os.path.join(os.environ['FL_MARKS'], 'import-%d' % os.getpid()), 'w').close()
+class A(unittest.TestCase):
+    def test_a(self):
+        pass
+for i in range(n):
+    globals()['Extra%d' % i] = type('Extra%d' % i, (unittest.TestCase,), {'test_x': lambda self: None})
+'''
+
+
 class Shard(unittest.TestCase):
     def setUp(self):
         self.t = tempfile.TemporaryDirectory()
@@ -174,9 +237,12 @@ class Shard(unittest.TestCase):
         self.short = self.root / 'short'       # the parent of the short test folders (/tmp on a real run)
         self.short.mkdir()
         self.env = dict(os.environ, TMPDIR=str(self.tmp), FROSTLINE_PR_CHECK_SHORT_PARENT=str(self.short), FROSTLINE_PR_CHECK_SLOT_DIR=str(self.root / 'slots'), FL_MARKS=str(self.marks),
-                        FL_RUN_ROOT=str(self.short), FL_FLAKY_MARK=str(self.root / 'flaky'), FROSTLINE_PR_CHECK_BUDGET='off')
+                        FL_RUN_ROOT=str(self.short), FL_FLAKY_MARK=str(self.root / 'flaky'), FROSTLINE_PR_CHECK_BUDGET='off',
+                        FROSTLINE_PR_CHECK_DURATIONS_CACHE=str(self.root / 'durations-cache.json'))
         for k in ('FROSTLINE_PR_CHECK_SLOT_HELD', 'FROSTLINE_PR_CHECK_BUDGET_HELD', 'FROSTLINE_PR_CHECK_RUN_DIR',
-                  'FROSTLINE_PR_CHECK_WORKERS', 'FROSTLINE_PR_CHECK_MAX_WORKERS', 'FROSTLINE_PR_CHECK_JOB_FILES'):
+                  'FROSTLINE_PR_CHECK_WORKERS', 'FROSTLINE_PR_CHECK_MAX_WORKERS', 'FROSTLINE_PR_CHECK_WORKERS_PER_CPU',
+                  'FROSTLINE_PR_CHECK_JOB_FILES', 'FROSTLINE_PR_CHECK_SPLIT_S',
+                  'FROSTLINE_PR_CHECK_RUNNER', 'FROSTLINE_PR_CHECK_ON_RUNNER'):
             self.env.pop(k, None)
         self.copy_src(SRC.read_text())
 
@@ -277,6 +343,54 @@ class Shard(unittest.TestCase):
         rc, out = self.run_check('--suite', s)
         self.assertEqual(rc, 0, out)
         self.assertRegex(out, r'PR-CHECK tests PASS suite=s unittest=3 scripts=1 \d+s')   # Base's test, and Roles' own and inherited (Base is imported into the file); the print-only file is a script
+
+    def test_a_split_file_runs_every_test_once_across_its_parts(self):
+        s = self.suite(test_many=MANY_CLASSES)
+        rc, out = self.run_check('--suite', s, '--profile', FROSTLINE_PR_CHECK_SPLIT_S='0.001', FROSTLINE_PR_CHECK_WORKERS='4')
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r'PR-CHECK tests PASS suite=s unittest=9 scripts=0 \d+s')
+        self.assertIn('test_many@0/', out)
+        ran = sorted(n.split('-')[0] for n in os.listdir(self.marks))
+        self.assertEqual(ran, sorted(['%s.test_%d' % (c, i) for c in ('A', 'B', 'C', 'D') for i in (1, 2)] + ['Base.test_base']))
+        pids = {n.rsplit('-', 1)[1] for n in os.listdir(self.marks)}
+        self.assertGreater(len(pids), 1, 'the parts ran in processes of their own')
+        cache = json.loads((self.root / 'durations-cache.json').read_text())
+        self.assertIn('test_many.A', cache['classes']['s'])
+        self.assertIn('test_many', cache['suites']['s'])
+
+    def test_a_long_class_without_class_fixtures_is_dealt_test_by_test(self):
+        s = self.suite(test_two=TWO_LONG_CLASSES)
+        (self.root / 'durations-cache.json').write_text(json.dumps({'suites': {s: {'test_two': 400.0}},
+                                                                   'classes': {s: {'test_two.Loose': 200.0, 'test_two.Fixtured': 200.0}}}))
+        rc, out = self.run_check('--suite', s, FROSTLINE_PR_CHECK_SPLIT_S='100', FROSTLINE_PR_CHECK_WORKERS='4')
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r'PR-CHECK tests PASS suite=s unittest=8 scripts=0 \d+s')
+        by = {}
+        for n in os.listdir(self.marks):
+            cls, pid = n.split('.')[0], n.rsplit('-', 1)[1]
+            by.setdefault(cls, set()).add(pid)
+        self.assertGreater(len(by['Loose']), 1, 'the loose class was dealt across parts: %s' % by)
+        self.assertEqual(len(by['Fixtured']), 1, 'a class with setUpClass stays in one process: %s' % by)
+        self.assertEqual(len(by['Together']), 1, 'pr_check_keep_together keeps a class whole: %s' % by)
+
+    def test_a_split_file_keeps_its_load_tests(self):
+        s = self.suite(test_lt=LOAD_TESTS)
+        rc, out = self.run_check('--suite', s, FROSTLINE_PR_CHECK_SPLIT_S='0.001')
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r'PR-CHECK tests PASS suite=s unittest=2 scripts=0 \d+s')
+
+    def test_parts_that_do_not_add_up_to_the_file_fail_the_run(self):
+        s = self.suite(test_shifty=SHIFTY)
+        rc, out = self.run_check('--suite', s, FROSTLINE_PR_CHECK_SPLIT_S='0.001', FROSTLINE_PR_CHECK_WORKERS='1')
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r'split file test_shifty: its \d+ parts ran \d+ distinct of')
+
+    def test_a_failure_in_a_part_is_rerun_and_fails_twice(self):
+        s = self.suite(test_many=MANY_CLASSES.replace("    def test_2(self):\n        mark(self)", "    def test_2(self):\n        mark(self)\n        assert type(self).__name__ != 'C'"))
+        rc, out = self.run_check('--suite', s, FROSTLINE_PR_CHECK_SPLIT_S='0.001')
+        self.assertEqual(rc, 1, out)
+        self.assertIn('unittest 1 failed twice', out)
+        self.assertIn('C.test_2', out)
 
     def test_record_durations_writes_a_file_the_next_run_reads(self):
         s = self.suite(test_a=RECORDING, test_b=RECORDING, test_script=SCRIPT)
@@ -501,7 +615,7 @@ class Planner(unittest.TestCase):
     def test_every_file_is_in_exactly_one_job_and_the_biggest_is_alone(self):
         d = {'big': 100.0, **{'f%d' % i: 5.0 for i in range(30)}, **{'tiny%d' % i: 0.1 for i in range(20)}}
         sr = self.runs(d)
-        with mock.patch.object(PC, 'JOB_FILES', 3):
+        with mock.patch.object(PC, 'JOB_FILES', 3), mock.patch.object(PC, 'SPLIT_S', 0):
             PC.plan_jobs([sr])
         files = [n for j in sr.jobs for n in j.names]
         self.assertEqual(sorted(files), sorted(d))
@@ -510,11 +624,37 @@ class Planner(unittest.TestCase):
 
     def test_a_file_with_no_record_is_sized_by_its_bytes(self):
         sr = self.runs({'known': 10.0}, sizes={'known': 1000, 'unknown': 5000})
-        with mock.patch.object(PC, 'JOB_FILES', 1):
+        with mock.patch.object(PC, 'JOB_FILES', 1), mock.patch.object(PC, 'SPLIT_S', 0):
             PC.plan_jobs([sr])
         est = {j.names[0]: j.est for j in sr.jobs}
         self.assertAlmostEqual(est['known'], 10.0)
         self.assertAlmostEqual(est['unknown'], 50.0)      # the rate of the files that have a record: 10 s per 1000 bytes
+
+    def test_a_file_longer_than_split_s_is_cut_into_parts_that_each_run_alone(self):
+        sr = self.runs({'big': 100.0, 'small': 5.0, 'other': 4.0})
+        with mock.patch.object(PC, 'JOB_FILES', 8), mock.patch.object(PC, 'SPLIT_S', 30.0):
+            PC.plan_jobs([sr])
+        parts = [j.names for j in sr.jobs if any(n.startswith('big') for n in j.names)]
+        self.assertEqual(parts, [['big@0/4'], ['big@1/4'], ['big@2/4'], ['big@3/4']])
+        self.assertEqual(sorted(n for j in sr.jobs for n in j.names if not n.startswith('big')), ['other', 'small'])
+        self.assertTrue(all(abs(j.est - 25.0) < 1e-9 for j in sr.jobs if j.names[0].startswith('big')))
+
+    def test_parts_never_exceed_max_parts(self):
+        sr = self.runs({'huge': 10000.0})
+        with mock.patch.object(PC, 'SPLIT_S', 1.0):
+            PC.plan_jobs([sr])
+        self.assertEqual(len(sr.jobs), PC.MAX_PARTS)
+
+    def test_the_durations_cache_is_read_over_the_durations_file(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        f, c = Path(t.name) / 'd.json', Path(t.name) / 'cache.json'
+        f.write_text(json.dumps({'suites': {'s': {'a': 1.0, 'b': 2.0}}, 'classes': {'s': {'a.A': 1.0}}}))
+        c.write_text(json.dumps({'suites': {'s': {'b': 9.0, 'new': 3.0}}, 'classes': {'s': {'a.A': 4.0}}}))
+        with mock.patch.object(PC, 'DURATIONS_FILE', f), mock.patch.object(PC, 'DURATIONS_CACHE', c):
+            self.assertEqual(PC.load_durations(), {'s': {'a': 1.0, 'b': 9.0, 'new': 3.0}})
+            self.assertEqual(PC.load_durations(key='classes'), {'s': {'a.A': 4.0}})
+            self.assertEqual(PC.load_durations(f), {'s': {'a': 1.0, 'b': 2.0}})     # an explicit file is read alone
 
     def test_serial_files_are_each_their_own_exclusive_job(self):
         sr = self.runs({'a': 1.0, 'b': 1.0, 'c': 1.0})
@@ -537,7 +677,7 @@ class Planner(unittest.TestCase):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         held = []
-        with mock.patch.object(PC, 'SLOT_DIR', Path(t.name)), mock.patch.object(PC, 'cpu_count', lambda: 8), \
+        with mock.patch.multiple(PC, SLOT_DIR=Path(t.name), cpu_count=lambda: 8, MAX_WORKERS=8, WORKERS_PER_CPU=1.0), \
                 mock.patch.dict(os.environ, {'FROSTLINE_PR_CHECK_WORKERS': ''}):
             self.assertEqual(PC.worker_allowance(), 8)
             for i in range(3):
@@ -545,8 +685,11 @@ class Planner(unittest.TestCase):
                 fcntl.flock(f, fcntl.LOCK_EX)
                 held.append(f)
                 self.assertEqual(PC.active_checks(), i + 1)
-                self.assertEqual(PC.worker_allowance(), max(1, min(PC.MAX_WORKERS, 8 // (i + 1))))
-            self.assertEqual(PC.worker_allowance(own_slot=False), max(1, min(PC.MAX_WORKERS, int(8 * PC.WORKERS_PER_CPU) // 4)))
+                self.assertEqual(PC.worker_allowance(), 8 // (i + 1))
+            self.assertEqual(PC.worker_allowance(own_slot=False), 2)
+            with mock.patch.multiple(PC, MAX_WORKERS=12, WORKERS_PER_CPU=1.5):
+                self.assertEqual(PC.worker_allowance(), 4)
+                self.assertEqual(PC.worker_allowance(own_slot=False), 3)
             held[0].close()
             self.assertEqual(PC.active_checks(), 2)
         for f in held:

@@ -353,7 +353,8 @@ out['s6_note'] = (SCR / 'note-s6').read_text().strip() if (SCR / 'note-s6').exis
 
 # -- S8 review 16: the ruleset watcher (guard-monitor, nft netlink events) re-asserts the guard at once after a flush
 stop_ev = threading.Event()
-threading.Thread(target=FL.monitor, args=(stop_ev, FW), daemon=True).start()
+watcher = threading.Thread(target=FL.monitor, args=(stop_ev, FW), daemon=True)
+watcher.start()
 time.sleep(0.5)                                # the watcher re-asserts at start (the guard is already there: quiet)
 nft('flush', 'ruleset')
 t0 = time.time()
@@ -368,4 +369,6 @@ out['s8_got'] = sq8.received if not isinstance(sq8, str) else None
 if not isinstance(sq8, str):
     sq8.close()
 stop_ev.set()
+watcher.join(10)                               # its `nft monitor` is ended, not left behind when this script exits
+out['s8_watcher_ended'] = not watcher.is_alive()
 print(json.dumps(out))

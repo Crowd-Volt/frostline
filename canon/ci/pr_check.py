@@ -70,6 +70,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -85,6 +86,22 @@ REPO = Path(__file__).resolve().parents[2]
 # The suites and lint roots are in canon/ci/suites.json, in a `public` section (ships in the open-source tree) and a `private`
 # one (lab tooling). The private tree runs both; an export carries a copy with only `public`. Paths are relative to the repo root.
 SUITES_FILE = REPO / 'canon/ci/suites.json'
+_TI = []
+
+
+def ti():
+    """canon/ci/test_impact.py, loaded the first time --affected or --record-impact needs it (a copy of this file alone still runs)."""
+    if not _TI:
+        spec = importlib.util.spec_from_file_location('frostline_test_impact', Path(__file__).resolve().parent / 'test_impact.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _TI.append(mod)
+    return _TI[0]
+
+
+IMPACT_DIR = Path(os.environ.get('FROSTLINE_PR_CHECK_IMPACT_DIR')
+                  or Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'frostline-pr-check/impact')
+TRACE = {'dir': None, 'git_dirs': []}         # --record-impact: where the raw traces go (outside the scratch cap), parsed after each job
 
 
 def load_suites(path=SUITES_FILE):
@@ -241,10 +258,17 @@ def force_rmtree(path):
 def test_process(argv, *, base, env, timeout, legacy=False):
     """Run one test process in its own session; on a timeout or any way out of this function its whole group is killed."""
     scratch = tempfile.mkdtemp(prefix='scoreboard-fixtures-', dir=env['TMPDIR']) if legacy else env['TMPDIR']
+    env = dict(env)
+    trace = env.pop('_FPC_TRACE', None)
+    test_argv = list(argv)
+    if trace:                                  # --record-impact: this process and every child under strace (canon/ci/test_impact.py)
+        argv = ti().STRACE + ['-o', trace] + list(argv)
     p = subprocess.Popen(argv, cwd=scratch, env=dict(env, TMPDIR=scratch, TEMP=scratch, TMP=scratch), start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
     with LIVE_LOCK:
         LIVE.add(p)
+    if trace:
+        threading.Thread(target=end_strace_with_tracee, args=(p, trace, test_argv), daemon=True).start()
     try:
         out, _ = p.communicate(timeout=timeout)
         return subprocess.CompletedProcess(argv, p.returncode, out)
@@ -258,6 +282,64 @@ def test_process(argv, *, base, env, timeout, legacy=False):
             LIVE.discard(p)
         if legacy:
             force_rmtree(scratch)
+
+
+def end_strace_with_tracee(p, trace, test_argv):
+    """strace -f waits for every process it follows; one a test left behind (reparented, out of the group's reach until this job ends)
+    kept a recorded job waiting for its timeout (`nft monitor` from test_forward_guard_r23, 2026-11-22). When the test's own process
+    (strace's child) has ended, the rest of the job's group is ended, as it is at the end of every job."""
+    child = None
+    want = '\0'.join(test_argv) + '\0'
+    t_end = time.time() + 60
+    while child is None and p.poll() is None and time.time() < t_end:
+        # strace's child running the test's own command line (strace forks short-lived probe children of its own first)
+        try:
+            for k in Path(f'/proc/{p.pid}/task/{p.pid}/children').read_text().split():
+                try:
+                    if Path(f'/proc/{k}/cmdline').read_text() == want:
+                        child = int(k)
+                        break
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        if child is None:
+            time.sleep(0.05)
+    if child is None:
+        return
+    while p.poll() is None:
+        try:
+            if Path(f'/proc/{child}/stat').read_text().rsplit(')', 1)[1].split()[0] in ('Z', 'X'):
+                break
+        except (OSError, IndexError):
+            break
+        time.sleep(0.2)
+    time.sleep(0.5)
+    if p.poll() is not None:
+        return
+    # what the test left behind in the job's group ends now (it would at the job's end anyway); strace then exits on its own, with its
+    # output complete. One that left the group is out of reach: then strace is killed and the job does not count as recorded.
+    for d in Path('/proc').iterdir():
+        if d.name.isdigit() and int(d.name) != p.pid:
+            try:
+                if int((d / 'stat').read_text().rsplit(')', 1)[1].split()[2]) == p.pid:
+                    os.kill(int(d.name), signal.SIGKILL)
+            except (OSError, IndexError, ValueError):
+                pass
+    # strace may still follow a process that left the group (a daemon a test started with setsid: untraced it just outlives the job).
+    # SIGINT makes strace detach from everything and write what it has; SIGKILL only if that does not end it (the trace may be cut then).
+    for sig, how in ((None, None), (signal.SIGINT, 'detached'), (signal.SIGKILL, 'killed')):
+        if sig is not None:
+            try:
+                p.send_signal(sig)
+            except ProcessLookupError:
+                return
+            Path(trace + '.ended').write_text(how)
+        try:
+            p.wait(5)
+            return
+        except subprocess.TimeoutExpired:
+            pass
 
 
 def kill_group(p):
@@ -280,13 +362,26 @@ def kill_live():
 
 # ---- the unit runner: `python -m unittest NAMES` plus two records (who failed, who left what in TMPDIR) -----------------
 
+def set_base_path():
+    """The test process's sys.path[0]: the suite folder. The process is started with `python -P` (2026-11-22), so this file's folder
+    (canon/ci) is never on its path: a test did not import from it, but Python listed it for every import, and the dependency map
+    (canon/ci/test_impact.py) then had every test depend on what files canon/ci holds."""
+    base = os.environ.get('FROSTLINE_PR_CHECK_BASE') or os.getcwd()
+    if getattr(sys.flags, 'safe_path', False):
+        sys.path.insert(0, base)
+    else:
+        sys.path[0] = base
+
+
 def run_units(result_path, names):
     """Runs in the test process (this file started with --_units). Same loader, runner and output as `python -m unittest`."""
-    sys.path[0] = os.environ.get('FROSTLINE_PR_CHECK_BASE') or os.getcwd()   # as `python -m unittest` in the suite folder, and never this file's folder
+    set_base_path()                      # as `python -m unittest` in the suite folder, and never this file's folder
     sys.argv = ['python -m unittest'] + list(names)
     tmp = os.environ.get('TMPDIR') or tempfile.gettempdir()
     made = {}
     seconds = {}                         # module -> seconds from the end of the module's previous test (its set-up counts)
+    classes = {}                         # module.Class -> the same, by class (how a split file's parts are balanced next time)
+    parts = {}                           # module -> {'total': tests in the whole module, 'ran': [ids of this part]} for a `module@i/k` name
     per_test = {}                        # test id -> [wall seconds, CPU seconds (this process and the children it waited for)]
     clock = [None]
 
@@ -313,13 +408,76 @@ def run_units(result_path, names):
                 per_test[test.id()] = [round(now - t0[0], 2), round(sum(os.times()[:4]) - t0[1], 2)]
             mod = type(test).__module__
             seconds[mod] = seconds.get(mod, 0.0) + now - (clock[0] or now)
+            key = f'{mod}.{type(test).__name__}'
+            classes[key] = round(classes.get(key, 0.0) + now - (clock[0] or now), 3)
             clock[0] = now
             super().stopTest(test)
 
     class Runner(unittest.TextTestRunner):
         resultclass = Tracking
 
-    prog = unittest.main(module=None, argv=sys.argv, testRunner=Runner, exit=False)
+    estimates = {}
+    try:
+        estimates = json.loads(Path(os.environ['FROSTLINE_PR_CHECK_PARTS']).read_text())
+    except (KeyError, OSError, ValueError):
+        pass
+
+    class PartLoader(unittest.TestLoader):
+        """`module@i/k`: part i of k of what `python -m unittest module` loads (see SPLIT_S)."""
+        def loadTestsFromName(self, name, module=None):
+            m = re.fullmatch(r'(.+)@(\d+)/(\d+)', name)
+            if not m:
+                return super().loadTestsFromName(name, module)
+            mod, i, k = m.group(1), int(m.group(2)), int(m.group(3))
+            whole = super().loadTestsFromName(mod, module)
+            cls_est, test_est = estimates.get('classes') or {}, estimates.get('tests') or {}
+
+            def ckey(t):
+                return f'{type(t).__module__}.{type(t).__name__}'
+            known = [cls_est[c] for c in {ckey(t) for t in iter_tests(whole)} if cls_est.get(c, 0) > 0]
+            default = (sum(known) / len(known)) if known else 1.0
+            groups = []                                      # (seconds, first test id, suite or test)
+            for g in whole:
+                tests_ = list(iter_tests(g))
+                if not tests_:
+                    continue
+                cs = sorted({ckey(t) for t in tests_})
+                secs = sum(cls_est.get(c, default) for c in cs)
+                if secs > SPLIT_S and len(cs) == 1 and len(tests_) > 1 and splittable(type(tests_[0])):
+                    # a long class with no class fixture: its tests are dealt one by one (a recorded test keeps its seconds, the
+                    # rest share what is left of the class's)
+                    rec_ = {t.id(): test_est[t.id()] for t in tests_ if t.id() in test_est}
+                    rest = max(secs - sum(rec_.values()), 0.0) / max(len(tests_) - len(rec_), 1)
+                    groups += [(rec_.get(t.id(), rest), t.id(), t) for t in tests_]
+                else:
+                    groups.append((secs, tests_[0].id(), g))
+            load = [0.0] * k
+            mine = []
+            for secs, _first, g in sorted(groups, key=lambda x: (-x[0], x[1])):
+                j = min(range(k), key=lambda x: (load[x], x))
+                load[j] += secs
+                if j == i:
+                    mine.append(g)
+            ran = [t.id() for g in mine for t in iter_tests(g)]
+            parts[mod] = {'total': whole.countTestCases(), 'ran': ran}
+            return self.suiteClass(mine)
+
+    def splittable(cls):
+        """A class whose tests may run in different processes: no setUpClass/tearDownClass of its own (or of a base outside unittest),
+        and not marked `pr_check_keep_together = True`."""
+        if getattr(cls, 'pr_check_keep_together', False):
+            return False
+        return not any(('setUpClass' in vars(c) or 'tearDownClass' in vars(c)) for c in cls.__mro__
+                       if c is not object and not c.__module__.startswith('unittest'))
+
+    def iter_tests(suite):
+        if isinstance(suite, unittest.TestSuite):
+            for t in suite:
+                yield from iter_tests(t)
+        else:
+            yield suite
+
+    prog = unittest.main(module=None, argv=sys.argv, testRunner=Runner, testLoader=PartLoader(), exit=False)
     res = prog.result
     failed, not_rerunnable = [], 0
     for test, _tb in res.failures + res.errors + [(t, None) for t in res.unexpectedSuccesses]:
@@ -330,14 +488,14 @@ def run_units(result_path, names):
         else:
             not_rerunnable += 1                          # setUpClass, setUpModule, a module that does not import
     Path(result_path).write_text(json.dumps({'ran': res.testsRun, 'failed': failed, 'not_rerunnable': not_rerunnable,
-                                             'seconds': seconds, 'tests': per_test,
+                                             'seconds': seconds, 'tests': per_test, 'classes': classes, 'parts': parts,
                                              'made': {n: t for n, t in made.items() if os.path.lexists(os.path.join(tmp, n))}}))
     return 0 if res.wasSuccessful() else 1
 
 
 def list_units(names):
     """Runs in a process of its own (this file started with --_inventory): the ids `python -m unittest NAMES` would run, one per line."""
-    sys.path[0] = os.environ.get('FROSTLINE_PR_CHECK_BASE') or os.getcwd()
+    set_base_path()
 
     def ids(suite):
         for t in suite:
@@ -362,7 +520,7 @@ def inventory(suites, only=None):
         for u in units:
             env = dict(os.environ, PYTHONPATH=str(tests_dir) + os.pathsep + os.environ.get('PYTHONPATH', ''), PYTHONDONTWRITEBYTECODE='1',
                        FROSTLINE_PR_CHECK_BASE=str(REPO / suite))
-            r = subprocess.run([sys.executable, str(Path(__file__).resolve()), '--_inventory', u], env=env, cwd=tempfile.gettempdir(),
+            r = subprocess.run([sys.executable, '-P', str(Path(__file__).resolve()), '--_inventory', u], env=env, cwd=tempfile.gettempdir(),
                                capture_output=True, text=True, timeout=SUITE_TIMEOUT)
             got[u] = sorted(l for l in r.stdout.splitlines() if l.strip())
         out[suite] = {'unittest': got, 'scripts': [f.name for f in scripts]}
@@ -373,8 +531,8 @@ def units_process(names, *, base, env, result, legacy=False):
     """-> (output, exit code, record or None). The record is missing when the process timed out or died."""
     result.unlink(missing_ok=True)
     try:
-        r = test_process([sys.executable, str(Path(__file__).resolve()), '--_units', str(result)] + names, base=base, env=env,
-                         timeout=SUITE_TIMEOUT, legacy=legacy)
+        r = test_process([sys.executable, '-P', str(Path(__file__).resolve()), '--_units', str(result)] + names, base=base, env=env,
+                         timeout=SUITE_TIMEOUT * (3 if env.get('_FPC_TRACE') else 1), legacy=legacy)   # strace slows a job down
         out, rc = r.stdout, r.returncode
     except subprocess.TimeoutExpired as e:
         out, rc = e.output or '', 124
@@ -403,6 +561,14 @@ SCRIPT_GUESS_S = 5
 JOB_PARTS = 24                  # a job is about 1/24 of all the work, or one file when that file is longer
 JOB_MIN_S = 6
 JOB_FILES = int(os.environ.get('FROSTLINE_PR_CHECK_JOB_FILES') or 1)   # test files in one process at most; 1 = each file alone
+# A file longer than SPLIT_S is cut into parts that run as jobs of their own (2026-11-22, check-speed): on an idle 8-CPU box one 165 s
+# file (test_release_driver_parallel) was the whole critical path of a 205 s check. A part is `module@i/k`: the test process loads the
+# module as unittest would (load_tests included), deals its top-level groups (one per TestCase class) to k parts by their recorded seconds,
+# and runs part i. Every part reports the module's test count, so a check where the parts did not run every test of the file fails.
+SPLIT_S = float(os.environ.get('FROSTLINE_PR_CHECK_SPLIT_S') or 30)
+MAX_PARTS = 8
+DURATIONS_CACHE = Path(os.environ.get('FROSTLINE_PR_CHECK_DURATIONS_CACHE')
+                       or Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'frostline-pr-check/durations.json')
 # Test files that must not share the box with other tests (they read the machine's process list, or hold a fixed port): they run
 # alone, after everything else. suite -> file names. Add a file here only with the run that showed it failing beside others.
 SERIAL_UNITS = {}
@@ -411,13 +577,76 @@ PROFILE_MIN_S = 0.5             # a test at least this long is kept, with its CP
 _say_lock = threading.Lock()
 
 
-def load_durations(path=None):
-    """{suite: {file: seconds}} from the durations file; {} when it is missing or unreadable (the file sizes are used then)."""
+def _read_durations(path, key='suites'):
     try:
-        got = json.loads(Path(path or DURATIONS_FILE).read_text())['suites']
+        got = json.loads(Path(path).read_text())[key]
         return {s: {k: float(v) for k, v in d.items()} for s, d in got.items()}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
+
+
+def load_durations(path=None, key='suites'):
+    """{suite: {file: seconds}} (key='classes': {suite: {module.Class: seconds}}) from the durations file, overlaid by this box's cache of
+    the last runs (DURATIONS_CACHE: a file that is new since the durations file was written still starts first); {} when neither can be read
+    (the file sizes are used then)."""
+    got = _read_durations(path or DURATIONS_FILE, key)
+    if path is None:
+        for s, d in _read_durations(DURATIONS_CACHE, key).items():
+            got.setdefault(s, {}).update(d)
+    return got
+
+
+def run_seconds(runs):
+    """({suite: {file: seconds}}, {suite: {module.Class: seconds}}, {suite: {test id: seconds}}) measured in this run (a test only when
+    it took PROFILE_MIN_S or more): the parts of a split file are added up."""
+    files, classes, tests_ = {}, {}, {}
+    for sr in runs:
+        d, c, t = {}, {}, {}
+        for job in sr.jobs:
+            if not job.res:
+                continue
+            if job.kind == 'units':
+                rec = job.res.get('rec') or {}
+                for k, v in (rec.get('seconds') or {}).items():
+                    d[k] = round(d.get(k, 0.0) + v, 2)
+                for k, v in (rec.get('classes') or {}).items():
+                    c[k] = round(c.get(k, 0.0) + v, 2)
+                for k, (wall, _cpu) in (rec.get('tests') or {}).items():
+                    t[k] = wall
+            else:
+                d['script ' + job.script.name] = round(job.res['seconds'], 2)
+        if d:
+            files[sr.suite] = d
+        if c:
+            classes[sr.suite] = c
+        if t:
+            tests_[sr.suite] = t
+    return files, classes, tests_
+
+
+def update_duration_cache(runs, path=None):
+    """Keep what this run measured in the box's cache (pass or fail: a slow file is slow either way), so the next run sizes its jobs by
+    today's code, not by the durations file of the last --record-durations. Best effort: a check never fails on its cache."""
+    path = Path(path or DURATIONS_CACHE)
+    files, classes, tests_ = run_seconds(runs)
+    if not files:
+        return
+    try:
+        old = json.loads(path.read_text())
+    except (OSError, ValueError):
+        old = {}
+    try:
+        for key, new in (('suites', files), ('classes', classes), ('tests', tests_)):
+            got = old.get(key) if isinstance(old.get(key), dict) else {}
+            for s, d in new.items():
+                got.setdefault(s, {}).update(d)
+            old[key] = got
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f'.{path.name}.{os.getpid()}')
+        tmp.write_text(json.dumps(old, indent=0, sort_keys=True) + '\n')
+        os.replace(tmp, path)
+    except OSError:
+        pass
 
 
 def cpu_count():
@@ -522,7 +751,7 @@ class SuiteRun:
 class Job:
     def __init__(self, sr, n, kind, names=(), script=None, est=1.0, legacy=False, retry=False):
         self.sr, self.n, self.kind, self.names, self.script, self.est, self.legacy, self.retry = sr, n, kind, list(names), script, est, legacy, retry
-        self.exclusive = kind == 'units' and not retry and any(x in SERIAL_UNITS.get(sr.suite, ()) for x in names)
+        self.exclusive = kind == 'units' and not retry and any(x.split('@')[0] in SERIAL_UNITS.get(sr.suite, ()) for x in names)
         self.tmp = None                  # made when the job starts: a short folder (short_tmp), whatever the run folder is
         self.res = None
 
@@ -571,6 +800,11 @@ def plan_jobs(runs):
         bins = []                                            # [seconds, [files], legacy, alone]
         for _, name, secs, legacy in sorted((x for x in sized if x[0] is sr), key=lambda x: -x[2]):
             alone = name in SERIAL_UNITS.get(sr.suite, ())
+            k = min(MAX_PARTS, int(-(-secs // SPLIT_S))) if SPLIT_S > 0 else 1
+            if k > 1 and not legacy and not alone:
+                for i in range(k):
+                    bins.append([secs / k, [f'{name}@{i}/{k}'], legacy, True])
+                continue
             for b in bins:
                 if b[2] == legacy and not b[3] and not alone and b[0] + secs <= cap and len(b[1]) < JOB_FILES:
                     b[0] += secs
@@ -596,6 +830,8 @@ def job_env(job):
     e = dict(sr.env, TMPDIR=str(job.tmp), TEMP=str(job.tmp), TMP=str(job.tmp), HOME=str(home), FROSTLINE_PR_CHECK_BASE=str(sr.base),
              XDG_CONFIG_HOME=str(home / '.config'), XDG_CACHE_HOME=str(home / '.cache'), XDG_DATA_HOME=str(home / '.local/share'),
              XDG_STATE_HOME=str(home / '.local/state'))
+    if TRACE['dir'] and not job.retry:
+        e['_FPC_TRACE'] = str(Path(TRACE['dir']) / f'{sr.work.name}-{job.n}.strace')
     return e
 
 
@@ -608,6 +844,10 @@ def run_job(job):
     if job.kind == 'units':
         out, rc, rec = units_process(job.names, base=sr.base, env=e, result=sr.work / f'{"r" if job.retry else "u"}{job.n}.json', legacy=job.legacy)
         job.res = {'out': out, 'rc': rc, 'rec': rec, 'seconds': time.time() - t0}
+        ended = traced_end(e)
+        if ended and rec is not None and not rec.get('failed') and not rec.get('not_rerunnable') and rec.get('ran', 0) > 0:
+            job.res['rc'] = 0              # the test process finished and passed (its record is written at its end); strace was ended after it
+        job.res['impact'] = None if ended == 'killed' else parse_job_trace(e)
         return
     try:
         r = test_process([sys.executable, str(job.script)], base=sr.base, env=e, timeout=300, legacy=job.legacy)
@@ -615,7 +855,64 @@ def run_job(job):
     except subprocess.TimeoutExpired:
         out, rc = '', 124
     made = {name: f'script {job.script.name}' for name in os.listdir(job.tmp)}
-    job.res = {'out': out, 'rc': rc, 'made': made, 'seconds': time.time() - t0}
+    ended = traced_end(e)
+    job.res = {'out': out, 'rc': rc, 'made': made, 'seconds': time.time() - t0, 'impact': None if ended else parse_job_trace(e)}
+
+
+def traced_end(env):
+    """How end_strace_with_tracee ended a traced job's strace after the test process had exited: None, 'detached' or 'killed'."""
+    raw = env.get('_FPC_TRACE')
+    if not raw:
+        return None
+    try:
+        how = Path(raw + '.ended').read_text().strip()
+        os.unlink(raw + '.ended')
+        return how
+    except OSError:
+        return None
+
+
+def parse_job_trace(env):
+    """--record-impact: the job's raw trace -> {'touched', 'listed', 'git'} (repository paths), in a process of its own; the raw file is removed."""
+    raw = env.get('_FPC_TRACE')
+    if not raw:
+        return None
+    try:
+        r = subprocess.run([sys.executable, '-I', str(Path(__file__).resolve().parent / 'test_impact.py'), 'parse', raw, str(REPO)]
+                           + TRACE['git_dirs'], capture_output=True, text=True, timeout=600)
+        return json.loads(r.stdout) if r.returncode == 0 else None
+    except (subprocess.TimeoutExpired, ValueError, OSError):
+        return None
+    finally:
+        try:
+            os.unlink(raw)
+        except OSError:
+            pass
+
+
+def impact_results(runs):
+    """{suite: {file stem: record}} from the first attempts of this run's jobs: a file whose job failed or was not traced is `always`."""
+    out = {}
+    for sr in runs:
+        files = out.setdefault(sr.suite, {})
+        for job in sr.jobs:
+            if not job.res:
+                continue
+            stems = [x.split('@')[0] for x in job.names] if job.kind == 'units' else [job.script.stem]
+            imp, rc = job.res.get('impact'), job.res.get('rc')
+            for stem in stems:
+                r = files.setdefault(stem, {'status': 'ok', 'why': '', 'touched': set(), 'listed': set(), 'git': False})
+                if rc != 0:
+                    r['status'], r['why'] = 'always', f'its job exited {rc} while recorded (a failed test may not have read everything)'
+                if imp is None:
+                    r['status'], r['why'] = 'always', 'its trace could not be read'
+                    continue
+                if len(stems) > 1:
+                    r['status'], r['why'] = 'always', 'recorded in a job with other files'
+                r['touched'] |= set(imp['touched'])
+                r['listed'] |= set(imp['listed'])
+                r['git'] = r['git'] or imp['git']
+    return out
 
 
 def analyze_first(sr):
@@ -623,13 +920,20 @@ def analyze_first(sr):
     Sets sr.bad (the failures that cannot be rerun) and sr.ran."""
     sr.bad, sr.ran, sr.retries = [], 0, []
     to_rerun = {False: [], True: []}
+    split_ran = {}                           # module -> what its parts ran: together, every test of the module once
     for job in sorted(sr.jobs, key=lambda j: j.n):
         if job.kind == 'units':
             out, rc, rec = job.res['out'], job.res['rc'], job.res['rec']
             m = re.search(r'^Ran (\d+) tests? in', out, re.M)
             n_ran = int(m.group(1)) if m else 0
             sr.ran += n_ran
-            if rc == 0 and n_ran == 0:
+            split = all('@' in x for x in job.names)
+            for mod, part in ((rec or {}).get('parts') or {}).items():
+                acc = split_ran.setdefault(mod, {'total': set(), 'ran': [], 'jobs': 0})
+                acc['total'].add(part['total'])
+                acc['ran'] += part['ran']
+                acc['jobs'] += 1
+            if rc == 0 and n_ran == 0 and not split:
                 sr.bad.append('unittest job ran 0 tests: ' + ', '.join(job.names[:6]))
             if rc != 0:
                 heads = re.findall(r'^(?:ERROR|FAIL): .*$', out, re.M)
@@ -649,6 +953,22 @@ def analyze_first(sr):
             with _say_lock:
                 say(job.res['out'][-6000:])
             sr.retries.append(Job(sr, 1000 + job.n, 'script', script=job.script, est=job.est, legacy=job.legacy, retry=True))
+    want = {}
+    for job in sr.jobs:
+        for x in job.names:
+            m = re.fullmatch(r'(.+)@(\d+)/(\d+)', x)
+            if m:
+                want[m.group(1)] = int(m.group(3))
+    for mod, k in sorted(want.items()):
+        acc = split_ran.get(mod)
+        if acc is None or acc['jobs'] != k:
+            if not any('failed' in b or 'timed out' in b for b in sr.bad):
+                sr.bad.append(f'split file {mod}: {0 if acc is None else acc["jobs"]} of its {k} parts reported')
+            continue
+        ids = acc['ran']
+        if len(acc['total']) != 1 or len(ids) != len(set(ids)) or len(set(ids)) != next(iter(acc['total'])):
+            sr.bad.append(f'split file {mod}: its {k} parts ran {len(set(ids))} distinct of {sorted(acc["total"])} tests'
+                          f'{" (some twice)" if len(ids) != len(set(ids)) else ""}')
     for legacy, failed in to_rerun.items():
         if failed:
             # Once more, these tests alone (one process for the suite's failures): a test that passes now is named at the end of the run
@@ -833,20 +1153,20 @@ def write_durations(runs, path):
         got = json.loads(Path(path).read_text()).get('suites', {})
     except (OSError, ValueError, AttributeError):
         pass
-    for sr in runs:
-        d = {}
-        for job in sr.jobs:
-            if not job.res:
-                continue
-            if job.kind == 'units':
-                d.update({k: round(v, 2) for k, v in ((job.res.get('rec') or {}).get('seconds') or {}).items()})
-            else:
-                d['script ' + job.script.name] = round(job.res['seconds'], 2)
-        if d:
-            got[sr.suite] = dict(sorted(d.items()))
-    Path(path).write_text(json.dumps({'_doc': 'Seconds each test file took in one full run of canon/ci/pr_check.py on dev-box. '
-                                      'pr_check.py cuts its jobs by these; a file without a record is sized by its bytes. '
-                                      'Rewrite: python3 canon/ci/pr_check.py --record-durations FILE', 'suites': got}, indent=1) + '\n')
+    try:
+        got_classes = json.loads(Path(path).read_text()).get('classes', {})
+    except (OSError, ValueError, AttributeError):
+        got_classes = {}
+    files, classes, _tests = run_seconds(runs)
+    for suite, d in files.items():
+        got[suite] = dict(sorted(d.items()))
+    for suite, d in classes.items():
+        got_classes[suite] = dict(sorted(d.items()))
+    Path(path).write_text(json.dumps({'_doc': 'Seconds each test file (suites) and each TestCase class (classes) took in one full run of '
+                                      'canon/ci/pr_check.py. pr_check.py cuts its jobs by these, and splits a long file into parts by its classes; '
+                                      'a file without a record is sized by its bytes. The box\'s own cache of its last runs (DURATIONS_CACHE) is '
+                                      'read over this file. Rewrite: python3 canon/ci/pr_check.py --record-durations FILE',
+                                      'suites': got, 'classes': got_classes}, indent=1) + '\n')
 
 
 def print_profile(runs, top=30, dump=None):
@@ -874,7 +1194,7 @@ def print_profile(runs, top=30, dump=None):
         say(f'PR-CHECK profile written to {dump}')
 
 
-def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=None):
+def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=None, record_impact=None):
     """-> (rc, rerun_passed: [(suite, name)], leftovers: [(suite, entry, test)])."""
     missing = [f'{t} (get it: {how})' for t, how in HOST_TOOLS.items() if not shutil.which(t)]
     missing += [f'python module {m} (get it: {how})' for m, how in HOST_MODULES.items()
@@ -885,6 +1205,7 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
     rc = 0
     reruns, left = [], []
     durations = load_durations()
+    classes, per_test = load_durations(key='classes'), load_durations(key='tests')
     runs = []
     for n, s in enumerate(suites):
         sr, line = prepare_suite(s, env, Path(run_dir) / f's{n}', only, durations)
@@ -893,6 +1214,9 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
             rc = 1
         else:
             runs.append(sr)
+            parts = sr.work / 'parts.json'                   # what every part of a split file deals by: one copy, so all parts agree
+            parts.write_text(json.dumps({'classes': classes.get(s, {}), 'tests': per_test.get(s, {})}))
+            sr.env['FROSTLINE_PR_CHECK_PARTS'] = str(parts)
     plan_jobs(runs)
     for sr in runs:
         if not sr.jobs:
@@ -905,6 +1229,16 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
         left += [(sr.suite, name, test) for name, test in leftovers]
         if failed:
             rc = 1
+    if not record_impact:
+        update_duration_cache(runs)                          # (a traced run is slower than a real one: its seconds are not kept)
+    if record_impact:
+        imap = ti().merge_maps(ti().build_map(REPO, impact_results(runs)), record_impact)
+        Path(record_impact).parent.mkdir(parents=True, exist_ok=True)
+        Path(record_impact).write_text(json.dumps(imap) + '\n')
+        n = sum(len(v) for v in imap['suites'].values())
+        alw = sorted(f'{s.split("/")[-1]}:{k}' for s, v in imap['suites'].items() for k, r in v.items() if r['status'] != 'ok')
+        say(f'PR-CHECK impact: recorded {n} test files ({len(alw)} always: {", ".join(alw[:20])}{" ..." if len(alw) > 20 else ""}) '
+            f'of base {imap["base"][:12]} to {record_impact}')
     if profile:
         print_profile(runs, dump=profile if isinstance(profile, str) and profile != '-' else None)
     if record and not only and rc == 0:
@@ -1382,6 +1716,9 @@ def summarize(log_text, rc, log_path, limit=WAIT_LINES):
     final = next((l for l in reversed(lines) if re.match(r'PR-CHECK (PASS|FAIL|CANNOT RUN)\b', l)), None)
     out = [(final or 'PR-CHECK %s (no verdict line in the log)' % {0: 'PASS', 1: 'FAIL', 2: 'CANNOT RUN'}.get(rc, 'FAIL rc=%s' % rc))
            + '   log: ' + str(log_path)]
+    fallback = next((l for l in lines if l.startswith(RUNNER_MARK) and l.endswith('; running here')), None)
+    if fallback:
+        out.append(fallback)
     extra = []
     for l in lines:
         m = re.match(r'PR-CHECK (tests|lint|temp) FAIL\b(.*)', l)
@@ -1440,6 +1777,203 @@ def wait_run(argv):
     return rc
 
 
+# ---- --runner: the same check on a dedicated box (2026-11-22, check-speed) -----------------------------------------------------
+# dev-box runs ~15 agent lanes on 10 CPUs: a full check there took 396 s (CPU 730 s) where an idle 8-CPU runner took 205 s (CPU 631 s)
+# on the same commit, and the load-only failures (RERUN-PASSED) come from that contention. `--runner HOST` (or FROSTLINE_PR_CHECK_RUNNER=HOST)
+# runs this same check there: the working tree as it is now (tracked and untracked files, not ignored ones) becomes one commit object
+# (a copy of the index, `git add -A`, `git commit-tree`), is pushed over ssh to a bare repository on the runner (no GitHub credentials there),
+# checked out in one of RUNNER_WORKTREES worktrees and run with the same arguments. Its output is passed through line by line and its exit
+# status is this run's. If the runner cannot be reached before the check starts there, the check runs here and says so.
+# Runner set-up: a private note (a bare repo at ~/fl.git, python3, git, the HOST_TOOLS/HOST_MODULES below, a user manager).
+
+RUNNER_ENV = 'FROSTLINE_PR_CHECK_RUNNER'
+RUNNER_REPO = '~/fl.git'
+RUNNER_WORKTREES = 3
+RUNNER_MARK = 'PR-CHECK runner '
+
+RUNNER_SCRIPT = r'''
+set -u; umask 002
+exec 3<&0
+id=$1; shift
+cd ~ || exit 97
+mkdir -p ~/wt
+W=; n=%(n)d
+for i in $(seq 1 $n); do
+  exec 9>~/wt/lock$i
+  if flock -n 9; then W=~/wt/w$i; break; fi
+  exec 9>&-
+done
+if [ -z "$W" ]; then
+  i=$(( $(printf %%s "$id" | cksum | cut -d' ' -f1) %% n + 1 ))
+  echo "PR-CHECK runner $(hostname): all $n worktrees busy, waiting for w$i"
+  exec 9>~/wt/lock$i; flock 9; W=~/wt/w$i
+fi
+[ -d "$W" ] || git -C %(repo)s worktree add -q --detach "$W" "refs/check/$id" || exit 97
+cd "$W" || exit 97
+git checkout -q -f --detach "refs/check/$id" && git clean -q -ffdx && mkdir -p %(out)s || exit 97
+git -C %(repo)s update-ref -d "refs/check/$id"
+echo "PR-CHECK runner $(hostname): commit $(git rev-parse --short=12 HEAD) (this worktree, as it was when the check started) in $W"
+# Keep sharing the runner by active check count. The higher allowance covers time spent waiting on child processes.
+export FROSTLINE_PR_CHECK_WORKERS_PER_CPU=${FROSTLINE_PR_CHECK_WORKERS_PER_CPU:-1.5}
+export FROSTLINE_PR_CHECK_MAX_WORKERS=${FROSTLINE_PR_CHECK_MAX_WORKERS:-12}
+# Non-interactive Bash ignores SIGINT for asynchronous commands. Restore the default before Python starts.
+FROSTLINE_PR_CHECK_ON_RUNNER=1 env --default-signal=INT python3 canon/ci/pr_check.py "$@" < /dev/null &
+pid=$!
+# the caller closes stdin when it ends early: then the check is ended (fd 3: an & list without job control reads /dev/null)
+{ cat <&3 > /dev/null 2>&1; kill -TERM $pid 2>/dev/null; } > /dev/null 2>&1 &
+watch=$!
+exec 3<&-
+wait $pid; rc=$?
+pkill -P $watch 2>/dev/null; kill $watch 2>/dev/null
+exit $rc
+'''
+
+
+def snapshot_commit():
+    """-> the sha of a commit holding the working tree as it is (tracked + untracked, not ignored), parent HEAD; None when git cannot."""
+    def git(*args, env=None):
+        r = subprocess.run(['git', '-C', str(REPO)] + list(args), capture_output=True, text=True, env=env)
+        return r.stdout.strip() if r.returncode == 0 else None
+    index = git('rev-parse', '--git-path', 'index')
+    head = git('rev-parse', 'HEAD')
+    if not index or not head:
+        return None
+    index = Path(index) if os.path.isabs(index) else REPO / index
+    with tempfile.TemporaryDirectory(prefix='fpc-snap-') as d:
+        tmp_index = Path(d) / 'index'
+        try:
+            # copy2: the copy keeps the index's mtime, which git's racy-clean check compares files against. With a fresh mtime an edit of
+            # the same size made in the second of the last index write looked clean and was left out (caught by test_test_impact).
+            shutil.copy2(index, tmp_index)
+        except OSError:
+            pass                                  # a fresh index: git add hashes every file (slower, same tree)
+        env = dict(os.environ, GIT_INDEX_FILE=str(tmp_index))
+        if git('add', '-A', '.', env=env) is None:
+            return None
+        tree = git('write-tree', env=env)
+    if not tree:
+        return None
+    who = dict(os.environ, GIT_AUTHOR_NAME='pr_check', GIT_AUTHOR_EMAIL='pr-check@localhost', GIT_COMMITTER_NAME='pr_check',
+               GIT_COMMITTER_EMAIL='pr-check@localhost')        # a throwaway commit: it needs no identity of the box's user
+    return git('commit-tree', tree, '-p', head, '-m', 'pr_check snapshot of the working tree', env=who)
+
+
+RUNNER_OUT = '.pr-check-out'      # in the runner's worktree: the files --profile FILE / --record-durations write there, brought back here
+
+
+def runner_outputs(args, a):
+    """-> (args for the runner, {name: local path}): a file a flag writes is written in the runner's worktree and copied back here."""
+    out, fetch, k = [], {}, 0
+    files = {'--profile': a.profile, '--record-durations': a.record_durations, '--record-impact': a.record_impact or None}
+    while k < len(args):
+        x = args[k]
+        flag = x.split('=', 1)[0]
+        if flag in files and files[flag] not in (None, '-'):
+            name = flag.strip('-')
+            fetch[name] = str(Path(files[flag]).resolve()) if flag != '--record-durations' or files[flag] != str(DURATIONS_FILE) \
+                else str(DURATIONS_FILE)
+            out.append(f'{flag}={RUNNER_OUT}/{name}.json')
+            if '=' not in x and k + 1 < len(args) and args[k + 1] == files[flag]:
+                k += 1                                        # the value was its own argument
+        else:
+            out.append(x)
+        k += 1
+    return out, fetch
+
+
+def _mkdirs(path):
+    Path(path).mkdir(parents=True, exist_ok=True)
+    return str(path)
+
+
+def affected_selection(suites):
+    """--affected -> ({suite: [stems]}, reasons), or (None, reasons) when every suite runs. Says what it chose and why."""
+    snap = snapshot_commit()
+    maps = ti().load_maps(IMPACT_DIR)
+    best = None
+    for f, m in maps:
+        if subprocess.run(['git', '-C', str(REPO), 'cat-file', '-e', m['base'] + '^{commit}'], capture_output=True).returncode != 0:
+            continue
+        ch = ti().changes(REPO, m['base'], snap) if snap else None
+        if ch is not None and (best is None or len(ch) < len(best[2])):
+            best = (f, m, ch)
+    if best is None:
+        say(f'PR-CHECK affected: no dependency map in {IMPACT_DIR} whose base commit is here (record one: pr_check.py --record-impact); '
+            f'every suite runs')
+        return None, []
+    f, m, ch = best
+    test_files = {}
+    for s in suites:
+        units, scripts = split_tests(REPO / s / 'tests')
+        test_files[s] = sorted(set(units) | {x.stem for x in scripts})
+    sel, why = ti().select(m, ch, suites, test_files, ti().base_dirs(REPO, m['base']))
+    n = sum(len(v) for v in (sel or {}).values())
+    total = sum(len(v) for v in test_files.values())
+    say(f'PR-CHECK affected: {len(ch)} paths differ from {m["base"][:12]} (map {f.name}, recorded {m.get("recorded")} on {m.get("host")}); '
+        + ('every suite runs: ' + '; '.join(why) if sel is None else f'{n} of {total} test files selected'))
+    for line in why[:12]:
+        say('  ' + line)
+    if len(why) > 12:
+        say(f'  ... and {len(why) - 12} more')
+    return sel, why
+
+
+def run_on_runner(host, args, fetch=None):
+    """-> the exit status of the check run on HOST, or None when HOST could not be reached before the check started (run it here)."""
+    sha = snapshot_commit()
+    if not sha:
+        say(f'{RUNNER_MARK}{host}: git could not snapshot this worktree; running here')
+        return None
+    ref = 'refs/check/%s-%d-%s' % (time.strftime('%Y%m%dT%H%M%S', time.gmtime()), os.getpid(), sha[:12])
+    url = f'ssh://{host}/{RUNNER_REPO}'
+    refspecs = [f'{sha}:{ref}']
+    if subprocess.run(['git', '-C', str(REPO), 'rev-parse', '-q', '--verify', 'refs/remotes/origin/main'], capture_output=True).returncode == 0:
+        refspecs.append('+refs/remotes/origin/main:refs/remotes/origin/main')   # --changed / --affected need the merge base there
+    t0 = time.time()
+    push = subprocess.run(['git', '-C', str(REPO), 'push', '-q', '--no-verify', url] + refspecs, capture_output=True, text=True,
+                          env=dict(os.environ, GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=15'))
+    if push.returncode != 0:
+        say(f'{RUNNER_MARK}{host} unreachable (git push: {(push.stderr.strip().splitlines() or ["exit %d" % push.returncode])[-1][:160]}); running here')
+        return None
+    script = RUNNER_SCRIPT % {'n': RUNNER_WORKTREES, 'repo': RUNNER_REPO, 'out': RUNNER_OUT}
+    remote = 'bash -c ' + shlex.quote(script) + ' pr-check-runner ' + ' '.join(shlex.quote(x) for x in [ref.split('/', 2)[2]] + list(args))
+    p = subprocess.Popen(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=30', host, remote],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', bufsize=1)
+    started = False
+    where = None
+    try:
+        for line in p.stdout:
+            if not started and line.startswith(RUNNER_MARK) and ': commit ' in line:
+                started = True
+                where = line.rstrip().rsplit(' in ', 1)[-1]
+                line = line.rstrip('\n') + f' (pushed in {time.time() - t0:.0f}s)\n'
+            sys.stdout.write(line)
+            sys.stdout.flush()
+        rc = p.wait()
+    finally:
+        if p.poll() is None:              # this run is ending early (SIGTERM, Ctrl-C): closing stdin ends the check on the runner
+            try:
+                p.stdin.close()
+            except OSError:
+                pass
+            try:
+                p.wait(30)
+            except subprocess.TimeoutExpired:
+                p.kill()
+    if not started:
+        say(f'{RUNNER_MARK}{host}: the check did not start there (ssh exit {rc}); running here')
+        return None
+    if rc == 255:
+        say(f'{RUNNER_MARK}{host}: the connection was lost during the check; nothing from it counts. Run it again.')
+        return 2
+    for name, local in (fetch or {}).items():      # what the check wrote there (a file a failed run did not write is not there)
+        r = subprocess.run(['ssh', '-o', 'BatchMode=yes', host, f'cat {shlex.quote(where)}/{RUNNER_OUT}/{name}.json'], capture_output=True)
+        if r.returncode == 0 and r.stdout:
+            Path(local).write_bytes(r.stdout)
+            say(f'{RUNNER_MARK}{host}: {name} copied to {local}')
+    return rc if rc in (0, 1, 2) else 2
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Pull-request check: lint and the CLI unit tests.')
     ap.add_argument('--lint', action='store_true', help='lint only')
@@ -1465,9 +1999,31 @@ def main(argv=None):
                     help='list every test id each suite would run (the loader the check itself uses, one process per file), as JSON on stdout or in FILE; runs nothing')
     ap.add_argument('--_inventory', nargs='+', metavar='X', help=argparse.SUPPRESS)   # NAMES...: print their test ids
     ap.add_argument('--_units', nargs='+', metavar='X', help=argparse.SUPPRESS)   # RESULT.json NAMES...: the test process
+    ap.add_argument('--affected', action='store_true',
+                    help='lint, and only the test files whose recorded trace touched a path that differs from the dependency map\'s base '
+                         '(canon/ci/test_impact.py); every suite when no map fits. For iterating: takes no slot, not the check of record')
+    ap.add_argument('--record-impact', nargs='?', const='', metavar='FILE',
+                    help=f'run under strace and write the dependency map --affected reads (default {IMPACT_DIR}/BASE.json); needs strace')
+    ap.add_argument('--runner', metavar='HOST', default=os.environ.get(RUNNER_ENV) or None,
+                    help=f'run this check on HOST (an ssh name; also ${RUNNER_ENV}) with the working tree as it is; same output and exit status. '
+                         f'Runs here when HOST cannot be reached')
     a = ap.parse_args(argv)
     if a.wait:
         return wait_run(sys.argv[1:] if argv is None else list(argv))
+    if a.runner and not os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER') and not (a._units or a._inventory or a.inventory is not None):
+        raw = sys.argv[1:] if argv is None else list(argv)
+        args, k = [], 0
+        while k < len(raw):
+            if raw[k] == '--runner':
+                k += 2
+                continue
+            if not raw[k].startswith('--runner='):
+                args.append(raw[k])
+            k += 1
+        args, fetch = runner_outputs(args, a)
+        rc = run_on_runner(a.runner, args, fetch)
+        if rc is not None:
+            return rc
     if a._units:
         return run_units(a._units[0], a._units[1:])
     if a._inventory:
@@ -1493,6 +2049,26 @@ def main(argv=None):
             Path(a.inventory).write_text(text + '\n')
         return 0
     picked = None
+    if a.affected:
+        if a.only or a.lint or a.changed or a.record_impact is not None:
+            say('PR-CHECK CANNOT RUN: --affected does not go with --only, --lint, --changed or --record-impact')
+            return 2
+        sel, why = affected_selection(suites)
+        if sel is not None:
+            picked = sel
+            suites = [s for s in suites if s in sel]
+            only = sorted({n for names in sel.values() for n in names})
+            if not suites:
+                if do_lint:
+                    rc = lint(dict(os.environ))
+                    if rc:
+                        return rc
+                say('PR-CHECK PASS 0s (--affected: no test file can be affected; not the check of record)')
+                return 0
+    if a.record_impact is not None:
+        if not ti().strace_available():
+            say('PR-CHECK CANNOT RUN: --record-impact needs strace (sudo apt-get install -y strace)')
+            return 2
     if a.changed:
         if a.only or a.lint:
             say('PR-CHECK CANNOT RUN: --changed does not go with --only or --lint')
@@ -1547,11 +2123,22 @@ def main(argv=None):
         env = dict(os.environ, TMPDIR=str(lint_tmp), TEMP=str(lint_tmp), TMP=str(lint_tmp), FROSTLINE_PR_CHECK_SLOT_HELD='1')
         env.pop('FROSTLINE_PR_CHECK_SHORT_DIR', None)
         env.pop('FROSTLINE_PR_CHECK_RUN_DIR', None)   # this run's folder: a nested check a test starts makes its own (inside this budget)
+        env.pop(RUNNER_ENV, None)                    # a local fallback must also keep nested fixture checks local
         if do_lint:
             rc = max(rc, lint(env))
         if do_tests:
-            trc, reruns, left = tests(suites, env, scratch, only, own_slot=bool(slot) or bool(os.environ.get('FROSTLINE_PR_CHECK_SLOT_HELD')),
-                                      record=a.record_durations, profile=a.profile)
+            if a.record_impact is not None:
+                target = a.record_impact or str(IMPACT_DIR / f'{ti().base_commit(REPO)[0]}.json')
+                TRACE['dir'] = tempfile.mkdtemp(prefix='fpc-trace-', dir=os.path.dirname(os.path.abspath(target)) if a.record_impact
+                                                else _mkdirs(IMPACT_DIR))
+                TRACE['git_dirs'] = ti().git_dirs(REPO)
+            try:
+                trc, reruns, left = tests(suites, env, scratch, only, own_slot=bool(slot) or bool(os.environ.get('FROSTLINE_PR_CHECK_SLOT_HELD')),
+                                          record=a.record_durations, profile=a.profile,
+                                          record_impact=target if a.record_impact is not None else None)
+            finally:
+                if TRACE['dir']:
+                    force_rmtree(TRACE['dir'])
             rc = max(rc, trc)
             if left:
                 say(f'PR-CHECK temp FAIL: {len(left)} entries left in the suites\' temporary folders (they are removed now; '
@@ -1578,7 +2165,7 @@ def main(argv=None):
     verdict = {0: 'PASS', 1: 'FAIL', 2: 'CANNOT RUN'}[rc]
     tail = f' rerun_passed={len(reruns)}' if reruns else ''
     if only:
-        tail += ' (--changed: ' if picked is not None else ' (--only: '
+        tail += ' (--affected: ' if a.affected else ' (--changed: ' if picked is not None else ' (--only: '
         tail += 'not the check of record)'
     say(f'PR-CHECK {verdict} {time.time() - t0:.0f}s{tail}' + (f' (+{t0 - t_all:.0f}s in the queue)' if t0 - t_all >= 1 else ''))
     return rc

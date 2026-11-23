@@ -406,6 +406,7 @@ class NamespaceGuard(unittest.TestCase):
         self.assertEqual(o['s8_squat_bind'], 'BOUND')
         self.assertEqual(o['s8_dial'], 'FAILS (Connection refused)')
         self.assertEqual(o['s8_got'], 0)
+        self.assertTrue(o['s8_watcher_ended'], 'a set stop must end the watcher and its `nft monitor`')
 
 
 if __name__ == '__main__':

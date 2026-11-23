@@ -34,7 +34,8 @@ API = {'run': 'sleep 6132'}
 
 
 def alive(job):
-    return S.alive(job.get('supervisor'))
+    # The supervisor publishes the terminal state after stopping the command, just before it exits itself.
+    return S.alive(job.get('child'))
 
 _UMASK = []
 

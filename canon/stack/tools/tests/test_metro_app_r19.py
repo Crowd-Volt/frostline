@@ -161,12 +161,13 @@ class FrontApp(unittest.TestCase):
         self.assertIsNone(self.app(port)['bundle'])                # the prewarm is not the app's request
 
     def test_prewarm_names_the_variant_and_metros_error(self):
-        port = self.start(ErrMetro().port, prewarm=True)
+        self.start(ErrMetro().port, prewarm=True)
         pw = self.wait(lambda: os.path.exists(self.prewarm) and json.load(open(self.prewarm)).get('state') == 'failed' and json.load(open(self.prewarm)),
                        'prewarm did not fail')
         self.assertEqual(pw['variant'], {'transform.bytecode': '1', 'unstable_transformProfile': 'hermes-stable'})
         self.assertIn('Unable to resolve module ./nope', pw['error'])
-        self.assertTrue(any('cannot build the bundle' in r['message'] for r in self.rows()))
+        self.wait(lambda: any('cannot build the bundle' in r['message'] for r in self.rows()),
+                  'prewarm failure event was not recorded')
 
     def test_a_slow_manifest_is_answered_from_the_held_copy(self):
         class SlowSecond(FakeMetro):
@@ -196,8 +197,9 @@ class FrontApp(unittest.TestCase):
                                               'Expo-Platform': 'ios', 'Accept': 'application/expo+json,application/json'})
         with urllib.request.urlopen(req, timeout=6) as r:
             self.assertEqual(r.status, 200)
-        self.assertTrue(self.app(port)['manifest']['from_manifest_copy'])
-        self.assertTrue(any(r['level'] == 'info' and 'got the held manifest' in r['message'] for r in self.rows()))
+        # the front records the request's end after it has sent the answer: wait for the record (a loaded box read it too early)
+        self.wait(lambda: self.app(port).get('manifest', {}).get('from_manifest_copy'), 'the manifest request was not recorded as answered from the copy')
+        self.wait(lambda: any(r['level'] == 'info' and 'got the held manifest' in r['message'] for r in self.rows()), 'no "got the held manifest" event')
 
     def test_no_held_copy_still_falls_back_to_one_that_appears_in_the_wait(self):
         """the request arrives before the front's own fetch finished; the request's own Metro answer is slower than

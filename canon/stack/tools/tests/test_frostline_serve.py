@@ -96,7 +96,10 @@ class Box:
         self.bin.mkdir()
         for n in ('frostline', 'flb'):
             (self.bin / n).write_text(FAKE); os.chmod(self.bin / n, 0o755)
-        self.patches = [mock.patch.object(S, 'CONF', d / 'conf'), mock.patch.object(S, 'TOKENS', d / 'conf' / 'tokens.json'),
+        # each box starts with its own unauthenticated-line budget: the per-minute counter is module state, and tests that ran
+        # before in the same process and minute had used it up (M2Audit lost the line of its unauthenticated request, 2026-11-22)
+        self.patches = [mock.patch.dict(S._UNAUTH, {'minute': -1, 'n': 0}),
+                        mock.patch.object(S, 'CONF', d / 'conf'), mock.patch.object(S, 'TOKENS', d / 'conf' / 'tokens.json'),
                         mock.patch.object(S, 'AUDIT', d / 'conf' / 'audit.jsonl'), mock.patch.object(S, 'SPOOL', d / 'spool'),
                         mock.patch.dict(os.environ, {'PATH': '%s:%s' % (self.bin, os.environ['PATH']), 'FAKE_LOG': str(self.log),
                                                      'FAKE_RUNS': str(d / 'runs')}),
@@ -494,7 +497,7 @@ class M2Audit(unittest.TestCase):
                 time.sleep(0.05)
             time.sleep(0.2)
             lines = [l for l in b.audit() if l.get('phase') != 'start']
-            self.assertEqual(len(lines), len(reqs))
+            self.assertEqual(len(lines), len(reqs), lines)
             self.assertTrue(all(len(json.dumps(l)) < 600 for l in lines))
             self.assertEqual(stat.S_IMODE(os.stat(S.AUDIT).st_mode), 0o600)
             self.assertEqual([l['rc'] for l in lines][4], 400)   # NaN timeout refused, CLI not started
