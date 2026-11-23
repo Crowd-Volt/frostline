@@ -366,7 +366,7 @@ def run(args: UpArgs, host: Host) -> Result:
     )
 
 
-COMMAND = Command[UpArgs, Host](
+COMMAND = Command[UpArgs, Host, Result](
     name="up",
     args_type=UpArgs,
     handler=run,

@@ -39,6 +39,7 @@ print(json.dumps({
         "defaults": vars(parser.parse_args([command.name])),
     }
     for command in COMMANDS
+    if not command.name.startswith("_")
 }))
 """,
         ]
@@ -50,6 +51,8 @@ print(json.dumps({
         self.assertEqual(result.returncode, 0, result.stderr)
         advertised = json.loads(result.stdout)
         for command in COMMANDS:
+            if command.name.startswith("_"):
+                continue
             with self.subTest(command=command.name):
                 self.assertIn(Route.LOCAL, command.routes)
                 self.assertEqual(

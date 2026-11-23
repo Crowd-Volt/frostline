@@ -141,7 +141,7 @@ def tap_point(args: TapArgs, host: Host) -> Result:
     )
 
 
-COMMAND = Command[TapArgs, Host](
+COMMAND = Command[TapArgs, Host, Result](
     name="tap",
     args_type=TapArgs,
     handler=run,

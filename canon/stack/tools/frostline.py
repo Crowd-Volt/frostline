@@ -82,6 +82,7 @@ import frostline_type_secret as TS   # cv-ci r2: flow secrets into React Native 
 from frostline_type_secret import _alnum, _subseq
 from frostline_commands import tap as TAP_COMMAND, up_effects as UP_EFFECTS  # noqa: E402
 from frostline_commands import host_reads  # noqa: E402
+from frostline_commands import observation  # noqa: E402
 from frostline_commands.host import Host as CommandHost  # noqa: E402
 from frostline_commands.registry import COMMANDS  # noqa: E402
 from frostline_commands.schema import Converter as CommandConverter  # noqa: E402
@@ -7507,29 +7508,6 @@ def cmd_forward(a):
     os._exit(rc)
 
 
-def cmd_stats(a):
-    """tooling lane (audit row 8): one measured window: the app's frame rate where it can be known (Metal layer frame
-    statistics), what the screen and the compositor did (labelled as such), and memory and CPU of every process of the device"""
-    import frostline_ps as PS
-    import frostline_stats as ST
-    if not 0.2 <= a.seconds <= 600:
-        raise Fail('usage', '--seconds takes 0.2 to 600 (wall seconds)')
-    s = live_session(need_ready=False)
-    prefix = str(s.get('prefix') or '')
-    pids = sorted(r['pid'] for r in PS.scan() if prefix and r.get('prefix') == prefix)
-    pid = app_pid(s)
-    if pid and pid not in pids:
-        pids.append(pid)
-    if not pids:
-        raise Fail('gone', 'no process of this device is running', next='frostline status')
-    log = os.path.join(s['app_run'], 'stderr.log') if s.get('app_run') else None
-    out = ST.measure(s, pids, pid, a.seconds, frames(s), log, enabled=bool(s.get('framestats')))
-    if HUMAN:
-        print('\n'.join(ST.render(out)))
-        sys.exit(0)
-    return out
-
-
 def cmd_do(a):
     import frostline_do as DO
     return DO.command(a, _DEV_ARG, cmd_flow, Fail, FOCUSED_TAP_NOTE)
@@ -7698,77 +7676,11 @@ def open_url(a: argparse.Namespace) -> URL.Record:
 
 
 def cmd_look(a):
-    from types import SimpleNamespace
-
-    import frostline_look as LK
-    return LK.observe(a, SimpleNamespace(
-        live_session=live_session, frame_bytes=frame_bytes, screen_size=screen_size,
-        scene_orientation=scene_orientation, interface_size=interface_size, url_routes=url_routes,
-        screen_rows=screen_rows, get_tree=get_tree, nodes_to_interface=nodes_to_interface,
-        GFLAGS=GFLAGS, interface_frame=interface_frame, action_evidence_path=action_evidence_path,
-        native_frame=native_frame, rotate_upright=rotate_upright, png_bytes=png_bytes,
-        STATUS_ROWS=STATUS_ROWS, STATE=STATE, Fail=Fail))
+    return observation.look(a, CommandHost(globals(), entry_file=__file__))
 
 
 def cmd_screenshot(a, *, on_frame=None):
-    s = live_session(need_ready=False)   # L4-0183: a stuck "launching" session's frame is the most useful evidence
-    if getattr(a, 'native', False) or getattr(a, 'scale', None):   # lab 3 v126: an Nx render (Apple's @3x size at N = 3)
-        if s.get('state') != 'ready':
-            raise Fail('no-session', 'session is %s; a native screenshot needs a ready screen' % s.get('state'), state=s.get('state'))
-        t0 = time.time()
-        raw, w, h, info = native_frame(s, scale=int(getattr(a, 'scale', None) or 0))
-        o = scene_orientation(s)
-        raw, w, h = rotate_upright(raw, w, h, o)
-        if on_frame:
-            on_frame(raw, w, h)
-        png = png_bytes(raw, w=w, h=h)
-        out = {'ok': True, 'w': w, 'h': h, 'scale': info.get('scale'), 'native': True, 'render_ms': info.get('render_ms'),
-               'total_ms': round((time.time() - t0) * 1000), 'png_bytes': len(png)}
-        if o != 1:
-            out['orientation'] = o
-        if a.path == '-':
-            check_read_sources()
-            sys.stdout.buffer.write(png)
-            sys.stdout.flush()
-            out['path'] = '-'
-            emit(out, sys.stderr)
-            return None
-        path = Path(a.path) if a.path else Path(s['run']) / 'shots' / ('%s-native.png' % time.strftime('%H%M%S', time.gmtime()))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(png)
-        out['path'] = str(path)
-        return out
-    raw = frame_bytes(s)
-    if not raw:
-        if s.get('state') != 'ready':
-            raise Fail('no-session', 'session is %s and DisplayHost has no frame yet' % s.get('state'), state=s.get('state'))
-        raise Fail('gone', 'no framebuffer')
-    o = scene_orientation(s)   # lab 2 C119: upright in the interface orientation
-    up, w, h = interface_frame(raw, o, size=screen_size(s, raw=raw))
-    if on_frame:
-        on_frame(up, w, h)
-    png = png_bytes(up, w=w, h=h)
-    out = {'ok': True, 'w': w, 'h': h, 'sha256': hashlib.sha256(raw).hexdigest(), 'png_bytes': len(png)}
-    if s.get('state') != 'ready':
-        out['state'] = s.get('state')
-        print('frostline: session is still %s; this is the current launch frame, not a ready screen' % s.get('state'),
-              file=sys.stderr)
-    if o != 1:
-        out['orientation'] = o
-    if a.path == '-':
-        check_read_sources()
-        sys.stdout.buffer.write(png)
-        sys.stdout.flush()
-        out['path'] = '-'
-        emit(out, sys.stderr)
-        return None
-    path = Path(a.path) if a.path else Path(s['run']) / 'shots' / ('%s.png' % time.strftime('%H%M%S', time.gmtime()))
-    if not a.path:
-        path = path.with_name(path.stem + '-%03d.png' % int((time.time() % 1) * 1000))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(png)
-    out['path'] = str(path)
-    return out
+    return observation.screenshot(a, CommandHost(globals(), entry_file=__file__), on_frame=on_frame)
 
 
 def _record_identity(s, out):
@@ -13029,50 +12941,7 @@ def scrollers_to_interface(o, scrollers):
 
 
 def cmd_ui_tree(a):
-    s = live_session()
-    r = get_tree(s, a.all, ' hit' if getattr(a, 'hit', False) else '')   # lab 2 t115: --hit = the hit pass on every node
-    nodes = r.get('nodes', [])
-    if getattr(a, 'text', False):   # DOGFOOD-1 #22: the readable rows a terminal gets, for a caller whose stdout is a pipe
-        o = scene_orientation(s)
-        print('\n'.join(H.r_tree(U.UI(json_out=True), {'nodes': nodes_to_interface(o, nodes, size=screen_size(s)) if o != 1 else nodes}, CFG)))
-        sys.exit(0)
-    out = {'ok': True, 'count': len(nodes), 'visited': r.get('visited'), 'run_ms': r.get('run_ms'),
-           'queued_ms': r.get('queued_ms'), 'truncated': r.get('truncated'), 'windows': r.get('windows')}
-    # lab 4 L4-0131: the observer's bounded accessibility walk (slow containers skipped, per-read budget)
-    out.update({k: r[k] for k in ('ax_ms', 'ax_skipped', 'ax_budget_hit', 'ax_slow', 'ax_banded', 'ax_band_skipped', 'ax_band_fallback', 'system_alert', 'hosted', 'hosted_placed', 'hosted_occlusion',
-                                  'hit_ms', 'unhittable') if r.get(k) is not None})   # lab 2 t115: hit_ms, unhittable
-    o = scene_orientation(s)   # lab 2 C119: frames and centres in interface points
-    out['screen'] = list(interface_size(o))
-    if r.get('scrollers'):   # perf(ax): the visible scroll views and where they are (what tap-label --scroll moves), in interface points
-        out['scrollers'] = scrollers_to_interface(o, r['scrollers'])
-    if o != 1:
-        sz = screen_size(s)
-        nodes = nodes_to_interface(o, nodes, size=sz)
-        out['orientation'] = o
-        out['windows'] = [dict(w, **({'f': rect_to_interface(o, list(w['f']), size=sz)} if isinstance(w, dict) and w.get('f') else {}))
-                          if isinstance(w, dict) else w for w in (out.get('windows') or [])] or out.get('windows')
-    if True:   # lab 4 L4-0197: every read is kept as the baseline for the next --diff
-        last = STATE / ('ui-tree-last-%s.json' % s['id'])
-        prev = None
-        if a.diff:
-            try:
-                prev = json.loads(last.read_text())
-            except (OSError, ValueError):
-                prev = None
-        try:
-            last.write_text(json.dumps(nodes))
-        except OSError:
-            pass
-        if a.diff:
-            if prev is None:
-                out['diff'] = None
-                out['note'] = 'no earlier ui-tree read in this session: this read is the baseline (all nodes below)'
-            else:
-                out['diff'] = tree_diff(prev, nodes)
-                out['nodes_total'] = len(nodes)
-                return out
-    out['nodes'] = sorted(compact(nodes), key=H.tree_label_order) if a.compact else nodes
-    return out
+    return observation.ui_tree(a, CommandHost(globals(), entry_file=__file__))
 
 
 # lab 4 L4-0135: typographic quotes and no-break spaces compare as their plain forms. An app's text and the accessibility
@@ -17358,11 +17227,7 @@ def parser():
     ctrl = sub.add_parser('control', help='Check, take or give control of the running device')
     ctrl.add_argument('action', choices=('status', 'take', 'give'))
     _add_registered_parser(sub, host_reads.DEVICES)
-    sc = sub.add_parser('screenshot', **ex('frostline screenshot', 'frostline screenshot /var/lib/frostline/shots/home.png', 'frostline screenshot - > s.png   (PNG on stdout)'))
-    sc.add_argument('path', nargs='?')
-    sc.add_argument('--native', action='store_true', help='render the screen at the scale the app sees (3x: 1206x2622, Apple\'s '
-                    '@3x screenshot size) instead of the presented 402x874 frame; ~0.1-0.5 s')
-    sc.add_argument('--scale', type=int, choices=(1, 2, 3), help='with --native: render at this scale')
+    _add_registered_parser(sub, observation.SCREENSHOT)
     _add_registered_parser(sub, host_reads.GC)
     fwp = sub.add_parser('forward', help='what this device can reach through its owner\'s laptop: `forward ls`. A forward is added from the laptop client (frostline forward 8081): the device then reaches ADDRESS:PORT and the connection leaves from the laptop, e.g. to a local dev server or backend only the laptop can reach',
                          **ex('frostline forward ls', 'frostline forward address', 'on the laptop: frostline forward 8081'))
@@ -17371,31 +17236,13 @@ def parser():
     fwp.add_argument('--port', type=int, help=argparse.SUPPRESS)
     fwp.add_argument('--name', help=argparse.SUPPRESS)
     fwp.add_argument('--why', help=argparse.SUPPRESS)
-    sta = sub.add_parser('stats', help='is it smooth, is it leaking: one measured window with the app\'s frame rate (Metal apps started with up --framestats), what the screen showed (labelled: not the app\'s rate), and memory and CPU of every process of the device',
-                         **ex('frostline stats --seconds 5 --json', 'frostline up Game --framestats; frostline stats --seconds 10   (the app\'s own frame rate)'))
-    sta.add_argument('--seconds', type=float, default=5.0, metavar='N', help='the window, in wall seconds (default 5; 0.2 to 600)')
+    _add_registered_parser(sub, observation.STATS)
     do = sub.add_parser('do', help='run a JSON sequence of input actions and label checks from stdin',
                         **ex("frostline do --json - < steps.json"))
     do.add_argument('source', choices=('-',), help='read the JSON step sequence from stdin')
     do.add_argument('--only', choices=('buttons', 'fields', 'text', 'all'), help='return compact rows from the last screen')
     URL.add_parser(sub, ex)
-    lk = sub.add_parser('look', help='read labels, roles, frames and the screen verdict. Request an image, detail crop, or change region',
-                        **ex('frostline look --json', 'frostline look --image --json', 'frostline look --zoom "Continue" --json',
-                             'frostline look --diff --json', 'frostline screenshot evidence.png --native'))
-    lk.add_argument('--image', action='store_true', help='include the presented 1x image inline in JSON')
-    lk.add_argument('--zoom', metavar='LABEL|ID|x,y,w,h', help='include one small native 3x crop inline in JSON')
-    from frostline_look import DEFAULT_LABEL_LIMIT
-    lk.add_argument('--labels', type=int, default=DEFAULT_LABEL_LIMIT, metavar='N',
-                    help='label limit (default %(default)s, prioritizes controls; 0 skips the tree read)')
-    lk.add_argument('--all-labels', action='store_true', help='show every visible label in the tree')
-    lk.add_argument('--diff', nargs='?', const='last', metavar='last|baseline:NAME', help='return the changed region since your last look, or compare with a named baseline through the installed command')
-    lk.add_argument('--mask', action='append', metavar='NAME|x,y,w,h', help='with --diff: leave a part of the screen out of the comparison: status-bar, home-indicator, or a rectangle x,y,w,h in points (repeatable). Nothing is masked unless you ask: the whole frame is compared')
-    lk.add_argument('--save-baseline', metavar='NAME', help='keep this look (a 1x picture and its labels) as .frostline/baselines/NAME.png and .json in the project (read it before you commit it: a look can show account data)')
-    lk.add_argument('--only', choices=('buttons', 'fields', 'text', 'all'), help='short rows instead of labels: generation-pinned ref (@e1~s1), label, role and tap centre of the buttons, fields or text on the screen; an unlabeled control gets a ref and a description. Then `tap @e2~s1`, `type @e3~s1 "text"` (an old ref fails closed with the current rows)')
-    lk.add_argument('--broker-frame', action='store_true', help=argparse.SUPPRESS)
-    lk.add_argument('--perception-wire', action='store_true', help=argparse.SUPPRESS)
-    lk.add_argument('--remember-frame', action='store_true', help=argparse.SUPPRESS)
-    lk.add_argument('--inline-png', action='store_true', help=argparse.SUPPRESS)
+    _add_registered_parser(sub, observation.LOOK)
     _add_registered_parser(sub, TAP_SPEC)
     POSTURE.add_display_parsers(sub, ex, dur_syntax)
     au = sub.add_parser('audio', help="the device's sound output, captured on the device clock (16-bit WAV): stats, copy, mux with a frame capture (lab 2 C109)")
@@ -17645,17 +17492,7 @@ def parser():
                     '(default 0: answer busy at once; scripts on other devices of your account run in parallel)')
     rn.add_argument('--limit', type=int, default=20, help='list: at most this many (default 20)')
     rn.add_argument('--all', action='store_true', help="list: also the kit's own launches (warm-up and cache builds)")
-    tr = sub.add_parser('ui-tree', help='what is on screen: labelled elements with their tap centres (readable rows in a terminal or with --text; JSON in a pipe or with --json)',
-                        **ex('frostline ui-tree', 'frostline ui-tree --text   (readable rows also in a pipe: an agent\'s shell)',
-                             "frostline ui-tree --json | jq '.nodes[] | .label'"))
-    tr.add_argument('--all', action='store_true', help='every view, not only labelled ones, and every element of a long list or table, '
-                    'unbanded (the default reads only the visible rows of a long table). Still bounded: lists over 4000 elements are not read, '
-                    'a slow container is cut, and one read stops after 1.5 s. Slow on a long list (a 3000-row table: about 1 s of the app\'s main thread)')
-    tr.add_argument('--compact', action='store_true', help='JSON: short rows in screen order (label, centre, frame, button)')
-    tr.add_argument('--text', action='store_true', help='readable rows (label, button, tap centre) even when stdout is not a terminal')
-    tr.add_argument('--hit', action='store_true', help='lab 2 t115: every visible node also gets hit (XCUITest isHittable) and '
-                    'hit_by / hit_by_cls (what receives a touch at its centre); costs a hit test per node')
-    tr.add_argument('--diff', action='store_true', help='only what changed since the previous ui-tree read: added, removed, moved')
+    _add_registered_parser(sub, observation.UI_TREE)
     wf = sub.add_parser('wait-for', help='wait until a label is on screen (or --gone); returns its node',
                         **ex('frostline wait-for "Done" --timeout 10', 'frostline wait-for "Loading" --gone'))
     wf.add_argument('label')
@@ -17764,10 +17601,8 @@ def parser():
     rp.add_argument('--tag', help='with --usage: only the calls of this FROSTLINE_EVAL_RUN tag')
     from frostline_autopsy import add_parser as add_autopsy_parser
     add_autopsy_parser(sub, ex)
-    sh = sub.add_parser('_shot')
-    sh.add_argument('name')
-    ev = sub.add_parser('_evidence')   # lab 5 r9: an unmet expectation's screenshot / tree, for the client's copy
-    ev.add_argument('name')
+    _add_registered_parser(sub, observation.SHOT)
+    _add_registered_parser(sub, observation.EVIDENCE)
     sub.add_parser('_front-source')    # lab 5 r24: this kit's metro-ws-front.py bytes, for the client's one-call loop
     rl = sub.add_parser('relaunch')
     rl.add_argument('--timeout', type=float, default=120)
@@ -19338,38 +19173,8 @@ def warm_shots_dir(member=None):
     return base / 'users' / member if member else base
 
 
-def cmd_shot(a):
-    """Return the caller's saved first-screen screenshot for copying back after add."""
-    member = None
-    if USERS.multi_user():
-        actor, service = USERS.read_actor()
-        if actor is None:
-            raise Fail('permission', 'Frostline could not resolve the account requesting this screenshot.')
-        if not service:
-            member = actor
-    p = warm_shots_dir(member) / Path(a.name).name
-    if p.suffix != '.png' or not p.is_file():
-        raise Fail('not-found', 'no saved screenshot %s' % p.name)
-    sys.stdout.buffer.write(p.read_bytes())
-    sys.stdout.flush()
-    return None
-
-
 def cmd_evidence(a):
-    """lab 5 r9: the bytes of one file an unmet expectation saved in RUN/expect of the caller's session. The run directory is
-    the service user's, so the path in the failure was one its caller could not open (canon, 4.37.5 r1; DOGFOOD-2 #11): the
-    client copies the file next to the caller with this, as it does the first screen (_shot)."""
-    name = Path(a.name).name
-    if not EVIDENCE_NAME.fullmatch(name):
-        raise Fail('not-found', 'no expectation evidence %s' % name)
-    p = Path(live_session()['run']) / 'expect' / name
-    if p.is_symlink() or not p.is_file():
-        raise Fail('not-found', 'no expectation evidence %s' % name)
-    data = p.read_bytes()
-    check_read_sources()
-    sys.stdout.buffer.write(data)
-    sys.stdout.flush()
-    return None
+    return observation.evidence(a, CommandHost(globals(), entry_file=__file__))
 
 
 def cmd_front_source(a):
@@ -20271,9 +20076,9 @@ def main():
             if registered is not None:
                 out = registered.handler(registered.bind(a), CommandHost(globals(), entry_file=__file__))
             else:
-                fn = {'prewarm': cmd_prewarm, 'add': cmd_add, 'data': cmd_data, 'push-file': cmd_push_file, 'trust': cmd_trust, '_shot': cmd_shot, '_evidence': cmd_evidence, '_front-source': cmd_front_source, 'down': cmd_down, 'control': cmd_control, 'screenshot': cmd_screenshot, 'double-tap': cmd_double_tap, 'rotate': cmd_rotate, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'pinch': cmd_pinch, 'multitouch': cmd_multitouch,
+                fn = {'prewarm': cmd_prewarm, 'add': cmd_add, 'data': cmd_data, 'push-file': cmd_push_file, 'trust': cmd_trust, '_front-source': cmd_front_source, 'down': cmd_down, 'control': cmd_control, 'double-tap': cmd_double_tap, 'rotate': cmd_rotate, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'pinch': cmd_pinch, 'multitouch': cmd_multitouch,
                       'expect': cmd_expect, 'swipe': cmd_swipe, 'record': cmd_record, 'capture': cmd_capture, 'take': cmd_take, 'type': cmd_type, 'key': cmd_key, 'hold': cmd_hold, 'wait-stable': cmd_wait_stable, 'wait-home': cmd_wait_home,
-                      'logs': cmd_logs, 'run': cmd_run, '_read-run': cmd_read_run, 'wait': cmd_wait, 'do': cmd_do, 'look': cmd_look, 'locate': cmd_locate, 'stats': cmd_stats, 'ui-tree': cmd_ui_tree, 'tap-label': cmd_tap_label, 'find': cmd_find, 'ocr': cmd_ocr, 'motion': cmd_motion, 'explore': cmd_explore, 'strip': cmd_strip, 'wait-for': cmd_wait_for, 'audio': cmd_audio,
+                      'logs': cmd_logs, 'run': cmd_run, '_read-run': cmd_read_run, 'wait': cmd_wait, 'do': cmd_do, 'locate': cmd_locate, 'tap-label': cmd_tap_label, 'find': cmd_find, 'ocr': cmd_ocr, 'motion': cmd_motion, 'explore': cmd_explore, 'strip': cmd_strip, 'wait-for': cmd_wait_for, 'audio': cmd_audio,
                       'restart-app': cmd_restart_app, 'relaunch': cmd_relaunch, 'back': cmd_back, 'flow': cmd_flow, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, '_scrub': cmd_scrub,
                       'net': net, 'snapshot': cmd_snapshot, 'test': cmd_test, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
                       '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, 'remove': cmd_remove}[a.cmd]

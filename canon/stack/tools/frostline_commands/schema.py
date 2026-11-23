@@ -148,6 +148,7 @@ class CodeMode:
 Result = dict[str, object]
 Args = TypeVar("Args", bound="DataclassInstance")
 Effect = TypeVar("Effect")
+Reply = TypeVar("Reply", bound=Result | None)
 
 
 class AddParser(Protocol):
@@ -155,10 +156,10 @@ class AddParser(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class Command(Generic[Args, Effect]):
+class Command(Generic[Args, Effect, Reply]):
     name: str
     args_type: type[Args]
-    handler: Callable[[Args, Effect], Result]
+    handler: Callable[[Args, Effect], Reply]
     routes: frozenset[Route]
     summary: str | None = None
     description: str | None = None

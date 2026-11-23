@@ -44,7 +44,7 @@ def render_manifest(template: str) -> str:
         return f'{indent}"{key}": ' + json.dumps(value, ensure_ascii=False)
 
     result = re.sub(
-        r'(?m)^ +"[a-z-]+": "@@(route|verb|call):([a-z-]+)@@"', expand, template
+        r'(?m)^ +"[a-z_-]+": "@@(route|verb|call):([a-z_-]+)@@"', expand, template
     )
     expected = {(section, key) for section, items in sections.items() for key in items}
     if seen != expected:

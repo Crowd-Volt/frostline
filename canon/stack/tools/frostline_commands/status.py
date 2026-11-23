@@ -277,7 +277,7 @@ def run(a: StatusArgs, host: Host) -> Result:
     return out
 
 
-COMMAND = Command[StatusArgs, Host](
+COMMAND = Command[StatusArgs, Host, Result](
     name="status",
     args_type=StatusArgs,
     handler=run,
