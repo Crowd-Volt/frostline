@@ -506,8 +506,8 @@ below was measured on the installed kit with the shared cache in use, on our 8-C
   the app asks for location (app launches start it up front, as before).
 - **Install is faster and unpacks while it downloads.** Three fresh installs each on one new 4-CPU machine, alternating:
   4.37.8 646 / 640 / 654 s, 4.37.7.2 675 / 682 / 646 s (median 646 s against 675 s). There is no DMG on disk any more
-  (about 7 GB less written). `sudo bash ./install-canon4.37.8.sh --yes --no-stream-apfs` (or `frostline setup
-  --no-stream-apfs`) takes the old route; a mismatch during the unpack falls back to it by itself. The setup record
+  (about 7 GB less written). Setup falls back to the DMG path when the layout is unavailable or disagrees with the
+  download. The setup record
   (`cache/runtimes/*.setup.json`, `unpack_mode`) says which one ran.
 - **The laptop client is in the kit.** `frostline client` on the box prints the one command that installs the client on a
   laptop and points it at this box; `--script` prints a self-checking installer.

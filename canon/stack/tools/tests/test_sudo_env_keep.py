@@ -99,6 +99,13 @@ class SudoEnvKeep(unittest.TestCase):
         self.assertEqual(sorted(n for n in NEVER if is_kept(n, keep)), [])
         self.assertNotIn('FROSTLINE_*', keep)
 
+    def test_setup_layout_overrides_are_not_kept(self) -> None:
+        keep = kept()
+        self.assertFalse(any(name.startswith('FROSTLINE_APFS_') for name in keep))
+        for name in ('FROSTLINE_APFS_LAYOUT', 'FROSTLINE_APFS_LAYOUT_SHA256'):
+            with self.subTest(name=name):
+                self.assertFalse(is_kept(name, keep))
+
     def test_each_kept_name_is_read_by_the_kit(self):
         if not (REPO / 'runtime').is_dir():
             self.skipTest('kit layout: runtime sources are not here')

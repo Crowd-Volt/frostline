@@ -38,7 +38,7 @@ class Floors(unittest.TestCase):
 
     def test_setup_does_not_refuse_a_machine_the_installer_accepted(self):
         # the installer reads `df -BG` (GiB, rounded up): a reading of FLOOR_DISK_GB means more than FLOOR_DISK_GB - 1 GiB.
-        # setup's largest ask is the disk image plus the runtime (frostline_setup.py, the --no-stream-apfs path), in bytes,
+        # setup's largest ask is the disk image plus the runtime (frostline_setup.py, the DMG fallback), in bytes,
         # and it refuses when free - ask < the kept-free number the installer passes.
         import frostline_setup as S
         row = S.BUILDS[next(k for k in S.BUILDS if k.startswith('ios-26.5-23F77'))]

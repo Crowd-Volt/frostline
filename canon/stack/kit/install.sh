@@ -12,8 +12,6 @@
 #   --state DIR       state root, FROSTLINE_STATE (default /var/lib/frostline; never under /run or /tmp)
 #   --user NAME       service user (default frostline)
 #   --no-setup        skip `frostline setup` (the iOS runtime from Apple, about 12 min) at the end
-#   --no-stream-apfs  canon4.37.8: setup unpacks the runtime while it downloads (no DMG on disk; the default). This flag
-#                     takes the older route: download the DMG, then unpack it
 #   --image FILE      canon4.26 (CI): set the runtime up from a kit-pinned runtime image (`frostline setup --export-image`
 #                     on a set-up machine) instead of downloading it: about 13 GB of disk instead of 80, mounted read-only;
 #                     - reads it from stdin (curl URL | sudo ./install.sh --yes --image -), so it is on disk only once
@@ -40,7 +38,7 @@
 # `frostline` command and the daily cleanup timer, then runs `frostline setup` and `frostline selftest`.
 set -euo pipefail
 
-LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=/var/lib/frostline; SVC_USER=frostline; KIT=""; RUN_SETUP=1; FORCE=0; NO_STREAM_APFS=0
+LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=/var/lib/frostline; SVC_USER=frostline; KIT=""; RUN_SETUP=1; FORCE=0;
 VERBOSE=0; ADMIN_RULE=1; ASK=0; IMAGE=""; PREWARM=1; KEEP_PREV=0; TEAM=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -52,7 +50,6 @@ while [ $# -gt 0 ]; do
     --user) SVC_USER="$2"; shift ;;
     --kit) KIT="$2"; shift ;;
     --no-setup) RUN_SETUP=0 ;;
-    --no-stream-apfs) NO_STREAM_APFS=1 ;;
     --image) IMAGE="$2"; shift ;;
     --no-prewarm) PREWARM=0 ;;
     --keep-prev) KEEP_PREV=1 ;;   # canon4.34: frostline update keeps the previous kit for --rollback
@@ -336,7 +333,7 @@ WARN_MEM_MIB=11400    # below a 12 GiB machine: a warning, not a refusal
 FLOOR_DISK_GB=45      # free space for a first install (no runtime on this machine yet)
 SETUP_KEEP_FREE_GB=15 # what `frostline setup` must leave free on a first install. It was 30: with that, setup refused a machine
                       # this block had just accepted ("setup needs 17.8 GB with 30.0 GB kept free; 42.7 GB free"). The largest ask of
-                      # setup is 26.3 GB (the disk image 8.5 GB + the runtime 17.8 GB, --no-stream-apfs); tests/test_floors.py checks
+                      # setup is 26.3 GB (the disk image 8.5 GB + the runtime 17.8 GB, when setup needs a DMG); tests/test_floors.py checks
                       # that this number and that ask fit under FLOOR_DISK_GB
 mem_mib=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo); mem=$(awk '/MemTotal/{printf "%.1f", $2/1048576}' /proc/meminfo)
 if [ "$mem_mib" -ge "$WARN_MEM_MIB" ]; then ok "memory" "${mem} GiB"
@@ -729,7 +726,7 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
     [ "$PREWARM" = 1 ] || sud+=(--no-prewarm); [ "$VERBOSE" = 1 ] && sud+=(-v)
     if [ "$IMAGE" = - ]; then setup_ok(){ "${sud[@]}" <&3; }; else setup_ok(){ "${sud[@]}" < "$IMAGE"; }; fi   # - : streamed in (CI)
   else
-    setup_ok(){ sudo -u "$SVC_USER" -H env FROSTLINE_OUTPUT=human ${FROSTLINE_SETUP_CACHE:+FROSTLINE_SETUP_CACHE=$FROSTLINE_SETUP_CACHE} "$WRAP" setup --cache-dir "$STATE/cache" --min-free-gb $SETUP_KEEP_FREE_GB $([ "$PREWARM" = 1 ] || echo --no-prewarm) $([ "$VERBOSE" = 1 ] && echo -v) $([ "$NO_STREAM_APFS" = 1 ] && echo --no-stream-apfs); }
+    setup_ok(){ sudo -u "$SVC_USER" -H env FROSTLINE_OUTPUT=human ${FROSTLINE_SETUP_CACHE:+FROSTLINE_SETUP_CACHE=$FROSTLINE_SETUP_CACHE} "$WRAP" setup --cache-dir "$STATE/cache" --min-free-gb $SETUP_KEEP_FREE_GB $([ "$PREWARM" = 1 ] || echo --no-prewarm) $([ "$VERBOSE" = 1 ] && echo -v); }
   fi
   if ! setup_ok; then
     [ -n "$PKG_PID" ] && wait "$PKG_PID"

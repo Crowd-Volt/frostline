@@ -1493,41 +1493,17 @@ def lab2_verifier(m, bl_src, final, digest, box2):
     return lab2_verify
 
 
-def unpack_mode_asked(a):
-    """canon4.37.8: (mode, who asked) for the runtime unpack: ('stream-apfs' | 'dmg', the flag or variable, or 'default')."""
-    if getattr(a, 'no_stream_apfs', False):
-        return 'dmg', '--no-stream-apfs'
-    if os.environ.get('FROSTLINE_NO_STREAM_APFS'):
-        return 'dmg', 'FROSTLINE_NO_STREAM_APFS'
-    if os.environ.get('FROSTLINE_STREAM_APFS') == '0':
-        return 'dmg', 'FROSTLINE_STREAM_APFS=0'
-    if getattr(a, 'stream_apfs', False):
-        return 'stream-apfs', '--stream-apfs'
-    if os.environ.get('FROSTLINE_STREAM_APFS') == '1':
-        return 'stream-apfs', 'FROSTLINE_STREAM_APFS=1'
-    return 'stream-apfs', 'default'
-
-
-def apfs_layout(row, ui, a):
-    """canon4.26 goal 4: (frostline_apfs module, Layout) for the stream-APFS install, or (None, reason)."""
-    # canon4.26: opt-in (first measurement, 4.26 kit: ~630 s vs 589 s overall on a fresh Standard_D4ps_v6).
-    # canon4.37.8: the DEFAULT. MEASURED on canon 4.37.7's install gate (one fresh Standard_D4ps_v6, three installs each
-    # way): 662.0 / 628.8 / 620.2 s against 675.6 / 657.5 / 690.2 s (median 628.8 vs 675.6), 25.3 GB written per install
-    # against 32.8; a 15 s reset of every HTTPS connection 63 s into the download was retried by range (16 retries) and the
-    # install ended rc 0 with every file matching Apple's manifest. --no-stream-apfs, FROSTLINE_NO_STREAM_APFS=1 or
-    # FROSTLINE_STREAM_APFS=0 = the DMG path; a layout disagreement still falls back to it by itself.
-    asked = unpack_mode_asked(a)
-    if asked[0] == 'dmg':
-        return None, 'off (%s)' % asked[1]
+def apfs_layout(row):
+    """Read the pinned stream-APFS layout or return the reason to use a DMG."""
     rel = row.get('apfs_layout')
     if not rel:
         return None, 'no layout for this build'
-    path = Path(os.environ['FROSTLINE_APFS_LAYOUT']) if os.environ.get('FROSTLINE_APFS_LAYOUT') else SETUP_DATA / rel
+    path = SETUP_DATA / rel
     try:
         blob = path.read_bytes()
     except OSError:
         return None, 'layout file missing (%s)' % path.name
-    pinned = os.environ.get('FROSTLINE_APFS_LAYOUT_SHA256') or row.get('apfs_layout_sha256')
+    pinned = row.get('apfs_layout_sha256')
     if hashlib.sha256(blob).hexdigest() != pinned:
         return None, 'layout file differs from its pin'
     sys.path.insert(0, str(HERE))
@@ -1596,12 +1572,11 @@ def run_setup_stream(a, ui):
         if st_.get('stage') == 'stream-apfs':   # an interrupted stream-APFS run has no checkpoint: start over
             st_['stage'] = 'stream'
             st_.pop('stream', None)
-        apfs, apfs_why = (None, 'resuming a DMG download') if st_.get('stream') else apfs_layout(row, ui, a)
+        apfs, apfs_why = (None, 'resuming a DMG download') if st_.get('stream') else apfs_layout(row)
         prov['stream_apfs'] = {'used': False, 'why_not': apfs_why}
         # canon4.37.8: the record says which unpack mode was asked for, by whom, and which one ran (4.37.7's install
         # gate could not tell the two kinds of install apart from the record)
-        _asked = unpack_mode_asked(a)
-        prov['unpack_mode'] = {'asked': _asked[0], 'asked_by': _asked[1], 'ran': 'dmg', 'why_dmg': apfs_why}
+        prov['unpack_mode'] = {'asked': 'stream-apfs', 'asked_by': 'default', 'ran': 'dmg', 'why_dmg': apfs_why}
         try:
             tl = tools(cache, a.tools_dir)
             prov['tools'] = {n: {'path': str(p), 'sha256': sha_file(p)} for n, p in tl.items()}
@@ -2939,9 +2914,6 @@ def main(argv=None):
     ap.add_argument('--prewarm-app', action='append', default=[], help='canon4.12 (lab 4 L4-0060): also launch this simulator .app '
                     'once at the end of setup (its own verdicts and readahead record); repeatable')
     ap.add_argument('--prewarm-variant', default='', help='variant for the prewarm launches (the one later launches use)')
-    ap.add_argument('--stream-apfs', action='store_true', help='unpack the runtime while it downloads, with no DMG on disk (the default '
-                    'since canon4.37.8; falls back to the DMG path on any mismatch)')
-    ap.add_argument('--no-stream-apfs', action='store_true', help='download the DMG, then unpack it (the default before canon4.37.8)')
     ap.add_argument('--log', help='write the full log here (default $FROSTLINE_STATE/logs/setup-TIME.log)')
     ap.add_argument('--derive', action='store_true', help='only (re)build the launch inputs from the installed runtime')
     ap.add_argument('--refresh-custody', action='store_true', help=argparse.SUPPRESS)

@@ -1,51 +1,37 @@
-"""canon4.37.8: the runtime unpack mode. stream-APFS is the default; the DMG route is one flag or variable away, and the
-setup record names what was asked for and by whom (unpack_mode_asked feeds prov['unpack_mode'])."""
-import argparse
+"""APFS setup uses a DMG when it cannot verify a streaming layout."""
+
+import hashlib
 import os
-import sys
+import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
+from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import frostline_setup as S  # noqa: E402
-
-
-def ns(**kw):
-    return argparse.Namespace(stream_apfs=kw.get('stream', False), no_stream_apfs=kw.get('no', False))
+import frostline_setup as S
 
 
 class UnpackModeDefault(unittest.TestCase):
-    def asked(self, env=None, **kw):
-        clean = {k: v for k, v in os.environ.items() if k not in ('FROSTLINE_STREAM_APFS', 'FROSTLINE_NO_STREAM_APFS')}
-        clean.update(env or {})
-        with mock.patch.dict(os.environ, clean, clear=True):
-            return S.unpack_mode_asked(ns(**kw))
+    def test_missing_layout_uses_dmg(self):
+        self.assertEqual(S.apfs_layout({}), (None, 'no layout for this build'))
 
-    def test_default_is_stream_apfs(self):
-        self.assertEqual(self.asked(), ('stream-apfs', 'default'))
+    def test_layout_with_wrong_digest_uses_dmg(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(S, 'SETUP_DATA', Path(folder)):
+            (Path(folder) / 'layout').write_bytes(b'wrong layout')
+            row = {'apfs_layout': 'layout', 'apfs_layout_sha256': '0' * 64}
+            self.assertEqual(S.apfs_layout(row), (None, 'layout file differs from its pin'))
 
-    def test_flag_and_variables_take_the_dmg_route(self):
-        self.assertEqual(self.asked(no=True), ('dmg', '--no-stream-apfs'))
-        self.assertEqual(self.asked(env={'FROSTLINE_NO_STREAM_APFS': '1'}), ('dmg', 'FROSTLINE_NO_STREAM_APFS'))
-        self.assertEqual(self.asked(env={'FROSTLINE_STREAM_APFS': '0'}), ('dmg', 'FROSTLINE_STREAM_APFS=0'))
-
-    def test_no_wins_over_the_old_opt_in(self):
-        self.assertEqual(self.asked(no=True, stream=True)[0], 'dmg')
-        self.assertEqual(self.asked(stream=True), ('stream-apfs', '--stream-apfs'))
-        self.assertEqual(self.asked(env={'FROSTLINE_STREAM_APFS': '1'}), ('stream-apfs', 'FROSTLINE_STREAM_APFS=1'))
-
-    def test_layout_gate_follows_the_asked_mode(self):
-        clean = {k: v for k, v in os.environ.items() if k not in ('FROSTLINE_STREAM_APFS', 'FROSTLINE_NO_STREAM_APFS')}
-        with mock.patch.dict(os.environ, clean, clear=True):
-            self.assertEqual(S.apfs_layout({}, None, ns(no=True)), (None, 'off (--no-stream-apfs)'))
-            self.assertEqual(S.apfs_layout({}, None, ns()), (None, 'no layout for this build'))   # default: past the switch
-
-    def test_installer_passes_the_flag(self):
-        t = (Path(__file__).resolve().parents[2] / 'kit' / 'install.sh').read_text()
-        self.assertIn('--no-stream-apfs) NO_STREAM_APFS=1 ;;', t)
-        self.assertIn('$([ "$NO_STREAM_APFS" = 1 ] && echo --no-stream-apfs)', t)
-
-
-if __name__ == '__main__':
-    unittest.main()
+    def test_layout_and_pin_come_from_setup_data(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(S, 'SETUP_DATA', Path(folder)):
+            pinned = Path(folder) / 'layout'
+            alternate = Path(folder) / 'alternate'
+            pinned.write_bytes(b'pinned layout')
+            alternate.write_bytes(b'other layout')
+            row = {'apfs_layout': pinned.name, 'apfs_layout_sha256': hashlib.sha256(pinned.read_bytes()).hexdigest()}
+            with patch.dict(os.environ, {
+                'FROSTLINE_APFS_LAYOUT': str(alternate),
+                'FROSTLINE_APFS_LAYOUT_SHA256': hashlib.sha256(alternate.read_bytes()).hexdigest(),
+            }), patch('frostline_apfs.Layout') as layout:
+                self.assertIs(S.apfs_layout(row)[0][1], layout.return_value)
+                layout.assert_called_once_with(b'pinned layout')
+                pinned.write_bytes(b'changed layout')
+                self.assertEqual(S.apfs_layout(row), (None, 'layout file differs from its pin'))
