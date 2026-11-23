@@ -1190,8 +1190,17 @@ def stage_copy(src, keep=False, skip_private=False, app_snapshot=False):
             snapshot_archive(dst, wire_limit=remaining - copied)
         elif team_member():
             snapshot_archive(dst)
-        if app_snapshot or team_member():
-            share(dst.with_name(dst.name + '.fl-input.tar'), False)
+        elif not_service_user():
+            # the service reads only a member-produced snapshot from any sudo caller (#899: `test` with evidence on a box
+            # without the users group too), so a single owner makes one as well; an input the snapshot refuses (an
+            # owner-only or special file) still stages as before, without one
+            try:
+                snapshot_archive(dst)
+            except OSError:
+                dst.with_name(dst.name + '.fl-input.tar').unlink(missing_ok=True)
+        snapshot = dst.with_name(dst.name + '.fl-input.tar')
+        if app_snapshot or (not_service_user() and snapshot.exists()):
+            share(snapshot, False)
         share_tree(dst, False)
         share(d, False)
         return dst, (None if keep else d)

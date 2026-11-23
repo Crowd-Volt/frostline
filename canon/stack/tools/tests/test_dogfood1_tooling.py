@@ -100,7 +100,8 @@ class Client(unittest.TestCase):
 
     def test_only_the_one_file_is_copied(self):
         (self.home / 'notes.txt').write_text('not part of the flow')
-        self.fake.write_text(FAKE + "\nassert sorted(p.name for p in flow.parent.iterdir()) == ['about.yaml'], list(flow.parent.iterdir())\n")
+        # the member snapshot beside the copy (about.yaml.fl-input.tar) is the same file, archived for the service
+        self.fake.write_text(FAKE + "\nassert sorted(p.name for p in flow.parent.iterdir() if not p.name.endswith('.fl-input.tar')) == ['about.yaml'], list(flow.parent.iterdir())\n")
         self.assertEqual(self.run_flow()[0], 0)
 
     def test_a_flow_only_its_owner_can_read_says_what_to_run(self):

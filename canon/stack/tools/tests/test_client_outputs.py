@@ -121,6 +121,29 @@ class ClientOutputs(unittest.TestCase):
             self.assertIn('flows/test.yaml', archive.getnames())
             self.assertNotIn('flows/private.env', archive.getnames())
 
+    def test_an_admin_on_a_box_without_the_users_group_stages_a_snapshot(self) -> None:
+        root = self.t / 'products'
+        root.mkdir()
+        (root / 'Tests.xctestrun').write_text('plist')
+        with mock.patch.object(FCL, 'team_member', return_value=False), \
+                mock.patch.object(FCL, 'not_service_user', return_value=True):
+            staged, _ = FCL.stage_copy(root)
+        import tarfile
+        with tarfile.open(staged.with_name('products.fl-input.tar')) as archive:
+            self.assertIn('products/Tests.xctestrun', archive.getnames())
+
+    def test_a_single_owner_input_the_snapshot_refuses_stages_without_one(self) -> None:
+        root = self.t / 'products'
+        root.mkdir()
+        (root / 'Tests.xctestrun').write_text('plist')
+        (root / 'id_key').write_text('secret')
+        (root / 'id_key').chmod(0o600)
+        with mock.patch.object(FCL, 'team_member', return_value=False), \
+                mock.patch.object(FCL, 'not_service_user', return_value=True):
+            staged, _ = FCL.stage_copy(root)
+        self.assertTrue((staged / 'id_key').exists())
+        self.assertFalse(staged.with_name('products.fl-input.tar').exists())
+
     def test_a_bare_app_name_survives_an_unsearchable_cwd(self):
         with mock.patch.object(FCL, 'caller_can_see', side_effect=PermissionError(13, 'cannot search cwd')):
             self.assertFalse(FCL.caller_app_exists('RegisteredHello'))
