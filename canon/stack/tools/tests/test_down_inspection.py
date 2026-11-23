@@ -19,13 +19,13 @@ DOWN_BY_SESSION = {'stop_requester', '_proc_ppid_uid', '_proc_comm', '_why_text'
 
 
 def harness(results):
-    names = {'Fail', 'killrun', 'reap_leftovers', 'cmd_down', '_cmd_down'} | DOWN_BY_SESSION
+    names = {'Fail', 'killrun', 'reap_leftovers'} | DOWN_BY_SESSION
     nodes = [n for n in ast.parse(SOURCE.read_text()).body
              if (isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names)
              or (isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', None) in names)]
     session = dict(id='test-session', state='ended', prefix='/isolated/dn-test/p')
     run = Mock(side_effect=results)
-    ns = dict(Path=Path, CANON=Path('/kit'), R=Path('/isolated'), INSTALLED=True,
+    ns: dict = dict(Path=Path, CANON=Path('/kit'), R=Path('/isolated'), INSTALLED=True,
               subprocess=types.SimpleNamespace(run=run),
               roots=lambda s: [s['prefix']], read_session=lambda: session,
               supervisor_alive=lambda s: False,
@@ -33,6 +33,10 @@ def harness(results):
               stop_execs=lambda **k: [], json=json, os=os, re=re, time=time, contextlib=contextlib, CALLER=None, sys=sys, math=__import__('math'), stat=__import__('stat'), fcntl=__import__('fcntl'), DEVICE=None,
               write_session=lambda *a, **k: None, _pool_down_cancel=lambda *_: (session, None), _bg_release_if_due=lambda: None, _bg_hold=lambda: None)
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), 'exec'), ns)
+    from frostline_commands.host import Host
+    from frostline_commands.lifecycle import down
+
+    ns['cmd_down'] = lambda args: down(args, Host(ns, entry_file=str(SOURCE)))
     return ns, run
 
 

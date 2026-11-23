@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from argparse import Namespace
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -494,6 +495,7 @@ time.sleep(30)
         child = """
 import sys
 from collections.abc import Callable
+from argparse import Namespace
 from pathlib import Path
 from typing import Any, Literal, overload
 if len(sys.argv) == 1:
@@ -1108,11 +1110,9 @@ class CacheAndProvenance(unittest.TestCase):
                 self.assertRaisesRegex(overlay.Refused, name.replace("_", "-")),
             ):
                 overlay.session_options(SimpleNamespace(**{name: True}))
-        relaunch = block(
-            TOOLS / "frostline.py",
-            lambda n: isinstance(n, ast.FunctionDef) and n.name == "cmd_relaunch",
-        )
-        relaunch.decorator_list = []
+        from frostline_commands.host import Host
+        from frostline_commands.lifecycle import relaunch
+
         control = Mock()
 
         class Fail(Exception):
@@ -1125,9 +1125,8 @@ class CacheAndProvenance(unittest.TestCase):
             "Fail": Fail,
             "_relaunch_metro_checked": control,
         }
-        execute([relaunch], ctx)
         with self.assertRaisesRegex(Fail, "fresh local up"):
-            ctx["cmd_relaunch"](SimpleNamespace())
+            relaunch(Namespace(), Host(ctx))
         control.assert_not_called()
 
     def test_launchservices_registration_binary_is_not_admitted(self) -> None:

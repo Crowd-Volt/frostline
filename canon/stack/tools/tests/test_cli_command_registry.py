@@ -33,7 +33,7 @@ class RegistryContract(unittest.TestCase):
 from frostline_commands.registry import COMMANDS
 parser = frostline.parser()
 subparsers = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
-positionals = {"_shot": ["capture.png"], "_evidence": ["capture.png"], "rotate": ["portrait"], "double-tap": ["1"], "pinch": ["1"], "hold": ["1"], "tap-label": ["Settings"], "wait": ["--for", "device-gone"], "wait-for": ["Ready"]}
+positionals = {"_shot": ["capture.png"], "_evidence": ["capture.png"], "rotate": ["portrait"], "double-tap": ["1"], "pinch": ["1"], "hold": ["1"], "tap-label": ["Settings"], "wait": ["--for", "device-gone"], "wait-for": ["Ready"], "add": ["Missing.app"], "remove": ["Missing"], "data": ["list"], "test": ["Missing"]}
 print(json.dumps({
     command.name: {
         "options": [action.dest for action in subparsers.choices[command.name]._actions],

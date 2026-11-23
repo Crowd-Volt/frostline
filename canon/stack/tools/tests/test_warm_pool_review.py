@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import unittest
+from argparse import Namespace
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -18,6 +19,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 import test_warm_pool_auto as T  # noqa: E402
+from frostline_commands.host import Host  # noqa: E402
+from frostline_commands.lifecycle import _down_all  # noqa: E402
 
 Record = dict[str, Any]
 
@@ -26,7 +29,6 @@ T.NAMES.update(
         "capacity_check",
         "own_live_devices",
         "cmd_supervise",
-        "_down_all",
         "_standby_expire",
         "_claim_ui_deadline",
         "_same_session",
@@ -285,7 +287,7 @@ class P1DownFencing(unittest.TestCase):
                 run=run, TimeoutExpired=TimeoutError, DEVNULL=-3
             ),
         )
-        ns["_down_all"](SimpleNamespace(timeout=5, wait=True))
+        _down_all(Host(ns), Namespace(timeout=5, wait=True))
         self.assertTrue(argvs and all("--no-refill" in a for a in argvs), argvs)
         self.assertFalse((box.agent / "devices/a-2/pool-refill.json").exists())
 
@@ -850,7 +852,7 @@ class P3NoForeignMetadata(unittest.TestCase):
                 run=lambda *a, **k: None, TimeoutExpired=TimeoutError, DEVNULL=-3
             ),
         )
-        out = ns["_down_all"](SimpleNamespace(timeout=5, wait=True))
+        out = _down_all(Host(ns), Namespace(timeout=5, wait=True))
         self.assertNotIn("alice-dev", json.dumps(out))
 
     def test_a_full_pool_reason_names_no_device(self) -> None:

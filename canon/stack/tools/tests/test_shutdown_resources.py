@@ -151,7 +151,7 @@ class PublicPaths(unittest.TestCase):
         import time
         import types
         source = Path(__file__).resolve().parents[1] / 'frostline.py'
-        names = {'cmd_down', '_cmd_down', 'shutdown_resources', 'Fail'} | {'stop_requester', '_proc_ppid_uid', '_proc_comm', '_why_text', 'note_stop', 'session_started', '_epoch_text', 'down_mismatch', '_down_addressed', '_standby_claim_held', '_down_ask', 'STOP_REQUESTS', 'STOP_REQUESTS_MAX_BYTES'}
+        names = {'shutdown_resources', 'Fail'} | {'stop_requester', '_proc_ppid_uid', '_proc_comm', '_why_text', 'note_stop', 'session_started', '_epoch_text', 'down_mismatch', '_down_addressed', '_standby_claim_held', '_down_ask', 'STOP_REQUESTS', 'STOP_REQUESTS_MAX_BYTES'}
         nodes = [n for n in ast.parse(source.read_text()).body if getattr(n, 'name', None) in names
                  or (isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', None) in names)]
         session = dict(self.session, id='selected', run=str(self.run), state=state, t_up=0)
@@ -171,6 +171,10 @@ class PublicPaths(unittest.TestCase):
             math=__import__('math'), stat=__import__('stat'), fcntl=__import__('fcntl'),
             _pool_down_cancel=lambda *_: (session, None), _pool_request_refill=lambda *a: None)
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), ns)
+        from frostline_commands.host import Host
+        from frostline_commands.lifecycle import down
+
+        ns['cmd_down'] = lambda args: down(args, Host(ns, entry_file=str(source)))
         return ns, types.SimpleNamespace(timeout=1)
 
     def status(self, namespace: dict[str, object]) -> dict[str, object]:

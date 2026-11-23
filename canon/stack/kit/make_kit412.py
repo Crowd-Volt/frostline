@@ -158,6 +158,7 @@ COMMAND_TOOLS = [
     'frostline_commands/__init__.py',
     'frostline_commands/host.py',
     'frostline_commands/input.py',
+    'frostline_commands/lifecycle.py',
     'frostline_commands/observation.py',
     'frostline_commands/host_reads.py',
     'frostline_commands/reference.py',

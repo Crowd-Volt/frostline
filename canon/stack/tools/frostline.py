@@ -70,7 +70,6 @@ import math
 import zlib
 from decimal import Decimal
 from pathlib import Path
-from types import ModuleType
 
 # canon4.11 H13: paths, mode and host resources come from one resolver (tools/frostline_config.py): FROSTLINE_HOME = an
 # installed kit (env, /etc/frostline/home or the kit this file is in), FROSTLINE_STATE = writable state; else the main lab.
@@ -86,6 +85,7 @@ from frostline_commands import input as INPUT  # noqa: E402
 from frostline_commands.input import KICK_MS, KICK_PT, SCROLL_MAX_PAGES  # noqa: E402
 from frostline_commands import conditions as CONDITIONS, logs as LOGS  # noqa: E402
 from frostline_commands.conditions import EXPECT_TIMEOUT_S, LOOP_SHARE  # noqa: E402
+from frostline_commands import lifecycle as LIFECYCLE  # noqa: E402
 from frostline_commands.host import Host as CommandHost  # noqa: E402
 from frostline_commands.registry import COMMANDS  # noqa: E402
 from frostline_commands.schema import Converter as CommandConverter  # noqa: E402
@@ -4436,276 +4436,8 @@ def _test_device():
                'again.' % DEVICE_MAX, next='frostline devices   (which test runs are live)')   # L4-0247
 
 
-def cmd_test(a: argparse.Namespace) -> dict:
-    import frostline_test as ft
-    if getattr(a, 'list', False):
-        return _cmd_test(a, None, ft, None)
-    import frostline_exec as FX
-    name = a.name or time.strftime('test-%Y%m%dT%H%M%S', time.gmtime())
-    if not re.fullmatch(r'[0-9A-Za-z.-]+', name):
-        raise Fail('usage', 'name must match [0-9A-Za-z.-]+')
-    out = RUNS / (name + '.test')
-    RUNS.mkdir(parents=True, exist_ok=True)
-    with session_lock(out):
-        return _cmd_test(a, out, ft, FX)
-
-
-def _cmd_test(a, out: Path | None, ft: ModuleType, FX: ModuleType | None):
-    """canon4.9 H11: run an XCTest bundle (xcodebuild test-without-building emulation, lab 3 verdict24). Each iteration is
-    one frostline session whose DisplayHost child is the test host app (hosted bundle) or the xctest agent (logic
-    bundle); after a crash or hang the next iteration skips every test that already started (xcodebuild-style relaunch).
-    Writes RUN/summary.json and JUnit XML."""
-    if (getattr(a, 'keychain', False) or getattr(a, 'keep_keychain', False) or getattr(a, 'force', False)) and not getattr(a, 'clear_state', False):
-        raise Fail('usage', '--keychain / --keep-keychain / --force go with --clear-state')
-    if INSTALLED and not getattr(a, 'list', False):   # canon4.16 (lab 3 v36): without the user's Xcode XCTest files the launcher had no additions-xct (KeyError); C155: --list needs none
-        try:
-            derived = json.loads((R / 'machine.json').read_text()).get('derived') or {}
-        except (OSError, ValueError):
-            derived = {}
-        if 'additions-xct' not in derived:
-            raise Fail('usage', "frostline test needs your Xcode's XCTest files on this machine (Xcode 26.6 or later, e.g. 27.2)",
-                       why='They come from your Mac (Apple files are never in the kit).',
-                       next='frostline setup --derive --xctest-platform /path/to/Xcode.app   (copied from a Mac; its '
-                            'iPhoneSimulator.platform or that platform\'s Developer folder also work)')
-    src = Path(a.target).resolve()
-    xr = Path(a.xctestrun).resolve() if a.xctestrun else None
-    for want in [x for x in (src, xr) if x is not None]:   # canon4.17: the CLI runs as the service user (installed kit)
-        bad = _unreadable_below(want)   # lab 3 v58 (L3-0321): every file below, not only the top (a 0600 Core Data file failed the copy)
-        if bad:
-            import getpass
-            raise Fail('usage', '%s is not readable by the %s user that runs Frostline (%s)' % (want, getpass.getuser(), bad),
-                       why='frostline runs as its service user; every file of the test products must be readable by it.',
-                       next='chmod -R a+rX %s   (or run it through the frostline command, which stages a copy)' % want)
-        if not os.access(want, os.R_OK):   # was a bare PermissionError (MEASURED: products in a 0750 home directory)
-            import getpass
-            raise Fail('usage', '%s is not readable by the %s user that runs Frostline' % (want, getpass.getuser()),
-                       why='frostline runs as its service user; test products in your home directory are private to you.',
-                       next='cp -r %s /var/tmp/ && frostline test /var/tmp/%s   (or chmod -R a+rX the folder)' % (want, want.name))
-    if xr is None:
-        found = sorted(p for p in (src if src.is_dir() else src.parent).glob('*.xctestrun') if not p.name.startswith('._'))   # AppleDouble
-        if len(found) != 1:
-            raise Fail('usage', 'pass --xctestrun FILE (found %d .xctestrun files next to %s)' % (len(found), src))
-        xr = found[0]
-    if getattr(a, 'list', False):   # lab 2 C155: static listing, no device and no Apple files needed
-        try:
-            return dict(ok=True, cmd='test', **ft.list_tests(xr, a.target_name))
-        except Exception as e:   # a malformed or foreign bundle: a usage error, never a traceback
-            raise Fail('usage', 'cannot list the tests: %s' % e)
-    try:
-        recipe = json.loads((CANON / 'core.json').read_text())
-        pick = (recipe.get('additions_xct') or {}).get('path')
-        platform = Path(pick.replace('${STATE}', str(R))) / 'resources' if pick else None
-        d, cfg = ft.prepare(xr, a.target_name, platform=platform)
-    except (ValueError, FileNotFoundError, KeyError) as e:
-        raise Fail('usage', str(e))
-    receipt = json.loads((d / 'receipt.json').read_text())
-    dev = _test_device()   # lab 3 v58 (L3-0321): its own device when another session is live
-    assert FX is not None
-    # lab 3 v58 (L3-0317): the products (at their original path when the client staged them) and every directory compiled into
-    # their binaries are shown at their own path inside the device, as on the Mac simulator
-    aliases = [tuple(x.split('=', 1)) for x in (getattr(a, 'path_alias', None) or []) if '=' in x]
-    try:
-        same = [] if getattr(a, 'no_same_path', False) else FX.same_path_specs(xr.parent, xr.parent, aliases, getattr(a, 'same_path', None) or [],
-                                                                               scan=[d / 'expanded'])
-    except FX.ExecError as e:   # lab 3 v62 (L3-0338): a --same-path the service user cannot read is refused, not dropped
-        if not getattr(a, 'keep_products', False):
-            shutil.rmtree(d, ignore_errors=True)
-        raise Fail('usage', str(e), why='frostline runs as its service user; a --same-path directory must be readable by it.',
-                   next='chmod o+x every parent and chmod -R a+rX the folder, or copy it under /var/tmp and pass '
-                        '--same-path COPY=ORIGINAL_PATH')
-    assert out is not None
-    name = out.stem
-    ft.prepare_evidence_run(out, CALLER, getattr(a, 'replace', False), Fail)
-    evidence_out = Path(a.evidence_dir) if getattr(a, 'evidence_dir', None) and OUTS else out
-    if OUTS is not None and evidence_out != out:
-        OUTS.map[str(out)] = str(evidence_out)
-    skip = out / 'skip.txt'
-
-    skip.write_text(''.join(x + '\n' for x in cfg.get('skip_identifiers') or []))
-    log = open(out / 'test.log', 'a')
-    def note(m):
-        log.write('%s %s\n' % (time.strftime('%H:%M:%S'), m)); log.flush()
-    note('prepared %s target=%s mode=%s input=%s device=%s same_paths=%s' % (xr, cfg['blueprint'], cfg['mode'], d, dev or DEVICE or 'solo',
-                                                                          ' '.join(same) or '-'))
-    # canon4.33 L4-0184: a clean-state launch on the test path (the UI-test target app). The XCTest run is ephemeral, so this
-    # clears the host app's saved data on this device (a prior `up` of the same bundle) before the target launches fresh.
-    if getattr(a, 'clear_state', False):
-        cleared = app_data_clear(app_data_store(receipt['bundle_id'], dev or app_data_device()),
-                                 keychain=_clear_keychain(a), force=bool(getattr(a, 'force', False)))
-        note('clear-state %s' % json.dumps(cleared))
-    iterations, t_start = [], time.time()
-    st_seen_all = set()   # lab 3 v62 (L3-0337): Swift Testing tests seen in any iteration (relaunch progress)
-    retries = max(0, getattr(a, 'no_progress_retries', 2))
-    # lab 2 C173 (t63, ported to 4.34 in t64): a long bundle runs in sessions of a few tests, each sized to end before the session's
-    # bound (--minutes), instead of one session cut at the bound (the test running then was lost; MEASURED: Wikipedia
-    # ArticleControls, 25 UI tests, ~1 h 45 min, one command 23/1/1 in 3 sessions). --max-tests-per-session N = N tests per session;
-    # auto = 7 for the first session, then sized from the per-test time measured so far (75% of the bound, at most double). Each
-    # session's selection is the next not-yet-started tests of the bundle's static list (the .xctestrun's own selection kept); the
-    # sessions merge into the one summary and JUnit file, as relaunches always did. Unset = one session, as before.
-    plan = _test_session_plan(a, ft, xr, cfg, skip, note)
-    chunk = None
-    for i in range(a.max_iterations + (plan['limit'] if plan else 0)):
-        iname = name if i == 0 else '%s-r%d' % (name, i)
-        if plan:
-            chunk = _test_session_chunk(plan, skip, note)
-            if not chunk:
-                break
-        c = ft.configure(dict(cfg, only_identifiers=chunk) if chunk else cfg, skip, a.test_timeout)
-        cpath = out / ('config-%d.json' % i)
-        cpath.write_text(json.dumps(c, indent=1) + '\n')
-        t0 = time.time()
-        _launch_up(argparse.Namespace(name=iname, ui_test=bool(cfg.get('ui_target')), minutes=a.minutes, variant=a.variant or '', timeout=60, no_wait=True, app=None, metro=False,
-                                  language=getattr(a, 'language', None), locale=getattr(a, 'locale', None),   # lab 4 t92
-                                  device_type=getattr(a, 'device_type', None),   # device-sizes step 1
-                                  **{d: getattr(a, d, None) for _, d in DEVICE_SETTING_FLAGS},   # lab 2 C188
-                                  ui_timeout=60, doctor=False, sigtrace=False, cpus=getattr(a, 'cpus', None), slots=getattr(a, 'slots', None),
-                                  time_scale=getattr(a, 'time_scale', 1) or 1,   # lab 3 v61 L3-0331
-                                  xct={'xctestrun': str(xr), 'dir': str(d), 'receipt_sha256': cfg['app_receipt_sha256'],
-                                       'bundle_id': receipt['bundle_id'], 'executable': receipt['executable'],
-                                       'app_name': receipt['app_name'], 'config': str(cpath)}))
-        def alive():
-            s2 = read_session() or {}
-            return s2.get('id') == iname and s2.get('state') not in ('ended', 'failed') and supervisor_alive(s2)
-        same_ctx = None
-        app_run = None
-        while time.time() < t0 + 240 * max(1, getattr(a, 'time_scale', 1) or 1) and alive() and app_run is None \
-                and not _test_launch_blocked(read_session() or {}, iname, None):
-            # lab 4 L4-0100: a device takes its own run (the newest run may be another device's); solo unchanged
-            app_run = own_app_run(read_session() or {}) if DEVICE else (own_app_run(read_session() or {}) or _app_run_since(t0))   # canon4.18
-            time.sleep(1)
-        blocked = None
-
-        def launch_failed():
-            nonlocal blocked
-            blocked = _test_launch_blocked(read_session() or {}, iname, app_run)
-            return blocked is not None
-
-        if not app_run:
-            launch_failed()
-        if same and app_run:
-            # the links go into the device prefix once the runtime has started (its stderr.log is open): the runtime first checks
-            # that the prefix is fresh and empty (MEASURED: links made before that refused the launch, "DNS-SD prefix is not the
-            # fresh empty owned short namespace"); the host app starts seconds later
-            while time.time() < t0 + 240 and alive() and not (Path(app_run) / 'stderr.log').exists() and not launch_failed():
-                time.sleep(0.1)
-            pfx = (read_session() or {}).get('prefix')
-            if pfx and not blocked and alive():
-                try:
-                    same_ctx = FX.SamePaths(pfx, same).__enter__()
-                    note('same-path links in %s' % pfx)
-                except FX.ExecError as e:
-                    note('same-path: %s' % e)
-        bound = t0 + a.minutes * 60 - 30
-        tsn = max(1, getattr(a, 'time_scale', 1) or 1)   # lab 3 v61 L3-0331: the bounds are app seconds
-        stop = 'no-runner'
-        if app_run and not blocked:
-            stop = ft.watch(app_run, alive, bound, a.test_hang * tsn, a.stall * tsn if a.stall else a.stall, note,
-                            launch_failed=launch_failed)
-        note('iteration %s stop=%s app_run=%s' % (iname, stop, app_run))
-        try:
-            cmd_down(argparse.Namespace(timeout=300))
-        except Fail as f:
-            note('down: %s %s' % (f.kind, f.message))
-        if same_ctx is not None:
-            try:
-                same_ctx.__exit__(None, None, None)
-            except OSError:
-                pass   # the prefix went with the device
-        if blocked:
-            note('iteration %s: the launch stopped before the test runner started: %s' % (iname, blocked))
-            log.close()
-            ft.publish_test_evidence(CFG, out, evidence_out)
-            raise Fail('launch-failed', 'the test launch stopped before the runner started: %s' % blocked[:900], why='launch-blocked',
-                       test_dir=str(out), iteration=i, waited_s=round(time.time() - t0, 1),
-                       failed_step='test launch', failure_text=blocked[:900], evidence=str(out / 'test.log'),
-                       next='frostline logs --run %s --launcher   (correct the launch error, then rerun the test%s)'
-                            % (iname, ' with --replace' if a.name else ''))
-        st = ft.started(app_run) if app_run else []
-        old = set(l for l in skip.read_text().splitlines() if l)
-        new = [x for x in dict.fromkeys(st) if x not in old]
-        skip.write_text(''.join(x + '\n' for x in sorted(old | set(new))))
-        new_st = (ft.st_seen(ft.logs(app_run)) - st_seen_all) if app_run else set()
-        st_seen_all |= new_st
-        iterations.append({'name': iname, 'app_run': str(app_run) if app_run else None, 'stop': stop, 'new_started': len(new),
-                           'new_swift_testing': len(new_st), 'seconds': round(time.time() - t0, 1),
-                           **({'session_tests': len(chunk)} if chunk else {})})
-        if plan:   # C173: the next session takes the next tests (lab 2 t64: with the relaunch rules below, applied per session)
-            cls = ft.open_class(ft.logs(app_run)) if (app_run and not new and stop in ('exit', 'test-hang', 'stall', 'bound')) else None
-            act, retries = ft.test_session_after(plan, chunk, new, new_st, cls, old, retries, getattr(a, 'no_progress_retries', 2),
-                                               iterations[-1]['seconds'])
-            if act == 'skip-class':
-                skip.write_text(''.join(x + '\n' for x in sorted(old | {cls})))
-                iterations[-1]['skipped_class'] = cls
-                note('session %s died in class %s outside a test case: next session without it' % (iname, cls))
-            elif act == 'retry':
-                iterations[-1]['retry'] = True
-                note('session %s started none of its %d tests (%s): retrying it (%d left)' % (iname, len(chunk), stop, retries))
-            elif act == 'drop':
-                note('session %s started none of its %d tests: not run %s' % (iname, len(chunk), ' '.join(chunk[:8])))
-            continue
-        if stop == 'suite':
-            break
-        if new or new_st:
-            retries = max(0, getattr(a, 'no_progress_retries', 2))
-        if not new and app_run and stop in ('exit', 'test-hang', 'stall', 'bound'):
-            # lab 3 v58 (L3-0320): the host died outside a test case (a class's setUp/tearDown): skip that class and go on with
-            # the tests not yet run (it was the end of the run: DuckDuckGo 974 of 1,429 tests never started)
-            cls = ft.open_class(ft.logs(app_run))
-            if cls and cls not in old:
-                skip.write_text(''.join(x + '\n' for x in sorted(old | {cls})))
-                iterations[-1]['skipped_class'] = cls
-                note('iteration %s died in class %s outside a test case: relaunching without it' % (iname, cls))
-                continue
-        if not new and not new_st:
-            # canon4.12: a hosted test host can stall before its first test starts (2 of 7 WikipediaUnitTests launches on
-            # 2026-11-07). lab 3 v62 (L3-0337): a host that crashes at a random time after launch (DuckDuckGo: SIGSEGV in
-            # CoreFoundation from AssistantServices/Speech a few seconds in, MEASURED by the build stream) sometimes dies before
-            # its next test starts; that iteration ended the run (--max-iterations 20 gave 4 iterations, 990 tests never ran).
-            # Any iteration with no new test (XCTest started or Swift Testing seen) is now retried up to --no-progress-retries
-            # times in a row (default 2; progress resets the count), bounded by --max-iterations.
-            if retries > 0:
-                retries -= 1
-                iterations[-1]['retry'] = True
-                note('iteration %s started no new test (%s): retrying (%d left)' % (iname, stop, retries))
-                continue
-            break
-    log.close()
-    summary = ft.aggregate(iterations)
-    summary.update(skipped_classes=[it['skipped_class'] for it in iterations if it.get('skipped_class')])
-    if plan:   # C173
-        started_keys = {_test_id_key(y) for y in ft.started_all(iterations)}
-        summary['sessions'] = {'max_tests_per_session': plan['n'], 'selected': len(plan['tests']), 'sessions': len(iterations),
-                               'not_started': [x for x in plan['tests'] if _test_id_key(x) not in started_keys],
-                               'swift_testing_not_split': plan['swift_testing']}
-    # lab 3 v62 (L3-0339): the products copy (frostline-apps/xct-*) is removed after the run (2.9 GB after ~30 runs on the build
-    # stream's CI host, MEASURED there); --keep-products keeps it. The logs and records stay in the test directory.
-    if getattr(a, 'keep_products', False):
-        summary['products_copy'] = str(d)
-    else:
-        shutil.rmtree(d, ignore_errors=True)
-        summary['products_copy'] = None
-    summary.update(target=cfg['blueprint'], mode=cfg['mode'], xctestrun=str(xr), input=str(d), iterations_detail=iterations,
-                   seconds=round(time.time() - t_start, 1),
-                   finished=(not summary['sessions']['not_started']) if plan else (iterations[-1]['stop'] == 'suite' if iterations else False),
-                   recipe_sha256=hashlib.sha256(RECIPE.read_bytes()).hexdigest())
-    (out / 'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
-    jpath = Path(a.junit).resolve() if a.junit else out / 'junit.xml'
-    junit = ft.junit(summary, cfg['blueprint'])
-    (out / 'junit.xml').write_text(junit)
-    if jpath != out / 'junit.xml':
-        jpath.write_text(junit)
-    ft.publish_test_evidence(CFG, out, evidence_out)
-    counts = {k: summary[k] for k in ('run', 'passed', 'failed', 'skipped', 'crashed', 'iterations')}
-    sk = summary['skipped_classes']
-    ok = summary['run'] > 0 and summary['failed'] == 0 and summary['crashed'] == 0 and summary['finished'] and not sk
-    # 'run' is the count of tests that ran. The directory is test_dir.
-    result = {'ok': ok, 'target': cfg['blueprint'], 'mode': cfg['mode'], **counts,
-              'finished': summary['finished'], 'seconds': summary['seconds'],
-              'skipped_classes': sk, 'device': dev or DEVICE, 'same_paths': same,
-              'summary': str(out / 'summary.json'), 'junit': str(jpath), 'test_dir': str(out)}
-    if not ok:
-        result.update(ft.failure_result(summary, out))
-    return result
+def cmd_test(a):
+    return LIFECYCLE.run_test(a, CommandHost(globals(), entry_file=__file__))
 
 
 def _test_session_plan(a, ft, xr, cfg, skip, note):
@@ -6319,90 +6051,8 @@ def cmd_ps(a):
     return host_reads.ps(a, CommandHost(globals(), entry_file=__file__))
 
 
-def _down_all(a):
-    """tooling lane (audit row 7): `down --all [--wait]`: stop every device of the caller (on a shared box only the caller's
-    own; never the runtime's background device), then check that none of their processes is left and report what is"""
-    import frostline_ps as PS
-    member = MULTI and not GATED and CALLER and not USERS.is_admin(CALLER)
-    withdrawn = _pool_withdraw_all(member)   # lab 3 v198 (REVIEW-1266 P1-3): before the snapshot, so no refill starts after it
-    mine = [r for r in _ps_sessions(include_internal=False) if not member or r.get('owner') == CALLER]
-    # lab 3 v198 (REVIEW-1266 P3, MEASURED in the two-user proof): another member's free pool standby is not named either
-    pool_free = {d for d, x in _pool_standbys() if (x.get('standby') or {}).get('pool')} if member else set()
-    skipped = [r['device'] for r in _ps_sessions(include_internal=False) if r not in mine and r['device'] not in pool_free]
-    stopped, t0 = [], time.time()
-    env = dict(os.environ)
-    env.pop('FROSTLINE_DEVICE', None)
-    for r in mine:
-        # down-by-session: each device's down names the session this listing saw, so a session that started on that device
-        # after the listing (another agent's `up`, a warm claim) is not stopped by a down --all that never saw it
-        argv = [sys.executable, '-B', str(Path(__file__).resolve())] + (['--device', r['device']] if r['device'] else []) + \
-            ['down', '--timeout', str(a.timeout), '--json', '--no-refill', '--why', 'down --all'] + (['--session', str(r['session'])] if r.get('session') else []) + \
-            (['--only-unclaimed'] if r.get('state') == 'standby' else [])   # REVIEW-1286 F2: a standby claimed since keeps its id: not ours
-        try:
-            p = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env, timeout=a.timeout + 60)
-            try:
-                res = json.loads(p.stdout.strip().splitlines()[-1])
-            except (ValueError, IndexError):
-                res = {'ok': False, 'message': (p.stderr or p.stdout)[-300:]}
-        except subprocess.TimeoutExpired:
-            res = {'ok': False, 'error': 'timeout', 'message': 'down did not return within %.0f s' % (a.timeout + 60)}
-        stopped.append({'device': r['device'], 'session': r['session'], 'app': r['app'], 'ok': bool(res.get('ok')),
-                        'down_s': res.get('down_s'), 'leftover': res.get('leftover') or [], 'reaped': res.get('reaped') or [],
-                        **({'not_current': True, 'current': res.get('current')} if res.get('not_current') else {}),
-                        **({'superseded_by': res.get('superseded_by')} if res.get('superseded_by') else {}),
-                        **({'message': res.get('message')} if not res.get('ok') else {})})
-    prefixes = {r['prefix'] for r in mine if r.get('prefix')}
-    newer = {s['device'] for s in stopped if s.get('not_current') or s.get('superseded_by')}
-    meant = {(r['device'], r['session']) for r in mine if r['device'] not in newer}
-    # a device counts as still live only while the session this down --all meant is on it (a newer one is not ours to wait for)
-    live_fn = lambda: sorted(str(x['device']) for x in _ps_sessions(include_internal=False)   # noqa: E731
-                             if (x['device'], x.get('session')) in meant)
-    if a.wait:
-        ok, waited, left, live = PS.wait_gone(prefixes, PS.scan, live_fn, timeout=a.timeout)
-    else:
-        left, live = [p for p in PS.scan() if p.get('prefix') in prefixes], live_fn()
-        ok, waited = not left and not live, 0.0
-    others = PS.table(_ps_sessions(), PS.scan())['leftover']
-    out = {'ok': ok and all(s['ok'] for s in stopped), 'all': True, 'stopped': stopped, 'count': len(stopped),
-           'still_live': live, 'left_processes': [{k: p[k] for k in ('pid', 'comm', 'prefix', 'age_s')} for p in left][:40],
-           'cleanup_verified': bool(ok and a.wait), 'waited_s': waited, 'total_s': round(time.time() - t0, 1),
-           'other_leftover': [l for l in others if l['prefix'] not in prefixes]}
-    if withdrawn:
-        out['refills_withdrawn'] = withdrawn
-    if skipped:
-        out['not_yours'] = skipped
-    started = sorted(newer, key=str)
-    if started:
-        out['started_meanwhile'] = started   # down-by-session: these devices run a session that began after the listing; left alone
-    if not stopped:
-        out['note'] = 'nothing of yours was up'
-    if not out['ok']:
-        raise Fail('cleanup-failed', 'down --all stopped %d device(s) but %s' % (
-            len(stopped), ('%d process(es) are left after %.0f s' % (len(left), waited)) if left else
-            ('still live: %s' % ', '.join(live)) if live else 'a down failed'),
-            next=PS.leftover_next([{'pids': [p['pid'] for p in left]}]) if left else 'frostline ps   (what is still up)',
-            **{k: v for k, v in out.items() if k != 'ok'})
-    if not a.wait and stopped:
-        out['note'] = 'add --wait to have the leftover check repeated until nothing is left'
-    return out
-
-
 def cmd_down(a):
-    if getattr(a, 'all', False):
-        if getattr(a, 'session', None) or getattr(a, 'started_before', None) is not None or getattr(a, 'unclaimed', False):
-            raise Fail('usage', 'down --all stops every device of yours; --session names one session (use --device DEV down --session SID)')
-        return _down_all(a)
-    before = getattr(a, 'started_before', None)
-    if before is not None and not (isinstance(before, (int, float)) and math.isfinite(before) and 0 <= before < 1e11):
-        raise Fail('usage', '--started-before takes a time in seconds since 1970 (got %r)' % (before,))   # REVIEW-1286 F9
-    s, pool_epoch = _pool_down_cancel(a)
-    if (s or {}).get('dev_overlay'):
-        return _cmd_down(a, s)
-    _bg_release_if_due()   # canon4.15/4.16
-    try:
-        return _cmd_down(a, s, pool_epoch)
-    finally:
-        _bg_hold()   # canon4.16: the hold counts from the user's last down
+    return LIFECYCLE.down(a, CommandHost(globals(), entry_file=__file__))
 
 
 def shutdown_resources(s, left=None):
@@ -6624,86 +6274,6 @@ def _down_ask(a, s, by):
     write_session(dict(s, stop_by=by), fields=('stop_by',))   # merged only while the record is still this session's
     note_stop(s, dict(by, action='stop', session=s['id']))
     return None, (s, stopped_execs, alive_at_down, out_audio)
-
-
-def _cmd_down(a, s, pool_epoch=None):
-    by = dict(stop_requester(getattr(a, 'why', None)), addressed=_down_addressed(a))
-    with _standby_claim_held(s, getattr(a, 'timeout', None)) as held:
-        if held and s is not None:
-            current = read_session()
-            if current is None or current.get('id') != s['id']:
-                return {'ok': True, 'already': True, 'session': s['id'], 'superseded_by': (current or {}).get('id')}
-            s = current
-        early, asked = _down_ask(a, s, by)
-    if early is not None:
-        return early
-    s, stopped_execs, alive_at_down, out_audio = asked
-    deadline = time.time() + a.timeout
-    while time.time() < deadline and supervisor_alive(s):
-        time.sleep(0.25)
-    if supervisor_alive(s):
-        # perf-census wishlist: `down --timeout 12` at 12 devices left the teardown going and the next `up` said "already
-        # stopping" with nothing to wait on. The stop was asked for and goes on: say so, and what waits for its end.
-        dv = '--device %s ' % DEVICE if DEVICE else ''
-        raise Fail('timeout', 'the stop was asked for, but the device is still tearing down after %d s (it goes on by itself)' % a.timeout,
-                   session=s['id'], stopping=True,
-                   next='frostline %swait --for device-gone --timeout 120   (returns when it is down); or frostline %sdown --wait --timeout 120' % (dv, dv))
-    # REVIEW-1263 F4: the record read again after the wait may be a NEWER session (this one ended, an `up` waiting on the device
-    # lock published its own). Everything below acts on the session this down read first; the newer one is never touched.
-    cur = read_session()
-    superseded = cur.get('id') if cur and cur.get('id') != s['id'] else None
-    if cur and not superseded:
-        s = cur
-    _drop_launch_secrets(s)   # canon4.26 goal 2: normally the runner deleted it already
-    if s.get('state') not in ('ended', 'failed'):
-        killrun(s, 'KILL')
-        s['state'], s['ended'] = 'ended', time.time()
-        write_session(s, fields=('state', 'ended'))
-    left, reaped = reap_leftovers(s)   # lab 3 v53 L3-0299: down reaps what the teardown left (exact PIDs)
-    waited = None
-    if getattr(a, 'wait', False) and s.get('prefix'):   # perf-census wishlist: one device, verifiably stopped (as down --all --wait)
-        import frostline_ps as PS
-        gone, waited, still, _ = PS.wait_gone({s['prefix']}, PS.scan, lambda: [], timeout=max(1.0, deadline - time.time()))
-        left = left or [p['pid'] for p in still]
-    mldr = [p for p in os.listdir('/proc') if p.isdigit() and _comm(p) in (b'mldr', b'DisplayHost', b'darlingserver')]
-    out = {'ok': not left, 'session': s['id'], 'state': s.get('state'), 'down_s': round(time.time() - T_START, 1),
-           'leftover': left, 'reaped': reaped, 'darling_procs_on_host': len(mldr), 'reason': s.get('reason')}
-    if superseded:
-        out['superseded_by'] = superseded   # the device runs a newer session now; this down left it alone
-    out['shutdown_resources'] = shutdown_resources(s, left)
-    out['ok'] = out['ok'] and out['shutdown_resources']['cleanup_verified']
-    if waited is not None:
-        out['waited_s'], out['processes_left'] = waited, len(left)
-    if stopped_execs:
-        out['execs_stopped'] = stopped_execs
-        out['ok'] = out['ok'] and all(r.get('released') for r in stopped_execs)
-    if out_audio:
-        out['audio'] = out_audio
-    if s.get('doctor'):   # lab 2 wave 1 (H11): every --doctor session ends with its report in RUN/doctor/
-        out['doctor'] = run_doctor(s)
-    try:   # canon4.19 goal 4
-        lr = _learn_services_at_down(s, alive_at_down)
-        if lr:
-            out['services_learned'] = lr
-    except Exception as error:   # noqa: BLE001 - advisory, never fails down
-        out['services_learned'] = {'error': repr(error)[:200]}
-    _trace_abort(s)   # lab 4 L4-0143
-    if not out['ok'] or s.get('dev_overlay'):
-        return out
-    try:   # lab 4 L4-0122: an order-record pass that left apps pending starts again (it waits for a quiet host)
-        kick = _cache_reorder_kick()
-    except Exception as error:   # noqa: BLE001 - advisory, never fails down
-        kick = {'error': repr(error)[:200]}
-    if kick:
-        out['order_records'] = kick
-    try:   # lab 3 v197: the warm pool boots this device's next standby (advisory, never fails down)
-        # lab 3 v198 (REVIEW-1266 P1-3): `down --all` asks its children for none
-        pool = None if getattr(a, 'no_refill', False) else _pool_request_refill(s, out, pool_epoch)
-        if pool:
-            out['warm_pool'] = pool
-    except Exception as error:   # noqa: BLE001
-        out['warm_pool'] = {'error': repr(error)[:200]}
-    return out
 
 
 def _keep_audio(s):
@@ -12899,36 +12469,7 @@ def _relaunch_metro_checked(s, out):
 
 @_control_command
 def cmd_relaunch(a):
-    """canon4.6 (P70): native app relaunch inside the running launch. The DNS-SD daemon, the Metro front, the prefix
-    and the caches stay up; the runner kills the app by its exact PID, then starts darlingserver and the DisplayHost chain
-    (FrontBoard host, daemons, app) again on a fresh frames/ (the previous one is kept as frames.g<N>). The app data container is kept,
-    as when an app is relaunched on a device. Also works within 60 s after the app died on its own."""
-    if (getattr(a, 'keychain', False) or getattr(a, 'keep_keychain', False) or getattr(a, 'force', False)) and not getattr(a, 'clear_state', False):
-        raise Fail('usage', '--keychain / --keep-keychain / --force go with --clear-state')
-    s = live_session(need_ready=False)
-    if s.get('dev_overlay'):
-        raise Fail('unsupported', 'an overlay requires a fresh local up for every launch')
-    if s.get('state') not in ('ready', 'relaunching') or not s.get('app_run'):
-        raise Fail('no-session', 'session is %s, not ready' % s.get('state'), state=s.get('state'))
-    if 'norelaunch' in (s.get('variant') or '').split('+'):
-        raise Fail('unsupported', 'this session runs variant norelaunch (no P70 generations)', next='frostline restart-app')
-    if s.get('bound_end') and s['bound_end'] - time.time() < RELAUNCH_MIN_REMAINING_S:
-        raise Fail('session', 'the launch ends in %.0f s, too soon to relaunch' % (s['bound_end'] - time.time()), next='frostline down; frostline up APP --minutes 30')
-    expire_rows(s)
-    app_run, fr = Path(s['app_run']), frames(s)
-    lock_fd = os.open(STATE / 'relaunch.lock', os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        os.close(lock_fd)
-        raise Fail('busy', 'Another relaunch of this app is in progress. Wait for it to finish (a few seconds), then try again.',
-                   next='frostline wait-stable')   # L4-0247
-    try:
-        if getattr(a, 'app_only', False):   # lab 4 L4-0141
-            return _relaunch_metro_checked(s, _relaunch_app_only(s, a, app_run, fr))
-        return _relaunch_metro_checked(s, _relaunch(s, a, app_run, fr))
-    finally:
-        os.close(lock_fd)
+    return LIFECYCLE.relaunch(a, CommandHost(globals(), entry_file=__file__))
 
 
 def _generation(fr):
@@ -12977,149 +12518,6 @@ def control_write(fd, name, body):
     with os.fdopen(w, 'w') as f:
         f.write(json.dumps(body))
     os.rename(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
-
-
-def _relaunch(s, a, app_run, fr):
-    gen = _generation(fr)
-    old = app_pid(s)
-    t0 = time.time()
-    # lab 4 L4-0140: restage (and refuse) before the session is marked relaunching
-    staged = _relaunch_stage(s, a) if getattr(a, 'app', None) else None
-    cfd, ctl = control_dir(app_run)   # lab 3 v163: requests go to the host-owned control folder, never to the run folder
-    os.close(cfd)
-    cur = read_session() or s
-    cur.update(state='relaunching', relaunch_t0=t0)
-    write_session(cur, fields=('state', 'relaunch_t0'))
-    req = ctl / ('frostline-relaunch-%d.req' % (gen + 1))
-    body = {'t': t0, 'from_pid': old, 'generation': gen + 1, 'clear_state': bool(getattr(a, 'clear_state', False))}
-    if staged:   # lab 2 C55: the next app on the same device; lab 4 L4-0140: restaged, verified, never ignored
-        body.update(app=staged['app'], app_dir=staged['dir'], receipt_sha256=staged['receipt_sha256'])
-    # canon4.8 H10 (P79): reset only some application-home paths to the launch-time seed, or start from a prepared tree
-    reset = list(getattr(a, 'reset', None) or [])
-    if not body['clear_state'] and not getattr(a, 'state_from', None) and not getattr(a, 'keep_all_state', False):
-        reset = sorted(set(reset) | set(RELAUNCH_DEFAULT_RESET))
-    if reset:
-        body['reset'] = reset
-    if getattr(a, 'state_from', None):
-        body['state_from'] = str(Path(a.state_from).resolve())
-    cleared_data = None
-    if body['clear_state'] and (s.get('app_data') or {}).get('store'):   # canon4.25 goal 1: the saved copy goes too
-        cleared_data = app_data_clear(Path(s['app_data']['store']), keychain=_clear_keychain(a),
-                                      force=bool(getattr(a, 'force', False)))
-    phase = {}
-    cfd, ctl = control_dir(app_run)
-    try:
-        control_write(cfd, req.name, body)
-    finally:
-        os.close(cfd)
-    out = {'generation': gen + 1, 'from_pid': old, 'clear_state': bool(getattr(a, 'clear_state', False)),
-           'reset': body.get('reset', []), 'state_from': body.get('state_from')}
-    if cleared_data is not None:
-        out['app_data'] = cleared_data
-    if staged:
-        out['stage'] = staged['stats']
-        phase['stage_s'] = staged['stats']['seconds']
-
-    def fail(kind, msg):
-        cur = read_session() or s
-        cur.update(state='ready' if supervisor_alive(cur) else cur.get('state'))
-        write_session(cur, fields=('state',))
-        raise Fail(kind, msg, phases=phase, **out)
-    archive = fr.parent / ('frames.g%d' % gen)
-    deadline = t0 + 40
-    while time.time() < deadline:
-        if 'request_taken' not in phase and req.with_suffix('.taken').exists():
-            phase['request_taken'] = round(time.time() - t0, 2)
-        if old and 'app_exit' not in phase and not os.path.exists('/proc/%d' % old):
-            phase['app_exit'] = round(time.time() - t0, 2)
-        if archive.exists():
-            phase['frames_archived'] = round(time.time() - t0, 2)
-            break
-        if not supervisor_alive(s):
-            fail('gone', 'the session ended during the relaunch')
-        time.sleep(0.05)
-    else:
-        fail('timeout', 'the runner did not take the relaunch request within 40 s (is this a canon4.6 launch?)')
-    # the new generation: fresh frames/, so the input/text channels restart at 1 and the context id is re-read
-    for name in ('plan', 'text', 'context'):
-        try:
-            counter_path(s, name).unlink()
-        except OSError:
-            pass
-    new = None
-    deadline = time.time() + 30
-    while time.time() < deadline and new is None:
-        if 'displayhost' not in phase and (fr / 'provider-stage-pid.txt').exists():
-            phase['displayhost'] = round(time.time() - t0, 2)
-        new = _new_app(s, old, 0.1)
-    if new is None:
-        # the runner starts a relaunched generation that dies early once more (P70 auto-retry): a further frames switch
-        new = _new_app(s, old, 90)
-        phase['auto_retry'] = _generation(fr) > gen + 1
-        if new is None:
-            fail('launch-failed', 'no new app process within 120 s of the frames switch')
-    phase['app_spawn'] = round(time.time() - t0, 2)
-    out['pid'] = new
-    first = None
-    watch = HomeWatch(s, 0.5) if fixture(s) and not body.get('app') else ReadyWatch(s, grace=30.0, from_end=True)   # canon4.11 H13; lab 2 C55: --app = any app
-    deadline = time.time() + a.timeout
-    until_first = getattr(a, 'until', None) == 'first-ui' and isinstance(watch, ReadyWatch)   # lab 4 L4-0140 (build stream rung 2, ask 2)
-    while time.time() < deadline and watch.ready() is None and not (until_first and watch.first_ui):
-        if first is None and frame_bytes(s):
-            first = phase['framebuffer'] = round(time.time() - t0, 2)
-        if until_first:
-            if watch.poll_first():
-                break
-        else:
-            watch.poll()
-        if not app_pid(s):
-            if phase.get('auto_retry_home'):
-                fail('gone', 'the relaunched app exited twice')
-            nxt = _new_app(s, new, 90)   # P70 auto-retry of an early death
-            if nxt is None:
-                fail('gone', 'the relaunched app exited')
-            phase['auto_retry_home'] = round(time.time() - t0, 2)
-            new = out['pid'] = nxt
-            watch = HomeWatch(s, 0.5) if fixture(s) else ReadyWatch(s, grace=30.0, from_end=True)
-            first = None
-        # flow-speed r1: ReadyWatch's own interval (POLL_FAST_S while only the marker is awaited, as `up` polls), else 0.25 s
-        time.sleep(0.05 if until_first else watch.interval() if hasattr(watch, 'interval') else 0.25)
-    if watch.ready() is None and not (until_first and watch.first_ui):
-        fail('timeout', 'home not ready within %.0f s of the relaunch' % a.timeout)
-    if until_first and watch.ready() is None:   # L4-0140: return at the first UI frame; `frostline wait-stable` for the rest
-        return _relaunch_done(s, a, fr, old, new, t0, phase, out, watch, watch.first_ui, staged, until='first-ui')
-    home = watch.ready()
-    ctx = None
-    for _ in range(40):
-        ctx = context_id(fr)
-        if ctx:
-            break
-        time.sleep(0.25)
-    fts = front_times(Path(s['run']) / 'run')
-    req_t = [t for t in fts.get('bundle-requests', []) if t >= t0]
-    sent_t = [t for t in fts.get('bundle-sent', []) if t >= t0]
-    phase.update(bundle_request=round(req_t[0] - t0, 2) if req_t else None,
-                 bundle_ok=next((round(t - t0, 3) for t in fts.get('bundle-success', []) if t >= t0), None),
-                 bundle_sent=round(sent_t[0] - t0, 2) if sent_t else None,
-                 home=round(home - t0, 2))
-    if isinstance(watch, ReadyWatch):   # canon4.11 (lab 4 L4-0043): explicit observations, no backdating
-        phase.update(first_ui_s=round(watch.first_ui - t0, 2) if watch.first_ui else None, ready_by=watch.by,
-                     stable_ready_s=round(watch.ready() - t0, 2) if watch.ready() else None, ready_frame=watch.frame_wait)
-    rec = {'generation': _generation(fr), 't0': t0, 'relaunch_s': round(home - t0, 2), 'phases': phase, 'pid': new,
-           'clear_state': out['clear_state'],
-           'home_by': 'tree' if watch.tree and (not watch.pixel or watch.tree <= watch.pixel) else 'pixel'}
-    cur = read_session() or s
-    cur.update(state='ready', generation=_generation(fr), context=ctx or cur.get('context'))
-    cur.setdefault('relaunches', []).append(rec)
-    write_session(cur, fields=('state', 'generation', 'context', 'relaunches'))
-    counter_set(cur, 'reload', home)
-    if ctx:
-        counter_set(cur, 'context', ctx)
-    with open(Path(s['run']) / 'relaunches.jsonl', 'a') as f:
-        f.write(json.dumps(rec) + '\n')
-    extra = _relaunch_after(s, staged) if staged else {}
-    return dict(rec, ok=True, from_pid=old, context=ctx, **extra,
-                kind='native relaunch (app, DisplayHost chain and darlingserver re-spawned; DNS-SD, Metro front, prefix and caches kept)')
 
 
 def _relaunch_done(s, a, fr, old, new, t0, phase, out, watch, first_ui, staged, until):
@@ -13348,111 +12746,6 @@ def _app_only_refusal(s, a, fr):
     if e_old != e_new:
         return 'the entitlements changed: the generation\'s services and containers were set up for the old ones'
     return None
-
-
-def _relaunch_app_only(s, a, app_run, fr):
-    """lab 4 L4-0141 (build stream ask 3): `relaunch [--app PATH] --app-only`. The runner verifies the restaged build, writes
-    frames/app-only.req and kills the app by its exact PID; DisplayHost retires the old scene and leases and spawns the app again
-    in the same generation (a new scene client for the same bundle id). No frames archive, no new darlingserver, DisplayHost or
-    jobs. Refused (the reason, and `next`) when the build needs a full relaunch."""
-    why = _app_only_refusal(s, a, fr)
-    if why:
-        raise Fail('usage', 'app-only refused: %s' % why, needs='relaunch without --app-only (or down + up)',
-                   next='frostline relaunch%s --until first-ui' % (' --app %s' % a.app if getattr(a, 'app', None) else ''))
-    gen, old, t0 = _generation(fr), app_pid(s), time.time()
-    staged = _relaunch_stage(s, a) if getattr(a, 'app', None) else None
-    old_done = None
-    try:
-        old_done = json.loads((fr / 'app-only.done').read_text()).get('cycle')
-    except (OSError, ValueError):
-        pass
-    watch = ReadyWatch(s, grace=30.0, from_end=True)
-    watch._find()   # the milestone offset before the new app writes any
-    cfd, ctl = control_dir(app_run)   # lab 3 v163: the host-owned control folder (refused before the session changes)
-    cur = read_session() or s
-    cur.update(state='relaunching', relaunch_t0=t0)
-    write_session(cur, fields=('state', 'relaunch_t0'))
-    n = 1 + sum(1 for _ in ctl.glob('frostline-relaunch-%d-ao*' % gen))
-    req = ctl / ('frostline-relaunch-%d-ao%04d.req' % (gen, n))
-    body = {'t': t0, 'from_pid': old, 'generation': gen, 'app_only': True}
-    if staged:
-        body.update(app=staged['app'], app_dir=staged['dir'], receipt_sha256=staged['receipt_sha256'])
-    try:
-        control_write(cfd, req.name, body)
-    finally:
-        os.close(cfd)
-    phase = {'stage_s': staged['stats']['seconds']} if staged else {}
-    out = {'generation': gen, 'from_pid': old, 'app_only': True, 'request': req.name}
-    if staged:
-        out['stage'] = staged['stats']
-
-    def fail(kind, msg):
-        cur = read_session() or s
-        cur.update(state='ready' if supervisor_alive(cur) else cur.get('state'))
-        write_session(cur, fields=('state',))
-        raise Fail(kind, msg, phases=phase, **out)
-    new, deadline = None, t0 + 30
-    while time.time() < deadline and new is None:
-        if 'request_taken' not in phase and req.with_suffix('.taken').exists():
-            phase['request_taken'] = round(time.time() - t0, 3)
-        if old and 'app_exit' not in phase and not os.path.exists('/proc/%d' % old):
-            phase['app_exit'] = round(time.time() - t0, 3)
-        try:
-            done = json.loads((fr / 'app-only.done').read_text())
-        except (OSError, ValueError):
-            done = {}
-        if done.get('cycle') != old_done and done.get('old') == old and done.get('new'):
-            new = int(done['new'])
-            phase['app_spawn'] = round(time.time() - t0, 3)
-            phase['replace_us'] = done.get('replace_us')
-            out['cycle'] = done.get('cycle')
-            break
-        if _generation(fr) != gen:
-            fail('error', 'the runner ran a full relaunch instead (its reason is in the app stderr: frostline-app-only); see status')
-        if not supervisor_alive(s):
-            fail('gone', 'the session ended during the relaunch')
-        time.sleep(0.01)
-    if new is None:
-        fail('timeout', 'DisplayHost did not replace the app within 30 s')
-    out['pid'] = new
-    for name in ('text', 'context'):   # the new observer's text channel starts at 1; the new scene has another context id
-        try:
-            counter_path(s, name).unlink()
-        except OSError:
-            pass
-    until_first = getattr(a, 'until', None) == 'first-ui'
-    deadline = time.time() + a.timeout
-    while time.time() < deadline and watch.ready() is None and not (until_first and watch.first_ui):
-        if until_first:
-            if watch.poll_first():
-                break
-        else:
-            watch.poll()
-        if not app_pid(s):
-            fail('gone', 'the replaced app exited')
-        time.sleep(0.02 if until_first else watch.interval())   # flow-speed r1: as `up` polls
-    if watch.first_ui is None and watch.ready() is None:
-        fail('timeout', 'no first UI within %.0f s of the app-only relaunch' % a.timeout)
-    phase['first_ui_s'] = round(watch.first_ui - t0, 3) if watch.first_ui else None
-    if not until_first:
-        phase.update(ready_by=watch.by, stable_ready_s=round(watch.ready() - t0, 3) if watch.ready() else None,
-                     ready_frame=watch.frame_wait)
-    rec = {'generation': gen, 't0': t0, 'app_only': True, 'phases': phase, 'pid': new, 'cycle': out.get('cycle'),
-           'relaunch_s': phase['first_ui_s'] if until_first else phase.get('stable_ready_s'), 'until': 'first-ui' if until_first else 'ready'}
-    cur = read_session() or s
-    cur.update(state='ready', generation=gen)
-    ctx = context_id(fr)
-    if ctx:
-        cur['context'] = ctx
-    cur.setdefault('relaunches', []).append(rec)
-    write_session(cur, fields=('state', 'generation', 'context', 'relaunches'))
-    if ctx:
-        counter_set(cur, 'context', ctx)
-    with open(Path(s['run']) / 'relaunches.jsonl', 'a') as f:
-        f.write(json.dumps(rec) + '\n')
-    extra = _relaunch_after(s, staged) if staged else {}
-    return dict(rec, ok=True, from_pid=old, context=ctx, **extra,
-                kind='app-only relaunch (the app process replaced; DisplayHost, the FrontBoard host, the generation\'s jobs and darlingserver kept)')
 
 
 def _relaunch_after(s, staged):
@@ -16184,18 +15477,6 @@ _MINUTES_LIMIT_HELP = _minutes_limit_help()
 # the device and is kept for later launches until set again; unset = the device's current value. Token set.<name>.<on|off>.
 DEVICE_SETTING_FLAGS = (('reducemotion', 'reduce_motion'), ('nonblinkingcursor', 'non_blinking_cursor'),
                         ('autocorrect', 'autocorrect'), ('prediction', 'prediction'))
-_DEVICE_SETTING_HELP = {
-    'reduce_motion': 'Settings > Accessibility > Motion > Reduce Motion',
-    'non_blinking_cursor': 'Settings > Accessibility > Motion > Prefer Non-Blinking Cursor',
-    'autocorrect': 'Settings > General > Keyboard > Auto-Correction (on by default; --autocorrect off turns it off)',
-    'prediction': 'Settings > General > Keyboard > Predictive Text (on by default; --prediction off turns it off)',
-}
-
-
-def _add_device_setting_flags(p):
-    for _, d in DEVICE_SETTING_FLAGS:
-        p.add_argument('--' + d.replace('_', '-'), dest=d, nargs='?', const='on', choices=('on', 'off'), default=None,
-                       help=_DEVICE_SETTING_HELP[d] + ' for this device; kept for later launches until set again, as on a simulator')
 
 
 def _add_registered_parser(sub, command, *, name=None, examples=None):
@@ -16206,7 +15487,7 @@ def _add_registered_parser(sub, command, *, name=None, examples=None):
                     CommandConverter.MILLISECONDS: dur_ms,
                     CommandConverter.MINUTES: CU.minutes},
         actions={CommandConverter.ORDERED_ARG: _OrderedArg},
-        help_suffixes={'minutes': _MINUTES_LIMIT_HELP},
+        help_suffixes={'minutes': _MINUTES_LIMIT_HELP} if command is UP_SPEC else {},
     )
 
 
@@ -16227,34 +15508,10 @@ def parser():
     pw.add_argument('--order', choices=('now', 'later'), default='now', help='canon4.21: the first-touch order record: right after the '
                     'launch (now), or by the background job after the shared cache is built (later; setup)')
     budget_args(pw)   # lab 4 L4-0100
-    ad = sub.add_parser('add', help='install a simulator build (once per build)', **ex(
-        'frostline add MyApp.app', 'frostline add ~/Downloads/MyApp.zip', 'frostline add build.tar.gz --name MyApp',
-        'frostline add MyApp.app --no-warm      skip the first launch (it does the app\'s one-time work)'))
-    ad.add_argument('source', help='MyApp.app, or a .zip/.tar.gz holding one (an arm64 iOS simulator build)')
-    ad.add_argument('--name', help='the name to launch it by (default: the .app name)')
-    ad.add_argument('--no-warm', action='store_true', help='skip the warm-up launch')
-    ad.add_argument('--metro-url', help=adv('React Native dev client (reload kind: metro): launch against Metro at HOST:PORT (kept with the app)'))
-    ad.add_argument('--no-metro', action='store_true', help=adv('remove the Metro URL an earlier add stored for this app'))
-    ad.add_argument('--metro-bundle-sha256', help=adv('refuse its launches unless Metro serves this JS bundle (kept with the app)'))
-    ad.add_argument('--replace', action='store_true', default=True, help=argparse.SUPPRESS)
-    ad.add_argument('--force', action='store_true', help='copy it again even when this build is already added unchanged')
-    ad.add_argument('--shared', action='store_true', help='multi-user box: add it for everyone (default: under your name, you/NAME)')
-    ad.add_argument('--source-sig', help=argparse.SUPPRESS)   # lab 4 L4-0136: the client's H.source_sig of the streamed build
-    ad.add_argument('--from-name', help=argparse.SUPPRESS)
+    _add_registered_parser(sub, LIFECYCLE.ADD)
     _add_registered_parser(sub, host_reads.APPS)
-    rm = sub.add_parser('remove', help='remove an added app (its copy; its saved data stays: frostline data clear)', **ex(
-        'frostline remove MyApp', 'frostline remove alice/MyApp --force   (an admin, another member\'s app)'))
-    rm.add_argument('target', help='the added app (name, OWNER/NAME, display name or bundle id)')
-    da = sub.add_parser('data', help="the apps' saved data (kept across down/up, as on the simulator): list or erase", **ex(
-        'frostline data list', 'frostline data clear "Ice Cubes"     erase one app\'s data on this device',
-        'frostline --device d2 data clear --all'))
-    da.add_argument('action', choices=['list', 'clear'])
-    da.add_argument('target', nargs='?', help='clear: the app (added name, bundle id or .app path)')
-    da.add_argument('--all', action='store_true', help="clear: every app's data on this device")
-    da.add_argument('--keychain', action='store_true', help="clear: also delete the app's keychain items (the default)")
-    da.add_argument('--keep-keychain', action='store_true', help="clear: keep the app's keychain items (as a Mac simulator reinstall does)")
-    da.add_argument('--force', action='store_true', help='clear: also delete a group container another installed app on this '
-                    'device uses (default: keep it, warn)')
+    _add_registered_parser(sub, LIFECYCLE.REMOVE)
+    _add_registered_parser(sub, LIFECYCLE.DATA)
     pf = sub.add_parser('push-file', help="put a file or folder into an app's home on this device (its Documents by default)", **ex(
         'frostline push-file KeePassium vault.kdbx                Documents/vault.kdbx (On My iPhone > KeePassium)',
         'frostline push-file Delta game.nes --to files             On My iPhone (the document picker lists it)',
@@ -16285,49 +15542,7 @@ def parser():
     permit.add_argument('--session')
     u = _add_registered_parser(sub, UP_SPEC)
     NP.add_parser(sub, ex)
-    te = sub.add_parser('test', help='canon4.9: run an XCTest bundle (JUnit XML + summary)')
-    te.add_argument('target', help='the test products directory (with the .xctestrun) or the .app / .xctest in it')
-    te.add_argument('--xctestrun', help='the .xctestrun file (default: the only one next to TARGET)')
-    te.add_argument('--target', dest='target_name', help='TestTarget (BlueprintName) when the .xctestrun has several')
-    te.add_argument('--name', help='the name of this test run (its results are RUNS/NAME.test); default test-<UTC time>')
-    te.add_argument('--replace', action='store_true', help='with --name: run again under a name that was used before (its old results are removed)')
-    te.add_argument('--minutes', type=CU.minutes, default=10, metavar='N', help='bound of each iteration: wall-clock minutes, 1..1440 (default 10)')
-    te.add_argument('--max-iterations', type=int, default=6, help='relaunches after a crash or hang (each skips started tests)')
-    te.add_argument('--max-tests-per-session', metavar='N|auto', help='lab 2 C173: run the bundle in sessions of N tests (auto: sized '
-                    'from the measured per-test time to end before --minutes); one summary and JUnit file for all of them. '
-                    'Swift Testing @Test functions are not split')
-    te.add_argument('--no-progress-retries', type=int, default=2, metavar='N',
-                    help='lab 3 v62: relaunch up to N times in a row when an iteration started no new test (a host crash '
-                         'that lands between tests); progress resets the count. 0 = stop at the first such iteration')
-    te.add_argument('--keep-products', action='store_true',
-                    help='lab 3 v62: keep the copy of the products the run makes (frostline-apps/xct-*); removed by default')
-    te.add_argument('--test-hang', type=int, default=150, help='a test with no result line after this many seconds is stopped (0 = off)')
-    te.add_argument('--time-scale', type=int, default=1, metavar='N', help='device clocks at 1/N (frostline up --time-scale); '
-                    '--test-hang and the stall bound are app seconds')
-    te.add_argument('--test-timeout', type=int, default=0, help='XCTest per-test execution allowance (FROSTLINE_XCT_TIMEOUT; 0 = off)')
-    te.add_argument('--stall', type=int, default=240, help='stop when the test process printed no suite line after this many seconds')
-    te.add_argument('--evidence-dir', help=argparse.SUPPRESS)
-    te.add_argument('--junit', help='JUnit XML output path (default RUN.test/junit.xml)')
-    te.add_argument('--variant', default='', help='diagnostic launch variant tokens (as up; e.g. a bisect core-<name>)')
-    _add_device_setting_flags(te)   # lab 2 C188: as frostline up
-    te.add_argument('--language', help='the device language for the run, e.g. fr-FR (as frostline up --language; default en-US '
-                    'on a new device). XCUIApplication launchArguments -AppleLanguages still win in the app, as on the Mac')
-    te.add_argument('--locale', help='the device region format, e.g. fr_FR (as frostline up --locale)')
-    te.add_argument('--device-type', metavar='NAME', help='device screen size and identity (as frostline up --device-type; list: frostline devices types)')
-    te.add_argument('--same-path', action='append', default=[], metavar='HOST[=GUEST]',
-                    help='lab 3 v58: also show this host directory at its own path inside the device (e.g. the project source a test reads)')
-    te.add_argument('--no-same-path', action='store_true', help='lab 3 v58: no identity maps')
-    te.add_argument('--list', action='store_true', help='lab 2 C155: print the bundle\'s test identifiers (Class/method) and the ones '
-                    'the .xctestrun selects, without running anything (unit and UI bundles)')
-    te.add_argument('--path-alias', action='append', default=[], help=argparse.SUPPRESS)   # ORIG=STAGED (the installed client)
-    te.add_argument('--clear-state', action='store_true', help="erase the test host app's saved data on this device first (a "
-                    'fresh target app)')
-    te.add_argument('--keychain', action='store_true', help="with --clear-state: also delete the host app's keychain items (the "
-                    'default)')
-    te.add_argument('--keep-keychain', action='store_true', help="with --clear-state: keep the host app's keychain items")
-    te.add_argument('--force', action='store_true', help='with --clear-state: also delete a group container another installed app '
-                    'on this device uses (default: keep it, warn)')
-    budget_args(te)   # lab 4 L4-0100
+    _add_registered_parser(sub, LIFECYCLE.TEST)
     import frostline_artifacts as ART
     ART.add_parser(sub, ex)
     import frostline_region_record as REGION
@@ -16348,19 +15563,7 @@ def parser():
         variant.add_argument('--limit-mib', type=int, help='refuse a copy above this size (default 2048 MiB)')
     save.add_argument('snapshot_app', metavar='APP')
     save.add_argument('--force', action='store_true', default=argparse.SUPPRESS, help='replace a snapshot of this name (default: refuse)')
-    d = sub.add_parser('down', **ex('frostline down', 'frostline down --all --wait   (every device of yours, and check that nothing is left)'))
-    d.add_argument('--timeout', type=float, default=240)
-    d.add_argument('--no-refill', action='store_true', help=argparse.SUPPRESS)   # lab 3 v198: down --all's children boot no standby
-    d.add_argument('--all', action='store_true', help='stop every device of yours (on a shared box only your own; never the '
-                   'runtime\'s background device) and report what is left')
-    d.add_argument('--purge', action='store_true', help='also delete the kept dev source checkout (a plain down keeps it when '
-                   'it fits the keep cap and the filesystem has 50 GiB free; the next dev can reuse prepare)')
-    d.add_argument('--wait', action='store_true', help='wait until no process of the device (with --all: of those devices) is left, up to --timeout, then say so')
-    d.add_argument('--session', metavar='SID', help='stop only this session: when the device runs another session now (or none), '
-                   'nothing is stopped and the answer says so (not_current). For scripts and tools that mean the session they started or saw')
-    d.add_argument('--started-before', type=float, metavar='EPOCH', help=argparse.SUPPRESS)   # the session keeper: leave a session started (or claimed) after this alone
-    d.add_argument('--only-unclaimed', dest='unclaimed', action='store_true', help=argparse.SUPPRESS)   # down --all's row of a standby: never a claimed one
-    d.add_argument('--why', help=argparse.SUPPRESS)   # who asks, in words: kept with the stop (record stop_by, RUN/stop-requests.jsonl)
+    _add_registered_parser(sub, LIFECYCLE.DOWN)
     _add_registered_parser(sub, host_reads.PS)
     _add_registered_parser(sub, STATUS_SPEC)
     ctrl = sub.add_parser('control', help='Check, take or give control of the running device')
@@ -16622,23 +15825,7 @@ def parser():
     _add_registered_parser(sub, observation.SHOT)
     _add_registered_parser(sub, observation.EVIDENCE)
     sub.add_parser('_front-source')    # lab 5 r24: this kit's metro-ws-front.py bytes, for the client's one-call loop
-    rl = sub.add_parser('relaunch')
-    rl.add_argument('--timeout', type=float, default=120)
-    rl.add_argument('--clear-state', action='store_true', help='start from the launch-time app data (Maestro clearState)')
-    rl.add_argument('--keychain', action='store_true', help='with --clear-state: also delete the app\'s keychain items (the '
-                    'default)')
-    rl.add_argument('--keep-keychain', action='store_true', help='with --clear-state: keep the app\'s keychain items')
-    rl.add_argument('--force', action='store_true', help='with --clear-state: also delete a group container another installed app '
-                    'on this device uses (default: keep it, warn)')
-    rl.add_argument('--reset', action='append', help='canon4.8: reset this application-home path (relative to /Users/runner) '
-                    'to the launch-time seed; repeatable')
-    rl.add_argument('--state-from', help='canon4.8 lab bisect: start the next generation from this tree (a directory under the run)')
-    rl.add_argument('--keep-all-state', action='store_true', help='canon4.8: do not apply the default resets')
-    rl.add_argument('--app', help='run this .app build instead (restaged and verified; needs a session with the device host: up --dev). '
-                    'The device jobs and LaunchServices stay up')
-    rl.add_argument('--until', choices=('first-ui', 'ready'), default='ready', help='return at the first UI frame, or when ready (default)')
-    rl.add_argument('--app-only', action='store_true', help='keep the device\'s display and system services running; restart only the app process (same bundle id, Info.plist and entitlements; refused, with the reason, when the '
-                    'build needs a full relaunch)')
+    _add_registered_parser(sub, LIFECYCLE.RELAUNCH)
     fw = sub.add_parser('flow', help='run a flow: a scoreboard flow (.json, the canonical format) or a Maestro subset (.yaml)', **ex(
         'frostline flow flows/enteauth.json --app "Ente Auth"     its fixtures up, the app up, steps, down',
         'frostline flow flows/enteauth.json --live            the app that is up now (no up/down)',
@@ -18008,174 +17195,8 @@ def _ls_prep_once(app, me, env):
             'message': None if kept else (up.get('message') or 'no kept registration within 90 s')}
 
 
-def _add_metro_note(a, info):
-    """DJ trace audit 2026-11-18 (row 10): `add ... --force` without --metro-url answered ok with launch.metro_url
-    "127.0.0.1:8097", kept from an earlier add, and said nothing; the agent made a second app record to get rid of it. A kept
-    URL is now said, with the two ways to change it, and --no-metro removes it."""
-    stored = (info.get('launch') or {}).get('metro_url')
-    if getattr(a, 'no_metro', False):
-        side = Path(info['path']).with_name(Path(info['path']).stem + '.launch.json')
-        try:
-            side.unlink()
-        except FileNotFoundError:
-            pass
-        info.pop('launch', None)
-        info['metro'] = {'removed': stored} if stored else {'removed': None, 'note': 'no Metro URL was stored'}
-    elif stored and not (a.metro_url or a.metro_bundle_sha256):
-        info['metro'] = {'kept': stored, 'note': 'this app keeps the Metro URL an earlier add stored (%s): every launch loads its '
-                         'JavaScript there. --no-metro removes it; --metro-url HOST:PORT replaces it' % stored,
-                         'next': 'frostline add %s --no-metro' % a.source}
-
-
 def cmd_add(a):
-    """devx: copy a simulator build into STATE/apps once, checked; then one warm-up launch does its one-time work.
-    lab 4 L4-0136: a build already added under this name from the same source (H.source_sig; the client sends it for a streamed
-    add) whose copy is untouched is kept as it is ('unchanged': no copy, no warm-up), so its first-touch order records stay
-    current; --force copies it again."""
-    try:
-        launch = H.add_metro_settings(a)
-    except H.AddError as e:
-        raise Fail('usage', e.what) from e
-    src = Path(a.source).expanduser()
-    keep_name = a.name or (src.stem if a.source != '-' and src.suffix == '.app' else None)
-    if keep_name is not None and (problem := USERS.app_name_error(keep_name)):
-        raise Fail('usage', problem, next='frostline help add')
-    sig = None
-    if not getattr(a, 'force', False):
-        sig = getattr(a, 'source_sig', None) if a.source == '-' else (H.source_sig(src) if src.exists() else None)
-    owner = CALLER if MULTI else None   # lab 4 L4-0224: a caller's app is filed under apps/<caller>/ (--shared: for everyone)
-    shared = bool(getattr(a, 'shared', False))
-    if keep_name:
-        keep_name = USERS.namespaced(keep_name, owner, shared)
-        existing = H.apps_dir(CFG) / (keep_name + '.app')
-        refused = USERS.app_check(H.apps_dir(CFG), existing, owner, getattr(a, 'owner_force', False), 'add') if owner and existing.exists() else None
-        if refused:
-            raise Fail('permission', refused[0], next=refused[1])
-        if owner and '/' in keep_name and keep_name.split('/')[0] != owner and not existing.exists() and \
-                not (USERS.is_admin(owner) and getattr(a, 'owner_force', False)):
-            raise Fail('permission', 'only %s (or an admin with --force) adds apps under %s/' % (keep_name.split('/')[0], keep_name.split('/')[0]),
-                       next='frostline add %s --name %s' % (a.source, keep_name.split('/', 1)[1]))
-    kept = H.added_unchanged(CFG, keep_name, sig)
-    if kept:   # before any stdin is read: a streamed add of an unchanged build ends here (the client stops on the closed pipe)
-        if launch and launch != kept.get('launch'):
-            side = Path(kept['path']).with_name(Path(kept['path']).stem + '.launch.json')
-            tmp = side.with_name(side.name + '.%d' % os.getpid())
-            tmp.write_text(json.dumps(launch, sort_keys=True) + '\n')
-            os.replace(tmp, side)
-            kept['launch'] = launch
-        _add_metro_note(a, kept)
-        out = dict(kept, ok=True, unchanged=True)
-        if INSTALLED and os.environ.get('FROSTLINE_LS_PREP', 'on') != 'off':
-            need = _app_needs_services(kept['path'], kept.get('bundle_id'))
-            if need:
-                out['ls_prep'] = {'kept': _ls_kept(kept['path'])} if _ls_kept(kept['path']) else dict(_bg_ls_queue(kept['path']), why=need)
-        return out
-    if a.source == '-':   # the client streams a tar from the caller's account (frostline_client.py)
-        # lab 4 L4-0233 (#438 second review N5): an exclusive, unguessable name (R/tmp is writable by tools and apps)
-        import tempfile
-        (R / 'tmp').mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix='add-stdin-', suffix='.tar', dir=str(R / 'tmp'))
-        tmp = Path(tmp)
-        try:
-            with os.fdopen(fd, 'wb') as f:
-                remaining = H.APP_ARCHIVE_BYTES + (128 << 20)  # include tar headers and padding
-                while block := sys.stdin.buffer.read(min(1 << 20, remaining + 1)):
-                    remaining -= len(block)
-                    if remaining < 0:
-                        raise Fail('usage', 'the app input exceeds the archive byte limit')
-                    f.write(block)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-        src = tmp
-    elif not src.exists():
-        raise Fail('usage', 'no file or folder at %s' % src, next='frostline add path/to/MyApp.app')
-    try:
-        label = a.name or (getattr(a, 'from_name', None) or src.name).split('.')[0]
-        with (UIO.stage('Add %s' % label) if UIO.live and not GFLAGS['quiet'] else _Null()):
-            def _check(dest):
-                r = USERS.app_check(H.apps_dir(CFG), dest, owner, getattr(a, 'owner_force', False), 'add')
-                if r:
-                    raise H.AddError(r[0], None, r[1])
-            info = H.add_app(CFG, src, a.name, shown=getattr(a, 'from_name', None), launch=launch, sig=sig,
-                             name_fn=(lambda n: USERS.namespaced(n, owner, shared)) if owner else None,
-                             check=_check if owner else None, added_by=owner if shared else None)
-            _add_metro_note(a, info)
-    except H.AddError as e:
-        raise Fail('usage', e.what, why=e.why, next=e.nxt)
-    except PermissionError as e:
-        raise Fail('usage', "frostline can't read %s" % src, why=str(e),
-                   next='run it from your own account: frostline add %s   (the frostline command copies it for you)' % src)
-    finally:
-        if a.source == '-':
-            src.unlink(missing_ok=True)
-    out = dict(info, ok=True)
-    if not a.no_warm:
-        s = read_session()
-        if s and s.get('state') not in ('ended', 'failed') and supervisor_alive(s):
-            out['warm'] = {'skipped': 'another app is running; it warms up on its first launch'}
-        else:
-            t = time.time()
-            env = dict(os.environ, FROSTLINE_OUTPUT='json')
-            cli = [sys.executable, '-B', str(Path(__file__).resolve())]
-            if DEVICE:
-                cli += ['--device', DEVICE]
-            stage = UIO.stage('First launch of %s' % info['name']).__enter__() if UIO.live and not GFLAGS['quiet'] else None
-            # lab 4 L4-0117: the warm-up launch is traced (as prewarm traces its launches), so the order launch below has a
-            # record of this app's files to evict first. Untraced, a fresh add had no seed record: nothing was evicted and the
-            # order launch recorded every already-resident page of each file it opened (MEASURED c415p: Ice Cubes 3.17 GB,
-            # 1.32 GB of it shared cache, `seeds: 0`; the replay then spent its whole 60 s deadline on it).
-            shared = bool(DEVICE) and any(x.get('device') != DEVICE for _, x in live_sessions())
-            # canon4.19 goal 4: the first services launch on a host seeds the LaunchServices store (MEASURED canon4.19 r2 VMs: iSH's
-            # warm-up first frame 123-125 s instead of ~12 s; one VM's later launches never drew). For an app that needs the services
-            # while no registration is kept yet, the warm-up runs without them (first screen + screenshot only) and the background
-            # job (bgcache device) seeds the store, keeps the app's registration and records its first-touch order
-            ls_cold = bool(INSTALLED and os.environ.get('FROSTLINE_LS_PREP', 'on') != 'off'
-                           and _app_needs_services(info['path'], info.get('bundle_id')) and not _ls_any_kept())
-            p = subprocess.run(cli + ['up', '--app', info['path'], '--ui-timeout', '150', '--timeout', '400', '--minutes', '10']
-                               + (['--variant', 'noautoservices'] if ls_cold else []),
-                               capture_output=True, text=True, env=env if shared else dict(env, FROSTLINE_READAHEAD_TRACE='1'))
-            try:
-                r = json.loads(p.stdout.strip().splitlines()[-1])
-            except (ValueError, IndexError):
-                r = {'ok': False, 'message': (p.stderr or p.stdout)[-300:]}
-            w = {'ok': bool(r.get('ok')), 'message': r.get('message'), 'first_frame_s': (r.get('boot') or {}).get('first_frame'),
-                 'run': r.get('run')}
-            if r.get('ok'):
-                shot = warm_shots_dir(owner) / ('%s-first.png' % re.sub(r'[^0-9A-Za-z.-]+', '-', info['name']))
-                shot.parent.mkdir(parents=True, exist_ok=True)
-                subprocess.run(cli + ['screenshot', str(shot)], capture_output=True, env=env)
-                w['screenshot'] = str(shot) if shot.exists() else None
-            own = down_own(own_launch_session(r), 'add: the warm-up launch')   # REVIEW-1286 F8: never after a busy refusal
-            stopped = subprocess.run(cli + own, capture_output=True, env=env) if own else None
-            if r.get('error') == 'launch-failed' and w['message'] and stopped is not None and stopped.returncode == 0:
-                reason = w['message'].split('; the session is kept', 1)[0]
-                w['message'] = reason + '. The warm-up session has ended.'
-            w['seconds'] = round(time.time() - t, 1)
-            if ls_cold:
-                w['services'] = 'off for this warm-up; the background LaunchServices prep seeds the store and records the order'
-            over = _order_over_budget(w) if w['ok'] and not ls_cold and not shared else None   # lab 4 L4-0140
-            if over:   # bounded under host load: the warm launch's record, provisional; the background pass refines it
-                o = _order_provisional(Path(info['path']), argparse.Namespace(variant=None), over)
-                w['order'] = {k: o.get(k) for k in ('ok', 'seconds', 'order', 'provisional')}
-                w['seconds'] = round(time.time() - t, 1)
-            elif w['ok'] and not ls_cold:   # canon4.12 r7 (lab 4 L4-0081): record the first-touch order (one evicted launch, ~15-20 s)
-                o = _prewarm_order(cli, env, Path(info['path']), argparse.Namespace(variant=None, timeout=400))
-                w['order'] = {k: o.get(k) for k in ('ok', 'seconds', 'first_frame_s', 'order', 'message', 'skipped', 'coverage')}
-                w['seconds'] = round(time.time() - t, 1)
-            if stage:
-                (stage.ok('first screen in %s' % U.human_time(w['first_frame_s'] or w['seconds'])) if w['ok'] else stage.warn('no first screen'))
-            out['warm'] = w
-    # lab 2 C58: the LaunchServices store and this app's registration, in the background. canon4.18: opt-in
-    # (FROSTLINE_LS_PREP=on): the prep held LAUNCH.lock, so the `up` right after `add` failed busy (MEASURED, r3 seal VM); for a
-    # later `up --variant services`, run `frostline ls-prep APP` first
-    # canon4.19 goal 4: the prep runs on the background-build device (bgcache), queued behind the cache build: it never holds
-    # LAUNCH.lock, pauses while a foreground launch boots, and is on by default for an app that needs the services (FROSTLINE_LS_PREP=off)
-    if INSTALLED and os.environ.get('FROSTLINE_LS_PREP', 'on') != 'off':
-        need = _app_needs_services(info['path'], info.get('bundle_id'))
-        if need:
-            out['ls_prep'] = {'kept': _ls_kept(info['path'])} if _ls_kept(info['path']) else dict(_bg_ls_queue(info['path']), why=need)
-    return out
+    return LIFECYCLE.add(a, CommandHost(globals(), entry_file=__file__))
 
 
 class _Null:
@@ -18208,47 +17229,7 @@ def cmd_front_source(a):
 
 
 def cmd_data(a):
-    """canon4.25 goal 1: the apps' saved data (STATE/appdata/<device>/<bundle id>): list it, or erase one app's (or every app's)
-    data on a device, as `xcrun simctl erase` / deleting the app does on the simulator."""
-    rows = []
-    try:
-        devs = sorted(p for p in APP_DATA.iterdir() if p.is_dir())
-    except OSError:
-        devs = []
-    for d in devs:
-        for st in sorted(p for p in d.iterdir() if p.is_dir() and not p.name.startswith('.')):
-            info = app_data_info(st)
-            rows.append(dict(info, device=d.name, bundle_id=st.name))
-    if a.action == 'list':
-        if MULTI and not USERS.is_admin(CALLER):   # L4-0228: a member sees their own saved data only
-            rows = [r for r in rows if r['device'] == '@' + CALLER or r['device'].startswith('@%s@' % CALLER)]   # the account's default device and its others
-        return {'ok': True, 'dir': str(APP_DATA), 'data': rows}
-    dev = app_data_device()
-    if a.all:
-        targets = [r for r in rows if r['device'] == dev]
-    else:
-        if not a.target:
-            raise Fail('usage', 'name the app (its name, bundle id or .app path), or --all')
-        bid = a.target
-        hit = _resolve_caller_app(a, a.target)
-        if hit:
-            try:
-                import plistlib
-                bid = plistlib.loads((Path(hit) / 'Info.plist').read_bytes())['CFBundleIdentifier']
-            except (OSError, KeyError, ValueError):
-                raise Fail('usage', 'cannot read the bundle id of %s' % hit)
-        targets = [r for r in rows if r['device'] == dev and r['bundle_id'] == bid]
-        if not targets:
-            return {'ok': True, 'cleared': [], 'note': 'no saved data for %s on device %s' % (bid, dev)}
-    s = read_session() if DEVICE or dev == 'default' else None
-    live = s and s.get('state') not in ('ended', 'failed') and supervisor_alive(s) and (s.get('app_data') or {}).get('store')
-    out = []
-    for r in targets:
-        if live and live == r['store']:
-            raise Fail('busy', '%s is running on device %s; end it first (frostline down)' % (r['bundle_id'], dev))
-        out.append(dict(app_data_clear(Path(r['store']), keychain=_clear_keychain(a),
-                                       force=bool(getattr(a, 'force', False))), bundle_id=r['bundle_id'], device=dev))
-    return {'ok': True, 'cleared': out}
+    return LIFECYCLE.data(a, CommandHost(globals(), entry_file=__file__))
 
 
 PUSH_PLACES = {   # canon4.26 goal 2 (wave 5): where `frostline push-file` puts a file in the app's home (its data container)
@@ -18378,30 +17359,7 @@ def shlex_quote(x):
 
 
 def cmd_remove(a):
-    """lab 4 L4-0224: remove an added app: the copy under STATE/apps and its sidecar records (launch settings, source
-    signature, owner). Refused while a live session runs it, and for another caller's app (unless an admin with --force)."""
-    hit = _resolve_caller_app(a, a.target)
-    if not hit or not _is_added_app(hit):
-        raise Fail('not-found', 'no added app called %r' % a.target, apps=[x['name'] for x in H.list_apps(CFG)], next='frostline apps')
-    p = Path(hit)
-    refused = USERS.app_check(H.apps_dir(CFG), p, CALLER if MULTI else None, getattr(a, 'owner_force', False), 'remove')
-    if refused:
-        raise Fail('permission', refused[0], next=refused[1])
-    for sp, x in live_sessions():
-        if Path((x.get('app') or {}).get('source') or '/nonexistent').resolve() == p.resolve():
-            raise Fail('busy', '%s is running on %s; stop it first' % (p.stem, x.get('device') or 'the solo session'),
-                       next='frostline down' + (' --device %s' % x['device'] if x.get('device') else ''))
-    name = next((x['name'] for x in H.list_apps(CFG) if Path(x['path']).resolve() == p.resolve()), p.stem)
-    old = p.with_name('.removed-%s-%d' % (p.name, os.getpid()))
-    os.rename(p, old)
-    shutil.rmtree(old, ignore_errors=True)
-    for suffix in ('.launch.json', '.source.json', '.added.json'):
-        p.with_name(p.stem + suffix).unlink(missing_ok=True)
-    try:
-        p.parent.rmdir() if p.parent != H.apps_dir(CFG) else None   # an emptied apps/<caller>/
-    except OSError:
-        pass
-    return {'ok': True, 'removed': name, 'path': str(p), 'note': 'its saved data stays on each device (frostline data clear %s)' % name}
+    return LIFECYCLE.remove(a, CommandHost(globals(), entry_file=__file__))
 
 
 def apps_with_up_names(apps, caller):
@@ -19094,12 +18052,12 @@ def main():
             if registered is not None:
                 out = registered.handler(registered.bind(a), CommandHost(globals(), entry_file=__file__))
             else:
-                fn = {'prewarm': cmd_prewarm, 'add': cmd_add, 'data': cmd_data, 'push-file': cmd_push_file, 'trust': cmd_trust, '_front-source': cmd_front_source, 'down': cmd_down, 'control': cmd_control, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'multitouch': cmd_multitouch,
+                fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, '_front-source': cmd_front_source, 'control': cmd_control, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'multitouch': cmd_multitouch,
                       'record': cmd_record, 'capture': cmd_capture, 'take': cmd_take,
                       'run': cmd_run, '_read-run': cmd_read_run, 'do': cmd_do, 'locate': cmd_locate, 'find': cmd_find, 'ocr': cmd_ocr, 'motion': cmd_motion, 'explore': cmd_explore, 'strip': cmd_strip, 'audio': cmd_audio,
-                      'restart-app': cmd_restart_app, 'relaunch': cmd_relaunch, 'flow': cmd_flow, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, '_scrub': cmd_scrub,
-                      'net': net, 'snapshot': cmd_snapshot, 'test': cmd_test, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
-                      '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, 'remove': cmd_remove}[a.cmd]
+                      'restart-app': cmd_restart_app, 'flow': cmd_flow, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, '_scrub': cmd_scrub,
+                      'net': net, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
+                      '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check}[a.cmd]
                 out = fn(a)
             action_ok = action_session is not None and isinstance(out, dict) and out.get('ok', True)
             if action_ok:
