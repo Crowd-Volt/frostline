@@ -50,7 +50,8 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 import device_size  # noqa: E402
 
 W1, H1 = device_size.DEFAULT   # points; score_xct sets them from the capture set (device_size.size_of_set)
-TOP_PT, BOTTOM_PT = 54, 34          # status bar + island, home indicator: always masked
+TOP_PT, BOTTOM_PT = 54, 34          # the pre-sizes status-bar height + island, home indicator: always masked; the image
+                                    # compare now takes the status bar's height from device_size.status_bar_pt per size
 IMG_T = 0.92                        # strict SSIM at 1x
 PIX_D, PIX_FRAC = 24, 0.01          # strict per-pixel: no grey value within 24 in the other image's 3x3 neighbourhood (a 1 px
                                     # shift is antialiasing, not layout) on more than 1 % of unmasked pixels = differ
@@ -302,7 +303,7 @@ def _mask(masks):
     import numpy as np
     W, H = _px(W1), _px(H1)
     m = np.zeros((H, W), dtype=bool)
-    m[:_px(TOP_PT), :] = True
+    m[:_px(device_size.status_bar_pt((W1, H1))), :] = True   # t117: the status bar's own height per device size
     m[H - _px(BOTTOM_PT):, :] = True
     for r in masks or ():
         x, y, w, h = (_px(v) for v in (r['x'], r['y'], r['w'], r['h']))
@@ -485,8 +486,10 @@ LIVE_NUM = re.compile(r'\d[\d.,]*\s?[KMB]?(?![A-Za-z])')
 def load_rules(path=None):
     """lab 4 t93: the step rules (parity-masks.json beside the scoreboard unless given; 'none' = no rules) and their sha256.
     A rule = {id, app, step (regexes), reason, regions: [[x, y, w, h] points], image_regions (default: regions), keep: [element
-    name regexes regions never drop], live_labels: [regexes]}: a step whose screen is not deterministic on either side (a looping
-    animation, a list from a live server) is compared outside those parts only; the board lists every masked step."""
+    name regexes regions never drop], live_labels: [regexes], fold_labels: [[regex, replacement]] (t117: fold the matched text,
+    e.g. a random UUID, on both sides and mask the folded label's own frame in the image)}: a step whose screen is not
+    deterministic on either side (a looping animation, a list from a live server) is compared outside those parts only; the
+    board lists every masked step."""
     if path == 'none':
         return [], None
     p = Path(path) if path else RULES_PATH
@@ -517,9 +520,12 @@ def _in_regions(frame, regions):
 
 def apply_step_rules(rules, nodes):
     """(nodes compared, image masks from the rules, counts): elements inside a rule region are left out; a live label (regex)
-    keeps the element with its numbers folded to '#', and its frame is masked in the image"""
+    keeps the element with its numbers folded to '#', and its frame is masked in the image; a fold_labels pattern
+    ([[regex, replacement]], lab 4 t117) keeps the element with the matched text folded (a random UUID) and masks its
+    frame in the image the same way"""
     regions = [tuple(r) for ru in rules for r in ru.get('regions') or ()]
     live = [re.compile(x) for ru in rules for x in ru.get('live_labels') or ()]
+    folds = [(re.compile(x), rep) for ru in rules for x, rep in ru.get('fold_labels') or ()]
     keep = [re.compile(x) for ru in rules for x in ru.get('keep') or ()]   # element names ("type 'label'") regions never drop
     out, masks, dropped, folded = [], [], 0, 0
     for n in nodes:
@@ -529,11 +535,21 @@ def apply_step_rules(rules, nodes):
             dropped += 1
             continue
         lab = str(n.get('label') or '')
-        if lab and any(rx.fullmatch(' '.join(lab.split())) for rx in live):
-            n = dict(n, label=LIVE_NUM.sub('#', lab)); folded += 1
+        squashed = ' '.join(lab.split())
+        if lab and any(rx.fullmatch(squashed) for rx in live):
+            n = dict(n, label=LIVE_NUM.sub('#', squashed)); folded += 1
             f = n.get('frame')
             if f and len(f) == 4:
                 masks.append({'x': f[0], 'y': f[1], 'w': f[2], 'h': f[3]})
+        elif lab and folds:
+            x = squashed
+            for rx, rep in folds:
+                x = rx.sub(rep, x)
+            if x != squashed:
+                n = dict(n, label=x); folded += 1
+                f = n.get('frame')
+                if f and len(f) == 4:
+                    masks.append({'x': f[0], 'y': f[1], 'w': f[2], 'h': f[3]})
         out.append(n)
     img = [tuple(r) for ru in rules for r in (ru['image_regions'] if 'image_regions' in ru else ru.get('regions') or ())]
     return out, masks + [{'x': x, 'y': y, 'w': w, 'h': h} for x, y, w, h in img], {'dropped': dropped, 'live': folded}
@@ -596,11 +612,36 @@ def _keyed(nodes):
     return out
 
 
+TIME_LABEL = re.compile(r'\d{1,2}:\d{2}(?:\s?[APap][Mm])?')
+
+
+def drop_status_bar_clock(nodes, w=None, top_pt=None):
+    """(kept nodes, dropped count), lab 4 t117: the status-bar clock ("7:21" vs "12:52") differs by the hour the capture
+    ran at, not by rendering — lab 3 v166 MEASURED 33-35 of 38 parityprobe screenshots per gate run differing from the
+    passing gate only in the clock box. An element whose whole label is a time and whose centre sits in the status bar's
+    clock corner (left third of the screen, above the status bar's own height, device_size.status_bar_pt) is left out of
+    the tree compare at every supported device size; nothing else is."""
+    w = W1 if w is None else w
+    top = device_size.status_bar_pt((W1, H1)) if top_pt is None else top_pt
+    kept, dropped = [], 0
+    for n in nodes:
+        f = n.get('frame')
+        lab = ' '.join(str(n.get('label') or '').split())
+        if f and len(f) == 4 and lab and TIME_LABEL.fullmatch(lab) and n.get('type') not in ('application', 'window') \
+                and (f[1] + f[3] / 2.0) <= top and (f[0] + f[2] / 2.0) <= w / 3.0:
+            dropped += 1
+            continue
+        kept.append(n)
+    return kept, dropped
+
+
 def tree_pair(mac_nodes, lin_nodes, frame_pt=FRAME_PT):
     """per-element compare of two XCUITest snapshots (Apple's is the reference)"""
+    mac_nodes, dm = drop_status_bar_clock(mac_nodes)
+    lin_nodes, dl = drop_status_bar_clock(lin_nodes)
     m, l = _keyed(mac_nodes), _keyed(lin_nodes)
     r = {'mac_elements': len(m), 'lin_elements': len(l), 'present': 0, 'missing': [], 'extra': [], 'frame_off': [],
-         'hit_false_pass': [], 'hit_false_fail': [], 'enabled_diff': [], 'behaviour_diff': []}
+         'hit_false_pass': [], 'hit_false_fail': [], 'enabled_diff': [], 'behaviour_diff': [], 'status_bar_clock': dm + dl}
     for key, a in m.items():
         b = l.get(key)
         name = '%s %r' % (a.get('type') or key[0], key[1] or key[2])
@@ -896,8 +937,9 @@ def score_xct(mac_root, lin_root, out, kit, masks_path=None, apps=None, store=No
     if summary['masked_steps']:
         rd = {ru['id']: ru.get('reason', '') for ru in rules}
         md += ['', '## Steps compared outside masked parts (parity-masks.json %s)' % (rules_sha or '')[:12], '']
-        md += ['- %s %s: %s (elements left out: Apple %d, Frostline %d; live labels folded %d/%d): %s' % (
+        md += ['- %s %s: %s (elements left out: Apple %d, Frostline %d; live labels folded %d/%d; labels folded %d/%d): %s' % (
             m['app'], m['step'], ', '.join(m['rules']), m['mac']['dropped'], m['lin']['dropped'], m['mac']['live'], m['lin']['live'],
+            m['mac'].get('folded', 0), m['lin'].get('folded', 0),
             '; '.join(rd.get(i, '') for i in m['rules'])) for m in summary['masked_steps']]
     kmd, kids = _known_md(known)
     summary['known_divergences'] = kids

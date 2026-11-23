@@ -11,6 +11,11 @@ from pathlib import Path
 DEFAULT = (402, 874)
 # the five Dynamic Island sizes of DESIGN-device-sizes.md; any other size in a set is refused, not guessed
 KNOWN = {(393, 852), (402, 874), (420, 912), (430, 932), (440, 956)}
+# the status bar (clock, island, battery) is 54 pt tall at every supported size (the Dynamic Island family; INFERRED from
+# the scorer's constant before the sizes work, which matched every capture set t116 imported). parity_board cuts it out of
+# the image compare and out of the tree's clock label, and mac_vs_linux cuts it off the scored frame.
+STATUS_BAR_PT = {s: 54 for s in KNOWN}
+STATUS_BAR_PT[DEFAULT] = 54
 
 
 def read(path):
@@ -41,3 +46,8 @@ def size_of_set(mac_path):
         if f.is_file():
             return read(f)
     return DEFAULT
+
+
+def status_bar_pt(size=None):
+    """status-bar height in points for a (W, H) size; 54 at every supported size and for anything older"""
+    return STATUS_BAR_PT.get(tuple(size) if size else DEFAULT, 54)
