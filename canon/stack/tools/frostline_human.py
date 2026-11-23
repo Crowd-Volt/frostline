@@ -762,8 +762,9 @@ def r_type(ui, o, cfg):
 
 def r_look(ui, o, cfg):
     lines = [_ok(ui, 'Screen %s' % o.get('verdict', 'ready'))]
-    if o.get('path'):
-        lines.append('  Screenshot  %s' % o['path'])
+    if o.get('image_b64'):
+        lines.append('  Inline image available with --json' +
+                     (' (%s)' % o['image_reason'] if o.get('image_reason') else ''))
     for label in o.get('labels', []):
         lines.append('  %s  (%g,%g)' % (label['label'], label['x'], label['y']))
     if o.get('rows') is not None:

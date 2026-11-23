@@ -4,7 +4,6 @@ over a state tree with two members' devices, for each role: the owner, a member 
 member, a member whose share was revoked, a caller whose account cannot be resolved, and the service account. A refused role
 gets the refusal and NONE of the owner's content (the marker text is asserted absent from everything the call printed or wrote).
 Run: python3 -m unittest canon/stack/tools/tests/test_read_route_matrix.py"""
-from _scratch import scratch_dir
 import json
 import os
 import subprocess
@@ -15,7 +14,6 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
-from unittest import mock
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
@@ -350,60 +348,6 @@ class ExploreCrawls(Base):
         self.assertNotIn(SECRET, text)
 
 
-class McpLogPages(unittest.TestCase):
-    """finding 3: a log cursor is bound to the run it came from and reauthorized before every page"""
-
-    def setUp(self):
-        import importlib.util
-        patcher = mock.patch.dict(os.environ, {'FROSTLINE_HOME': str(HERE.parent), 'FROSTLINE_STATE': scratch_dir(self.addCleanup, prefix='fl-rm-')})
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        spec = importlib.util.spec_from_file_location('fl_route_matrix_mcp', HERE / 'frostline_mcp.py')
-        MCP = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(MCP)
-        self.MCP = MCP
-        self.addCleanup(setattr, MCP, 'LOG_PAGE', None)
-        lines = ['line %d' % i for i in range(400)]
-        text = json.dumps({'ok': True, 'cursor': 1, 'lines': lines, 'count': len(lines)})
-        self.calls = []
-        MCP.LOG_PAGE = None
-        self.text = text
-
-    def start(self, source):
-        return self.MCP.start_logs(['--device', 'flalice'], self.text, source)
-
-    def test_paging_continues_while_the_grant_holds_and_stops_after_a_revoke(self):
-        MCP = self.MCP
-        first = json.loads(self.start({'run': 'sess-flalice', 'session': 'sess-flalice'}))
-        token = first.get('more') or first.get('page') or (MCP.LOG_PAGE or {}).get('token')
-        if MCP.LOG_PAGE is None:
-            self.skipTest('the first page held the whole log')
-        calls = []
-
-        def allowed(argv, timeout=None):
-            calls.append(argv)
-            return 0, '{}', ''
-        with mock.patch.object(MCP, 'cli', allowed):
-            page = MCP.resume_logs(['--device', 'flalice'], {'page': token})
-        self.assertTrue(page.get('ok'), page)
-        self.assertIn('_read-run', calls[0])
-        self.assertIn('--session=sess-flalice', calls[0])
-        self.assertIn('sess-flalice', calls[0])
-        token = MCP.LOG_PAGE['token'] if MCP.LOG_PAGE else None
-
-        def revoked(argv, timeout=None):
-            return 1, '{"ok":false,"error":"permission"}', ''
-        if token:
-            with mock.patch.object(MCP, 'cli', revoked):
-                page = MCP.resume_logs(['--device', 'flalice'], {'page': token})
-            self.assertEqual(page.get('error'), 'permission')
-            self.assertNotIn('line ', json.dumps(page))
-            self.assertIsNone(MCP.LOG_PAGE)   # the cached lines are discarded, not parked for a later retry
-
-    def test_a_log_with_no_verifiable_source_is_never_cached(self):
-        out = json.loads(self.start(None))
-        self.assertEqual(out.get('error'), 'permission')
-        self.assertIsNone(self.MCP.LOG_PAGE)
 
 
 class ReadRunProbe(Base):

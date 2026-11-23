@@ -20,7 +20,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-tz-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402
-import frostline_mcp as M   # noqa: E402
 from _names import RUNNER_PY
 
 LAUNCH = HERE.parent / 'runner/launch.py'
@@ -70,9 +69,6 @@ class Cli(unittest.TestCase):
             self.assertEqual(F.host_timezone({}), 'Europe/Paris')
             self.assertEqual(F.host_timezone({'TZ': 'EST5EDT,M3.2.0,M11.1.0'}), 'Europe/Paris')   # not a zone name: the host's zone
 
-    def test_mcp(self):
-        self.assertEqual(M.argv_for('up', {'app': 'Demo', 'timezone': 'America/New_York'})[-1], '--timezone=America/New_York')
-        self.assertNotIn('timezone', ' '.join(M.argv_for('up', {'app': 'Demo'})))
 
 
 class LaunchTokens(unittest.TestCase):

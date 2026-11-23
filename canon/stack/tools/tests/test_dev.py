@@ -480,10 +480,6 @@ class Client(Base):
         self.assertIn('service account', json.loads(out)['message'])
         self.assertEqual(S.names(), [])
 
-    def test_dev_through_mcp_cli_reaches_the_member_process(self):
-        import frostline_mcp_member as MM
-        for argv in (['dev'], ['project', 'status']):
-            self.assertTrue(MM.member_tool('cli', {'argv': argv}))
 
 
 if __name__ == '__main__':

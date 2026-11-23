@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_wait import F, M
+from test_wait import F
 
 
 class CacheFailure(unittest.TestCase):
@@ -92,9 +92,6 @@ class CacheFailure(unittest.TestCase):
             doctor = F.cmd_doctor(argparse.Namespace(run=None, host=True))
         self.assertEqual(doctor['checks'][0]['saw'], note)
         self.assertIn('frostline setup', doctor['checks'][0]['fix'])
-        with mock.patch.object(M, 'cli', return_value=(0, json.dumps(status), '')):
-            result = M.call_tool('status', {})
-        self.assertEqual(json.loads(result['content'][0]['text'])['shared_cache']['note'], note)
 
     def wait(self, seconds):
         a = F.parser().parse_args(['wait', '--for', 'cache-ready', '--timeout', str(seconds)])
@@ -121,19 +118,6 @@ class CacheFailure(unittest.TestCase):
         self.assertEqual(err.exception.kind, 'timeout')
         self.assertIn('within 0.01 s', err.exception.message)
 
-    def test_mcp_wait_preserves_cli_failure_and_user_budget(self):
-        self.write_failure()
-
-        def cli(argv, *, timeout):
-            self.assertEqual(timeout, 2405)
-            with self.assertRaises(F.Fail) as err:
-                F.cmd_wait(F.parser().parse_args(argv))
-            return 1, json.dumps(dict(err.exception.extra, ok=False, message=err.exception.message)), ''
-
-        with mock.patch.object(M, 'cli', side_effect=cli):
-            result = M.call_tool('wait', {'condition': 'cache-ready', 'timeout': 2400})
-        self.assertTrue(result['isError'])
-        self.assertIn('builder inputs missing', json.loads(result['content'][0]['text'])['message'])
 
     def test_launch_and_ui_test_advice_goes_to_stderr(self):
         self.write_failure()

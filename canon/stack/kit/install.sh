@@ -157,23 +157,6 @@ doit() { # doit "what" cmd...: in the install phase run it (output to the log) a
   else printf '  %s%s%s %s\n' "$R" "$BADM" "$N" "$d"; tail -n 8 "$LOG" | sed 's/^/      /'
        printf '    %sLog:%s %s\n    %sNext:%s %s\n' "$D" "$N" "$LOG" "$D" "$N" "${DOIT_NEXT:-fix the error above, then run this installer again (it resumes)}"; exit 1; fi
 }
-# r28: the admin's `sudo frostline sandbox install` keeps its bubblewrap copy inside the kit (PREFIX/bin/frostline-bwrap), and the
-# upgrade's move to PREFIX.prev takes it away: without it `frostline run` answers sandbox-unavailable after every update.
-# sbx_note records it in a root-owned marker that outlives the move (and an interrupted run); sbx_restore puts the sandbox back
-# from the new kit once its files and the command are in place. A failure there never stops the update (bubblewrap may be gone, the
-# group may need an admin): it warns with the command, and the marker stays for the next try.
-sbx_note() {
-  if [ -f "$PREFIX/bin/frostline-bwrap" ] && [ ! -L "$PREFIX/bin/frostline-bwrap" ]; then
-    SBX_HAD=1; doit "Note the sandbox for reinstall" sh -c "mkdir -p '${SBX_MARK%/*}' && : > '$SBX_MARK' && chmod 0644 '$SBX_MARK'"
-  fi
-}
-sbx_restore() {
-  if [ "$SBX_HAD" = 1 ] || [ -f "$SBX_MARK" ]; then
-    if [ "$PHASE" != apply ]; then would "The sandbox" "reinstalled from the new kit (the previous kit had it): frostline sandbox install"
-    elif "$WRAP" sandbox install >> "$LOG" 2>&1; then rm -f "$SBX_MARK"; ok "The sandbox" "reinstalled from the new kit (frostline run keeps working)"
-    else warn "The sandbox" "not reinstalled (see $LOG): run sudo frostline sandbox install; frostline run answers sandbox-unavailable until then"; fi
-  fi
-}
 # canon4.35.2 (review): stop the background shared-cache job named in the service user's holder file. The file is read with
 # O_NOFOLLOW (a regular file only); the PID is pinned with a pidfd first, then checked (the service user's frostline.py
 # _cache-build), then signalled through the pidfd: a PID reused after the check is never hit. Exit 0 when there is nothing to stop.
@@ -268,7 +251,7 @@ if [ -n "$KIT" ]; then
 else
   [ "$MODE" = install ] && bad "kit" "no frostline-kit-*.tar or .tar.zst next to install.sh: pass --kit FILE" || warn "kit" "no kit found: kit checks skipped (pass --kit FILE)"
 fi
-RESUME=0; UPGRADE=0; SBX_HAD=0; SBX_MARK=/etc/frostline/sandbox-reinstall
+RESUME=0; UPGRADE=0
 if [ -e "$PREFIX" ]; then
   cur=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["content_sha256"])' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
   if [ -n "$cur" ] && [ "$cur" = "$KIT_SHA" ]; then RESUME=1; ok "prefix" "$PREFIX holds this kit: resuming"
@@ -740,7 +723,6 @@ if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's devices and background 
   if [ -e "$BGH" ] || [ -L "$BGH" ]; then
     doit "Stop the background shared-cache job" python3 -I -c "$STOP_BG_PY" "$BGH" "$SVC_USER"
   fi
-  sbx_note   # r28: the sandbox copy lives in the old kit; the move below takes it away
   doit "Stop the running Frostline" systemctl stop "user@$SVC_UID.service"
   doit "Old kit to $PREFIX.prev" sh -c "rm -rf '$PREFIX.prev' && mv '$PREFIX' '$PREFIX.prev'"
   doit "Start the service user's manager" systemctl start "user@$SVC_UID.service"
@@ -761,7 +743,6 @@ if [ \"\${1:-}\" = update ] && [ -f /usr/local/lib/frostline/frostline_update.py
 exec python3 -B $PREFIX/stack/tools/frostline_client.py \"\$@\"
 "
 doit "The frostline command" sh -c "printf '%s' '$WRAPPER' > '$WRAP.tmp.$$' && chmod 0755 '$WRAP.tmp.$$' && mv -f '$WRAP.tmp.$$' '$WRAP'"
-sbx_restore   # r28: the sandbox goes back when the previous kit had it
 # canon4.34: `frostline update` (run as the admin) lives outside the kit, so it works from whichever kit is active after a rollback
 if [ "$PHASE" = preflight ] || [ -f "$PREFIX/stack/tools/frostline_update.py" ]; then
   doit "The frostline update command" sh -c "install -d -m 0755 /usr/local/lib/frostline && install -m 0644 '$PREFIX/stack/tools/frostline_update.py' /usr/local/lib/frostline/frostline_update.py"

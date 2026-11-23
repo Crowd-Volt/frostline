@@ -87,18 +87,6 @@ class Journal(unittest.TestCase):
         self.assertEqual(ERR.usage_report(str(self.path))['calls'], 4)
         self.assertEqual(ERR.usage_report(str(self.t / 'missing'))['error'], 'not-found')
 
-    def test_the_mcp_server_writes_one_line_per_call(self):
-        import frostline_mcp as M
-        ok = {'content': [{'type': 'text', 'text': json.dumps({'ok': True, 'session': 's9', 'ms': 5.0})}, {'type': 'image', 'data': 'AAAA', 'mimeType': 'image/png'}]}
-        bad = {'isError': True, 'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': 'timeout', 'next': {'tool': 'look'}})}]}
-        with mock.patch.dict(os.environ, self.env), mock.patch.object(M, '_call_tool', side_effect=[ok, bad]), \
-                mock.patch.object(M, 'finish_tool_result', side_effect=lambda n, a, r: r):
-            M.call_tool('look', {'device': 'd2'})
-            M.call_tool('wait_for', {})
-        rows = [json.loads(l) for l in self.path.read_text().splitlines()]
-        self.assertEqual([(r['verb'], r['caller'], r['error_class'], r['images'], r['run']) for r in rows],
-                         [('look', 'mcp', None, 1, 'run-7'), ('wait_for', 'mcp', 'timeout', 0, 'run-7')])
-        self.assertEqual((rows[0]['session'], rows[0]['device'], rows[1]['next']), ('s9', 'd2', True))
 
 
 class MemberProxy(unittest.TestCase):
@@ -109,40 +97,9 @@ class MemberProxy(unittest.TestCase):
         self.path = self.t / 'journal.jsonl'
         self.env = dict(os.environ, **{ERR.JOURNAL_ENV: str(self.path), ERR.EVAL_RUN_ENV: 'run-9'})
 
-    def test_one_shot_writes_the_line(self):
-        import frostline_mcp_member as MM
-        server = [sys.executable, '-c', 'import sys,json\n'
-                  'req = json.loads(sys.stdin.readline())\n'
-                  'print(json.dumps({"jsonrpc":"2.0","id":req["id"],"result":{"isError":True,"content":[{"type":"text","text":json.dumps({"ok":False,"error":"not-found","next":{"tool":"look"}})}]}}))\n']
-        out = __import__('io').BytesIO()
-        rc = MM.one_shot(server, self.env, ['tap_label', '{"label":"x","device":"d2"}'], out)
-        self.assertEqual(rc, 1)
-        rows = [json.loads(l) for l in self.path.read_text().splitlines()]
-        self.assertEqual([(r['verb'], r['caller'], r['error_class'], r['next'], r['device'], r['run']) for r in rows],
-                         [('tap_label', 'mcp', 'not-found', True, 'd2', 'run-9')])
 
-    def test_the_relay_writes_a_line_per_answered_call_and_none_for_other_messages(self):
-        import frostline_mcp_member as MM
-        log = MM.CallLog(self.env)
-        log.start({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'look', 'arguments': {}}})
-        log.start({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'})
-        log.finish({'jsonrpc': '2.0', 'id': 1, 'result': {'content': [{'type': 'text', 'text': json.dumps({'ok': True, 'session': 'S'})}]}})
-        log.finish({'jsonrpc': '2.0', 'id': 2, 'result': {'tools': []}})
-        log.finish({'jsonrpc': '2.0', 'id': 99, 'result': {}})
-        rows = [json.loads(l) for l in self.path.read_text().splitlines()]
-        self.assertEqual([(r['verb'], r['error_class'], r['session']) for r in rows], [('look', None, 'S')])
 
-    def test_a_proxy_inside_a_proxy_writes_one_line(self):
-        import frostline_mcp_member as MM
-        self.assertFalse(MM.CallLog(dict(self.env, FROSTLINE_JOURNAL_VIA='member')).on)
-        self.assertTrue(MM.CallLog(self.env).on)
 
-    def test_off_without_a_journal(self):
-        import frostline_mcp_member as MM
-        log = MM.CallLog({})
-        log.start({'id': 1, 'method': 'tools/call', 'params': {'name': 'look'}})
-        log.finish({'id': 1, 'result': {}})
-        self.assertFalse(self.path.exists())
 
 
 class ReportUsageRuns(unittest.TestCase):
@@ -256,22 +213,6 @@ class ReportUsageRuns(unittest.TestCase):
             self.assertIn(cls, ERR.ERROR_CLASSES)
 
 
-class JournalLinesAreBounded(unittest.TestCase):
-    def test_a_huge_or_odd_name_and_device_cannot_make_a_huge_line(self):
-        import frostline_mcp_member as MM
-        t = Path(scratch_dir(self.addCleanup, prefix='fl-bounded-'))
-        env = {ERR.JOURNAL_ENV: str(t / 'j.jsonl')}
-        log = MM.CallLog(env)
-        for name in ('x' * (10 << 20), {'a': 1}, 7, None, 'tap'):
-            log.start({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': {'device': 'd' * (1 << 20)}}})
-            log.finish({'jsonrpc': '2.0', 'id': 1, 'result': {'content': [{'type': 'text', 'text': '{"ok": true}'}]}})
-        rows = [l for l in (t / 'j.jsonl').read_text().splitlines()]
-        self.assertEqual(len(rows), 5)
-        self.assertLess(max(len(l) for l in rows), 600)
-        self.assertEqual([json.loads(l)['verb'] for l in rows], ['unknown', 'unknown', 'unknown', 'unknown', 'tap'])
-        self.assertTrue(all(len(json.loads(l)['device'] or '') <= 64 for l in rows))
-
-
 class NestedCliCalls(unittest.TestCase):
     def test_a_cli_that_starts_a_cli_writes_one_line_for_the_call_the_caller_made(self):
         import subprocess
@@ -315,12 +256,8 @@ class TheGate(unittest.TestCase):
 
     def test_emit_and_the_mcp_builder_pass_through_the_gate(self):
         import frostline as F
-        import frostline_mcp as M
         with self.assertRaises(ERR.BadErrorResult):
             F.emit({'ok': False, 'cmd': 'x', 'error': 'error', 'message': 'bad'})
-        with self.assertRaises(ERR.BadErrorResult):
-            M.error_result('not-a-class', message='real text')
-        self.assertIn('skipped', M.error_result('skipped')['content'][0]['text'])   # a listed class without a message gets its sentence
 
     def test_the_service_failed_text_carries_the_services_own_error(self):
         import importlib.util
@@ -340,14 +277,13 @@ class Limits(unittest.TestCase):
         self.assertAlmostEqual(lim['time_left']['host_s'], 600, delta=2)
         self.assertAlmostEqual(lim['time_left']['app_s'], 100, delta=0.5)
         self.assertNotIn('time_left', F.status_limits({'state': 'ended'}))
-        self.assertIn('limits', __import__('frostline_mcp').SHORT_KEYS)
 
 
 class ListTools(unittest.TestCase):
     def test_count_bytes_and_a_stable_hash(self):
         import frostline_mcp as M
         r = M.list_tools_report()
-        self.assertEqual((r['ok'], r['mode'], r['count']), (True, 'core', len(M.CORE_TOOLS)))
+        self.assertEqual((r['ok'], r['count']), (True, len(M.CORE_TOOLS)))
         self.assertEqual(r['bytes'], sum(r['tools'].values()))
         self.assertEqual(len(r['schema_sha256']), 64)
         self.assertEqual(M.list_tools_report()['schema_sha256'], r['schema_sha256'])

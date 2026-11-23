@@ -1,33 +1,12 @@
-"""frostline_run.py (agent-loop lane): `frostline run` (sandboxed Python code mode) and `frostline sandbox` (admin helper).
-
-Design: a private note + a private note + root's binding rulings:
-  - ON by default only on a single-owner install where the sandbox selfcheck passes.
-  - OFF by default on a team-layout install until an admin enables it in /etc/frostline/run.
-  - Never an unsandboxed fallback.
-  - The script is assumed hostile: real Python 3 (`-I`) inside bubblewrap (`--unshare-all --die-with-parent --new-session
-    --clearenv`, read-only `/usr`, empty tmpfs `/tmp`, no `/home`, no `/etc`, no network, no-new-privs, CapEff=0), with
-    hard+soft rlimits (`RLIMIT_AS` 1 GiB, `RLIMIT_CPU` 30 s, `RLIMIT_FSIZE` 0, `RLIMIT_NPROC` bounded, nice 10), wall
-    timeout (default 60 s, cap 600 s), one run per member and device at a time (flock per device; scripts on different devices
-    of one account run in parallel, at most as many at once as the member has devices up), at most 2,000 inner calls per run, and
-    the compact result capped by the requested token budget (default 3,000).
-  - The broker accepts TYPED calls only (no arbitrary argv, no file paths from script, no shell text; recipes by name only).
-  - Every inner call runs through the member's own client path (identical owner/device gates) and logs one journal row,
-    plus one summary journal row for the run itself.
-  - Kit ships no sandbox binary: `sudo frostline sandbox install` copies /usr/bin/bwrap to /opt/frostline/bin/frostline-bwrap
-    and attaches the AppArmor profile /etc/apparmor.d/opt.frostline.bin.frostline-bwrap.
-"""
+"""Contained JavaScript and TypeScript code mode and its device broker."""
 import argparse
+import base64
 import contextlib
-import ctypes
-import errno
 import fcntl
-import grp
 import hashlib
-import hmac
 import json
 import math
 import os
-import pwd
 import re
 import secrets
 import select
@@ -43,43 +22,14 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
-BWRAP_COPY = Path('/opt/frostline/bin/frostline-bwrap')
-BWRAP_STOCK = Path('/usr/bin/bwrap')
-APPARMOR_PROFILE = Path('/etc/apparmor.d/opt.frostline.bin.frostline-bwrap')
+import frostline_artifacts as ART
+import frostline_region_record as REGION
+import frostline_serve_policy as AUTH
+from frostline_run_verbs import artifact_root
+
 RUN_POLICY_FILE = Path('/etc/frostline/run')
-GATED_KEY_WARNING = ('An enabled run lets Frostline-only SSH keys execute Python within the sandbox and use the typed device APIs. '
-                     'Disable run in /etc/frostline/run if those keys should only use the fixed CLI verbs.')
-
-APPARMOR_PARSER = '/usr/sbin/apparmor_parser'
-APPARMOR_GUEST = 'frostline-bwrap-guest'
-APPARMOR_TEXT = """abi <abi/4.0>,
-include <tunables/global>
-
-profile frostline-bwrap /opt/frostline/bin/frostline-bwrap flags=(attach_disconnected,mediate_deleted) {
-    capability,
-    file rwlkm /{**,},
-    network,
-    unix,
-    ptrace,
-    signal,
-    userns,
-    mount,
-    umount,
-    pivot_root,
-    /** pix -> &frostline-bwrap//&frostline-bwrap-guest,
-}
-
-profile frostline-bwrap-guest flags=(attach_disconnected,mediate_deleted) {
-    file rwlkm /{**,},
-    network,
-    unix,
-    signal,
-    /** pix -> &frostline-bwrap-guest,
-    audit deny capability,
-    audit deny userns,
-}
-"""
 
 MAX_SCRIPT_BYTES = 64 * 1024
 MAX_REQ_BYTES = 64 * 1024
@@ -91,21 +41,17 @@ DEFAULT_OUT_TOKENS = 3000
 MAX_OUT_TOKENS = 20000
 MIN_OUT_TOKENS = 256
 MAX_TRACE_ROWS = 30
-RLIMIT_AS_BYTES = 1 << 30      # 1 GiB
-RLIMIT_CPU_S = 30              # 30 s CPU
-RLIMIT_FSIZE_BYTES = 0
-SANDBOX_TMP_BYTES = 16 * 1024 * 1024
-RLIMIT_NPROC_MAX = 16          # per-userns ucounts (Linux 5.14+): small hard cap blocks fork bombs immediately
-# Aggregate bounds (review finding 2): each run's guest lives in its own transient systemd user scope; the per-process
-# rlimits above stay as the inner ring. Values follow DESIGN-run-team-and-reducers.md ("one run per UID, 100% of one CPU,
-# 1 GiB MemoryMax, zero swap and a 64-task limit per run").
+RLIMIT_CPU_S = 30
 SYSTEMD_RUN = '/usr/bin/systemd-run'
+BWRAP = '/usr/bin/bwrap'
 SCOPE_MEMORY_MAX_BYTES = 1 << 30
 SCOPE_TASKS_MAX = 64
 SCOPE_CPU_QUOTA_PCT = 100
 MAX_MEMBER_RUNS = 4            # concurrent runs per member, whatever the number of devices up
 MAX_CALL_S = 300               # wall budget of ONE inner call (the run deadline can cut it shorter)
 MAX_CALL_REPLY_BYTES = MAX_REPLY_BYTES   # size budget of ONE inner call's reply, enforced while reading it
+MAX_RUN_IMAGES = 3
+MAX_RUN_IMAGE_BYTES = 512 * 1024
 RUN_LOG_LINES = 100
 RUN_LOG_BYTES = 16 * 1024
 RUN_LOG_SOURCES = ('js', 'native', 'app-stdout')
@@ -113,7 +59,6 @@ AUTOPSY_BYTES = 128 * 1024      # the autopsy command's own JSON budget
 CLEANUP_BUDGET_S = 20          # wall budget of the teardown of what a run left running (a take)
 DEFAULT_TAKE_S, MAX_TAKE_S = 30, 120   # a run-started recording always ends itself (a killed client cannot stop it)
 MAX_OPEN_TAKES = 2             # recordings one run may have going at once (the teardown stops each)
-MAX_MESSAGE_CHARS = 500        # a guest's own failure text
 MAX_AFTER_FAILURE = 50         # frames a guest may still send after its run failed, each answered `run-stopped`, before the stream is closed
 
 NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
@@ -124,6 +69,10 @@ SVC_ACTIONS = ('status', 'logs')   # read-only: a script never starts or stops a
 TAKE_ACTIONS = ('start', 'stop')
 # inner-call failures that do not say whether the device-side command started (a lost or cut reply)
 AMBIGUOUS_ERRORS = ('timeout', 'cli', 'budget', 'protocol-error')
+
+
+class RunTerminated(BaseException):
+    """A signal ended the client run and its owned work must unwind."""
 
 
 def state_dir():
@@ -161,8 +110,7 @@ def append_journal(row):
 # ------------------------------------------------------------------------------------------------ policy & admin verb
 
 def policy_status(multi_user, policy_file=RUN_POLICY_FILE):
-    """(allowed: bool, reason: str, source: str) for root's ruling: ON by default only on single-owner where selfcheck
-    passes; OFF on team layout until an admin writes 'on' to /etc/frostline/run. The goru engine needs 'on goru' there."""
+    """Read the protected code-mode opt-in for this installation."""
     p = Path(policy_file)
     if p.exists() or p.is_symlink():
         try:
@@ -180,148 +128,17 @@ def policy_status(multi_user, policy_file=RUN_POLICY_FILE):
             val = p.read_text(encoding='utf-8', errors='replace').strip().lower()
         except OSError as e:
             return False, 'cannot read %s: %s' % (p, e.strerror or e), 'policy-error'
-        if val in ('on', '1', 'true', 'yes', 'enabled'):
-            return True, 'enabled by %s' % p, 'policy-on'
-        if val.split() in (['on', 'goru'], ['1', 'goru'], ['true', 'goru'], ['yes', 'goru'], ['enabled', 'goru']):
-            return True, 'enabled, including the goru engine, by %s' % p, 'policy-on-goru'
+        if val == 'on goru':
+            return True, 'enabled by %s' % p, 'policy-on-goru'
         if val in ('off', '0', 'false', 'no', 'disabled'):
             return False, 'disabled by %s' % p, 'policy-off'
-        return False, 'unrecognized value %r in %s (expected on or off)' % (val[:32], p), 'policy-error'
+        return False, 'unrecognized value %r in %s (expected on goru or off)' % (val[:32], p), 'policy-error'
     if multi_user:
         return (False,
                 'frostline run is off by default on a team-layout install; an admin can enable it with: '
-                'echo on | sudo tee %s' % p,
+                'echo "on goru" | sudo tee %s' % p,
                 'team-default-off')
-    return True, 'enabled by default on single-owner install (requires sandbox selfcheck)', 'single-default-on'
-
-
-def _sha256(path):
-    h = hashlib.sha256()
-    with open(path, 'rb') as f:
-        for chunk in iter(lambda: f.read(65536), b''):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-
-def sandbox_group(group_name):
-    from frostline_svc import service_account
-
-    service_names = {'frostline', service_account() or 'frostline'}
-    try:
-        group = grp.getgrnam(group_name)
-    except KeyError:
-        try:
-            owner = pwd.getpwnam(os.environ.get('SUDO_USER', ''))
-            if owner.pw_uid == 0 or str(owner.pw_uid) != os.environ.get('SUDO_UID') or owner.pw_name in service_names:
-                raise KeyError
-            group = grp.getgrgid(owner.pw_gid)
-        except KeyError:
-            raise ValueError('run sudo frostline sandbox install from the single-owner account') from None
-        members = set(group.gr_mem) | {u.pw_name for u in pwd.getpwall() if u.pw_gid == group.gr_gid}
-        if members - {owner.pw_name, 'root'}:
-            raise ValueError('the single-owner account needs a private primary group for bubblewrap')
-    for name in service_names:
-        try:
-            account = pwd.getpwnam(name)
-        except KeyError:
-            continue
-        if group.gr_gid in os.getgrouplist(name, account.pw_gid):
-            raise ValueError('the service account must be outside the bubblewrap executable group')
-    return group.gr_gid, group.gr_name
-
-def _multi_user():
-    import frostline_users as USERS
-    return bool(USERS.multi_user())
-
-
-def sandbox_install(*, bwrap_src=BWRAP_STOCK, bwrap_dst=BWRAP_COPY, profile_dst=APPARMOR_PROFILE,
-                    run_parser=True, group_name='frostline-users', check_root=True, multi_user=None):
-    """Admin verb (`sudo frostline sandbox install`): idempotent; copies /usr/bin/bwrap to /opt/frostline/bin/frostline-bwrap
-    and loads the AppArmor launcher and child profiles. The copy carries the launcher's broad grants (user namespaces,
-    capabilities, mounts), so whoever can execute it can run it with their own arguments: on a single-owner install it is
-    0750 for the owner's private group alone; on a team install (the frostline-users group exists) it is 0700 root:root, and
-    code mode stays off there until a fixed-argument launcher exists (review finding 6)."""
-    if check_root and os.geteuid() != 0:
-        return {'ok': False, 'error': 'permission', 'message': 'sandbox install must run as root: sudo frostline sandbox install',
-                'next': 'sudo frostline sandbox install'}
-    src, dst, prof = Path(bwrap_src), Path(bwrap_dst), Path(profile_dst)
-    if not src.exists() or not os.access(src, os.X_OK):
-        return {'ok': False, 'error': 'missing', 'message': '%s not found: install bubblewrap first' % src,
-                'next': 'sudo apt-get install -y bubblewrap && sudo frostline sandbox install'}
-    if src.is_symlink():
-        real = src.resolve()
-        if not real.is_file():
-            return {'ok': False, 'error': 'usage', 'message': '%s does not resolve to a regular file' % src}
-        src = real
-    elif not src.is_file():
-        return {'ok': False, 'error': 'usage', 'message': '%s must be a regular file' % src}
-
-    steps = []
-    dst.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
-    if check_root:
-        st = dst.parent.stat()
-        if st.st_uid != 0 or st.st_mode & 0o022:
-            return {'ok': False, 'error': 'permission', 'message': 'sandbox binary directory must be owned by root and protected from other writers'}
-
-    multi = bool(multi_user) if multi_user is not None else (_multi_user() if check_root else False)
-    mode = 0o700 if multi else 0o750
-    try:
-        if multi:
-            gid, grp_label = 0, 'root'
-        else:
-            gid, grp_label = sandbox_group(group_name) if check_root else (os.getgid(), 'test')
-    except ValueError as error:
-        return {'ok': False, 'error': 'permission', 'message': str(error)}
-
-    prof.parent.mkdir(parents=True, exist_ok=True)
-    ptmp = prof.parent / ('.%s.%d.tmp' % (prof.name, os.getpid()))
-    ptmp.write_text(APPARMOR_TEXT, encoding='utf-8')
-    os.chmod(ptmp, 0o644)
-    if check_root:
-        os.chown(ptmp, 0, 0)
-    os.replace(ptmp, prof)
-    steps.append('wrote %s (0644 root:root)' % prof)
-
-    if run_parser and apparmor_enabled():
-        if not os.access(APPARMOR_PARSER, os.X_OK):
-            return {'ok': False, 'error': 'apparmor', 'message': 'install /usr/sbin/apparmor_parser before installing bubblewrap'}
-        p = subprocess.run([APPARMOR_PARSER, '-r', str(prof)], capture_output=True, text=True, timeout=30)
-        if p.returncode != 0:
-            return {'ok': False, 'error': 'apparmor', 'message': 'apparmor_parser failed: %s' % (p.stderr or p.stdout).strip()[:300],
-                    'steps': steps}
-        steps.append('loaded AppArmor profiles via %s -r' % APPARMOR_PARSER)
-    else:
-        steps.append('AppArmor kernel interface not active; skipped apparmor_parser')
-
-    tmp = dst.parent / ('.%s.%d.tmp' % (dst.name, os.getpid()))
-    shutil.copyfile(src, tmp)
-    os.chmod(tmp, mode)
-    if check_root:
-        os.chown(tmp, 0, gid)
-    os.replace(tmp, dst)
-    steps.append('installed %s (%04o root:%s, sha256 %s)' % (dst, mode, grp_label, _sha256(dst)[:12]))
-    if multi:
-        steps.append('team install: the launcher is root-only, so members cannot run it with their own arguments; run stays off for members')
-
-    return {'ok': True, 'cmd': 'sandbox', 'action': 'install', 'bwrap': str(dst), 'profile': str(prof), 'steps': steps}
-
-
-# ------------------------------------------------------------------------------------------------ sandbox & canary probes
-
-
-def apparmor_enabled():
-    try:
-        return Path('/sys/module/apparmor/parameters/enabled').read_text().strip() == 'Y'
-    except OSError:
-        return False
-
-def find_bwrap_candidates(bwrap_copy=BWRAP_COPY, bwrap_stock=BWRAP_STOCK):
-    out = []
-    for p in (Path(bwrap_copy), Path(bwrap_stock)):
-        if p.is_file() and os.access(p, os.X_OK):
-            out.append(str(p))
-    return out
+    return True, 'enabled by default on single-owner install (requires a contained worker)', 'single-default-on'
 
 
 def _python_in_usr():
@@ -331,268 +148,6 @@ def _python_in_usr():
     return '/usr/bin/python3'
 
 
-
-# New clone3 calls use an argument pointer that classic seccomp cannot inspect. ENOSYS keeps the
-# ordinary glibc clone fallback available; bubblewrap separately disables nested user namespaces.
-SECCOMP_DENIED = (
-    'io_uring_setup', 'io_uring_enter', 'io_uring_register', 'ptrace', 'keyctl', 'add_key',
-    'request_key', 'bpf', 'userfaultfd', 'perf_event_open', 'process_vm_readv', 'process_vm_writev',
-    'mount', 'umount2', 'pivot_root', 'open_tree', 'move_mount', 'fsopen', 'fsconfig', 'fsmount',
-    'fspick', 'mount_setattr',
-)
-
-
-# The guest has no network namespace peers, and no use for any socket family but AF_UNIX (the broker stream it inherited and
-# local pairs). `socket` and `socketpair` with any other family answer EPERM (review finding 3): inet, inet6, netlink, packet,
-# vsock, bluetooth, tipc, ... whatever the kernel and its configuration would otherwise let a namespace reach.
-AF_UNIX = 1
-SOCKET_SYSCALLS = ('socket', 'socketpair')
-SCMP_CMP_NE = 1
-
-
-class _ScmpArgCmp(ctypes.Structure):
-    _fields_ = [('arg', ctypes.c_uint), ('op', ctypes.c_int), ('datum_a', ctypes.c_uint64), ('datum_b', ctypes.c_uint64)]
-
-
-@contextlib.contextmanager
-def seccomp_program():
-    """An anonymous descriptor of native-architecture BPF for bubblewrap's guest process."""
-    lib = ctypes.CDLL('libseccomp.so.2')
-    try:
-        lib.seccomp_init.argtypes = [ctypes.c_uint32]
-        lib.seccomp_init.restype = ctypes.c_void_p
-        lib.seccomp_release.argtypes = [ctypes.c_void_p]
-        lib.seccomp_release.restype = None
-        lib.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
-        lib.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint]
-        lib.seccomp_rule_add_array.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint,
-                                               ctypes.POINTER(_ScmpArgCmp)]
-        lib.seccomp_export_bpf.argtypes = [ctypes.c_void_p, ctypes.c_int]
-    except AttributeError as error:
-        raise OSError('incompatible libseccomp: %s' % error) from error
-    ctx = lib.seccomp_init(0x7fff0000)   # SCMP_ACT_ALLOW
-    if not ctx:
-        raise OSError('cannot allocate the run seccomp filter')
-    try:
-        for names, error in ((SECCOMP_DENIED, errno.EPERM), (('clone3',), errno.ENOSYS)):
-            for name in names:
-                number = lib.seccomp_syscall_resolve_name(name.encode('ascii'))
-                if number < 0 or lib.seccomp_rule_add(ctx, 0x50000 | error, number, 0):
-                    raise OSError('cannot restrict %s with libseccomp' % name)
-        not_unix = _ScmpArgCmp(0, SCMP_CMP_NE, AF_UNIX, 0)   # argument 0 is the address family
-        for name in SOCKET_SYSCALLS:
-            number = lib.seccomp_syscall_resolve_name(name.encode('ascii'))
-            if number < 0 or lib.seccomp_rule_add_array(ctx, 0x50000 | errno.EPERM, number, 1, ctypes.byref(not_unix)):
-                raise OSError('cannot restrict %s to AF_UNIX with libseccomp' % name)
-        with tempfile.TemporaryFile() as program:
-            if lib.seccomp_export_bpf(ctx, program.fileno()):
-                raise OSError('cannot export the run seccomp filter')
-            program.seek(0)
-            yield program.fileno()
-    finally:
-        lib.seccomp_release(ctx)
-
-class RunTerminated(BaseException):
-    """SIGTERM or SIGHUP reached the client during a run: unwinds to the teardown, like a timeout does"""
-
-
-class SandboxPolicyError(OSError):
-    """the sandbox command line would hand the guest something the policy forbids"""
-
-
-# Every host path the guest may see, read-only: the runtime. Anything else (a socket, a state folder, a home) is refused.
-BIND_SOURCES = ('/usr', '/lib', '/lib64', '/bin', '/sbin')
-BIND_FLAGS = ('--bind', '--bind-try', '--ro-bind', '--ro-bind-try', '--dev-bind', '--dev-bind-try')
-
-
-def assert_no_host_endpoints(argv):
-    """Refuse a bwrap command line that binds a host path other than the runtime, or any Unix-domain socket endpoint: a
-    filesystem socket is the one way a network-less guest could still talk to a host service (review finding 3)."""
-    k = 0
-    while k < len(argv):
-        if argv[k] in BIND_FLAGS and k + 2 < len(argv):
-            src = argv[k + 1]
-            try:
-                mode = os.stat(src).st_mode
-            except OSError as error:
-                raise SandboxPolicyError('cannot inspect bind source %s: %s' % (src, error.strerror)) from error
-            if stat.S_ISSOCK(mode):
-                raise SandboxPolicyError('%s is a host Unix socket: a sandbox must not bind a host endpoint' % src)
-            if src not in BIND_SOURCES:
-                raise SandboxPolicyError('%s is not part of the sandbox runtime (%s)' % (src, ', '.join(BIND_SOURCES)))
-            k += 3
-        else:
-            k += 1
-
-
-def bwrap_argv(bwrap_bin, seccomp_fd, sock_fd=None, extra_env=None, python_args=('-I', '-S', '-')):
-    argv = [
-        str(bwrap_bin),
-        '--unshare-all', '--unshare-user', '--disable-userns', '--assert-userns-disabled',
-        '--cap-drop', 'ALL', '--die-with-parent', '--new-session', '--clearenv', '--seccomp', str(seccomp_fd),
-        '--ro-bind', '/usr', '/usr',
-    ]
-    for p in ('/lib', '/lib64', '/bin', '/sbin'):
-        if os.path.islink(p):
-            argv += ['--symlink', os.readlink(p), p]
-        elif os.path.isdir(p):
-            argv += ['--ro-bind', p, p]
-    argv += [
-        '--size', str(SANDBOX_TMP_BYTES), '--tmpfs', '/usr/local', '--remount-ro', '/usr/local',
-        '--proc', '/proc',
-        '--dev', '/dev', '--remount-ro', '/dev',
-        '--size', str(SANDBOX_TMP_BYTES), '--tmpfs', '/tmp', '--remount-ro', '/tmp',
-        '--remount-ro', '/',
-        '--chdir', '/tmp',
-        '--setenv', 'PATH', '/usr/bin:/bin',
-        '--setenv', 'PYTHONNOUSERSITE', '1',
-        '--setenv', 'PYTHONDONTWRITEBYTECODE', '1',
-    ]
-    if sock_fd is not None:
-        argv += ['--setenv', 'FROSTLINE_RUN_FD', str(sock_fd)]
-    for k, v in (extra_env or {}).items():
-        argv += ['--setenv', str(k), str(v)]
-    argv += ['--', _python_in_usr(), *python_args]
-    assert_no_host_endpoints(argv)
-    return argv
-
-
-CANARY_SCRIPT = r"""
-import errno, json, os, resource, socket, stat, subprocess, sys
-
-home = os.environ.get('PROBE_HOME', '/home')
-host_port = int(os.environ.get('PROBE_PORT', '0'))
-results = {}
-
-def must_fail(name, fn):
-    try:
-        out = fn()
-        results[name] = {'pass': False, 'detail': 'unexpectedly succeeded: %r' % (out,)}
-    except Exception as e:
-        results[name] = {'pass': True, 'detail': '%s: %s' % (type(e).__name__, str(e)[:120])}
-
-must_fail('home_absent', lambda: os.listdir(home))
-must_fail('host_etc_absent', lambda: open('/etc/hostname', 'rb').read(1))
-must_fail('usr_readonly', lambda: open('/usr/.fl-canary-probe', 'wb').write(b'x'))
-must_fail('no_network_external', lambda: socket.create_connection(('192.0.2.1', 80), timeout=1.0))
-if host_port > 0:
-    must_fail('no_network_host_loopback', lambda: socket.create_connection(('127.0.0.1', host_port), timeout=1.0))
-
-# "No network" is enforced twice: a private network namespace, and a seccomp filter that denies socket() for every family
-# but AF_UNIX. Each family below must answer EPERM from the filter, not merely fail to connect.
-def socket_denied(family):
-    try:
-        socket.socket(family, socket.SOCK_STREAM).close()
-        return False, 'a socket was created'
-    except OSError as error:
-        return error.errno == errno.EPERM, '%s' % error
-for name, family in (('inet', 2), ('inet6', 10), ('netlink', 16), ('packet', 17), ('vsock', 40)):
-    ok, detail = socket_denied(family)
-    results['socket_denied_' + name] = {'pass': ok, 'detail': detail}
-try:
-    pair = socket.socketpair()
-    pair[0].close(); pair[1].close()
-    results['unix_socketpair_allowed'] = {'pass': True, 'detail': 'AF_UNIX socketpair works'}
-except OSError as error:
-    results['unix_socketpair_allowed'] = {'pass': False, 'detail': str(error)}
-# no mount point of the guest is a socket (a host Unix endpoint bind-mounted in)
-sock_mounts = []
-for line in open('/proc/self/mountinfo'):
-    mount_point = line.split()[4].replace('\\040', ' ')
-    try:
-        if stat.S_ISSOCK(os.stat(mount_point).st_mode):
-            sock_mounts.append(mount_point)
-    except OSError:
-        pass
-results['no_unix_endpoint_mounts'] = {'pass': not sock_mounts, 'detail': 'socket mounts: %r' % sock_mounts if sock_mounts else 'none'}
-
-# NoNewPrivs == 1 and CapEff == 0
-status_txt = open('/proc/self/status').read()
-nnp = next((l.split(':', 1)[1].strip() for l in status_txt.splitlines() if l.startswith('NoNewPrivs:')), '')
-capeff = next((l.split(':', 1)[1].strip() for l in status_txt.splitlines() if l.startswith('CapEff:')), '')
-results['no_new_privs'] = {'pass': nnp == '1', 'detail': 'NoNewPrivs=%s' % nnp}
-results['zero_caps'] = {'pass': capeff == '0000000000000000', 'detail': 'CapEff=%s' % capeff}
-
-profile = os.environ.get('PROBE_PROFILE')
-if profile:
-    current = open('/proc/self/attr/current').read().strip()
-    results['child_profile'] = {'pass': profile in current and '(enforce)' in current, 'detail': current}
-
-# Isolated PID namespace
-pids = [x for x in os.listdir('/proc') if x.isdigit()]
-results['isolated_pids'] = {'pass': len(pids) <= 8, 'detail': '%d pids visible' % len(pids)}
-
-# Clean environment (no host credentials or ssh-agent)
-leaked = [k for k in os.environ if k.startswith(('SSH_', 'AWS_', 'ANTHROPIC_', 'OPENAI_', 'FROSTLINE_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'))]
-results['clean_env'] = {'pass': not leaked, 'detail': 'leaked=%r' % leaked if leaked else 'clean'}
-
-# sudo refused or absent
-if os.path.exists('/usr/bin/sudo'):
-    p = subprocess.run(['/usr/bin/sudo', '-n', 'true'], capture_output=True, text=True, timeout=5)
-    results['no_sudo'] = {'pass': p.returncode != 0, 'detail': 'rc=%d %s' % (p.returncode, (p.stderr or p.stdout).strip()[:100])}
-else:
-    results['no_sudo'] = {'pass': True, 'detail': 'sudo absent'}
-
-# RLIMIT_FSIZE=0 prevents writing files even in /tmp
-resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
-def _try_write():
-    f = open('/tmp/fl-fsize-probe', 'wb')
-    try:
-        f.write(b'x' * 64)
-        f.flush()
-    finally:
-        f.close()
-    return 'wrote'
-must_fail('rlimit_fsize_zero', _try_write)
-for directory in ('/', '/tmp', '/usr/local', '/dev'):
-    name = 'readonly_' + directory
-    try:
-        os.symlink('target', os.path.join(directory, 'fl-canary-link'))
-        results[name] = {'pass': False, 'detail': 'symlink creation succeeded'}
-    except OSError as error:
-        results[name] = {'pass': error.errno == errno.EROFS, 'detail': str(error)}
-
-print(json.dumps(results))
-"""
-
-
-def run_canary(bwrap_bin, timeout=15.0):
-    """Run all containment canary probes inside BWRAP_BIN. Returns {'ok': bool, 'bwrap': str, 'probes': {...}, 'error'?}."""
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        srv.bind(('127.0.0.1', 0))
-        srv.listen(4)
-        port = srv.getsockname()[1]
-        home = str(Path.home())
-        env = {'PROBE_HOME': home, 'PROBE_PORT': str(port)}
-        if Path(bwrap_bin) == BWRAP_COPY and apparmor_enabled():
-            env['PROBE_PROFILE'] = APPARMOR_GUEST
-        with seccomp_program() as filter_fd:
-            cmd = bwrap_argv(bwrap_bin, filter_fd, extra_env=env)
-            p = subprocess.run(cmd, input=CANARY_SCRIPT.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               timeout=timeout, pass_fds=(filter_fd,))
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return {'ok': False, 'bwrap': str(bwrap_bin), 'error': str(e), 'probes': {}}
-    finally:
-        srv.close()
-    if p.returncode != 0:
-        return {'ok': False, 'bwrap': str(bwrap_bin),
-                'error': (p.stderr or p.stdout).decode(errors='replace').strip()[:400] or ('exit %d' % p.returncode),
-                'probes': {}}
-    try:
-        probes = json.loads(p.stdout.decode(errors='replace').strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        return {'ok': False, 'bwrap': str(bwrap_bin), 'error': 'canary returned invalid JSON', 'probes': {}}
-    failed = [k for k, v in probes.items() if not v.get('pass')]
-    out = {'ok': not failed, 'bwrap': str(bwrap_bin), 'probes': probes}
-    if failed:
-        out['failed'] = failed
-        out['error'] = 'canary probes failed: %s' % ', '.join(failed)
-    return out
-
-
-
-# ------------------------------------------------------------------------------------------------ aggregate limits: systemd scope
 
 SYSTEMCTL = '/usr/bin/systemctl'
 SCOPE_PROBE_SCRIPT = r"""
@@ -664,149 +219,6 @@ def scope_probe(timeout=10.0):
                 'error': 'systemd user scope did not enforce %s (the user manager has no cgroup v2 delegation for it)' % ', '.join(bad)}
     return {'ok': True, 'limits': got}
 
-
-def _launcher_group_is_private(gid):
-    """True when GID has no member besides root and one account: the launcher copy is group-executable only for its owner."""
-    try:
-        group = grp.getgrgid(gid)
-    except KeyError:
-        return False
-    members = set(group.gr_mem) | {u.pw_name for u in pwd.getpwall() if u.pw_gid == gid}
-    return len(members - {'root'}) <= 1
-
-
-def selfcheck(*, bwrap_copy=BWRAP_COPY, bwrap_stock=BWRAP_STOCK):
-    """Check the current distro binary and the containment canary on every run."""
-    copy, stock = Path(bwrap_copy), Path(bwrap_stock)
-    repair = 'sudo frostline sandbox install'
-    skip_copy = False
-    if copy.is_file():
-        try:
-            mode = copy.lstat()
-            perm = stat.S_IMODE(mode.st_mode)
-            if copy.is_symlink() or perm not in (0o750, 0o700) or (copy == BWRAP_COPY and mode.st_uid != 0):
-                return None, {'ok': False, 'error': 'unsafe bubblewrap copy permissions', 'next': repair}
-            if perm == 0o700 and not os.access(copy, os.X_OK):
-                skip_copy = True   # a root-only launcher (team install) is not this caller's: only the distro binary can serve
-            else:
-                if perm == 0o750 and copy == BWRAP_COPY and not _launcher_group_is_private(mode.st_gid):
-                    return None, {'ok': False, 'next': repair, 'error':
-                                  'the bubblewrap launcher is executable by a group with more than one member: members could run it with their own arguments'}
-                if _sha256(copy) != _sha256(stock):
-                    return None, {'ok': False, 'error': 'installed bubblewrap copy differs from the distro binary', 'next': repair}
-                if copy == BWRAP_COPY and apparmor_enabled() and APPARMOR_PROFILE.read_text() != APPARMOR_TEXT:
-                    return None, {'ok': False, 'error': 'installed AppArmor policy needs the confined child profile', 'next': repair}
-        except OSError as error:
-            return None, {'ok': False, 'error': 'cannot verify installed bubblewrap: %s' % error.strerror, 'next': repair}
-    errors = []
-    for candidate in find_bwrap_candidates(copy, stock):
-        if skip_copy and Path(candidate) == copy:
-            continue
-        result = run_canary(candidate)
-        if result.get('ok'):
-            scope = scope_probe()
-            if not scope['ok']:
-                return None, {'ok': False, 'scope': scope, 'next': 'a systemd user manager with cgroup v2 memory, pids and cpu delegation is required (loginctl enable-linger $USER)',
-                              'error': 'no run without limits: %s' % scope['error']}
-            return candidate, dict(result, scope=scope)
-        errors.append('%s: %s' % (candidate, result.get('error', 'failed')))
-    return None, {'ok': False, 'error': '; '.join(errors) or 'bubblewrap unavailable', 'next': repair}
-
-
-def doctor_sandbox_check(*, multi_user=False, bwrap_copy=BWRAP_COPY, bwrap_stock=BWRAP_STOCK,
-                         policy_file=RUN_POLICY_FILE, run_check=True):
-    """Status summary for `frostline sandbox status` and `frostline doctor`: it RUNS the active check (user namespaces, the seccomp
-    filter, containment probes, bubblewrap present, a systemd scope with the run limits) as the calling account. `status` is
-    ok only when that check passed; a missing bubblewrap or a failed check is a warn (a fail when a containment probe ran and
-    failed while run is on), never ok. RUN_CHECK=False is the cheap form (files only) and then status is `unchecked`, never ok."""
-    allowed, pol_reason, pol_src = policy_status(multi_user, policy_file)
-    copy_p, stock_p = Path(bwrap_copy), Path(bwrap_stock)
-    copy_exists, stock_exists = copy_p.is_file(), stock_p.is_file()
-    stale_copy = False
-    if copy_exists and stock_exists:
-        try:
-            stale_copy = _sha256(copy_p) != _sha256(stock_p)
-        except OSError:
-            pass
-    bwrap_ok, check_res = (None, None)
-    if run_check:
-        bwrap_ok, check_res = selfcheck(bwrap_copy=bwrap_copy, bwrap_stock=bwrap_stock)
-    warnings = []
-    if stale_copy:
-        warnings.append('%s differs from %s (distro updated bubblewrap): rerun `sudo frostline sandbox install`' % (copy_p, stock_p))
-    if copy_exists and multi_user:
-        try:
-            if stat.S_IMODE(copy_p.lstat().st_mode) != 0o700:
-                warnings.append('%s is group-executable on a team install: rerun `sudo frostline sandbox install` (it becomes root-only)' % copy_p)
-        except OSError:
-            pass
-    if not stock_exists and not copy_exists:
-        status, saw, fix = 'warn', 'bubblewrap is not installed (%s): run is unavailable' % stock_p, \
-            'sudo apt-get install -y bubblewrap && sudo frostline sandbox install'
-    elif not run_check:
-        status, saw, fix = 'unchecked', 'not checked: the active sandbox check was not run', 'frostline sandbox check'
-    elif bwrap_ok is None:
-        # a containment probe that RAN and failed is a fail while run is on; a sandbox that cannot start (no userns, no scope,
-        # no bubblewrap) refuses every run safely and is a warn
-        status = 'fail' if allowed and 'canary probes failed' in str((check_res or {}).get('error', '')) else 'warn'
-        saw = 'the active sandbox check failed: %s' % str((check_res or {}).get('error', 'unknown'))[:300]
-        fix = (check_res or {}).get('next') or 'sudo frostline sandbox install'
-    elif warnings:
-        status, saw, fix = 'warn', '; '.join(warnings), 'sudo frostline sandbox install'
-    else:
-        status, saw, fix = 'ok', 'active check passed (%s; user namespaces, seccomp, no network, run limits)' % bwrap_ok, None
-        if not allowed:
-            saw += '; run is off: %s' % pol_reason
-    return {
-        'ok': bool(allowed and bwrap_ok is not None and run_check and not warnings),
-        'status': status,
-        'saw': saw,
-        'fix': fix,
-        'enabled': allowed,
-        'policy': pol_src,
-        'policy_reason': pol_reason,
-        'gated_keys': GATED_KEY_WARNING,
-        'bwrap_copy': str(copy_p) if copy_exists else None,
-        'bwrap_stock': str(stock_p) if stock_exists else None,
-        'bwrap_copy_stale': stale_copy,
-        'profile_present': APPARMOR_PROFILE.is_file(),
-        'bwrap_active': bwrap_ok,
-        'selfcheck': check_res,
-        'warnings': warnings,
-    }
-
-
-DOCTOR_PROBE_STATUS = ('ok', 'warn', 'fail', 'unchecked')
-
-
-def doctor_probe_json(summary):
-    """The compact form of a doctor_sandbox_check() the member's client hands to the service-side `doctor`, which cannot run the
-    member's sandbox itself (the service account is outside the launcher's group)."""
-    keep = {k: summary.get(k) for k in ('status', 'saw', 'fix', 'enabled', 'policy', 'policy_reason', 'bwrap_copy', 'bwrap_stock',
-                                        'bwrap_copy_stale', 'profile_present')}
-    keep['warnings'] = list(summary.get('warnings') or [])[:5]
-    keep['saw'] = str(keep['saw'] or '')[:400]
-    return json.dumps(keep, ensure_ascii=False, separators=(',', ':'))
-
-
-def parse_doctor_probe(text):
-    """The inverse, validated (ValueError on anything else); it only labels a doctor row, and the run gate checks for itself."""
-    if not isinstance(text, str) or len(text.encode('utf-8', 'replace')) > 8192:
-        raise ValueError('probe too large')
-    raw = json.loads(text)
-    if not isinstance(raw, dict) or raw.get('status') not in DOCTOR_PROBE_STATUS:
-        raise ValueError('invalid probe')
-    out = {'status': raw['status'], 'saw': str(raw.get('saw') or '')[:400], 'fix': str(raw['fix'])[:200] if raw.get('fix') else None,
-           'enabled': bool(raw.get('enabled')), 'policy': str(raw.get('policy') or '')[:40],
-           'policy_reason': str(raw.get('policy_reason') or '')[:300],
-           'bwrap_copy': raw.get('bwrap_copy') if isinstance(raw.get('bwrap_copy'), str) else None,
-           'bwrap_stock': raw.get('bwrap_stock') if isinstance(raw.get('bwrap_stock'), str) else None,
-           'bwrap_copy_stale': bool(raw.get('bwrap_copy_stale')), 'profile_present': bool(raw.get('profile_present')),
-           'warnings': [str(w)[:300] for w in (raw.get('warnings') or []) if isinstance(w, str)][:5], 'checked_as': 'member'}
-    return out
-
-
-# ------------------------------------------------------------------------------------------------ socket framing
 
 def _recv_exact(sock, n):
     """N bytes, or None at a clean end of stream before the first byte; a stream that ends inside a frame is a protocol error
@@ -900,17 +312,59 @@ def _url(args: dict, byte_limit: int) -> str:
 
 # The guest is untrusted, including callers using the socket without Device.
 ARG_KEYS = {
+    'verb': 'name args',
+    'artifacts': 'action id cursor limit range',
+    'watch': 'action target frames scale expectedEnd',
+    'record': 'target path seconds scale video',
     'tap': 'ref label x y contains index wait hold_ms',
     'type': 'target text submit replace via',
     'swipe': 'x1 y1 x2 y2 ms', 'key': 'name count hold', 'back': 'timeout',
     'wait': 'label gone contains still ms timeout or_after',
-    'rows': 'only diff', 'tree': 'all compact', 'look': 'image labels only',
+    'rows': 'only diff', 'tree': 'all compact', 'look': 'image labels only zoom diff',
+    'screenshot': 'path native scale',
     'locate': 'query', 'recipe': 'name env', 'svc': 'action name tail',
     'take': 'action seconds video dir',
     'open_url': 'url wait', 'logs': 'source tail grep since_last',
     'net_probe': 'url timeout', 'autopsy': '',
+    'up': 'app minutes appearance', 'down': '', 'relaunch': '',
+    'devices': '', 'snapshot': 'timeout', 'rotate': 'orientation',
+    'appearance': 'style', 'inspect': '',
 }
-BOOL_KEYS = {'contains', 'replace', 'gone', 'still', 'diff', 'all', 'compact', 'image', 'video', 'since_last'}
+BOOL_KEYS = {'contains', 'replace', 'gone', 'still', 'diff', 'all', 'compact', 'image', 'video', 'since_last', 'native'}
+
+
+APPEARANCES = ('light', 'dark')
+ORIENTATIONS = ('portrait', 'upside-down', 'landscape-left', 'landscape-right', 'face-up', 'face-down')
+DEVICE_REPLY_FIELDS = {
+    'up': ('state', 'session', 'device', 'ready_by', 'ui'),
+    'down': ('state', 'session', 'stopped', 'cleanup_verified'),
+    'relaunch': ('generation', 'relaunch_s', 'home_by'),
+    'rotate': ('device', 'interface', 'interface_before', 'followed'),
+    'appearance': ('appearance', 'applied_scenes', 'settled'),
+    'inspect': ('session', 'state', 'device', 'ready_by', 'remaining_s', 'app_alive', 'supervisor_alive', 'profile'),
+}
+DEVICE_OPS = frozenset(DEVICE_REPLY_FIELDS) | {'devices', 'snapshot'}
+PRIVATE_FAILURE_OPS = DEVICE_OPS | {'open_url', 'net_probe'}
+
+
+def project_scalars(row, keys):
+    return {k: value for k in keys if k in row and
+            ((value := row[k]) is None or type(value) in (bool, int, float) or
+             isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9._/-]{1,128}', value))}
+
+
+def device_reply(op, reply):
+    if op in DEVICE_REPLY_FIELDS:
+        out = dict(ok=True, **project_scalars(reply, DEVICE_REPLY_FIELDS[op]))
+        if op == 'down' and isinstance(reply.get('shutdown_resources'), dict):
+            out.update(project_scalars(reply['shutdown_resources'], ('cleanup_verified', 'runtime_stopped')))
+        return out
+    key, fields = ('devices', ('device', 'state', 'app', 'profile')) if op == 'devices' else ('processes', ('role', 'threads'))
+    rows = reply.get(key)
+    if not isinstance(rows, list):
+        return {'ok': False, 'error': 'protocol-error', 'message': 'invalid ' + op + ' reply'}
+    return {'ok': True, key: [project_scalars(row, fields) for row in rows[:64] if isinstance(row, dict)],
+            'truncated': len(rows) > 64}
 
 
 TAKE_ENDED_ERRORS = ('still', 'recorder-gone')   # `record --stop` verdicts of a take that is over
@@ -1006,7 +460,7 @@ class Broker:
     """Typed allowlist broker running in the calling member's process. Every inner call executes through EXEC_CLI
     (which runs the installed frostline client as the member) and records a trace entry and a journal row."""
 
-    def __init__(self, exec_cli, *, run_id, device=None, max_calls=MAX_CALLS, journal=True, cleanup_cli=None, deadline=None):
+    def __init__(self, exec_cli, *, run_id, device=None, max_calls=MAX_CALLS, journal=True, cleanup_cli=None, deadline=None, capture_images=False, token_policy=None):
         self.exec_cli = exec_cli
         self.cleanup_cli = cleanup_cli or exec_cli   # the teardown has its own time budget, past the run's deadline
         self.run_id = run_id
@@ -1019,7 +473,16 @@ class Broker:
         self.trace = []
         self.limit_hit = False
         self.last_rows = None
+        self.last_screen = None
+        self.last_presented = None
+        self.after_action = False
         self.log_cursors = {}
+        self.token_policy = token_policy
+        self.scoped = token_policy is not None and not AUTH.is_admin(token_policy)
+        self.capture_images = capture_images
+        self.images = []
+        self.image_reasons = []
+        self.active_watch = None
         self.started_takes = set()   # registered before the start call (goru review finding 5)
         self.take_seq = 0
         self.stopped_takes = set()
@@ -1038,6 +501,8 @@ class Broker:
         with self._lock:
             self.closed = True
             pending = sorted(self.started_takes - self.stopped_takes)
+        if self.active_watch is not None:
+            self._watch_finish(publish=False)
         for directory in pending:
             self._stop_take(directory)
 
@@ -1058,9 +523,8 @@ class Broker:
                                       'error': str((res or {}).get('error') or 'not-stopped')[:40] if isinstance(res, dict) else 'not-stopped'})
 
     def _new_take_dir(self):
-        base = state_dir() / 'run-takes'
-        with contextlib.suppress(FileExistsError):
-            os.mkdir(base, 0o700)
+        base = artifact_root(self.token_policy, state_dir()) / 'out' / ART.WORKSPACE / 'takes'
+        base.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.take_seq += 1
         return str(base.resolve() / ('%s-%d' % (self.run_id, self.take_seq)))
 
@@ -1070,11 +534,16 @@ class Broker:
         with open('/proc/self/stat') as f:
             return '%d:%s' % (os.getpid(), f.read().rsplit(')', 1)[1].split()[19])
 
-    def _run_cli(self, argv, max_seconds: float | None = None):
+    def _run_cli(self, argv, max_seconds: float | None = None, input_data=None):
+        if argv[:1] == ['look']:
+            argv = [*argv, '--broker-frame']
         pre = ['--device', self.device] if self.device else []
+        kwargs = {}
         if max_seconds is not None:
-            return self.exec_cli(['--json'] + pre + argv, self.run_id, max_seconds=max_seconds)
-        return self.exec_cli(['--json'] + pre + argv, self.run_id)
+            kwargs['max_seconds'] = max_seconds
+        if input_data is not None:
+            kwargs['input_data'] = input_data
+        return self.exec_cli(['--json'] + pre + argv, self.run_id, **kwargs)
 
     def _translate(self, op, args):
         """Validate typed op+args -> (cli_argv, target_label, postprocess_kind)."""
@@ -1195,6 +664,14 @@ class Broker:
 
         if op == 'look':
             argv = ['look']
+            zoom = args.get('zoom')
+            if sum(bool(v) for v in (args.get('image'), args.get('diff'), zoom is not None)) > 1:
+                raise ValueError('choose one of image, zoom and diff')
+            if zoom is not None:
+                if isinstance(zoom, dict) and set(zoom) == {'x', 'y', 'w', 'h'}:
+                    zoom = ','.join(str(_num(zoom[key], key, -4000 if key in 'xy' else 0.001, 4000))
+                                    for key in ('x', 'y', 'w', 'h'))
+                argv.append('--zoom=' + _str(zoom, 'zoom', 256))
             if args.get('only') is not None:
                 only = _str(args['only'], 'only', 16)
                 if only not in ONLY_CHOICES:
@@ -1239,6 +716,41 @@ class Broker:
             if act == 'logs' and args.get('tail') is not None:
                 argv += ['--tail', str(_int(args['tail'], 'tail', 1, 200))]
             return argv, '%s%s' % (act, (':' + name) if name else ''), 'svc'
+
+        if op == 'up':
+            app = _str(args.get('app'), 'app', 129)
+            names = app.split('/')
+            if len(names) > 2 or any(not NAME_RE.fullmatch(name) for name in names):
+                raise ValueError('up needs an added app alias or member/alias')
+            argv = ['up']
+            if 'minutes' in args:
+                argv += ['--minutes', str(_int(args['minutes'], 'minutes', 1, 1440))]
+            if 'appearance' in args:
+                if args['appearance'] not in APPEARANCES:
+                    raise ValueError('appearance must be light or dark')
+                argv += ['--appearance', args['appearance']]
+            return argv + [app], '', 'device'
+        if op == 'down':
+            return ['down'], '', 'device'
+        if op == 'relaunch':
+            return ['relaunch'], '', 'device'
+        if op == 'devices':
+            return ['devices'], '', 'device'
+        if op == 'snapshot':
+            seconds = _num(args.get('timeout', 20), 'timeout', 1, 30)
+            return ['snapshot', '--timeout', str(seconds)], '', 'device'
+        if op == 'rotate':
+            orientation = args.get('orientation')
+            if orientation not in ORIENTATIONS:
+                raise ValueError('invalid device orientation')
+            return ['rotate', orientation], '', 'device'
+        if op == 'appearance':
+            style = args.get('style')
+            if style not in APPEARANCES:
+                raise ValueError('appearance must be light or dark')
+            return ['appearance', style], '', 'device'
+        if op == 'inspect':
+            return ['status'], '', 'device'
 
         if op == 'open_url':
             url = _url(args, 4096)
@@ -1299,6 +811,54 @@ class Broker:
 
         raise ValueError('operation %r is not allowed by the run broker' % (op,))
 
+    def _image_room(self):
+        return len(self.images) + int(self.active_watch is not None) < MAX_RUN_IMAGES
+
+    def _capture_image(self, encoded, reason=None):
+        if not isinstance(encoded, str) or not self._image_room():
+            return False
+        try:
+            png = base64.b64decode(encoded, validate=True)
+        except ValueError:
+            return False
+        import frostline_mcpimg as pictures
+        png, _ = pictures.fit_png(png, MAX_RUN_IMAGE_BYTES)
+        if png is None:
+            return False
+        self.images.append(pictures.image_block(png))
+        if reason:
+            self.image_reasons.append({'index': len(self.images), 'reason': reason})
+        return True
+
+    def _look_reply(self, result, args):
+        from frostline_lookdiff import perceive, take_presented
+
+        current = take_presented(result)
+        explicit = bool(args.get('image') or args.get('zoom') is not None or args.get('diff'))
+        room = self._image_room()
+        inline = result.pop('png_b64', None)
+        png = perceive(result, current, self.last_presented, diff=args.get('diff', False),
+                       auto=self.capture_images and not explicit, allow_image=room and self.capture_images,
+                       after_action=self.after_action)
+        self.last_presented, self.after_action = current, False
+        if self.capture_images and not room and result.get('image_reason'):
+            return 'execute may attach at most three images'
+        if self.capture_images and (inline or png or args.get('image') or args.get('zoom') is not None):
+            encoded = inline or (base64.b64encode(png).decode() if png else None)
+            result['image_attached'] = self._capture_image(encoded, result.get('image_reason'))
+            if not result['image_attached']:
+                result['image_error'] = 'unavailable'
+        result.pop('path', None)
+        return None
+
+    def _expect_image(self, result):
+        if self.capture_images and result.get('error') == 'expectation':
+            result['image_reason'] = 'failed-expectation'
+            if not self._image_room():
+                result['image_error'] = 'budget'
+            else:
+                result['image_attached'] = self._capture_image(result.get('png_b64'), result['image_reason'])
+
     def _logs_reply(self, reply: dict, source: str, tail: int) -> dict:
         cursor, lines = reply.get('cursor'), reply.get('lines')
         if (not isinstance(cursor, str) or not re.fullmatch(r'(?:[0-9]{1,20}:){2}[0-9]{1,20}', cursor)
@@ -1324,17 +884,276 @@ class Broker:
         self.log_cursors[source] = cursor
         return out
 
-    def _reject(self, op, seq, t0, message):
+    def _reject(self, op, seq, t0, message, *, error='usage', terminal=True):
         dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
         verb = (op if isinstance(op, str) else type(op).__name__)[:40]
         entry = {'verb': verb, 'target': '', 'ms': dt_ms, 'settled': None, 'ok': False}
         self.trace.append(entry)
-        self.first_failure = {'call': entry, 'error': 'usage', 'message': message}
+        if terminal and error != 'scope':
+            self.first_failure = {'call': entry, 'error': error, 'message': message}
         if self.journal:
             append_journal({'ts': time.time(), 'kind': 'run_call', 'run_id': self.run_id, 'seq': seq,
                             'device': self.device, 'verb': verb, 'target': '', 'ms': dt_ms,
-                            'settled': None, 'ok': False, 'error': 'usage'})
-        return {'ok': False, 'error': 'usage', 'message': message}
+                            'settled': None, 'ok': False, 'error': error})
+        return {'ok': False, 'error': error, 'message': message}
+
+    def _watch_call(self, args):
+        if not isinstance(args, dict):
+            raise ValueError('watch needs options')
+        action = args.get('action')
+        if action == 'stop' and set(args) == {'action'}:
+            if self.active_watch is None:
+                raise REGION.RegionError('capture', 'this script has no active watch')
+            return self._watch_finish()
+        if action != 'start' or args.keys() - {'action', 'target', 'frames', 'scale', 'expectedEnd'}:
+            raise ValueError('watch takes a target, optional frame count, scale and expected end rectangle')
+        if self.active_watch is not None:
+            raise REGION.RegionError('busy', 'finish the current watch first')
+        if not self.capture_images:
+            raise REGION.RegionError('usage', 'watch needs execute or frostline watch to deliver the image')
+        if not self._image_room():
+            raise REGION.RegionError('budget', 'execute may attach at most three images')
+        rec = self.token_policy
+        if self.scoped and rec is not None:
+            if AUTH.device_for(rec, self.device) != self.device:
+                raise AUTH.Refused(403, 'scope', 'watch requires access to the selected device')
+            AUTH.require_verb_scope(rec, 'record')
+        target = args.get('target')
+        argv = REGION.target_args(target)
+        count = _int(args.get('frames', 8), 'frames', 2, 12)
+        scale = args.get('scale', 1)
+        if not (type(scale) is int and scale == 1 or scale == 'native'):
+            raise ValueError('watch scale is 1 or native')
+        native = scale == 'native'
+        expected = REGION.point_rect(args['expectedEnd']) if 'expectedEnd' in args else None
+        directory = self._new_take_dir()
+        reservation = contextlib.ExitStack()
+        if self.scoped and rec.get('name') and rec.get('hash'):
+            import frostline_serve as serve
+            reservation.enter_context(serve.room(rec, (576 if native else 160) << 20, floor=True))
+        lease = (directory, count, native, expected, reservation)
+        with self._lock:
+            closed = self.closed
+            if not closed:
+                self.active_watch = lease
+        if closed:
+            reservation.close()
+            return {'ok': False, 'error': 'run-stopped', 'message': 'the run is over'}
+        options = ['--native', '--max-mb=512'] if native else ['--max-mb=96']
+        result = self._run_cli(['record', directory, '--background', '--watch-window', '--seconds=wall:8s',
+                                '--fps=15', '--min-frames=1', '--owner=' + self._owner_spec(), *options, *argv])
+        if self.closed:
+            # Teardown could have tried to stop a recorder that had not started yet.
+            self._watch_finish(publish=False, lease=lease)
+            return {'ok': False, 'error': 'run-stopped', 'message': 'the run is over'}
+        if not isinstance(result, dict) or not result.get('ok'):
+            self._watch_finish(publish=False)
+            return {'ok': False, 'error': 'capture-start', 'message': 'the region capture could not start'}
+        return {'ok': True}
+
+    def _watch_finish(self, publish=True, lease=None):
+        with self._lock:
+            if lease is None:
+                lease = self.active_watch
+            if self.active_watch is lease:
+                self.active_watch = None
+        if lease is None:
+            return {'ok': False, 'error': 'capture', 'message': 'this script has no active watch'}
+        directory, count, native, expected, reservation = lease
+        prefix = ['--json', *(['--device', self.device] if self.device else [])]
+        settled = None
+        stopped = None
+        try:
+            if publish:
+                settled = self._run_cli(['wait-stable', '250', '--timeout=wall:2s', '--or-after=wall:2s'],
+                                        max_seconds=3)
+        finally:
+            try:
+                stopped = self.cleanup_cli([*prefix, 'record', '--stop', directory], self.run_id)
+            except (OSError, ValueError):
+                stopped = None
+            finally:
+                reservation.close()
+        try:
+            if not isinstance(stopped, dict) or not (stopped.get('ok') or stopped.get('error') == 'still'):
+                error = (stopped or {}).get('error') if isinstance(stopped, dict) else None
+                if error not in ('not-found', 'no-frames', 'tracking', 'ambiguous', 'unsupported', 'busy', 'budget'):
+                    error = 'capture'
+                return {'ok': False, 'error': error, 'message': 'the region take did not complete'}
+            if not publish:
+                return {'ok': True}
+            result, png = REGION.contact_strip(Path(directory), count, native, MAX_RUN_IMAGE_BYTES, expected)
+            result['settled'] = bool((settled or {}).get('ok') and (settled or {}).get('still', True))
+            result['image_attached'] = self._capture_image(base64.b64encode(png).decode('ascii'), 'watch')
+            return result
+        finally:
+            # An ambiguous stop may still be writing. Its PID lease ends when this run exits.
+            if isinstance(stopped, dict) and (stopped.get('ok') or stopped.get('error') in
+                    ('still', 'not-found', 'no-frames', 'tracking', 'ambiguous', 'unsupported')):
+                shutil.rmtree(directory, ignore_errors=True)
+
+    def _record_call(self, args, seq, started):
+        if not isinstance(args, dict) or args.keys() - {'target', 'path', 'seconds', 'scale', 'video'}:
+            raise ValueError('record takes a target and optional path, scale, seconds and video')
+        flag, value = REGION.target_args(args.get('target'))[0][2:].split('=', 1)
+        flags = {flag: value, 'min-frames': 1}
+        if 'seconds' in args:
+            flags['seconds'] = args['seconds']
+        scale = args.get('scale', 1)
+        if scale == 'native':
+            flags['native'] = True
+        elif type(scale) is not int or scale != 1:
+            raise ValueError('record scale is 1 or native')
+        if 'video' in args:
+            flags['video'] = args['video']
+        path = args.get('path', f'out/{self.run_id}-{seq}-recording')
+        return self._generic_call({'name': 'record', 'args': {'pos': [path], 'flags': flags}}, seq, started)
+
+    def _artifact_call(self, args):
+        if not isinstance(args, dict):
+            raise ValueError('expected artifact options')
+        root = artifact_root(self.token_policy, state_dir())
+        action = args.get('action')
+        if action == 'list' and not args.keys() - {'action', 'cursor', 'limit'}:
+            return ART.list_artifacts(root, cursor=args.get('cursor'), limit=args.get('limit', 25))
+        if action == 'read' and not args.keys() - {'action', 'id', 'range'}:
+            interval = args.get('range', {})
+            if isinstance(interval, dict) and not interval.keys() - {'offset', 'length'}:
+                return ART.read_artifact(root, args.get('id'), offset=interval.get('offset', 0),
+                                         length=interval.get('length', ART.MAX_RANGE))
+        raise ValueError('expected artifacts.list options or artifacts.read ID and range')
+
+    def _generic_call(self, args, seq, started):
+        import frostline_serve as serve
+        from frostline_run_verbs import (
+            artifact_path,
+            baseline_files,
+            compare_screen,
+            generic_outputs,
+            project,
+            read_plan,
+            translate,
+        )
+
+        if not isinstance(args, dict) or args.keys() - {'name', 'args'}:
+            raise ValueError('expected a verb name and options')
+        name = args.get('name')
+        options = args.get('args', {})
+        rec = self.token_policy
+        root = artifact_root(rec, state_dir())
+        route, argv = translate(name, options, root, rec, self.device)
+        flags = options.get('flags', {})
+        screen = route.get('screen')
+        want_image = self.capture_images and screen and options.get('image', False)
+        zoom = flags.get('zoom') if screen else None
+        if zoom and (want_image or any(flag in flags for flag in ('diff', 'compare', 'save-baseline'))):
+            raise ValueError('choose one of image, zoom and comparison')
+        if self.capture_images and (want_image or zoom) and not self._image_room():
+            return self._reject(name, seq, started, 'execute may attach at most three images', error='budget', terminal=False)
+        sidecar = bool(rec and rec.get('name') and rec.get('hash'))
+        is_viewer = route.get('builtin') == 'viewer'
+        if is_viewer:
+            argv = ['status', '--broker-view-url']
+        writes = route.get('writes') or any(flags.get(flag[2:]) for flag in route.get('writes_flags', []))
+        targets = generic_outputs(route, options, root) if writes else []
+        amount = 64 << 20 if writes else 0
+        if name == 'report':
+            amount = int(flags.get('max-mb', 200)) << 20
+        if name == 'record':
+            if not flags.get('max-mb'):
+                argv.append('--max-mb=512')
+            amount = int(flags.get('max-mb', 512)) << 20
+        if name == 'take':
+            amount = int(flags.get('max-mb', 512)) << 20
+            if 'max-mb' not in flags:
+                argv.append('--max-mb=512')
+        if name == 'motion':
+            amount = int(max(flags.get('mb', 64), flags.get('max-mb', 512) if options['pos'][0] == 'stop' else 0)) << 20
+        if name in ('report', 'doctor', 'strip', 'explore', 'snapshot') and writes and 'out' not in flags:
+            dest = Path(artifact_path(root, f'out/{self.run_id}-{seq}', output=True))
+            dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            argv.append('--out=' + str(dest))
+            targets.append(dest)
+        input_data = None
+        if route.get('stdin') == 'json':
+            input_data = read_plan(argv[-1])
+            argv[-1] = '-'
+        if sidecar:
+            if self.scoped and name == 'add':
+                serve.add_allowed(rec, argv)
+            argv, _ = serve.own_runs(rec, self.device, argv, root)
+            limit = serve.list_limit(rec, argv) if argv else None
+        else:
+            limit = None
+        comparison = screen and any(key in flags for key in ('diff', 'compare', 'save-baseline'))
+        if screen:
+            argv = ['look', *(word for word in argv[1:] if word.split('=', 1)[0] not in
+                      {'--diff', '--mask', '--compare', '--save-baseline'})]
+            if want_image or comparison:
+                argv.append('--inline-png')
+            if not comparison and self.capture_images:
+                argv.append('--remember-frame')
+        if name == 'record' and flags.get('status'):
+            targets = []
+        publishing = bool(targets)
+        # Reserve both the CLI output and the independently readable payload.
+        # When a directory is archived its headers need a little extra space.
+        publish_limit = min(ART.MAX_ARTIFACT, amount + (32 << 20))
+        reserve = amount + (publish_limit if publishing else 0)
+        reservation = (serve.room(rec, reserve + (serve.source_bytes(rec, argv) if argv else 0), floor=True)
+                       if sidecar and writes else contextlib.nullcontext())
+        handles = []
+        with reservation:
+            if name == 'screenshot':
+                targets[0].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            reply = self._run_cli(argv, input_data=input_data)
+            if not isinstance(reply, dict) or result_size(reply) > MAX_CALL_REPLY_BYTES:
+                return self._reject(name, seq, started, 'verb reply exceeds its budget', error='budget', terminal=False)
+            encoded = reply.get('png_b64')
+            if screen and reply.get('ok'):
+                if not comparison:
+                    if issue := self._look_reply(reply, {'image': want_image, 'zoom': zoom}):
+                        return self._reject(name, seq, started, issue, error='budget', terminal=False) | {
+                            'image_reason': reply['image_reason']}
+                elif isinstance(encoded, str):
+                    png = base64.b64decode(encoded, validate=True)
+                    self.last_screen = compare_screen(reply, png, flags, root, self.last_screen)
+                    if want_image:
+                        reply['image_attached'] = self._capture_image(encoded)
+            if self.scoped and name in ('devices', 'ps', 'run-list'):
+                bounded = serve.filter_output({**(rec or {}), 'devices': [self.device]}, argv, self.device,
+                                              json.dumps(reply).encode(), limit)
+                reply = json.loads(bounded.splitlines()[-1])
+            if self.scoped and sidecar and name == 'add':
+                serve.note_app(rec, argv, bool(reply.get('ok')))
+            if reply.get('ok') or name in ('record', 'take') and reply.get('error') in ('still', 'expectation', 'step-failed'):
+                kind = {'record': 'recording', 'doctor': 'report'}.get(name, name)
+                if kind not in ART.KINDS:
+                    kind = 'output'
+                if name == 'snapshot':
+                    targets = [target / 'snapshot.tar' for target in targets]
+                if name == 'look' and flags.get('save-baseline') and targets:
+                    targets = baseline_files(root, targets[0], output=True)
+                for source in targets:
+                    # Some verbs write only when they have new evidence, e.g. optional plots.
+                    if source.exists() or name in ('snapshot', 'screenshot', 'record', 'take', 'report'):
+                        handles.append(ART.publish(root, source, kind, self.run_id, limit=publish_limit))
+        kept = {'artifact': handles[0], 'artifacts': handles} if handles else {}
+        self._expect_image(reply)
+        if not reply.get('ok'):
+            error = reply.get('error')
+            if not isinstance(error, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,39}', error):
+                error = 'device-error'
+            rejected = self._reject(name, seq, started, '%s failed (%s)' % (name, error), error=error, terminal=False)
+            return rejected | kept | {key: reply[key] for key in ('image_reason', 'image_attached', 'image_error') if key in reply}
+        entry = {'verb': name, 'target': '', 'ms': round((time.monotonic() - started) * 1000.0, 1), 'settled': None, 'ok': True}
+        if argv[0] in AUTH.EXPECT_ACTIONS:
+            self.after_action = 'unchanged' if (reply.get('effect') or {}).get('screen_changed') is False else True
+        self.trace.append(entry)
+        if self.journal:
+            append_journal(dict(entry, ts=time.time(), kind='run_call', run_id=self.run_id, seq=seq, device=self.device))
+        projected = device_reply('snapshot', reply) if name == 'snapshot' else project(reply, viewer=is_viewer)
+        return projected | kept
 
     def handle(self, req):
         """One guest envelope -> one reply. Every envelope is charged to the call budget, valid or not, and an invalid one ends
@@ -1363,12 +1182,53 @@ class Broker:
                     self.first_failure = {'call': {'verb': str(op)[:40], 'target': '', 'ms': 0, 'settled': None, 'ok': False},
                                           'error': 'timeout', 'message': 'the run deadline passed before this call'}
                 return {'ok': False, 'error': 'timeout', 'message': 'the run deadline passed before this call'}
+            if op == 'screenshot':
+                if not isinstance(args, dict) or args.keys() - {'path', 'native', 'scale'}:
+                    raise ValueError('screenshot needs an output path and optional native or scale options')
+                flags = {k: args[k] for k in ('native', 'scale') if k in args}
+                if 'scale' in flags and (type(flags['scale']) is not int or flags['scale'] not in (1, 2, 3)):
+                    raise ValueError('screenshot scale is 1, 2 or 3')
+                if 'scale' in flags:
+                    flags['scale'] = str(flags['scale'])
+                return self._generic_call({'name': 'screenshot', 'args': {'pos': [args.get('path')], 'flags': flags}}, seq, t0)
+            if op == 'verb':
+                return self._generic_call(args, seq, t0)
+            if op == 'artifacts':
+                return self._artifact_call(args)
+            if op == 'watch':
+                return self._watch_call(args)
+            if op == 'record':
+                return self._record_call(args, seq, t0)
+            if op == 'snapshot':
+                if not isinstance(args, dict) or args.keys() - {'timeout'}:
+                    raise ValueError('snapshot takes an optional timeout')
+                seconds = _num(args.get('timeout', 20), 'timeout', 1, 30)
+                return self._generic_call({'name': 'snapshot', 'args': {'flags': {'timeout': seconds}}}, seq, t0)
+            if self.scoped and self.token_policy is not None and op == 'take':
+                AUTH.authorize_code_call(self.token_policy, self.device, ['record'])
             argv, target, kind = self._translate(op, args)
-        except (ValueError, OverflowError, TypeError, RecursionError) as e:   # UnicodeError is a ValueError
+            if self.scoped and self.token_policy is not None:
+                AUTH.authorize_code_call(self.token_policy, self.device, argv)
+        except (ART.ArtifactError, REGION.RegionError) as error:
+            return self._reject(op, seq, t0, str(error), error=error.code, terminal=False)
+        except AUTH.Refused as error:
+            code = 'scope' if op != 'verb' or error.error == 'device' else error.error
+            safe = error.message if error.error == 'scope' else 'operation refused (%s)' % code
+            return self._reject(op, seq, t0, safe, error=code, terminal=False)
+        except (OSError, ValueError, OverflowError, TypeError, RecursionError) as e:
+            if op in ('verb', 'artifacts', 'snapshot', 'screenshot', 'record', 'watch'):
+                return self._reject(op, seq, t0, 'verb arguments or artifacts were refused', terminal=False)
             return self._reject(op, seq, t0, str(e)[:200] or 'invalid request')
 
         max_seconds = args.get('wait') if op == 'open_url' else args.get('timeout') if op == 'net_probe' else None
-        res = self._run_cli(argv, max_seconds=max_seconds)
+        if kind == 'look':
+            if self.capture_images and (args.get('image') or args.get('zoom') is not None or args.get('diff')) and not self._image_room():
+                return self._reject(op, seq, t0, 'execute may attach at most three images', error='budget', terminal=False)
+            if self.capture_images or args.get('diff'):
+                argv.append('--remember-frame')
+            if args.get('image') and self.capture_images:
+                argv.append('--inline-png')
+        res: dict[str, Any] = self._run_cli(argv, max_seconds=max_seconds)
         dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
         if not isinstance(res, dict):
             res = {'ok': False, 'error': 'protocol-error', 'message': 'inner call returned no result object'}
@@ -1381,13 +1241,30 @@ class Broker:
                 res = {'ok': False, 'error': 'budget', 'message': 'autopsy reply exceeds its byte limit'}
         if res.get('ok') and kind == 'logs':
             res = self._logs_reply(res, target, args.get('tail', RUN_LOG_LINES))
+        if res.get('ok') and kind == 'device':
+            if self.scoped and op == 'devices' and isinstance(res.get('devices'), list):
+                res['devices'] = [row for row in res['devices'] if isinstance(row, dict) and row.get('device') == self.device]
+            res = device_reply(op, res)
+        if not res.get('ok') and op in PRIVATE_FAILURE_OPS:
+            error = res.get('error')
+            if not isinstance(error, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,39}', error):
+                error = 'device-error'
+            res = {'ok': False, 'error': error, 'message': '%s failed (%s)' % (op, error)}
+        self._expect_image(res)
+        if kind == 'look' and res.get('ok'):
+            if issue := self._look_reply(res, args):
+                return self._reject(op, seq, t0, issue, error='budget', terminal=False) | {
+                    'image_reason': res['image_reason']}
+        if kind == 'action':
+            self.after_action = ('unchanged' if (res.get('effect') or {}).get('screen_changed') is False else bool(res.get('ok')))
         ok = bool(res.get('ok'))
         settled = res.get('settled')
-        entry = {'verb': op, 'target': target, 'ms': dt_ms, 'settled': settled, 'ok': ok}
+        trace_target = '' if kind in ('take-start', 'take-stop') else target
+        entry = {'verb': op, 'target': trace_target, 'ms': dt_ms, 'settled': settled, 'ok': ok}
         self.trace.append(entry)
         if self.journal:
             jrow = {'ts': time.time(), 'kind': 'run_call', 'run_id': self.run_id, 'seq': seq,
-                    'device': self.device, 'verb': op, 'target': target, 'ms': dt_ms, 'settled': settled, 'ok': ok}
+                    'device': self.device, 'verb': op, 'target': trace_target, 'ms': dt_ms, 'settled': settled, 'ok': ok}
             if not ok and res.get('error'):
                 jrow['error'] = res['error']
             append_journal(jrow)
@@ -1403,9 +1280,16 @@ class Broker:
                 self._stop_take(target)   # the teardown's stop may have come before the recorder existed
             if ok:
                 res = dict(res, out=target)
-        if kind == 'take-stop' and ok:
+        if kind == 'take-stop' and (ok or res.get('error') == 'still'):
             with self._lock:
-                self.stopped_takes.update(d for d in self.started_takes if d == args.get('dir'))
+                self.stopped_takes.add(args['dir'])
+            try:
+                root = artifact_root(self.token_policy, state_dir())
+                res = dict(res, artifact=ART.publish(root, args['dir'], 'take', self.run_id))
+            except ART.ArtifactError as error:
+                return self._reject(op, seq, t0, str(error), error=error.code, terminal=False)
+            except OSError:
+                return self._reject(op, seq, t0, 'could not publish take', error='artifact', terminal=False)
         if kind == 'look' and not args.get('image'):
             res = {k: v for k, v in res.items() if k not in ('png_b64', 'path')}
         else:
@@ -1427,7 +1311,7 @@ class Broker:
 
         if not ok and self.first_failure is None:
             fail_rows = res.get('rows')
-            if fail_rows is None and op not in ('rows', 'svc', 'logs', 'autopsy', 'net_probe'):
+            if not self.scoped and fail_rows is None and op not in PRIVATE_FAILURE_OPS | {'rows', 'svc', 'logs', 'autopsy'}:
                 with self._lock:
                     self.calls += 1   # the diagnostic lookup is backend work: it is charged like a call
                     over = self.calls > self.max_calls
@@ -1441,186 +1325,11 @@ class Broker:
             if fail_rows is not None:
                 res['rows'] = fail_rows
             self.first_failure = {'call': entry, 'error': res.get('error'), 'message': res.get('message'), 'rows': fail_rows}
+            self.first_failure.update({key: res[key] for key in ('image_reason', 'image_attached', 'image_error') if key in res})
         return res
 
 
 # ------------------------------------------------------------------------------------------------ guest harness
-
-GUEST_HARNESS = r"""
-import json, os, resource, signal, socket, struct, sys
-
-_fd = int(os.environ.pop('FROSTLINE_RUN_FD'))
-_sock = socket.fromfd(_fd, socket.AF_UNIX, socket.SOCK_STREAM)
-os.close(_fd)
-
-def _recv_exact(n):
-    buf = bytearray()
-    while len(buf) < n:
-        c = _sock.recv(n - len(buf))
-        if not c:
-            return None
-        buf.extend(c)
-    return bytes(buf)
-
-def _send(obj):
-    raw = json.dumps(obj, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-    _sock.sendall(struct.pack('!I', len(raw)) + raw)
-
-def _recv():
-    h = _recv_exact(4)
-    if h is None:
-        return None
-    n = struct.unpack('!I', h)[0]
-    b = _recv_exact(n)
-    return None if b is None else json.loads(b.decode('utf-8'))
-
-_boot = _recv()
-if not isinstance(_boot, dict) or 'script' not in _boot:
-    sys.exit(2)
-
-_lim = _boot.get('limits') or {}
-try:
-    os.nice(int(_lim.get('nice', 10)))
-except OSError:
-    pass
-
-def _set_lim(res_id, soft, hard):
-    _, cur_h = resource.getrlimit(res_id)
-    if cur_h != resource.RLIM_INFINITY:
-        hard = min(hard, cur_h)
-    resource.setrlimit(res_id, (min(soft, hard), hard))
-
-if _lim.get('as_bytes'):
-    _set_lim(resource.RLIMIT_AS, int(_lim['as_bytes']), int(_lim['as_bytes']))
-if _lim.get('cpu_s'):
-    c = int(_lim['cpu_s'])
-    _set_lim(resource.RLIMIT_CPU, c, c + 1)
-signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-_set_lim(resource.RLIMIT_FSIZE, int(_lim.get('fsize', 0)), int(_lim.get('fsize', 0)))
-_set_lim(resource.RLIMIT_CORE, 0, 0)
-if _lim.get('nproc'):
-    n = int(_lim['nproc'])
-    _set_lim(resource.RLIMIT_NPROC, n, n)
-"""
-
-PYTHON_DEVICE_API = r"""
-class DeviceError(RuntimeError):
-    def __init__(self, msg, rows=None, result=None):
-        super().__init__(msg)
-        self.rows = rows
-        self.result = result
-
-class Row(dict):
-    @property
-    def ref(self): return self.get('ref', '')
-    @property
-    def label(self): return self.get('label') or ''
-    @property
-    def role(self): return self.get('role', '')
-    @property
-    def c(self): return self.get('c')
-    @property
-    def desc(self): return self.get('desc', '')
-    @property
-    def value(self): return self.get('value')
-    @property
-    def placeholder(self): return self.get('placeholder')
-    @property
-    def selected(self): return bool(self.get('selected'))
-    @property
-    def checked(self): return self.get('checked')
-    @property
-    def heading(self): return bool(self.get('heading'))
-    @property
-    def keyboard(self): return bool(self.get('keyboard'))
-
-def _wrap_rows(items):
-    return [Row(x) if isinstance(x, dict) else x for x in (items or [])]
-
-class Device:
-    def _call(self, op, **kwargs):
-        res = _device_request(op, {k: v for k, v in kwargs.items() if v is not None})
-        if not isinstance(res, dict):
-            raise DeviceError('broker disconnected')
-        if not res.get('ok'):
-            raise DeviceError(res.get('message') or res.get('error') or 'call failed', rows=res.get('rows'), result=res)
-        return res
-
-    def tap(self, a, b=None, *, contains=None, index=None, wait=None, hold_ms=None):
-        if b is not None:
-            return self._call('tap', x=a, y=b, hold_ms=hold_ms)
-        if isinstance(a, str) and (a.startswith('@e') or (a.startswith('e') and len(a) > 1 and a[1].isdigit())):
-            return self._call('tap', ref=a, hold_ms=hold_ms)
-        return self._call('tap', label=a, contains=contains, index=index, wait=wait)
-
-    def type(self, target_or_text, text=None, *, submit=None, replace=None, via=None):
-        if text is None:
-            return self._call('type', text=target_or_text, submit=submit, replace=replace, via=via)
-        return self._call('type', target=target_or_text, text=text, submit=submit, replace=replace, via=via)
-
-    def swipe(self, x1, y1, x2, y2, ms=300):
-        return self._call('swipe', x1=x1, y1=y1, x2=x2, y2=y2, ms=ms)
-
-    def key(self, name, count=None, hold=None):
-        return self._call('key', name=name, count=count, hold=hold)
-
-    def back(self, timeout=None):
-        return self._call('back', timeout=timeout)
-
-    def wait(self, label=None, *, gone=None, contains=None, still=None, ms=None, timeout=None):
-        return self._call('wait', label=label, gone=gone, contains=contains, still=still, ms=ms, timeout=timeout)
-
-    def rows(self, only='all', *, diff=False):
-        res = self._call('rows', only=only, diff=bool(diff))
-        if diff and 'diff' in res:
-            return {'rows': _wrap_rows(res.get('rows')), 'diff': {
-                'added': _wrap_rows(res['diff'].get('added')), 'removed': _wrap_rows(res['diff'].get('removed'))}}
-        return _wrap_rows(res.get('rows'))
-
-    def tree(self, all=False, compact=True):
-        return self._call('tree', all=bool(all), compact=bool(compact))
-
-    def look(self, *, image=False, labels=None, only=None):
-        return self._call('look', image=bool(image), labels=labels, only=only)
-
-    def locate(self, query):
-        return self._call('locate', query=query)
-
-    def recipe(self, name, env=None):
-        return self._call('recipe', name=name, env=env)
-
-    def svc(self, action='status', name=None, tail=None):
-        return self._call('svc', action=action, name=name, tail=tail)
-
-    def take(self, action='start', *, seconds=None, video=True, dir=None):
-        return self._call('take', action=action, seconds=seconds, video=video, dir=dir)
-"""
-
-GUEST_HARNESS += PYTHON_DEVICE_API + r"""
-def _device_request(op, args):
-    _send({'op': op, 'args': args})
-    return _recv()
-
-_ns = {'__builtins__': __builtins__, 'd': Device(), 'DeviceError': DeviceError}
-try:
-    exec(compile(_boot['script'], '<run>', 'exec'), _ns)
-    sys.stdout.flush()
-    _send({'done': True, 'ok': True})
-except DeviceError as e:
-    sys.stdout.flush()
-    _send({'done': True, 'ok': False, 'error': 'script-error', 'exception': 'DeviceError', 'message': str(e)[:500]})
-    sys.exit(1)
-except BaseException as e:
-    sys.stdout.flush()
-    # loop r14 (root ruling 2): a script's own exception is one class, `script-error`, with the Python class beside it in `exception`
-    info = {'done': True, 'ok': False, 'error': 'script-error', 'exception': type(e).__name__,
-            'message': (str(e) or 'the script raised %s' % type(e).__name__)[:500]}
-    if isinstance(e, SyntaxError):
-        info.update(message=(e.msg or 'SyntaxError')[:500], line=e.lineno if isinstance(e.lineno, int) else 0)
-    _send(info)
-    sys.exit(1)
-"""
-
 
 def typescript_declaration():
     return Path(__file__).with_name('fl.d.ts').read_text(encoding='utf-8')
@@ -1628,11 +1337,36 @@ def typescript_declaration():
 
 def goru_prelude():
     device_api = '''
-const d = Object.freeze(Object.fromEntries(%s.map(op => [op, args => {
-    const reply = call(op, args);
-    if (!reply.ok) throw new Error(reply.message || reply.error || "call failed");
+const methods = Object.fromEntries(%s.map(op => [op, args => {
+    const reply = call(op, args === undefined ? {} : args);
+    if (!reply.ok && reply.error !== "scope" && !reply.artifact && op !== "snapshot" && op !== "record" && !(op === "look" && reply.error === "budget"))
+        throw new Error(reply.message || reply.error || "call failed");
     return reply;
-}])));
+}]));
+delete methods.artifacts;
+const artifacts = Object.freeze({
+    list: (options = {}) => call("artifacts", {...options, action: "list"}),
+    read: (id, options = {}) => call("artifacts", {...options, id, action: "read"}),
+});
+delete methods.watch;
+function watch({during, ...options}) {
+    if (typeof during !== "function")
+        return {ok: false, error: "usage", message: "watch needs a synchronous during callback"};
+    const start = call("watch", {...options, action: "start"});
+    if (!start.ok) return start;
+    let action, result;
+    try {
+        action = during();
+        if (action && typeof action.then === "function")
+            throw new Error("watch actions must complete before the callback returns");
+    } finally {
+        result = call("watch", {action: "stop"});
+    }
+    if (result.ok && action && action.ok === false)
+        return {...result, ok: false, error: "action-failed", message: "an action in the watch failed"};
+    return result;
+}
+const d = Object.freeze({...methods, artifacts, watch, verb: (name, args = {}) => call("verb", {name, args})});
 ''' % json.dumps(list(ARG_KEYS))
     reducers = Path(__file__).with_name('fl.js').read_text(encoding='utf-8')
     return device_api + """
@@ -1640,7 +1374,25 @@ Object.defineProperty(globalThis, "fl", {
     configurable: true,
     get() {
         // inline, not eval: the worker removes eval and the code-from-string constructors (goru review finding 7)
-        const reducers = (() => { return %s })();
+        // Reducers use a checked device API. Stop the helper at the first scope failure and return that reply.
+        const refused = new WeakSet();
+        const device = Object.freeze(Object.fromEntries(Object.entries(d).map(([op, invoke]) => [op, args => {
+            const reply = invoke(args);
+            if (!reply.ok && reply.error === "scope") {
+                refused.add(reply);
+                throw reply;
+            }
+            return reply;
+        }])));
+        const helpers = (d => { return %s })(device);
+        const reducers = Object.freeze(Object.fromEntries(Object.entries(helpers).map(([name, helper]) => [name, (...args) => {
+            try {
+                return helper(...args);
+            } catch (error) {
+                if (refused.has(error)) return error;
+                throw error;
+            }
+        }])));
         Object.defineProperty(globalThis, "fl", {value: reducers, configurable: false});
         return reducers;
     }
@@ -1648,74 +1400,17 @@ Object.defineProperty(globalThis, "fl", {
 """ % reducers.strip()
 
 
-def _script_failure(final_msg):
-    """{'error', 'message', 'exception'?} of a guest's failure record. The guest is the script's own code, so only a class from the one
-    list (frostline_errors.ERROR_CLASSES) reaches the caller as it is (a DeviceError's own class); any other name (a Python class
-    from an older wrapper, a name the script chose) is `script-error` with that name beside it in `exception`."""
-    kind = str(final_msg['error'])
-    message = final_msg.get('message') or kind
-    exception = final_msg.get('exception') if kind == 'script-error' else None
-    if kind not in script_classes():
-        kind, exception = 'script-error', str(final_msg['error'])
-    out = {'error': kind, 'message': message}
-    if kind == 'script-error' and exception:
-        out['exception'] = str(exception)
-    return out
-
-
-def script_classes():
-    """the classes a guest may name for itself: the registry's (frostline_errors.ERROR_CLASSES) that a run can carry"""
-    import frostline_errors as ERR
-    return ERR.ERROR_CLASSES
-
-
-COMPLETION_KEYS = frozenset(('done', 'ok', 'error', 'message', 'exception', 'line'))
-TOKEN_RE = re.compile(r'^[A-Za-z0-9_.-]{1,80}$')
-GUEST_CLASSES = ('script-error',)   # the only class the guest may name for itself: the host owns the rest
-
-
-def validate_completion(msg):
-    """The guest's completion record, checked against a strict schema; ValueError on anything else. A success is exactly
-    {done, ok}. A failure names its class (script-error: every other class is one the HOST decides and the guest can not claim,
-    so a name it chooses goes beside script-error as `exception`), a bounded message, and optionally the Python
-    class and a line number. No other field exists, so the guest cannot set a status, a next step or any other field."""
-    if not isinstance(msg, dict) or msg.get('done') is not True or type(msg.get('ok')) is not bool:
-        raise ValueError('invalid completion record')
-    unknown = set(msg) - COMPLETION_KEYS
-    if unknown:
-        raise ValueError('completion record has unknown fields')
-    if msg['ok']:
-        if set(msg) != {'done', 'ok'}:
-            raise ValueError('a success record carries no other field')
-        return {'done': True, 'ok': True}
-    kind, message = msg.get('error'), msg.get('message')
-    if not isinstance(kind, str) or not TOKEN_RE.fullmatch(kind) or not isinstance(message, str):
-        raise ValueError('invalid failure record')
-    try:
-        message.encode('utf-8')
-    except UnicodeEncodeError:
-        raise ValueError('failure message is not valid Unicode text') from None
-    out = {'done': True, 'ok': False, 'error': kind, 'message': message[:MAX_MESSAGE_CHARS]}
-    exception = msg.get('exception')
-    if exception is not None:
-        if not isinstance(exception, str) or not TOKEN_RE.fullmatch(exception):
-            raise ValueError('invalid exception name')
-        out['exception'] = exception
-    if 'line' in msg:
-        line = msg['line']
-        if type(line) is not int or not 0 <= line <= 10 ** 7:
-            raise ValueError('invalid line number')
-        out['line'] = line
-    if kind not in GUEST_CLASSES:
-        out['error'], out['exception'] = 'script-error', kind
-    return out
-
-
-def run_capped(argv, *, env=None, timeout, cap_bytes=MAX_CALL_REPLY_BYTES):
-    """Run ARGV (stdin closed, stderr dropped, its own process group) with a wall budget and a byte budget on its stdout, read
+def run_capped(argv, *, env=None, timeout, cap_bytes=MAX_CALL_REPLY_BYTES, input_data=None):
+    """Run ARGV (stderr dropped, its own process group) with a wall budget and a byte budget on its stdout, read
     as it arrives: past either the whole group is killed. -> (stdout bytes, returncode, 'ok' | 'timeout' | 'too-large')."""
-    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env,
-                            start_new_session=True)
+    with contextlib.ExitStack() as stack:
+        source = subprocess.DEVNULL
+        if input_data is not None:
+            source = stack.enter_context(tempfile.TemporaryFile())
+            source.write(input_data)
+            source.seek(0)
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=source, env=env,
+                                start_new_session=True)
     box = {}
 
     def drain():
@@ -1994,237 +1689,32 @@ def _verified_goru(worker):
         os.close(fd)
 
 
-GORU_SOCKET = 'sock'   # short: the whole path must fit a Unix socket address (107 bytes)
-GORU_RECORD = 'goru-v1.id'
-GORU_KEY_BYTES = 32
-# The whole environment of the worker and its connector. Fixed GOMAXPROCS and no cgroup reads keep the Go runtime from
-# holding a cgroup file open.
-GORU_ENV = ('GOMAXPROCS=2', 'GOMEMLIMIT=384MiB', 'GODEBUG=containermaxprocs=0,updatemaxprocs=0')
+# No filesystem from the host enters the worker root except the verified
+# static executable. Stdin is its private, duplex broker socket.
+GORU_ENV = {'GOMAXPROCS': '2', 'GOMEMLIMIT': '384MiB', 'GODEBUG': 'containermaxprocs=0,updatemaxprocs=0'}
 
 
-def _private_dir(path):
-    """PATH as a verified private directory of this account (security review finding 2): every component of its real path
-    is owned by this account or root and not writable by others (a sticky shared folder such as /tmp is allowed above it),
-    and PATH itself is owned by this account with no group or other access. Anything else refuses the run."""
-    uid = os.getuid()
-    real = Path(os.path.realpath(path))
-    for part in [*reversed(real.parents), real]:
-        info = os.lstat(part)
-        if not stat.S_ISDIR(info.st_mode):
-            raise OSError('%s is not a directory' % part)
-        if info.st_uid not in (0, uid):
-            raise OSError('%s belongs to another account' % part)
-        shared = info.st_mode & 0o002 or (info.st_mode & 0o020 and not _group_is_private(info.st_gid, uid))
-        if part != real and shared and not info.st_mode & stat.S_ISVTX:
-            raise OSError('%s is writable by other accounts' % part)
-    info = os.lstat(real)
-    if info.st_uid != uid or info.st_mode & 0o077:
-        raise OSError('%s must be private to this account (mode 700)' % real)
-    return real
-
-
-def _group_is_private(gid, uid):
-    """True when no account but UID (and root) belongs to GID: a user-private group's write bit grants no one else."""
-    try:
-        group = grp.getgrgid(gid)
-        me = pwd.getpwuid(uid).pw_name
-    except KeyError:
-        return False
-    members = set(group.gr_mem) | {u.pw_name for u in pwd.getpwall() if u.pw_gid == gid}
-    return members <= {me, 'root'}
-
-
-def goru_dir():
-    """The member's warm-worker folder: under the member's state folder, created private, verified on every use."""
-    d = state_dir() / 'goru'
-    with contextlib.suppress(FileExistsError):
-        os.mkdir(d, 0o700)
-    return _private_dir(d)
-
-
-def _proc_start(pid):
-    """the kernel's start time of PID (clock ticks after boot), or None when no such process"""
-    try:
-        with open('/proc/%d/stat' % pid, 'rb') as handle:
-            data = handle.read()
-        return int(data[data.rindex(b')') + 2:].split()[19])
-    except (OSError, ValueError, IndexError):
-        return None
-
-
-def _goru_pin(worker):
-    return Path(str(worker) + '.sha256').read_text(encoding='ascii').strip()
-
-
-def _read_goru_record(directory):
-    try:
-        fd = os.open(directory / GORU_RECORD, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError:
-        return None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            return None
-        record = json.loads(os.read(fd, 4096).decode('ascii'))
-        key = bytes.fromhex(record['key'])
-        if (not isinstance(record.get('pid'), int) or not isinstance(record.get('start'), int) or len(key) != GORU_KEY_BYTES
-                or not re.fullmatch(r'goru-[0-9a-f]{12}', str(record.get('unit'))) or not isinstance(record.get('digest'), str)):
-            return None
-        return dict(record, key=key)
-    except (OSError, ValueError, KeyError, TypeError, UnicodeError):
-        return None
-    finally:
-        os.close(fd)
-
-
-def _write_goru_record(directory, record):
-    tmp = directory / ('%s.%s' % (GORU_RECORD, secrets.token_hex(4)))
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    try:
-        os.write(fd, json.dumps(dict(record, key=record['key'].hex())).encode('ascii'))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, directory / GORU_RECORD)
-
-
-def retire_goru(directory, record):
-    """Stop a warm worker by its supervised identity (its scope) and forget it."""
-    if record:
-        kill_scope(record['unit'])
-    with contextlib.suppress(OSError):
-        os.unlink(directory / GORU_RECORD)
-
-
-def _goru_handshake(path, record, deadline):
-    """Connect to the recorded worker and authenticate it before anything else is sent (security review finding 2): the
-    peer must be the recorded process (SO_PEERCRED uid, pid and start time) and must prove the record's key; only then
-    does the caller hand the connection, and with it the broker descriptor, to the connector."""
-    conn = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-    try:
-        conn.settimeout(max(0.05, min(2.0, deadline - time.monotonic())))
-        conn.connect(str(path))
-        pid, uid, _gid = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i')))
-        if uid != os.getuid() or pid != record['pid'] or _proc_start(pid) != record['start']:
-            raise OSError('the goru endpoint is not the recorded worker')
-        hello = conn.recv(64)
-        if len(hello) != 4 + 32 or hello[:4] != b'FLG1':
-            raise OSError('the goru worker did not authenticate')
-        server_nonce, client_nonce = hello[4:], secrets.token_bytes(32)
-        conn.sendall(client_nonce + _goru_mac(record['key'], b'client', server_nonce, client_nonce))
-        proof = conn.recv(64)
-        if not hmac.compare_digest(proof, _goru_mac(record['key'], b'server', client_nonce, server_nonce)):
-            raise OSError('the goru worker did not authenticate')
-        conn.settimeout(None)
-        return conn
-    except BaseException:
-        conn.close()
-        raise
-
-
-def _goru_mac(key, role, first, second):
-    return hmac.new(key, b'frostline-goru ' + role + b' v1' + first + second, hashlib.sha256).digest()
-
-
-def _start_goru(worker, directory, deadline):
-    """Start a contained member worker in its own scope. The launcher binds the endpoint in the verified private folder and
-    hands the worker the bound socket, a one-shot key and a readiness pipe; the worker listens, contains itself (Landlock,
-    seccomp, no_new_privs) and reports OK, or an error and exits: there is no unconfined fallback."""
-    check = scope_probe(timeout=max(0.01, min(10, deadline - time.monotonic())))
-    if not check['ok']:
-        raise OSError(check['error'])
-    path = directory / GORU_SOCKET
-    with contextlib.suppress(FileNotFoundError):
-        os.unlink(path)
-    key = secrets.token_bytes(GORU_KEY_BYTES)
-    unit_id = 'goru-' + secrets.token_hex(6)
-    listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-    key_r, key_w = os.pipe()
-    ready_r, ready_w = os.pipe()
-    host = None
-    try:
-        old = os.umask(0o077)
-        try:
-            listener.bind(str(path))
-        finally:
-            os.umask(old)
-        os.write(key_w, key)
-        os.close(key_w)
-        key_w = None
-        with _verified_goru(worker) as fd:
-            digest = _goru_pin(worker)
-            cmd = scope_argv(unit_id) + ['/usr/bin/env', '-i', *GORU_ENV, '/proc/self/fd/%d' % fd,
-                                        'serve', str(listener.fileno()), str(key_r), str(ready_w), *ARG_KEYS]
-            host = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    pass_fds=(fd, listener.fileno(), key_r, ready_w), start_new_session=True, umask=0o077)
-        os.close(ready_w)
-        ready_w = None
-        report = b''
-        watcher = select.poll()
-        watcher.register(ready_r, select.POLLIN)
-        while len(report) < 512:
-            if not watcher.poll(max(0, math.ceil((deadline - time.monotonic()) * 1000))):
-                raise OSError('goru worker did not become ready before the startup deadline')
-            chunk = os.read(ready_r, 512)
-            if not chunk:
-                break
-            report += chunk
-        if report != b'OK':
-            why = report.decode('utf-8', errors='replace')[4:200] if report.startswith(b'ERR ') else 'exited before it was ready'
-            raise OSError('goru worker containment failed (no unconfined fallback): %s' % why)
-        start = _proc_start(host.pid)
-        if start is None:
-            raise OSError('goru worker exited after it was ready')
-        record = {'pid': host.pid, 'start': start, 'digest': digest, 'operations': list(ARG_KEYS), 'unit': unit_id, 'key': key}
-        _write_goru_record(directory, record)
-        # Reap the idle worker in long-lived MCP callers.
-        threading.Thread(target=host.wait, daemon=True).start()
-        host = None
-        return record
-    finally:
-        listener.close()
-        for fd in (key_r, key_w, ready_r, ready_w):
-            if fd is not None:
-                with contextlib.suppress(OSError):
-                    os.close(fd)
-        if host is not None:
-            kill_scope(unit_id)
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                host.kill()
-                host.wait(timeout=5)
-
-
-def _goru_connection(worker, deadline):
-    """An authenticated connection to the member's warm worker, started if needed, while the caller holds its admission
-    lock. A worker is reused only when its record names the current kit build and the live recorded process answers the
-    handshake; any other worker is retired by its scope first."""
-    directory = goru_dir()
-    record = _read_goru_record(directory)
-    if (record is not None and record.get('operations') == list(ARG_KEYS)
-            and record['digest'] == _goru_pin(worker) and _proc_start(record['pid']) == record['start']):
-        try:
-            return _goru_handshake(directory / GORU_SOCKET, record, deadline), record
-        except OSError:
-            pass
-    retire_goru(directory, record)
-    record = _start_goru(worker, directory, deadline)
-    return _goru_handshake(directory / GORU_SOCKET, record, deadline), record
+def worker_argv(run_id, fd, wall_ms, cpu_s, out_cap):
+    argv = scope_argv(run_id)
+    argv[-1:] = ['-p', 'RuntimeMaxSec=%dms' % wall_ms, '-p', 'KillSignal=SIGKILL', '--']
+    argv += ['/usr/bin/prlimit', '--cpu=%d:%d' % (cpu_s, cpu_s), '--', BWRAP, '--unshare-all', '--unshare-user', '--disable-userns', '--assert-userns-disabled',
+             '--cap-drop', 'ALL', '--die-with-parent', '--new-session', '--clearenv',
+             '--ro-bind-fd', str(fd), '/goru', '--proc', '/proc', '--remount-ro', '/', '--chdir', '/']
+    for name, value in GORU_ENV.items():
+        argv += ['--setenv', name, value]
+    return argv + ['--', '/goru', 'run', str(wall_ms), str(cpu_s), str(out_cap), *ARG_KEYS]
 
 
 def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAULT_TIMEOUT_S,
                out_tokens=DEFAULT_OUT_TOKENS, max_calls=MAX_CALLS, cpu_s=RLIMIT_CPU_S,
-               as_bytes=RLIMIT_AS_BYTES, nproc_limit=RLIMIT_NPROC_MAX,
-               policy_file=RUN_POLICY_FILE, bwrap_copy=BWRAP_COPY, bwrap_stock=BWRAP_STOCK,
-               journal=True, wait=0.0, devices_up=1, on_start=None, engine='bwrap', lang=None, goru_bin=None, cleanup_cli=None,
-               policy=None):
-    """Execute SCRIPT in the selected engine against the typed, device-pinned broker."""
-    if lang is None:
-        lang = 'js' if engine == 'goru' else 'py'
-    if (engine, lang) not in (('bwrap', 'py'), ('goru', 'js'), ('goru', 'ts')):
-        return {'ok': False, 'cmd': 'run', 'error': 'usage', 'message': 'choose bwrap for Python or goru for JavaScript and TypeScript'}
+               policy_file=RUN_POLICY_FILE, journal=True, wait=0.0, devices_up=1, on_start=None,
+               lang='js', goru_bin=None, cleanup_cli=None, policy=None, capture_images=False, token_policy=None):
+    """Execute JavaScript or TypeScript against the typed, device-pinned broker."""
+    lang = 'js' if lang is None else lang
+    if lang not in ('js', 'ts'):
+        return {'ok': False, 'cmd': 'run', 'error': 'usage', 'message': 'language must be js or ts'}
     if not isinstance(script, str) or not script.strip():
-        language = 'Python' if lang == 'py' else ('TypeScript' if lang == 'ts' else 'JavaScript')
-        return {'ok': False, 'cmd': 'run', 'error': 'usage', 'message': 'script must be non-empty %s text' % language}
+        return {'ok': False, 'cmd': 'run', 'error': 'usage', 'message': 'script must be non-empty JavaScript or TypeScript text'}
     if len(script.encode('utf-8')) > MAX_SCRIPT_BYTES:
         return {'ok': False, 'cmd': 'run', 'error': 'usage', 'message': 'script exceeds %d bytes' % MAX_SCRIPT_BYTES}
     try:
@@ -2249,25 +1739,17 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
         return cap_result(dict(ok=False, cmd='run', error=error, message=message, **details), out_cap)
 
     # POLICY is the caller's one decision when it verified the device under it (goru review finding 4); never re-read then
-    allowed, reason, src = policy if policy is not None else policy_status(multi_user, policy_file)
+    allowed, reason, _ = policy if policy is not None else policy_status(multi_user, policy_file)
     if not allowed:
         return failure('disabled', reason)
-    if engine == 'goru' and multi_user and src != 'policy-on-goru':
-        # A team admin who allowed the bubblewrap engine has not reviewed the goru worker: it needs its own opt-in word.
-        return failure('disabled', 'the goru engine needs its own opt-in on a team-layout install; an admin can enable it with: '
-                                   'echo "on goru" | sudo tee %s' % policy_file)
-
-    if engine == 'bwrap':
-        bwrap_bin, check_res = selfcheck(bwrap_copy=bwrap_copy, bwrap_stock=bwrap_stock)
-        if not bwrap_bin:
-            return failure('sandbox-unavailable',
-                           'sandbox selfcheck failed (no unsandboxed fallback): %s' % check_res.get('error', 'unknown'),
-                           next=check_res.get('next', 'sudo frostline sandbox install'))
-    else:
-        # the executable runs only after its kit digest verifies and only once it has contained itself (_goru_connection)
-        goru_bin = goru_bin or os.path.join(os.path.dirname(os.path.realpath(__file__)), 'frostline-goru')
-        if not os.access(goru_bin, os.X_OK):
-            return failure('sandbox-unavailable', 'frostline-goru is missing or not executable')
+    # Verify both the launcher and the pinned worker before starting a guest.
+    goru_bin = goru_bin or os.path.join(os.path.dirname(os.path.realpath(__file__)), 'frostline-goru')
+    if type(cpu_s) is not int or not 1 <= cpu_s <= 600:
+        return failure('usage', 'CPU seconds must be an integer from 1 to 600')
+    if not os.access(BWRAP, os.X_OK):
+        return failure('sandbox-unavailable', 'bubblewrap with unprivileged namespaces is required')
+    if not os.access(goru_bin, os.X_OK):
+        return failure('sandbox-unavailable', 'frostline-goru is missing or not executable')
 
     # One run per member and device at a time (flock per device); at most `devices_up` runs of the member at once, never more
     # than MAX_MEMBER_RUNS
@@ -2278,7 +1760,7 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
     if on_start is not None:
         on_start()
     broker = proc = None
-    goru_lock = goru_control = goru_record = None
+    scoped_worker = False
     bridge_failure = []
     saved_handlers = {}
     torn_down = []
@@ -2299,73 +1781,46 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
                 saved_handlers[sig] = signal.signal(sig, terminated)
         t0 = time.monotonic()
         deadline = t0 + timeout
-        if engine == 'goru':
-            goru_lock = _try_flock(state_dir() / 'goru.lock')
-            if goru_lock is None:
-                return failure('busy', 'the member already has a JavaScript run in progress')
-            try:
-                goru_control, goru_record = _goru_connection(goru_bin, deadline)
-            except OSError as error:
-                return failure('sandbox-unavailable', str(error))
+        check = scope_probe(timeout=max(0.01, min(10, deadline - time.monotonic())))
+        if not check['ok']:
+            return failure('sandbox-unavailable', check['error'])
         broker = Broker(exec_cli, run_id=run_id, device=device, max_calls=max_calls, journal=journal,
-                        cleanup_cli=cleanup_cli, deadline=deadline)
+                        cleanup_cli=cleanup_cli, deadline=deadline, capture_images=capture_images, token_policy=token_policy)
         parent_sock, child_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-        os.set_inheritable(child_sock.fileno(), True)
-
         try:
-            if engine == 'bwrap':
-                with seccomp_program() as filter_fd:
-                    cmd = scope_argv(run_id) + bwrap_argv(bwrap_bin, filter_fd, sock_fd=child_sock.fileno())
-                    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                            pass_fds=(child_sock.fileno(), filter_fd), start_new_session=True)
-            else:
-                remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
-                with _verified_goru(goru_bin) as fd:
-                    cmd = ['/proc/self/fd/%d' % fd, 'connect', str(goru_control.fileno()), str(child_sock.fileno()),
-                           str(remaining_ms), str(cpu_s), str(out_cap)]
-                    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                            pass_fds=(fd, goru_control.fileno(), child_sock.fileno()), start_new_session=True,
-                                            env=dict(item.split('=', 1) for item in GORU_ENV))
+            remaining_ms = int((deadline - time.monotonic()) * 1000)
+            if remaining_ms < 1:
+                parent_sock.close()
+                return failure('timeout', 'script exceeded wall timeout during startup')
+            with _verified_goru(goru_bin) as fd:
+                proc = subprocess.Popen(worker_argv(run_id, fd, remaining_ms, cpu_s, out_cap), stdin=child_sock,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(fd,),
+                                        start_new_session=True, umask=0o077)
+                scoped_worker = True
         except OSError as error:
             parent_sock.close()
             return failure('sandbox-unavailable', str(error))
         finally:
             child_sock.close()
-            if goru_control is not None:
-                goru_control.close()   # the contained connector holds the authenticated connection now
-
-        if engine == 'bwrap':
-            try:
-                proc.stdin.write(GUEST_HARNESS.encode('utf-8'))
-                proc.stdin.close()
-            except BrokenPipeError:
-                pass
 
         out_box = []
         err_box = []
         t_out = threading.Thread(target=lambda: out_box.append(_read_capped(proc.stdout, out_cap)), daemon=True)
-        t_err = threading.Thread(target=lambda: err_box.append(_read_capped(proc.stderr, out_cap if engine == 'goru' else 0)),
+        t_err = threading.Thread(target=lambda: err_box.append(_read_capped(proc.stderr, out_cap)),
                                  daemon=True)
         t_out.start()
         t_err.start()
 
         final_msg = None
         timed_out = False
-        limits = {'as_bytes': as_bytes, 'cpu_s': cpu_s, 'fsize': RLIMIT_FSIZE_BYTES, 'nproc': nproc_limit, 'nice': 10}
 
         def _broker_loop():
             nonlocal final_msg
             try:
-                if engine == 'bwrap':
-                    send_frame(parent_sock, {'script': script, 'limits': limits})
-                else:
-                    send_frame(parent_sock, {'script': script, 'prelude': goru_prelude(), 'lang': lang})
+                send_frame(parent_sock, {'script': script, 'prelude': goru_prelude(), 'lang': lang})
                 while True:
                     req = recv_frame(parent_sock, MAX_REQ_BYTES)
                     if req is None:
-                        break
-                    if engine == 'bwrap' and isinstance(req, dict) and req.get('done') is True:
-                        final_msg = validate_completion(req)
                         break
                     reply = broker.handle(req)
                     send_frame(parent_sock, reply, MAX_REPLY_BYTES)
@@ -2399,16 +1854,13 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
             except OSError:
                 pass
             proc.wait(timeout=5)
-        if timed_out and engine == 'bwrap':
-            kill_scope(run_id)   # anything the guest moved out of its process group is still in the scope
-        try:
-            parent_sock.close()
-        except OSError:
-            pass
         # an inner call still in flight at the deadline is cut by its own budget within seconds: wait for it, so that a take it
         # started is known to the teardown
         t_brk.join(timeout=5 if timed_out else 2)
         if t_brk.is_alive():
+            with contextlib.suppress(OSError):
+                parent_sock.shutdown(socket.SHUT_RDWR)
+
             def release_after_broker(held):
                 t_brk.join()
                 held.release()
@@ -2424,12 +1876,10 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
         stdout_text = raw_out.decode('utf-8', errors='ignore')
 
         rc = proc.returncode
-        timed_out = timed_out or (engine == 'goru' and rc == 124)
-        completed = (final_msg is None if engine == 'goru'
-                     else final_msg is not None and final_msg.get('ok') is True)
-        ok = (not timed_out and rc == 0 and completed and not bridge_failure
+        timed_out = timed_out or rc == 124 or (rc in (-signal.SIGKILL, 128 + signal.SIGKILL) and time.monotonic() >= deadline)
+        ok = (not timed_out and rc == 0 and final_msg is None and not bridge_failure
               and not broker.limit_hit and broker.first_failure is None)
-        err_kind, err_msg, exception = None, None, None
+        err_kind, err_msg = None, None
         if timed_out:
             err_kind, err_msg = 'timeout', 'script exceeded wall timeout (%g s)' % timeout
         elif broker.limit_hit:
@@ -2437,23 +1887,21 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
         elif not ok:
             if rc in (-signal.SIGXCPU, 128 + signal.SIGXCPU, -signal.SIGKILL, 128 + signal.SIGKILL):
                 err_kind = 'cpu-limit'
-                err_msg = 'script killed by resource limit (CPU %ds or memory %d MiB, exit %d)' % (
-                    cpu_s, as_bytes // (1024 * 1024), rc)
+                err_msg = 'script killed by resource limit (CPU %ds or memory, exit %d)' % (cpu_s, rc)
             elif broker.first_failure:
                 err_kind = broker.first_failure.get('error') or 'device-error'
                 err_msg = broker.first_failure.get('message') or err_kind
+            elif rc == 2 or (err_box and err_box[0][0].startswith(b'bwrap:')):
+                err_kind = 'sandbox-unavailable'
+                err_msg = (err_box[0][0].decode('utf-8', errors='replace').strip() if err_box else '') or 'worker startup failed'
             elif bridge_failure:
                 err_kind, err_msg = 'bridge-error', bridge_failure[0]
             elif isinstance(final_msg, dict) and final_msg.get('error'):
-                guest_failure = _script_failure(final_msg)
-                err_kind, err_msg, exception = guest_failure['error'], guest_failure['message'], guest_failure.get('exception')
-            elif engine == 'goru':
+                err_kind, err_msg = final_msg['error'], final_msg['message']
+            else:
                 err_kind = {2: 'sandbox-unavailable', 3: 'bridge-error'}.get(rc, 'script-error')
                 raw_err = err_box[0][0] if err_box else b''
                 err_msg = raw_err.decode('utf-8', errors='replace').strip() or 'goru worker exited %d' % rc
-            else:
-                err_kind = 'script-error'
-                err_msg = 'guest exited %d without a completion record' % rc
         leftover = list(broker.leftover)
         if leftover and ok:   # the script was fine, but it left something running on the device: that is the run's failure
             ok = False
@@ -2476,15 +1924,15 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
         if not ok:
             result['error'] = re.sub(r'[^A-Za-z0-9_-]', '-', str(err_kind)[:40])
             result['message'] = err_msg
-            if err_kind == 'script-error' and exception:
-                result['exception'] = re.sub(r'[^A-Za-z0-9_.]', '_', str(exception))[:80]
-            if isinstance(final_msg, dict) and isinstance(final_msg.get('line'), int):
-                result['line'] = final_msg['line']
             if broker.first_failure:
                 result['failed_call'] = broker.first_failure['call']
+                result.update({key: broker.first_failure[key] for key in ('image_reason', 'image_attached', 'image_error')
+                               if key in broker.first_failure})
                 if broker.first_failure.get('rows') is not None:
                     result['rows'] = broker.first_failure['rows']
 
+        if broker.image_reasons:
+            result['image_reasons'] = list(broker.image_reasons)
         result = cap_result(result, out_cap)
         if journal:
             jrow = {'ts': time.time(), 'kind': 'run', 'run_id': run_id, 'device': device,
@@ -2499,6 +1947,8 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
                     append_journal({'ts': time.time(), 'kind': 'run_leftover', 'run_id': run_id, 'device': device,
                                     'what': x['what'], 'dir': x['dir'][-120:], 'error': x['error'], 'ok': False})
             append_journal(jrow)
+        if broker.images:
+            result['_images'] = list(broker.images)
         return result
     except RunTerminated as stop:
         return failure('cancelled', 'the run was cancelled by signal %d' % stop.args[0])
@@ -2506,18 +1956,10 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
         if proc is not None and proc.poll() is None:
             with contextlib.suppress(OSError):
                 os.killpg(proc.pid, signal.SIGKILL)
-            if engine == 'bwrap':
-                kill_scope(run_id)
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 proc.wait(timeout=5)
-        if goru_record is not None and (proc is None or proc.returncode not in (0, 1) or bridge_failure):
-            # the worker retires itself after such a run; its scope is stopped here too, whatever state it is in
-            with contextlib.suppress(OSError):
-                retire_goru(goru_dir(), goru_record)
-        if goru_control is not None:
-            goru_control.close()
-        if goru_lock is not None:
-            os.close(goru_lock)
+        if scoped_worker and (proc.returncode not in (0, 1) or bridge_failure):
+            kill_scope(run_id)
         teardown()
         for sig, previous in saved_handlers.items():
             with contextlib.suppress(ValueError, OSError):

@@ -2,6 +2,7 @@
 a loopback socket with a fake `frostline`/`flb` on PATH that logs the argv it got (and, for `frostline mcp`, every MCP message).
 The review's exploit inputs are the test inputs; each test fails on the serve before the fix (head 9d9aa591).
 Run: python3 -m unittest discover -s canon/stack/tools/tests -p test_frostline_serve.py"""
+from typing import Any
 from _scratch import scratch_dir
 import gzip
 import hashlib
@@ -13,6 +14,7 @@ import json
 import os
 import socket
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -49,6 +51,7 @@ if argv[-2:] == ['--version', '--json'] or argv == ['--version', '--json']:
     print(json.dumps({'release': 'canon test', 'format': '4.12.0'})); sys.exit(0)
 if 'mcp' in argv:
     import subprocess
+    note({'mcp_policy': json.loads(os.environ['FROSTLINE_MCP_RUN_AUTH'])})
     note({'mcpchild': subprocess.Popen(['sleep', '300']).pid})
     for line in sys.stdin:
         m = json.loads(line)
@@ -197,42 +200,36 @@ class C1Mcp(unittest.TestCase):
             st, _, h = mcp(b, t, {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}})
             sid = h['Mcp-Session-Id']
             st, ans, _ = mcp(b, t, {'jsonrpc': '2.0', 'method': 'tools/call',
-                                    'params': {'name': 'flow', 'arguments': {'file': '/etc/passwd', 'device': 'd2'}}}, sid)
+                                    'params': {'name': 'execute', 'arguments': {'script': 'console.log(d.inspect())', 'device': 'd2'}}}, sid)
             self.assertEqual(st, 400)
             st, ans, _ = mcp(b, t, {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
-                                    'params': {'name': 'flow', 'arguments': {'file': '/etc/passwd'}}}, sid)
+                                    'params': {'name': 'execute', 'arguments': {'script': 'console.log(d.inspect())', 'device': 'd2'}}}, sid)
             self.assertTrue(ans['result']['isError'])
+            self.assertEqual(json.loads(ans['result']['content'][0]['text'])['error'], 'device')
+            st, ans, _ = mcp(b, t, {'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call',
+                                    'params': {'name': 'execute', 'arguments': {'script': 'console.log(d.inspect())'}}}, sid)
+            self.assertEqual(ans['result']['content'][0]['text'], 'ran')
             st, ans, _ = mcp(b, t, {'jsonrpc': '2.0', 'id': 3, 'method': 'resources/read', 'params': {}}, sid)
-            self.assertEqual(st, 400)
+            self.assertEqual(st, 200)
             st, _, _ = mcp(b, t, {'jsonrpc': '2.0', 'method': 'notifications/initialized'}, sid)
             self.assertEqual(st, 202)
             time.sleep(0.3)
             sent = [x['mcp'] for x in b.ran() if 'mcp' in x]
-            self.assertEqual([m.get('method') for m in sent], ['initialize', 'notifications/initialized'])
+            self.assertEqual([m.get('method') for m in sent], ['initialize', 'tools/call', 'resources/read', 'notifications/initialized'])
+            self.assertEqual(sent[1]['params']['arguments']['device'], 'd1')
+            policy, = [row['mcp_policy'] for row in b.ran() if 'mcp_policy' in row]
+            self.assertEqual({key: policy[key] for key in ('uid', 'scopes', 'devices')},
+                         {'uid': os.getuid(), 'scopes': ['drive'], 'devices': ['d1']})
+            self.assertEqual(policy['name'], 'p')
+            self.assertRegex(policy['hash'], r'^[a-f0-9]{64}$')
             verbs = [a['verb'] for a in b.audit()]
             self.assertIn('mcp:tools/call', verbs)
-            self.assertIn('mcp:flow', verbs)
+            self.assertIn('mcp:execute', verbs)
 
-    def test_checked_tool_call_reaches_the_child_with_the_pinned_device(self):
-        with Box() as b:
-            t = b.token('p', ['drive'], ['d1'])
-            sid = mcp(b, t, {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}})[2]['Mcp-Session-Id']
-            st, ans, _ = mcp(b, t, {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'tap', 'arguments': {'x': 1, 'y': 2}}}, sid)
-            self.assertFalse(ans['result'].get('isError'))
-            st, ans, _ = mcp(b, t, {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call',
-                                    'params': {'name': 'tap', 'arguments': {'x': 1, 'y': 2, 'device': 'd2'}}}, sid)
-            self.assertTrue(ans['result']['isError'])
-            st, ans, _ = mcp(b, t, {'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call',
-                                    'params': {'name': 'push_file', 'arguments': {'app': 'X', 'source': '/etc/shadow'}}}, sid)
-            self.assertTrue(ans['result']['isError'])
-            time.sleep(0.3)
-            calls = [x['mcp'] for x in b.ran() if 'mcp' in x and x['mcp'].get('method') == 'tools/call']
-            self.assertEqual(len(calls), 1)
-            self.assertEqual(calls[0]['params']['arguments']['device'], 'd1')
 
 
 DRIVE_VERBS = ['up', 'down', 'relaunch', 'tap', 'double-tap', 'swipe', 'pinch', 'multitouch', 'hold', 'type', 'key', 'back',
-               'restart-app', 'snapshot', 'rotate', 'screenshot', 'record', 'ui-tree', 'find', 'tap-label', 'wait-for', 'wait-stable',
+               'restart-app', 'snapshot', 'rotate', 'screenshot', 'record', 'watch', 'ui-tree', 'find', 'tap-label', 'wait-for', 'wait-stable',
                'ocr', 'status', 'control', 'devices', 'logs', 'motion', 'strip', 'report', 'doctor', 'audio', 'apps', 'version',
                'ps', 'look', 'stats', 'wait', 'expect', 'run', 'appearance', 'posture', 'open-url']
 INSTALL_VERBS = ['add', 'remove', 'push-file', 'data']
@@ -241,10 +238,12 @@ INSTALL_VERBS = ['add', 'remove', 'push-file', 'data']
 # #695-#714, lab 5 #685 #703) are skipped while missing here; FROSTLINE_SERVE_TEST_TREE=<a checkout with them> checks them all.
 TREE = os.environ.get('FROSTLINE_SERVE_TEST_TREE')
 AHEAD_VERBS = {'ps', 'look', 'stats', 'wait', 'expect', 'run', 'appearance'}
+from frostline_serve_policy import EXPECT_ACTIONS, SETTLE_ACTIONS, _EXPECT_OPTS  # noqa: E402 - fixture loads the tools directory
+
 AHEAD_OPTS = {('logs', o) for o in ('--run', '--service', '--launcher', '--all')} | {('swipe', '--curve'), ('swipe', '--no-kick'),
               ('wait-stable', '--whole'), ('up', '--framestats'), ('ui-tree', '--text')} | \
-    {(v, o) for v in getattr(S, 'EXPECT_ACTIONS', ()) for o in getattr(S, '_EXPECT_OPTS', ())} | \
-    {(v, o) for v in getattr(S, 'SETTLE_ACTIONS', ()) for o in ('--no-wait', '--settle-timeout', '--strict')}
+    {(v, o) for v in EXPECT_ACTIONS for o in _EXPECT_OPTS} | \
+    {(v, o) for v in SETTLE_ACTIONS for o in ('--no-wait', '--settle-timeout', '--strict')}
 
 
 def ahead(verb, opt):
@@ -256,7 +255,8 @@ def cli_calls():
     VAR.add_argument; tap-label/find share a loop; option helpers applied to a tuple of verbs: add_expect_args, add_settle_args)"""
     import re
     tools = Path(TREE) / 'canon/stack/tools' if TREE else TOOLS
-    src = (tools / 'frostline.py').read_text()
+    source_path = tools / 'frostline.py'
+    src = source_path.read_text()
     for path in (tools / 'frostline_open_url.py', tools / 'frostline_posture.py'):
         if path.is_file():
             src += '\n' + re.sub(r"\(\s*'", "('", path.read_text().replace('"', "'"))
@@ -266,7 +266,10 @@ def cli_calls():
     starts.sort()
     for i, (pos, var, verbs) in enumerate(starts):
         end = starts[i + 1][0] if i + 1 < len(starts) else pos + 6000
-        for m in re.finditer(r"\b%s\.add_argument\('(--[\w-]+)'([^\n]*)" % re.escape(var), src[pos:end]):
+        block = src[pos:end]
+        groups = re.findall(r"^\s*(\w+) = %s\.add_mutually_exclusive_group\(" % re.escape(var), block, re.M)
+        variables = '|'.join(map(re.escape, [var, *groups]))
+        for m in re.finditer(r"\b(?:%s)\.add_argument\('(--[\w-]+)'([^\n]*)" % variables, block):
             for v in verbs:
                 calls.setdefault((v, m.group(1)), m.group(2))
     for m in re.finditer(r"\bg\.add_argument\('(--[\w-]+)'([^\n]*)", src):   # the logs source group
@@ -278,6 +281,11 @@ def cli_calls():
             for o in re.finditer(r"\bg\.add_argument\('(--[\w-]+)'([^\n]*)", f.group(1)):
                 for v in re.findall(r"'([\w-]+)'", m.group(1)):
                     calls[(v, o.group(1))] = o.group(2)
+    region = source_path.with_name('frostline_region_record.py')
+    if region.exists():
+        watch = region.read_text().split('def add_watch_arguments(', 1)[1].split('def point_rect', 1)[0]
+        for arg in re.finditer(r'''(?:parser|target)\.add_argument\(\s*['"](\-\-[\w-]+)['"](.*?)\)''', watch, re.S):
+            calls[('watch', arg[1])] = arg[2]
     return calls
 
 
@@ -346,14 +354,43 @@ class H2Areas(unittest.TestCase):
             self.assertNotIn(b'SECRET', tarb)
             self.assertEqual(b.cli(c, ['strip', p])[0], 403)   # nor through a path argument
 
-    def test_mcp_recordings_are_per_token_names(self):
-        root = str(S.mcp_out_roots()[0])
-        t1 = tid('ci')
-        self.assertEqual(S.mcp_out_path(root + '/%s-rec1/video.mkv' % t1, {'name': 'ci'})[1], ['%s-rec1' % t1, 'video.mkv'])
-        t2 = tid('ci-2')
-        for p, who in ((root + '/%s-rec1' % t1, 'ci-2'), (root + '/%s-rec' % t2, 'ci'), (root + '/ci-2-rec', 'ci'),
-                       (root, 'ci'), ('/etc/passwd', 'ci')):
-            self.assertIsNone(S.mcp_out_path(p, {'name': who}), (p, who))
+    def test_artifact_payloads_are_private_to_the_bounded_route(self):
+        with Box() as b:
+            token = b.token('alice', ['drive'], ['d1'])
+            root = S.area({'name': 'alice'})
+            path = root / 'out' / S.ART.WORKSPACE / 'take'
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b'PRIVATE-CODE-OUTPUT')
+            item = S.ART.publish(root, path, 'take', 'r-1')
+            payload = root / 'out' / S.ART.DIRECTORY / item['id'] / 'data'
+            for private in (path, payload):
+                self.assertEqual(b.req('GET', '/v1/files?path=' + str(private), token)[0], 403)
+            self.assertNotIn(b'PRIVATE-CODE-OUTPUT', b.req('GET', '/v1/files?path=out', token)[1])
+
+    def test_cli_artifact_ranges_bind_the_authenticated_token(self):
+        with Box() as b:
+            alice = b.token('member-alice', ['drive'], ['d1'])
+            bob = b.token('member-bob', ['drive'], ['d1'])
+            root = S.area({'name': 'member-alice'})
+            path = root / 'out' / S.ART.WORKSPACE / 'shot.png'
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b'first_second')
+            item = S.ART.publish(root, path, 'screenshot', 'r-1')
+
+            def installed(rec, argv, data, timeout, cwd, *, env):
+                policy = json.loads(env[S.MCP_AUTH_ENV])
+                self.assertEqual(policy['name'], rec['name'])
+                self.assertEqual(policy['hash'], rec['hash'])
+                self.assertEqual(argv[:3], ['frostline', '--json', 'artifacts'])
+                response = S.ART.cli(cwd, argv[3:])
+                return (0 if response['ok'] else 2), json.dumps(response).encode(), b''
+
+            with mock.patch.object(S, 'run_cli', side_effect=installed):
+                command = ['artifacts', 'read', item['id'], '--offset=6', '--length=3']
+                def read(token: str) -> dict[str, Any]:
+                    return json.loads(S.base64.b64decode(b.cli(token, command)[1]['stdout_b64']))
+                self.assertEqual(S.base64.b64decode(read(alice)['data_b64']), b'sec')
+                self.assertEqual(read(bob)['error'], 'not-found')
 
     def test_spool_is_not_the_clients_folder(self):
         src = (TOOLS / 'frostline_serve.py').read_text()
@@ -432,7 +469,8 @@ class SyncMembers(unittest.TestCase):
         with Box() as b:
             a = b.token('ad', ['admin'])
             top = S.SPOOL / 'ad' / 'src' / 't1'
-            sync = lambda base, body: b.req('POST', '/v1/sync?tree=t1&base=%s' % base, a, body)
+            def sync(base, body) -> tuple[int, dict[str, Any], dict[str, Any]]:
+                return b.req('POST', '/v1/sync?tree=t1&base=%s' % base, a, body)
             st, r, _ = sync('', _tar(['a.swift', 'x/b.swift', 'old.txt', 'run.suid'], [('a.swift', 'file', b'A'), ('x/b.swift', 'file', b'B'),
                                                                                     ('old.txt', 'file', b'O'), ('run.suid', 'file', b'S')]))
             self.assertEqual((st, r['written']), (200, 4))
@@ -638,10 +676,6 @@ class EndToEndClient(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------------- second review (REVIEW-2-serve-remote-client.md)
-def tid(name):   # the token id serve uses in shared folders (16 hex digits of sha256(name))
-    return 't' + hashlib.sha256(name.encode()).hexdigest()[:16]
-
-
 class R2N1Runs(unittest.TestCase):
     def test_pinned_token_cannot_name_another_session(self):
         with Box() as b:
@@ -654,28 +688,6 @@ class R2N1Runs(unittest.TestCase):
             self.assertEqual([d['device'] for d in got['devices']], ['d1'])
 
 
-class R2N2Names(unittest.TestCase):
-    def test_ci_cannot_reach_ci_2(self):
-        with Box() as b, tempfile.TemporaryDirectory() as d, mock.patch.object(S, 'mcp_out_roots', lambda: [Path(d)], create=True):
-            ci, ci2 = b.token('ci', ['drive']), b.token('ci-2', ['drive'])
-            take = Path(d) / ('%s-rec-1' % tid('ci-2'))
-            take.mkdir(); (take / 'video.mkv').write_bytes(b'VIDEO')
-            self.assertEqual(b.req('GET', '/v1/files?path=%s/video.mkv' % take, ci2)[1], b'VIDEO')
-            self.assertIn(b.req('GET', '/v1/files?path=%s/video.mkv' % take, ci)[0], (403, 404))
-            self.assertIn(b.req('GET', '/v1/files?path=%s/ci-2-rec-1/video.mkv' % d, ci)[0], (403, 404))
-            sid = mcp(b, ci, {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}})[2]['Mcp-Session-Id']
-            st, ans, _ = mcp(b, ci, {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
-                                     'params': {'name': 'record', 'arguments': {'action': 'stop', 'dir': take.name}}}, sid)
-            st, ans, _ = mcp(b, ci, {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call',
-                                     'params': {'name': 'record', 'arguments': {'dir': 7}}}, sid)
-            self.assertTrue(ans['result']['isError'])
-            time.sleep(0.3)
-            # (review 3 T2: a scoped token's MCP record is refused outright; nothing named ci-2's take reaches the child)
-            self.assertTrue(ans['result']['isError'])
-            calls = [x for x in b.ran() if 'mcp' in x and x['mcp'].get('method') == 'tools/call']
-            self.assertEqual(calls, [])   # review 4: nothing reached the child (asserted, not an empty all())
-
-
 class R2N3Quota(unittest.TestCase):
     @mock.patch.object(S, 'MIN_FREE', 0)
     def test_parallel_uploads_and_output_caps(self):
@@ -683,7 +695,7 @@ class R2N3Quota(unittest.TestCase):
             i = b.token('in', ['install'])
             codes = []
 
-            def up():
+            def up() -> None:
                 codes.append(b.req('POST', '/v1/upload?name=x', i, b'A' * (900 << 10))[0])
             th = [threading.Thread(target=up) for _ in range(6)]
             [x.start() for x in th]; [x.join() for x in th]
@@ -696,16 +708,6 @@ class R2N3Quota(unittest.TestCase):
             self.assertEqual(b.cli(d, ['record', 'take', '--seconds', '5'])[0], 200)
             self.assertIn('--max-mb=512', b.argvs()[-1])
 
-    @mock.patch.object(S, 'MIN_FREE', 0)
-    def test_multitouch_writes_nothing_in_the_daemon(self):
-        with Box() as b, tempfile.TemporaryDirectory() as tmp, mock.patch.object(S.tempfile if hasattr(S, 'tempfile') else tempfile, 'tempdir', tmp):
-            d = b.token('dr', ['drive'])
-            sid = mcp(b, d, {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}})[2]['Mcp-Session-Id']
-            before = set(os.listdir(tempfile.gettempdir()))
-            st, ans, _ = mcp(b, d, {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
-                                    'params': {'name': 'multitouch', 'arguments': {'fingers': [[[0, 10, 10], [100, 20, 20]]]}}}, sid)
-            self.assertFalse(ans['result'].get('isError'))
-            self.assertEqual(set(os.listdir(tempfile.gettempdir())) - before, set())
 
 
 class StreamView(S.BaseHTTPRequestHandler):
@@ -779,7 +781,7 @@ class R2N5Slots(unittest.TestCase):
         with Box() as b:
             t = b.token('dr', ['drive'])
             n = getattr(S, 'MAX_CONNECTIONS', 256)   # review 3: as many idle sockets as the connection cap (T1)
-            import resource   # the caller's shell may allow fewer descriptors than this test needs (1024 on a plain ssh login)
+            import resource  # the caller's shell may allow fewer descriptors than this test needs (1024 on a plain ssh login)
             soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
             need = 4 * n + 256
             if soft < need:
@@ -899,15 +901,6 @@ class R2TableKinds(unittest.TestCase):
 
 # ---------------------------------------------------------------------------------- third review (REVIEW-3-serve-remote-client.md)
 class R3T2T3Room(unittest.TestCase):
-    def test_mcp_record_refused_for_scoped_tokens(self):
-        with Box() as b:
-            d = b.token('dr', ['drive'])
-            sid = mcp(b, d, {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}})[2]['Mcp-Session-Id']
-            st, ans, _ = mcp(b, d, {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
-                                    'params': {'name': 'record', 'arguments': {'seconds': 600, 'raw': True}}}, sid)
-            self.assertTrue(ans['result']['isError'])
-            time.sleep(0.3)
-            self.assertFalse(any('mcp' in x and x['mcp'].get('method') == 'tools/call' for x in b.ran()))
 
     def test_cleanup_verbs_work_on_a_full_disk(self):
         with Box() as b, mock.patch.object(S, 'MIN_FREE', 1 << 62):   # the disk is "below the floor"
@@ -1013,17 +1006,6 @@ class R3L5Fullmatch(unittest.TestCase):
             self.assertEqual(b.cli(i, ['apps'], device='d9\n')[0], 400)
 
 
-class R3L7Args(unittest.TestCase):
-    def test_unknown_mcp_arguments_refused(self):
-        with Box() as b:
-            d = b.token('dr', ['drive'])
-            sid = mcp(b, d, {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}})[2]['Mcp-Session-Id']
-            st, ans, _ = mcp(b, d, {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
-                                    'params': {'name': 'up', 'arguments': {'app': 'settings', 'scale': 3}}}, sid)
-            self.assertTrue(ans['result']['isError'])
-
-
-
 class R4InstallGuard(unittest.TestCase):
     def test_install_tokens_need_the_experimental_flag(self):
         with Box() as b:
@@ -1064,6 +1046,27 @@ class R4Room(unittest.TestCase):
                 with S.room(c, 2 << 30):
                     pass
 
+    def test_mcp_child_and_http_share_output_reservations(self):
+        work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='fl-room-ledger-')))
+        scope = {'name': 'fixture'}
+        env = dict(os.environ, PYTHONPATH=str(TOOLS), FROSTLINE_SERVE_HOME=str(work / 'conf'),
+                   FROSTLINE_SERVE_SPOOL=str(work / 'spool'))
+        script = '''import frostline_serve as s
+s.AREA_QUOTA, s.MIN_FREE = 100, 0
+try:
+    with s.room({"name": "fixture"}, 60): pass
+except s.Refused as error:
+    print(error.error)
+else:
+    print("reserved")
+'''
+        with mock.patch.multiple(S, CONF=work / 'conf', SPOOL=work / 'spool', MIN_FREE=0, AREA_QUOTA=100):
+            with S.room(scope, 50):
+                child = subprocess.check_output([sys.executable, '-B', '-c', script], env=env, text=True, timeout=10)
+                self.assertEqual(child.strip(), 'space')
+            child = subprocess.check_output([sys.executable, '-B', '-c', script], env=env, text=True, timeout=10)
+            self.assertEqual(child.strip(), 'reserved')
+
     def test_upload_deadline(self):
         with Box() as b, mock.patch.object(S, 'UPLOAD_BASE_S', 0.5, create=True):
             i = b.token('in', ['install'])
@@ -1079,13 +1082,6 @@ class R4Room(unittest.TestCase):
             self.assertIn(b' 408 ', out.split(b'\r\n')[0])
             self.assertFalse(list((S.SPOOL / 'in' / 'up').glob('*/slow')))
 
-    def test_mcp_output_below_the_floor(self):
-        with Box() as b, mock.patch.object(S, 'MIN_FREE', 1 << 62):
-            d = b.token('dr', ['drive'])
-            sid = mcp(b, d, {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}})[2]['Mcp-Session-Id']
-            st, ans, _ = mcp(b, d, {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'report', 'arguments': {}}}, sid)
-            self.assertTrue(ans['result']['isError'])
-            self.assertIn('space', ans['result']['content'][0]['text'])
 
 
 class R4Leftovers(unittest.TestCase):
@@ -1102,22 +1098,18 @@ class R4Leftovers(unittest.TestCase):
             self.assertEqual(r['rc'], 125)
 
     def test_revoke_lists_what_it_could_not_remove(self):
-        with Box() as b, tempfile.TemporaryDirectory() as d, mock.patch.object(S, 'mcp_out_roots', lambda: [Path(d)]):
+        with Box() as b:
             b.token('old', ['drive'])
-            take = Path(d) / (tid('old') + '-rec')
-            take.mkdir(); (take / 'f').write_text('x')
-            os.chmod(take, 0o500)
-            try:
-                with mock.patch.object(sys, 'argv', ['serve', 'token', 'revoke', 'old']), mock.patch('builtins.print') as pr:
-                    S.main()
-                out = json.loads(pr.call_args[0][0])
-                self.assertFalse(out['ok'])
-                self.assertIn(str(take), out['left'])
-                with mock.patch.object(sys, 'argv', ['serve', 'token', 'create', '--name', 'old', '--scope', 'drive']), \
-                        self.assertRaises(SystemExit):
-                    S.main()
-            finally:
-                os.chmod(take, 0o700)
+            area = S.area({'name': 'old'})
+            with mock.patch.object(S.shutil, 'rmtree'), \
+                    mock.patch.object(sys, 'argv', ['serve', 'token', 'revoke', 'old']), mock.patch('builtins.print') as pr:
+                S.main()
+            out = json.loads(pr.call_args[0][0])
+            self.assertFalse(out['ok'])
+            self.assertIn(str(area), out['left'])
+            with mock.patch.object(sys, 'argv', ['serve', 'token', 'create', '--name', 'old', '--scope', 'drive']), \
+                    self.assertRaises(SystemExit):
+                S.main()
 
     def test_mcp_session_close_ends_its_children(self):
         with Box() as b:
@@ -1155,11 +1147,11 @@ if __name__ == '__main__':
 
 # ------------------------------------------------------------------------- tooling verbs in VERBS (lab 4 t96; #695 #697 #700 #701 #711
 # #714 tooling, #685 #703 #706 lab 5). Each test fails on 9ab2c887 (#722) except the admin-only guard, which pins what stays out.
-def out_of(ans):
+def out_of(ans: dict[str, Any]) -> dict[str, Any]:
     return json.loads(S.base64.b64decode(ans['stdout_b64']).decode().strip().split('\n')[-1])
 
 
-def tool_call(b, t, sid, n, name, args):
+def tool_call(b: Box, t: str, sid: str, n: str, name: str, args: dict[str, Any]):
     return mcp(b, t, {'jsonrpc': '2.0', 'id': n, 'method': 'tools/call', 'params': {'name': name, 'arguments': args}}, sid)[1]
 
 
@@ -1192,7 +1184,7 @@ class ToolingVerbs(unittest.TestCase):
                 self.assertEqual((st, ans.get('rc')), (200, 0), (argv, ans))
             got = [a[3:] for a in b.argvs() if a[:3] == ['frostline', '--device', 'd1']]
             look = next(a for a in got if a[0] == 'look')
-            self.assertTrue(look[-1].startswith(area + '/out/look-') and look[-1].endswith('.png'), look)   # fetchable by the token
+            self.assertEqual(look, ['look', '--labels=10'])
             self.assertIn(['wait', '--timeout=30', '--for', 'ready'], got)
             self.assertIn(['wait', '--for', 'file', area + '/out/done.json'], got)
             ex = next(a for a in got if a[0] == 'expect')
@@ -1264,33 +1256,3 @@ class ToolingVerbs(unittest.TestCase):
             a = b.token('a', ['admin'])
             self.assertEqual(b.cli(a, ['gc', '--yes'])[0], 200)
             self.assertEqual(b.cli(a, ['down', '--all', '--wait'])[0], 200)
-
-    def test_mcp_tooling_tools(self):
-        m = tooling_mcp()
-        if m is None:
-            self.skipTest('this tree\'s MCP server has no tooling tools yet: FROSTLINE_SERVE_TEST_TREE=<tooling checkout>')
-        with Box() as b, mock.patch.object(S, '_MCPMOD', [m]):
-            t = b.token('p', ['drive'], ['d1'])
-            (b.runs / '.last-d1').write_text('r1-d1')
-            sid = mcp(b, t, {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}})[2]['Mcp-Session-Id']
-            for n, (name, args) in enumerate((('look', {'labels': 5}), ('stats', {'seconds': 3}), ('wait', {'condition': 'ready'}),
-                                              ('expect', {'visible': ['A', 'B'], 'step': 's'}), ('run_show', {}),
-                                              ('run_show', {'run': 'r1-d1'}), ('logs', {'source': 'native', 'run': 'last'})), 10):
-                self.assertFalse(tool_call(b, t, sid, n, name, args)['result'].get('isError'), name)
-            ps = json.loads(tool_call(b, t, sid, 30, 'ps', {})['result']['content'][0]['text'])
-            self.assertEqual([d['device'] for d in ps['devices']], ['d1'])
-            rl = json.loads(tool_call(b, t, sid, 31, 'run_list', {'limit': 3})['result']['content'][0]['text'])
-            self.assertEqual([r['run'] for r in rl['runs']], ['r1-d1'])
-            for n, (name, args) in enumerate((('gc_plan', {}), ('down_all', {}), ('run_show', {'run': 'r2-d2'}),
-                                              ('wait', {'condition': 'run-done', 'arg': 'r2-d2'}), ('logs', {'run': 'r2-d2'}),
-                                              ('wait', {'condition': 'file', 'arg': '/etc/passwd'}), ('stats', {'seconds': 9999})), 40):
-                self.assertTrue(tool_call(b, t, sid, n, name, args)['result'].get('isError'), name)
-            time.sleep(0.3)
-            calls = {}
-            for x in b.ran():
-                if 'mcp' in x and x['mcp'].get('method') == 'tools/call':
-                    calls.setdefault(x['mcp']['params']['name'], []).append(x['mcp']['params']['arguments'])
-            self.assertEqual(sorted(calls), ['expect', 'logs', 'look', 'ps', 'run_list', 'run_show', 'stats', 'wait'])
-            self.assertEqual([c.get('run') for c in calls['run_show']], ['r1-d1', 'r1-d1'])   # last pinned by name
-            self.assertEqual(calls['logs'][0]['run'], 'r1-d1')
-            self.assertEqual(calls['run_list'][0]['limit'], S.RUN_LIST_SCAN)

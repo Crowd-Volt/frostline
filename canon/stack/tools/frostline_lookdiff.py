@@ -13,15 +13,18 @@ Runs as the caller (the installed `frostline` is the client, which reads and wri
 project's .frostline/baselines/ (they travel with the repository: look before you commit one, a look can show account data),
 or ~/.frostline/baselines/ outside a project. The last look is kept under ~/.local/state/frostline/looks/.
 """
+import base64
 import json
 import os
 import re
 import stat
 import struct
+import tempfile
 import time
 import zlib
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 import frostline_project as P
 
@@ -167,7 +170,7 @@ def diff_labels(old, new, masks=()):
     return {'added': show(added), 'removed': show(removed), 'moved': moved, 'unchanged': same}
 
 
-def diff_regions(old, new, w, h, masks=()):
+def diff_regions(old, new, w, h, masks=(), *, bounds=False):
     """{changed_pct, regions: [{x, y, w, h, pct}]}: the parts of the whole picture that differ (RGBA bytes, same size), except the
     masks. Every STEP-th pixel in both directions is compared. Regions are 4-connected blocks of CELL x CELL points that hold a
     different pixel; pct is the share of that box's compared pixels that differ."""
@@ -175,17 +178,19 @@ def diff_regions(old, new, w, h, masks=()):
     hits = [[0] * cols for _ in range(rows)]
     samples = [[0] * cols for _ in range(rows)]
     total = differing = 0
-    for y in range(0, h, STEP):
+    step = 1 if bounds else STEP
+    left, top, right, bottom = w, h, -1, -1
+    for y in range(0, h, step):
         a = y * w * 4
         ra, rb = old[a:a + w * 4], new[a:a + w * 4]
         cy = y // CELL
         row_masks = [m for m in masks if m[1][1] <= y < m[1][1] + m[1][3]]
         if ra == rb and not row_masks:
-            for x in range(0, w, STEP):
+            for x in range(0, w, step):
                 samples[cy][x // CELL] += 1
-            total += len(range(0, w, STEP))
+            total += len(range(0, w, step))
             continue
-        for x in range(0, w, STEP):
+        for x in range(0, w, step):
             if row_masks and _masked(x, y, row_masks):
                 continue
             i = x * 4
@@ -194,6 +199,8 @@ def diff_regions(old, new, w, h, masks=()):
             if ra[i:i + 3] != rb[i:i + 3]:
                 differing += 1
                 hits[cy][x // CELL] += 1
+                if bounds:
+                    left, top, right, bottom = min(left, x), min(top, y), max(right, x), max(bottom, y)
     seen = set()
     regions = []
     for r in range(rows):
@@ -219,9 +226,100 @@ def diff_regions(old, new, w, h, masks=()):
     for g in regions:
         g.pop('_hit')
     out = {'changed_pct': round(100.0 * differing / total, 2) if total else 0.0, 'regions': regions[:MAX_REGIONS]}
+    if bounds and differing:
+        out['bounds'] = {'x': left, 'y': top, 'w': right - left + 1, 'h': bottom - top + 1}
     if len(regions) > MAX_REGIONS:
         out['regions_more'] = len(regions) - MAX_REGIONS
     return out
+
+
+MAX_PRESENTED_PIXELS = 402 * 874
+
+
+def take_presented(result):
+    """Consume the private controller frame and validate its dimensions before using it."""
+    encoded = result.pop('_presented', None)
+    session = result.pop('_look_session', None)
+    action = result.pop('_look_action', None)
+    w, h = result.get('w'), result.get('h')
+    if (not isinstance(encoded, str) or not isinstance(session, str) or type(w) is not int or type(h) is not int
+            or not 0 < w * h <= MAX_PRESENTED_PIXELS or len(encoded) > 4 * ((MAX_PRESENTED_PIXELS * 4 + 2) // 3)):
+        return None
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        return None
+    return (session, w, h, action, raw) if len(raw) == w * h * 4 else None
+
+
+def perceive(result, current, previous, *, picture=False, diff=False, after_action=False, masks=(), auto=True, allow_image=True):
+    """Add the verdict and select one image from a presented frame and its previous observation."""
+    import frostline_look as LK
+    import frostline_record as REC
+
+    ready = result.get('state') == 'ready'
+    labels = result.get('labels_total', result.get('rows_total'))
+    shown = labels if isinstance(labels, int) else 0
+    if not current:
+        if diff:
+            result['diff'] = {'comparable': False, 'sentence': 'No presented frame is available'}
+        return None
+    _, w, h, action, raw = current
+    before = previous[-1] if previous and previous[:3] == current[:3] else None
+    changed = LK.content_hash(raw, w, 59 if h > w else 0) != LK.content_hash(before, w, 59 if h > w else 0) if before else None
+    result['changed_vs_last'] = changed
+    if before is not None:
+        result['changed_share'] = LK.changed_share(raw, before, w, h, 59 if h > w else 0) if changed else 0.0
+    result['verdict'] = LK.verdict(result.get('blank_pct'), changed, shown)
+    observed_action = previous and previous[:3] == current[:3] and action and action != previous[3]
+    reason = ('system-alert' if result.get('system_alert') else
+              'blank' if result['verdict'] == 'blank' else
+              'unchanged-after-action' if ((changed is False and (after_action or observed_action))
+                                          or (changed is None and after_action == 'unchanged')) else
+              'sparse-tree' if ready and labels is not None and shown < 2 else None)
+    if diff:
+        if before is None:
+            result['diff'] = {'comparable': False, 'sentence': 'No earlier look to compare with'}
+        else:
+            delta = diff_regions(before, raw, w, h, masks, bounds=True)
+            box = delta.get('bounds')
+            result['diff'] = dict(delta, comparable=True, sentence='Visible change' if box else 'No visible change')
+            if box:
+                rect = tuple(box[k] for k in ('x', 'y', 'w', 'h'))
+                return REC.png(LK.crop_rgba(raw, w, h, rect), rect[2], rect[3], 1) if allow_image else None
+        return None
+    if reason and auto and not picture:
+        result['image_reason'] = reason
+    return REC.png(raw, w, h, 1) if allow_image and (picture or (reason and auto)) else None
+
+
+def presented_history(path, current=None):
+    """Read or replace a single bounded caller-local frame in one atomic file."""
+    if current is None:
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as source:
+                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                    return None
+                session, w, h, action = json.loads(source.readline(1024))
+                if type(w) is int and type(h) is int and 0 < w * h <= MAX_PRESENTED_PIXELS:
+                    raw = source.read(w * h * 4 + 1)
+                    if len(raw) == w * h * 4:
+                        return session, w, h, action, raw
+        except (OSError, ValueError, TypeError):
+            pass
+        return None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as staged:
+            temporary = Path(staged.name)
+            try:
+                staged.write(json.dumps(current[:4]).encode() + b'\n' + current[4])
+                staged.close()
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def sentence(diff):
@@ -342,7 +440,7 @@ def store_last(device, cur):
     _write(d / 'last.png', d / 'last.json', cur['png'], cur['labels'], cur['meta'])
 
 
-def load_baseline(name, start=None):
+def load_baseline(name: str, start: Path | str | None=None):
     if not NAME_RE.match(name or ''):
         raise DiffError('usage', 'a baseline name is letters, digits, . _ - (at most 64)', next='frostline help look')
     d, _ = baseline_dir(start)
@@ -350,7 +448,7 @@ def load_baseline(name, start=None):
     return got, d
 
 
-def save_baseline(name, cur, start=None):
+def save_baseline(name: str, cur: dict[str, Any], start: Path | str | None=None) -> dict[str, Any]:
     if not NAME_RE.match(name or ''):
         raise DiffError('usage', 'a baseline name is letters, digits, . _ - (at most 64)', next='frostline help look')
     d, in_project = baseline_dir(start)
@@ -365,7 +463,7 @@ def save_baseline(name, cur, start=None):
             'in_project': in_project, 'warning': 'a look can show account data (names, emails, balances): read the picture before you commit it'}
 
 
-def apply(result, png, args, device, start=None, kit=None, app=None):
+def apply(result: dict[str, Any], png: bytes, args: dict[str, Any], device: str | None, start: Path | str | None=None, kit: str | None=None, app: str | None=None) -> dict[str, Any]:
     """add `diff` and `baseline` to a look RESULT (a dict with labels) made with PNG bytes. args: {'diff': 'last'|'baseline:NAME'|None,
     'save_baseline': NAME|None, 'mask': [names or x,y,w,h]}. Always keeps the look's own ok; a problem with the comparison is said inside `diff`."""
     cur = {'png': png, 'labels': [{'label': r['label'], 'x': r['x'], 'y': r['y']} for r in result.get('labels') or []],
@@ -398,7 +496,7 @@ def apply(result, png, args, device, start=None, kit=None, app=None):
     return result
 
 
-def lines(result):
+def lines(result: dict[str, Any]) -> list[str]:
     """the diff and baseline parts of a look as text"""
     out = []
     d = result.get('diff')

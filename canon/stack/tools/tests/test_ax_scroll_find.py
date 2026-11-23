@@ -192,28 +192,8 @@ class Surface(unittest.TestCase):
         self.assertIn('long list', sub.help)
         self.assertIn('4000', sub.help)   # review #1193: an unbanded read, still bounded
 
-    def test_mcp_tap_label_scroll_reaches_the_cli(self):
-        argv = [str(x) for x in mcp.argv_for('tap_label', {'label': 'Needle', 'scroll': 8})]
-        self.assertIn('--scroll=8', argv)
-        self.assertNotIn('--scroll', [str(x) for x in mcp.argv_for('tap_label', {'label': 'Needle'})])
 
-    def test_mcp_find_and_tap_label_both_advertise_scroll_and_direction(self):
-        for name in ('find', 'tap_label'):
-            props = [t for t in mcp.TOOLS if t[0] == name][0][2]['properties']
-            self.assertIn('scroll', props)
-            self.assertEqual(props['scroll_dir']['enum'], ['down', 'up'])
-            argv = [str(x) for x in mcp.argv_for(name, {'label': 'X', 'scroll': 4, 'scroll_dir': 'up'})]
-            self.assertIn('--scroll=4', argv)
-            self.assertIn('--scroll-dir=up', argv)
-        self.assertEqual(F.parser().parse_args(['find', 'X', '--scroll', '3', '--scroll-dir', 'up']).scroll_dir, 'up')
 
-    def test_mcp_ui_tree_all_is_the_full_read(self):
-        argv = [str(x) for x in mcp.argv_for('ui_tree', {'all': True})]
-        self.assertIn('--all', argv)
-        tool = [t for t in mcp.TOOLS if t[0] == 'ui_tree'][0]
-        self.assertIn('long list', tool[2]['properties']['all']['description'])
-        label = [t for t in mcp.TOOLS if t[0] == 'tap_label'][0]
-        self.assertIn('scroll', label[2]['properties'])
 
 
 if __name__ == '__main__':

@@ -18,7 +18,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-runs-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402
-import frostline_mcp as M   # noqa: E402
 import frostline_report as FR   # noqa: E402
 import frostline_runs as FRU   # noqa: E402
 from _names import STATE_RUN_DIR
@@ -356,15 +355,6 @@ class Cli(Box):
             with self.assertRaises(F.Fail):
                 F.cmd_logs(p.parse_args(['logs', '--run', 'agent-new', '--native']))
 
-    def test_mcp_tools(self):
-        names = {n for n, _, _ in M.TOOLS}
-        self.assertTrue({'run_show', 'run_list', 'logs'} <= names)
-        self.assertEqual(M.argv_for('run_show', {}), ['run', 'show'])
-        self.assertEqual(M.argv_for('run_show', {'run': 'agent-x'}), ['run', 'show', 'agent-x'])
-        self.assertEqual(M.argv_for('run_list', {'limit': 5}), ['run', 'list', '--limit=5'])
-        self.assertEqual(M.argv_for('logs', {'source': 'native', 'run': 'last', 'tail': 40}), ['logs', '--native', '--tail=40', '--run=last'])
-        self.assertEqual(M.argv_for('logs', {'source': 'service', 'service': 'notifyd'}), ['logs', '--service=notifyd'])
-        self.assertEqual(M.argv_for('logs', {}), ['logs', '--js'])
 
 class GrepWholeFile(unittest.TestCase):
     """wishlist (lab 5 r15): `logs --run last --grep tsprobe --tail 40000` on a 9.5 MB log answered truncated with 51 matches"""

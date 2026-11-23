@@ -19,7 +19,6 @@ sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402
 import frostline_gc as GC   # noqa: E402
-import frostline_mcp as M   # noqa: E402
 from _names import STATE_RUN_DIR
 
 BASELINE = '20261031T113315Z-9c74'
@@ -142,9 +141,6 @@ class Remove(Box):
             with self.assertRaises(F.Fail) as c:
                 F.cmd_gc(F.parser().parse_args(['gc']))
         self.assertEqual(c.exception.kind, 'permission')
-        self.assertEqual(M.argv_for('gc_plan', {'older_than': 24, 'keep': 5}), ['gc', '--dry-run', '--older-than=24', '--keep=5'])
-        self.assertNotIn('--yes', ' '.join(M.argv_for('gc_plan', {})))
-        self.assertEqual(M.argv_for('doctor', {'host': True}), ['doctor', '--host'])
 
 
 class Doctor(unittest.TestCase):

@@ -447,28 +447,5 @@ class AssertionsMapJumps(Orchestration):
             self.assertAlmostEqual(j[0][1], 120.0, delta=0.5)
 
 
-class Mcp(unittest.TestCase):
-    def test_steps_become_step_options_and_an_expect_is_its_own_step(self):
-        import frostline_mcp as M
-        argv = M.argv_for('take', {'dir': 'card', 'steps': [{'tool': 'tap_label', 'arguments': {'label': 'Open card'},
-                                                              'expect': {'visible': ['Details']}}, {'tool': 'key', 'arguments': {'name': 'return'}}],
-                                   'until_still': 600, 'max_s': 20, 'video': True, 'scale': '2', 'motion': ['Card']})
-        self.assertEqual(argv[0], 'take')
-        steps = [argv[i + 1] for i, x in enumerate(argv) if x == '--step']
-        self.assertEqual(len(steps), 3)
-        self.assertTrue(steps[0].startswith('tap-label') and 'Open card' in steps[0])
-        self.assertTrue(steps[1].startswith('expect') and 'Details' in steps[1])
-        for flag in ('--until-still=600', '--max-s=20', '--video', '--scale=2', '--motion=Card'):
-            self.assertIn(flag, argv)
-        parsed = F.parser().parse_args(argv)
-        self.assertEqual((parsed.until_still, parsed.max_s, parsed.video, parsed.scale, parsed.motion), (600, 20.0, True, '2', ['Card']))
-
-    def test_take_is_a_tool_in_the_full_list_and_a_cli_verb_in_the_core_list(self):
-        import frostline_mcp as M
-        self.assertIn('take', {n for n, _, _ in M.TOOLS})
-        self.assertNotIn('take', M.CORE_TOOLS)
-        self.assertEqual(M.passthrough_argv(['take', '/tmp/t', '--step', 'tap-label A'])[0], 'take')
-
-
 if __name__ == '__main__':
     unittest.main()

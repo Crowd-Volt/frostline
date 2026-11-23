@@ -1,7 +1,6 @@
 """tooling lane (TOOLING-GAP-AUDIT row 9): `frostline look`: screenshot path, size, scale, hash, changed_vs_last, blank_pct
 and the top labels in one call.
 Run: python3 -m unittest canon/stack/tools/tests/test_look.py"""
-from _scratch import scratch_dir
 import base64
 import json
 import os
@@ -11,15 +10,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-look-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
-import frostline_look as LK   # noqa: E402
-import frostline_mcp as M   # noqa: E402
+import frostline as F  # noqa: E402
+import frostline_look as LK  # noqa: E402
 
 W, H = F.SCREEN_W, F.SCREEN_H
 
@@ -63,7 +63,7 @@ class Pure(unittest.TestCase):
         rows, total = summary['labels'], summary['labels_total']
         self.assertEqual([r['label'] for r in rows], ['11:07', 'Hello from Linux (SwiftUI)', 'Tapped 0', '<secure field>'])
         self.assertEqual(total, 4)
-        self.assertEqual(rows[2], {'label': 'Tapped 0', 'x': 201.0, 'y': 476.5, 'button': True, 'w': 106.0, 'h': 35.0})
+        self.assertEqual(rows[2], {'label': 'Tapped 0', 'x': 201.0, 'y': 476.5, 'button': True, 'role': 'button', 'frame': [148.0, 459.0, 106.0, 35.0], 'w': 106.0, 'h': 35.0})
         self.assertNotIn('hunter2', json.dumps(rows))
         self.assertEqual(summary['nodes_hidden'], {'duplicate': 1, 'not_visible': 1, 'offscreen': 1, 'unlabelled': 1})
         capped = LK.screen_nodes(NODES, 2)
@@ -159,19 +159,6 @@ class Cli(unittest.TestCase):
             self.assertEqual(normal['labels'], full['labels'])
             self.assertIn('Browse', [row['label'] for row in full['labels']])
 
-            def cli(argv, timeout):
-                return 0, json.dumps(self.look(*argv[1:])), ''
-
-            def mcp_look(**params):
-                reply = M.call_look([], params, False)
-                return json.loads(reply['content'][-1]['text'])
-
-            with mock.patch.object(M, 'cli', side_effect=cli):
-                limited = mcp_look(labels=20, changed_since=normal['content_sha256'])
-                self.assertIn('all_labels', limited['labels_note'])
-                self.assertEqual(limited['next'], {'tool': 'look', 'arguments': {'all_labels': True}})
-                self.assertEqual(mcp_look(all_labels=True)['labels'], full['labels'])
-
     def test_tree_summary_surfaces_the_sheet_before_the_feeds(self):
         # NetNewsWire walks the feeds before the Feedbin sheet in the same window.
         nodes = [{'i': i, 'p': -1, 'label': f'Feed {i}', 'vis': True, 'c': [180, 200 + i]}
@@ -191,8 +178,9 @@ class Cli(unittest.TestCase):
 
     def test_first_look_then_unchanged_then_changed(self):
         o = self.look()
-        self.assertEqual((o['w'], o['h'], o['scale'], o['app_scale'], o['native']), (W, H, 1, 3, False))
-        self.assertTrue(Path(o['path']).read_bytes().startswith(b'\x89PNG'))
+        self.assertEqual((o['w'], o['h'], o['scale'], o['native']), (W, H, 1, False))
+        self.assertNotIn('path', o)
+        self.assertNotIn('image_b64', o)
         self.assertEqual(len(o['sha256']), 64)
         self.assertIsNone(o['changed_vs_last'])
         self.assertTrue(90 < o['blank_pct'] < 99)
@@ -213,9 +201,10 @@ class Cli(unittest.TestCase):
         o = self.look('--labels', '0')
         self.assertNotIn('labels', o)
         dest = Path(self.tmp.name) / 'mine.png'
-        self.assertEqual(self.look(str(dest), '--labels', '1')['path'], str(dest))
-        o = self.look('--inline-png')
-        self.assertTrue(base64.b64decode(o['png_b64']).startswith(b'\x89PNG'))
+        self.assertEqual(F.cmd_screenshot(F.parser().parse_args(['screenshot', str(dest)]))['path'], str(dest))
+        self.assertTrue(dest.read_bytes().startswith(b'\x89PNG'))
+        o = self.look('--image')
+        self.assertTrue(base64.b64decode(o['image_b64']).startswith(b'\x89PNG'))
 
     def test_not_ready_gives_the_frame_without_labels(self):
         self.s['state'] = 'launching'
@@ -223,13 +212,154 @@ class Cli(unittest.TestCase):
         self.assertEqual((o['state'], o['labels']), ('launching', []))
         self.assertIn('labels need a ready screen', o['labels_error'])
 
-    def test_rotated_look_still_displays_labels_on_the_right(self):
+    def test_default_observes_labels_even_without_any_frame(self):
+        self.raw = None
+        with mock.patch.object(F, 'native_frame') as render:
+            observed = self.look()
+        render.assert_not_called()
+        self.assertEqual(observed['labels'][2]['role'], 'button')
+        self.assertEqual(observed['labels'][2]['frame'], [148, 459, 106, 35])
+        self.assertNotIn('blank_pct', observed)
+        self.assertNotIn('image_b64', observed)
+
+    def test_installed_cli_delivers_json_pixels_without_saving_a_png(self):
+        import contextlib
+        import io
+
+        import frostline_client_main as client
+
+        def handover(argv, **kwargs):
+            words = [arg for arg in argv[argv.index('look') + 1:] if arg != '--json']
+            return mock.Mock(returncode=0, stdout=json.dumps(self.look(*words)).encode())
+
+        def installed(*args: object):
+            output = io.StringIO()
+            with (mock.patch.object(sys, 'argv', ['frostline', '--device', 'fixture', 'look', *args, '--json']),
+                  contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as stopped):
+                client.main()
+            self.assertEqual(stopped.exception.code, 0)
+            return json.loads(output.getvalue())
+
+        with (mock.patch.object(client, 'dispatch_extension'),
+              mock.patch.object(client, 'read_default_device', return_value=None),
+              mock.patch.object(client, 'DEVICE_ARG', None),
+              mock.patch.object(client.subprocess, 'run', side_effect=handover),
+              mock.patch.dict(os.environ, {'XDG_STATE_HOME': self.tmp.name})):
+            ordinary = installed()
+            self.assertNotIn('image_b64', ordinary)
+            self.raw = frame(boxes=[(100, 400, 300, 500, (0, 0, 255)), (19, 201, 20, 202, (1, 2, 3))])
+            delta = installed('--diff')
+            self.assertEqual(delta['diff']['bounds'], {'x': 19, 'y': 201, 'w': 1, 'h': 1})
+            self.assertIn('image_b64', delta)
+            self.assertNotIn('_presented', delta)
+            self.assertIn('image_b64', installed('--image'))
+            self.assertEqual(list(Path(self.tmp.name).rglob('*.png')), [])
+
+    def test_inline_image_and_native_element_crop(self):
+        import frostline_lookdiff as LD
+
+        native = bytes((10, 20, 30, 255)) * (W * H * 9)
+        node = dict(NODES[1], label='Continue', id='continue')
+        with (mock.patch.object(F, 'get_tree', return_value={'nodes': [node, NODES[0], NODES[2]]}),
+              mock.patch.object(F, 'native_frame', return_value=(native, W * 3, H * 3, {'scale': 3})) as render):
+            displayed = self.look('--image')
+            render.assert_not_called()
+            self.assertEqual(LD.decode_png(base64.b64decode(displayed['image_b64']))[:2], (W, H))
+            for selector in ('Continue', 'continue', '148,459,106,35'):
+                close = self.look('--zoom', selector)
+                self.assertEqual(LD.decode_png(base64.b64decode(close['image_b64']))[:2], (342, 129))
+                self.assertEqual(close['image_scale'], 3)
+                self.assertEqual(close['image_bounds'], {'x': 144, 'y': 455, 'w': 114, 'h': 43})
+            self.assertEqual(render.call_count, 3)
+            render.assert_called_with(self.s, scale=3)
+            with self.assertRaises(F.Fail):
+                self.look('--zoom', '0,0,402,874')
+            self.assertEqual(render.call_count, 3)
+
+    def test_change_region_and_auto_eyes(self):
+        import frostline_lookdiff as LD
+
+        self.look()
+        still = self.look('--diff')
+        self.assertEqual(still['diff']['sentence'], 'No visible change')
+        self.assertNotIn('image_b64', still)
+        self.raw = frame(boxes=[(100, 400, 300, 500, (0, 0, 255)), (20, 200, 24, 206, (1, 2, 3))])
+        changed = self.look('--diff')
+        bounds = changed['diff']['bounds']
+        self.assertEqual((bounds['x'], bounds['y'], bounds['w'], bounds['h']), (20, 200, 4, 6))
+        self.assertEqual(LD.decode_png(base64.b64decode(changed['image_b64']))[:2], (4, 6))
+        (Path(self.s['run']) / 'last-action.json').write_text('{}')
+        self.assertEqual(self.look()['image_reason'], 'unchanged-after-action')
+        with mock.patch.object(F, 'get_tree', return_value={'nodes': NODES, 'system_alert': {'title': 'Permission'}}):
+            self.assertEqual(self.look()['image_reason'], 'system-alert')
+        with mock.patch.object(F, 'get_tree', return_value={'nodes': NODES[:1]}):
+            self.assertEqual(self.look()['image_reason'], 'sparse-tree')
+        with mock.patch.object(F, 'get_tree', return_value={'nodes': []}):
+            self.raw = frame((0, 0, 0))
+            self.assertEqual(self.look()['image_reason'], 'blank')
+
+    def test_broker_returns_fixture_crop_and_diff_as_mcp_images(self):
+        import frostline_lookdiff as LD
+        import frostline_mcp as MCP
+        import frostline_run as RUN
+
+        def cli(argv, _run_id):
+            if argv[3] == 'tap':
+                self.raw = frame(boxes=[(100, 400, 300, 500, (0, 0, 255)), (20, 200, 24, 206, (1, 2, 3))])
+                return {'ok': True}
+            if argv[3] == 'screenshot':
+                return F.cmd_screenshot(F.parser().parse_args(argv[3:]))
+            return self.look(*argv[4:])
+
+        def call(op, **args: object):
+            return broker.handle({'op': op, 'args': args})
+
+        with mock.patch.dict(os.environ, {'XDG_STATE_HOME': self.tmp.name}):
+            broker = RUN.Broker(cli, run_id='fixture', journal=False, capture_images=True, device='d1')
+            self.assertTrue(call('look')['ok'])
+            self.assertEqual(broker.images, [])
+            self.assertTrue(call('tap', x=20, y=200)['ok'])
+            self.assertTrue(call('look', diff=True)['image_attached'])
+            self.assertTrue(call('look', image=True)['image_attached'])
+            native = bytes((10, 20, 30, 255)) * (W * H * 9)
+            with mock.patch.object(F, 'native_frame', return_value=(native, W * 3, H * 3, {'scale': 3})):
+                self.assertTrue(call('look', zoom={'x': 20, 'y': 200, 'w': 20, 'h': 22})['image_attached'])
+            self.assertEqual(call('look', image=True)['error'], 'budget')
+            self.assertTrue(call('look')['ok'])
+            png = call('screenshot', path='out/proof.png')
+            self.assertTrue(png['ok'], png)
+            handle = png['artifact']
+            self.assertEqual(handle['kind'], 'screenshot')
+            retained = call('artifacts', action='read', id=handle['id'])
+            self.assertTrue(base64.b64decode(retained['data_b64']).startswith(b'\x89PNG'))
+        blocks = MCP.tool_result({'ok': True}, broker.images)['content']
+        self.assertEqual([b['type'] for b in blocks], ['text', 'image', 'image', 'image'])
+        self.assertEqual([LD.decode_png(base64.b64decode(b['data']))[:2] for b in blocks[1:]],
+                         [(4, 6), (W, H), (84, 90)])
+
+    def test_failed_expectation_attaches_inline_without_broker_artifacts(self) -> None:
+        import frostline_run as RUN
+
+        e = object.__new__(F.Expect)
+        e.s, e.step = self.s, 'fixture'
+        with mock.patch.object(F, 'RUN_OWNER_ONLY', True):
+            evidence = e._evidence(NODES)
+        self.assertNotIn('screenshot', evidence)
+        self.assertFalse((Path(self.s['run']) / 'expect').exists())
+        broker = RUN.Broker(mock.Mock(return_value=dict(evidence, ok=False, error='expectation')),
+                            run_id='expect-fixture', journal=False, capture_images=True)
+        result = broker.handle({'op': 'verb', 'args': {'name': 'expect', 'args': {'flags': {'visible': ['Missing']}}}})
+        self.assertEqual(result['error'], 'expectation')
+        self.assertTrue(result['image_attached'])
+        self.assertEqual(broker.image_reasons, [{'index': 1, 'reason': 'failed-expectation'}])
+
+    def test_rotated_look_still_displays_labels_on_the_right(self) -> None:
         node = {'i': 4, 'label': 'Right edge', 'vis': True, 'hit': False, 'c': [200, 134]}
         with mock.patch.object(F, 'get_tree', return_value={'nodes': [node]}), mock.patch.object(F, 'scene_orientation', return_value=4):
             row = self.look()
         self.assertEqual([(label['label'], label['x'], label['y']) for label in row['labels']], [('Right edge', 740.0, 200.0)])
 
-    def test_look_reports_structural_nodes_on_a_modal_without_labels(self):
+    def test_look_reports_structural_nodes_on_a_modal_without_labels(self) -> None:
         node = {'i': 4, 'cls': 'UIControl', 'vis': True, 'c': [100, 200]}
         with mock.patch.object(F, 'get_tree', return_value={'nodes': [node]}):
             row = self.look()
@@ -238,28 +368,24 @@ class Cli(unittest.TestCase):
         self.assertEqual(row['nodes_hidden'], {'unlabelled': 1})
         self.assertEqual(row['nodes'], [dict(node, reason='unlabelled')])
 
-    def test_alpha_zero_capture_preserves_rgb(self):
+    def test_alpha_zero_capture_preserves_rgb(self) -> None:
         import argparse
         import io
 
-        from PIL import Image
         from frostline_record import Recorder
         from frostline_report import _frame_to_png
         from frostline_view import jpeg_encoder
+        from PIL import Image
 
         color = (38, 87, 175)
         self.raw = bytes((*color, 0)) * (W * H)
 
-        def cli(argv, timeout):
+        def cli(argv, timeout) -> tuple[int, str, str]:
             return 0, json.dumps(self.look(*argv[1:])), ''
 
-        def check_png(data, size):
+        def check_png(data: bytes, size: tuple[int, int]) -> None:
             with Image.open(io.BytesIO(data)) as png:
                 self.assertEqual((png.mode, png.size, png.getpixel((0, 0))), ('RGB', size, color))
-
-        with mock.patch.object(M, 'cli', side_effect=cli):
-            reply = M.call_look([], {'image': True}, False)
-        check_png(base64.b64decode(reply['content'][0]['data']), (W, H))
 
         path = Path(self.tmp.name) / 'shot.png'
         self.assertTrue(F.cmd_screenshot(argparse.Namespace(path=str(path)))['ok'])
@@ -288,26 +414,7 @@ class Cli(unittest.TestCase):
             self.assertEqual(jpg.mode, 'RGB')
             self.assertTrue(all(abs(actual - expected) <= 3 for actual, expected in zip(jpg.getpixel((0, 0)), color)))
 
-    def test_unchanged_mcp_look_returns_a_nonempty_fallback_tree(self):
-        raw = dict(ok=True, labels=[], content_sha256='1' * 64,
-                   png_b64=base64.b64encode(b'png').decode(),
-                   nodes_total=1, nodes_hidden={'unlabelled': 1}, nodes=[{'i': 0, 'reason': 'unlabelled'}])
-        with mock.patch.object(M, 'cli', return_value=(0, json.dumps(raw), '')):
-            reply = M.call_tool('look', {'changed_since': raw['content_sha256']})
-        row = json.loads(next(block['text'] for block in reply['content'] if block['type'] == 'text'))
-        self.assertFalse(row['changed'])
-        self.assertEqual(row['nodes_hidden'], {'unlabelled': 1})
-        self.assertEqual(row['nodes'], raw['nodes'])
 
-    def test_mcp_tool(self):
-        self.assertIn('look', {n for n, _, _ in M.TOOLS})
-        fake = json.dumps({'ok': True, 'cmd': 'look', 'w': 402, 'h': 874, 'blank_pct': 80.0, 'path': '/var/lib/x.png',
-                           'png_b64': base64.b64encode(b'\x89PNG..').decode()})
-        with mock.patch.object(M, 'cli', return_value=(0, fake, '')),                 mock.patch.object(M.sys, 'argv', ['frostline_mcp.py', '--no-look-path']):
-            r = M.call_tool('look', {'labels': 5})
-        self.assertEqual(r['content'][0]['type'], 'image')
-        text = json.loads(r['content'][1]['text'])
-        self.assertEqual((text['blank_pct'], 'png_b64' in text, 'path' in text), (80.0, False, False))
 
 
 if __name__ == '__main__':

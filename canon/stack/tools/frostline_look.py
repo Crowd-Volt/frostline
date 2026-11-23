@@ -1,11 +1,13 @@
-"""`frostline look`: the screen in one call (tooling lane, TOOLING-GAP-AUDIT row 9).
-
-Why: looking at the screen was a four-step loop (screenshot 871 calls, copy the image back 417, open it 926, script a pixel
-check 475). `look` saves the screenshot and answers the questions those scripts asked: how big, which scale, did it change
-since the last look, how much of it is blank, and what is on it (the top labels with their centres).
-
-Pure helpers: they take the raw 402x874 RGBA frame the CLI already reads."""
+"""Screen labels, roles, frames, ref handling and presented-pixel verdicts."""
+import argparse
+import base64
+import contextlib
 import hashlib
+import json
+import math
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 BYTES_PER_PX = 4
 DEFAULT_LABEL_LIMIT = 50
@@ -100,11 +102,15 @@ def screen_nodes(nodes, limit=DEFAULT_LABEL_LIMIT, w=402, h=874, *, verbose=Fals
                 sample.append((n, reason))
             continue
         seen.add(key)
-        f = n.get('f') or [None, None, None, None]
+        f = n.get('f')
         label = '<secure field>' if n.get('secure') or n.get('isSecure') else str(name)[:120]
-        row = {'label': label, 'x': round(x, 1), 'y': round(y, 1), 'button': bool(n.get('button'))}
-        if f[2] is not None:
+        row = {'label': label, 'x': round(x, 1), 'y': round(y, 1), 'button': bool(n.get('button')),
+               'role': _role(n, name) or 'text'}
+        if isinstance(n.get('id'), str) and not (n.get('secure') or n.get('isSecure')):
+            row['id'] = n['id'][:120]
+        if f and len(f) == 4 and all(v is not None for v in f):
             row['w'], row['h'] = round(float(f[2]), 1), round(float(f[3]), 1)
+            row['frame'] = [round(float(v), 1) for v in f]
         if verbose:
             row.update(hosted_owner(n))
         rows.append((key, row))
@@ -131,6 +137,44 @@ def verdict(blank, changed, n_labels):
     if changed is False:
         return 'unchanged'
     return 'ok'
+
+
+def zoom_box(target, nodes, w, h):
+    """Resolve a visible target and bound its crop before asking for a native render."""
+    if not target or len(target) > 256:
+        raise ValueError('zoom takes a label, accessibility id, or x,y,w,h in points')
+    try:
+        box = tuple(map(float, target.split(',')))
+    except ValueError:
+        box = ()
+    if len(box) != 4:
+        frames = {
+            tuple(node['f']) for node in nodes
+            if node.get('vis') is not False and node.get('f')
+            and not (node.get('secure') or node.get('isSecure'))
+            and target in (node.get('id'), node.get('label'), node.get('text'))
+        }
+        if len(frames) != 1:
+            raise ValueError('zoom needs one visible match or an explicit region')
+        box = frames.pop()
+    if not all(type(v) in (float, int) and math.isfinite(v) for v in box):
+        raise ValueError('zoom rectangle takes four finite numbers')
+    x, y, width, height = box
+    if width <= 0 or height <= 0 or x >= w or y >= h or x + width <= 0 or y + height <= 0:
+        raise ValueError('zoom rectangle must overlap the screen and have positive size')
+    left, top = max(0, math.floor(x - 4)), max(0, math.floor(y - 4))
+    right, bottom = min(w, math.ceil(x + width + 4)), min(h, math.ceil(y + height + 4))
+    if (right - left) * (bottom - top) * 9 > 150_000:
+        raise ValueError('zoom crop is too large; choose a smaller region or use screenshot --native')
+    return left, top, right - left, bottom - top
+
+
+def crop_rgba(raw, w, h, box):
+    x, y, width, height = box
+    if len(raw) != w * h * 4 or x < 0 or y < 0 or x + width > w or y + height > h:
+        raise ValueError('crop does not fit the frame')
+    return b''.join(raw[(row * w + x) * 4:(row * w + x + width) * 4]
+                    for row in range(y, y + height))
 
 
 # ------------------------------------------------------------------------------------------------ rows and refs (agent-loop lane)
@@ -234,8 +278,8 @@ def rows_of(nodes, w=402, h=874, gen=None, only='all'):
         x, y = float(n['c'][0]), float(n['c'][1])
         if not (0 <= x <= w and 0 <= y <= h):
             continue
-        f = n.get('f') or [None, None, None, None]
-        if not name and (f[2] is None or float(f[2]) < MIN_CONTROL_PX or float(f[3]) < MIN_CONTROL_PX
+        f = n.get('f')
+        if not name and (not f or len(f) != 4 or any(v is None for v in f) or float(f[2]) < MIN_CONTROL_PX or float(f[3]) < MIN_CONTROL_PX
                          or (float(f[2]) > w * 0.9 and float(f[3]) > h * 0.5)):   # too small to tap, or a whole-screen container
             continue
         secure = bool(n.get('secure') or n.get('isSecure'))
@@ -245,7 +289,7 @@ def rows_of(nodes, w=402, h=874, gen=None, only='all'):
             continue
         seen.add(key)
         row = {'label': label, 'role': role, 'c': [round(x, 1), round(y, 1)],
-               'f': [round(float(v), 1) for v in f] if f[2] is not None else None}
+               'f': [round(float(v), 1) for v in f] if f and len(f) == 4 and all(v is not None for v in f) else None}
         if n.get('selected'):
             row['selected'] = True
         if 'checked' in n and n['checked'] is not None:
@@ -313,7 +357,7 @@ def same_row(saved, now):
             and abs(saved['c'][0] - now['c'][0]) <= 6 and abs(saved['c'][1] - now['c'][1]) <= 6)
 
 
-def format_row(r):
+def format_row(r) -> str:
     """one-line human form matching `@e2 [button] "Get Started"` shape"""
     text = ('"%s"' % r['label'][:40]) if r.get('label') else r.get('desc', '')
     tags = []
@@ -333,13 +377,13 @@ def format_row(r):
     return '  %-8s %-9s %-42s %g,%g%s' % (r['ref'], '[%s]' % r['role'], text, r['c'][0], r['c'][1], suffix)
 
 
-def settled_diff(before_nodes, after_nodes, w=402, h=874, gen=1, max_diff=20, max_removed=8, max_rows=20, only=None):
+def settled_diff(before_nodes, after_nodes, w=402, h: int=874, gen: int | None=1, max_diff: int=20, max_removed: int=8, max_rows: int=20, only: str | None=None) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]], list[dict[str, Any]], int]:
     """compare two trees for a settled action response: (changes, after_rows, interactive_rows, interactive_total).
     Costs no extra tree read. Non-keyboard rows are ranked ahead of keyboard keys so form controls stay visible."""
     before = rows_of(before_nodes or (), w, h, only=only or 'all')
     after = rows_of(after_nodes or (), w, h, gen=gen, only=only or 'all')
 
-    def _sig(r):
+    def _sig(r: dict[str, Any]):
         return (r['role'], r.get('label') or r.get('desc') or '')
 
     buckets = {}
@@ -367,7 +411,7 @@ def settled_diff(before_nodes, after_nodes, w=402, h=874, gen=1, max_diff=20, ma
     appeared.sort(key=lambda r: (bool(r.get('keyboard')), round(r['c'][1] / 8.0), r['c'][0]))
     disappeared.sort(key=lambda r: (bool(r.get('keyboard')), round(r['c'][1] / 8.0), r['c'][0]))
 
-    def _gone(b):
+    def _gone(b: dict[str, Any]):
         item = {'role': b['role'], 'c': b['c']}
         if b.get('label') is not None:
             item['label'] = b['label']
@@ -388,3 +432,106 @@ def settled_diff(before_nodes, after_nodes, w=402, h=874, gen=1, max_diff=20, ma
     visible = after if only else [r for r in after if r['role'] != 'text']
     ranked = sorted(visible, key=lambda r: (bool(r.get('keyboard')), round(r['c'][1] / 8.0), r['c'][0]))
     return changes, after, [public_row(r) for r in ranked[:max_rows]], len(visible)
+
+
+def observe(a: argparse.Namespace, host: SimpleNamespace) -> dict[str, Any]:
+    """Read accessibility and available presented pixels. Zoom alone asks for a native render."""
+    import frostline_lookdiff as LD
+
+    limit = None if getattr(a, 'all_labels', False) else a.labels
+    if limit is not None and limit < 0:
+        raise host.Fail('usage', '--labels takes a nonnegative count')
+    zoom, image = getattr(a, 'zoom', None), getattr(a, 'image', False)
+    diff = getattr(a, 'diff', None)
+    if sum(bool(v) for v in (zoom, image, diff)) > 1:
+        raise host.Fail('usage', 'choose one of --image, --zoom and --diff')
+    if getattr(a, 'save_baseline', None) or diff not in (None, 'last'):
+        raise host.Fail('usage', 'named baselines use the installed frostline command')
+    s = host.live_session(need_ready=False)
+    raw = host.frame_bytes(s)
+    size = host.screen_size(s, raw=raw)
+    orientation = host.scene_orientation(s)
+    w, h = host.interface_size(orientation, size=size)
+    out: dict[str, Any] = dict(host.url_routes(s), ok=True, state=s.get('state'), w=w, h=h, scale=1, native=False)
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        out['app_scale'] = (json.loads((Path(s['app_run']) / 'result.json').read_text()).get('screen_scale') or {}).get('app')
+    if orientation != 1:
+        out['orientation'] = orientation
+    nodes = []
+    only = getattr(a, 'only', None)
+    if s.get('state') == 'ready' and (only or limit != 0 or zoom):
+        try:
+            if only:
+                rows, gen, tree = host.screen_rows(s, return_tree=True, scope=only)
+                out.update(gen=gen, rows=only_rows(rows, only), rows_total=len(rows))
+            else:
+                tree = host.get_tree(s, False)
+            nodes = host.nodes_to_interface(orientation, tree.get('nodes', []), size=size) if orientation != 1 else tree.get('nodes', [])
+            if not only and limit != 0:
+                out.update(screen_nodes(nodes, limit, w, h, verbose=host.GFLAGS['verbose']))
+                shown, total = len(out['labels']), out['labels_total']
+                if shown < total:
+                    out['labels_note'] = f"{shown} of {total} labels shown. Pass --all-labels to see all."
+            if tree.get('system_alert'):
+                out['system_alert'] = tree['system_alert']
+        except host.Fail as error:
+            out.update({'rows': [], 'rows_error': error.message} if only else
+                       {'labels': [], 'labels_total': 0, 'labels_error': error.message})
+    elif only or limit != 0:
+        reason = f"session is {s.get('state')}: labels need a ready screen"
+        out.update({'rows': [], 'rows_error': reason} if only else {'labels': [], 'labels_error': reason})
+
+    current = None
+    if raw:
+        out['sha256'] = hashlib.sha256(raw).hexdigest()
+        out['content_sha256'] = content_hash(raw, size[0], host.STATUS_ROWS)
+        out['blank_pct'], out['dominant_colour'] = blank_pct(raw, *size, host.STATUS_ROWS)
+        raw, w, h = host.interface_frame(raw, orientation, size=size)
+        out.update(w=w, h=h)
+        stamp = None
+        try:
+            stamp = host.action_evidence_path(s).stat().st_mtime_ns
+        except (OSError, KeyError):
+            pass
+        identity = f"{s.get('id')}:{s.get('generation', 0)}"
+        current = (identity, w, h, stamp, raw)
+    out['verdict'] = verdict(out.get('blank_pct'), None, out.get('labels_total', out.get('rows_total', 0)))
+    if out['verdict'] == 'blank':
+        out['next'] = 'frostline wait-stable --timeout 20, then frostline doctor --last if it stays blank'
+
+    inline = getattr(a, 'inline_png', False)
+    if zoom:
+        if s.get('state') != 'ready':
+            raise host.Fail('no-session', 'native observation needs a ready screen')
+        try:
+            box = zoom_box(zoom, nodes, w, h)
+        except ValueError as error:
+            raise host.Fail('usage', str(error)) from error
+        pixels, nw, nh, _ = host.native_frame(s, scale=3)
+        pixels, nw, nh = host.rotate_upright(pixels, nw, nh, orientation)
+        if (nw, nh) != (3 * w, 3 * h):
+            raise host.Fail('device-failed', 'native frame does not match the interface at 3x')
+        rect = tuple(v * 3 for v in box)
+        pixels, nw, nh = crop_rgba(pixels, nw, nh, rect), rect[2], rect[3]
+        out.update(image_scale=3, image_bounds=dict(zip(('x', 'y', 'w', 'h'), box, strict=True)))
+        out['png_b64'] = base64.b64encode(host.png_bytes(pixels, w=nw, h=nh)).decode()
+    elif inline and raw:
+        out['png_b64'] = base64.b64encode(host.png_bytes(raw, w=w, h=h)).decode()
+
+    if getattr(a, 'broker_frame', False) or getattr(a, 'perception_wire', False):
+        if current and getattr(a, 'remember_frame', False):
+            out.update(_presented=base64.b64encode(raw).decode(), _look_session=current[0], _look_action=current[3])
+        return out
+    # The installed frontend keeps history as the caller. Direct CLI runs use their own state.
+    history = host.STATE / 'look-perception.rgba'
+    previous = LD.presented_history(history)
+    png = LD.perceive(out, current, previous, picture=image, diff=bool(diff), auto=not (zoom or inline))
+    if current:
+        LD.presented_history(history, current)
+    if own := out.pop('png_b64', None):
+        out['image_b64'] = own
+        if inline:
+            out['png_b64'] = own
+    elif png:
+        out['image_b64'] = base64.b64encode(png).decode()
+    return out

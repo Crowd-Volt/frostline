@@ -18,7 +18,7 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-runowner-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402
-import frostline_client as client   # noqa: E402
+import frostline_client_main as client   # noqa: E402
 import frostline_run as RUN   # noqa: E402
 import frostline_svc as svc   # noqa: E402
 import frostline_users as users   # noqa: E402
@@ -43,6 +43,23 @@ class OnePolicyDecision(unittest.TestCase):
         self.assertEqual(dispatched, [])
         self.assertEqual(json.loads(output.getvalue().strip().splitlines()[-1])['error'], 'permission')
 
+    def test_a_pinned_token_cannot_admit_another_members_device(self):
+        from frostline_serve_policy import MCP_AUTH_ENV
+
+        inventory = {'ok': True, 'devices': [{'device': 'other-phone', 'owner': 'different-member'}]}
+        authority = {'uid': os.getuid(), 'scopes': ['drive'], 'devices': ['other-phone']}
+        output = io.StringIO()
+        with (mock.patch.dict(os.environ, {MCP_AUTH_ENV: json.dumps(authority)}),
+              mock.patch.object(svc, 'refuse_service_account'), mock.patch.object(users, 'multi_user', return_value=True),
+              mock.patch.object(client, 'DEVICE_ARG', 'other-phone'),
+              mock.patch.object(client.subprocess, 'run',
+                                return_value=mock.Mock(returncode=0, stdout=json.dumps(inventory).encode())),
+              mock.patch.object(RUN, 'run_script') as run, contextlib.redirect_stdout(output),
+              contextlib.redirect_stderr(io.StringIO())):
+            self.assertNotEqual(client.run_as_caller(['run', '-c', 'd.look()'], True, False), 0)
+        self.assertEqual(json.loads(output.getvalue())['error'], 'permission')
+        run.assert_not_called()
+
     def test_run_script_uses_the_callers_decision(self):
         cli = mock.Mock()
         with mock.patch.object(RUN, 'policy_status', return_value=(True, 'on', 'explicit-on')):
@@ -60,7 +77,7 @@ class OwnerOnlyDispatch(unittest.TestCase):
             os.environ.pop('FROSTLINE_RUN_ID', None)
             self.assertNotIn('--run-owner-only', client.sudo_argv(['tap', 'OK'], False))
 
-    def test_a_shared_or_reassigned_device_is_refused_at_dispatch(self):
+    def test_a_shared_or_reassigned_device_is_refused_at_dispatch(self) -> None:
         for owner, refused in (('bob', False), ('alice', True), (None, True)):
             with self.subTest(owner=owner), mock.patch.object(F, 'MULTI', True), \
                     mock.patch.object(F.USERS, 'read_actor', return_value=('bob', False)), \
@@ -72,6 +89,43 @@ class OwnerOnlyDispatch(unittest.TestCase):
             self.assertTrue(F.run_owner_refusal('auto'))
         with mock.patch.object(F, 'MULTI', False):
             self.assertIsNone(F.run_owner_refusal('anything'))
+
+    def test_code_mode_cannot_read_shared_or_unselected_run_content(self) -> None:
+        current = {'id': 'run1', 'run': '/fixture/run1'}
+        with (mock.patch.multiple(F, RUN_OWNER_ONLY=True, DEVICE='bob-phone', READ_SOURCES={}),
+              mock.patch.object(users, 'multi_user', return_value=True),
+              mock.patch.object(users, 'read_actor', return_value=('bob', False)),
+              mock.patch.object(users, 'read_denial', return_value=None),
+              mock.patch.object(users, 'device_owner', return_value='bob') as owner):
+            self.assertEqual(F.require_read(current, 'bob-phone'), current)
+            with self.assertRaises(F.Fail) as other_device:
+                F.require_read(current, 'bob-tablet')
+            self.assertEqual(other_device.exception.kind, 'permission')
+            owner.return_value = 'alice'
+            with self.assertRaises(F.Fail) as changed:
+                F.check_read_sources()
+            self.assertEqual(changed.exception.kind, 'permission')
+
+
+class IdleInspect(unittest.TestCase):
+    def test_generated_member_device_allows_idle_inspect_until_claimed(self) -> None:
+        import tempfile
+        from types import SimpleNamespace
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='fl-idle-inspect-')))
+        device = 'as-bob-abcdef'
+        target = root / 'devices' / device
+        target.mkdir(parents=True)
+        with (mock.patch.multiple(F, AGENT_ROOT=root, SESSION=target / 'session.json',
+                                  DEVICE=device, MULTI=True, RUN_OWNER_ONLY=True),
+              mock.patch.object(F.USERS, 'read_actor', return_value=('bob', False)),
+              mock.patch.object(F.USERS, 'may_start', return_value=True),
+              mock.patch.object(F, 'read_session', return_value=None)):
+            self.assertEqual(F.cmd_status(SimpleNamespace()), {'ok': True, 'state': 'none'})
+            (target / 'owner.json').write_text('{"owner":"alice"}')
+            with self.assertRaises(F.Fail) as error:
+                F.cmd_status(SimpleNamespace())
+            self.assertEqual(error.exception.kind, 'permission')
 
 
 if __name__ == '__main__':

@@ -16,7 +16,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-stats-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402
-import frostline_mcp as M   # noqa: E402
 import frostline_stats as ST   # noqa: E402
 
 # the line FLIndiumMetal.mm writes (runtime/indium-metal, fl_stats_main), with the log prefix of an app's stderr
@@ -148,15 +147,6 @@ class Wiring(unittest.TestCase):
         self.assertEqual(p.parse_args(['stats']).seconds, 5.0)
         self.assertEqual(p.parse_args(['stats', '--seconds', '10']).seconds, 10.0)
         self.assertTrue(p.parse_args(['up', 'Game', '--framestats']).framestats)
-        self.assertEqual(M.argv_for('stats', {'seconds': 3}), ['stats', '--seconds', '3'])
-        self.assertEqual(M.argv_for('stats', {}), ['stats', '--seconds', '5'])
-        with self.assertRaises(ValueError):
-            M.argv_for('stats', {'seconds': 100000})
-        with self.assertRaises(ValueError):
-            M.argv_for('stats', {'seconds': '--yes'})
-        self.assertIn('--framestats', M.argv_for('up', {'app': 'Game', 'framestats': True}))
-        import frostline_users as USERS
-        self.assertIn('stats', USERS.DEVICE_READS)
 
     def test_the_line_format_is_the_runtimes(self):
         src = HERE.parent.parent.parent / 'runtime' / 'indium-metal' / 'FLIndiumMetal.mm'

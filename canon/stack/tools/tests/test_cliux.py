@@ -18,7 +18,6 @@ sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402
 import frostline_cliux as CU   # noqa: E402
-import frostline_mcp as M   # noqa: E402
 
 CLI = [sys.executable, '-B', str(HERE / 'frostline.py')]
 
@@ -58,11 +57,6 @@ class Minutes(unittest.TestCase):
         self.assertNotIn('choices=(600, 1380, 3600, 86400)', src)
         self.assertEqual((1 * 60, CU.MINUTES_MAX * 60), (60, 86400))
 
-    def test_mcp_schema_is_a_range(self):
-        spec = next(s for n, _, s in M.TOOLS if n == 'up')['properties']['minutes']
-        self.assertNotIn('enum', spec)
-        self.assertEqual((spec['minimum'], spec['maximum']), (1, 1440))
-        self.assertIn('--minutes=30', M.argv_for('up', {'app': 'X', 'minutes': 30}))
 
 
 class Guessed(unittest.TestCase):
@@ -179,12 +173,6 @@ class Help(unittest.TestCase):
             self.assertIn('--device NAME', out)
             self.assertNotIn('ready', err)
 
-    def test_mcp_help_tool(self):
-        self.assertIn('help', {n for n, _, _ in M.TOOLS})
-        self.assertEqual(M.argv_for('help', {}), ['help', '--json'])
-        self.assertEqual(M.argv_for('help', {'verb': 'up'}), ['help', '--json', 'up'])
-        with self.assertRaises(ValueError):
-            M.argv_for('help', {'verb': '--x'})
 
     def test_update_takes_json(self):
         src = (HERE / 'frostline_update.py').read_text()

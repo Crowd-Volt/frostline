@@ -402,30 +402,7 @@ class N7Reads(StageCase):
             self.assertEqual(out.get('error'), 'permission', '%s: %s' % (args, text[-300:]))
             self.assertNotIn('hunter2', text)
 
-    def test_mcp_secrets_file_must_be_the_members_own_private_file(self):
-        M = mcp_module()
-        svc = self.state / 'svc.json'
-        svc.write_text('{"PW": "hunter2"}')
-        os.chmod(svc, 0o600)
-        mine = self.stage / 'mine.json'
-        mine.write_text('{"PW": "x"}')
-        with mock.patch.object(M, 'member', lambda: 'flalice'), mock.patch.object(U, 'stage_roots', lambda u: [self.stage]), \
-                mock.patch.object(U, 'user_uid', lambda u: os.getuid()):
-            with self.assertRaises(ValueError):   # a service-user 0600 file outside the stage (the review's case)
-                M.secrets_path(str(svc))
-            os.chmod(mine, 0o644)
-            with self.assertRaises(ValueError):   # readable by others
-                M.secrets_path(str(mine))
-            os.chmod(mine, 0o600)
-            self.assertEqual(M.secrets_path(str(mine)), '-')
-            self.assertEqual(M.STDIN, [b'{"PW": "x"}'])
-        M.STDIN[:] = []
 
-    def test_mcp_member_outputs_go_to_the_member_area(self):
-        M = mcp_module()
-        with mock.patch.object(M, 'member', lambda: 'flalice'), mock.patch.object(M, 'STATE', self.state):
-            self.assertEqual(M.area(), U.member_area(self.state, 'flalice'))
-            self.assertTrue(M.report_dir().startswith(str(U.member_area(self.state, 'flalice'))))
 
 
 class N8Cleanup(StateCase):

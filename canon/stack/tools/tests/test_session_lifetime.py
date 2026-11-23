@@ -67,22 +67,6 @@ class Lifetime(unittest.TestCase):
         self.assertEqual(F.remaining_fields({'bound_end': 1600.0, 'state': 'ready'}, now=1000.0), {'remaining_s': 600.0})
         self.assertEqual(F.remaining_fields({'state': 'ready', 'time_scale': {'n': 6}}), {'remaining_s': None})
 
-    def test_mcp_up_says_host_minutes(self):
-        import importlib.util
-        from unittest import mock
-        with mock.patch.dict(os.environ, {'FROSTLINE_STATE': scratch_dir(prefix='fl-life-m-')}):
-            spec = importlib.util.spec_from_file_location('frostline_mcp_life', HERE / 'frostline_mcp.py')
-            mcp = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mcp)
-        argv = mcp.argv_for('up', {'app': 'settings', 'minutes': 240, 'time_scale': 6})
-        self.assertIn('--minutes=240', argv)
-        self.assertIn('--time-scale=6', argv)
-        up = next(t for t in mcp.TOOLS if t[0] == 'up')
-        self.assertIn('HOST', up[2]['properties']['minutes']['description'])
-        self.assertNotIn('app_minutes', up[2]['properties'])
-        lean = mcp.lean('up', {'ok': True, 'lifetime': {'time_scale': 1, 'host_minutes': 23}})
-        self.assertNotIn('lifetime', lean)
-        self.assertIn('lifetime', mcp.lean('up', {'ok': True, 'lifetime': {'time_scale': 6}}))
 
 
 if __name__ == '__main__':

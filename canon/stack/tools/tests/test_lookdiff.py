@@ -23,8 +23,6 @@ sys.dont_write_bytecode = True
 _argv = sys.argv
 sys.argv = ['frostline']
 import frostline_lookdiff as LD    # noqa: E402
-import frostline_mcp as M          # noqa: E402
-import frostline_mcp_member as MM  # noqa: E402
 import frostline_record as REC     # noqa: E402
 sys.argv = _argv
 _cspec = importlib.util.spec_from_file_location('frostline_client_ld', TOOLS_DIR / 'frostline_client_main.py')
@@ -353,29 +351,6 @@ class Client(unittest.TestCase):
         got = FCL.look_diff_as_caller(o, {'diff': 'last'}, None)
         self.assertTrue(got['ok'])
         self.assertFalse(got['diff']['comparable'])
-
-
-class Mcp(unittest.TestCase):
-    def test_look_takes_diff_and_save_baseline_and_a_member_answers_them(self):
-        props = {n: s for n, _, s in M.TOOLS}['look']['properties']
-        self.assertIn('diff', props)
-        self.assertIn('save_baseline', props)
-        self.assertEqual(M.argv_for('look', {'labels': 20, 'diff': 'baseline:home', 'mask': ['status-bar', '0,0,5,5'], 'save_baseline': 'h2'}),
-                         ['look', '--labels=20', '--diff=baseline:home', '--mask=status-bar', '--mask=0,0,5,5', '--save-baseline=h2'])
-        self.assertTrue(MM.member_tool('look', {'diff': 'last'}))
-        self.assertTrue(MM.member_tool('look', {'save_baseline': 'x'}))
-        self.assertFalse(MM.member_tool('look', {'labels': 5}))
-        d = Path(scratch_dir(prefix='fl-ld-m-'))
-        seen = []
-
-        def invoke(argv):
-            seen.append(argv)
-            return mock.Mock(stdout=json.dumps({'ok': True, 'diff': {'sentence': 'no label changed'}, 'labels': []}), returncode=0)
-        with mock.patch.dict(os.environ, {'HOME': str(d), 'XDG_STATE_HOME': str(d / 's')}):
-            out = MM.member_call('look', {'diff': 'last'}, None, invoke)
-        self.assertEqual(seen[0][:2], ['look', '--diff=last'])
-        self.assertTrue(seen[0][2].endswith('/looks/default/look.png'))
-        self.assertEqual(out['diff']['sentence'], 'no label changed')
 
 
 if __name__ == '__main__':

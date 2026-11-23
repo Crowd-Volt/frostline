@@ -1,7 +1,6 @@
 """round 27 (DJ project ask 7): the pictures an MCP result carries inline: one cap, a shrink that keeps them readable, a clip as a small
 animated PNG, and a path fallback with the reason when nothing fits.
 Run: python3 -m unittest canon/stack/tools/tests/test_mcp_images.py"""
-import base64
 import json
 import os
 import sys
@@ -19,7 +18,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-mcpimg-'))
 import frostline_mcpimg as P   # noqa: E402
 import frostline_record as REC   # noqa: E402
 import frostline_lookdiff as LD   # noqa: E402
-import frostline_mcp as M   # noqa: E402
 
 
 def picture(w, h, seed=0):
@@ -151,31 +149,6 @@ class Clip(unittest.TestCase):
         self.assertIn('frames.raw', note['why'])
 
 
-class Wired(unittest.TestCase):
-    def test_a_big_screenshot_is_shrunk_in_the_tool_result(self):
-        png, _ = picture(402, 874)
-        with mock.patch.dict(os.environ, {'FROSTLINE_MCP_IMAGE_CAP': str(max(1 << 14, len(png) // 2))}), \
-                mock.patch.object(M, 'cli', return_value=(0, png, '{"ok":true}')):
-            r = M.call_tool('screenshot', {})
-        kinds = [b['type'] for b in r['content']]
-        self.assertEqual(kinds[0], 'image')
-        data = base64.b64decode(r['content'][0]['data'])
-        self.assertLessEqual(len(data), max(1 << 14, len(png) // 2))
-        self.assertGreater(len(png), 1 << 16)
-        self.assertIn('scaled_to', json.dumps(r['content']))
-
-    def test_a_strip_that_cannot_fit_is_left_out_with_its_reason_and_the_text_stays(self):
-        png, _ = picture(402, 874)
-        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as d:
-            f = Path(d) / 'strip.png'
-            f.write_bytes(png)
-            with mock.patch.object(P, 'image_cap', return_value=300), \
-                    mock.patch.object(M, 'cli', return_value=(0, json.dumps({'ok': True, 'out': str(f)}), '')):
-                r = M.call_tool('strip', {'recording': d})
-        self.assertEqual([b['type'] for b in r['content']].count('image'), 0)
-        text = ' '.join(b.get('text', '') for b in r['content'])
-        self.assertIn('"inline":false', text)
-        self.assertIn('"ok"', text)
 
 
 if __name__ == '__main__':

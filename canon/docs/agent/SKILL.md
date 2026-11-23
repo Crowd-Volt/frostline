@@ -7,9 +7,21 @@ description: Drive iOS simulator app builds on an arm64 Linux box with the `fros
 
 Frostline runs iOS simulator builds (arm64 `.app`) on arm64 Linux. One CLI, one app per device at a time.
 One agent = one session = its own device (shell: `eval $(frostline session start)`); calls without `--device` go to it. It ends 2 min after the agent leaves (`--keep`). `up --from DEVICE` copies a stopped device's login.
-Piped output is one JSON object per call (force with `--json`). Read `ok`, `error` and `next`; when `next` is present, run it.
+In JSON output, read `ok`, `error` and `next`.
 Screen space is points, 402x874, origin top-left. Durations are app time (`frostline help time`).
 `frostline help --json` is the whole CLI (verbs, options, examples, exit codes) in one object; `frostline help VERB` is one verb.
+
+## Code mode
+
+Drive the device with MCP `execute` or `frostline run script.ts`. Use `search` or read `frostline://run/fl.d.ts` for operations.
+
+Keep files with `d.screenshot({path: "out/shot.png"})` or `d.snapshot()`. Use the returned artifact ID with
+`d.artifacts.read(id, {range: {offset: 0, length: 65536}})` and follow `next` until it is null. Use `d.artifacts.list()`
+for files from earlier runs. The CLI equivalents are `frostline artifacts list` and `frostline artifacts read ID --offset 0 --length 65536`.
+In MCP, read `frostline://artifacts` to list files.
+
+`d.verb("forward")` lists forwards. Pass `{pos: ["address"]}` for the device address. The laptop owns tunnel changes.
+Run `frostline --device DEVICE forward 8081` on the laptop to create a tunnel or `frostline --device DEVICE forward rm 8081` to remove it.
 
 ## The loop
 
@@ -20,13 +32,13 @@ frostline dev                                           # from a fresh session: 
 frostline recipe NAME                                   # reach a screen with a recipe kept in the repository (`recipe list`)
 frostline type "hello" --into "Message" --submit        # tap the field unless it has focus, type, press return; a password field is "<secure field>"
 frostline tap-label "Open" --expect-visible "Details"   # act and check in one call; exit 16 says what is on screen instead
-frostline look --diff                                    # what changed since your last look; --save-baseline NAME, then --diff baseline:NAME --mask status-bar
+frostline look --diff --json                             # changed region since your last look, inline at 1x
 frostline svc up backend --port auto --ready http://127.0.0.1:${PORT}/health -- ./run-backend.sh   # detached, as you; `job run NAME -- CMD` to its end; down stops them
 ```
 
 A recipe is a Maestro flow, `.frostline/recipes/NAME.yaml` in the app's repository: first line `# what it does`, an assert of the screen
 it reaches as the last step, `${NAME}` for values (secrets: `--env-file`, mode 600). `.frostline/project.yaml` names `app:` and
-`default_recipe:`. `help loop` (over MCP the help tool, verb `loop`) prints the rest, with an example file.
+`default_recipe:`. `help loop` prints the rest, with an example file.
 
 ## 1. The first hour
 
@@ -34,7 +46,7 @@ it reaches as the last step, `${NAME}` for values (secrets: `--env-file`, mode 6
 frostline doctor --host --json                 # 1 install check: machine, runtime, host tools; fix what `next` says
 frostline add MyApp.app                        # 2 add: once per build (.app, .zip or .tar.gz)
 frostline up MyApp --minutes 60 --json         # 3 up: returns at the first screen, "state": "ready"
-frostline look --json                          # 4 drive: the screen in one call (picture, labels, did it change)
+frostline look --json                          # 4 drive: labels, roles, frames and verdict
 frostline tap-label "Sign in" --wait 5 --expect-visible "Welcome" --step sign-in
 frostline wait-for "Loading" --gone --timeout 20        # 5 check: wait on a condition, never on a clock
 frostline expect --visible "Welcome" --step signed-in   #   exit 16 with a screenshot and the tree if it did not happen
@@ -44,7 +56,7 @@ frostline down --all --wait                    # 7 clean up: every device of you
 frostline run show --json                      #   afterwards: what the run was and how it ended
 ```
 
-The same path from the tool itself: `frostline help first-hour` (as JSON with `--json`; over MCP the tool `first_hour`, which names the tool and arguments of each step).
+The same path from the tool itself: `frostline help first-hour` (add `--json` for code-mode examples).
 
 - Wait on a condition (`wait-for`, `tap-label --wait`, `wait-stable`, or `wait --for ready|device-gone|cache-ready|background-idle|quiet|run-done NAME|file PATH`). Check with `--expect-visible|gone|change|navigated` on the action or `frostline expect` (exit 16 with evidence). Input settles by default. Use `--strict` to fail on no effect or `--no-wait` to return after delivery. Ask the CLI (`status`, `ps`, `run show`, `logs --run last`, `doctor`, `gc --dry-run`). If a step fails, read `next`, then run `frostline doctor` or see `help trouble` and `help check`.
 
@@ -70,18 +82,19 @@ frostline data clear MyApp                    # erase saved data without launchi
 
 ## 3. See the screen (text first)
 
-```sh
-frostline look --json                         # one call: PNG path, labels top to bottom, changed_vs_last, blank_pct, verdict
-frostline ui-tree --compact --json            # visible labelled nodes: label, c (centre x,y), f (frame), button
-frostline ui-tree --text                      # the same as readable rows, also in a pipe
-frostline find "Sign in" --contains --json    # locate without tapping; not-found lists visible labels
-frostline screenshot ./shot.png               # only when you need pixels (layout, colour, blank canvas)
-frostline screenshot ./shot3x.png --native    # at the app's own scale (1206x2622: 3x is the default)
-frostline ocr --json                          # text drawn without accessibility labels
-```
+| When | Code mode | CLI |
+| --- | --- | --- |
+| Read labels, roles, frames and verdict | `d.look()` | `frostline look --json` |
+| See the entire screen at 1x, about 470 Claude tokens | `d.look({image:true})` | `frostline look --image --json` |
+| Check a font, icon or 1-pixel border at 3x | `d.look({zoom:"Continue"})` | `frostline look --zoom Continue --json` |
+| See only the region that changed since the last look | `d.look({diff:true})` | `frostline look --diff --json` |
+| See a region move, up to ~1,500 tokens | `d.watch({target, during})` | `frostline watch --element Card --during steps.json` |
+| Files to keep | `d.screenshot({path})` or `d.record({target})` | Retained PNG or cropped take. |
 
-- After an action, `look` gives the visible labels and an ok, unchanged or blank verdict. System alerts appear as synthetic nodes.
-- Empty tree but app "ready": `frostline look`, then `frostline logs --native --tail 40`.
+Natural image size costs about width × height / 750 Claude tokens. A full 3x shot is about 4,200 tokens before client downscaling. An MCP execute attaches up to three images. Sparse trees, alerts and failed expectations can attach a 1x image automatically.
+
+Use `frostline find LABEL` to locate a label and `frostline ocr --json` for drawn text.
+
 
 ## 4. Drive, wait and check
 
@@ -110,21 +123,15 @@ frostline expect --navigated --step open-detail   # another screen than before; 
 
 ## 5. Record, and slow time down for animations
 
-Check with numbers, not video: `frostline record DIR --seconds 20 --background`, act, then `frostline record --stop DIR` returns frames, the change timeline, `pace_line` and a contact strip; `frostline motion` gives duration and curve per element. Add `--video` only when a person will watch.
-- Native 3x writes 12.6 MB per present. `--native --scale 2` uses 5.6 MB. `--fps` limits kept frames and video. A slowed take of A app seconds costs A x N host seconds (cap 600). `--minutes` is host minutes.
-- MCP `record` with `fetch: true` returns the clip and contact sheet. Recut with `frostline strip DIR --every 100 --element "Card"`. See `frostline help record` for the flags.
+Use `frostline watch --element "Card" --during steps.json` to see one region move. The JSON plan is a list of `{name,args}` verb calls.
+Keep the frames with `frostline record /tmp/take --element "Card"` or `--rect x,y,w,h` for a fixed crop. See `frostline help record` for video and timing options.
 
 ## 6. Limits you must know
 
-- Drawing is on the CPU (software Metal and GLES). Heavy 3D is slow; use `--time-scale` for animation work, not for speed claims.
-- Apple map tiles never load: MapKit shows a grid. `--variant noindiummetal` turns Metal off. No camera.
-- Typing with four devices busy can need a retry.
-- Devices at once (light apps; heavy apps need more): 8 CPUs / 32 GB: up to 5 (from the 4th, each has 2 CPUs and swipes get
-  less smooth); 4 CPUs / 16 GB: 2; 16 CPUs / 64 GB: up to 10. An idle device costs about 1 GB and 0.15 of a core.
-- Full list: `ALPHA-KNOWN-ISSUES.md` (in the kit: `/opt/frostline/docs/ALPHA-KNOWN-ISSUES.md`).
+- Drawing is on the CPU. Use `--time-scale` for animation work. See the installed `ALPHA-KNOWN-ISSUES.md` for device capacity and rendering limits.
 
 ## 7. More, by topic
 
-`frostline help TOPIC` (MCP `help` with `verb: TOPIC`): `check` (is the machine ready), `trouble` (when something goes wrong), `record` (every flag and the recipe), `motion`, `test` (XCTest and XCUITest), `update`, `mcp`, `view` (the live page), `shared` (a team box), `releases` (which release added what).
-Maestro: inline, no file. MCP `do` takes `{"steps":[{"tapOn":"Open"},{"assertVisible":"Details"}]}`. For a file on the box use `frostline flow FILE.yaml`. UI tests: `help test` first (the XCTest prerequisites). `--time-scale N` is set at `up` only; a take of A app seconds costs A x N host seconds.
-App and input paths are on the Linux machine. With the SSH laptop client, point MCP `cli` record at a laptop folder. Use the same folder to stop a background recording. Secrets: `up secrets_file=` an absolute 0600 JSON path there + `secret_env: ["VAR=NAME"]`; never put a secret value in a tool argument (clients log them). Flow secrets are redacted from text and reports; screenshots and videos can still show secret pixels.
+`frostline help TOPIC`: `check` (is the machine ready), `trouble` (when something goes wrong), `record` (every flag and the recipe), `motion`, `test` (XCTest and XCUITest), `update`, `mcp`, `view` (the live page), `shared` (a team box), `releases` (which release added what).
+For Maestro, use `frostline flow FILE.yaml` or pipe inline steps to `frostline do -`. UI tests: `help test` first (the XCTest prerequisites). `--time-scale N` is set at `up` only; a take of A app seconds costs A x N host seconds.
+App and input paths are on the Linux machine. Pass launch secrets through a mode-0600 file with `frostline up --secrets FILE --secret-env VAR=NAME`. Keep secret values out of tool arguments. Flow secrets are redacted from text and reports; screenshots and videos can still show secret pixels.

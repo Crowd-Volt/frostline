@@ -211,11 +211,6 @@ class Bisect(unittest.TestCase):
         self.assertEqual((r['verdict'], len(calls)), ('budget', 3))
         self.assertIn('stopped after 3 launches', r['sentence'])
 
-    def test_the_cli_and_mcp_take_the_switch(self):
-        src = (HERE / 'frostline.py').read_text()
-        self.assertIn("dc.add_argument('--bisect'", src)
-        self.assertIn("'--bisect': 'F'", (HERE / 'frostline_serve.py').read_text())
-        self.assertIn("['--bisect'] if a.get('bisect')", (HERE / 'frostline_mcp.py').read_text())
 
 
 if __name__ == '__main__':

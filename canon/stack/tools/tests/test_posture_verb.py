@@ -1,4 +1,4 @@
-"""lab 3 v190: `frostline posture` is one verb everywhere (CLI parser, live-device list, control lease, remote serve, MCP),
+"""lab 3 v190: `frostline posture` is one verb everywhere (CLI parser, live-device list, control lease, remote serve),
 and its regions rule matches the runner's (half = one division region at the screen's centre line).
 Run: python3 -m unittest canon/stack/tools/tests/test_posture_verb.py"""
 
@@ -19,7 +19,6 @@ unittest.addModuleCleanup(_STATE.cleanup)
 os.environ.setdefault("FROSTLINE_STATE", _STATE.name)
 import frostline as F  # noqa: E402
 import frostline_ext as X  # noqa: E402
-import frostline_mcp as M  # noqa: E402
 import frostline_serve as S  # noqa: E402
 
 
@@ -38,14 +37,6 @@ class PostureVerb(unittest.TestCase):
         self.assertEqual(S.VERBS["posture"][1], ["W"])
         a = F.parser().parse_args(["posture", "half"])
         self.assertEqual((a.cmd, a.state), ("posture", "half"))
-
-    def test_mcp_argv(self) -> None:
-        self.assertEqual(
-            M._argv_for("posture", {"state": "half", "wait": 5}),
-            ["posture", "half", "--wait=5"],
-        )
-        with self.assertRaises(ValueError):
-            M._argv_for("posture", {"state": "flat"})
 
 
 if __name__ == "__main__":

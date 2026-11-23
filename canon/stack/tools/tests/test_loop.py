@@ -55,19 +55,10 @@ class LoopText(unittest.TestCase):
         everything = json.dumps(CU.loop('x'))
         self.assertEqual(DC.internal_words(everything), [])
 
-    def test_the_forms_are_real_mcp_calls(self):
-        tools = {n: s for n, _, s in M.TOOLS}
+    def test_the_forms_use_code_mode(self):
         for form in CU.LOOP_FORMS:
-            self.assertIn(form['tool'], tools, form)
-            for key in form.get('arguments', {}):
-                self.assertIn(key, tools[form['tool']]['properties'] if key != 'then' else {'then': 1}, '%s has no argument %s' % (form['tool'], key))
-        say = next(f for f in CU.LOOP_FORMS if f['tool'] == 'type')
-        self.assertEqual(M.argv_for('type', {k: v for k, v in say['arguments'].items() if k != 'then'}),
-                         ['type', '--into=Message', '--submit=return', '--', 'hello'])
-        self.assertIn('type', M.THEN_LOOK_TOOLS)
-        look = next(f for f in CU.LOOP_FORMS if f['tool'] == 'tap_label')
-        self.assertEqual(look['arguments'].get('then'), 'look')
-        self.assertIn('tap_label', M.THEN_LOOK_TOOLS)
+            self.assertEqual(form['tool'], 'execute')
+            self.assertEqual(M.run_input(form['arguments'])[0][:2], ['run', '-'])
 
     def test_the_example_recipe_is_a_flow_the_cli_accepts(self):
         d = scratch_dir(prefix='fl-loop-ex-')
@@ -96,10 +87,6 @@ class LoopText(unittest.TestCase):
             for line in form['cli'].splitlines():
                 self.assertIn(line, text.stdout)
 
-    def test_the_mcp_help_tool_asks_the_cli_for_it(self):
-        self.assertEqual(M.argv_for('help', {'verb': 'loop'}), ['help', '--json', 'loop'])
-        self.assertRegex(M.INSTRUCTIONS, r'verb "loop"')
-        self.assertEqual(DC.internal_words(M.INSTRUCTIONS), [])
 
     def test_the_agent_page_shows_the_same_commands(self):
         skill = (DC.AGENT_DOCS / 'SKILL.md').read_text()
@@ -266,13 +253,6 @@ class ClientNote(unittest.TestCase):
         code, out = self.run_note(['status'], True, FAKE_HUMAN='1')
         self.assertEqual(out, '+ session ready\n')
 
-    def test_the_mcp_up_result_keeps_the_recipes(self):
-        record = {'ok': True, 'state': 'ready', 'cmd': 'up', 'session': 's', 'boot': {'x': 1}, 'ms': 5,
-                  'project': str(self.repo), 'recipes': [{'name': 'open-dj', 'description': 'open the DJ chat'}]}
-        for tool in ('up', 'status'):
-            shaped = json.loads(M.shape_result(tool, {'device': None}, json.dumps(record), 0))
-            self.assertEqual([r['name'] for r in shaped['recipes']], ['open-dj'], tool)
-            self.assertEqual(shaped['project'], str(self.repo))
 
     def test_a_note_never_stops_a_command(self):
         with mock.patch.dict(sys.modules, {'frostline_project': None}):

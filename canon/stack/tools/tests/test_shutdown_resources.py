@@ -135,7 +135,7 @@ class PublicPaths(unittest.TestCase):
         session = dict(self.session, id='selected', run=str(self.run), state=state, t_up=0)
         ns = dict(json=json, Path=Path, R=self.state, STATE=self.state, time=time, os=__import__('os'),
             roots=lambda s: [s['prefix']], own_app_run=lambda s: self.run, _run_created=lambda p: 1,
-            read_session=lambda: session, supervisor_alive=lambda s: False,
+            read_session=lambda: session, supervisor_alive=lambda s: False, RUN_OWNER_ONLY=False,
             killrun=lambda s, sig: [], reap_leftovers=lambda s: ([], []),
             cmd_status_config=lambda: {}, DEVICE='selected', RECIPE=self.state / 'missing',
             _device_host=lambda s: None, _shared_cache_state=lambda *a: {},

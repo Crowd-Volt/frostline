@@ -133,19 +133,6 @@ class Help(unittest.TestCase):
         for word in ('APP time', 'wall:64s', 'app:4s', 'time-scale', 'Host time'):
             self.assertIn(word, fl.TIME_HELP)
 
-    def test_mcp_duration_fields_take_unit_strings(self):
-        spec2 = importlib.util.spec_from_file_location('fl_mcp_units', HERE / 'frostline_mcp.py')
-        mcp = importlib.util.module_from_spec(spec2)
-        sys.path.insert(0, str(HERE))
-        spec2.loader.exec_module(mcp)
-        d = mcp.tdur('duration')
-        self.assertEqual(d['type'], ['number', 'string'])
-        self.assertIn('wall:64s', d['description'])
-        self.assertEqual(mcp.argv_for('swipe', dict(x1=1, y1=2, x2=3, y2=4, ms='wall:64s'))[-1], 'wall:64s')
-        self.assertEqual(mcp.argv_for('swipe', dict(x1=1, y1=2, x2=3, y2=4, ms='300'))[-1], 300)
-        for bad in ('--help', 'wall:--x', '4m', True):
-            with self.assertRaises(ValueError):
-                mcp.argv_for('swipe', dict(x1=1, y1=2, x2=3, y2=4, ms=bad))
 
 
 if __name__ == '__main__':

@@ -29,7 +29,6 @@ import frostline_dev as FD   # noqa: E402
 import frostline_explore as FX   # noqa: E402
 import frostline_human as FH   # noqa: E402
 import frostline_lookdiff as LD   # noqa: E402
-import frostline_mcp as MCP   # noqa: E402
 import frostline_report as FR   # noqa: E402
 import frostline_serve as FS   # noqa: E402
 import frostline_view as FV   # noqa: E402
@@ -231,7 +230,7 @@ class DynamicFrameAndReadiness(unittest.TestCase):
                     mock.patch.object(F, 'get_tree', return_value={'nodes': []}):
                 lk = F.cmd_look(argparse.Namespace(
                     path=str(root / 'look.png'), native=False, scale=None, labels=20, all_labels=False,
-                    diff=None, save_baseline=None, mask=None, inline_png=False))
+                    diff=None, save_baseline=None, mask=None, broker_frame=True, inline_png=False))
             self.assertEqual((lk['w'], lk['h']), (393, 852))
             self.assertEqual(lk['app_scale'], 3)
             self.assertTrue(lk['content_sha256'])
@@ -383,14 +382,7 @@ class CrossToolContracts(unittest.TestCase):
         self.assertEqual(m['status-bar'], (0, 0, 393, 59))
         self.assertEqual(m['home-indicator'], (0, 818, 393, 34))
 
-    def test_mcp_serve_dev_explore_plumbing(self):
-        self.assertIn('--device-type=iphone-16', MCP.argv_for('up', {'app': 'Demo', 'device_type': 'iphone-16'}))
-        self.assertIn('--device-type=393x852', MCP.argv_for('test', {'target': '/tmp/x', 'device_type': '393x852'}))
-        self.assertIn('device_type', MCP.SHORT_KEYS)
-        self.assertIn('screen', MCP.SHORT_KEYS)
-        dev_schema = next(sc for n, _, sc in MCP.TOOLS if n == 'devices')
-        self.assertIn('types', dev_schema['properties'])
-
+    def test_serve_dev_explore_plumbing(self):
         rec = {'name': 'u', 'scopes': ['drive'], 'devices': ['d1'], 'hash': 'h'}
         self.assertIn('--device-type=iPhone 16 Pro', FS.checked_argv(rec, ['up', 'Demo', '--device-type', 'iPhone 16 Pro']))
         self.assertEqual(FS.checked_argv(rec, ['devices', 'types']), ['devices', 'types'])

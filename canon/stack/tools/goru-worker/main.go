@@ -198,29 +198,18 @@ func main() {
 		return
 	}
 
-	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "expected serve or connect and its descriptors")
+	if len(os.Args) < 3 || os.Args[1] != "run" {
+		fmt.Fprintln(os.Stderr, "expected run and its limits")
 		os.Exit(2)
 	}
-	var err error
-	switch os.Args[1] {
-	case "serve":
-		err = serve(os.Args[2:])
-	case "connect":
-		var result outcome
-		result, err = connect(os.Args[2:])
-		if err == nil {
-			io.WriteString(os.Stdout, result.Output)
-			if result.Error != "" {
-				fmt.Fprintln(os.Stderr, result.Error)
-			}
-			os.Exit(result.Code)
-		}
-	default:
-		err = errors.New("unknown worker mode")
-	}
+	result, err := runOnce(os.Args[2:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	io.WriteString(os.Stdout, result.Output)
+	if result.Error != "" {
+		fmt.Fprintln(os.Stderr, result.Error)
+	}
+	os.Exit(result.Code)
 }

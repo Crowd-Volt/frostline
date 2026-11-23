@@ -19,7 +19,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-locale-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402
-import frostline_mcp as M   # noqa: E402
 from _names import RUNNER_PY
 
 LAUNCH = HERE.parent / 'runner/launch.py'
@@ -45,9 +44,6 @@ class Cli(unittest.TestCase):
             with self.assertRaises(F.Fail):
                 variant(**kw)
 
-    def test_mcp(self):
-        self.assertEqual(M.argv_for('up', {'app': 'Demo', 'language': 'fr-FR', 'locale': 'fr_FR'})[-2:],
-                         ['--language=fr-FR', '--locale=fr_FR'])
 
 
 class LaunchTokens(unittest.TestCase):

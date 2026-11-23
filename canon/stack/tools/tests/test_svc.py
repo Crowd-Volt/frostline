@@ -25,8 +25,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-svc-'))
 sys.dont_write_bytecode = True
 _argv = sys.argv
 sys.argv = ['frostline']
-import frostline_mcp as M          # noqa: E402
-import frostline_mcp_member as MM  # noqa: E402
 import frostline_project as P      # noqa: E402
 import frostline_svc as S          # noqa: E402
 sys.argv = _argv
@@ -555,29 +553,19 @@ class ServiceAccount(Base):
 
 
 class McpArguments(Base):
-    def test_json_goes_before_the_double_dash_so_the_users_command_gets_its_own_arguments(self):
-        self.assertEqual(MM.with_json(['job', 'run', 'a', '--', 'echo', 'hi']), ['job', 'run', 'a', '--json', '--', 'echo', 'hi'])
-        self.assertEqual(MM.with_json(['--device', 'd', 'svc', 'status']), ['--device', 'd', 'svc', 'status', '--json'])
-        seen = []
-
-        def invoke(argv):
-            seen.append(argv)
-            return mock.Mock(stdout=json.dumps({'ok': True, 'jobs': []}), returncode=0)
-        MM.member_call('cli', {'argv': ['job', 'run', 'a', '--', 'echo', 'hi', '--json']}, None, invoke)
-        self.assertEqual(seen[0], ['job', 'run', 'a', '--json', '--', 'echo', 'hi', '--json'])   # the user's own --json stays theirs
 
     def test_a_command_with_arguments_runs_once_through_the_real_client_and_answers_json(self):
         import subprocess
         env = dict(os.environ, HOME=str(self.state / 'home'), XDG_STATE_HOME=str(self.state), FROSTLINE_HOME=str(TOOLS_DIR.parent), FROSTLINE_NO_PYCACHE='1')
         argv = [sys.executable, '-B', str(TOOLS_DIR / 'frostline_client.py')]
-        command = MM.with_json(['job', 'run', 'argjob', '--', 'sh', '-c', 'echo "$0 $1"; sleep 2', 'one', 'two'])
+        command = ['job', 'run', 'argjob', '--json', '--', 'sh', '-c', 'echo "$0 $1"; sleep 2', 'one', 'two']
         p = subprocess.run(argv + command, capture_output=True, text=True, env=env, timeout=60)
         o = json.loads(p.stdout.strip().splitlines()[-1])
         self.assertEqual((p.returncode, o['ok'], o['jobs'][0]['state']), (0, True, 'running'))
         self.assertEqual(o['jobs'][0]['argv'], ['sh', '-c', 'echo "$0 $1"; sleep 2', 'one', 'two'])   # no extra --json
         got = S.wait('argjob', 20)
         self.assertEqual(got['tail'], ['one two'])
-        p = subprocess.run(argv + MM.with_json(['job', 'run', 'argjob', '--', 'true']), capture_output=True, text=True, env=env, timeout=60)
+        p = subprocess.run(argv + ['job', 'run', 'argjob', '--json', '--', 'true'], capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(json.loads(p.stdout.strip().splitlines()[-1])['ok'], True)   # a finished job's name can be used again
 
     def test_a_start_that_fails_after_the_process_started_leaves_nothing_running(self):
@@ -842,60 +830,7 @@ class PsAndDown(Base):
     def test_ps_with_no_jobs_never_goes_through_here(self):
         self.assertEqual(S.names(), [])   # main() checks this first and takes the old exec path
 
-    def test_mcp_member_owns_default_device_and_jobs(self):
-        self.assertFalse(MM.member_tool('ps', None))
-        # `status` stays on the service so a read is never queued behind member work; the proxy adds the caller's
-        # default device to its answer. `down` and `down_all` run for the member.
-        self.assertFalse(MM.member_tool('status', {}))
-        for name in ('down', 'down_all'):
-            self.assertTrue(MM.member_tool(name, {}), name)
-        S.start('plain', ['sleep', '40'])
-        self.assertTrue(MM.member_tool('ps', None))
-        self.assertTrue(MM.member_tool('ps', {}))
 
-    def test_an_mcp_down_stops_the_session_jobs_and_says_so(self):
-        S.start('tied', ['sleep', '41'], session='default')
-        seen = []
-
-        def invoke(argv):
-            seen.append(argv)
-            with self.fake('import json;print(json.dumps({"ok": True, "state": "ended", "down_s": 1.0}))'):
-                p = io.StringIO()
-                with redirect_stdout(p):
-                    FCL.run_down_with_jobs(['down'], ['down'], True, False)
-            return mock.Mock(stdout=p.getvalue(), returncode=0)
-        out = MM.member_call('down', {}, None, invoke)
-        self.assertEqual(seen, [['down', '--json']])
-        self.assertEqual((out['ok'], out['state'], out['jobs_stopped']), (True, 'ended', ['tied']))
-        self.assertEqual(S.current('tied')['reason'], 'session')
-        out = MM.member_call('down_all', {}, None, lambda argv: mock.Mock(stdout=json.dumps({'ok': True, 'all': True, 'count': 0}), returncode=0))
-        self.assertTrue(out['ok'])
-
-
-class Mcp(unittest.TestCase):
-    def test_cli_and_wait_reach_the_member_process_for_your_jobs(self):
-        self.assertTrue(MM.member_tool('cli', {'argv': ['svc', 'status']}))
-        self.assertTrue(MM.member_tool('cli', {'argv': ['job', 'run', 'x', '--', 'true']}))
-        self.assertTrue(MM.member_tool('cli', {'argv': ['recipe', 'list']}))
-        self.assertFalse(MM.member_tool('cli', {'argv': ['ps']}))
-        self.assertFalse(MM.member_tool('cli', {'argv': []}))
-        self.assertTrue(MM.member_tool('wait', {'condition': 'job', 'arg': 'x'}))
-        self.assertFalse(MM.member_tool('wait', {'condition': 'ready'}))
-        self.assertEqual(M.argv_for('wait', {'condition': 'job', 'arg': 'build', 'timeout': 30}), ['wait', '--timeout=30', '--for', 'job', 'build'])
-        props = {n: s for n, _, s in M.TOOLS}['wait']['properties']
-        self.assertIn('job', props['condition']['enum'])
-        for verb in ('svc', 'job', 'recipe'):
-            self.assertEqual(M.passthrough_argv([verb, 'status']), [verb, 'status'])
-
-    def test_a_cli_call_answers_as_the_verb_it_ran(self):
-        seen = []
-
-        def invoke(argv):
-            seen.append(argv)
-            return mock.Mock(stdout=json.dumps({'ok': True, 'cmd': 'svc', 'jobs': []}), returncode=0)
-        out = MM.member_call('cli', {'argv': ['svc', 'status']}, None, invoke)
-        self.assertEqual(seen, [['svc', 'status', '--json']])
-        self.assertEqual((out['ok'], out['jobs']), (True, []))
 
 
 if __name__ == '__main__':

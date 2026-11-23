@@ -19,7 +19,7 @@ _argv = sys.argv
 sys.argv = ['frostline']
 import frostline as F           # noqa: E402
 import frostline_look as LK     # noqa: E402
-import frostline_mcp as M       # noqa: E402
+import frostline_do as DO       # noqa: E402
 sys.argv = _argv
 
 
@@ -251,13 +251,13 @@ class Unchanged(unittest.TestCase):
         self.assertTrue(F.parser().parse_args(['type', '--replace', 'x']).replace)
         a = F.parser().parse_args(['type', '--submit=go', 'x'])
         self.assertEqual(a.submit, 'go')
-        self.assertEqual(M.argv_for('type', {'text': 'hello', 'into': '<secure field>', 'submit': 'return', 'index': 0}),
+        self.assertEqual(DO.argv_for('type', {'text': 'hello', 'into': '<secure field>', 'submit': 'return', 'index': 0}),
                          ['type', '--into=<secure field>', '--submit=return', '--index=0', '--', 'hello'])
-        self.assertEqual(M.argv_for('type', {'text': 'hi'}), ['type', '--', 'hi'])
-        self.assertEqual(M.argv_for('type', {'text': 'hi', 'replace': True}), ['type', '--replace', '--', 'hi'])
-        props = {n: s for n, _, s in M.TOOLS}['type']['properties']
+        self.assertEqual(DO.argv_for('type', {'text': 'hi'}), ['type', '--', 'hi'])
+        self.assertEqual(DO.argv_for('type', {'text': 'hi', 'replace': True}), ['type', '--replace', '--', 'hi'])
+        props = DO.STEP_SCHEMAS['type']['properties']
         self.assertTrue({'into', 'submit', 'index'} <= set(props))
-        self.assertIn('type', M.THEN_LOOK_TOOLS)   # `then: "look"` as for the other verbs
+        self.assertIn('type', DO.THEN_LOOK_TOOLS)   # `then: "look"` as for the other verbs
 
 
 if __name__ == '__main__':

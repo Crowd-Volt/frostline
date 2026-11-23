@@ -19,7 +19,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-wait-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402
-import frostline_mcp as M   # noqa: E402
 import frostline_wait as FW   # noqa: E402
 
 
@@ -270,9 +269,6 @@ class Cli(unittest.TestCase):
         with self.assertRaises(F.Fail) as c:
             self.wait('--for', 'nonsense')
         self.assertEqual(c.exception.kind, 'usage')
-        self.assertEqual(M.argv_for('wait', {'condition': 'ready', 'timeout': 60}), ['wait', '--timeout=60', '--for', 'ready'])
-        self.assertEqual(M.argv_for('wait', {'condition': 'run-done', 'arg': 'last'}), ['wait', '--for', 'run-done', 'last'])
-        self.assertIn('wait', {n for n, _, _ in M.TOOLS})
 
 
 if __name__ == '__main__':

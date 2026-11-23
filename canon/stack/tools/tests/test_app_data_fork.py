@@ -239,8 +239,6 @@ class Command(unittest.TestCase):
     def test_the_options_exist_for_the_cli_and_for_mcp(self):
         args = F.parser().parse_args(['up', 'Hello', '--from', 'a-s1', '--from-limit-mib', '64'])
         self.assertEqual((args.from_device, args.from_limit_mib), ('a-s1', 64))
-        import frostline_mcp as MCP
-        self.assertEqual(MCP.argv_for('up', {'app': 'Hello', 'from': 'a-s1'}), ['up', 'Hello', '--from=a-s1'])
 
 
 if __name__ == '__main__':

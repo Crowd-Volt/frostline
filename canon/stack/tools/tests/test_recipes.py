@@ -20,8 +20,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-rec-'))
 sys.dont_write_bytecode = True
 _argv = sys.argv
 sys.argv = ['frostline']
-import frostline_mcp as M          # noqa: E402
-import frostline_mcp_member as MM  # noqa: E402
 import frostline_project as P      # noqa: E402
 import frostline_recipes as RC     # noqa: E402
 sys.argv = _argv
@@ -234,34 +232,26 @@ class Client(unittest.TestCase):
     def test_dry_run_through_cli_and_mcp_for_named_default_and_list(self):
         write(self.repo / '.frostline', 'project.yaml', 'app: T3Code\ndefault_recipe: open-add\n')
 
-        def invoke(argv):
-            rc, stdout, _ = self.run_recipe([arg for arg in argv[1:] if arg != '--json'])
-            return mock.Mock(returncode=rc, stdout=stdout.encode())
-
         for checked in (True, False):
             plan = {'ok': True, 'dry_run': True, 'steps': 2,
                     'commands': {'tapOn': 1, 'assertVisible' if checked else 'inputText': 1}}
             for target in (['open-add'], []):
-                for route in ('cli', 'terminal', 'mcp cli'):
+                for route in ('cli', 'terminal'):
                     with self.subTest(checked=checked, target=target, route=route):
                         args = target + ['--dry-run']
                         self.answers = [(0, plan)]
-                        if route == 'mcp cli':
-                            report = MM.member_call('cli', {'argv': ['recipe'] + args}, None, invoke)
-                        else:
-                            rc, out, _ = self.run_recipe(args, json_out=route != 'terminal')
-                            self.assertEqual(rc, 0)
-                            if route == 'terminal':
-                                self.assertIn('would run 2 steps', out)
-                                self.assertEqual('no step of this recipe checks' in out, not checked)
-                                continue
-                            report = json.loads(out)
+                        rc, out, _ = self.run_recipe(args, json_out=route != 'terminal')
+                        self.assertEqual(rc, 0)
+                        if route == 'terminal':
+                            self.assertIn('would run 2 steps', out)
+                            self.assertEqual('no step of this recipe checks' in out, not checked)
+                            continue
+                        report = json.loads(out)
                         self.assertEqual((report['ok'], report['dry_run'], report['steps']), (True, True, 2))
                         self.assertEqual(report.get('unchecked', False), not checked)
             self.assertEqual(self.answers, [])
         args = ['recipe', 'list', '--dry-run']
         self.assertTrue(json.loads(self.run_recipe(args[1:])[1])['ok'])
-        self.assertTrue(MM.member_call('cli', {'argv': args}, None, invoke)['ok'])
 
     def test_a_failed_recipe_keeps_the_flow_exit_status_and_explains_itself(self):
         self.answers = [(11, FAILED)]
@@ -300,76 +290,6 @@ class Client(unittest.TestCase):
         rc, out, _ = self.run_recipe(['list'], json_out=False)
         self.assertIn('1 recipe in %s' % self.repo, out)
         self.assertIn('open-add  open the Add environment screen', out)
-
-
-class Mcp(unittest.TestCase):
-    def test_flow_takes_a_recipe_and_an_app_and_values(self):
-        self.assertEqual(M.argv_for('flow', {'recipe': 'open-dev', 'app': 'T3Code', 'env': {'URL': 'http://x', 'A': 'b'}, 'env_file': '/home/me/s.env'}),
-                         ['recipe', 'open-dev', '--app=T3Code', '--env-file=/home/me/s.env', '-e', 'A=b', '-e', 'URL=http://x'])
-        self.assertEqual(M.argv_for('flow', {'recipe': 'list'}), ['recipe', 'list'])
-        self.assertEqual(M.argv_for('flow', {'file': '/f.yaml', 'app': 'X', 'env': {'K': 'v'}}), ['flow', '/f.yaml', '-e', 'K=v', '--app=X'])
-
-    def test_app_and_live_are_the_same_fields_as_tooling_903_adds(self):
-        """#903 (tooling) adds `app` and `live` to the MCP flow tool: the same name, type, check and one-token form, so whichever
-        lands second rebases without a change of meaning"""
-        props = {n: s for n, _, s in M.TOOLS}['flow']['properties']
-        self.assertEqual(props['app']['type'], 'string')
-        self.assertEqual(props['live']['type'], 'boolean')
-        self.assertIn('idle device', props['app']['description'])
-        self.assertIn('an added app\'s name', props['app']['description'])
-        for app in ('settings', 'My App', '-odd', '/home/me/My.app'):
-            self.assertIn('--app=' + app, M.argv_for('flow', {'file': '/home/me/login.yaml', 'app': app}))
-            self.assertIn('--app=' + app, M.argv_for('flow', {'recipe': 'x', 'app': app}))
-        self.assertIn('--live', M.argv_for('flow', {'file': '/home/me/x.json', 'live': True}))
-        self.assertFalse(any(x.startswith('--app') for x in M.argv_for('flow', {'file': '/home/me/x.yaml'})))
-        for bad in ('', '   ', 5, ['x']):
-            for call in ({'file': '/x.yaml'}, {'recipe': 'x'}):
-                with self.assertRaises(ValueError, msg=str(bad)):
-                    M.argv_for('flow', dict(call, app=bad))
-
-    def test_the_arguments_are_checked(self):
-        for bad in ({'recipe': 'a', 'yaml': 'x'}, {'recipe': 'a', 'file': '/f'}, {'recipe': 'a', 'env': {'bad name': 'v'}},
-                    {'recipe': 'a', 'env': {'K': 3}}, {'recipe': '-x'}, {}):
-            with self.assertRaises(ValueError, msg=str(bad)):
-                M.argv_for('flow', bad)
-
-    def test_the_schema_lists_the_new_arguments(self):
-        props = {n: s for n, _, s in M.TOOLS}['flow']['properties']
-        for k in ('recipe', 'app', 'env', 'env_file'):
-            self.assertIn(k, props)
-
-    def test_a_flow_with_an_env_file_is_answered_by_the_member_and_inline_text_becomes_a_file_of_yours(self):
-        self.assertTrue(MM.member_tool('flow', {'file': '/f.yaml', 'env_file': '/home/me/s.env'}))
-        self.assertFalse(MM.member_tool('flow', {'file': '/f.yaml', 'env': {'A': 'b'}}))
-        seen = {}
-
-        def invoke(argv):
-            path = argv[argv.index('flow') + 1]
-            seen['path'], seen['text'] = path, Path(path).read_text()
-            seen['mode'] = os.stat(path).st_mode & 0o777
-            seen['dir'] = os.path.dirname(path)
-            seen['dirmode'] = os.stat(seen['dir']).st_mode & 0o777
-            return mock.Mock(stdout=json.dumps({'ok': True, 'passed': 1}), returncode=0)
-        out = MM.member_call('flow', {'yaml': 'appId: x\n---\n- launchApp\n', 'env_file': '/home/me/s.env'}, None, invoke)
-        self.assertTrue(out['ok'])
-        self.assertEqual((seen['text'], seen['mode'], seen['dirmode']), ('appId: x\n---\n- launchApp\n', 0o644, 0o700))   # its own private folder, the file readable so it is staged
-        self.assertNotEqual(seen['dir'], tempfile_gettempdir())
-        self.assertFalse(os.path.exists(seen['dir']))
-        self.assertIn('NOT secret', {n: d for n, d, _ in M.TOOLS}['flow'] and {n: s for n, _, s in M.TOOLS}['flow']['properties']['env']['description'])
-
-    def test_a_recipe_call_is_answered_by_the_member_process_not_the_service(self):
-        self.assertTrue(MM.member_tool('flow', {'recipe': 'x'}))
-        self.assertFalse(MM.member_tool('flow', {'yaml': 'x'}))
-        self.assertFalse(MM.member_tool('flow', None))
-        self.assertTrue(MM.member_tool('up', {}))
-        seen = []
-
-        def invoke(argv):
-            seen.append(argv)
-            return mock.Mock(stdout=json.dumps({'ok': True, 'passed': 2, 'cmd': 'recipe'}), returncode=0)
-        out = MM.member_call('flow', {'recipe': 'open-add', 'app': 'T3Code'}, None, invoke)
-        self.assertEqual(seen, [['recipe', 'open-add', '--app=T3Code', '--json']])
-        self.assertEqual((out['ok'], out['passed']), (True, 2))
 
 
 if __name__ == '__main__':

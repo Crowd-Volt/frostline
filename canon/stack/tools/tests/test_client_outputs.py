@@ -235,7 +235,7 @@ class ClientOutputs(unittest.TestCase):
             self.assertEqual(o['error'], 'permission')
             self.assertIn('on the Frostline machine', o['message'])
             self.assertIn('Paths are on the machine that runs frostline', o['message'])
-            self.assertIn('MCP record tool', o['message'])
+            self.assertIn('frostline artifacts', o['message'])
             self.assertNotIn('Errno', o['message'])
             self.assertNotIn('Permission denied', o['message'])
             self.assertFalse(self.seen.exists())

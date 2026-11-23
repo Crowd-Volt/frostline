@@ -7,7 +7,6 @@ while the dev launcher's alert "Error loading app" / "Failed to connect to http:
 These tests fail on that code: the wait must stop for the alert, say what it reads, and never suggest a longer wait."""
 import argparse
 import importlib.util
-import json
 import os
 import sys
 import tempfile
@@ -184,13 +183,6 @@ class TraceRow12(unittest.TestCase):
         self.assertIn('Did you mean', error.message)
         self.assertEqual(error.extra['next'], 'frostline wait-for "Big bundle r18" --contains')
 
-    def test_mcp_keeps_hints_and_builds_a_callable_retry(self):
-        raw = {'ok': False, 'error': 'timeout', 'near_matches': ['Big bundle r18 edit3'],
-               'next': 'frostline wait-for "Big bundle r18" --contains'}
-        response = json.loads(mcp.shape_result('wait_for', {'device': 'tool-test'}, json.dumps(raw), 5))
-        self.assertEqual(response['near_matches'], raw['near_matches'])
-        self.assertEqual(response['next'], {'tool': 'cli', 'arguments': {
-            'argv': ['wait-for', 'Big bundle r18', '--contains'], 'device': 'tool-test'}})
 
     def test_still_screen_names_the_visible_spelling_without_matching_it(self):
         node = {'i': 0, 'label': 'Development Build', 'vis': True, 'c': [200, 90]}
@@ -306,17 +298,6 @@ class FreshLabelEvidence(unittest.TestCase):
 
 
 class Surface(unittest.TestCase):
-    def test_mcp_passes_fail_if_as_one_word_each_and_the_served_route_allows_it(self):
-        self.assertEqual(mcp.argv_for('wait_for', {'label': 'Development Build', 'gone': True, 'fail_if': ['Error loading app', '--x'],
-                                                   'ignore_alerts': True, 'timeout': 180}),
-                         ['wait-for', '--gone', '--fail-if=Error loading app', '--fail-if=--x', '--ignore-alerts', '--timeout=180', '--',
-                          'Development Build'])
-        sspec = importlib.util.spec_from_file_location('fl_wff_serve', HERE / 'frostline_serve.py')
-        serve = importlib.util.module_from_spec(sspec)
-        sspec.loader.exec_module(serve)
-        table = next(v for v in vars(serve).values() if isinstance(v, dict) and 'wait-for' in v and isinstance(v['wait-for'], tuple))
-        self.assertEqual(table['wait-for'][2]['--fail-if'], 'T+')
-        self.assertEqual(table['wait-for'][2]['--ignore-alerts'], 'F')
 
     def test_the_parser_takes_the_new_options(self):
         a = fl.parser().parse_args(['wait-for', 'Development Build', '--gone', '--fail-if', 'Error loading app', '--fail-if', 'x'])

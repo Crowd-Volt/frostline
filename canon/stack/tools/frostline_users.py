@@ -32,6 +32,7 @@ import pwd
 import re
 import time
 from pathlib import Path
+from typing import Any
 
 USERS_GROUP = 'frostline-users'
 ADMIN_GROUP = 'frostline-admin'
@@ -50,7 +51,7 @@ DEVICE_READS = {'status', 'screenshot', 'ui-tree', 'ocr', 'find', 'wait-for', 'w
                 'look', 'stats', 'logs', 'record', 'audio', 'snapshot', '_evidence', 'expect'}
 RESOLVED_READS = {'devices', 'ps', 'run', 'wait', 'doctor', 'report', '_read-run', '_shot'}
 # commands that never act on a device (box-wide, or checked inside the command itself: add/remove check the app's owner)
-NO_DEVICE = {'apps', 'add', 'remove', 'help', 'selftest', 'version', 'skill', 'setup', 'update', 'mcp', 'view',
+NO_DEVICE = {'artifacts', 'apps', 'add', 'remove', 'help', 'selftest', 'version', 'skill', 'setup', 'update', 'mcp', 'view',
              'run'}   # tooling lane: `run show/list` checks the run's own owner (frostline.py _run_arg)
 # the runtime's own commands (spawned by the CLI itself; never reached directly: the gate marker is not passed by sudo)
 INTERNAL = {'prewarm', 'ls-prep'}
@@ -1192,3 +1193,12 @@ def app_name_error(name):
 
 def valid_app_name(name):
     return app_name_error(name) is None
+
+
+def code_read_denial(root: Path, device: str | None, session: dict[str, Any] | None, selected: str, owner_only: bool) -> str | None:
+    if owner_only and multi_user():
+        actor = read_actor()[0]
+        owner = device_owner(root, device, session)
+        if device != selected or actor is None or owner != actor:
+            return 'A code-mode run reads only the selected device and its own run records.'
+    return read_denial(root, device, session)

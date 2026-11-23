@@ -30,7 +30,7 @@ def _load(name):
 
 
 C = _load('frostline_client_main')
-import frostline_mcp_member as M  # noqa: E402
+import frostline_mcp as M  # noqa: E402
 
 
 class Base(unittest.TestCase):
@@ -218,34 +218,32 @@ class SessionVerb(Base):
 
 class McpConnection(Base):
     def test_the_words_for_the_session_are_taken_out_before_the_server_sees_them(self):
-        argv, opts = C.take_session_args(['mcp', '--session', 'abc', '--keep', '--grace=30', '--name', 'n1', '--member-out', '/x'])
-        self.assertEqual(argv, ['mcp', '--member-out', '/x'])
+        argv, opts = C.take_session_args(['mcp', '--session', 'abc', '--keep', '--grace=30', '--name', 'n1', '--list-tools'])
+        self.assertEqual(argv, ['mcp', '--list-tools'])
         self.assertEqual(opts, {'session': 'abc', 'keep': True, 'grace': '30', 'name': 'n1'})
         self.assertEqual(C.take_session_args(['status']), (['status'], {}))
 
     def test_a_connection_is_a_session_with_a_device_and_tells_the_agent(self):
         sent, started = [], []
 
-        def fake_run(argv, env, invoke, stdin, stdout, device, default_device=None, session=None, on_input_end=None):
-            sent.append((device(), default_device(), session()))
-            if on_input_end is not None:
-                on_input_end()   # REVIEW-1286 F1: the connection stamps when it left; the keeper ends only what began before
-                left = SES.read(session()['id'])
-                sent[-1] += ((left.get('left_at'), left.get('left_pid')),)
-            return 0
+        def fake_serve(invoke, stdin, stdout, device, instructions):
+            rec = SES.read(os.environ[SES.ENV])
+            self.assertIn(rec['id'], instructions)
+            sent.append((device(), rec['device'], rec))
 
-        with mock.patch.object(M, 'run', fake_run), mock.patch.object(C, 'sudo_argv', lambda p, i: p), mock.patch.object(C, 'env_for', lambda j: {}), \
+        with mock.patch.object(M, 'serve', fake_serve), mock.patch.object(C, 'sudo_argv', lambda p, i: p), mock.patch.object(C, 'env_for', lambda j: {}), \
                 mock.patch.object(C, 'DEVICE_ARG', None), \
                 mock.patch.object(SES, 'ensure_keeper', lambda sid, client: started.append((sid, client))):
             rc = C.mcp_staged(['mcp'], False, False)
             self.assertEqual(rc, 0)
-            device, saved, info = sent[0][:3]
+            device, saved, info = sent[0]
             self.assertRegex(device, r'^a-[0-9a-f]{8}$')
             self.assertEqual((saved, info['device']), (device, device))
             self.assertEqual(info['id'], os.environ[SES.ENV])
             self.assertEqual(SES.read(info['id'])['pid'], os.getpid())
-            self.assertEqual(sent[0][3][1], os.getpid())
-            self.assertIsInstance(sent[0][3][0], float)
+            left = SES.read(info['id'])
+            self.assertEqual(left['left_pid'], os.getpid())
+            self.assertIsInstance(left['left_at'], float)
             first = info['id']
             self.assertEqual(started, [(first, os.path.abspath(C.ENTRY))])   # one keeper for the session, started by its connection
             os.environ.pop(SES.ENV)

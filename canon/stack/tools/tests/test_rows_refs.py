@@ -327,19 +327,6 @@ class ClientAndMcp(unittest.TestCase):
             dest = next((val for _i, opt, val in C._parse_rest(argv[1:], look_val_opts) if opt is None and not val.isdigit()), None)
             self.assertEqual(dest, want)
 
-    def test_mcp_tap_ref_and_look_only_argv_and_core_budget(self):
-        self.assertEqual(M._argv_for('tap', {'ref': '@e2~s1'}), ['tap', '@e2~s1'])
-        self.assertEqual(M._argv_for('type', {'into': '@e3~s1', 'text': 'hi'}), ['type', '--into=@e3~s1', '--', 'hi'])
-        self.assertEqual(M._argv_for('look', {'only': 'buttons'}), ['look', '--only=buttons'])
-        self.assertEqual(M.argv_for('tap', {'x': 20, 'y': 30, 'only': 'buttons'}), ['tap', 20, 30, '--only=buttons'])
-        self.assertEqual(M.argv_for('type', {'text': '--hello', 'only': 'fields'}),
-                         ['type', '--only=fields', '--', '--hello'])
-        with self.assertRaises(ValueError):
-            M._argv_for('tap', {})
-        with mock.patch.object(M, 'reply') as reply, mock.patch.object(M, 'TOOLS_MODE', 'core'):
-            M.handle({'method': 'tools/list', 'id': 1})
-        listed = reply.call_args.args[1]['tools']
-        self.assertLessEqual(len(M.dumps(listed).encode()), 12000)
 
 
 if __name__ == '__main__':

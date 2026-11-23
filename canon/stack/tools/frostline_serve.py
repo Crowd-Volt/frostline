@@ -27,7 +27,7 @@ Boundaries (second review): an app installed or launched through serve is native
 single-user box the service user is the account that runs serve, so such an app can read the token store, the audit log and
 every token's area: there `install` (and `drive` of an app someone else installed) is not a boundary. It is one only on a
 team box where serve runs as a member account (not an admin, not the service user). Tokens of one account share its app store,
-session history and MCP stage folder; an unpinned drive token has the whole viewer.
+session history; an unpinned drive token has the whole viewer.
 
 Each token has its own area, SPOOL/<token name>/ (uploads in up/, outputs in out/; mode 700): uploads, outputs and /v1/files stay
 inside it. The spool is not the remote client's ~/.frostline-remote (which holds a viewer token).
@@ -56,7 +56,12 @@ from socketserver import ThreadingUnixStreamServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
+import frostline_artifacts as ART
 import frostline_users as USERS
+from frostline_serve_policy import (APPNAME, DEVICE, GLOBAL_FLAGS, MCP_AUTH_ENV, RUNNAME, SCOPES, WAIT_CONDS, WORD,
+                                    Refused, device_for, is_admin, require_verb_scope, scopes_of)
+
+from frostline_serve_policy import VERBS as VERBS
 
 MEMBER_WRAPPER = '/usr/local/bin/frostline'
 AGENT_TOKEN_PREFIX = 'flad_'
@@ -198,120 +203,6 @@ MAX_SESSIONS = 4           # MCP sessions per token
 AUDIT_MAX = 64 << 20       # past this audit.jsonl is renamed audit-<UTC time>.jsonl (never deleted: review 2 N6)
 UNAUTH_PER_MIN = 60        # audit lines per minute for requests without a valid token; the rest are counted in one line
 NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')
-DEVICE = re.compile(r'^[0-9A-Za-z][0-9A-Za-z-]{0,39}$')
-SCOPES = ('drive', 'install', 'admin')
-
-# ------------------------------------------------------------------------------------------------------------ the verb table
-# Kinds: F flag; N a finite number; N2 two numbers; W a word (no '/', no NUL; letters, digits and . _ : , @ + % = # ( ) - space);
-# T free text (never a path the CLI opens); A an app (an added app's name, owner/name, or a path in the area); PI a path in the
-# token's area (or an app bundle its own flb built); PO an output path in the area; PO- the same, or '-' (stdout).
-# T+ text that may be given more than once (action='append'); COND a `wait --for` condition (first-ui | ready | device-gone |
-# cache-ready | background-idle, or run-done RUN, or file PI); RUN a run record name (last or a name): the run must be one of
-# the call's own device (checked against RUN/session.json through the CLI before the call, then pinned by name).
-_DRIVE_WAIT = {'--timeout': 'N'}
-# lab 5 r5 (#685): every action can say what must happen after it
-EXPECT_ACTIONS = ('tap', 'double-tap', 'swipe', 'hold', 'key', 'type', 'tap-label', 'back', 'pinch')
-_EXPECT_OPTS = {'--expect-visible': 'T+', '--expect-gone': 'T+', '--expect-change': 'F', '--expect-navigated': 'F',
-                '--expect-contains': 'F', '--expect-timeout': 'W', '--step': 'W'}
-WAIT_CONDS = {'first-ui': None, 'ready': None, 'device-gone': None, 'cache-ready': None, 'background-idle': None,
-              'run-done': 'RUN', 'file': 'PI'}
-VERBS = {
-    'up': ('drive', ['A'], {'--name': 'W', '--minutes': 'N', '--timeout': 'N', '--time-scale': 'N', '--ui-timeout': 'N',
-                            '--appearance': 'W', '--language': 'W', '--locale': 'W', '--device-type': 'W', '--status-bar-941': 'F', '--auto-allow-alerts': 'F',
-                            '--doctor': 'F', '--clear-state': 'F', '--keychain': 'F', '--keep-keychain': 'F', '--location': 'W',
-                            '--dev': 'F', '--metro': 'F', '--no-wait': 'F', '--app': 'PI', '--app-arg': 'T'}),
-    # (review 2 N7: --secrets/--secret-env/--secret-arg set any environment variable of the app, DYLD_* included: admin only)
-    'down': ('drive', [], dict(_DRIVE_WAIT)),
-    'relaunch': ('drive', [], {'--timeout': 'N', '--clear-state': 'F', '--keychain': 'F', '--keep-keychain': 'F', '--app': 'PI',
-                               '--until': 'W', '--app-only': 'F'}),
-    'tap': ('drive', ['N', 'N'], {'--hold': 'N', '--text': 'T', '--contains': 'F', '--nth': 'N', '--wait': 'N', '--ocr-only': 'F'}),
-    'double-tap': ('drive', ['N', 'N'], {'--hold': 'N', '--gap': 'N'}),
-    'swipe': ('drive', ['N', 'N', 'N', 'N', 'N'], {'--duration': 'N', '--ease': 'W'}),
-    'pinch': ('drive', ['N', 'N', 'N', 'N'], {'--distance': 'N', '--angle': 'N'}),
-    'multitouch': ('drive', ['PI'], {}),
-    'hold': ('drive', ['N', 'N'], {'--ms': 'W', '--to': 'N2', '--move-ms': 'W', '--after-ms': 'W'}),
-    'type': ('drive', ['T'], {'--via': 'W', '--no-verify': 'F', '--secret': 'F', '--no-check': 'F'}),
-    'key': ('drive', ['W'], {'--count': 'N', '--hold': 'W', '--gap': 'W', '--down': 'F', '--up': 'F', '--timeline': 'W'}),
-    'open-url': ('drive', ['T'], {'--inline-png': 'F'}),
-    'back': ('drive', [], dict(_DRIVE_WAIT)),
-    'restart-app': ('drive', [], dict(_DRIVE_WAIT)),
-    'snapshot': ('drive', [], dict(_DRIVE_WAIT)),
-    'rotate': ('drive', ['W'], {'--wait': 'N'}),
-    'screenshot': ('drive', ['PO-'], {'--native': 'F', '--scale': 'W'}),
-    'record': ('drive', ['PO'], {'--seconds': 'N:600', '--background': 'F', '--stop': 'F', '--region': 'W', '--scale': 'W', '--video': 'F',
-                                 '--no-audio': 'F', '--raw': 'F', '--max-mb': 'N:2048', '--slowmo': 'N:1000', '--strip': 'F',
-                                 '--strip-every': 'N', '--strip-count': 'N:200', '--motion': 'F'}),
-    'ui-tree': ('drive', [], {'--all': 'F', '--compact': 'F', '--diff': 'F'}),
-    'find': ('drive', ['T'], {'--contains': 'F', '--index': 'N', '--wait': 'N', '--hold': 'N', '--no-settle': 'F', '--drawn': 'F'}),
-    'tap-label': ('drive', ['T'], {'--contains': 'F', '--index': 'N', '--wait': 'N', '--hold': 'N', '--no-settle': 'F', '--drawn': 'F'}),
-    'wait-for': ('drive', ['T'], {'--gone': 'F', '--contains': 'F', '--timeout': 'N', '--fail-if': 'T+', '--ignore-alerts': 'F', '--appear-within': 'N', '--still-for': 'N', '--new': 'F', '--include-typed': 'F'}),
-    'wait-stable': ('drive', ['N'], {'--timeout': 'N'}),
-    'ocr': ('drive', [], {'--text': 'T', '--contains': 'F'}),
-    'status': ('drive', [], {}),
-    'control': ('drive', ['W'], {}),
-    'devices': ('drive', ['W'], {}),
-    'logs': ('drive', [], {'--since': 'N', '--cursor': 'N', '--tail': 'N', '--grep': 'T', '--level': 'W', '--js': 'F', '--native': 'F',
-                           '--app-stdout': 'F'}),
-    'motion': ('drive', ['W', 'PO'], {'--element': 'W', '--channel': 'W', '--plot': 'PO', '--every': 'N', '--fields': 'W', '--top': 'N',
-                                      '--target-fps': 'N', '--layers': 'W', '--frames': 'W', '--mb': 'N:2048', '--max-mb': 'N:2048'}),
-    'strip': ('drive', ['PI'], {'--out': 'PO', '--name': 'W', '--every': 'N', '--count': 'N:200', '--from': 'N', '--to': 'N',
-                                '--cols': 'N:50', '--crop': 'W', '--element': 'W', '--motion': 'PI'}),
-    # review 2 N1: no --run / run positional: a session id names any device's run (screenshots, logs); the default is the
-    # forced device's last session
-    'report': ('drive', [], {'--out': 'PO', '--max-mb': 'N:200', '--shots': 'N:50'}),
-    'doctor': ('drive', [], {'--last': 'F', '--bisect': 'F', '--max-launches': 'N', '--out': 'PO'}),
-    'audio': ('drive', [], {'--out': 'PO', '--fps': 'N', '--window': 'N', '--per-window': 'F'}),
-    'apps': (('drive', 'install'), [], {}),
-    'version': (('drive', 'install'), [], {}),
-    'add': ('install', ['PI'], {'--name': 'W', '--no-warm': 'F', '--metro-url': 'W', '--no-metro': 'F', '--replace': 'F'}),
-    'remove': ('install', ['A'], {}),
-    'push-file': ('install', ['A', 'PI', 'T'], {'--to': 'W'}),
-    'data': ('install', ['W', 'A'], {'--all': 'F', '--keychain': 'F', '--keep-keychain': 'F'}),
-    # tooling verbs of 11-17/18 (#695 #697 #700 #701 #714, lab 5 #685). Admin only, by being absent: gc (#711: removes run
-    # records of every device), down --all / --wait (#700: every device of the account), capture (#706: runs flow files,
-    # whose takeScreenshot / startRecording paths and runFlow files serve cannot confine), flow and test as before.
-    'ps': ('drive', [], {}),                                    # output: the token's own devices only (pinned)
-    'look': ('drive', ['PO'], {'--native': 'F', '--scale': 'W', '--labels': 'N:200', '--all-labels': 'F', '--inline-png': 'F'}),
-    'stats': ('drive', [], {'--seconds': 'N:600'}),
-    'wait': ('drive', [], {'--for': 'COND', '--timeout': 'N'}),
-    'expect': ('drive', [], {'--visible': 'T+', '--gone': 'T+', '--change': 'F', '--navigated': 'F', '--contains': 'F',
-                             '--timeout': 'W', '--step': 'W'}),
-    'run': ('drive', ['W', 'RUN'], {'--limit': 'N:200', '--all': 'F'}),   # show [RUN] | list; list output: own device's runs
-    'appearance': ('drive', ['W'], {'--wait': 'N:600'}),   # light | dark on the live device (lab 2 t134, dd4bc5b5)
-    'posture': ('drive', ['W'], {'--wait': 'N:600'}),      # closed | half | open on the live device (lab 3 v190)
-}
-for _v in EXPECT_ACTIONS:
-    VERBS[_v][2].update(_EXPECT_OPTS)
-# lab 5 r6 (#703): input verbs wait for changed-then-still; and the small options of the same train
-SETTLE_ACTIONS = ('tap', 'double-tap', 'swipe', 'hold', 'key', 'type', 'tap-label', 'back')
-for _v in SETTLE_ACTIONS:
-    VERBS[_v][2].update({'--no-wait': 'F', '--settle-timeout': 'W', '--strict': 'F'})
-VERBS['swipe'][2].update({'--curve': 'W', '--no-kick': 'F'})
-VERBS['wait-stable'][2].update({'--whole': 'F'})
-VERBS['up'][2].update({'--framestats': 'F'})   # #714
-VERBS['ui-tree'][2].update({'--text': 'F'})     # #712
-# logs of a run record (#695): --run RUN, or --service / --launcher, which read the device's last run (pinned by serve)
-VERBS['logs'][2].update({'--run': 'RUN', '--service': 'W', '--launcher': 'F', '--all': 'F'})
-GLOBAL_FLAGS = {'--json'}
-WORD = re.compile(r'^[A-Za-z0-9._:,@+%=#() -]{1,200}$')
-APPNAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}(/[A-Za-z0-9][A-Za-z0-9_.-]{0,63})?$')
-RUNNAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$')
-
-
-class Refused(Exception):
-    def __init__(self, status, error, message):
-        super().__init__(message)
-        self.status, self.error, self.message = status, error, message
-
-
-def scopes_of(rec):
-    return set(rec.get('scopes') or [])
-
-
-def is_admin(rec):
-    return 'admin' in scopes_of(rec)
-
-
 def area(rec):
     """the token's own spool area (700)"""
     d = SPOOL / rec['name']
@@ -332,6 +223,8 @@ def check_path(v, rec, built, out=False):
     if not isinstance(v, str) or not v or '\0' in v or len(v) > 4096 or v.startswith('~'):
         raise Refused(403, 'path', 'a path in your area (no ~)')
     p = os.path.normpath(v if v.startswith('/') else os.path.join(area(rec), v))
+    if ART.PRIVATE_NAMES.intersection(Path(p).parts) or ART.PRIVATE_NAMES.intersection(Path(os.path.realpath(p)).parts):
+        raise Refused(403, 'path', 'read retained files with frostline artifacts')
     if inside(p, area(rec)) or (not out and any(inside(p, b) for b in built)):
         return p
     raise Refused(403, 'path', 'paths must be in your area on the box (%s): %s' % ('SPOOL/' + rec['name'], v[:200]))
@@ -383,10 +276,8 @@ def checked_argv(rec, argv, built=()):
     if is_admin(rec):
         return argv
     verb = argv[0]
-    spec = VERBS.get(verb)
-    sc = scopes_of(rec)
-    if spec is None or not (set(spec[0] if isinstance(spec[0], tuple) else (spec[0],)) & sc):
-        raise Refused(403, 'scope', 'the token has no scope for %s (scopes: %s)' % (verb, ','.join(sorted(sc))))
+    spec = require_verb_scope(rec, verb)
+    assert spec is not None  # Unsupported verbs have already been refused for scoped callers.
     _, pos_kinds, opt_kinds = spec
     opts, flags, pos, i, rest, seen, tail = [], [], [], 1, False, set(), []
     while i < len(argv):
@@ -459,21 +350,6 @@ def checked_argv(rec, argv, built=()):
     if tail and pos:
         raise Refused(403, 'usage', '%s takes no arguments with --for' % verb)
     return [verb] + flags + opts + (['--'] if dash else []) + pos + tail
-
-
-def device_for(rec, device):
-    """the device the call runs on: a pinned token's (forced; another is refused), else the device field (a name) or none"""
-    if device is not None and (not isinstance(device, str) or not DEVICE.fullmatch(device)):
-        raise Refused(400, 'usage', 'device is a name')
-    devs = rec.get('devices') or []
-    if devs and not is_admin(rec):
-        if device and device not in devs:
-            raise Refused(403, 'device', 'this token may not act on device %s' % device)
-        if not device:
-            if len(devs) > 1:
-                raise Refused(403, 'device', 'this token acts on %s: pass device' % ','.join(devs))
-            device = devs[0]
-    return device
 
 
 # ------------------------------------------------------------------------------------------------------------- token store
@@ -657,11 +533,53 @@ def area_bytes(d):
     return n
 
 
-RESERVED = {}   # token name -> bytes promised to requests in flight (review 2 N3: parallel uploads each passed the check alone)
 _ROOM_LOCK = threading.Lock()
 
 
-HELD_OUT = {}   # token name -> up-front output reservations in flight (review 4 F4: the disk floor counts them, all tokens)
+@contextmanager
+def room_ledger():
+    """Serialize reservation changes across the HTTP daemon and its MCP children."""
+    CONF.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = CONF / 'space-reservations.json'
+    fd = os.open(CONF / '.space-reservations.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as source:
+                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                    raise ValueError('invalid ledger')
+                data = source.read((1 << 20) + 1)
+            if len(data) > 1 << 20:
+                raise ValueError('large ledger')
+            entries = json.loads(data)
+            if not isinstance(entries, dict):
+                raise ValueError('invalid ledger')
+            entries = {key: row for key, row in entries.items()
+                       if row.get('birth') and process_birth(row['pid']) == row['birth']}
+        except FileNotFoundError:
+            entries = {}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            raise Refused(507, 'space', 'the shared disk reservation ledger is unavailable') from None
+        yield entries
+        tmp = CONF / ('.space-%s' % secrets.token_hex(8))
+        try:
+            out = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(out, 'w') as target:
+                json.dump(entries, target, separators=(',', ':'))
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+    finally:
+        os.close(fd)
+
+
+def process_birth(pid):
+    if type(pid) is not int or pid <= 0:
+        return None
+    try:
+        return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
 
 
 class room:
@@ -676,41 +594,44 @@ class room:
     def __init__(self, rec, n, floor=True, upfront=True):
         self.name, self.n, self.a, self.floor, self.upfront = rec['name'], 0, area(rec), floor, upfront
         self.base = area_bytes(self.a)
+        self.key = secrets.token_hex(16)
         self.more(n, initial=True)
 
     def more(self, n, initial=False):
         if n <= 0 and not (initial and self.floor):
             return
         with _ROOM_LOCK:
-            st = os.statvfs(self.a)
-            held = sum(HELD_OUT.values()) if self.upfront else 0
-            if self.floor and st.f_bavail * st.f_frsize - held - n < MIN_FREE:
-                raise Refused(507, 'space', 'the box disk is full (below its free-space floor)')
-            if self.base + RESERVED.get(self.name, 0) + n > AREA_QUOTA:
-                raise Refused(507, 'space', 'your area quota is full')
-            RESERVED[self.name] = RESERVED.get(self.name, 0) + n
-            if self.upfront:
-                HELD_OUT[self.name] = HELD_OUT.get(self.name, 0) + n
+            with room_ledger() as ledger:
+                st = os.statvfs(self.a)
+                held = sum(row['n'] for row in ledger.values() if row['upfront']) if self.upfront else 0
+                if self.floor and st.f_bavail * st.f_frsize - held - n < MIN_FREE:
+                    raise Refused(507, 'space', 'the box disk is full (below its free-space floor)')
+                reserved = sum(row['n'] for row in ledger.values() if row['name'] == self.name)
+                if self.base + reserved + n > AREA_QUOTA:
+                    raise Refused(507, 'space', 'your area quota is full')
+                if n:
+                    pid = os.getpid()
+                    birth = process_birth(pid)
+                    if birth is None:
+                        raise Refused(507, 'space', 'the reservation owner could not be verified')
+                    ledger[self.key] = {'pid': pid, 'birth': birth, 'n': self.n + n,
+                                        'name': self.name, 'upfront': self.upfront}
             self.n += n
 
     def __enter__(self):
         return self
 
     def __exit__(self, *a):
-        with _ROOM_LOCK:
-            RESERVED[self.name] = RESERVED.get(self.name, 0) - self.n
-            if RESERVED[self.name] <= 0:
-                RESERVED.pop(self.name, None)
-            if self.upfront:
-                HELD_OUT[self.name] = HELD_OUT.get(self.name, 0) - self.n
-                if HELD_OUT[self.name] <= 0:
-                    HELD_OUT.pop(self.name, None)
+        if not self.n:
+            return
+        with _ROOM_LOCK, room_ledger() as ledger:
+            ledger.pop(self.key, None)
 
 
 # review 4 F1: the verbs that write nothing (or only free space) may run below the disk floor; every other one meets it
 NOFLOOR = {'down', 'remove', 'data', 'tap', 'double-tap', 'swipe', 'pinch', 'hold', 'type', 'key', 'back', 'rotate', 'ui-tree',
            'find', 'tap-label', 'wait-for', 'wait-stable', 'ocr', 'status', 'devices', 'apps', 'version', 'logs',
-           'ps', 'stats', 'wait', 'expect', 'run', 'appearance'}
+           'ps', 'stats', 'wait', 'expect', 'run', 'appearance', 'look'}
 
 
 def needs_floor(argv):
@@ -736,7 +657,7 @@ def source_bytes(rec, argv):
         return 0
 
 
-OUT_VERBS = {'record', 'screenshot', 'motion', 'strip', 'report', 'doctor', 'audio', 'look'}
+OUT_VERBS = {'record', 'screenshot', 'motion', 'strip', 'report', 'doctor', 'audio'}
 ADD_MAX = int(os.environ.get('FROSTLINE_SERVE_ADD_MAX', '20'))   # review 3 T2: app-store copies a token may make
 
 
@@ -826,15 +747,6 @@ def note_app(rec, argv, ok):
         elif argv[0] == 'remove' and name in lst:
             lst.remove(name)
         _save_apps(rec, lst)
-
-
-def default_outputs(rec, argv):
-    """a scoped `look` without a path writes into the token's area (out/look-TIME.png), where /v1/files can read it; the CLI's
-    default is the device's run record, which the token cannot fetch"""
-    if not is_admin(rec) and argv and argv[0] == 'look' and not any(not x.startswith('-') for x in argv[1:]):
-        (area(rec) / 'out').mkdir(mode=0o700, exist_ok=True)
-        argv.append(str(area(rec) / 'out' / (time.strftime('look-%Y%m%dT%H%M%S', time.gmtime()) + '-%s.png' % secrets.token_hex(3))))
-    return argv
 
 
 def _same_device(a, b):
@@ -1232,6 +1144,12 @@ def sync_tree(rec, tree, base, stream, limit):
 
 
 # -------------------------------------------------------------------------------------------------------------------- MCP
+def script_child_env(rec):
+    policy = {'uid': os.getuid(), 'scopes': sorted(scopes_of(rec)), 'devices': rec.get('devices') or [],
+              'name': rec['name'], 'hash': rec['hash']}
+    return dict(os.environ, FROSTLINE_SERVE_CHILD='1', **{MCP_AUTH_ENV: json.dumps(policy)})
+
+
 class McpSession:
     """one `frostline mcp` process (stdio) per MCP session, bound to the token that opened it"""
     IDLE_S = 1800
@@ -1240,8 +1158,9 @@ class McpSession:
         self.rec, self.token_hash = rec, token_hash
         devs = rec.get('devices') or []
         self.device = devs[0] if len(devs) == 1 and not is_admin(rec) else None
-        self.p = subprocess.Popen(['frostline'] + (['--device', self.device] if self.device else []) + ['mcp', '--no-look-path'],
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(area(rec)),
+        env = script_child_env(rec)
+        self.p = subprocess.Popen(['frostline'] + (['--device', self.device] if self.device else []) + ['mcp'],
+                                  env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(area(rec)),
                                   start_new_session=True)   # review 4 (L3 on MCP): close ends its CLI children too
         self.answers, self.cv, self.last = {}, threading.Condition(), time.time()
         self.writer = threading.Lock()
@@ -1284,168 +1203,32 @@ class McpSession:
 
 MCP_SESSIONS = {}
 MCP_LOCK = threading.Lock()
-MCP_METHODS = {'initialize', 'ping', 'tools/list', 'tools/call'}                     # requests forwarded (with an id)
-MCP_NOTIFICATIONS = {'notifications/initialized', 'notifications/cancelled'}        # forwarded without an answer
-# tools whose CLI argv the table decides (through the MCP server's own argv_for); every other tool is admin only
-MCP_TOOLS = {'up', 'down', 'relaunch', 'status', 'control', 'screenshot', 'tap', 'tap_label', 'tap_text', 'ocr', 'swipe', 'pinch', 'multitouch',
-             'type', 'hold', 'key', 'back', 'rotate', 'ui_tree', 'find', 'wait_stable', 'wait_for', 'logs', 'doctor', 'snapshot',
-             'devices', 'apps', 'double_tap', 'restart_app', 'record', 'add', 'push_file', 'report', 'motion', 'strip',
-             # tooling verbs (#695 #697 #700 #701 #714, lab 5 #685); gc_plan and down_all stay admin only
-             'look', 'stats', 'ps', 'wait', 'run_show', 'run_list', 'expect', 'appearance'}
-MCP_PATH_ARGS = {'dir', 'file', 'target', 'source', 'secrets_file', 'out', 'plot', 'recording', 'run'}
-_MCPMOD = []
-
-
-def mcp_module():
-    """the MCP server's own argv builder (frostline_mcp.argv_for): the table for tool calls is the one the CLI calls use"""
-    if not _MCPMOD:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        saved = sys.argv
-        sys.argv = ['frostline-mcp']
-        try:
-            import frostline_mcp
-        finally:
-            sys.argv = saved
-        _MCPMOD.append(frostline_mcp)
-    return _MCPMOD[0]
-
-
-def mcp_schema(tool):
-    """the property names of TOOL in serve's copy of the MCP tool table (None when it cannot be read)"""
-    try:
-        for name, _, schema in mcp_module().TOOLS:
-            if name == tool:
-                return set((schema or {}).get('properties') or {})
-    except Exception:   # noqa: BLE001
-        return None
-    return set()
+MCP_METHODS = {'initialize', 'ping', 'tools/list', 'tools/call', 'resources/list', 'resources/read', 'resources/templates/list'}
+MCP_NOTIFICATIONS = {'notifications/initialized', 'notifications/cancelled'}
 
 
 def mcp_check(sess, msg):
-    """a tools/call against the token: the tool must be one the table covers (or the token admin), the device is forced, path
-    arguments are made absolute in the token's area, and the argv the MCP server will build passes checked_argv"""
-    prm = msg.get('params')
-    if not isinstance(prm, dict):
+    params = msg.get('params')
+    if not isinstance(params, dict):
         raise Refused(400, 'usage', 'params must be an object')
-    tool, args = str(prm.get('name') or ''), prm.get('arguments') or {}
+    tool = params.get('name')
+    args = params.get('arguments', {})
     if not isinstance(args, dict):
         raise Refused(400, 'usage', 'arguments must be an object')
+    if tool == 'search':
+        return tool, None
+    if tool != 'execute':
+        raise Refused(400, 'usage', 'use execute or search')
     dev = device_for(sess.rec, args.get('device'))
-    if dev:
+    if dev is not None:
         args['device'] = dev
-    else:
-        args.pop('device', None)
-    prm['arguments'] = args
-    if tool == 'cli':
-        try:
-            argv = mcp_module().passthrough_argv(args.get('argv'))
-        except ValueError as e:
-            raise Refused(400, 'usage', str(e)) from e
-        argv = default_outputs(sess.rec, checked_argv(sess.rec, argv, BUILT.get(sess.token_hash, ())))
-        argv, _ = own_runs(sess.rec, dev, argv, area(sess.rec))
-        output_reserve(sess.rec, argv)  # insert the same recording size cap as the CLI route
-        args['argv'] = argv
-        (area(sess.rec) / 'out').mkdir(mode=0o700, exist_ok=True)
-        return tool, dev, argv
-    if is_admin(sess.rec):
-        return tool, dev, None
-    if tool not in MCP_TOOLS:
-        raise Refused(403, 'scope', 'tool %s is admin only' % tool[:60])
-    schema = mcp_schema(tool)
-    if schema is None:   # review 4: fail closed when serve cannot read its MCP table
-        raise Refused(503, 'mcp', 'serve cannot read its MCP tool table')
-    extra = sorted(set(args) - set(schema) - {'device'})
-    if extra:   # review 3 L7: an argument serve's MCP table does not know is never forwarded
-        raise Refused(400, 'usage', 'unknown arguments for %s: %s' % (tool, ', '.join(extra)[:120]))
-    a = area(sess.rec)
-    check = dict(args)
-    # MCP outputs: the MCP server writes as the service user, which cannot enter the token's area (in the account's home), so
-    # a recording is a plain name, prefixed with the token's name, that the MCP server places in the caller's own MCP folder
-    # (/var/tmp/frostline-stage-UID/mcp/records); /v1/files lets the token read its own names there (MCP_OUT_ROOTS)
-    if tool == 'record' and not is_admin(sess.rec):
-        # review 3 T2: the MCP record tool carries no size cap and writes outside the token's area (the caller's MCP folder),
-        # so it is neither reserved nor counted: scoped tokens record through /v1/cli (capped, in the area)
-        raise Refused(403, 'scope', 'record over MCP is not open to scoped tokens yet: use the CLI route (frostline record)')
-    if tool == 'record':
-        d = args.get('dir')
-        if not d:
-            if (args.get('action') or 'run') == 'stop':
-                raise Refused(400, 'usage', 'record stop needs the dir start returned')
-            d = time.strftime('rec-%Y%m%dT%H%M%S', time.gmtime()) + '-' + secrets.token_hex(3)
-        # review 2 N2: names were matched by the token NAME as a prefix (ci matched ci-2's takes): a fixed-length token id
-        if not isinstance(d, str) or '/' in d or not NAME.fullmatch(d):
-            raise Refused(400, 'usage', 'record dir: a plain name (letters, digits, . _ -)')
-        if not d.startswith(token_id(sess.rec) + '-'):
-            d = '%s-%s' % (token_id(sess.rec), d)
-        args['dir'], check['dir'] = d, os.path.join(str(a), d)
-    if tool == 'multitouch':
-        # review 2 N3: the MCP server's argv_for writes the fingers to a temp file; check them here without it
-        f = args.get('fingers')
-        if not (isinstance(f, list) and 0 < len(f) <= 5 and all(isinstance(x, list) and 0 < len(x) <= 2000 and all(
-                isinstance(s, list) and len(s) == 3 and all(isinstance(n, (int, float)) and not isinstance(n, bool) and math.isfinite(n)
-                                                            for n in s) for s in x) for x in f)):
-            raise Refused(400, 'usage', 'fingers: up to 5 lists of up to 2000 [t_ms, x, y] samples')
-        checked_argv(sess.rec, ['multitouch'], ())
-        return tool, dev, ['multitouch']
-    for k in MCP_PATH_ARGS & set(args):
-        if k == 'source' and tool != 'push_file':   # logs' source is native/js/...: made a path, it broke every logs call
-            continue
-        v = check[k]
-        if isinstance(v, str) and v and not v.startswith('/') and not v.startswith('~') and not (k == 'run' and '/' not in v):
-            check[k] = args[k] = os.path.join(str(a), v)
-    if tool == 'report' and not args.get('out'):
-        check['out'] = args['out'] = os.path.join(str(a), 'out', time.strftime('report-%Y%m%dT%H%M%S', time.gmtime()))
-    if tool == 'screenshot':
-        argv = ['screenshot', '-']
-    elif tool == 'devices':
-        argv = ['devices', 'types'] if check.get('types') else ['devices']
-    elif tool == 'look':   # the MCP server runs look itself (an image block): the same argv, checked here
-        argv = ['look', '--inline-png'] + (['--native'] if check.get('native') else []) + \
-            (['--labels', str(check['labels'])] if check.get('labels') is not None else []) + \
-            (['--all-labels'] if check.get('all_labels') else [])
-    elif tool == 'wait' and check.get('condition') == 'file' and isinstance(check.get('arg'), str) and \
-            not check['arg'].startswith(('/', '~')):
-        check['arg'] = args['arg'] = os.path.join(str(a), check['arg'])
-        argv = mcp_module().argv_for(tool, {k: v for k, v in check.items() if k != 'device'})
-    else:
-        try:
-            argv = mcp_module().argv_for(tool, {k: v for k, v in check.items() if k != 'device'})
-        except (KeyError, ValueError, TypeError) as e:
-            raise Refused(400, 'usage', 'tool arguments: %s' % str(e)[:200])
-    argv = checked_argv(sess.rec, argv, BUILT.get(sess.token_hash, ()))
-    if tool == 'look':   # the MCP look returns the picture inline; a path in the run record is not the caller's
-        argv = [x for x in argv if not x.startswith('/')]
-    if tool == 'run_list':   # ask for more, keep the device's own (filter_output)
-        args['limit'] = RUN_LIST_SCAN
-    argv, got = own_runs(sess.rec, dev, argv, a)
-    if got:   # the MCP server builds its own argv from the arguments: pin the resolved run there too
-        args['arg' if tool == 'wait' else 'run'] = got
-    (a / 'out').mkdir(mode=0o700, exist_ok=True)
-    return tool, dev, argv
-
-
-def mcp_out_roots():
-    """where the box's MCP server puts a caller's named recordings: this account's stage (the frostline command makes it)"""
-    return [Path('/var/tmp/frostline-stage-%d' % os.getuid()) / 'mcp' / 'records']
+        params['arguments'] = args
+    return tool, dev
 
 
 def token_id(rec):
     """a fixed-length id for a token's names in shared folders (16 hex digits: no name can be a prefix of another's)"""
     return 't' + hashlib.sha256(rec['name'].encode()).hexdigest()[:16]
-
-
-def mcp_out_path(p, rec):
-    """(root, parts) when P is one of this token's MCP recordings (TOKENID-... under an MCP output root), else None"""
-    if not isinstance(p, str) or not p.startswith('/') or '\0' in p:
-        return None
-    n = os.path.normpath(p)
-    for root in mcp_out_roots():
-        r = str(root)
-        if n.startswith(r + '/'):
-            parts = n[len(r) + 1:].split('/')
-            if parts[0].startswith(token_id(rec) + '-'):
-                return root, parts
-    return None
 
 
 # ------------------------------------------------------------------------------------------------------------------- view
@@ -1718,22 +1501,18 @@ class H(BaseHTTPRequestHandler):
         return self.send_json(200, {'ok': True})
 
     def files(self, rec, p):
-        """a file, or a folder as a tar of its regular files, from the token's area or its own MCP recordings; every step by
+        """a file, or a folder as a tar of its regular files, from the token's area; every step by
         fd from that root with O_NOFOLLOW (review 2 N14), FIFOs and devices never opened"""
         self._verb = 'files'
         if not p:
             raise Refused(400, 'usage', 'path=')
-        hit = mcp_out_path(p, rec)
-        if hit:
-            root, parts = hit
-        else:
-            full = check_path(p, rec, (), out=True)
-            root = area(rec)
-            base = next((r for r in (str(root), os.path.realpath(root)) if full == r or full.startswith(r + '/')), None)
-            if base is None:
-                raise Refused(403, 'path', 'a path in your area')
-            rel = os.path.relpath(full, base)
-            parts = [] if rel == '.' else rel.split('/')
+        full = check_path(p, rec, (), out=True)
+        root = area(rec)
+        base = next((r for r in (str(root), os.path.realpath(root)) if full == r or full.startswith(r + '/')), None)
+        if base is None:
+            raise Refused(403, 'path', 'a path in your area')
+        rel = os.path.relpath(full, base)
+        parts = [] if rel == '.' else rel.split('/')
         if any(x in ('', '.', '..') for x in parts):
             raise Refused(403, 'path', 'a plain path in your area')
         try:
@@ -1790,6 +1569,8 @@ class H(BaseHTTPRequestHandler):
             if depth > 32:
                 return
             for e in sorted(os.listdir(dfd)):
+                if e in ART.PRIVATE_NAMES:
+                    continue
                 try:
                     st = os.stat(e, dir_fd=dfd, follow_symlinks=False)
                 except OSError:
@@ -1869,6 +1650,12 @@ class H(BaseHTTPRequestHandler):
             code, body = 400, {'ok': False, 'error': 'sync', 'message': '%s: %s' % (type(e).__name__, str(e)[:200])}
         return self.send_json(code, body)
 
+    def artifacts_cli(self, rec, argv):
+        self._verb = 'artifacts'
+        rc, out, err = run_cli(rec, ['frostline', '--json', *argv], None, 20, area(rec), env=script_child_env(rec))
+        return self.send_json(200, {'ok': rc == 0, 'rc': rc, 'stdout_b64': base64.b64encode(out).decode(),
+                                    'stderr': err.decode(errors='replace')[-2000:]})
+
     def cli(self, rec, n):
         try:
             req = json.loads(self.rfile.read(n) or b'{}')
@@ -1878,11 +1665,13 @@ class H(BaseHTTPRequestHandler):
             raise Refused(400, 'usage', '{argv: [verb, ...]}')
         argv = [str(x) for x in req['argv']]
         self._verb = (argv[0] if argv else '')[:40]
+        if argv[:1] == ['artifacts']:
+            return self.artifacts_cli(rec, argv)
         device = device_for(rec, req.get('device'))
         self._dev = device
         if argv and argv[0] == 'flb' and not is_admin(rec):
             raise Refused(403, 'scope', 'flb is admin: a build runs the project\'s code as this account')
-        argv = default_outputs(rec, checked_argv(rec, argv, BUILT.get(rec['hash'], ())))
+        argv = checked_argv(rec, argv, BUILT.get(rec['hash'], ()))
         want = list_limit(rec, argv)
         argv, _ = own_runs(rec, device, argv, area(rec))   # runs of the call's own device only (refused before anything runs)
         reserve = output_reserve(rec, argv)   # (may add --max-mb to a record)
@@ -1907,7 +1696,8 @@ class H(BaseHTTPRequestHandler):
         if argv[0] == 'add' and not is_admin(rec):
             add_allowed(rec, argv)
         with room(rec, reserve + source_bytes(rec, argv), floor=needs_floor(argv)):
-            rc, out, err = run_cli(rec, cmd, stdin, min(float(timeout), 4 * 3600), area(rec))
+            env = {'env': script_child_env(rec)} if argv[0] == 'watch' else {}
+            rc, out, err = run_cli(rec, cmd, stdin, min(float(timeout), 4 * 3600), area(rec), **env)
         if argv[0] in ('add', 'remove') and not is_admin(rec):
             note_app(rec, argv, rc == 0)
         out = filter_output(rec, argv, device, out, want)   # review 2 N12 (devices); ps and run list the same way
@@ -1950,43 +1740,20 @@ class H(BaseHTTPRequestHandler):
                 sess = McpSession(rec, rec['hash'])
                 sid = secrets.token_urlsafe(24)
                 MCP_SESSIONS[sid] = sess
-        tool, margv = None, None
         if method == 'tools/call':
             try:
-                _a = (msg.get('params') or {}).get('arguments') if isinstance(msg.get('params'), dict) else None
-                want = _a.get('limit') if isinstance(_a, dict) else None   # run_list: the caller's limit (mcp_check raises it)
-                tool, dev, margv = mcp_check(sess, msg)
-                self._verb, self._dev = 'mcp:' + tool[:60], dev
+                tool, dev = mcp_check(sess, msg)
+                self._verb, self._dev = 'mcp:' + tool, dev
                 audit(rec, self._verb, dev, None, 0, phase='start')
             except Refused as e:
-                self._verb = 'mcp:' + str((msg.get('params') or {}).get('name') if isinstance(msg.get('params'), dict) else '')[:60]
+                params = msg.get('params')
+                name = params.get('name') if isinstance(params, dict) else None
+                if name in ('execute', 'search'):
+                    self._verb = 'mcp:' + name
                 return self.mcp_answer(sid, {'jsonrpc': '2.0', 'id': msg.get('id'), 'result': {
-                    'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': e.error, 'message': e.message,
-                                                                 'next': {'tool': 'help', 'arguments': {}}})}],
+                    'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': e.error, 'message': e.message})}],
                     'isError': True}}, refused=True)
-        reserve = (output_reserve(rec, margv) + source_bytes(rec, margv)) if margv else 0
-        try:
-            if margv and margv[0] == 'add' and not is_admin(rec):
-                add_allowed(rec, margv)
-            with room(rec, reserve, floor=needs_floor(margv)):   # review 3 T2 / review 4 F1
-                ans = sess.send(msg)
-        except Refused as e:   # an MCP client reads it as a tool error
-            return self.mcp_answer(sid, {'jsonrpc': '2.0', 'id': msg.get('id'), 'result': {
-                'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': e.error, 'message': e.message,
-                                                                 'next': {'tool': 'help', 'arguments': {}}})}],
-                'isError': True}}, refused=True)
-        if margv and margv[0] in ('add', 'remove') and not is_admin(rec):
-            note_app(rec, margv, not (ans.get('result') or {}).get('isError'))
-        if margv and margv[0] in ('devices', 'ps', 'run') and not is_admin(rec):   # review 2 N12; ps and run list the same way
-            want = max(1, min(200, int(want))) if isinstance(want, (int, float)) and not isinstance(want, bool) and \
-                math.isfinite(want) else 20
-            try:
-                for c in ans['result']['content']:
-                    if c.get('type') == 'text':
-                        c['text'] = filter_output(rec, margv, dev, c['text'].encode(), want).decode()
-            except (KeyError, TypeError, AttributeError):
-                ans = {'jsonrpc': '2.0', 'id': msg.get('id'), 'error': {'code': -32603, 'message': 'answer not readable'}}
-        return self.mcp_answer(sid, ans)
+        return self.mcp_answer(sid, sess.send(msg))
 
     def mcp_answer(self, sid, ans, refused=False):
         b = json.dumps(ans).encode()
@@ -2025,7 +1792,7 @@ class H(BaseHTTPRequestHandler):
             self._dev = dev
             if method != 'GET':
                 raise Refused(405, 'usage', 'GET only')
-            return self.view_proxy(method, '/v1/devices/%s/%s' % (quote(dev), m.group(2)), rec,
+            return self.view_proxy(method, '/v1/devices/%s/%s' % (quote(m.group(1)), m.group(2)), rec,
                                    'ws' if m.group(2) == 'input' else 'read') or True
         if rec.get('devices') and not is_admin(rec):
             raise Refused(403, 'scope', 'the whole viewer needs a drive token for every device (this one is pinned): use '
@@ -2547,12 +2314,6 @@ def main():
                     raise SystemExit('token create: an admin token is not pinned to devices (review 2 N15): drop --device or admin')
                 if (SPOOL / a.name).exists():
                     raise SystemExit('token create: %s still exists (an older token\'s area): remove it first' % (SPOOL / a.name))
-                for root in mcp_out_roots():
-                    try:
-                        if any(e.startswith(token_id({'name': a.name}) + '-') for e in os.listdir(root)):
-                            raise SystemExit('token create: an older token named %s left recordings in %s: remove them first' % (a.name, root))
-                    except OSError:
-                        pass
                 ttl = ttl_seconds(a.ttl or ('8h' if a.agent_device else '30d'))
                 binding = {}
                 if a.agent_device:
@@ -2579,21 +2340,12 @@ def main():
             if a.tcmd == 'revoke':
                 d = {k: v for k, v in d.items() if v.get('name') != a.name}
                 _save(d)
-                # review 2 N9: a later token with the same name must not inherit the area or the recordings
+                # review 2 N9: a later token with the same name must not inherit the output area
                 left = []
                 if NAME.fullmatch(a.name):
                     shutil.rmtree(SPOOL / a.name, ignore_errors=True)
                     if (SPOOL / a.name).exists():
                         left.append(str(SPOOL / a.name))
-                    for root in mcp_out_roots():
-                        try:
-                            for e in os.listdir(root):
-                                if e.startswith(token_id({'name': a.name}) + '-'):
-                                    shutil.rmtree(root / e, ignore_errors=True)
-                                    if (root / e).exists():
-                                        left.append(str(root / e))   # review 3 L8: say what could not be removed
-                        except OSError:
-                            pass
                 if left:
                     print(json.dumps({'ok': False, 'revoked': a.name, 'left': left,
                                       'next': 'remove these by hand (sudo rm -rf ...) before a new token takes this name'}))

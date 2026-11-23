@@ -146,28 +146,6 @@ Newer tools on the 4.37.9 runtime: the core, the prebuilt files, the launcher an
 4.37.9, so an update keeps the shared cache and takes seconds (33 s on our 8-CPU machine; back and forward again 2 s
 each).
 
-- **`frostline run`: a script next to the device.** `frostline run -c 'print(d.rows("buttons"))'` runs a short Python
-  script in a sandbox with a device object `d` (`d.rows`, `d.tap`, `d.wait`, `d.back`, `d.locate`) and answers with
-  what it printed and a trace of its calls. `frostline run - < script.py` reads the script from standard input; the
-  MCP tool `run` takes `script`. The sandbox is bubblewrap: the script has no network, no home folder, none of the
-  machine's `/etc`, none of Frostline's files, and cannot write a file. It is stopped at its time limit (60 s unless
-  `--timeout` says otherwise) and one script runs per device at a time: a second one answers `busy`. There is no
-  unsandboxed fallback: where the sandbox does not work, `run` refuses and says what to do.
-  Set-up, once per machine, by an admin: `sudo apt-get install -y bubblewrap`, then `sudo frostline sandbox install`
-  (`frostline sandbox status` and `frostline sandbox check` say whether it works). On a team machine `run` is off
-  until an admin turns it on with `echo on | sudo tee /etc/frostline/run` (`off` turns it off again). Measured on
-  Ubuntu 24.04 arm64, with and without the system's restriction on user namespaces.
-  What the sandbox promises, exactly: **No network** means the script runs in its own empty network namespace (no
-  interface but a down loopback: no way to the machine's network, to its `localhost` or to its abstract Unix sockets)
-  and a filter that makes `socket` and `socketpair` fail with `EPERM` for every address family except local Unix
-  sockets (the script's one stream to Frostline and sockets inside the sandbox). No host Unix socket is mounted into
-  it; every launch checks that. It says nothing about what the device does: an app on the device, or a recipe you
-  run, still uses the network from the simulated device. Each run also lives in its own systemd user scope with a
-  1 GiB memory limit and no swap, 64 tasks and one CPU, and a member has at most four runs at once; where the machine
-  has no systemd user manager with those limits, `run` refuses (`sandbox-unavailable`) instead of running without them.
-  A script cannot start or stop a service (`d.svc` reads `status` and `logs`); a recording it starts (`d.take`) is
-  stopped when the script ends, by timeout or kill too, and one it could not stop is a failure in the run's journal
-  (`cleanup-failed`). Replies of one call are limited to 4 MiB and 300 s.
 - **`frostline locate "General"`** finds an element from a plain description and answers with where it is and how
   sure it is; `frostline tap --locate "General"` taps it. When the description fits several elements about equally,
   it names up to five candidates and taps nothing.
@@ -197,13 +175,6 @@ What "Known in 4.37.9" lists still holds; none of it was measured again for this
   `frostline status` answers for `b`. An agent that leaves `--device` out can end up driving another agent's device.
 - **One account runs an app on one device at a time.** `up` of an app that is up on another of your devices answers
   `busy` (its saved data is in use).
-- **An update reinstalls the sandbox when the previous kit had it.** The sandbox copy is kept in the kit's folder, so an update
-  (or `--rollback`) puts another kit's folder in its place; the installer notes the copy before the move and runs
-  `frostline sandbox install` from the new kit afterwards. If that step cannot work (bubblewrap removed, the group needs an
-  admin) the update still finishes, says so, and `run` answers `sandbox-unavailable` naming `sudo frostline sandbox install`
-  until an admin runs it.
-- **A script in `run` can start the programs under `/usr`**; they run inside the same sandbox (no network, home or state).
-  An exception the script raises answers the class `script-error` with the Python class in `exception` (`NameError`).
 - **`bench` stopped by `--deadline` leaves its device up** until that device's minutes end (nine minutes in our run).
   Until then a launch that must run alone is refused, and the refusal names that device.
 - **Every command starts about 4 ms later than on 4.37.9** (the start-up probe: 185 to 191 ms against 174 to 187 ms on
@@ -311,9 +282,9 @@ an app: start what the project needs, act, see what changed.
   change) and one strip of pictures at the change points. `--assert` checks them without a picture
   (`--assert 'no:flicker'`, `--assert 'still_at<=1500'`); a failed check ends the take with error `expectation`. `--map`
   adds one picture of where the screen changed.
-- **Cheap reads do not wait behind a long call over MCP.** `status` and a plain `look` are answered while a `wait_for`
-  or an `add` runs (in our check `status` came back 0.4 s after it was sent behind a 12-second wait). A read sent
-  after a tap or a launch still waits for it, so it shows the screen after that action.
+- **MCP handles execute requests in order on each connection.** Use a separate connection for independent work
+  on another device while a long script is running.
+
 - **`--minutes` is host minutes at every time scale, and both clocks are shown.** `frostline up MyApp --minutes 240 --time-scale 6`
   lives 240 minutes on the host, which is 40 minutes on the app's clock; `up` says so, and `status` gives `remaining_s`
   (host) and `remaining_app_s`.

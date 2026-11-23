@@ -1,5 +1,4 @@
 """The CLI and MCP expose the first assertion and its evidence from a completed XCTest run."""
-import contextlib
 import io
 import json
 import os
@@ -17,7 +16,6 @@ os.environ.setdefault('FROSTLINE_STATE', _STATE.name)
 sys.argv = ['frostline']
 import frostline as F
 import frostline_test as ft
-from frostline_mcp import shape_result
 
 
 class TestFailureResult(unittest.TestCase):
@@ -67,29 +65,6 @@ class TestFailureResult(unittest.TestCase):
                 self.assertTrue(Path(result['evidence']).is_file())
             return result
 
-    def test_cancel_failure_reaches_cli_and_mcp(self):
-        failure = 'Failed to determine hittability of "Cancel" Button: Activation point invalid and no suggested hit points based on element frame'
-        result = self.run_case(
-            "Test Case '-[ParityProbe testSteps]' started.\n"
-            '    t =     4.00s Tap "Cancel" Button\n'
-            '    t =     4.01s     Find the "Cancel" Button\n'
-            f'<unknown>:0: error: -[ParityProbe testSteps] : {failure}\n'
-            '    t =     5.00s Tear Down\n'
-            "Test Case '-[ParityProbe testSteps]' failed (5.000 seconds).\n"
-            "Test Suite 'Selected tests' failed at 2026-11-19 08:00:00.\n")
-        shaped = json.loads(shape_result('test', {}, json.dumps(result), 1))
-        for record in (result, shaped):
-            self.assertFalse(record['ok'])
-            self.assertEqual(record['failed_test'], 'ParityProbe/testSteps')
-            self.assertEqual(record['failed_step'], 'Tap "Cancel" Button')
-            self.assertEqual(record['failure_text'], '<unknown>:0: ' + failure)
-            self.assertIn(failure, record['message'])
-            self.assertEqual(record['evidence'], record['summary'])
-        stderr = io.StringIO()
-        with mock.patch.multiple(F, HUMAN=True, OUTS=None), contextlib.redirect_stderr(stderr):
-            F.emit(dict(result, cmd='test'))
-        self.assertIn(failure, stderr.getvalue())
-        self.assertIn(result['evidence'], stderr.getvalue())
 
     def test_no_case_reports_runner_stage_and_log(self):
         result = self.run_case('', stop='stall')

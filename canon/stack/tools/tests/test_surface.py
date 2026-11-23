@@ -15,7 +15,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -111,33 +110,7 @@ class Verbs(unittest.TestCase):
 
 
 class McpTools(unittest.TestCase):
-    def test_every_tool_has_a_description_and_an_example(self):
-        self.assertGreater(len(M.TOOLS), 35)
-        for name, desc, schema in M.TOOLS:
-            self.assertGreater(len(desc.strip()), 20, name)
-            self.assertIn(name, M.EXAMPLES, '%s: no example (frostline_mcp.EXAMPLES)' % name)
-            self.assertIn('Example: ' + json.dumps(M.EXAMPLES[name]), desc, name)
-        self.assertEqual(set(M.EXAMPLES) - {n for n, _, _ in M.TOOLS} - {'rotate'}, set())   # rotate: only when the CLI has it
 
-    def test_examples_fit_the_schema_and_the_cli(self):
-        parsed = 0
-        for name, desc, schema in M.TOOLS:
-            ex = M.EXAMPLES[name]
-            props = schema['properties']
-            for k in schema.get('required', ()):
-                self.assertIn(k, ex, '%s example lacks required %s' % (name, k))
-            for k, v in ex.items():
-                self.assertIn(k, props, '%s example has unknown argument %s' % (name, k))
-                if props[k].get('enum'):
-                    self.assertIn(v, props[k]['enum'], (name, k))
-            try:
-                argv = M.argv_for(name, dict(ex))
-            except ValueError as e:   # a tool the server answers with more than one CLI call (screenshot, record, flow, ...)
-                self.assertIn('unknown tool', str(e), name)
-                continue
-            self.assertIsNone(cli().check([str(x) for x in argv]), '%s example makes a line the CLI refuses: %s' % (name, argv))
-            parsed += 1
-        self.assertGreater(parsed, 28)
 
     def test_no_internal_words(self):
         for name, desc, schema in M.TOOLS:
@@ -145,13 +118,6 @@ class McpTools(unittest.TestCase):
                 self.assertEqual(DC.internal_words(s), [], '%s: %s' % (name, s[:160]))
         self.assertEqual(DC.internal_words(M.INSTRUCTIONS), [])
 
-    def test_instructions_name_real_tools(self):
-        names = {n for n, _, _ in M.TOOLS}
-        for w in re.findall(r'\b[a-z]+(?:_[a-z]+)+\b', M.INSTRUCTIONS):
-            self.assertIn(w, names, 'the server instructions name a tool that does not exist: %s' % w)
-        for w in ('doctor', 'add', 'up', 'look', 'wait', 'expect', 'record', 'stats', 'report', 'down_all', 'ps', 'run_show', 'help', 'status', 'logs'):
-            self.assertIn(w, names)
-            self.assertRegex(M.INSTRUCTIONS, r'\b%s\b' % w)
 
 
 class ShippedDocs(unittest.TestCase):

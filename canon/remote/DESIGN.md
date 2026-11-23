@@ -13,7 +13,7 @@
   - `screenshot out.png`, `record DIR` (and `--background` / `--stop`), `motion stop DIR`, `report --out`, `test --junit` and `logs` land on the laptop;
   - `flb build ./src` syncs the tree (rsync, .gitignore) and builds on the box;
   - `view` forwards the viewer port and prints the local URL.
-- **MCP:** `frostline mcp --context NAME` runs a local MCP proxy. Tool arguments that name laptop paths (add source, record/strip dirs, screenshot path) are uploaded or fetched for the agent.
+- **MCP:** `frostline mcp --context NAME` runs code mode on the box. Read retained files through the artifacts resource or `frostline artifacts list|read`.
 - **Defaults:** device = the member's own name on a team box (`--device` overrides).
 - **Errors say which:**
   - box unreachable;
@@ -43,7 +43,7 @@
   - JSON verbs mirror the CLI;
   - websocket/streams for view (serve-sim AVCC + input, as #670 already proxies), record frames, logs;
   - upload (apps, source tarballs, chunked and resumable) and artifact download URLs (screenshots, recordings, reports).
-- **MCP:** served directly as streamable HTTP at `/mcp` with a bearer token, so any agent adds it with one line and no local install. The local proxy mode stays for laptop file paths.
+- **MCP:** `frostline mcp --context NAME` runs code mode on the box. Read retained files through the artifacts resource or `frostline artifacts list|read`.
 - **Tokens:** `frostline token create --scope drive|install|build|admin --devices N --ttl 8h [--device NAME]`.
   - Scoped, with device and time quotas.
   - Stored as sha256 only (as `frostline view` and #670 do).

@@ -8,6 +8,7 @@ from _scratch import scratch_dir
 import argparse
 import json
 import os
+import re
 import types
 import struct
 import sys
@@ -28,7 +29,6 @@ import frostline_cliux as CU   # noqa: E402
 import frostline_errors as ERR   # noqa: E402
 import frostline_gc as GC   # noqa: E402
 import frostline_human as H   # noqa: E402
-import frostline_mcp as M   # noqa: E402
 from _names import STATE_RUN_DIR
 
 BITWARDEN = (
@@ -288,8 +288,6 @@ class GcBox(unittest.TestCase):
             self.assertFalse((lr / 'r3').exists())
             self.assertTrue((lr / 'r2').is_dir())
             self.assertTrue(H.r_gc(F.UIO, dict(o, cmd='gc'), None))
-        self.assertEqual(M.argv_for('gc_plan', {'free_to': 60}), ['gc', '--dry-run', '--free-to=60'])
-        self.assertNotIn('--yes', ' '.join(M.argv_for('gc_plan', {'free_to': 60})))
 
 
 OLD_SERVE = "    parser.add_argument('--seconds', type=int, default=90, choices=list(range(1, 3621)) + [86420])\n"
@@ -341,7 +339,8 @@ class SessionLimit(unittest.TestCase):
         self.assertIn('Session length', hj['units']['minutes'])
         self.assertNotIn('limits', CU.help_json(F.parser(), F.EXIT, '4.37.8', 'up'))
         for st in CU.FIRST_HOUR:   # the path itself never asks for a length the limit refuses
-            self.assertIsNone(CU.session_minutes_refusal(st['arguments'].get('minutes', 23), lim))
+            if minutes := re.search(r'--minutes (\d+)', str(st['cli'])):
+                self.assertIsNone(CU.session_minutes_refusal(int(minutes[1]), lim))
 
     def test_up_refuses_before_anything_starts_and_names_the_line_to_run(self):
         lim = CU.session_limit(self.kit(OLD_SERVE))

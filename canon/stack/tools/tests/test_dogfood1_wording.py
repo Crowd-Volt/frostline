@@ -40,37 +40,8 @@ class Wording(unittest.TestCase):
             for s in [desc] + list(texts(schema)):
                 self.assertIsNone(INTERNAL.search(s), '%s: %s' % (name, s[:120]))
 
-    def test_path_arguments_say_box(self):
-        n = 0
-        for name, desc, schema in M.TOOLS:
-            for k, v in schema['properties'].items():
-                if k in M.PATH_ARGS and v.get('type') == 'string':
-                    self.assertIn('on the Frostline box, not the machine you are running on', v['description'], (name, k))
-                    n += 1
-        self.assertGreater(n, 8)
 
-    def test_short_results(self):
-        devs = {'ok': True, 'devices': [{'device': 'd1', 'state': 'ended'}, {'device': 'bob', 'owner': 'bob', 'state': 'ready', 'app': 'X'},
-                                        {'device': 'bgcache', 'state': 'ready', 'internal': True}]}
-        r = json.loads(M.shape_result('devices', {}, json.dumps(devs), 0))
-        self.assertEqual([d['device'] for d in r['devices']], ['bob'])
-        self.assertEqual(len(json.loads(M.shape_result('devices', {'all': True}, json.dumps(devs), 0))['devices']), 3)
-        up = {'ok': True, 'session': 's', 'state': 'ready', 'up_s': 9.4, 'run': '/var/lib/frostline/runs/s', 'boot': {'t0': 1},
-              'mounts': ['x'] * 50}
-        short = json.loads(M.shape_result('up', {}, json.dumps(up), 0))
-        self.assertNotIn('boot', short); self.assertNotIn('mounts', short); self.assertEqual(short['up_s'], 9.4)
-        self.assertIn('boot', json.loads(M.shape_result('up', {'details': True}, json.dumps(up), 0)))
-        bad = dict(up, ok=False, error='busy')
-        self.assertIn('boot', json.loads(M.shape_result('up', {}, json.dumps(bad), 1)))   # failures keep everything
 
-    def test_paths_are_marked_box(self):
-        r = json.loads(M.shape_result('record', {}, json.dumps({'ok': True, 'out': '/var/tmp/x'}), 0))
-        self.assertEqual(r['where'], 'box')
-        self.assertNotIn('where', json.loads(M.shape_result('tap', {}, json.dumps({'ok': True}), 0)))
-        # DOGFOOD-2 #11: a path inside a list or a nested record is marked too; plain text with a slash is not a path
-        nested = {'ok': True, 'takes': [{'dir': '/var/lib/frostline/rec/a'}], 'test': {'summary': '/var/lib/frostline/runs/t/summary.json'}}
-        self.assertEqual(json.loads(M.shape_result('test', {}, json.dumps(nested), 0))['where'], 'box')
-        self.assertNotIn('where', json.loads(M.shape_result('tap', {}, json.dumps({'ok': True, 'note': '/ is not a path here'}), 0)))
 
     def test_cli_devices_hides_ended_unless_all(self):
         import frostline as F

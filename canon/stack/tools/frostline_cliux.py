@@ -270,38 +270,53 @@ EXAMPLES = {
 
 # The release a verb or flag first shipped in, for the ones added from 4.37.5 on: `help --json` carries it as `since`, and
 # the agent docs mark the same verbs. An agent on an older kit sees from `frostline --version` what it does not have yet.
-# The first-hour path, kept once: `frostline help first-hour` prints it, the MCP tool first_hour returns it, and the agent
+# The first-hour path, kept once: `frostline help first-hour` prints it, it includes code-mode examples, and the agent
 # docs show the same commands (tests/test_first_hour.py holds the three together). Each step: what it is for, the command,
 # the MCP tool with arguments that fit its schema, and how to tell it worked.
-FIRST_HOUR = [
-    {'goal': 'check the machine', 'cli': 'frostline doctor --host --json', 'tool': 'doctor', 'arguments': {'host': True},
-     'ok_when': 'ok is true; otherwise do what next says and run it again'},
-    {'goal': 'add your build (once per build: .app, .zip or .tar.gz)', 'cli': 'frostline add MyApp.app', 'tool': 'add',
-     'arguments': {'source': '/home/me/MyApp.app'}, 'ok_when': 'the result names the app; frostline apps lists it'},
-    {'goal': 'launch it', 'cli': 'frostline up MyApp --minutes 60 --json', 'tool': 'up', 'arguments': {'app': 'MyApp', 'minutes': 60},
-     'ok_when': 'state is ready (it returns at the first screen); remaining_s in status says how long the session has left'},
-    {'goal': 'see the screen', 'cli': 'frostline look --json', 'tool': 'look', 'arguments': {'labels': 20},
-     'ok_when': 'verdict is ok and labels lists what is on screen; blank or unchanged says so'},
-    {'goal': 'act on a label', 'cli': 'frostline tap-label "Sign in" --wait 5', 'tool': 'tap_label',
-     'arguments': {'label': 'Sign in', 'wait': 5}, 'ok_when': 'ok is true; a missing label fails with what is visible instead'},
-    {'goal': 'wait on a condition, never on a clock', 'cli': 'frostline wait-for "Loading" --gone --timeout 20', 'tool': 'wait_for',
-     'arguments': {'label': 'Loading', 'gone': True, 'timeout': 20}, 'ok_when': 'ok is true before the timeout; error '
-     '"expectation" = it stopped early for an error alert or a fail_if label (--fail-if "Error loading app"): read alerts'},
-    {'goal': 'check that the step did what you assumed', 'cli': 'frostline expect --visible "Welcome" --step signed-in', 'tool': 'expect',
-     'arguments': {'visible': ['Welcome'], 'step': 'signed-in'},
-     'ok_when': 'ok is true; a failure (exit 16) names the step and says what is on screen instead'},
-    {'goal': 'measure: frame rate, memory, CPU', 'cli': 'frostline stats --seconds 5 --json', 'tool': 'stats', 'arguments': {'seconds': 5},
-     'ok_when': 'the numbers are there; app_fps is null with a reason for apps that do not draw with Metal'},
-    # DOGFOOD-3: on a screen that is not moving the plain take fails (exit 17, error "still"); --min-frames 1 keeps it, so
-    # the step works whatever the app shows. The same line as the page's.
-    {'goal': 'record a clip', 'cli': 'frostline record /tmp/take --seconds 5 --video --min-frames 1', 'tool': 'record',
-     'arguments': {'action': 'run', 'seconds': 5, 'video': True, 'min_frames': 1},
-     'ok_when': 'the summary counts frames and names the video; still: true means nothing moved while it recorded'},
-    {'goal': 'clean up', 'cli': 'frostline down --all --wait', 'tool': 'down_all', 'arguments': {},
-     'ok_when': 'every device of yours is stopped and nothing is left over'},
-    {'goal': 'afterwards: what the run was and how it ended', 'cli': 'frostline run show --json', 'tool': 'run_show',
-     'arguments': {'run': 'last'}, 'ok_when': 'state is ended and end.cause is down; logs with run "last" has its lines'},
-]
+FIRST_HOUR = [{'goal': 'check the machine',
+  'cli': 'frostline doctor --host --json',
+  'ok_when': 'ok is true; otherwise do what next says and run it again'},
+ {'goal': 'add your build (once per build: .app, .zip or .tar.gz)',
+  'cli': 'frostline add MyApp.app',
+  'ok_when': 'the result names the app; frostline apps lists it'},
+ {'goal': 'launch it',
+  'cli': 'frostline up MyApp --minutes 60 --json',
+  'ok_when': 'state is ready (it returns at the first screen); remaining_s in status says how long the session has left',
+  'tool': 'execute',
+  'arguments': {'script': 'console.log(d.up({app: "MyApp", minutes: 60}));'}},
+ {'goal': 'see the screen',
+  'cli': 'frostline look --json',
+  'ok_when': 'verdict is ok and labels lists what is on screen; blank or unchanged says so',
+  'tool': 'execute',
+  'arguments': {'script': 'console.log(d.look({labels: 20}));'}},
+ {'goal': 'act on a label',
+  'cli': 'frostline tap-label "Sign in" --wait 5',
+  'ok_when': 'ok is true; a missing label fails with what is visible instead',
+  'tool': 'execute',
+  'arguments': {'script': 'console.log(d.tap({label: "Sign in", wait: 5}));'}},
+ {'goal': 'wait on a condition, never on a clock',
+  'cli': 'frostline wait-for "Loading" --gone --timeout 20',
+  'ok_when': 'ok is true before the timeout; error "expectation" = it stopped early for an error alert or a fail_if label '
+             '(--fail-if "Error loading app"): read alerts',
+  'tool': 'execute',
+  'arguments': {'script': 'console.log(d.wait({label: "Loading", gone: true, timeout: 20}));'}},
+ {'goal': 'check that the step did what you assumed',
+  'cli': 'frostline expect --visible "Welcome" --step signed-in',
+  'ok_when': 'ok is true; a failure (exit 16) names the step and says what is on screen instead',
+  'tool': 'execute',
+  'arguments': {'script': 'console.log(d.wait({label: "Welcome", timeout: 5}));'}},
+ {'goal': 'measure: frame rate, memory, CPU',
+  'cli': 'frostline stats --seconds 5 --json',
+  'ok_when': 'the numbers are there; app_fps is null with a reason for apps that do not draw with Metal'},
+ {'goal': 'record a clip',
+  'cli': 'frostline record /tmp/take --seconds 5 --video --min-frames 1',
+  'ok_when': 'the summary counts frames and names the video; still: true means nothing moved while it recorded'},
+ {'goal': 'clean up',
+  'cli': 'frostline down --all --wait',
+  'ok_when': 'every device of yours is stopped and nothing is left over'},
+ {'goal': 'afterwards: what the run was and how it ended',
+  'cli': 'frostline run show --json',
+  'ok_when': 'state is ended and end.cause is down; logs with run "last" has its lines'}]
 # Before step 1, on a laptop (Mac or Linux): the client, so every step below runs from there with laptop paths (no ssh, no
 # scp in your hands). `frostline client` on the box prints this line with your account and the box's name filled in.
 FIRST_HOUR_LAPTOP = {'goal': 'from a laptop: install the client once (python3 + your ssh access; no repo checkout)',
@@ -311,7 +326,7 @@ FIRST_HOUR_RULES = [
     'Wait on a condition (wait-for, find --wait, tap-label --wait, wait-stable, wait --for ...), never on a clock and never '
     'in a loop around ui-tree, status or a process list.',
     'Check, do not guess: put --expect-visible / --expect-gone / --expect-change / --expect-navigated on the action or run '
-    'expect after it (over MCP: the expect tool after the action).',
+    'expect after it.',
     'Ask the command, not the files: status, ps, run show, logs --run last, doctor, gc --dry-run. Every failure has error, '
     'message and next (what to run next).',
 ]
@@ -321,60 +336,65 @@ def session_limit_line(limit):
     return 'Session length: --minutes 1 to %d, or exactly %s; %s.' % (limit['max'], ' or '.join(str(x) for x in limit['also']), limit['why'])
 
 
-# lab 5 r16: React Native / Expo from a laptop, said once. `frostline help react-native` prints it, MCP help {verb:
-# "react-native"} returns it, first_hour points at it. An agent that holds only the MCP must not need a guide elsewhere.
-REACT_NATIVE = {
-    'what': 'Develop a React Native / Expo app on a Frostline box from your laptop: the source and Metro stay on the laptop, '
-            'the app runs on your device on the box, and nothing needs a shell on the box.',
-    'needs': ['the laptop client `frostline` (canon/remote/frostline: one Python file, no install) with a context: '
-              'frostline context add box ssh://you@box',
-              'on the laptop: use the Node version in the project\'s package.json engines.node, then install its packages (npm/yarn/pnpm)',
-              'flb selects Node from the project\'s engines.node and installs CocoaPods for a build on the box'],
-    'steps': [
-        {'goal': 'a dev-client build of the app, once per NATIVE change (a JavaScript change never needs this step)',
-         'cli': 'frostline flb build ./apps/mobile',
-         'or': 'frostline add https://ci.example/MyApp-simulator.tar.gz --name MyApp   (a simulator .app from CI or EAS: '
-               'eas build --profile development --platform ios with "simulator": true; or a local file: frostline add ./MyApp.app)',
-         'note': 'flb build sends only what the build needs (git\'s file list, .gitignore applied; in a monorepo the app and '
-                 'the workspace packages it depends on), only what changed since the last time, and resumes if cut off. '
-                 'Its last line is the .app path on the box: frostline add THAT_PATH --name MyApp'},
-        {'goal': 'Metro on the laptop, next to the source', 'cli': 'npx expo start --dev-client --host localhost --port 8081',
-         'note': 'plain React Native: npx react-native start --port 8081. Leave it running. Any port works: use the same number '
-                 'in the next steps.'},
-        {'goal': 'let the laptop carry connections to Metro (once per laptop)', 'cli': 'frostline forward allow localhost:8081'},
-        {'goal': 'your device reaches Metro through the laptop', 'cli': 'frostline forward 8081', 'tool': 'forward',
-         'arguments': {'action': 'add', 'port': 8081},
-         'ok_when': 'the answer has reach (ADDRESS:8081): the address only your device can use. It can be run before `up`.'},
-        {'goal': 'launch the dev client straight at Metro (ADDRESS:8081 = the reach from the step before)',
-         'cli': 'frostline up MyApp --metro-url ADDRESS:8081 --minutes 60', 'tool': 'up',
-         'arguments': {'app': 'MyApp', 'metro_url': 'ADDRESS:8081', 'minutes': 60},
-         'ok_when': 'frostline wait-for "<a label of your first screen>" --timeout 180   (the first bundle is the slow one: a cold '
-                    'Metro cache can take minutes for a big app). The answer has metro: {route, answering}; a warning there means '
-                    'Metro did not answer, with the command to run',
-         'note': 'If the build links react-native-skia, add --variant indiummetal. On a shared box, members can reach Metro on '
-                 'the box\'s 127.0.0.1. The laptop forward is scoped to your device. By hand in the dev launcher, on a kit before 4.37.7: frostline tap-label "Enter URL manually" '
-                 '--wait 20 && frostline tap-label "exp://" && frostline type "http://ADDRESS:8081" && frostline tap-label "Connect" '
-                 '(tap the field first: type needs a focused field)'},
-        {'goal': 'edit a .js/.ts file on the laptop', 'cli': '(save the file)',
-         'ok_when': 'Fast Refresh shows it on the device in about a second: frostline wait-for "<the new text>" --timeout 20. '
-                    'No copy, no build, no relaunch.'},
-        {'goal': 'a backend only the laptop can reach (VPN, tailnet, localhost)',
-         'cli': 'frostline forward allow api.internal.example:443 && frostline forward api.internal.example:443',
-         'note': 'NAME:PORT: on your device, and only there, the backend\'s own name resolves to the forward, so the app keeps its '
-                 'https://api.internal.example URL and the certificate matches (TLS stays between the app and the backend). A '
-                 'local stand-in for it: frostline forward 443 --as api.internal.example --to 127.0.0.1:9443, with a certificate '
-                 'for that name from a root you added (frostline trust add-root). A port below 1024 needs nftables on the box.'},
-        {'goal': 'see what is forwarded', 'cli': 'frostline forward ls', 'tool': 'forward', 'arguments': {'action': 'ls'},
-         'ok_when': 'connections, bytes and refused peers per forward; frostline status and ps list them too. They end at frostline down.'},
-    ],
-    'rules': [
-        'A JavaScript or TypeScript change needs no source copy and no native build: save the file, Metro on the laptop does the rest.',
-        'A native change (a new native module, a config plugin, the Podfile) needs step 1 again, then frostline relaunch --app PATH or up.',
-        'Do not start Metro on the box and do not copy the repository there by hand; do not open tunnels by hand (ssh -R, a relay): '
-        'forward is the tunnel, it admits only your device, and the laptop decides what may be reached (forward allow).',
-        'Expo on a box (not the laptop) needs EXPO_UNSTABLE_BONJOUR=0: with Bonjour on, the Expo CLI holds UDP 5353 and frostline up refuses to start.',
-    ],
-}
+# React Native and Expo from a laptop. Read with `frostline help react-native`.
+REACT_NATIVE = {'what': 'Develop a React Native / Expo app on a Frostline box from your laptop: the source and Metro stay on the laptop, the '
+         'app runs on your device on the box, and nothing needs a shell on the box.',
+ 'needs': ['the laptop client `frostline` (canon/remote/frostline: one Python file, no install) with a context: frostline '
+           'context add box ssh://you@box',
+           "on the laptop: use the Node version in the project's package.json engines.node, then install its packages "
+           '(npm/yarn/pnpm)',
+           "flb selects Node from the project's engines.node and installs CocoaPods for a build on the box"],
+ 'steps': [{'goal': 'a dev-client build of the app, once per NATIVE change (a JavaScript change never needs this step)',
+            'cli': 'frostline flb build ./apps/mobile',
+            'or': 'frostline add https://ci.example/MyApp-simulator.tar.gz --name MyApp   (a simulator .app from CI or EAS: eas '
+                  'build --profile development --platform ios with "simulator": true; or a local file: frostline add '
+                  './MyApp.app)',
+            'note': "flb build sends only what the build needs (git's file list, .gitignore applied; in a monorepo the app and "
+                    'the workspace packages it depends on), only what changed since the last time, and resumes if cut off. Its '
+                    'last line is the .app path on the box: frostline add THAT_PATH --name MyApp'},
+           {'goal': 'Metro on the laptop, next to the source',
+            'cli': 'npx expo start --dev-client --host localhost --port 8081',
+            'note': 'plain React Native: npx react-native start --port 8081. Leave it running. Any port works: use the same '
+                    'number in the next steps.'},
+           {'goal': 'let the laptop carry connections to Metro (once per laptop)',
+            'cli': 'frostline forward allow localhost:8081'},
+           {'goal': 'your device reaches Metro through the laptop',
+            'cli': 'frostline forward 8081',
+            'ok_when': 'the answer has reach (ADDRESS:8081): the address only your device can use. It can be run before `up`.'},
+           {'goal': 'launch the dev client straight at Metro (ADDRESS:8081 = the reach from the step before)',
+            'cli': 'frostline up MyApp --metro-url ADDRESS:8081 --minutes 60',
+            'ok_when': 'frostline wait-for "<a label of your first screen>" --timeout 180   (the first bundle is the slow one: a '
+                       'cold Metro cache can take minutes for a big app). The answer has metro: {route, answering}; a warning '
+                       'there means Metro did not answer, with the command to run',
+            'note': 'If the build links react-native-skia, add --variant indiummetal. On a shared box, members can reach Metro '
+                    "on the box's 127.0.0.1. The laptop forward is scoped to your device. By hand in the dev launcher, on a kit "
+                    'before 4.37.7: frostline tap-label "Enter URL manually" --wait 20 && frostline tap-label "exp://" && '
+                    'frostline type "http://ADDRESS:8081" && frostline tap-label "Connect" (tap the field first: type needs a '
+                    'focused field)'},
+           {'goal': 'edit a .js/.ts file on the laptop',
+            'cli': '(save the file)',
+            'ok_when': 'Fast Refresh shows it on the device in about a second: frostline wait-for "<the new text>" --timeout 20. '
+                       'No copy, no build, no relaunch.'},
+           {'goal': 'a backend only the laptop can reach (VPN, tailnet, localhost)',
+            'cli': 'frostline forward allow api.internal.example:443 && frostline forward api.internal.example:443',
+            'note': "NAME:PORT: on your device, and only there, the backend's own name resolves to the forward, so the app keeps "
+                    'its https://api.internal.example URL and the certificate matches (TLS stays between the app and the '
+                    'backend). A local stand-in for it: frostline forward 443 --as api.internal.example --to 127.0.0.1:9443, '
+                    'with a certificate for that name from a root you added (frostline trust add-root). A port below 1024 needs '
+                    'nftables on the box.'},
+           {'goal': 'see what is forwarded',
+            'cli': 'frostline forward ls',
+            'ok_when': 'connections, bytes and refused peers per forward; frostline status and ps list them too. They end at '
+                       'frostline down.'}],
+ 'rules': ['A JavaScript or TypeScript change needs no source copy and no native build: save the file, Metro on the laptop does '
+           'the rest.',
+           'A native change (a new native module, a config plugin, the Podfile) needs step 1 again, then frostline relaunch '
+           '--app PATH or up.',
+           'Do not start Metro on the box and do not copy the repository there by hand; do not open tunnels by hand (ssh -R, a '
+           'relay): forward is the tunnel, it admits only your device, and the laptop decides what may be reached (forward '
+           'allow).',
+           'Expo on a box (not the laptop) needs EXPO_UNSTABLE_BONJOUR=0: with Bonjour on, the Expo CLI holds UDP 5353 and '
+           'frostline up refuses to start.']}
 
 
 def react_native(version=None):
@@ -391,7 +411,7 @@ def react_native_lines():
             if st.get(k):
                 out.append('       %s%s' % (lead, st[k]))
     out += ['', 'Rules:'] + ['  - ' + r for r in REACT_NATIVE['rules']]
-    out += ['', 'As JSON: frostline help react-native --json   (over MCP: help with verb "react-native")']
+    out += ['', 'As JSON: frostline help react-native --json  ']
     return out
 
 
@@ -400,9 +420,9 @@ def first_hour(version=None, limit=None, *, mcp_install='frostline mcp install -
     out = {'ok': True, 'cmd': 'help', 'topic': 'first-hour', 'version': version, 'laptop': dict(FIRST_HOUR_LAPTOP, mcp_install=mcp_install),
            'steps': [dict(step=i + 1, **st) for i, st in enumerate(FIRST_HOUR)], 'rules': list(FIRST_HOUR_RULES),
            'branches': {'react-native': 'a React Native / Expo project on your laptop (Metro, forward, the one native build): '
-                                        'frostline help react-native   (over MCP: help with verb "react-native")'},
-           'more': 'frostline help --json   (every verb, option and example; over MCP: the help tool)',
-           'then': 'help loop: the loop and the one-call form of the sequences you will repeat (over MCP: the help tool with verb "loop")'}
+                                        'frostline help react-native  '},
+           'more': 'frostline help --json   (every verb, option and example)',
+           'then': 'help loop: the loop and the one-call form of the sequences you will repeat'}
     if limit:   # tooling r8: say the limit where an agent reads first, not at the failed launch
         out['limits'] = {'session_minutes': {'max': limit['max'], 'also': limit['also'], 'why': limit['why']}}
         out['rules'].append(session_limit_line(limit))
@@ -418,14 +438,14 @@ def first_hour_lines(limit=None, *, mcp_install='frostline mcp install --client 
     if limit:
         out += ['', session_limit_line(limit)]
     out += ['', 'A React Native / Expo project on your laptop: frostline help react-native']
-    out += ['', 'As JSON, with the MCP tool and arguments of each step: frostline help first-hour --json',
+    out += ['', 'As JSON, with code-mode examples where available: frostline help first-hour --json',
             'Then the loop, and the one-call form of what you will repeat: frostline help loop']
     return out
 
 
 # The loop an agent repeats on an app, and the one-call forms of sequences agents wrote by hand (a measured
 # audit of real sessions: 8 to 12 times a day each, none of them through `do`, `flow` or `expect`). Kept once, like the first
-# hour: `frostline help loop` prints it, `help loop --json` and the MCP help tool (verb "loop") return it, and the agent page
+# hour: `frostline help loop` prints it, `help loop --json` returns it, and the agent page
 # shows the same commands (tests/test_loop.py holds the four together).
 LOOP = [
     {'goal': 'put the build on the device and start it', 'cli': 'frostline up MyApp --minutes 60',
@@ -437,8 +457,8 @@ LOOP = [
     {'goal': 'act and check in the same call, no wait and no second look',
      'cli': 'frostline tap-label "Open" --expect-visible "Details"',
      'note': 'an input waits until the screen has changed and is still again; exit 16 says what is on screen instead'},
-    {'goal': 'see what changed since your last look', 'cli': 'frostline look --diff',
-     'note': 'labels added, removed and moved, and the screen regions that changed as boxes with a share; look --save-baseline NAME keeps a screen in .frostline/baselines/ and look --diff baseline:NAME compares with it; the whole frame is compared (--mask status-bar leaves the clock out); it reports and never fails'},
+    {'goal': 'see what changed since your last look', 'cli': 'frostline look --diff --json',
+     'note': 'the changed region arrives inline at 1x, or the answer says no visible change. Use screenshot for an artifact and --mask status-bar to ignore the clock.'},
     {'goal': 'keep what you will do again as a recipe: a file in the app repository',
      'cli': 'frostline recipe NAME --dry-run',
      'note': 'write the file, check it against the supported steps; its first line "# what it does" is the description the next agent reads'},
@@ -453,25 +473,26 @@ LOOP = [
      'cli': 'frostline svc up backend --port auto --ready http://127.0.0.1:${PORT}/health -- ./run-backend.sh',
      'note': 'runs as you with its own log; svc status, svc logs, svc down; job run NAME -- COMMAND then wait --for job:NAME gives the exit code. A project file can name services'},
 ]
-LOOP_FORMS = [
-    {'name': 'say: tap a field, type, send',
-     'cli': 'frostline type "hello" --into "Message" --submit',
-     'tool': 'type', 'arguments': {'text': 'hello', 'into': 'Message', 'submit': 'return', 'then': 'look'},
-     'instead_of': 'tap-label, type, key return (20 times in two days of one agent)'},
-    {'name': 'act, settle and look once',
-     'cli': 'frostline tap-label "Open" --expect-change && frostline look --diff',
-     'tool': 'tap_label', 'arguments': {'label': 'Open', 'then': 'look'},
-     'instead_of': 'wait-stable, look, look and comparing the two by eye'},
-    {'name': 'tap a ref, wait for a late tab, return only buttons',
-     'cli': 'frostline do --only buttons - < steps.json',
-     'tool': 'do', 'arguments': {'only': 'buttons', 'steps': [
-         {'tool': 'tap', 'arguments': {'ref': '@e1~s42'}},
-         {'tool': 'tap_label', 'arguments': {'label': 'Past', 'wait': 30}},
-     ]}, 'instead_of': 'multiple calls and a tree filter. Use a ref from the current filtered look'},
-    {'name': 'reach a screen after launch: the dev launcher, a menu, sign-in',
-     'cli': 'frostline up MyApp && frostline recipe open-dev',
-     'tool': 'flow', 'arguments': {'recipe': 'open-dev'}, 'instead_of': 'up, tap-label, wait-for, tap, wait-for and a shell script'},
-]
+LOOP_FORMS = [{'name': 'say: tap a field, type, send',
+  'cli': 'frostline type "hello" --into "Message" --submit',
+  'instead_of': 'tap-label, type, key return (20 times in two days of one agent)',
+  'tool': 'execute',
+  'arguments': {'script': 'd.type({text: "hello", target: "Message", submit: "return"}); console.log(d.look());'}},
+ {'name': 'act, settle and look once',
+  'cli': 'frostline tap-label "Open" --expect-change && frostline look --diff',
+  'instead_of': 'wait-stable, look, look and comparing the two by eye',
+  'tool': 'execute',
+  'arguments': {'script': 'd.tap({label: "Open"}); console.log(d.look());'}},
+ {'name': 'tap a ref, wait for a late tab, return only buttons',
+  'cli': 'frostline do --only buttons - < steps.json',
+  'instead_of': 'multiple calls and a tree filter. Use a ref from the current filtered look',
+  'tool': 'execute',
+  'arguments': {'script': 'd.tap({ref: "@e1~s42"}); d.tap({label: "Past", wait: 30}); console.log(d.rows({only: "buttons"}));'}},
+ {'name': 'reach a screen after launch: the dev launcher, a menu, sign-in',
+  'cli': 'frostline up MyApp && frostline recipe open-dev',
+  'instead_of': 'up, tap-label, wait-for, tap, wait-for and a shell script',
+  'tool': 'execute',
+  'arguments': {'script': 'd.up({app: "MyApp"}); console.log(d.recipe({name: "open-dev"}));'}}]
 LOOP_RECIPE = [
     '# open the dev bundle and hide the dev overlay',
     'appId: com.example.MyApp',
@@ -492,7 +513,7 @@ LOOP_RULES = [
 
 
 def loop(version=None):
-    """the loop as one object (frostline help loop --json; MCP help with verb "loop")"""
+    """the loop as one object (frostline help loop --json)"""
     return {'ok': True, 'cmd': 'help', 'topic': 'loop', 'version': version, 'steps': [dict(step=i + 1, **st) for i, st in enumerate(LOOP)],
             'one_call_forms': [dict(f) for f in LOOP_FORMS], 'recipe_example': list(LOOP_RECIPE), 'recipe_notes': list(LOOP_RECIPE_NOTES), 'rules': list(LOOP_RULES),
             'more': 'frostline help first-hour   (the first hour)   frostline help --json   (every verb, option and example)'}
@@ -558,16 +579,16 @@ SUMMARIES = {
     'relaunch': 'restart the app process on the running device', 'doctor': 'check this machine, or explain the last launch',
 }
 
-MCP_HELP = """usage: frostline mcp [--connect] [--device NAME] [--tools core|all] [--session ID | --name NAME] [--keep] [--grace SECONDS]
+MCP_HELP = """usage: frostline mcp [--connect] [--device NAME] [--session ID | --name NAME] [--keep] [--grace SECONDS]
        frostline mcp call TOOL [JSON-OBJECT]
 
-The Frostline tools over MCP (stdio). An MCP client starts this command; it then speaks JSON-RPC on stdin/stdout.
+Run JavaScript or TypeScript with execute. Search for operations or read the frostline://run/fl.d.ts resource.
+The MCP client speaks JSON-RPC on stdin/stdout.
 
   frostline mcp                    serve the tools on stdio (what the client runs)
   frostline mcp --connect          print the laptop command that adds this box to Claude Code
   frostline mcp install --client claude --device NAME
                                    on the laptop client, register MCP and install the Frostline skill
-  frostline mcp --tools all       list all tools, including compatibility tools
   frostline mcp --device NAME      every tool call goes to this device unless the call names another
                                    (the same as FROSTLINE_DEVICE=NAME)
 
@@ -579,7 +600,7 @@ A shell call prints one JSON MCP tool result with content blocks and exits 1
 if the tool reports an error. Arguments default to {}.
 
 examples:
-  frostline mcp call status '{"device":"sim-2"}'
+  frostline mcp call execute '{"device":"sim-2","script":"console.log(d.inspect())"}'
   claude mcp add frostline -- frostline mcp
   claude mcp add frostline -- ssh USER@BOX frostline mcp
 The tools mirror the CLI verbs (up, tap, screenshot, ui_tree, ...); the `help` tool lists every verb and option."""

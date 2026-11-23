@@ -18,7 +18,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-ps-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402
-import frostline_mcp as M   # noqa: E402
 import frostline_ps as PS   # noqa: E402
 
 P1, P2, P3 = '/var/lib/frostline/dn-aaaaaa11/p', '/var/lib/frostline/dn-bbbbbb22/p', '/var/lib/frostline/dn-cccccc33/p'
@@ -149,9 +148,6 @@ class Cli(unittest.TestCase):
             o = F.cmd_ps(F.parser().parse_args(['ps']))
         self.assertEqual((o['live'], o['clean'], o['leftover'][0]['pids']), (1, False, [7]))
         self.assertIn('kill 7', o['next'])
-        self.assertEqual(M.argv_for('ps', {}), ['ps'])
-        self.assertEqual(M.argv_for('down_all', {'timeout': 90}), ['down', '--all', '--wait', '--timeout=90'])
-        self.assertTrue({'ps', 'down_all'} <= {n for n, _, _ in M.TOOLS})
 
 
 if __name__ == '__main__':

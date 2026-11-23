@@ -183,6 +183,12 @@ class CLI:
         if cmd == 'exec':
             m = _load('frostline_exec_doccheck', TOOLS / 'frostline_exec.py')
             return self._guarded(lambda: m.parse(toks[1:]))
+        if cmd == 'forward':
+            # The laptop transport creates and removes listeners; the box parser
+            # owns address and listing. Check the documented numeric laptop form.
+            port = toks[2:] if toks[1:2] == ['rm'] else toks[1:]
+            if len(port) == 1 and re.fullmatch(r'[0-9]{1,5}', port[0]):
+                return None if 1 <= int(port[0]) <= 65535 else 'forward needs a port from 1 to 65535'
         if cmd == 'view':
             m = _load('frostline_view_doccheck', TOOLS / 'frostline_view.py')
             return self._guarded(lambda: m.main(toks[1:]))

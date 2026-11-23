@@ -321,7 +321,8 @@ def check_session_end(rec, now, every=1.0):
 class Recorder:
     def __init__(self, frames_dir, out, seconds, region=None, raw=False, writers=3, max_frames=MAX_FRAMES, max_mb=4096,
                  log=lambda m: None, size=(402, 874), time_scale=None, redact=lambda value: value, start_on_motion=False,
-                 motion_timeout=MOTION_TIMEOUT, progress=None, ended=lambda: None, interval_ms=None, authorize=lambda: None):
+                 motion_timeout=MOTION_TIMEOUT, progress=None, ended=lambda: None, interval_ms=None, authorize=lambda: None,
+                 control_out=None):
         self.interval_ns = int(interval_ms * 1e6) if interval_ms else None   # --fps / --every: at most one kept frame per interval (app time)
         self.capped, self.last_kept_ns = 0, None
         self.session_end, self.session_ended, self._end_checked = ended, None, 0.0
@@ -329,6 +330,7 @@ class Recorder:
         self.start_on_motion, self.motion_timeout, self.progress = bool(start_on_motion), float(motion_timeout), progress
         self.motion_wait_ms, self.motion_seen = None, not start_on_motion
         self.fr, self.out, self.seconds = Path(frames_dir), Path(out), min(float(seconds), MAX_SECONDS)
+        self.control_out = Path(control_out) if control_out else self.out
         self.region, self.raw, self.writers, self.max_frames, self.max_mb, self.log = region, raw, writers, max_frames, max_mb, log
         self.stop = False
         self.redact = redact
@@ -443,13 +445,13 @@ class Recorder:
                 self.ts_epoch_estimated = True
         self.started_ns = self.dev_ns(time.clock_gettime_ns(time.CLOCK_MONOTONIC))
         self.compose_start = read_composed(hdr_path)
-        live = Live(self.out, self.seconds, self.ts_n, self.progress)
+        live = Live(self.control_out, self.seconds, self.ts_n, self.progress)
         waiting_since = self.started_ns
         last_count, last_raw, base_count = None, None, None
         missed = torn = restarts = polls = 0
         seen_counts = 0
         tcheck = 0.0
-        stop_file = self.out / 'stop'
+        stop_file = self.control_out / 'stop'
         try:
             while not self.stop:
                 now = time.monotonic()
@@ -537,6 +539,8 @@ class Recorder:
                 row['flicker'] = len(recent) >= 2 and rh == recent[-2] and rh != recent[-1]   # A B A: two buffers alternating
                 self.region_hashes.append(rh)
                 self.rows.append(row)
+                if self.control_out != self.out and len(self.rows) == 1:
+                    (self.control_out / 'capture-ready').touch()
                 while True:
                     try:
                         self.q.put((i, data), timeout=0.1)
@@ -567,6 +571,9 @@ class Recorder:
         self.counts = {'missed': missed, 'torn_retries': torn, 'restarts': restarts, 'polls': polls, 'generation_switches': switches,
                        'first_count': base_count, 'last_count': last_count, 'end_count': end and end['count']}
         summ = self.finish()
+        if self.control_out != self.out:
+            summ['ended_by'] = ('session-ended' if self.session_ended else 'budget' if self.err else
+                                'stop' if self.stop or stop_file.exists() else 'seconds')
         live.close('session-ended' if self.session_ended else 'done', summ['frames'], presented=summ['presented'],
                    missed=summ['missed'], elapsed_s=summ['seconds'], still=summ['still'],
                    **({'session_ended': self.session_ended} if self.session_ended else {}))
@@ -1635,12 +1642,14 @@ class FrameStream:
 class NativeRecorder:
     def __init__(self, frames_dir, host_dir, out, seconds, scale=0, raw=False, max_mb=4096, time_scale=None,
                  redact=lambda value: value, first_frame=None, start_on_motion=False, motion_timeout=MOTION_TIMEOUT,
-                 progress=None, ended=lambda: None, interval_ms=None, stream=None, watchdog=True, tree_changed=None, authorize=lambda: None):
+                 progress=None, ended=lambda: None, interval_ms=None, stream=None, watchdog=True, tree_changed=None,
+                 authorize=lambda: None, control_out=None):
         self.watchdog = watchdog
         self.interval_ns = int(interval_ms * 1e6) if interval_ms else None
         self.stream_cfg, self.fs = (stream if not raw else None), None   # {'mode': 'fast'|'full', 'cmd': override, 'behind_limit': N}
         self.session_end, self.session_ended, self._end_checked = ended, None, 0.0
         self.fr, self.host, self.out = Path(frames_dir), Path(host_dir), Path(out)
+        self.control_out = Path(control_out) if control_out else self.out
         self.seconds, self.scale, self.raw, self.max_mb = min(float(seconds), MAX_SECONDS), int(scale), raw, max_mb
         self.ts_n, self.ts_epoch = (int(time_scale[0]), time_scale[1]) if time_scale else (1, None)
         self.redact, self.stop = redact, False
@@ -1691,7 +1700,7 @@ class NativeRecorder:
         # therefore never waits for DisplayHost to start; at the end it waits briefly for native-rec.done, then reads whatever
         # whole frames the index and the raw file agree on.
         poll = 0.1 * self.ts_n
-        live = Live(self.out, self.seconds, self.ts_n, self.progress, self.tree_changed)
+        live = Live(self.control_out, self.seconds, self.ts_n, self.progress, self.tree_changed)
         c0, p0 = self._present()
         self.authorize()
         self._switch(True)   # before the first-frame render: a present that lands meanwhile is recorded
@@ -1720,6 +1729,8 @@ class NativeRecorder:
                 self._keep_first(first)
             if self.stream_cfg:
                 self._start_stream(first)
+            if self.control_out != self.out:
+                (self.control_out / 'capture-ready').touch()
             while True:
                 self.authorize()
                 now = time.monotonic()
@@ -1733,7 +1744,7 @@ class NativeRecorder:
                         break
                 elif now >= end:
                     break
-                if self.stop or (self.out / 'stop').exists():
+                if self.stop or (self.control_out / 'stop').exists():
                     reason = 'stop'
                     break
                 if check_session_end(self, now):
@@ -1846,7 +1857,7 @@ class NativeRecorder:
             first_bgra = bytes(px)
         self.fs.start(first_bgra)
 
-    def convert(self, first=None, present0=(None, None), streamed=None):
+    def convert(self, first=None, present0: tuple[int | None, int | None]=(None, None), streamed: FrameStream | None=None):
         idx = self.host / NATIVE_IDX
         lines = idx.read_text().splitlines() if idx.exists() else []
         rows = good = []
@@ -1898,10 +1909,10 @@ class NativeRecorder:
         # --start-on-motion it is one display period before the first recorded present. Without a known device clock
         # (a time-scaled session with no epoch on record) it is the first recorded present, as before lab 5 r6.
         ns_first = int(good[0][1]) if good else None
-        if self.start_on_motion and good:
+        if self.start_on_motion and ns_first is not None:
             origin = ns_first - PERIOD_NS
         elif self.clock_known:
-            origin = min(self.started_ns, ns_first) if good else self.started_ns
+            origin = min(self.started_ns, ns_first) if ns_first is not None else self.started_ns
         else:
             origin = ns_first
         frames = []

@@ -48,6 +48,7 @@ the supported Maestro subset. Every call is appended to the session's
 agent-calls.jsonl (the transcript).
 """
 import argparse
+import base64
 import collections
 import contextlib
 import fcntl
@@ -286,6 +287,7 @@ class Fail(Exception):
 # lab 4 L4-0197 (ERGONOMICS-PROPOSAL #2): the next step for an error that does not name its own. Agents act on `next` without
 # reading help; every kind a command can raise has one here (tests/test_motion.py checks the kinds raised in this file).
 NEXT_BY_KIND = {
+    'capture-start': 'frostline record --status DIR',
     'cleanup-failed': 'ask the administrator to check cleanup helper permissions and retry down',
     'no-session': 'frostline up NAME   (frostline apps lists the names; frostline status says what is running)',
     'busy': 'frostline down   (or use another device: --device d2)',
@@ -681,7 +683,7 @@ def read_session_raw():
 
 def require_read(session, device=None):
     device = device if device is not None else (session or {}).get('device', DEVICE)
-    if denied := USERS.read_denial(AGENT_ROOT, device, session):
+    if denied := USERS.code_read_denial(AGENT_ROOT, device, session, DEVICE, RUN_OWNER_ONLY):
         raise Fail('permission', denied)
     if USERS.multi_user():
         READ_SOURCES[(device, (session or {}).get('id'), (session or {}).get('run'))] = session
@@ -690,7 +692,7 @@ def require_read(session, device=None):
 
 def check_read_sources():
     for (device, _, _), session in READ_SOURCES.items():
-        if denied := USERS.read_denial(AGENT_ROOT, device, session):
+        if denied := USERS.code_read_denial(AGENT_ROOT, device, session, DEVICE, RUN_OWNER_ONLY):
             raise Fail('permission', denied)
 
 
@@ -828,7 +830,7 @@ def scene_orientation(s):
         return 1
     try:
         v = int((frames(s) / 'scene-orientation').read_text().split()[0])
-    except (OSError, ValueError, IndexError):
+    except (OSError, KeyError, ValueError, IndexError):
         return 1
     return v if v in (1, 2, 3, 4) else 1
 
@@ -4279,6 +4281,8 @@ def _checked_member_app_path(a, path):
 
 
 def _resolve_caller_app(a, name):
+    if IN_RUN:
+        return H.resolve_registry_app(CFG, name)
     if MULTI and not USERS.is_admin(CALLER):
         return H.resolve_app(CFG, name, check_path=lambda path: _checked_member_app_path(a, path))
     return H.resolve_app(CFG, name)
@@ -7812,6 +7816,9 @@ def cmd_devices(a):
                      'prefix': s.get('prefix'), 'run': s.get('run'), 'profile': 'lean' if 'lean' in (s.get('variant') or '').split('+') else 'warm',
                      'cpu_budget': {k: (s.get('cpu_budget') or {}).get(k) for k in ('mode', 'cpus', 'pool_cpus')}
                      if s.get('state') not in ('ended', 'failed') and s.get('cpu_budget') else None})
+    if IN_RUN and MULTI:
+        actor = USERS.read_actor()[0]
+        rows = [row for row in rows if actor is not None and row['owner'] == actor and not row['internal']]
     fr = _bg_frozen_rec()   # canon4.16: the background build waits while the user works
     for r in rows:
         if r.get('device') == BG_DEVICE and fr and r['state'] not in ('ended', 'failed'):
@@ -8137,7 +8144,15 @@ def net(a: argparse.Namespace) -> NP.Record:
 
 
 def cmd_status(a):
-    s = require_read(read_session(), DEVICE)
+    session = read_session()
+    if getattr(a, 'broker_view_url', False):
+        from frostline_run_verbs import checked_viewer_url
+        return checked_viewer_url(DEVICE, session, run_owner_refusal, require_read, Fail)
+    if RUN_OWNER_ONLY and MULTI and session is None:
+        if refused := run_owner_refusal(DEVICE, 'status'):
+            raise Fail('permission', refused[0])
+        return {'ok': True, 'state': 'none'}
+    s = require_read(session, DEVICE)
     if not s:
         bg = _background_state()
         sc = _shared_cache_state()
@@ -8533,33 +8548,8 @@ def cmd_stats(a):
 
 
 def cmd_do(a):
-    import frostline_mcp as MCP
-    try:
-        raw = sys.stdin.buffer.read((1 << 20) + 1)
-        if len(raw) > 1 << 20:
-            raise ValueError('do reads at most 1 MiB of JSON')
-        plan = json.loads(raw)
-        if not isinstance(plan, dict) or set(plan) != {'steps'}:
-            raise ValueError('do reads a JSON object with a steps array')
-        pre = ['--device', _DEV_ARG] if _DEV_ARG else []
-        only = getattr(a, 'only', None)
-        if MCP.uses_flow_steps(plan['steps']):
-            args = argparse.Namespace(file='inline-do', output=None, dry_run=False, strict=True)
-            try:
-                report = cmd_flow(args, inline=plan['steps'])
-            except Fail as e:
-                if e.kind == 'human-has-control':
-                    return dict(e.extra, ok=False, error=e.kind, message=e.message, failed_step=e.extra.get('step'))
-                step = (e.extra.get('failure') or {}).get('step')
-                return {'ok': False, 'error': e.kind, 'message': e.message, 'failed_step': step,
-                        'steps_done': e.extra.get('passed', 0), **MCP.last_screen(pre, only)}
-            notes = [{'step': row['n'], 'message': FOCUSED_TAP_NOTE} for row in report.get('steps', [])
-                     if row.get('detail', {}).get('effect', {}).get('already_focused')]
-            return {'ok': True, 'steps_done': report['passed'], **MCP.last_screen(pre, only),
-                    **({'notes': notes} if notes else {})}
-        return MCP.run_steps(pre, plan['steps'], only=only) if only else MCP.run_steps(pre, plan['steps'])
-    except ValueError as e:
-        raise Fail('usage', str(e)) from e
+    import frostline_do as DO
+    return DO.command(a, _DEV_ARG, cmd_flow, Fail, FOCUSED_TAP_NOTE)
 
 
 ROWS_KEEP_S = 3600
@@ -8725,121 +8715,16 @@ def open_url(a: argparse.Namespace) -> URL.Record:
 
 
 def cmd_look(a):
-    """tooling lane (audit row 9): screenshot + what is on it, in one call (frostline_look.py)"""
-    import base64
+    from types import SimpleNamespace
+
     import frostline_look as LK
-    if a.diff or a.save_baseline or a.mask:
-        raise Fail('usage', '--diff and --save-baseline read and write your own folders: they run through the installed frostline command, as you',
-                   next='frostline look --diff last')
-    limit = None if getattr(a, 'all_labels', False) else a.labels
-    if limit is not None and limit < 0:
-        raise Fail('usage', '--labels takes a nonnegative count')
-    s = live_session(need_ready=False)
-    raw = frame_bytes(s)
-    if not raw:
-        raise Fail('no-session' if s.get('state') != 'ready' else 'gone',
-                   'session is %s and the display has no frame yet' % s.get('state') if s.get('state') != 'ready' else 'no framebuffer',
-                   state=s.get('state'))
-    sz = screen_size(s, raw=raw)
-    sw, sh = sz
-    out = dict(url_routes(s), ok=True, state=s.get('state'))
-    if a.native or a.scale:   # the scale the app sees (3x: 1206x2622 on iPhone 17)
-        shot = cmd_screenshot(argparse.Namespace(path=a.path if a.path != '-' else None, native=True, scale=a.scale))
-        png = Path(shot['path']).read_bytes()
-        out.update(path=shot['path'], w=shot['w'], h=shot['h'], scale=shot.get('scale'), native=True)
-    else:
-        o = scene_orientation(s)
-        up, w, h = interface_frame(raw, o, size=sz)
-        png = png_bytes(up, w=w, h=h)
-        path = Path(a.path) if a.path and a.path != '-' else Path(s['run']) / 'shots' / ('look-%s-%03d.png' % (
-            time.strftime('%H%M%S', time.gmtime()), int((time.time() % 1) * 1000)))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(png)
-        out.update(path=str(path), w=w, h=h, scale=1, native=False)
-        if o != 1:
-            out['orientation'] = o
-    try:
-        rs = json.loads((Path(s['app_run']) / 'result.json').read_text()).get('screen_scale') or {}
-        out['app_scale'] = rs.get('app')   # what the app renders at; a 1x picture of a 3x app is the presented frame
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    out['png_bytes'] = len(png)
-    out['sha256'] = hashlib.sha256(raw).hexdigest()
-    out['content_sha256'] = LK.content_hash(raw, sw, STATUS_ROWS)
-    blank, colour = LK.blank_pct(raw, sw, sh, STATUS_ROWS)
-    out['blank_pct'], out['dominant_colour'] = blank, colour
-    last_meta, last_raw = STATE / 'look-last.json', STATE / 'look-last.rgba'
-    prev = None
-    try:
-        prev = json.loads(last_meta.read_text())
-    except (OSError, ValueError):
-        pass
-    if prev and prev.get('session') == s.get('id'):
-        out['changed_vs_last'] = prev.get('content_sha256') != out['content_sha256']
-        try:   # the pixels the meta names (a look in another thread may have written a newer pair since)
-            last_raw = STATE / prev.get('raw', 'look-last.rgba')
-            prev_bytes = last_raw.read_bytes()
-            out['changed_share'] = (LK.changed_share(raw, prev_bytes, sw, sh, STATUS_ROWS) if len(prev_bytes) == len(raw) else None) if out['changed_vs_last'] else 0.0
-        except OSError:
-            out['changed_share'] = None
-        out['last_look_s_ago'] = round(time.time() - prev.get('t', time.time()), 1)
-    else:
-        out['changed_vs_last'] = None   # the first look of this session: nothing to compare with
-    try:   # a read look and an action's `then: look` can overlap: each writes the pixels under a name of their own, then the meta (which names them) by rename
-        raw_name = 'look-last-%s.rgba' % out['content_sha256'][:16]
-        tmp = STATE / ('.look-%d-%s' % (os.getpid(), os.urandom(4).hex()))
-        tmp.write_bytes(raw)
-        os.replace(tmp, STATE / raw_name)
-        tmp = STATE / ('.look-%d-%s.json' % (os.getpid(), os.urandom(4).hex()))
-        tmp.write_text(json.dumps({'session': s.get('id'), 'content_sha256': out['content_sha256'], 't': time.time(), 'raw': raw_name}))
-        os.replace(tmp, last_meta)
-        for old in STATE.glob('look-last-*.rgba'):   # keep this one and the one the previous meta named
-            if old.name not in (raw_name, (prev or {}).get('raw')) and time.time() - old.stat().st_mtime > 5:
-                old.unlink(missing_ok=True)
-    except OSError:
-        pass
-    n_labels = 0
-    if getattr(a, 'only', None):   # agent-loop lane: short rows with generation-pinned `@eN~sG` refs
-        if s.get('state') == 'ready':
-            try:
-                rows, gen, r = screen_rows(s, return_tree=True, scope=a.only)
-                out['gen'] = gen
-                out['rows'] = LK.only_rows(rows, a.only)
-                out['rows_total'] = len(rows)
-                n_labels = len(rows)
-                if r.get('system_alert'):
-                    out['system_alert'] = r['system_alert']
-            except Fail as e:
-                out['rows'], out['rows_error'] = [], e.message
-        else:
-            out['rows'], out['rows_error'] = [], 'session is %s: rows need a ready screen' % s.get('state')
-        for k in ('sha256', 'png_bytes', 'dominant_colour', 'scale', 'native', 'app_scale'):
-            out.pop(k, None)
-    elif limit != 0 and s.get('state') == 'ready':
-        try:
-            r = get_tree(s, False)
-            nodes = r.get('nodes', [])
-            o = scene_orientation(s)
-            if o != 1:
-                nodes = nodes_to_interface(o, nodes, size=sz)
-            out.update(LK.screen_nodes(nodes, limit, *interface_size(o, size=sz), verbose=GFLAGS['verbose']))
-            n_labels = out['labels_total']
-            shown = len(out['labels'])
-            if shown < n_labels:
-                out['labels_note'] = '%d of %d labels shown. Pass --all-labels to see all.' % (shown, n_labels)
-            if r.get('system_alert'):
-                out['system_alert'] = r['system_alert']
-        except Fail as e:
-            out['labels'], out['labels_error'] = [], e.message
-    elif limit != 0:
-        out['labels'], out['labels_error'] = [], 'session is %s: labels need a ready screen' % s.get('state')
-    out['verdict'] = LK.verdict(blank, out.get('changed_vs_last'), n_labels)
-    if out['verdict'] == 'blank':
-        out['next'] = ('frostline ui-tree   (the tree has nodes without visible labels)' if out.get('nodes') else
-                       'frostline wait-stable --timeout 20   (still drawing?), then frostline doctor --last if it stays blank')
-    if getattr(a, 'inline_png', False):   # the installed client and the MCP server write or show the picture as the caller
-        out['png_b64'] = base64.b64encode(png).decode()
-    return out
+    return LK.observe(a, SimpleNamespace(
+        live_session=live_session, frame_bytes=frame_bytes, screen_size=screen_size,
+        scene_orientation=scene_orientation, interface_size=interface_size, url_routes=url_routes,
+        screen_rows=screen_rows, get_tree=get_tree, nodes_to_interface=nodes_to_interface,
+        GFLAGS=GFLAGS, interface_frame=interface_frame, action_evidence_path=action_evidence_path,
+        native_frame=native_frame, rotate_upright=rotate_upright, png_bytes=png_bytes,
+        STATUS_ROWS=STATUS_ROWS, STATE=STATE, Fail=Fail))
 
 
 def cmd_screenshot(a, *, on_frame=None):
@@ -9852,6 +9737,20 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
             return dict(summ, ok=False, error='recorder-gone', message=summ['note'], out=str(Path(a.out).resolve()))
         return dict(summ, ok=not summ.get('error') and summ.get('encode_status') != 'failed' and summ.get('kept', 0) > 0,
                     out=str(Path(a.out).resolve()))
+    import frostline_region_record as REGION
+    element = getattr(a, 'element', None)
+    rect = getattr(a, 'rect', None)
+    crop = bool(element is not None or rect is not None)
+    if crop:
+        try:
+            if element is not None:
+                REGION.target_args(element)
+            if rect is not None:
+                rect = REGION.point_rect(rect)
+        except REGION.RegionError as error:
+            raise Fail(error.code, str(error)) from error
+        if a.raw or a.region or (element is not None and rect is not None):
+            raise Fail('usage', 'choose one crop target, with PNG frames and without --region')
     region = None
     if a.region:
         try:
@@ -9904,8 +9803,10 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
     if a.raw and a.video:
         raise Fail('usage', '--raw writes unencoded frames and --video encodes PNGs: drop --raw (PNG is the default; a 3x raw frame is 12.6 MB)')
     interval_ms = record_interval_ms(a)
+    if crop and getattr(a, 'native', False):
+        a.quality = 'full'
     stream_cfg, quality_note = record_stream(a)
-    if default_duration and a.native:
+    if (default_duration or getattr(a, 'watch_window', False)) and a.native:
         frame_mb, _ = record_frame_mb(s, a, frames(s))
         max_s, _ = native_seconds_fit(a.max_mb, frame_mb, start_on_motion, rate=native_pacing_rate(s))
         a.seconds = min(a.seconds, max_s or 0.001)
@@ -9947,9 +9848,16 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
         # A parent-created PID file would collide with repeat-start refusal.
         deadline = time.time() + 5
         while time.time() < deadline and not (out / 'frames.json').exists() and p.poll() is None:
+            if crop:
+                if (out / 'capture-ready').exists():
+                    break
+                time.sleep(0.05)
+                continue
             if (out / 'frames').exists() or (out / 'frames.raw').exists() or (out / 'live.json').exists():
                 break
             time.sleep(0.05)
+        if crop and not (out / 'capture-ready').exists():
+            raise Fail('capture-start', 'region recorder did not become ready; stop this take to collect any evidence')
         return {'ok': p.poll() is None, 'pid': p.pid, 'out': str(out), 'stop': 'frostline record --stop %s' % out,
                 'status': 'frostline record --status %s   (frames written, last present age; also %s/live.json)' % (out, out),
                 'error': None if p.poll() is None else (out / 'recorder.json').read_text()[-300:]}
@@ -9960,11 +9868,22 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
         raise Fail('ownership', 'recording output was claimed; retain the original take')
     ident = _record_identity(s, out)
     REC.publish_identity(out, ident)
-    motion_on = bool(a.motion or a.slowmo)   # lab 4 L4-0197: the layer export rides along with the frames
+    motion_on = bool(a.motion or a.slowmo or element is not None)   # lab 4 L4-0197: the layer export rides along with the frames
     if (a.strip or a.slowmo) and a.raw:
         raise Fail('usage', '--strip reads PNG frames; drop --raw', next='frostline record DIR --slowmo N --strip')
+    if crop and motion_on and _motion_state(s).exists():
+        raise Fail('busy', 'the device already has a motion capture; finish it before the region take')
+    work = None
+    frame_out = out
+    if crop:
+        (R / 'tmp').mkdir(parents=True, exist_ok=True)
+        work = tempfile.TemporaryDirectory(prefix='region-record-', dir=R / 'tmp')
+        frame_out = Path(work.name)
     if motion_on:
-        motion_start(s)
+        if crop:
+            motion_start(s, layers=1200, frames_cap=2400, mb=16)
+        else:
+            motion_start(s)
     progress = None   # lab 5 r6: one stderr line every 2 s (a --background worker and the MCP server read DIR/live.json)
     if not os.environ.get('FROSTLINE_RECORD_WORKER') and not getattr(a, 'quiet', False):
         progress = lambda line: print(line, file=sys.stderr, flush=True)
@@ -9985,16 +9904,17 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
             timeout = 2.0 if USERS.multi_user() else 10.0 + 2.0 * session_time_scale(s)
             rgba, w, h, info = native_frame(s, scale=nscale, timeout=timeout)
             return rgba, w, h, info.get('scale')
-        rec = REC.NativeRecorder(frames(s), host, out, a.seconds, scale=nscale, raw=a.raw,
+        rec = REC.NativeRecorder(frames(s), host, frame_out, a.seconds, scale=nscale, raw=a.raw,
                                  max_mb=a.max_mb, time_scale=_record_time_scale(s), redact=redact, first_frame=first_frame,
                                  start_on_motion=start_on_motion, motion_timeout=motion_timeout, progress=progress,
                                  ended=_take_ended(session_watch(s.get('id')), owner_gone), interval_ms=interval_ms, stream=stream_cfg,
-                                 tree_changed=lambda since, until: record_tree_changed(s, since, until), authorize=authorize)
+                                 tree_changed=lambda since, until: record_tree_changed(s, since, until), authorize=authorize,
+                                 **({'control_out': out} if crop else {}))
     else:
-        rec = REC.Recorder(frames(s), out, a.seconds, region=region, raw=a.raw, max_mb=a.max_mb, size=screen_size(s),
+        rec = REC.Recorder(frames(s), frame_out, a.seconds, region=region, raw=a.raw, max_mb=a.max_mb, size=screen_size(s),
                            time_scale=_record_time_scale(s), redact=redact, start_on_motion=start_on_motion,
                            motion_timeout=motion_timeout, progress=progress, ended=_take_ended(session_watch(s.get('id')), owner_gone),
-                           interval_ms=interval_ms, authorize=authorize)
+                           interval_ms=interval_ms, authorize=authorize, **({'control_out': out} if crop else {}))
     old = signal.signal(signal.SIGTERM, lambda *x: setattr(rec, 'stop', True))
     old_int = signal.signal(signal.SIGINT, lambda *x: setattr(rec, 'stop', True))
     rate_hold = _record_rate_hold(s, getattr(a, 'adaptive_rate', False))   # lane active-density r3
@@ -10003,9 +9923,29 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
         summ = rec.run()
         authorize()
         summ['frame_rate'] = _record_rate_end(s, rate_hold)
-    except Fail:
+        if crop:
+            import frostline_motion as MO
+            export = None
+            if motion_on:
+                motion_dir = frame_out / 'motion'
+                motion_on = False
+                motion_stop(s, motion_dir, max_mb=32, transient=True)
+                if element is not None:
+                    export = MO.Motion(motion_dir)
+            try:
+                summ.update(REGION.crop_take(frame_out, out, element=element, rect=rect, export=export,
+                                             native=a.native, summary=summ))
+            except (REGION.RegionError, MO.MotionError) as error:
+                raise Fail(getattr(error, 'code', 'tracking'), str(error)) from error
+            (out / 'summary.json').write_text(json.dumps(redact(summ), indent=1))
+    except Fail as error:
         if isinstance(rec, REC.NativeRecorder):
             rec._cleanup()
+        if crop:
+            (out / 'summary.json').write_text(json.dumps(redact({'frames': 0, 'kept': 0,
+                'failure': {'kind': error.kind, 'message': error.message}})))
+            REC.complete_identity(out)
+            _record_publish_receipt(out)
         raise
     except ValueError as e:
         raise Fail('usage', str(e))
@@ -10025,6 +9965,11 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
         if rate_hold.get('marker'):
             with contextlib.suppress(OSError):
                 os.unlink(rate_hold['marker'])
+        if work is not None:
+            if motion_on:
+                with contextlib.suppress(Fail, OSError):
+                    motion_stop(s, frame_out / 'motion', max_mb=32, transient=True)
+            work.cleanup()
     # lab 5 r6 (plan part C, audit row 6): a take in which nothing moved is a failure, said in one sentence, with the take kept.
     # Before, `record` returned ok with one frame (or, --native, "unsupported") and the caller found out at the encode.
     failure = None
@@ -10160,7 +10105,7 @@ def capture_pace(frames, fps=60.0):
     that belong to one motion (pauses excluded), how many were late for FPS, and the verdict `too_low` = the picked time
     scale did not give the app room to draw every frame"""
     t = [r['t_ms'] for r in frames if r.get('t_ms') is not None and not r.get('before_start')]
-    iv = sorted(b - a for a, b in zip(t, t[1:]) if 0 < b - a <= CAPTURE_PAUSE_MS)
+    iv = sorted(b - a for a, b in zip(t, t[1:], strict=False) if 0 < b - a <= CAPTURE_PAUSE_MS)
     if not iv:
         return {'intervals': 0, 'late': 0, 'late_share': None, 'p50_ms': None, 'p90_ms': None, 'motion_fps': None, 'too_low': False}
     slot = 1000.0 / fps
@@ -10760,7 +10705,7 @@ def motion_start(s, layers=2000, frames_cap=36000, mb=64):
     return r
 
 
-def motion_stop(s, out, max_mb=512):
+def motion_stop(s, out, max_mb=512, *, transient=False):
     import frostline_motion as M
     r = text_cmd(s, 'motion', 'stop', timeout=15)
     out = Path(out).resolve()
@@ -10789,6 +10734,8 @@ def motion_stop(s, out, max_mb=512):
             p.unlink()
         except OSError:
             pass
+    if transient:
+        return None
     mo = M.Motion(out)
     # L4-0231: a still screen exports one frame (span 0); the span is the capture window (app seconds)
     window_s = None
@@ -12847,7 +12794,7 @@ def _run_arg(name):
         if current and current.get('run') and Path(current['run']).is_dir() and not FRU.is_internal(Path(current['run']).name):
             d = Path(current['run'])
             _, source = _run_source(d, current)
-            if not USERS.read_denial(AGENT_ROOT, source['device'], source):
+            if not USERS.code_read_denial(AGENT_ROOT, source['device'], source, DEVICE, RUN_OWNER_ONLY):
                 require_read(source, source['device'])
                 return FRU, d.resolve(), "this device's last session", current
         rows = _readable_runs(1, own=True)   # the implicit "last" never lands on a run that was only shared with the caller
@@ -12877,7 +12824,7 @@ def _readable_runs(limit, internal=False, own=False):
         _, source = _run_source(row['path'])
         if own and USERS.read_owner(Path(row['path'])) != actor:
             continue
-        if not USERS.read_denial(AGENT_ROOT, source['device'], source):
+        if not USERS.code_read_denial(AGENT_ROOT, source['device'], source, DEVICE, RUN_OWNER_ONLY):
             rows.append(row)
             if len(rows) >= limit:
                 break
@@ -14056,16 +14003,29 @@ class Expect:
     def _evidence(self, nodes):
         out = {}
         try:
-            d = Path(self.s['run']) / 'expect'
-            d.mkdir(parents=True, exist_ok=True)
-            stem = '%s-%s' % (time.strftime('%H%M%S', time.gmtime()), re.sub(r'[^A-Za-z0-9_.-]+', '_', self.step)[:40])
-            (d / (stem + '.png')).write_bytes(png_bytes(frame_bytes(self.s)))
-            out['screenshot'] = str(d / (stem + '.png'))
+            raw = frame_bytes(self.s)
+            if raw:
+                orientation = scene_orientation(self.s)
+                if orientation == 1:
+                    png = png_bytes(raw)
+                else:
+                    rgba, w, h = interface_frame(raw, orientation)
+                    png = png_bytes(rgba, w=w, h=h)
+                out['image_reason'] = 'failed-expectation'
+                out['png_b64' if RUN_OWNER_ONLY else 'image_b64'] = base64.b64encode(png).decode()
+            if not RUN_OWNER_ONLY:
+                d = Path(self.s['run']) / 'expect'
+                d.mkdir(parents=True, exist_ok=True)
+                stem = '%s-%s' % (time.strftime('%H%M%S', time.gmtime()), re.sub(r'[^A-Za-z0-9_.-]+', '_', self.step)[:40])
+                if raw:
+                    (d / (stem + '.png')).write_bytes(png)
+                    out['screenshot'] = str(d / (stem + '.png'))
             if nodes is None:
                 nodes = get_tree(self.s).get('nodes', [])
-            (d / (stem + '.tree.json')).write_text(json.dumps(nodes))
-            out['tree'] = str(d / (stem + '.tree.json'))
             out['visible'] = [x['label'] for x in compact(nodes)][:40]
+            if not RUN_OWNER_ONLY:
+                (d / (stem + '.tree.json')).write_text(json.dumps(nodes))
+                out['tree'] = str(d / (stem + '.tree.json'))
         except (OSError, Fail, KeyError) as e:   # the evidence must never hide the failure itself
             out['evidence_error'] = ('evidence not saved: ' + ERR.oserror_where(e, 'saving the failed step\'s screenshot and tree', locals().get('d'))[0]
                                      if isinstance(e, OSError) else str(e)[:200])[:300]
@@ -15575,6 +15535,9 @@ def cmd_snapshot(a):
             if (run / 'stallsnap').is_dir() else []
         if new:
             summ = json.loads((new[0] / 'summary.json').read_text())
+            if a.out:
+                from frostline_artifacts import save_snapshot
+                save_snapshot(new[0], Path(a.out), _stage_umask, Fail)
             return {'ok': True, 'snapshot': str(new[0]), 'processes': summ.get('processes'),
                     'darlingserver_microthreads': summ.get('darlingserver_microthreads')}
         time.sleep(0.25)
@@ -15613,29 +15576,6 @@ def cmd_doctor(a):
                     r['status'] = 'warn'
         except Exception:   # noqa: BLE001
             pass
-        try:   # the run sandbox: the ACTIVE check (user namespaces, seccomp, bubblewrap, run limits), as the member who asked
-            import frostline_run as RUN
-            sb = None
-            if getattr(a, 'sandbox_probe', None):
-                try:
-                    sb = RUN.parse_doctor_probe(a.sandbox_probe)
-                except ValueError:
-                    sb = None
-            if sb is None:   # a direct call (an admin on the box): checked as this account, and said so
-                sb = RUN.doctor_sandbox_check(multi_user=bool(USERS.multi_user()), run_check=True)
-                sb['saw'] = '%s (checked as the service account; frostline doctor as a member checks as that member)' % sb['saw']
-            r['run_sandbox'] = sb
-            status = sb['status'] if sb['status'] in ('ok', 'warn', 'fail') else 'warn'
-            r['checks'].append({'name': 'run sandbox', 'status': status, 'saw': sb['saw'], 'fix': sb.get('fix')})
-            if status == 'fail':
-                r['status'], r['ok'] = 'fail', False
-            elif status == 'warn' and r['status'] == 'ok':
-                r['status'] = 'warn'
-        except Exception as error:   # noqa: BLE001 - the row is never silently absent: a check that cannot run is a warn
-            r['checks'].append({'name': 'run sandbox', 'status': 'warn', 'saw': 'the sandbox check could not run: %s' % str(error)[:200],
-                                'fix': 'frostline sandbox check'})
-            if r['status'] == 'ok':
-                r['status'] = 'warn'
         if HUMAN:
             print('\n'.join(HC.render(UIO, r)))
             sys.exit(0 if r['ok'] else EXIT['error'])
@@ -18599,9 +18539,14 @@ def parser():
     te.add_argument('--force', action='store_true', help='with --clear-state: also delete a group container another installed app '
                     'on this device uses (default: keep it, warn)')
     budget_args(te)   # lab 4 L4-0100
+    import frostline_artifacts as ART
+    ART.add_parser(sub, ex)
+    import frostline_region_record as REGION
+    REGION.add_parser(sub, ex)
     sub.add_parser('selftest', help='canon4.10: check the kit, the derived inputs, systemd --user, the CPU set and disk')
     sn = sub.add_parser('snapshot', help='capture live threads, or save, restore, list and remove named app-data snapshots')
     sn.add_argument('--timeout', type=float, default=20)
+    sn.add_argument('--out', help=argparse.SUPPRESS)
     sn.add_argument('--force', action='store_true', help=argparse.SUPPRESS)   # `snapshot save NAME APP --force` (OWN_FORCE: the parser is checked at this level)
     snap = sn.add_subparsers(dest='action')
     save = snap.add_parser('save', help='save a stopped app’s data as a named snapshot')
@@ -18628,7 +18573,9 @@ def parser():
     d.add_argument('--why', help=argparse.SUPPRESS)   # who asks, in words: kept with the stop (record stop_by, RUN/stop-requests.jsonl)
     sub.add_parser('ps', help='what is up on this box: devices, whose, how old, time left, and processes left over from ended sessions',
                    **ex('frostline ps --json', 'frostline down --all --wait   (stop your devices and check nothing is left)'))
-    sub.add_parser('status').add_argument('--bundle-proof', action='store_true', help=argparse.SUPPRESS)
+    status = sub.add_parser('status')
+    status.add_argument('--bundle-proof', action='store_true', help=argparse.SUPPRESS)
+    status.add_argument('--broker-view-url', action='store_true', help=argparse.SUPPRESS)
     ctrl = sub.add_parser('control', help='Check, take or give control of the running device')
     ctrl.add_argument('action', choices=('status', 'take', 'give'))
     dv = sub.add_parser('devices', help='the devices on this host in use: session, state, CPU budget (lab 4 L4-0097); --all adds ended ones; `devices types` lists screen sizes')
@@ -18665,19 +18612,22 @@ def parser():
     do.add_argument('source', choices=('-',), help='read the JSON step sequence from stdin')
     do.add_argument('--only', choices=('buttons', 'fields', 'text', 'all'), help='return compact rows from the last screen')
     URL.add_parser(sub, ex)
-    lk = sub.add_parser('look', help='the screen in one call: saves a screenshot and returns its path, size, scale, hash, whether it changed since the last look, how blank it is, and the top labels with their centres',
-                        **ex('frostline look --json', 'frostline look /tmp/home.png --labels 40', 'frostline look --diff   (what changed since your last look: labels and screen regions)', 'frostline look --save-baseline home', 'frostline look --diff baseline:home --mask status-bar', 'frostline look --native   (the picture at the app\'s own scale: 1206x2622, 3x is the default)'))
-    lk.add_argument('path', nargs='?', help='where to save the PNG (default: a new file; the result names it)')
-    lk.add_argument('--native', action='store_true', help='save the picture at the scale the app sees (1206x2622: 3x is the default; up --scale 1 gives 402x874) instead of the presented 402x874 frame')
-    lk.add_argument('--scale', type=int, choices=(1, 2, 3), help='with --native: render at this scale')
+    lk = sub.add_parser('look', help='read labels, roles, frames and the screen verdict. Request an image, detail crop, or change region',
+                        **ex('frostline look --json', 'frostline look --image --json', 'frostline look --zoom "Continue" --json',
+                             'frostline look --diff --json', 'frostline screenshot evidence.png --native'))
+    lk.add_argument('--image', action='store_true', help='include the presented 1x image inline in JSON')
+    lk.add_argument('--zoom', metavar='LABEL|ID|x,y,w,h', help='include one small native 3x crop inline in JSON')
     from frostline_look import DEFAULT_LABEL_LIMIT
     lk.add_argument('--labels', type=int, default=DEFAULT_LABEL_LIMIT, metavar='N',
                     help='label limit (default %(default)s, prioritizes controls; 0 skips the tree read)')
     lk.add_argument('--all-labels', action='store_true', help='show every visible label in the tree')
-    lk.add_argument('--diff', nargs='?', const='last', metavar='last|baseline:NAME', help='what changed since your last look, or since a saved baseline: labels added, removed and moved, and the screen regions that changed; reports, never fails (the installed frostline command does this as you)')
+    lk.add_argument('--diff', nargs='?', const='last', metavar='last|baseline:NAME', help='return the changed region since your last look, or compare with a named baseline through the installed command')
     lk.add_argument('--mask', action='append', metavar='NAME|x,y,w,h', help='with --diff: leave a part of the screen out of the comparison: status-bar, home-indicator, or a rectangle x,y,w,h in points (repeatable). Nothing is masked unless you ask: the whole frame is compared')
     lk.add_argument('--save-baseline', metavar='NAME', help='keep this look (a 1x picture and its labels) as .frostline/baselines/NAME.png and .json in the project (read it before you commit it: a look can show account data)')
     lk.add_argument('--only', choices=('buttons', 'fields', 'text', 'all'), help='short rows instead of labels: generation-pinned ref (@e1~s1), label, role and tap centre of the buttons, fields or text on the screen; an unlabeled control gets a ref and a description. Then `tap @e2~s1`, `type @e3~s1 "text"` (an old ref fails closed with the current rows)')
+    lk.add_argument('--broker-frame', action='store_true', help=argparse.SUPPRESS)
+    lk.add_argument('--perception-wire', action='store_true', help=argparse.SUPPRESS)
+    lk.add_argument('--remember-frame', action='store_true', help=argparse.SUPPRESS)
     lk.add_argument('--inline-png', action='store_true', help=argparse.SUPPRESS)
     t = sub.add_parser('tap', **ex('frostline tap 200 400', 'frostline tap 200 400 --hold 600   (long press)',
                                    'frostline tap --text "Continue"   (a ui-tree label, else OCR of the frame; L4-0109)',
@@ -18753,6 +18703,10 @@ def parser():
                     help='fewer than K frames, or a screen that never changed, is the error `still` (exit 17); the take is '
                          'kept. 1 = a still take is fine (default 2)')
     rc.add_argument('--quiet', action='store_true', help='no progress line on stderr every 2 s (DIR/live.json is still written)')
+    crop = rc.add_mutually_exclusive_group()
+    crop.add_argument('--element', help='follow one accessibility label, identifier or #layer ID and save the cropped take')
+    crop.add_argument('--rect', help='save a fixed crop x,y,w,h in points throughout the take')
+    rc.add_argument('--watch-window', action='store_true', help=argparse.SUPPRESS)
     rc.add_argument('--region', help='x,y,w,h in points: count the frames whose pixels changed there (a game viewport)')
     rc.add_argument('--scale', default='native', help='native (the framebuffer scale) | 1 | 2 | 3 (above native: --video upscales)')
     rc.add_argument('--video', action='store_true', help='also encode video.mkv (VFR H.264, each frame at its own ms) with ffmpeg if present')
@@ -18920,16 +18874,15 @@ def parser():
                     help='first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH')
     wt.add_argument('--timeout', type=float, default=300.0, help='wall seconds (default 300); on timeout: exit 5 and the last thing seen')
     wt.add_argument('--hold', type=float, help='with --for quiet: the box must stay quiet this many seconds in a row (the timeout covers the hold)')
-    rn = sub.add_parser('run', help='run a sandboxed script next to the device (`run -c SCRIPT | -`), or inspect past runs (`run show|list`)',
+    rn = sub.add_parser('run', help='run sandboxed JavaScript or TypeScript next to the device (`run -c SCRIPT | -`), or inspect past runs (`run show|list`)',
                         **ex('frostline run show --json            the last run of this device', 'frostline run list',
-                             "frostline run -c 'print(d.rows(\"buttons\"))'",
+                             "frostline run -c 'console.log(d.rows({only: \"buttons\"}))'",
                              'frostline run - --timeout 60 --out-tokens 3000 < script.py'))
     rn.add_argument('action', nargs='?', help='show | list | - (script from stdin) | FILE.js | FILE.ts')
     rn.add_argument('name', nargs='?', default='last', help='show: last (default) or a run name')
     rn.add_argument('-c', dest='code', help='inline script for code mode')
     rn.add_argument('--types', action='store_true', help='print the code-mode TypeScript declaration')
-    rn.add_argument('--engine', choices=('bwrap', 'goru'), default='bwrap', help='code mode: engine (default bwrap)')
-    rn.add_argument('--lang', choices=('py', 'js', 'ts'), help='code mode: language defaults to the file extension or engine')
+    rn.add_argument('--lang', choices=('js', 'ts'), help='script language (default: file extension or js)')
     rn.add_argument('--timeout', type=float, default=60.0, help='code mode: wall timeout in seconds (default 60, max 600)')
     rn.add_argument('--out-tokens', type=int, default=3000, help='code mode: result cap in tokens (default 3000, range 256 to 20000)')
     rn.add_argument('--wait', type=float, default=0, help='code mode: queue up to this many seconds behind a script already running on this device '
@@ -19072,7 +19025,6 @@ def parser():
                     'kit sha, this check, the last launch\'s doctor report and logs (secure text and tokens removed; never uploads)')
     dc.add_argument('--out', help='with --bundle: the folder to write it in (default: .)')
     dc.add_argument('--redact', help='with --bundle: a JSON file of extra secret values to remove')
-    dc.add_argument('--sandbox-probe', help=argparse.SUPPRESS)   # the member's own sandbox check, passed by the member client
     rp = sub.add_parser('report', help='one scrubbed, audited .tar.gz bug bundle for the last session (never uploads)', **ex(
         'frostline report', 'frostline report --run DIR', 'frostline report --run SID --out /tmp --max-mb 25'))
     rp.add_argument('--run', help='a run directory or session id (default: the last session)')
@@ -19164,9 +19116,6 @@ def parser():
     dv.add_argument('--source-limit-mib', type=int, help='maximum fetch size in MiB (default 2048); what prepare installs afterwards is reported, not capped')
     dv.add_argument('--reload', action='store_true', help='run the project\'s configured reload hook (reload: in .frostline/project.yaml) and verify the app screen')
     dv.add_argument('--expect-visible', help='app label used to prove successful loading')
-    sbx = sub.add_parser('sandbox', help='admin helper for `frostline run` bubblewrap sandbox: install (root), status, check', **ex(
-        'sudo frostline sandbox install', 'frostline sandbox status', 'frostline sandbox check'))
-    sbx.add_argument('action', nargs='?', default='status', choices=('install', 'status', 'check'))
     us = sub.add_parser('use', help='set, show or clear the default device of your agent session (needs one: frostline session start); a session starts on its own device a-ID', **ex(
         'frostline use', 'frostline use d2', 'frostline use --clear'))
     us.add_argument('name', nargs='?', help='device name to make the session\'s default for subsequent commands')
@@ -21128,7 +21077,9 @@ def _member_io(a):
                          strict_acl=a.cmd in ('flow', 'report'))
     cmd = a.cmd
     try:
-        if cmd == 'report' or (cmd == 'doctor' and getattr(a, 'bundle', False)):   # the bundle is written as the caller, like report
+        if cmd == 'snapshot' and a.out and not a.action:
+            a.out = OUTS.dir(a.out)
+        elif cmd == 'report' or (cmd == 'doctor' and getattr(a, 'bundle', False)):   # the bundle is written as the caller, like report
             a.out = OUTS.dir(a.out or '.')
             if a.redact:
                 body = USERS.read_stage_file(CALLER, a.redact)
@@ -21285,16 +21236,22 @@ def _exec_own_force(args):
     return args
 
 
-def run_owner_refusal(device):
-    """goru review finding 4: (message, next) when an inner call of a code-mode run names a device its caller does not own on a
-    shared box (a device only shared with the caller, or one that changed hands since the run was admitted), else None"""
+def run_owner_refusal(device, cmd=None):
+    """Recheck device custody before every broker call."""
     if not MULTI:
         return None
+    denial = ('a code-mode run reaches only a device its member owns', 'frostline devices')
     actor = USERS.read_actor()[0]
-    if not device or device == 'auto' or actor is None or USERS.device_owner(AGENT_ROOT, device, read_session()) != actor:
-        return ('a code-mode run reaches only a device its member owns', 'frostline devices')
-    return None
-
+    if not device or device == 'auto' or actor is None:
+        return denial
+    session = read_session()
+    owner = USERS.device_owner(AGENT_ROOT, device, session)
+    if owner == actor:
+        return None
+    if cmd in ('up', 'status', 'devices', 'add', 'apps', 'push-file', 'help', 'skill') and owner is None and session is None:
+        if USERS.may_start(actor, device, SESSION.parent):
+            return None
+    return denial
 
 def _refuse(cmd, refused, **extra):
     emit(dict(extra, ok=False, cmd=cmd, error='permission', message=refused[0], next=refused[1], caller=CALLER))
@@ -21369,6 +21326,13 @@ def main():
         import frostline_exec
         raw = sys.argv[1:]
         sys.exit(frostline_exec.test_main(raw[raw.index('test') + 1:], sys.modules[__name__]))
+    if argv[:1] == ['watch']:
+        import frostline_client_main as client
+        client.DEVICE_ARG = _DEV_ARG
+        sys.exit(client.watch_as_caller(argv[1:], sys.stdin.isatty()))
+    if argv[:1] == ['artifacts']:
+        from frostline_client_main import artifacts_as_caller
+        sys.exit(artifacts_as_caller(argv[1:]))
     if argv[:1] == ['mcp']:   # canon4.6: stdio MCP server wrapping this CLI
         if CU.help_requested(argv[1:]):   # DOGFOOD-1 #7: `frostline mcp --help` started the server
             print(CU.MCP_HELP)
@@ -21522,7 +21486,7 @@ def main():
         if READ_GATE and a.cmd not in ('logs', 'record', 'audio', 'status', 'snapshot'):
             if denied := USERS.read_denial(AGENT_ROOT, DEVICE, read_session()):
                 _refuse(a.cmd, (denied, 'frostline devices'))
-    if RUN_OWNER_ONLY and (refused := run_owner_refusal(_DEV_ARG)):
+    if RUN_OWNER_ONLY and (refused := run_owner_refusal(_DEV_ARG, a.cmd)):
         _refuse(a.cmd, refused)
     if not read_command and a.cmd != '_supervise' and not (a.cmd == 'up' and _DEV_ARG == 'auto'):
         _owner_gate(a.cmd, force, sub=getattr(a, 'action', None))
@@ -21534,7 +21498,7 @@ def main():
     fn = {'prewarm': cmd_prewarm, 'add': cmd_add, 'apps': cmd_apps, 'data': cmd_data, 'push-file': cmd_push_file, 'trust': cmd_trust, '_shot': cmd_shot, '_evidence': cmd_evidence, '_front-source': cmd_front_source, 'up': cmd_up, 'down': cmd_down, 'status': cmd_status, 'control': cmd_control, 'screenshot': cmd_screenshot, 'tap': cmd_tap, 'double-tap': cmd_double_tap, 'rotate': cmd_rotate, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'pinch': cmd_pinch, 'multitouch': cmd_multitouch,
           'expect': cmd_expect, 'swipe': cmd_swipe, 'record': cmd_record, 'capture': cmd_capture, 'take': cmd_take, 'type': cmd_type, 'key': cmd_key, 'hold': cmd_hold, 'wait-stable': cmd_wait_stable, 'wait-home': cmd_wait_home,
           'logs': cmd_logs, 'run': cmd_run, '_read-run': cmd_read_run, 'wait': cmd_wait, 'ps': cmd_ps, 'do': cmd_do, 'look': cmd_look, 'locate': cmd_locate, 'stats': cmd_stats, 'gc': cmd_gc, 'ui-tree': cmd_ui_tree, 'tap-label': cmd_tap_label, 'find': cmd_find, 'ocr': cmd_ocr, 'motion': cmd_motion, 'explore': cmd_explore, 'strip': cmd_strip, 'wait-for': cmd_wait_for, 'audio': cmd_audio,
-          'restart-app': cmd_restart_app, 'relaunch': cmd_relaunch, 'doctor': cmd_doctor, 'back': cmd_back, 'flow': cmd_flow, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, 'sandbox': cmd_dev, '_scrub': cmd_scrub,
+          'restart-app': cmd_restart_app, 'relaunch': cmd_relaunch, 'doctor': cmd_doctor, 'back': cmd_back, 'flow': cmd_flow, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, '_scrub': cmd_scrub,
           'net': net, 'snapshot': cmd_snapshot, 'test': cmd_test, 'selftest': cmd_selftest, 'devices': cmd_devices, 'report': cmd_report, 'autopsy': autopsy,
           '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, 'remove': cmd_remove}[a.cmd]
     disarm = lambda: None   # noqa: E731

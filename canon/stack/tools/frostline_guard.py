@@ -12,7 +12,7 @@ import signal
 import time
 
 # verbs with their own argv (or an interactive prompt) keep stdin: the MCP server, exec's tool, the installer flows
-STDIN_VERBS = {'mcp', 'run', 'exec', 'setup', 'update', 'view', '_scrub', 'forward'}
+STDIN_VERBS = {'watch', 'mcp', 'run', 'exec', 'setup', 'update', 'view', '_scrub', 'forward'}
 STDIN_FLAGS = ('--secret', '--secrets', '--env-file')
 
 
@@ -53,7 +53,7 @@ def detach_stdin(argv):
 # up, down, relaunch, wait-*, back, snapshot keep theirs (and their meaning). None = no limit by default: the length of
 # these is the caller's (a test run, a flow, an install), and stopping them half-way would leave more behind than waiting.
 DEFAULT_S = {
-    'status': 30, 'devices': 30, 'apps': 30, 'logs': 60, 'ui-tree': 60, 'ocr': 120, 'find': 60, 'screenshot': 60,
+    'watch': 90, 'artifacts': 20, 'status': 30, 'devices': 30, 'apps': 30, 'logs': 60, 'ui-tree': 60, 'ocr': 120, 'find': 60, 'screenshot': 60,
     'audio': 120, 'strip': 300, 'doctor': 300, 'autopsy': 30, 'selftest': 300, 'report': 600, 'remove': 120, 'data': 120, 'trust': 120,
     'tap': 60, 'tap-label': 60, 'double-tap': 60, 'swipe': 60, 'pinch': 60, 'multitouch': 60, 'hold': 60, 'key': 60,
     'type': 120, 'rotate': 60, 'motion': 300, 'push-file': 600,

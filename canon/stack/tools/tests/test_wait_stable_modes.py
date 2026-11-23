@@ -19,7 +19,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-wsm-'))
 sys.argv = ['frostline']
 import frostline as F   # noqa: E402
 import frostline_human as H   # noqa: E402
-import frostline_mcp as M   # noqa: E402
 import frostline_ui as U   # noqa: E402
 
 NT = F.TILE_COLS * F.TILE_ROWS
@@ -191,8 +190,6 @@ class Command(unittest.TestCase):
         self.assertEqual(F._rect_arg('0,100,402,300'), [0, 100, 402, 300])
         with self.assertRaises(argparse.ArgumentTypeError):
             F._rect_arg('0,100,402')
-        argv = M.argv_for('wait_stable', {'ms': 500, 'or_after': 5, 'ignore': ['0,100,402,300'], 'allow_moving': 30})
-        self.assertEqual([str(x) for x in argv], ['wait-stable', '500', '--or-after=5', '--ignore=0,100,402,300', '--allow-moving=30'])
 
 
 if __name__ == '__main__':

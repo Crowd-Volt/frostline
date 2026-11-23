@@ -476,7 +476,7 @@ class Boundary(unittest.TestCase):
     def test_plain_serve_starts_without_agent_device_module(self):
         with tempfile.TemporaryDirectory(prefix='fl-ad-legacy-') as tmp:
             isolated = Path(tmp)
-            for name in ('frostline_serve.py', 'frostline_users.py'):
+            for name in ('frostline_serve.py', 'frostline_serve_policy.py', 'frostline_users.py', 'frostline_artifacts.py'):
                 (isolated / name).write_bytes((TOOLS / name).read_bytes())
             env = dict(os.environ, FROSTLINE_SERVE_SPOOL=str(isolated / 'spool'), PYTHONPATH='')
             p = subprocess.Popen([sys.executable, '-B', str(isolated / 'frostline_serve.py'),

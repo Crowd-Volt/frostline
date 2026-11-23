@@ -76,10 +76,6 @@ class CliWiring(unittest.TestCase):
         body = self.SRC[self.SRC.index('def _another_device_text'):self.SRC.index('def _lock_device')]
         self.assertIn("another device of yours with `--device %s`", body)
 
-    def test_mcp_device_text(self):
-        m = (TOOLS / 'frostline_mcp.py').read_text()
-        self.assertNotIn('"auto" for up = the first \'\n                                                \'free device', m)
-        self.assertIn('other names are refused', m)
 
 
     def test_viewer_offers_own_names(self):

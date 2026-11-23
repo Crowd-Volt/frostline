@@ -148,24 +148,6 @@ class NativeLogNoise(unittest.TestCase):
 class McpInCallChecks(unittest.TestCase):
     """the MCP input tools take the CLI's in-call checks (expect_change, expect_navigated, ...)"""
 
-    def test_they_reach_the_parser_as_the_cli_options(self):
-        Points.setUpClass()
-        import frostline_mcp as M
-        P = Points.F.parser()
-        for name, a, want in (
-                ('tap_label', {'label': 'General', 'strict': True, 'expect_navigated': True, 'expect_visible': ['About', 'Name'],
-                               'expect_timeout': 8, 'step': 'open-general'},
-                 {'expect_navigated': True, 'expect_visible': ['About', 'Name'], 'expect_timeout': 8.0, 'step': 'open-general', 'strict': True}),
-                ('type', {'text': '--expect-change', 'expect_change': True}, {'expect_change': True, 'text': '--expect-change'}),
-                ('back', {'expect_navigated': True}, {'expect_navigated': True}),
-                ('swipe', {'x1': 200, 'y1': 600, 'x2': 200, 'y2': 200, 'expect_change': True, 'expect_timeout': 'wall:8'}, {'expect_change': True}),
-                ('tap', {'x': 10, 'y': 10, 'expect_gone': 'Loading', 'expect_contains': True}, {'expect_gone': ['Loading'], 'expect_contains': True}),
-                ('pinch', {'x': 201, 'y': 437, 'scale': 1.5, 'expect_change': True}, {'expect_change': True})):
-            ns = vars(P.parse_args([str(x) for x in M.argv_for(name, a)]))
-            self.assertEqual({k: ns[k] for k in want}, want, name)
-        for name, _d, schema in M.TOOLS:
-            self.assertEqual(name in M.EXPECT_TOOLS, 'expect_change' in schema['properties'], name)
-        self.assertNotIn('--expect-change', M.argv_for('tap', {'x': 1, 'y': 2}))
 
 
 class FlowFailurePicture(unittest.TestCase):

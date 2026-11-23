@@ -12,8 +12,6 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 import frostline_client as Client
-import frostline_mcp as MCP
-import frostline_mcp_member as Member
 import frostline_users as Users
 
 
@@ -49,18 +47,6 @@ class AddNames(unittest.TestCase):
         self.assertIn('at most 16 characters (got 17)', fail.call_args.args[2])
         stage.assert_not_called()
 
-    def test_mcp_add_refuses_before_dispatching(self):
-        for args, message in self.cases:
-            with self.subTest(args=args):
-                request = dict(args, source='/nonexistent/Fixture.app')
-                with patch.object(MCP, 'cli') as invoke:
-                    reply = MCP.call_tool('add', request)
-                    invoke.assert_not_called()
-                self.assertTrue(reply['isError'])
-                self.assertIn(message, json.loads(reply['content'][0]['text'])['message'])
-                member_reply = Member.member_call('add', request, None, invoke)
-                invoke.assert_not_called()
-                self.assertIn(message, member_reply['message'])
 
     def test_supported_boundaries_and_spaces(self):
         self.assertIsNone(Users.device_name_error('d' * 16))

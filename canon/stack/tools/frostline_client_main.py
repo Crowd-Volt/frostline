@@ -33,7 +33,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import stat
 import subprocess
 import sys
@@ -393,6 +392,7 @@ def exec_staged(raw, json_out, interactive):
     import shutil
     import signal
     import tempfile
+
     import frostline_exec as E
     i = raw.index('exec')
     pre, rest = raw[:i], raw[i + 1:]
@@ -703,25 +703,6 @@ def must_stage(path):
     return team_member() or not others_can_read_tree(path)
 
 
-def mcp_member_out(passthrough):
-    """lab 4 t95: on a shared box `frostline mcp` runs as the service user, which cannot write your home, and its default output
-    folder (the member area of its 700 state) was unreadable to you. Make your own MCP folder in your stage,
-    /var/tmp/frostline-stage-UID/mcp/records (yours; the service user may write it by ACL), and name it to the server
-    (--member-out), which checks it is inside your stage. Without ACL support the server keeps its old default."""
-    try:
-        d = stage_root() / 'mcp'
-        for x in (d, d / 'records'):
-            x.mkdir(mode=0o700, exist_ok=True)
-            if os.lstat(x).st_uid != os.getuid() or os.path.islink(x):
-                raise OSError('%s is not yours' % x)
-            share(x, True)
-    except OSError as e:
-        sys.stderr.write('frostline: no MCP output folder in your stage (%s); recordings stay on the server side\n' % e)
-        return passthrough
-    i = passthrough.index('mcp')
-    return passthrough[:i + 1] + ['--member-out', str(d)] + passthrough[i + 1:]
-
-
 def take_session_args(passthrough):
     """the words `frostline mcp` takes for the agent session (the server behind it never sees them): --session ID resumes one,
     --name NAME names a new one, --keep, --grace SECONDS. -> (the words without them, {option: value})"""
@@ -747,9 +728,13 @@ def take_session_args(passthrough):
 
 
 def mcp_staged(passthrough, interactive=False, json_out=False):
-    import frostline_mcp_member as MM
+    import frostline_mcp as MCP
     import frostline_session as SES
     passthrough, opts = take_session_args(passthrough)
+    args = MCP.options(passthrough[passthrough.index('mcp') + 1:])
+    if args.list_tools:
+        print(MCP.dumps(MCP.list_tools_report()))
+        return 0
     try:
         grace = int(opts['grace']) if opts.get('grace') else None
         rec = SES.start(opts.get('session') or opts.get('name') or os.environ.get(SES.ENV) or None, keep=bool(opts.get('keep')), grace=grace,
@@ -767,19 +752,20 @@ def mcp_staged(passthrough, interactive=False, json_out=False):
 
     def invoke(args, input_data=None):
         source = {'stdin': subprocess.DEVNULL} if input_data is None else {'input': input_data}
-        return subprocess.run([sys.executable, '-B', ENTRY, *args], env=dict(env_for(True), FROSTLINE_JOURNAL_VIA='member'),
+        return subprocess.run([sys.executable, '-B', ENTRY, *args], env=env_for(True),
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=1800, **source)
 
-    def left():   # REVIEW-1286 F1: the moment this connection left, from itself (the keeper's poll may see it later)
+    def device():
+        return args.device or DEVICE_ARG or read_default_device()
+    instructions = MCP.INSTRUCTIONS + (
+        '\nAgent session %s uses device %s. Reconnect with frostline mcp --session %s.'
+        % (rec['id'], device(), rec['id']))
+    try:
+        MCP.serve(invoke, sys.stdin.buffer, sys.stdout.buffer, device, instructions)
+    finally:
         with contextlib.suppress(OSError, SES.SessionError):
             SES.mark_left(rec['id'], os.getpid())
-    try:
-        return MM.run(sudo_argv(passthrough, interactive), env_for(json_out), invoke,
-                      sys.stdin.buffer, sys.stdout.buffer, lambda: DEVICE_ARG or read_default_device(),
-                      default_device=read_default_device, session=lambda: {'id': rec['id'], 'device': read_default_device()},
-                      on_input_end=left)
-    finally:
-        left()
+    return 0
 
 
 def private_stage(prefix='out-'):
@@ -943,6 +929,7 @@ def release_app_input(root):
 def app_stage_remaining(root):
     """Count retained bundles and sidecars while the caller holds the app staging lock."""
     import stat
+
     import frostline_human as H
 
     remaining = 2 * H.APP_ARCHIVE_BYTES
@@ -1062,6 +1049,7 @@ def _copy_flow_tree(src, dst):
 def write_input_tar(root_fd, name, stream, *, preserve_links, wire_limit=None):
     """Serialize a bounded tree of pinned inputs with the caller's credentials."""
     import stat
+
     import frostline_human as H
     import frostline_users as USERS
 
@@ -1134,6 +1122,7 @@ def write_app_source(src, stream, *, wire_limit=None, sign=True):
     import errno
     import hashlib
     import stat
+
     import frostline_human as H
 
     try:
@@ -1396,10 +1385,12 @@ def stream_sources(argv2, sources, flags, interactive):
     return p.wait()
 
 
-OUTPUT_OPTS = {'report': {'--run', '--out', '--max-mb', '--shots', '--redact'},
+OUTPUT_OPTS = {'snapshot': {'--timeout', '--out'},
+               'report': {'--run', '--out', '--max-mb', '--shots', '--redact'},
                'doctor': {'--out', '--redact', '--deadline', '--max-launches'},   # only `doctor --bundle` writes a file (below)
                'record': {'--seconds', '--region', '--scale', '--max-mb', '--slowmo', '--strip-every', '--strip-count',
-                          '--motion-timeout', '--min-frames', '--owner'},
+                          '--motion-timeout', '--min-frames', '--owner', '--element', '--rect', '--fps', '--quality', '--every',
+                          '--video-format', '--trim-idle'},
                'strip': {'--out', '--every', '--count', '--from', '--to', '--cols', '--crop', '--element', '--motion', '--name'},
                'motion': {'--element', '--channel', '--plot', '--every', '--fields', '--top', '--target-fps', '--layers',
                           '--frames', '--mb', '--max-mb'},
@@ -1748,9 +1739,8 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
     this client, as you, copies it into the directory you named and removes the stage: the files are yours. A directory you
     cannot write is refused up front with the path and a next step. `record --background` keeps its stage until
     `record --stop DIR` (DIR/.frostline-stage says where it is). Returns the exit status, or None to hand the command over as is."""
-    from contextlib import ExitStack
     import signal
-    import tempfile
+    from contextlib import ExitStack
     i = raw.index(cmd)
     head, rest = raw[:i + 1], raw[i + 1:]
     if any(x in ('-h', '--help', '--help-all') for x in rest):
@@ -1763,10 +1753,12 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
     background = cmd == 'record' and '--background' in rest
     if cmd == 'audio':
         return audio_as_caller(head, rest, opts, json_out, interactive)
-    if cmd in ('report', 'doctor'):
+    if cmd == 'snapshot' and '--out' not in opts:
+        return None
+    if cmd in ('report', 'doctor', 'snapshot'):
         idx, val = opts.get('--out', (None, '.'))
         target = Path(val).expanduser().absolute()
-        nxt = 'frostline report --out /tmp'
+        nxt = 'frostline artifacts list' if cmd == 'snapshot' else 'frostline report --out /tmp'
     elif cmd == 'motion':   # lab 4 L4-0196: only `motion stop DIR` writes (the other actions read)
         if len(pos) >= 2 and pos[0][1] in ('timeline', 'analyze', 'stutter', 'list'):
             return motion_read_as_caller(head, rest, pos, opts, json_out, interactive)   # L4-0225
@@ -1801,8 +1793,7 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
         # an exception text or a permission the caller does not have to ask for
         what = 'is not a folder you can create' if isinstance(e, (PermissionError, FileNotFoundError)) else (e.strerror or 'is not usable')
         return _out_fail(cmd, json_out, 'cannot use %s as the output folder on the Frostline machine (%s). Paths are on the machine that runs '
-                         'frostline, not on yours: pick a folder there (for example /tmp/take), or call the MCP record tool, which '
-                         'saves in your staging folder and returns the take' % (target, what), nxt)
+                         'frostline, not on yours: pick a folder there (for example /tmp/take), or keep a recording in code mode and read it through frostline artifacts' % (target, what), nxt)
     stage = None
     prep = resources.enter_context(ExitStack())
     if stop:
@@ -1850,7 +1841,7 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
                                  error='publication')
     stage_stat = stage.lstat()
     stage_identity = (stage_stat.st_dev, stage_stat.st_ino)
-    new_rest = _set_value(rest, idx, '--out' if cmd in ('report', 'doctor', 'strip', 'explore') else None, str(stage)) if idx is not None else \
+    new_rest = _set_value(rest, idx, '--out' if cmd in ('report', 'doctor', 'strip', 'explore', 'snapshot') else None, str(stage)) if idx is not None else \
         rest + ['--out', str(stage)]
     in_stage = None
     if cmd == 'strip':   # L4-0225: the recording it reads, from a folder the service user cannot read, is staged as you
@@ -1921,7 +1912,7 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
     if problems:
         sys.stderr.write('frostline %s: could not copy %d item(s) into %s: %s (everything is still in %s)\n' % (
             cmd, len(problems), target, '; '.join(problems[:3]), stage))
-        import frostline_errors as ERR   # tooling lane: a line that finishes the copy without sudo
+        import frostline_errors as ERR  # tooling lane: a line that finishes the copy without sudo
         return _out_fail(cmd, json_out, 'output copy incomplete; stage retained at %s' % stage,
                          ERR.copy_back(cmd, len(problems), target, problems[0], stage)[1], code=rc or 125, error='publication',
                          recovery=recovery_records(data) + [{'path': str(stage), 'role': 'client-stage', 'target': str(target),
@@ -2120,7 +2111,6 @@ def _yaml_flow_as_caller(raw, argv, json_out, interactive, resources):
     you into a stage when the service user cannot read it, every --env-file is read by you (it must be yours and mode 600)
     and streamed on stdin (--env-file -), and --output goes to a private stage that you copy back (your files)."""
     import signal
-    import tempfile
     i = raw.index('flow')
     head, rest = raw[:i + 1], raw[i + 1:]
     toks = _parse_rest(rest, {'--output', '--env-file', '-e', '--env', '--app', '--secrets', '--variant', '--app-id'})
@@ -2265,7 +2255,7 @@ def _yaml_flow_as_caller(raw, argv, json_out, interactive, resources):
     if problems:
         sys.stderr.write('frostline flow: could not copy %d item(s) into %s: %s (everything is still in %s)\n' % (
             len(problems), target, '; '.join(problems[:3]), stages[-1]))
-        import frostline_errors as ERR   # tooling lane: a line that finishes the copy without sudo
+        import frostline_errors as ERR  # tooling lane: a line that finishes the copy without sudo
         return _out_fail('flow', json_out, 'output copy incomplete; stage retained at %s' % stages[-1],
                          ERR.copy_back('flow', len(problems), target, problems[0], stages[-1])[1], code=rc or 125, error='publication',
                          recovery=recovery_records(data) + [{'path': str(od), 'role': 'client-stage', 'target': str(target),
@@ -2479,8 +2469,9 @@ def scope_device():
 def live_device_names():
     """the names of the devices of this account that are up, or None when the table cannot be read. Read only when a shared
     service's users are counted"""
-    import frostline_users as USERS
     import pwd
+
+    import frostline_users as USERS
     account = pwd.getpwuid(os.getuid()).pw_name
     multi = bool(USERS.multi_user())
     try:
@@ -2801,6 +2792,7 @@ def take_look_options(passthrough, argv):
 def look_diff_as_caller(o, opts, keep):
     """add `diff` / `baseline` to a look's answer, as you; the picture and labels are the service's, the files are yours"""
     import base64
+
     import frostline_lookdiff as LD
     try:
         import frostline_config as FC
@@ -2849,9 +2841,10 @@ def dev_source_device():
 
 
 def dev_from_source(options, say, multi_user):
+    import hashlib
     from contextlib import chdir
     from pathlib import Path
-    import hashlib
+
     import frostline_dev as dev
     import frostline_devsource as source
     import frostline_project as project
@@ -3033,8 +3026,8 @@ def dev_as_caller(argv, json_out, interactive):
     import frostline_dev as DV
     import frostline_devsource as DS
     import frostline_project as P
-    import frostline_users as USERS
     import frostline_svc as S
+    import frostline_users as USERS
     verb, rest = argv[0], argv[1:]
     sm = P.summary()
     try:
@@ -3060,6 +3053,7 @@ def dev_as_caller(argv, json_out, interactive):
                 return _out_fail('dev', json_out, '--minutes and --build-timeout take numbers', 'frostline help dev', code=2, error='usage')
             if opts['minutes'] is not None:   # r25 T5: refused before any stage runs, as `up` does (1..1440)
                 import argparse as _ap
+
                 import frostline_cliux as CU
                 try:
                     opts['minutes'] = CU.minutes(opts['minutes'])
@@ -3110,46 +3104,10 @@ def compare_as_caller(argv, json_out, interactive):
     return code
 
 
-def sandbox_as_caller(argv, json_out):
-    """admin/user helper: `frostline sandbox install|status|check` (frostline_run.py)"""
-    import frostline_run as RUN
-    import frostline_users as USERS
-    args = argv[1:]
-    action = args[0] if args else 'status'
-    if len(args) > 1 or action not in ('install', 'status', 'check'):
-        return _out_fail('sandbox', json_out, 'usage: frostline sandbox [install|status|check]', 'frostline help sandbox', code=2, error='usage')
-    if action == 'install':
-        out = RUN.sandbox_install()
-    elif action == 'check':
-        bwrap_bin, res = RUN.selfcheck()
-        out = dict(res, cmd='sandbox', action='check', bwrap=bwrap_bin)
-    else:
-        out = dict(RUN.doctor_sandbox_check(multi_user=bool(USERS.multi_user()), run_check=True), cmd='sandbox', action='status')
-    if json_out:
-        print(json.dumps(out))
-    else:
-        if action == 'install':
-            for s in out.get('steps') or []:
-                print('  + ' + s)
-            if not out.get('ok'):
-                sys.stderr.write('x %s\n' % out.get('message', 'failed'))
-        else:
-            print('Sandbox ok=%s  enabled=%s  bwrap=%s' % (out.get('ok'), out.get('enabled'), out.get('bwrap_active') or out.get('bwrap')))
-            if out.get('policy_reason'):
-                print('  policy: ' + out['policy_reason'])
-            if out.get('gated_keys'):
-                print('  keys: ' + out['gated_keys'])
-            for w in out.get('warnings') or []:
-                print('  warn: ' + w)
-            if out.get('error'):
-                print('  error: ' + out['error'])
-    return 0 if out.get('ok') else 1
-
-
-
 def run_device(device, cli):
     """A team code-mode run pins a device owned by the invoking account."""
     import pwd
+
     import frostline_users as users
 
     account = pwd.getpwuid(os.getuid()).pw_name
@@ -3164,7 +3122,8 @@ def run_device(device, cli):
     if record is not None:
         owned = record.get('owner') == account and not record.get('internal')
     else:
-        owned = chosen in users.own_devices(account) or chosen == users.tool_device(account)
+        owned = (chosen in users.own_devices(account) or chosen == users.tool_device(account)
+                 or chosen == read_default_device() and re.fullmatch(users.SESSION_DEVICE_RE, chosen) is not None)
     if not owned:
         raise ValueError('run needs a device owned by %s. Use %s or check frostline devices' % (account, fallback))
     return chosen
@@ -3181,6 +3140,76 @@ def member_devices_up(inventory, account):
     return max(1, count)
 
 
+def watch_as_caller(argv, interactive):
+    import argparse
+    from contextlib import redirect_stdout
+    from io import StringIO
+
+    import frostline_region_record as region
+    from frostline_run_verbs import routes
+
+    parser = argparse.ArgumentParser(prog='frostline watch', description='Observe a region while a JSON plan acts.')
+    region.add_watch_arguments(parser)
+    args = parser.parse_args(argv)
+
+    def reply(value):
+        print(json.dumps(value, ensure_ascii=False, separators=(',', ':')))
+        return 0 if value.get('ok') else 2
+
+    try:
+        if args.during == '-':
+            data = sys.stdin.buffer.read(32769)
+        else:
+            with open(args.during, 'rb') as source:
+                data = source.read(32769)
+        steps = json.loads(data) if len(data) <= 32768 else None
+        if not isinstance(steps, list) or not 1 <= len(steps) <= 12 or any(
+                not isinstance(step, dict) or step.keys() - {'name', 'args'}
+                or not isinstance(step.get('name'), str) or step['name'] not in routes()
+                or not isinstance(step.get('args', {}), dict) for step in steps):
+            raise ValueError('during needs 1 to 12 declared verb calls in at most 32 KiB')
+        locator = dict(zip(('x', 'y', 'w', 'h'), region.point_rect(args.rect), strict=True)) if args.rect else args.element
+        region.target_args(locator)
+        options = json.dumps({'target': locator, 'frames': args.frames,
+                              'scale': 'native' if args.scale == 'native' else 1})
+    except (ValueError, OSError, UnicodeError) as error:
+        return reply({'ok': False, 'error': 'usage', 'message': str(error)[:200]})
+    script = (
+        'const actions=[];const result=d.watch({...' + options + ',during:()=>{for (const step of '
+        + json.dumps(steps) + ') {const action=d.verb(step.name,step.args);'
+        'actions.push({ok:action.ok,error:action.error});if(!action.ok) break;}}});'
+        'console.log(JSON.stringify({...result,actions}));'
+    )
+    out = StringIO()
+    with redirect_stdout(out):
+        run_as_caller(['run', '-c', script, '--mcp-images'], True, interactive)
+    try:
+        run_receipt = json.loads(out.getvalue())
+        observation = json.loads(run_receipt['stdout'])
+        observation['run'] = run_receipt.get('run_id')
+        observation['_images'] = run_receipt.get('_images', [])
+        observation['ok'] = observation['ok'] and all(action['ok'] for action in observation['actions'])
+        return reply(observation)
+    except (ValueError, KeyError):
+        return reply({'ok': False, 'error': 'capture', 'message': 'watch returned no observation'})
+
+
+def artifacts_as_caller(argv):
+    import frostline_artifacts as ART
+    import frostline_run as RUN
+    import frostline_serve_policy as auth
+    from frostline_run_verbs import artifact_root
+
+    try:
+        raw = os.environ.get(auth.MCP_AUTH_ENV)
+        policy = auth.mcp_run_auth(raw, os.getuid()) if raw is not None else None
+        reply = ART.cli(artifact_root(policy, RUN.state_dir()), argv)
+    except (OSError, ValueError):
+        reply = {'ok': False, 'error': 'permission', 'message': 'could not resolve the caller artifact area'}
+    print(json.dumps(reply))
+    return 0 if reply.get('ok') else 2
+
+
 def run_as_caller(argv, json_out, interactive):
     """Run a code-mode script as the calling member."""
     import frostline_run as RUN
@@ -3191,7 +3220,7 @@ def run_as_caller(argv, json_out, interactive):
         return 0
     rest = argv[1:]
     code_inline, stdin_script, timeout, out_tokens, wait = None, False, RUN.DEFAULT_TIMEOUT_S, RUN.DEFAULT_OUT_TOKENS, 0
-    engine, lang, source_path = 'bwrap', None, None
+    lang, source_path, capture_images = None, None, False
 
     def fail(error, message, next_step='frostline help run'):
         result = RUN.cap_result(dict(ok=False, cmd='run', error=error, message=message, next=next_step, exit=2),
@@ -3230,15 +3259,12 @@ def run_as_caller(argv, json_out, interactive):
         elif tok.startswith('--wait='):
             wait = tok.split('=', 1)[1]
             k += 1
-        elif tok in ('--engine', '--lang') and k + 1 < len(rest):
-            if tok == '--engine':
-                engine = rest[k + 1]
-            else:
-                lang = rest[k + 1]
-            k += 2
-        elif tok.startswith('--engine='):
-            engine = tok.split('=', 1)[1]
+        elif tok == '--mcp-images' and json_out:
+            capture_images = True
             k += 1
+        elif tok == '--lang' and k + 1 < len(rest):
+            lang = rest[k + 1]
+            k += 2
         elif tok.startswith('--lang='):
             lang = tok.split('=', 1)[1]
             k += 1
@@ -3252,8 +3278,8 @@ def run_as_caller(argv, json_out, interactive):
     except S.SvcError as error:
         return fail(error.kind, error.message, error.extra.get('next', 'frostline help run'))
     if source_path is not None:
-        if engine != 'goru' or code_inline is not None or stdin_script:
-            return fail('usage', 'file input requires --engine goru and a single source')
+        if code_inline is not None or stdin_script:
+            return fail('usage', 'provide a single script source')
         file_lang = source_path.rsplit('.', 1)[-1]
         if lang is not None and lang != file_lang:
             return fail('usage', '--lang disagrees with the file extension')
@@ -3279,7 +3305,7 @@ def run_as_caller(argv, json_out, interactive):
     def run_started():
         deadline[0] = time.monotonic() + run_seconds
 
-    def _exec_cli(cli_args, run_id, cleanup=False, *, max_seconds: float | None = None):
+    def _exec_cli(cli_args, run_id, cleanup=False, *, max_seconds: float | None = None, input_data=None):
         """one inner call as the member, within a wall budget (the run's deadline, at most RUN.MAX_CALL_S) and a byte budget on
         its reply, both enforced while it runs; the teardown of a run has its own budget past the run's deadline"""
         env = dict(env_for(True), FROSTLINE_RUN_ID=run_id)
@@ -3291,7 +3317,9 @@ def run_as_caller(argv, json_out, interactive):
             return {'ok': False, 'error': 'timeout', 'message': 'run deadline reached before the inner call'}
         try:
             # a timeout gives sudo a chance to forward SIGTERM to the service-side command before the kill
-            stdout, code, status = RUN.run_capped([sys.executable, '-B', os.path.abspath(ENTRY)] + list(cli_args), env=env, timeout=remaining)
+            source = {'input_data': input_data} if input_data is not None else {}
+            stdout, code, status = RUN.run_capped([sys.executable, '-B', os.path.abspath(ENTRY)] + list(cli_args), env=env,
+                                                  timeout=remaining, **source)
         except OSError as error:
             return {'ok': False, 'error': 'cli', 'message': 'inner call could not start: %s' % (error.strerror or error)}
         if status == 'timeout':
@@ -3322,6 +3350,15 @@ def run_as_caller(argv, json_out, interactive):
 
     # One policy decision for the whole admission (goru review finding 4): it is read once here and handed to run_script, and
     # on a team box the device is verified as the caller's own whatever that decision says.
+    token_policy = None
+    import frostline_serve_policy as SERVE
+    raw_authority = os.environ.pop(SERVE.MCP_AUTH_ENV, None)
+    if raw_authority is not None:
+        try:
+            token_policy = SERVE.mcp_run_auth(raw_authority, os.getuid())
+            device = SERVE.device_for(token_policy, device)
+        except (ValueError, SERVE.Refused) as error:
+            return fail('permission', getattr(error, 'message', str(error)))
     policy = RUN.policy_status(multi)
     if multi:
         try:
@@ -3340,8 +3377,8 @@ def run_as_caller(argv, json_out, interactive):
         return member_devices_up(inventory() if multi else seen.get('rows') or {}, account)
 
     out = RUN.run_script(script, _exec_cli, multi_user=multi, device=device, timeout=timeout, out_tokens=out_tokens,
-                         wait=wait, policy=policy, devices_up=devices_up, on_start=run_started, engine=engine, lang=lang,
-                         cleanup_cli=lambda cli_args, run_id: _exec_cli(cli_args, run_id, cleanup=True))
+                         wait=wait, policy=policy, devices_up=devices_up, on_start=run_started, lang=lang, capture_images=capture_images,
+                         cleanup_cli=lambda cli_args, run_id: _exec_cli(cli_args, run_id, cleanup=True), token_policy=token_policy)
     if json_out:
         print(json.dumps(out, ensure_ascii=False, separators=(',', ':')))
     else:
@@ -3350,10 +3387,10 @@ def run_as_caller(argv, json_out, interactive):
 
 
 def surprise_as_caller(passthrough, cmd, json_out, interactive):
-    from frostline_lookdiff import DiffError, parse_masks
+    import frostline_human as H
     import frostline_surprise as S
     import frostline_ui as U
-    import frostline_human as H
+    from frostline_lookdiff import DiffError, parse_masks
 
     argv, keep, key = [], [], None
     words = iter(passthrough)
@@ -3450,8 +3487,8 @@ def dispatch_extension(raw, env_dev, session):
 
 def main():
     global DEVICE_ARG
-    import frostline_human as H
     import frostline_cliux as CU
+    import frostline_human as H
     raw = sys.argv[1:]
     sys.argv[1:], explicit_dev = take_device(raw)
     env_dev = os.environ.get('FROSTLINE_DEVICE') or None
@@ -3470,8 +3507,6 @@ def main():
         sys.exit(use_as_caller(argv, json_out))
     if cmd == 'session' and not CU.help_requested(argv[1:]):   # r13: agent sessions (frostline_session.py)
         sys.exit(session_as_caller(argv, json_out))
-    if cmd == 'sandbox' and not CU.help_requested(argv[1:]):   # agent-loop lane: admin sandbox install/status/check
-        sys.exit(sandbox_as_caller(argv, json_out))
     DEVICE_ARG = explicit_dev or env_dev or (saved_dev if cmd != 'mcp' else None)
     if DEVICE_ARG:
         os.environ['FROSTLINE_DEVICE'] = DEVICE_ARG
@@ -3479,12 +3514,6 @@ def main():
         sys.exit(_out_fail(cmd, json_out, problem, 'frostline help ' + cmd, error='usage'))
     interactive = sys.stdin.isatty()
     passthrough = list(sys.argv[1:])
-    if cmd == 'doctor' and not CU.help_requested(argv[1:]) and not any(x for x in argv[1:] if not x.startswith('-')) \
-            and not {'--bundle', '--bisect', '--last'} & set(argv[1:]):
-        # the machine check runs the ACTIVE sandbox check here, as the member (the service account cannot run the member's
-        # launcher), and hands the answer to the service-side doctor, which prints the row
-        import frostline_run as RUN
-        passthrough += ['--sandbox-probe', RUN.doctor_probe_json(RUN.doctor_sandbox_check(multi_user=bool(USERS.multi_user()), run_check=True))]
     import frostline_guard as G
     G.detach_stdin(argv)   # tooling lane: sudo (use_pty) and the CLI's children no longer eat the caller's stdin
     if argv and argv[0] in CU.ALIASES:   # tooling lane (audit row 14): `frostline list` = `frostline apps`
@@ -3504,6 +3533,10 @@ def main():
         res = ERR.usage_report(path, opts.get('--tag') or opts.get('--run'))   # with --usage, --run names an eval run tag (FROSTLINE_EVAL_RUN)
         print(json.dumps(dict(res, cmd='report')))
         sys.exit(0 if res.get('ok') else 7)
+    if cmd == 'watch':
+        sys.exit(watch_as_caller(argv[1:], interactive))
+    if cmd == 'artifacts':
+        sys.exit(artifacts_as_caller(argv[1:]))
     if argv[:2] == ['mcp', 'call'] and not CU.help_requested(argv[2:]):
         from frostline_mcp_member import one_shot
 
@@ -3530,72 +3563,53 @@ def main():
         device = ['--device', DEVICE_ARG] if DEVICE_ARG else []
         os.execv(SUDO, [SUDO, '-n', '/usr/bin/python3', '-I', '-B', helper, 'forward-run', *device, *argv[2:]])
     if argv and argv[0] == 'look':
-        # tooling lane (audit row 9): the picture is written as you (the run record is the service user's): the CLI returns
-        # it inline, the client saves it where you asked (or next to you) and prints the same JSON with your path
+        if '--broker-frame' in argv[1:]:
+            handover(passthrough, interactive, env_for(json_out))
         import base64
-        passthrough, argv, loop_opts = take_look_options(passthrough, argv)   # agent-loop lane: --diff and --save-baseline are yours
-        look_val_opts = {'--only', '--labels', '--scale'}
-        dest = next((val for _i, opt, val in _parse_rest(argv[1:], look_val_opts) if opt is None and not val.isdigit()), None)
-        if dest is not None:
-            rest, skip, removed = [], False, False
-            for x in passthrough:
-                if skip:
-                    rest.append(x)
-                    skip = False
-                elif x in look_val_opts:
-                    rest.append(x)
-                    skip = True
-                elif not removed and x == dest:
-                    removed = True
-                else:
-                    rest.append(x)
-        else:
-            rest = list(passthrough)
-        keep = None
-        if loop_opts and not any(x == '--all-labels' for x in rest):   # a comparison needs every label; the answer keeps the limit asked for
-            keep = next((int(rest[i + 1]) for i, x in enumerate(rest[:-1]) if x == '--labels' and rest[i + 1].isdigit()), 50)
-            rest = rest + ['--all-labels']
-        p = subprocess.run(sudo_argv(rest + ['--inline-png', '--json'], interactive), stdout=subprocess.PIPE, env=env_for(True))
+
+        import frostline_lookdiff as LD
+        import frostline_record as REC
+
+        passthrough, argv, opts = take_look_options(passthrough, argv)
+        image = '--image' in argv
+        zoom = any(word.partition('=')[0] == '--zoom' for word in argv[1:])
+        if sum(bool(v) for v in (image, zoom, opts.get('diff'))) > 1:
+            sys.exit(_out_fail('look', json_out, 'choose one of --image, --zoom and --diff', 'frostline help look'))
+        p = subprocess.run(sudo_argv([*passthrough, '--perception-wire', '--remember-frame', '--json'], interactive),
+                           stdout=subprocess.PIPE, env=env_for(True))
         try:
-            o = json.loads(p.stdout.decode(errors='replace').strip().splitlines()[-1])
+            out = json.loads(p.stdout.decode(errors='replace').strip().splitlines()[-1])
         except (ValueError, IndexError):
             sys.stdout.write(p.stdout.decode(errors='replace'))
             sys.exit(p.returncode or 1)
-        if o.get('ok') and o.get('png_b64') and loop_opts:
-            o = look_diff_as_caller(o, loop_opts, keep)
-        if o.get('ok') and o.get('png_b64'):
-            out = Path(dest).expanduser() if dest else local_png('look')
+        if out.get('ok'):
+            device = DEVICE_ARG or 'default'
+            history = LD.state_dir(device) / 'presented.rgba'
+            previous = LD.presented_history(history)
+            current = LD.take_presented(out)
+            inline = out.pop('png_b64', None)
             try:
-                out.write_bytes(base64.b64decode(o.pop('png_b64')))
-                o['path'] = str(out)
-            except OSError as e:
-                o.update(ok=False, error='permission', message='cannot write %s as you: %s' % (out, e.strerror or e),
-                         next='frostline look /tmp/look.png')
-        o.pop('png_b64', None)
+                picture = LD.perceive(out, current, previous, picture=image, diff=opts.get('diff') == 'last',
+                                      auto=not (zoom or opts.get('diff')), masks=LD.parse_masks(opts.get('mask')))
+            except LD.DiffError as error:
+                sys.exit(_out_fail('look', json_out, error.message, 'frostline help look'))
+            if current:
+                LD.presented_history(history, current)
+                if opts.get('save_baseline') or str(opts.get('diff', '')).startswith('baseline:'):
+                    out['png_b64'] = base64.b64encode(REC.png(current[4], current[1], current[2], 1)).decode()
+                    legacy = dict(opts, diff=None) if opts.get('diff') == 'last' else opts
+                    out = look_diff_as_caller(out, legacy, None)
+                    out.pop('png_b64', None)
+            if inline or picture:
+                out['image_b64'] = inline or base64.b64encode(picture).decode()
         if json_out:
-            print(json.dumps(o))
-        elif o.get('ok'):
-            print('+ Saved %s  (%sx%s, %s%% one colour, %s)' % (o['path'], o.get('w'), o.get('h'), o.get('blank_pct'),
-                  'first look' if o.get('changed_vs_last') is None else 'changed' if o['changed_vs_last'] else 'unchanged since the last look'))
-            for l in o.get('labels') or []:
-                print('  %-40s %-6s %g,%g' % (l['label'][:40], 'button' if l.get('button') else '', l['x'], l['y']))
-            if o.get('rows') is not None:
-                import frostline_look as LK
-                for r in o.get('rows') or []:   # look --only: the rows with their refs
-                    print(LK.format_row(r))
-                if o.get('rows_error'):
-                    print('  ' + o['rows_error'])
-            if hidden := o.get('nodes_hidden'):
-                reasons = ', '.join('%d %s' % (count, reason.replace('_', ' ')) for reason, count in hidden.items())
-                print('  %d of %d tree nodes omitted from labels (%s)' % (sum(hidden.values()), o['nodes_total'], reasons))
-            if o.get('nodes'):
-                print('  frostline ui-tree lists these nodes and their geometry')
-            if loop_opts:
-                import frostline_lookdiff as LD
-                print('\n'.join(LD.lines(o)))
+            print(json.dumps(out))
+        elif out.get('ok'):
+            import frostline_ui as U
+            print('\n'.join(H.r_look(U.UI(json_out=False), out, None) + LD.lines(out)))
         else:
-            sys.stderr.write('x %s\n  Next:  %s\n' % (o.get('message') or o.get('error'), o.get('next') or 'frostline status'))
-        sys.exit(p.returncode or (0 if o.get('ok') else 2))
+            sys.stderr.write('x %s\n  Next:  %s\n' % (out.get('message') or out.get('error'), out.get('next') or 'frostline status'))
+        sys.exit(p.returncode or (0 if out.get('ok') else 2))
     if argv and argv[0] == 'wait' and '--for' in argv:
         # tooling lane (audit row 3): `wait --for file PATH` looks at the path as you (the service user cannot see your home)
         import frostline_wait as FW
@@ -3707,14 +3721,15 @@ def main():
             sys.stderr.write('frostline gc: removed %d abandoned app stage(s) from your account\n' % removed)
     if argv and argv[0] == 'exec':   # lab 3 v50: staged for the service user, outputs back as the caller's files
         sys.exit(exec_staged(passthrough, json_out, interactive))
-    if argv[:1] == ['up'] and not CU.help_requested(argv[1:]):
+    if argv[:1] == ['up'] and not CU.help_requested(argv[1:]) and not os.environ.get('FROSTLINE_RUN_ID'):
         import frostline_project as P
         project = P.find_root()
         if project:
             settings, _ = P.read_project_file(project)
             at = passthrough.index('--') if '--' in passthrough else len(passthrough)
             passthrough[at:at] = ['--fixture-route=' + route for route in settings.get('fixture_routes', [])]
-    if argv and argv[0] in ('up', 'relaunch', 'test'):
+    if argv and argv[0] in ('up', 'relaunch', 'test') and (
+            argv[0] == 'test' or not os.environ.get('FROSTLINE_RUN_ID') or any(word.startswith('--app=') for word in argv[1:])):
         passthrough = staged_paths(passthrough, json_out, interactive)   # lab 3 v50: caller paths read as the caller
     try:
         passthrough = stage_member_input_args(passthrough, argv)
@@ -3740,16 +3755,8 @@ def main():
         import atexit
         atexit.register(shutil.rmtree, d, True)
         STAGED.append(True)
-    if argv and argv[0] == 'mcp' and '--connect' not in argv and '--member-out' not in argv and not_service_user():
-        passthrough = mcp_member_out(passthrough)   # lab 4 t95 / DOGFOOD-1 #2: the MCP server's outputs land in your own stage
     if argv and argv[0] == 'mcp' and '--connect' not in argv and not_service_user() and not CU.help_requested(argv[1:]):
-        # DJ trace audit 2026-11-18 (rows 4, 11): MCP add and report refused member paths and named the CLI as the way out.
-        # This process stays between the client and the server and stages those paths as you (frostline_mcp_member.py).
-        try:
-            import frostline_mcp_member   # noqa: F401 - a kit without the module keeps the plain hand-over
-        except ImportError:
-            handover(passthrough, interactive, env_for(json_out))
-        sys.exit(mcp_staged(passthrough, interactive, json_out))
+        sys.exit(mcp_staged(argv, interactive, json_out))
     if argv and argv[0] in OUTPUT_OPTS and (argv[0] != 'doctor' or '--bundle' in argv):   # lab 4 L4-0189: report/record outputs are written as yours
         rc = outputs_as_caller(passthrough, argv[0], json_out, interactive)
         if rc is not None:
@@ -3884,7 +3891,7 @@ def main():
     handover(passthrough, interactive, env_for(json_out))
 
 
-def journal_cli(argv, code, t0m, t0u):
+def journal_cli(argv, code, t0m: float, t0u: float):
     """direction rule 8 for a CLI call outside MCP on the installed route: the service CLI runs behind sudo, which drops the journal variables, so the
     CLIENT (the member's own process) writes the line, from what it has: the verb, the times and the exit code (1 is `other`). An MCP server's own CLI
     children are not counted twice: FROSTLINE_JOURNAL_VIA is set for them, and `mcp` itself is journaled per call by the proxy."""
@@ -3906,7 +3913,7 @@ def journal_cli(argv, code, t0m, t0u):
         pass
 
 
-def _guarded_main():
+def _guarded_main() -> None:
     try:
         main()
     except KeyboardInterrupt:

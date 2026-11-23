@@ -4,7 +4,6 @@ three is a test, the formatters are tested for every common exception type, and 
 Run: python3 -m unittest canon/stack/tools/tests/test_error_texts.py"""
 from _scratch import scratch_dir
 import importlib.util
-import json
 import os
 import re
 import sys
@@ -51,24 +50,7 @@ class Texts(unittest.TestCase):
             out = F._moving_report({}, w, None)
         self.assertEqual(out['still_region'], [])
 
-    def test_cli_with_a_flag_first_says_what_to_do(self):
-        """the ValueError("verb '--help' is not available through cli")"""
-        mcp = load_mcp()
-        for argv in (['--help'], ['-h'], ['help me'], ['--verbose', 'look']):
-            with self.subTest(argv=argv):
-                result = mcp.call_tool('cli', {'argv': argv})
-                record = json.loads(result['content'][-1]['text'].splitlines()[-1])
-                self.assertFalse(record['ok'])
-                self.assertFalse(BARE.search(record['message']), record['message'])
-                self.assertNotIn('ValueError(', record['message'])
-                self.assertIn('help tool', record['message'])
-                self.assertEqual(record['next']['tool'], 'help')
 
-    def test_a_wrong_kind_of_argument_is_a_sentence(self):
-        mcp = load_mcp()
-        self.assertNotIn('TypeError(', mcp.usage_message('tap', TypeError("'<' not supported between instances of 'str' and 'int'")))
-        self.assertIn('wrong kind', mcp.usage_message('tap', TypeError('x')))
-        self.assertEqual(mcp.usage_message('cli', ValueError('argv must be a list')), 'argv must be a list')
 
     def test_no_message_field_is_filled_with_a_repr(self):
         pattern = re.compile(r"""['"]message['"]\s*:\s*repr\(|message\s*=\s*repr\(""")
