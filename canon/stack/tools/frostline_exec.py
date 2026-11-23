@@ -1180,7 +1180,8 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
         slot_fd, slot_i, slot_wait = slot(fl.STATE, a.timeout)
         rep.update(slot=slot_i, slot_wait_s=slot_wait, landlock=outputs, timeout_s=a.timeout)
         with contextlib.suppress(OSError):
-            slot_record(fl.STATE, slot_i, program=os.path.basename(a.program or ''), t=time.time())
+            slot_record(fl.STATE, slot_i, program=os.path.basename(a.program or ''), t=time.time(),
+                        session=(s or {}).get('id'))   # REVIEW-1286 F6: a down for another session leaves this exec alone
         activity(fl)   # canon4.25 goal 6: an exec-host device's idle clock restarts (and while the slot is held it never ends)
         try:
             libc = __import__('ctypes').CDLL(None, use_errno=True)

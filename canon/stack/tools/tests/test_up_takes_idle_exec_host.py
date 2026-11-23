@@ -57,7 +57,9 @@ class TakeOver(unittest.TestCase):
         self.assertTrue(took['ended'])
         self.assertEqual(took['device'], 'flb-u1005')
         self.assertEqual(len(self.downs), 1)
-        self.assertEqual(self.downs[0][-4:], ['--device', 'flb-u1005', 'down', '--json'])
+        argv = self.downs[0]
+        self.assertEqual(argv[argv.index('--device'):][:4], ['--device', 'flb-u1005', 'down', '--json'])
+        self.assertEqual(argv[argv.index('--session') + 1], 'helper')   # down-by-session: never whatever runs on that device by then
 
     def test_helper_running_a_tool_is_refused_naming_flb(self):
         fd = os.open(self.helper / 'exec-slots/0.lock', os.O_RDONLY)

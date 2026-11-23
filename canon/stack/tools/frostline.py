@@ -612,7 +612,7 @@ def _write_session(s):
 
 
 def write_session(s, fields=None):
-    """Publish a new record, or merge only the caller's explicitly owned fields."""
+    """Publish a new record or merge owned fields. The first stop sets stop_by."""
     STATE.mkdir(parents=True, exist_ok=True)
     with session_lock(SESSION):
         if fields is not None:
@@ -622,7 +622,7 @@ def write_session(s, fields=None):
                 return
             if cur.get('id') != s.get('id'):
                 return
-            cur.update({k: s[k] for k in fields if k in s})
+            cur.update({k: s[k] for k in fields if k in s and (k != 'stop_by' or cur.get(k) is None)})
         else:
             cur = dict(s)
         cur.setdefault('boot_id', _boot_id())
@@ -640,7 +640,8 @@ def write_session(s, fields=None):
 
 def pid_argv(pid):
     try:
-        return open('/proc/%d/cmdline' % pid, 'rb').read().split(b'\0')[:-1]
+        with open('/proc/%d/cmdline' % pid, 'rb') as f:
+            return f.read().split(b'\0')[:-1]
     except (OSError, TypeError):
         return None
 
@@ -2318,8 +2319,9 @@ def _bg_stop_recording():
         return None
     t = time.time()
     try:
-        p = subprocess.run([sys.executable, '-B', str(Path(__file__).resolve()), '--device', BG_DEVICE, 'down', '--json'],
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        p = subprocess.run([sys.executable, '-B', str(Path(__file__).resolve()), '--device', BG_DEVICE, 'down', '--json',
+                            '--session', str(s.get('id')), '--why', 'a foreground up ends the background order recording'],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)   # down-by-session: only the recording it read
         rc = p.returncode
     except (OSError, subprocess.TimeoutExpired):
         rc = None
@@ -4438,6 +4440,9 @@ def _up_warm(a):
         except OSError:
             raise Fail('busy', 'another claim of this device\'s standby is in progress')
         s = read_session() or {}
+        if (STATE / ('stop-' + str(s.get('id')))).exists():   # REVIEW-1286 F2: a down asked for this standby before the claim began
+            raise Fail('no-session', 'the standby on this device is being stopped (a down asked for it first): it cannot be claimed',
+                       state='stopping', next='frostline %sup --standby   (or a normal: frostline %sup %s)' % (dv, dv, getattr(a, 'target', None) or app))
         if not s.get('standby') or s.get('state') != 'standby' or not supervisor_alive(s) or s['standby'].get('claimed_at'):
             raise Fail('no-session', 'this device has no free standby (state %s)' % s.get('state'), state=s.get('state'),
                        next='frostline %sup --standby   (or a normal: frostline %sup %s)' % (dv, dv, getattr(a, 'target', None) or app))
@@ -4513,6 +4518,8 @@ def _up_warm(a):
            'kind': 'warm-pool claim (the standby\'s darlingserver and device host kept; generation 1 started for this app)'}
     if not out['ok']:
         why = s.get('runner_error') or s.get('reason_ui') or s.get('reason') or 'see frostline status'
+        if s.get('stop_by'):   # REVIEW-1286 F9: a claim ended by a stop says who asked for it
+            out['stopped_by'] = stop_by_brief(s['stop_by'])
         raise Fail('launch-failed' if s.get('state') in ('failed', 'ended', 'ready') else 'timeout',
                    'the claimed app did not get ready (%s): %s' % (s.get('state'), str(why)[-300:]), **out)
     return out
@@ -4985,7 +4992,8 @@ def _cmd_up(a):
                     'standby_s': round(time.time() - T_START, 1), 'standby': s.get('standby'), 'disk_free_gb': round(free_gb, 1),
                     'next': 'frostline %sup APP --warm' % dv}
         raise Fail('launch-failed', 'the standby did not get ready (%s): %s' % (s.get('state'), s.get('reason') or 'see frostline status'),
-                   session=sid, state=s.get('state'), run=str(run))
+                   session=sid, state=s.get('state'), run=str(run),
+                   **({'stopped_by': stop_by_brief(s['stop_by'])} if s.get('stop_by') else {}))   # REVIEW-1286 F9
     out = {'ok': s.get('state') == 'ready', 'session': sid, 'state': s.get('state'), 'run': str(run),
            'up_s': round(time.time() - T_START, 1), 'boot': s.get('boot'), 'context': s.get('context'),
            'phases': up_phase_times(s, run),
@@ -5091,6 +5099,8 @@ def _cmd_up(a):
     if any(transient.values()):
         out['transient_reads'] = transient   # L4-0250: what the wait ignored
     if s.get('state') in ('failed', 'ended') or (proc.poll() is not None and s.get('state') != 'ready'):
+        if s.get('stop_by'):   # down-by-session: a launch ended by a stop says who asked for it
+            out['stopped_by'] = stop_by_brief(s['stop_by'])
         raise Fail('launch-failed', launch_failed_reason(s, proc, run), **out)   # L4-0250: a dead supervisor is a failure
     try:   # tooling lane: the stage reached, the cache state, and whether to wait or stop
         msg, extra = ERR.home_not_ready(budget, phases(run / 'run'), _shared_cache_state(s), s.get('state'))
@@ -6675,10 +6685,12 @@ def _start_ticks(pid):
         return None
 
 
-def stop_execs(grace=3.0):
+def stop_execs(grace=3.0, sid=None):
     """lab 4 t86: end every `frostline exec` that still holds one of this device's slots (a tool that never returns held a
     CI runner's device 72 min and blocked `down`). The holder is the PID in exec-slots/N.json, trusted only while its /proc
-    start time matches; it and its descendants get SIGTERM, then SIGKILL after GRACE s, exact PIDs only."""
+    start time matches; it and its descendants get SIGTERM, then SIGKILL after GRACE s, exact PIDs only.
+    REVIEW-1286 F6: with SID (the session a down stops) only that session's execs: a slot recorded for another session is left,
+    and a slot from before the tagging only while the device still runs SID."""
     d = STATE / 'exec-slots'
     out = []
     try:
@@ -6712,6 +6724,10 @@ def stop_execs(grace=3.0):
             out.append(row)
             continue
         row.update(pid=pid, program=rec.get('program'))
+        if sid is not None and (rec.get('session') or (read_session() or {}).get('id')) != sid:
+            row.update(left_alone=True, session=rec.get('session'))   # another session's exec: not this down's to end
+            out.append(row)
+            continue
         if start is None or _start_ticks(pid) != start:
             row['error'] = 'holder-changed'
             out.append(row)
@@ -6775,7 +6791,13 @@ def stop_saved_data_holder(path, holder, store, timeout=120):
                 or (MULTI and USERS.read_owner(path.parent) != holder['owner'])):
             return False
         if supervisor_alive(current):
-            (path.parent / ('stop-' + sid)).touch()
+            by = dict(stop_requester('up: take over the saved app data this session holds', 'up'), addressed={'session': sid})
+            (path.parent / ('stop-' + sid)).write_text(json.dumps(by, default=str) + '\n')
+            if not current.get('stop_by'):   # REVIEW-1286 F9: the stopped session's record names who asked (the lock is held)
+                tmp = path.with_name(path.name + '.tmp.%d' % os.getpid())
+                tmp.write_text(json.dumps(dict(current, stop_by=by), indent=1) + '\n')
+                os.rename(tmp, path)
+            note_stop(current, dict(by, action='stop', session=sid))
     deadline = time.monotonic() + timeout
     while supervisor_alive(current) and time.monotonic() < deadline:
         time.sleep(0.2)
@@ -6867,12 +6889,15 @@ def take_over_exec_host(path, o):
         env = dict(os.environ)
         env.pop('FROSTLINE_DEVICE', None)
         t0 = time.time()
-        try:
-            r = subprocess.run([sys.executable, '-B', str(Path(__file__).resolve()), '--device', devdir.name, 'down', '--json'],
+        try:   # down-by-session: the stop names the helper's own session, never whatever runs on that device by then
+            r = subprocess.run([sys.executable, '-B', str(Path(__file__).resolve()), '--device', devdir.name, 'down', '--json',
+                                '--session', str(o.get('id')), '--why', 'up: take over the idle exec host for its saved app data'],
                                capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env, timeout=EXEC_TAKEOVER_DOWN_S)
             res = json.loads((r.stdout.strip().splitlines() or ['{}'])[-1])
         except (subprocess.TimeoutExpired, ValueError, OSError) as e:
             return {'error': 'frostline --device %s down: %s' % (devdir.name, type(e).__name__)}
+        if res.get('not_current'):
+            return {'error': 'device %s runs session %s now, not the helper %s: left alone' % (devdir.name, res.get('current'), o.get('id'))}
         if not res.get('ok'):
             return {'error': 'frostline --device %s down: %s' % (devdir.name, str(res.get('message') or res.get('error'))[:200])}
         return {'ended': True, 'device': devdir.name, 'idle_s': idle, 'down_s': round(time.time() - t0, 1)}
@@ -7114,8 +7139,11 @@ def _down_all(a):
     env = dict(os.environ)
     env.pop('FROSTLINE_DEVICE', None)
     for r in mine:
+        # down-by-session: each device's down names the session this listing saw, so a session that started on that device
+        # after the listing (another agent's `up`, a warm claim) is not stopped by a down --all that never saw it
         argv = [sys.executable, '-B', str(Path(__file__).resolve())] + (['--device', r['device']] if r['device'] else []) + \
-            ['down', '--timeout', str(a.timeout), '--json']
+            ['down', '--timeout', str(a.timeout), '--json', '--why', 'down --all'] + (['--session', str(r['session'])] if r.get('session') else []) + \
+            (['--only-unclaimed'] if r.get('state') == 'standby' else [])   # REVIEW-1286 F2: a standby claimed since keeps its id: not ours
         try:
             p = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env, timeout=a.timeout + 60)
             try:
@@ -7126,10 +7154,15 @@ def _down_all(a):
             res = {'ok': False, 'error': 'timeout', 'message': 'down did not return within %.0f s' % (a.timeout + 60)}
         stopped.append({'device': r['device'], 'session': r['session'], 'app': r['app'], 'ok': bool(res.get('ok')),
                         'down_s': res.get('down_s'), 'leftover': res.get('leftover') or [], 'reaped': res.get('reaped') or [],
+                        **({'not_current': True, 'current': res.get('current')} if res.get('not_current') else {}),
+                        **({'superseded_by': res.get('superseded_by')} if res.get('superseded_by') else {}),
                         **({'message': res.get('message')} if not res.get('ok') else {})})
     prefixes = {r['prefix'] for r in mine if r.get('prefix')}
-    names = {r['device'] for r in mine}
-    live_fn = lambda: sorted(str(x['device']) for x in _ps_sessions(include_internal=False) if x['device'] in names)   # noqa: E731
+    newer = {s['device'] for s in stopped if s.get('not_current') or s.get('superseded_by')}
+    meant = {(r['device'], r['session']) for r in mine if r['device'] not in newer}
+    # a device counts as still live only while the session this down --all meant is on it (a newer one is not ours to wait for)
+    live_fn = lambda: sorted(str(x['device']) for x in _ps_sessions(include_internal=False)   # noqa: E731
+                             if (x['device'], x.get('session')) in meant)
     if a.wait:
         ok, waited, left, live = PS.wait_gone(prefixes, PS.scan, live_fn, timeout=a.timeout)
     else:
@@ -7142,6 +7175,9 @@ def _down_all(a):
            'other_leftover': [l for l in others if l['prefix'] not in prefixes]}
     if skipped:
         out['not_yours'] = skipped
+    started = sorted(newer, key=str)
+    if started:
+        out['started_meanwhile'] = started   # down-by-session: these devices run a session that began after the listing; left alone
     if not stopped:
         out['note'] = 'nothing of yours was up'
     if not out['ok']:
@@ -7157,6 +7193,8 @@ def _down_all(a):
 
 def cmd_down(a):
     if getattr(a, 'all', False):
+        if getattr(a, 'session', None) or getattr(a, 'started_before', None) is not None or getattr(a, 'unclaimed', False):
+            raise Fail('usage', 'down --all stops every device of yours; --session names one session (use --device DEV down --session SID)')
         return _down_all(a)
     _bg_release_if_due()   # canon4.15/4.16
     try:
@@ -7187,28 +7225,201 @@ def shutdown_resources(s, left=None):
     return out
 
 
-def _cmd_down(a):
-    s = read_session()
+# ---- down-by-session (REVIEW-1263 F4/F5, the B8 "stop requested" kill): a stop names the session it means, and says who asked
+STOP_REQUESTS = 'stop-requests.jsonl'   # RUN/: one line per stop asked of the session, honoured or refused
+STOP_REQUESTS_MAX_BYTES = 256 << 10   # REVIEW-1286 F7: a retry loop of refused stops cannot fill the state filesystem
+
+
+def _proc_ppid_uid(pid):
+    try:
+        text = Path('/proc/%d/status' % pid).read_text()
+        f = dict(line.split(':', 1) for line in text.splitlines() if ':' in line)
+        return int(f['PPid'].split()[0]), int(f['Uid'].split()[0])
+    except (OSError, ValueError, KeyError, IndexError):
+        return None, None
+
+
+def _proc_comm(pid):
+    try:
+        return re.sub(r'[^\w.+-]', '?', Path('/proc/%d/comm' % pid).read_text().strip())[:16] or None
+    except (OSError, TypeError):
+        return None
+
+
+def _why_text(why):
+    """--why in a stop record: one capped line, secret shapes scrubbed (the internal callers pass fixed words)"""
+    if not why:
+        return None
+    text = ' '.join(str(why).split())[:160]
+    with contextlib.suppress(Exception):
+        import frostline_report as FR
+        text = FR.scrub_text(text)[:160]
+    return text or None
+
+
+def stop_requester(why=None, verb='down'):
+    """who asks for a stop, in as little as names it (REVIEW-1286 F4: no command lines, which carry tokens and signed URLs, and
+    no ancestors beyond the parent's command name): this process's pid and uid, the command and verb, the parent's command
+    name, the member on a shared box, and why in the caller's words. Kept in the session record (stop_by) and in
+    RUN/stop-requests.jsonl, so a stop nobody expected names its source (B8: the session keeper of an earlier MCP connection)"""
+    me = os.getpid()
+    ppid, uid = _proc_ppid_uid(me)
+    return {'t': round(time.time(), 3), 'why': _why_text(why), 'caller': CALLER, 'pid': me, 'uid': uid,
+            'command': (os.path.basename(sys.argv[0] if sys.argv else '') or 'frostline')[:40], 'verb': verb,
+            'parent': _proc_comm(ppid) if ppid else None}
+
+
+def stop_by_brief(by):
+    """the stop record in one short dict for an answer (up's launch-failed, status)"""
+    if not isinstance(by, dict):
+        return None
+    return {k: by.get(k) for k in ('why', 'addressed', 'pid', 'uid', 'caller', 'command', 'verb', 'parent')}
+
+
+def own_launch_session(answer):
+    """REVIEW-1286 F8: the session a child `up` of this command started, from its answer, or None when it started none (refused
+    busy or for any other reason before a launch, no answer). A command stops only a session it started, and by that id
+    (`down --session SID`): never the device after its own `up` failed, which would stop whoever made it fail"""
+    if not isinstance(answer, dict) or not (answer.get('ok') or answer.get('error') in ('launch-failed', 'timeout')):
+        return None
+    sid = answer.get('session')
+    return sid if isinstance(sid, str) and sid else None
+
+
+def down_own(sid, why):
+    """the argv tail of a `down` of a session this command started (see own_launch_session); None: there is nothing of its own"""
+    return ['down', '--session', sid, '--why', why] if sid else None
+
+
+def note_stop(s, entry):
+    """append one stop request (honoured or refused) to the session's run folder; advisory, never fails the caller.
+    REVIEW-1286 F7: 0600, never through a symlink or onto anything but a regular file, and capped at STOP_REQUESTS_MAX_BYTES"""
+    run = (s or {}).get('run')
+    if not run:
+        return
+    with contextlib.suppress(OSError, TypeError, ValueError):
+        line = (json.dumps(entry, separators=(',', ':'), default=str) + '\n').encode()
+        fd = os.open(os.path.join(run, STOP_REQUESTS), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            st = os.fstat(fd)
+            if stat.S_ISREG(st.st_mode) and st.st_size + len(line) <= STOP_REQUESTS_MAX_BYTES:
+                os.write(fd, line)
+        finally:
+            os.close(fd)
+
+
+def session_started(s):
+    """when the session's present occupant began: its `up`, or the warm claim that turned a standby into this app's session"""
+    return max(s.get('t_up') or 0, (s.get('standby') or {}).get('claimed_at') or 0)
+
+
+def _epoch_text(t):
+    try:
+        return time.strftime('%H:%M:%S', time.gmtime(t))
+    except (OverflowError, OSError, ValueError):
+        return str(t)
+
+
+def down_mismatch(a, s):
+    """why a down that names its session (--session SID), its time (--started-before T, the keeper) or an unclaimed standby
+    (--only-unclaimed, down --all's row of one) must leave the device's present session alone; None when it is the one meant (or the
+    down names none of these: a person's `down` means whatever is there)"""
+    want, before = getattr(a, 'session', None), getattr(a, 'started_before', None)
+    dev = DEVICE or 'default'
+    if want and (not s or s.get('id') != want):
+        return 'session %s is not on device %s now (%s)' % (want, dev, ('it runs session %s' % s['id']) if s else 'no session')
+    if before is not None and s and session_started(s) > before:
+        return 'session %s on device %s began at %s, after %s: a stop meant for an earlier session leaves it alone' % (
+            s.get('id'), dev, _epoch_text(session_started(s)), _epoch_text(before))
+    if getattr(a, 'unclaimed', False) and s and (s.get('standby') or {}).get('claimed_at'):
+        return 'the standby %s on device %s was claimed for %s at %s: a stop meant for the unclaimed standby leaves it alone' % (
+            s.get('id'), dev, (s['standby'].get('claim_bundle_id') or 'an app'), _epoch_text(s['standby']['claimed_at']))
+    return None
+
+
+def _down_addressed(a):
+    out = {}
+    if getattr(a, 'session', None):
+        out['session'] = a.session
+    if getattr(a, 'started_before', None) is not None:
+        out['started_before'] = a.started_before
+    if getattr(a, 'unclaimed', False):
+        out['unclaimed'] = True
+    return out or {'device': DEVICE or 'default'}
+
+
+@contextlib.contextmanager
+def _standby_claim_held(s, timeout):
+    """REVIEW-1286 F2: `up --warm` holds STATE/standby-claim.lock while it stages and claims the standby (same session id, a new
+    app). A down of a standby session takes it too, so it sees a claim whole: not begun (it stops the standby) or done (a claimed
+    app with claimed_at, which a stop meant for the standby leaves alone), never half-staged. Other sessions: no lock."""
+    if not (s or {}).get('standby'):
+        yield False
+        return
+    fd = os.open(STATE / 'standby-claim.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        deadline = time.monotonic() + max(float(timeout or 0), 1.0)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise Fail('busy', 'a warm claim of the standby on this device is in progress: nothing was stopped',
+                               next='frostline %sdown   (again, once the claim is done)' % ('--device %s ' % DEVICE if DEVICE else ''))
+                time.sleep(0.1)
+        yield True
+    finally:
+        os.close(fd)
+
+
+def _down_ask(a, s, by):
+    """the part of `down` that decides and asks: -> (answer, None) when it is done here (not the session meant, or already ended),
+    else (None, (s, stopped_execs, alive_at_down, out_audio)) once the stop is asked of the session S"""
+    miss = down_mismatch(a, s)
+    if miss:   # down-by-session: a stop for a session that is no longer current is a no-op that says so
+        note_stop(s, dict(by, action='refused', session=(s or {}).get('id'), message=miss))
+        return {'ok': True, 'already': True, 'not_current': True, 'session': getattr(a, 'session', None), 'current': (s or {}).get('id'),
+                'current_state': (s or {}).get('state'), 'message': miss + ': nothing was stopped'}, None
     if not s:
         raise Fail('no-session', 'no frostline session', shutdown_resources={
             'runtime_stopped': None, 'private_mounts': 'unknown', 'retained_shared_caches': [],
             'errors': ['no-session'], 'cleanup_verified': False})
     if s.get('state') in ('ended', 'failed') and not supervisor_alive(s):
-        stopped_execs = stop_execs()   # lab 4 t86
+        stopped_execs = stop_execs(sid=s['id'])   # lab 4 t86; REVIEW-1286 F6: only this session's
         left, reaped = reap_leftovers(s)   # lab 3 v53 L3-0299
         out = {'ok': not left, 'session': s['id'], 'state': s['state'], 'already': True, 'leftover': left, 'reaped': reaped}
         if stopped_execs:
             out['execs_stopped'] = stopped_execs
-            out['ok'] = out['ok'] and all(r.get('released') for r in stopped_execs)
+            out['ok'] = out['ok'] and all(r.get('released') or r.get('left_alone') for r in stopped_execs)
         out['shutdown_resources'] = shutdown_resources(s, left)
         out['ok'] = out['ok'] and out['shutdown_resources']['cleanup_verified']
         if s.get('doctor') and not os.path.exists(os.path.join(s['run'], 'doctor', 'doctor.json')):
             out['doctor'] = run_doctor(s)
-        return out
-    stopped_execs = stop_execs()   # lab 4 t86: a stuck exec must not keep the device (or this down) waiting
+        return out, None
+    stopped_execs = stop_execs(sid=s['id'])   # lab 4 t86: a stuck exec must not keep the device (or this down) waiting; F6: this session's
     alive_at_down = app_pid(s) is not None   # canon4.19 goal 4 (learned services)
     out_audio = _keep_audio(s)   # lab 2 C109: before the stop (the teardown removes the device's frames)
-    (STATE / ('stop-' + s['id'])).write_text(str(time.time()))
+    (STATE / ('stop-' + s['id'])).write_text(json.dumps(by, default=str) + '\n')
+    # REVIEW-1286 F9: the first stop asked is the one that ended it; a second down during the teardown does not rename it
+    write_session(dict(s, stop_by=by), fields=('stop_by',))   # merged only while the record is still this session's
+    note_stop(s, dict(by, action='stop', session=s['id']))
+    return None, (s, stopped_execs, alive_at_down, out_audio)
+
+
+def _cmd_down(a):
+    before = getattr(a, 'started_before', None)
+    if before is not None and not (isinstance(before, (int, float)) and math.isfinite(before) and 0 <= before < 1e11):
+        raise Fail('usage', '--started-before takes a time in seconds since 1970 (got %r)' % (before,))   # REVIEW-1286 F9
+    s = read_session()
+    by = dict(stop_requester(getattr(a, 'why', None)), addressed=_down_addressed(a))
+    with _standby_claim_held(s, getattr(a, 'timeout', None)) as held:
+        if held:
+            s = read_session()   # as it is under the claim lock: a claim is either not begun or done
+        early, asked = _down_ask(a, s, by)
+    if early is not None:
+        return early
+    s, stopped_execs, alive_at_down, out_audio = asked
     deadline = time.time() + a.timeout
     while time.time() < deadline and supervisor_alive(s):
         time.sleep(0.25)
@@ -7219,7 +7430,12 @@ def _cmd_down(a):
         raise Fail('timeout', 'the stop was asked for, but the device is still tearing down after %d s (it goes on by itself)' % a.timeout,
                    session=s['id'], stopping=True,
                    next='frostline %swait --for device-gone --timeout 120   (returns when it is down); or frostline %sdown --wait --timeout 120' % (dv, dv))
-    s = read_session() or s
+    # REVIEW-1263 F4: the record read again after the wait may be a NEWER session (this one ended, an `up` waiting on the device
+    # lock published its own). Everything below acts on the session this down read first; the newer one is never touched.
+    cur = read_session()
+    superseded = cur.get('id') if cur and cur.get('id') != s['id'] else None
+    if cur and not superseded:
+        s = cur
     _drop_launch_secrets(s)   # canon4.26 goal 2: normally the runner deleted it already
     if s.get('state') not in ('ended', 'failed'):
         killrun(s, 'KILL')
@@ -7234,6 +7450,8 @@ def _cmd_down(a):
     mldr = [p for p in os.listdir('/proc') if p.isdigit() and _comm(p) in (b'mldr', b'DisplayHost', b'darlingserver')]
     out = {'ok': not left, 'session': s['id'], 'state': s.get('state'), 'down_s': round(time.time() - T_START, 1),
            'leftover': left, 'reaped': reaped, 'darling_procs_on_host': len(mldr), 'reason': s.get('reason')}
+    if superseded:
+        out['superseded_by'] = superseded   # the device runs a newer session now; this down left it alone
     out['shutdown_resources'] = shutdown_resources(s, left)
     out['ok'] = out['ok'] and out['shutdown_resources']['cleanup_verified']
     if waited is not None:
@@ -10039,18 +10257,25 @@ def cmd_capture(a):
         raise Fail('permission', 'cannot write into %s' % out, next='frostline capture /tmp/clip --app NAME --flow FLOW.yaml')
     log, t_all = [], time.time()
     up = ['up', a.app, '--scale', a.scale, '--minutes', 60] + list(a.up_arg or [])
+    mine = {}   # REVIEW-1286 F8: the session this capture's own `up` started; the only one its downs stop
+
+    def own_down():
+        argv = down_own(mine.pop('sid', None), 'capture: the app launch it made')
+        if argv:
+            _capture_child(argv, 120, log)
 
     def run_flow(f, n, where):
         return _capture_child((['flow', f, '--live'] if f.suffix == '.json' else ['flow', f]) + ['--output', where], 900 * n, log)
 
     def fail(kind, message, **more):
-        _capture_child(['down'], 120, log)
+        own_down()
         (out / 'capture.json').write_text(json.dumps(dict(more, ok=False, error=kind, message=message, log=log), indent=1))
         raise Fail(kind, message, out=str(out), log=log, **more)
 
     def reach(n, tag):
         """bring the app up at time scale N, run --setup, and hold the --check conditions: only then may a recorder start"""
         rc, r = _capture_child(up + (['--time-scale', n] if n > 1 else []), 600 + 60 * n, log)
+        mine['sid'] = own_launch_session(r)
         if rc:
             fail('launch-failed', '%s: the app did not come up at time scale %d: %s' % (tag, n, r.get('message') or r.get('error')))
         if setup is not None:
@@ -10086,7 +10311,7 @@ def cmd_capture(a):
             fail('error', 'rehearsal: the native recorder did not start: %s' % (r.get('message') or r.get('error')))
         rc_f, fo = run_flow(flow, 1, out / 'rehearsal-flow')
         rc, rs = _capture_child(['record', '--stop', out / 'rehearsal'], 180, log)
-        _capture_child(['down'], 120, log)
+        own_down()
         if rc_f:
             fail('flow-failed', 'rehearsal: the flow failed at time scale 1, nothing was recorded: %s' % (
                 fo.get('message') or fo.get('error') or 'exit %d' % rc_f), flow=fo.get('failure') or fo.get('failed'),
@@ -10132,7 +10357,7 @@ def cmd_capture(a):
             fail('error', 'the native recorder did not start: %s' % (r.get('message') or r.get('error')))
         rc_f, fo = run_flow(flow, n, out / ('flow-ts%d' % n))
         rc_s, summ = _capture_child(['record', '--stop', take], 300 + 20 * n, log)
-        _capture_child(['down'], 120, log)
+        own_down()
         if rc_f:
             fail('flow-failed', 'the flow failed at time scale %d%s: %s' % (
                 n, ' (it passed the rehearsal)' if rehearsal else '', fo.get('message') or fo.get('error') or 'exit %d' % rc_f),
@@ -15580,7 +15805,7 @@ def _doctor_bisect(a):
         if live.get('ui') is not False:
             raise Fail('busy', 'a session is running on this device (%s): bisecting needs the device' % live.get('id'),
                        next='frostline down; frostline doctor --bisect %s' % (run or ''))
-        subprocess.run(cli + ['down'], capture_output=True, env=env)   # the failed session that was kept
+        subprocess.run(cli + down_own(live['id'], 'doctor --bisect: the failed session that was kept'), capture_output=True, env=env)
 
     def launch(p):
         args = cli + ['up'] + ([p['app']] if p['app'] == 'settings' else ['--app', p['app']]) + [
@@ -15591,7 +15816,9 @@ def _doctor_bisect(a):
             r = json.loads(q.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
             r = {'ok': False, 'message': (q.stderr or q.stdout)[-300:]}
-        subprocess.run(cli + ['down'], capture_output=True, env=env)
+        own = down_own(own_launch_session(r), 'doctor --bisect: its own launch')   # REVIEW-1286 F8: never after a busy refusal
+        if own:
+            subprocess.run(cli + own, capture_output=True, env=env)
         return bool(r.get('ok')), r.get('message')
     res = ERR.bisect_launch(failed, launch, max_launches=max(3, min(int(getattr(a, 'max_launches', None) or 8), 20)))
     return dict(res, ok=True, cmd='doctor', mode='bisect', run=str(run), failed_launch={k: v for k, v in failed.items() if k != 'app'},
@@ -18432,6 +18659,11 @@ def parser():
     d.add_argument('--purge', action='store_true', help='also delete the kept dev source checkout (a plain down keeps it when '
                    'it fits the keep cap and the filesystem has 50 GiB free; the next dev can reuse prepare)')
     d.add_argument('--wait', action='store_true', help='wait until no process of the device (with --all: of those devices) is left, up to --timeout, then say so')
+    d.add_argument('--session', metavar='SID', help='stop only this session: when the device runs another session now (or none), '
+                   'nothing is stopped and the answer says so (not_current). For scripts and tools that mean the session they started or saw')
+    d.add_argument('--started-before', type=float, metavar='EPOCH', help=argparse.SUPPRESS)   # the session keeper: leave a session started (or claimed) after this alone
+    d.add_argument('--only-unclaimed', dest='unclaimed', action='store_true', help=argparse.SUPPRESS)   # down --all's row of a standby: never a claimed one
+    d.add_argument('--why', help=argparse.SUPPRESS)   # who asks, in words: kept with the stop (record stop_by, RUN/stop-requests.jsonl)
     sub.add_parser('ps', help='what is up on this box: devices, whose, how old, time left, and processes left over from ended sessions',
                    **ex('frostline ps --json', 'frostline down --all --wait   (stop your devices and check nothing is left)'))
     sub.add_parser('status').add_argument('--bundle-proof', action='store_true', help=argparse.SUPPRESS)
@@ -19186,7 +19418,7 @@ def cmd_prewarm(a):
                 subprocess.run(me + ['screenshot', a.shot], capture_output=True, env=env, timeout=60)
                 shot = a.shot if Path(a.shot).exists() else None
             lsd_wait = _prewarm_lsd_store(s.get('app_run')) if up.get('ok') else None   # canon4.12 r18
-            d = subprocess.run(me + ['down'], capture_output=True, text=True, env=env, timeout=180)
+            d = subprocess.run(me + down_own(name, 'prewarm: its own launch'), capture_output=True, text=True, env=env, timeout=180)
             caches['lsd_store'] = lsd_wait
             rows.append(dict({'app': str(path), 'attempt': attempt, 'ok': bool(up.get('ok')), 'seconds': round(time.time() - t, 1),
                               'first_frame_s': (up.get('boot') or {}).get('first_frame'), 'screenshot': shot,
@@ -19567,7 +19799,7 @@ def cmd_cache_build(a):
         bs = {}
     app_run = own_app_run(bs) if bs.get('id') == name else None
     before = _launch_caches(app_run)
-    _, down_stderr, down_exit, down_error = _bg_launch(me + ['down'], env, 240)
+    _, down_stderr, down_exit, down_error = _bg_launch(me + down_own(name, 'cache build: its own launch'), env, 240)
     # Teardown can flush the final native record. Use this session's saved path even after down.
     caches = _launch_caches(app_run) or before
     dc = caches.get('dyld_cache') or {}
@@ -20000,7 +20232,8 @@ def _prewarm_order(me, env, path, a, budget=(), extra_seeds=()):
 
     def once(tag):
         t1 = time.time()
-        p = subprocess.run(me + ['up', '--ephemeral', '--name', 'prewarm-order%s-%s-%d' % (tag, hashlib.sha256(str(path).encode()).hexdigest()[:8], int(t1)),
+        oname = 'prewarm-order%s-%s-%d' % (tag, hashlib.sha256(str(path).encode()).hexdigest()[:8], int(t1))
+        p = subprocess.run(me + ['up', '--ephemeral', '--name', oname,
                                  '--app', str(path), '--timeout', str(a.timeout), '--ui-timeout', str(a.timeout), '--minutes', '10'] +
                            (['--variant', a.variant] if a.variant else []) + list(budget),
                            capture_output=True, text=True, timeout=a.timeout + 120, env=dict(env, FROSTLINE_READAHEAD_TRACE='1'))
@@ -20019,7 +20252,7 @@ def _prewarm_order(me, env, path, a, budget=(), extra_seeds=()):
             except (OSError, EOFError, ValueError, TypeError, AttributeError):
                 pass
             time.sleep(0.5)
-        d = subprocess.run(me + ['down'], capture_output=True, text=True, env=env, timeout=180)
+        d = subprocess.run(me + down_own(oname, 'prewarm: its own order launch'), capture_output=True, text=True, env=env, timeout=180)
         return up, stats, d
 
     seeds = settle()
@@ -20269,7 +20502,8 @@ def _bg_ls_drain(env):
 
 def _ls_prep_once(app, me, env):
     t = time.time()
-    p = subprocess.run(me + ['up', '--ephemeral', '--name', 'lsprep-%s' % time.strftime('%Y%m%dT%H%M%S', time.gmtime()), '--app', str(app),
+    name = 'lsprep-%s' % time.strftime('%Y%m%dT%H%M%S', time.gmtime())
+    p = subprocess.run(me + ['up', '--ephemeral', '--name', name, '--app', str(app),
                              '--minutes', '10', '--ui-timeout', '400', '--timeout', '600', '--cpus', _bg_cpus(), '--variant', 'services'],
                        capture_output=True, text=True, env=env, timeout=900)
     try:
@@ -20280,7 +20514,7 @@ def _ls_prep_once(app, me, env):
     while time.time() < deadline and not kept:
         kept = _ls_kept(app, t)
         time.sleep(1)
-    subprocess.run(me + ['down'], capture_output=True, env=env, timeout=300)
+    subprocess.run(me + down_own(name, 'services prep: its own launch'), capture_output=True, env=env, timeout=300)
     return {'ok': bool(kept), 'app': str(app), 'kept': kept, 'up_ok': bool(up.get('ok')), 'seconds': round(time.time() - t, 1),
             'message': None if kept else (up.get('message') or 'no kept registration within 90 s')}
 
@@ -20423,8 +20657,9 @@ def cmd_add(a):
                 shot.parent.mkdir(parents=True, exist_ok=True)
                 subprocess.run(cli + ['screenshot', str(shot)], capture_output=True, env=env)
                 w['screenshot'] = str(shot) if shot.exists() else None
-            stopped = subprocess.run(cli + ['down'], capture_output=True, env=env)
-            if r.get('error') == 'launch-failed' and w['message'] and stopped.returncode == 0:
+            own = down_own(own_launch_session(r), 'add: the warm-up launch')   # REVIEW-1286 F8: never after a busy refusal
+            stopped = subprocess.run(cli + own, capture_output=True, env=env) if own else None
+            if r.get('error') == 'launch-failed' and w['message'] and stopped is not None and stopped.returncode == 0:
                 reason = w['message'].split('; the session is kept', 1)[0]
                 w['message'] = reason + '. The warm-up session has ended.'
             w['seconds'] = round(time.time() - t, 1)

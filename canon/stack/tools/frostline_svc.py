@@ -970,7 +970,13 @@ def stop(name, reason='down'):
     return dict(job, reaped=(job.get('reaped') or 0) + n) if n else job
 
 
-def stop_session(device, live=None):
+def _since(job, before):
+    """REVIEW-1286 F5b: with BEFORE (the session keeper's: when its connection left), only what began before it is that
+    connection's; a job, a service or a shared-service use started later is a newer caller's of the same device"""
+    return before is None or (job.get('created') or 0) <= before
+
+
+def stop_session(device, live=None, before=None):
     """`frostline down`: stop every job tied to this device, and let go of the shared services it used (the last one out stops them)"""
     out = []
     for n in names():
@@ -978,22 +984,22 @@ def stop_session(device, live=None):
         if not job or job.get('state') in TERMINAL:
             continue
         if job.get('scope') == 'shared':
-            if device in [u['device'] for u in read_users(n)]:
+            if any(u['device'] == device and (before is None or u.get('since', before + 1) <= before) for u in read_users(n)):
                 got, stopped = release_shared(n, device, live)
                 if stopped:
                     out.append(public(got))
-        elif job.get('session') == device:
+        elif job.get('session') == device and _since(job, before):
             out.append(public(stop(n, 'session') or job))
     return out
 
 
-def stop_device(device, live=None):
+def stop_device(device, live=None, before=None):
     """an agent session left: stop every service and job of this device (they belong to it, #1027), and let go of the shared services it used
     (the last one out stops them). -> the public records of what was stopped"""
-    out = stop_session(device, live)
+    out = stop_session(device, live, before)
     for n in names():
         job = current(n)
-        if job and job.get('state') not in TERMINAL and job.get('scope') != 'shared' and job.get('device') == device:
+        if job and job.get('state') not in TERMINAL and job.get('scope') != 'shared' and job.get('device') == device and _since(job, before):
             out.append(public(stop(n, 'session-left') or job))
     return out
 

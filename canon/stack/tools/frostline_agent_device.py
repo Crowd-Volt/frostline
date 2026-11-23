@@ -409,7 +409,7 @@ class Endpoint:
         if cmd == 'close':
             if flags.get('shutdown'):
                 self.expire_frames(device)
-                run('down')
+                run('down', *(['--session', session.run] if session else []))   # REVIEW-1286 F8: the session this connection opened
             with self.lock:
                 self.sessions.pop(key, None)
             return {'session': key[1]}
@@ -461,8 +461,8 @@ class Endpoint:
             if not app:
                 raise invalid('Name the installed app to launch')
             self.expire_frames(device)
-            if ready:
-                run('down')
+            if ready:   # REVIEW-1286 F8: the session status just named, never one that began since
+                run('down', *(['--session', status['session']] if status.get('session') else []))
             run('up', launch_name, *clear)
             status = run('status')
         elif flags.get('relaunch') or clear:

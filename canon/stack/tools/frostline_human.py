@@ -669,13 +669,18 @@ def r_up(ui, o, cfg):
 
 
 def r_down(ui, o, cfg):
+    if o.get('not_current'):   # down --session SID: the device runs another session (or none) now
+        return [_ok(ui, o.get('message') or 'That session is not running here: nothing was stopped.')]
     if o.get('already'):
         return [_ok(ui, 'Nothing was running.')]
+    # REVIEW-1286 F5: what this down left to a newer session (the member client keeps that device's jobs and checkout on these words)
+    newer = (['  The device runs a newer session %s now, which this down left alone.' % o['superseded_by']] if o.get('superseded_by') else []) + \
+            ['  Left alone: a newer session started meanwhile on %s' % d for d in (o.get('started_meanwhile') or [])]
     left = o.get('leftover') or []
     if left:
         return ['%s Stopped, but %d process%s outlived the session:' % (ui.mark('warn'), len(left), '' if len(left) == 1 else 'es')] + \
-               ['  ' + l[:120] for l in left[:5]] + ['  Next:  frostline down   (again; it only ever touches this session)']
-    return [_ok(ui, 'Stopped  %s' % _dim(ui, '(%s)' % U.human_time(o.get('down_s') or 0)))]
+               ['  ' + l[:120] for l in left[:5]] + newer + ['  Next:  frostline down   (again; it only ever touches this session)']
+    return [_ok(ui, 'Stopped  %s' % _dim(ui, '(%s)' % U.human_time(o.get('down_s') or 0)))] + newer
 
 
 def _app_exit_lines(event):

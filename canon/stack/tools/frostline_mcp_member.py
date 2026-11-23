@@ -245,11 +245,12 @@ def one_shot(argv, env, args, stdout):
 MEMBER_ORDERING = frozenset(('up', 'push_file', 'down', 'down_all', 'run'))   # a later read waits for these; `add` and `report` are overtaken like a wait
 
 
-def run(argv, env, invoke, stdin, stdout, device=None, default_device=None, session=None):
+def run(argv, env, invoke, stdin, stdout, device=None, default_device=None, session=None, on_input_end=None):
     """The member's proxy between the agent and the service-user MCP server. The calls that need the member's own files (MEMBER_TOOLS) run HERE, on
     a worker of their own, so that a minutes-long `up` or `add` never stops the proxy reading its input: a `status` sent behind one is forwarded at
     once (it overtakes `add`/`report`; it waits for `up`/`push_file`, as a read waits for any launch or input in the server). Order is kept: an
-    action waits for every member call before it, and member calls wait for the server to be idle before they act."""
+    action waits for every member call before it, and member calls wait for the server to be idle before they act.
+    ON_INPUT_END() runs once the agent's input has ended and every call it sent has been handed on (the connection has left)."""
     import frostline_mcp as MCP
     log = CallLog(env)
     child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=dict(env or {}, FROSTLINE_JOURNAL_VIA='member'))
@@ -395,6 +396,11 @@ def run(argv, env, invoke, stdin, stdout, device=None, default_device=None, sess
                 ready.notify_all()
             with ready:
                 ready.wait_for(lambda: not held and not member_q and state['member'] == 0)
+            if on_input_end is not None:   # REVIEW-1286 F1: the agent session's keeper ends only what began before this moment
+                try:
+                    on_input_end()
+                except Exception:   # noqa: BLE001 - advisory; the keeper falls back to the moment it sees this process gone
+                    pass
             try:
                 child.stdin.close()
             except OSError:

@@ -195,8 +195,8 @@ class Bench:
                     samples.setdefault('_notes', []).append('tap-label %r did not change the screen (%s): tap_ms has no sample for this launch'
                                                             % (tap_label, o.get('error')))
             return None
-        finally:
-            self.call(['down', '--timeout', '60'], timeout=90)
+        finally:   # REVIEW-1286 F8: only the session this launch named; after a busy refusal that is not on the device, so nothing stops
+            self.call(['down', '--timeout', '60', '--session', up_args[up_args.index('--name') + 1], '--why', 'bench: its own launch'], timeout=90)
 
     def run(self, app='settings', reps=REPS, scale=None, as_name=None, budgets_file=None, allow_busy=False):
         ver, _ = self.call(['version'], device=False)

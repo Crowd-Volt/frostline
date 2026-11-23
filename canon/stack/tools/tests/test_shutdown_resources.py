@@ -129,8 +129,9 @@ class PublicPaths(unittest.TestCase):
         import types
         import time
         source = Path(__file__).resolve().parents[1] / 'frostline.py'
-        names = {'_cmd_down', 'cmd_status', 'shutdown_resources', 'Fail'}
-        nodes = [n for n in ast.parse(source.read_text()).body if getattr(n, 'name', None) in names]
+        names = {'_cmd_down', 'cmd_status', 'shutdown_resources', 'Fail'} | {'stop_requester', '_proc_ppid_uid', '_proc_comm', '_why_text', 'note_stop', 'session_started', '_epoch_text', 'down_mismatch', '_down_addressed', '_standby_claim_held', '_down_ask', 'STOP_REQUESTS', 'STOP_REQUESTS_MAX_BYTES'}
+        nodes = [n for n in ast.parse(source.read_text()).body if getattr(n, 'name', None) in names
+                 or (isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', None) in names)]
         session = dict(self.session, id='selected', run=str(self.run), state=state, t_up=0)
         ns = dict(json=json, Path=Path, R=self.state, STATE=self.state, time=time, os=__import__('os'),
             roots=lambda s: [s['prefix']], own_app_run=lambda s: self.run, _run_created=lambda p: 1,
@@ -142,7 +143,9 @@ class PublicPaths(unittest.TestCase):
             write_session=lambda *a, **k: None, _comm=lambda p: b'', T_START=time.time(),
             _learn_services_at_down=lambda *a: None, _trace_abort=lambda s: None,
             _cache_reorder_kick=lambda: {'state': 'scheduled', 'kind': 'cache-builder'},
-            stop_execs=lambda: [], require_read=lambda s, device=None: s)
+            stop_execs=lambda **k: [], require_read=lambda s, device=None: s,
+            re=__import__('re'), contextlib=__import__('contextlib'), CALLER=None, sys=__import__('sys'),
+            math=__import__('math'), stat=__import__('stat'), fcntl=__import__('fcntl'))
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), ns)
         return ns, types.SimpleNamespace(timeout=1)
 

@@ -172,11 +172,21 @@ def session_as_caller(argv, json_out):
                 return _out_fail('session', json_out, 'no such session of yours: %s' % sid, 'frostline session list', code=2, error='usage')
             rec = SES.read(sid)
             with SES.locked(sid):
-                rc, stopped = SES.teardown(rec, os.path.abspath(ENTRY))
-                SES.end(sid)
-            out = {'ok': rc == 0, 'cmd': 'session', 'ended': sid, 'device': rec.get('device'), 'down_exit': rc, 'stopped': stopped}
+                # REVIEW-1286 F3: a person ending the session means whatever runs on its device now (no keeper time bound), and
+                # the record goes only when that device is down: a down that failed keeps it, says so and exits non-zero
+                rc, stopped, answer = SES.teardown(rec, os.path.abspath(ENTRY), why='session end: agent session %s' % sid)
+                down_ok = rc == 0 or answer.get('error') == 'no-session'
+                if down_ok:
+                    SES.end(sid)
+            device = rec.get('device') or SES.device_of(sid)
+            if not down_ok:
+                return _out_fail('session', json_out, 'device %s did not go down (exit %d: %s): session %s is kept; nothing was ended'
+                                 % (device, rc, str(answer.get('message') or answer.get('error') or 'no answer')[:200], sid),
+                                 'frostline --device %s down   (then frostline session end %s)' % (device, sid), code=1,
+                                 error=answer.get('error') or 'down-failed')
+            out = {'ok': True, 'cmd': 'session', 'ended': sid, 'device': device, 'down_exit': rc, 'stopped': stopped}
             print(json.dumps(out) if json_out else 'Ended session %s: device %s down%s' % (
-                sid, rec.get('device'), (', stopped ' + ', '.join(stopped)) if stopped else ''))
+                sid, device, (', stopped ' + ', '.join(stopped)) if stopped else ''))
             return 0
     except (SES.SessionError, ValueError) as e:
         return _out_fail('session', json_out, str(e), 'frostline help session', code=2, error='usage')
@@ -760,9 +770,16 @@ def mcp_staged(passthrough, interactive=False, json_out=False):
         return subprocess.run([sys.executable, '-B', ENTRY, *args], env=dict(env_for(True), FROSTLINE_JOURNAL_VIA='member'),
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=1800, **source)
 
-    return MM.run(sudo_argv(passthrough, interactive), env_for(json_out), invoke,
-                  sys.stdin.buffer, sys.stdout.buffer, lambda: DEVICE_ARG or read_default_device(),
-                  default_device=read_default_device, session=lambda: {'id': rec['id'], 'device': read_default_device()})
+    def left():   # REVIEW-1286 F1: the moment this connection left, from itself (the keeper's poll may see it later)
+        with contextlib.suppress(OSError, SES.SessionError):
+            SES.mark_left(rec['id'], os.getpid())
+    try:
+        return MM.run(sudo_argv(passthrough, interactive), env_for(json_out), invoke,
+                      sys.stdin.buffer, sys.stdout.buffer, lambda: DEVICE_ARG or read_default_device(),
+                      default_device=read_default_device, session=lambda: {'id': rec['id'], 'device': read_default_device()},
+                      on_input_end=left)
+    finally:
+        left()
 
 
 def private_stage(prefix='out-'):
@@ -2642,6 +2659,20 @@ def run_down_with_jobs(passthrough, argv, json_out, interactive, *, explicit_dev
     no_session = bool(answer and answer.get('error') in ('no-session', 'gone', 'not-ready')) if json_out else bool(
         p.returncode in (3, 6) or re.search(r'\b(no[- ]session|no frostline session|session is .* not ready)\b', text + '\n' + err_text, re.I))
     ok_down = (p.returncode == 0) or no_session
+    # down-by-session: a down that names its session (--session / --started-before) and finds another one on the device stopped
+    # nothing (not_current), or one whose session ended during its wait while a newer one began there (superseded_by): the jobs,
+    # shared services and dev checkout of that device belong to the newer session and stay (REVIEW-1286 F5)
+    addressed = any(x in ('--session', '--unclaimed') or x.startswith(('--session=', '--started-before')) for x in argv)
+    left_alone = bool(answer.get('not_current') or answer.get('superseded_by')) if json_out and answer else bool(
+        (addressed and re.search(r'\bnothing was stopped\b', text)) or re.search(r'\bruns a newer session\b', text))
+    # down --all: the devices whose listed session was gone and a newer one runs there now (started_meanwhile) keep theirs
+    newer = set(answer.get('started_meanwhile') or []) if json_out and answer and '--all' in argv else set()
+    if '--all' in argv and not json_out and re.search(r'\bstarted meanwhile\b', text):
+        newer = {m for m in re.findall(r'started meanwhile on ([\w.-]+)', text)} or {None}   # human: named per device
+    if left_alone:
+        tied, shared = [], []
+    if newer:
+        tied = [n for n in tied if (S.current(n) or {}).get('session') not in newer]
     if not ok_down:
         tied = []   # the service's own down failed (permission, busy, timeout): the session is still there, so its jobs stay
     if p.returncode and not no_session:
@@ -2650,13 +2681,18 @@ def run_down_with_jobs(passthrough, argv, json_out, interactive, *, explicit_dev
     for n in shared:   # the shared services this device used: the last device out stops them
         who = [u['device'] for u in S.read_users(n)] if '--all' in argv else [key or scope_device()]
         for device in who:
+            if device in newer:
+                continue
             got, did = S.release_shared(n, device, live_device_names)
             if did:
                 stopped.append(S.public(got))
-    if ok_down:
-        outcomes = DS.remove(target_dev, purge='--purge' in argv, generations=dev_snap)
-    else:
+    if not ok_down or left_alone or None in newer:
         outcomes = []
+    elif newer:   # down --all with devices left to a newer session: each other device's checkout, never one of those
+        outcomes = [r for row in (answer.get('stopped') or []) if row.get('device') not in newer
+                    for r in DS.remove(row.get('device') or 'default', purge='--purge' in argv, generations=dev_snap)]
+    else:
+        outcomes = DS.remove(target_dev, purge='--purge' in argv, generations=dev_snap)
     skipped_leased = [r for r in outcomes if r.get('skipped_leased')]
     removed_rows = [r for r in outcomes if not r.get('kept') and not r.get('evicted') and not r.get('skipped_leased')]
     purge_failed = '--purge' in argv and not ok_down

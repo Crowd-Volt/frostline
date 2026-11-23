@@ -1,5 +1,11 @@
 """Public down must not turn a rejected cleanup inspection into safe-stop success."""
 import ast
+import contextlib
+import json
+import os
+import re
+import sys
+import time
 from pathlib import Path
 import subprocess
 import types
@@ -9,10 +15,14 @@ from unittest.mock import Mock
 SOURCE = Path(__file__).resolve().parents[1] / 'frostline.py'
 
 
+DOWN_BY_SESSION = {'stop_requester', '_proc_ppid_uid', '_proc_comm', '_why_text', 'note_stop', 'session_started', '_epoch_text', 'down_mismatch', '_down_addressed', '_standby_claim_held', '_down_ask', 'STOP_REQUESTS', 'STOP_REQUESTS_MAX_BYTES'}   # the stop record helpers _cmd_down calls
+
+
 def harness(results):
-    names = {'Fail', 'killrun', 'reap_leftovers', '_cmd_down'}
+    names = {'Fail', 'killrun', 'reap_leftovers', '_cmd_down'} | DOWN_BY_SESSION
     nodes = [n for n in ast.parse(SOURCE.read_text()).body
-             if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names]
+             if (isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names)
+             or (isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', None) in names)]
     session = dict(id='test-session', state='ended', prefix='/isolated/dn-test/p')
     run = Mock(side_effect=results)
     ns = dict(Path=Path, CANON=Path('/kit'), R=Path('/isolated'), INSTALLED=True,
@@ -20,7 +30,8 @@ def harness(results):
               roots=lambda s: [s['prefix']], read_session=lambda: session,
               supervisor_alive=lambda s: False,
               shutdown_resources=lambda s, left: {'cleanup_verified': not left},
-              stop_execs=lambda: [])
+              stop_execs=lambda **k: [], json=json, os=os, re=re, time=time, contextlib=contextlib, CALLER=None, sys=sys, math=__import__('math'), stat=__import__('stat'), fcntl=__import__('fcntl'), DEVICE=None,
+              write_session=lambda *a, **k: None)
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), 'exec'), ns)
     return ns, run
 

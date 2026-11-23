@@ -197,11 +197,12 @@ class SessionVerb(Base):
 
     def test_end_removes_the_record_and_names_the_device_to_stop(self):
         SES.start('gone1')
-        with mock.patch.object(SES, 'teardown', return_value=(0, ['api'])) as tear:
+        with mock.patch.object(SES, 'teardown', return_value=(0, ['api'], {'ok': True})) as tear:
             rc, out = self.run_cli(C.session_as_caller, ['session', 'end', 'gone1'], True)
         o = json.loads(out)
         self.assertEqual((rc, o['ended'], o['device'], o['stopped']), (0, 'gone1', 'a-gone1', ['api']))
         self.assertEqual(tear.call_args.args[0]['id'], 'gone1')
+        self.assertNotIn('started_before', tear.call_args.kwargs)   # REVIEW-1286 F3: a person's end means what runs there now
         self.assertIsNone(SES.read('gone1'))
         rc, out = self.run_cli(C.session_as_caller, ['session', 'end', 'gone1'], True)
         self.assertEqual(rc, 2)
@@ -225,8 +226,12 @@ class McpConnection(Base):
     def test_a_connection_is_a_session_with_a_device_and_tells_the_agent(self):
         sent, started = [], []
 
-        def fake_run(argv, env, invoke, stdin, stdout, device, default_device=None, session=None):
+        def fake_run(argv, env, invoke, stdin, stdout, device, default_device=None, session=None, on_input_end=None):
             sent.append((device(), default_device(), session()))
+            if on_input_end is not None:
+                on_input_end()   # REVIEW-1286 F1: the connection stamps when it left; the keeper ends only what began before
+                left = SES.read(session()['id'])
+                sent[-1] += ((left.get('left_at'), left.get('left_pid')),)
             return 0
 
         with mock.patch.object(M, 'run', fake_run), mock.patch.object(C, 'sudo_argv', lambda p, i: p), mock.patch.object(C, 'env_for', lambda j: {}), \
@@ -234,11 +239,13 @@ class McpConnection(Base):
                 mock.patch.object(SES, 'ensure_keeper', lambda sid, client: started.append((sid, client))):
             rc = C.mcp_staged(['mcp'], False, False)
             self.assertEqual(rc, 0)
-            device, saved, info = sent[0]
+            device, saved, info = sent[0][:3]
             self.assertRegex(device, r'^a-[0-9a-f]{8}$')
             self.assertEqual((saved, info['device']), (device, device))
             self.assertEqual(info['id'], os.environ[SES.ENV])
             self.assertEqual(SES.read(info['id'])['pid'], os.getpid())
+            self.assertEqual(sent[0][3][1], os.getpid())
+            self.assertIsInstance(sent[0][3][0], float)
             first = info['id']
             self.assertEqual(started, [(first, os.path.abspath(C.ENTRY))])   # one keeper for the session, started by its connection
             os.environ.pop(SES.ENV)
@@ -338,7 +345,7 @@ class Leaving(Base):
                 SES.end(sid)   # a test that never ends the loop ends the session
             script(n[0], now[0])
 
-        with mock.patch.object(SES, 'teardown', lambda rec, client, say=None: (seen.append((rec['id'], rec.get('device'), dict(rec), now[0])) or (0, []))):
+        with mock.patch.object(SES, 'teardown', lambda rec, client, say=None, **k: (seen.append((rec['id'], rec.get('device'), dict(rec), now[0])) or (0, [], {}))):
             why = SES.keep_loop(sid, '/client', poll=0, clock=lambda: now[0], sleep=sleep, **kw)
         return why, seen
 
@@ -486,7 +493,9 @@ class KeeperProcess(Base):
         keeper.wait(timeout=30)
         took = time.time() - killed
         self.assertEqual(keeper.returncode, 0)
-        self.assertEqual(self.calls.read_text().strip(), '--device a-real1 down --json')
+        # down-by-session: the keeper names the connection's time, so a session started on the device after it left is not stopped
+        self.assertRegex(self.calls.read_text().strip(), r'^--device a-real1 down --json --why session keeper: agent session real1 left '
+                         r'\(connection gone since [0-9.]+\) --started-before [0-9.]+$')
         self.assertGreaterEqual(took, 4.5, 'the device left before the grace')
         self.assertLessEqual(took, 5 + 5, 'the device left more than 5 s after the grace')
         self.assertIsNone(SES.read('real1'))
@@ -504,9 +513,10 @@ class KeeperProcess(Base):
         for k in keepers:
             k.wait(timeout=30)
         lines = self.calls.read_text().splitlines()
-        self.assertIn('--device %s down --json' % anon['device'], lines)
+        downs = lambda dev: [x for x in lines if x.startswith('--device %s down --json ' % dev) and ' --started-before ' in x]   # noqa: E731
+        self.assertEqual(len(downs(anon['device'])), 1)
         self.assertIn('--device %s data clear --all --json' % anon['device'], lines)
-        self.assertIn('--device a-named1 down --json', lines)
+        self.assertEqual(len(downs('a-named1')), 1)
         self.assertNotIn('--device a-named1 data clear --all --json', lines)
 
     def test_a_connection_that_returns_before_the_grace_keeps_everything(self):

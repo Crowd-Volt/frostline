@@ -54,7 +54,7 @@ def call(i, name, **args):
 
 
 class MemberProxy(unittest.TestCase):
-    def drive(self, plan, slow, default_device=None, device=None, session=None):
+    def drive(self, plan, slow, default_device=None, device=None, session=None, on_input_end=None):
         """plan: [(delay_before_send, request)]; slow: {member tool: seconds the member's own work takes}. Returns ({id: answered_at}, t0)"""
         r, w = os.pipe()
         stdin = os.fdopen(r, 'rb')
@@ -68,7 +68,8 @@ class MemberProxy(unittest.TestCase):
             return types.SimpleNamespace(stdout=json.dumps({'ok': True, 'tool': tool}).encode(), returncode=0)
 
         t0 = time.monotonic()
-        runner = threading.Thread(target=lambda: MM.run([sys.executable, '-c', SERVER], dict(os.environ), invoke, stdin, out, device=device, default_device=default_device, session=session), daemon=True)
+        runner = threading.Thread(target=lambda: MM.run([sys.executable, '-c', SERVER], dict(os.environ), invoke, stdin, out, device=device, default_device=default_device, session=session,
+                                                           on_input_end=on_input_end), daemon=True)
         runner.start()
         for delay, req in plan:
             time.sleep(delay)
@@ -112,6 +113,14 @@ class MemberProxy(unittest.TestCase):
         self.assertIn('frostline mcp --session s1', text)
         status = json.loads(self.replies[2]['result']['content'][0]['text'])
         self.assertEqual((status['agent_session'], status['default_device']), ('s1', 'a-s1'))
+
+    def test_the_connection_says_when_it_left_once_its_input_ended(self):
+        """REVIEW-1286 F1: the agent session's keeper ends only what began before this moment, so it comes after the input ended
+        and every call was handed on, once"""
+        left = []
+        at, began, t0 = self.drive([(0, call(1, 'up', app='X'))], {'up': 0.3}, on_input_end=lambda: left.append(time.monotonic()))
+        self.assertEqual(len(left), 1)
+        self.assertGreaterEqual(left[0] - t0, at[1])
 
     def test_a_status_behind_a_member_up_waits_for_it(self):
         at, _, _ = self.drive([(0, call(1, 'up', app='X')), (0.1, call(2, 'status'))], {'up': 0.6})

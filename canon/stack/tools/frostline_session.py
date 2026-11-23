@@ -10,6 +10,7 @@ import json
 import os
 import re
 import secrets
+import select
 import subprocess
 import sys
 import time
@@ -130,7 +131,20 @@ def start(session_id=None, *, keep=False, grace=None, kind='cli', pid=None):
         if pid:
             rec['pid'] = pid
             rec['pid_start'] = pid_start(pid)
-            rec.pop('gone_at', None)
+            for key in ('gone_at', 'left_at', 'left_pid'):
+                rec.pop(key, None)
+        return write(rec)
+
+
+def mark_left(session_id, pid, clock=time.time):
+    """the connection PID says it is leaving (its input ended, its calls are all forwarded): the moment it left, from the
+    connection itself. The keeper's down is limited to sessions begun before it (REVIEW-1286 F1: the keeper's own 1 s poll stamped
+    the leaving up to a second late, after a script's next `up` had already begun)"""
+    with locked(session_id):
+        rec = read(session_id)
+        if not rec or rec.get('pid') != pid or rec.get('left_pid') == pid:
+            return None
+        rec.update(left_at=round(clock(), 3), left_pid=pid)
         return write(rec)
 
 
@@ -218,25 +232,81 @@ def ensure_keeper(session_id, client_path):
     return True
 
 
-def teardown(rec, client_path, say=lambda line: None):
-    """the connection did not come back: the device goes down (the member's own `down`: its session-tied jobs, shared services, the
-    source checkout) and every service and job of the device stops"""
+def _answer(stdout):
+    with contextlib.suppress(ValueError, IndexError, AttributeError):
+        o = json.loads(stdout.decode(errors='replace').strip().splitlines()[-1])
+        return o if isinstance(o, dict) else {}
+    return {}
+
+
+def left_alone(answer):
+    """the device's down stopped nothing of the session meant: another session runs there (not_current), or the one it read ended
+    during the wait and a newer one runs there now (superseded_by). That device's services, jobs and saved data are the newer one's"""
+    return bool(answer.get('not_current') or answer.get('superseded_by'))
+
+
+def teardown(rec, client_path, say=lambda line: None, *, started_before=None, why=None):
+    """the session's device goes down (the member's own `down`: its session-tied jobs, shared services, the source checkout) and
+    every service and job of the device stops. -> (exit code, stopped services, the down's answer)
+
+    down-by-session (release B8's "stop requested" kill): the keeper passes STARTED_BEFORE (when its connection left), so the down
+    is limited to a device session that began before that. A session started on the device after that (a CLI caller of the same
+    FROSTLINE_SESSION, the next check of a script) is not this connection's to end: the service answers not_current (or
+    superseded_by) and the device, its services and its saved data are left alone. `session end` passes none: the person means
+    whatever runs on the session's device (REVIEW-1286 F3)."""
     import frostline_svc as S
     device = rec.get('device') or device_of(rec['id'])
-    done = subprocess.run([sys.executable, '-B', client_path, '--device', device, 'down', '--json'], stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=300, env=dict(os.environ, FROSTLINE_SESSION=''))
-    stopped = [x['name'] for x in S.stop_device(device)]
-    if rec.get('anon'):
+    argv = [sys.executable, '-B', client_path, '--device', device, 'down', '--json',
+            '--why', why or 'session end: agent session %s' % rec['id']]
+    if started_before is not None:
+        argv += ['--started-before', repr(float(started_before))]
+    done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=300,
+                          env=dict(os.environ, FROSTLINE_SESSION=''))
+    answer = _answer(done.stdout or b'')
+    if left_alone(answer):
+        say('session %s left: device %s runs session %s, which began after the connection left: left alone' % (
+            rec['id'], device, answer.get('current') or answer.get('superseded_by')))
+        return done.returncode, [], answer
+    # REVIEW-1286 F5b: no session (or only the ended one) on the device: a service or job started after the connection left is a
+    # newer caller's, and stays; so does the saved data, which a newer `up` may be staging for right now
+    newer_caller = started_before is not None and (answer.get('already') or answer.get('error') == 'no-session')
+    stopped = [x['name'] for x in S.stop_device(device, **({'before': started_before} if newer_caller else {}))]
+    cleared = bool(rec.get('anon')) and not newer_caller
+    if cleared:
         subprocess.run([sys.executable, '-B', client_path, '--device', device, 'data', 'clear', '--all', '--json'], stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300, env=dict(os.environ, FROSTLINE_SESSION=''))
     say('session %s left: device %s down (exit %d), stopped %s%s' % (rec['id'], device, done.returncode, ', '.join(stopped) or 'no services',
-                                                                  ', saved data cleared' if rec.get('anon') else ''))
-    return done.returncode, stopped
+                                                                  ', saved data cleared' if cleared else ''))
+    return done.returncode, stopped, answer
 
 
-def keep_loop(session_id, client_path, *, poll=1.0, clock=time.time, sleep=time.sleep, say=lambda line: None):
+def wait_exit(rec, timeout):
+    """sleep up to TIMEOUT, returning the moment the connection's process ends (its pidfd), so the keeper stamps the leaving when
+    it happens rather than on its next poll (REVIEW-1286 F1)"""
+    fd = None
+    with contextlib.suppress(AttributeError, OSError, TypeError, ValueError):
+        fd = os.pidfd_open(int(rec.get('pid')))
+    if fd is None:
+        time.sleep(timeout)
+        return
+    try:
+        select.select([fd], [], [], timeout)
+    finally:
+        os.close(fd)
+
+
+def gone_since(rec, now):
+    """when the connection left: the moment it said so itself (mark_left), else the moment the keeper saw its process gone"""
+    left = rec.get('left_at') if rec.get('left_pid') == rec.get('pid') else None
+    return round(min(left, now), 3) if isinstance(left, (int, float)) else round(now, 3)
+
+
+def keep_loop(session_id, client_path, *, poll=1.0, clock=time.time, sleep=time.sleep, say=lambda line: None, wait=None):
     """the keeper: while the connection lives, nothing; when it has been gone for the grace, tear down and end the session.
-    -> why it stopped: 'left', 'ended', 'kept' or 'cli'"""
+    -> why it stopped: 'left', 'ended', 'kept' or 'cli'. WAIT(rec, seconds) waits while the connection lives (default: its pidfd,
+    when SLEEP is the real one)"""
+    if wait is None:
+        wait = wait_exit if sleep is time.sleep else (lambda rec, seconds: sleep(seconds))
     while True:
         rec = read(session_id)
         if not rec:
@@ -250,15 +320,19 @@ def keep_loop(session_id, client_path, *, poll=1.0, clock=time.time, sleep=time.
             if rec.get('gone_at'):
                 update(session_id, gone_at=None)
         elif not rec.get('gone_at'):
-            update(session_id, gone_at=round(clock(), 3))
+            update(session_id, gone_at=gone_since(rec, clock()))
         elif clock() - rec['gone_at'] >= (rec.get('grace_s') or GRACE_DEFAULT_S):
             with locked(session_id):   # a reconnect in this instant wins
                 again = read(session_id)
                 if again and again.get('gone_at') and not connected(again) and not again.get('keep'):
-                    teardown(again, client_path, say)
+                    teardown(again, client_path, say, started_before=again['gone_at'],
+                             why='session keeper: agent session %s left (connection gone since %s)' % (session_id, again['gone_at']))
                     end(session_id)
                     return 'left'
-        sleep(poll)
+        if state:
+            wait(rec, poll)
+        else:
+            sleep(poll)
 
 
 if __name__ == '__main__' and len(sys.argv) == 4 and sys.argv[1] == '_keep':
