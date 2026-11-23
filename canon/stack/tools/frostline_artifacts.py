@@ -334,8 +334,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     return parser
 
 
-def cli(root: Path, argv: list[str]) -> dict[str, Any]:
-    parser = add_arguments(argparse.ArgumentParser(prog="frostline artifacts"))
+def cli(
+    root: Path, argv: list[str], parser: argparse.ArgumentParser | None = None
+) -> dict[str, Any]:
+    parser = add_arguments(
+        parser or argparse.ArgumentParser(prog="frostline artifacts")
+    )
     args = parser.parse_args(argv)
     try:
         if args.action == "list":

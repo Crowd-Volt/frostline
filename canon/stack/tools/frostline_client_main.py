@@ -28,6 +28,7 @@ Everything else is passed through unchanged (stdin, stdout, stderr, exit code), 
 sudo is always /usr/bin/sudo (a build system may put a refusing `sudo` first on PATH).
 Output: JSON when your stdout is not a terminal or with --json, else plain lines (FROSTLINE_OUTPUT is passed on).
 """
+import argparse
 import contextlib
 import json
 import os
@@ -40,6 +41,7 @@ import tarfile
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import NoReturn
 
 ENTRY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'frostline_client.py')   # the command's entry point: it runs from the bytecode cache
 
@@ -3200,6 +3202,18 @@ def member_devices_up(inventory, account):
     return max(1, count)
 
 
+def _json_usage_parser(verb: str, description: str | None = None) -> argparse.ArgumentParser:
+    """An argparse parser for a caller verb that answers a bad option as the CLI does: one JSON usage error, exit 2."""
+
+    class Parser(argparse.ArgumentParser):
+        def error(self, message: str) -> NoReturn:
+            print(json.dumps({'ok': False, 'cmd': verb, 'error': 'usage', 'message': message,
+                              'next': 'frostline %s --help' % verb}, ensure_ascii=False))
+            sys.exit(2)
+
+    return Parser(prog='frostline ' + verb, description=description)
+
+
 def watch_as_caller(argv, interactive):
     import argparse
     from contextlib import redirect_stdout
@@ -3208,7 +3222,7 @@ def watch_as_caller(argv, interactive):
     import frostline_region_record as region
     from frostline_run_verbs import routes
 
-    parser = argparse.ArgumentParser(prog='frostline watch', description='Observe a region while a JSON plan acts.')
+    parser = _json_usage_parser('watch', description='Observe a region while a JSON plan acts.')
     region.add_watch_arguments(parser)
     args = parser.parse_args(argv)
 
@@ -3263,7 +3277,7 @@ def artifacts_as_caller(argv):
     try:
         raw = os.environ.get(auth.MCP_AUTH_ENV)
         policy = auth.mcp_run_auth(raw, os.getuid()) if raw is not None else None
-        reply = ART.cli(artifact_root(policy, RUN.state_dir()), argv)
+        reply = ART.cli(artifact_root(policy, RUN.state_dir()), argv, parser=_json_usage_parser('artifacts'))
     except (OSError, ValueError):
         reply = {'ok': False, 'error': 'permission', 'message': 'could not resolve the caller artifact area'}
     print(json.dumps(reply))

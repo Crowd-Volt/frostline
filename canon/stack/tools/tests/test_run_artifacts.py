@@ -7,6 +7,7 @@ import os
 import tarfile
 import tempfile
 import unittest
+from collections.abc import Callable
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -206,3 +207,29 @@ class RunArtifactTests(unittest.TestCase):
         self.assertEqual(art.list_artifacts(root)["artifacts"], [])
         with self.assertRaises(serve.Refused):
             serve.check_path(str(path), self.alice, [])
+
+
+class CallerVerbUsageTests(unittest.TestCase):
+    """A bad option to a caller verb is one JSON usage error and exit 2, as every other verb answers (contract suite)."""
+
+    def answer(self, call: Callable[[], object]) -> tuple[object, dict[str, Any]]:
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(SystemExit) as stop:
+            call()
+        return stop.exception.code, json.loads(out.getvalue().strip().splitlines()[-1])
+
+    def test_artifacts_and_watch_refuse_a_bad_option_in_json(self) -> None:
+        for verb, call in (
+            ("artifacts", lambda: client.artifacts_as_caller(["--no-such-option-fl"])),
+            ("watch", lambda: client.watch_as_caller(["--no-such-option-fl"], False)),
+            (
+                "watch",
+                lambda: client.watch_as_caller(["--scale", "no-such-choice-fl"], False),
+            ),
+        ):
+            rc, reply = self.answer(call)
+            self.assertEqual(rc, 2)
+            self.assertEqual(
+                (reply["ok"], reply["cmd"], reply["error"]), (False, verb, "usage")
+            )
+            self.assertTrue(reply["message"])
