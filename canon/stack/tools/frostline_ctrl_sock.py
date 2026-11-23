@@ -182,8 +182,12 @@ def _read(sock, size, deadline, *, eof=False):
 def _receive(sock, maximum, deadline):
     size, = _LENGTH.unpack(_read(sock, _LENGTH.size, deadline, eof=True))
     _require(0 < size <= maximum, 'frame exceeds size limit')
+    return _decode(_read(sock, size, deadline))
+
+
+def _decode(payload: bytes | bytearray) -> object:
     try:
-        return json.loads(_read(sock, size, deadline).decode('utf-8'), object_pairs_hook=_unique,
+        return json.loads(payload.decode('utf-8'), object_pairs_hook=_unique,
                           parse_constant=_invalid_constant, parse_float=_finite_float)
     except (ValueError, RecursionError) as exc:
         raise ProtocolError('invalid JSON payload') from exc

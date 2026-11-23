@@ -43,7 +43,10 @@ from collections.abc import Callable, Generator
 from functools import cache
 from pathlib import Path
 from types import ModuleType
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
+
+if TYPE_CHECKING:
+    from frostline_run_session import Client
 
 ENTRY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'frostline_client.py')   # the command's entry point: it runs from the bytecode cache
 
@@ -201,18 +204,22 @@ def fetch_png(interactive, dest, device=None, extra=()):
     # `screenshot PATH --native` since #630 was the 1x presented frame (MEASURED, kit 3f4fdd24a64e: 402x874 from a 3x app)
     p = subprocess.run(sudo_argv(['screenshot', '-'] + list(extra), interactive, device), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        env=env_for(True))
-    if p.returncode or not p.stdout.startswith(b'\x89PNG'):
+    return _write_png_result(dest, p.stdout, p.stderr, p.returncode)
+
+
+def _write_png_result(dest: str | Path, stdout: bytes, stderr: bytes, code: int) -> tuple[str | None, dict[str, Any] | None]:
+    if code or not stdout.startswith(b'\x89PNG'):
         # L4-0225: the CLI's own JSON error (no session, not your device); r25 T1: all of it, not only its message: the class,
         # the next step and the exit status the service chose (usage 2, no-session 3) are what a caller branches on
         try:
-            o = json.loads(p.stdout.decode(errors='replace').strip().splitlines()[-1])
+            o = json.loads(stdout.decode(errors='replace').strip().splitlines()[-1])
             if isinstance(o, dict) and o.get('ok') is False:
-                return None, dict(o, exit=p.returncode or 1)
+                return None, dict(o, exit=code or 1)
         except (ValueError, IndexError, AttributeError):
             pass
-        last = p.stderr.decode(errors='replace').strip().splitlines()[-1:] or ['the service returned no picture']
-        return None, {'ok': False, 'error': 'tool-failed', 'message': last[0], 'next': 'frostline status', 'exit': p.returncode or 1}
-    Path(dest).write_bytes(p.stdout)
+        last = stderr.decode(errors='replace').strip().splitlines()[-1:] or ['the service returned no picture']
+        return None, {'ok': False, 'error': 'tool-failed', 'message': last[0], 'next': 'frostline status', 'exit': code or 1}
+    Path(dest).write_bytes(stdout)
     return str(dest), None
 
 
@@ -3003,6 +3010,7 @@ def artifacts_as_caller(argv):
 
 def run_as_caller(argv, json_out, interactive):
     """Run a code-mode script as the calling member."""
+    import frostline_human as H
     import frostline_run as RUN
     import frostline_svc as S
     import frostline_users as USERS
@@ -3100,7 +3108,15 @@ def run_as_caller(argv, json_out, interactive):
     def run_started():
         deadline[0] = time.monotonic() + run_seconds
 
-    def _exec_cli(cli_args, run_id, cleanup=False, *, max_seconds: float | None = None, input_data=None):
+    from frostline_run_session import Client
+
+    def session_command(run_id: str) -> list[str]:
+        base = [SUDO, '-n', '-u', SVC, '-H', BIN, '--run-owner-only', '--json']
+        return base + (['--device', device] if device else []) + ['run-session', '--run-id', run_id]
+
+    service_session = None
+
+    def _exec_cli(cli_args, run_id, cleanup=False, *, max_seconds: float | None = None, input_data=None, hot: bool = False):
         """one inner call as the member, within a wall budget (the run's deadline, at most RUN.MAX_CALL_S) and a byte budget on
         its reply, both enforced while it runs; the teardown of a run has its own budget past the run's deadline"""
         env = dict(env_for(True), FROSTLINE_RUN_ID=run_id)
@@ -3110,11 +3126,24 @@ def run_as_caller(argv, json_out, interactive):
             remaining = max_seconds
         if remaining <= 0:
             return {'ok': False, 'error': 'timeout', 'message': 'run deadline reached before the inner call'}
+        call_deadline = time.monotonic() + remaining
         try:
             # a timeout gives sudo a chance to forward SIGTERM to the service-side command before the kill
             source = {'input_data': input_data} if input_data is not None else {}
-            stdout, code, status = RUN.run_capped([sys.executable, '-B', os.path.abspath(ENTRY)] + list(cli_args), env=env,
-                                                  timeout=remaining, **source)
+            result = None
+            if hot and service_session is not None and input_data is None:
+                effective, _ = take_device(cli_args)
+                session_args, _ = H.strip_global_flags(effective)
+                if not wants_expectation(session_args):
+                    result = session_inner_call(session_args, service_session, remaining)
+            if result is None:
+                remaining = min(remaining, call_deadline - time.monotonic())
+                if remaining <= 0:
+                    return {'ok': False, 'error': 'timeout', 'message': 'run deadline reached before the inner call'}
+                stdout, code, status = RUN.run_capped([sys.executable, '-B', os.path.abspath(ENTRY)] + list(cli_args), env=env,
+                                                      timeout=remaining, **source)
+            else:
+                stdout, code, status = result
         except OSError as error:
             return {'ok': False, 'error': 'cli', 'message': 'inner call could not start: %s' % (error.strerror or error)}
         if status == 'timeout':
@@ -3173,15 +3202,42 @@ def run_as_caller(argv, json_out, interactive):
 
     if lang == 'flow':
         return flow_text_as_caller(script, source_name, device, token_policy, run_seconds, out_tokens, json_out, fail)
+    service_session = Client(session_command)
     out = RUN.run_script(script, _exec_cli, multi_user=multi, device=device, timeout=timeout, out_tokens=out_tokens,
                          wait=wait, policy=policy, devices_up=devices_up, on_start=run_started, lang=lang, capture_images=capture_images,
-                         cleanup_cli=lambda cli_args, run_id: _exec_cli(cli_args, run_id, cleanup=True), token_policy=token_policy)
+                         cleanup_cli=lambda cli_args, run_id: _exec_cli(cli_args, run_id, cleanup=True), token_policy=token_policy,
+                         service_session=service_session,
+                         session_cli=lambda *args, **kwargs: _exec_cli(*args, **kwargs, hot=True))
     out = dict(out, kind='script', **({'source': source_name} if source_name else {}))
     if json_out:
         print(json.dumps(out, ensure_ascii=False, separators=(',', ':')))
     else:
         print(RUN.format_run_human(out))
     return 0 if out.get('ok') else (5 if out.get('error') == 'timeout' else 1)
+
+
+def session_inner_call(argv: list[str], session: "Client", remaining: float) -> tuple[bytes, int, str | None] | None:
+    if not argv or (argv[0] == 'look' and '--broker-frame' not in argv):
+        return None
+    deadline = time.monotonic() + remaining
+    if argv[0] != 'screenshot':
+        return session.call(argv, deadline, remaining)
+    path, options = screenshot_args(argv[1:])
+    if path in (None, '-'):
+        return None
+    result = session.call(['screenshot', '-', *options], deadline, remaining)
+    if result is None:
+        return None
+    stdout, code, status = result
+    if status:
+        return result
+    dest, error = _write_png_result(Path(path).expanduser(), stdout, b'', code)
+    if dest:
+        return json.dumps({'ok': True, 'cmd': 'screenshot', 'path': dest, 'message': None}).encode(), 0, None
+    assert error is not None
+    code = error.get('exit') or 3
+    return json.dumps({'ok': False, 'cmd': 'screenshot', 'path': None, 'error': error.get('error') or 'tool-failed',
+                       'message': error.get('message') or '', 'next': error.get('next') or 'frostline status', 'exit': code}).encode(), code, None
 
 
 def check_file_fail(record: dict, json_out: bool) -> int:

@@ -462,8 +462,9 @@ class Broker:
     """Typed allowlist broker running in the calling member's process. Every inner call executes through EXEC_CLI
     (which runs the installed frostline client as the member) and records a trace entry and a journal row."""
 
-    def __init__(self, exec_cli, *, run_id, device=None, max_calls=MAX_CALLS, journal=True, cleanup_cli=None, deadline=None, capture_images=False, token_policy=None):
+    def __init__(self, exec_cli, *, run_id, device=None, max_calls=MAX_CALLS, journal=True, cleanup_cli=None, deadline=None, capture_images=False, token_policy=None, session_cli=None):
         self.exec_cli = exec_cli
+        self.session_cli = session_cli or exec_cli
         self.cleanup_cli = cleanup_cli or exec_cli   # the teardown has its own time budget, past the run's deadline
         self.run_id = run_id
         self.device = device
@@ -536,7 +537,7 @@ class Broker:
         with open('/proc/self/stat') as f:
             return '%d:%s' % (os.getpid(), f.read().rsplit(')', 1)[1].split()[19])
 
-    def _run_cli(self, argv, max_seconds: float | None = None, input_data=None):
+    def _run_cli(self, argv, max_seconds: float | None = None, input_data=None, *, hot=False):
         if argv[:1] == ['look']:
             argv = [*argv, '--broker-frame']
         pre = ['--device', self.device] if self.device else []
@@ -545,7 +546,8 @@ class Broker:
             kwargs['max_seconds'] = max_seconds
         if input_data is not None:
             kwargs['input_data'] = input_data
-        return self.exec_cli(['--json'] + pre + argv, self.run_id, **kwargs)
+        dispatch = self.session_cli if hot else self.exec_cli
+        return dispatch(['--json'] + pre + argv, self.run_id, **kwargs)
 
     def _translate(self, op, args):
         """Validate typed op+args -> (cli_argv, target_label, postprocess_kind)."""
@@ -1046,7 +1048,7 @@ class Broker:
                                          length=interval.get('length', ART.MAX_RANGE))
         raise ValueError('expected artifacts.list options or artifacts.read ID and range')
 
-    def _generic_call(self, args, seq, started):
+    def _generic_call(self, args, seq, started, *, hot=False):
         import frostline_serve as serve
         from frostline_run_verbs import (
             artifact_path,
@@ -1131,7 +1133,7 @@ class Broker:
         with reservation:
             for target in targets:
                 target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            reply = self._run_cli(argv, input_data=input_data)
+            reply = self._run_cli(argv, input_data=input_data, hot=hot)
             if not isinstance(reply, dict) or result_size(reply) > MAX_CALL_REPLY_BYTES:
                 return self._reject(name, seq, started, 'verb reply exceeds its budget', error='budget', terminal=False)
             encoded = reply.get('png_b64')
@@ -1285,7 +1287,7 @@ class Broker:
                     raise ValueError('screenshot scale is 1, 2 or 3')
                 if 'scale' in flags:
                     flags['scale'] = str(flags['scale'])
-                return self._generic_call({'name': 'screenshot', 'args': {'pos': [args.get('path')], 'flags': flags}}, seq, t0)
+                return self._generic_call({'name': 'screenshot', 'args': {'pos': [args.get('path')], 'flags': flags}}, seq, t0, hot=True)
             if op == 'search':
                 return {'ok': True, **CODE.search(args)}
             if op == 'device':
@@ -1359,7 +1361,7 @@ class Broker:
         res: dict[str, Any] = {}
         for index in range(repeat):
             final = index == repeat - 1
-            res = self._run_cli(_with_expect(argv, expect_flags) if final else argv, max_seconds=max_seconds)
+            res = self._run_cli(_with_expect(argv, expect_flags) if final else argv, max_seconds=max_seconds, hot=True)
             if not isinstance(res, dict) or not res.get('ok') or result_size(res) > MAX_CALL_REPLY_BYTES:
                 break
         dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
@@ -2062,7 +2064,8 @@ def worker_argv(run_id, fd, wall_ms, cpu_s, out_cap):
 def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAULT_TIMEOUT_S,
                out_tokens=DEFAULT_OUT_TOKENS, max_calls=MAX_CALLS, cpu_s=RLIMIT_CPU_S,
                policy_file=RUN_POLICY_FILE, journal=True, wait=0.0, devices_up=1, on_start=None,
-               lang='js', goru_bin=None, cleanup_cli=None, policy=None, capture_images=False, token_policy=None):
+               lang='js', goru_bin=None, cleanup_cli=None, policy=None, capture_images=False, token_policy=None,
+               service_session=None, session_cli=None):
     """Execute JavaScript or TypeScript against the typed, device-pinned broker."""
     lang = 'js' if lang is None else lang
     if lang not in ('js', 'ts'):
@@ -2139,7 +2142,8 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
         if not check['ok']:
             return failure('sandbox-unavailable', check['error'])
         broker = Broker(exec_cli, run_id=run_id, device=device, max_calls=max_calls, journal=journal,
-                        cleanup_cli=cleanup_cli, deadline=deadline, capture_images=capture_images, token_policy=token_policy)
+                        cleanup_cli=cleanup_cli, deadline=deadline, capture_images=capture_images, token_policy=token_policy,
+                        session_cli=session_cli)
         parent_sock, child_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             remaining_ms = int((deadline - time.monotonic()) * 1000)
@@ -2147,9 +2151,20 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
                 parent_sock.close()
                 return failure('timeout', 'script exceeded wall timeout during startup')
             with _verified_goru(goru_bin) as fd:
-                proc = subprocess.Popen(worker_argv(run_id, fd, remaining_ms, cpu_s, out_cap), stdin=child_sock,
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(fd,),
-                                        start_new_session=True, umask=0o077)
+                command = worker_argv(run_id, fd, remaining_ms, cpu_s, out_cap)
+                pass_fds = (fd,)
+                if service_session is not None:
+                    try:
+                        command = service_session.launch(run_id, command, command.index('--') + 1)
+                        pass_fds += service_session.child_fds
+                    except OSError:
+                        service_session.reason = 'session pipes could not open'
+                try:
+                    proc = subprocess.Popen(command, stdin=child_sock, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                            pass_fds=pass_fds, start_new_session=True, umask=0o077)
+                finally:
+                    if service_session is not None:
+                        service_session.close_children()
                 scoped_worker = True
         except OSError as error:
             parent_sock.close()
@@ -2274,6 +2289,8 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
             'trace': list(broker.trace),
             'wall_ms': wall_ms,
         }
+        if service_session is not None and service_session.reason:
+            result['session'] = f'fallback ({service_session.reason})'
         if leftover:
             result['leftover'] = len(leftover)
         if not ok:
@@ -2318,7 +2335,9 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
                 os.killpg(proc.pid, signal.SIGKILL)
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 proc.wait(timeout=5)
-        if scoped_worker and (proc.returncode not in (0, 1) or bridge_failure):
+        if service_session is not None:
+            service_session.close()
+        if scoped_worker and (service_session is not None or proc.returncode not in (0, 1) or bridge_failure):
             kill_scope(run_id)
         teardown()
         for sig, previous in saved_handlers.items():
@@ -2347,6 +2366,8 @@ def format_run_human(out):
         for t in trace:
             st = 'settled' if t.get('settled') else ('ok' if t.get('ok') else 'FAIL')
             lines.append(display_safe('  %-8s %-30s %6.1fms  %s' % (t['verb'], (t.get('target') or '')[:30], t.get('ms', 0), st)))
+    if out.get('session'):
+        lines.append('session: ' + display_safe(out['session']))
     if out.get('truncated'):
         lines.append('Output truncated within the run budget.')
     if not out.get('ok'):

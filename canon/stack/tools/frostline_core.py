@@ -16045,7 +16045,11 @@ def _sessionless_device(cmd):
         set_device(live[0])
 
 
-def main():
+class RunSessionExpired(BaseException):
+    pass
+
+
+def main(*, session_limit=None):
     argv = ['--help' if x == '--help-all' else x for x in ARGV]
     G.detach_stdin(argv)   # tooling lane: stdin is /dev/null unless this command reads it (no `< /dev/null` needed)
     # lab 4 L4-0228 (#438 review C3): the device name is checked before anything uses it (exec and test --headless run
@@ -16054,6 +16058,10 @@ def main():
         emit({'ok': False, 'cmd': argv[0] if argv else '', 'error': 'usage', 'message': problem})
         sys.exit(EXIT['usage'])
     _member_child_env()   # L4-0240 (review #3 R4): before exec, test and every launch read them
+    if argv[:1] == ['run-session']:
+        from frostline_run_session import serve
+
+        sys.exit(serve(sys.modules[__name__], argv[1:]))
     if MULTI and not GATED and argv:   # lab 4 L4-0228 (#438 review C2/H1): box-wide and runtime commands are an admin's
         refused = USERS.setup_check(argv[0], argv[1:], CALLER) or USERS.hidden_check(argv[0], CALLER)
         if refused:
@@ -16256,6 +16264,9 @@ def main():
     try:
         limit = G.limit_s(a, session_time_scale())
         given = getattr(a, 'hard_timeout', None) is not None or getattr(a, 'deadline', None) is not None
+        capped_for_run = session_limit is not None and (limit is None or session_limit < limit)
+        if capped_for_run:
+            limit = session_limit
         disarm = G.arm(a.cmd, limit, given, G.waits_of(a))
         if a.cmd in INPUT_COMMANDS and not (a.cmd == 'test' and a.list):
             selected = read_session()
@@ -16341,6 +16352,8 @@ def main():
             sys.exit(0 if out.get('ok', True) else EXIT.get(kind, EXIT['error']))
         sys.exit(0)
     except G.Expired as e:   # tooling lane: the verb's --timeout (or its default) passed
+        if capped_for_run:
+            raise RunSessionExpired from e
         _member_io_finish()
         emit({'ok': False, 'cmd': a.cmd, 'error': 'timeout', 'message': e.message(), 'timeout_s': round(e.limit, 2),
               'timeout_from': '--timeout' if e.given else 'default', 'next': e.next()})
