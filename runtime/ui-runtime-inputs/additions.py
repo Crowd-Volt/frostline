@@ -11,12 +11,23 @@ of the lab 3 copy and is kept so sealed receipts stay valid.
 
   python3 additions.py make --trampolines DIR --template DIR --out DIR
   -> prints the receipt sha256 to pass as --runtime-additions-receipt.
+
+Version as data (lab 3 v189): the pins that used to be 23F77 constants are a row of RUNTIME_PINS, chosen by the
+receipt's runtime_build. `derive` builds the same tree for another runtime from an existing (verified) one:
+
+  python3 additions.py derive --base DIR --base-receipt SHA --runtime-root RuntimeRoot --out DIR
+
+Every genuine resource of the base is taken from the new runtime's RuntimeRoot at the same relative path (bytes and
+execute bit of the new runtime; a path the new runtime does not have is listed as `missing` and left out), the
+trampolines image is the new runtime's own usr/lib/libobjc-trampolines.dylib, and Frostline-made files (no runtime
+origin) are carried byte for byte, except a stub that stood in for a file the new runtime ships itself.
 """
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import stat
 
@@ -29,6 +40,30 @@ SIZE = 68256
 TRAMPOLINES_RECEIPT = '094d473b5ea86c1632212de71462b20641146bfda403582afbc3e17eccaeab8b'
 KIND = 'lab3-pinned-runtime-additive-tree-input'
 RESOURCES = 'resources'
+# runtime_build -> the pins verify() checks. None = the runtime has no such record (27.2 comes from `frostline setup`'s
+# 24B8117 row, not a Mac capture with a full receipt; its trampolines come straight from the runtime layer, without a
+# separate receipt). The manifest pin is base_layer.MANIFESTS['24B8117'] (Apple's link targets; lab 3 v190).
+RUNTIME_PINS = {
+    '23F77': {'runtime_version': '26.5', 'source_full_receipt_sha256': FULL_RECEIPT,
+              'source_full_manifest_sha256': FULL_MANIFEST, 'trampolines_receipt_sha256': TRAMPOLINES_RECEIPT,
+              'sha256': SHA256, 'size': SIZE},
+    '24B8117': {'runtime_version': '27.2', 'source_full_receipt_sha256': None,
+                'source_full_manifest_sha256': '5bbe7e0fa294f72ad1d481224863bfefdcc026c710c5d5bc6eb7e8cd94af9eee',
+                'trampolines_receipt_sha256': None,
+                'sha256': '12da24de1e85cfe0f8661bf76c36424fa7de9d32c64f619fd641982c7e3b3ccb', 'size': 67968},
+}
+GENUINE_ORIGIN = '/Library/Developer/CoreSimulator/'   # a resource whose origin is a runtime path (not Frostline-made)
+
+
+def runtime_pins(record):
+    """The RUNTIME_PINS row for this receipt; refuses a build without one or a receipt that differs from it."""
+    build = record.get('runtime_build')
+    assert build in RUNTIME_PINS, 'no runtime additions pins for runtime build %r' % (build,)
+    pins = RUNTIME_PINS[build]
+    assert record.get('runtime_version') == pins['runtime_version'], 'runtime version differs from its build pins'
+    for key in ('source_full_receipt_sha256', 'source_full_manifest_sha256', 'trampolines_receipt_sha256'):
+        assert record.get(key) == pins[key], key + ' differs from the %s pins' % build
+    return pins
 
 
 def sha(path):
@@ -62,17 +97,14 @@ def verify(directory, digest):
     assert sha(receipt) == digest, 'additive runtime receipt differs from its launch pin'
     record = json.loads(receipt.read_text())
     assert record['kind'] == KIND
-    assert record['source_full_receipt_sha256'] == FULL_RECEIPT
-    assert record['source_full_manifest_sha256'] == FULL_MANIFEST
-    assert record['runtime_version'] == '26.5' and record['runtime_build'] == '23F77'
-    assert record['trampolines_receipt_sha256'] == TRAMPOLINES_RECEIPT
+    pins = runtime_pins(record)
     entry = record['entry']
     assert entry['path'] == 'Contents/Resources/RuntimeRoot/' + RELATIVE
-    assert entry['type'] == 'file' and entry['size'] == SIZE and entry['sha256'] == SHA256
+    assert entry['type'] == 'file' and entry['size'] == pins['size'] and entry['sha256'] == pins['sha256']
     assert entry['mode'] == 0o100755
     source = directory / NAME
     assert not source.is_symlink() and source.is_file()
-    assert source.stat().st_size == SIZE and sha(source) == SHA256
+    assert source.stat().st_size == pins['size'] and sha(source) == pins['sha256']
     resources = []
     expected = {NAME: 'file', 'receipt.json': 'file', RESOURCES: 'dir'}
     for item in record['resources']:
@@ -92,8 +124,10 @@ def verify(directory, digest):
                           'sha256': item['sha256'], 'origin': item['origin'], 'mode': mode})
     assert _tree(directory) == expected, 'additive tree inventory changed'
     return {'directory': str(directory), 'receipt_sha256': digest, 'file': str(source),
-            'sha256': SHA256, 'bytes': SIZE, 'install_relative': RELATIVE,
-            'source_full_receipt_sha256': FULL_RECEIPT, 'source_full_manifest_sha256': FULL_MANIFEST,
+            'sha256': pins['sha256'], 'bytes': pins['size'], 'install_relative': RELATIVE,
+            'runtime_build': record['runtime_build'],
+            'source_full_receipt_sha256': pins['source_full_receipt_sha256'],
+            'source_full_manifest_sha256': pins['source_full_manifest_sha256'],
             'resources': resources}
 
 
@@ -105,8 +139,8 @@ def install(directory, digest, prefix, prefix_files):
     with open(record['file'], 'rb') as source, destination.open('xb') as out:
         shutil.copyfileobj(source, out)
     destination.chmod(0o755)
-    assert sha(destination) == SHA256
-    prefix_files[RELATIVE] = SHA256
+    assert sha(destination) == record['sha256']
+    prefix_files[RELATIVE] = record['sha256']
     return dict(record, installed=str(destination), prefix_binding=RELATIVE,
                 scope='One genuine receipt/hash-bound runtime image plus hash-pinned genuine resource files '
                       'that the resource view installs as authenticated read-only copies.')
@@ -115,7 +149,7 @@ def install(directory, digest, prefix, prefix_files):
 def after(record):
     verified = verify(record['directory'], record['receipt_sha256'])
     assert verified['resources'] == record['resources'], 'additive resources changed'
-    assert sha(record['installed']) == SHA256
+    assert sha(record['installed']) == verified['sha256']
     return dict(record, source_and_installed_unchanged_after=True)
 
 
@@ -154,6 +188,73 @@ def make(trampolines, template, out, origin, origin_map=None, reason=None):
     return digest, len(resources)
 
 
+def derive(base, base_digest, runtime_root, out, stand_ins=('usr/lib/libnetwork.dylib',),
+           whole=('System/Library/Security/Certificates.bundle',)):
+    """The base tree's resources for another runtime (see the module doc). stand_ins: Frostline-made files that stand in
+    for a runtime file; dropped when the new runtime ships that path itself. Returns (receipt sha256, report)."""
+    base_record = verify(base, base_digest)
+    base_receipt = json.loads((Path(base) / 'receipt.json').read_text())
+    root = Path(runtime_root).resolve(strict=True)
+    sv = plistlib.loads((root / 'System/Library/CoreServices/SystemVersion.plist').read_bytes())
+    build, version = str(sv['ProductBuildVersion']), str(sv['ProductVersion'])
+    assert build in RUNTIME_PINS, 'add a RUNTIME_PINS row for %s first' % build
+    pins = RUNTIME_PINS[build]
+    trampolines = root / RELATIVE
+    assert not trampolines.is_symlink() and trampolines.is_file(), 'runtime has no ' + RELATIVE
+    assert trampolines.stat().st_size == pins['size'] and sha(trampolines) == pins['sha256'], 'trampolines differ from the pins'
+    out = Path(out)
+    out.mkdir(mode=0o700)
+    shutil.copyfile(trampolines, out / NAME)
+    os.chmod(out / NAME, 0o755)
+    resources, missing, carried, dropped = [], [], [], []
+    items = list(base_record['resources'])
+    # whole: directories taken complete from the new runtime (the trust store's anchors change between releases)
+    for top in whole:
+        if any(i['relative'].startswith(top + '/') for i in items) and (root / top).is_dir():
+            items = [i for i in items if not i['relative'].startswith(top + '/')]
+            for relative, kind in sorted(_tree(root / top).items()):
+                if kind == 'file':
+                    items.append({'relative': top + '/' + relative, 'origin': GENUINE_ORIGIN + ' (whole ' + top + ')'})
+    for item in items:
+        relative = item['relative']
+        genuine = item['origin'].startswith(GENUINE_ORIGIN)
+        if genuine:
+            source = root / relative
+            if source.is_symlink() or not source.is_file():
+                missing.append(relative)
+                continue
+            mode = 0o555 if source.stat().st_mode & 0o111 else 0o444
+            origin = 'runtime %s (%s) RuntimeRoot/%s' % (version, build, relative)
+        else:
+            if relative in stand_ins and (root / relative).exists():
+                dropped.append(relative)
+                continue
+            source, mode, origin = Path(item['source']), item['mode'], item['origin']
+            carried.append(relative)
+        destination = out / RESOURCES / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
+        os.chmod(destination, mode)
+        row = {'relative': relative, 'size': destination.stat().st_size, 'sha256': sha(destination), 'origin': origin}
+        if mode == 0o555:
+            row['mode'] = 0o555
+        resources.append(row)
+    record = {k: v for k, v in base_receipt.items() if k not in ('resources', 'entry', 'source', 'source_file_unchanged')}
+    record.update(kind=KIND, runtime_version=version, runtime_build=build, resources=resources,
+                  source_full_receipt_sha256=pins['source_full_receipt_sha256'],
+                  source_full_manifest_sha256=pins['source_full_manifest_sha256'],
+                  trampolines_receipt_sha256=pins['trampolines_receipt_sha256'],
+                  source='RuntimeRoot/' + RELATIVE, source_file_unchanged=True,
+                  entry={'path': 'Contents/Resources/RuntimeRoot/' + RELATIVE, 'type': 'file', 'size': pins['size'],
+                         'sha256': pins['sha256'], 'mode': 0o100755},
+                  derived_from={'receipt_sha256': base_digest, 'runtime_build': base_receipt.get('runtime_build'),
+                                'missing': missing, 'dropped_stand_ins': dropped})
+    (out / 'receipt.json').write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
+    digest = sha(out / 'receipt.json')
+    verify(out, digest)
+    return digest, {'resources': len(resources), 'missing': missing, 'carried': carried, 'dropped_stand_ins': dropped}
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -165,6 +266,11 @@ if __name__ == '__main__':
     m.add_argument('--reason', default=None)
     m.add_argument('--origin', default='/Library/Developer/CoreSimulator/Volumes/iOS_23F77/Library/Developer/'
                    'CoreSimulator/Profiles/Runtimes/iOS 26.5.simruntime/Contents/Resources/RuntimeRoot')
+    d = sub.add_parser('derive')
+    d.add_argument('--base', required=True)
+    d.add_argument('--base-receipt', required=True)
+    d.add_argument('--runtime-root', required=True)
+    d.add_argument('--out', required=True)
     v = sub.add_parser('verify')
     v.add_argument('--directory', required=True)
     v.add_argument('--receipt', required=True)
@@ -173,6 +279,9 @@ if __name__ == '__main__':
         digest, count = make(args.trampolines, args.template, args.out, args.origin,
                              [tuple(item.split('=', 1)) for item in args.origin_map], args.reason)
         print(json.dumps({'directory': str(Path(args.out).resolve()), 'receipt_sha256': digest, 'resources': count}))
+    elif args.cmd == 'derive':
+        digest, report = derive(args.base, args.base_receipt, args.runtime_root, args.out)
+        print(json.dumps(dict(report, directory=str(Path(args.out).resolve()), receipt_sha256=digest)))
     else:
         r = verify(args.directory, args.receipt)
         print(json.dumps({'ok': True, 'resources': len(r['resources'])}))

@@ -1739,8 +1739,14 @@
   },
   "runtime/ui-runtime-inputs/additions.py": {
    "version": {
-    "count": 3,
-    "digest": "99418ba3f9c227a731b2893813f0639ef9008fbc4d0fa1889f8e66e4e4107145"
+    "count": 4,
+    "digest": "aaf6cd2b902263dfe9a9e56d4faf314a736c6240004e5c6db940407592608c48"
+   }
+  },
+  "runtime/ui-runtime-inputs/test_additions_pins.py": {
+   "version": {
+    "count": 5,
+    "digest": "2ccec67dc5aeb35f2e3ddf4c6a193fbe33dd9114fd5d5ac50353b177e61519a0"
    }
   },
   "runtime/ui-runtime-inputs/base_layer.py": {
