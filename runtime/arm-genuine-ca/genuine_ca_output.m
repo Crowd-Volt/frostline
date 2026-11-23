@@ -5,6 +5,7 @@
 #import <objc/runtime.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
+#include <mach/mach_time.h>   /* lab 3 v181: the frame-step input gate reads device time */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdatomic.h>
@@ -651,6 +652,297 @@ static uint32_t cvrate_cap(uint64_t now) {
         cvRatePage=m;
     }
     return cvrate_decide(&cvRateBeat,cvRatePage,now);   /* one coherent record, expiry with its publisher: region flrate-page */
+}
+/* lab 3 v180 frame step. With FROSTLINE_FRAME_STEP=/frames/display.step the
+ * runner holds every device clock at B_k (D251 time page) and asks for one render per step; this process renders it at media
+ * time B_k and acknowledges, and only then does the runner move the clocks to B_k+1. The paced-sample chain (host_scene.m)
+ * parks its next link here instead of arming a device-time timer, so nothing in the pacing waits on the held clock. The step
+ * thread waits with raw Linux futex/clock calls (svc #0): host time, never the device's.
+ * Review of #1136: two pages, so no process maps a file a guest can truncate.
+ *   CONTROL  $FROSTLINE_TIME_PAGE.step, written only by the runner (protected/, outside every guest write root), mapped here
+ *            read-only with raw Linux openat/mmap as D251 maps the time page (little endian): u32 magic 'FLSC', u32 version 1,
+ *            u32 req (request number, futex word), u32 take (1 while a take runs; links park only then), u32 sample bound ms
+ *            (v185, 0 = none), u32 flags (bit 0: glass grid off, FROSTLINE_GLASS_HINT_GRID=0), u64 gate_ns, u32 gate_seq (futex).
+ *   ACK      FRAMES/display.step, written only here with pwrite (never mapped; the runner reads it with bounded pread):
+ *            u32 magic 'FLST', u32 version 2, u32 seq (seqlock: odd while a write is in progress), u32 ack (= req when done),
+ *            u32 outcome, u32 parks, u32 gate_wait (1 while the injector waits), u32 sync_bounded (v186 count), u64 present
+ *            count after the step, u64 compose count after the step, f64 media time at the request, u64 host ns spent,
+ *            u32 sync_unavailable (1: the synchronize helper could not start, synchronize is unbounded).
+ * Outcomes: 1 composed, 2 not composed because nothing was damaged since the presented frame (the frame is exactly the previous
+ * one), 3 no chain parked within 5 s, 4 released: take 0, the parked link ran as a normal tick (or none was parked), 5 not
+ * composed for any other reason: a missed step, 6 stalled (v185: the sample did not return within the bound).
+ * A take ends with take = 0 and one more request, which hands the parked link back to the normal clock.
+ * Unset: no pages, no thread; the entry points return after one load (live mode unchanged).
+ * lab 3 v185: MEASURED Pocketdex Search: once keyboard bring-up
+ * began, the parked link's sample never returned while the clock was held, and the step waited for it forever (a deadlock with
+ * the held clock). With a bound, a step whose sample has not returned (or, while one is still out, whose chain has not parked)
+ * within it is acknowledged with outcome 6 (the runner records the step as not frame-exact and moves the clock). Issue/done
+ * counters (the scene queue is serial, so blocks finish in the order they were issued) keep a late sample from acknowledging a
+ * later step. FROSTLINE_FRAME_STEP_SAMPLE_TIMEOUT=0 in this process's environment = no bound (as before). */
+struct cvstepctl {uint32_t magic,version;_Atomic uint32_t req,take,sampleBound,flags;_Atomic uint64_t gateNS;_Atomic uint32_t gateSeq;};
+struct cvack {uint32_t magic,version,seq,ack,outcome,parks,gateWait,syncBounded;uint64_t count,composed;double media;uint64_t hostNS;uint32_t syncUnavailable,reserved;};
+_Static_assert(sizeof(struct cvack)==72,"ack layout (run.py FrameStep.ACK_FMT)");
+_Static_assert(__builtin_offsetof(struct cvstepctl,gateSeq)==32,"control layout (run.py FrameStep.OFF_GATE_SEQ)");
+typedef void (^cvstep_link)(void);
+static const struct cvstepctl *cvStepCtl;static int cvAckFD=-1;static struct cvack cvAck;
+static pthread_mutex_t cvAckLock=PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uint32_t cvStepActive;static _Atomic uint32_t cvStepParkGen;static _Atomic uint32_t cvStepAckN;
+static uint64_t cvStepT0,cvStepComposed0;static int cvStepEmpty;
+static _Atomic uint64_t cvStepIssued,cvStepDoneN,cvStepActiveIssue;   /* lab 3 v185: blocks handed to the scene queue / finished */
+#define FL_STEP_LINK_COPY(l) [(l) copy]
+/* FL_STEP_PARK_BEGIN: the park/release pair (review of #1136, P1 2). canon/stack/runner/tests/test_frame_step_park.py compiles
+ * this region on the host (cvstep_link = void * there) and races a park against a release. The take flag is read INSIDE the
+ * lock: a park that takes the lock after a release drained it sees take 0 and the link is scheduled as usual; one that takes it
+ * before is drained by that release. Reading take before the lock let a park land after the drain, leaving live pacing with
+ * nothing scheduled. */
+#ifndef FL_STEP_PARK_HOOK
+#define FL_STEP_PARK_HOOK()
+#endif
+#ifndef FL_STEP_LINK_COPY   /* the host test has no blocks; the device copies the block (heap) only once it is really parked */
+#define FL_STEP_LINK_COPY(l) (l)
+#endif
+static pthread_mutex_t cvStepLock=PTHREAD_MUTEX_INITIALIZER;static cvstep_link cvStepParked;static uint32_t cvStepParks;
+static int cvstep_park_put(const _Atomic uint32_t *take,cvstep_link link,uint32_t *parks) {   /* 1 = parked (the step thread runs it) */
+    pthread_mutex_lock(&cvStepLock);
+    int on=atomic_load_explicit(take,memory_order_acquire)!=0;
+    FL_STEP_PARK_HOOK();
+    if(on){cvStepParked=FL_STEP_LINK_COPY(link);cvStepParks++;}   /* copy only in a take: live ticks allocate nothing */
+    if(parks)*parks=cvStepParks;   /* review of #1224: the count is read under the lock that changes it */
+    pthread_mutex_unlock(&cvStepLock);
+    return on;
+}
+static cvstep_link cvstep_park_take(void) {   /* the parked link, if any; nothing stays parked after this */
+    pthread_mutex_lock(&cvStepLock);cvstep_link l=cvStepParked;cvStepParked=NULL;pthread_mutex_unlock(&cvStepLock);
+    return l;
+}
+/* FL_STEP_PARK_END */
+static long cvstep_sys(long n,long a,long b,long c,long d) {
+    register long x8 __asm__("x8")=n,x0 __asm__("x0")=a,x1 __asm__("x1")=b,x2 __asm__("x2")=c,x3 __asm__("x3")=d,x4 __asm__("x4")=0,x5 __asm__("x5")=0;
+    __asm__ volatile("svc #0":"+r"(x0):"r"(x8),"r"(x1),"r"(x2),"r"(x3),"r"(x4),"r"(x5):"memory","cc");
+    return x0;
+}
+static long cvstep_sys6(long n,long a,long b,long c,long d,long e,long f) {
+    register long x8 __asm__("x8")=n,x0 __asm__("x0")=a,x1 __asm__("x1")=b,x2 __asm__("x2")=c,x3 __asm__("x3")=d,x4 __asm__("x4")=e,x5 __asm__("x5")=f;
+    __asm__ volatile("svc #0":"+r"(x0):"r"(x8),"r"(x1),"r"(x2),"r"(x3),"r"(x4),"r"(x5):"memory","cc");
+    return x0;
+}
+enum {CVSTEP_NR_FUTEX=98,CVSTEP_NR_CLOCK_GETTIME=113,CVSTEP_FUTEX_WAIT=0,CVSTEP_FUTEX_WAKE=1,CVSTEP_FUTEX_PRIVATE=128,
+      CVSTEP_NR_OPENAT=56,CVSTEP_NR_CLOSE=57,CVSTEP_NR_FSTAT=80,CVSTEP_NR_MMAP=222};
+static int cvstep_bound_ms(void) {   /* lab 3 v185: the runner's sample bound, unless switched off here */
+    static int off=-1;if(off<0){const char *e=getenv("FROSTLINE_FRAME_STEP_SAMPLE_TIMEOUT");off=e&&!strcmp(e,"0");}
+    uint32_t v=atomic_load_explicit(&cvStepCtl->sampleBound,memory_order_acquire);
+    return off?0:(int)(v>600000u?600000u:v);
+}
+static uint64_t cvstep_host_ns(void) {   /* the host's CLOCK_MONOTONIC (Linux id 1), not the held device clock */
+    long ts[2]={0,0};if(cvstep_sys(CVSTEP_NR_CLOCK_GETTIME,1,(long)ts,0,0))return 0;
+    return (uint64_t)ts[0]*1000000000ull+(uint64_t)ts[1];
+}
+static void cvstep_wait(const volatile void *w,uint32_t seen,long ms,int shared) {   /* host-time futex wait, bounded */
+    long ts[2]={ms/1000,(ms%1000)*1000000L};
+    cvstep_sys(CVSTEP_NR_FUTEX,(long)w,CVSTEP_FUTEX_WAIT|(shared?0:CVSTEP_FUTEX_PRIVATE),(long)seen,(long)ts);
+}
+static void cvstep_wake(const volatile void *w,int shared) {
+    cvstep_sys(CVSTEP_NR_FUTEX,(long)w,CVSTEP_FUTEX_WAKE|(shared?0:CVSTEP_FUTEX_PRIVATE),0x7fffffff,0);
+}
+static uint64_t cvstep_composed(void) {
+    struct cvpres *p=cvPres;if(!p)return 0;
+    const struct cvcompose *c=(const void *)((const char *)p+64);return c->count;
+}
+static void cvack_publish_locked(void) {   /* seqlock over pwrite: seq odd, the record, seq even (the runner re-reads seq) */
+    if(cvAckFD<0)return;
+    cvAck.seq|=1;(void)!pwrite(cvAckFD,&cvAck.seq,4,8);
+    (void)!pwrite(cvAckFD,&cvAck,sizeof cvAck,0);
+    cvAck.seq++;(void)!pwrite(cvAckFD,&cvAck.seq,4,8);
+}
+static void cvstep_ack(uint32_t r,uint32_t outcome) {
+    pthread_mutex_lock(&cvAckLock);
+    cvAck.outcome=outcome;cvAck.count=cvPres?cvPres->count:0;cvAck.composed=cvstep_composed();
+    cvAck.hostNS=cvStepT0?cvstep_host_ns()-cvStepT0:0;cvAck.ack=r;
+    cvack_publish_locked();
+    pthread_mutex_unlock(&cvAckLock);
+    atomic_store_explicit(&cvStepAckN,r,memory_order_release);
+    cvstep_wake(&cvStepAckN,0);
+}
+static void cvack_set(uint32_t *field,uint32_t v) {pthread_mutex_lock(&cvAckLock);*field=v;cvack_publish_locked();pthread_mutex_unlock(&cvAckLock);}
+static void *cvstep_thread(void *unused) {
+    (void)unused;pthread_setname_np("frostline.step");
+    const struct cvstepctl *s=cvStepCtl;
+    for(;;){
+        uint32_t r=atomic_load_explicit(&s->req,memory_order_acquire),a=atomic_load_explicit(&cvStepAckN,memory_order_acquire);
+        if(r==a){cvstep_wait(&s->req,r,1000,1);continue;}
+        cvStepT0=cvstep_host_ns();
+        if(!atomic_load_explicit(&s->take,memory_order_acquire)){   /* the take ended: the parked link runs as a normal tick */
+            cvstep_link back=cvstep_park_take();
+            if(back){atomic_fetch_add_explicit(&cvStepIssued,1,memory_order_acq_rel);back();}
+            cvstep_ack(r,4);continue;}
+        double (*media)(void)=(double (*)(void))dlsym(RTLD_DEFAULT,"CACurrentMediaTime");
+        pthread_mutex_lock(&cvAckLock);cvAck.media=media?media():0;pthread_mutex_unlock(&cvAckLock);
+        cvstep_link go=nil;
+        int bound=cvstep_bound_ms();
+        int out=bound && atomic_load_explicit(&cvStepDoneN,memory_order_acquire)<atomic_load_explicit(&cvStepIssued,memory_order_acquire);
+        /* v185: a sample still out (an earlier step stalled) may be what keeps the chain from parking: wait the bound, not 5 s */
+        for(uint64_t until=cvStepT0+(out&&bound<5000?(uint64_t)bound*1000000ull:5000000000ull);!go;){
+            uint32_t gen=atomic_load_explicit(&cvStepParkGen,memory_order_acquire);
+            go=cvstep_park_take();
+            if(go || cvstep_host_ns()>=until)break;
+            cvstep_wait(&cvStepParkGen,gen,50,0);
+        }
+        if(!go){cvstep_ack(r,out?6:3);continue;}
+        cvStepComposed0=cvstep_composed();cvStepEmpty=0;
+        atomic_store_explicit(&cvStepActiveIssue,atomic_fetch_add_explicit(&cvStepIssued,1,memory_order_acq_rel)+1,memory_order_release);
+        atomic_store_explicit(&cvStepActive,r,memory_order_release);
+        go();   /* performAfter:0 on the scene queue; its block calls cv_gca_frame_step_done() after the sample */
+        uint64_t limit=bound?cvStepT0+(uint64_t)bound*1000000ull:0;
+        while(atomic_load_explicit(&cvStepAckN,memory_order_acquire)!=r){
+            if(limit && cvstep_host_ns()>=limit){   /* v185: the sample did not return in time: stalled, the clock moves */
+                uint32_t want=r;
+                if(atomic_compare_exchange_strong(&cvStepActive,&want,0))cvstep_ack(r,6);
+                break;
+            }
+            cvstep_wait(&cvStepAckN,atomic_load_explicit(&cvStepAckN,memory_order_acquire),50,0);
+        }
+    }
+    return NULL;
+}
+static const struct cvstepctl *cvstep_map_control(const char *timePage) {   /* raw Linux calls: a host path, as D251 */
+    char path[340];
+    if(!timePage || timePage[0]!='/' || strlen(timePage)>320)return NULL;
+    snprintf(path,sizeof path,"%s.step",timePage);
+    long fd=cvstep_sys(CVSTEP_NR_OPENAT,-100 /* AT_FDCWD */,(long)path,0 /* O_RDONLY */|02000000 /* O_CLOEXEC */|0100000 /* O_NOFOLLOW */,0);
+    if(fd<0)return NULL;
+    long st[16]={0};   /* Linux arm64 struct stat: st_mode at byte 16, st_size at byte 48 */
+    const struct cvstepctl *c=NULL;
+    if(!cvstep_sys(CVSTEP_NR_FSTAT,fd,(long)st,0,0) && (((uint32_t *)st)[4]&0170000)==0100000 && st[6]>=4096){
+        long m=cvstep_sys6(CVSTEP_NR_MMAP,0,4096,1 /* PROT_READ */,1 /* MAP_SHARED */,fd,0);
+        if(m>0 && (unsigned long)m<(unsigned long)-4096L)c=(const struct cvstepctl *)m;
+    }
+    cvstep_sys(CVSTEP_NR_CLOSE,fd,0,0,0);
+    if(c && (c->magic!=0x43534c46u || c->version!=1))c=NULL;
+    return c;
+}
+static int cvstep_on(void) {
+    static _Atomic int on=-1;int v=atomic_load_explicit(&on,memory_order_acquire);
+    if(__builtin_expect(v>=0,1))return v;
+    static pthread_mutex_t once=PTHREAD_MUTEX_INITIALIZER;pthread_mutex_lock(&once);
+    if((v=atomic_load(&on))<0){
+        v=0;const char *path=getenv("FROSTLINE_FRAME_STEP");
+        if(path && path[0]=='/'){
+            const struct cvstepctl *ctl=cvstep_map_control(getenv("FROSTLINE_TIME_PAGE"));
+            int fd=ctl?open(path,O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW,0644):-1;
+            if(fd>=0 && !ftruncate(fd,4096)){
+                static const char zero[4096];
+                memset(&cvAck,0,sizeof cvAck);cvAck.version=2;cvAck.magic=0x54534c46u;
+                if(pwrite(fd,zero,sizeof zero,0)==(ssize_t)sizeof zero){
+                    cvAckFD=fd;cvStepCtl=ctl;
+                    atomic_store_explicit(&cvStepAckN,atomic_load_explicit(&ctl->req,memory_order_acquire),memory_order_release);
+                    cvAck.ack=atomic_load(&cvStepAckN);
+                    pthread_mutex_lock(&cvAckLock);cvack_publish_locked();pthread_mutex_unlock(&cvAckLock);
+                    pthread_t th;
+                    if(!pthread_create(&th,NULL,cvstep_thread,NULL)){pthread_detach(th);v=1;}
+                    else {cvStepCtl=NULL;cvAckFD=-1;}
+                }
+            }
+            if(fd>=0 && !v)close(fd);
+            fprintf(stderr,"frostline-frame-step ack=%s control=%s on=%d\n",path,ctl?"mapped":"missing",v);
+        }
+        atomic_store_explicit(&on,v,memory_order_release);
+    }
+    pthread_mutex_unlock(&once);return v;
+}
+/* host_scene.m: hand the chain's next link here. 1 = parked (the step thread runs it on the next request), 0 = schedule as usual. */
+__attribute__((visibility("default"))) int cv_gca_frame_step_park(void (^link)(void));
+int cv_gca_frame_step_park(void (^link)(void)) {
+    if(!cvstep_on() || !link)return 0;
+    uint32_t parks=0;
+    if(!cvstep_park_put(&cvStepCtl->take,link,&parks))return 0;
+    pthread_mutex_lock(&cvAckLock);if(parks>cvAck.parks)cvAck.parks=parks;cvack_publish_locked();pthread_mutex_unlock(&cvAckLock);
+    atomic_fetch_add_explicit(&cvStepParkGen,1,memory_order_release);cvstep_wake(&cvStepParkGen,0);
+    return 1;
+}
+/* glass_ca.c (and this file): 1 while a take runs and the runner has not switched the glass grid off (control flags bit 0).
+ * Review of #1136 (P2 5): the fixed hint/luma grid applies only in takes; live mode keeps the established cadence. */
+__attribute__((visibility("default"))) int cv_gca_frame_step_grid(void);
+int cv_gca_frame_step_grid(void) {
+    if(!cvstep_on())return 0;
+    const struct cvstepctl *s=cvStepCtl;
+    return atomic_load_explicit(&s->take,memory_order_acquire) && !(atomic_load_explicit(&s->flags,memory_order_acquire)&1u);
+}
+/* lab 3 v181 input gate: control u64 gate_ns (runner: input may go out up to
+ * this device time), u32 gate_seq (futex word); ack u32 gate_wait (this process: 1 while the injector waits).
+ * MEASURED: a touch due at B_k and the app's display-link tick due at the same hold ran in either order (each wakes on its own
+ * 5 ms re-check of the held clock), so a push started one step apart in two takes. While a take runs, the injector (same
+ * image) sends an event only once the runner has opened the gate for the held time, which it does after the step is quiet:
+ * the tick's work first, then the input, then the render, in every run. Live mode and between takes: one load, no wait. */
+__attribute__((visibility("default"))) void cv_gca_frame_step_gate(void);
+void cv_gca_frame_step_gate(void) {
+    const struct cvstepctl *s=cvStepCtl;
+    if(__builtin_expect(!s,1)||!atomic_load_explicit(&s->take,memory_order_acquire))return;
+    uint64_t now=mach_absolute_time();   /* device time, held at B_k (Darling timebase 1/1 ns, the runner's B_k scale) */
+    cvack_set(&cvAck.gateWait,1);
+    while(atomic_load_explicit(&s->take,memory_order_acquire)){
+        uint32_t seen=atomic_load_explicit(&s->gateSeq,memory_order_acquire);
+        if(atomic_load_explicit(&s->gateNS,memory_order_acquire)>=now)break;
+        cvstep_wait(&s->gateSeq,seen,50,1);   /* host time: the gate opens on the runner's clock, not the held one */
+    }
+    cvack_set(&cvAck.gateWait,0);
+}
+/* host_scene.m: the parked link's sample has returned (rendered, skipped or refused) */
+__attribute__((visibility("default"))) void cv_gca_frame_step_done(void);
+void cv_gca_frame_step_done(void) {
+    if(__builtin_expect(!cvStepCtl,1))return;
+    uint64_t n=atomic_fetch_add_explicit(&cvStepDoneN,1,memory_order_acq_rel)+1;   /* v185: this block's issue number (FIFO) */
+    uint32_t r=atomic_load_explicit(&cvStepActive,memory_order_acquire);
+    if(!r || n!=atomic_load_explicit(&cvStepActiveIssue,memory_order_acquire))return;   /* a stalled step's late sample: not this step's */
+    if(!atomic_compare_exchange_strong(&cvStepActive,&r,0))return;   /* the bound acknowledged it first */
+    cvstep_ack(r,cvstep_composed()!=cvStepComposed0?1:cvStepEmpty?2:5);
+}
+static int cvstep_rendering(void) {return atomic_load_explicit(&cvStepActive,memory_order_acquire)!=0;}
+/* lab 3 v186 (DESIGN-lab3-v185-step-keyboard.md, addendum v186): a frame step's sample calls +[CATransaction synchronize]
+ * (renderReservedRoot). MEASURED Pocketdex Search (tsamp, kill-switch take): at the stalled step the scene queue sat in
+ * CA::Render::Context::wait_for_synchronize while the CA server thread and the app's main thread were idle, so the reply waits
+ * for an app commit (keyboard bring-up) that only comes once device time moves: a deadlock with the held clock. While a take
+ * renders, synchronize runs on one helper thread and the step waits for it at most FROSTLINE_FRAME_STEP_SYNC_BOUND ms of host
+ * time (default 250); past that, the step renders what the server has applied at B_k (what a device shows until the held commit
+ * lands). A synchronize still out is waited for, never issued twice. The ack's sync_bounded counts these steps. =0: as before.
+ * Review of #1136 (P2 4): a helper that cannot start sets the ack's sync_unavailable, so the runner reports the unbounded call. */
+static _Atomic uint32_t cvSyncReq,cvSyncDone;static void (*cvSyncImp)(id,SEL);
+static void *cvsync_thread(void *unused) {
+    (void)unused;pthread_setname_np("frostline.sync");
+    for(;;){
+        uint32_t q=atomic_load_explicit(&cvSyncReq,memory_order_acquire);
+        if(q==atomic_load_explicit(&cvSyncDone,memory_order_acquire)){cvstep_wait(&cvSyncReq,q,1000,0);continue;}
+        cvSyncImp(CATransaction.class,sel_registerName("synchronize"));
+        atomic_store_explicit(&cvSyncDone,q,memory_order_release);cvstep_wake(&cvSyncDone,0);
+    }
+    return NULL;
+}
+static int cvstep_sync_bound_ms(void) {
+    static int ms=-1;if(ms<0){const char *e=getenv("FROSTLINE_FRAME_STEP_SYNC_BOUND");ms=e&&*e?atoi(e):250;if(ms<0||ms>60000)ms=250;}
+    return ms;
+}
+static int cvSyncThreadOK;
+static void cvsync_start(void) {
+    pthread_t th;cvSyncThreadOK=!pthread_create(&th,NULL,cvsync_thread,NULL);
+    if(cvSyncThreadOK)pthread_detach(th);
+    else {cvack_set(&cvAck.syncUnavailable,1);fprintf(stderr,"frostline-frame-step sync helper unavailable: synchronize is unbounded\n");}
+}
+static void cvstep_synchronize(void (*imp)(id,SEL)) {   /* synchronized, or bounded: the step renders the applied state */
+    int ms=cvstep_sync_bound_ms();
+    static pthread_once_t once=PTHREAD_ONCE_INIT;
+    if(ms){cvSyncImp=imp;pthread_once(&once,cvsync_start);}
+    if(!ms || !cvSyncThreadOK){imp(CATransaction.class,sel_registerName("synchronize"));return;}
+    uint32_t q=atomic_load_explicit(&cvSyncReq,memory_order_acquire);
+    if(q==atomic_load_explicit(&cvSyncDone,memory_order_acquire)){
+        q++;atomic_store_explicit(&cvSyncReq,q,memory_order_release);cvstep_wake(&cvSyncReq,0);}
+    for(uint64_t until=cvstep_host_ns()+(uint64_t)ms*1000000ull;;){
+        uint32_t d=atomic_load_explicit(&cvSyncDone,memory_order_acquire);
+        if(d==q)return;
+        uint64_t now=cvstep_host_ns();
+        if(now>=until)break;
+        cvstep_wait(&cvSyncDone,d,(long)((until-now)/1000000ull)+1,0);
+    }
+    pthread_mutex_lock(&cvAckLock);uint32_t c=++cvAck.syncBounded;cvack_publish_locked();pthread_mutex_unlock(&cvAckLock);
+    if(c<=8)fprintf(stderr,"frostline-frame-step sync-bounded n=%u ms=%d req=%u\n",c,ms,atomic_load(&cvStepCtl->req));
 }
 /* L4-0096 input boost. With damage pacing an idle display ticks once a period, so the first frame an input produces waits up to
  * a period (8 ms on average) for the next tick after the app's commit lands. The touch injector (same process, display.c) calls
@@ -1651,7 +1943,8 @@ static BOOL cvAboveOverlay(double level) {
     Method sync=class_getClassMethod(CATransaction.class,sel_registerName("synchronize"));
     if(!method(CATransaction.class,"synchronize","v16@0:8",YES,_base,0x267480)) {
         fail(error,EPROTO,@"Synchronize origin changed.");return nil;}
-    ((void (*)(id,SEL))method_getImplementation(sync))(CATransaction.class,sel_registerName("synchronize"));
+    if(cvstep_rendering())cvstep_synchronize((void (*)(id,SEL))method_getImplementation(sync));   /* lab 3 v186: bounded in a take */
+    else ((void (*)(id,SEL))method_getImplementation(sync))(CATransaction.class,sel_registerName("synchronize"));
     if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after synchronize; no render/copy.");return nil;}
     syncNS=nowNS();renderStartNS=syncNS;
     if(cvNativeWanted && cvNativeRequested()){[self renderNativeShot:root];if(cvdmg.fallback<1)cvdmg.fallback=1;}   /* lab 3 v126 */
@@ -1694,13 +1987,14 @@ static BOOL cvAboveOverlay(double level) {
     BOOL verifyFrame=cvdmg.mode==2 && clip && (cvdmg.frames%cvdmg.every)==0;
     int32_t vBad[4]={0};int vDone=0;   /* this frame's verifier result: the box where composed != full (empty: equal) */
     if(clip && !clipBox[2] && cvdmg.mode==3){   /* nothing changed since the presented frame: no render */
+        if(cvstep_rendering())cvStepEmpty=1;   /* lab 3 v180: a frame step that is exactly the previous frame */
         cvdmg.prev=dmgSeed;cvdmg.skipped++;cvdmg.frames++;
         _pcRestEqual=YES;   /* lab 3 v175: QuartzCore's own damage since the presented frame is empty */
         _currentReadbackPending=_currentCalling && _currentMode;
         [self recordFirstNativeFrame:root];fail(error,EAGAIN,@"Damage empty; framebuffer untouched.");return nil;}
     int memoHit=-1;   /* L4-0089: the memo entry of this damage box */
     if(clip && clipBox[2]>0)for(int i=0;i<CVDMG_MEMO;i++)if(cvdmg.memoCounts[i] && !memcmp(clipBox,cvdmg.memoBoxes[i],sizeof(clipBox))){memoHit=i;break;}
-    if(memoHit>=0 && cvdmg.memoCounts[memoHit]>=4 && !cvclk.due &&   /* L4-0094: an animation that is due is never held */
+    if(memoHit>=0 && cvdmg.memoCounts[memoHit]>=4 && !cvclk.due && !cvstep_rendering() &&   /* L4-0094: a due animation (v180: a frame step) is never held */
        nowNS()-cvdmg.memoNS[memoHit]<4*(cvPace.periodNS?cvPace.periodNS:16667000ull)){   /* L4-0085: the no-op box again, held */
         cvdmg.memoRenderNS=cvdmg.memoNS[memoHit];
         cvdmg_rect_union(cvdmg.carry,dmgBox);cvdmg.prev=dmgSeed;cvdmg.memoSkips++;cvdmg.frames++;
@@ -2179,6 +2473,7 @@ static void *cvCommitProbe(void *unused){
         if(m>=cvclk.next){if(!want){cvclk.wakes++;if(cvclk.lines++<400)fprintf(stderr,"frostline-animclock wake t=%llu media=%.4f next=%.4f late_ms=%.2f\n",
                 (unsigned long long)now,m,cvclk.next,(m-cvclk.next)*1e3);}
             want=YES;cvclk.due=1;}}
+    if(cvstep_rendering())want=YES;   /* lab 3 v180: a requested frame step always renders (after every hold rule) */
     _pcPendingHash=h;
     if(mode==2) {
         if(!cvPace.periodNS){const char *us=getenv("FROSTLINE_HOSTED_FRAME_PERIOD_US");long u=us?strtol(us,NULL,10):16667;
@@ -2277,6 +2572,7 @@ int cv_gca_provider_startup(const char *path,uint32_t width,uint32_t height,
     void **retained_owner,struct cv_gca_startup_result *out) {
     if(!path || !retained_owner || !out || *retained_owner)return EINVAL;
     memset(out,0,sizeof(*out));
+    (void)cvstep_on();   /* lab 3 v180: with FROSTLINE_FRAME_STEP the page exists from startup (the runner waits for it) */
     @autoreleasepool {
         NSError *error=nil;
         CVGenuineCAOutput *backend=[[CVGenuineCAOutput alloc]

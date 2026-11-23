@@ -2669,7 +2669,7 @@ static void CVHostPacingKick(void) {
     if (throttled) due=CV_HOST_THROTTLED_SAMPLE_S;
     @synchronized(self) { gen=++_chainGen; _chainNext=i; _chainEpoch=epoch; _chainLinked=YES; }
     __weak CVFrontBoardHostScene *weakSelf=self;
-    [queue performAfter:(due>0 ? due : 0) withBlock:^{
+    void (^link)(void)=^{
         CVFrontBoardHostScene *strong=weakSelf; if (!strong) return;
         @synchronized(strong) {   /* lab 3 v171: a kick already re-chained this sample */
             if (gen!=strong->_chainGen) return;
@@ -2698,7 +2698,15 @@ static void CVHostPacingKick(void) {
          * Wikipedia, waiting for the next grid slot instead locked a 17 ms frame to 30 fps */
 #endif
         [strong chainLaterSample:next epoch:epoch queue:queue];
-    }];
+    };
+    /* lab 3 v180 frame step (genuine_ca_output.m): while a take runs, the next link is parked there instead of waiting on the
+     * held device clock, and runs at once on the runner's request; the step is acknowledged after the link, whatever it did.
+     * Without FROSTLINE_FRAME_STEP, or between takes, park returns 0 and the link is scheduled exactly as before. */
+    static int (*stepPark)(void (^)(void)); static void (*stepDone)(void); static int stepLooked;
+    if (!stepLooked) { stepLooked=1; stepPark=(int (*)(void (^)(void)))dlsym(RTLD_MAIN_ONLY,"cv_gca_frame_step_park");
+        stepDone=(void (*)(void))dlsym(RTLD_MAIN_ONLY,"cv_gca_frame_step_done"); }
+    if (stepPark && stepDone && stepPark(^{ [queue performAfter:0 withBlock:^{ link(); stepDone(); }]; })) return;
+    [queue performAfter:(due>0 ? due : 0) withBlock:link];
 }
 /* Owned clock sample of the latest previously accepted genuine settings. Not an
  * incoming message: callError/currentContext are not consulted or forged; the

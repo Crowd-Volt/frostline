@@ -19,7 +19,7 @@ from pathlib import Path
 import frostline_project as P
 
 # options `recipe NAME` passes to `flow` unchanged (value options take the next word)
-FLOW_VALUE_OPTS = ('-e', '--env', '--env-file', '--app', '--app-id', '--output', '--variant')
+FLOW_VALUE_OPTS = ('-e', '--env', '--env-file', '--app', '--app-id', '--output', '--variant', '--status-bar-time')
 FLOW_FLAGS = ('--strict', '--dry-run', '--observe')
 RESERVED = ('list', 'save')   # `recipe list` / `recipe save` are commands; such a recipe file is reached by its path with `flow`
 MAX_SHOWN = 30         # labels of the screen a failure shows

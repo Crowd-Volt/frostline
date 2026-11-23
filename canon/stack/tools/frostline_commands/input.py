@@ -162,7 +162,7 @@ def double_tap(a: DoubleTapArgs | argparse.Namespace, host: Host) -> Result:
     ]
     n, r = host.send_plan(s, plan)
     return {
-        "ok": r.get("status") == "done",
+        "ok": host.FRAME.plan_done(r),
         "x": px,
         "y": py,
         "plan": n,
@@ -298,7 +298,7 @@ def pinch(a: PinchArgs | argparse.Namespace, host: Host) -> Result:
         s, plan, timeout=10 + a.ms / 1000.0 * host.session_time_scale(s)
     )
     return {
-        "ok": r.get("status") == "done",
+        "ok": host.FRAME.plan_done(r),
         "center": [x, y],
         **target,
         "scale": a.scale,
@@ -479,7 +479,7 @@ def swipe(a: SwipeArgs | argparse.Namespace, host: Host) -> Result:
         s, plan, timeout=10 + ms / 1000.0 * host.session_time_scale(s)
     )
     out = {
-        "ok": r.get("status") == "done",
+        "ok": host.FRAME.plan_done(r),
         "from": [a.x1, a.y1],
         "to": [a.x2, a.y2],
         "duration_ms": ms,
@@ -870,7 +870,7 @@ def hold(a: HoldArgs | argparse.Namespace, host: Host) -> Result:
         s, plan, timeout=10 + dur / 1000.0 * host.session_time_scale(s)
     )
     return {
-        "ok": r.get("status") == "done",
+        "ok": host.FRAME.plan_done(r),
         "at": [x, y],
         **target,
         "hold_ms": ms,
@@ -994,7 +994,7 @@ def key(a: KeyArgs | argparse.Namespace, host: Host) -> Result:
             s, steps, timeout=10.0 + total / 1000.0 * host.session_time_scale(s)
         )
         return {
-            "ok": r.get("status") == "done",
+            "ok": host.FRAME.plan_done(r),
             "timeline": names,
             "total_ms": total,
             "plan": n,
@@ -1037,7 +1037,7 @@ def key(a: KeyArgs | argparse.Namespace, host: Host) -> Result:
         except OSError:
             pass
         return {
-            "ok": r.get("status") == "done",
+            "ok": host.FRAME.plan_done(r),
             "key": "+".join(k for k, _ in chord),
             "state": "down" if a.down else "up",
             "held": sorted(held),
@@ -1049,7 +1049,7 @@ def key(a: KeyArgs | argparse.Namespace, host: Host) -> Result:
             s, host.plan_keys(usages * a.count, gap_ms=gap)
         )  # the L4-0138 pacing for plain taps
         return {
-            "ok": r.get("status") == "done",
+            "ok": host.FRAME.plan_done(r),
             "key": a.name,
             "count": a.count,
             "plan": n,
@@ -1068,7 +1068,7 @@ def key(a: KeyArgs | argparse.Namespace, host: Host) -> Result:
         s, steps, timeout=10.0 + total / 1000.0 * host.session_time_scale(s)
     )
     out = {
-        "ok": r.get("status") == "done",
+        "ok": host.FRAME.plan_done(r),
         "key": "+".join(k for k, _ in chord),
         "count": a.count,
         "hold_ms": hold,
@@ -1217,6 +1217,14 @@ class TapLabelArgs:
 def tap_label(a: TapLabelArgs | argparse.Namespace, host: Host) -> Result:
     if isinstance(a, TapLabelArgs):
         a = argparse.Namespace(**asdict(a))
+    if host.FRAME.frame_step_hold(host._frame_cli(), host.read_session() or {}):
+        # lab 3 v181: the tree cannot answer while a frame-step take holds the clock
+        raise host.Fail(
+            "usage",
+            "tap-label reads the screen, and a frame-step take holds the device clock: use tap X Y (frostline take "
+            "--frame-step turns tap-label steps into points before it starts)",
+            next="frostline take DIR --frame-step 60 --step 'tap-label \"General\"'",
+        )
     s = host.live_session()
     hits, nodes = host.find_nodes(s, a)
     scroll_report = None

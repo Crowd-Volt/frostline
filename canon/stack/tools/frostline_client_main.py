@@ -2172,7 +2172,7 @@ def _yaml_flow_as_caller(raw, argv, json_out, interactive, resources):
     import signal
     i = raw.index('flow')
     head, rest = raw[:i + 1], raw[i + 1:]
-    toks = _parse_rest(rest, {'--output', '--env-file', '-e', '--env', '--app', '--secrets', '--variant', '--app-id'})
+    toks = _parse_rest(rest, {'--output', '--env-file', '-e', '--env', '--app', '--secrets', '--variant', '--app-id', '--status-bar-time'})
     pos = [(k, v) for k, o, v in toks if o is None]
     if not pos or not pos[0][1].endswith(('.yaml', '.yml')):
         return subprocess.call(sudo_argv(raw, interactive), env=env_for(json_out))

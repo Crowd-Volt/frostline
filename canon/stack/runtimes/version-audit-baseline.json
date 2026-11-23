@@ -549,8 +549,8 @@
   },
   "runtime/arm-genuine-ca/genuine_ca_output.m": {
    "offset": {
-    "count": 82,
-    "digest": "6fe5f4e7e43b6584fb274069fd481d05adbd4376d46123247c9c954920d2f61c"
+    "count": 85,
+    "digest": "7427e0e356bf154e2b287b5fdde88ff0a7f3bff8d990849f1deef299dc9d2469"
    },
    "version": {
     "count": 5,
@@ -1163,8 +1163,8 @@
   },
   "runtime/demoapp-launch/run.py": {
    "offset": {
-    "count": 18,
-    "digest": "06847ceef40175fe8678157226a8d03f3a238b78985ceb482b75620682658b18"
+    "count": 30,
+    "digest": "796de725229300d86127f8a07ffcb85445511b21354f797c2a990a28f83cccde"
    },
    "version": {
     "count": 34,
@@ -1644,6 +1644,10 @@
    }
   },
   "runtime/linux-ui-observer/glass/glass_hint.m": {
+   "offset": {
+    "count": 1,
+    "digest": "ee1e346c792a5c3955185d1da33c312baff46cc7f89510d554dead024c57f005"
+   },
    "version": {
     "count": 1,
     "digest": "d68a970cf4f9d49634f3b3bee8e679aa2e87b7cd646c08b53053b1ffac193f76"

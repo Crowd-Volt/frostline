@@ -19,7 +19,7 @@ import frostline_test as ft
 
 
 class TestFailureResult(unittest.TestCase):
-    def run_case(self, console, stop='suite', blocked=None):
+    def run_case(self, console, stop='suite', blocked=None, status_bar_time: str | None = None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             xr = root / 'fixture.xctestrun'
@@ -32,9 +32,13 @@ class TestFailureResult(unittest.TestCase):
             runner = root / 'runner'
             runner.mkdir()
             (runner / 'stdout.log').write_text(console)
-            args = F.parser().parse_args(['test', str(root), '--name', 'fixture', '--no-same-path', '--max-iterations', '1'])
+            argv = ['test', str(root), '--name', 'fixture', '--no-same-path', '--max-iterations', '1']
+            if status_bar_time is not None:
+                argv += ['--status-bar-time', status_bar_time]
+            args = F.parser().parse_args(argv)
             session = {'id': 'fixture', 'state': 'ready'}
             cfg = {'blueprint': 'ParityProbe', 'mode': 'ui', 'app_receipt_sha256': 'fixture'}
+            cmd_up = mock.Mock()
             with (
                     mock.patch.multiple(F, CANON=root, RECIPE=recipe, RUNS=root / 'runs', INSTALLED=False),
                     mock.patch.object(ft, 'prepare', return_value=(products, cfg)),
@@ -45,7 +49,7 @@ class TestFailureResult(unittest.TestCase):
                     mock.patch.object(F, 'supervisor_alive', return_value=True),
                     mock.patch.object(F, 'own_app_run', return_value=runner),
                     mock.patch.object(F.time, 'sleep'),
-                    mock.patch('frostline_commands.up_effects.execute'),
+                    mock.patch('frostline_commands.up_effects.execute', cmd_up),
                     mock.patch.object(F, 'cmd_down'),
                     mock.patch.object(F, '_test_launch_blocked', return_value=blocked),
             ):
@@ -60,6 +64,7 @@ class TestFailureResult(unittest.TestCase):
                     self.assertTrue(Path(result['evidence']).is_file())
                     return result
                 result = F.cmd_test(args)
+                self.assertEqual(cmd_up.call_args.args[0].status_bar_time, status_bar_time)
             self.assertTrue(Path(result['summary']).is_file())
             if result.get('evidence'):
                 self.assertTrue(Path(result['evidence']).is_file())
@@ -81,6 +86,12 @@ class TestFailureResult(unittest.TestCase):
             "Test Case '-[ParityProbe testSteps]' passed (0.100 seconds).\n")
         self.assertTrue(result['ok'])
         self.assertNotIn('failed_step', result)
+
+    def test_status_bar_time_reaches_test_host(self):
+        result = self.run_case(
+            "Test Case '-[ParityProbe testSteps]' started.\n"
+            "Test Case '-[ParityProbe testSteps]' passed (0.100 seconds).\n", status_bar_time='09:41')
+        self.assertTrue(result['ok'])
 
     def test_blocked_launch_points_to_its_log(self):
         result = self.run_case('', blocked='controller exited with status 2')

@@ -1323,7 +1323,28 @@ def help_lines(ui):
 # lab 4 L4-0151: `frostline flow FILE.json` runs a scoreboard flow (canon/stack/scoreboard/flows/<app>.json: steps, waits,
 # tap_hosted, fixture_cmd server checks, the flow's fixtures, {"secret": ...} values) through the scoreboard's own runner, so
 # agents and the scoreboard run one format. A .yaml/.yml file stays the Maestro subset that frostline.py runs itself.
-FLOW_VALUE_OPTS = {'--app', '--secrets', '--output', '--variant'}
+STATUS_BAR_TIME_HELP = ('show the time as typed, for example 9:41 or 09:41. App clocks, signal and battery are independent. '
+                        'This time takes precedence over --status-bar-941.')
+
+
+def status_bar_time(value: str) -> str:
+    if not re.fullmatch(r'(?:[0-9]|[01][0-9]|2[0-3]):[0-5][0-9]', value):
+        raise argparse.ArgumentTypeError('use a 24-hour time, for example 9:41 or 09:41')
+    return value
+
+
+def status_bar_token(value: str) -> str:
+    return 'sbtime.' + value.replace(':', '.')
+
+
+def status_bar_variant(variant: str | None, value: str | None) -> str | None:
+    if value is None:
+        return variant
+    tokens = [t for t in (variant or '').split('+') if t and not t.startswith('sbtime.')]
+    return '+'.join([*tokens, status_bar_token(value)])
+
+
+FLOW_VALUE_OPTS = {'--app', '--secrets', '--output', '--variant', '--status-bar-time'}
 
 
 def scoreboard_file(argv):
@@ -1358,6 +1379,19 @@ def scoreboard_flow(argv, cli, device=None):
             f = x
     if not f or not f.lower().endswith('.json'):
         return None
+    if any(x == '--status-bar-time' or x.startswith('--status-bar-time=') for x in rest):
+        options = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
+        options.add_argument('--status-bar-time', type=status_bar_time)
+        options.add_argument('--variant')
+        try:
+            clock, rest = options.parse_known_args(rest)
+        except argparse.ArgumentError as error:
+            return {'error': 'usage', 'message': str(error)}
+        if '--live' in rest:
+            return {'error': 'usage', 'message': '--status-bar-time needs a new device launch. Use it without --live.'}
+        variant = status_bar_variant(clock.variant, clock.status_bar_time)
+        if variant is not None:
+            rest += ['--variant', variant]
     fp = Path(os.path.expanduser(f)).resolve()
     cands = [Path(os.environ['FROSTLINE_SCOREBOARD']).expanduser()] if os.environ.get('FROSTLINE_SCOREBOARD') else []
     cands += [d for d in list(fp.parents)[:3]]

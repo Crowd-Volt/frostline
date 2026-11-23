@@ -34,3 +34,7 @@ xct.hosted
 
 # C150: UI target launches additionally require the system AX helper.
 xct.ui
+# frame-step lane r3 (#1284): `frame freeze|step|resume` and `take --frame-step` need DisplayHost's step page (launch.py framestep);
+# MEASURED lab 4 11-22: a kit that only copies the lane's sources has no prebuilt compiles for them and launches nothing; a kit built
+# by build.sh --record-prebuilt records them, and records framestep only with this line
+framestep

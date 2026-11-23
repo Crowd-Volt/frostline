@@ -533,12 +533,12 @@ __attribute__((unused)) static void sleep_ms(uint32_t ms) {
  * touches at ~51 Hz against 60 Hz frames, which repeats a frame every few frames while dragging). Each step is now
  * due at plan start + the sum of the earlier delays, so per-step work no longer stretches the gesture; after a late step the
  * following ones sleep less (or not at all) until the schedule is met again. */
+/* lab 3 v180: mach_wait_until, re-checked until the device's Mach time reaches the step: on a held clock (frame-step take, D251)
+ * a step's delay is device time, so each event lands on a deterministic step (a one-shot nanosleep slept host milliseconds there,
+ * MEASURED: the same tap's push transition began 4 and 6 steps after the touch in two takes). Live: the same wait as before. */
 static void sleep_until_ticks(uint64_t due, const mach_timebase_info_data_t *tb) {
-    uint64_t now = mach_absolute_time();
-    if (due <= now || !tb->numer) return;
-    uint64_t ns = (due - now) * tb->numer / tb->denom;
-    struct timespec ts = {(time_t)(ns / 1000000000ull), (long)(ns % 1000000000ull)};
-    nanosleep(&ts, NULL);
+    if (!tb->numer) return;
+    while (mach_absolute_time() < due) mach_wait_until(due);
 }
 
 
@@ -547,6 +547,14 @@ static void sleep_until_ticks(uint64_t due, const mach_timebase_info_data_t *tb)
 static void input_activity(void) {
     static void (*fn)(void); static int looked;
     if (!looked) { looked = 1; fn = (void (*)(void))dlsym(RTLD_MAIN_ONLY, "cv_gca_pacing_input"); }
+    if (fn) fn();
+}
+
+/* lab 3 v181: a frame-step take holds each event until the runner opens the input gate for the held time (genuine_ca_output.m,
+ * same image; absent or no take = no wait), so input lands after the step's timers and display-link tick in every run */
+static void input_gate(void) {
+    static void (*fn)(void); static int looked;
+    if (!looked) { looked = 1; fn = (void (*)(void))dlsym(RTLD_MAIN_ONLY, "cv_gca_frame_step_gate"); }
     if (fn) fn();
 }
 
@@ -879,6 +887,7 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
             sleep_until_ticks(step_due, &timebase); continue;
         }
         if (s->kind == CV_STEP_FINGER) continue;   /* consumed by its TOUCH_FRAME */
+        input_gate();   /* lab 3 v181 */
         uint64_t ticks = mach_absolute_time();
         int phase = -1;
         CVTouchEventRef event = NULL;

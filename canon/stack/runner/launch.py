@@ -56,7 +56,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'device', 'nodevice',   # lab 2 C55
                       'standby',   # lab 3 v193 (Wave 2C): a warm-pool standby device (runner --standby-claim)
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
-                      'nodevenv', 'axrt', 'nosysd', 'nouisysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
+                      'nodevenv', 'axrt', 'nosysd', 'timescalelive', 'framestep', 'nouisysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
                       'noguards', 'notls', 'nogotls', 'indiummetal', 'noindiummetal', 'noshadercache', 'noskiaraster', 'skiaraster', 'scenelaunchactive', 'noprefixdev', 'hostedtree', 'nohostedtree', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
                       'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'nocar', 'swkbd', 'l3v25', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs', 'kbhost',
                       'l3v27', 'nol3v27', 'notccd', 'nomcdef', 'nofbact', 'maphost',
@@ -69,6 +69,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'noaxneg',   # lab 4 L4-0139: no AX negative connect cache (LinuxAXLookupCache.dylib)
                       'axswitch'})   # lab 4 L4-0132: lazy AX runtime without the bundles (L4-0130's default)
 SERVICE_TOKENS = frozenset({'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc', 'nofileprovider', 'nogeod'})
+STATUS_BAR_TIME = re.compile(r'sbtime\.([0-9]|[01][0-9]|2[0-3])\.([0-5][0-9])')
 
 
 # lab 2 C188: device settings (frostline up --reduce-motion etc.)
@@ -86,6 +87,7 @@ def check_variant(variant, recipe_path=None):
     keep, drop = [], []
     for tok in [x for x in (variant or '').split('+') if x]:
         ok = (tok in ACCEPTED_TOKENS or tok in SERVICE_TOKENS or tok in ('uislight', 'uisdark', 'sb941')
+              or STATUS_BAR_TIME.fullmatch(tok) is not None
               or (tok.startswith('core-') and tok in cores)
               or (tok.startswith('arg.') and re.fullmatch(r'(?:[0-9a-f]{2})+', tok[4:]) is not None)
               or re.fullmatch(r'scr[0-9]{2}', tok) is not None
@@ -390,6 +392,12 @@ def main():
     assert len(tss) <= 1 and all(re.fullmatch(r'timescale\.[0-9]{1,4}', t) for t in tss), args.variant
     time_scale = int(tss[0][len('timescale.'):]) if tss else 1
     tokens -= set(tss)
+    # lab 3 v152 D251: timescalelive = the scale can change while the device runs (run.py --time-scale-live; the starting
+    # scale is timescale.<N>, 1 when absent)
+    # lab 3 v180 Wave 2A: framestep = DisplayHost can render deterministic frame-step takes (run.py --frame-step-ready);
+    # a take holds the clocks on the live time page, so it implies timescalelive
+    frame_step = 'framestep' in tokens
+    time_scale_live = 'timescalelive' in tokens or frame_step
     # lab 3 v126: screenscale.<N> = frostline up --scale N (the scale apps see; unset = screen_scale_auto below)
     sss = [t for t in tokens if t.startswith('screenscale.')]
     assert len(sss) <= 1 and all(re.fullmatch(r'screenscale\.[123]', t) for t in sss), args.variant
@@ -430,6 +438,14 @@ def main():
     tokens -= set(posture)
     sb941 = 'sb941' in tokens
     tokens -= {'sb941'}
+    status_tokens = [t for t in tokens if t.startswith('sbtime.')]
+    fixed_time = '9:41' if sb941 else None
+    if status_tokens:
+        parsed_time = STATUS_BAR_TIME.fullmatch(status_tokens[0])
+        if len(status_tokens) != 1 or parsed_time is None or 'nostatusbar' in tokens:
+            parser.error('a fixed status-bar time requires one valid H:MM or HH:MM and an enabled status bar')
+        fixed_time = ':'.join(parsed_time.groups())
+        tokens -= set(status_tokens)
     # lab 2 C188: set.<name>.<on|off> = a device setting (run.py --device-setting name=on|off; the names are run.py's table)
     dset = sorted(t for t in tokens if re.fullmatch(DEVICE_SETTING_TOKEN, t))
     assert len({t.split('.')[1] for t in dset}) == len(dset), args.variant   # one value per setting
@@ -851,6 +867,8 @@ def main():
             flags += ['--child-env=FROSTLINE_CHILD_ENV_%s=%s' % (k, os.environ[k])]
     flags += ['--no-device-environment'] if 'nodevenv' in tokens else []   # canon4.12: lab 3 0203 off
     flags += ['--time-scale', str(time_scale)] if time_scale > 1 else []   # lab 3 v61 L3-0331
+    flags += ['--time-scale-live'] if time_scale_live else []   # lab 3 v152 D251
+    flags += ['--frame-step-ready'] if frame_step else []   # lab 3 v180
     flags += ['--accessibility-runtime'] if 'axrt' in tokens else []   # canon4.12: lab 3 0200 AX runtime, opt-in
     flags += ['--no-lazy-accessibility-runtime'] if 'noaxlazy' in tokens and 'axrt' not in tokens else []   # lab 4 L4-0130
     flags += ['--lazy-accessibility-bundles'] if 'axlazy' in tokens and not tokens & {'axrt', 'noaxlazy'} else []   # lab 4 L4-0130
@@ -1114,7 +1132,7 @@ def main():
     flags += ['--software-keyboard'] if 'swkbd' in tokens else []   # canon4.9 P85: UIKit software keyboard (no forced HW mode)
     flags += ['--user-interface-style', uis[0][3:]] if uis else []   # canon4.10 P87 (lab 2 P80)
     flags += ['--posture', posture[0][len('posture.'):]] if posture else []   # lab 3 v189 posture P3
-    flags += ['--status-bar-time', '9:41'] if sb941 and 'nostatusbar' not in tokens else []   # canon4.10 P87 (lab 2 P80)
+    flags += ['--status-bar-time', fixed_time] if fixed_time and 'nostatusbar' not in tokens else []
     for t in dset:   # lab 2 C188
         flags += ['--device-setting', '%s=%s' % tuple(t.split('.')[1:])]
     for x in app_args:

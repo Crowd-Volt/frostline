@@ -29,8 +29,12 @@ class FlowLeavesItsDeviceUp(unittest.TestCase):
     def test_the_busy_errors_of_a_flow_name_down(self):
         src = (HERE / 'frostline.py').read_text()
         body = src[src.index('def flow_selection('):src.index('def _cmd_flow_loaded(')]
-        self.assertEqual(body.count("raise Fail('unsupported', 'YAML cannot"), 3)
-        self.assertEqual(body.count("next='frostline down "), 3)   # not the kind's default (frostline update)
+        self.assertEqual(body.count("raise Fail('unsupported', 'YAML cannot"), 2)
+        self.assertEqual(body.count("next='frostline down "), 2)   # not the kind's default (frostline update)
+        for variant, clock in (('screenscale.3', None), (None, '10:05')):
+            with self.subTest(variant=variant, clock=clock), self.assertRaises(F.Fail) as exc:
+                F.flow_launch_options({'variant': 'sbtime.09.41'}, variant, clock)
+            self.assertIn('frostline down', exc.exception.extra['next'])
 
     def test_left_up(self):
         s = {'id': 'x', 'state': 'ready', 'bound_end': time.time() + 500, 'app': {'display': 'CounterGood'}}

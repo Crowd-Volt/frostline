@@ -36,6 +36,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <stdlib.h>
+#include <mach/mach_time.h>
 #include "anim_live.h"   /* lab 3 v175: the rest guard's animation-ended test, in layer-local time */
 
 /* lab 2 t65 (security review 4.35 F3): every trigger and opt-out file of this hinter lives in the guest TMPDIR
@@ -1271,11 +1272,16 @@ static int gh_quiet = 1, gh_resting;
 static unsigned gh_idle;
 static unsigned long gh_passes, gh_rest_pass;   /* main run loop passes (before waiting); the rest tick's own */
 static unsigned long gh_rests, gh_wakes_up;
+/* #1224 merge with the rest guard: in a frame-step take the timer runs on the take grid (gh_timer_fired); the rest guard neither
+ * rests nor re-arms it there, so every grid tick runs and its phase holds. The take's end re-arms the live tick (gh_set_fast). */
+static int gh_on_grid;
 static void gh_set_fast(uint64_t first_ns) {
     gh_resting = 0; gh_idle = 0;
+    if (gh_on_grid) return;
     dispatch_source_set_timer(gh_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)first_ns), GH_FAST_NS, NSEC_PER_SEC / 50);
 }
 static void gh_set_rest(void) {   /* called from a tick: the pass that ends after it is the tick's own */
+    if (gh_on_grid) { gh_idle = 0; return; }   /* no rest in a take */
     gh_resting = 1; gh_idle = 0; gh_rests++; gh_rest_pass = gh_passes + 1;
     dispatch_source_set_timer(gh_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)GH_REST_NS), GH_REST_NS, GH_REST_NS / 10);
 }
@@ -1567,6 +1573,80 @@ static void gh_grad_diag_now(void) {
     @try { for (UIWindow *w in gh_windows()) gh_grad_dump_layer(w.layer, 0); } @catch (id e) { fprintf(stderr, "frostline-grad diag exception\n"); }
     fprintf(stderr, "frostline-grad diag done\n");
 }
+/* lab 3 v184 (DESIGN-lab3-glass-hint-grid.md): in a frame-step take the tick sits on a fixed device-time grid, G = 6 vsyncs
+ * (6 x 16666667 ns) at a quarter frame after the vsync, instead of a phase set by launch time, so every launch sees the tick on
+ * the same step residue mod 6 at the same sub-time (run.py FrameStep vsync_align keeps B_0 on that grid). The app's vsync grid is
+ * n x 16666667 ns of mach_absolute_time (lab 3 v183 MEASURED: link.timestamp). libdispatch repeats from the previous target.
+ * Review of #1136: ONLY during a take. Live mode is the established timer (3 s, then
+ * 100 ms with 20 ms leeway) and the established tick, exactly. The take state comes from the runner's frame-step control page,
+ * $FROSTLINE_TIME_PAGE.step, mapped read-only with raw Linux calls (libsystem_kernel passes FROSTLINE_TIME_PAGE to every execve,
+ * so a hosted view service finds it too; no page = live always). The first tick that sees a take re-arms onto the grid and does no
+ * work (its phase is launch history); the first one after the take re-arms the live timer. The grid is off in takes too with the
+ * page's flag (the runner's FROSTLINE_GLASS_HINT_GRID=0, reaching every process), this process's FROSTLINE_GLASS_HINT_GRID=0, or
+ * /Users/runner/tmp/frostline-glass-hint-grid-off (read once). */
+#define GH_VSYNC_NS 16666667ULL
+#define GH_GRID_VSYNCS 6ULL
+#define GH_GRID_NS (GH_GRID_VSYNCS * GH_VSYNC_NS)
+#define GH_GRID_OFFSET_NS (GH_VSYNC_NS / 4)
+static const volatile uint32_t *gh_step_ctl;   /* control page words: [3] take (byte 12), [5] flags (byte 20, bit 0 grid off) */
+static int gh_grid_allowed;
+static dispatch_source_t gh_timer;
+static long gh_sys6(long n, long a, long b, long c, long d, long e, long f) {
+    register long x8 __asm__("x8") = n, x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c, x3 __asm__("x3") = d,
+        x4 __asm__("x4") = e, x5 __asm__("x5") = f;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory", "cc");
+    return x0;
+}
+static void gh_step_ctl_map(void) {   /* Linux openat 56, fstat 80, mmap 222, close 57 (a host path, as D251's time page) */
+    const char *tp = getenv("FROSTLINE_TIME_PAGE");
+    char path[340];
+    if (!tp || tp[0] != '/' || strlen(tp) > 320) return;
+    snprintf(path, sizeof path, "%s.step", tp);
+    long fd = gh_sys6(56, -100, (long)path, 0 | 02000000 | 0100000, 0, 0, 0);   /* O_RDONLY | O_CLOEXEC | O_NOFOLLOW */
+    if (fd < 0) return;
+    long st[16] = {0};   /* Linux arm64 struct stat: st_mode at byte 16, st_size at byte 48 */
+    if (!gh_sys6(80, fd, (long)st, 0, 0, 0, 0) && (((uint32_t *)st)[4] & 0170000) == 0100000 && st[6] >= 4096) {
+        long m = gh_sys6(222, 0, 4096, 1 /* PROT_READ */, 1 /* MAP_SHARED */, fd, 0);
+        if (m > 0 && (unsigned long)m < (unsigned long)-4096L) {
+            const volatile uint32_t *c = (const volatile uint32_t *)m;
+            if (c[0] == 0x43534c46u && c[1] == 1) gh_step_ctl = c;   /* 'FLSC' version 1 (genuine_ca_output.m cvstepctl) */
+        }
+    }
+    gh_sys6(57, fd, 0, 0, 0, 0, 0);
+    if (gh_step_ctl) {
+        const char *e = getenv("FROSTLINE_GLASS_HINT_GRID");
+        gh_grid_allowed = !(e && !strcmp(e, "0")) && access("/Users/runner/tmp/frostline-glass-hint-grid-off", F_OK) != 0;
+        fprintf(stderr, "frostline-glass-hint frame-step control mapped grid=%s\n", gh_grid_allowed ? "takes" : "off");
+    }
+}
+static int gh_take_grid(void) {
+    const volatile uint32_t *c = gh_step_ctl;
+    return c && gh_grid_allowed && __atomic_load_n(&c[3], __ATOMIC_ACQUIRE) && !(__atomic_load_n(&c[5], __ATOMIC_ACQUIRE) & 1u);
+}
+static int gh_arm_grid(dispatch_source_t timer) {
+    mach_timebase_info_data_t tb = {0, 0};
+    if (mach_timebase_info(&tb) != KERN_SUCCESS || !tb.numer || !tb.denom) return 0;
+    uint64_t now_ns = (uint64_t)((__uint128_t)mach_absolute_time() * tb.numer / tb.denom);
+    uint64_t first = (now_ns + GH_GRID_NS - GH_GRID_OFFSET_NS) / GH_GRID_NS * GH_GRID_NS + GH_GRID_OFFSET_NS;   /* first n*G + O > now */
+    uint64_t first_abs = (uint64_t)(((__uint128_t)first * tb.denom + tb.numer - 1) / tb.numer);
+    dispatch_source_set_timer(timer, dispatch_time((dispatch_time_t)first_abs, 0), GH_GRID_NS, NSEC_PER_MSEC);
+    fprintf(stderr, "frostline-glass-hint take grid first %llu ns period %llu ns\n", (unsigned long long)first, (unsigned long long)GH_GRID_NS);
+    return 1;
+}
+static void gh_timer_fired(void) {
+    if (__builtin_expect(gh_step_ctl != NULL, 0)) {   /* a frame-step-capable launch: follow the take state */
+        int want = gh_take_grid();
+        if (want != gh_on_grid) {
+            if (want) { if (gh_arm_grid(gh_timer)) { gh_on_grid = 1; gh_resting = 0; gh_idle = 0; return; } }   /* this tick's phase is launch history: no work */
+            else {
+                gh_on_grid = 0;
+                gh_set_fast(GH_FAST_NS);   /* main's live tick (100 ms, 20 ms leeway); the rest guard resumes from here */
+                fprintf(stderr, "frostline-glass-hint live timer\n");
+            }
+        }
+    }
+    gh_tick();
+}
 __attribute__((constructor)) static void frostline_glass_hint_install(void) {
 #ifdef FROSTLINE_GLASS_HINT_HOSTED
     /* lab 2 C174: built into FrostlineHostedTree.dylib for view-service jobs. The same library is inserted into a UI test's
@@ -1595,7 +1675,8 @@ __attribute__((constructor)) static void frostline_glass_hint_install(void) {
     dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
     gh_timer = timer;
     dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), NSEC_PER_SEC / 10, NSEC_PER_SEC / 50);
-    dispatch_source_set_event_handler(timer, ^{ gh_tick(); });
+    gh_step_ctl_map();   /* review of #1136: the grid only in frame-step takes */
+    dispatch_source_set_event_handler(timer, ^{ gh_timer_fired(); });
     dispatch_resume(timer);
     fprintf(stderr, "frostline-glass-hint installed%s\n", gh_quiet ? " (rests on a still screen)" : " (fixed 100 ms tick)");
 }

@@ -17,6 +17,7 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-take-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline as F   # noqa: E402
+import frostline_frame as FRAME   # noqa: E402
 import frostline_motion as MO   # noqa: E402
 
 
@@ -261,7 +262,7 @@ class Cleanup(Orchestration):
                     return 1, {'ok': False, 'error': 'timeout'}
             return orig(args, timeout, log, shown)
         self.child = child
-        with mock.patch.object(F, '_take_recorder_alive', return_value=True):
+        with mock.patch.object(FRAME, '_take_recorder_alive', return_value=True):
             r = self.take()
         self.assertEqual(len(stops), 2)
         self.assertTrue(r['ok'])
@@ -415,7 +416,7 @@ class AssertionsMapJumps(Orchestration):
                     px[(y * W + x) * 4:(y * W + x) * 4 + 4] = b'\xf0\xf0\xf0\xff'
             MO.png_write(rec / 'frames' / ('%06d.png' % i), W, H, bytes(px))
             rows.append({'i': i, 't_ms': i * 16.7, 'content_new': i > 0})
-        cm = MO.change_map(rec, rows, rec / 'map.png', cell_px=8, names=F.take_element_namer([{'label': 'Card', 'f': [0, 0, 64, 40], 'vis': True}, {'label': 'Footer', 'f': [0, 100, 64, 28], 'vis': True}]), scale_w=64)
+        cm = MO.change_map(rec, rows, rec / 'map.png', cell_px=8, names=FRAME.take_element_namer([{'label': 'Card', 'f': [0, 0, 64, 40], 'vis': True}, {'label': 'Footer', 'f': [0, 100, 64, 28], 'vis': True}]), scale_w=64)
         self.assertEqual(len(cm['regions']), 1)
         reg = cm['regions'][0]
         self.assertEqual(reg['element'], 'Card')

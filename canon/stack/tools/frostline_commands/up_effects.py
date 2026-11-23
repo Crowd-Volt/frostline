@@ -202,6 +202,9 @@ def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result
     host._locale_variant(a)  # lab 4 t92
     host._timezone_variant(a)  # lab 5 r11
     device_type_info = host._device_type_variant(a)  # device-sizes step 1
+    a.variant = host.H.status_bar_variant(
+        a.variant, getattr(a, "status_bar_time", None)
+    )
     if (
         getattr(a, "app", None)
         and not getattr(a, "target", None)

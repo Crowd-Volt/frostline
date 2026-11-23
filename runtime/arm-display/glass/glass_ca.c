@@ -70,6 +70,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <mach/mach_time.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -551,10 +552,66 @@ static void fg_load_tuning(void) {
  * read with neither the 100 ms throttle nor the directory shortcut, so the app tmp's mtime cannot hide a change in the writer's
  * /private/tmp fallback. fg_hint_gen moves whenever the drawn hints change (parsed or cleared). */
 static int fg_hint_force; static unsigned long fg_hint_gen;
+/* lab 3 v184: in a take the app's hinter (glass_hint.m) writes on a
+ * device-time grid, 6 vsyncs (GH_GRID_NS) at a quarter frame after the vsync. A check throttled to 100 ms of this process's clock
+ * had a phase set by launch history, so in a frame-step take the capsule showed 1-4 steps late in 4 of 9 takes (MEASURED). One
+ * check per grid bucket of mach_absolute_time, bucket edge half a frame after the grid vsync (after the tick), reads a tick's file
+ * at the same step in every take. Review of #1136 (P2 5): only while a take runs (genuine_ca_output.m cv_gca_frame_step_grid:
+ * the runner's control page says take 1 and its grid flag is not off); live mode is the 100 ms throttle, as before.
+ * FROSTLINE_GLASS_HINT_GRID=0 (this process's environment, or the control page's flag) = the throttle in takes too. */
+#define FG_HINT_VSYNC_NS 16666667ull
+#define FG_HINT_GRID_NS (6ull * FG_HINT_VSYNC_NS)
+static uint64_t fg_hint_bucket = UINT64_MAX;
+static int fg_hint_grid = -1;
+static mach_timebase_info_data_t fg_hint_tb;
+static int (*fg_take_grid_fn)(void);
+static void fg_hint_grid_init(void) {
+    if (fg_hint_grid < 0) {
+        const char *e = getenv("FROSTLINE_GLASS_HINT_GRID");
+        fg_take_grid_fn = (int (*)(void))dlsym(RTLD_DEFAULT, "cv_gca_frame_step_grid");   /* DisplayHost's frame step (absent: live only) */
+        fg_hint_grid = fg_take_grid_fn && !(e && !strcmp(e, "0")) && mach_timebase_info(&fg_hint_tb) == KERN_SUCCESS && fg_hint_tb.numer && fg_hint_tb.denom;
+        /* review of #1224: a frame-step device whose lookup missed would take without the grid and say nothing; say it once */
+        const char *step = getenv("FROSTLINE_FRAME_STEP");
+        if (step && step[0] == '/')
+            fprintf(stderr, "frostline-glass-ca frame-step grid=%s\n", !fg_take_grid_fn ? "unavailable (cv_gca_frame_step_grid not found)" :
+                    fg_hint_grid ? "takes" : "off");
+    }
+}
+static int fg_take_grid(void) {   /* 1 while a take runs with the grid on */
+    fg_hint_grid_init();
+    return fg_hint_grid && fg_take_grid_fn();
+}
+static int fg_hint_on_grid;
+static int fg_hint_due(uint64_t now) {
+    if (!fg_take_grid()) {   /* live mode: the 100 ms throttle */
+        fg_hint_on_grid = 0;
+        if (now - fg_hint_checked < 100000000ull) return 0;
+        fg_hint_checked = now;
+        return 1;
+    }
+    if (!fg_hint_on_grid) { fg_hint_on_grid = 1; fg_hint_bucket = UINT64_MAX; }   /* a take's first render checks */
+    uint64_t dev = (uint64_t)((__uint128_t)mach_absolute_time() * fg_hint_tb.numer / fg_hint_tb.denom);
+    uint64_t bucket = (dev + FG_HINT_GRID_NS - FG_HINT_VSYNC_NS / 2) / FG_HINT_GRID_NS;
+    if (bucket == fg_hint_bucket) return 0;
+    fg_hint_bucket = bucket;
+    return 1;
+}
+/* lab 3 v185: in a take, the luma adaptation's bucket (glass_cpu.c fg_luma_due) on the same device clock, 15 vsyncs (250 ms) with its
+ * edge half a frame after a vsync whose index is a multiple of 15; the runner puts B_0 on a vsync whose index is a multiple of 30 (both
+ * grids). -1 (the 250 ms-after-the-last rule) in live mode (review of #1136, P2 5) and under FROSTLINE_GLASS_HINT_GRID=0. */
+#define FG_LUMA_GRID_VSYNCS 15ull
+#define FG_LUMA_GRID_NS (FG_LUMA_GRID_VSYNCS * FG_HINT_VSYNC_NS)
+static void fg_luma_bucket_set(void) {
+    fg_cpu_luma_log = fg_diag_on;
+    if (!fg_take_grid()) { fg_cpu_luma_bucket = -1; fg_cpu_luma_dev_ns = 0; return; }
+    uint64_t dev = (uint64_t)((__uint128_t)mach_absolute_time() * fg_hint_tb.numer / fg_hint_tb.denom);
+    fg_cpu_luma_dev_ns = dev;
+    fg_cpu_luma_bucket = (int64_t)((dev + FG_LUMA_GRID_NS - FG_HINT_VSYNC_NS / 2) / FG_LUMA_GRID_NS);
+}
 static void fg_load_hints(uint64_t now) {
     int force = fg_hint_force; fg_hint_force = 0;
-    if (!force && now - fg_hint_checked < 100000000ull) return;
-    fg_hint_checked = now;
+    if (force) fg_hint_checked = now;   /* idle stack: a hint file event reads now (no throttle, no take-grid wait) */
+    else if (!fg_hint_due(now)) return;   /* live: the 100 ms throttle; in a take: the grid bucket (#1224) */
     struct stat st;
     if (!fg_tune_ready) { fg_default_tuning(&fg_tune); fg_tune_ready = 1; }
     fg_read_switches();   /* t66 C177: the runner's environment, not guest-tmp files */
@@ -1238,11 +1295,12 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         }
     }
     fg_shadow_soft_clip = k > 1 || up > 1 || nx_sub;   /* lab 2 t128: those destinations are windows into the output */
+    fg_luma_bucket_set();   /* lab 3 v185 */
     fg_screen_w = FL_SCREEN_PX_W * (k > 1 ? k : 1); fg_screen_h = FL_SCREEN_PX_H * (k > 1 ? k : 1);
     if (nx_direct) {   /* lab 2 t129: N px per point; the slot's luma, held */
         fg_screen_w = (int)lrintf(FL_SCREEN_PX_W * up); fg_screen_h = (int)lrintf(FL_SCREEN_PX_H * up);
         fg_nx_st.used = st->used; fg_nx_st.L_cur = st->L_cur; fg_nx_st.L_target = st->L_target; fg_nx_st.L_pending = st->L_pending;
-        fg_nx_st.last_luma_ns = st->last_luma_ns; fg_nx_st.last_ease_ns = st->last_ease_ns;
+        fg_nx_st.last_luma_ns = st->last_luma_ns; fg_nx_st.last_ease_ns = st->last_ease_ns; fg_nx_st.luma_bucket = st->luma_bucket;
         int fz = fg_cpu_freeze; fg_cpu_freeze = 1; fg_pxpt = up;
         fg_render(top, tst, tx0, ty0, tw, th, &sh, &fg_tune, &fg_nx_st, now, &stats);
         fg_pxpt = 1.f; fg_cpu_freeze = fz;

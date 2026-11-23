@@ -204,6 +204,21 @@ static id rb_handle_for(pid_t pid, xpc_connection_t peer) {
             rb_bundle_sources[@(pid)] = source;
             RB_LOG("system-app pid=%d bundle=%s\n", pid, bundleID.UTF8String);
         }
+        /* lab 2 t118: a daemon (no .app around its executable) gets the bundle data runningboardd reads from the executable's
+         * embedded Info.plist (__TEXT,__info_plist), so RBSProcessBundleIdentifierPredicate "com.apple.chronod" matches it.
+         * Without it liveactivitiesd's lookup of chronod failed and it rejected every task for chronod as "process is
+         * unavailable" (MEASURED t118 a1). Off: LINUX_DISPLAY_RB_DAEMON_BUNDLE=0. */
+        const char *dbOff = getenv("LINUX_DISPLAY_RB_DAEMON_BUNDLE");
+        if (!source && !bundleID && exe.length && !(dbOff && !strcmp(dbOff, "0"))) {
+            NSDictionary *ip = CFBridgingRelease(CFBundleCopyInfoDictionaryForURL((__bridge CFURLRef)[NSURL fileURLWithPath:exe]));
+            NSString *dbid = [ip isKindOfClass:[NSDictionary class]] && [ip[@"CFBundleIdentifier"] isKindOfClass:[NSString class]] ? ip[@"CFBundleIdentifier"] : nil;
+            if (dbid.length) {
+                source = [FrostlineRBBundleSource new];
+                source.bundleIdentifier = dbid; source.executablePath = exe;
+                rb_bundle_sources[@(pid)] = source;
+                RB_LOG("daemon-bundle pid=%d bundle=%s\n", pid, dbid.UTF8String);
+            }
+        }
         if (token)
             handle = rb_invoke(alloc, "initWithInstance:auditToken:bundleData:manageFlags:beforeTranslocationBundlePath:executablePath:cache:",
                                @[instance, token, source ?: (id)[NSNull null], @0, [NSNull null], exe ?: [NSNull null], @NO]);

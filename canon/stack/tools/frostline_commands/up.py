@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+import frostline_human as H
+
 from .host import Host
 from .schema import CodeMode, Command, Converter, Result, Route, Visibility, flag
 
@@ -184,6 +186,13 @@ class UpArgs:
         "--status-bar-941",
         action="store_true",
         help="a tidy status bar: 9:41, full bars, full battery",
+    )
+    status_bar_time: str | None = flag(
+        None,
+        "--status-bar-time",
+        metavar="H:MM",
+        help=H.STATUS_BAR_TIME_HELP,
+        convert=H.status_bar_time,
     )
     reduce_motion: str | None = flag(
         None,
@@ -397,6 +406,7 @@ COMMAND = Command[UpArgs, Host, Result](
                 "--language": "W",
                 "--locale": "W",
                 "--status-bar-941": "F",
+                "--status-bar-time": "W",
                 "--auto-allow-alerts": "F",
                 "--doctor": "F",
                 "--clear-state": "F",

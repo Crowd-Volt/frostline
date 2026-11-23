@@ -13,6 +13,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Never
 
+import frostline_human as H
+
 from .host import Host
 from .schema import Command, Converter, Result, Route, Visibility, flag
 
@@ -1824,6 +1826,13 @@ class TestArgs:
         help="device clocks at 1/N (frostline up --time-scale); "
         "--test-hang and the stall bound are app seconds",
     )
+    status_bar_time: str | None = flag(
+        None,
+        "--status-bar-time",
+        metavar="H:MM",
+        help=H.STATUS_BAR_TIME_HELP,
+        convert=H.status_bar_time,
+    )
     test_timeout: int = flag(
         0,
         "--test-timeout",
@@ -2185,6 +2194,7 @@ def _cmd_test(
                 cpus=getattr(a, "cpus", None),
                 slots=getattr(a, "slots", None),
                 time_scale=getattr(a, "time_scale", 1) or 1,  # lab 3 v61 L3-0331
+                status_bar_time=getattr(a, "status_bar_time", None),
                 xct={
                     "xctestrun": str(xr),
                     "dir": str(d),

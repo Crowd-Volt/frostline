@@ -139,6 +139,7 @@ typedef struct {
     uint32_t key;          /* geometry key */
     int used;
     float L_pending;       /* lab 3 0185: last quantized luma measured; adopted as L_target only when measured twice in a row */
+    int64_t luma_bucket;   /* lab 3 v185: the fg_cpu_luma_bucket of the last measurement (grid mode) */
     /* lab 2 t128: the shadow outside the capture region (fg_shadow_box minus the region): 16-bit darkening per pixel, rebuilt when the
      * shapes move relative to the box or the box changes */
     uint32_t ring_key; int ring_x, ring_y, ring_w, ring_h, ring_rx, ring_ry, ring_rw, ring_rh;
@@ -173,6 +174,12 @@ extern fg_xray *fg_xray_req;
 void fg_default_tuning(fg_tuning *t);
 /* lab 4 L4-0086: nonzero = luma sampling and easing are held (a same-frame comparison render: the damage verifier) */
 extern int fg_cpu_freeze;
+/* lab 3 v185: >= 0 = the caller's device-time luma bucket (one measurement per bucket: the first render in a new one); -1 = the
+ * old rule (the first render 250 ms after the previous measurement, a phase carried over from the slot's first draw). */
+extern int64_t fg_cpu_luma_bucket;
+/* lab 3 v185: nonzero = one "frostline-glass-luma" stderr line per measurement (capped), with fg_cpu_luma_dev_ns (the caller's device ns) */
+extern int fg_cpu_luma_log;
+extern uint64_t fg_cpu_luma_dev_ns;
 /* lab 2 t128: the shadow's extent in destination pixels (the shapes' union grown by the shadow's reach), for the caller's sample area
  * and native window */
 void fg_shadow_box(const fg_shape *s, const fg_tuning *t, float *x0, float *y0, float *x1, float *y1);

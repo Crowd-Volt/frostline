@@ -20,7 +20,7 @@ import sys
 # separate serve entry point are reserved by the client too.
 PARSER_VERBS = frozenset("""
     add appearance apps artifacts audio autopsy back bench capture compare control data dev devices do
-    doctor double-tap down expect explore find flow forward gc help hold job key
+    doctor double-tap down expect explore find flow forward frame gc help hold job key
     locate logs look ls-prep motion multitouch net ocr open-url pinch posture prewarm project ps push-file
     recipe record relaunch remove report restart-app rotate run screenshot
     selftest session snapshot stats status strip svc swipe take tap tap-label test

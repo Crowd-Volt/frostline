@@ -15,6 +15,7 @@
  */
 #include "glass_cpu.h"
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -555,6 +556,19 @@ static size_t fg_sharp_cap, fg_small_cap;
 fg_xray *fg_xray_req;   /* SHOWCASE-1 x-ray, see glass_cpu.h; NULL in ordinary frames */
 
 int fg_cpu_freeze;   /* lab 4 L4-0086, see the luma adaptation below */
+int64_t fg_cpu_luma_bucket = -1;   /* lab 3 v185, see the luma adaptation below */
+int fg_cpu_luma_log;
+uint64_t fg_cpu_luma_dev_ns;
+static int fg_luma_logged;
+/* lab 3 v185 (MEASURED Pocketdex frame-step motion takes: the tab-bar glass fade started at k34, k41 or k45 across takes, with no
+ * app layer change in k22-89): the measurement was due 250 ms after the previous one, so its phase came from the slot's first
+ * draw (launch history). In grid mode it is due at the first render in each new device-time bucket the caller names (15 vsyncs,
+ * 250 ms, so the live cadence is unchanged), the same step in every take. */
+static int fg_luma_due(const fg_state *st, uint64_t now_ns) {
+    if (!st->used) return 1;
+    if (fg_cpu_luma_bucket < 0) return now_ns - st->last_luma_ns >= 250000000ull;
+    return fg_cpu_luma_bucket != st->luma_bucket;
+}
 /* lab 2 t128: the shadow outside the capture region (rx, ry, rw, rh): fg_shadow_box clipped to the destination, minus the region.
  * The darkening is tabulated per pixel (two SDF evaluations each) and rebuilt only when the shapes move relative to the box, the box
  * or region changes or the shadow inputs change; each call multiplies the destination's colour by it (premultiplied: alpha kept, as
@@ -682,7 +696,7 @@ void fg_render(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh,
             for (; x < rw; x++) h0 = h0 * 31 + row[x];
             hash = (hash ^ (h0 ^ (h1 * 0x9e3779b97f4a7c15ull) ^ (h2 * 0xc2b2ae3d27d4eb4full) ^ (h3 * 0x165667b19e3779f9ull))) * 1099511628211ull;
         }
-        if (!st->used || now_ns - st->last_luma_ns >= 250000000ull) { ysum = fg_down_u8(fg_snap, (ptrdiff_t)rw * 4, rw, rh, ri, bi, fg_small, sw, sh); have_small = 1; }
+        if (fg_luma_due(st, now_ns)) { ysum = fg_down_u8(fg_snap, (ptrdiff_t)rw * 4, rw, rh, ri, bi, fg_small, sw, sh); have_small = 1; }
     } else {
     for (int y = 0; y < rh; y++) {
         const uint8_t *row = dst + (ptrdiff_t)(ry - dy0 + y) * stride + (ptrdiff_t)(rx - dx0) * 4;
@@ -726,12 +740,19 @@ void fg_render(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh,
      * L 0.0323 <-> 0.0645 on an unchanged screen) otherwise flips the whole face by one level at 4 Hz. */
     float Y = (float)(ysum / ns);
     if (fg_cpu_freeze && st->used) goto luma_done;   /* lab 4 L4-0086: a same-frame comparison render holds the state */
-    if (!st->used || now_ns - st->last_luma_ns >= 250000000ull) {
+    if (fg_luma_due(st, now_ns)) {
         float q = floorf(31.f * Y) / 31.f;
         st->last_luma_ns = now_ns;
+        st->luma_bucket = fg_cpu_luma_bucket;
         if (!st->used) { st->L_target = q; st->L_pending = q; st->L_cur = q; st->last_ease_ns = now_ns; }
         else if (q == st->L_target || q == st->L_pending) { st->L_target = q; st->L_pending = q; }
         else st->L_pending = q;
+        if (fg_cpu_luma_log && fg_luma_logged < 2000) {
+            fg_luma_logged++;
+            fprintf(stderr, "frostline-glass-luma st=%p bucket=%lld dev_ns=%llu now_ns=%llu Y=%.4f q=%.4f target=%.4f pending=%.4f cur=%.4f\n",
+                    (void *)st, (long long)fg_cpu_luma_bucket, (unsigned long long)fg_cpu_luma_dev_ns, (unsigned long long)now_ns,
+                    Y, q, st->L_target, st->L_pending, st->L_cur);
+        }
     }
     float dt = st->used ? (now_ns - st->last_ease_ns) / 1e9f : 1.f;
     st->last_ease_ns = now_ns;

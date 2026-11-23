@@ -121,6 +121,8 @@ def tap_point(args: TapArgs, host: Host) -> Result:
         not host._control_depth
         and not os.environ.get("FROSTLINE_VIEW_LEASE")
         and 0 <= args.hold <= 10_000
+        # frame-step: while a take holds the clock the plan is queued for its next step (send_plan), never the socket's 10 s wait
+        and not host.FRAME.frame_step_hold(host._frame_cli(), session)
     ):
         control = host._control_socket_call(
             session, "tap", x=dx, y=dy, hold_ms=args.hold
@@ -131,7 +133,7 @@ def tap_point(args: TapArgs, host: Host) -> Result:
     else:
         number, state = control["plan"], control["injector"]
     return dict(
-        ok=state == "done",
+        ok=state in ("done", "queued"),
         x=x,
         y=y,
         plan=number,
