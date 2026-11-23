@@ -439,12 +439,12 @@ class OptionsAndProject(unittest.TestCase):
 
 
     def test_the_option_words(self):
-        opts = FCL.dev_options(['--ref', '12', '--app', 'MyApp', '--backend', 'https://api.test.example'])
+        opts = FCL.caller_workflows().dev_options(['--ref', '12', '--app', 'MyApp', '--backend', 'https://api.test.example'])
         self.assertEqual((opts['ref'], opts['app'], opts['backend']), ('12', 'MyApp', 'https://api.test.example'))
         for words in (['--backend', 'ftp://x'], ['--backend', 'https://u:p@x'], ['--backend', 'https://x y'], ['--backend', 'x'],
                       ['--backend'], ['--app', '../x'], ['--app']):
             with self.subTest(words=words), self.assertRaises(DV.DevError):
-                FCL.dev_options(words)
+                FCL.caller_workflows().dev_options(words)
 
     def test_the_project_file_declares_how_the_backend_is_told(self):
         with tempfile.TemporaryDirectory() as d:

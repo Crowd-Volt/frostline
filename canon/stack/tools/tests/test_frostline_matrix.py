@@ -232,7 +232,7 @@ class Matrix(unittest.TestCase):
         for args in launches:
             self.assertNotIn('--device-type', args)
             result = subprocess.run(
-                [sys.executable, '-B', '-c', 'import sys, frostline; frostline.parser().parse_args(sys.argv[1:])',
+                [sys.executable, '-B', '-c', 'import sys, frostline_core; frostline_core.parser().parse_args(sys.argv[1:])',
                  'up', *args], cwd=TOOLS, env=env, capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr)
 

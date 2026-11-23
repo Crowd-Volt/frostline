@@ -255,8 +255,8 @@ def cli_calls():
     tools = Path(TREE) / 'canon/stack/tools' if TREE else TOOLS
     probe = """import argparse, json, sys
 sys.path.insert(0, sys.argv[1])
-import frostline
-parser = frostline.parser()
+import frostline_core
+parser = frostline_core.parser()
 subparsers = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
 rows = []
 for verb, command in subparsers.choices.items():

@@ -962,7 +962,7 @@ def F():
     global _F
     if _F is None:
         import importlib
-        _F = importlib.import_module('frostline')
+        _F = importlib.import_module('frostline_core')
     return _F
 
 

@@ -104,7 +104,7 @@ class Others(unittest.TestCase):
 
     def test_main_never_prints_a_raw_permission_error(self):
         code = ('import sys; sys.argv = ["frostline", "status"]; sys.path.insert(0, %r)\n'
-                'import frostline as F\n'
+                'import frostline_core as F\n'
                 'def boom(a, host):\n    raise PermissionError(13, "Permission denied", "/var/lib/frostline/frostline-agent/session.json")\n'
                 'from dataclasses import replace\nF.COMMANDS = tuple(replace(command, handler=boom) if command.name == "status" else command for command in F.COMMANDS)\nF._owner_gate = lambda *a, **k: None\nF.main()' % str(HERE))
         p = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, stdin=subprocess.DEVNULL,

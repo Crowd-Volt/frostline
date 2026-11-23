@@ -39,7 +39,7 @@ CHILD = textwrap.dedent('''
     U.members = lambda: json.loads(os.environ['T_MEMBERS'])
     U.is_admin = lambda u: u is None or u == 'root' or u in json.loads(os.environ.get('T_ADMINS', '[]'))
     sys.argv = ['frostline.py', '--device', os.environ['T_DEVICE'], 'status']
-    import frostline as F
+    import frostline_core as F
     F.supervisor_alive = lambda s: s.get('state') not in ('ended', 'failed')   # the fake sessions below have no supervisor
     name, bundle, sid = F.DEVICE, os.environ['T_BUNDLE'], os.environ['T_SID']
     store = F.app_data_store(bundle)

@@ -50,7 +50,7 @@ class Stdin(unittest.TestCase):
                 cmd = '%s -B -c %s >/dev/null 2>&1; cat' % (sys.executable, _q(code))
             else:   # the CLI itself: a child that reads stdin stands for ssh / a helper the verb starts
                 code = ('import sys, subprocess; sys.argv = ["frostline"] + %r; sys.path.insert(0, %r)\n'
-                        'import frostline as F, frostline_guard as G; G.detach_stdin(F.ARGV); subprocess.run(["cat"], stdout=subprocess.DEVNULL)'
+                        'import frostline_core as F, frostline_guard as G; G.detach_stdin(F.ARGV); subprocess.run(["cat"], stdout=subprocess.DEVNULL)'
                         % (argv, str(HERE)))
                 cmd = '%s -B -c %s >/dev/null 2>&1; cat' % (sys.executable, _q(code))
             p = subprocess.run(['bash', '-c', cmd], input='one\ntwo\nthree\n', capture_output=True, text=True, env=env, timeout=60)
@@ -114,7 +114,7 @@ class Timeout(unittest.TestCase):
 
     def test_main_reports_timeout(self):
         code = ('import sys, time, json; sys.argv = ["frostline", "status", "--timeout", "0.3"]; sys.path.insert(0, %r)\n'
-                'import frostline as F\n'
+                'import frostline_core as F\n'
                 'from dataclasses import replace\nF.COMMANDS = tuple(replace(command, handler=lambda *_: time.sleep(10)) if command.name == "status" else command for command in F.COMMANDS)\n'
                 'F._owner_gate = lambda *a, **k: None\n'
                 'F.main()' % str(HERE))

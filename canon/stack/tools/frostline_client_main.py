@@ -2835,10 +2835,6 @@ def dev_from_source(options, say, multi_user):
     )
 
 
-def dev_options(rest):
-    return caller_workflows().dev_options(rest)
-
-
 def dev_as_caller(argv, json_out, interactive):
     return caller_workflows().dev_as_caller(
         argv, json_out, interactive, cli=_self_cli, scoped=scope_device,

@@ -222,7 +222,7 @@ class NestedCliCalls(unittest.TestCase):
         env = dict(os.environ, FROSTLINE_HOME=str(HERE.parent), FROSTLINE_STATE=str(t), FROSTLINE_OUTPUT='json', FROSTLINE_JOURNAL=str(t / 'j.jsonl'))
         env.pop('FROSTLINE_JOURNAL_VIA', None)
         code = ("import os, sys, subprocess; sys.argv = ['frostline', 'version']; sys.path.insert(0, %r)\n"
-                "import frostline as F\n"
+                "import frostline_core as F\n"
                 "assert F.JOURNAL_MINE and os.environ['FROSTLINE_JOURNAL_VIA'] == 'cli'\n"
                 "child = subprocess.run([sys.executable, '-B', %r, 'version', '--json'], capture_output=True, env=dict(os.environ))\n"
                 "F.emit({'ok': True, 'cmd': 'version'})\n") % (str(HERE), str(HERE / 'frostline.py'))

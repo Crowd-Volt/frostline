@@ -146,13 +146,13 @@ class TrustIsBoundToACommit(Base):
         for words in (['--trust-source=false'], ['--trust-source=0'], ['--trust-source', 'false'], ['--trust-source='],
                       ['--trust-source=abc123'], ['--build=false'], ['--dry-run=0'], ['--no-recipe=1'], ['--reload=false']):
             with self.subTest(words=words), self.assertRaises(DV.DevError) as caught:
-                FCL.dev_options(words)
+                FCL.caller_workflows().dev_options(words)
             self.assertEqual(caught.exception.kind, 'usage')
-        self.assertEqual(FCL.dev_options(['--trust-source'])['trust_source'], '')
-        self.assertEqual(FCL.dev_options(['--trust-source', '--dry-run'])['trust_source'], '')
-        self.assertEqual(FCL.dev_options(['--trust-source=ABCDEF1'])['trust_source'], 'abcdef1')
-        self.assertTrue(FCL.dev_options(['--trust-source', 'abcdef1', '--dry-run'])['dry_run'])
-        self.assertNotIn('trust_source', FCL.dev_options(['--build']))
+        self.assertEqual(FCL.caller_workflows().dev_options(['--trust-source'])['trust_source'], '')
+        self.assertEqual(FCL.caller_workflows().dev_options(['--trust-source', '--dry-run'])['trust_source'], '')
+        self.assertEqual(FCL.caller_workflows().dev_options(['--trust-source=ABCDEF1'])['trust_source'], 'abcdef1')
+        self.assertTrue(FCL.caller_workflows().dev_options(['--trust-source', 'abcdef1', '--dry-run'])['dry_run'])
+        self.assertNotIn('trust_source', FCL.caller_workflows().dev_options(['--build']))
 
 
 class TheFetchIsBoundedAndOwned(Base):

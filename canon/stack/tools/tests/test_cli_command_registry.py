@@ -29,9 +29,9 @@ class RegistryContract(unittest.TestCase):
             sys.executable,
             "-B",
             "-c",
-            """import argparse, json, frostline
+            """import argparse, json, frostline_core
 from frostline_commands.registry import COMMANDS
-parser = frostline.parser()
+parser = frostline_core.parser()
 subparsers = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
 positionals = {"_shot": ["capture.png"], "_evidence": ["capture.png"], "rotate": ["portrait"], "double-tap": ["1"], "pinch": ["1"], "hold": ["1"], "tap-label": ["Settings"], "wait": ["--for", "device-gone"], "wait-for": ["Ready"], "add": ["Missing.app"], "remove": ["Missing"], "data": ["list"], "test": ["Missing"], "record": ["capture"], "motion": ["status"], "do": ["-"], "_read-run": ["last"], "flow": ["flow.yaml"]}
 print(json.dumps({

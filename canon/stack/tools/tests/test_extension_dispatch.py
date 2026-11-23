@@ -171,8 +171,8 @@ class ExtensionDispatch(unittest.TestCase):
     def test_reserved_parser_verbs_match_core(self):
         script = """
 import argparse, json
-import frostline
-p = frostline.parser()
+import frostline_core
+p = frostline_core.parser()
 print(json.dumps(sorted({name for a in p._actions if isinstance(a, argparse._SubParsersAction) for name in a.choices})))
 """
         result = subprocess.run([sys.executable, '-B', '-c', script], cwd=TOOLS, capture_output=True, text=True,

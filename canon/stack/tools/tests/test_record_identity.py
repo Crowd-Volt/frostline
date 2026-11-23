@@ -206,7 +206,7 @@ while time.monotonic()<end:
             code = '''import sys,json,time
 from types import SimpleNamespace
 sys.path.insert(0,sys.argv[1])
-import frostline as F,frostline_record as R
+import frostline_core as F,frostline_record as R
 mapping=R.mmap.mmap
 def delayed_mapping(*a,**kw):
  time.sleep(.15)
@@ -290,7 +290,7 @@ F.cmd_record(SimpleNamespace(**json.loads(sys.argv[2])),session=json.loads(sys.a
             code = '''import sys,json
 from types import SimpleNamespace
 sys.path.insert(0,sys.argv[1])
-import frostline as F
+import frostline_core as F
 print(json.dumps(F.cmd_record(SimpleNamespace(**json.loads(sys.argv[2])),session=json.loads(sys.argv[3]))))
 '''
             child = subprocess.run([sys.executable, '-B', '-c', code, str(Path(R.__file__).parent),
@@ -338,7 +338,7 @@ print(json.dumps(F.cmd_record(SimpleNamespace(**json.loads(sys.argv[2])),session
                 script=root/'service.py'
                 script.write_text('''import sys,json
 sys.path[:0]=[sys.argv[1]]
-import frostline as F, frostline_record as R
+import frostline_core as F, frostline_record as R
 real=R.stop
 R.stop=lambda out,wait: real(out,wait=0)
 try:
