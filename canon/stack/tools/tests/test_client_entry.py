@@ -27,10 +27,11 @@ class ClientEntry(unittest.TestCase):
     def test_the_cache_folder_is_private_and_holds_the_clients_bytecode(self):
         with tempfile.TemporaryDirectory() as t:
             # the entry's folder is /var/tmp/frostline-pyc-UID: test the same logic on a path of our own
-            src = (HERE / 'frostline_client.py').read_text().replace("'/var/tmp/frostline-pyc-%d' % uid", repr(t + '/pyc-%d') + ' % uid')
+            src = (HERE / 'frostline_pyc.py').read_text().replace('f"/var/tmp/frostline-pyc-{uid}"', repr(t + '/pyc-') + ' + str(uid)')
             entry = Path(t) / 'entry'
             entry.mkdir()
-            (entry / 'frostline_client.py').write_text(src)
+            (entry / 'frostline_client.py').write_text((HERE / 'frostline_client.py').read_text())
+            (entry / 'frostline_pyc.py').write_text(src)
             (entry / 'frostline_client_main.py').write_text('import sys\ndef entry():\n    print(sys.pycache_prefix)\n')
             r = subprocess.run([sys.executable, '-B', str(entry / 'frostline_client.py')], capture_output=True, text=True,
                                env={k: v for k, v in os.environ.items() if k != 'FROSTLINE_NO_PYCACHE'}, timeout=60)
@@ -57,12 +58,13 @@ class ClientEntry(unittest.TestCase):
     # ---- r29: the folder must be exactly 0700 and the caller's own at both levels; checked-hash pycs; one warning, once ----
     def _entry(self, t, main_src, fake_uid=False):
         """An entry in t/entry using t/pyc-UID as its cache folder and t/xdg as the caller's cache folder."""
-        src = (HERE / 'frostline_client.py').read_text().replace("'/var/tmp/frostline-pyc-%d' % uid", repr(t + '/pyc-%d') + ' % uid')
+        src = (HERE / 'frostline_pyc.py').read_text().replace('f"/var/tmp/frostline-pyc-{uid}"', repr(t + '/pyc-') + ' + str(uid)')
         if fake_uid:
             src = src.replace('uid = os.getuid()', 'uid = os.getuid() + 4242')   # every folder made by the real user looks foreign
         entry = Path(t) / 'entry'
         entry.mkdir(exist_ok=True)
-        (entry / 'frostline_client.py').write_text(src)
+        (entry / 'frostline_client.py').write_text((HERE / 'frostline_client.py').read_text())
+        (entry / 'frostline_pyc.py').write_text(src)
         (entry / 'frostline_client_main.py').write_text(main_src)
         env = {k: v for k, v in os.environ.items() if k not in ('FROSTLINE_NO_PYCACHE', 'XDG_CACHE_HOME')}
         env['XDG_CACHE_HOME'] = t + '/xdg'
@@ -148,7 +150,7 @@ class ClientEntry(unittest.TestCase):
 
     def test_the_helpers_judge_a_folder_by_owner_and_mode(self):
         import importlib.util
-        spec = importlib.util.spec_from_file_location('frostline_client_entry_under_test', HERE / 'frostline_client.py')
+        spec = importlib.util.spec_from_file_location('frostline_client_entry_under_test', HERE / 'frostline_pyc.py')
         mod = importlib.util.module_from_spec(spec)
         sys.path.insert(0, str(HERE))
         try:
