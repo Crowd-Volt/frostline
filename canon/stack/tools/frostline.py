@@ -258,7 +258,7 @@ KEY_ALIASES = {'arrowleft': 'left', 'arrowright': 'right', 'arrowup': 'up', 'arr
                'rightarrow': 'right', 'uparrow': 'up', 'downarrow': 'down', 'spacebar': 'space', 'meta': 'cmd',
                'super': 'cmd', 'lctrl': 'ctrl', 'lshift': 'shift', 'lalt': 'alt', 'lcmd': 'cmd', 'ret': 'return'}
 EXIT = {'ok': 0, 'error': 1, 'session': 3, 'device-failed': 20, 'tool-failed': 21, 'internal': 22, 'usage': 2, 'no-session': 3, 'busy': 4, 'full': 4, 'timeout': 5, 'gone': 6, 'not-found': 7,
-        'launch-failed': 8, 'disk': 9, 'verify': 10, 'flow-failed': 11, 'unsupported': 12, 'ambiguous': 13, 'selection-changed': 13, 'audit': 14,
+        'launch-failed': 8, 'disk': 9, 'verify': 10, 'flow-failed': 11, 'flow-header-missing': 2, 'flow-invalid': 2, 'unsupported': 12, 'ambiguous': 13, 'selection-changed': 13, 'audit': 14,
         'metal-mismatch': 1, 'not-navigated': 15,   # lab 4 t95: back changed the screen but did not navigate
         'expectation': 16,   # lab 5 r5: a step's expected result did not happen (frostline expect, --expect-*); canon4.37.5: 16, 15 is not-navigated
         'still': 17,   # lab 5 r6: a recording in which the screen never changed (canon4.37.5: 15 not-navigated, 16 expectation)
@@ -12571,8 +12571,7 @@ FLOW_KEYS = {'enter': 'return', 'backspace': 'backspace', 'tab': 'tab', 'escape'
 FLOW_LOOKUP_S = 10.0     # tapOn / assertVisible wait for their element this long (Maestro also retries for several s)
 
 
-class FlowSpecError(Exception):
-    pass
+FlowSpecError, FlowInvalid, FlowHeaderMissing = ERR.FlowSpecError, ERR.FlowInvalid, ERR.FlowHeaderMissing
 
 
 class StepFailed(Exception):
@@ -12613,17 +12612,10 @@ def _flow_docs(path):
         else:
             text = Path(path).read_text()
         docs = [d for d in yaml.safe_load_all(text) if d is not None]
-    except OSError as e:
-        # S2: a path the caller cannot see is not a missing permission to them: say where paths are and where inline steps go
-        raise FlowSpecError('cannot read flow %s: %s (a flow path is a file on the Frostline machine, in your own folder when the box is '
-                            'shared; for steps you have in hand use the do tool with Maestro steps, or the flow tool\'s yaml)'
-                            % (Path(path).name, 'no such file' if isinstance(e, FileNotFoundError)
-                               else 'no such file, or not readable by you' if getattr(e, 'errno', None) in (None, 1, 13)
-                               else e.strerror or type(e).__name__))
+    except OSError as e:   # S2: a path the caller cannot see is not a missing permission to them: say where paths are
+        raise ERR.flow_read_error(path, e)
     except yaml.YAMLError as e:   # PyYAML's message quotes the offending line: only the place is reported
-        mark = getattr(e, 'problem_mark', None)
-        where = ' (line %d, column %d)' % (mark.line + 1, mark.column + 1) if mark is not None else ''
-        raise FlowSpecError('cannot read flow %s: not valid YAML%s' % (Path(path).name, where))
+        raise ERR.flow_yaml_error(path, e)
     if len(docs) == 2 and isinstance(docs[0], dict) and isinstance(docs[1], list):
         return docs[0], docs[1]
     if len(docs) == 1 and isinstance(docs[0], list):   # a subflow may be a bare command list
@@ -12656,8 +12648,10 @@ def _flow_load(path, app_id=None, selected=None):
     if selected is not None:
         session_id = selected['bundle_id']
     want = header.get('appId')
-    if selected is not None and (not isinstance(want, str) or not want or (app_id and app_id != session_id)):
-        raise FlowSpecError('YAML requires appId and any --app-id alias must name the selected bundle')
+    if (not isinstance(want, str) or not want) and (selected is not None or session_id is not None):
+        raise FlowHeaderMissing(path.name, session_id)   # where a flow runs on an app, it must say which (Maestro's header)
+    if selected is not None and app_id and app_id != session_id:
+        raise FlowSpecError('YAML --app-id must name the selected bundle')
     alias = None
     if want != session_id:
         if app_id and (app_id == session_id or session_id is None):
@@ -14689,6 +14683,8 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
             header, steps = flow_load(a.file, getattr(a, 'app_id', None), selected)
         else:
             header, steps = inline_flow_parse(inline)
+    except (FlowHeaderMissing, FlowInvalid) as e:   # typed, with the exact fix (inbox/root/DESIGN-agent-checks.md)
+        raise Fail(e.kind, str(e), file=a.file, **e.extra)
     except FlowSpecError as e:
         raise Fail('unsupported', str(e), file=a.file, next=ERR.FLOW_UNSUPPORTED_NEXT)   # DOGFOOD-3 F19
     def check_targets(items):

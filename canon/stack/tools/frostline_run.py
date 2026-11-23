@@ -32,6 +32,8 @@ from frostline_run_verbs import artifact_root
 RUN_POLICY_FILE = Path('/etc/frostline/run')
 
 MAX_SCRIPT_BYTES = 64 * 1024
+# code-mode verbs that would open a path on this machine for a file on the agent's side: the typed redirect (verbs.json)
+VERB_REDIRECTS = json.loads((Path(__file__).with_name('verbs.json')).read_text())['code_mode']['check_files']['redirects']
 MAX_REQ_BYTES = 64 * 1024
 MAX_REPLY_BYTES = 4 * 1024 * 1024
 MAX_CALLS = 2000
@@ -1192,6 +1194,9 @@ class Broker:
                     flags['scale'] = str(flags['scale'])
                 return self._generic_call({'name': 'screenshot', 'args': {'pos': [args.get('path')], 'flags': flags}}, seq, t0)
             if op == 'verb':
+                redirect = VERB_REDIRECTS.get(args.get('name')) if isinstance(args, dict) else None
+                if redirect:   # a verb that would open a path on this machine for an agent's file: say where its file goes
+                    return self._reject(op, seq, t0, redirect, error='use-execute-file')
                 return self._generic_call(args, seq, t0)
             if op == 'artifacts':
                 return self._artifact_call(args)

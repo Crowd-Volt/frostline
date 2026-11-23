@@ -507,7 +507,10 @@ ERROR_CLASSES = frozenset((
     'metal-mismatch', 'session', 'flow-failed', 'missed-frames', 'cancelled', 'recording-not-ready', 'not-in-kit', 'update-refused',
     'internal', 'audit', 'human-has-control', 'still', 'not-ready', 'skipped', 'step-failed', 'unknown-tool', 'app-exited', 'covered',
     'not-hittable', 'device-failed', 'tool-failed', 'script-error', 'cpu-limit', 'bundle-failed', 'metro-forward-missing',
-    'session-ended', 'recorder-gone', 'uncertain-start', 'no-project', 'dev-partial', 'native-rebuild-needed'))   # the recorder's two (#907 on main, #958) and dev's (#936, #1091); no generic class: every result names what went wrong (rule 2)
+    'session-ended', 'recorder-gone', 'uncertain-start', 'no-project', 'dev-partial', 'native-rebuild-needed',
+    # agent check files
+    'file-not-found', 'file-too-large', 'file-not-text', 'file-kind', 'file-not-resolved', 'flow-header-missing', 'flow-invalid',
+    'use-execute-file'))   # the recorder's two (#907 on main, #958) and dev's (#936, #1091); no generic class: every result names what went wrong (rule 2)
 GENERIC_ERROR_SITES = 0   # result sites with the generic class `error`: none, and the build test keeps it so
 
 JOURNAL_ENV, EVAL_RUN_ENV, JOURNAL_VIA_ENV = 'FROSTLINE_JOURNAL', 'FROSTLINE_EVAL_RUN', 'FROSTLINE_JOURNAL_VIA'
@@ -606,6 +609,52 @@ def usage_report(path, run=None):
     return {'ok': True, 'journal': path, 'run': run, 'calls': len(rows), 'wall_ms': round(sum(r.get('wall_ms') or 0 for r in rows), 1),
             'result_bytes': sum(r.get('result_bytes') or 0 for r in rows), 'images': sum(r.get('images') or 0 for r in rows),
             'errors': errors, 'no_next_on_error': sum(1 for r in rows if r.get('error_class') and not r.get('next')), 'verbs': verbs}
+
+
+# ------------------------------------------------------------------------------------------------------ flow files
+class FlowSpecError(Exception):
+    """a flow that cannot run as written (frostline.FlowSpecError)"""
+
+
+class FlowInvalid(FlowSpecError):
+    """a flow file that is not valid YAML: the message names the line and column"""
+    kind = 'flow-invalid'
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.extra = {'next': 'fix the YAML at the line the message names, then run the flow again'}
+
+
+class FlowHeaderMissing(FlowSpecError):
+    """a flow without its `appId:` + `---` header: the check cannot say which app it tests. `fix` is the exact text to add
+    """
+    kind = 'flow-header-missing'
+
+    def __init__(self, name: str, bundle: str | None) -> None:
+        shown = bundle or '<bundle id>'
+        super().__init__(f'{name} has no header: a flow starts with appId: {bundle or "<bundle id of the app>"} and a --- line, '
+                         'then its steps')
+        self.fix = f'appId: {shown}\n---\n'
+        hint = '' if bundle else ' (frostline apps lists bundle ids)'
+        self.extra = {'fix': self.fix, 'next': f'add these two lines at the top of {name}: appId: {shown}, then ---{hint}'}
+
+
+def flow_read_error(path: str, e: OSError) -> 'FlowSpecError':
+    """the flow file PATH could not be opened (OSError E): where flow paths live, and how a file on the agent's machine runs"""
+    from pathlib import Path
+    why = ('no such file' if isinstance(e, FileNotFoundError) else 'no such file, or not readable by you'
+           if getattr(e, 'errno', None) in (None, 1, 13) else e.strerror or type(e).__name__)
+    return FlowSpecError(f'cannot read flow {Path(path).name}: {why} (a flow path is a file on the Frostline machine, in your own '
+                         'folder when the box is shared; to run a check file on your machine: frostline run FILE, or MCP '
+                         'execute({file: PATH}))')
+
+
+def flow_yaml_error(path: str, e: Exception) -> 'FlowInvalid':
+    """the flow file PATH is not valid YAML (yaml.YAMLError E): only the place is reported, never the offending text"""
+    from pathlib import Path
+    mark = getattr(e, 'problem_mark', None)
+    where = f' (line {mark.line + 1}, column {mark.column + 1})' if mark is not None else ''
+    return FlowInvalid(f'cannot read flow {Path(path).name}: not valid YAML{where}')
 
 
 # ------------------------------------------------------------------------------------------------------ one gate for every error result

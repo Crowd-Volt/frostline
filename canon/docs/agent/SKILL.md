@@ -20,6 +20,13 @@ Keep files with `d.screenshot({path: "out/shot.png"})` or `d.snapshot()`. Use th
 for files from earlier runs. The CLI equivalents are `frostline artifacts list` and `frostline artifacts read ID --offset 0 --length 65536`.
 In MCP, read `frostline://artifacts` to list files.
 
+### Keep a check
+
+A check is a `.ts` file on your machine. Run that file (its text is sent, up to 64 KiB), not a copy. It passes when every
+`d.*` call succeeds and nothing throws, from the app that is up: `d.wait({label: "Signed in", timeout: 20})` fails on a timeout.
+Run: MCP `execute({file: "/work/checks/x.ts"})` or `frostline run checks/x.ts`; CI runs it after `frostline up App`.
+A Maestro `.yaml` runs the same way; its first lines are `appId: BUNDLE` and `---` (`flow-header-missing` names them).
+
 `d.verb("forward")` lists forwards. Pass `{pos: ["address"]}` for the device address. The laptop owns tunnel changes.
 Run `frostline --device DEVICE forward 8081` on the laptop to create a tunnel or `frostline --device DEVICE forward rm 8081` to remove it.
 
@@ -133,7 +140,7 @@ Keep the frames with `frostline record /tmp/take --element "Card"` or `--rect x,
 ## 7. More, by topic
 
 `frostline help TOPIC`: `check` (is the machine ready), `trouble` (when something goes wrong), `record` (every flag and the recipe), `motion`, `test` (XCTest and XCUITest), `update`, `mcp`, `view` (the live page), `shared` (a team box), `releases` (which release added what).
-For Maestro, use `frostline flow FILE.yaml` or pipe inline steps to `frostline do -`. UI tests: `help test` first (the XCTest prerequisites). `--time-scale N` is set at `up` only; a take of A app seconds costs A x N host seconds.
+UI tests: `help test` first (the XCTest prerequisites). `--time-scale N` is set at `up` only; a take of A app seconds costs A x N host seconds.
 App and input paths are on the Linux machine. Pass launch secrets through a mode-0600 file with `frostline up --secrets FILE --secret-env VAR=NAME`. Keep secret values out of tool arguments. Flow secrets are redacted from text and reports; screenshots and videos can still show secret pixels.
 
 <!-- cli -->

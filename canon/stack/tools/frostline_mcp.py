@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -38,6 +39,7 @@ ARTIFACT_TEMPLATE = {
 PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 INSTRUCTIONS = (
     'Use execute to drive your device with JavaScript or TypeScript. '
+    'To keep a check, save it as a file on your machine and run that file: execute({file: PATH}). '
     'Read frostline://run/fl.d.ts for declarations, or search for device operations. '
     'Read frostline://artifacts for retained files from this caller’s runs. '
     'Read the result before issuing another call. d.look({image: true}) attaches PNG images. '
@@ -49,14 +51,70 @@ def obj(properties, required=()):
     return {'type': 'object', 'properties': properties, 'required': list(required), 'additionalProperties': False}
 
 
+CHECK_FILES = json.loads(Path(RUN.__file__).with_name('verbs.json').read_text())['code_mode']['check_files']
+
+
+class AgentFileError(Exception):
+    """a check file on the agent's side that cannot be sent: a typed failure with the exact fix"""
+
+    def __init__(self, error, message, next_step=None, **fields):
+        super().__init__(message)
+        self.record = dict(ok=False, error=error, message=message, **fields, **({'next': next_step} if next_step else {}))
+
+
+def agent_file(path, contract=CHECK_FILES):
+    """read a check file where the agent is: {script, lang, source}. The laptop client (canon/remote/frostline) keeps the same
+    contract for agents behind it (a test compares the two); the Frostline machine never opens a path named by a remote agent."""
+    if not isinstance(path, str) or not path.strip() or len(path) > 1024 or '\0' in path:
+        raise AgentFileError('usage', 'file must be a path on your machine, up to 1024 characters')
+    shown = path[:200]
+    suffix = os.path.splitext(path)[1].lower()
+    kinds = contract['kinds']
+    if suffix not in kinds:
+        raise AgentFileError('file-kind', '%s is not a check file: name it .ts or .js (a script) or .yaml (a Maestro flow)' % shown,
+                             'save the check as checks/NAME.ts, then call execute({file: ...}) again', path=shown, kinds=sorted(kinds))
+    limit = contract['max_bytes']
+    try:
+        fd = os.open(os.path.expanduser(path), os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_CLOEXEC', 0))
+    except FileNotFoundError:
+        raise AgentFileError('file-not-found', 'no file %s on the agent\'s machine (where you call execute from)' % shown,
+                             'save the check at %s first (your Write tool), then call execute({file: %s}) again'
+                             % (shown, json.dumps(shown)), path=shown, where='agent') from None
+    except OSError as error:
+        raise AgentFileError('file-not-text', 'cannot read %s on the agent\'s machine: %s' % (shown, error.strerror or error),
+                             path=shown, where='agent') from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise AgentFileError('file-not-text', '%s is not a regular file' % shown, path=shown, where='agent')
+        data = os.read(fd, limit + 1)
+        while len(data) <= limit and (chunk := os.read(fd, limit + 1 - len(data))):
+            data += chunk
+    finally:
+        os.close(fd)
+    if len(data) > limit:
+        raise AgentFileError('file-too-large', '%s is larger than %d KiB' % (shown, limit >> 10),
+                             'split the check into smaller files', path=shown, limit=limit)
+    try:
+        script = data.decode('utf-8')
+    except UnicodeError:
+        raise AgentFileError('file-not-text', '%s is not UTF-8 text' % shown, path=shown, where='agent') from None
+    if not script.strip():
+        raise AgentFileError('file-not-text', '%s is empty' % shown, 'write the check into it, then call again', path=shown)
+    return {'script': script, 'lang': kinds[suffix], 'source': os.path.basename(path)[:120]}
+
+
 TOOLS = (
-    ('execute', 'Run a contained script with device object d and helpers fl.',
+    ('execute', 'Run a contained script with device object d and helpers fl, or a check file saved on your machine.',
      obj({'script': {'type': 'string', 'description': 'JavaScript or TypeScript source, up to 64 KiB'},
+          'file': {'type': 'string', 'description': 'Instead of script: a check file on your machine (.ts, .js, or a .yaml Maestro '
+                                                    'flow). Its text is sent, up to 64 KiB. Save checks this way so the file you ran is '
+                                                    'the check CI runs.'},
           'lang': {'type': 'string', 'enum': ['js', 'ts'], 'default': 'js'},
           'device': {'type': 'string', 'description': 'A device you own. Defaults to this session’s device.'},
           'timeout': {'type': 'number', 'minimum': 0.5, 'maximum': RUN.MAX_TIMEOUT_S},
           'wait': {'type': 'number', 'minimum': 0, 'maximum': RUN.MAX_TIMEOUT_S},
-          'out_tokens': {'type': 'integer', 'minimum': RUN.MIN_OUT_TOKENS, 'maximum': RUN.MAX_OUT_TOKENS}}, ('script',))),
+          'out_tokens': {'type': 'integer', 'minimum': RUN.MIN_OUT_TOKENS, 'maximum': RUN.MAX_OUT_TOKENS}})),
     ('search', 'Find code-mode operations and their TypeScript declarations.',
      obj({'query': {'type': 'string', 'description': 'Operation name or a word in its documentation', 'maxLength': 120}})),
 )
@@ -84,16 +142,23 @@ def tool_error(error, message):
 
 
 def run_input(args):
+    """argv and stdin of the one `frostline run -` call behind execute. A `file` was read where the agent is (resolve_file);
+    `source` (its name) and lang `flow` arrive only from that resolution."""
     script = args.get('script')
     if not isinstance(script, str) or not script.strip():
-        raise ValueError('execute needs a non-empty script')
+        raise ValueError('execute needs a non-empty script or a file')
     data = script.encode()
     if len(data) > RUN.MAX_SCRIPT_BYTES:
         raise ValueError('script exceeds 64 KiB')
     lang = args.get('lang', 'js')
-    if lang not in ('js', 'ts'):
+    if lang not in ('js', 'ts', 'flow'):
         raise ValueError('lang must be js or ts')
     argv = ['run', '-', '--lang', lang, '--mcp-images']
+    source = args.get('source')
+    if source is not None:
+        if not isinstance(source, str) or not source or len(source) > 120 or '/' in source or '\0' in source:
+            raise ValueError('source must be a file name')
+        argv.append('--source=' + source)
     for name, minimum, maximum in (('timeout', 0.5, RUN.MAX_TIMEOUT_S), ('wait', 0, RUN.MAX_TIMEOUT_S),
                                    ('out_tokens', RUN.MIN_OUT_TOKENS, RUN.MAX_OUT_TOKENS)):
         if name in args:
@@ -129,7 +194,27 @@ def search(args):
     return {'ok': True, 'operations': operations[:64], 'types': RUN_TYPES_RESOURCE['uri']}
 
 
-def execute(args, device, invoke):
+def resolve_file(args, files):
+    """execute's `file`, read here when this server runs where the agent is (`files == 'local'`). A server the laptop client
+    started (`--client-files`) never opens it: the client sends the text."""
+    if 'file' not in args:
+        if 'script' not in args:
+            raise ValueError('execute needs script (inline code) or file (a check file on your machine)')
+        return args
+    if 'script' in args or 'lang' in args:
+        raise ValueError('execute takes script or file, not both (its extension sets the kind)')
+    if files != 'local':
+        raise AgentFileError('file-not-resolved', 'this Frostline machine does not open paths on your machine, and the client '
+                             'that started it did not send the file', 'update the laptop client (frostline client), then call again')
+    rest = {k: v for k, v in args.items() if k != 'file'}
+    return dict(rest, **agent_file(args['file']))
+
+
+def execute(args, device, invoke, files='local'):
+    try:
+        args = resolve_file(args, files)
+    except AgentFileError as error:
+        return tool_result(error.record)
     if 'device' in args and not isinstance(args['device'], str):
         raise ValueError('device must be a name')
     device = args.get('device', device)
@@ -149,16 +234,16 @@ def execute(args, device, invoke):
     return tool_result(record, record.pop('_images', []))
 
 
-def call_tool(name, args, device, invoke):
+def call_tool(name, args, device, invoke, files='local'):
     schema = next((schema for tool, _, schema in TOOLS if tool == name), None)
     if schema is None:
         return tool_error('usage', 'use execute or search')
-    if set(args) - schema['properties'].keys():
+    if set(args) - schema['properties'].keys() - ({'source'} if name == 'execute' and files == 'client' else set()):
         return tool_error('usage', 'unexpected tool argument')
     try:
         if name == 'search':
             return tool_result(search(args))
-        return execute(args, device, invoke)
+        return execute(args, device, invoke, files)
     except subprocess.TimeoutExpired:
         return tool_error('timeout', 'frostline run timed out')
     except OSError:
@@ -223,7 +308,7 @@ def artifact_resource(mid, uri, invoke):
         return response(mid, error={'code': -32002, 'message': 'resource not found'})
 
 
-def request(msg, invoke=None, device=None, instructions=INSTRUCTIONS):
+def request(msg, invoke=None, device=None, instructions=INSTRUCTIONS, files='local'):
     if not isinstance(msg, dict):
         return response(None, error={'code': -32600, 'message': 'invalid request'})
     method, mid = msg.get('method'), msg.get('id')
@@ -259,7 +344,7 @@ def request(msg, invoke=None, device=None, instructions=INSTRUCTIONS):
     args = args or {}
     tool = params.get('name')
     t0m, t0u = time.monotonic(), time.time()
-    result = call_tool(tool, args, device, invoke)
+    result = call_tool(tool, args, device, invoke, files)
     if ERR.journal_path() and not os.environ.get(ERR.JOURNAL_VIA_ENV):
         blocks = result['content']
         ERR.journal_write(ERR.journal_entry(
@@ -269,7 +354,7 @@ def request(msg, invoke=None, device=None, instructions=INSTRUCTIONS):
     return response(mid, result)
 
 
-def serve(invoke, stdin, stdout, device, instructions=INSTRUCTIONS):
+def serve(invoke, stdin, stdout, device, instructions=INSTRUCTIONS, files='local'):
     for line in stdin:
         try:
             msg = json.loads(line)
@@ -278,7 +363,7 @@ def serve(invoke, stdin, stdout, device, instructions=INSTRUCTIONS):
             stdout.flush()
             continue
         for item in msg if isinstance(msg, list) else [msg]:
-            answer = request(item, invoke, device(), instructions)
+            answer = request(item, invoke, device(), instructions, files)
             if answer is not None:
                 stdout.write(encode(answer))
                 stdout.flush()
@@ -288,6 +373,8 @@ def options(argv):
     parser = argparse.ArgumentParser(prog='frostline mcp')
     parser.add_argument('--device')
     parser.add_argument('--list-tools', action='store_true')
+    parser.add_argument('--client-files', action='store_true',
+                        help='the laptop client started this server and sends check files as text; a file path is refused')
     return parser.parse_args(argv)
 
 
@@ -302,7 +389,8 @@ def main():
         return subprocess.run([sys.executable, '-B', str(entry), *argv], input=input_data,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=1300)
 
-    serve(invoke, sys.stdin.buffer, sys.stdout.buffer, lambda: args.device or os.environ.get('FROSTLINE_DEVICE'))
+    serve(invoke, sys.stdin.buffer, sys.stdout.buffer, lambda: args.device or os.environ.get('FROSTLINE_DEVICE'),
+          files='client' if args.client_files else 'local')
 
 
 if __name__ == '__main__':

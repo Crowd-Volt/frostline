@@ -226,7 +226,6 @@ class GenericVerbs(unittest.TestCase):
 
     def test_flows_tests_exploration_and_manual(self) -> None:
         for name, pos in (
-            ("flow", ["input/flow.yaml"]),
             ("test", ["input/tests.xctestrun"]),
             ("explore", ["Wallet"]),
             ("explore-diff", ["input/before", "input/after"]),

@@ -820,7 +820,7 @@ def mcp_staged(passthrough, interactive=False, json_out=False):
         '\nAgent session %s uses device %s. Reconnect with frostline mcp --session %s.'
         % (rec['id'], device(), rec['id']))
     try:
-        MCP.serve(invoke, sys.stdin.buffer, sys.stdout.buffer, device, instructions)
+        MCP.serve(invoke, sys.stdin.buffer, sys.stdout.buffer, device, instructions, files='client' if args.client_files else 'local')
     finally:
         with contextlib.suppress(OSError, SES.SessionError):
             SES.mark_left(rec['id'], os.getpid())
@@ -3280,7 +3280,7 @@ def run_as_caller(argv, json_out, interactive):
         return 0
     rest = argv[1:]
     code_inline, stdin_script, timeout, out_tokens, wait = None, False, RUN.DEFAULT_TIMEOUT_S, RUN.DEFAULT_OUT_TOKENS, 0
-    lang, source_path, capture_images = None, None, False
+    lang, source_path, capture_images, source_name = None, None, False, None
 
     def fail(error, message, next_step='frostline help run'):
         result = RUN.cap_result(dict(ok=False, cmd='run', error=error, message=message, next=next_step, exit=2),
@@ -3328,27 +3328,31 @@ def run_as_caller(argv, json_out, interactive):
         elif tok.startswith('--lang='):
             lang = tok.split('=', 1)[1]
             k += 1
-        elif not tok.startswith('-') and tok.endswith(('.js', '.ts')) and source_path is None:
+        elif tok.startswith('--source='):
+            source_name = tok.split('=', 1)[1]
+            k += 1
+        elif not tok.startswith('-') and source_path is None:
             source_path = tok
             k += 1
         else:
-            return fail('usage', 'run takes stdin (-), inline script (-c SCRIPT), or a .js or .ts file')
+            return fail('usage', 'run takes a check file (.ts, .js or a .yaml flow), stdin (-), or an inline script (-c SCRIPT)')
+    if lang is not None and lang not in ('js', 'ts', 'flow'):
+        return fail('usage', '--lang is js, ts or flow')
+    if source_name is not None and (not source_name or len(source_name) > 120 or '/' in source_name or '\0' in source_name):
+        return fail('usage', '--source is the check file\'s name')
     try:
         S.refuse_service_account()
     except S.SvcError as error:
         return fail(error.kind, error.message, error.extra.get('next', 'frostline help run'))
     if source_path is not None:
-        if code_inline is not None or stdin_script:
-            return fail('usage', 'provide a single script source')
-        file_lang = source_path.rsplit('.', 1)[-1]
-        if lang is not None and lang != file_lang:
-            return fail('usage', '--lang disagrees with the file extension')
-        lang = file_lang
-        try:
-            with open(source_path, 'rb') as source:
-                script = source.read(RUN.MAX_SCRIPT_BYTES + 1).decode('utf-8')
-        except (OSError, UnicodeError) as error:
-            return fail('usage', str(error))
+        import frostline_mcp as MCP
+        if code_inline is not None or stdin_script or lang is not None or source_name is not None:
+            return fail('usage', 'a check file sets its own kind and name: give only the file')
+        try:   # this process runs where the caller is: the same reader as MCP execute({file})
+            resolved = MCP.agent_file(source_path)
+        except MCP.AgentFileError as error:
+            return check_file_fail(error.record, json_out)
+        script, lang, source_name = resolved['script'], resolved['lang'], resolved['source']
     elif code_inline is not None:
         script = code_inline
     elif stdin_script:
@@ -3436,14 +3440,84 @@ def run_as_caller(argv, json_out, interactive):
                 seen['rows'] = {}
         return member_devices_up(inventory() if multi else seen.get('rows') or {}, account)
 
+    if lang == 'flow':
+        return flow_text_as_caller(script, source_name, device, token_policy, run_seconds, out_tokens, json_out, fail)
     out = RUN.run_script(script, _exec_cli, multi_user=multi, device=device, timeout=timeout, out_tokens=out_tokens,
                          wait=wait, policy=policy, devices_up=devices_up, on_start=run_started, lang=lang, capture_images=capture_images,
                          cleanup_cli=lambda cli_args, run_id: _exec_cli(cli_args, run_id, cleanup=True), token_policy=token_policy)
+    out = dict(out, kind='script', **({'source': source_name} if source_name else {}))
     if json_out:
         print(json.dumps(out, ensure_ascii=False, separators=(',', ':')))
     else:
         print(RUN.format_run_human(out))
     return 0 if out.get('ok') else (5 if out.get('error') == 'timeout' else 1)
+
+
+def check_file_fail(record: dict, json_out: bool) -> int:
+    """a check file that could not be read where the caller is: the typed record (error, path, where, next), exit 2"""
+    import frostline_run as RUN
+    record = dict(record, cmd='run')
+    print(RUN.format_run_human(dict(record, ok=False)), file=sys.stderr)
+    if record.get('next'):
+        print('  Next:  ' + record['next'], file=sys.stderr)
+    if json_out:
+        print(json.dumps(record, ensure_ascii=False, separators=(',', ':')))
+    return 2
+
+
+def flow_text_as_caller(text: str, source_name: str | None, device: str | None, token_policy: dict | None, run_seconds: float,
+                        out_tokens: int | None, json_out: bool, fail: Callable[[str, str], int]) -> int:
+    """`run` of a Maestro flow check (a .yaml file, or `--lang flow` text from MCP execute or the laptop client): the text is
+    written as you into a fresh folder of yours and run by `frostline flow` as one call, with the run's deadline. The result
+    keeps the run envelope (cmd run, kind flow, source) and names your file, never the copy."""
+    import tempfile
+    import frostline_run as RUN
+    import frostline_serve_policy as SERVE
+    name = source_name if source_name and source_name.endswith(('.yaml', '.yml')) else 'check.yaml'
+    if len(text.encode('utf-8')) > RUN.MAX_SCRIPT_BYTES:
+        return fail('file-too-large', 'the flow is larger than %d KiB' % (RUN.MAX_SCRIPT_BYTES >> 10))
+    if token_policy is not None:
+        try:
+            SERVE.authorize_code_call(token_policy, device, ['flow', name])
+        except SERVE.Refused as error:
+            return fail('scope', error.message)
+    if not 0 < run_seconds <= RUN.MAX_TIMEOUT_S:
+        return fail('usage', 'timeout must be between 0.5 and %g s' % RUN.MAX_TIMEOUT_S)
+    folder = Path(tempfile.mkdtemp(prefix='frostline-check-'))
+    path = folder / name
+    t0 = time.monotonic()
+    try:
+        path.write_text(text)
+        os.chmod(path, 0o644)   # a flow holds no secrets; the service account reads the staged copy
+        argv = [sys.executable, '-B', os.path.abspath(ENTRY), *(['--device', device] if device else []), 'flow', str(path), '--json']
+        try:
+            stdout, code, status = RUN.run_capped(argv, env=env_for(True), timeout=run_seconds)
+        except OSError as error:
+            return fail('cli', 'the flow could not start: %s' % (error.strerror or error))
+        if status == 'timeout':
+            return fail('timeout', 'the flow ran past the run deadline (%g s); pass --timeout for a longer check' % run_seconds)
+        try:
+            flow = json.loads(stdout.decode(errors='replace').strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            flow = None
+        if not isinstance(flow, dict):
+            return fail('cli', 'frostline flow returned no JSON (exit %d)' % code)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    shown = source_name or 'the flow'
+    # the flow names its file by the path it ran from: this folder, or the stage the member front copied it to
+    copy = re.compile(r'[^"\s]*' + re.escape(folder.name) + r'/' + re.escape(name))
+    flow = json.loads(copy.sub(lambda _m: shown, json.dumps(flow)))
+    flow.pop('cmd', None)
+    out = RUN.cap_result(dict(flow, ok=bool(flow.get('ok')) and code == 0, cmd='run', kind='flow',
+                              **({'source': source_name} if source_name else {}),
+                              wall_ms=round((time.monotonic() - t0) * 1000.0, 1)),
+                         RUN.output_budget(out_tokens) or RUN.output_budget(RUN.DEFAULT_OUT_TOKENS))
+    if json_out:
+        print(json.dumps(out, ensure_ascii=False, separators=(',', ':')))
+    else:
+        print(RUN.format_run_human(out))
+    return 0 if out['ok'] else (code or 1)
 
 
 def surprise_as_caller(passthrough, cmd, json_out, interactive):

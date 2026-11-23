@@ -45,6 +45,15 @@ interface FrostlineArtifactChunk {
  * Evidence | d.screenshot({path:"out/evidence.png"}) or d.record({target}) | files to keep. A full 3x frame would cost about 4,200 image tokens.
  */
 
+/** Check files
+ * Keep a check: save it as a file on your machine (checks/NAME.ts) and run that file, not a copy of it.
+ *   MCP: execute({file: "/work/checks/signin.ts"})   CLI: frostline run checks/signin.ts   CI: frostline up App && frostline run checks/signin.ts
+ * The file's text is sent (up to 64 KiB); the Frostline machine never opens a path on your machine.
+ * A check passes when its run is ok: every d.* call it makes succeeded and it did not throw. It starts from the app that is up.
+ *   d.tap({label: "Sign in"}); d.wait({label: "Signed in as demo", timeout: 20});   // a wait that times out fails the check
+ * Maestro flows (.yaml) run the same way and need their header: appId: <bundle id>, then a --- line.
+ */
+
 interface FrostlineVerbs {
   "add": { pos: [arg1: string]; flags: { "metro-url"?: string; "name": string; "no-metro"?: boolean; "no-warm"?: boolean; "replace"?: boolean } };
   "appearance": { pos: [arg1: string]; flags?: { "wait"?: number } };
@@ -62,7 +71,6 @@ interface FrostlineVerbs {
   "explore-diff": { pos: [arg1: string, arg2: string]; flags?: { "names"?: string; "out"?: string } };
   "find": { pos: [arg1: string]; flags?: { "allow-occluded"?: boolean; "contains"?: boolean; "drawn"?: boolean; "exact"?: boolean; "hold"?: number; "index"?: number; "no-settle"?: boolean; "scroll"?: number; "scroll-dir"?: string; "strict-hit"?: boolean; "unique"?: boolean; "wait"?: number } };
   "first-hour": Record<string, never>;
-  "flow": { pos: [arg1: string]; flags?: { "app"?: string; "app-id"?: string; "dry-run"?: boolean; "env-file"?: string[]; "live"?: boolean; "no-fixtures"?: boolean; "output"?: string; "secrets"?: string; "strict"?: boolean } };
   "forward": { pos?: [arg1?: "ls" | "address"] };
   "gc-plan": { flags?: { "free-to"?: number; "keep"?: number; "older-than"?: number; "snapshot-days"?: number } };
   "help": { pos?: [arg1?: string] };

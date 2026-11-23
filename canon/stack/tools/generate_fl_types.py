@@ -76,6 +76,8 @@ def render(manifest: dict[str, Any]) -> str:
     ]
     if usage := contract.get('perception_usage'):
         lines += ['', '/** When to use each screen operation', *(' * ' + line for line in usage), ' */']
+    if checks := contract.get('check_files'):
+        lines += ['', '/** Check files', *(' * ' + line for line in checks['doc']), ' */']
     routes = contract.get('routes')
     if routes:
         lines += ['', *route_types(routes)]

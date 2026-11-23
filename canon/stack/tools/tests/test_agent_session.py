@@ -226,7 +226,7 @@ class McpConnection(Base):
     def test_a_connection_is_a_session_with_a_device_and_tells_the_agent(self):
         sent, started = [], []
 
-        def fake_serve(invoke, stdin, stdout, device, instructions):
+        def fake_serve(invoke, stdin, stdout, device, instructions, files="local"):
             rec = SES.read(os.environ[SES.ENV])
             self.assertIn(rec['id'], instructions)
             sent.append((device(), rec['device'], rec))
