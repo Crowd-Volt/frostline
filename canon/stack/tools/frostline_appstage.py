@@ -1,0 +1,132 @@
+"""Build and stage the generic app inventory used by stock and overlay launches."""
+
+import hashlib
+import json
+import os
+import plistlib
+import re
+import shutil
+import stat
+from collections.abc import Callable
+from pathlib import Path
+from types import ModuleType
+from typing import Protocol, TypedDict
+
+GENERIC_KIND = "frostline-generic-simulator-app-input"
+
+
+class FileDigests(Protocol):
+    def sha(self, path: Path, /) -> str: ...
+
+
+class AppEntry(TypedDict, total=False):
+    path: str
+    mode: int
+    kind: str
+    target: str
+    bytes: int
+    sha256: str
+
+
+def app_inventory(
+    src: Path,
+    verdicts: FileDigests | None,
+    fail: Callable[..., Exception],
+) -> list[AppEntry]:
+    """the receipt entries of a .app tree (stage_app's inventory; files hashed through the identity-keyed verdict store)"""
+    entries = []
+    for p in sorted(src.rglob("*")):
+        rel = str(p.relative_to(src))
+        m = p.lstat()
+        if p.name.startswith("._") or p.name == ".DS_Store":
+            continue
+        e: AppEntry = {"path": rel, "mode": stat.S_IMODE(m.st_mode)}
+        if stat.S_ISLNK(m.st_mode):
+            e["kind"] = "symlink"
+            e["target"] = os.readlink(p)
+        elif stat.S_ISDIR(m.st_mode):
+            e["kind"] = "directory"
+        elif stat.S_ISREG(m.st_mode):
+            e["kind"] = "file"
+            e["bytes"] = m.st_size
+            if verdicts is not None:
+                e["sha256"] = verdicts.sha(p)
+            else:
+                h = hashlib.sha256()
+                with open(p, "rb") as f:
+                    for b in iter(lambda: f.read(1 << 20), b""):
+                        h.update(b)
+                e["sha256"] = h.hexdigest()
+        else:
+            raise fail("usage", f"unsupported entry in the app: {rel}")
+        entries.append(e)
+    return entries
+
+
+def stage_app(
+    path: str | Path,
+    staging: Path,
+    verdict_helper: ModuleType | None,
+    remove: Callable[[Path], None],
+    fail: Callable[..., Exception],
+) -> tuple[Path, str, dict[str, object]]:
+    """lab 2 wave 1 (H11): stage a simulator .app as a generic app input for the runner (P75): APPS/<bundle id>-<digest>/
+    receipt.json + expanded/<Name>.app (a copy; the source is only read). The receipt lists every entry (path, kind, mode,
+    bytes, sha256, symlink target) the way the lab's React Native product receipt does; bundle id and executable come from
+    Info.plist. An existing staging dir with the same inventory is reused."""
+    src = Path(path).resolve(strict=True)
+    if not src.is_dir() or src.suffix != ".app":
+        raise fail("usage", f"--app must name a .app directory: {src}")
+    info = plistlib.loads((src / "Info.plist").read_bytes())
+    bid, exe = info.get("CFBundleIdentifier"), info.get("CFBundleExecutable")
+    if not bid or not exe or not (src / exe).is_file():
+        raise fail(
+            "usage",
+            "Info.plist lacks CFBundleIdentifier/CFBundleExecutable or the executable is missing",
+            bundle_id=bid,
+            executable=exe,
+        )
+    verdicts = verdict_helper.store() if verdict_helper else None
+    entries = app_inventory(src, verdicts, fail)
+    receipt = {
+        "kind": GENERIC_KIND,
+        "app": str(src),
+        "app_name": src.name,
+        "bundle_id": bid,
+        "executable": exe,
+        "version": info.get("CFBundleShortVersionString"),
+        "minimum_os": info.get("MinimumOSVersion"),
+        "platforms": info.get("CFBundleSupportedPlatforms"),
+        "entries": entries,
+        "embedded_js_bundle": any(e["path"] == "main.jsbundle" for e in entries),
+        "note": "staged by frostline up --app (lab 2 wave 1 H11); app bytes unchanged",
+    }
+    if verdict_helper:
+        verdict_helper.flush()
+    body = (json.dumps(receipt, indent=1, sort_keys=True) + "\n").encode()
+    digest = hashlib.sha256(body).hexdigest()
+    safe_bundle = re.sub(r"[^0-9A-Za-z.-]", "_", bid)
+    d = staging / f"{safe_bundle}-{digest[:12]}"
+    if (d / "receipt.json").is_file() and hashlib.sha256(
+        (d / "receipt.json").read_bytes()
+    ).hexdigest() == digest:
+        return d, digest, receipt
+    tmp = staging / f".stage-{os.getpid()}"
+    if tmp.exists():
+        remove(tmp)
+    (tmp / "expanded").mkdir(parents=True)
+    shutil.copytree(
+        src,
+        tmp / "expanded" / src.name,
+        symlinks=True,
+        copy_function=shutil.copy2,
+        ignore=shutil.ignore_patterns("._*", ".DS_Store"),
+    )  # canon4.10: as in the receipt
+    for e in entries:  # copytree keeps modes; re-check the inventory against the receipt before it is used
+        q = tmp / "expanded" / src.name / e["path"]
+        assert stat.S_IMODE(q.lstat().st_mode) == e["mode"], e["path"]
+    (tmp / "receipt.json").write_bytes(body)
+    if d.exists():
+        remove(d)
+    os.rename(tmp, d)
+    return d, digest, receipt

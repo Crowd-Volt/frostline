@@ -1854,7 +1854,7 @@ def forget_files(fr, names):
 # ------------------------------------------------------------------------------------------------ up / supervisor / down
 
 APPS = R / 'frostline-apps'
-GENERIC_KIND = 'frostline-generic-simulator-app-input'
+from frostline_appstage import GENERIC_KIND, app_inventory  # noqa: E402
 
 
 def _verdict_helper():
@@ -1891,73 +1891,15 @@ def unreadable_why(path):
     return None
 
 
-def stage_app(path):
-    """lab 2 wave 1 (H11): stage a simulator .app as a generic app input for the runner (P75): APPS/<bundle id>-<digest>/
-    receipt.json + expanded/<Name>.app (a copy; the source is only read). The receipt lists every entry (path, kind, mode,
-    bytes, sha256, symlink target) the way the lab's React Native product receipt does; bundle id and executable come from
-    Info.plist. An existing staging dir with the same inventory is reused."""
-    import plistlib, shutil, stat as st_
-    src = Path(path).resolve(strict=True)
-    if not src.is_dir() or src.suffix != '.app':
-        raise Fail('usage', '--app must name a .app directory: %s' % src)
-    info = plistlib.loads((src / 'Info.plist').read_bytes())
-    bid, exe = info.get('CFBundleIdentifier'), info.get('CFBundleExecutable')
-    if not bid or not exe or not (src / exe).is_file():
-        raise Fail('usage', 'Info.plist lacks CFBundleIdentifier/CFBundleExecutable or the executable is missing', bundle_id=bid, executable=exe)
-    entries = []
-    verdict_helper = _verdict_helper()
-    verdicts = verdict_helper.store() if verdict_helper else None
-    for p in sorted(src.rglob('*')):
-        rel = str(p.relative_to(src)); m = p.lstat()
-        if p.name.startswith('._') or p.name == '.DS_Store':   # canon4.10: macOS tar AppleDouble / Finder files are not bundle content
-            continue
-        e = {'path': rel, 'mode': st_.S_IMODE(m.st_mode)}
-        if st_.S_ISLNK(m.st_mode):
-            e.update(kind='symlink', target=os.readlink(p))
-        elif st_.S_ISDIR(m.st_mode):
-            e.update(kind='directory')
-        elif st_.S_ISREG(m.st_mode):
-            if verdicts is not None:   # lab 4 L4-0050: identity-keyed full-hash verdict (tools/verdict_store.py)
-                e.update(kind='file', bytes=m.st_size, sha256=verdicts.sha(p))
-                entries.append(e)
-                continue
-            h = hashlib.sha256()
-            with open(p, 'rb') as f:
-                for b in iter(lambda: f.read(1 << 20), b''):
-                    h.update(b)
-            e.update(kind='file', bytes=m.st_size, sha256=h.hexdigest())
-        else:
-            raise Fail('usage', 'unsupported entry in the app: %s' % rel)
-        entries.append(e)
-    receipt = {'kind': GENERIC_KIND, 'app': str(src), 'app_name': src.name, 'bundle_id': bid, 'executable': exe,
-               'version': info.get('CFBundleShortVersionString'), 'minimum_os': info.get('MinimumOSVersion'),
-               'platforms': info.get('CFBundleSupportedPlatforms'), 'entries': entries,
-               'embedded_js_bundle': any(e['path'] == 'main.jsbundle' for e in entries),
-               'note': 'staged by frostline up --app (lab 2 wave 1 H11); app bytes unchanged'}
-    if verdict_helper:
-        verdict_helper.flush()
-    body = (json.dumps(receipt, indent=1, sort_keys=True) + '\n').encode()
-    digest = hashlib.sha256(body).hexdigest()
-    d = APPS / ('%s-%s' % (re.sub(r'[^0-9A-Za-z.-]', '_', bid), digest[:12]))
-    if (d / 'receipt.json').is_file() and hashlib.sha256((d / 'receipt.json').read_bytes()).hexdigest() == digest:
-        return d, digest, receipt
-    tmp = APPS / ('.stage-%d' % os.getpid())
-    if tmp.exists():
-        rmtree_staged(tmp)
-    (tmp / 'expanded').mkdir(parents=True)
-    shutil.copytree(src, tmp / 'expanded' / src.name, symlinks=True, copy_function=shutil.copy2,
-                    ignore=shutil.ignore_patterns('._*', '.DS_Store'))   # canon4.10: as in the receipt
-    for e in entries:   # copytree keeps modes; re-check the inventory against the receipt before it is used
-        q = tmp / 'expanded' / src.name / e['path']
-        assert st_.S_IMODE(q.lstat().st_mode) == e['mode'], e['path']
-    (tmp / 'receipt.json').write_bytes(body)
-    if d.exists():
-        rmtree_staged(d)
-    os.rename(tmp, d)
-    return d, digest, receipt
+def stage_app(path, *, staging: Path | None = None):
+    from frostline_appstage import stage_app as stage
+
+    if staging is not None:
+        return stage(path, staging, None, lambda path: rmtree_staged(path, private=True), Fail)
+    return stage(path, APPS, _verdict_helper(), rmtree_staged, Fail)
 
 
-def rmtree_staged(path):
+def rmtree_staged(path, *, private: bool = False):
     """lab 4 L4-0209: remove a staged app copy. copytree keeps the source's modes, so a system app (Settings: 0555
     directories) stages read-only and a plain rmtree fails half way (MEASURED lab 4: PermissionError on every later
     `--device d2 up settings`, the staged copy left without its receipt, and one .stage-PID copy left per attempt). A refused
@@ -1976,41 +1918,13 @@ def rmtree_staged(path):
             fn(p)
         shutil.rmtree(root, onexc=onexc)
     force(path)
-    for old in APPS.glob('.stage-*'):
+    for old in () if private else APPS.glob('.stage-*'):
         try:
             pid = int(old.name.rsplit('-', 1)[1])
         except ValueError:
             continue
         if pid != os.getpid() and not os.path.exists('/proc/%d' % pid):
             force(old)
-
-
-def _app_inventory(src, verdicts):
-    """the receipt entries of a .app tree (stage_app's inventory; files hashed through the identity-keyed verdict store)"""
-    import stat as st_
-    entries = []
-    for p in sorted(src.rglob('*')):
-        rel = str(p.relative_to(src)); m = p.lstat()
-        if p.name.startswith('._') or p.name == '.DS_Store':
-            continue
-        e = {'path': rel, 'mode': st_.S_IMODE(m.st_mode)}
-        if st_.S_ISLNK(m.st_mode):
-            e.update(kind='symlink', target=os.readlink(p))
-        elif st_.S_ISDIR(m.st_mode):
-            e.update(kind='directory')
-        elif st_.S_ISREG(m.st_mode):
-            if verdicts is not None:
-                e.update(kind='file', bytes=m.st_size, sha256=verdicts.sha(p))
-            else:
-                h = hashlib.sha256()
-                with open(p, 'rb') as f:
-                    for b in iter(lambda: f.read(1 << 20), b''):
-                        h.update(b)
-                e.update(kind='file', bytes=m.st_size, sha256=h.hexdigest())
-        else:
-            raise Fail('usage', 'unsupported entry in the app: %s' % rel)
-        entries.append(e)
-    return entries
 
 
 def live_slot(bid):
@@ -2072,7 +1986,7 @@ def stage_live(path):
         raise Fail('usage', 'Info.plist lacks CFBundleIdentifier/CFBundleExecutable or the executable is missing', bundle_id=bid, executable=exe)
     APPS.mkdir(parents=True, exist_ok=True)
     ids = _LiveIds(APPS / ('.%s.ids.json' % live_slot(bid).name))   # L4-0141 (was the whole verdict store: 0.35 s)
-    entries = _app_inventory(src, ids)
+    entries = app_inventory(src, ids, Fail)
     ids.flush()
     t_hash = time.time()
     receipt = {'kind': GENERIC_KIND, 'app': str(src), 'app_name': src.name, 'bundle_id': bid, 'executable': exe,
@@ -4415,7 +4329,7 @@ def _up_warm(a):
         if (STATE / ('stop-' + str(s.get('id')))).exists():   # REVIEW-1286 F2: a down asked for this standby before the claim began
             raise Fail('no-session', 'the standby on this device is being stopped (a down asked for it first): it cannot be claimed',
                        state='stopping', next='frostline %sup --standby   (or a normal: frostline %sup %s)' % (dv, dv, getattr(a, 'target', None) or app))
-        if not s.get('standby') or s.get('state') != 'standby' or not supervisor_alive(s) or s['standby'].get('claimed_at'):
+        if s.get('dev_overlay') or not s.get('standby') or s.get('state') != 'standby' or not supervisor_alive(s) or s['standby'].get('claimed_at'):
             raise Fail('no-session', 'this device has no free standby (state %s)' % s.get('state'), state=s.get('state'),
                        next='frostline %sup --standby   (or a normal: frostline %sup %s)' % (dv, dv, getattr(a, 'target', None) or app))
         run = Path(s['run'])
@@ -4520,6 +4434,21 @@ def cmd_up(a):
 
 
 def _cmd_up(a):
+    overlay_source = getattr(a, 'dev_overlay', None)
+    overlay_expected = None
+    if overlay_source is not None:
+        import frostline_overlay as overlay
+
+        try:
+            overlay.require_local(INSTALLED, background=GATED or a.no_wait or getattr(a, 'exec_host', False)
+                                  or bool(getattr(a, 'xct', None)))
+            overlay.session_options(a)
+            overlay_source = overlay.source_path(overlay_source)
+            content = json.loads((CFG.home / 'stack/KIT-FILES.json').read_text())['content_sha256']
+            overlay_expected = overlay.requested(overlay_source, content)
+            a.ephemeral = True
+        except (OSError, ValueError, KeyError) as error:
+            raise Fail('permission', str(error)) from error
     if getattr(a, 'standby', False) or getattr(a, 'warm', False):   # lab 3 v193 (Wave 2C part 1)
         _warm_pool_args(a)
         if a.warm:
@@ -4598,10 +4527,10 @@ def _cmd_up(a):
         if 'device' not in toks and 'services' not in toks:
             toks.append('device')
         a.variant = '+'.join(toks)
-    ls_wait = _ls_prep_wait(a, deadline=up_deadline) if DEVICE not in (BG_DEVICE, LS_DEVICE) else None   # canon4.20 goal 4
+    ls_wait = _ls_prep_wait(a, deadline=up_deadline) if overlay_expected is None and DEVICE not in (BG_DEVICE, LS_DEVICE) else None   # canon4.20 goal 4
     if time.monotonic() >= up_deadline and not a.no_wait:
         raise Fail('timeout', 'launch preparation exhausted the host timeout', ls_prep_wait=ls_wait)
-    bg_stopped = _bg_stop_recording() if DEVICE not in (BG_DEVICE, LS_DEVICE) else None   # lab 2 t114 (before any lock)
+    bg_stopped = _bg_stop_recording() if overlay_expected is None and DEVICE not in (BG_DEVICE, LS_DEVICE) else None   # lab 2 t114 (before any lock)
     lock_fd = host_fd = None
     global _DEV_ARG
     if DEVICE is None and not SOLO and not GATED:
@@ -4633,7 +4562,7 @@ def _cmd_up(a):
             raise Fail('busy', 'All %d devices are in use. End one you no longer need (`frostline --device dN down`), then try '
                        'again.' % DEVICE_MAX, holders=held, next='frostline devices   (who holds which device)')
     _require_metro_forward(getattr(a, 'metro_url', None))
-    trace_stop = readahead_start(a)   # lab 4 L4-0051/L4-0081: before seal verify (canon4.12 r7)
+    trace_stop = readahead_start(a) if overlay_expected is None else None   # lab 4 L4-0051/L4-0081: before seal verify (canon4.12 r7)
     # active density r2: cmd_up aborts it if this up fails before the supervisor has been started (the review of #1180: not merely
     # before the session dict holds the path; staging, the capacity check, the supervisor log and the spawn still run after that).
     # MEASURED (r1, 4.37.11): `up --device b1` on a running b1 left the tracer at 100% of a core until its 240 s deadline.
@@ -4697,7 +4626,8 @@ def _cmd_up(a):
     except (subprocess.TimeoutExpired, ValueError) as e:
         ns_prune = {'error': repr(e)}
     verifier = CANON / 'tools/kit_verify.py' if INSTALLED else CANON / 'seal.py'   # canon4.10 H13: the kit + setup outputs
-    v = _run_up_preparation(['python3', '-B', str(verifier), 'verify'], up_deadline,
+    verify_args = ['--read-only'] if overlay_expected is not None else []
+    v = _run_up_preparation(['python3', '-B', str(verifier), 'verify', *verify_args], up_deadline,
                             capture_output=True, text=True, cwd=CANON)
     if v.returncode:
         msg, extra = ERR.verify_failed(verifier.name, v.stdout + v.stderr)   # tooling lane: the first file that differs
@@ -4762,6 +4692,8 @@ def _cmd_up(a):
             if reads:
                 print('frostline: --time-scale: %s reads the hardware counter directly in %d place(s) (%s); that code sees '
                       'real time, not app time' % (Path(a.app).name, sum(reads.values()), ', '.join(sorted(reads)[:3])), file=sys.stderr)
+    if overlay_expected is not None:
+        s['dev_overlay'] = {'requested': overlay_expected}
     s['ns_prune'] = ns_prune   # lab 4 L4-0095
     if secrets_kept:
         s['secrets'] = secrets_kept   # names only
@@ -4789,6 +4721,8 @@ def _cmd_up(a):
     elif getattr(a, 'app', None):
         if getattr(a, 'dev', False) and not getattr(a, 'standby', False):   # lab 4 L4-0140: the live slot, so the first relaunch --app keeps the path (no re-registration); a standby's profile app is only read (lab 3 v193)
             d, digest, rc, s['stage'] = stage_live(a.app)
+        elif overlay_expected is not None:
+            d, digest, rc = stage_app(a.app, staging=run / 'overlay-app')
         else:
             d, digest, rc = stage_app(a.app)
         s['app'] = {'display': (H.app_info(a.app) or {}).get('display'),
@@ -4797,7 +4731,8 @@ def _cmd_up(a):
                     'embedded_js_bundle': rc['embedded_js_bundle'], 'metro': bool(getattr(a, 'metro', False) or getattr(a, 'metro_url', None)),
                     'metro_url': getattr(a, 'metro_url', None), 'metro_bundle_sha256': getattr(a, 'metro_bundle_sha256', None)}
         try:   # lab 4 L4-0140 (§4c step 6): each `up` of a new build used to leave its staged copy and LaunchServices store forever
-            s['pruned'] = prune_staged(rc['bundle_id'], also_keep=(str(d),))
+            if overlay_expected is None:
+                s['pruned'] = prune_staged(rc['bundle_id'], also_keep=(str(d),))
         except Exception as e:
             s['pruned'] = {'error': repr(e)}
     if routes := getattr(a, 'fixture_route', []):
@@ -4875,7 +4810,7 @@ def _cmd_up(a):
     if launch_secrets_file:   # canon4.26 goal 2: the runner reads it once and deletes it
         env['FROSTLINE_LAUNCH_SECRETS'] = str(launch_secrets_file)
     env.pop('FROSTLINE_GEO_CACHE_DIR', None)
-    if DEVICE not in (BG_DEVICE, LS_DEVICE):   # lab 2 t147: geod's cache is the device's (as on the simulator), for up and test
+    if overlay_expected is None and DEVICE not in (BG_DEVICE, LS_DEVICE):   # lab 2 t147: geod's cache is the device's (as on the simulator), for up and test
         env['FROSTLINE_GEO_CACHE_DIR'] = str(APP_DATA / app_data_device() / '.frostline-geo')
     if (s.get('app_data') or {}).get('store'):   # canon4.25 goal 1: run.sh saves to it, launch.py hands it to the runner
         env['FROSTLINE_APP_DATA_STORE'] = s['app_data']['store']
@@ -4898,18 +4833,22 @@ def _cmd_up(a):
         env['FROSTLINE_CPU_BUDGET'] = str(s['cpu_budget']['pool_cpus'])   # L4-0100: -> the runner's --cpu-budget (pool size)
     # lab 4 L4-0100: with a pinned budget the supervisor and everything it starts outside the app unit inherit the device's CPUs
     pin = (lambda: os.sched_setaffinity(0, s['cpus'])) if s.get('cpus') else None
-    if DEVICE != BG_DEVICE and not a.no_wait:   # canon4.15: the background cache build pauses while this launch boots (held below)
+    if overlay_expected is None and DEVICE != BG_DEVICE and not a.no_wait:   # canon4.15: the background cache build pauses while this launch boots (held below)
         _bg_release_if_due()
         s['bg_frozen'] = _bg_freeze()
         if bg_stopped:
             s['bg_stopped'] = bg_stopped
-    if DEVICE not in (BG_DEVICE, LS_DEVICE) and not s.get('bg_frozen'):
+    if overlay_expected is None and DEVICE not in (BG_DEVICE, LS_DEVICE) and not s.get('bg_frozen'):
         with contextlib.suppress(Exception):   # canon4.37.9 (setup 4c): not paused (--no-wait, FROSTLINE_BG_FREEZE=off): the quarter
             _bg_retune(booting=True)
     xct = s.get('xct')
     cache_warning = _cache_launch_warning(s.get('variant'), xct=bool(xct),
                                          ui_test=bool(getattr(a, 'ui_test', False)), generic_app=bool(s.get('app') or xct))
-    proc = subprocess.Popen(['python3', '-B', str(Path(__file__).resolve()), '_supervise', sid],
+    supervisor_argv = ['python3', '-B', str(Path(__file__).resolve()), '_supervise', sid]
+    if overlay_source is not None:
+        env.update(overlay.worker_environment(overlay_expected))
+        supervisor_argv.append(str(overlay_source))
+    proc = subprocess.Popen(supervisor_argv,
                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
                             pass_fds=(lock_fd,) + ((host_fd,) if host_fd is not None else ()), env=env, preexec_fn=pin)
     os.close(lock_fd)   # the supervisor's copy of the open file description keeps LAUNCH.lock
@@ -4980,6 +4919,8 @@ def _cmd_up(a):
            'moved': getattr(a, '_moved', None), 'cpu_budget': s.get('cpu_budget'),
            'ready_by': s.get('ready_by'), 'ready_reason': s.get('ready_reason'),   # canon4.21 goal 2: how readiness was decided
            'app_data': s.get('app_data'), 'exec_host': s.get('exec_host')}   # canon4.25 goals 1 and 6
+    if s.get('dev_overlay'):
+        out['dev_overlay'] = s['dev_overlay']
     if cache_warning:
         out['warnings'] = [cache_warning]
     out['app_cpus'] = app_cpus_stated(s, run)   # lab 3 v131
@@ -5743,11 +5684,18 @@ def metro_upstream_refused(upstream):
         return False
 
 
-def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None):
+def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_source=None):
     if step:
         return _supervise_step(sid, step)
     if resume_fd is not None:
         return _supervise_resume(sid, resume_fd, resume_sha256)
+    if overlay_source is not None:
+        import frostline_overlay as overlay
+
+        try:
+            overlay.require_local(INSTALLED)
+        except overlay.Refused as error:
+            _refuse('_supervise', (str(error), None))
     s = read_session()
     assert s and s['id'] == sid, 'session mismatch'
     run = Path(s['run'])
@@ -5787,7 +5735,16 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None):
         env['XCT_CONFIG'] = s['xct']
     runlog = open(run / 'run-sh.log', 'wb')
     # run.sh must not inherit LAUNCH.lock's fd beyond this process (close_fds default)
-    proc = subprocess.Popen(['bash', str(CANON / 'runner/run.sh'), str(run / 'run'), str(s['app_seconds'])],
+    run_argv = ['bash', str(CANON / 'runner/run.sh'), str(run / 'run'), str(s['app_seconds'])]
+    if s.get('dev_overlay') and overlay_source is None:
+        update(state='failed', reason='overlay source missing from supervisor handoff')
+        return 8
+    if overlay_source is not None:
+        env.update(overlay.worker_environment(s['dev_overlay']['requested']))
+        env.pop('FROSTLINE_APP_DATA_STORE', None)
+        env.pop('FROSTLINE_GEO_CACHE_DIR', None)
+        run_argv += ['off', overlay_source]
+    proc = subprocess.Popen(run_argv,
                             stdout=runlog, stderr=runlog, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
     update(runsh_pid=proc.pid)
     prefix = None
@@ -5856,6 +5813,23 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None):
                 update(app_exited_before_ui=time.time())
                 break
         time.sleep(0.25)
+    if overlay_source is not None:
+        try:
+            native_run = own_app_run(s)
+            if native_run is None:
+                raise overlay.Refused('overlay launch has no native receipt')
+            fd, _ = control_dir(native_run)
+            try:
+                requested = s['dev_overlay']['requested']
+                applied = overlay.read_applied(fd, requested)
+            finally:
+                os.close(fd)
+        except (OSError, ValueError, Fail) as error:
+            update(state='failing', reason=str(error))
+            stop_run(s, proc)
+            update(state='failed', ended=time.time())
+            return 8
+        update(dev_overlay={'requested': requested, 'applied': applied})
     if first_ui is None and app and proc.poll() is None and not stop_file.exists():
         # lab 2 wave 1 (H11): a generic app without UI keeps its session (screenshots, logs, snapshot, doctor) to the bound
         s = read_session() or s
@@ -5865,7 +5839,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None):
                **({'loader_line': loader[0], 'loader_next': loader[1]} if loader[0] else {}),
                bound_end=(phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds'])
         (run / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
-        ra = readahead_dir()   # lab 4 L4-0051: the pages this launch touched up to first UI, for the next replay
+        ra = readahead_dir() if overlay_source is None else None   # lab 4 L4-0051: stock pages touched up to first UI
         if ra is not None and s.get('prefix'):
             app_key = readahead_key((s.get('app') or {}).get('source'))
             subprocess.Popen([sys.executable, '-B', '-I', str(READAHEAD_TOOL), 'record', str(ra / (app_key + '.marshal')), s['prefix']],
@@ -7032,7 +7006,7 @@ def _learn_services_at_down(s, alive):
     without them (no explicit services token) whose app process is gone by `down` is marked pending: its next launch gets them
     (FROSTLINE_SERVICES_LEARNED -> launch.py). If that launch's app is still alive at its `down`, the app keeps them (on);
     otherwise they did not help and it goes back to off for good (one retry per app, no cost for apps that live)."""
-    if DEVICE in (BG_DEVICE, LS_DEVICE) or not s.get('app') or s.get('xct'):
+    if s.get('dev_overlay') or DEVICE in (BG_DEVICE, LS_DEVICE) or not s.get('app') or s.get('xct'):
         return None
     bid = (s.get('app') or {}).get('bundle_id')
     toks = set(re.split(r'[,+ ]+', s.get('variant') or ''))
@@ -7179,9 +7153,15 @@ def cmd_down(a):
         if getattr(a, 'session', None) or getattr(a, 'started_before', None) is not None or getattr(a, 'unclaimed', False):
             raise Fail('usage', 'down --all stops every device of yours; --session names one session (use --device DEV down --session SID)')
         return _down_all(a)
+    before = getattr(a, 'started_before', None)
+    if before is not None and not (isinstance(before, (int, float)) and math.isfinite(before) and 0 <= before < 1e11):
+        raise Fail('usage', '--started-before takes a time in seconds since 1970 (got %r)' % (before,))   # REVIEW-1286 F9
+    s = read_session()
+    if (s or {}).get('dev_overlay'):
+        return _cmd_down(a, s)
     _bg_release_if_due()   # canon4.15/4.16
     try:
-        return _cmd_down(a)
+        return _cmd_down(a, s)
     finally:
         _bg_hold()   # canon4.16: the hold counts from the user's last down
 
@@ -7390,11 +7370,7 @@ def _down_ask(a, s, by):
     return None, (s, stopped_execs, alive_at_down, out_audio)
 
 
-def _cmd_down(a):
-    before = getattr(a, 'started_before', None)
-    if before is not None and not (isinstance(before, (int, float)) and math.isfinite(before) and 0 <= before < 1e11):
-        raise Fail('usage', '--started-before takes a time in seconds since 1970 (got %r)' % (before,))   # REVIEW-1286 F9
-    s = read_session()
+def _cmd_down(a, s):
     by = dict(stop_requester(getattr(a, 'why', None)), addressed=_down_addressed(a))
     with _standby_claim_held(s, getattr(a, 'timeout', None)) as held:
         if held:
@@ -7453,7 +7429,7 @@ def _cmd_down(a):
     except Exception as error:   # noqa: BLE001 - advisory, never fails down
         out['services_learned'] = {'error': repr(error)[:200]}
     _trace_abort(s)   # lab 4 L4-0143
-    if not out['ok']:
+    if not out['ok'] or s.get('dev_overlay'):
         return out
     try:   # lab 4 L4-0122: an order-record pass that left apps pending starts again (it waits for a quiet host)
         kick = _cache_reorder_kick()
@@ -8180,6 +8156,8 @@ def cmd_status(a):
         dw, dh = dt['points']
         out['device_type'] = dt
         out['screen'] = {'points': [dw, dh], 'scale': dt['scale'], 'pixels': [dw * dt['scale'], dh * dt['scale']]}
+    if s.get('dev_overlay'):
+        out['dev_overlay'] = s['dev_overlay']
     try:   # raw frames a killed native take left behind (advisory: it never fails a status)
         o = native_raw_orphans()
         if o['count']:
@@ -14847,6 +14825,8 @@ def cmd_restart_app(a):
     if not 0 <= settle <= 300:
         raise Fail('usage', '--settle is 0 to 300 seconds, not %g' % settle, next='frostline restart-app --settle 20')
     s = live_session()
+    if s.get('dev_overlay'):
+        raise Fail('unsupported', 'an overlay requires a fresh local up for every launch')
     port = (metro_front(s) or {}).get('port')
     if not port:
         raise Fail('not-found', 'no Metro front port recorded for this session (it was not started with Metro)',
@@ -14952,6 +14932,8 @@ def cmd_relaunch(a):
     if (getattr(a, 'keychain', False) or getattr(a, 'keep_keychain', False) or getattr(a, 'force', False)) and not getattr(a, 'clear_state', False):
         raise Fail('usage', '--keychain / --keep-keychain / --force go with --clear-state')
     s = live_session(need_ready=False)
+    if s.get('dev_overlay'):
+        raise Fail('unsupported', 'an overlay requires a fresh local up for every launch')
     if s.get('state') not in ('ready', 'relaunching') or not s.get('app_run'):
         raise Fail('no-session', 'session is %s, not ready' % s.get('state'), state=s.get('state'))
     if 'norelaunch' in (s.get('variant') or '').split('+'):
@@ -18339,9 +18321,10 @@ def _add_device_setting_flags(p):
 
 
 def parser():
-    p = JsonParser(prog='frostline', description=__doc__.split('\n\n')[0],
+    p = JsonParser(prog='frostline', allow_abbrev=False, description=__doc__.split('\n\n')[0],
                    epilog='also: frostline setup [--status|--verify|--derive|--xctest-platform DIR] (the iOS runtime, once); '
                           'frostline mcp (the tools over MCP stdio); frostline skill (the agent cheat sheet, docs/agent/SKILL.md). See docs/ALPHA-QUICKSTART.md.')
+    p.add_argument('--dev-overlay', metavar='DIR', help='local developer host only: provider artifacts for up (docs/DEV-OVERLAY.md)')
     sub = p.add_subparsers(dest='cmd', required=True, parser_class=JsonParser)
     ex = lambda *lines: dict(formatter_class=argparse.RawDescriptionHelpFormatter, epilog='examples:\n' + '\n'.join('  ' + l for l in lines))
     pw = sub.add_parser('prewarm', help=argparse.SUPPRESS)   # canon4.12 (lab 4 L4-0060): setup and add call it
@@ -19221,6 +19204,7 @@ def parser():
     sv.add_argument('--step', default=None)   # go-device-worker: one decision for the parked Go supervisor
     sv.add_argument('--resume-fd', type=int, default=None)   # go-device-worker: back from the parked Go supervisor
     sv.add_argument('--resume-sha256', default=None)
+    sv.add_argument('overlay_source', nargs='?', help=argparse.SUPPRESS)
     G.add_timeouts(sub.choices)   # tooling lane: every verb takes --timeout
     public_help(p)
     _ROOT_PARSER[:] = [p]
@@ -21457,6 +21441,17 @@ def main():
         a = parser().parse_args(argv)
     except SystemExit as e:
         sys.exit(EXIT['usage'] if e.code else 0)
+    if a.dev_overlay is not None and a.cmd != 'up':
+        emit({'ok': False, 'cmd': a.cmd, 'error': 'usage', 'message': '--dev-overlay is only for up'})
+        sys.exit(EXIT['usage'])
+    if a.dev_overlay is not None:
+        import frostline_overlay as overlay
+
+        try:
+            overlay.session_options(a)
+        except overlay.Refused as error:
+            emit({'ok': False, 'cmd': a.cmd, 'error': 'usage', 'message': str(error)})
+            sys.exit(EXIT['usage'])
     if a.cmd == 'add':
         if a.name is not None and (problem := USERS.app_name_error(a.name)):
             emit({'ok': False, 'cmd': 'add', 'error': 'usage', 'message': problem, 'next': 'frostline help add'})
@@ -21488,10 +21483,10 @@ def main():
                 _refuse(a.cmd, (denied, 'frostline devices'))
     if RUN_OWNER_ONLY and (refused := run_owner_refusal(_DEV_ARG, a.cmd)):
         _refuse(a.cmd, refused)
-    if not read_command and a.cmd != '_supervise' and not (a.cmd == 'up' and _DEV_ARG == 'auto'):
+    if not read_command and a.dev_overlay is None and a.cmd != '_supervise' and not (a.cmd == 'up' and _DEV_ARG == 'auto'):
         _owner_gate(a.cmd, force, sub=getattr(a, 'action', None))
     if a.cmd == '_supervise':
-        sys.exit(cmd_supervise(a.sid, step=a.step, resume_fd=a.resume_fd, resume_sha256=a.resume_sha256))
+        sys.exit(cmd_supervise(a.sid, step=a.step, resume_fd=a.resume_fd, resume_sha256=a.resume_sha256, overlay_source=a.overlay_source))
     if _DEV_ARG == 'auto' and a.cmd != 'up':   # lab 4 L4-0097
         emit({'ok': False, 'cmd': a.cmd, 'error': 'usage', 'message': '--device auto is for up; name the device'})
         sys.exit(EXIT['usage'])

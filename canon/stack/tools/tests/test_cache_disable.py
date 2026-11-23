@@ -23,11 +23,11 @@ LAUNCH = ROOT / 'canon/stack/runner/launch.py'
 RUNNER = ROOT / RUNNER_PY
 
 
-def block(path, predicate):
+def block(path: Path, predicate):
     return next(n for n in ast.walk(ast.parse(path.read_text())) if predicate(n))
 
 
-def execute(nodes, ctx):
+def execute(nodes: list[ast.stmt], ctx: dict[str, Any]) -> None:
     exec(compile(ast.Module(body=nodes, type_ignores=[]), '<source-boundary>', 'exec'), ctx)
 
 
@@ -113,12 +113,12 @@ class CacheDisable(unittest.TestCase):
         ctx = dict(os=os, Path=Path, flags=[], tokens=set(variant.split('+')),
                    args=NS(app_directory='fake.app', xct=None),
                    recipe={'runtime_base': {'path': str(layer), 'receipt_sha256': 'receipt'}},
-                   sha=lambda p: 'receipt', pcfg=None,
+                   sha=lambda p: 'receipt', pcfg=None, overlay_requested=None,
                    FC=NS(protected_dir=lambda cfg, name: root / name))
         execute([node], ctx)
         return ctx['flags']
 
-    def runner(self, root):
+    def runner(self, root, overlay_doc: dict[str, Any] | None = None):
         node = block(RUNNER, lambda n: isinstance(n, ast.If) and ast.unparse(n.test).startswith('args.dyld_cache_root is not None'))
         switch = block(RUNNER, lambda n: isinstance(n, ast.FunctionDef) and n.name == 'fl_switch')
         calls = []
@@ -146,7 +146,7 @@ class CacheDisable(unittest.TestCase):
                    env={'DYLD_ROOT_PATH': '/Volumes/SystemRoot/fake'},
                    verdict_module=NS(protected=True), _VERDICTS=NS(enabled=True),
                    core={'capabilities': ['tpidrro-shared-cache']}, files={'usr/lib/dyld': 'dyld'}, guest_roots=[], prefix=root,
-                   preparation_stage=lambda *a: None, dyld_cache_pending=None)
+                   preparation_stage=lambda *a: None, dyld_cache_pending=None, overlay_doc=overlay_doc)
         execute([switch, node], ctx)
         return calls, ctx
 
@@ -179,6 +179,22 @@ class CacheDisable(unittest.TestCase):
             calls, ctx = self.runner(root)
             self.assertEqual(calls, ['admit', 'carry', 'prune', 'admit'])
             self.assertEqual(ctx['record']['dyld_cache']['state'], 'admitted')
+
+    def test_dev_overlay_only_reuses_cache_and_keeps_loader_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
+            root = Path(tmp)
+            overlay = {'artifacts': {'display_host': 'new-display'}}
+            (root / 'historical').write_text('keep')
+            calls, ctx = self.runner(root, overlay_doc=overlay)
+            self.assertEqual(calls, ['admit'])
+            self.assertEqual(ctx['record']['dyld_cache']['state'], 'not-admitted')
+            self.assertIsNone(ctx['dyld_cache_pending'])
+            self.assertEqual((root / 'historical').read_text(), 'keep')
+            (root / 'new').mkdir()
+            calls, ctx = self.runner(root, overlay_doc=overlay)
+            self.assertEqual(calls, ['admit'])
+            self.assertEqual(ctx['record']['dyld_cache']['state'], 'admitted')
+            self.assertEqual(ctx['env']['DYLD_ROOT_PATH'], '/Volumes/SystemRoot/fake')
 
     def test_default_generation_still_scheduled_without_carry(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'FROSTLINE_DYLD_CARRY': '0'}, clear=True):

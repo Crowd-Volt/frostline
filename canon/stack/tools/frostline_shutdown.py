@@ -107,6 +107,25 @@ def inspect(state, session, app_run, runtime_stopped, custody=True):
             raise ValueError('run mismatch')
         receipt_path = plain_path(Path(app_run) / 'result.json')
         receipt = mapping(json.loads(read_bounded(receipt_path, 4 * 1024 * 1024)))
+        if overlay := session.get('dev_overlay'):
+            from frostline_overlay import verify_applied
+
+            requested = mapping(overlay)['requested']
+            verify_applied(requested, overlay)
+            verify_applied(requested, receipt.get('dev_overlay'))
+            if 'stable_simulator_root' in receipt:
+                raise ValueError('overlay retained a stable simulator root')
+            view = mapping(receipt['resource_view'])
+            generation = mapping(view['view_generation'])
+            key = generation['key']
+            cache = mapping(receipt['view_cache'])
+            if (not re.fullmatch('[0-9a-f]{64}', key) or cache['key'] != key or cache['state'] != 'reused'
+                    or view['view_root'] != str(prefix / 'runtime-resources')
+                    or generation['home'] != str(state / 'protected/views' / key)):
+                raise ValueError('overlay view receipt mismatch')
+            out['shared_cache_identity'] = 'read-only view; no retained stable mount'
+            out['cleanup_verified'] = runtime_stopped is True and out['private_mounts'] == 'clean'
+            return out
         stable = mapping(receipt['stable_simulator_root'])
         generation = stable['generation']
         if not re.fullmatch('[0-9a-f]{64}', generation):

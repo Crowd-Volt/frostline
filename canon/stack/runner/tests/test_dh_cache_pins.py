@@ -438,7 +438,7 @@ class RunnerWiring(unittest.TestCase):
                    SRC=root, sha=lambda p: 'sha', runtime={'manifest_sha256': 'manifest'}, build={'artifacts': {'mldr': {'sha256': 'mldr'}}},
                    h=NS(MLDR='mldr'), record={'view_cache': {'state': 'reused', 'key': 'view'}}, env={'DYLD_ROOT_PATH': '/Volumes/SystemRoot/fake'},
                    verdict_module=NS(protected=True), _VERDICTS=NS(enabled=True), core={'capabilities': ['tpidrro-shared-cache']}, files={'usr/lib/dyld': 'dyld'}, guest_roots=[],
-                   prefix=root, preparation_stage=lambda *a: None, dyld_cache_pending=None, shutil=None, json=json)
+                   prefix=root, preparation_stage=lambda *a: None, dyld_cache_pending=None, overlay_doc=None, shutil=None, json=json)
         exec(compile(ast.Module(body=helpers + [block], type_ignores=[]), '<run.py>', 'exec'), ctx)
         return ctx, calls
 

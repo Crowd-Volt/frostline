@@ -3503,6 +3503,8 @@ def main():
     json_out = H.wants_json(flags['json'])
     import frostline_users as USERS
     cmd = argv[0] if argv else ''
+    if cmd.split('=', 1)[0] == '--dev-overlay':
+        sys.exit(_out_fail('up', json_out, '--dev-overlay requires the developer UID without sudo', None))
     if cmd == 'use' and not CU.help_requested(argv[1:]):   # Part C (agent-loop lane): set/show/clear the session's default device
         sys.exit(use_as_caller(argv, json_out))
     if cmd == 'session' and not CU.help_requested(argv[1:]):   # r13: agent sessions (frostline_session.py)

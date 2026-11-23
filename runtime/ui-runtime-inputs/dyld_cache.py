@@ -269,7 +269,7 @@ CTIME_STRICT_ENV = 'FROSTLINE_DYLD_CTIME_STRICT'   # lab 3 v75 (L3-0386): '1' = 
 WITHDRAW_ENV = 'FROSTLINE_DYLD_WITHDRAW'   # lab 3 v75 (L3-0385): '0' = keep a refused generation in place (as before)
 
 
-def _read_only_or_healed(p, healed):
+def _read_only_or_healed(p, healed, *, read_only=False):
     """lab 3 v75 (L3-0385): _owned_read_only, except that a regular file of this user whose only problem is a write bit is
     made read-only again (and named in healed). Generations share cache files and host copies by hard link (carry, L3-0376),
     and a mode is the inode's: a kit whose prune() chmod-ed every file of a generation it removed (canon <= 4.33) made the
@@ -287,7 +287,7 @@ def _read_only_or_healed(p, healed):
         return False
     if not s.st_mode & 0o222:
         return True
-    if os.environ.get(HEAL_ENV, '1') == '0':
+    if read_only or os.environ.get(HEAL_ENV, '1') == '0':
         return False
     src = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     tmp = p.parent / ('.%s.heal-%d' % (p.name, os.getpid()))
@@ -364,14 +364,16 @@ def _verdict_path(verdict_dir, gen_key):
     return Path(verdict_dir) / ('dyld-admission-%s.json' % gen_key)
 
 
-def admit(root, gen, sha, protection, writable_roots, view_root, view_binding=None, verdict_dir=None):
-    """See _admit; an admitted generation is also recorded as this kit's (note_kit), for prune's rollback rule."""
-    out = _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=view_binding, verdict_dir=verdict_dir)
-    out['kit'] = note_kit(root, out['key'])
+def admit(root, gen, sha, protection, writable_roots, view_root, view_binding=None, verdict_dir=None, *, read_only=False):
+    """Admit a generation and record the kit association when writes are allowed."""
+    out = _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=view_binding, verdict_dir=verdict_dir,
+                 read_only=read_only)
+    if not read_only:
+        out['kit'] = note_kit(root, out['key'])
     return out
 
 
-def _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=None, verdict_dir=None):
+def _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=None, verdict_dir=None, *, read_only=False):
     """The admitted generation for this launch, or ValueError with the reason. view_root is the Linux path of the
     DYLD_ROOT_PATH this launch gives the app (its resource view).
 
@@ -412,7 +414,7 @@ def _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=N
     healed = []
     for row in receipt['files']:
         p = directory / row['name']
-        if not _read_only_or_healed(p, healed) or p.stat().st_size != row['bytes'] or sha(p) != row['sha256']:
+        if not _read_only_or_healed(p, healed, read_only=read_only) or p.stat().st_size != row['bytes'] or sha(p) != row['sha256']:
             raise ValueError('cache output differs: ' + row['name'])
     if healed:
         timing['healed'] = healed
@@ -424,7 +426,7 @@ def _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=N
         raise ValueError(problem)
     for n in HOST:
         p = host / n
-        if not _read_only_or_healed(p, healed) or sha(p) != gen['host'][n]:
+        if not _read_only_or_healed(p, healed, read_only=read_only) or sha(p) != gen['host'][n]:
             raise ValueError('host-support copy differs: ' + n)
     if healed:
         timing['healed'] = healed
@@ -490,7 +492,7 @@ def _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=N
     if (before.st_ino, before.st_mtime_ns, before.st_ctime_ns) != (after.st_ino, after.st_mtime_ns, after.st_ctime_ns):
         raise ValueError('cache receipt changed during admission')
     timing['total_s'] = round(time.monotonic() - t_start, 4)
-    if bound is not None:   # L4-0090: record this full admission for the same view generation
+    if bound is not None and not read_only:   # L4-0090: record this full admission for the same view generation
         try:
             vp = _verdict_path(verdict_dir, bound['key'])
             tmp = vp.with_name(vp.name + '.%d.tmp' % os.getpid())

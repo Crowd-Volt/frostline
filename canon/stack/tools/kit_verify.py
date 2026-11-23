@@ -78,7 +78,7 @@ def runtime_catalog_problems(files: dict[str, str]) -> list[str]:
     return problems
 
 
-def verify():
+def verify(read_only: bool = False):
     kf = json.loads((HOME / 'stack/KIT-FILES.json').read_text())
     problems = runtime_catalog_problems(kf['files'])
     recipe = json.loads((HOME / 'stack/core.json').read_text())
@@ -100,7 +100,7 @@ def verify():
                 fresh[rel] = [digest] + fp
         except OSError as e:
             problems.append('missing: %s (%s)' % (rel, e.strerror))
-    if not problems and hashed:
+    if not problems and hashed and not read_only:
         save_stat_cache(kf['content_sha256'], fresh)
     m = STATE / 'machine.json'
     if not m.is_file():
@@ -148,4 +148,5 @@ def verify():
 
 
 if __name__ == '__main__':
-    sys.exit(verify() if sys.argv[1:] == ['verify'] else 2)
+    args = sys.argv[1:]
+    sys.exit(verify(read_only='--read-only' in args) if args in (['verify'], ['verify', '--read-only']) else 2)

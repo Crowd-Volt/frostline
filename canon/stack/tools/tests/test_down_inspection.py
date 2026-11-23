@@ -19,7 +19,7 @@ DOWN_BY_SESSION = {'stop_requester', '_proc_ppid_uid', '_proc_comm', '_why_text'
 
 
 def harness(results):
-    names = {'Fail', 'killrun', 'reap_leftovers', '_cmd_down'} | DOWN_BY_SESSION
+    names = {'Fail', 'killrun', 'reap_leftovers', 'cmd_down', '_cmd_down'} | DOWN_BY_SESSION
     nodes = [n for n in ast.parse(SOURCE.read_text()).body
              if (isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names)
              or (isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', None) in names)]
@@ -31,7 +31,7 @@ def harness(results):
               supervisor_alive=lambda s: False,
               shutdown_resources=lambda s, left: {'cleanup_verified': not left},
               stop_execs=lambda **k: [], json=json, os=os, re=re, time=time, contextlib=contextlib, CALLER=None, sys=sys, math=__import__('math'), stat=__import__('stat'), fcntl=__import__('fcntl'), DEVICE=None,
-              write_session=lambda *a, **k: None)
+              write_session=lambda *a, **k: None, _bg_release_if_due=lambda: None, _bg_hold=lambda: None)
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), 'exec'), ns)
     return ns, run
 
@@ -44,7 +44,7 @@ class DownInspectionTest(unittest.TestCase):
     def test_rejected_inspection_cannot_report_success(self):
         ns, run = harness([result(1, stderr='sudo: a password is required')])
         with self.assertRaises(ns['Fail']) as raised:
-            ns['_cmd_down'](None)
+            ns['cmd_down'](None)
         self.assertEqual(raised.exception.kind, 'cleanup-failed')
         self.assertEqual(raised.exception.extra['returncode'], 1)
         self.assertEqual(run.call_count, 1)
@@ -55,19 +55,19 @@ class DownInspectionTest(unittest.TestCase):
             with self.subTest(replies=replies):
                 ns, _ = harness(replies)
                 with self.assertRaises(ns['Fail']):
-                    ns['_cmd_down'](None)
+                    ns['cmd_down'](None)
 
     def test_verified_empty_and_successful_reap(self):
         for replies in ([result()], [result(stdout='owned 123 runtime'), result(), result()]):
             ns, _ = harness(replies)
-            out = ns['_cmd_down'](None)
+            out = ns['cmd_down'](None)
             self.assertTrue(out['ok'])
             self.assertEqual(out['leftover'], [])
 
     def test_verified_survivor_is_not_success(self):
         ns, _ = harness([result(stdout='owned 123 runtime'), result(),
                          result(stdout='owned 123 runtime')])
-        self.assertFalse(ns['_cmd_down'](None)['ok'])
+        self.assertFalse(ns['cmd_down'](None)['ok'])
 
 
 if __name__ == '__main__':

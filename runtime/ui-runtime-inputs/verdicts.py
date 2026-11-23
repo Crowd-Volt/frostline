@@ -163,10 +163,11 @@ def _load(path):
 class Store:
     """File and tree verdicts in DIR (content-verdicts-v1.marshal, tree-verdicts-v1.marshal)."""
 
-    def __init__(self, directory, writable_roots):
+    def __init__(self, directory, writable_roots, *, read_only=False):
         self.directory = Path(directory) if directory is not None else None
         self.reason = 'no verdict store' if directory is None else protected(directory, writable_roots)
         self.enabled = self.reason is None
+        self.read_only = read_only
         self.hits = self.misses = self.recorded = 0
         self.hit_bytes = self.read_bytes = 0
         self._files, self._trees, self._dirty = {}, {}, set()
@@ -286,7 +287,7 @@ class Store:
 
     def flush(self):
         """merge this process's new verdicts into the store (atomic replace; concurrent writers keep each other's)."""
-        if not self.enabled:
+        if not self.enabled or self.read_only:
             return
         for name, attr in (('content', '_files'), ('tree', '_trees')):
             if name not in self._dirty:

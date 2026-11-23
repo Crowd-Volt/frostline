@@ -337,14 +337,30 @@ def main():
     parser.add_argument('--no-metro', action='store_true', help='lab 2 wave 1 (H11): no packager/dev-launcher arguments (embedded bundle or no JS)')
     parser.add_argument('--xct', help='canon4.9 H11 frostline test: XCTest run config (JSON); the XCTest runner and additions-xct')
     parser.add_argument('--log')
+    parser.add_argument('--dev-overlay-source', help=argparse.SUPPRESS)
     parser.add_argument('--cache', action='store_true')
     args = parser.parse_args()
+    overlay_requested = os.environ.get('FROSTLINE_DEV_OVERLAY_EXPECTED')
+    if (overlay_requested is not None) != (args.dev_overlay_source is not None):
+        parser.error('overlay request missing from launch handoff')
+    if args.dev_overlay_source is not None:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+        import frostline_overlay as overlay
+
+        try:
+            overlay.require_local(INSTALLED, background=bool(args.xct or args.census or args.cache)
+                                  or 'pbrec' in args.variant.split('+'))
+            args.dev_overlay_source = overlay.source_path(args.dev_overlay_source)
+        except overlay.Refused as error:
+            parser.error(str(error))
     assert sha(args.recipe) == args.recipe_sha256, 'canon3 recipe digest differs'
     recipe = expand(json.loads(Path(args.recipe).read_text()))
     for d in ('frostline-canon3-cc', 'frostline-canon3-layercache'):   # canon4.10 (lab 4 gap 6): a new box has neither
         (FL_TMP / d).mkdir(parents=True, exist_ok=True)
     if INSTALLED:   # canon4.10 H13: bind the kit recipe to this machine (core record, runtime base, derived inputs)
-        recipe = prepare_installed(recipe)
+        if overlay_requested and not args.log:
+            parser.error('overlay launches require private wrapper output')
+        recipe = prepare_installed(recipe, private_core=Path(args.log).parent / 'overlay-core') if overlay_requested else prepare_installed(recipe)
     assert recipe.get('kind') == 'frostline-canon3-recipe', 'not a canon3 recipe'
     # lab 2 wave 1b (H12): "core-<name>" may be combined with other tokens ("core-x+rtbase").
     tokens = set(args.variant.split('+')) if args.variant else set()
@@ -765,7 +781,7 @@ def main():
     # A/B showed no tree-read cost. nohostedtree (or FROSTLINE_HOSTED_TREE_DEFAULT=0) = off.
     if 'nohostedtree' not in tokens and ('hostedtree' in tokens or os.environ.get('FROSTLINE_HOSTED_TREE_DEFAULT', '1') != '0'):
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE=1']
-    if ('indiummetal' in tokens or ut_indium) and 'noshadercache' not in tokens:   # C180: the target's caches too
+    if not overlay_requested and ('indiummetal' in tokens or ut_indium) and 'noshadercache' not in tokens:   # C180: the target's caches too
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE=%s' % (FL_TMP / 'flindium-cache')]
     # lab 3 v46 L3-0268 (opt-in, with indiummetal; installed kits): MSL source compilation for -[MTLDevice
     # newLibraryWithSource:]. The launch worker runs `flmslc.py serve` on $FROSTLINE_STATE/tmp/flmsl-<receipt> for the
@@ -773,7 +789,7 @@ def main():
     # tools (clang-19, llvm-19, llvm-19-dev) the layer refuses the call as before and the launch says why.
     global FLMSL
     flmsl = None
-    if ('indiummetal' in tokens or ut_indium) and INSTALLED:
+    if not overlay_requested and ('indiummetal' in tokens or ut_indium) and INSTALLED:
         msl = FL_HOME / 'frostline/runtime/indium-metal/msl'
         try:
             sys.path.insert(0, str(msl))
@@ -801,8 +817,8 @@ def main():
     # canon4.11 (lab 4 L4-0049): launch caches and verdicts live in the protected state root, outside every guest
     # --allow-output root (the old tmp locations let a guest rewrite cache entries); noverdict = no verdict store
     pcfg = FC.resolve(export=False)
-    flags += [] if 'nocc' in tokens else ['--compile-cache', str(FC.protected_dir(pcfg, 'cc'))]
-    flags += [] if 'noverdict' in tokens else ['--verdict-cache', str(FC.protected_dir(pcfg, 'verdicts'))]
+    flags += [] if 'nocc' in tokens else ['--compile-cache', str(pcfg.protected / 'cc' if overlay_requested else FC.protected_dir(pcfg, 'cc'))]
+    flags += [] if 'noverdict' in tokens else ['--verdict-cache', str(pcfg.protected / 'verdicts' if overlay_requested else FC.protected_dir(pcfg, 'verdicts'))]
     # canon4.33 (build stream, lab-build: UI tests did not run from an installed client, whose sudo kept none of the switches): a UI
     # test (an XCTRunner host with an app under test, IsUITestBundle) turns on what it needs itself: the UI-test target job (C108),
     # the app's second scene (C123) and the hosted tree (C96). The caller's FROSTLINE_UITEST_TARGET_JOB / _APP_SCENE (either form)
@@ -869,7 +885,7 @@ def main():
         assert sha(Path(rb['path']) / 'receipt.json') == rb['receipt_sha256'], 'runtime base layer receipt differs from the recipe'
         flags += ['--runtime-base-layer', rb['path'], '--runtime-base-layer-receipt', rb['receipt_sha256']]
         # canon4.8 P80: verified layer + view plan cache (fingerprint-keyed); variant nolc = full checks every launch
-        flags += [] if 'nolc' in tokens else ['--runtime-base-layer-cache', str(FC.protected_dir(pcfg, 'layercache'))]
+        flags += [] if 'nolc' in tokens else ['--runtime-base-layer-cache', str(pcfg.protected / 'layercache' if overlay_requested else FC.protected_dir(pcfg, 'layercache'))]
         # canon4.12 (lab 4 L4-0066/0067): the locally generated simulator shared cache (protected state root 'dyld', built by
         # `frostline prewarm` from the setup-verified runtime tools next to the layer). The runner admits it only when every
         # check passes (core capability tpidrro-shared-cache, view, identities), else launches without it. nodyldcache = off.
@@ -882,7 +898,7 @@ def main():
         if 'nodyldcache' not in tokens and os.environ.get('FROSTLINE_DYLD_CACHE', 'on') != 'off' and \
                 os.environ.get('FROSTLINE_CHILD_ENV_FROSTLINE_DYLD_CACHE', 'on') != 'off' and \
                 args.app_directory and (not args.xct or xct_cache) and dyld_tools.is_dir():   # route-exception: dyld_tools
-            flags += ['--dyld-cache-root', str(FC.protected_dir(pcfg, 'dyld')), '--dyld-cache-tools', str(dyld_tools)]
+            flags += ['--dyld-cache-root', str(pcfg.protected / 'dyld' if overlay_requested else FC.protected_dir(pcfg, 'dyld')), '--dyld-cache-tools', str(dyld_tools)]
             flags += ['--dyld-cache-generate'] if os.environ.get('FROSTLINE_DYLD_CACHE_GENERATE') == '1' else []
     else:
         assert 'rtbase' not in tokens, 'VARIANT rtbase but the recipe names no runtime base (frostline setup)'
@@ -1021,11 +1037,11 @@ def main():
     # root per generation; jobroot = the turn 3 genuine-RuntimeRoot jobs instead (A/B; clients refuse that store's stamp).
     flags += ['--launchd-job-genuine-root'] if 'jobroot' in tokens else []   # lab 2 L2-LS-0009
     flags += ['--view-ls-bundles', '--stable-simulator-root'] if 'lsd' in tokens and 'jobroot' not in tokens else []
-    flags += ['--lsd-system-store', str(FC.protected_dir(pcfg, 'lsd-store'))] if 'lsd' in tokens else []   # lab 2 L2-LS-0014
+    flags += ['--lsd-system-store', str(FC.protected_dir(pcfg, 'lsd-store'))] if not overlay_requested and 'lsd' in tokens else []   # lab 2 L2-LS-0014
     # lab 2 C29: the installer half of LaunchServices registration runs on every launch route that hosts lsd (run.py registers the
     # bundle the launch receipt names, which every route has)
     flags += ['--lsd-register-app'] if 'lsd' in tokens else []   # lab 2 L2-LS-0015
-    flags += ['--device-identifiers', str(device_identifiers_dir(pcfg))] if 'nodeviceids' not in tokens else []   # lab 2 C61, C63: per device
+    flags += ['--device-identifiers', str(device_identifiers_dir(pcfg))] if not overlay_requested and 'nodeviceids' not in tokens else []   # lab 2 C61, C63: per device
     flags += ['--iosurface-emulated'] if 'iosurfemu' in tokens else []   # lab 2 C66 (experiment, opt-in)
     # lab 2 C79: com.apple.audio.audiohald in DisplayHost by default (audio output: AudioQueue, AVAudioPlayer, AVPlayer, AVAudioEngine;
     # microphone input = silence). `noaudio` restores the route without an audio server (no default device: AQMEIO -66680).
@@ -1156,10 +1172,10 @@ def main():
     flags += ['--trust-roots', str(trust_dir)] if trust_dir.is_dir() and any(trust_dir.glob('*.der')) else []
     # canon4.25 goal 1: the app's saved data on this device (frostline up; run.sh saves it back when the launch ends)
     app_data = os.environ.get('FROSTLINE_APP_DATA_STORE')
-    if app_data and args.app_directory and not args.xct:   # route-exception: app_data
+    if app_data and not overlay_requested and args.app_directory and not args.xct:   # route-exception: app_data
         flags += ['--app-data-store', app_data]
     geo = os.environ.get('FROSTLINE_GEO_CACHE_DIR')   # lab 2 t147: the device's geod cache (up and test alike)
-    if geo:
+    if geo and not overlay_requested:
         flags += ['--geo-cache-dir', geo]
     secrets = os.environ.get('FROSTLINE_LAUNCH_SECRETS')   # canon4.26 goal 2: up --secrets (the runner reads and deletes the file)
     if secrets and os.path.isfile(secrets):
@@ -1668,7 +1684,7 @@ def xct_label(xct, label):
     return 'xct.%s' % mode + ('' if label == 'default' else '+' + label)
 
 
-def prepare_installed(recipe):
+def prepare_installed(recipe, *, private_core=None):
     """Binds the kit recipe to this machine: the core record with this kit's artifact paths, the runtime base layer and
     the derived inputs `frostline setup` wrote (each checked against the kit's content pins)."""
     m = machine_state()
@@ -1705,7 +1721,7 @@ def prepare_installed(recipe):
             assert d['receipt_sha256'] == recipe[key]['receipt_sha256'], name + ' receipt differs from the kit pin'
             recipe[key] = dict(recipe[key], path=d['path'])
     # core record: the kit template with this kit's artifact paths; its receipt names the record's directory as owner
-    core_dir = FL_STATE / 'core'
+    core_dir = private_core if private_core is not None else FL_STATE / 'core'
     core_dir.mkdir(parents=True, exist_ok=True)
     template = json.loads((FL_HOME / 'core/core.template.json').read_text())
     for rel, art in template['build']['artifacts'].items():
@@ -1772,7 +1788,8 @@ def resident_worker_path(plan, home=None):
     """go-device-worker: the kit's Go launch worker that worker.py execs into (no resident Python), or None (FROSTLINE_GO_WORKER=0,
     an MSL service plan, which is Python, or no binary). #1184 review 2: the pin check and the exec of the checked descriptor
     happen together inside the unit (worker.py's bootstrap), which stays the Python worker on any failure."""
-    if os.environ.get('FROSTLINE_GO_WORKER', '1') == '0' or plan.get('flmsl'):
+    if ('dev_overlay_source' in plan or 'dev_overlay_expected' in plan or plan.get('flmsl')
+            or os.environ.get('FROSTLINE_GO_WORKER', '1') == '0'):
         return None
     binary = Path(home or FL_HOME) / 'stack/tools/frostline-resident'
     return str(binary) if binary.is_file() else None
@@ -1842,6 +1859,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     ctl.mkdir(mode=0o700)
     (ctl / 'tmp').mkdir(mode=0o700)
     argv = child_env_to_file(argv, ctl / 'tmp')   # lane net-replay r2: the caller's child env off run.py's command line
+    overlay_source = getattr(args, 'dev_overlay_source', None)
     env = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C', 'PYTHONDONTWRITEBYTECODE': '1', 'GIT_OPTIONAL_LOCKS': '0',
            'ARM_RUNTIME_OUTPUT_ROOT': str(FL_STATE), 'TMPDIR': str(ctl / 'tmp'), 'FROSTLINE_HOME': str(FL_HOME),
            'FROSTLINE_STATE': str(FL_STATE), 'FROSTLINE_CACHE': str(FL_CACHE), 'OS_ACTIVITY_MODE': 'disable',
@@ -1854,9 +1872,16 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     plan = {'kind': 'frostline-installed-launch', 'argv': argv, 'env': env, 'timeout': max(1500, args.app_seconds + 120),
             'output_root': str(FL_STATE), 'core': {'path': str(core_path), 'sha256': core_sha},
             'ksm': ksm_plan(set(getattr(args, 'variant', None).split('+')) if getattr(args, 'variant', None) else set())}   # lab 5 r33
+    worker_args = []
+    if overlay_source is not None:
+        plan['dev_overlay_source'] = str(overlay_source)
+        plan['dev_overlay_expected'] = json.loads(os.environ['FROSTLINE_DEV_OVERLAY_EXPECTED'])
+        env['FROSTLINE_DEV_OVERLAY_EXPECTED'] = json.dumps(plan['dev_overlay_expected'], sort_keys=True)
+        env['FROSTLINE_GO_WORKER'] = '0'
+        worker_args = [str(FL_HOME)]
     if FLMSL:
         plan['flmsl'] = FLMSL   # lab 3 v46 L3-0268: the worker starts and stops the MSL compile service
-    if os.environ.get('FROSTLINE_GO_WORKER') is not None:   # go-device-worker: the runner and serve.py read the switch too
+    if overlay_source is None and os.environ.get('FROSTLINE_GO_WORKER') is not None:   # go-device-worker: the runner and serve.py read the switch too
         env['FROSTLINE_GO_WORKER'] = os.environ['FROSTLINE_GO_WORKER']
     if resident_worker_path(plan):
         plan['resident_worker'] = resident_worker_path(plan)
@@ -1881,13 +1906,17 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     # CENSUS-fixed-limits rows 9 and 12: capture the unit's cgroup counters in ExecStopPost before --collect unloads
     # the unit, so OOM evidence survives the runner or worker being SIGKILLed.
     cgroup_post = [cgroup_stop_post_property(FL_HOME / 'stack/tools/frostline_cgroup.py', ctl / 'unit-cgroup.json')]
+    if overlay_source is not None:
+        cleanup = ['/usr/bin/python3', '-B', '-I', str(FL_HOME / 'stack/tools/frostline_overlay.py'),
+                   'cleanup', str(ctl)]
+        cgroup_post.append('--property=ExecStopPost=-:' + ' '.join(map(_systemd_exec_arg, cleanup)))
     run_unit = lambda extra: subprocess.run(
         ['systemd-run', '--user', '--unit=' + unit, '--collect', '--service-type=exec',
          '--property=RuntimeMaxSec=%d' % max(1620, args.app_seconds + 240), '--property=MemoryMax=%d' % UNIT_MEMORY_MAX,
          '--property=TasksMax=4096', '--property=WorkingDirectory=' + str(ctl),
          '--property=StandardOutput=append:' + str(ctl / 'worker.stdout'),
          '--property=StandardError=append:' + str(ctl / 'worker.stderr')] + cgroup_post + extra +
-        NSGUARD + ['/usr/bin/env', '-i', *['%s=%s' % kv for kv in env.items()], *worker],
+        NSGUARD + ['/usr/bin/env', '-i', *['%s=%s' % kv for kv in env.items()], *worker, *worker_args],
         capture_output=True, text=True, timeout=30, env=uenv)
     q = run_unit(bg)
     if q.returncode and bg:   # a systemd without CPUWeight=idle (< 252): the build runs as before
@@ -1965,7 +1994,8 @@ def ksm_plan(tokens, environ=None, ksm_root=None, owner_path=None, team=None, op
 
 
 INSTALLED_WORKER = r'''"""frostline installed launch worker (canon4.10 H13): runs the kit runner with the recorded argv, then records completion."""
-import json, os, re, select, signal, subprocess, sys, time
+import json, os, re, select, shutil, signal, subprocess, sys, time
+from contextlib import ExitStack
 from pathlib import Path
 RUN = Path.cwd()
 plan = json.loads((RUN / 'launch.json').read_text())
@@ -1976,7 +2006,8 @@ def _go_worker():
     through the very descriptor that is executed (a file swapped after the check is never run). Returns why not; this
     Python worker then runs as before."""
     path = plan.get('resident_worker')
-    if not path or plan.get('flmsl') or os.environ.get('FROSTLINE_GO_WORKER', '1') == '0':
+    if (not path or 'dev_overlay_source' in plan or 'dev_overlay_expected' in plan or plan.get('flmsl')
+            or os.environ.get('FROSTLINE_GO_WORKER', '1') == '0'):
         return None
     try:
         import hashlib
@@ -2069,23 +2100,68 @@ def _wait_child(child, timeout):
 
 
 svc = FS = None
-if plan.get('flmsl'):   # lab 3 v46 L3-0268: the MSL compile service lives exactly as long as the runner
-    try:
-        sys.path.insert(0, plan['flmsl']['msl_dir'])
-        import flmsl_service as FS
-        svc, _ = FS.start(plan['flmsl']['msl_dir'], plan['flmsl']['state'], log=str(RUN / 'flmsl.log'))
-    except Exception as e:
-        (RUN / 'flmsl.log').write_text('flmsl service not started: %r\n' % (e,))
 
+def stop_overlay(signum, _frame):
+    raise InterruptedError(signum)
 
+def overlay_argv(stack, argv, source):
+    kit = Path(sys.argv[1])
+    sys.path.insert(0, str(kit / 'stack/tools'))
+    import frostline_overlay as overlay
+    flags = {arg.split('=', 1)[0] for arg in argv if arg.startswith('--')}
+    overlay.require_local((kit / 'stack/KIT-FILES.json').is_file(),
+                          background=bool(flags & {'--xct', '--dyld-cache-generate', '--prebuilt-record', '--dev-overlay-snapshot'}))
+    signal.signal(signal.SIGTERM, stop_overlay)
+    overlay.reap_stale_snapshots(RUN.parent)
+    lease = overlay.snapshot_lease(RUN)
+    stack.callback(os.close, lease)
+    private_run = RUN / overlay.SNAPSHOT_DIR
+    private_run.mkdir(mode=0o700)
+    stack.callback(shutil.rmtree, private_run, True)
+    kit_content = json.loads((kit / 'stack/KIT-FILES.json').read_text())['content_sha256']
+    snapshot = overlay.stage(Path(source), private_run, kit_content)
+    if overlay.read_snapshot(snapshot, kit_content)['artifacts'] != plan.get('dev_overlay_expected'):
+        raise overlay.Refused('overlay manifest changed after the request')
+    return argv + ['--dev-overlay-snapshot', str(snapshot)]
 try:
-    with (RUN / 'app.stdout').open('xb') as out, (RUN / 'app.stderr').open('xb') as err:
-        child = subprocess.Popen(plan['argv'], stdout=out, stderr=err, env=plan['env'], start_new_session=True)
+    with (RUN / 'app.stdout').open('xb') as out, (RUN / 'app.stderr').open('xb') as err, ExitStack() as stack:
+        argv = plan['argv']
         try:
-            code = _wait_child(child, plan['timeout'])
-        except subprocess.TimeoutExpired:
-            os.killpg(child.pid, signal.SIGKILL)
-            code = _wait_child(child, 10)
+            if 'dev_overlay_expected' in plan and 'dev_overlay_source' not in plan:
+                raise ValueError('overlay source missing before worker spawn')
+            if 'dev_overlay_source' in plan:
+                argv = overlay_argv(stack, argv, plan['dev_overlay_source'])
+        except (OSError, ValueError) as error:
+            err.write(('frostline: %s\n' % error).encode())
+            code = 128 + signal.SIGTERM if isinstance(error, InterruptedError) else 2
+        else:
+            if plan.get('flmsl'):   # lab 3 v46 L3-0268: the MSL compile service lives exactly as long as the runner
+                try:
+                    sys.path.insert(0, plan['flmsl']['msl_dir'])
+                    import flmsl_service as FS
+                    svc, _ = FS.start(plan['flmsl']['msl_dir'], plan['flmsl']['state'], log=str(RUN / 'flmsl.log'))
+                except Exception as e:
+                    (RUN / 'flmsl.log').write_text('flmsl service not started: %r\n' % (e,))
+            try:
+                child = subprocess.Popen(argv, stdout=out, stderr=err, env=plan['env'], start_new_session=True)
+            except OSError as error:
+                err.write(('frostline: %s\n' % error).encode())
+                code = 128 + signal.SIGTERM if isinstance(error, InterruptedError) else 2
+            else:
+                try:
+                    code = _wait_child(child, plan['timeout'])
+                except subprocess.TimeoutExpired:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    code = _wait_child(child, 10)
+                except InterruptedError:
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                    os.killpg(child.pid, signal.SIGTERM)
+                    try:
+                        _wait_child(child, 3)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(child.pid, signal.SIGKILL)
+                        _wait_child(child, 10)
+                    code = 128 + signal.SIGTERM
 finally:
     if FS is not None:
         FS.stop(svc)

@@ -389,22 +389,23 @@ def _fast(directory):
     return box['result'], round(time.monotonic() - started, 2)
 
 
-def verify(module, module_path, directory, digest, cache_dir, force_full=False):
+def verify(module, module_path, directory, digest, cache_dir, force_full=False, *, read_only=False):
     """base_layer.verify(directory, digest) through the cache (canon4.10 fast path, then P80/P84).
     force_full=True bypasses and invalidates any fast seal so a known mismatch never reuses a rotating slice."""
     t0 = time.monotonic()
     cache_dir = Path(cache_dir)
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    if not read_only:
+        cache_dir.mkdir(parents=True, exist_ok=True)
     (fk, nd), early_s = _fast(directory)
     module_sha = _module_id(module, module_path)
     info = {'fast_key': fk, 'fast_dirs': nd, 'fast_s': round(time.monotonic() - t0, 2), 'fast_prefetched_s': early_s}
     seal_path = cache_dir / (fk + '.seal')
-    if force_full and seal_path.is_file():
+    if not read_only and force_full and seal_path.is_file():
         try:
             os.replace(seal_path, cache_dir / (fk + '.bad'))
         except OSError:
             pass
-    if not force_full and seal_path.is_file():
+    if not read_only and not force_full and seal_path.is_file():
         seal = _load(seal_path)
         key = hashlib.sha256(('%s\n%s\n%s\n' % (digest, module_sha, seal['fingerprint'])).encode()).hexdigest()
         path = cache_dir / (key + '.verify')
@@ -433,7 +434,7 @@ def verify(module, module_path, directory, digest, cache_dir, force_full=False):
     if not force_full and path.is_file():
         old = _load(path)
         if old.get('receipt_sha256') == digest and old.get('cache_version') == VERSION:
-            if 'entries' in old:
+            if 'entries' in old and not read_only:
                 _store_split(path, old)
             entries_path = path.with_suffix('.entries')
             if entries_path.is_file():
@@ -444,9 +445,10 @@ def verify(module, module_path, directory, digest, cache_dir, force_full=False):
     if rec is None:
         rec = module.verify(directory, digest)
         assert len(rec['entries']) + 1 == n, 'fingerprint entry count differs from the verified layer'
-        _store_split(path, rec)
+        if not read_only:
+            _store_split(path, rec)
         info['cache'] = 'miss'
-    if fast_key(directory)[0] == fk:   # nothing moved under the full path: seal it for the fast key
+    if not read_only and fast_key(directory)[0] == fk:   # nothing moved under the full path: seal it for the fast key
         _seal(cache_dir, fk, fp, n, key, lines)
         info['sealed'] = True
     info['seconds'] = round(time.monotonic() - t0, 2)
@@ -567,7 +569,7 @@ def _verdicts_module():
     return module
 
 
-def custody_verify(module, module_path, directory, digest, cache_dir, verdict_dir, guest_roots, revoke=None, force_full=False):
+def custody_verify(module, module_path, directory, digest, cache_dir, verdict_dir, guest_roots, revoke=None, force_full=False, *, read_only=False):
     """verify() without the walk while a protected custody record still names the layer; otherwise verify() and
     (when protected) record custody. Returns (record, info) as verify(). revoke(reason) runs if the background
     fingerprint disagrees with the record. force_full=True bypasses custody and fast seals for a full re-verify."""
@@ -602,12 +604,12 @@ def custody_verify(module, module_path, directory, digest, cache_dir, verdict_di
                     # Fresh within the cooldown: do not run during startup/first-minute idle, but still schedule
                     # a check when the cooldown expires so a launch that stays up past the hour gets rechecked.
                     defer_s = max(base_delay, recheck_s - age_s)
-                    bg = _background_check(directory, record, path, revoke, delay_override=defer_s, recheck_s=recheck_s)
+                    bg = _background_check(directory, record, path, revoke, delay_override=defer_s, recheck_s=recheck_s, read_only=read_only)
                     bg['fresh_age_s'] = round(age_s, 1)
                 else:
                     # Overdue past 2 * recheck_s (e.g. short launches kept missing T+120s): shorten delay back to 20 s
                     delay = min(base_delay, 20.0) if (recheck_s > 0 and age_s >= 2 * recheck_s) else base_delay
-                    bg = _background_check(directory, record, path, revoke, delay_override=delay, recheck_s=0.0)
+                    bg = _background_check(directory, record, path, revoke, delay_override=delay, recheck_s=0.0, read_only=read_only)
                 info = {'fingerprint': record['fingerprint'], 'fingerprint_entries': record['entries'], 'key': record['key'],
                         'cache': 'custody', 'custody_established': record['established'],
                         'seconds': round(time.monotonic() - t0, 3), 'entries': 'lazy',
@@ -615,9 +617,11 @@ def custody_verify(module, module_path, directory, digest, cache_dir, verdict_di
                 return _LazyEntries({k: v for k, v in rec.items() if k != 'entries'}, verify_path.with_suffix('.entries')), info
     # When recording a new custody record (miss or forced re-verify), never trust an old fast seal / rotating slice:
     # force_full=True runs the full fingerprint + base_layer.verify so a changed layer is never recorded under an old key.
-    rec, info = verify(module, module_path, directory, digest, cache_dir, force_full=force_full or (not refused))
+    rec, info = verify(module, module_path, directory, digest, cache_dir, force_full=force_full or (not refused), read_only=read_only)
     info['custody'] = ('refused: ' + '; '.join(refused)) if refused else 'recorded'
-    if not refused:
+    if read_only:
+        info['custody'] = 'read-only'
+    if not refused and not read_only:
         # canon4.11 fix: the custody record holds the FULL v2 fingerprint, the value the background walk recomputes.
         info['custody_fingerprint_s'] = time.monotonic()
         full_fp, full_n = fingerprint(directory)
@@ -673,7 +677,7 @@ def _note_inconclusive(custody_path, record, status):
         status['record'] = 'unwritable'
 
 
-def _background_check(directory, record, custody_path, revoke, fingerprint_fn=None, delay_override=None, recheck_s=0.0, status=None):
+def _background_check(directory, record, custody_path, revoke, fingerprint_fn=None, delay_override=None, recheck_s=0.0, status=None, *, read_only=False):
     """full fingerprint after a delay, nice 19 + ionice idle with one process; returns the status dict the thread updates.
     fingerprint_fn (tests) replaces the walk; it returns (fingerprint, entries) or raises when the scan cannot complete.
     When recheck_s > 0, the thread wakes when the cooldown expires, checks whether another process already refreshed
@@ -730,27 +734,30 @@ def _background_check(directory, record, custody_path, revoke, fingerprint_fn=No
             status.update(seconds=round(time.monotonic() - t0, 2), entries=n)
             break
         if fp is None:
-            _note_inconclusive(custody_path, record, status)
+            if not read_only:
+                _note_inconclusive(custody_path, record, status)
             status['done'] = True
             return
         say({'confirmed': fp == record['fingerprint'], 'seconds': status['seconds'], 'entries': n})
         if fp == record['fingerprint']:
             status['state'] = 'confirmed'
-            try:
-                _store(custody_path, dict({k: v for k, v in record.items() if k != 'inconclusive'}, established=time.time()))
-            except OSError:
-                pass
+            if not read_only:
+                try:
+                    _store(custody_path, dict({k: v for k, v in record.items() if k != 'inconclusive'}, established=time.time()))
+                except OSError:
+                    pass
             status['done'] = True
             return
         status.update(state='revoked', fingerprint=fp)   # a completed scan found a real difference
-        try:
-            os.unlink(custody_path)
-        except OSError:
-            pass
-        try:
-            _store(custody_path.with_suffix('.revoked'), {'at': time.time(), 'expected': record['fingerprint'], 'found': fp})
-        except OSError:
-            pass
+        if not read_only:
+            try:
+                os.unlink(custody_path)
+            except OSError:
+                pass
+            try:
+                _store(custody_path.with_suffix('.revoked'), {'at': time.time(), 'expected': record['fingerprint'], 'found': fp})
+            except OSError:
+                pass
         status['done'] = True
         if revoke is not None:
             revoke('base layer fingerprint differs from its custody record')

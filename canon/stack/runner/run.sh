@@ -9,6 +9,11 @@
 # --initial-url via launch.py --metro-front-port) go through it. It is stopped by its pid when the launch returns.
 set -u
 RUN="$1"; BOUND="${2:-600}"; CACHE="${3:-off}"
+OVERLAY=()
+if [ -n "${4:-}" ]; then
+  OVERLAY=(--dev-overlay-source="$4")
+  unset FROSTLINE_APP_DATA_STORE FROSTLINE_GEO_CACHE_DIR
+fi
 : "${RECIPE:?RECIPE must name the canon3 recipe}"; : "${RECIPE_SHA:?RECIPE_SHA must name its digest}"
 # canon4.10 H13: installed mode (FROSTLINE_HOME = the kit, FROSTLINE_STATE = writable state, FROSTLINE_CACHE = setup cache)
 R="${FROSTLINE_STATE:-/run/ios-linux-lab-1000}"
@@ -113,9 +118,11 @@ phase dns-build-start
 if [ "${FROSTLINE_DNSSD_REUSE:-on}" != off ]; then
   # lab 3 0223: an installed kit's prebuilt template (kit_native_prebuilt.py) is used first: no compiler on the user's box
   KITDNS=(); [ -n "${FROSTLINE_HOME:-}" ] && [ -d "$FROSTLINE_HOME/prebuilt-dnssd" ] && KITDNS=(--kit-store "$FROSTLINE_HOME/prebuilt-dnssd")
+  DNS_STATE="${FROSTLINE_STATE_DIR:-$R/frostline-state}"
+  if [ "${#OVERLAY[@]}" -ne 0 ]; then DNS_STATE="$RUN/dns-state"; fi
   ( python3 -B "$STACK/tools/dnssd_reuse.py" --build-py "$DNS_BUILD_PY" \
         --archive "$DNS_ARCHIVE" --out "$BUILD_OUT/product" --prefix "$PREFIX" \
-        --state "${FROSTLINE_STATE_DIR:-$R/frostline-state}" "${KITDNS[@]}" \
+        --state "$DNS_STATE" "${KITDNS[@]}" \
         > "$RUN/dns-build.stdout" 2> "$RUN/dns-build.stderr"; echo $? > "$RUN/dns-build.exit" ) &
 else
 ( python3 -B "$DNS_BUILD_PY" \
@@ -286,7 +293,7 @@ EXTRA=""
 CENSUS=""; [ "${CANON3_CENSUS:-0}" = 1 ] && CENSUS="--census"
 python3 -B "$STACK/runner/launch.py" --build-record "$BUILD_RECORD" --build-sha256 "$BUILD_SHA" \
     --recipe "$RECIPE" --recipe-sha256 "$RECIPE_SHA" --variant "${CANON3_VARIANT:-}" --app-seconds "${APP_SECONDS:-600}" $CENSUS \
-    ${FPORT:+--metro-front-port "$FPORT"} ${DEVICE_AUTH:+--metro-front-addr "$DEVICE_AUTH"} "${APPARGS[@]}" --log "$RUN/wrapper-phase.jsonl" $EXTRA > "$RUN/launch.stdout" 2> "$RUN/launch.stderr"
+    ${FPORT:+--metro-front-port "$FPORT"} ${DEVICE_AUTH:+--metro-front-addr "$DEVICE_AUTH"} "${APPARGS[@]}" "${OVERLAY[@]}" --log "$RUN/wrapper-phase.jsonl" $EXTRA > "$RUN/launch.stdout" 2> "$RUN/launch.stderr"
 WEXIT=$?
 echo "wrapper-exit=$WEXIT"
 # canon4.9 H11: a failed launch (launch.py refused or crashed) ends the run now instead of at the monitor bound

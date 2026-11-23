@@ -256,16 +256,19 @@ def unmount(target):
     subprocess.run(UMOUNT + [str(target)], timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, tree_identity, revoke=None, reuse=True):
-    """(record, info): the generation's view mounted at prefix/runtime-resources; builds it on a miss."""
+def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, tree_identity, revoke=None, reuse=True, read_only=False):
+    """(record, info): the generation's view mounted at prefix/runtime-resources. Read-only callers require an existing generation."""
     t0 = time.monotonic()
     tree_identity = _link_tolerant(tree_identity)   # lab 2 C15
     prefix = Path(prefix)
     views = Path(state_dir) / 'views'
-    views.mkdir(mode=0o700, exist_ok=True)
+    if not read_only:
+        views.mkdir(mode=0o700, exist_ok=True)
     home = views / view_key
     info = {'key': view_key, 'state': None}
     if not (home / 'record.json').is_file():
+        if read_only:
+            raise FileNotFoundError('no existing generation for the overlay launch')
         namespace = prefix.parent.parent
         build_ns = namespace / ('dn-' + secrets.token_hex(4))
         build_ns.mkdir(mode=0o700)
@@ -328,10 +331,11 @@ def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, t
             shutil.rmtree(build_ns, ignore_errors=True)
         info['build_s'] = round(time.monotonic() - t0, 3)
     stored = json.loads((home / 'record.json').read_text())
-    try:   # canon4.34: the view GC (stack/tools/frostline_views.py) keeps views used recently and by the last kits
-        (home / '.used').touch()
-    except OSError:
-        pass
+    if not read_only:
+        try:   # canon4.34: the view GC (stack/tools/frostline_views.py) keeps views used recently and by the last kits
+            (home / '.used').touch()
+        except OSError:
+            pass
     build_prefix = stored['build_prefix']
     assert len(build_prefix) == len(str(prefix)) and Path(build_prefix).parent.parent == prefix.parent.parent, \
         'view built for another prefix shape'
@@ -343,11 +347,11 @@ def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, t
                                                    'identity': stored['identity'], 'entries': stored['entries']})
     info['state'] = info['state'] or 'reused'
     info['seconds'] = round(time.monotonic() - t0, 3)
-    info['background'] = _background_check(home, stored['identity'], tree_identity, revoke)
+    info['background'] = _background_check(home, stored['identity'], tree_identity, revoke, read_only=read_only)
     return record, info
 
 
-def _background_check(home, expected_identity, tree_identity, revoke):
+def _background_check(home, expected_identity, tree_identity, revoke, *, read_only=False):
     # lab 2 t174: the identity alone, not the whole stored record (46 MB of JSON, ~150 MiB decoded) for the 20 s the check waits
     status = {'state': 'scheduled', 'delay_s': float(os.environ.get('FROSTLINE_VIEW_CHECK_DELAY_S', 20))}
 
@@ -365,10 +369,11 @@ def _background_check(home, expected_identity, tree_identity, revoke):
             status['state'] = 'confirmed'
             return
         status.update(state='revoked', identity=identity)
-        try:
-            os.rename(home, home.with_name('.revoked-%s-%d' % (home.name, int(time.time()))))
-        except OSError:
-            pass
+        if not read_only:
+            try:
+                os.rename(home, home.with_name('.revoked-%s-%d' % (home.name, int(time.time()))))
+            except OSError:
+                pass
         if revoke is not None:
             revoke('resource view generation differs from its build identity')
     threading.Thread(target=run, name='resource-view-check', daemon=True).start()

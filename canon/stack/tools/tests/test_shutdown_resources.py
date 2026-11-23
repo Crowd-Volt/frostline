@@ -1,6 +1,7 @@
 """Shutdown observations never authorize eviction or hide unknown cleanup."""
 import json
 from pathlib import Path
+from typing import Any
 import sys
 import tempfile
 import unittest
@@ -18,14 +19,15 @@ class Resources(unittest.TestCase):
         self.state = Path(self.tmp.name)
         self.run = self.state / STATE_RUN_DIR / 'r/20261114T211829Z-aaaa'
         self.run.mkdir(parents=True)
-        self.session = dict(prefix=str(self.state / 'dn-12345678/p'), app_run=str(self.run))
+        prefix = str(self.state / 'dn-12345678/p')
+        self.session: dict[str, Any] = dict(prefix=prefix, app_run=str(self.run))
         self.generation = 'a' * 64
         self.target = str(self.state / 'sr-aaaaaaaa/p/runtime-resources')
         self.source = str(self.state / 'protected/views' / self.generation / 'runtime-resources')
         self.mount = dict(mount_id='574', root=self.source, target=self.target)
         self.receipt = dict(stable_simulator_root=dict(path=self.target, generation=self.generation,
             state='mounted', named_by='generation', mount=self.mount.copy()), view_cache=dict(key=self.generation),
-            resource_view=dict(view_root=self.session['prefix'] + '/runtime-resources',
+            resource_view=dict(view_root=prefix + '/runtime-resources',
                 view_generation=dict(key=self.generation, home=str(Path(self.source).parent))))
         self.write()
 
@@ -47,6 +49,26 @@ class Resources(unittest.TestCase):
         self.receipt['stable_simulator_root'].update(state='reused', mount={'mount_id': '574'})
         self.write()
         self.assertTrue(self.inspect()['cleanup_verified'])
+
+    def test_applied_overlay_reports_private_cleanup_and_reused_view(self) -> None:
+        desired = {'display_host': 'b' * 64}
+        self.session.update(dev_overlay={'requested': desired, 'applied': desired})
+        self.receipt['dev_overlay'] = {'artifacts': desired, 'applied': desired}
+        self.receipt['view_cache']['state'] = 'reused'
+        stable = self.receipt.pop('stable_simulator_root')
+        self.write()
+        result = self.inspect()
+        self.assertTrue(result['cleanup_verified'], result)
+        self.assertEqual(result['retained_shared_caches'], [])
+        self.assertEqual(result['private_mounts'], 'clean')
+        self.assertFalse(self.inspect(stopped=False)['cleanup_verified'])
+        self.receipt['stable_simulator_root'] = stable
+        self.write()
+        self.assertFalse(self.inspect()['cleanup_verified'])
+        self.receipt.pop('stable_simulator_root')
+        self.receipt['dev_overlay']['applied'] = {'display_host': 'c' * 64}
+        self.write()
+        self.assertFalse(self.inspect()['cleanup_verified'])
 
     def test_busy_private_and_runtime_survivor(self):
         private = dict(self.mount, target=self.session['prefix'] + '/runtime-resources')
@@ -129,7 +151,7 @@ class PublicPaths(unittest.TestCase):
         import types
         import time
         source = Path(__file__).resolve().parents[1] / 'frostline.py'
-        names = {'_cmd_down', 'cmd_status', 'shutdown_resources', 'Fail'} | {'stop_requester', '_proc_ppid_uid', '_proc_comm', '_why_text', 'note_stop', 'session_started', '_epoch_text', 'down_mismatch', '_down_addressed', '_standby_claim_held', '_down_ask', 'STOP_REQUESTS', 'STOP_REQUESTS_MAX_BYTES'}
+        names = {'cmd_down', '_cmd_down', 'cmd_status', 'shutdown_resources', 'Fail'} | {'stop_requester', '_proc_ppid_uid', '_proc_comm', '_why_text', 'note_stop', 'session_started', '_epoch_text', 'down_mismatch', '_down_addressed', '_standby_claim_held', '_down_ask', 'STOP_REQUESTS', 'STOP_REQUESTS_MAX_BYTES'}
         nodes = [n for n in ast.parse(source.read_text()).body if getattr(n, 'name', None) in names
                  or (isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', None) in names)]
         session = dict(self.session, id='selected', run=str(self.run), state=state, t_up=0)
@@ -143,6 +165,7 @@ class PublicPaths(unittest.TestCase):
             write_session=lambda *a, **k: None, _comm=lambda p: b'', T_START=time.time(),
             _learn_services_at_down=lambda *a: None, _trace_abort=lambda s: None,
             _cache_reorder_kick=lambda: {'state': 'scheduled', 'kind': 'cache-builder'},
+            _bg_release_if_due=lambda: None, _bg_hold=lambda: None,
             stop_execs=lambda **k: [], require_read=lambda s, device=None: s,
             re=__import__('re'), contextlib=__import__('contextlib'), CALLER=None, sys=__import__('sys'),
             math=__import__('math'), stat=__import__('stat'), fcntl=__import__('fcntl'))
@@ -153,7 +176,7 @@ class PublicPaths(unittest.TestCase):
         ns, args = self.cli()
         with patch.object(S, 'mount_census', return_value=[self.mount]):
             for _ in range(2):
-                out = ns['_cmd_down'](args)
+                out = ns['cmd_down'](args)
                 self.assertTrue(out['ok'])
                 self.assertTrue(out['shutdown_resources']['runtime_stopped'])
             self.assertEqual(ns['cmd_status'](args)['shutdown_resources'], out['shutdown_resources'])
@@ -161,7 +184,7 @@ class PublicPaths(unittest.TestCase):
     def test_active_dead_supervisor_and_cache_builder_separate(self):
         ns, args = self.cli('running')
         with patch.object(S, 'mount_census', return_value=[self.mount]):
-            out = ns['_cmd_down'](args)
+            out = ns['cmd_down'](args)
         self.assertTrue(out['ok'])
         self.assertEqual(out['order_records']['kind'], 'cache-builder')
         self.assertTrue(out['shutdown_resources']['runtime_stopped'])
@@ -169,7 +192,7 @@ class PublicPaths(unittest.TestCase):
     def test_public_ended_label_not_cleanup_and_status_denied(self):
         ns, args = self.cli()
         with patch.object(S, 'mount_census', side_effect=PermissionError):
-            self.assertFalse(ns['_cmd_down'](args)['ok'])
+            self.assertFalse(ns['cmd_down'](args)['ok'])
         def denied(*args):
             raise ns['Fail']('cleanup-failed', 'denied')
         ns['killrun'] = denied
@@ -181,7 +204,7 @@ class PublicPaths(unittest.TestCase):
     def assert_unverified(self, rows=None):
         ns, args = self.cli()
         with patch.object(S, 'mount_census', return_value=[self.mount] if rows is None else rows):
-            out = ns['_cmd_down'](args)
+            out = ns['cmd_down'](args)
         self.assertFalse(out['ok'])
         self.assertTrue(out['shutdown_resources']['runtime_stopped'])
         self.assertFalse(out['shutdown_resources']['cleanup_verified'])
@@ -248,7 +271,7 @@ class PublicPaths(unittest.TestCase):
         self.write()
         ns, args = self.cli()
         with patch.object(S, 'mount_census', return_value=[self.mount]):
-            self.assertTrue(ns['_cmd_down'](args)['ok'])
+            self.assertTrue(ns['cmd_down'](args)['ok'])
 
     def test_utf8_byte_limit_refuses_public_receipt(self):
         self.receipt['padding'] = '\u00e9' * (3 * 1024 * 1024)
