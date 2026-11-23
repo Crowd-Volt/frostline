@@ -1114,6 +1114,19 @@ else changes (same runtime core, same compiled parts).
   (stop) other members' device processes, and anything it can read it can use. Landlock limits where a tool writes, and
   the CLI refuses commands on other members' devices, but neither is a boundary against a member's own code. Real per-
   member isolation is planned before Frostline is offered to people who do not trust each other.
+- **Page merging (KSM) is for single-owner boxes only (4.37.12+).** `install.sh --single-owner` starts the kernel's
+  same-page merging and lets each device's processes join it. Identical memory pages of different devices are then kept
+  once (MEASURED: about twice as many idle devices fit in the same memory). A merged page is copy-on-write, so writing to
+  it takes a page fault, and that fault's timing tells the writing code whether another device held the same bytes: a
+  side channel between devices. That is why it is never on by default and never on a team box: `--team` refuses
+  `--single-owner`, an upgrade of a team box turns it off, and on a team box no launch marks its devices, whatever a
+  member passes (`--variant ksm`, `FROSTLINE_CHILD_ENV_FROSTLINE_KSM=on` and a running ksmd change nothing there). Only an admin can opt a team
+  box in: `sudo python3 -B /opt/frostline/stack/tools/frostline_ksm.py team-allow --accept-side-channel` (root writes
+  `/etc/frostline/ksm-team`; `team-deny` withdraws it and lists the devices still marked, which `frostline down` and `up`
+  clear). `--variant noksm` (or `FROSTLINE_CHILD_ENV_FROSTLINE_KSM=off`, the form that crosses sudo) keeps one device out on any box. `frostline_ksm.py disable
+  --no-persist` stops the scanning for the box and leaves the pages already merged merged; `disable --unmerge` gives the
+  memory back and refuses when the host lacks the room. Needs Linux 6.10+ (the installer already needs 6.11+). KSM itself is
+  host-wide: it does not stop another program on the box from registering its own memory.
 - **What team mode does guard (4.36):** paths a member names are used only inside their own stage (`/var/tmp/frostline-
   stage-UID/`, which the `frostline` command fills and empties as you): output options (`exec --report/--diag`, `test
   --junit`, `record DIR`, `audio --out`, `report --out`, `flow --output`, `strip --out`, `motion --plot`, `screenshot

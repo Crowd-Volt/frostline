@@ -503,8 +503,8 @@ class LaunchExecStopPost(unittest.TestCase):
         import stat
         import time
         tree = ast.parse(self.LAUNCH_PY.read_text())
-        want_fns = {'_systemd_exec_arg', 'cgroup_stop_post_property', 'installed_launch', 'resident_worker_path', 'child_env_to_file'}
-        want_vars = {'INSTALLED_WORKER', 'FLMSL'}
+        want_fns = {'_systemd_exec_arg', 'cgroup_stop_post_property', 'installed_launch', 'resident_worker_path', 'child_env_to_file', 'ksm_plan'}
+        want_vars = {'INSTALLED_WORKER', 'FLMSL', 'KSM_ROOT', 'KSM_OWNER'}
         keep = [n for n in tree.body
                 if (isinstance(n, ast.FunctionDef) and n.name in want_fns)
                 or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '') in want_vars for t in n.targets))]

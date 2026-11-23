@@ -201,6 +201,33 @@ class LaunchWorker(unittest.TestCase):
             self.assertFalse(exe.endswith(FR.NAME))
             self.assertNotIn('fallback', err)
 
+    def test_worker_py_applies_ksm_before_the_go_exec(self) -> None:
+        if not Path('/proc/self/ksm_stat').exists() or tuple(map(int, os.uname().release.split('.')[:2])) < (6, 10):
+            self.skipTest('kernel without KSM exec inheritance')
+        binary = worker_binary()
+        if binary is None:
+            self.skipTest('no Go toolchain')
+        for merge in (True, False):
+            with self.subTest(merge=merge), tempfile.TemporaryDirectory() as root:
+                run = Path(root)
+                plan = {'kind': 'frostline-installed-launch',
+                        'argv': ['/bin/sh', '-c', 'readlink /proc/$PPID/exe >&2; exec cat /proc/self/ksm_stat'],
+                        'env': {'PATH': '/usr/bin:/bin'}, 'timeout': 30, 'output_root': root,
+                        'resident_worker': str(binary), 'ksm': {'merge': merge}}
+                (run / 'launch.json').write_text(json.dumps(plan))
+                (run / 'worker.py').write_text(_python_worker_source())
+                # Start pre-marked for the denial case so skipping the setter fails both arms.
+                bootstrap = (
+                    'import ctypes, runpy; '
+                    f'assert ctypes.CDLL(None).prctl(67, {int(not merge)}, 0, 0, 0) == 0; '
+                    'runpy.run_path("worker.py", run_name="__main__")')
+                result = subprocess.run([sys.executable, '-B', '-I', '-c', bootstrap], cwd=run,
+                                        env={'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((run / 'app.stderr').read_text().strip(), str(binary))
+                self.assertIn('ksm_merge_any: ' + ('yes' if merge else 'no'), (run / 'app.stdout').read_text())
+                self.assertIs(json.loads((run / 'ksm.json').read_text())['applied'], True)
+
     def test_same_completion_as_the_python_worker(self):
         binary = worker_binary()
         if binary is None:

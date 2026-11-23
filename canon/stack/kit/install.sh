@@ -22,6 +22,9 @@
 #                     member gets their own default device and app names) and frostline-admin (may act on anyone's device
 #                     or app with --force), and one sudo rule for the users group. Add people with
 #                     `sudo usermod -aG frostline-users NAME`. A box where frostline-users already exists keeps it on upgrade.
+#   --single-owner    one person (or one CI job) owns every device on this box: start the kernel's page merging (ksmd) at
+#                     boot and let devices join it (about twice as many idle devices fit in the same memory). Never on a team
+#                     box: it is refused with --team. --no-single-owner turns it off again. The choice is kept on upgrade.
 #   -v, --verbose     every check and every command's output (the log always has them)
 #   --force           continue although a platform check failed (unsupported; for experiments)
 #   --lab-validation  Frostline developers only: install beside a Frostline lab tree
@@ -39,7 +42,7 @@
 set -euo pipefail
 
 LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=/var/lib/frostline; SVC_USER=frostline; KIT=""; RUN_SETUP=1; FORCE=0;
-VERBOSE=0; ADMIN_RULE=1; ASK=0; IMAGE=""; PREWARM=1; KEEP_PREV=0; TEAM=0
+VERBOSE=0; ADMIN_RULE=1; ASK=0; IMAGE=""; PREWARM=1; KEEP_PREV=0; TEAM=0; SINGLE_OWNER=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
@@ -55,14 +58,17 @@ while [ $# -gt 0 ]; do
     --keep-prev) KEEP_PREV=1 ;;   # canon4.34: frostline update keeps the previous kit for --rollback
     --no-admin-rule) ADMIN_RULE=0 ;;
     --team) TEAM=1; TEAM_ASKED=1 ;;   # lab 4 L4-0226
+    --single-owner) SINGLE_OWNER=1 ;;   # lab 5 r34: KSM page merging of devices (root's ruling: single-owner boxes only)
+    --no-single-owner) SINGLE_OWNER=0 ;;
     --force) FORCE=1 ;;
     -v|--verbose) VERBOSE=1 ;;
     --lab-validation) LABVAL=1 ;;
-    -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "install.sh: unknown option $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
 done
+if [ "${TEAM_ASKED:-0}" = 1 ] && [ "$SINGLE_OWNER" = 1 ]; then echo "install.sh: --single-owner and --team together: a team box never merges device pages (see --help)" >&2; exit 2; fi
 # canon4.26: --image - keeps the streamed image on fd 3; nothing else in the installer may read it
 if [ "$IMAGE" = - ]; then exec 3<&0 0</dev/null; fi
 if [ -z "$MODE" ]; then
@@ -871,6 +877,21 @@ else
   fi
 fi
 
+# lab 5 r34 (root's ruling on #1183): device page merging (KSM). MEASURED lab 5 r33: 12-15 -> 23-24 idle devices in 14 GiB.
+# Merged pages are copy-on-write, so a write fault's timing tells a device whether another device holds the same page: a
+# cross-member side channel. So it is on only where the admin says one owner has the box (--single-owner, kept in
+# /etc/frostline/ksm), never on a team box; launch.py's auto mode reads the same file and the team group.
+KSM_FILE=/etc/frostline/ksm; KSM_NOW=$(cat "$KSM_FILE" 2>/dev/null || true)
+if [ "$TEAM" = 1 ]; then
+  [ "$SINGLE_OWNER" = 1 ] && warn "--single-owner" "ignored: this is a team box (frostline-users); page merging stays off"
+  if [ "$KSM_NOW" = single-owner ]; then
+    doit "Page merging off (team box)" sh -c "printf 'team\n' > '$KSM_FILE' && chmod 0644 '$KSM_FILE' && python3 -B '$PREFIX/stack/tools/frostline_ksm.py' disable --no-persist"
+  fi
+elif [ "$SINGLE_OWNER" = 1 ] || { [ -z "$SINGLE_OWNER" ] && [ "$KSM_NOW" = single-owner ]; }; then
+  doit "Page merging for devices (single-owner box)" sh -c "printf 'single-owner\n' > '$KSM_FILE' && chmod 0644 '$KSM_FILE' && python3 -B '$PREFIX/stack/tools/frostline_ksm.py' enable --persist"
+elif [ "$SINGLE_OWNER" = 0 ] && [ "$KSM_NOW" = single-owner ]; then
+  doit "Page merging off (--no-single-owner)" sh -c "printf 'shared\n' > '$KSM_FILE' && chmod 0644 '$KSM_FILE' && python3 -B '$PREFIX/stack/tools/frostline_ksm.py' disable --no-persist"
+fi
 echo
 if [ "$MODE" = check ]; then
   echo "  ${D}$WOULD change$([ $WOULD = 1 ] || echo s) would be made. Nothing was changed.${N}"; [ "$FAIL" -eq 0 ]; exit $?

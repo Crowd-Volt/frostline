@@ -206,7 +206,8 @@ class CacheDisable(unittest.TestCase):
                                'dns_sd_serve': {'path': 'fake', 'sha256': 'sha'},
                                'kit': {'recipe_content_sha256': 'legacy-kit'}},
                        runner='fake-runner', core_path='fake', core_sha='sha', xct=None,
-                       additions_dir='fake', additions_sha='sha', sha=lambda p: 'sha')
+                       additions_dir='fake', additions_sha='sha', sha=lambda p: 'sha',
+                       ksm_plan=lambda tokens: {'merge': None, 'why': 'test'})   # lab 5 r33
             execute(node.body[:end + 1], ctx)
             self.assertNotIn('--dyld-cache-root', ctx['plan']['argv'])
             self.assertNotIn('--dyld-cache-generate', ctx['plan']['argv'])

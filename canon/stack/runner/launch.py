@@ -63,6 +63,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'pace60', 'pace120', 'pacediag', 'nopace', 'noverdict', 'swpool', 'swserial', 'noswpool', 'sdfmemo', 'nosdfmemo',
                       'commitprobe', 'noophold0', 'daemoncache', 'nodaemoncache',
                       'dhcache', 'nodhcache',   # lab 2 t176: DisplayHost on the shared cache (self-checked) / not
+                      'ksm', 'noksm',   # lab 5 r33: device processes join KSM (kernel same-page merging); see ksm_plan()
                       'monframes', 'monpng', 'fullrecord',   # lab 4 L4-0129 (diagnostic: monitor frame files, the full run record)
                       'noaxlazy', 'axlazy',   # lab 4 L4-0130: no lazy AX runtime; lazy with the AccessibilityBundles (L4-0132: the default)
                       'noaxneg',   # lab 4 L4-0139: no AX negative connect cache (LinuxAXLookupCache.dylib)
@@ -1851,7 +1852,8 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
            'FROSTLINE_VIEW_MOUNT': json.dumps(['sudo', '-n', '/usr/bin/python3', '-B', str(FL_HOME / 'stack/tools/frostline_mount.py'), 'mount']),
            'FROSTLINE_VIEW_UMOUNT': json.dumps(['sudo', '-n', '/usr/bin/python3', '-B', str(FL_HOME / 'stack/tools/frostline_mount.py'), 'umount'])}
     plan = {'kind': 'frostline-installed-launch', 'argv': argv, 'env': env, 'timeout': max(1500, args.app_seconds + 120),
-            'output_root': str(FL_STATE), 'core': {'path': str(core_path), 'sha256': core_sha}}
+            'output_root': str(FL_STATE), 'core': {'path': str(core_path), 'sha256': core_sha},
+            'ksm': ksm_plan(set(getattr(args, 'variant', None).split('+')) if getattr(args, 'variant', None) else set())}   # lab 5 r33
     if FLMSL:
         plan['flmsl'] = FLMSL   # lab 3 v46 L3-0268: the worker starts and stops the MSL compile service
     if os.environ.get('FROSTLINE_GO_WORKER') is not None:   # go-device-worker: the runner and serve.py read the switch too
@@ -1895,8 +1897,75 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     print(json.dumps({'controller': str(ctl), 'unit': unit, 'installed': True, 'cpus': cpus, 'core_sha256': core_sha}), flush=True)
 
 
+KSM_ROOT = Path('/sys/kernel/mm/ksm')
+
+
+KSM_OWNER = Path('/etc/frostline/ksm')   # lab 5 r34 (root's ruling): install.sh --single-owner writes 'single-owner' here
+
+
+def ksm_plan(tokens, environ=None, ksm_root=None, owner_path=None, team=None, optin=None):
+    """lab 5 r33: whether this device's process tree is marked for kernel same-page merging (prctl PR_SET_MEMORY_MERGE in the
+    launch worker, inherited by every process the runner starts across fork and exec). MEASURED lab 5 r33 (4.37.11, Settings,
+    t172 slice): the shared cache already maps shared for the app and the daemons; DisplayHost loads cache-free and 99.5 %
+    of its private dirty pages are byte-identical across devices, and ideal dedupe of all private pages of 15 devices leaves
+    34 %. KSM only merges in processes so marked, and only while the host's ksmd runs (/sys/kernel/mm/ksm/run = 1, set by
+    the box's admin: frostline_ksm.py enable).
+    Root's ruling (lab 5 r34 + the #1183 review): marking is on by default ONLY on a single-owner box, and on a team box only
+    with an admin's protected opt-in.
+      Single-owner box (no frostline-users group): default 'auto' marks when the installer recorded 'single-owner' in
+      /etc/frostline/ksm (install.sh --single-owner) and the host's ksmd runs. Token 'ksm' or FROSTLINE_KSM=on marks whatever
+      the box says (a no-op without ksmd).
+      TEAM box (group frostline-users): merged pages are copy-on-write and a write fault's timing tells one member's device that
+      another member's device holds the same page. So no launch marks itself unless the admin ran
+      `frostline_ksm.py team-allow --accept-side-channel` (root writes /etc/frostline/ksm-team; members cannot, and a file
+      anyone else could have written does not count). Without it every launch is explicitly UNMARKED (merge False clears a mark
+      the unit or an earlier launch left): a member's `ksm`, FROSTLINE_KSM=on or a running host ksmd change nothing, and a
+      box that grew a team after single-owner use stops marking at the next launch. With the opt-in the box behaves as a
+      single-owner one (auto follows ksmd; `ksm` marks). Fails closed when the team check cannot run.
+    Kill switch, which wins over everything (also over `ksm` given with it): token 'noksm' or FROSTLINE_KSM=off explicitly
+    unmarks (clears an inherited mark too); a member may always opt a device out.
+    Needs Linux 6.10+ for the mark to survive exec (6.4 has the prctl but drops the mark at exec); the installer requires 6.11+.
+    -> {'merge': bool or None, 'why': str, 'host_run': str or None, 'owner': str or None, 'team': bool}"""
+    environ = os.environ if environ is None else environ
+    root = Path(ksm_root) if ksm_root else KSM_ROOT
+    try:
+        host = (root / 'run').read_text().strip()
+    except OSError:
+        host = None
+    # FROSTLINE_CHILD_ENV_FROSTLINE_KSM too: sudo keeps FROSTLINE_CHILD_ENV_* (installer env_keep), as FROSTLINE_DYLD_CACHE
+    env = (environ.get('FROSTLINE_KSM') or environ.get('FROSTLINE_CHILD_ENV_FROSTLINE_KSM') or 'auto').strip().lower()
+    try:
+        owner = Path(owner_path or KSM_OWNER).read_text().strip() or None
+    except OSError:
+        owner = None
+    base = {'host_run': host, 'owner': owner}
+    if 'noksm' in tokens or env == 'off':   # off wins
+        return dict(base, merge=False, team=bool(team), why='off (%s)' % ('noksm' if 'noksm' in tokens else 'FROSTLINE_KSM=off'))
+    optin_ok, optin_why = False, ''
+    try:
+        if team is None:
+            import frostline_users
+            team = bool(frostline_users.multi_user())
+        if team:
+            import frostline_ksm
+            optin_ok, optin_why = frostline_ksm.team_optin(optin)
+    except Exception as e:   # fail closed: a team box that cannot be checked is treated as team without opt-in
+        team, optin_ok, optin_why = True, False, 'team policy unavailable: %r' % (e,)
+    base['team'] = bool(team)
+    if team and not optin_ok:
+        return dict(base, merge=False, why='team box, not marked: %s (a member\'s ksm / FROSTLINE_KSM=on does not count)' % optin_why)
+    if 'ksm' in tokens or env == 'on':
+        return dict(base, merge=True, why='on (%s)%s' % ('ksm' if 'ksm' in tokens else 'FROSTLINE_KSM=on',
+                                                         '' if host == '1' else ': ksmd is not running, no pages merge'))
+    if not team and owner != 'single-owner':
+        return dict(base, merge=None, why='auto: box not installed --single-owner (no change)')
+    if host == '1':
+        return dict(base, merge=True, why='auto: %s, host ksmd runs' % ('team opt-in' if team else 'single-owner box'))
+    return dict(base, merge=None, why='auto: host ksmd not running (no change)')
+
+
 INSTALLED_WORKER = r'''"""frostline installed launch worker (canon4.10 H13): runs the kit runner with the recorded argv, then records completion."""
-import json, os, select, signal, subprocess, sys, time
+import json, os, re, select, signal, subprocess, sys, time
 from pathlib import Path
 RUN = Path.cwd()
 plan = json.loads((RUN / 'launch.json').read_text())
@@ -1936,6 +2005,34 @@ def _go_worker():
             os.close(fd)
     except (OSError, ValueError, IndexError) as error:
         return repr(error)[:200]
+
+
+def _apply_ksm(ks, run=RUN):
+    """Apply the host's KSM decision before either the Go exec or the Python worker starts children.
+    (PR_SET_MEMORY_MERGE = 67, Linux 6.4+, no privilege). Never fails the launch: the outcome goes to ksm.json."""
+    if not ks or ks.get('merge') is None:
+        return None
+    out = dict(ks)
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        rc = libc.prctl(67, 1 if ks['merge'] else 0, 0, 0, 0)
+        out['prctl'] = 0 if rc == 0 else -ctypes.get_errno()
+        out['merge_any'] = libc.prctl(68, 0, 0, 0, 0)
+        out['applied'] = out['merge_any'] == (1 if ks['merge'] else 0)   # the mark now on this worker; a prctl that returned 0 is not proof
+        rel = os.uname().release
+        out['kernel'] = rel
+        out['exec_inherit'] = tuple(int(x) for x in re.findall(r'\d+', rel)[:2]) >= (6, 10)   # before 6.10 the mark is lost at exec
+    except Exception as e:
+        out['prctl'] = repr(e)
+    try:
+        (run / 'ksm.json').write_text(json.dumps(out) + '\n')
+    except OSError:
+        pass
+    return out
+
+
+_apply_ksm(plan.get('ksm'))
 
 
 _why = _go_worker()
@@ -1979,6 +2076,8 @@ if plan.get('flmsl'):   # lab 3 v46 L3-0268: the MSL compile service lives exact
         svc, _ = FS.start(plan['flmsl']['msl_dir'], plan['flmsl']['state'], log=str(RUN / 'flmsl.log'))
     except Exception as e:
         (RUN / 'flmsl.log').write_text('flmsl service not started: %r\n' % (e,))
+
+
 try:
     with (RUN / 'app.stdout').open('xb') as out, (RUN / 'app.stderr').open('xb') as err:
         child = subprocess.Popen(plan['argv'], stdout=out, stderr=err, env=plan['env'], start_new_session=True)
