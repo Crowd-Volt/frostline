@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 import uuid
 from collections.abc import Callable, Generator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, cast
@@ -320,6 +320,90 @@ def read_artifact(
     }
 
 
+SAVE_CHUNK = 1 << 20
+
+
+def _validate_save_name(name: str) -> None:
+    if (
+        not name
+        or name in (".", "..")
+        or "/" in name
+        or "\0" in name
+        or len(os.fsencode(name)) > 255
+    ):
+        raise ArtifactError("usage", "the destination needs a file name")
+
+
+def save_artifact(
+    root: Path, artifact_id: str, dir_fd: int, name: str
+) -> dict[str, Any]:
+    """dj-field B7: copy one whole artifact to NAME in DIR_FD as the caller (the installed client runs this as the member).
+
+    The source is the caller's own catalog (another account's or token's handle is not found there); the payload must stay
+    the size its handle records from open to end. The copy goes to a private temporary name first and is linked into
+    place without replacing anything, so an existing file, a planted link or an interrupted copy never changes DEST;
+    a retry after a failure starts again from nothing.
+    """
+    _validate_save_name(name)
+    directory = catalog(root)
+    item = _handle(directory, artifact_id)
+    tmp = f".frostline.partial-{uuid.uuid4().hex}"
+    created = False
+    try:
+        with ExitStack() as source:
+            try:
+                src = source.enter_context(
+                    open_path(directory, [artifact_id, "data"], OPEN_FILE)
+                )
+                st = os.fstat(src)
+            except OSError as exc:
+                raise ArtifactError(
+                    "not-found", "no artifact with this ID in your output area"
+                ) from exc
+            if not stat.S_ISREG(st.st_mode) or st.st_size != item["bytes"]:
+                raise ArtifactError(
+                    "not-found", "no artifact with this ID in your output area"
+                )
+            out = os.open(
+                tmp,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+                dir_fd=dir_fd,
+            )
+            created = True
+            try:
+                done = 0
+                while done < item["bytes"]:
+                    chunk = os.pread(src, min(SAVE_CHUNK, item["bytes"] - done), done)
+                    if not chunk:
+                        break
+                    view = memoryview(chunk)
+                    while view:
+                        view = view[os.write(out, view) :]
+                    done += len(chunk)
+                if done != item["bytes"] or os.fstat(src).st_size != item["bytes"]:
+                    raise ArtifactError(
+                        "artifact",
+                        "the artifact changed while it was copied; nothing was saved",
+                    )
+                os.fsync(out)
+            finally:
+                os.close(out)
+        try:
+            os.link(
+                tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd, follow_symlinks=False
+            )
+        except FileExistsError as exc:
+            raise ArtifactError(
+                "exists", f"{name} already exists; pick a new name"
+            ) from exc
+    finally:
+        if created:
+            with suppress(OSError):
+                os.unlink(tmp, dir_fd=dir_fd)
+    return {"ok": True, "artifact": item, "bytes": item["bytes"]}
+
+
 def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="action", required=True)
     listing = sub.add_parser(
@@ -331,12 +415,20 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     reading.add_argument("id")
     reading.add_argument("--offset", type=int, default=0)
     reading.add_argument("--length", type=int, default=MAX_RANGE)
+    saving = sub.add_parser("save", help="copy one whole artifact to a file of yours")
+    saving.add_argument("id")
+    saving.add_argument("dest", help="a new file; missing folders are made as you")
     return parser
 
 
 def cli(
-    root: Path, argv: list[str], parser: argparse.ArgumentParser | None = None
+    root: Path,
+    argv: list[str],
+    parser: argparse.ArgumentParser | None = None,
+    *,
+    open_dir: Callable[[Path], Any] | None = None,
 ) -> dict[str, Any]:
+    """OPEN_DIR(path) opens or creates a pinned directory as the caller for save."""
     parser = add_arguments(
         parser or argparse.ArgumentParser(prog="frostline artifacts")
     )
@@ -344,6 +436,23 @@ def cli(
     try:
         if args.action == "list":
             return list_artifacts(root, cursor=args.cursor, limit=args.limit)
+        if args.action == "save":
+            if open_dir is None:
+                raise ArtifactError(
+                    "usage", "save runs in the installed frostline command"
+                )
+            _validate_save_name(os.path.basename(args.dest))
+            dest = Path(args.dest).expanduser().absolute()
+            _handle(catalog(root), args.id)  # a missing handle makes no folder
+            try:
+                with open_dir(dest.parent) as fd:
+                    return dict(
+                        save_artifact(root, args.id, fd, dest.name), path=str(dest)
+                    )
+            except OSError as error:
+                raise ArtifactError(
+                    "path", f"could not save to {dest} ({error.strerror or error})"
+                ) from error
         return read_artifact(root, args.id, offset=args.offset, length=args.length)
     except ArtifactError as error:
         return {"ok": False, "error": error.code, "message": str(error)}
@@ -365,6 +474,7 @@ def add_parser(
             **ex(
                 "frostline artifacts list",
                 "frostline artifacts read 00000000000000000000000000000000 --length 4096",
+                "frostline artifacts save 00000000000000000000000000000000 ~/takes/lane1/take.mp4",
             ),
         )
     )

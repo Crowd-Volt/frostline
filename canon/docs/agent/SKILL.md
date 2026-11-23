@@ -18,7 +18,7 @@ Use typed `d.*` methods for lifecycle (`d.up`, `d.status`, `d.relaunch`, `d.down
 Find signatures through MCP `search`, script `search()`, or `fl.d.ts` (MCP resource `frostline://run/fl.d.ts`).
 Explore `d.frame` for frame stepping, `d.motion` for motion analysis, `d.net` for backend probes, `d.state` for app data, `d.device` for device settings, and `d.test` for test runners.
 
-Use the CLI for one-off shell calls. Run `frostline help VERB` for options, `frostline help TOPIC` for guides, or `frostline help first-hour` for the setup walkthrough and code-mode examples.
+Use the CLI for one-off shell calls. Save a whole file from its artifact ID with `frostline artifacts save ID ~/takes/t1.mp4`. Run `frostline help VERB` for options, `frostline help TOPIC` for guides, or `frostline help first-hour` for the setup walkthrough and code-mode examples.
 
 <!-- cli -->
 Examples: `frostline status`, `frostline tap 200 400`, `frostline up "Ice Cubes"`.

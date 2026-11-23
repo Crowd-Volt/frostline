@@ -39,7 +39,7 @@ import subprocess
 import sys
 import tarfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from functools import cache
 from pathlib import Path
 from types import ModuleType
@@ -2973,6 +2973,17 @@ def watch_as_caller(argv, interactive):
     return reply(observation)
 
 
+@contextlib.contextmanager
+def _pinned_folder(path: Path) -> Generator[int]:
+    """dj-field B7: the folder made and pinned as the caller (OutputDirectory), validated again before it is released"""
+    folder = OutputDirectory(path)
+    try:
+        yield folder.fd
+        folder.validate()
+    finally:
+        folder.close()
+
+
 def artifacts_as_caller(argv):
     import frostline_artifacts as ART
     import frostline_run as RUN
@@ -2982,7 +2993,8 @@ def artifacts_as_caller(argv):
     try:
         raw = os.environ.get(auth.MCP_AUTH_ENV)
         policy = auth.mcp_run_auth(raw, os.getuid()) if raw is not None else None
-        reply = ART.cli(artifact_root(policy, RUN.state_dir()), argv, parser=_json_usage_parser('artifacts'))
+        reply = ART.cli(artifact_root(policy, RUN.state_dir()), argv,
+                        parser=_json_usage_parser('artifacts'), open_dir=_pinned_folder)
     except (OSError, ValueError):
         reply = {'ok': False, 'error': 'permission', 'message': 'could not resolve the caller artifact area'}
     print(json.dumps(reply))
