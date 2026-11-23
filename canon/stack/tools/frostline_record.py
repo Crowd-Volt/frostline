@@ -883,6 +883,43 @@ def process_identity(pid):
             'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip()}
 
 
+def owner_lease(spec):
+    """goru re-review finding 5: `--owner PID:START_TICKS` ties a take to the process that started it (a code-mode run's broker).
+    Returns a callable that answers None while that process lives, else a session-end-style reason, so the recorder ends with
+    what it has when the run is gone by ANY path (SIGKILL, a crash, a lost reply). Raises ValueError for a malformed or
+    already-dead owner. A check that cannot run never ends a take (check_session_end)."""
+    try:
+        pid_s, ticks = str(spec).split(':')
+        pid = int(pid_s)
+        assert pid > 1 and ticks.isdigit()
+    except (ValueError, AssertionError):
+        raise ValueError('--owner is PID:START_TICKS (field 22 of /proc/PID/stat)')
+
+    def alive():
+        try:
+            return (Path('/proc') / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()[19] == ticks
+        except FileNotFoundError:
+            return False
+        except IndexError:
+            return False
+
+    if not alive():
+        raise ValueError('--owner %s is not a running process' % spec)
+
+    def gone():
+        if alive():
+            return None
+        return {'state': 'owner-gone', 'reason': 'the run that started this take (pid %d) has ended' % pid,
+                'ended_unix': time.time()}
+    return gone
+
+
+def owner_spec(pid=None):
+    """PID:START_TICKS of PID (default: this process), for --owner"""
+    pid = os.getpid() if pid is None else pid
+    return '%d:%s' % (pid, (Path('/proc') / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()[19])
+
+
 def publish_identity(out, session):
     """Only the actual recording worker publishes its process and original take binding."""
     import tempfile
@@ -1002,7 +1039,7 @@ def stop(out, wait=30.0):
             pid = int((out / 'recorder.pid').read_text())
             alive = Path('/proc/%d' % pid).exists()
         except (OSError, ValueError):
-            alive = False
+            alive = _starting(out)
         if r:
             try:
                 actual = process_identity(r['pid'])
@@ -1036,6 +1073,19 @@ def stop(out, wait=30.0):
         raise OwnershipError('stop timed out after %g s%s; signal refused; retain recording at %s (%s)' % (wait, _last_state(out), out, e)) from e
     raise OwnershipError('stop timed out after %g s%s; SIGTERM sent through verified pidfd; retain recording at %s and retry after exit'
                          % (wait, _last_state(out), out))
+
+
+START_GRACE_S = 10.0   # a recorder spawned this recently may not have published its identity yet
+
+
+def _starting(out):
+    """goru re-review finding 5: the service spawned a recorder (DIR/recorder.json is its log) that has not yet published
+    recorder.pid or its identity. A stop that lands in that window waits for it (it ends at its first loop on DIR/stop)
+    instead of reporting a dead recorder while one is about to run."""
+    try:
+        return not (out / 'recorder-identity.json').exists() and time.time() - (out / 'recorder.json').stat().st_mtime < START_GRACE_S
+    except OSError:
+        return False
 
 
 def _last_state(out):

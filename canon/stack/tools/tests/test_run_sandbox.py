@@ -22,6 +22,13 @@ import frostline_run as RUN
 import frostline_mcp_member as MM
 
 
+
+def _root_lstat(path):
+    """lstat for a root-owned 0644 policy file inside a root-owned 0755 directory; the parsing stays real."""
+    kind, mode = (stat.S_IFDIR, 0o755) if path.is_dir() else (stat.S_IFREG, 0o644)
+    return os.stat_result((kind | mode, 0, 0, 1, 0, 0, 3, 0, 0, 0))
+
+
 class PolicyAndAdmin(unittest.TestCase):
     def setUp(self):
         self.td = tempfile.TemporaryDirectory()
@@ -292,10 +299,55 @@ class BrokerAllowlistAndJournal(unittest.TestCase):
         with mock.patch.object(svc, 'refuse_service_account'), mock.patch.object(users, 'multi_user', return_value=False), \
                 mock.patch.object(RUN, 'run_script', side_effect=fake_run), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            rc = client.run_as_caller(['run', '-c', 'print(1)', '--wait', '7', '--timeout', '5'], True, False)
+            rc = client.run_as_caller(['run', '-c', 'console.log(1)', '--wait', '7', '--timeout', '5',
+                                       '--engine=goru', '--lang', 'js'], True, False)
         self.assertEqual(rc, 0)
         self.assertEqual(seen['wait'], '7')
+        self.assertEqual((seen['engine'], seen['lang']), ('goru', 'js'))
         self.assertTrue(callable(seen['devices_up']) and callable(seen['on_start']))
+
+    def test_goru_requires_worker_and_keeps_team_default_off(self):
+        cli = mock.Mock()
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(RUN, 'selfcheck') as bwrap:
+            options = dict(engine='goru', lang='js', device='fake', policy_file=Path(root) / 'policy',
+                           goru_bin=Path(root) / 'missing-worker')
+            self.assertEqual(RUN.run_script('0', cli, multi_user=True, **options)['error'], 'disabled')
+            self.assertEqual(RUN.run_script('0', cli, **options)['error'], 'sandbox-unavailable')
+        bwrap.assert_not_called()
+        cli.assert_not_called()
+
+    def test_goru_never_launches_an_unverified_executable(self):
+        """Security review of the goru stack, finding 1: a staged executable at the worker path is not run."""
+        with tempfile.TemporaryDirectory() as root:
+            marker = Path(root) / 'ran'
+            worker = Path(root) / 'frostline-goru'
+            worker.write_text('#!/bin/sh\ntouch %s\n' % marker)
+            worker.chmod(0o755)
+            res = RUN.run_script('console.log(1)', lambda *a: {'ok': True}, engine='goru', lang='js', device='fake',
+                                 policy_file=Path(root) / 'policy', goru_bin=worker, journal=False)
+            self.assertEqual(res['error'], 'sandbox-unavailable')
+            self.assertFalse(marker.exists())
+
+    def test_team_policy_on_does_not_enable_goru_without_its_own_word(self):
+        cli = mock.Mock()
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(RUN, 'selfcheck') as bwrap:
+            policy = Path(root) / 'run' / 'policy'
+            policy.parent.mkdir()
+            options = dict(engine='goru', lang='js', device='fake', policy_file=policy,
+                           goru_bin=Path(root) / 'missing-worker')
+            # The policy file must be root-owned: fake only the ownership, never the parsing.
+            for text, want in (('on', 'disabled'), ('on goru', 'sandbox-unavailable'), ('off goru', 'disabled'),
+                               ('on goru extra', 'disabled')):
+                policy.write_text(text + '\n')
+                with mock.patch.object(Path, 'lstat', _root_lstat):
+                    got = RUN.run_script('0', cli, multi_user=True, **options)['error']
+                self.assertEqual(got, want, text)
+            # A single-owner install keeps goru on by default and on with a plain 'on'.
+            policy.write_text('on\n')
+            with mock.patch.object(Path, 'lstat', _root_lstat):
+                self.assertEqual(RUN.run_script('0', cli, multi_user=False, **options)['error'], 'sandbox-unavailable')
+        bwrap.assert_not_called()
+        cli.assert_not_called()
 
     def test_mcp_member_routes_run_and_keeps_run_show_on_service(self):
         self.assertTrue(MM.member_tool('run', {'script': 'print(1)'}))

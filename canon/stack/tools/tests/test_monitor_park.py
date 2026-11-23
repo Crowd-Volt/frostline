@@ -1,0 +1,282 @@
+"""go-device-worker r4 (DESIGN 9.2): monitor.py parks in the Go worker after the first UI frame and writes the same timeline.
+
+Each case drives the same fake launch (prefix frames, the launch's own stderr.log, a tracked process) through monitor.py
+twice: FROSTLINE_GO_WORKER=0 (all Python) and with the worker built for this host (skipped without `go`), and compares the
+rows. Run: python3 -m unittest canon/stack/tools/tests/test_monitor_park.py"""
+from _scratch import scratch_dir
+import hashlib
+import json
+import os
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True
+os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-monpark-'))
+
+from test_resident_worker import worker_binary   # noqa: E402
+
+FRAME = 402 * 874 * 4
+
+
+def frame(b):
+    return bytes(b) * (FRAME // 4)
+
+
+def comm(pid):
+    try:
+        return Path('/proc/%d/comm' % pid).read_text().strip()
+    except OSError:
+        return None
+
+
+def wait_for(pred, timeout=15.0, step=0.05):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        v = pred()
+        if v:
+            return v
+        time.sleep(step)
+    return pred()
+
+
+class Launch:
+    """A fake launch for monitor.py: PREFIX/frames, RUN/launch.stdout -> controller -> app.stdout -> stderr.log."""
+    def __init__(self, d, bound, go, extra_env=None):
+        self.d = d
+        self.prefix, self.out = d / 'dn-0000cafe/p', d / 'x/run'
+        (self.prefix / 'frames').mkdir(parents=True)
+        self.out.mkdir(parents=True)
+        ctl, self.apprun = d / 'ctl', d / 'apprun'
+        ctl.mkdir()
+        self.apprun.mkdir()
+        (self.out / 'launch.stdout').write_text(json.dumps({'controller': str(ctl), 'unit': 'ios-linux-app-h85-none'}) + '\n')
+        (ctl / 'app.stdout').write_text(str(self.apprun) + '\n')
+        self.stderr = self.apprun / 'stderr.log'
+        self.stderr.write_text('frostline-milestone name=did-finish-launching\n')
+        self.seq = 1
+        self.present()
+        self.set_frame(frame(b'\x11\x22\x33\xff'))
+        env = dict(os.environ, FROSTLINE_STATE=str(d), FROSTLINE_DEVICE='d1', FROSTLINE_UI_MARKER='ms:did-finish-launching',
+                   FROSTLINE_GO_WORKER='1' if go else '0')
+        env.pop('FROSTLINE_MONITOR_FRAMES', None)
+        env.pop('FROSTLINE_FIXTURE', None)
+        if go:
+            env['FROSTLINE_RESIDENT_DIR'] = str(go.parent)
+        env.update(extra_env or {})
+        self.err = open(d / 'monitor.stderr', 'wb')
+        self.p = subprocess.Popen([sys.executable, '-B', str(TOOLS / 'monitor.py'), str(self.prefix), str(self.out),
+                                   str(bound)], env=env, stdout=subprocess.DEVNULL, stderr=self.err)
+        self.kids = []
+
+    def present(self):
+        self.seq += 1
+        (self.prefix / 'frames/display.present').write_bytes(struct.pack('<IIQQ', 0x52504c46, 1, self.seq, self.seq) + b'\0' * 48)
+
+    def set_frame(self, raw):
+        tmp = self.prefix / 'frames/.rgba'
+        tmp.write_bytes(raw)
+        os.replace(tmp, self.prefix / 'frames/display.rgba')
+        self.present()
+
+    def log(self, text):
+        with self.stderr.open('a') as f:
+            f.write(text)
+
+    def rows(self):
+        try:
+            return [json.loads(l) for l in (self.out / 'timeline.jsonl').read_text().splitlines()]
+        except OSError:
+            return []
+
+    def has(self, pred):
+        return any(pred(r) for r in self.rows())
+
+    def first_ui(self):
+        """the UI marker opens detection; the next new frame is the first UI frame"""
+        assert wait_for(lambda: self.has(lambda r: r.get('marker') == 'ms:did-finish-launching')), self.rows()
+        self.set_frame(frame(b'\x01\x02\x03\xff'))
+        return wait_for(lambda: self.has(lambda r: r['event'] == 'first-ui-frame'))
+
+    def tracked(self):
+        code = 'import ctypes, time; ctypes.CDLL(None).prctl(15, b"mldr", 0, 0, 0); time.sleep(30)'
+        k = subprocess.Popen([sys.executable, '-c', code, str(self.prefix) + '/bin/DisplayHost'])
+        self.kids.append(k)
+        return k
+
+    def close(self):
+        for k in self.kids + [self.p]:
+            if k.poll() is None:
+                k.kill()
+                k.wait()
+        self.err.close()
+
+
+def scenario(go):
+    """first UI -> (parked) stderr markers + bootstrap counts, a tracked process, two frame changes, release"""
+    with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as td:
+        L = Launch(Path(td), 60, go)
+        try:
+            assert L.first_ui(), L.rows()
+            if go:
+                assert wait_for(lambda: comm(L.p.pid) == 'frostline-resid'), (Path(td) / 'monitor.stderr').read_text()
+            L.log('bootstrap-reply service=com.apple.diagnosticd a\nbootstrap-reply service=b\nother line\n'
+                  'frostline-milestone name=home-shown\n[RCTMultipartDataTask] GET http://127.0.0.1:18083/index.bundle\n'
+                  'bootstrap-reply service=com.apple.diagnosticd partial')
+            assert wait_for(lambda: L.has(lambda r: r.get('marker') == 'ms:home-shown'))
+            k = L.tracked()
+            assert wait_for(lambda: L.has(lambda r: r['event'] == 'proc' and r['pid'] == k.pid), timeout=10)
+            assert wait_for(lambda: L.has(lambda r: r['event'] == 'cpu' and r['pid'] == k.pid), timeout=10)
+            L.set_frame(frame(b'\x44\x55\x66\xff'))
+            assert wait_for(lambda: L.has(lambda r: r['event'] == 'frame' and r['index'] == 2))
+            L.set_frame(frame(b'\x11\x22\x33\xff'))
+            assert wait_for(lambda: L.has(lambda r: r['event'] == 'frame-repeat'))
+            L.log(' end\n')
+            assert wait_for(lambda: L.has(lambda r: r['event'] == 'bootstrap-count' and r['diagnosticd'] == 2))
+            parked = comm(L.p.pid)
+            (L.out / 'release').write_text('1')
+            L.p.wait(timeout=10)
+            return L.rows(), parked, L.p.returncode, k.pid, (Path(td) / 'monitor.stderr').read_text()
+        finally:
+            L.close()
+
+
+def shape(rows, kid):
+    """the rows without times, cpu amounts and stderr chunking"""
+    out = []
+    for r in rows:
+        r = {k: v for k, v in r.items() if k not in ('t', 'wall', 'since_eval', 'mono', 'wall_now')}
+        ev = r['event']
+        if ev == 'bootstrap-count':
+            continue
+        if ev in ('cpu', 'proc'):
+            if r['pid'] != kid:
+                continue
+            if ev == 'cpu':
+                r = {'event': 'cpu', 'pid': 'kid', 'comm': r['comm']}
+            else:
+                r = dict(r, pid='kid', started_epoch=None, since_monitor_s=None,
+                         cmdline=r['cmdline'].split('/dn-0000cafe/', 1)[-1])
+        if ev == 'stderr-open':
+            r['path'] = Path(r['path']).name
+        if ev == 'monitor-start':
+            r['prefix'] = None
+        if ev == 'monitor-end':
+            r['ui_before_ui_s'] = None
+        if out and out[-1] == r and ev == 'cpu':
+            continue
+        out.append(r)
+    return out
+
+
+@unittest.skipIf(worker_binary() is None, 'no Go toolchain')
+class ParkedMonitor(unittest.TestCase):
+    maxDiff = None
+    def test_same_rows_both_arms(self):
+        go_rows, parked, rc1, kid1, err1 = scenario(worker_binary())
+        py_rows, _, rc0, kid0, err0 = scenario(None)
+        self.assertEqual(parked, 'frostline-resid', err1)
+        self.assertNotIn('resumed', err0)
+        self.assertEqual((rc1, rc0), (0, 0))
+        self.assertIn('monitor resumed (end)', err1)
+        a, b = shape(go_rows, kid1), shape(py_rows, kid0)
+        self.assertEqual(a, b)
+        end = [r for r in go_rows if r['event'] == 'monitor-end'][0]
+        self.assertEqual((end['reason'], end['unique_frames'], end['eval_seen']), ('explicit-keepalive-release', 3, True))
+        last = [r for r in go_rows if r['event'] == 'bootstrap-count'][-1]
+        self.assertEqual((last['diagnosticd'], last['replies']), (2, 3))
+
+    def test_rows_are_python_json_byte_for_byte(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as td:
+            L = Launch(Path(td), 60, worker_binary())
+            try:
+                self.assertTrue(L.first_ui())
+                self.assertTrue(wait_for(lambda: comm(L.p.pid) == 'frostline-resid'))
+                L.log('frostline-milestone name=caf\xe9-x\nfrostline-milestone name=ok-two \n')
+                k = L.tracked()
+                self.assertTrue(wait_for(lambda: L.has(lambda r: r['event'] == 'cpu' and r['pid'] == k.pid), timeout=10))
+                lines = (L.out / 'timeline.jsonl').read_text().splitlines()
+                for line in lines:
+                    self.assertEqual(line, json.dumps(json.loads(line), sort_keys=True))
+                self.assertTrue(L.has(lambda r: r.get('marker') == 'ms:ok-two'))
+            finally:
+                L.close()
+
+    def test_bound_ends_in_python(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as td:
+            L = Launch(Path(td), 4, worker_binary())
+            try:
+                self.assertTrue(L.first_ui())
+                self.assertTrue(wait_for(lambda: comm(L.p.pid) == 'frostline-resid'))
+                L.p.wait(timeout=10)
+                end = [r for r in L.rows() if r['event'] == 'monitor-end']
+                self.assertEqual(len(end), 1)
+                self.assertEqual(end[0]['reason'], 'bound')
+                self.assertEqual(L.p.returncode, 0)
+            finally:
+                L.close()
+
+    def test_sigterm_exits_like_python(self):
+        """Both arms drain stderr and log the terminated monitor before exiting."""
+        for go in (worker_binary(), None):
+            with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as td:
+                L = Launch(Path(td), 60, go)
+                try:
+                    self.assertTrue(L.first_ui())
+                    if go:
+                        self.assertTrue(wait_for(lambda: comm(L.p.pid) == 'frostline-resid'))
+                    else:
+                        time.sleep(0.5)
+                    t = time.monotonic()
+                    L.p.send_signal(signal.SIGTERM)
+                    L.p.wait(timeout=10)
+                    self.assertLess(time.monotonic() - t, 3.0)
+                    self.assertEqual(L.p.returncode, 0, go)
+                    ends = [r['reason'] for r in L.rows() if r['event'] == 'monitor-end']
+                    self.assertEqual(ends, ['terminated'], go)
+                finally:
+                    L.close()
+
+    def test_refused_record_and_panics_stay_in_python(self):
+        for how in ('init', 'loop'):
+            with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as td:
+                L = Launch(Path(td), 60, worker_binary(), {'FROSTLINE_RESIDENT_TEST_PANIC': how})
+                try:
+                    self.assertTrue(L.first_ui())
+                    err = Path(td) / 'monitor.stderr'
+                    self.assertTrue(wait_for(lambda: 'monitor resumed (stay' in err.read_text()), err.read_text())
+                    L.log('frostline-milestone name=after-stay\n')
+                    self.assertTrue(wait_for(lambda: L.has(lambda r: r.get('marker') == 'ms:after-stay')))
+                    self.assertEqual(comm(L.p.pid), 'python3')
+                    (L.out / 'release').write_text('1')
+                    L.p.wait(timeout=10)
+                    end = [r for r in L.rows() if r['event'] == 'monitor-end']
+                    self.assertEqual([e['reason'] for e in end], ['explicit-keepalive-release'])
+                    marks = [r['marker'] for r in L.rows() if r['event'] == 'marker']
+                    self.assertEqual(len(marks), len(set(marks)), marks)   # the state came back: nothing read twice
+                finally:
+                    L.close()
+
+    def test_frame_files_or_switch_off_do_not_park(self):
+        for env in ({'FROSTLINE_MONITOR_FRAMES': 'png'}, {'FROSTLINE_GO_WORKER': '0'}):
+            with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as td:
+                L = Launch(Path(td), 60, worker_binary(), env)
+                try:
+                    self.assertTrue(L.first_ui())
+                    time.sleep(0.6)
+                    self.assertEqual(comm(L.p.pid), 'python3')
+                finally:
+                    L.close()
+
+
+if __name__ == '__main__':
+    unittest.main()

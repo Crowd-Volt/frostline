@@ -21,7 +21,7 @@ class ShaderCounters(unittest.TestCase):
             for pid, body in enumerate(snapshots):
                 (root / 'frames' / ('gl-shaders-%d.json' % pid)).write_text(body)
             (root / 'stderr.log').write_text(stderr)
-            ctx = dict(Path=Path, prefix=root, run=root, json=json, os=os, re=re, record={})
+            ctx = dict(Path=Path, prefix=root, prefix_fn=lambda: root, run=root, json=json, os=os, re=re, record={})   # r2: record_writer takes prefix_fn
             exec(textwrap.dedent(source[start:stop]), ctx)
             return ctx['record']
 

@@ -32,7 +32,8 @@ class KitShutdownImport(unittest.TestCase):
                 nodes.append(node)
             elif isinstance(node, ast.For) and isinstance(node.iter, ast.Name) and node.iter.id == 'TOOLS':
                 nodes.append(node)
-        scope = dict(Path=Path, os=os, re=re, shutil=shutil, STAGE=self.stage, S=STACK)
+        scope = dict(Path=Path, os=os, re=re, shutil=shutil, STAGE=self.stage, S=STACK,
+                     put_goru_worker=lambda: None, put_resident_worker=lambda: None)   # the Go builds are the kit's, not this test's
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(builder), 'exec'), scope)
         self.tools = self.stage / 'stack/tools'
 

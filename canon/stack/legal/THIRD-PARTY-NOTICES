@@ -10,6 +10,13 @@ The Darling fork (core/artifacts) is described in LICENSE, section 2.
 A. The run kit
 --------------
 
+Frostline JavaScript worker dependencies  goru 9c6ed76, wazero 1.11.0, QuickJS-NG 0.11.0, esbuild 0.25.12, Go 1.25.5 and golang.org/x/sys 0.38.0
+  Licence: MIT, Apache-2.0 and BSD-3-Clause
+  Upstream: https://github.com/CaffeineDuck/goru
+  See the included upstream notices
+  In the kit: ./stack/tools/frostline-goru, ./stack/tools/frostline-goru-NOTICES.txt
+  Note: Full licence texts and copyright notices: stack/tools/frostline-goru-NOTICES.txt
+
 Darling (modified)  upstream kkHAIKE/darling b91f0948 + series D01-D244, D247 and D248 as shipped (227 patches; D165, D178, D182, D192, D204-D209, D219-D221, D232, D237, D245, D246 unused; D177 replaced by D186)
   Licence: GPL-3.0; parts APSL-2.0 and ISC (see LICENSE section 2)
   Upstream: https://github.com/darlinghq/darling
@@ -73,7 +80,9 @@ ipsw  3.1.742 (commit 9d9a57ce), unmodified release binary
   Licence: MIT
   Upstream: https://github.com/blacktop/ipsw
   Copyright (c) 2018-2026 blacktop
-  In the kit: ./stack/setup/vendor/ipsw/ipsw, ./stack/setup/vendor/ipsw/LICENSE
+  In the kit: ./stack/setup/vendor/ipsw/LICENSE
+  Optional in the kit: ./stack/setup/vendor/ipsw/ipsw
+  Note: Legacy AEA decryption only. Setup fetches the pinned upstream release when needed. Kits built with --include-ipsw bundle the executable.
 
 7-Zip (7zzs)  23.01 static, unmodified release binary
   Licence: LGPL-2.1 (most code), LGPL-2.1 with the unRAR restriction (some code), BSD-3-Clause (some code)

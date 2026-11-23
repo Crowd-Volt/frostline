@@ -2,6 +2,18 @@
  "_doc": "canon4.34: every third-party component a Frostline kit carries, with the kit paths that hold it. @SERIES@ is the \"series\" of SOURCE-OFFER.json (gen_legal.py puts it in; the range written here by hand stayed at D01-D172 from 4.34 to 4.37.8.2). gen_legal.py checks each against a kit listing (every glob must match) and refuses a kit with a native binary (ELF/Mach-O) or archive that no entry and no 'ours' rule covers. Licence texts are appended from 'texts'.",
  "run_kit": [
   {
+   "name": "Frostline JavaScript worker dependencies",
+   "version": "goru 9c6ed76, wazero 1.11.0, QuickJS-NG 0.11.0, esbuild 0.25.12, Go 1.25.5 and golang.org/x/sys 0.38.0",
+   "url": "https://github.com/CaffeineDuck/goru",
+   "licence": "MIT, Apache-2.0 and BSD-3-Clause",
+   "paths": [
+    "./stack/tools/frostline-goru",
+    "./stack/tools/frostline-goru-NOTICES.txt"
+   ],
+   "copyright": "See the included upstream notices",
+   "note": "Full licence texts and copyright notices: stack/tools/frostline-goru-NOTICES.txt"
+  },
+  {
    "name": "Darling (modified)",
    "version": "upstream kkHAIKE/darling b91f0948 + series @SERIES@",
    "url": "https://github.com/darlinghq/darling",
@@ -111,9 +123,12 @@
    "url": "https://github.com/blacktop/ipsw",
    "licence": "MIT",
    "paths": [
-    "./stack/setup/vendor/ipsw/ipsw",
     "./stack/setup/vendor/ipsw/LICENSE"
    ],
+   "optional_paths": [
+    "./stack/setup/vendor/ipsw/ipsw"
+   ],
+   "note": "Legacy AEA decryption only. Setup fetches the pinned upstream release when needed. Kits built with --include-ipsw bundle the executable.",
    "copyright": "Copyright (c) 2018-2026 blacktop",
    "text": "MIT"
   },

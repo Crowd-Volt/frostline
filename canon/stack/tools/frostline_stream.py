@@ -121,7 +121,7 @@ def aes_ctr(data, key, iv):
 # Python has no LZFSE decoder, so setup builds the decoder half of Apple's open-source reference implementation
 # (BSD-3-Clause) with the system gcc (install.sh already requires build-essential for the DNS-SD daemon), fetched by
 # pinned URL + sha256 exactly like derive fetches mDNSResponder. Kit files carry no Apple source. If gcc or the fetch is
-# missing, setup falls back to the vendored ipsw file path.
+# missing, setup falls back to the legacy ipsw file path.
 LZFSE_SRC = {'url': 'https://codeload.github.com/lzfse/lzfse/tar.gz/e634ca58b4821d9f3d560cdc6df5dec02ffc93fd',
              'sha256': 'ca98aa6644d44500e3315858daa747ce15bd06d49e3edb12a5458e5525e8ebdb', 'bytes': 50694,
              'root': 'lzfse-e634ca58b4821d9f3d560cdc6df5dec02ffc93fd', 'commit': 'e634ca58b4821d9f3d560cdc6df5dec02ffc93fd'}

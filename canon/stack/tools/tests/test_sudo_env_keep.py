@@ -124,6 +124,14 @@ class SudoEnvKeep(unittest.TestCase):
         keep = kept()
         self.assertEqual([n for n in names if not is_kept(n, keep)], [])
 
+    def test_runner_off_switches_cross_sudo_by_their_plain_name(self):
+        """active density r2 review: the plain FROSTLINE_SW_RASTER_WAIT=spin rollback was dropped by sudo from a regular
+        account (only the FROSTLINE_CHILD_ENV_ spelling crossed). Each runner off switch the PRs advertise by its plain
+        name must be in the generated sudoers env_keep."""
+        keep = kept()
+        for name in ('FROSTLINE_SW_RASTER_WAIT',):
+            self.assertTrue(is_kept(name, keep), '%s is advertised as a plain switch but sudo would drop it' % name)
+
     def test_the_period_the_supervisor_reads(self):
         from _scratch import scratch_dir
         os.environ.setdefault('FROSTLINE_HOME', str(STACK.parent))

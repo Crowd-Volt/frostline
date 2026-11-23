@@ -201,8 +201,12 @@ def main():
     # (run.py: the session's 60..86400 s + 20). It was 1..3620 or exactly 86420, so `up --minutes 61..1439` lost its daemon at start
     # ("DNS-SD socket startup failed", founder-reported 11-18). The lifetime stays finite and is enforced below (root-owned rule).
     parser.add_argument('--seconds', type=int, default=90, choices=range(1, 86421), metavar='1..86420')
+    parser.add_argument('--resume-fd', type=int, help=argparse.SUPPRESS)   # go-device-worker: back from the parked wait
+    parser.add_argument('--resume-sha256', help=argparse.SUPPRESS)
     args = parser.parse_args()
     assert platform.system() == 'Linux' and platform.machine() == 'aarch64' and os.getuid() != 0   # canon4.11 P118 (K1)
+    if args.resume_fd is not None:
+        return _resume(args)
     assert ROOT.resolve() == ROOT and stat.S_IMODE(ROOT.stat().st_mode) == 0o700
     assert sha(args.build_record) == args.build_sha256 and sha(args.source_guard) == GUARD_SHA
     build = json.loads(args.build_record.read_text())
@@ -235,6 +239,7 @@ def main():
         record['preallocated_out_identity'] = args.preallocated_out_identity
     child = None
     before = dns_input()
+    signal.signal(signal.SIGTERM, _on_sigterm)   # go-device-worker r3: down's SIGTERM ends here with result.json
     try:
         listeners = multicast_listeners()
         record['host_udp5353_before'] = listeners
@@ -275,6 +280,7 @@ def main():
             (args.out / '.ready.json.tmp').write_text(json.dumps({'socket_ready': True, 'network_qualified': False,
                  'pid': child.pid, 'physical_uds': str(socket_path)}, indent=2) + '\n')
             os.replace(args.out / '.ready.json.tmp', args.out / 'ready.json')
+            _park(args, record, child, start, before, binary, socket_path, pid_path)   # returns only when not parked
             try:
                 record['exit'] = _wait_child(child, max(0.1, start + args.seconds - time.monotonic()))
                 record['exited_before_deadline'] = True
@@ -283,33 +289,205 @@ def main():
     except BaseException as error:
         record['errors'].append(repr(error))
     finally:
-        if child is not None and child.poll() is None:
-            os.killpg(child.pid, signal.SIGTERM)
-            try:
-                record['exit'] = _wait_child(child, 5)
-            except subprocess.TimeoutExpired:
-                os.killpg(child.pid, signal.SIGKILL)
-                record.update(exit=_wait_child(child, 5), required_sigkill=True)
-        try:
-            record['host_dns_after'] = dns_input()
-            record['host_dns_unchanged'] = record['host_dns_after'] == before
-            assert record['host_dns_unchanged'] and sha(binary) == build['binary']['sha256']
-            assert sha(args.build_record) == args.build_sha256 and sha(args.source_guard) == GUARD_SHA
-        except BaseException as error:
-            record['errors'].append('postcheck: ' + repr(error))
-        record.update(socket_remains=socket_path.exists(), pid_file_remains=pid_path.exists(),
-                      lifecycle_complete=record.get('socket_ready') is True and record.get('owned_deadline_reached') is True
-                      and record.get('exit') in (0, 4) and not record['errors'] and not record.get('required_sigkill'))
-        for name in ('stdout.log', 'stderr.log'):
-            if (args.out / name).is_file():
-                record[name + '_sha256'] = sha(args.out / name)
-        if args.preallocated_out_identity is not None:
-            check_preallocated_out(args.out, args.preallocated_out_identity, empty=False)
-        result = args.out / 'result.json'
-        result.write_text(json.dumps(record, indent=2) + '\n')
-        print(json.dumps({'record': str(result), 'sha256': sha(result), 'lifecycle_complete': record['lifecycle_complete'],
-                          'native_DNS_SD_compatibility': False}), flush=True)
+        _finish(args, record, child, before, binary, build, socket_path, pid_path)
     return 0 if record['lifecycle_complete'] else 1
+
+
+class Terminated(BaseException):
+    """SIGTERM (frostline down, run.sh's cleanup). go-device-worker r3: it ended this process with no result.json (r1: 15 of
+    16 run folders); now the wait ends like an interrupt: the daemon is stopped, post-checked and the record written."""
+
+
+def _on_sigterm(signum, frame):
+    signal.signal(signal.SIGTERM, _late_sigterm)   # once: a second SIGTERM must not cut the cleanup short (SIGKILL still can)
+    raise Terminated()
+
+
+_LATE_TERM = []
+
+
+def _late_sigterm(signum, frame):
+    _LATE_TERM.append(round(time.time(), 3))
+
+
+def _hold_sigterm():
+    """#1212 review 5: from here on a SIGTERM never interrupts the end (child stop, post-check, result.json): it is noted
+    in the record (sigterm_during_finish) instead; SIGKILL still ends the process."""
+    signal.signal(signal.SIGTERM, _late_sigterm)
+
+
+def _finish(args, record, child, before, binary, build, socket_path, pid_path):
+    """The end of the daemon's lifetime: stop it, post-check, write result.json (also after the parked wait, see _resume)."""
+    _hold_sigterm()
+    if child is not None and child.poll() is None:
+        os.killpg(child.pid, signal.SIGTERM)
+        try:
+            record['exit'] = _wait_child(child, 5)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            record.update(exit=_wait_child(child, 5), required_sigkill=True)
+    try:
+        record['host_dns_after'] = dns_input()
+        record['host_dns_unchanged'] = record['host_dns_after'] == before
+        assert record['host_dns_unchanged'] and sha(binary) == build['binary']['sha256']
+        assert sha(args.build_record) == args.build_sha256 and sha(args.source_guard) == GUARD_SHA
+    except BaseException as error:
+        record['errors'].append('postcheck: ' + repr(error))
+    # #1184 review 1: after a refused handoff the paths are unknown (None): they count as not left behind only when known
+    record.update(socket_remains=socket_path.exists() if socket_path else None, pid_file_remains=pid_path.exists() if pid_path else None,
+                  lifecycle_complete=record.get('socket_ready') is True and record.get('owned_deadline_reached') is True
+                  and record.get('exit') in (0, 4) and not record['errors'] and not record.get('required_sigkill'))
+    for name in ('stdout.log', 'stderr.log'):
+        if (args.out / name).is_file():
+            record[name + '_sha256'] = sha(args.out / name)
+    if args.preallocated_out_identity is not None:
+        check_preallocated_out(args.out, args.preallocated_out_identity, empty=False)
+    if _LATE_TERM:
+        record['sigterm_during_finish'] = list(_LATE_TERM)
+    result = args.out / 'result.json'
+    result.write_text(json.dumps(record, indent=2) + '\n')
+    print(json.dumps({'record': str(result), 'sha256': sha(result), 'lifecycle_complete': record['lifecycle_complete'],
+                      'native_DNS_SD_compatibility': False}), flush=True)
+
+
+def _resident():
+    """go-device-worker: the kit's park helper (stack/tools/frostline_resident.py), or None."""
+    home = os.environ.get('FROSTLINE_HOME')
+    if not home or os.environ.get('FROSTLINE_GO_WORKER', '1') == '0':
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('frostline_resident', os.path.join(home, 'stack/tools/frostline_resident.py'))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _park(args, record, child, start, before, binary, socket_path, pid_path):
+    """go-device-worker: the wait to the bound goes to the Go worker in this PID (no resident Python); it execs back into
+    this script with --resume-fd for _finish. Returns why not when it stays here."""
+    try:
+        fr = _resident()
+    except Exception as error:   # noqa: BLE001 - the wait below is the fallback
+        return repr(error)
+    if fr is None:
+        return 'off'
+    rec = {'record': record, 'child_pid': child.pid, 'deadline_monotonic': start + args.seconds, 'before': before,
+           'binary': str(binary), 'socket_path': str(socket_path), 'pid_path': str(pid_path)}
+    resume = [sys.executable, '-B', '-I', str(Path(__file__).resolve()), *sys.argv[1:]]
+    return fr.park('dnssd-hold', rec, resume, tools_dir=os.path.join(os.environ['FROSTLINE_HOME'], 'stack/tools'),
+                   hold=(signal.SIGINT, signal.SIGTERM))   # best-effort across exec switches; `down` is the guaranteed cleanup path
+
+
+def _own_children():
+    """#1184 review 1: this PID's live children, from the kernel (no record needed): the private mdnsd and its wrappers."""
+    out = []
+    try:
+        tasks = os.listdir('/proc/self/task')
+    except OSError:
+        return out
+    for tid in tasks:
+        try:
+            with open('/proc/self/task/%s/children' % tid) as f:
+                out += [int(x) for x in f.read().split()]
+        except (OSError, ValueError):
+            pass
+    return sorted(set(out))
+
+
+def _resume(args):
+    """go-device-worker: back from the parked wait (same PID, mdnsd still this process's child). #1184 review 1: the cleanup
+    never depends on the record being usable. A 'stay' (the worker refused its record) carries the original sealed record
+    back, and the wait goes on here with it as before; when even that cannot be read, the daemon is found among this PID's
+    children (kernel) and stopped, and the receipt says why. The build receipt is read inside the cleanup block."""
+    record = {'errors': [], 'resume': 'record refused'}
+    before = child = binary = socket_path = pid_path = build = None
+    try:
+        # #1212 review 5: the handler is in place inside the try; the worker execed with SIGINT and SIGTERM blocked, so one
+        # sent in the exec window is delivered here (and ends the wait like any other) instead of killing the process
+        signal.signal(signal.SIGTERM, _on_sigterm)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT, signal.SIGTERM})
+        fr = _resident()
+        if fr is None:   # the switch went off between park and resume: the helper is still the kit's
+            import importlib.util
+            spec = importlib.util.spec_from_file_location('frostline_resident', os.path.join(os.environ['FROSTLINE_HOME'], 'stack/tools/frostline_resident.py'))
+            fr = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(fr)
+        rec = fr.read_sealed(args.resume_fd, args.resume_sha256 or '', 'dnssd-hold-resume')
+        event = rec.get('event')
+        if event == 'stay':
+            why = str(rec.get('why'))[:300]
+            print('frostline-resident: dnssd-hold stays in Python: %s' % why, file=sys.stderr, flush=True)
+            try:   # the original record, still sealed: it is ours whatever the worker thought of it
+                rec = dict(fr.read_sealed(int(rec['handoff_fd']), str(rec['handoff_sha256']), 'dnssd-hold'), event='stay')
+            except (KeyError, TypeError, ValueError, OSError) as error:
+                record['errors'].append('resume: worker refused its record (%s) and the original is unusable: %r' % (why, error))
+                rec = None
+        if rec is not None:
+            record, before = rec['record'], rec['before']
+            child = fr.AdoptedChild(int(rec['child_pid']))
+            binary, socket_path, pid_path = Path(rec['binary']), Path(rec['socket_path']), Path(rec['pid_path'])
+            if event == 'exited':
+                record['exit'] = _wait_child(child, 5)
+                record['exited_before_deadline'] = True
+            elif event == 'deadline':
+                record['owned_deadline_reached'] = True
+            elif event == 'interrupt':   # #1184 review 3: SIGINT in the parked wait = KeyboardInterrupt in the Python wait
+                record['errors'].append(repr(KeyboardInterrupt()))
+            elif event == 'terminate':   # r3: SIGTERM in the parked wait, as in the Python wait
+                record['errors'].append(repr(Terminated()))
+            else:   # 'stay': wait here as before
+                try:
+                    record['exit'] = _wait_child(child, max(0.1, float(rec.get('deadline_monotonic', 0)) - time.monotonic()))
+                    record['exited_before_deadline'] = True
+                except subprocess.TimeoutExpired:
+                    record['owned_deadline_reached'] = True
+    except BaseException as error:
+        record.setdefault('errors', []).append(repr(error))
+    finally:
+        _hold_sigterm()
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT, signal.SIGTERM})   # also when the try never ran
+        if child is None:   # no usable record: every child of this PID is the daemon's (serve.py starts nothing else)
+            kids = _own_children()
+            record['resume_children'] = kids
+            for pid in kids[1:]:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+                except OSError:
+                    pass
+            if kids:
+                child = _AdoptedPid(kids[0])
+        try:
+            build = json.loads(args.build_record.read_text())
+        except BaseException as error:   # noqa: BLE001 - recorded; the post-checks then fail
+            record.setdefault('errors', []).append('postcheck: build record: ' + repr(error))
+        _finish(args, record, child, before, binary, build, socket_path, pid_path)
+    return 0 if record['lifecycle_complete'] else 1
+
+
+class _AdoptedPid:
+    """A child this PID started before the exec (Popen is gone), with Popen's poll/wait conventions (no kit helper needed)."""
+    def __init__(self, pid):
+        self.pid, self.returncode, self.args = pid, None, ['pid', str(pid)]
+
+    def poll(self):
+        if self.returncode is None:
+            try:
+                pid, status = os.waitpid(self.pid, os.WNOHANG)
+            except ChildProcessError:
+                self.returncode = 0
+                return 0
+            if pid == self.pid:
+                self.returncode = -os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
+        return self.returncode
+
+    def wait(self, timeout=None):
+        end = None if timeout is None else time.monotonic() + timeout
+        while self.poll() is None:
+            if end is not None and time.monotonic() >= end:
+                raise subprocess.TimeoutExpired(self.args, timeout)
+            time.sleep(0.02)
+        return self.returncode
 
 
 if __name__ == '__main__':

@@ -53,6 +53,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'pwloc', 'nopwloc',   # lab 2 t150: locationd prewarm at arming on test runs too / on app launches neither
                       'testparity', 'notestparity',   # lab 2 t148: test runs host the default route's demand jobs (default since t149) / not
                       'device', 'nodevice',   # lab 2 C55
+                      'standby',   # lab 3 v193 (Wave 2C): a warm-pool standby device (runner --standby-claim)
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
                       'nodevenv', 'axrt', 'nosysd', 'nouisysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
                       'noguards', 'notls', 'nogotls', 'indiummetal', 'noindiummetal', 'noshadercache', 'noskiaraster', 'skiaraster', 'scenelaunchactive', 'noprefixdev', 'hostedtree', 'nohostedtree', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
@@ -258,6 +259,9 @@ SYSTEM_DEMAND_JOBS = ('com.apple.CoreAuthentication.daemon', 'com.apple.wcd', 'c
                       'com.apple.FileProvider',
                       # C145: MapKit's configuration/cache/tile broker, started only on demand.
                       'com.apple.geod',
+                      # Background URLSession looks this up before handing off a transfer. Without its daemon the lookup
+                      # returns BOOTSTRAP_UNKNOWN_SERVICE and the task completes with NSURLErrorUnknown (Lab 4 t130).
+                      'com.apple.nsurlsessiond',
                       # lab 2 C172 (with C171): Spotlight's searchd. The document browser's and picker's Recents and Favorites are
                       # Spotlight queries (DocumentManager's FPSpotlightCollector); unserved, they ended CSSearchQueryErrorDomain -2001
                       # and the tab showed "Content Unavailable" where a Mac shows "No Recents" (G2 ShapeScript, U13 Readium).
@@ -363,6 +367,11 @@ def main():
     assert len(sss) <= 1 and all(re.fullmatch(r'screenscale\.[123]', t) for t in sss), args.variant
     screen_scale = int(sss[0][len('screenscale.'):]) if sss else 0
     tokens -= set(sss)
+    # device-sizes step 1: devicetype.<id> = the device profile (frostline up --device-type ID); unset = DEVICE_TYPE_DEFAULT
+    dts = [t for t in tokens if t.startswith('devicetype.')]
+    assert len(dts) <= 1 and all(re.fullmatch(r'devicetype\.[a-z0-9][a-z0-9-]{1,40}', t) for t in dts), args.variant
+    device_profile = device_profile_path(dts[0][len('devicetype.'):] if dts else DEVICE_TYPE_DEFAULT)
+    tokens -= set(dts)
     # lab 4 t92: lang.<language> / locale.<locale> = the device language and region format (frostline up/test --language/--locale);
     # without them a device that has no language yet gets a new Mac simulator device's en-US / en_US (run.py --device-*)
     langs = [t for t in tokens if t.startswith('lang.')]
@@ -697,6 +706,7 @@ def main():
             screen_scale, why = 1, 'default; frostline up --scale 3 gives the app the 3x screen'
         print('lab 3 v126 launch: screen scale %d (%s; frostline up --scale 1|2|3 overrides)' % (screen_scale, why), flush=True)
     flags += ['--screen-scale', str(screen_scale)]
+    flags += ['--device-profile', str(device_profile)]   # device-sizes step 1
     # lab 2 C180: a UI test's app under test (xct ui_target, run.py's uitarget UIKitApplication job) is its own process, not the
     # XCTRunner host the rule above reads: it takes the same rule by its own images, and run.py puts the layer into that job
     # (launcher.c, LINUX_DISPLAY_UITARGET_INDIUM_METAL). Without it the target had no MTLDevice under XCUITest while the same app
@@ -830,6 +840,11 @@ def main():
     flags += ['--uikit-test-mark-only'] if 'ukmarkonly' in tokens else []
     # lab 2 C55: variant device = the device host keeps the device jobs (lsd, container managers, pkd, ...) across generations
     flags += ['--device-host'] if 'device' in tokens and 'norelaunch' not in tokens else []
+    # lab 3 v193 (Wave 2C, DESIGN-wave2c-warm-pool.md): variant standby = boot the device (kept darlingserver + device host) and
+    # start generation 1 only when `frostline up APP --warm` claims it; needs the device host
+    if 'standby' in tokens:
+        assert 'device' in tokens and 'norelaunch' not in tokens, 'variant standby needs the device host (device) and relaunch'
+        flags += ['--standby-claim']
     flags += [] if 'nojobs' in tokens or 'nocc' in tokens else ['--compile-jobs', '4']
     # canon4.8 H10 (lab 2 wave 1b P77 interface, token rtbase): the sealed genuine RuntimeRoot base layer below the
     # composed runtime (frostline setup + stack/runtime-base.json). Default ON for generic apps (--app-directory), opt-in
@@ -1353,6 +1368,20 @@ def _python_mapkit_users(app):
 GAME_CANVAS_LINKS = (b'/SpriteKit.framework/', b'/GLKit.framework/', b'/OpenGLES.framework/')
 
 
+DEVICE_TYPE_DEFAULT = 'iphone-17'   # device-sizes step 1: 402 x 874 pt, today's device
+DEVICES = Path(__file__).resolve().parents[1] / 'devices'
+
+
+def device_profile_path(device_type, devices=None):
+    """device-sizes step 1: the profile file for DEVICE_TYPE (an id in stack/devices); SystemExit names the known ids"""
+    devices = Path(devices) if devices else DEVICES
+    path = devices / (device_type + '.json')
+    if not re.fullmatch(r'[a-z0-9][a-z0-9-]{1,40}', device_type) or not path.is_file():
+        known = sorted(p.stem for p in devices.glob('*.json')) if devices.is_dir() else []
+        raise SystemExit('frostline: unknown device type %r (known: %s)' % (device_type, ', '.join(known) or 'none: no %s' % devices))
+    return path
+
+
 SCREEN_SCALE_DEFAULT_AUTO = True   # lab 3 v128 (canon4.37.2 had False): see main()
 
 
@@ -1720,6 +1749,16 @@ def cgroup_stop_post_property(tool_path, out_path):
     return '--property=ExecStopPost=-:' + ' '.join(_systemd_exec_arg(a) for a in argv)
 
 
+def resident_worker_path(plan, home=None):
+    """go-device-worker: the kit's Go launch worker that worker.py execs into (no resident Python), or None (FROSTLINE_GO_WORKER=0,
+    an MSL service plan, which is Python, or no binary). #1184 review 2: the pin check and the exec of the checked descriptor
+    happen together inside the unit (worker.py's bootstrap), which stays the Python worker on any failure."""
+    if os.environ.get('FROSTLINE_GO_WORKER', '1') == '0' or plan.get('flmsl'):
+        return None
+    binary = Path(home or FL_HOME) / 'stack/tools/frostline-resident'
+    return str(binary) if binary.is_file() else None
+
+
 def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sha, xct, additions_dir, additions_sha):
     m = recipe['_machine']
     assert args.app_directory, 'installed mode launches a generic app (frostline up --app); DemoApp + Metro are lab-only'
@@ -1767,8 +1806,13 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
             'output_root': str(FL_STATE), 'core': {'path': str(core_path), 'sha256': core_sha}}
     if FLMSL:
         plan['flmsl'] = FLMSL   # lab 3 v46 L3-0268: the worker starts and stops the MSL compile service
+    if os.environ.get('FROSTLINE_GO_WORKER') is not None:   # go-device-worker: the runner and serve.py read the switch too
+        env['FROSTLINE_GO_WORKER'] = os.environ['FROSTLINE_GO_WORKER']
+    if resident_worker_path(plan):
+        plan['resident_worker'] = resident_worker_path(plan)
     (ctl / 'launch.json').write_text(json.dumps(plan, indent=2) + '\n')
     (ctl / 'worker.py').write_text(INSTALLED_WORKER)
+    worker = ['/usr/bin/python3', '-B', '-I', str(ctl / 'worker.py')]
     unit = 'ios-linux-app-h85-I-' + name[len('app-h85-I-'):]
     uenv = dict(os.environ)
     if not uenv.get('XDG_RUNTIME_DIR') and Path('/run/user/%d' % os.getuid()).is_dir():
@@ -1793,7 +1837,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
          '--property=TasksMax=4096', '--property=WorkingDirectory=' + str(ctl),
          '--property=StandardOutput=append:' + str(ctl / 'worker.stdout'),
          '--property=StandardError=append:' + str(ctl / 'worker.stderr')] + cgroup_post + extra +
-        NSGUARD + ['/usr/bin/env', '-i', *['%s=%s' % kv for kv in env.items()], '/usr/bin/python3', '-B', '-I', str(ctl / 'worker.py')],
+        NSGUARD + ['/usr/bin/env', '-i', *['%s=%s' % kv for kv in env.items()], *worker],
         capture_output=True, text=True, timeout=30, env=uenv)
     q = run_unit(bg)
     if q.returncode and bg:   # a systemd without CPUWeight=idle (< 252): the build runs as before
@@ -1808,6 +1852,47 @@ import json, os, select, signal, subprocess, sys, time
 from pathlib import Path
 RUN = Path.cwd()
 plan = json.loads((RUN / 'launch.json').read_text())
+
+
+def _go_worker():
+    """go-device-worker (#1184 review 2): exec the kit's Go launch worker in place when its bytes match the kit pin, checked
+    through the very descriptor that is executed (a file swapped after the check is never run). Returns why not; this
+    Python worker then runs as before."""
+    path = plan.get('resident_worker')
+    if not path or plan.get('flmsl') or os.environ.get('FROSTLINE_GO_WORKER', '1') == '0':
+        return None
+    try:
+        import hashlib
+        import stat
+        pin = Path(path + '.sha256').read_bytes().decode('ascii').split()[0].strip()
+        if len(pin) != 64:
+            return 'malformed pin'
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or not st.st_mode & 0o111:
+                return 'not an executable file'
+            h, off = hashlib.sha256(), 0
+            while True:
+                chunk = os.pread(fd, 1 << 20, off)
+                if not chunk:
+                    break
+                h.update(chunk)
+                off += len(chunk)
+            if h.hexdigest() != pin:
+                return 'digest does not match its pin'
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os.execv('/proc/self/fd/%d' % fd, [path, 'launch-worker', '--sha256', pin])
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, IndexError) as error:
+        return repr(error)[:200]
+
+
+_why = _go_worker()
+if _why:
+    print('frostline-resident: fallback: launch worker stays Python: %s' % _why, file=sys.stderr, flush=True)
 
 
 def _wait_child(child, timeout):

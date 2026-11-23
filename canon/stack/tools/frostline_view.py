@@ -84,6 +84,7 @@ HERE = Path(__file__).resolve().parent
 CLI = HERE / 'frostline.py'
 sys.path.insert(0, str(HERE))
 import frostline_config as FC   # noqa: E402
+import frostline_devices as DEV   # noqa: E402
 
 CONTRACT = 2
 DEFAULT_LISTEN = '127.0.0.1:7447'
@@ -1382,10 +1383,11 @@ class LiveFinger:
 
     def _pt(self, nx, ny):
         iw, ih = self.size
+        dw, dh = (ih, iw) if self.o in (3, 4) else (iw, ih)
         x = min(max(float(nx), 0.0), 0.9999) * iw
         y = min(max(float(ny), 0.0), 0.9999) * ih
-        dx, dy = F().to_display(self.o, x, y)
-        return min(max(dx, 0.0), F().SCREEN_W - 0.01), min(max(dy, 0.0), F().SCREEN_H - 0.01)
+        dx, dy = F().to_display(self.o, x, y, size=(dw, dh))
+        return min(max(dx, 0.0), dw - 0.01), min(max(dy, 0.0), dh - 0.01)
 
     def begin(self, nx, ny):
         f = F()
@@ -2092,6 +2094,7 @@ class View:
         rows = []
         for d in (r.get('devices') or []) if code == 0 else []:
             did = d.get('device') or 'solo'
+            device_name = (d.get('device_type') or {}).get('name')
             selected = self.session(did) if watch or read_denied else None
             if read_denied and read_denied(did, selected):
                 continue
@@ -2100,7 +2103,9 @@ class View:
                     continue
                 status, session = self.watch_session(did, (selected or {}).get('id'))
                 if status['state'] != 'none' and (not read_denied or not read_denied(did, session)):
-                    row = self._row(did, status['state'] not in ('ended', 'failed'), status.get('app'), status['state'])
+                    status_name = DEV.read_run_device(session)['name'] if session else device_name
+                    row = self._row(did, status['state'] not in ('ended', 'failed'), status.get('app'), status['state'],
+                                    device_name=status_name)
                     row.update(status)
                     allowed = not input_refused(self.state, did)
                     if row['booted'] and (lease := self.control(did, session)):
@@ -2116,7 +2121,7 @@ class View:
             if d.get('internal') or d.get('state') in ('ended', 'failed', 'orphaned', None):
                 continue
             if not read_denied or not selected or d.get('session') == selected.get('id'):
-                rows.append(self._row(did, True, d.get('app'), d.get('state')))
+                rows.append(self._row(did, True, d.get('app'), d.get('state'), device_name=device_name))
         for name in free_names(self.slots):
             if read_denied and read_denied(name, self.session(name)):
                 continue
@@ -2224,6 +2229,7 @@ class View:
         if state not in ('ended', 'failed', 'ready', 'stopping'):
             state = 'starting'
         return {'session': sid, 'app': (s.get('app') or {}).get('app_name'),
+                'screen': list(DEV.screen_size(s)),
                 'state': state, 'reason': reason if ended else ('down' if state == 'stopping' else None),
                 'endedAt': ended, 'startedAt': s.get('t_up'), 'boundEnd': bound,
                 'remaining_s': max(0, round(bound - now, 1)) if bound and not ended else None,
@@ -2264,8 +2270,9 @@ class View:
         return max((frame for frame in frames if frame), key=lambda frame: frame[0].get('presentedAt') or 0, default=None)
 
     @staticmethod
-    def _row(did, booted, app, state):
-        return {'id': did, 'name': 'iPhone 17 Pro' if did == 'solo' else 'iPhone 17 Pro (%s)' % did, 'platform': 'ios',
+    def _row(did, booted, app, state, device_name=None):
+        label = device_name or DEV.DEFAULT_NAME
+        return {'id': did, 'name': label if did == 'solo' else '%s (%s)' % (label, did), 'platform': 'ios',
                 'version': '26', 'booted': booted, 'physical': False, 'app': app, 'state': state}
 
     def host_info(self):
@@ -3372,8 +3379,9 @@ def make_handler(view):
                 generation = ctx['generation']
                 if tag == 0x11 and writer:
                     f = F()
-                    start = f.to_display(orientation_at(ctx['session']['frames']), size[0] / 2, size[1] * 0.5)
-                    end = f.to_display(orientation_at(ctx['session']['frames']), size[0] / 2, size[1] * (0.2 if msg['down'] else 0.8))
+                    dsz = DEV.screen_size(ctx['session'])
+                    start = f.to_display(orientation_at(ctx['session']['frames']), size[0] / 2, size[1] * 0.5, size=dsz)
+                    end = f.to_display(orientation_at(ctx['session']['frames']), size[0] / 2, size[1] * (0.2 if msg['down'] else 0.8), size=dsz)
                     live_call(lambda: writer.write(f.plan_swipe(*start, *end, 200)), what='scroll')
                 elif tag == 0x03:
                     kind = msg.get('type')
@@ -3442,7 +3450,8 @@ def make_handler(view):
 def screen_config(session, send):
     """sends serve-sim's 0x82 screen config (upright size and orientation); returns (orientation, size)"""
     o = orientation_at(session['frames'])
-    size = (SCREEN[1], SCREEN[0]) if o in (3, 4) else SCREEN
+    base = DEV.screen_size(session)
+    size = (base[1], base[0]) if o in (3, 4) else base
     send(tagged(0x82, {'width': size[0], 'height': size[1], 'orientation': {1: 'portrait', 2: 'portrait_upside_down',
                                                                              3: 'landscape_left', 4: 'landscape_right'}[o]}))
     return o, size
@@ -3776,7 +3785,7 @@ function attach(id){release();dev=id;sel=id;draw();hud.frames=hud.bytes=0;
  if($('fmt').value==='avcc'&&host&&host.stream.avcc&&'VideoDecoder' in window)h264(id);else mjpeg(id);
  ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/v1/devices/'+id+'/input?ack=1');ws.binaryType='arraybuffer';
  ws.onmessage=e=>{const b=new Uint8Array(e.data);const j=b.length>1?JSON.parse(new TextDecoder().decode(b.slice(1))):null;
-  if(b[0]===0x82){size=[j.width,j.height];orient=j.orientation;}else if(b[0]===0x90&&!j.ok){L(j.cmd+' failed '+(j.error||''));}
+  if(b[0]===0x82){size=[j.width,j.height];orient=j.orientation;cv.style.aspectRatio=img.style.aspectRatio=j.width+'/'+j.height;cv.style.width=img.style.width='min('+j.width+'px,calc(100vw - 52px))';}else if(b[0]===0x90&&!j.ok){L(j.cmd+' failed '+(j.error||''));}
   else if(b[0]===0x90&&j.cmd==='rotate'){L('rotated: interface '+j.interface);}};
  ws.onclose=e=>L('input closed '+e.code);L('watching '+id);}
 function mjpeg(id){hud.mode='mjpeg';cv.style.display='none';img.style.display='block';img.src='/v1/devices/'+id+'/stream.mjpeg?fps=30&_='+Date.now();}

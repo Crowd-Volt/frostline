@@ -393,8 +393,18 @@ static BOOL fsb_install(void) {
      * Dynamic Island's rect (zero here: items clipped at y 0 around x 201, MEASURED c4.3-1). iPhone 17 island at 402 pt:
      * x 138.3..263.7, y 14.0..50.7 (MEASURED, Mac sim iPhone 17 01-home-top@3x.png black pill / 3). */
     BOOL island_provider = providerName && [providerName hasPrefix:@"_UIStatusBarVisualProvider_DynamicSplit"];
+    /* device-sizes step 1: the island rect is the device profile's (FROSTLINE_SCREEN_ISLAND="x,y,w,h" points, run.py
+     * --device-profile; Mac probe per size, a private note). Unset or malformed = the iPhone 17 rect above. */
+    CGRect islandRect = CGRectMake(138.33, 14.0, 125.34, 36.67);
+    {   const char *ir = getenv("FROSTLINE_SCREEN_ISLAND"); double ix, iy, iw, ih; char end;
+        if (ir && *ir) {
+            if (sscanf(ir, "%lf,%lf,%lf,%lf%c", &ix, &iy, &iw, &ih, &end) == 4 && ix >= 0 && iy >= 0 && iw > 0 && ih > 0 &&
+                ix + iw <= width && iy + ih <= 120) islandRect = CGRectMake(ix, iy, iw, ih);
+            else FSB_LOG("FROSTLINE_SCREEN_ISLAND malformed (%s): the iPhone 17 rect", ir);
+        }
+    }
     if (island_provider && fsb_responds(bar, "setAvoidanceFrame:"))
-        ((void (*)(id, SEL, CGRect))objc_msgSend)(bar, sel_registerName("setAvoidanceFrame:"), CGRectMake(138.33, 14.0, 125.34, 36.67));
+        ((void (*)(id, SEL, CGRect))objc_msgSend)(bar, sel_registerName("setAvoidanceFrame:"), islandRect);
     if (style == UIStatusBarStyleLightContent && fsb_responds(bar, "setForegroundColor:"))
         ((void (*)(id, SEL, id))objc_msgSend)(bar, sel_registerName("setForegroundColor:"), UIColor.whiteColor);
     Class providerClass = providerName ? NSClassFromString(providerName) : Nil;

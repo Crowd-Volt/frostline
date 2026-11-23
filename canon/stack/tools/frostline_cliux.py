@@ -219,7 +219,7 @@ EXAMPLES = {
                  'frostline --device TARGET snapshot restore NAME', 'frostline --device TARGET up --from NAME'],
     'status': ['frostline status --json'],
     'control': ['frostline control status', 'frostline control take', 'frostline control give'],
-    'devices': ['frostline devices', 'frostline --device d2 up MyApp'],
+    'devices': ['frostline devices', 'frostline devices types', 'frostline --device d2 up MyApp'],
     'audio': ['frostline audio --window 0.5 --per-window', 'frostline audio --out sound.wav'],
     'ocr': ['frostline ocr --json', 'frostline ocr --text "Continue" --contains'],
     'double-tap': ['frostline double-tap 201 437'],
@@ -585,7 +585,7 @@ GLOBAL_FLAGS = [
 ]
 
 UNITS = {
-    'points': 'x/y are points of the 402x874 screen (pixels at 1x), whatever the screen scale',
+    'points': 'x/y are points of the device screen (pixels at 1x; default 402x874), whatever the screen scale',
     'ms': 'durations of input verbs are milliseconds of APP time (under --time-scale N they take N times longer on the wall)',
     'timeout': '--timeout values are seconds; wait-for / wait-stable / find --wait count app time',
     'minutes': 'up --minutes is wall-clock minutes, any whole number 1..%d' % MINUTES_MAX,

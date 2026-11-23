@@ -217,7 +217,7 @@ WAIT_CONDS = {'first-ui': None, 'ready': None, 'device-gone': None, 'cache-ready
               'run-done': 'RUN', 'file': 'PI'}
 VERBS = {
     'up': ('drive', ['A'], {'--name': 'W', '--minutes': 'N', '--timeout': 'N', '--time-scale': 'N', '--ui-timeout': 'N',
-                            '--appearance': 'W', '--language': 'W', '--locale': 'W', '--status-bar-941': 'F', '--auto-allow-alerts': 'F',
+                            '--appearance': 'W', '--language': 'W', '--locale': 'W', '--device-type': 'W', '--status-bar-941': 'F', '--auto-allow-alerts': 'F',
                             '--doctor': 'F', '--clear-state': 'F', '--keychain': 'F', '--keep-keychain': 'F', '--location': 'W',
                             '--dev': 'F', '--metro': 'F', '--no-wait': 'F', '--app': 'PI', '--app-arg': 'T'}),
     # (review 2 N7: --secrets/--secret-env/--secret-arg set any environment variable of the app, DYLD_* included: admin only)
@@ -248,7 +248,7 @@ VERBS = {
     'ocr': ('drive', [], {'--text': 'T', '--contains': 'F'}),
     'status': ('drive', [], {}),
     'control': ('drive', ['W'], {}),
-    'devices': ('drive', [], {}),
+    'devices': ('drive', ['W'], {}),
     'logs': ('drive', [], {'--since': 'N', '--cursor': 'N', '--tail': 'N', '--grep': 'T', '--level': 'W', '--js': 'F', '--native': 'F',
                            '--app-stdout': 'F'}),
     'motion': ('drive', ['W', 'PO'], {'--element': 'W', '--channel': 'W', '--plot': 'PO', '--every': 'N', '--fields': 'W', '--top': 'N',
@@ -980,6 +980,8 @@ def only_my_devices(out, devs):
     lines = out.decode(errors='replace').rstrip('\n').split('\n')
     try:
         r = json.loads(lines[-1])
+        if isinstance(r.get('types'), list):
+            return out
         r = {'ok': r.get('ok', True), 'devices': [d for d in r.get('devices') or [] if isinstance(d, dict) and d.get('device') in devs]}
         lines[-1] = json.dumps(r)   # review 3 L4: not the box's live count or CPU set either
         return '\n'.join(lines).encode()
@@ -1394,7 +1396,7 @@ def mcp_check(sess, msg):
     if tool == 'screenshot':
         argv = ['screenshot', '-']
     elif tool == 'devices':
-        argv = ['devices']
+        argv = ['devices', 'types'] if check.get('types') else ['devices']
     elif tool == 'look':   # the MCP server runs look itself (an image block): the same argv, checked here
         argv = ['look', '--inline-png'] + (['--native'] if check.get('native') else []) + \
             (['--labels', str(check['labels'])] if check.get('labels') is not None else []) + \

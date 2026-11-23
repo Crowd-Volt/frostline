@@ -366,8 +366,11 @@ TOOLS = [
                    'all, or a list like 0-2,5'},
           'slots': {'type': 'integer', 'description': 'with cpus auto, split the host into at least this many blocks'},
           # lab 3 v132: the screen scale the app sees, as `up --scale` (MCP had no way to ask for 3x)
-          'scale': {'type': 'integer', 'enum': [1, 2, 3], 'description': 'the screen scale the app sees (3 = an iPhone 17\'s '
-                    '1206x2622 px; default: the kit\'s). Screenshots stay 402x874 points'},
+          'scale': {'type': 'integer', 'enum': [1, 2, 3], 'description': 'the screen scale the app sees (default: 3 = @3x, e.g. '
+                    '1206x2622 px on iPhone 17). Screenshots stay in the device\'s points'},
+          'device_type': {'type': 'string', 'description': 'device screen size and identity: id (iphone-16, iphone-17, iphone-air, '
+                          'iphone-16-plus, iphone-17-pro-max), model name ("iPhone 16 Pro"), or WxH (393x852); default iphone-17 (402x874). '
+                          'List with devices(types=true)'},
           # lab 4 L4-0201
           'time_scale': {'type': 'integer', 'description': 'run the device clocks at 1/N (2..1000) so a slow renderer completes every '
                          'frame (slow-motion capture: record with slowmo N)'},
@@ -400,11 +403,11 @@ TOOLS = [
      obj({'action': {'type': 'string', 'enum': ['take', 'give', 'status']}}, ('action',))),
     ('status', 'Session state, app pid, uptime, remaining launch time (details: true adds the boot timeline and receipts).',
      obj({'details': {'type': 'boolean', 'description': 'the full record (boot timeline, mounts, receipts; a few KB)'}})),
-    ('screenshot', 'The current screen as a PNG: the presented 402x874 frame (1 px = 1 pt) by default; native: true renders it at '
-                   'the scale the app sees (3x: 1206x2622, Apple\'s @3x screenshot size), scale picks 1, 2 or 3 with native.',
-     obj({'native': {'type': 'boolean', 'description': 'render at the scale the app sees instead of the 402x874 frame (~0.1-0.5 s)'},
+    ('screenshot', 'The current screen as a PNG: the presented frame (1 px = 1 pt; default 402x874) by default; native: true renders it at '
+                   'the scale the app sees (e.g. 3x: 1206x2622 on iPhone 17, Apple\'s @3x screenshot size), scale picks 1, 2 or 3 with native.',
+     obj({'native': {'type': 'boolean', 'description': 'render at the scale the app sees instead of the presented frame (~0.1-0.5 s)'},
           'scale': {'type': 'integer', 'enum': [1, 2, 3], 'description': 'with native: render at this scale'}})),
-    ('tap', 'Tap at a point (402x874, top-left), or a ref from look only / last action.',
+    ('tap', 'Tap at a point (points = pixels at 1x, origin top-left; status reports screen.points), or a ref from look only / last action.',
      obj({'x': num('x in points'), 'y': num('y in points'), 'locate': {'type': 'string'}, 'ref': {'type': 'string', 'description': 'instead of x, y: a ref (@e2~s1) from look only or last action'},
           'hold_ms': {'type': 'integer', 'description': 'press duration (default 80)'}},
          ())),
@@ -581,6 +584,7 @@ TOOLS = [
           'keep_keychain': {'type': 'boolean', 'description': 'with clear_state: keep the host app\'s keychain items'},
           'same_path': {'type': 'array', 'items': {'type': 'string'}, 'description': 'directories on the Frostline box '
                         'to expose inside the device as HOST or HOST=GUEST, like test --same-path'},
+          'device_type': {'type': 'string', 'description': 'device screen size and identity (as up device_type; list with devices(types=true))'},
           'junit': {'type': 'string', 'description': 'JUnit XML output path on the Frostline box'}}, ('target',))),
     ('snapshot', 'Thread snapshot of the running session (app and runtime) (for a hang: which threads wait '
                  'where). Also taken automatically on the first input timeout and when first UI is missing at +90 s.',
@@ -596,8 +600,9 @@ TOOLS = [
           'dry_run': {'type': 'boolean', 'description': 'only check the file against the supported subset'},
           'env': {'type': 'object', 'description': 'values for ${NAME} in the flow, name -> text. NOT secret: they are on a command line other accounts can read; secrets go in env_file', 'additionalProperties': {'type': 'string'}},
           'env_file': {'type': 'string', 'description': 'KEY=VALUE lines in a mode-600 file of yours on the box (secrets)'}})),
-    ('devices', 'List the live devices on the Frostline box: device name, owner, state, app (all: true adds ended ones).',
-     obj({'all': {'type': 'boolean', 'description': 'also list ended and failed devices'}})),
+    ('devices', 'List the live devices on the Frostline box: device name, owner, state, app (all: true adds ended ones; types: true lists the supported device types and screen sizes).',
+     obj({'all': {'type': 'boolean', 'description': 'also list ended and failed devices'},
+          'types': {'type': 'boolean', 'description': 'list the supported device types and screen sizes instead of live devices'}})),
     # lab 4 L4-0201 (design study 11-13, MCP gaps): the CLI commands an agent needs, each one CLI call
     ('double_tap', 'Two taps at (x, y) in one input plan (zoom-to-fit, like/heart gestures).',
      obj({'x': num('x in points'), 'y': num('y in points'), 'ref': {'type': 'string'}, 'hold_ms': {'type': 'integer', 'description': 'each press (default 40)'},
@@ -750,7 +755,7 @@ TOOLS = [
     ('run', 'Run a short Python 3 script next to the device inside a bubblewrap sandbox (stdlib only, no network, no home). '
             'The script gets object d: d.tap(ref|label|x,y,wait=), d.type(target,text,submit=), d.swipe, d.key, d.back, '
             'd.wait(label=,gone=,still=,timeout=), d.rows(only=,diff=), d.tree(), d.look(image=), d.locate(q), d.recipe(name), '
-            'd.svc(...), d.take(...). Returns capped stdout + call trace (and screen rows on failure).',
+            'd.svc(status|logs), d.take(...). Returns capped stdout + call trace (and screen rows on failure).',
      obj({'script': {'type': 'string', 'description': 'Python 3 script using object d (max 64 KiB)'},
           'timeout': num('wall seconds (default 60, cap 600)'),
           'out_tokens': {'type': 'integer', 'description': 'result token cap (256–20000, default 3000)'},
@@ -1235,6 +1240,7 @@ def _argv_for(name, a):
         flag(args, 'location', a.get('location'))
         flag(args, 'language', a.get('language'))   # lab 4 t92
         flag(args, 'locale', a.get('locale'))
+        flag(args, 'device-type', a.get('device_type'))   # device-sizes step 1
         flag(args, 'take-over-data', a.get('take_over_data'))
         flag(args, 'from', a.get('from'))
         flag(args, 'timezone', a.get('timezone'))   # lab 5 r11
@@ -1560,6 +1566,7 @@ def _argv_for(name, a):
             raise ValueError('same_path must be a list of HOST or HOST=GUEST strings')
         for path in same_path:
             flag(args, 'same-path', path)
+        flag(args, 'device-type', a.get('device_type'))
         return args
     if name == 'flow':
         if a.get('recipe'):
@@ -1766,7 +1773,7 @@ def _call_tool(name, a):
         if name == 'view_url':
             r = view_url()
             return {'content': [{'type': 'text', 'text': json.dumps(r)}], 'isError': not r.get('ok')}
-        args = ['devices', '--all'] if name == 'devices' else argv_for(name, a)
+        args = ['devices', 'types'] if (name == 'devices' and a.get('types')) else (['devices', '--all'] if name == 'devices' else argv_for(name, a))
         if verbose and name in ('tap_label', 'wait_for'):
             args.insert(0, '--verbose')
         timeout = 4 * 3600 if name == 'test' else 1800
@@ -2601,7 +2608,7 @@ def record_fetch(out, cap=8 << 20, finished_only=False):
     return blocks
 
 
-SHORT_KEYS = ('source_checkout', 'ok', 'stale', 'cmd', 'session', 'device', 'default_device', 'owner', 'state', 'app', 'app_pid', 'ready_by',
+SHORT_KEYS = ('source_checkout', 'ok', 'stale', 'cmd', 'session', 'device', 'default_device', 'device_type', 'screen', 'owner', 'state', 'app', 'app_pid', 'ready_by',
               'up_s', 'phases', 'uptime_s', 'remaining_s',
               'ends_by', 'limits', 'reason', 'app_gone', 'app_exit', 'server_died', 'supervisor_alive', 'moved', 'warnings', 'error', 'message', 'why', 'next', 'holders', 'ms',
               'warning', 'metro', 'shows', 'session_kept', 'project', 'recipes', 'recipes_cut')   # the recipes the folder keeps (frostline_project.py): up and status name them
@@ -2730,7 +2737,7 @@ def shape_result(name, a, text, code):
             r.update(stale=stale, next={'tool': 'down', 'arguments': arguments})
     if name == 'devices' and not a.get('all') and isinstance(r.get('devices'), list):
         n = len(r['devices'])
-        r['devices'] = [{k: d.get(k) for k in ('device', 'owner', 'state', 'app', 'session') if k in d}
+        r['devices'] = [{k: d.get(k) for k in ('device', 'owner', 'state', 'app', 'session', 'device_type') if k in d}
                         for d in r['devices'] if isinstance(d, dict) and not d.get('internal')
                         and d.get('state') not in ('ended', 'failed', 'orphaned', None)]
         r['not_listed'] = '%d ended or internal (all: true lists them)' % (n - len(r['devices']))
@@ -2854,16 +2861,33 @@ def listed_tools():
     return result
 
 
+RUN_TYPES_RESOURCE = {
+    'uri': 'frostline://run/fl.d.ts',
+    'name': 'fl.d.ts',
+    'description': 'Frostline JavaScript code-mode declarations',
+    'mimeType': 'text/plain',
+}
+
+
 def handle(msg):
     method, mid, params = msg.get('method'), msg.get('id'), msg.get('params') or {}
     if method == 'initialize':
         want = params.get('protocolVersion')
         reply(mid, {'protocolVersion': want if want in PROTOCOLS else PROTOCOLS[0],
-                    'capabilities': {'tools': {'listChanged': False}},
+                    'capabilities': {'tools': {'listChanged': False}, 'resources': {}},
                     'serverInfo': SERVER,
                     'instructions': INSTRUCTIONS if TOOLS_MODE == 'all' else CORE_INSTRUCTIONS})
     elif method == 'ping':
         reply(mid, {})
+    elif method == 'resources/list':
+        reply(mid, {'resources': [RUN_TYPES_RESOURCE]})
+    elif method == 'resources/read':
+        if not isinstance(params, dict) or params.get('uri') != RUN_TYPES_RESOURCE['uri']:
+            reply(mid, error={'code': -32002, 'message': 'resource not found'})
+            return
+        import frostline_run as RUN
+        reply(mid, {'contents': [{'uri': RUN_TYPES_RESOURCE['uri'], 'mimeType': RUN_TYPES_RESOURCE['mimeType'],
+                                  'text': RUN.typescript_declaration()}]})
     elif method == 'tools/list':
         reply(mid, {'tools': listed_tools()})
     elif method == 'tools/call':

@@ -1,0 +1,84 @@
+// frostline-resident: the per-device resident waits that the Python launch path parks into (exec in place, same PID).
+// Standard library only. See canon/stack/tools/resident-worker/README.md and inbox DESIGN-go-device-worker.md.
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/signal"
+	"runtime/debug"
+	"strconv"
+	"syscall"
+	"unsafe"
+)
+
+func logf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "frostline-resident: "+format+"\n", args...)
+}
+
+func usage() int {
+	fmt.Fprintln(os.Stderr, "usage: frostline-resident launch-worker --sha256 PIN | supervise SID --handoff-fd N --handoff-sha256 HEX | dnssd-hold --handoff-fd N --handoff-sha256 HEX -- ARGV... | runner|monitor|stallsnap --handoff-fd N --handoff-sha256 HEX -- ARGV...")
+	return 2
+}
+
+// The resident personalities stay small: a tight GC target and a soft memory limit (the heap is a few hundred KiB of
+// state; garbage is file-read buffers). The process name is set because an exec through /proc/self/fd/N names it "N".
+func lean() {
+	debug.SetGCPercent(20)
+	debug.SetMemoryLimit(4 << 20)
+	name := []byte("frostline-resid\x00")
+	syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_SET_NAME, uintptr(unsafe.Pointer(&name[0])), 0)
+}
+
+// earlySig: subscribe as early as Go code runs (init) to narrow the startup window after execve. The Go runtime still
+// unblocks SIGINT and SIGTERM on its threads before init() runs, so SIGINT/SIGTERM across exec switches (both Python->Go
+// and Go->Python) are best-effort; `frostline down` is the guaranteed cleanup path.
+var earlySig = make(chan os.Signal, 4)
+
+func init() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "monitor":
+			signal.Notify(earlySig, syscall.SIGTERM)
+		case "dnssd-hold":
+			signal.Notify(earlySig, syscall.SIGINT, syscall.SIGTERM)
+		case "runner":
+			signal.Notify(earlySig, syscall.SIGINT)
+		}
+	}
+}
+
+func main() {
+	lean()
+	if len(os.Args) < 2 {
+		os.Exit(usage())
+	}
+	switch os.Args[1] {
+	case "launch-worker":
+		os.Exit(launchWorkerMain(os.Args[2:]))
+	case "supervise":
+		os.Exit(superviseMain(os.Args[2:]))
+	case "dnssd-hold":
+		os.Exit(dnssdMain(os.Args[2:]))
+	case "runner":
+		os.Exit(runnerMain(os.Args[2:]))
+	case "monitor":
+		os.Exit(monitorMain(os.Args[2:]))
+	case "stallsnap":
+		os.Exit(stallsnapMain(os.Args[2:]))
+	case "framelogs-once": // tests and scripts: one copy now, the same output as frostline_framelogs.py FRAMES OUT
+		if len(os.Args) != 6 {
+			os.Exit(usage())
+		}
+		fc, _ := strconv.ParseInt(os.Args[4], 10, 64)
+		tc, _ := strconv.ParseInt(os.Args[5], 10, 64)
+		f := &frameLogs{On: true, Frames: os.Args[2], Out: os.Args[3], FileCap: fc, TotalCap: tc, Head: fc / 2, Period: 2,
+			Files: map[string]*flFile{}, clock: wall}
+		f.sync(true)
+		os.Exit(0)
+	case "version":
+		fmt.Println("frostline-resident 1")
+		os.Exit(0)
+	}
+	os.Exit(usage())
+}

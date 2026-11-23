@@ -1,0 +1,134 @@
+"""device-sizes step 1: the device profiles (canon/stack/devices), run.py's profile loader, environment and generated
+capabilities record, and launch.py's devicetype resolution. Host-only; nothing is launched."""
+import copy
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[3]
+DEVICES = HERE.parents[1] / 'devices'
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+launch = load('launch_under_test', HERE.parent / 'launch.py')
+dp = load('device_profile_under_test', REPO / 'runtime/demoapp-launch/device_profile.py')
+
+# The step 0 Mac probe: points, portrait safe area,
+# status bar, corner radius, model, subtype, main-screen-class.
+MAC = {
+    'iphone-16': ([393, 852], 59, 34, 54, 55, 'iPhone17,3', 2556, 30),
+    'iphone-17': ([402, 874], 62, 34, 54, 62, 'iPhone18,3', 2622, 36),
+    'iphone-air': ([420, 912], 68, 34, 54, 62, 'iPhone18,4', 2736, 39),
+    'iphone-16-plus': ([430, 932], 59, 34, 54, 55, 'iPhone17,4', 2796, 31),
+    'iphone-17-pro-max': ([440, 956], 62, 34, 54, 62, 'iPhone18,2', 2868, 37),
+}
+
+# The per-size keys of the kit's iPhone 17 capabilities record, as the installed 4.37.8.4 kit has them (values only).
+BASE17 = {'capabilities': {
+    'ArtworkTraits': {'ArtworkDeviceIdiom': 'phone', 'ArtworkDeviceProductDescription': 'iPhone 17', 'ArtworkDeviceScaleFactor': 3.0,
+                      'ArtworkDeviceSubType': 2622, 'ArtworkDisplayGamut': 'P3', 'ArtworkDynamicDisplayMode': '0',
+                      'CompatibleDeviceFallback': 'iPhone17,1', 'DevicePerformanceMemoryClass': 8, 'GraphicsFeatureSetClass': 'APPLE10',
+                      'GraphicsFeatureSetFallbacks': 'APPLE9:APPLE8:APPLE7:APPLE6:APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0'},
+    'DeviceCornerRadius': 62.0, 'DeviceSupportsDynamicIsland': True, 'HasThinBezel': True, 'HomeButtonType': 2,
+    'IsLargeFormatPhone': True, 'MainScreenClass': 18, 'ModelNumber': 'A3258', 'RegulatoryModelNumber': 'A3258',
+    'ScreenDimensionsCapability': {'main-screen-class': 36, 'main-screen-height': 874, 'main-screen-orientation': 0.0,
+                                   'main-screen-pitch': 153, 'main-screen-scale': 1.0, 'main-screen-width': 402},
+    'ThinningProductType': 'iPhone18,3', 'graphicsFeatureSetClass': 'APPLE10',
+    'graphicsFeatureSetFallbacks': 'APPLE9:APPLE8:APPLE7:APPLE6:APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0',
+    'marketing-name': 'iPhone 17', 'memoryClass': 8, 'modelIdentifier': 'iPhone18,3', 'subtype': 2622,
+    'telephony': True, 'wifi': True}}
+
+
+class Profiles(unittest.TestCase):
+    def test_the_five_sizes_load_and_match_the_mac(self):
+        self.assertEqual(sorted(p.stem for p in DEVICES.glob('*.json')), sorted(MAC))
+        for pid, (pts, top, bottom, bar, corner, model, subtype, msc) in MAC.items():
+            d = dp.load(DEVICES / (pid + '.json'))
+            self.assertEqual(d['id'], pid)
+            self.assertEqual(d['screen']['points'], pts)
+            self.assertEqual(d['screen']['pixels'], [pts[0] * 3, pts[1] * 3])
+            self.assertEqual((d['chrome']['safe_area_portrait']['top'], d['chrome']['safe_area_portrait']['bottom']), (top, bottom))
+            self.assertEqual(d['chrome']['status_bar_height'], bar)
+            self.assertEqual(d['chrome']['display_corner_radius'], corner)
+            self.assertEqual(d['identity']['device_corner_radius'], corner)
+            self.assertEqual(d['identity']['model_identifier'], model)
+            self.assertEqual(d['identity']['artwork_subtype'], subtype)
+            self.assertEqual(d['identity']['main_screen_class'], msc)
+            x, y, w, h = d['chrome']['island_exclusion_rect']
+            self.assertAlmostEqual(x + w / 2, pts[0] / 2, delta=0.5)   # centred
+            self.assertNotIn('MainScreenClass', json.dumps(d['identity']).replace('MainScreenClass is not set', ''))
+
+    def test_one_default_and_it_keeps_todays_values(self):
+        defaults = [p.stem for p in DEVICES.glob('*.json') if json.loads(p.read_text())['default']]
+        self.assertEqual(defaults, [launch.DEVICE_TYPE_DEFAULT])
+        d = dp.load(DEVICES / 'iphone-17.json')
+        self.assertEqual(d['chrome']['island_exclusion_rect'], [138.33, 14, 125.34, 36.67])   # root ruling: the gate does not move
+        self.assertEqual(d['identity']['main_screen_pitch_at_scale_3'], 459)
+        self.assertEqual(dp.env(d), {'FROSTLINE_SCREEN_PT': '402,874', 'FROSTLINE_SCREEN_SAFE': '62,34',
+                                                     'FROSTLINE_SCREEN_ISLAND': '138.33,14,125.34,36.67'})
+
+    def test_loader_refuses_bad_profiles(self):
+        good = json.loads((DEVICES / 'iphone-16.json').read_text())
+        bad = [('schema', lambda d: d.update(schema=2)), ('id', lambda d: d.update(id='../x')),
+               ('screen.points', lambda d: d['screen'].update(points=[852, 393])),
+               ('screen.points', lambda d: d['screen'].update(points=[393.5, 852])),
+               ('chrome.safe_area_portrait', lambda d: d['chrome']['safe_area_portrait'].update(top=-1)),
+               ('chrome.island_exclusion_rect', lambda d: d['chrome'].update(island_exclusion_rect=[300, 11, 125, 36])),
+               ('identity.model_identifier', lambda d: d['identity'].update(model_identifier='iPhone17,3\nX')),
+               ('identity.artwork_subtype', lambda d: d['identity'].update(artwork_subtype=2622)),
+               ('identity.dynamic_island', lambda d: d['identity'].update(dynamic_island=1))]
+        with tempfile.TemporaryDirectory() as t:
+            for why, change in bad:
+                d = copy.deepcopy(good)
+                change(d)
+                p = Path(t) / 'p.json'
+                p.write_text(json.dumps(d))
+                with self.assertRaises(ValueError, msg=why) as cm:
+                    dp.load(p)
+                self.assertIn(why.split('.')[0], str(cm.exception))
+
+
+class Capabilities(unittest.TestCase):
+    def test_default_record_is_the_kit_record_without_main_screen_class(self):
+        out = dp.capabilities(BASE17, dp.load(DEVICES / 'iphone-17.json'))
+        want = copy.deepcopy(BASE17)
+        del want['capabilities']['MainScreenClass']
+        self.assertEqual(out, want)
+        self.assertIn('MainScreenClass', BASE17['capabilities'])   # the base is not changed
+
+    def test_other_size_takes_every_per_size_answer(self):
+        c = dp.capabilities(BASE17, dp.load(DEVICES / 'iphone-air.json'))['capabilities']
+        self.assertEqual(c['ScreenDimensionsCapability'], {'main-screen-class': 39, 'main-screen-height': 912, 'main-screen-orientation': 0.0,
+                                                           'main-screen-pitch': 153, 'main-screen-scale': 1.0, 'main-screen-width': 420})
+        self.assertEqual((c['subtype'], c['ArtworkTraits']['ArtworkDeviceSubType']), (2736, 2736))
+        self.assertEqual((c['modelIdentifier'], c['ThinningProductType'], c['marketing-name']), ('iPhone18,4', 'iPhone18,4', 'iPhone Air'))
+        self.assertEqual((c['memoryClass'], c['ArtworkTraits']['DevicePerformanceMemoryClass']), (12, 12))
+        self.assertEqual((c['ModelNumber'], c['RegulatoryModelNumber']), ('A3260', 'A3260'))
+        self.assertNotIn('CompatibleDeviceFallback', c['ArtworkTraits'])
+        self.assertNotIn('MainScreenClass', c)
+        self.assertTrue(c['telephony'])   # keys that do not differ by size stay as the kit has them
+        c16 = dp.capabilities(BASE17, dp.load(DEVICES / 'iphone-16.json'))['capabilities']
+        self.assertEqual((c16['DeviceCornerRadius'], c16['graphicsFeatureSetClass'], c16['ArtworkTraits']['GraphicsFeatureSetClass']),
+                         (55.0, 'APPLE9', 'APPLE9'))
+
+
+class Launch(unittest.TestCase):
+    def test_resolves_ids_and_names_the_known_ones(self):
+        self.assertEqual(launch.device_profile_path('iphone-air'), DEVICES / 'iphone-air.json')
+        for bad in ('iphone-99', '../iphone-17', 'iPhone 17', ''):
+            with self.assertRaises(SystemExit) as cm:
+                launch.device_profile_path(bad)
+            self.assertIn('iphone-16-plus', str(cm.exception))
+
+
+if __name__ == '__main__':
+    unittest.main()

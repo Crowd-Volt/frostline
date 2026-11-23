@@ -150,6 +150,17 @@ each).
   (`frostline sandbox status` and `frostline sandbox check` say whether it works). On a team machine `run` is off
   until an admin turns it on with `echo on | sudo tee /etc/frostline/run` (`off` turns it off again). Measured on
   Ubuntu 24.04 arm64, with and without the system's restriction on user namespaces.
+  What the sandbox promises, exactly: **No network** means the script runs in its own empty network namespace (no
+  interface but a down loopback: no way to the machine's network, to its `localhost` or to its abstract Unix sockets)
+  and a filter that makes `socket` and `socketpair` fail with `EPERM` for every address family except local Unix
+  sockets (the script's one stream to Frostline and sockets inside the sandbox). No host Unix socket is mounted into
+  it; every launch checks that. It says nothing about what the device does: an app on the device, or a recipe you
+  run, still uses the network from the simulated device. Each run also lives in its own systemd user scope with a
+  1 GiB memory limit and no swap, 64 tasks and one CPU, and a member has at most four runs at once; where the machine
+  has no systemd user manager with those limits, `run` refuses (`sandbox-unavailable`) instead of running without them.
+  A script cannot start or stop a service (`d.svc` reads `status` and `logs`); a recording it starts (`d.take`) is
+  stopped when the script ends, by timeout or kill too, and one it could not stop is a failure in the run's journal
+  (`cleanup-failed`). Replies of one call are limited to 4 MiB and 300 s.
 - **`frostline locate "General"`** finds an element from a plain description and answers with where it is and how
   sure it is; `frostline tap --locate "General"` taps it. When the description fits several elements about equally,
   it names up to five candidates and taps nothing.

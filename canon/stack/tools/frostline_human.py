@@ -711,8 +711,12 @@ def _status_lines(ui, o):
         return ['No app is running.  Start one: frostline up NAME   (frostline apps lists them)']
     if st == 'ready':
         rem = o.get('remaining_s')
-        return [_ok(ui, 'Running  %s' % _dim(ui, '(session %s, up %s%s%s)' % (
-            o['session'], U.human_time(o.get('uptime_s') or 0), (', %s left' % U.human_time(rem)) if rem else '',
+        dt = o.get('device_type') or {}
+        dt_part = ''
+        if dt.get('name') and dt.get('points'):
+            dt_part = ', %s %dx%d' % (dt['name'], dt['points'][0], dt['points'][1])
+        return [_ok(ui, 'Running  %s' % _dim(ui, '(session %s%s, up %s%s%s)' % (
+            o['session'], dt_part, U.human_time(o.get('uptime_s') or 0), (', %s left' % U.human_time(rem)) if rem else '',
             ', lean profile' if o.get('profile') == 'lean' else '')))]
     if o.get('app_gone') or o.get('server_died'):   # DOGFOOD-3 F4
         return ['%s The app is gone: %s  %s' % (ui.mark('warn'), o.get('app_gone') or o.get('server_died'), _dim(ui, '(session %s)' % o['session'])),
@@ -946,13 +950,41 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
     return lines
 
 
+def r_devices(ui, o, cfg):
+    if isinstance(o.get('types'), list):
+        types = o['types']
+        if not types:
+            return ['No device types found.']
+        w = max(len(t['id']) for t in types)
+        lines = []
+        for t in types:
+            pts, pxs = t['points'], t['pixels']
+            tag = ' (default)' if t.get('default') else ''
+            cov = ', '.join(t.get('covers') or ())
+            lines.append('  %-*s  %dx%d pt (%dx%d @%dx)%s%s' % (
+                w, t['id'], pts[0], pts[1], pxs[0], pxs[1], t.get('scale', 3), tag,
+                ('  ' + _dim(ui, cov)) if cov else ''))
+        return ['Device types (frostline up APP --device-type ID):'] + lines
+    devs = o.get('devices') or []
+    if not devs:
+        return ['No live devices.  Start one: frostline up NAME   (types: frostline devices types)']
+    lines = []
+    for d in devs:
+        dt = d.get('device_type') or {}
+        sz = (' %dx%d' % (dt['points'][0], dt['points'][1])) if dt.get('points') else ''
+        lines.append('  %-12s %-10s %s%s' % (d.get('device') or 'solo', d.get('state') or '', d.get('app') or '', _dim(ui, sz)))
+    if o.get('not_listed'):
+        lines.append('  ' + _dim(ui, o['not_listed']))
+    return lines
+
+
 def r_control(ui, o, cfg):
     if o.get('holder') == 'viewer':
         return [_ok(ui, '%s has control.' % o['name'])]
     return [_ok(ui, 'Agent is driving.')]
 
 
-RENDER = {'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'control': r_control, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
+RENDER = {'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'devices': r_devices, 'control': r_control, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
           'swipe': lambda ui, o, c: [_ok(ui, 'Swiped')], 'type': r_type, 'key': lambda ui, o, c: [_ok(ui, 'Pressed %s' % o.get('key', ''))],
           'look': r_look, 'locate': r_locate, 'ui-tree': r_tree, 'find': r_find, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
           'back': lambda ui, o, c: [_ok(ui, 'Went back')], 'wait-stable': lambda ui, o, c: [_ok(ui, 'Screen is still' if o.get('still', True) else _sentence(o.get('note') or 'still animating'))],

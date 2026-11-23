@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Frostline kit build (canon4.12): a reproducible linux-arm64 kit from the canon trees and pinned inputs.
 #
-#   build.sh --out DIR [--check-reproducible] [--canon /run/ios-linux-lab-1000/frostline-canon3]
+#   build.sh --out DIR [--zstd] [--include-ipsw] [--check-reproducible] [--canon /run/ios-linux-lab-1000/frostline-canon3]
 #   build.sh --record-prebuilt APP.app [--record DIR] [--record-xct PRODUCTS[:TARGET] ...] [--record-ui PRODUCTS[:TARGET] ...]
 #                                                     (on a host with the toolchain + SDK: record the prebuilt store for
 #                                                      every variant in kit/variants.txt, one pbrec launch each; lab 3 0232:
@@ -20,14 +20,16 @@
 #   - the vendored launch infrastructure (runtime-verdict10 helpers, frozen arm-hello, closure receipt+manifest)
 #   - the derive layouts: built from the main lab's pinned input trees and the runtime layer inventory (52e92045...)
 # Output: DIR/frostline-kit-canon4.12.tar (+ .sha256, KIT-MANIFEST.sha256 with paths relative to the kit root) and
-# install.sh next to it. Deterministic: sorted members, owner 0:0, modes a+rX, mtime = the provider HEAD commit time.
+# install.sh next to it. --zstd writes .tar.zst and its checksum instead. Deterministic: sorted members, owner 0:0, modes a+rX, mtime = the provider HEAD commit time.
 # --check-reproducible builds twice from scratch and compares the tar digests.
 set -euo pipefail
-OUT=""; CANON=/run/ios-linux-lab-1000/frostline-canon3; TWICE=0; RECAPP=""; RECXCT=(); RECUI=()
+OUT=""; SUFFIX=.tar; TAR_COMPRESS=(); KIT_FLAGS=(); CANON=/run/ios-linux-lab-1000/frostline-canon3; TWICE=0; RECAPP=""; RECXCT=(); RECUI=()
 export FROSTLINE_PREBUILT_RECORD="${FROSTLINE_PREBUILT_RECORD:-/run/ios-linux-lab-1000/tmp/frostline-prebuilt-record-c412b}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT="$2"; shift ;;
+    --zstd) SUFFIX=.tar.zst; TAR_COMPRESS=(-I "zstd -10") ;;
+    --include-ipsw) KIT_FLAGS+=(--include-ipsw) ;;
     --canon) CANON="$2"; shift ;;
     --check-reproducible) TWICE=1 ;;
     --record-prebuilt) RECAPP="$2"; shift ;;
@@ -69,18 +71,22 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
 fi
 [ -n "$OUT" ] || { echo "--out DIR required"; exit 2; }
 [ "$(uname -m)" = aarch64 ] || { echo "build host must be linux-arm64"; exit 2; }
+[ "$SUFFIX" = .tar ] || command -v zstd >/dev/null || { echo "missing zstd"; exit 2; }
 for t in git python3 tar sha256sum; do command -v $t >/dev/null || { echo "missing $t"; exit 2; }; done
 [ -z "$(git -C "$CANON/darling" status --porcelain)" ] || { echo "darling tree dirty"; exit 3; }
 [ -z "$(git -C "$CANON/frostline" status --porcelain)" ] || { echo "provider tree dirty"; exit 3; }
 ( cd "$CANON/stack" && python3 -B seal.py verify | tail -1 ) | grep -q 'verify: OK' || { echo "canon recipe does not verify (seal.py verify)"; exit 3; }
 EPOCH=$(git -C "$CANON/frostline" log -1 --format=%ct)
 mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd)
+KIT="$OUT/frostline-kit-canon4.12$SUFFIX"
+AGAIN="$OUT/frostline-kit-canon4.12.again$SUFFIX"
 
 build_once() {   # build_once STAGE TAR [CPUS [UMASK]]: CPUS = a taskset list the whole build runs on (default: what this shell
   local stage=$1 tar=$2 cpus=${3:-} um=${4:-$(umask)}   # may use); UMASK = the umask it runs under (default: this shell's)
-  ( umask "$um"; ${cpus:+taskset -c "$cpus"} python3 -B "$HERE/make_kit412.py" "$stage" > "$stage.log" 2>&1 ) || { tail -5 "$stage.log"; exit 4; }
+  ( umask "$um"; ${cpus:+taskset -c "$cpus"} python3 -B "$HERE/make_kit412.py" "$stage" "${KIT_FLAGS[@]}" > "$stage.log" 2>&1 ) || { tail -5 "$stage.log"; exit 4; }
   ( cd "$stage" && find . -type f ! -name KIT-MANIFEST.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > KIT-MANIFEST.sha256 )
-  ( cd "$stage" && tar --sort=name --owner=0 --group=0 --numeric-owner --mode=a+rX,go-w --mtime=@"$EPOCH" --format=gnu -cf "$tar" . )
+  ( cd "$stage" && tar "${TAR_COMPRESS[@]}" --sort=name --owner=0 --group=0 --numeric-owner --mode=a+rX,go-w --mtime=@"$EPOCH" --format=gnu -cf "$tar" . )
 }
 
 # --check-reproducible builds twice on DIFFERENT CPU counts and umasks: all the CPUs this shell may use under its umask, then
@@ -88,16 +94,16 @@ build_once() {   # build_once STAGE TAR [CPUS [UMASK]]: CPUS = a taskset list th
 # machine's CPU count or umask (the DNS-SD record did both until 2026-11-20) fails here, on one box.
 CPUS_ALL=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0)))))')
 CPUS_HALF=$(python3 -c 'import os; c = sorted(os.sched_getaffinity(0)); print(",".join(map(str, c[:max(1, len(c) // 2)])))')
-build_once "$OUT/stage" "$OUT/frostline-kit-canon4.12.tar" "$CPUS_ALL"
-sha256sum "$OUT/frostline-kit-canon4.12.tar" | tee "$OUT/frostline-kit-canon4.12.tar.sha256"
+build_once "$OUT/stage" "$KIT" "$CPUS_ALL"
+sha256sum "$KIT" | tee "$KIT.sha256"
 cp "$HERE/install.sh" "$OUT/install.sh"; chmod 0755 "$OUT/install.sh"
 if [ "$TWICE" = 1 ]; then
   [ "$CPUS_ALL" != "$CPUS_HALF" ] || echo "reproducible: note: one CPU here, the CPU-count check cannot vary it"
   UM1=$(umask); UM2=0077; [ "$UM1" != 0077 ] || UM2=0022
-  build_once "$OUT/stage2" "$OUT/frostline-kit-canon4.12.again.tar" "$CPUS_HALF" "$UM2"
-  a=$(sha256sum < "$OUT/frostline-kit-canon4.12.tar"); b=$(sha256sum < "$OUT/frostline-kit-canon4.12.again.tar")
+  build_once "$OUT/stage2" "$AGAIN" "$CPUS_HALF" "$UM2"
+  a=$(sha256sum < "$KIT"); b=$(sha256sum < "$AGAIN")
   n1=$(echo "$CPUS_ALL" | tr ',' '\n' | wc -l); n2=$(echo "$CPUS_HALF" | tr ',' '\n' | wc -l)
-  if [ "$a" = "$b" ]; then echo "reproducible: yes (${a:0:16}) on $n1 and on $n2 CPUs, umask $UM1 and $UM2"; rm -f "$OUT/frostline-kit-canon4.12.again.tar"
-  else echo "reproducible: NO (built on $n1 CPUs, umask $UM1: ${a:0:16}; on $n2 CPUs, umask $UM2: ${b:0:16}; the second kit is kept: $OUT/frostline-kit-canon4.12.again.tar)"; exit 5; fi
+  if [ "$a" = "$b" ]; then echo "reproducible: yes (${a:0:16}) on $n1 and on $n2 CPUs, umask $UM1 and $UM2"; rm -f "$AGAIN"
+  else echo "reproducible: NO (built on $n1 CPUs, umask $UM1: ${a:0:16}; on $n2 CPUs, umask $UM2: ${b:0:16}; the second kit is kept: $AGAIN)"; exit 5; fi
 fi
-echo "kit: $OUT/frostline-kit-canon4.12.tar"
+echo "kit: $KIT"

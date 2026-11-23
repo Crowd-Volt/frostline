@@ -139,6 +139,25 @@ def _device_from_argv():
 
 
 _DEV_ARG = _device_from_argv()
+
+
+def _take_flag(name):
+    """remove this CLI's own NAME (before any `--`) from sys.argv; True when it was there"""
+    for i in range(1, len(sys.argv)):
+        if sys.argv[i] == '--':
+            break
+        if sys.argv[i] == name:
+            del sys.argv[i]
+            return True
+    return False
+
+
+# goru review finding 4: every inner call of a code-mode run carries this mark; on a team box it reaches only a device the
+# caller owns (a share admits ordinary reads, never a run's)
+RUN_OWNER_ONLY = _take_flag('--run-owner-only')
+# a command a code-mode run started (through the service, or directly on a single-owner box): it may not start a session that
+# would outlive the run (goru review finding 5)
+IN_RUN = RUN_OWNER_ONLY or bool(os.environ.get('FROSTLINE_RUN_ID'))
 # lab 4 L4-0232 (team decision a): the solo (whole-box) session only on an explicit --solo
 # lab 4 L4-0237 (#443 review P4): only a --solo that is this CLI's: before `--`, and for exec before its PROGRAM (a tool's own
 # --solo argument was taken away and the member refused)
@@ -185,6 +204,7 @@ if _DEV_ARG:
     os.environ['FROSTLINE_DEVICE'] = _DEV_ARG   # children (supervisor, run.sh, the MCP's CLI calls) inherit it
     if _DEV_ARG != 'auto':
         set_device(_DEV_ARG)
+import frostline_devices as DEV   # noqa: E402  (device-sizes step 1: profiles and per-run screen size)
 SCREEN_W, SCREEN_H = 402, 874
 ROW = SCREEN_W * 4
 FB_BYTES = ROW * SCREEN_H
@@ -770,17 +790,36 @@ class Flock:
 
 # ------------------------------------------------------------------------------------------------ frames
 
+def _devices_dir():
+    d = CANON / 'devices'
+    return d if d.is_dir() else DEV.devices_dir()
+
+
+def screen_size(s=None, raw=None):
+    """device-sizes step 1: (w, h) in display points from result.json, display.present, session device_type/variant,
+    or the raw RGBA length; falls back to (SCREEN_W, SCREEN_H) = (402, 874) for older runs."""
+    return DEV.screen_size(s, raw=raw, devices=_devices_dir(), default=(SCREEN_W, SCREEN_H))
+
+
+def session_device_type(s=None):
+    """device-sizes step 1: compact device_type dict {id, name, points, scale, profile_sha256} for status/up/devices."""
+    info = DEV.read_run_device(s, devices=_devices_dir(), default=(SCREEN_W, SCREEN_H))
+    return {k: info[k] for k in ('id', 'name', 'points', 'scale', 'profile_sha256')}
+
+
 def frame_bytes(s):
+    w, h = screen_size(s)
+    fb = w * h * 4
     try:
         with open(frames(s) / 'display.rgba', 'rb') as f:
-            raw = f.read(FB_BYTES + 1)
-        return raw if len(raw) == FB_BYTES else None
+            raw = f.read(fb + 1)
+        return raw if len(raw) == fb else None
     except (OSError, KeyError):
         return None
 
 
 # lab 2 C119: interface orientation at the CLI's edge. A landscape-only app's scene is landscape (C90) and DisplayHost rotates it
-# onto the portrait display (display.rgba stays 402x874; DisplayHost writes the scene's current orientation to
+# onto the portrait display (display.rgba stays portrait WxH; DisplayHost writes the scene's current orientation to
 # FRAMES/scene-orientation: 1 Portrait, 2 PortraitUpsideDown, 3 LandscapeRight, 4 LandscapeLeft, as UIInterfaceOrientation). A Mac
 # simulator shows such an app in landscape (wave 6 G1 Glide, SuperTuxKart: 2622x1206 shots), so what a caller sees and sends is in
 # interface orientation: screenshots are upright, ui-tree/find frames and centres are interface points, and tap/swipe/pinch/
@@ -796,74 +835,71 @@ def scene_orientation(s):
     return v if v in (1, 2, 3, 4) else 1
 
 
-def interface_size(o):
-    return (SCREEN_H, SCREEN_W) if o in (3, 4) else (SCREEN_W, SCREEN_H)
+def interface_size(o, size=None):
+    sw, sh = size or (SCREEN_W, SCREEN_H)
+    return (sh, sw) if o in (3, 4) else (sw, sh)
 
 
-def to_display(o, x, y):
+def to_display(o, x, y, size=None):
     """an interface point onto the portrait display (the compositor turns LandscapeRight's top to the display's right edge)"""
+    sw, sh = size or (SCREEN_W, SCREEN_H)
     if o == 3:
-        return SCREEN_W - y, x
+        return sw - y, x
     if o == 4:
-        return y, SCREEN_H - x
+        return y, sh - x
     if o == 2:
-        return SCREEN_W - x, SCREEN_H - y
+        return sw - x, sh - y
     return x, y
 
 
-def to_interface(o, x, y):
+def to_interface(o, x, y, size=None):
+    sw, sh = size or (SCREEN_W, SCREEN_H)
     if o == 3:
-        return y, SCREEN_W - x
+        return y, sw - x
     if o == 4:
-        return SCREEN_H - y, x
+        return sh - y, x
     if o == 2:
-        return SCREEN_W - x, SCREEN_H - y
+        return sw - x, sh - y
     return x, y
 
 
-def rect_to_interface(o, f):
+def rect_to_interface(o, f, size=None):
     if o == 1 or not f or len(f) < 4:
         return f
+    sw, sh = size or (SCREEN_W, SCREEN_H)
     x, y, w, h = f[:4]
     if o == 3:
-        return [y, SCREEN_W - x - w, h, w]
+        return [y, sw - x - w, h, w]
     if o == 4:
-        return [SCREEN_H - y - h, x, h, w]
-    return [SCREEN_W - x - w, SCREEN_H - y - h, w, h]
+        return [sh - y - h, x, h, w]
+    return [sw - x - w, sh - y - h, w, h]
 
 
-def nodes_to_interface(o, nodes):
+def nodes_to_interface(o, nodes, size=None):
     if o == 1:
         return nodes
     out = []
     for n in nodes:
         n = dict(n)
         if n.get('f'):
-            n['f'] = rect_to_interface(o, list(n['f']))
+            n['f'] = rect_to_interface(o, list(n['f']), size=size)
         if n.get('c'):
-            n['c'] = list(to_interface(o, *n['c'][:2]))
+            n['c'] = list(to_interface(o, *n['c'][:2], size=size))
         out.append(n)
     return out
 
 
-def interface_frame(raw, o):
-    """display.rgba (402x874 RGBA) turned upright for orientation o: (bytes, width, height)"""
-    if o == 1 or not raw:
-        return raw, SCREEN_W, SCREEN_H
-    mv = memoryview(raw).cast('I')
-    if o == 3:     # interface row iy = display column W-1-iy, top to bottom
-        out = b''.join(mv[SCREEN_W - 1 - iy::SCREEN_W].tobytes() for iy in range(SCREEN_W))
-    elif o == 4:   # interface row iy = display column iy, bottom to top
-        out = b''.join(mv[iy::SCREEN_W][::-1].tobytes() for iy in range(SCREEN_W))
-    else:
-        out = mv[::-1].tobytes()
-    w, h = interface_size(o)
-    return out, w, h
+def interface_frame(raw, o, size=None):
+    """(bytes, width, height) upright for orientation o"""
+    sw, sh = size or screen_size(raw=raw)
+    return rotate_upright(raw, sw, sh, o)
 
 
-def content_sha(raw):
-    return hashlib.sha256(raw[STATUS_ROWS * ROW:]).hexdigest() if raw else None
-
+def content_sha(raw, w=None):
+    if not raw:
+        return None
+    sw = w or screen_size(raw=raw)[0]
+    return hashlib.sha256(raw[STATUS_ROWS * sw * 4:]).hexdigest()
 
 _FIXTURES = {}
 
@@ -880,7 +916,8 @@ def fixture(s=None):
 
 def tabbar(raw, s=None):
     f = fixture(s)
-    return bool(f) and f.tabbar(raw, ROW)
+    sw = screen_size(s, raw=raw)[0]
+    return bool(f) and f.tabbar(raw, sw * 4)
 
 
 def known_frame(full, s=None):
@@ -893,8 +930,12 @@ def app_executable(s):
     return (s.get('app') or {}).get('executable') or (f.EXECUTABLE if f else None)
 
 
-def png_bytes(raw, level=1, w=SCREEN_W, h=SCREEN_H):
+def png_bytes(raw, level=1, w=None, h=None):
     from frostline_record import png
+    if w is None or h is None:
+        iw, ih = screen_size(raw=raw)
+        w = iw if w is None else w
+        h = ih if h is None else h
     return png(raw, w, h, level)
 
 
@@ -910,10 +951,11 @@ def wait_home(s, timeout, poll=0.5, settle=3, tabbar_grace=120.0):
     while time.time() < deadline:
         raw = frame_bytes(s)
         if raw:
-            cur = content_sha(raw)
+            sw = screen_size(s, raw=raw)[0]
+            cur = content_sha(raw, w=sw)
             full = hashlib.sha256(raw).hexdigest()
-            body = raw[STATUS_ROWS * ROW:]
-            steady = cur == last or (share > 0 and anchor is not None and small_change(anchor, body, int(len(body) // 4 * share)))
+            body = raw[STATUS_ROWS * sw * 4:]
+            steady = cur == last or (share > 0 and anchor is not None and small_change(anchor, body, int(len(body) // 4 * share), w=sw))
             if steady and not known_frame(full, s) and (tabbar(raw, s) or time.time() - t0 > tabbar_grace):
                 same += 1
                 if same >= settle:
@@ -932,10 +974,13 @@ def ready_frame_wait(s):
     """Wait for a pixel change, with the original one-second readiness budget."""
     # DisplayHost timestamps the end of a render and its framebuffer copy.
     # A render spanning the marker may still contain the scene from before the app's ready commit.
-    start = content_sha(frame_bytes(s))
+    raw = frame_bytes(s)
+    width = screen_size(s, raw=raw)[0] if raw else SCREEN_W
+    start = content_sha(raw, w=width)
     for _ in range(50):
         time.sleep(0.02)
-        if content_sha(frame_bytes(s)) != start:
+        raw = frame_bytes(s)
+        if content_sha(raw, w=screen_size(s, raw=raw)[0] if raw else width) != start:
             return 'changed'
     return 'timeout'
 
@@ -1029,7 +1074,8 @@ class ReadyWatch:
         """lab 4 L4-0140 (relaunch --until first-ui): only the first-UI check (poll() can spend up to 1 s on ui-ready's next frame)"""
         if self.first_ui is None:
             now, raw = time.time(), frame_bytes(self.s)
-            body = raw[STATUS_ROWS * ROW:] if raw else b''
+            sw = screen_size(self.s, raw=raw)[0] if raw else SCREEN_W
+            body = raw[STATUS_ROWS * sw * 4:] if raw else b''
             if body and body != body[:4] * (len(body) // 4) and context_id(frames(self.s)) is not None:
                 self.first_ui = now
         return self.first_ui
@@ -1052,7 +1098,8 @@ class ReadyWatch:
                 self.tree, self.sha, self.by = time.time(), hashlib.sha256(raw).hexdigest() if raw else None, 'ui-ready'
         early = self.settle and not self.rn and self.tree is None and self.pixel is None and now - self.t0 > min(self.EARLY_S, self.grace)
         raw = frame_bytes(self.s) if (self.first_ui is None or early or (self.tree is None and now - self.t0 > self.grace)) else None
-        body = raw[STATUS_ROWS * ROW:] if raw else b''
+        sw = screen_size(self.s, raw=raw)[0] if raw else SCREEN_W
+        body = raw[STATUS_ROWS * sw * 4:] if raw else b''
         content = bool(body) and body != body[:4] * (len(body) // 4) and context_id(frames(self.s)) is not None   # L4-0043
         if content and self.first_ui is None:
             self.first_ui = now
@@ -1064,9 +1111,9 @@ class ReadyWatch:
             return
         if self.tree is None and now - self.t0 > self.grace:
             if raw and content:
-                cur = content_sha(raw)
+                cur = content_sha(raw, w=sw)
                 # lab 4 L4-0095: a blinking caret or a spinner (L4-0094) is "unchanged" (<= HOME_STABLE_SHARE of the body vs the streak's first frame)
-                if cur == self.last or (HOME_STABLE_SHARE > 0 and small_change(self.anchor, body, int(len(body) // 4 * HOME_STABLE_SHARE))):
+                if cur == self.last or (HOME_STABLE_SHARE > 0 and small_change(self.anchor, body, int(len(body) // 4 * HOME_STABLE_SHARE), w=sw)):
                     self.same += 1
                     if self.same >= 3 and self.pixel is None:
                         self.pixel, self.sha, self.by = now - 1.5, hashlib.sha256(raw).hexdigest(), 'frame-stable'
@@ -1075,8 +1122,8 @@ class ReadyWatch:
                 else:
                     self.same, self.last, self.anchor = 0, cur, body
         elif early and raw and content:   # canon4.21 goal 2: settled (quiet frame) or settle-cap, native apps only
-            cur = content_sha(raw)
-            if cur == self.last or (HOME_STABLE_SHARE > 0 and small_change(self.anchor, body, int(len(body) // 4 * HOME_STABLE_SHARE))):
+            cur = content_sha(raw, w=sw)
+            if cur == self.last or (HOME_STABLE_SHARE > 0 and small_change(self.anchor, body, int(len(body) // 4 * HOME_STABLE_SHARE), w=sw)):
                 self.same += 1
             else:
                 self.same, self.last, self.anchor, self.quiet_t0 = 0, cur, body, now
@@ -1100,14 +1147,18 @@ class ReadyWatch:
         return 0.25
 
 
-def small_change(a, b, limit):
+def small_change(a, b, limit, w=None):
     """lab 4 L4-0095: at most `limit` pixels differ between two equal-length framebuffer bodies (rows compared first, pixels
     only in differing rows; stops at limit + 1)"""
     if a is None or b is None or len(a) != len(b):
         return False
+    if w is None:
+        inferred = DEV.size_for_body_bytes(len(a), STATUS_ROWS, devices=_devices_dir())
+        w = inferred[0] if inferred else SCREEN_W
+    row = w * 4
     n = 0
-    for y in range(0, len(a), ROW):
-        ra, rb = a[y:y + ROW], b[y:y + ROW]
+    for y in range(0, len(a), row):
+        ra, rb = a[y:y + row], b[y:y + row]
         if ra == rb:
             continue
         for x in range(0, len(ra), 4):
@@ -1142,7 +1193,7 @@ class HomeWatch:
         if self.pixel is None:
             raw = frame_bytes(self.s)
             if raw:
-                cur = content_sha(raw)
+                cur = content_sha(raw, w=screen_size(self.s, raw=raw)[0])
                 full = hashlib.sha256(raw).hexdigest()
                 if cur == self.last and not known_frame(full, self.s) and (tabbar(raw, self.s) or now - self.t0 > 120):
                     self.same += 1
@@ -1264,12 +1315,13 @@ def plan_swipe(x0, y0, x1, y1, ms, ease=None, kick=True):
     return out
 
 
-def plan_multitouch(paths, frame_ms=16):
+def plan_multitouch(paths, frame_ms=16, size=None):
     """lab 2 glass phase N: fingers = [[(t_ms, x, y), ...], ...] (each finger: its samples in time order; down at its first
     sample, up at its last). Frames every frame_ms from the first down to the last up, positions linearly interpolated; every
     finger in contact is in every frame (moved or stationary), as a device reports it."""
     if not paths or len(paths) > 5:
         raise Fail('usage', 'multitouch: 1..5 fingers')
+    sw, sh = size or (SCREEN_W, SCREEN_H)
     for f in paths:
         if len(f) < 2 or any(f[i + 1][0] < f[i][0] for i in range(len(f) - 1)):
             raise Fail('usage', 'multitouch: each finger needs >= 2 samples in time order')
@@ -1292,7 +1344,7 @@ def plan_multitouch(paths, frame_ms=16):
             x, y = at(f, t)
             ph = PH_DOWN if slot not in last else (PH_UP if t >= f[-1][0] else (PH_MOVE if (x, y) != last[slot] else PH_STAY))
             last[slot] = 'up' if ph == PH_UP else (x, y)
-            fs.append(step(STEP_FINGER, min(max(x, 0.0), SCREEN_W - 0.5), min(max(y, 0.0), SCREEN_H - 0.5), 0, slot, ph))
+            fs.append(step(STEP_FINGER, min(max(x, 0.0), sw - 0.5), min(max(y, 0.0), sh - 0.5), 0, slot, ph))
         if not fs:
             continue
         delay = int(round(ticks[i + 1] - t)) if i + 1 < len(ticks) else 0
@@ -1386,10 +1438,11 @@ def xctest_pointer_frames(paths, hz=RECAP_TOUCH_HZ):
     return frames
 
 
-def plan_xctest_paths(paths, hz=RECAP_TOUCH_HZ):
+def plan_xctest_paths(paths, hz=RECAP_TOUCH_HZ, size=None):
     """lab 2 t120: xctest_pointer_frames as an injector plan (frame delays rounded on the absolute schedule, like plan_swipe)."""
     if not paths or len(paths) > 5:
         raise Fail('usage', 'multitouch: 1..5 fingers')
+    sw, sh = size or (SCREEN_W, SCREEN_H)
     for f in paths:
         if len(f) < 2 or any(f[i + 1][0] < f[i][0] for i in range(len(f) - 1)):
             raise Fail('usage', 'multitouch: each finger needs >= 2 samples in time order')
@@ -1399,26 +1452,26 @@ def plan_xctest_paths(paths, hz=RECAP_TOUCH_HZ):
     for j, (t, fs) in enumerate(frames):
         delay = int(round(frames[j + 1][0] - t0)) - int(round(t - t0)) if j + 1 < len(frames) else 0
         out.append(step(STEP_TOUCH_FRAME, 0, 0, max(0, delay), len(fs)))
-        out.extend(step(STEP_FINGER, min(max(x, 0.0), SCREEN_W - 0.5), min(max(y, 0.0), SCREEN_H - 0.5), 0, i, ph) for i, x, y, ph in fs)
+        out.extend(step(STEP_FINGER, min(max(x, 0.0), sw - 0.5), min(max(y, 0.0), sh - 0.5), 0, i, ph) for i, x, y, ph in fs)
     if len(out) > PLAN_MAX_STEPS:
         raise Fail('usage', 'multitouch: %d injector steps at %d Hz exceed %d; split the gesture' % (len(out), hz, PLAN_MAX_STEPS))
     return out
 
 
-def plan_multitouch_fit(paths, frame_ms=16):
+def plan_multitouch_fit(paths, frame_ms=16, size=None):
     """lab 4 L4-0155: plan_multitouch within the injector's PLAN_MAX_STEPS steps. Stationary stretches are merged (holds of any length
     fit); a gesture that still moves too long for its frame_ms is resampled at a coarser frame_ms (reported), not refused."""
     import math
     fm = max(4, int(frame_ms))
     for _ in range(12):
-        out = plan_multitouch(paths, fm)
+        out = plan_multitouch(paths, fm, size=size)
         if len(out) <= PLAN_MAX_STEPS:
             return out, fm
         fm = int(math.ceil(fm * len(out) / float(PLAN_MAX_STEPS - 16)))
     raise Fail('usage', 'multitouch: the gesture needs more than %d injector steps even at frame_ms %d; split it' % (PLAN_MAX_STEPS, fm))
 
 
-def plan_pinch(x, y, scale, ms, d0=None, angle=0.0):
+def plan_pinch(x, y, scale, ms, d0=None, angle=0.0, size=None):
     """two fingers on a line through (x, y) at angle (degrees), separation d0 -> d0 * scale over ms (scale > 1 spreads = zoom in)"""
     import math
     d0 = d0 or (60.0 if scale >= 1 else 160.0)
@@ -1433,7 +1486,7 @@ def plan_pinch(x, y, scale, ms, d0=None, angle=0.0):
     for f in fingers:   # both fingers rest 30 ms before and after (UIKit's pinch needs both touches down first)
         f.insert(0, (0.0, f[0][1], f[0][2]))
         f.append((f[-1][0] + 30, f[-1][1], f[-1][2]))
-    return plan_multitouch(fingers)
+    return plan_multitouch(fingers, size=size)
 
 
 # lab 4 L4-0138 (TRIAGE #30 follow-up): a key's up goes right behind its down. UIKit opens the hardware-keyboard press-and-hold
@@ -4118,6 +4171,32 @@ def _locale_variant(a):
     a.variant = '+'.join(x for x in (a.variant, 'lang.' + lang if lang else '', 'locale.' + loc if loc else '') if x)
 
 
+def _device_type_variant(a):
+    """device-sizes step 1: --device-type NAME -> launch.py token devicetype.<id>; returns the profile summary for session.json."""
+    dt = getattr(a, 'device_type', None)
+    if dt:
+        if re.search(r'(^|\+)devicetype\.', a.variant or ''):
+            raise Fail('usage', 'give the device type once (--device-type or a devicetype. variant token)')
+        try:
+            prof = DEV.resolve_type(dt, _devices_dir())
+        except ValueError as e:
+            raise Fail('usage', str(e), next='frostline devices types') from None
+        a.variant = '+'.join(x for x in (a.variant, 'devicetype.' + prof['id']) if x)
+        return DEV.profile_summary(prof, scale=getattr(a, 'scale', None))
+    m = re.search(r'(?:^|\+)devicetype\.([a-z0-9][a-z0-9-]{1,40})(?:$|\+)', a.variant or '')
+    if m:
+        try:
+            prof = DEV.resolve_type(m.group(1), _devices_dir())
+            return DEV.profile_summary(prof, scale=getattr(a, 'scale', None))
+        except ValueError as e:
+            raise Fail('usage', str(e), next='frostline devices types') from None
+    try:
+        prof = DEV.resolve_type(DEV.DEFAULT_ID, _devices_dir())
+        return DEV.profile_summary(prof, scale=getattr(a, 'scale', None))
+    except ValueError:
+        return None
+
+
 _TZ_RE = r'[A-Za-z0-9_-]{1,32}(/[A-Za-z0-9_-]{1,32}){0,2}'
 _TZ_DB = Path('/usr/share/zoneinfo')
 _TZ_UTC = {'UTC', 'UCT', 'GMT', 'Zulu', 'Universal', 'Greenwich', 'GMT0', 'Etc/UTC', 'Etc/UCT', 'Etc/GMT', 'Etc/Zulu', 'Etc/Universal',
@@ -4235,6 +4314,210 @@ def _resolve_caller_app(a, name):
     return H.resolve_app(CFG, name)
 
 
+# lab 3 v193: the warm pool. `up --standby [APP]` boots a device up to
+# its device host (kept darlingserver, DeviceHost and the device jobs) with APP's launch decisions (default Settings; APP is never
+# started) and returns at state standby; `up APP --warm` claims it: the runner verifies APP, restores APP's own saved data and starts
+# generation 1 with APP. A standby is fresh (no app ran in it, no data store, no secrets), single-use (one claim, then an ordinary
+# session) and ends with `down` like any session. Opt-in only: nothing changes unless a caller passes --standby or --warm (the
+# client's sudo hand-over resets the environment, so the opt-in is the flag itself).
+STANDBY_REFUSED = (('metro', '--metro'), ('metro_url', '--metro-url'), ('metro_bundle_sha256', '--metro-bundle-sha256'),
+                   ('app_arg', '--app-arg'), ('secrets', '--secrets'), ('secret_env', '--secret-env'), ('secret_arg', '--secret-arg'),
+                   ('take_over_data', '--take-over-data'), ('from_device', '--from'), ('exec_host', '--exec-host'),
+                   ('variant', '--variant'), ('language', '--language'), ('locale', '--locale'), ('timezone', '--timezone'),
+                   ('appearance', '--appearance'), ('location', '--location'), ('scale', '--scale'),
+                   ('framestats', '--framestats'), ('status_bar_941', '--status-bar-941'), ('auto_allow_alerts', '--auto-allow-alerts'),
+                   ('doctor', '--doctor'), ('xct', '--xct'), ('dev', '--dev'), ('sigtrace', '--sigtrace'))
+
+
+def _warm_pool_args(a):
+    if a.standby and a.warm:
+        raise Fail('usage', 'give --standby (boot a standby) or --warm (claim it), not both')
+    used = [flag for dest, flag in STANDBY_REFUSED if getattr(a, dest, None) not in (None, False, [], '', 0)]
+    if getattr(a, 'time_scale', None) not in (None, 1):
+        used.append('--time-scale')
+    if a.standby and getattr(a, 'clear_state', False):
+        used.append('--clear-state')
+    if used:
+        raise Fail('usage', 'the warm pool takes a plain launch only; drop %s (or use a normal up)' % ', '.join(used), next='frostline up APP')
+    if a.standby:
+        if not getattr(a, 'target', None) and not getattr(a, 'app', None):
+            a.target = 'settings'   # the plain UIKit profile: no Metal, no WebKit bridge, scale 3
+        a.dev, a.ephemeral, a.variant = True, True, 'standby'   # the device host; no app data until the claim names an app
+
+
+def _standby_decisions(L, staged_dir, app_path, recipe):
+    """launch.py's own per-app rules (never copies of them) for one staged app dir: what a standby must already have"""
+    probe = Path(staged_dir)
+    out = {'services': L.app_services_need(str(probe)),
+           'bridge': L.app_links_webkit(str(probe)) or L.app_links_webkit(str(probe), (b'/SafariServices.framework/', b'/AuthenticationServices.framework/')),
+           'tcc': L.app_tcc_prompt_need(str(probe), set(), True, None),
+           'scale': L.screen_scale_auto(Path(app_path))[0]}
+    try:
+        out['metal'] = bool(L.flutter_metal_auto(str(probe), L.expand(recipe) if hasattr(L, 'expand') else recipe).get('on'))
+    except Exception:   # noqa: BLE001 - unknown: refuse below rather than guess
+        out['metal'] = None
+    return out
+
+
+def _standby_refusal(prof, want, learned):
+    """why a standby with decisions PROF cannot run an app with WANT, or None. A need the standby has and the app does not is fine
+    (relaunch --app's rule); a need it lacks, another screen scale or an unknown Metal answer is not."""
+    for key, name in (('services', 'the optional services'), ('bridge', 'the WebKit / view-service bridge'), ('tcc', 'the genuine tccd (permission prompts)')):
+        if want.get(key) and not prof.get(key):
+            return 'the app needs %s (%s) and this standby started without it' % (name, want[key])
+    if want.get('metal') is None or prof.get('metal') is None:
+        return 'the Metal rule could not be read for the standby or the app'
+    if want['metal'] and not prof['metal']:
+        return 'the app needs the Metal renderer and this standby started without it'
+    if want.get('scale') != prof.get('scale'):
+        return 'the app draws at scale %s and this standby runs scale %s' % (want.get('scale'), prof.get('scale'))
+    if learned and learned.get('state') in ('pending', 'on'):
+        return 'this app has learned services (%s); start it with a normal up' % learned.get('state')
+    return None
+
+
+def _supervise_standby(s, proc, stop_file, update):
+    """the supervisor's standby phase: state standby once the runner wrote CONTROL/standby.ready; True once the runner took the
+    claim (CONTROL/frostline-claim.taken), False on down, the end of run.sh or the bound. Waits on inotify, not a timer."""
+    import frostline_watch as W
+    ctl, watch, ready = None, None, False
+    bound = time.time() + float(s.get('app_seconds') or 600) + 60
+    try:
+        while time.time() < bound and proc.poll() is None and not stop_file.exists():
+            if ctl is None:
+                own = own_app_run(read_session() or s)
+                if own is not None and (R / 'control' / own.name).is_dir():
+                    ctl = R / 'control' / own.name
+                    watch = W.PathWatch([(ctl, W.IN_CREATE | W.IN_MOVED_TO), (stop_file.parent, W.IN_CREATE | W.IN_MOVED_TO)])
+                    update(app_run=str(own))
+            if launch_controller_done(Path(s['run'])) is not None:   # the launch unit's worker ended (a refused runner): stop
+                update(runner_error=launch_controller_done(Path(s['run'])), reason='the standby launch ended before it was ready')
+                return False
+            if ctl is not None:
+                if (ctl / 'frostline-claim.taken').exists():
+                    return True
+                if not ready and (ctl / 'standby.ready').is_file():
+                    ready = True
+                    try:
+                        info = json.loads((ctl / 'standby.ready').read_text())
+                    except (OSError, ValueError):
+                        info = {}
+                    cur = read_session() or s
+                    update(state='standby', standby=dict(cur.get('standby') or {}, ready_at=time.time(),
+                                                         ready_s=round(time.time() - s['t_up'], 2), device_host_processes=info.get('processes')))
+            if watch is not None:
+                watch.drain()
+                watch.wait(armed_timeout=5.0)
+            else:
+                time.sleep(0.25)
+    finally:
+        if watch is not None:
+            watch.close()
+    return False
+
+
+def _up_warm(a):
+    """`up APP --warm`: claim this device's standby for APP (see the warm-pool note above cmd_up)"""
+    t0 = time.time()
+    if getattr(a, 'target', None):
+        hit = _resolve_caller_app(a, a.target)
+        if not hit:
+            raise Fail('not-found', 'no app called %r' % a.target, apps=[x['name'] for x in H.list_apps(CFG)])
+        app = hit
+    elif getattr(a, 'app', None):
+        app = _checked_member_app_path(a, a.app)
+    else:
+        raise Fail('usage', 'up --warm needs the app: frostline up APP --warm')
+    if not (Path(app) / 'Info.plist').is_file():
+        raise Fail('usage', '%s is not a .app directory (with Info.plist)' % app)
+    dv = '--device %s ' % DEVICE if DEVICE else ''
+    lock_fd = os.open(STATE / 'standby-claim.lock', os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Fail('busy', 'another claim of this device\'s standby is in progress')
+        s = read_session() or {}
+        if not s.get('standby') or s.get('state') != 'standby' or not supervisor_alive(s) or s['standby'].get('claimed_at'):
+            raise Fail('no-session', 'this device has no free standby (state %s)' % s.get('state'), state=s.get('state'),
+                       next='frostline %sup --standby   (or a normal: frostline %sup %s)' % (dv, dv, getattr(a, 'target', None) or app))
+        run = Path(s['run'])
+        launch_t = phases(run / 'run').get('launch-start') or s['t_up']
+        left = launch_t + float(s['app_seconds']) - time.time()
+        if left < RELAUNCH_MIN_REMAINING_S:
+            raise Fail('session', 'the standby ends in %.0f s, too soon to claim' % left, next='frostline %sdown' % dv)
+        own = own_app_run(s)
+        if own is None:
+            raise Fail('no-session', 'the standby names no app run yet')
+        d, digest, rc = stage_app(app)
+        L = _launch_module()
+        recipe = json.loads((CANON / 'core.json').read_text())
+        prof_app = Path(s['app']['dir']) / 'expanded' / s['app']['app_name']
+        prof = _standby_decisions(L, s['app']['dir'], prof_app, recipe)
+        want = _standby_decisions(L, d, Path(d) / 'expanded' / rc['app_name'], recipe)
+        why = _standby_refusal(prof, want, _learned_all().get(rc['bundle_id']))
+        if why:
+            raise Fail('unsupported', 'this standby cannot run %s: %s' % (rc['app_name'], why), standby=prof, app_needs=want,
+                       next='frostline %sup %s   (a normal launch), or a standby with this app\'s decisions: frostline %sup --standby %s'
+                       % (dv, getattr(a, 'target', None) or app, dv, getattr(a, 'target', None) or app))
+        store, app_data = None, None
+        if os.environ.get('FROSTLINE_APP_DATA', '') != 'off' and not getattr(a, 'ephemeral', False):
+            store = app_data_store(rc['bundle_id'])
+        if store is not None:   # as `up`: the app's own saved home on this device, one live session per home
+            took = app_data_holder(store, s.get('id'), rc['bundle_id'], None)
+            app_data = {'store': str(store), 'device': app_data_device(), 'clear_state': bool(getattr(a, 'clear_state', False))}
+            if took and took.get('ended'):
+                app_data['took_over'] = took
+            if getattr(a, 'clear_state', False):
+                app_data.update(app_data_clear(store, keychain=_clear_keychain(a), force=bool(getattr(a, 'force', False))))
+        info = H.app_info(app) or {}
+        cur = read_session() or s
+        sb = dict(cur.get('standby') or {}, claimed_at=t0, claim_app=str(Path(app).resolve()), claim_bundle_id=rc['bundle_id'],
+                  standby_t_up=cur.get('t_up'), decisions=prof, app_needs=want)
+        cur.update(state='launching', standby=sb, app_data=app_data,   # t_up stays: the run was created at the standby's up
+                   app={'display': info.get('display'), 'source': str(Path(app).resolve()), 'dir': str(d), 'receipt_sha256': digest,
+                        'bundle_id': rc['bundle_id'], 'executable': rc['executable'], 'app_name': rc['app_name'], 'version': rc.get('version'),
+                        'embedded_js_bundle': rc['embedded_js_bundle'], 'metro': False, 'metro_url': None, 'metro_bundle_sha256': None})
+        write_session(cur, fields=('state', 'standby', 'app_data', 'app'))
+        cfd, _ctl = control_dir(own)
+        try:
+            control_write(cfd, 'frostline-claim.req', {'t': t0, 'app': str(Path(d) / 'expanded' / rc['app_name']), 'app_dir': str(d),
+                                                         'receipt_sha256': digest, 'app_data_store': str(store) if store else None,
+                                                         'clear_state': bool(getattr(a, 'clear_state', False))})
+        finally:
+            os.close(cfd)
+    finally:
+        os.close(lock_fd)
+    staged_s = round(time.time() - t0, 3)
+    deadline = time.time() + (float(a.timeout) if a.timeout is not None else DEFAULT_UP_TIMEOUT)
+    taken = None
+    while time.time() < deadline:
+        s = read_session() or {}
+        if taken is None and (_ctl / 'frostline-claim.taken').exists():
+            taken = round(time.time() - t0, 3)
+        if s.get('state') in ('ready', 'failed', 'ended') or not supervisor_alive(s):
+            break
+        time.sleep(0.05 if s.get('state') == 'first-ui' else 0.1)
+    s = read_session() or {}
+    boot = s.get('boot') or {}
+    off = t0 - (s.get('t_up') or t0)   # boot times count from the standby's up; the claim's from t0
+
+    def since_claim(v):
+        return round(v - off, 2) if isinstance(v, (int, float)) else None
+    out = {'ok': s.get('state') == 'ready' and s.get('ui') is not False, 'session': s.get('id'), 'state': s.get('state'), 'run': s.get('run'),
+           'device': DEVICE, 'up_s': round(time.time() - t0, 2), 'claim': {'staged_s': staged_s, 'request_taken_s': taken,
+           'first_frame_s': since_claim(boot.get('first_frame')), 'home_s': since_claim(boot.get('home_ready')),
+           'ready_s': round(s['ready_at'] - t0, 2) if s.get('ready_at') else None,
+           'milestones_s': {k: since_claim(v) for k, v in (boot.get('milestones') or {}).items()}},
+           'boot': boot, 'app': s.get('app'), 'ready_by': s.get('ready_by'), 'app_data': s.get('app_data'), 'standby': s.get('standby'),
+           'kind': 'warm-pool claim (the standby\'s darlingserver and device host kept; generation 1 started for this app)'}
+    if not out['ok']:
+        why = s.get('runner_error') or s.get('reason_ui') or s.get('reason') or 'see frostline status'
+        raise Fail('launch-failed' if s.get('state') in ('failed', 'ended', 'ready') else 'timeout',
+                   'the claimed app did not get ready (%s): %s' % (s.get('state'), str(why)[-300:]), **out)
+    return out
+
+
 def cmd_up(a):
     # Own refused-run cleanup here so it cannot replace the original startup error.
     try:
@@ -4258,6 +4541,10 @@ def cmd_up(a):
 
 
 def _cmd_up(a):
+    if getattr(a, 'standby', False) or getattr(a, 'warm', False):   # lab 3 v193 (Wave 2C part 1)
+        _warm_pool_args(a)
+        if a.warm:
+            return _up_warm(a)
     host_timeout = DEFAULT_UP_TIMEOUT if a.timeout is None else float(a.timeout)
     ui_timeout = DEFAULT_UI_TIMEOUT if getattr(a, 'ui_timeout', None) is None else float(a.ui_timeout)
     budget = up_readiness_budget(a.timeout, getattr(a, 'ui_timeout', None))
@@ -4294,6 +4581,7 @@ def _cmd_up(a):
     _profile_variant(a)   # lab 2 t175
     _locale_variant(a)   # lab 4 t92
     _timezone_variant(a)   # lab 5 r11
+    device_type_info = _device_type_variant(a)   # device-sizes step 1
     if getattr(a, 'app', None) and not getattr(a, 'target', None) and '/' not in a.app and not Path(a.app).exists():
         # tooling lane r6 (lab 4 wishlist): `up --app settings` was read as a path in the current folder and answered with a
         # permission error about /. A bare word that is no path is a name, as `up NAME`
@@ -4478,6 +4766,8 @@ def _cmd_up(a):
          'doctor': bool(getattr(a, 'doctor', False)), 'ui_timeout': float(getattr(a, 'ui_timeout', None) or 300)}
     if getattr(a, 'frame_rate', None):   # lane active-density r3: per-device choice of the adaptive frame rate
         s['frame_rate_mode'] = a.frame_rate
+    if device_type_info:
+        s['device_type'] = device_type_info
     if getattr(a, 'framestats', False):
         # tooling lane (audit row 8): the Metal layer logs its present-to-present statistics every N frames; `frostline stats`
         # reads them as the app's frame rate. The switch reaches the app as every FROSTLINE_CHILD_ENV_* variable does.
@@ -4516,7 +4806,7 @@ def _cmd_up(a):
                     'executable': x['executable'], 'app_name': x['app_name'], 'version': None, 'embedded_js_bundle': False, 'metro': False}
         s['xct'] = x['config']
     elif getattr(a, 'app', None):
-        if getattr(a, 'dev', False):   # lab 4 L4-0140: the live slot, so the first relaunch --app keeps the path (no re-registration)
+        if getattr(a, 'dev', False) and not getattr(a, 'standby', False):   # lab 4 L4-0140: the live slot, so the first relaunch --app keeps the path (no re-registration); a standby's profile app is only read (lab 3 v193)
             d, digest, rc, s['stage'] = stage_live(a.app)
         else:
             d, digest, rc = stage_app(a.app)
@@ -4589,6 +4879,8 @@ def _cmd_up(a):
             raise
         if cpus is not None:
             s['cpus'] = cpus
+    if getattr(a, 'standby', False):   # lab 3 v193: the supervisor waits for the claim; `up` returns at standby
+        s['standby'] = {'profile_app': (s.get('app') or {}).get('source'), 'profile_bundle_id': (s.get('app') or {}).get('bundle_id')}
     write_session(s)
     if cpu_fd is not None:
         os.close(cpu_fd)
@@ -4686,11 +4978,20 @@ def _cmd_up(a):
     s = read_session() or {}
     if s.get('id') not in (None, sid):   # L4-0250: never report another session's record as this launch
         s = {'state': 'failed', 'reason': 'the session record now belongs to session %s' % s.get('id')}
+    if getattr(a, 'standby', False):   # lab 3 v193 (Wave 2C): the device is up and waits for its app
+        if s.get('state') == 'standby':
+            dv = '--device %s ' % DEVICE if DEVICE else ''
+            return {'ok': True, 'session': sid, 'state': 'standby', 'run': str(run), 'device': DEVICE,
+                    'standby_s': round(time.time() - T_START, 1), 'standby': s.get('standby'), 'disk_free_gb': round(free_gb, 1),
+                    'next': 'frostline %sup APP --warm' % dv}
+        raise Fail('launch-failed', 'the standby did not get ready (%s): %s' % (s.get('state'), s.get('reason') or 'see frostline status'),
+                   session=sid, state=s.get('state'), run=str(run))
     out = {'ok': s.get('state') == 'ready', 'session': sid, 'state': s.get('state'), 'run': str(run),
            'up_s': round(time.time() - T_START, 1), 'boot': s.get('boot'), 'context': s.get('context'),
            'phases': up_phase_times(s, run),
            'app_seconds': app_seconds, 'lifetime': lifetime, 'disk_free_gb': round(free_gb, 1), 'app': s.get('app'), 'ui': s.get('ui', True),
-           'ns_prune': s.get('ns_prune'), 'device': DEVICE, 'moved': getattr(a, '_moved', None), 'cpu_budget': s.get('cpu_budget'),
+           'ns_prune': s.get('ns_prune'), 'device': DEVICE, 'device_type': session_device_type(s),
+           'moved': getattr(a, '_moved', None), 'cpu_budget': s.get('cpu_budget'),
            'ready_by': s.get('ready_by'), 'ready_reason': s.get('ready_reason'),   # canon4.21 goal 2: how readiness was decided
            'app_data': s.get('app_data'), 'exec_host': s.get('exec_host')}   # canon4.25 goals 1 and 6
     if cache_warning:
@@ -4781,7 +5082,8 @@ def _cmd_up(a):
                     shots.mkdir(parents=True, exist_ok=True)
                     p = shots / ('%s-%s.png' % (re.sub(r'[^0-9A-Za-z.-]+', '-', Path((s.get('app') or {}).get('app_name') or 'app').stem),
                                                 time.strftime('%H%M%S')))
-                    p.write_bytes(png_bytes(raw))
+                    sw, sh = screen_size(s, raw=raw)
+                    p.write_bytes(png_bytes(raw, w=sw, h=sh))
                     out['screenshot'] = str(p)
             except Exception:   # noqa: BLE001 - a screenshot is a convenience here
                 pass
@@ -4806,7 +5108,7 @@ def up_poll_verdict(s, sid, supervisor_running):
         return 'foreign_reads'
     if supervisor_running and s.get('orphaned'):
         return 'orphan_reads'
-    if s.get('state') in ('ready', 'failed', 'ended'):
+    if s.get('state') in ('ready', 'failed', 'ended') or (s.get('state') == 'standby' and s.get('standby')):   # lab 3 v193
         return 'stop'
     if not supervisor_running and s.get('state') != 'ready':
         return 'stop'
@@ -5074,6 +5376,7 @@ def cmd_test(a):
         t0 = time.time()
         cmd_up(argparse.Namespace(name=iname, ui_test=bool(cfg.get('ui_target')), minutes=a.minutes, variant=a.variant or '', timeout=60, no_wait=True, app=None, metro=False,
                                   language=getattr(a, 'language', None), locale=getattr(a, 'locale', None),   # lab 4 t92
+                                  device_type=getattr(a, 'device_type', None),   # device-sizes step 1
                                   **{d: getattr(a, d, None) for _, d in DEVICE_SETTING_FLAGS},   # lab 2 C188
                                   ui_timeout=60, doctor=False, sigtrace=False, cpus=getattr(a, 'cpus', None), slots=getattr(a, 'slots', None),
                                   time_scale=getattr(a, 'time_scale', 1) or 1,   # lab 3 v61 L3-0331
@@ -5450,7 +5753,11 @@ def metro_upstream_refused(upstream):
         return False
 
 
-def cmd_supervise(sid):
+def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None):
+    if step:
+        return _supervise_step(sid, step)
+    if resume_fd is not None:
+        return _supervise_resume(sid, resume_fd, resume_sha256)
     s = read_session()
     assert s and s['id'] == sid, 'session mismatch'
     run = Path(s['run'])
@@ -5519,10 +5826,18 @@ def cmd_supervise(sid):
     subprocess.Popen(['bash', str(CANON / 'tools/sample.sh'), prefix, str(run / 'sample.jsonl'), '15'],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
     _frame_logs_start(prefix, run)   # frames/*.stderr follow into RUN/frames-logs from here on (they are gone at teardown)
+    if s.get('standby'):   # lab 3 v193 (Wave 2C): state standby until `up --warm` claims the device, then on as a normal up
+        if not _supervise_standby(s, proc, stop_file, update):
+            return supervise_tail(s, proc, stop_file, update, run, None)   # down (or the end) before any claim
+        s = read_session() or s   # the claim named the app
+        app = s.get('app')
+        env['APP_MATCH'] = '%s/%s' % (app['app_name'], app['executable'])
     # canon4.7 H09: stall snapshots (first plan/text timeout, no first UI at +90 s, relaunch without app, on request)
     # and the optional signal trace. Both are bounded by the session length and exit with run.sh.
     bound = str(s['app_seconds'] + 300)
-    subprocess.Popen(['sudo', '-n', 'python3', '-B', str(CANON / 'tools/stallsnap.py'), prefix, str(run), bound, str(proc.pid),
+    # go-device-worker r4: the kill switch as an argument (sudo keeps no environment for its root helpers)
+    no_go = ['--no-go-worker'] if os.environ.get('FROSTLINE_GO_WORKER', '1') == '0' else []
+    subprocess.Popen(['sudo', '-n', 'python3', '-B', str(CANON / 'tools/stallsnap.py'), *no_go, prefix, str(run), bound, str(proc.pid),
                       env.get('APP_MATCH', 'DemoAppDev.app/DemoAppDev')],
                      stdout=open(run / 'stallsnap.log', 'ab'), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                      start_new_session=True)
@@ -5681,6 +5996,14 @@ class _PeriodicSave:
         self.next = time.time() + APP_DATA_PERIOD_S
         if not os.path.exists(os.path.join(self.prefix, '.frostline-appdata.json')):
             return   # the runner has not restored yet (or never will): nothing to save
+        self.resolve_control()
+        if self.control is None:
+            return   # appdata.py would refuse a periodic save it cannot order against the final one
+        self.proc = subprocess.Popen(self.argv() + [str(self.control)],
+                                     stdout=open(self.run / 'appdata-periodic.json', 'wb'), stderr=subprocess.STDOUT,
+                                     stdin=subprocess.DEVNULL)
+
+    def resolve_control(self):
         if self.control is None:   # lab 3 v163: the markers are in the app run's host-owned control folder
             app_run = self.s.get('app_run') or own_app_run(self.s)
             try:
@@ -5689,12 +6012,11 @@ class _PeriodicSave:
                     os.close(fd)
             except Fail:
                 pass
-        if self.control is None:
-            return   # appdata.py would refuse a periodic save it cannot order against the final one
-        self.proc = subprocess.Popen(['nice', '-n', '10', sys.executable, '-B', str(Path(__file__).resolve().with_name('appdata.py')),
-                                      'save', self.prefix, self.store, '--periodic', '--control', str(self.control)],
-                                     stdout=open(self.run / 'appdata-periodic.json', 'wb'), stderr=subprocess.STDOUT,
-                                     stdin=subprocess.DEVNULL)
+        return self.control
+
+    def argv(self):
+        return ['nice', '-n', '10', sys.executable, '-B', str(Path(__file__).resolve().with_name('appdata.py')),
+                'save', self.prefix, self.store, '--periodic', '--control']
 
     def finish(self, timeout=30):
         if self.proc and self.proc.poll() is None:
@@ -5880,7 +6202,10 @@ def _control_server(s):
                                                sample_present=sample_present))
         except (OSError, ValueError) as exc:
             print('control socket unavailable: %s' % exc, file=sys.stderr)
-        yield
+            yield_active = False
+        else:
+            yield_active = True
+        yield yield_active
 
 
 def _control_retire(binding, lock):
@@ -5892,16 +6217,20 @@ def _control_retire(binding, lock):
             binding['fd'] = None
 
 
-def supervise_tail(s, proc, stop_file, update, run, watch):
+def supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_state=None):
     release_free_heap()   # the first statement (test_heap_trim): the trim runs as the supervisor settles, before the control socket opens
-    with _control_server(s):
-        return _supervise_tail(s, proc, stop_file, update, run, watch)
+    with _control_server(s) as control_active:
+        # Exec parking would drop the Python control listener and its pinned generation.
+        return _supervise_tail(s, proc, stop_file, update, run, watch, park=park and not control_active,
+                               psave_state=psave_state)
 
 
-def _supervise_tail(s, proc, stop_file, update, run, watch):
+def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_state=None):
     from frostline_forward import repair_names
     import frostline_watch as FW
     psave = _PeriodicSave(s, run)
+    if psave_state:   # back from a parked Go supervisor that hit a panic: its periodic save state carries over
+        _psave_adopt(psave, psave_state)
     prefix, forward_dir = s.get('prefix'), _forward_dir()
     own = None if s.get('app_run') else own_app_run(s)   # canon4.18: every session's own run first
     if not s.get('app_run') and (DEVICE or own):   # lab 4 L4-0097
@@ -5979,20 +6308,8 @@ def _supervise_tail(s, proc, stop_file, update, run, watch):
             if not FW.poll_fds([app_pfd['fd']], 0.0) and sig == app_pfd['sig']:
                 return   # validated current app process is still alive in the kernel
             _close_app_pfd()
-        pid = FRU.dead_app_pid(s)
-        if pid is None:
-            if track and sig is not None:
-                _bind_app_pfd(rp, sig)
-            return
-        last = s.get('app_exit') or {}
-        if last.get('pid') == pid and ('exit_status' in last or 'exit_signal' in last):
-            return
-        current = read_session_raw() or {}
-        if current.get('id') != s['id'] or current.get('state') != 'ready' or FRU.dead_app_pid(current) != pid:
-            return
-        evt = FRU.app_exit(current, pid, app_exit_scrubber(current))
-        if evt != last:
-            update(app_exit=evt)
+        if _record_dead_app(s, update) is None and track and sig is not None:
+            _bind_app_pfd(rp, sig)
 
     runsh_pfd = None
     if hasattr(os, 'pidfd_open') and isinstance(getattr(proc, 'pid', None), int) and proc.pid > 0:
@@ -6041,6 +6358,11 @@ def _supervise_tail(s, proc, stop_file, update, run, watch):
                 psave.finish()
                 stop_run(s, proc)
                 break
+            if park:   # go-device-worker: after one full iteration the waits go to the Go worker (same PID)
+                park = False
+                why = _park_supervisor(s, proc, stop_file, run, psave, (app_pfd, state_watch, runsh_pfd))
+                if why:
+                    print('frostline-resident: supervisor stays in Python: %s' % why, flush=True)
             _tail_wait(5.0)
             continue
         if time.time() < late and (watch.pixel is None or watch.tree is None):
@@ -6074,6 +6396,34 @@ def _supervise_tail(s, proc, stop_file, update, run, watch):
         record_app_exit(track=False)
     finally:
         _close_app_pfd()
+    return _supervise_end(s, proc, stop_file, update)
+
+
+def _record_dead_app(s, update, known_pid=None):
+    """Record the exit of the session's app (frames/client-pid.txt) once its PID is dead: the supervisor's loop, the
+    parked Go supervisor's app-exit step, and the end of life all decide here. KNOWN_PID: the parked supervisor saw this
+    PID (bound after the same below-session check as _bind_app_pfd) die through its pidfd, so the receipt is not read
+    again (a relaunch's auto-retry may already have moved frames/). Returns the dead PID or None."""
+    import frostline_runs as FRU
+    pid = known_pid or FRU.dead_app_pid(s)
+    if pid is None:
+        return None
+    last = s.get('app_exit') or {}
+    if last.get('pid') == pid and ('exit_status' in last or 'exit_signal' in last):
+        return pid
+    current = read_session_raw() or {}
+    if current.get('id') != s['id'] or current.get('state') != 'ready' or (known_pid is None and FRU.dead_app_pid(current) != pid):
+        return pid
+    evt = FRU.app_exit(current, pid, app_exit_scrubber(current))
+    if evt != last:
+        update(app_exit=evt)
+    return pid
+
+
+def _supervise_end(s, proc, stop_file, update):
+    """The supervisor's end of life after its loop (run.sh exited, or the stop path ran): wait for run.sh, reap the launch's
+    leftovers, record state=ended."""
+    import frostline_runs as FRU
     try:
         proc.wait(timeout=240)
     except subprocess.TimeoutExpired:
@@ -6088,6 +6438,211 @@ def _supervise_tail(s, proc, stop_file, update, run, watch):
     except OSError:
         pass
     return 0
+
+
+# ---- go-device-worker: the parked supervisor (canon/stack/tools/resident-worker, frostline_resident.py)
+def _framelogs_state(fl):
+    """The frame-log follower's state without its tail bytes (they are on disk after a final sync)."""
+    if fl is None or not fl.on:
+        return {'on': False}
+    return {'on': True, 'frames': str(fl.frames), 'out': str(fl.out), 'file_cap': fl.file_cap, 'total_cap': fl.total_cap,
+            'head': fl.head, 'period': fl.period, 'kept': fl.kept, 'errors': list(fl.errors),
+            'files': {n: {'ino': f['ino'], 'pos': f['pos'], 'seen': f['seen'], 'kept': f['kept'], 'head_used': f['head_used'],
+                          'truncated': f['truncated'], 'restarts': f['restarts'], 'tail_len': len(f['tail']),
+                          'tail_next': f['tail_next']} for n, f in fl.files.items()}}
+
+
+def _framelogs_restore(state):
+    """A FrameLogs that continues from STATE (written by the parked Go follower or by _framelogs_state), not started."""
+    import frostline_framelogs as FL
+    if not state or not state.get('on'):
+        return None
+    fl = FL.FrameLogs(state['frames'], state['out'], file_cap=state['file_cap'], total_cap=state['total_cap'], period=state['period'])
+    fl.head, fl.kept, fl.errors = state['head'], state['kept'], list(state.get('errors') or [])
+    for name, f in (state.get('files') or {}).items():
+        tail = bytearray()
+        if f.get('tail_len'):
+            try:
+                tail = bytearray(Path(state['out'], name + '.tail').read_bytes()[-f['tail_len']:])
+            except OSError:
+                tail = bytearray()
+        fl.files[name] = {'ino': f['ino'], 'pos': f['pos'], 'seen': f['seen'], 'kept': f['kept'], 'head_used': f['head_used'],
+                          'truncated': f['truncated'], 'restarts': f['restarts'], 'tail': tail, 'tail_dirty': False,
+                          'tail_next': f.get('tail_next') or 0.0}
+    return fl
+
+
+def _park_supervisor(s, proc, stop_file, run, psave, owned):
+    """Exec the Go supervisor in place (same PID) for the idle waits of a generic app's session. Returns why not when it
+    stays in Python (the loop then goes on exactly as before)."""
+    global _FRAME_LOGS
+    import frostline_resident as FR
+    import frostline_runs as FRU
+    from frostline_fwdnames import REAL
+    if not FR.enabled():
+        return 'FROSTLINE_GO_WORKER=0'
+    if not isinstance(getattr(proc, 'pid', None), int):
+        return 'no run.sh PID'
+    fl = _FRAME_LOGS
+    flstate = {'on': False}
+    if fl is not None and fl.on:
+        fl.stop.set()
+        if fl.thread is not None:
+            fl.thread.join(timeout=10)
+            if fl.thread.is_alive():
+                fl.stop.clear()
+                return 'frame-log follower did not stop'
+        fl.finish()   # every tail on disk; the Go follower continues from these offsets
+        flstate = _framelogs_state(fl)
+        try:   # the 'stay' fallback restores from here when the Go worker cannot read its record
+            (Path(fl.out) / '.resident-state.json').write_text(json.dumps(flstate) + '\n')
+        except OSError:
+            pass
+    prefix = s.get('prefix') or ''
+    me = str(Path(__file__).resolve())
+    keep_fds = FR.inherited_fds()   # before the app pidfd is made inheritable: that one is the worker's, not a lock
+    # #1184 review 4: one boot check now; the worker follows the timeline from the size it had before this check, so a
+    # milestone written during the handoff still asks for a boot step
+    tl = Path(run) / 'run' / 'timeline.jsonl'
+    try:
+        tl_offset = tl.stat().st_size
+    except OSError:
+        tl_offset = 0
+    try:
+        boot = s.get('boot') or {}
+        b2 = boot_breakdown(s, s.get('home_wall'))
+        if b2.get('milestones') != boot.get('milestones') or b2.get('first_ui') != boot.get('first_ui'):
+            boot.update({k: b2[k] for k in ('milestones', 'first_ui', 'first_frame', 'app_proc', 'evaluate_js')})
+            supervisor_merge(s['id'], s, {'boot': boot})
+            (Path(run) / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
+    except (KeyError, ValueError, OSError):
+        tl_offset = 0   # the worker reads the whole timeline then
+    # #1184 review 5: the app pidfd this loop bound and verified goes with the worker (its death is the evidence)
+    app_pfd = owned[0] if owned else {}
+    app = None
+    if app_pfd.get('fd') is not None and app_pfd.get('sig') is not None:
+        os.set_inheritable(app_pfd['fd'], True)
+        app = {'fd': app_pfd['fd'], 'pid': app_pfd['pid'], 'ticks': app_pfd['ticks'], 'sig': list(app_pfd['sig'])}
+    rec = {'sid': s['id'], 'app': app, 'timeline_offset': tl_offset, 'stop_file': str(stop_file), 'state_dir': str(stop_file.parent), 'session_file': str(SESSION),
+           'receipt': str(Path(s['frames']) / 'client-pid.txt') if s.get('frames') else '',
+           'app_unit': FRU.launch_unit(s) if s.get('run') else None,
+           'app_stderr': str(Path(s['app_run']) / 'stderr.log') if s.get('app_run') else '',
+           'repair_real': os.path.join(prefix, 'var', 'run', REAL) if prefix else '',
+           'timeline': str(Path(run) / 'run' / 'timeline.jsonl'), 'device': bool(DEVICE), 'runsh_pid': proc.pid,
+           'keep_fds': keep_fds, 'step_argv': [sys.executable, '-B', me, '_supervise', s['id'], '--step'],
+           'framelogs': flstate,
+           # go-device-worker r4: stop_run's first signal, sent by the worker itself on a stop (9.6)
+           'stop_monitor': ([str(CANON / 'tools/monitor.py'), prefix, str(Path(s['run']) / 'run')] if prefix and s.get('run') else None),
+           'psave': {'on': psave.on, 'period': APP_DATA_PERIOD_S, 'next': psave.next,
+                     'argv': psave.argv() if psave.on else [], 'control': str(psave.control) if psave.control else '',
+                     'marker': os.path.join(prefix, '.frostline-appdata.json') if prefix else '',
+                     'out': str(Path(run) / 'appdata-periodic.json')},
+           'exec_host': ({'idle_s': s['exec_host']['idle_s'], 'base': s.get('ready_at') or s.get('t_up') or time.time(),
+                          'activity': str(STATE / EXEC_ACTIVITY), 'slots': str(STATE / 'exec-slots')}
+                         if s.get('exec_host') else None)}
+    if psave.proc is not None and psave.proc.poll() is None:
+        why = 'a periodic save is running'
+    else:   # OWNED (the loop's pidfds and inotify) are close-on-exec except the app pidfd above: the worker opens its own
+        why = FR.park('supervise', rec, [sys.executable, '-B', me, '_supervise', s['id']])
+    if app is not None:   # still here: the loop keeps its pidfd to itself again
+        os.set_inheritable(app['fd'], False)
+    if fl is not None and fl.on:   # still here: the follower goes on in Python
+        fl.stop.clear()
+        fl.thread = None
+        fl.start()
+    return why
+
+
+def _psave_adopt(psave, rec):
+    """the periodic save's state as the parked Go supervisor left it (a save it started is this PID's child)"""
+    import frostline_resident as FR
+    psave.next = rec.get('psave_next') or psave.next
+    psave.control = rec.get('psave_control') or None
+    if rec.get('psave_pid'):
+        psave.proc = FR.AdoptedChild(int(rec['psave_pid']))
+
+
+def _supervise_step(sid, event):
+    """One decision for the parked Go supervisor; prints a JSON reply. Same checks as the Python loop."""
+    s = read_session_raw() or {}
+    reply = {'event': event}
+    if s.get('id') != sid:
+        reply['gone'] = True
+        print(json.dumps(reply), flush=True)
+        return 0
+    stop_file = STATE / ('stop-' + sid)
+
+    def update(**kw):
+        supervisor_merge(sid, s, kw)
+    if event == 'app-exit' or event.startswith('app-exit:'):
+        known = int(event.split(':', 1)[1]) if ':' in event else None
+        if not (stop_file.exists() or s.get('state') != 'ready' or time.time() >= (s.get('bound_end') or float('inf'))):
+            _record_dead_app(s, update, known_pid=known)
+        last = (read_session_raw() or {}).get('app_exit') or {}
+        reply['done'] = 'exit_status' in last or 'exit_signal' in last
+    elif event == 'boot':
+        boot = s.get('boot') or {}
+        b2 = boot_breakdown(s, s.get('home_wall'))
+        if b2.get('milestones') != boot.get('milestones') or b2.get('first_ui') != boot.get('first_ui'):
+            boot.update({k: b2[k] for k in ('milestones', 'first_ui', 'first_frame', 'app_proc', 'evaluate_js')})
+            update(boot=boot)
+            (Path(s['run']) / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
+            reply['changed'] = True
+    elif event == 'repair':
+        from frostline_forward import repair_names
+        if s.get('prefix'):
+            repair_names(s['prefix'], _forward_dir())
+    elif event == 'repin':
+        if DEVICE:
+            _repin_follow(sid)
+        reply['active'] = bool(_FOLLOW.get('active'))
+    elif event == 'exec-idle':
+        _exec_idle_check(s, stop_file, update)
+    elif event == 'psave-control':
+        c = _PeriodicSave(s, Path(s['run'])).resolve_control()
+        reply['control'] = str(c) if c else ''
+    else:
+        reply['error'] = 'unknown event'
+    print(json.dumps(reply), flush=True)
+    return 0
+
+
+def _supervise_resume(sid, fd, digest):
+    """Back from the parked Go supervisor (same PID): 'stop' and 'runsh-exited' run the end of life exactly as the Python
+    loop does; 'stay' (the worker could not use its record) goes on with the Python loop."""
+    global _FRAME_LOGS
+    import frostline_resident as FR
+    rec = FR.read_sealed(int(fd), digest or '', 'supervise-resume')
+    s = read_session()
+    assert s and s['id'] == sid, 'session mismatch'
+    run = Path(s['run'])
+    stop_file = STATE / ('stop-' + sid)
+
+    def update(**kw):
+        supervisor_merge(sid, s, kw)
+    proc = FR.AdoptedChild(int(s['runsh_pid']))
+    if rec.get('event') == 'stay':
+        print('frostline-resident: supervisor back in Python: %s' % rec.get('why'), flush=True)
+        state = rec.get('framelogs')   # #1184 review 6: a panic hands over the follower and the periodic save as they are
+        if state is None:
+            try:
+                state = json.loads((run / 'frames-logs' / '.resident-state.json').read_text())
+            except (OSError, ValueError):
+                state = None
+        _FRAME_LOGS = _framelogs_restore(state)
+        if _FRAME_LOGS is not None:
+            _FRAME_LOGS.start()
+        return supervise_tail(s, proc, stop_file, update, run, None, park=False, psave_state=rec if 'psave_next' in rec else None)
+    _FRAME_LOGS = _framelogs_restore(rec.get('framelogs'))
+    psave = _PeriodicSave(s, run)
+    _psave_adopt(psave, rec)
+    if rec.get('event') == 'stop' and proc.poll() is None:
+        update(state='stopping')
+        psave.finish()
+        stop_run(s, proc, monitor_signalled=bool(rec.get('monitor_signalled')))
+    if not stop_file.exists() and s.get('state') == 'ready' and time.time() < (s.get('bound_end') or float('inf')):
+        _record_dead_app(s, update)
+    return _supervise_end(s, proc, stop_file, update)
 
 
 def exec_busy(state=None):
@@ -6405,13 +6960,14 @@ def _frame_logs_finish():
         return {'error': repr(error)[:200]}
 
 
-def stop_run(s, proc):
+def stop_run(s, proc, monitor_signalled=False):
     """End the launch early the way the app bound does: stop this run's frame monitor (exact argv: monitor.py PREFIX
-    RUN/run ...), so run.sh continues into its own PID-scoped cleanup (stop_front, killrun on the run's roots)."""
+    RUN/run ...), so run.sh continues into its own PID-scoped cleanup (stop_front, killrun on the run's roots).
+    MONITOR_SIGNALLED (go-device-worker r4): the parked supervisor already took the last log copy and sent that SIGTERM."""
     _frame_logs_finish()   # the last copy of the device's service logs, before the teardown removes the prefix
     prefix = s.get('prefix')
     monitor = str(CANON / 'tools/monitor.py')
-    for p in os.listdir('/proc'):
+    for p in ([] if monitor_signalled else os.listdir('/proc')):
         if not p.isdigit():
             continue
         a = [x.decode(errors='replace') for x in (pid_argv(int(p)) or [])]
@@ -7033,7 +7589,9 @@ def cmd_status_config():
 
 
 def cmd_devices(a):
-    """lab 4 L4-0097: every device's session (and the solo one)"""
+    """lab 4 L4-0097: every device's session (and the solo one); `devices types` lists the supported device profiles."""
+    if getattr(a, 'action', None) == 'types':
+        return {'ok': True, 'default': DEV.DEFAULT_ID, 'types': DEV.list_types(_devices_dir())}
     rows = []
     for p in session_files():
         try:
@@ -7053,6 +7611,7 @@ def cmd_devices(a):
                      'state': s.get('state') if alive or s.get('state') in ('ended', 'failed') else 'orphaned',
                      'orphaned': not alive and s.get('state') not in ('ended', 'failed'),
                      'app': (s.get('app') or {}).get('app_name') or ('demoapp' if s.get('id') else None),
+                     'device_type': session_device_type(s),
                      'prefix': s.get('prefix'), 'run': s.get('run'), 'profile': 'lean' if 'lean' in (s.get('variant') or '').split('+') else 'warm',
                      'cpu_budget': {k: (s.get('cpu_budget') or {}).get(k) for k in ('mode', 'cpus', 'pool_cpus')}
                      if s.get('state') not in ('ended', 'failed') and s.get('cpu_budget') else None})
@@ -7362,7 +7921,8 @@ def status_limits(s=None):
     --max-mb, what a frame costs to render, and the kit release"""
     import frostline_record as REC
     n = session_time_scale(s) if s else 1
-    px = SCREEN_W * SCREEN_H * 4
+    sw, sh = screen_size(s)
+    px = sw * sh * 4
     out = {'take': {'max_host_s': REC.MAX_SECONDS, 'max_app_s': round(REC.MAX_SECONDS / float(n), 1), 'max_mb_default': 4096,
                     'frame_mb': {'presented': round(px / 1e6, 2), 'native_2x': round(px * 4 / 1e6, 1), 'native_3x': round(px * 9 / 1e6, 1)},
                     'render_ms_typical': dict(STATUS_RENDER_MS)},
@@ -7398,6 +7958,11 @@ def cmd_status(a):
     out = {'ok': True, 'session': s['id'], 'state': s.get('state') if alive or s.get('state') in ('ended', 'failed') else 'orphaned',
            'run': s['run'], 'variant': s.get('variant'), 'profile': 'lean' if 'lean' in (s.get('variant') or '').split('+') else 'warm', 'supervisor_alive': alive, 'reason': s.get('reason'),
            'ready_by': s.get('ready_by'), 'config': cmd_status_config(), 'device': DEVICE}
+    if 'session_device_type' in globals():
+        dt = session_device_type(s)
+        dw, dh = dt['points']
+        out['device_type'] = dt
+        out['screen'] = {'points': [dw, dh], 'scale': dt['scale'], 'pixels': [dw * dt['scale'], dh * dt['scale']]}
     try:   # raw frames a killed native take left behind (advisory: it never fails a status)
         o = native_raw_orphans()
         if o['count']:
@@ -7957,14 +8522,16 @@ def cmd_look(a):
         raise Fail('no-session' if s.get('state') != 'ready' else 'gone',
                    'session is %s and the display has no frame yet' % s.get('state') if s.get('state') != 'ready' else 'no framebuffer',
                    state=s.get('state'))
+    sz = screen_size(s, raw=raw)
+    sw, sh = sz
     out = {'ok': True, 'state': s.get('state')}
-    if a.native or a.scale:   # the scale the app sees (3x: 1206x2622)
+    if a.native or a.scale:   # the scale the app sees (3x: 1206x2622 on iPhone 17)
         shot = cmd_screenshot(argparse.Namespace(path=a.path if a.path != '-' else None, native=True, scale=a.scale))
         png = Path(shot['path']).read_bytes()
         out.update(path=shot['path'], w=shot['w'], h=shot['h'], scale=shot.get('scale'), native=True)
     else:
         o = scene_orientation(s)
-        up, w, h = interface_frame(raw, o)
+        up, w, h = interface_frame(raw, o, size=sz)
         png = png_bytes(up, w=w, h=h)
         path = Path(a.path) if a.path and a.path != '-' else Path(s['run']) / 'shots' / ('look-%s-%03d.png' % (
             time.strftime('%H%M%S', time.gmtime()), int((time.time() % 1) * 1000)))
@@ -7980,8 +8547,8 @@ def cmd_look(a):
         pass
     out['png_bytes'] = len(png)
     out['sha256'] = hashlib.sha256(raw).hexdigest()
-    out['content_sha256'] = LK.content_hash(raw, SCREEN_W, STATUS_ROWS)
-    blank, colour = LK.blank_pct(raw, SCREEN_W, SCREEN_H, STATUS_ROWS)
+    out['content_sha256'] = LK.content_hash(raw, sw, STATUS_ROWS)
+    blank, colour = LK.blank_pct(raw, sw, sh, STATUS_ROWS)
     out['blank_pct'], out['dominant_colour'] = blank, colour
     last_meta, last_raw = STATE / 'look-last.json', STATE / 'look-last.rgba'
     prev = None
@@ -7993,7 +8560,8 @@ def cmd_look(a):
         out['changed_vs_last'] = prev.get('content_sha256') != out['content_sha256']
         try:   # the pixels the meta names (a look in another thread may have written a newer pair since)
             last_raw = STATE / prev.get('raw', 'look-last.rgba')
-            out['changed_share'] = LK.changed_share(raw, last_raw.read_bytes(), SCREEN_W, SCREEN_H, STATUS_ROWS) if out['changed_vs_last'] else 0.0
+            prev_bytes = last_raw.read_bytes()
+            out['changed_share'] = (LK.changed_share(raw, prev_bytes, sw, sh, STATUS_ROWS) if len(prev_bytes) == len(raw) else None) if out['changed_vs_last'] else 0.0
         except OSError:
             out['changed_share'] = None
         out['last_look_s_ago'] = round(time.time() - prev.get('t', time.time()), 1)
@@ -8035,8 +8603,8 @@ def cmd_look(a):
             nodes = r.get('nodes', [])
             o = scene_orientation(s)
             if o != 1:
-                nodes = nodes_to_interface(o, nodes)
-            out.update(LK.screen_nodes(nodes, limit, *interface_size(o), verbose=GFLAGS['verbose']))
+                nodes = nodes_to_interface(o, nodes, size=sz)
+            out.update(LK.screen_nodes(nodes, limit, *interface_size(o, size=sz), verbose=GFLAGS['verbose']))
             n_labels = out['labels_total']
             shown = len(out['labels'])
             if shown < n_labels:
@@ -8090,7 +8658,7 @@ def cmd_screenshot(a, *, on_frame=None):
             raise Fail('no-session', 'session is %s and DisplayHost has no frame yet' % s.get('state'), state=s.get('state'))
         raise Fail('gone', 'no framebuffer')
     o = scene_orientation(s)   # lab 2 C119: upright in the interface orientation
-    up, w, h = interface_frame(raw, o)
+    up, w, h = interface_frame(raw, o, size=screen_size(s, raw=raw))
     if on_frame:
         on_frame(up, w, h)
     png = png_bytes(up, w=w, h=h)
@@ -8249,7 +8817,8 @@ def ocr_frame(s):
     if not raw:
         raise Fail('gone', 'no framebuffer')
     try:
-        return O.read(raw, SCREEN_W, SCREEN_H, own_home=R / 'ocr', note=UIO.say)
+        sw, sh = screen_size(s, raw=raw)
+        return O.read(raw, sw, sh, own_home=R / 'ocr', note=UIO.say)
     except LookupError as e:   # canon4.16: fetched on first use into STATE/ocr (frostline_ocr.fetch)
         raise Fail('unsupported', str(e))
     except (RuntimeError, subprocess.TimeoutExpired) as e:
@@ -8366,7 +8935,7 @@ def _locate_on_screen(s, query, *, target=None):
     import frostline_locate as LOC
     rows, gen = screen_rows(s)
     o = scene_orientation(s)
-    res = LOC.locate(rows, query, *interface_size(o), gen=gen, target=target)
+    res = LOC.locate(rows, query, *interface_size(o, size=screen_size(s)), gen=gen, target=target)
     if not res.get('ok'):
         raise Fail(res.get('error', 'usage'), res.get('message', 'locate failed'))
     return res, rows
@@ -8404,11 +8973,12 @@ def cmd_tap(a):
     if (isinstance(a.x, str) and a.y is not None) or (not isinstance(a.x, str) and (a.x is None or a.y is None)):
         raise Fail('usage', 'tap takes X Y or REF')
     s = live_session()
+    sz = screen_size(s)
     x, y, target = action_point(s, a, 'tap')
     o = scene_orientation(s)   # lab 2 C119: interface points
-    iw, ih = interface_size(o)
+    iw, ih = interface_size(o, size=sz)
     point_check(iw, ih, (x, y))
-    dx, dy = to_display(o, x, y)
+    dx, dy = to_display(o, x, y, size=sz)
     control = None
     if not _control_depth and not os.environ.get('FROSTLINE_VIEW_LEASE') and 0 <= a.hold <= 10_000:
         control = _control_socket_call(s, 'tap', x=dx, y=dy, hold_ms=a.hold)
@@ -8424,11 +8994,12 @@ def cmd_tap(a):
 def cmd_double_tap(a):
     """lab 2 P111: two taps in one injector plan (down hold, up, gap, down hold, up), so UIKit sees a double tap."""
     s = live_session()
+    sz = screen_size(s)
     o = scene_orientation(s)   # lab 2 C119
-    iw, ih = interface_size(o)
+    iw, ih = interface_size(o, size=sz)
     px, py, target = action_point(s, a, 'double-tap')
     point_check(iw, ih, (px, py))
-    x, y = to_display(o, px, py)
+    x, y = to_display(o, px, py, size=sz)
     plan = [step(STEP_DOWN, x, y, a.hold), step(STEP_UP, x, y, a.gap), step(STEP_DOWN, x, y, a.hold), step(STEP_UP, x, y, 0)]
     n, r = send_plan(s, plan)
     return {'ok': r.get('status') == 'done', 'x': px, 'y': py, 'plan': n, 'injector': r.get('status'), **target}
@@ -8532,6 +9103,7 @@ def cmd_pinch(a):
     s = live_session()
     if not (0.05 <= a.scale <= 20):
         raise Fail('usage', 'scale must be in 0.05..20')
+    sz = screen_size(s)
     o = scene_orientation(s)   # lab 2 C119: the centre in interface points (the finger axis turns with the display)
     a.ms = int(round(dur(getattr(a, 'duration', None) or a.ms, 'pinch duration', 'ms', 16, SWIPE_MAX_MS, n=session_time_scale(s))))
     if getattr(a, 'ref', None) is not None:
@@ -8539,7 +9111,7 @@ def cmd_pinch(a):
             raise Fail('usage', 'pinch takes X Y or --ref REF')
         a.x = a.ref
     x, y, target = action_point(s, a, 'pinch')
-    plan = plan_pinch(*to_display(o, x, y), a.scale, a.ms, a.distance, a.angle + {1: 0, 2: 180, 3: 90, 4: -90}[o])
+    plan = plan_pinch(*to_display(o, x, y, size=sz), a.scale, a.ms, a.distance, a.angle + {1: 0, 2: 180, 3: 90, 4: -90}[o], size=sz)
     n, r = send_plan(s, plan, timeout=10 + a.ms / 1000.0 * session_time_scale(s))
     return {'ok': r.get('status') == 'done', 'center': [x, y], **target, 'scale': a.scale, 'duration_ms': a.ms, 'frames': _frames(plan),
             'plan': n, 'injector': r.get('status')}
@@ -8567,6 +9139,7 @@ def _check_fingers(fingers):
 def cmd_multitouch(a):
     """lab 2 glass phase N: fingers from a JSON file: {"fingers": [[[t_ms, x, y], ...], ...], "frame_ms": 16} (or a bare list)"""
     s = live_session()
+    sz = screen_size(s)
     try:
         d = json.load(sys.stdin) if a.path == '-' else json.loads(Path(a.path).read_text())
     except FileNotFoundError:
@@ -8576,15 +9149,15 @@ def cmd_multitouch(a):
     fingers = d.get('fingers') if isinstance(d, dict) else d
     _check_fingers(fingers)
     o = scene_orientation(s)   # lab 2 C119: finger points in interface points
-    fingers = [[(float(p[0]),) + tuple(map(float, to_display(o, float(p[1]), float(p[2])))) for p in f] for f in fingers]
+    fingers = [[(float(p[0]),) + tuple(map(float, to_display(o, float(p[1]), float(p[2]), size=sz))) for p in f] for f in fingers]
     want = int((d.get('frame_ms') if isinstance(d, dict) else 0) or 16)
     semantics = (d.get('semantics') if isinstance(d, dict) else None) or getattr(a, 'semantics', None) or 'frames'
     if semantics not in ('frames', 'xctest'):
         raise Fail('usage', 'multitouch: semantics is frames (default) or xctest')
     if semantics == 'xctest':   # lab 2 t120: XCTest's pointer-path playback (plan_xctest_paths)
-        plan, fm = plan_xctest_paths(fingers), want
+        plan, fm = plan_xctest_paths(fingers, size=sz), want
     else:
-        plan, fm = plan_multitouch_fit(fingers, want)
+        plan, fm = plan_multitouch_fit(fingers, want, size=sz)
     dur = max(f[-1][0] for f in fingers) - min(f[0][0] for f in fingers)
     n, r = send_plan(s, plan, timeout=10 + dur / 1000.0 * session_time_scale(s))
     out = {'ok': r.get('status') == 'done', 'fingers': len(fingers), 'duration_ms': dur, 'frames': _frames(plan),
@@ -8605,9 +9178,10 @@ def cmd_hold(a):
         mv = parse_ms(a.move_ms, '--move-ms')
         after = parse_ms(a.after_ms, '--after-ms')
         path += [(float(ms + mv), a.to[0], a.to[1])] + ([(float(ms + mv + after), a.to[0], a.to[1])] if after else [])
+    sz = screen_size(s)
     o = scene_orientation(s)   # canon4.31: lab 2 C119 interface points, like tap/swipe/multitouch (L4-0157 too)
-    path = [(t, *map(float, to_display(o, x, y))) for t, x, y in path]
-    plan, fm = plan_multitouch_fit([path], 16)
+    path = [(t, *map(float, to_display(o, x, y, size=sz))) for t, x, y in path]
+    plan, fm = plan_multitouch_fit([path], 16, size=sz)
     dur = path[-1][0]
     n, r = send_plan(s, plan, timeout=10 + dur / 1000.0 * session_time_scale(s))
     return {'ok': r.get('status') == 'done', 'at': [x, y], **target, 'hold_ms': ms, 'to': a.to, 'duration_ms': dur,
@@ -8636,14 +9210,15 @@ def cmd_swipe(a):
         dur(raw, 'swipe duration', 'ms', 16, SWIPE_MAX_MS, n=1)
     plan_swipe(a.x1, a.y1, a.x2, a.y2, 300, a.ease)
     s = live_session()
-    iw, ih = interface_size(scene_orientation(s))
+    sz = screen_size(s)
+    o = scene_orientation(s)   # lab 2 C119: interface points
+    iw, ih = interface_size(o, size=sz)
     if not (0 <= a.x1 < iw and 0 <= a.y1 < ih):   # DOGFOOD-3 F6: was ok:false and nothing else. The finger must go down on the
         point_check(iw, ih, (a.x1, a.y1), (a.x2, a.y2), verb='swipe')   # screen; where it ends is left to the device, as before
     ms = int(round(dur(raw, 'swipe duration', 'ms', 16, SWIPE_MAX_MS, n=session_time_scale(s))))   # lab 3 v122: was 10 000 ms
     plan = plan_swipe(a.x1, a.y1, a.x2, a.y2, ms, a.ease, kick)
-    o = scene_orientation(s)   # lab 2 C119: interface points
     if o != 1:
-        plan = plan_swipe(*to_display(o, a.x1, a.y1), *to_display(o, a.x2, a.y2), ms, a.ease, kick)
+        plan = plan_swipe(*to_display(o, a.x1, a.y1, size=sz), *to_display(o, a.x2, a.y2, size=sz), ms, a.ease, kick)
     kicked = swipe_progress(math.hypot(a.x2 - a.x1, a.y2 - a.y1), ms, a.ease, kick)[1]
     # lab 5 r5: the plan runs on the device clock, so the host waits N times longer (a 4 s swipe at scale 16 timed out here)
     n, r = send_plan(s, plan, timeout=10 + ms / 1000.0 * session_time_scale(s))
@@ -8711,8 +9286,9 @@ def record_frame_mb(s, a, frames_dir):
     except (OSError, ValueError):
         pass
     fb_scale = max(1, int((h or {}).get('scale') or 1))
-    pts_w = max(1, int(((h or {}).get('width') or 402)) // fb_scale)
-    pts_h = max(1, int(((h or {}).get('height') or 874)) // fb_scale)
+    sw, sh = screen_size(s)
+    pts_w = max(1, int(((h or {}).get('width') or sw)) // fb_scale)
+    pts_h = max(1, int(((h or {}).get('height') or sh)) // fb_scale)
     if getattr(a, 'native', False):
         if a.scale in ('1', '2', '3'):
             sc = int(a.scale)
@@ -8887,6 +9463,13 @@ def session_end_info(session_id, home=None):
         return {'state': state if state in ('ended', 'failed') else 'orphaned',
                 'reason': SESSION_END_WORDS.get(reason, reason or 'its supervisor stopped'), 'ended_unix': cur.get('ended')}
     return None
+
+
+def _take_ended(session_end, owner_gone):
+    """a recorder's end check: the session's end, else (with --owner) the starting run's end"""
+    if owner_gone is None:
+        return session_end
+    return lambda: session_end() or owner_gone()
 
 
 def session_watch(session_id):
@@ -9080,6 +9663,12 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
         raise Fail('usage', '--min-frames is 1 or more (1 keeps a take of a still screen; the default 2 fails it)')
     if not (0 < motion_timeout <= REC.MAX_SECONDS):
         raise Fail('usage', '--motion-timeout must be in (0, %d] app seconds' % REC.MAX_SECONDS)
+    owner_gone = None
+    if getattr(a, 'owner', None):   # goru re-review finding 5: the take ends when the run that started it is gone
+        try:
+            owner_gone = REC.owner_lease(a.owner)
+        except ValueError as e:
+            raise Fail('usage', str(e), next='frostline record DIR --background   (without --owner)')
     s = require_read(session if session is not None else live_session(), DEVICE)
     if expected := os.environ.get('FROSTLINE_RECORD_SESSION'):
         if expected != s.get('id'):
@@ -9180,12 +9769,12 @@ def cmd_record(a, *, session=None, redact=lambda value: value):
         rec = REC.NativeRecorder(frames(s), host, out, a.seconds, scale=nscale, raw=a.raw,
                                  max_mb=a.max_mb, time_scale=_record_time_scale(s), redact=redact, first_frame=first_frame,
                                  start_on_motion=start_on_motion, motion_timeout=motion_timeout, progress=progress,
-                                 ended=session_watch(s.get('id')), interval_ms=interval_ms, stream=stream_cfg,
+                                 ended=_take_ended(session_watch(s.get('id')), owner_gone), interval_ms=interval_ms, stream=stream_cfg,
                                  tree_changed=lambda since, until: record_tree_changed(s, since, until), authorize=authorize)
     else:
-        rec = REC.Recorder(frames(s), out, a.seconds, region=region, raw=a.raw, max_mb=a.max_mb,
+        rec = REC.Recorder(frames(s), out, a.seconds, region=region, raw=a.raw, max_mb=a.max_mb, size=screen_size(s),
                            time_scale=_record_time_scale(s), redact=redact, start_on_motion=start_on_motion,
-                           motion_timeout=motion_timeout, progress=progress, ended=session_watch(s.get('id')),
+                           motion_timeout=motion_timeout, progress=progress, ended=_take_ended(session_watch(s.get('id')), owner_gone),
                            interval_ms=interval_ms, authorize=authorize)
     old = signal.signal(signal.SIGTERM, lambda *x: setattr(rec, 'stop', True))
     old_int = signal.signal(signal.SIGINT, lambda *x: setattr(rec, 'stop', True))
@@ -9871,7 +10460,7 @@ def cmd_take(a):
                 names = take_element_namer(get_tree(cur2, False).get('nodes', [])) if cur2.get('state') == 'ready' else None
             except Exception:   # noqa: BLE001 - the device may be gone: the regions are then unnamed
                 names = None
-            cm = MO.change_map(rec, rows, out / 'change-map.png', cell_px=8 * (int(native) if native else 1), names=names)
+            cm = MO.change_map(rec, rows, out / 'change-map.png', cell_px=8 * (int(native) if native else 1), names=names, scale_w=screen_size(cur)[0])
             if cm:
                 cm['image_tokens_estimate'] = int(cm['width'] * cm['height'] / TAKE_PIXEL_TOKENS)
                 cmap = cm
@@ -10342,7 +10931,7 @@ def cmd_explore(a):
     note = (lambda m: (sys.stderr.write('explore: %s\n' % m), sys.stderr.flush())) if not a.quiet_progress else None
     ex = X.Explorer(call, out, a.app, screens=a.screens, minutes=a.minutes, per_screen=a.per_screen, scale=a.scale, skip=a.skip,
                     only=a.only, alerts=a.alerts, clear_state=a.clear_state, note=note, depth=a.depth,
-                    sign_in=sign_in, signed_in=a.signed_in)
+                    sign_in=sign_in, signed_in=a.signed_in, device_type=getattr(a, 'device_type', None))
     r = ex.run()
     if r['run']['stop'] == 'sign-in failed':
         raise Fail('flow-failed', 'The crawl stopped because the sign-in flow did not reach the signed-in screen.',
@@ -10840,7 +11429,7 @@ def cmd_wait_for(a):
                            waited_s=waited, stopped_early=True, alerts=alerts, appeared=appeared, visible=visible,
                            polls=polls, checks=tw.checks, next=nxt or 'frostline look', **extra)
         if hits and not a.gone:
-            hits = nodes_to_interface(scene_orientation(s), hits)
+            hits = nodes_to_interface(scene_orientation(s), hits, size=screen_size(s))
             h = next((node for node in reversed(hits) if node.get('synthetic') == 'hosted'), hits[0])
             node = {'i': h['i'], 'label': h.get('label') or h.get('text'),
                     'c': h.get('c'), 'f': h.get('f'), 'cls': h.get('cls'), 'button': h.get('button', False)}
@@ -11855,10 +12444,10 @@ def _rect_arg(v):
     return r
 
 
-def still_rectangles(rect, watch):
+def still_rectangles(rect, watch, size=None):
     """Tile-aligned rectangles in the watched area outside the movement bounds."""
     visible = set(range(TILE_COLS * TILE_ROWS)) if watch is None else watch
-    still = visible - tiles_in(rect)
+    still = visible - tiles_in(rect, size=size)
     groups = {}
     previous = {}
     for row in range(TILE_ROWS):
@@ -11876,18 +12465,20 @@ def still_rectangles(rect, watch):
             current[key] = first
             groups[(first, key)] = row
         previous = current
-    return [_tiles_rect([first * TILE_COLS + left, last * TILE_COLS + right])
+    return [_tiles_rect([first * TILE_COLS + left, last * TILE_COLS + right], size=size)
             for (first, (left, right)), last in groups.items()]
 
 
 def _moving_report(s, w, watch=None):
     """what kept a screen from settling: the moving rectangle, its share of the watched screen, the period when the same
     frames come back, and the visible labels inside it (so the caller can tell a spinner from a map from a video)"""
+    sz = screen_size(s)
+    sw, sh = sz
     mv = w.get('moving') or {'tiles': [], 'pct': 0.0}
     out = {'moving_pct': mv['pct'], 'still_region': []}   # always present: an animating screen with no moving tile named raised KeyError('still_region') (eval run 1, S4)
     if mv['tiles']:
-        out['animating'] = rect = w.get('animating') or _tiles_rect(mv['tiles'])
-        out['still_region'] = still_rectangles(rect, watch) if w.get('settled') or w.get('regional') else []
+        out['animating'] = rect = w.get('animating') or _tiles_rect(mv['tiles'], size=sz)
+        out['still_region'] = still_rectangles(rect, watch, size=sz) if w.get('settled') or w.get('regional') else []
         target = (read_action_evidence(s) or {}).get('target')
         out['covers_last_target'] = point_in_rect(target, rect) if target is not None else None
         out['moving_labels'] = []
@@ -11895,7 +12486,7 @@ def _moving_report(s, w, watch=None):
             labels = []
             for nd in compact(get_tree(s).get('nodes', [])):
                 c, f = nd.get('c'), nd.get('f') or [0, 0, 0, 0]
-                if f[2] * f[3] > 0.5 * SCREEN_W * SCREEN_H or nd.get('label') in labels:
+                if f[2] * f[3] > 0.5 * sw * sh or nd.get('label') in labels:
                     continue   # a container the size of the screen names nothing; a label once
                 if nd.get('label') and point_in_rect(c, rect):
                     labels.append(nd['label'])
@@ -11930,11 +12521,12 @@ def cmd_wait_stable(a):
     # lab 5 r9 (lab 4: 67 fixed waits left on screens that never settle: game menus, maps, onboarding loops): --region /
     # --ignore choose what is watched, --allow-moving PCT how much may keep moving, and --or-after S ends the wait with
     # ok and still: false, saying what moves, where a timeout failure told the flow nothing it could act on.
+    sz = screen_size(s)
     watch = None
     if getattr(a, 'region', None):
-        watch = set().union(*[tiles_in(r) for r in a.region])
+        watch = set().union(*[tiles_in(r, size=sz) for r in a.region])
     for r in getattr(a, 'ignore', None) or ():
-        watch = (watch if watch is not None else set(range(TILE_COLS * TILE_ROWS))) - tiles_in(r)
+        watch = (watch if watch is not None else set(range(TILE_COLS * TILE_ROWS))) - tiles_in(r, size=sz)
     if watch is not None and not watch:
         raise Fail('usage', '--region / --ignore leave nothing to watch (the grid is %d x %d tiles below the status bar)' % (
             TILE_COLS, TILE_ROWS), next='frostline wait-stable 500 --region 0,100,402,300')
@@ -12633,23 +13225,25 @@ def action_rows_requested(a):
     return False
 
 
-def tile_hashes(raw, *, full_frame=False, clock_rect=None):
+def tile_hashes(raw, *, full_frame=False, clock_rect=None, size=None):
     """one small hash per screen tile of a display.rgba frame (None without a frame). Full-frame mode includes every pixel"""
     if not raw:
         return None
+    sw, sh = size or screen_size(raw=raw)
+    row_bytes = sw * 4
     mv = memoryview(raw)
     start_row = 0 if full_frame else STATUS_ROWS
-    rows = SCREEN_H - start_row
-    th, tw = rows // TILE_ROWS, SCREEN_W // TILE_COLS
+    rows = sh - start_row
+    th, tw = rows // TILE_ROWS, sw // TILE_COLS
     out = []
     for ty in range(TILE_ROWS):
         y0 = start_row + ty * th
-        y1 = SCREEN_H if ty == TILE_ROWS - 1 else y0 + th
+        y1 = sh if ty == TILE_ROWS - 1 else y0 + th
         crcs = [0] * TILE_COLS
         for y in range(y0, y1, 1 if full_frame else 2):
-            base = y * ROW
+            base = y * row_bytes
             for tx in range(TILE_COLS):
-                x1 = SCREEN_W if tx == TILE_COLS - 1 else (tx + 1) * tw
+                x1 = sw if tx == TILE_COLS - 1 else (tx + 1) * tw
                 x0 = tx * tw
                 if clock_rect and clock_rect[1] <= y < clock_rect[3]:
                     left = min(x1, max(x0, clock_rect[0]))
@@ -12661,14 +13255,15 @@ def tile_hashes(raw, *, full_frame=False, clock_rect=None):
     return out
 
 
-def _tiles_rect(idx, start_row=STATUS_ROWS):
+def _tiles_rect(idx, start_row=STATUS_ROWS, size=None):
     """the bounding rectangle [x, y, w, h] (points) of a set of tile indexes"""
-    rows = SCREEN_H - start_row
-    th, tw = rows // TILE_ROWS, SCREEN_W // TILE_COLS
+    sw, sh = size or (SCREEN_W, SCREEN_H)
+    rows = sh - start_row
+    th, tw = rows // TILE_ROWS, sw // TILE_COLS
     xs, ys = [i % TILE_COLS for i in idx], [i // TILE_COLS for i in idx]
     x0, y0 = min(xs) * tw, start_row + min(ys) * th
-    x1 = SCREEN_W if max(xs) == TILE_COLS - 1 else (max(xs) + 1) * tw
-    y1 = SCREEN_H if max(ys) == TILE_ROWS - 1 else start_row + (max(ys) + 1) * th
+    x1 = sw if max(xs) == TILE_COLS - 1 else (max(xs) + 1) * tw
+    y1 = sh if max(ys) == TILE_ROWS - 1 else start_row + (max(ys) + 1) * th
     return [x0, y0, x1 - x0, y1 - y0]
 
 
@@ -12676,11 +13271,12 @@ class ScreenWatch:
     """watch the screen until it has changed and is still again (or only a small loop keeps moving). Pure bookkeeping over
     (time, tiles) samples, so tests drive it with a fake frame source and clock."""
 
-    def __init__(self, base, quiet_s=SETTLE_QUIET_S, loops=True, watch=None, loop_share=LOOP_SHARE, early_regions=False, start_row=STATUS_ROWS):
+    def __init__(self, base, quiet_s=SETTLE_QUIET_S, loops=True, watch=None, loop_share=LOOP_SHARE, early_regions=False, start_row=STATUS_ROWS, size=None):
         # watch: the tile indexes that count (None: all). lab 5 r9: wait-stable --region / --ignore
         self.base, self.quiet, self.loops, self.watch, self.share = base, quiet_s, loops, watch, loop_share
         self.early_regions = early_regions
         self.start_row = start_row
+        self.size = size
         self.motion_times = collections.deque()
         self.last, self.changed_at, self.t0 = base, {}, None
         self.changed, self.changes, self.loop_set = False, 0, None
@@ -12710,9 +13306,9 @@ class ScreenWatch:
         motion = self.moving()
         if not motion['tiles']:
             return None
-        rect = _tiles_rect(motion['tiles'], self.start_row)
+        rect = _tiles_rect(motion['tiles'], self.start_row, size=self.size)
         area = (set(range(len(self.last))) if self.watch is None else self.watch)
-        covered = tiles_in(rect, self.start_row) & area
+        covered = tiles_in(rect, self.start_row, size=self.size) & area
         if len(covered) <= REGIONAL_SHARE * len(area) or loop_ms:
             return {'still': bool(area - covered), 'animating': rect, 'regional': True, 'moving': motion, 'loop_ms': loop_ms}
         return None
@@ -12765,22 +13361,23 @@ class ScreenWatch:
         hold = max(self.quiet, LOOP_HOLD_S)
         outside = [at for i, at in self.changed_at.items() if i not in region]
         if t - max(outside + [self.t0]) >= hold:
-            return {'still': True, 'animating': _tiles_rect(region, self.start_row)}
+            return {'still': True, 'animating': _tiles_rect(region, self.start_row, size=self.size)}
         return None
 
 
-def tiles_in(rect, start_row=STATUS_ROWS):
+def tiles_in(rect, start_row=STATUS_ROWS, size=None):
     """the tile indexes a rectangle [x, y, w, h] (points) touches"""
+    sw, sh = size or (SCREEN_W, SCREEN_H)
     x, y, w, h = rect
-    rows = SCREEN_H - start_row
-    th, tw = rows // TILE_ROWS, SCREEN_W // TILE_COLS
+    rows = sh - start_row
+    th, tw = rows // TILE_ROWS, sw // TILE_COLS
     out = set()
     for ty in range(TILE_ROWS):
         y0 = start_row + ty * th
-        y1 = SCREEN_H if ty == TILE_ROWS - 1 else y0 + th
+        y1 = sh if ty == TILE_ROWS - 1 else y0 + th
         for tx in range(TILE_COLS):
             x0 = tx * tw
-            x1 = SCREEN_W if tx == TILE_COLS - 1 else x0 + tw
+            x1 = sw if tx == TILE_COLS - 1 else x0 + tw
             if x < x1 and x + w > x0 and y < y1 and y + h > y0:
                 out.add(ty * TILE_COLS + tx)
     return out
@@ -12794,7 +13391,8 @@ def watch_screen(s, quiet_s, limit_s, base=None, no_change_s=None, loops=True, p
     n = session_time_scale(s)
     if verify:
         full_frame = True
-    w = ScreenWatch(base, quiet_s, loops, watch, loop_share, early_regions, 0 if full_frame else STATUS_ROWS)
+    sz = screen_size(s)
+    w = ScreenWatch(base, quiet_s, loops, watch, loop_share, early_regions, 0 if full_frame else STATUS_ROWS, size=sz)
     clock = time.monotonic if full_frame else time.time
     t0 = clock()
     pending_at = pending_since = None
@@ -12815,9 +13413,9 @@ def watch_screen(s, quiet_s, limit_s, base=None, no_change_s=None, loops=True, p
                     pending_since = t
             else:
                 pending_since = None
-            tiles = tile_hashes(raw, full_frame=True, clock_rect=clock_rect)
+            tiles = tile_hashes(raw, full_frame=True, clock_rect=clock_rect, size=sz)
         else:
-            tiles = tile_hashes(raw, full_frame=True) if full_frame else tile_hashes(raw)
+            tiles = tile_hashes(raw, full_frame=full_frame, size=sz)
         r = w.feed(t, tiles)
         if w.changes != prev_changes:
             prev_changes = w.changes
@@ -12838,20 +13436,20 @@ def watch_screen(s, quiet_s, limit_s, base=None, no_change_s=None, loops=True, p
             return result
         if t >= limit_s:
             moving = w.moving()
-            rect = _tiles_rect(moving['tiles'], start_row=0) if full_frame and moving['tiles'] else None
+            rect = _tiles_rect(moving['tiles'], start_row=0, size=sz) if full_frame and moving['tiles'] else None
             return {'settled': False, 'changed': w.changed, 'changes': w.changes, 'app_ms': round(t * 1000),
                     'wall_ms': round(t * 1000 * n), 'animating': rect, 'moving': moving, 'loop_ms': w.loop_ms()}
         time.sleep(min(poll, (limit_s - t) * n) if full_frame else poll)
 
 
-def action_target(out, orientation):
+def action_target(out, orientation, size=None):
     tap = out.get('tap') or (out.get('target') or {}).get('tap')
     if tap:
         return tap   # label, OCR and back targets use display coordinates
     point = out.get('to') or out.get('at')
     if point is None and out.get('x') is not None and out.get('y') is not None:
         point = (out['x'], out['y'])
-    return to_display(orientation, *point) if isinstance(point, (list, tuple)) and len(point) == 2 else None
+    return to_display(orientation, *point, size=size) if isinstance(point, (list, tuple)) and len(point) == 2 else None
 
 
 def _point_target(nodes, x, y):
@@ -12909,13 +13507,13 @@ class Settle:
 
     def tiles(self):
         raw = frame_bytes(self.s)
-        return tile_hashes(raw, full_frame=True, clock_rect=self.clock_rect) if self.verify else tile_hashes(raw)
+        return tile_hashes(raw, full_frame=self.verify, clock_rect=self.clock_rect, size=screen_size(self.s))
 
     def tree(self):
         orientation = scene_orientation(self.s)
         observed = get_tree(self.s)
         self.after_complete = not observed.get('truncated')
-        return orientation, nodes_to_interface(orientation, observed.get('nodes', []))
+        return orientation, nodes_to_interface(orientation, observed.get('nodes', []), size=screen_size(self.s))
 
     @classmethod
     def from_args(cls, a):
@@ -12931,6 +13529,7 @@ class Settle:
             return None   # no session etc.: the verb says so itself
 
     def arm(self):
+        sz = screen_size(self.s)
         try:
             self.orientation = scene_orientation(self.s)
             observed = get_tree(self.s)
@@ -12938,7 +13537,7 @@ class Settle:
             nodes = observed.get('nodes', [])
             if self.verify:
                 self.clock_rect = settle_clock(nodes)
-            self.nodes = nodes_to_interface(self.orientation, nodes)
+            self.nodes = nodes_to_interface(self.orientation, nodes, size=sz)
             self.sig = _tree_signature(self.nodes)
         except Fail:
             self.nodes, self.sig = [], None
@@ -12978,6 +13577,7 @@ class Settle:
         """the verb's result plus effect / settled / settle_ms; never raises (the action already happened)"""
         if not isinstance(out, dict) or out.get('ok') is False:
             return out
+        sz = screen_size(self.s)
         observed = None
         if self.verify:
             w, observed = self.verified_wait()
@@ -12988,9 +13588,9 @@ class Settle:
         if moving and self.base is not None:
             after_tiles = self.tiles()
             if after_tiles is not None:
-                ignored = tiles_in(moving, start_row=0 if self.verify else STATUS_ROWS)
+                ignored = tiles_in(moving, start_row=0 if self.verify else STATUS_ROWS, size=sz)
                 screen_changed = any(a != b for i, (a, b) in enumerate(zip(self.base, after_tiles)) if i not in ignored)
-        motion = rect_to_interface(self.orientation, moving)
+        motion = rect_to_interface(self.orientation, moving, size=sz)
         effect = {'screen_changed': screen_changed, 'tree_changed': None, 'navigated': None,
                   'target_hittable': None, 'covered': None}
         settled_changes = settled_rows = settled_gen = settled_rows_total = surprise = None
@@ -13006,7 +13606,7 @@ class Settle:
                 import frostline_look as LK
                 settled_gen = next_rows_generation(_rows_doc(self.s))
                 settled_changes, after_rows, settled_rows, settled_rows_total = LK.settled_diff(
-                    self.nodes, after, *interface_size(ao), gen=settled_gen, only=self.only)
+                    self.nodes, after, *interface_size(ao, size=sz), gen=settled_gen, only=self.only)
                 if self.s.get('run') and Path(self.s['run']).is_dir():
                     pinned = _save_rows(self.s, after_rows, settled_gen, scope=self.only or 'settled', active=True)
         except Fail:
@@ -13014,7 +13614,7 @@ class Settle:
         pt = out.get('tap') if isinstance(out.get('tap'), (list, tuple)) else (
             [out['x'], out['y']] if out.get('x') is not None and out.get('y') is not None else out.get('at'))
         if pt and self.cmd == 'tap-label':
-            pt = to_interface(self.orientation, *pt)
+            pt = to_interface(self.orientation, *pt, size=sz)
         if pt and (out.get('target_animating') or point_in_rect(pt, motion)):
             effect['target_animating'] = True
         if pt and self.nodes:
@@ -13135,31 +13735,34 @@ _PIXEL_RE = re.compile(r'^\s*(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)(?:,(\d+(?:\.\d+)?),
                        r'(?:~(\d+))?(?:@(\d+(?:\.\d+)?)%?)?\s*$')
 
 
-def pixel_spec(text):
+def pixel_spec(text, size=None):
     """lab 5 r7: a pixel condition, `X,Y=RRGGBB` (the point is that colour) or `X,Y,W,H=RRGGBB@P` (at least P % of the
     region is), in display points; `~T` = per-channel tolerance (default 24), `!=` = is NOT that colour / fewer than P %."""
+    sw, sh = size or (SCREEN_W, SCREEN_H)
     m = _PIXEL_RE.match(str(text))
     if not m:
         raise Fail('usage', 'a pixel condition is X,Y=RRGGBB or X,Y,W,H=RRGGBB@SHARE (points; ~T tolerance, != for "not"): got %r' % text,
                    next='frostline expect --pixel 200,300=ff3b30   or   --pixel 0,400,402,200=ff3b30~40@2')
     x, y, w, h = (float(v) if v is not None else None for v in m.group(1, 2, 3, 4))
     region = w is not None
-    if x >= SCREEN_W or y >= SCREEN_H or (region and (w < 1 or h < 1)):
-        raise Fail('usage', 'pixel condition %r is off the %dx%d pt screen' % (text, SCREEN_W, SCREEN_H))
-    return {'text': str(text).strip(), 'x': int(x), 'y': int(y), 'w': int(min(w, SCREEN_W - int(x))) if region else 1,
-            'h': int(min(h, SCREEN_H - int(y))) if region else 1, 'region': region, 'want': m.group(5) == '=',
+    if x >= sw or y >= sh or (region and (w < 1 or h < 1)):
+        raise Fail('usage', 'pixel condition %r is off the %dx%d pt screen' % (text, sw, sh))
+    return {'text': str(text).strip(), 'x': int(x), 'y': int(y), 'w': int(min(w, sw - int(x))) if region else 1,
+            'h': int(min(h, sh - int(y))) if region else 1, 'region': region, 'want': m.group(5) == '=',
             'rgb': tuple(int(m.group(6)[i:i + 2], 16) for i in (0, 2, 4)), 'tol': int(m.group(7) or PIXEL_TOL),
             'share': float(m.group(8)) if m.group(8) is not None else (PIXEL_SHARE if region else 100.0)}
 
 
-def pixel_look(raw, spec):
+def pixel_look(raw, spec, size=None):
     """(holds, what was there) for one pixel condition on a display.rgba frame"""
     if not raw:
         return False, 'no frame'
+    sw = size[0] if size else screen_size(raw=raw)[0]
+    row_bytes = sw * 4
     r0, g0, b0 = spec['rgb']
     tol, hit, n = spec['tol'], 0, spec['w'] * spec['h']
     for yy in range(spec['y'], spec['y'] + spec['h']):
-        row = raw[yy * ROW + spec['x'] * 4: yy * ROW + (spec['x'] + spec['w']) * 4]
+        row = raw[yy * row_bytes + spec['x'] * 4: yy * row_bytes + (spec['x'] + spec['w']) * 4]
         if spec['w'] == 1:
             hit += abs(row[0] - r0) <= tol and abs(row[1] - g0) <= tol and abs(row[2] - b0) <= tol
         else:
@@ -13170,14 +13773,15 @@ def pixel_look(raw, spec):
     if spec['region']:
         seen = '%.1f %% of the region is within %d of #%02x%02x%02x' % (share, tol, r0, g0, b0)
     else:
-        o = spec['y'] * ROW + spec['x'] * 4
+        o = spec['y'] * row_bytes + spec['x'] * 4
         seen = 'the pixel is #%02x%02x%02x' % (raw[o], raw[o + 1], raw[o + 2])
     return is_colour == spec['want'], seen
 
 
 class Expect:
     def __init__(self, s, visible=(), gone=(), change=False, navigated=False, timeout=None, step=None, contains=False, pixel=()):
-        self.pixels = [pixel_spec(t) for t in (pixel or ())]
+        self.size = screen_size(s)
+        self.pixels = [pixel_spec(t, size=self.size) for t in (pixel or ())]
         self.s, self.visible, self.gone = s, list(visible or ()), list(gone or ())
         self.change, self.navigated, self.contains = bool(change), bool(navigated), bool(contains)
         self.n = session_time_scale(s)
@@ -13244,7 +13848,7 @@ class Expect:
             if self.pixels:
                 raw = frame_bytes(self.s)
                 for p in self.pixels:
-                    holds, seen[p['text']] = pixel_look(raw, p)
+                    holds, seen[p['text']] = pixel_look(raw, p, size=self.size)
                     if not holds:
                         unmet.append('pixel %s (%s)' % (p['text'], seen[p['text']]))
             if changed and not unmet:
@@ -13287,8 +13891,9 @@ def cmd_expect(a):
     if not (a.visible or a.gone or a.change or a.navigated or pixel):
         raise Fail('usage', 'expect what? --visible LABEL, --gone LABEL, --pixel X,Y=RRGGBB, --change or --navigated',
                    next='frostline expect --visible "Done" --timeout 20 --step save')
+    sz0 = screen_size(read_session())
     for t in pixel or ():
-        pixel_spec(t)   # a mistyped condition is a usage error before any device is asked
+        pixel_spec(t, size=sz0)   # a mistyped condition is a usage error before any device is asked
     e = Expect(live_session(), a.visible, a.gone, a.change, a.navigated, a.timeout, a.step, a.contains, pixel).arm()
     return dict(e.check(), ok=True)
 
@@ -13346,7 +13951,7 @@ def cmd_ui_tree(a):
     nodes = r.get('nodes', [])
     if getattr(a, 'text', False):   # DOGFOOD-1 #22: the readable rows a terminal gets, for a caller whose stdout is a pipe
         o = scene_orientation(s)
-        print('\n'.join(H.r_tree(U.UI(json_out=True), {'nodes': nodes_to_interface(o, nodes) if o != 1 else nodes}, CFG)))
+        print('\n'.join(H.r_tree(U.UI(json_out=True), {'nodes': nodes_to_interface(o, nodes, size=screen_size(s)) if o != 1 else nodes}, CFG)))
         sys.exit(0)
     out = {'ok': True, 'count': len(nodes), 'visited': r.get('visited'), 'run_ms': r.get('run_ms'),
            'queued_ms': r.get('queued_ms'), 'truncated': r.get('truncated'), 'windows': r.get('windows')}
@@ -13354,12 +13959,14 @@ def cmd_ui_tree(a):
     out.update({k: r[k] for k in ('ax_ms', 'ax_skipped', 'ax_budget_hit', 'ax_slow', 'ax_banded', 'ax_band_skipped', 'ax_band_fallback', 'system_alert', 'hosted', 'hosted_placed', 'hosted_occlusion',
                                   'hit_ms', 'unhittable') if r.get(k) is not None})   # lab 2 t115: hit_ms, unhittable
     o = scene_orientation(s)   # lab 2 C119: frames and centres in interface points
+    out['screen'] = list(interface_size(o))
     if r.get('scrollers'):   # perf(ax): the visible scroll views and where they are (what tap-label --scroll moves), in interface points
         out['scrollers'] = scrollers_to_interface(o, r['scrollers'])
     if o != 1:
-        nodes = nodes_to_interface(o, nodes)
+        sz = screen_size(s)
+        nodes = nodes_to_interface(o, nodes, size=sz)
         out['orientation'] = o
-        out['windows'] = [dict(w, **({'f': rect_to_interface(o, list(w['f']))} if isinstance(w, dict) and w.get('f') else {}))
+        out['windows'] = [dict(w, **({'f': rect_to_interface(o, list(w['f']), size=sz)} if isinstance(w, dict) and w.get('f') else {}))
                           if isinstance(w, dict) else w for w in (out.get('windows') or [])] or out.get('windows')
     if True:   # lab 4 L4-0197: every read is kept as the baseline for the next --diff
         last = STATE / ('ui-tree-last-%s.json' % s['id'])
@@ -13433,18 +14040,20 @@ def match(nodes, label, contains):
 INK_DELTA, INK_MIN, INK_PX = 40, 0.004, 6
 
 
-def node_ink(raw, f):
-    """(share, pixels) of ink in frame f (points = pixels on the 402x874 frame, below the status bar), or None off screen"""
+def node_ink(raw, f, size=None):
+    """(share, pixels) of ink in frame f (points = pixels on the presented frame, below the status bar), or None off screen"""
     if not raw or not f:
         return None
+    sw, sh = size or screen_size(raw=raw)
+    row_bytes = sw * 4
     x, y, w, h = [float(v) for v in f[:4]]
     x0, y0 = max(0, int(x)), max(54, int(y))
-    x1, y1 = min(SCREEN_W, int(x + w + 0.999)), min(SCREEN_H, int(y + h + 0.999))
+    x1, y1 = min(sw, int(x + w + 0.999)), min(sh, int(y + h + 0.999))
     if x1 - x0 < 2 or y1 - y0 < 2:
         return None
     counts, px = {}, []
     for row in range(y0, y1):
-        b = raw[row * ROW + x0 * 4:row * ROW + x1 * 4]
+        b = raw[row * row_bytes + x0 * 4:row * row_bytes + x1 * 4]
         for k in range(0, len(b), 4):
             p = (b[k], b[k + 1], b[k + 2])
             px.append(p)
@@ -13456,8 +14065,8 @@ def node_ink(raw, f):
     return round(n / float(len(px)), 4), n
 
 
-def node_drawn(raw, n):
-    r = node_ink(raw, n.get('f'))
+def node_drawn(raw, n, size=None):
+    r = node_ink(raw, n.get('f'), size=size)
     return bool(r) and r[0] >= INK_MIN and r[1] >= INK_PX
 
 
@@ -13649,7 +14258,7 @@ def cmd_find(a):
         raise Fail('not-found', 'no visible node labelled %r%s' % (a.label, scroll_note(report)), visible=[x['label'] for x in compact(nodes)][:60],
                    **({'scroll': report} if report else {}))
     hit_annotate(s, nodes, hits[:64])   # lab 2 t115
-    hits = nodes_to_interface(scene_orientation(s), hits)   # lab 2 C119
+    hits = nodes_to_interface(scene_orientation(s), hits, size=screen_size(s))   # lab 2 C119
     return {'ok': True, 'matches': [dict({'i': n['i'], 'label': n.get('label') or n.get('text'), 'c': n['c'], 'f': n['f'],
                                           'cls': n['cls'], 'button': n.get('button', False)},
                                          **({k: n[k] for k in ('hit', 'hit_by', 'hit_by_cls') if n.get('hit') is False and k in n}),   # lab 2 t115
@@ -13675,10 +14284,11 @@ def _root_of(nodes, n):
     return cur.get('i')
 
 
-def occluders(nodes):
+def occluders(nodes, size=None):
     """canon4.24: [(rect, window index, why)] that cover content below them: the keyboard (any visible keyboard view, in any
     window), and opaque full-width views of a window above another one (a sheet window, an overlay). Synthetic system-alert
     nodes are already the topmost targets and occlude nothing here (DisplayHost draws the alert; its buttons are matched)."""
+    _, sh = size or (SCREEN_W, SCREEN_H)
     out = []
     roots = [x.get('i') for x in nodes if x.get('p', -1) in (-1, None) and not x.get('synthetic')]
     order = {r: k for k, r in enumerate(roots)}
@@ -13687,7 +14297,7 @@ def occluders(nodes):
         if not x.get('vis') or not f or len(f) != 4 or x.get('synthetic') or f[2] <= 0 or f[3] <= 0:
             continue
         cls = str(x.get('cls', ''))
-        if any(k in cls for k in KEYBOARD_CLS) and f[3] < SCREEN_H * 0.8:
+        if any(k in cls for k in KEYBOARD_CLS) and f[3] < sh * 0.8:
             out.append((f, order.get(_root_of(nodes, x), 1 << 30), 'keyboard'))
     return out
 
@@ -13794,10 +14404,11 @@ def cmd_tap_label(a):
             if attempt == 2:
                 raise Fail('occluded', '%r is only under the %s; scrolled twice and it stayed covered' % (
                     a.label, sorted({v for v in cov.values() if v})[0]), frames=[n.get('f') for n in pool][:6])
-            top = min(f[1] for f, _, why in occ if why == 'keyboard') if any(w == 'keyboard' for _, _, w in occ) else SCREEN_H * 0.6
+            sw, sh = screen_size(s)
+            top = min(f[1] for f, _, why in occ if why == 'keyboard') if any(w == 'keyboard' for _, _, w in occ) else sh * 0.6
             target = pool[-1]['c'][1]
             dy = min(max(target - (top - 80), 120), top - 140)
-            x = SCREEN_W / 2
+            x = sw / 2
             y0 = max(min(top - 40, target), 200)
             send_plan(s, plan_swipe(x, y0, x, max(y0 - dy, 100), 350))
             time.sleep(0.8)
@@ -13813,7 +14424,8 @@ def cmd_tap_label(a):
     settle = {'waited_ms': 0, 'stable': None}
     target_animating = False
     if not getattr(a, 'no_settle', False):
-        target_tiles = tiles_in(node['f'])
+        sz = screen_size(s)
+        target_tiles = tiles_in(node['f'], size=sz)
         w = watch_screen(s, SETTLE_QUIET_S, TAP_SETTLE_S, loops=False, watch=target_tiles or None)
         settle.update(waited_ms=w['wall_ms'], stable=w['settled'])
         target_animating = not w['settled'] and bool(w['moving']['tiles'])
@@ -13821,7 +14433,7 @@ def cmd_tap_label(a):
         if refreshed:
             fresh_pool = candidates(refreshed, tree)
             if not allow_covered:
-                occ = occluders(tree)
+                occ = occluders(tree, size=sz)
                 fresh_pool = [candidate for candidate in fresh_pool if not _covered(tree, candidate, occ)]
                 if not fresh_pool:
                     raise Fail('occluded', '%r moved under the keyboard before the tap' % a.label,
@@ -13829,7 +14441,7 @@ def cmd_tap_label(a):
             was = node.get('drawn')
             node, nodes = pick(fresh_pool), tree
             if getattr(a, 'drawn', False):   # L4-0138: the settled frame decides; an OCR verdict carries over
-                node['drawn'] = node_drawn(frame_bytes(s), node) or was
+                node['drawn'] = node_drawn(frame_bytes(s), node, size=sz) or was
     occluded_tap = None
     if not allow_covered and node.get('hit') is False:
         receiver = _tap_receiver(nodes, node)
@@ -13957,28 +14569,30 @@ def nav_changed(before_nodes, after_nodes, ignore_motion=None, min_label_changes
     return None
 
 
-def body_change(a, b):
+def body_change(a, b, size=None):
     """Share of sampled body pixels (every 4th pixel of every 4th row, below the status rows) that differ by more than 24
     in any channel; 1.0 when a frame is missing."""
     if a is None or b is None or len(a) != len(b):
         return 1.0
+    sw, sh = size or screen_size(raw=a)
+    row_bytes = sw * 4
     n = d = 0
-    for y in range(STATUS_ROWS, SCREEN_H, 4):
-        ra, rb = a[y * ROW:(y + 1) * ROW], b[y * ROW:(y + 1) * ROW]
+    for y in range(STATUS_ROWS, sh, 4):
+        ra, rb = a[y * row_bytes:(y + 1) * row_bytes], b[y * row_bytes:(y + 1) * row_bytes]
         if ra == rb:
-            n += (SCREEN_W + 3) // 4
+            n += (sw + 3) // 4
             continue
-        for x in range(0, ROW, 16):
+        for x in range(0, row_bytes, 16):
             n += 1
             if abs(ra[x] - rb[x]) > 24 or abs(ra[x + 1] - rb[x + 1]) > 24 or abs(ra[x + 2] - rb[x + 2]) > 24:
                 d += 1
     return d / float(n or 1)
 
 
-def back_edge(o):
-    iw, ih = interface_size(o)
+def back_edge(o, size=None):
+    iw, ih = interface_size(o, size=size)
     edge = [2, ih / 2, min(276, iw * .7), ih / 2]
-    return edge, (*to_display(o, *edge[:2]), *to_display(o, *edge[2:]))
+    return edge, (*to_display(o, *edge[:2], size=size), *to_display(o, *edge[2:], size=size))
 
 
 def cmd_back(a):
@@ -14003,14 +14617,16 @@ def cmd_back(a):
         how, target = kind, {'tap': [x, y], 'label': _name(hits[-1]) or None, 'cls': hits[-1].get('cls')}
     else:
         o = scene_orientation(s)
-        edge, (x0, y0, x1, y1) = back_edge(o)
+        edge, (x0, y0, x1, y1) = back_edge(o, size=screen_size(s))
         n, r = send_plan(s, plan_swipe(x0, y0, x1, y1, 200))
         how, target = 'edge-swipe', {'swipe': edge, 'orientation': o}
     if r.get('status') != 'done':
         raise Fail('device-failed', 'input not delivered: the device answered %s' % r.get('status'), how=how, next='frostline status   (is the app still up?), then repeat the input', **target)
 
+    sz = screen_size(s)
+
     def changed():
-        px = body_change(before_raw, frame_bytes(s))
+        px = body_change(before_raw, frame_bytes(s), size=sz)
         seen_px[0] = max(seen_px[0], px)
         return nav_changed(before_nodes, get_tree(s).get('nodes', [])), px
 
@@ -14043,7 +14659,7 @@ def cmd_back(a):
     by, px = wait_change(BACK_FIRST_S)
     nudged = False
     if not by and how != 'edge-swipe':
-        send_plan(s, plan_tap(SCREEN_W / 2.0, 12))
+        send_plan(s, plan_tap(sz[0] / 2.0, 12))
         nudged = True
         by, px = wait_change(max(1.0, a.timeout))
     elif not by:
@@ -14813,20 +15429,29 @@ def cmd_doctor(a):
                     r['status'] = 'warn'
         except Exception:   # noqa: BLE001
             pass
-        try:
+        try:   # the run sandbox: the ACTIVE check (user namespaces, seccomp, bubblewrap, run limits), as the member who asked
             import frostline_run as RUN
-            sb = RUN.doctor_sandbox_check(multi_user=bool(USERS.multi_user()), run_check=False)
+            sb = None
+            if getattr(a, 'sandbox_probe', None):
+                try:
+                    sb = RUN.parse_doctor_probe(a.sandbox_probe)
+                except ValueError:
+                    sb = None
+            if sb is None:   # a direct call (an admin on the box): checked as this account, and said so
+                sb = RUN.doctor_sandbox_check(multi_user=bool(USERS.multi_user()), run_check=True)
+                sb['saw'] = '%s (checked as the service account; frostline doctor as a member checks as that member)' % sb['saw']
             r['run_sandbox'] = sb
-            if sb.get('warnings'):
-                r['checks'].append({'name': 'run sandbox', 'status': 'warn', 'saw': '; '.join(sb['warnings']),
-                                    'fix': 'sudo frostline sandbox install'})
-                if r['status'] == 'ok':
-                    r['status'] = 'warn'
-            else:
-                r['checks'].append({'name': 'run sandbox', 'status': 'ok',
-                                    'saw': '%s; bwrap=%s' % (sb['policy_reason'], sb['bwrap_copy'] or sb['bwrap_stock'] or 'missing')})
-        except Exception:   # noqa: BLE001
-            pass
+            status = sb['status'] if sb['status'] in ('ok', 'warn', 'fail') else 'warn'
+            r['checks'].append({'name': 'run sandbox', 'status': status, 'saw': sb['saw'], 'fix': sb.get('fix')})
+            if status == 'fail':
+                r['status'], r['ok'] = 'fail', False
+            elif status == 'warn' and r['status'] == 'ok':
+                r['status'] = 'warn'
+        except Exception as error:   # noqa: BLE001 - the row is never silently absent: a check that cannot run is a warn
+            r['checks'].append({'name': 'run sandbox', 'status': 'warn', 'saw': 'the sandbox check could not run: %s' % str(error)[:200],
+                                'fix': 'frostline sandbox check'})
+            if r['status'] == 'ok':
+                r['status'] = 'warn'
         if HUMAN:
             print('\n'.join(HC.render(UIO, r)))
             sys.exit(0 if r['ok'] else EXIT['error'])
@@ -15325,15 +15950,16 @@ def flow_parse(raw, path, stack, cache, stats, header):
     return steps
 
 
-def flow_point(spec, state=None):
+def flow_point(spec, state=None, size=None):
     """Maestro point: "x,y" in points or "x%,y%" of the screen"""
+    sw, sh = size or (SCREEN_W, SCREEN_H)
     parts = [p.strip() for p in str(spec).split(',')]
     if len(parts) != 2:
         raise StepFailed('point %s is not "x,y" or "x%%,y%%"' % flow_diagnostic(state or {}, spec))
     out = []
-    for v, size in zip(parts, (SCREEN_W, SCREEN_H)):
-        out.append(float(v[:-1]) * size / 100.0 if v.endswith('%') else float(v))
-    x, y = min(max(out[0], 0), SCREEN_W - 1), min(max(out[1], 0), SCREEN_H - 1)
+    for v, dim in zip(parts, (sw, sh)):
+        out.append(float(v[:-1]) * dim / 100.0 if v.endswith('%') else float(v))
+    x, y = min(max(out[0], 0), sw - 1), min(max(out[1], 0), sh - 1)
     return x, y
 
 
@@ -15682,11 +16308,14 @@ def _refind(nodes, sel, fallback):
     return hits[k] if k < len(hits) and hits[k].get('c') else fallback
 
 
-def _screen_unchanged(before, after):
+def _screen_unchanged(before, after, size=None):
     """Same content pixels, allowing only a thin blinking box (the caret of a focused field)."""
-    if not before or not after or len(before) != FB_BYTES or len(after) != FB_BYTES:
+    if not before or not after or len(before) != len(after):
         return False
-    bounds = _flow_change_bounds(before, after)
+    sw, sh = size or screen_size(raw=before)
+    if len(before) != sw * sh * 4:
+        return False
+    bounds = _flow_change_bounds(before, after, size=(sw, sh))
     return bounds is None or _blink_box(None, bounds) is not None
 
 
@@ -15835,6 +16464,8 @@ def flow_frame(s):
     UUID: an in-place restart that overtakes all previous counters is undetectable.
     """
     fr = frames(s)
+    sw, sh = screen_size(s) if 'screen_size' in globals() else (SCREEN_W, SCREEN_H)
+    fb = sw * sh * 4
     meta = {'quality': 'unavailable', 'source': None, 'producer_health': 'unknown', 'torn_attempts': 0}
     for attempt in range(3):
         meta['attempts'] = attempt + 1
@@ -15846,13 +16477,13 @@ def flow_frame(s):
             meta.update(seq_before=h[2], count=h[3], present_ns=h[4])
             if h[:2] != (0x52504c46, 1) or not h[3] or not h[4]:
                 return None, dict(meta, quality='metadata-unavailable')
-            if (h[7], h[8]) != (SCREEN_W, SCREEN_H):
+            if (h[7], h[8]) != (sw, sh):
                 return None, dict(meta, quality='wrong-size')
             if h[2] & 1:
                 meta['quality'] = 'torn'
                 meta['torn_attempts'] += 1
                 continue
-            raw, fi = _flow_read_file(fr / 'display.rgba', FB_BYTES + 1)
+            raw, fi = _flow_read_file(fr / 'display.rgba', fb + 1)
             after, hj = _flow_read_file(fr / 'display.present', _FLOW_PRESENT.size)
             meta.update(source={'present': hi, 'rgba': fi}, seq_after=(
                 _FLOW_PRESENT.unpack(after)[2] if len(after) == _FLOW_PRESENT.size else None))
@@ -15861,7 +16492,7 @@ def flow_frame(s):
                 meta['quality'] = 'torn'
                 meta['torn_attempts'] += 1
                 continue
-            if len(raw) != FB_BYTES:
+            if len(raw) != fb:
                 return None, dict(meta, quality='wrong-size')
             return raw, dict(meta, quality='valid')
         except OSError:
@@ -15869,16 +16500,18 @@ def flow_frame(s):
     return None, meta
 
 
-def _flow_change(previous, raw):
+def _flow_change(previous, raw, size=None):
     """Diagnostic only: exact RGBA pixel bounds, exclusive right/bottom."""
     if previous is None:
         return None
-    count, x0, y0, x1, y1 = 0, SCREEN_W, SCREEN_H, 0, 0
-    for y in range(STATUS_ROWS, SCREEN_H):
-        start = y * ROW
-        if previous[start:start + ROW] == raw[start:start + ROW]:
+    sw, sh = size or (screen_size(raw=raw) if 'screen_size' in globals() else (SCREEN_W, SCREEN_H))
+    row_bytes = sw * 4
+    count, x0, y0, x1, y1 = 0, sw, sh, 0, 0
+    for y in range(STATUS_ROWS, sh):
+        start = y * row_bytes
+        if previous[start:start + row_bytes] == raw[start:start + row_bytes]:
             continue
-        for x in range(SCREEN_W):
+        for x in range(sw):
             i = start + x * 4
             if previous[i:i + 4] != raw[i:i + 4]:
                 count += 1
@@ -15896,20 +16529,22 @@ def _flow_change(previous, raw):
 BLINK_THIN, BLINK_LONG, BLINK_SLACK = 4, 64, 2
 
 
-def _flow_change_bounds(previous, raw, max_rows=BLINK_LONG):
+def _flow_change_bounds(previous, raw, max_rows=BLINK_LONG, size=None):
     """Exclusive [x0,y0,x1,y1] of changed content pixels, or 'large' when more
     than max_rows rows changed (never a caret; skip the per-pixel scan)."""
-    rows = [y for y in range(STATUS_ROWS, SCREEN_H)
-            if previous[y * ROW:(y + 1) * ROW] != raw[y * ROW:(y + 1) * ROW]]
+    sw, sh = size or (screen_size(raw=raw) if 'screen_size' in globals() else (SCREEN_W, SCREEN_H))
+    row_bytes = sw * 4
+    rows = [y for y in range(STATUS_ROWS, sh)
+            if previous[y * row_bytes:(y + 1) * row_bytes] != raw[y * row_bytes:(y + 1) * row_bytes]]
     if not rows:
         return None
     if rows[-1] - rows[0] + 1 > max_rows:
         return 'large'
-    x0, x1 = SCREEN_W, 0
+    x0, x1 = sw, 0
     for y in rows:
-        a, b = previous[y * ROW:(y + 1) * ROW], raw[y * ROW:(y + 1) * ROW]
-        lo = next(x for x in range(SCREEN_W) if a[x * 4:x * 4 + 4] != b[x * 4:x * 4 + 4])
-        hi = next(x for x in range(SCREEN_W - 1, -1, -1) if a[x * 4:x * 4 + 4] != b[x * 4:x * 4 + 4])
+        a, b = previous[y * row_bytes:(y + 1) * row_bytes], raw[y * row_bytes:(y + 1) * row_bytes]
+        lo = next(x for x in range(sw) if a[x * 4:x * 4 + 4] != b[x * 4:x * 4 + 4])
+        hi = next(x for x in range(sw - 1, -1, -1) if a[x * 4:x * 4 + 4] != b[x * 4:x * 4 + 4])
         x0, x1 = min(x0, lo), max(x1, hi + 1)
     return [x0, rows[0], x1, rows[-1] + 1]
 
@@ -15978,6 +16613,9 @@ def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False, clock=Non
     meta = {'quality': 'unavailable', 'source': None, 'producer_health': 'unknown'}
     settled = False
     use_mask = os.environ.get('FROSTLINE_PIXEL_QUIET_MASK', '1') != '0'
+    sw, sh = screen_size(s) if 'screen_size' in globals() else (SCREEN_W, SCREEN_H)
+    fb = sw * sh * 4
+    row_bytes = sw * 4
     mask, masked, prev_raw = None, 0, None
     seeded = None
     if os.environ.get('FROSTLINE_FLOW_FAST_SETTLE', '1') == '0':
@@ -15992,7 +16630,7 @@ def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False, clock=Non
             quiet_floor = None
             counts['torn'] += torn_attempts
             last = since = previous = None
-        valid = raw is not None and len(raw) == FB_BYTES and meta['quality'] == 'valid'
+        valid = raw is not None and len(raw) == fb and meta['quality'] == 'valid'
         restarted = False
         cur = None
         change = None
@@ -16008,9 +16646,9 @@ def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False, clock=Non
                 last = since = previous = None
             if last is None:
                 prev_raw = None
-            cur = content_sha(raw)
+            cur = content_sha(raw, w=sw) if 'content_sha' in globals() else hashlib.sha256(raw[STATUS_ROWS * row_bytes:]).hexdigest()
             if last is None or cur != last:
-                box = (_blink_box(mask, _flow_change_bounds(prev_raw, raw))
+                box = (_blink_box(mask, _flow_change_bounds(prev_raw, raw, size=(sw, sh)))
                        if use_mask and last is not None and prev_raw is not None else None)
                 if box is not None:
                     mask, masked = box, masked + 1
@@ -16046,11 +16684,11 @@ def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False, clock=Non
             if len(records) < 128:
                 rgb = None
                 if valid:
-                    region = raw[STATUS_ROWS * ROW:]
+                    region = raw[STATUS_ROWS * row_bytes:]
                     rgb = hashlib.sha256(region[0::4] + region[1::4] + region[2::4]).hexdigest()
                 record = dict(begin=begin, end=now, wall_begin=wall_begin, wall_end=clock.time(), elapsed=now-start,
                               full_rgba_sha256=hashlib.sha256(raw).hexdigest() if valid else None,
-                              status_rgba_sha256=hashlib.sha256(raw[:STATUS_ROWS*ROW]).hexdigest() if valid else None,
+                              status_rgba_sha256=hashlib.sha256(raw[:STATUS_ROWS*row_bytes]).hexdigest() if valid else None,
                               capture=meta, restart=restarted, rgba_sha256=cur, rgb_sha256=rgb,
                               change=change, quiet_ms=round(quiet*1000, 3), last_change_elapsed=last_change)
                 size = len(json.dumps(record).encode()) + 2
@@ -16070,7 +16708,7 @@ def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False, clock=Non
         evidence.update(reason=reason, achieved_quiet_ms=round(best*1000, 3),
                         final_quiet_ms=round(quiet*1000, 3), last_change_elapsed=last_change,
                         elapsed=clock.monotonic()-start, counts=counts,
-                        region=[0, STATUS_ROWS, SCREEN_W, SCREEN_H], source=meta,
+                        region=[0, STATUS_ROWS, sw, sh], source=meta,
                         quiet_ms=ms, timeout_ms=timeout*1000)
         if seeded is not None:
             evidence['quiet_seeded_s'] = round(start - seeded, 3) if seeded < start else 0.0
@@ -16086,12 +16724,13 @@ SWIPE_VECTORS = {'UP': ((0.5, 0.7), (0.5, 0.3)), 'DOWN': ((0.5, 0.3), (0.5, 0.7)
 
 
 def flow_swipe(s, direction, duration=400, origin=None):
+    sw, sh = screen_size(s)
     (ax, ay), (bx, by) = SWIPE_VECTORS[direction]
-    x0, y0, x1, y1 = ax * SCREEN_W, ay * SCREEN_H, bx * SCREEN_W, by * SCREEN_H
+    x0, y0, x1, y1 = ax * sw, ay * sh, bx * sw, by * sh
     if origin:
         dx, dy = x1 - x0, y1 - y0
         x0, y0 = origin
-        x1, y1 = min(max(x0 + dx, 1), SCREEN_W - 2), min(max(y0 + dy, 1), SCREEN_H - 2)
+        x1, y1 = min(max(x0 + dx, 1), sw - 2), min(max(y0 + dy, 1), sh - 2)
     send_plan(s, plan_swipe(x0, y0, x1, y1, duration), timeout=10 + duration / 1000.0 * session_time_scale(s))
     return [round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1)]
 
@@ -16367,6 +17006,9 @@ def _flow_step(s, st, out_dir, state):
     if cmd == 'launchApp':
         cur = read_session()
         if not cur or cur.get('state') in ('ended', 'failed') or not supervisor_alive(cur):
+            if IN_RUN:
+                raise StepFailed('launchApp: a code-mode run does not start a session that would outlive it; '
+                                 'start one first with frostline up')
             # Use the public parser: launch options evolve beyond this flow adapter.
             argv = ['up', '--timeout', '240']
             selected = state.get('launch_selection')
@@ -16426,8 +17068,9 @@ def _flow_step(s, st, out_dir, state):
         state['copied'] = str(nd.get('value') or nd.get('text') or nd.get('label') or '')
         return {'copied_chars': len(state['copied']), 'element': {'id': nd.get('id'), 'cls': nd.get('cls')}}
     if cmd in ('longPressOn', 'doubleTapOn'):
+        sz = screen_size(s)
         if 'point' in arg:
-            x, y = flow_point(arg['point'], state)
+            x, y = flow_point(arg['point'], state, size=sz)
             nd = None
         else:
             nd, nodes = flow_find(s, arg, FLOW_LOOKUP_S)
@@ -16436,7 +17079,7 @@ def _flow_step(s, st, out_dir, state):
             nd, nodes, _ = flow_uncovered(s, arg, nd, nodes, state, cmd)   # lab 5 r8
             x, y = nd['c']
         o = scene_orientation(s)
-        dx, dy = to_display(o, x, y)
+        dx, dy = to_display(o, x, y, size=sz)
         plan = plan_tap(dx, dy, hold_ms=FLOW_LONG_PRESS_MS) if cmd == 'longPressOn' else \
             [step(STEP_DOWN, dx, dy, 50), step(STEP_UP, dx, dy, 100), step(STEP_DOWN, dx, dy, 50), step(STEP_UP, dx, dy, 0)]
         send_plan(s, plan, timeout=10 + FLOW_LONG_PRESS_MS / 1000.0)
@@ -16467,7 +17110,7 @@ def _flow_step(s, st, out_dir, state):
         return {'frames': r.get('frames'), 'out': r.get('out'), 'video': r.get('video')}
     if cmd == 'tapOn':
         if 'point' in arg:
-            x, y = flow_point(arg['point'], state)
+            x, y = flow_point(arg['point'], state, size=screen_size(s))
             focused = False
             if state.get('strict') and not arg.get('optional') and not arg.get('allowOccluded'):
                 # tooling r31: a tap by point on the field that already has focus is not a no-effect failure (checked before tap)
@@ -16600,22 +17243,24 @@ def _flow_step(s, st, out_dir, state):
         import math
         if not isinstance(a, dict) or 'center' not in a:
             raise StepFailed('twoFingerRotate needs center: "X,Y" (and degrees, radius, duration)')
-        cx, cy = flow_point(a['center'], state)
+        sz = screen_size(s)
+        cx, cy = flow_point(a['center'], state, size=sz)
         deg, rad, dur_ms = float(a.get('degrees', 45)), float(a.get('radius', 90)), int(a.get('duration', 2000))
         o = scene_orientation(s)
         n = max(2, dur_ms // 16)
         fingers = [[(dur_ms * i / n,) + tuple(map(float, to_display(
-            o, cx + rad * math.cos(math.radians(180 * k + deg * i / n)), cy + rad * math.sin(math.radians(180 * k + deg * i / n)))))
+            o, cx + rad * math.cos(math.radians(180 * k + deg * i / n)), cy + rad * math.sin(math.radians(180 * k + deg * i / n)), size=sz)))
             for i in range(n + 1)] for k in (0, 1)]
-        plan, _ = plan_multitouch_fit(fingers, 16)
+        plan, _ = plan_multitouch_fit(fingers, 16, size=sz)
         send_plan(s, plan, timeout=10 + dur_ms / 1000.0 * session_time_scale(s))
         flow_settle(s)
         return {'center': [cx, cy], 'degrees': deg, 'radius': rad, 'duration': dur_ms}
     if cmd == 'swipe':
         duration = int(a.get('duration', 400))
         if 'start' in a:
-            x0, y0 = flow_point(a['start'], state)
-            x1, y1 = flow_point(a['end'], state)
+            sz = screen_size(s)
+            x0, y0 = flow_point(a['start'], state, size=sz)
+            x1, y1 = flow_point(a['end'], state, size=sz)
             send_plan(s, plan_swipe(x0, y0, x1, y1, duration), timeout=10 + duration / 1000.0 * session_time_scale(s))
             v = [x0, y0, x1, y1]
         else:
@@ -16629,6 +17274,7 @@ def _flow_step(s, st, out_dir, state):
         flow_settle(s)
         return {'swipe': v}
     if cmd == 'scrollUntilVisible':
+        sw, sh = screen_size(s)
         direction = str(a.get('direction', 'DOWN')).upper()
         swipe_dir = {'DOWN': 'UP', 'UP': 'DOWN', 'RIGHT': 'LEFT', 'LEFT': 'RIGHT'}[direction]
         speed = max(1, min(100, int(a.get('speed', 40))))
@@ -16638,15 +17284,15 @@ def _flow_step(s, st, out_dir, state):
         while True:
             nodes = get_tree(s).get('nodes', [])
             hits = flow_matches(nodes, a['element'])
-            full = [h for h in hits if 0 <= h['f'][1] and h['f'][1] + h['f'][3] <= SCREEN_H and 0 <= h['f'][0] + h['f'][2] / 2 <= SCREEN_W] \
+            full = [h for h in hits if 0 <= h['f'][1] and h['f'][1] + h['f'][3] <= sh and 0 <= h['f'][0] + h['f'][2] / 2 <= sw] \
                 if int(a.get('visibilityPercentage', 100)) >= 100 else hits
             if full:
                 out = {'element': describe(full[0]), 'swipes': swipes}
-                dy = full[0]['c'][1] - SCREEN_H / 2.0
-                if a.get('centerElement') and abs(dy) > SCREEN_H * 0.1:   # lab 4 L4-0220: one drag that brings it to the middle
-                    x = SCREEN_W / 2.0
-                    y0 = min(max(SCREEN_H / 2.0 + dy / 2.0, 60), SCREEN_H - 60)
-                    send_plan(s, plan_swipe(x, y0, x, min(max(y0 - dy, 60), SCREEN_H - 60), 600), timeout=12)
+                dy = full[0]['c'][1] - sh / 2.0
+                if a.get('centerElement') and abs(dy) > sh * 0.1:   # lab 4 L4-0220: one drag that brings it to the middle
+                    x = sw / 2.0
+                    y0 = min(max(sh / 2.0 + dy / 2.0, 60), sh - 60)
+                    send_plan(s, plan_swipe(x, y0, x, min(max(y0 - dy, 60), sh - 60), 600), timeout=12)
                     flow_settle(s, 400, 2.0)
                     out['centered'] = round(dy)
                 return out
@@ -16669,14 +17315,15 @@ def _flow_step(s, st, out_dir, state):
             result['warning'] = 'sampled pixels did not meet the quiet criterion after %.1f s (%s; continuing)' % (timeout, evidence['reason'])
         return result
     if cmd == 'assertPixel':
+        sz = screen_size(s)
         spec_text = a.get('pixel') if isinstance(arg, dict) else arg
         try:
-            spec = pixel_spec(spec_text)
+            spec = pixel_spec(spec_text, size=sz)
         except Fail as f:
             raise StepFailed(f.message if hasattr(f, 'message') else str(f))
         deadline = time.time() + float(a.get('timeout', FLOW_LOOKUP_S * 1000)) / 1000.0 * session_time_scale(s)   # app time
         while True:
-            holds, seen = pixel_look(frame_bytes(s), spec)
+            holds, seen = pixel_look(frame_bytes(s), spec, size=sz)
             if holds:
                 return {'pixel': spec['text'], 'seen': seen}
             if time.time() >= deadline:
@@ -16688,8 +17335,9 @@ def _flow_step(s, st, out_dir, state):
         raw = frame_bytes(s)
         if not raw:
             raise StepFailed('no framebuffer')
+        sw, sh = screen_size(s, raw=raw)
         path = out_dir / (name if name.endswith('.png') else name + '.png')
-        path.write_bytes(png_bytes(raw))
+        path.write_bytes(png_bytes(raw, w=sw, h=sh))
         return {'path': str(path)}
     raise StepFailed('internal: no handler for %s' % cmd)
 
@@ -17661,9 +18309,11 @@ def parser():
     u.add_argument('--frame-rate', choices=('adaptive', 'fixed'),
                    help='adaptive: the display drops to 30 Hz while this device\'s CPUs are oversubscribed and returns to 60 Hz when they are '
                    'not (`status` shows it; `record` holds 60 Hz); fixed: always 60 Hz. Default: fixed unless FROSTLINE_ADAPTIVE_RATE=1')
-    u.add_argument('--scale', type=int, choices=(1, 2, 3), help='the screen scale the app sees (default: 3 = an iPhone 17\'s 1206x2622 px, as on Apple\'s simulator, and 1 for apps that '
+    u.add_argument('--scale', type=int, choices=(1, 2, 3), help='the screen scale the app sees (default: 3 = @3x, e.g. 1206x2622 px on iPhone 17, as on Apple\'s simulator, and 1 for apps that '
                    'draw their whole screen on the GPU: Flutter, Compose Multiplatform, games, SpriteKit/GLKit/OpenGLES; --scale 1 opts out); taps, ui-tree, screenshots and '
-                   'recordings stay in 402x874 points')
+                   'recordings stay in the device\'s points')
+    u.add_argument('--device-type', metavar='NAME', help='device screen size and identity: an id (iphone-16, iphone-17, iphone-air, iphone-16-plus, iphone-17-pro-max), '
+                   'a model name ("iPhone 16 Pro"), or WxH (393x852); default: iphone-17 (402x874). List: frostline devices types')
     u.add_argument('--no-wait', action='store_true', help=adv('return at once; poll frostline status'))
     u.add_argument('--app', help='the path of a simulator .app (or give its name as NAME)')
     u.add_argument('--dev', action='store_true', help='edit loop: keep the device host up, so `frostline relaunch --app PATH` '
@@ -17709,6 +18359,12 @@ def parser():
                    'name an app, no session bound (24 h cap); it ends after --idle without an exec call')
     u.add_argument('--idle', help='with --exec-host: end the device after this long without an exec call (default 30m; e.g. 2h)')
     u.add_argument('--ephemeral', action='store_true', help=adv('neither read nor save app data (internal launches)'))
+    u.add_argument('--standby', action='store_true', help=adv('Wave 2C warm pool (opt-in, prototype): boot this device '
+                   'up to its device host and wait for `up APP --warm`. APP (default settings) only sets the launch decisions '
+                   '(screen scale, Metal, WebKit bridge); it is never started'))
+    u.add_argument('--warm', action='store_true', help=adv('Wave 2C warm pool (opt-in, prototype): start APP on this '
+                   "device's standby (up --standby) instead of a new launch; refused, with the reason, when there is none or it "
+                   'cannot run APP'))
     u.add_argument('--location', help='the simulated location LAT,LON (default: none, as a fresh Mac Simulator reports no location)')
     u.add_argument('--sigtrace', action='store_true', help=adv('bpftrace signal trace into RUN/sigtrace.txt (capped at 2 MB)'))
     budget_args(u)   # lab 4 L4-0100
@@ -17739,6 +18395,7 @@ def parser():
     te.add_argument('--language', help='the device language for the run, e.g. fr-FR (as frostline up --language; default en-US '
                     'on a new device). XCUIApplication launchArguments -AppleLanguages still win in the app, as on the Mac')
     te.add_argument('--locale', help='the device region format, e.g. fr_FR (as frostline up --locale)')
+    te.add_argument('--device-type', metavar='NAME', help='device screen size and identity (as frostline up --device-type; list: frostline devices types)')
     te.add_argument('--same-path', action='append', default=[], metavar='HOST[=GUEST]',
                     help='lab 3 v58: also show this host directory at its own path inside the device (e.g. the project source a test reads)')
     te.add_argument('--no-same-path', action='store_true', help='lab 3 v58: no identity maps')
@@ -17780,7 +18437,8 @@ def parser():
     sub.add_parser('status').add_argument('--bundle-proof', action='store_true', help=argparse.SUPPRESS)
     ctrl = sub.add_parser('control', help='Check, take or give control of the running device')
     ctrl.add_argument('action', choices=('status', 'take', 'give'))
-    dv = sub.add_parser('devices', help='the devices on this host in use: session, state, CPU budget (lab 4 L4-0097); --all adds ended ones')
+    dv = sub.add_parser('devices', help='the devices on this host in use: session, state, CPU budget (lab 4 L4-0097); --all adds ended ones; `devices types` lists screen sizes')
+    dv.add_argument('action', nargs='?', choices=('types',), help='types: list the supported device types and screen sizes')
     dv.add_argument('--all', action='store_true', help='also ended and failed sessions and the runtime\'s own background device')
     sc = sub.add_parser('screenshot', **ex('frostline screenshot', 'frostline screenshot /var/lib/frostline/shots/home.png', 'frostline screenshot - > s.png   (PNG on stdout)'))
     sc.add_argument('path', nargs='?')
@@ -17895,6 +18553,8 @@ def parser():
                     help='maximum app seconds (default up to 10 within the native raw budget; wall:S = host seconds; at most 600 s on the host)')
     rc.add_argument('--background', action='store_true', help='return at once; end with frostline record --stop DIR')
     rc.add_argument('--stop', action='store_true', help='end a --background recording in DIR and print its summary')
+    rc.add_argument('--owner', metavar='PID:START', help='end the take when that process ends (a code-mode run passes its own; '
+                    'START is field 22 of /proc/PID/stat)')
     rc.add_argument('--status', action='store_true',
                     help='print what the recording in DIR is doing (DIR/live.json: state, frames written, last present age)')
     rc.add_argument('--start-on-motion', action='store_true',
@@ -18071,13 +18731,16 @@ def parser():
                     help='first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH')
     wt.add_argument('--timeout', type=float, default=300.0, help='wall seconds (default 300); on timeout: exit 5 and the last thing seen')
     wt.add_argument('--hold', type=float, help='with --for quiet: the box must stay quiet this many seconds in a row (the timeout covers the hold)')
-    rn = sub.add_parser('run', help='run a sandboxed Python script next to the device (`run -c SCRIPT | -`), or inspect past runs (`run show|list`)',
+    rn = sub.add_parser('run', help='run a sandboxed script next to the device (`run -c SCRIPT | -`), or inspect past runs (`run show|list`)',
                         **ex('frostline run show --json            the last run of this device', 'frostline run list',
                              "frostline run -c 'print(d.rows(\"buttons\"))'",
                              'frostline run - --timeout 60 --out-tokens 3000 < script.py'))
-    rn.add_argument('action', nargs='?', help='show | list | - (script from stdin)')
+    rn.add_argument('action', nargs='?', help='show | list | - (script from stdin) | FILE.js | FILE.ts')
     rn.add_argument('name', nargs='?', default='last', help='show: last (default) or a run name')
-    rn.add_argument('-c', dest='code', help='inline Python script for code mode')
+    rn.add_argument('-c', dest='code', help='inline script for code mode')
+    rn.add_argument('--types', action='store_true', help='print the code-mode TypeScript declaration')
+    rn.add_argument('--engine', choices=('bwrap', 'goru'), default='bwrap', help='code mode: engine (default bwrap)')
+    rn.add_argument('--lang', choices=('py', 'js', 'ts'), help='code mode: language defaults to the file extension or engine')
     rn.add_argument('--timeout', type=float, default=60.0, help='code mode: wall timeout in seconds (default 60, max 600)')
     rn.add_argument('--out-tokens', type=int, default=3000, help='code mode: result cap in tokens (default 3000, range 256 to 20000)')
     rn.add_argument('--wait', type=float, default=0, help='code mode: queue up to this many seconds behind a script already running on this device '
@@ -18139,6 +18802,7 @@ def parser():
     xp.add_argument('--minutes', type=float, default=10, help='stop tapping after this many wall minutes (default 10)')
     xp.add_argument('--per-screen', type=int, default=10, help='taps tried per screen (default 10)')
     xp.add_argument('--scale', type=int, choices=(1, 2, 3), help='the screen scale for this crawl (default: the device default)')
+    xp.add_argument('--device-type', metavar='NAME', help='device screen size and identity (as frostline up --device-type)')
     xp.add_argument('--skip', metavar='REGEX', help='also never tap labels matching this (added to the built-in list)')
     xp.add_argument('--only', metavar='REGEX', help='tap only labels matching this')
     xp.add_argument('--alerts', choices=('allow', 'deny'), default='allow', help='how permission alerts are answered (default allow)')
@@ -18219,6 +18883,7 @@ def parser():
                     'kit sha, this check, the last launch\'s doctor report and logs (secure text and tokens removed; never uploads)')
     dc.add_argument('--out', help='with --bundle: the folder to write it in (default: .)')
     dc.add_argument('--redact', help='with --bundle: a JSON file of extra secret values to remove')
+    dc.add_argument('--sandbox-probe', help=argparse.SUPPRESS)   # the member's own sandbox check, passed by the member client
     rp = sub.add_parser('report', help='one scrubbed, audited .tar.gz bug bundle for the last session (never uploads)', **ex(
         'frostline report', 'frostline report --run DIR', 'frostline report --run SID --out /tmp --max-mb 25'))
     rp.add_argument('--run', help='a run directory or session id (default: the last session)')
@@ -18413,6 +19078,9 @@ def parser():
     oc.add_argument('--variant', default='')
     sv = sub.add_parser('_supervise')
     sv.add_argument('sid')
+    sv.add_argument('--step', default=None)   # go-device-worker: one decision for the parked Go supervisor
+    sv.add_argument('--resume-fd', type=int, default=None)   # go-device-worker: back from the parked Go supervisor
+    sv.add_argument('--resume-sha256', default=None)
     G.add_timeouts(sub.choices)   # tooling lane: every verb takes --timeout
     public_help(p)
     _ROOT_PARSER[:] = [p]
@@ -20423,6 +21091,17 @@ def _exec_own_force(args):
     return args
 
 
+def run_owner_refusal(device):
+    """goru review finding 4: (message, next) when an inner call of a code-mode run names a device its caller does not own on a
+    shared box (a device only shared with the caller, or one that changed hands since the run was admitted), else None"""
+    if not MULTI:
+        return None
+    actor = USERS.read_actor()[0]
+    if not device or device == 'auto' or actor is None or USERS.device_owner(AGENT_ROOT, device, read_session()) != actor:
+        return ('a code-mode run reaches only a device its member owns', 'frostline devices')
+    return None
+
+
 def _refuse(cmd, refused, **extra):
     emit(dict(extra, ok=False, cmd=cmd, error='permission', message=refused[0], next=refused[1], caller=CALLER))
     sys.exit(EXIT['permission'])
@@ -20647,10 +21326,12 @@ def main():
         if READ_GATE and a.cmd not in ('logs', 'record', 'audio', 'status', 'snapshot'):
             if denied := USERS.read_denial(AGENT_ROOT, DEVICE, read_session()):
                 _refuse(a.cmd, (denied, 'frostline devices'))
+    if RUN_OWNER_ONLY and (refused := run_owner_refusal(_DEV_ARG)):
+        _refuse(a.cmd, refused)
     if not read_command and a.cmd != '_supervise' and not (a.cmd == 'up' and _DEV_ARG == 'auto'):
         _owner_gate(a.cmd, force, sub=getattr(a, 'action', None))
     if a.cmd == '_supervise':
-        sys.exit(cmd_supervise(a.sid))
+        sys.exit(cmd_supervise(a.sid, step=a.step, resume_fd=a.resume_fd, resume_sha256=a.resume_sha256))
     if _DEV_ARG == 'auto' and a.cmd != 'up':   # lab 4 L4-0097
         emit({'ok': False, 'cmd': a.cmd, 'error': 'usage', 'message': '--device auto is for up; name the device'})
         sys.exit(EXIT['usage'])
@@ -20694,7 +21375,7 @@ def main():
             if action_ok:
                 typed = a.text if a.cmd == 'type' and not a.secret else None
                 orientation = settle.orientation if settle else scene_orientation(action_session)
-                target = action_target(out, orientation)
+                target = action_target(out, orientation, size=screen_size(action_session))
                 # Preserve action evidence even when a later settle assertion fails.
                 remember_action(action_session, action_nodes, typed, carry_echo=a.cmd in EXPECT_ACTIONS and a.cmd != 'type',
                                 target=target, kind=a.cmd)

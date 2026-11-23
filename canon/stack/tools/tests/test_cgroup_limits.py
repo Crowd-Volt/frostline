@@ -393,7 +393,7 @@ class KitShippedImports(unittest.TestCase):
         tree = ast.parse(self.BUILDER.read_text())
         assign = next(n for n in tree.body if isinstance(n, ast.Assign)
                       and any(isinstance(t, ast.Name) and t.id == 'TOOLS' for t in n.targets))
-        return ast.literal_eval(assign.value)
+        return [n for n in ast.literal_eval(assign.value) if n != 'frostline-resident']   # built by the kit (Go), not a source file
 
     def _run_make_kit_closure_check(self, stack_dir, tools_list):
         """Execute make_kit412.py's actual shipped-tool filename + AST import dependency check block."""
@@ -436,6 +436,8 @@ class KitShippedImports(unittest.TestCase):
             stage = Path(tmp) / 'tools'
             stage.mkdir()
             for name in tools:
+                if name == 'frostline-goru':   # a kit-time build product (goru-worker/build.sh), not a source file
+                    continue
                 shutil.copyfile(STACK / 'tools' / name, stage / name)
             script = (
                 'import json, sys; sys.path.insert(0, sys.argv[1]); import frostline_runs as FRU; '
@@ -500,7 +502,7 @@ class LaunchExecStopPost(unittest.TestCase):
         import secrets
         import time
         tree = ast.parse(self.LAUNCH_PY.read_text())
-        want_fns = {'_systemd_exec_arg', 'cgroup_stop_post_property', 'installed_launch'}
+        want_fns = {'_systemd_exec_arg', 'cgroup_stop_post_property', 'installed_launch', 'resident_worker_path'}
         want_vars = {'INSTALLED_WORKER', 'FLMSL'}
         keep = [n for n in tree.body
                 if (isinstance(n, ast.FunctionDef) and n.name in want_fns)
@@ -725,14 +727,18 @@ class RunPyTeardown(unittest.TestCase):
 
         def called(stmt, name):
             return isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call) and getattr(stmt.value.func, 'id', '') == name
-        for t in (n for n in ast.walk(main) if isinstance(n, ast.Try)):
-            body = t.finalbody
-            if any(called(x, 'record_unit_cgroup') for x in body):
-                at = next(i for i, x in enumerate(body) if called(x, 'record_unit_cgroup'))
-                saves = [i for i, x in enumerate(body) if called(x, 'save')]
-                self.assertTrue(saves and at < saves[0], 'the cgroup read must come before save() in the same finally')
-                return
-        self.fail('main() has no finally that calls record_unit_cgroup(record)')
+        # go-device-worker r2: main()'s finally is _runner_end() (also the end of a resumed runner)
+        end = next(f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name == '_runner_end')
+        finals = [t.finalbody for t in ast.walk(main) if isinstance(t, ast.Try)]
+        self.assertTrue(any(isinstance(x, ast.Expr) and isinstance(x.value, ast.Call) and getattr(x.value.func, 'id', '') == '_runner_end'
+                            for body in finals for x in body), 'main() has no finally that calls _runner_end()')
+        body = end.body
+        if any(called(x, 'record_unit_cgroup') for x in body):
+            at = next(i for i, x in enumerate(body) if called(x, 'record_unit_cgroup'))
+            saves = [i for i, x in enumerate(body) if called(x, 'save')]
+            self.assertTrue(saves and at < saves[0], 'the cgroup read must come before save() in the same finally')
+            return
+        self.fail('_runner_end() does not call record_unit_cgroup(record)')
 
 
 def mock_raises(error):

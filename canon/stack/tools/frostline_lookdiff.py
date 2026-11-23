@@ -118,24 +118,28 @@ def decode_png(data):
 
 # ------------------------------------------------------------------------------------------------ the comparison
 
-def parse_masks(items):
+def parse_masks(items, size=None):
     """the rectangles (x, y, w, h in points) a caller left out of the comparison: a name (status-bar, home-indicator) or x,y,w,h.
     Nothing is masked unless asked: a title in the top rows is part of the screen."""
+    named = MASKS
+    if size and len(size) == 2 and size[0] > 0 and size[1] > 0:
+        sw, sh = int(size[0]), int(size[1])
+        named = {'status-bar': (0, 0, sw, 59), 'home-indicator': (0, max(0, sh - 34), sw, 34)}
     out = []
     for item in items or []:
         for part in str(item).split(';'):
             part = part.strip()
             if not part:
                 continue
-            if part in MASKS:
-                out.append((part, MASKS[part]))
+            if part in named:
+                out.append((part, named[part]))
                 continue
             try:
                 x, y, w, h = [int(v) for v in part.split(',')]
                 if min(x, y) < 0 or min(w, h) <= 0:
                     raise ValueError
             except ValueError:
-                raise DiffError('usage', '--mask takes %s or x,y,w,h in points (got %r)' % (', '.join(MASKS), part), next='frostline help look') from None
+                raise DiffError('usage', '--mask takes %s or x,y,w,h in points (got %r)' % (', '.join(named), part), next='frostline help look') from None
             out.append((part, (x, y, w, h)))
     return out
 
@@ -369,7 +373,8 @@ def apply(result, png, args, device, start=None, kit=None, app=None):
     want = args.get('diff')
     if want:
         try:
-            masks = parse_masks(args.get('mask'))
+            sz = (int(result['w']), int(result['h'])) if result.get('w') and result.get('h') else None
+            masks = parse_masks(args.get('mask'), size=sz)
             if want == 'last':
                 result['diff'] = compare(cur, load_last(device), 'last', masks)
             elif want.startswith('baseline:'):

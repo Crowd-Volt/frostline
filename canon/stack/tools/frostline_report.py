@@ -767,9 +767,9 @@ def _downscale_png(data):
         return data
 
 
-def _frame_to_png(raw):
+def _frame_to_png(raw, w=FRAME_W, h=FRAME_H):
     from frostline_record import png
-    return png(raw, FRAME_W, FRAME_H)
+    return png(raw, w, h)
 
 
 def collect_live_frame(session, shots_dir):
@@ -789,10 +789,12 @@ def collect_live_frame(session, shots_dir):
         raw = src.read_bytes()
     except OSError:
         return 0
-    if len(raw) != FRAME_BYTES:
+    import frostline_devices as DEV
+    fw, fh = DEV.screen_size(session, raw=raw)
+    if len(raw) != fw * fh * 4:
         return 0
     try:
-        (Path(shots_dir) / ('live-%s.png' % label)).write_bytes(_downscale_png(_frame_to_png(raw)))
+        (Path(shots_dir) / ('live-%s.png' % label)).write_bytes(_downscale_png(_frame_to_png(raw, fw, fh)))
         return 1
     except OSError:
         return 0

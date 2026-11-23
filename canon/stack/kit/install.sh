@@ -6,7 +6,8 @@
 #   ./install.sh --check                   report only; changes nothing (no sudo needed)
 #
 # Options:
-#   --kit FILE        the kit tarball (default: the newest frostline-kit-*.tar next to this script)
+#   --kit FILE        the kit archive (.tar or .tar.zst, defaults to the newest kit next to this script)
+#                     For .tar.zst, install zstd before running this script.
 #   --prefix DIR      code root, FROSTLINE_HOME (default /opt/frostline; root-owned, read-only)
 #   --state DIR       state root, FROSTLINE_STATE (default /var/lib/frostline; never under /run or /tmp)
 #   --user NAME       service user (default frostline)
@@ -118,7 +119,7 @@ if ! bad_parent=$(state_parents_ok "$STATE"); then
   echo "install.sh: --state $STATE is refused: $bad_parent. Every folder above the state root must be root-owned and writable only by root; use a path like /var/lib/frostline or /srv/frostline" >&2; exit 2
 fi
 if [ -z "$KIT" ]; then   # the newest kit next to this script, then in the current directory
-  KIT=$(ls -t "$(dirname "$0")"/frostline-kit-*.tar ./frostline-kit-*.tar 2>/dev/null | head -1 || true)
+  KIT=$(ls -t -- "$(dirname "$0")"/frostline-kit-*.tar{,.zst} ./frostline-kit-*.tar{,.zst} 2>/dev/null | head -1 || true)
 fi
 
 # ---- output: one line per step; details in the log ----------------------------------------------------------------
@@ -248,6 +249,10 @@ else ok "not a Frostline lab"; fi
 KIT_SHA=""; KIT_VER=""; KIT_REL=""
 if [ -n "$KIT" ]; then
   if [ -f "$KIT" ]; then
+    if [ "$(od -An -tx1 -N4 -- "$KIT" | tr -d '[:space:]')" = 28b52ffd ] && ! command -v zstd >/dev/null; then
+      echo "install.sh: this kit needs zstd. Run sudo apt-get install -y zstd, then retry." >&2
+      exit 2
+    fi
     members=$(tar -tf "$KIT" 2>/dev/null) || { bad "kit" "$KIT is not a readable tar"; members=""; }
     missing_k=()
     for m in ./bin/frostline ./stack/tools/frostline.py ./stack/tools/kit_verify.py ./stack/tools/frostline_derive.py \
@@ -266,7 +271,7 @@ if [ -n "$KIT" ]; then
     else bad "kit" "$KIT lacks: ${missing_k[*]}"; fi
   else bad "kit" "$KIT not found"; fi
 else
-  [ "$MODE" = install ] && bad "kit" "no frostline-kit-*.tar next to install.sh: pass --kit FILE" || warn "kit" "no kit found: kit checks skipped (pass --kit FILE)"
+  [ "$MODE" = install ] && bad "kit" "no frostline-kit-*.tar or .tar.zst next to install.sh: pass --kit FILE" || warn "kit" "no kit found: kit checks skipped (pass --kit FILE)"
 fi
 RESUME=0; UPGRADE=0; SBX_HAD=0; SBX_MARK=/etc/frostline/sandbox-reinstall
 if [ -e "$PREFIX" ]; then
@@ -547,6 +552,9 @@ finally:
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_BOOTSTRAP_EVIDENCE_DIR\""
   # canon4.37.2: the CPU split switch the known-issues page names (4.37.1: ignored from a user account, the name was dropped here)
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_RESERVE_ON_8\""
+  # active density r2 review (#1177): the raster pool's wait-mode switch (spin = the 4.37.11 pool). Without this the plain spelling was
+  # dropped by sudo's env_reset from any account but the service user's; only the value `spin` means anything to run.py.
+  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_SW_RASTER_WAIT\""
   # lab 3 v166 (root ruling): the per-call settings the user docs name. sudo's env_reset dropped them, so from any account but the
   # service user's they silently did nothing (MEASURED lab 3 v165: FROSTLINE_APP_DATA_PERIOD never reached the supervisor).
   # Only switches and numbers that change the caller's own launch: no path the service user would run, read or write, and no
@@ -557,6 +565,8 @@ finally:
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_IOHID_INJECTOR FROSTLINE_OCR_FETCH FROSTLINE_PREWARM_KBD\""
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_MONITOR_MIN_PERIOD_S\""   # active density r2: its off switch, from any account
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_ADAPTIVE_RATE\""   # active density r3: the adaptive frame rate's switch (FROSTLINE_ADAPTIVE_RATE=1), from any account
+  # go-device-worker: the rollback switch for the resident Go worker (FROSTLINE_GO_WORKER=0 keeps the Python residents)
+  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_GO_WORKER\""
   # Forward setup enters the privileged supervisor directly so sudo still knows the member's uid.
   forward_rule="/usr/bin/python3 -I -B $PREFIX/stack/tools/frostline_mount.py forward-run *"
   # review 13 I1: on a team box a forward must come from the member's own account (request() refuses the service uid

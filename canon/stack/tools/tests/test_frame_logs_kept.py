@@ -179,7 +179,7 @@ class LauncherHook(unittest.TestCase):
 
     def test_supervisor_starts_the_follower_when_the_prefix_is_known_and_records_it_at_the_end(self):
         src = SOURCE.read_text()
-        sup = src[src.index('def cmd_supervise(sid):'):src.index('def supervise_tail(')]
+        sup = src[src.index('def cmd_supervise('):src.index('def supervise_tail(')]
         self.assertLess(sup.index("update(prefix=prefix, frames=prefix + '/frames', state='launching')"),
                         sup.index('_frame_logs_start(prefix, run)'))
         self.assertLess(sup.index('_frame_logs_start(prefix, run)'), sup.index("tools/stallsnap.py"),

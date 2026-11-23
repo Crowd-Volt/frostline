@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""canon4.11 kit builder (main lab; stack/kit/make_kit411.py, from make_kit410.py): a self-contained installed-mode kit (fresh-VM test K1-K4, K8).
+"""Build the installed-mode Frostline kit from the pinned inputs on the build lab.
 
-  make_kit411.py STAGE_DIR   (FROSTLINE_PREBUILT_RECORD = the recorded store; default the canon4.11 lab record)
+  make_kit412.py STAGE_DIR [--include-ipsw]   (FROSTLINE_PREBUILT_RECORD = the recorded store)
 
 The kit unpacks into FROSTLINE_HOME (install.sh: /opt/frostline) with stack/ at the top. It contains Frostline code and
 Frostline-made metadata only: no Apple file. Everything Apple comes from the user's own `frostline setup` (the genuine
 23F77 runtime layer) or, for `frostline test`, from the user's Xcode (XCTest platform files); `frostline setup` derives
 the input trees from them (derive/, frostline_derive.py) and checks every file against the pins here.
 """
-import hashlib, json, lzma, os, re, shutil, stat, subprocess, sys
+import argparse
+import hashlib, json, lzma, os, re, shutil, stat, subprocess, sys, tempfile
 from pathlib import Path
 
 C = Path('/run/ios-linux-lab-1000/frostline-canon3')
@@ -20,9 +21,13 @@ TOOLRT = HELLO / 'tool/015d75f57f53/runtime'
 TRANSFER = Path('/home/user/work/ios-linux-lab/arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872')
 COMBINED = Path('/home/user/work/ios-linux-lab/runtime-memory-20261031T033747Z-cda818/restore-20261031T035422Z-78225b/combined')
 RECORD = Path(os.environ.get('FROSTLINE_PREBUILT_RECORD') or LABR / 'tmp/frostline-prebuilt-record-c412b')
+parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+parser.add_argument('stage', type=Path)
+parser.add_argument('--include-ipsw', action='store_true', help='bundle the pinned executable for offline legacy setup')
+args = parser.parse_args()
+STAGE = args.stage
 # canon4.11 (fresh-VM K3): every variant the CLI/MCP documents must have recorded entries (build.sh --record-prebuilt)
 VARIANTS = [l.split('#')[0].strip() for l in (S / 'kit/variants.txt').read_text().splitlines() if l.split('#')[0].strip()]
-STAGE = Path(sys.argv[1])
 VERSION = '4.12.0'   # the recipe format (frostline_update.py and install.sh read it); the release is RELEASE
 # lab 4 L4-0189 (dogfood 4.34 #9): the release name users see (`frostline --version`, `update --list`, the installer banner):
 # FROSTLINE_KIT_RELEASE, else canon/LABEL next to this stack (e.g. canon4.35)
@@ -69,6 +74,46 @@ def put(rel, src=None, text=None, mode=0o644):
     return d
 
 
+def stage_setup_vendor(setup, include_ipsw=False):
+    vendor = setup / 'vendor'
+    ipsw = vendor / 'ipsw/ipsw'
+    if include_ipsw and not ipsw.is_file():
+        raise SystemExit('make_kit: --include-ipsw requires stack/setup/vendor/ipsw/ipsw')
+    for p in sorted(vendor.rglob('*')):
+        if p.is_file() and (p != ipsw or include_ipsw):
+            put('stack/setup/' + str(p.relative_to(setup)), p, mode=0o755 if os.access(p, os.X_OK) else 0o644)
+
+
+def portable_prebuilt_meta(meta):
+    # Replay uses the recorded lookup key, input paths and output digests. argv, output paths
+    # and stderr are descriptive. Retain a distinct token for the compile check's toolchain map.
+    def scrub(text):
+        text = re.sub(r'/home/[^/\s]+/work/ios-linux-lab/native-build(?=/|$)', '<NATIVE_BUILD>', text)
+        text = re.sub(r"/home/[\w.-]+", "<BUILD_HOME>", text)
+        return re.sub(r'/run/ios-linux-lab-\d+(?![\w-])', '<BUILD_RUN>', text)
+
+    return {**meta, 'argv': [scrub(arg) for arg in meta['argv']],
+            'outputs': [{**output, 'path': scrub(output['path'])} for output in meta['outputs']],
+            'stderr': scrub(meta.get('stderr', ''))}
+
+
+def stage_overlay(rel, source, digest, copies):
+    # All staged overlay payloads have mode 0644. Derived modes and mtimes come from the layout.
+    if BACKUP.search(Path(rel).name):
+        return
+    if digest in copies:
+        dest = STAGE / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.link(copies[digest], dest)
+    else:
+        copies[digest] = put(rel, source)
+
+
+def launch_runtime_receipt(path):
+    # The installed runner passes only this section to selected_runtime. The rest is lab evidence.
+    return json.dumps({'runtime': json.loads(path.read_text())['runtime']}, sort_keys=True) + '\n'
+
+
 def put_runner_entrypoints():
     source_rel = 'frostline/runtime/demoapp-launch/run.py'
     source_digest = sha(STAGE / source_rel)
@@ -105,9 +150,48 @@ TOOLS = ['frostline.py', 'frostline_shutdown.py', 'frostline_mcp.py', 'frostline
          'stallsnap.py', 'sigtrace.sh', 'sample.sh', 'monitor.py', 'metro-ws-front.py', 'make_additions_xct49.py', 'trust_roots.py',
          'frostline_config.py', 'frostline_gc.py', 'frostline_stats.py', 'frostline_rate.py', 'frostline_rate_page.py', 'frostline_look.py', 'frostline_ps.py', 'frostline_wait.py', 'frostline_forward.py', 'frostline_forward_lease.py', 'frostline_fwdnames.py', 'frostline_bench.py', 'frostline_runs.py', 'frostline_errors.py', 'frostline_guard.py', 'frostline_cliux.py', 'verdict_store.py', 'readahead.py', 'dnssd_reuse.py', 'frostline_mount.py', 'frostline_ui.py', 'frostline_stream.py', 'frostline_apfs.py', 'frostline_extract.py', 'frostline_human.py', 'frostline_hostcheck.py', 'frostline_client.py', 'frostline_client_main.py', 'frostline_ext.py', 'nsprune.py', 'kit_native_prebuilt.py', 'frostline_ocr.py', 'frostline_exec.py', 'appdata.py', 'frostline_cow.py', 'frostline_record.py', 'frostline_audio.py', 'frostline_framelogs.py', 'frostline_report.py', 'frostline_update.py', 'frostline_views.py', 'frostline_skill.py', 'frostline_project.py', 'frostline_recipes.py', 'frostline_svc.py', 'frostline_dev.py', 'frostline_devsource.py', 'frostline_compare.py', 'frostline_compare_images.py', 'frostline_session.py', 'frostline_lookdiff.py', 'frostline_surprise.py',
          'frostline_users.py', 'frostline_motion.py', 'frostline_maestro.py', 'frostline_flow_shards.py', 'frostline_view.py', 'frostline_watch.html', 'frostline_watch.py', 'frostline_agent_device.py',
-         'frostline_explore.py', 'frostline_nsguard.py', 'frostline_mcp_member.py', 'frostline_laptop.py', 'frostline_locate.py', 'frostline_run.py', 'frostline_mcpimg.py', 'frostline_guard_uninstall.py', 'frostline_cgroup.py', 'frostline_ctrl_sock.py']   # canon4.37.7.1: lab 3 v143 #792's F1 helper (sudoers entry in install.sh)   # canon4.37.7: lab 5 #766 frostline explore (the take left it out of the kit; found by the import check below)   # canon4.34: lab 4 #312 report, #314 update, the view GC   # canon4.29: lab 2 C109 frostline audio (#226 left it out of the kit)   # canon4.25 goal 1 (run.sh saves app data)   # canon4.22: lab 3 v48 frostline exec (#43)   # canon4.16 lab 4 L4-0109 (OCR engine fetched on first use)   # canon4.15 lab 3 v34 0223   # canon4.12 r18 lab 4 L4-0095   # canon4.12 devx DX-0001..0006   # canon4.11 lab 4 L4-0050/0051/0054   # canon4.11 H13: one resolver. stack/harness (lab app fixtures) is never shipped
+         'frostline_explore.py', 'frostline_nsguard.py', 'frostline_mcp_member.py', 'frostline_laptop.py', 'frostline_locate.py', 'frostline_run.py', 'frostline_resident.py', 'frostline-resident', 'frostline-goru', 'fl.js', 'fl.d.ts', 'frostline_mcpimg.py', 'frostline_guard_uninstall.py', 'frostline_cgroup.py', 'frostline_ctrl_sock.py', 'frostline_devices.py']   # canon4.37.7.1: lab 3 v143 #792's F1 helper (sudoers entry in install.sh)   # canon4.37.7: lab 5 #766 frostline explore (the take left it out of the kit; found by the import check below)   # canon4.34: lab 4 #312 report, #314 update, the view GC   # canon4.29: lab 2 C109 frostline audio (#226 left it out of the kit)   # canon4.25 goal 1 (run.sh saves app data)   # canon4.22: lab 3 v48 frostline exec (#43)   # canon4.16 lab 4 L4-0109 (OCR engine fetched on first use)   # canon4.15 lab 3 v34 0223   # canon4.12 r18 lab 4 L4-0095   # canon4.12 devx DX-0001..0006   # canon4.11 lab 4 L4-0050/0051/0054   # canon4.11 H13: one resolver. stack/harness (lab app fixtures) is never shipped
+
+
+def put_goru_worker():
+    worker = S / 'tools/goru-worker'
+    with tempfile.TemporaryDirectory(prefix='frostline-goru-kit-') as scratch:
+        binary = Path(scratch) / 'frostline-goru'
+        env = dict(os.environ, GOOS='linux', GOARCH='arm64', GOARM64='v8.0', GOTOOLCHAIN='go1.25.5', GOFLAGS='')
+        notices = Path(scratch) / 'frostline-goru-NOTICES.txt'
+        subprocess.run(['bash', str(worker / 'build.sh'), str(binary), str(notices)], env=env, check=True)
+        pin = worker / 'linux-arm64.sha256'
+        if sha(binary) != pin.read_text().strip():
+            raise RuntimeError('frostline-goru linux/arm64 digest differs from the kit pin')
+        put('stack/tools/frostline-goru', binary, mode=0o755)
+        put('stack/tools/frostline-goru-NOTICES.txt', notices)
+        put('stack/tools/frostline-goru.sha256', pin)
+
+
+def put_resident_worker():
+    """go-device-worker: the per-device resident Go worker (stack/tools/frostline-resident), built with the pinned Go
+    toolchain (GOTOOLCHAIN=go1.25.5, standard library only) and checked against its linux/arm64 pin."""
+    import tempfile
+    worker = S / 'tools/resident-worker'
+    with tempfile.TemporaryDirectory(prefix='frostline-resident-kit-') as scratch:
+        binary = Path(scratch) / 'frostline-resident'
+        env = dict(os.environ, GOOS='linux', GOARCH='arm64', GOARM64='v8.0', GOTOOLCHAIN='go1.25.5', GOFLAGS='', CGO_ENABLED='0')
+        subprocess.run(['bash', str(worker / 'build.sh'), str(binary)], env=env, check=True)
+        pin = worker / 'linux-arm64.sha256'
+        if sha(binary) != pin.read_text().split()[0].strip():
+            raise RuntimeError('frostline-resident linux/arm64 digest differs from the kit pin')
+        put('stack/tools/frostline-resident', binary, mode=0o755)
+        put('stack/tools/frostline-resident.sha256', pin)
+
+
 for t in TOOLS:
-    put('stack/tools/' + t, S / 'tools' / t, mode=0o755 if t.endswith('.sh') else 0o644)
+    if t == 'frostline-goru':
+        put_goru_worker()
+    elif t == 'frostline-resident':
+        put_resident_worker()
+    else:
+        put('stack/tools/' + t, S / 'tools' / t, mode=0o755 if t.endswith('.sh') else 0o644)
+put('libexec/frostline/frostline-matrix', S / 'tools/frostline_matrix.py', mode=0o755)
 for t in ('kit_verify.py', 'frostline_derive.py'):
     put('stack/tools/' + t, S / 'tools' / t)
 # canon4.17: every canon tool the shipped tools or the runner load by file name must be in the kit (canon4.17 r5 shipped
@@ -142,15 +226,16 @@ put('stack/remote/frostline', S.parent / 'remote/frostline', mode=0o755)
 put('stack/runner/launch.py', S / 'runner/launch.py')
 put('stack/runner/run.sh', S / 'runner/run.sh', mode=0o755)
 runner_entries = put_runner_entrypoints()
+# device-sizes step 1: the device profiles launch.py resolves `devicetype.<id>` to (run.py --device-profile)
+for p in sorted((S / 'devices').glob('*.json')):
+    put('stack/devices/' + p.name, p)
 for p in sorted((S / 'xct').rglob('*')):
     if p.is_file() and '__pycache__' not in p.parts:
         put('stack/xct/' + str(p.relative_to(S / 'xct')), p, mode=0o755 if os.access(p, os.X_OK) else 0o644)
 for p in sorted((S / 'setup').rglob('*')):
     if p.is_file() and '__pycache__' not in p.parts and 'vendor' not in p.parts:
         put('stack/setup/' + str(p.relative_to(S / 'setup')), p)
-for p in sorted((S / 'setup/vendor').rglob('*')) if (S / 'setup/vendor').exists() else []:
-    if p.is_file():
-        put('stack/setup/' + str(p.relative_to(S / 'setup')), p, mode=0o755 if os.access(p, os.X_OK) else 0o644)
+stage_setup_vendor(S / 'setup', args.include_ipsw)
 for p in sorted((S / 'rnskia').rglob('*')):
     if p.is_file():
         put('stack/rnskia/' + str(p.relative_to(S / 'rnskia')), p)
@@ -259,7 +344,8 @@ put('infra/runtime-verdict10/ui-runtime-inputs/inputs.py', text=i)
 for rel in ('arm-hello/hello.py', 'arm-hello/hello.lock.json', 'arm-bootstrap/macho.py', 'arm-bootstrap/inputs.lock.json',
             'arm-bootstrap/closure.py'):
     put('infra/ios-linux-lab/arm-hello/tool/015d75f57f53/runtime/' + rel, TOOLRT / rel)
-put('infra/ios-linux-lab/arm-hello/exec/20261029T183832Z-07be2e/result.json', HELLO / 'exec/20261029T183832Z-07be2e/result.json')
+_formal = 'exec/20261029T183832Z-07be2e/result.json'
+put('infra/ios-linux-lab/arm-hello/' + _formal, text=launch_runtime_receipt(HELLO / _formal))
 for name in ('receipt.json', 'manifest.jsonl.xz'):
     put('infra/runtime-transfer/' + name, TRANSFER / name)
 
@@ -272,7 +358,7 @@ for d in sorted(RECORD.iterdir()):
     for k, o in enumerate(meta['outputs']):
         assert sha(d / ('out%d' % k)) == o['sha256']
         put('prebuilt/%s/out%d' % (d.name, k), d / ('out%d' % k), mode=0o644)
-    put('prebuilt/%s/meta.json' % d.name, d / 'meta.json')
+    put('prebuilt/%s/meta.json' % d.name, text=json.dumps(portable_prebuilt_meta(meta), indent=1) + '\n')
     index.setdefault(meta['lookup'], []).append(d.name)
 put('prebuilt/index.json', text=json.dumps(index, indent=1, sort_keys=True) + '\n')
 # canon4.11 (fresh-VM K3): coverage. A launch of variant V replays every toolchain step; the ones whose argv depends on the
@@ -306,6 +392,7 @@ for line in lzma.open(B / 'inventory.jsonl.xz', 'rt'):
 
 
 KITSET = set()
+OVERLAY_COPIES = {}
 
 
 def layout_of(root, name, xcode_ok=False):
@@ -327,7 +414,7 @@ def layout_of(root, name, xcode_ok=False):
                     row['src'] = 'xcode'   # Apple Xcode XCTest platform file: from the user's Xcode, never in the kit
                     xcode += 1
                 else:
-                    put('derive/%s/files/%s' % (name, rel), p)
+                    stage_overlay('derive/%s/files/%s' % (name, rel), p, h, OVERLAY_COPIES)
                     row['src'] = 'kit'
                     kit_files += 1
                     if name == 'additions-glass':

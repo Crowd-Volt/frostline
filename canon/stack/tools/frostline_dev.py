@@ -39,7 +39,7 @@ class DevError(Exception):
 
 # Dev owns the project app and stage order. These up options select how that app launches.
 UP_VALUE_OPTIONS = ('--variant', '--metro-url', '--metro-bundle-sha256', '--time-scale', '--scale',
-                    '--appearance', '--language', '--locale', '--timezone', '--location', '--device-time',
+                    '--device-type', '--appearance', '--language', '--locale', '--timezone', '--location', '--device-time',
                     '--cpus', '--slots', '--timeout', '--ui-timeout')
 UP_SWITCH_OPTIONS = ('--metro', '--status-bar-941', '--auto-allow-alerts')
 

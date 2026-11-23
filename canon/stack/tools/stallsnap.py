@@ -68,7 +68,9 @@ def as_user():
 
 def state_root():
     try:
-        s = open('/etc/frostline/state').readline().strip()
+        # tests (never root: a root helper reads only /etc/frostline/state)
+        test = os.environ.get('FROSTLINE_STALLSNAP_TEST_STATE') if os.geteuid() != 0 and os.getuid() != 0 else None
+        s = test or open('/etc/frostline/state').readline().strip()
     except OSError:
         refuse('no /etc/frostline/state')
     if not s.startswith('/') or os.path.realpath(s) != s or s == '/':
@@ -236,8 +238,74 @@ def _args(argv):
     return argv[0], Path(argv[1]), pfd, rfd, time.time() + min(float(argv[2]), 90000), runsh_fd
 
 
+def _resume_record():
+    """go-device-worker r4 (DESIGN 9.3): the record the Go worker hands back when it execs this helper again (same PID,
+    still root). It can only come from the worker: sudo closes every descriptor above stdio, so a caller cannot pass one
+    above 2."""
+    if '--resume-fd' not in sys.argv:
+        return None
+    import frostline_resident as FR
+    i = sys.argv.index('--resume-fd')
+    try:
+        rfd = int(sys.argv[i + 1])
+        if rfd <= 2:
+            refuse('resume fd %d must be > 2' % rfd)
+        if i + 3 >= len(sys.argv) or sys.argv[i + 2] != '--resume-sha256':
+            refuse('resume record: missing --resume-sha256')
+        rec = FR.read_sealed(rfd, sys.argv[i + 3], 'stallsnap-resume')
+        hfd_raw = rec.get('handoff_fd')
+        if hfd_raw is not None:   # the worker refused our record: it comes back whole
+            if isinstance(hfd_raw, bool):
+                refuse('resume handoff_fd must be > 2')
+            hfd = int(hfd_raw)
+            if hfd <= 2:
+                refuse('resume handoff_fd %d must be > 2' % hfd)
+            rec = dict(FR.read_sealed(hfd, rec['handoff_sha256'], 'stallsnap'), event='stay',
+                       why=rec.get('why'))
+    except (OSError, ValueError, IndexError, TypeError, KeyError) as e:
+        refuse('resume record: %s' % e)
+    del sys.argv[i:i + 4]
+    st = rec.get('state') or {}
+    if st.get('uid') != UID or st.get('gid') != GID:
+        refuse('resume record is for another caller')
+    if rec.get('event') != 'tick':
+        print('frostline-resident: stallsnap resumed (%s%s)' % (rec.get('event'), ': ' + rec['why'] if rec.get('why') else ''),
+              file=sys.stderr, flush=True)
+    return rec
+
+
+def _resumed(rec):
+    """the helper's handles from the resume record: the state root's prefix and run directory fds and run.sh's pidfd,
+    kept open across both execs (the checks of _args held when they were opened)"""
+    if os.geteuid() == 0:
+        if UID <= 0:
+            refuse('no unprivileged SUDO_UID')
+        os.setgroups([])
+    st = rec['state']
+    fds = []
+    for name in ('pfd', 'rfd', 'runsh_fd'):
+        fd = st.get(name)
+        if not isinstance(fd, int) or isinstance(fd, bool) or fd <= 2:
+            refuse('resume %s %r must be > 2' % (name, fd))
+        fds.append(fd)
+    try:
+        for fd in fds:
+            os.set_inheritable(fd, False)
+    except OSError as e:
+        refuse('resume fd: %s' % e)
+    return st['prefix'], Path(st['run']), st['pfd'], st['rfd'], st['deadline'], st['runsh_fd']
+
+
+RESUME = None
 if __name__ == '__main__':
-    PREFIX, RUN, PFD, RFD, DEADLINE, RUNSH = _args(sys.argv[1:])
+    if '--no-go-worker' in sys.argv:   # r4: FROSTLINE_GO_WORKER=0 of the caller (sudo does not pass the environment to root)
+        sys.argv.remove('--no-go-worker')
+        os.environ['FROSTLINE_GO_WORKER'] = '0'
+    RESUME = _resume_record()
+    if RESUME is None:
+        PREFIX, RUN, PFD, RFD, DEADLINE, RUNSH = _args(sys.argv[1:])
+    else:
+        PREFIX, RUN, PFD, RFD, DEADLINE, RUNSH = _resumed(RESUME)
     if len(sys.argv) == 6:
         APP_MATCH = sys.argv[5]
 OUT = None if __name__ != '__main__' else RUN / 'stallsnap'
@@ -649,10 +717,49 @@ def relaunch_without_app():
     return newest.name
 
 
+_PARK = {'refused': None}
+
+
+def park(auto, req, n, seen_first_ui_check, seen_relaunch):
+    """go-device-worker r4 (DESIGN 9.3): the 1 s wait goes on in the kit's Go worker (frostline-resident stallsnap, exec
+    in place: same PID, same argv after its own), with the effective uid/gid the caller's; any trigger, a failure or the
+    worker's refusal comes back here. Returns only when parking was not possible (once; this loop then stays in Python)."""
+    if FULL_READ or _PARK['refused'] is not None:
+        return
+    import frostline_resident as FR
+    fds = (PFD, RFD, RUNSH)
+    st = {'auto': auto, 'req': req, 'n': n, 'seen_first_ui_check': seen_first_ui_check, 'seen_relaunch': sorted(seen_relaunch),
+          'deadline': DEADLINE, 'next_tick_mono': time.monotonic() + 1.0, 'prefix': PREFIX, 'run': str(RUN), 'pfd': PFD,
+          'rfd': RFD, 'runsh_fd': RUNSH, 'uid': UID, 'gid': GID, 'drop': os.geteuid() == 0, 'app_match': APP_MATCH}
+    root = os.geteuid() == 0
+    tools = None if root else os.environ.get('FROSTLINE_RESIDENT_DIR')
+    try:
+        for fd in fds:
+            os.set_inheritable(fd, True)
+        resume = [sys.executable, '-B', str(Path(__file__).resolve()), *sys.argv[1:]]
+        why = FR.park('stallsnap', {'state': st, 'keep_fds': list(fds)}, resume, tools_dir=tools, root_owned=root)
+    except (OSError, ValueError) as error:
+        why = str(error)
+    for fd in fds:
+        try:
+            os.set_inheritable(fd, False)
+        except OSError:
+            pass
+    _PARK['refused'] = why
+    print('frostline-resident: stallsnap stays in Python: %s' % why, file=sys.stderr, flush=True)
+
+
 def main():
     auto = req = n = 0
     seen_first_ui_check = False
     seen_relaunch = set()
+    if RESUME is not None:
+        st = RESUME['state']
+        auto, req, n, seen_first_ui_check = st['auto'], st['req'], st['n'], st['seen_first_ui_check']
+        seen_relaunch = set(st['seen_relaunch'] or ())
+        if RESUME.get('event') != 'tick':
+            _PARK['refused'] = 'came back from the Go worker (%s)' % RESUME.get('event')
+            time.sleep(max(0.0, min(1.0, st['next_tick_mono'] - time.monotonic())))   # the second it parked in
     while time.time() < DEADLINE and alive(RUNSH):
         body = read_at(RFD, 'stallsnap.req', 1 << 16)
         if body is not None and req < REQ_CAP:
@@ -679,6 +786,7 @@ def main():
             if name and name not in seen_relaunch:
                 seen_relaunch.add(name); auto += 1; n += 1
                 capture(n, 'relaunch-no-app-35s', {'request': name})
+        park(auto, req, n, seen_first_ui_check, seen_relaunch)
         time.sleep(1.0)
 
 

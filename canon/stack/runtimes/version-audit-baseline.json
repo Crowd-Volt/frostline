@@ -231,8 +231,8 @@
   },
   "canon/stack/tools/frostline_run.py": {
    "offset": {
-    "count": 2,
-    "digest": "eb00668d172d5754123a680147a9ddbca3fd66a7df6fe666677e28871a02d0f7"
+    "count": 3,
+    "digest": "a59b46f24b12e863d3366f595626fd4b79e77226174d7aa6921ef9e73700cc06"
    }
   },
   "canon/stack/tools/frostline_setup.py": {
@@ -638,7 +638,7 @@
   "runtime/arm-genuine-ca/sw_raster_pool.h": {
    "offset": {
     "count": 13,
-    "digest": "e1e17a12b5cdc1ae3c8482beb18ea30fc57b8117c90a4ff69b50107d17197b80"
+    "digest": "031b65722cd80f55c30472698dc5f1b0982112026af934b5ef20c1210b6c877b"
    },
    "version": {
     "count": 1,

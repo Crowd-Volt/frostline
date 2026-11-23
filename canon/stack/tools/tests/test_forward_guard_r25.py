@@ -852,13 +852,15 @@ class SudoersEmission(unittest.TestCase):
                 'Defaults>frostline env_keep += "FROSTLINE_DEVICE FROSTLINE_DEVICE_SLOTS FROSTLINE_EXEC_SLOTS"',
                 'Defaults>frostline env_keep += "FROSTLINE_BOOTSTRAP_EVIDENCE_DIR"',
                 'Defaults>frostline env_keep += "FROSTLINE_RESERVE_ON_8"',
+                'Defaults>frostline env_keep += "FROSTLINE_SW_RASTER_WAIT"',
                 # lab 3 v166 per-call settings (install.sh), on the Release B line since #1030
                 'Defaults>frostline env_keep += "FROSTLINE_APP_DATA_PERIOD FROSTLINE_DYLD_CACHE FROSTLINE_XCT_DYLD_CACHE FROSTLINE_XCT_DERIVED"',
                 'Defaults>frostline env_keep += "FROSTLINE_EXEC_TIMEOUT FROSTLINE_FRAMELOGS FROSTLINE_NO_PROGRESS FROSTLINE_READY_ALERT_S FROSTLINE_TREE_WAIT FROSTLINE_FLOW_AX_TREE"',
                 'Defaults>frostline env_keep += "FROSTLINE_GLASS_NATIVE FROSTLINE_GLASS_GAUSS_ORIGINAL FROSTLINE_HOST_HOME FROSTLINE_INTERFACE_COORDS"',
                 'Defaults>frostline env_keep += "FROSTLINE_IOHID_INJECTOR FROSTLINE_OCR_FETCH FROSTLINE_PREWARM_KBD"',
                 'Defaults>frostline env_keep += "FROSTLINE_MONITOR_MIN_PERIOD_S"',
-                'Defaults>frostline env_keep += "FROSTLINE_ADAPTIVE_RATE"']
+                'Defaults>frostline env_keep += "FROSTLINE_ADAPTIVE_RATE"',
+                'Defaults>frostline env_keep += "FROSTLINE_GO_WORKER"']
 
     def _block(self):
         sh = Path(KIT, 'install.sh').read_text()

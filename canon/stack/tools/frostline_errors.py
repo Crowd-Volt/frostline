@@ -507,7 +507,7 @@ ERROR_CLASSES = frozenset((
     'metal-mismatch', 'session', 'flow-failed', 'missed-frames', 'cancelled', 'recording-not-ready', 'not-in-kit', 'update-refused',
     'internal', 'audit', 'human-has-control', 'still', 'not-ready', 'skipped', 'step-failed', 'unknown-tool', 'app-exited', 'covered',
     'not-hittable', 'device-failed', 'tool-failed', 'script-error', 'cpu-limit', 'bundle-failed', 'metro-forward-missing',
-    'session-ended', 'recorder-gone', 'no-project', 'dev-partial', 'native-rebuild-needed'))   # the recorder's two (#907 on main, #958) and dev's (#936, #1091); no generic class: every result names what went wrong (rule 2)
+    'session-ended', 'recorder-gone', 'uncertain-start', 'no-project', 'dev-partial', 'native-rebuild-needed'))   # the recorder's two (#907 on main, #958) and dev's (#936, #1091); no generic class: every result names what went wrong (rule 2)
 GENERIC_ERROR_SITES = 0   # result sites with the generic class `error`: none, and the build test keeps it so
 
 JOURNAL_ENV, EVAL_RUN_ENV, JOURNAL_VIA_ENV = 'FROSTLINE_JOURNAL', 'FROSTLINE_EVAL_RUN', 'FROSTLINE_JOURNAL_VIA'

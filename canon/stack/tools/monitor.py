@@ -17,14 +17,43 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+
+def _resume_record():
+    """go-device-worker r4 (DESIGN 9.2): the record the Go worker hands back when it execs this monitor again (same PID)."""
+    if '--resume-fd' not in sys.argv:
+        return None
+    import frostline_resident as FR
+    i = sys.argv.index('--resume-fd')
+    rec = FR.read_sealed(int(sys.argv[i + 1]), sys.argv[i + 3], 'monitor-resume')
+    del sys.argv[i:i + 4]
+    if rec.get('handoff_fd') is not None:   # the worker refused our record: it comes back whole
+        event = 'terminate' if rec.get('event') == 'terminate' else 'stay'   # a SIGTERM came while it refused
+        rec = dict(FR.read_sealed(int(rec['handoff_fd']), rec['handoff_sha256'], 'monitor'), event=event, why=rec.get('why'))
+    for fd in rec.get('keep_fds') or ():
+        if fd != rec.get('stderr_fd'):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    print('frostline-resident: monitor resumed (%s%s)' % (rec.get('event'), ': ' + rec['why'] if rec.get('why') else ''),
+          file=sys.stderr, flush=True)
+    return rec
+
+
+RESUME = _resume_record()
 import frostline_config as FC   # noqa: E402
 import frostline_watch as FW    # noqa: E402
 ROOT = FC.resolve(export=False).state   # canon4.11 H13: one resolver
 PREFIX = Path(sys.argv[1])
 OUT = Path(sys.argv[2])
-BOUND = float(sys.argv[3]) if len(sys.argv) > 3 else 600.0
+BOUND = float(sys.argv[3]) if len(sys.argv) > 3 and not sys.argv[3].startswith('--') else 600.0
 OUT.mkdir(parents=True, exist_ok=True)
 T0 = time.time()
+
+
+if RESUME is not None:
+    T0 = RESUME['state']['t0']
 LOG = (OUT / 'timeline.jsonl').open('a')
 
 
@@ -57,12 +86,35 @@ def _on_term():
 if OUT.name == 'run' and os.environ.get('FROSTLINE_DEVICE') != 'bgcache':
     atexit.register(save_viewer_snapshot)
     signal.signal(signal.SIGTERM, lambda *_: _on_term())
+    if RESUME is not None and RESUME.get('event') == 'terminate':   # SIGTERM reached the parked monitor
+        _on_term()
+if RESUME is not None:   # r4: a SIGTERM held across the exec back is delivered now, to the handler above
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
 
 CLK = os.sysconf('SC_CLK_TCK')
 BTIME = next(int(l.split()[1]) for l in open('/proc/stat') if l.startswith('btime '))
 # canon4.2 H04: copy of lab 2's waitfix3 monitor.py (shared, unchanged) for the canon4.2 screen:
 # FRAME_BYTES = 402 x 874 x 4 (frostline runtime/arm-display/screen_geometry.h); KNOWN gains the 402x874 splash frames.
-FRAME_BYTES = 402 * 874 * 4
+def _resolve_frame_size():
+    """device-sizes step 1: resolve (w, h) from FROSTLINE_SCREEN_PT, CANON3_VARIANT devicetype.<id>, or default 402x874."""
+    env_pt = os.environ.get('FROSTLINE_SCREEN_PT', '')
+    if ',' in env_pt:
+        try:
+            a, b = [int(v.strip()) for v in env_pt.split(',', 1)]
+            if 200 <= a <= 2000 and 200 <= b <= 3000:
+                return a, b
+        except ValueError:
+            pass
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import frostline_devices as DEV
+        return DEV.screen_size({'variant': os.environ.get('CANON3_VARIANT') or ''})
+    except Exception:
+        return 402, 874
+
+
+FRAME_W, FRAME_H = _resolve_frame_size()
+FRAME_BYTES = FRAME_W * FRAME_H * 4
 # canon4.11 H13: only the generic blank frame here; an app fixture (the lab's React Native product: run.sh FROSTLINE_FIXTURE)
 # adds its launcher/splash frames (its MONITOR_KNOWN).
 KNOWN = {'ff135e97aad8136253f1654eaded79f837404ac81719065c910e63faf8626c62': 'blank-402'}
@@ -87,16 +139,16 @@ _TOKENS = set((os.environ.get('CANON3_VARIANT') or '').split('+'))
 FRAME_FILES = os.environ.get('FROSTLINE_MONITOR_FRAMES') or ('raw' if 'monframes' in _TOKENS else 'png' if 'monpng' in _TOKENS else 'off')
 
 
-def png_bytes(raw, width=402, height=874):
+def png_bytes(raw, width=None, height=None):
     from frostline_record import png
-    return png(raw, width, height)
+    return png(raw, width or FRAME_W, height or FRAME_H)
 
 
-def keep_frame(idx, raw):
+def keep_frame(idx, raw, width=None, height=None):
     if FRAME_FILES == 'raw':
         (OUT / ('frame-%02d.rgba' % idx)).write_bytes(raw)
     elif FRAME_FILES == 'png':
-        (OUT / ('frame-%02d.png' % idx)).write_bytes(png_bytes(raw))
+        (OUT / ('frame-%02d.png' % idx)).write_bytes(png_bytes(raw, width=width, height=height))
 first_frame = None
 MARKERS = {
     b'[RCTMultipartDataTask] GET http://127.0.0.1:18083': 'bundle-GET',
@@ -238,7 +290,7 @@ if FIXTURE is not None:
 
 
 def known_name(digest, raw):
-    return KNOWN.get(digest) or KNOWN_BODY.get(hashlib.sha256(raw[BODY_ROWS * 402 * 4:]).hexdigest())
+    return KNOWN.get(digest) or (KNOWN_BODY.get(hashlib.sha256(raw[BODY_ROWS * FRAME_W * 4:]).hexdigest()) if FRAME_W == 402 else None)
 stderr = None
 
 
@@ -337,6 +389,8 @@ def present_key():
     if len(b) < 24 or int.from_bytes(b[0:4], 'little') != 0x52504c46 or int.from_bytes(b[4:8], 'little') != 1:
         return None
     return b[8:24]
+
+
 def drain_stderr():
     """Read what the run's stderr.log gained since the last read, count its complete lines and emit each marker first seen in it, in
     file order (the plain markers and the ms: milestones share one offset order). Called every pass and once more after the loop
@@ -376,11 +430,103 @@ def drain_stderr():
     pending = data[-4096:]
 
 
-emit(event='monitor-start', prefix=str(PREFIX), bound=BOUND, frame_files=FRAME_FILES)
-# canon4.7 H09: CLOCK_MONOTONIC <-> wall pair, so the runtime's mono_us= stamps (D38/D39/P72) map onto t.
-emit(event='clock-pair', mono=time.monotonic(), wall_now=time.time())
+# go-device-worker r4 (DESIGN 9.2): once the first UI frame is seen and this launch's own stderr is open, the loop below
+# goes on in the kit's Go worker (frostline-resident monitor, exec in place: same PID, same argv after its own, the
+# timeline and stderr descriptors kept). It writes the same rows; the end, SIGTERM and any failure come back here with the
+# whole state. FROSTLINE_GO_WORKER=0, frame files, an app fixture or a missing worker: this loop stays in Python.
+_PARK = {'refused': None}
+_STATE_KEYS = ('seen', 'cpu_last', 'unique_frames', 'frame_last', 'markers_seen', 'eval_at', 'ui_first', 'ui_first_hash',
+               'first_frame', 'stderr_offset', 'diag_total', 'reply_total', 'last_cpu', 'last_scan', 'last_full_frame',
+               'last_change', 'reason')
 
-while time.time() - T0 < BOUND and not _stop:
+
+def _b64(b):
+    import base64
+    return base64.b64encode(b).decode()
+
+
+def park_state():
+    g = globals()
+    st = {k: g[k] for k in _STATE_KEYS}
+    st.update(t0=T0, bound=BOUND, prefix=str(PREFIX), out=str(OUT), stderr_path=stderr.name,
+              seen=[dict(v, pid=k) for k, v in seen.items()],
+              cpu_last=[{'pid': k, 'utime': v['utime'], 'stime': v['stime']} for k, v in cpu_last.items()],
+              ignore={str(k): (-1.0 if v is True else v) for k, v in scanner.ignore.items()},
+              units=sorted(scanner.units), t_units=scanner.t_units, t_full=scanner.t_full,
+              markers_seen=sorted(markers_seen), pending=_b64(pending), count_pending=_b64(count_pending),
+              frame_key=frame_key.hex() if frame_key is not None else None,
+              rgba_sig=list(_rgba_sig) if _rgba_sig is not None else None)
+    return st
+
+
+def park_restore(st):
+    import base64
+    g = globals()
+    for k in _STATE_KEYS:
+        g[k] = st[k]
+    g['unique_frames'] = st['unique_frames'] or {}
+    g['seen'] = {int(r['pid']): {k: v for k, v in r.items() if k != 'pid'} for r in st['seen'] or ()}
+    g['cpu_last'] = {int(r['pid']): {'utime': r['utime'], 'stime': r['stime']} for r in st['cpu_last'] or ()}
+    g['markers_seen'] = set(st['markers_seen'] or ())
+    g['pending'] = base64.b64decode(st['pending'])
+    g['count_pending'] = base64.b64decode(st['count_pending'])
+    g['frame_key'] = bytes.fromhex(st['frame_key']) if st['frame_key'] is not None else None
+    g['_rgba_sig'] = tuple(st['rgba_sig']) if st['rgba_sig'] is not None else None
+    scanner.ignore = {int(k): (True if v == -1.0 else v) for k, v in (st['ignore'] or {}).items()}
+    scanner.units, scanner.t_units, scanner.t_full = set(st['units'] or ()), st['t_units'], st['t_full']
+
+
+def park():
+    """exec the Go worker when the loop only follows the launch from here on; returns (with the reason logged once) when
+    it cannot"""
+    if _PARK['refused'] is not None or ui_first is None or eval_at is None or stderr is None or not stderr_own:
+        return
+    import frostline_resident as FR
+    why = None
+    if FRAME_FILES != 'off':
+        why = 'frame files %s' % FRAME_FILES
+    elif FIXTURE is not None:
+        why = 'app fixture'
+    elif ui_first_hash is None:
+        why = 'no first UI hash'
+    if why is None:
+        try:
+            log_fd, err_fd = LOG.fileno(), stderr.fileno()
+            os.set_inheritable(log_fd, True)
+            os.set_inheritable(err_fd, True)
+            rec = {'state': park_state(), 'log_fd': log_fd, 'stderr_fd': err_fd, 'keep_fds': [log_fd, err_fd],
+                   'sigterm_back': signal.getsignal(signal.SIGTERM) not in (signal.SIG_DFL, None),
+                   'loop_min_s': float(globals().get('LOOP_MIN_S') or 0.0), 'clk': CLK, 'btime': BTIME,
+                   'known': KNOWN, 'known_body': KNOWN_BODY, 'ms_rx': MS_RX.pattern.decode(),
+                   'markers': [[k.hex(), v] for k, v in MARKERS.items()]}
+            _close_present()
+            resume = [sys.executable, '-B', str(Path(__file__).resolve()), *sys.argv[1:]]
+            tools = os.environ.get('FROSTLINE_RESIDENT_DIR') if os.geteuid() != 0 else None
+            why = FR.park('monitor', rec, resume, tools_dir=tools,
+                          hold=(signal.SIGTERM,) if rec['sigterm_back'] else ())
+        except (OSError, ValueError, TypeError) as error:
+            why = str(error)
+        for fd in (LOG.fileno(), stderr.fileno()):
+            try:
+                os.set_inheritable(fd, False)
+            except OSError:
+                pass
+    _PARK['refused'] = why
+    print('frostline-resident: monitor stays in Python: %s' % why, file=sys.stderr, flush=True)
+
+
+if RESUME is None:
+    emit(event='monitor-start', prefix=str(PREFIX), bound=BOUND, frame_files=FRAME_FILES)
+    # canon4.7 H09: CLOCK_MONOTONIC <-> wall pair, so the runtime's mono_us= stamps (D38/D39/P72) map onto t.
+    emit(event='clock-pair', mono=time.monotonic(), wall_now=time.time())
+else:
+    park_restore(RESUME['state'])
+    stderr = os.fdopen(RESUME['stderr_fd'], 'rb')
+    stderr_own = True
+    _watch_stderr(RESUME['state']['stderr_path'])
+    _PARK['refused'] = 'came back from the Go worker (%s)' % RESUME.get('event')
+
+while not (RESUME is not None and RESUME.get('event') == 'end') and time.time() - T0 < BOUND and not _stop:
     _WATCH.drain()
     now = time.monotonic()
     idle = ui_first is not None and now - last_change > ACTIVE_S
@@ -429,6 +575,15 @@ while time.time() - T0 < BOUND and not _stop:
             raw = fp.read_bytes()
         except OSError:
             raw = b''
+    if raw and len(raw) != FRAME_BYTES:
+        try:
+            import frostline_devices as _DEV
+            _ps = _DEV.read_present_size(fp.parent)
+            if _ps and len(raw) == _ps[0] * _ps[1] * 4:
+                FRAME_W, FRAME_H = _ps
+                FRAME_BYTES = FRAME_W * FRAME_H * 4
+        except Exception:
+            pass
     if len(raw) == FRAME_BYTES:
         digest = hashlib.sha256(raw).hexdigest()
         if digest != frame_last:
@@ -500,6 +655,8 @@ while time.time() - T0 < BOUND and not _stop:
                 emit(event='stderr-open', path=str(cand))
     drain_stderr()
     wait_s = IDLE_SLEEP_S if ui_first is not None and now - last_change > ACTIVE_S else 0.08
+    if not _stop:
+        park()
     # active density r2: the wake floor and the sampling interval share one deadline. The interval is wait_s from the end of
     # this pass, as before the floor existed; the floor only holds the NEXT pass back until LOOP_MIN_S after this one began,
     # inside that same deadline, so a quiet active loop still passes every 0.08 s and an idle one every 1 s.

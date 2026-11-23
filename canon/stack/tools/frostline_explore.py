@@ -77,8 +77,8 @@ def png_read(path):
 
 
 class Image:
-    def __init__(self, w, h, rgba):
-        self.w, self.h, self.px, self.scale = w, h, rgba, w / POINTS_W
+    def __init__(self, w, h, rgba, points_w=POINTS_W):
+        self.w, self.h, self.px, self.scale = w, h, rgba, w / float(points_w)
 
     def rect(self, f, inset=0.0):
         """a frame in points -> (x0, y0, x1, y1) in pixels, inset by a share of each side, clipped; None when empty"""
@@ -416,15 +416,16 @@ def fingerprint(sig):
 
 class Explorer:
     def __init__(self, call, out, app, screens=40, minutes=10.0, per_screen=10, scale=None, skip=None, only=None, alerts='allow',
-                 clear_state=False, note=None, clock=time.time, up_args=(), depth=3, sign_in=(), signed_in=None):
+                 clear_state=False, note=None, clock=time.time, up_args=(), depth=3, sign_in=(), signed_in=None, device_type=None):
         self.call, self.out, self.app = call, Path(out), app
         self.per_screen, self.scale, self.alerts, self.clear_state, self.up_args = per_screen, scale, alerts, clear_state, list(up_args)
+        self.device_type = device_type
         self.skip_re = re.compile(SKIP + ('|' + skip if skip else ''), re.I)
         self.only_re = re.compile(only, re.I) if only else None
         self.budget = Budget(screens, minutes, clock)
         self.clock, self.note = clock, note or (lambda s: None)
         self.screens, self.steps, self.findings, self.verbs = [], [], [], collections.Counter()
-        self.log_cursor, self.screen_h, self.t0 = {}, 874.0, clock()
+        self.log_cursor, self.screen_w, self.screen_h, self.t0 = {}, POINTS_W, 874.0, clock()
         self.relaunches, self.rss0, self.depth = 0, None, depth
         self.hit = None       # None: not asked yet; True: this kit's ui-tree --hit marks covered nodes; False: it does not
         self.edges = {}       # the screen graph: screen id -> {other screen id: the action that went there}
@@ -587,7 +588,7 @@ class Explorer:
         img = None
         try:
             got = (r.get('_frame') or png_read(shot)) if r.get('ok') else None
-            img = Image(*got) if got else None
+            img = Image(*got, points_w=self.screen_w) if got else None
         except (OSError, ValueError, zlib.error, struct.error):
             img = None
         if img:
@@ -906,10 +907,14 @@ class Explorer:
     def run(self):
         (self.out / 'screens').mkdir(parents=True, exist_ok=True)
         (self.out / 'crops').mkdir(exist_ok=True)
-        argv = ['up', self.app] + (['--scale', self.scale] if self.scale else []) + (['--clear-state'] if self.clear_state else []) + \
+        argv = ['up', self.app] + (['--scale', self.scale] if self.scale else []) + \
+            (['--device-type', self.device_type] if self.device_type else []) + (['--clear-state'] if self.clear_state else []) + \
             ['--minutes', int(self.budget.time_left() / 60) + 8] + self.up_args
         self.up_argv = argv
         up = self.verb(*argv, timeout=900)
+        pts = (up.get('device_type') or {}).get('points')
+        if isinstance(pts, (list, tuple)) and len(pts) == 2:
+            self.screen_w, self.screen_h = float(pts[0]), float(pts[1])
         run = {'app': self.app, 'scale': self.scale, 'up_s': up.get('up_s'), 'ready_by': up.get('ready_by'), 'session': up.get('session'),
                'clear_state': self.clear_state, 'depth': self.depth}
         if not up.get('ok'):

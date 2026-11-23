@@ -20,7 +20,7 @@ Every claim below is marked MEASURED (main lab, arm64, 2026-11-05) or INFERRED.
 |---|---|---|
 | 1. resolve | Anonymous `POST https://gdmf.apple.com/v2/assets` (AssetType `com.apple.MobileAsset.iOSSimulatorRuntime`, audience `02d8e57e-…`, `RequestedBuild` from the pinned table). The TLS chain is checked against Apple's root CA (vendored, pinned sha256 `b0b1730e…`); Linux trust stores lack it. The record must match the pin: build, arch, `_DownloadSize` 8,522,825,728 and `_Measurement-SHA256` = the pinned archive sha256. | the record's measurement equals the pin |
 | 2. download | Single-stream HTTPS from `updates.cdn-apple.com` into `archive.aar.part`, with `Range` + `If-Range` (ETag) resume, strict `Content-Range` checks, retries with backoff, and re-resolving the URL on 403/404/410. SHA-256 is computed while streaming; on resume the existing prefix is re-hashed first. The archive must equal the pin `a0872c9d…`. | 8.52 GB in ~40 s (~200-250 MB/s); killed at 3.44 GB and resumed: 5.08 GB more in 47.8 s, sha OK |
-| 3. decrypt | Vendored `ipsw fw aea` (bounded memory: 32 MiB segment budget). The anonymous `ArchiveDecryptionKey` lives only in memory and in a mode-0600 config file inside a mode-0700 dir, deleted in `finally`; never argv, env or logs (the log is scanned, and the key would be redacted). | 46.9 s, ipsw max RSS 377 MB, key file removed, key never in the log |
+| 3. decrypt | Pinned `ipsw fw aea` (bounded memory: 32 MiB segment budget). The anonymous `ArchiveDecryptionKey` lives only in memory and in a mode-0600 config file inside a mode-0700 dir, deleted in `finally`; never argv, env or logs (the log is scanned, and the key would be redacted). | 46.9 s, ipsw max RSS 377 MB, key file removed, key never in the log |
 | 4. unpack | Built-in streaming AppleArchive/PBZX reader (AA01 → LZMA blocks, ≤ 2×jobs blocks of ≤ 64 MiB in flight); writes only the pinned DMG member `AssetData/Restore/094-56039-099.dmg` (8,494,282,293 bytes). The encrypted archive is deleted after decrypt (`--keep-archive` keeps it); the decrypted AA01 after unpack. | 82.7 s, RSS 435 MB |
 | 5. extract | Vendored 7-Zip 23.01 (`7zzs`, static) extracts only `…/iOS 26.5.simruntime/Contents/Resources/RuntimeRoot/*` from the LZFSE DMG's APFS volume; no FUSE, no mount. Then the DMG is deleted. | 286 s; 7-Zip max RSS 1.1 GB |
 | 6. repair | 7-Zip refuses 4 relative links it deems "dangerous" and rewrites 178 absolute links as `<output dir>/target`. Both are restored to Apple's exact link text from the pinned manifest (structured metadata, not parsed warnings). | 4 restored, 178 un-prefixed |
@@ -43,9 +43,11 @@ allocated (external `du` sampler every 2 s) and `/` never went below 183 GB free
 
 ## Pinned tools (`stack/setup/tools.json`)
 
-Each tool is the upstream release artefact. Both the archive's sha256 and the binary's sha256 are checked before every use.
-`frostline setup --fetch-tools` fetches and verifies them into the cache; a kit ships them in `stack/setup/vendor/`
-(`--tools-dir`).
+Setup verifies each fetched archive and checks the executable against its own SHA-256 pin before use.
+The default streaming path uses libcrypto for AEA decryption. The file-based path (`--legacy`, or when streaming is
+unavailable) fetches `ipsw` when it needs to decrypt an archive and has no verified local copy. To prepare that helper
+ahead of time, run `frostline setup --fetch-tools --legacy`, supply the pinned executable at `DIR/ipsw/ipsw` with
+`--tools-dir DIR`, or build a kit with `build.sh --include-ipsw`.
 
 | tool | version | linux-arm64 binary sha256 | linux-amd64 binary sha256 | use |
 |---|---|---|---|---|
@@ -64,7 +66,8 @@ hashes, not Apple binaries. Frostline hosts no Apple runtime, archive or key.
 runtimes/ios-26.5-23F77-arm64/{RuntimeRoot/, inventory.jsonl.xz, receipt.json}   sealed base layer (read-only)
 runtimes/ios-26.5-23F77-arm64.setup.json                                          provenance, receipt sha256, timings, checks
 runtimes/ios-26.5-23F77-arm64.setup-logs/{decrypt,extract}.log                    capped tool logs
-tools/<tool>-<version>-<platform>/                                                fetched tools
+tools/ipsw/<version>-<platform>/ipsw                                              cached legacy AEA helper
+tools/<tool>-<version>-<platform>/                                                other fetched tools
 work/ios-26.5-23F77-arm64/                                                        only while running (resume state)
 ```
 
@@ -151,6 +154,6 @@ spike REPORT).
 
 ## Sandboxed code mode and restricted SSH keys
 
-An enabled `frostline run` lets an SSH key restricted to Frostline commands execute Python within the sandbox. The script can use the member's typed device, service and recipe operations within the run limits. Team installs require an administrator to write `on` to `/etc/frostline/run`. Single-owner installs start enabled after the containment selfcheck passes. Write `off` on either layout to keep restricted keys on fixed CLI verbs. `frostline sandbox status` shows the active policy and warning.
+An enabled `frostline run` lets an SSH key restricted to Frostline commands execute Python within the sandbox. The script can use the member's typed device and recipe operations, and read (never start or stop) service status and logs, within the run limits. Each run needs a systemd user manager with cgroup v2 memory, pids and cpu delegation (`loginctl enable-linger USER` on a server); without it `run` refuses rather than running unlimited. "No network" means a private network namespace plus a filter that denies every socket family except local Unix sockets, with no host Unix socket mounted. Team installs require an administrator to write `on` to `/etc/frostline/run`. Single-owner installs start enabled after the containment selfcheck passes. Write `off` on either layout to keep restricted keys on fixed CLI verbs. `frostline sandbox status` shows the active policy and warning.
 
-Run `sudo frostline sandbox install` again after a bubblewrap update. The root-owned copy is executable by root and `frostline-users` on team installs. On a single-owner install, use `sudo` from the owner account with a private primary group. Root and that group can execute the copy. The installer refuses a group that contains the Frostline service account. Use `frostline run -` to keep script text out of the command line.
+Run `sudo frostline sandbox install` again after a bubblewrap update. The root-owned copy carries the broad launcher rights (user namespaces, capabilities, mounts), so whoever can execute it can run it with their own arguments. On a team install it is mode 0700 root:root and members cannot run it (code mode stays off for them until a fixed-argument launcher exists); rerun the command to tighten an older 0750 copy, and `frostline doctor` warns about one. On a single-owner install, use `sudo` from the owner account with a private primary group: only root and that one-member group can execute the copy, and the selfcheck refuses a group with a second member. The installer refuses a group that contains the Frostline service account. Use `frostline run -` to keep script text out of the command line.

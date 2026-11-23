@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "id": "iphone-16-plus",
+  "name": "iPhone 16 Plus",
+  "family": "dynamic-island",
+  "default": false,
+  "status": "Device-sizes step 1 (2026-11-20). Written by Frostline from public specifications and numbers observed on the Mac simulator (iOS 26.5 23F77, our FLSizeProbe); no Apple file is copied. Identity values: private kits only until the lawyer answers (root ruling 2026-11-20).",
+  "covers": [
+    {
+      "model": "iPhone 15 Plus",
+      "spec": "https://support.apple.com/en-us/111830"
+    },
+    {
+      "model": "iPhone 15 Pro Max",
+      "spec": "https://support.apple.com/en-us/111828"
+    },
+    {
+      "model": "iPhone 16 Plus",
+      "spec": "https://support.apple.com/en-us/121030"
+    }
+  ],
+  "screen": {
+    "points": [
+      430,
+      932
+    ],
+    "scale": 3,
+    "pixels": [
+      1290,
+      2796
+    ],
+    "ppi": 460,
+    "diagonal_in": 6.7,
+    "source": "MEASURED: Apple tech-spec pages in covers (resolution, 460 ppi, Dynamic Island); the same point/pixel pair is in the iOS 26.5 runtime UIKit bounding-path assets and on the Mac simulator"
+  },
+  "chrome": {
+    "safe_area_portrait": {
+      "top": 59,
+      "bottom": 34
+    },
+    "safe_area_landscape": {
+      "left": 59,
+      "right": 59,
+      "bottom": 20
+    },
+    "status_bar_height": 54,
+    "home_affordance_allowance": 21,
+    "island_exclusion_rect": [
+      152.33,
+      11.33,
+      125.33,
+      36.67
+    ],
+    "display_corner_radius": 55,
+    "source": "MEASURED: Mac simulator, iOS 26.5 (23F77), Xcode 27.2, macOS 27.2.1, FLSizeProbe (our probe), 2026-11-20 (UIWindow safeAreaInsets portrait and after a landscape-right geometry update, UIStatusBarManager frame, UISApplicationSupportDisplayEdgeInfo default, UIScreen _exclusionArea and _displayCornerRadius; pill from a --mask=black screenshot, then deleted)"
+  },
+  "identity": {
+    "simulator_device_name": "iPhone 16 Plus",
+    "model_identifier": "iPhone17,4",
+    "product_class": "D48",
+    "marketing_name": "iPhone 16 Plus",
+    "model_number": "A3082",
+    "artwork_subtype": 2796,
+    "memory_class": 8,
+    "graphics_feature_set_class": "APPLE9",
+    "graphics_feature_set_fallbacks": "APPLE8:APPLE7:APPLE6:APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0",
+    "main_screen_class": 31,
+    "device_corner_radius": 55,
+    "dynamic_island": true,
+    "home_button_type": 2,
+    "is_large_format_phone": true,
+    "has_thin_bezel": true,
+    "main_screen_pitch_at_scale_3": 460,
+    "source": "MEASURED: Mac simulator, iOS 26.5 (23F77), Xcode 27.2, macOS 27.2.1, FLSizeProbe (our probe), 2026-11-20 (MobileGestalt answers the app received and the SIMULATOR_* environment). main_screen_pitch_at_scale_3: the Mac answers 460. MainScreenClass is not set (the simulator answers null; root ruling 2026-11-20)."
+  }
+}

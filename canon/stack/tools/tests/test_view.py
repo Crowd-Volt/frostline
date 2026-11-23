@@ -548,7 +548,7 @@ class Live(unittest.TestCase):
         d = json.load(self.get('/v1/devices'))['devices']
         self.assertEqual([x['id'] for x in d], ['d1', 'd2'])   # the live session, then a free slot
         self.assertEqual([x['booted'] for x in d], [True, False])
-        self.assertEqual(d[0]['name'], 'iPhone 17 Pro (d1)')
+        self.assertEqual(d[0]['name'], 'iPhone 17 (d1)')
         a = json.load(self.get('/v1/devices/d1/agent'))
         self.assertEqual(a['argv'], ['frostline', '--device', 'd1'])
         self.assertEqual(self.get('/v1/devices/d1/screenshot.png').read()[:4], b'\x89PNG')
@@ -849,7 +849,7 @@ class Live(unittest.TestCase):
         v = V.View(self.state, self.tok, '127.0.0.1', 0, True, cli_fn=lambda a, **k: (0, rows), slots=2, rotate=False)
         d = v.devices()
         self.assertEqual([(x['id'], x['booted'], x['name']) for x in d],
-                         [('d3', True, 'iPhone 17 Pro (d3)'), ('d1', False, 'iPhone 17 Pro (d1)'), ('d2', False, 'iPhone 17 Pro (d2)')])
+                         [('d3', True, 'iPhone 17 (d3)'), ('d1', False, 'iPhone 17 (d1)'), ('d2', False, 'iPhone 17 (d2)')])
         self.assertEqual(v.host_info()['input']['buttons'], ['back'])
 
     def test_cookie_cross_origin_refused(self):

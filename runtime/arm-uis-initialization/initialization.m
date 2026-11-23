@@ -203,16 +203,20 @@ static id initializationContext(CGSize pixels, CGFloat scale, NSError **error) {
      * homeAffordanceOverlayAllowance - safeAreaInsetsPortrait.bottom) is 0 instead of 21 - 34 = -13 pt, so the floating
      * tab bar sat 13 pt high (canon4.3), and -[UIScreen _exclusionArea] was nil (the status bar's island).
      * The edge info is UIKitServices' own +[UISApplicationSupportDisplayEdgeInfo defaultDisplayEdgeInfoForceInsets:YES]
-     * (its MobileGestalt ArtworkDeviceSubType table; 2622 = iPhone 17: safe area 62/34, allowance 21). When this host
-     * process's MobileGestalt answers another subtype, a copy of that genuine object gets the same table's 2622 values
-     * (safe area 62/0/34/0, periphery 32/0/0/0, allowance 21) through its genuine setters, and the log says so.
+     * (its MobileGestalt ArtworkDeviceSubType table; 2622 = iPhone 17: safe area 62/34, allowance 21). device-sizes step 1
+     * (root ruling 2026-11-20): the subtype is the device profile's (2556, 2622, 2736, 2796, 2868, ...), and the genuine
+     * object is used as UIKitServices answers it. Mac probe (step 0, MEASURED): the genuine default gives each size its own
+     * safe area once MobileGestalt answers that size's subtype. The profile's expected portrait safe area
+     * (FROSTLINE_SCREEN_SAFE, default 62,34) and allowance 21 are only compared: a difference is logged
+     * ("frostline-uis-display-edge mismatch"), not forced. Before, any answer other than 62/34/21 was replaced with the
+     * 2622 values, which would give every other size the iPhone 17's safe area.
      * ABI-checked: a malformed value is error 9; an ABI difference is logged and leaves the context as before. */
     {   const char *edge = getenv("FROSTLINE_UIS_DISPLAY_EDGE");
         if (edge && *edge) {
             unsigned long long subtype = 0; double sx = -1, sy = -1, sw = -1, sh = -1;
-            if (sscanf(edge, "%llu,%lf,%lf,%lf,%lf", &subtype, &sx, &sy, &sw, &sh) != 5 || subtype != 2622 || sx < 0 || sy < 0 ||
+            if (sscanf(edge, "%llu,%lf,%lf,%lf,%lf", &subtype, &sx, &sy, &sw, &sh) != 5 || subtype < 1000 || subtype > 4000 || sx < 0 || sy < 0 ||
                 sw <= 0 || sh <= 0 || sx + sw > pixels.width / scale || sy + sh > pixels.height / scale) {
-                if (error) *error = failure(9, @"FROSTLINE_UIS_DISPLAY_EDGE must be 2622,x,y,w,h inside the screen.");
+                if (error) *error = failure(9, @"FROSTLINE_UIS_DISPLAY_EDGE must be subtype,x,y,w,h (subtype 1000..4000) inside the screen.");
                 return nil;
             }
             Class edgeClass = NSClassFromString(@"UISApplicationSupportDisplayEdgeInfo");
@@ -222,8 +226,7 @@ static id initializationContext(CGSize pixels, CGFloat scale, NSError **error) {
                 wrapInit = sel_registerName("initWithTop:left:bottom:right:"), setEdge = sel_registerName("setDisplayEdgeInfo:"),
                 setArea = sel_registerName("setExclusionArea:"), setSubtype = sel_registerName("setArtworkSubtype:"),
                 getSafe = sel_registerName("safeAreaInsetsPortrait"), getAllow = sel_registerName("homeAffordanceOverlayAllowance"),
-                setSafe = sel_registerName("setSafeAreaInsetsPortrait:"), setPeri = sel_registerName("setPeripheryInsets:"),
-                setAllow = sel_registerName("setHomeAffordanceOverlayAllowance:"), getTop = sel_registerName("topInset"),
+                getTop = sel_registerName("topInset"),
                 getBottom = sel_registerName("bottomInset");
             Method def = edgeClass ? class_getClassMethod(edgeClass, defSel) : NULL;
             Method wi = wrapClass ? class_getInstanceMethod(wrapClass, wrapInit) : NULL;
@@ -251,18 +254,19 @@ static id initializationContext(CGSize pixels, CGFloat scale, NSError **error) {
             double bottom = safe ? ((double (*)(id, SEL))objc_msgSend)(safe, getBottom) : -1;
             double allowance = [allow respondsToSelector:@selector(doubleValue)] ? [allow doubleValue] : -1;
             const char *source = "genuine-default";
-            if (!info || top != 62 || bottom != 34 || allowance != 21) {
-                id copy = info ? [info copy] : [[edgeClass alloc] init];
-                if (!copy || ![copy respondsToSelector:setSafe] || ![copy respondsToSelector:setPeri] || ![copy respondsToSelector:setAllow]) {
-                    fprintf(stderr, "frostline-uis-display-edge refused: genuine edge-info setters unavailable\n");
-                    goto edge_done;
-                }
-                id (*mk)(id, SEL, double, double, double, double) = (id (*)(id, SEL, double, double, double, double))objc_msgSend;
-                ((void (*)(id, SEL, id))objc_msgSend)(copy, setSafe, mk([wrapClass alloc], wrapInit, 62, 0, 34, 0));
-                ((void (*)(id, SEL, id))objc_msgSend)(copy, setPeri, mk([wrapClass alloc], wrapInit, 32, 0, 0, 0));
-                ((void (*)(id, SEL, id))objc_msgSend)(copy, setAllow, @21.0);
-                fprintf(stderr, "frostline-uis-display-edge host-default top=%g bottom=%g allowance=%g: set the 2622 table values\n", top, bottom, allowance);
-                info = copy; source = "2622-table-values";
+            double wantTop = 62, wantBottom = 34;
+            {   const char *sa = getenv("FROSTLINE_SCREEN_SAFE"); double a, b; char end;
+                if (sa && *sa && sscanf(sa, "%lf,%lf%c", &a, &b, &end) == 2) { wantTop = a; wantBottom = b; }
+            }
+            if (!info) {
+                fprintf(stderr, "frostline-uis-display-edge refused: no genuine default edge info\n");
+                goto edge_done;
+            }
+            if (top != wantTop || bottom != wantBottom || allowance != 21) {
+                fprintf(stderr, "frostline-uis-display-edge mismatch subtype=%llu genuine top=%g bottom=%g allowance=%g "
+                        "profile top=%g bottom=%g allowance=21: the genuine values are used\n",
+                        subtype, top, bottom, allowance, wantTop, wantBottom);
+                source = "genuine-default-mismatch";
             }
             id exclusion = ((id (*)(id, SEL, CGRect))objc_msgSend)([rectShape alloc], initRect, CGRectMake(sx, sy, sw, sh));
             ((void (*)(id, SEL, id))objc_msgSend)(mutableDisplay, setEdge, info);

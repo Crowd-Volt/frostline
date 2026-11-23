@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "id": "iphone-air",
+  "name": "iPhone Air",
+  "family": "dynamic-island",
+  "default": false,
+  "status": "Device-sizes step 1 (2026-11-20). Written by Frostline from public specifications and numbers observed on the Mac simulator (iOS 26.5 23F77, our FLSizeProbe); no Apple file is copied. Identity values: private kits only until the lawyer answers (root ruling 2026-11-20).",
+  "covers": [
+    {
+      "model": "iPhone Air",
+      "spec": "https://support.apple.com/en-us/125092"
+    }
+  ],
+  "screen": {
+    "points": [
+      420,
+      912
+    ],
+    "scale": 3,
+    "pixels": [
+      1260,
+      2736
+    ],
+    "ppi": 460,
+    "diagonal_in": 6.5,
+    "source": "MEASURED: Apple tech-spec pages in covers (resolution, 460 ppi, Dynamic Island); the same point/pixel pair is in the iOS 26.5 runtime UIKit bounding-path assets and on the Mac simulator"
+  },
+  "chrome": {
+    "safe_area_portrait": {
+      "top": 68,
+      "bottom": 34
+    },
+    "safe_area_landscape": {
+      "left": 68,
+      "right": 68,
+      "bottom": 20
+    },
+    "status_bar_height": 54,
+    "home_affordance_allowance": 21,
+    "island_exclusion_rect": [
+      147.33,
+      20,
+      125.33,
+      36.67
+    ],
+    "display_corner_radius": 62,
+    "source": "MEASURED: Mac simulator, iOS 26.5 (23F77), Xcode 27.2, macOS 27.2.1, FLSizeProbe (our probe), 2026-11-20 (UIWindow safeAreaInsets portrait and after a landscape-right geometry update, UIStatusBarManager frame, UISApplicationSupportDisplayEdgeInfo default, UIScreen _exclusionArea and _displayCornerRadius; pill from a --mask=black screenshot, then deleted)"
+  },
+  "identity": {
+    "simulator_device_name": "iPhone Air",
+    "model_identifier": "iPhone18,4",
+    "product_class": "D23",
+    "marketing_name": "iPhone Air",
+    "model_number": "A3260",
+    "artwork_subtype": 2736,
+    "memory_class": 12,
+    "graphics_feature_set_class": "APPLE10",
+    "graphics_feature_set_fallbacks": "APPLE9:APPLE8:APPLE7:APPLE6:APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0",
+    "main_screen_class": 39,
+    "device_corner_radius": 62,
+    "dynamic_island": true,
+    "home_button_type": 2,
+    "is_large_format_phone": true,
+    "has_thin_bezel": true,
+    "main_screen_pitch_at_scale_3": 460,
+    "source": "MEASURED: Mac simulator, iOS 26.5 (23F77), Xcode 27.2, macOS 27.2.1, FLSizeProbe (our probe), 2026-11-20 (MobileGestalt answers the app received and the SIMULATOR_* environment). main_screen_pitch_at_scale_3: the Mac answers 460. MainScreenClass is not set (the simulator answers null; root ruling 2026-11-20)."
+  }
+}

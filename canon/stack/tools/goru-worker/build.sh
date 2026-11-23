@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -lt 1 || $# -gt 2 ]]; then
+    echo "usage: $0 OUTPUT [NOTICES]" >&2
+    exit 2
+fi
+output=$(realpath -m -- "$1")
+notices=
+if [[ $# == 2 ]]; then
+    notices=$(realpath -m -- "$2")
+fi
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+
+# The upstream Go module zip omits the generated QuickJS binary.
+curl -fLsS --max-time 120 -o "$scratch/javascript.wasm" \
+    'https://github.com/quickjs-ng/quickjs/releases/download/v0.11.0/qjs-wasi.wasm'
+(
+    cd -- "$scratch"
+    sha256sum --check --status <<'SUMS'
+f9742952f9989b1558c4a79bedfb351d6ca33ff22a41e886517cae5196e6d783  javascript.wasm
+SUMS
+)
+go mod download github.com/caffeineduck/goru
+module_dir=$(go list -m -f '{{.Dir}}' github.com/caffeineduck/goru)
+cp -R -- "$module_dir" "$scratch/goru"
+find "$scratch/goru" -type d -exec chmod u+w {} +
+cp -- "$scratch/javascript.wasm" "$scratch/goru/language/javascript/"
+cp -- go.mod go.sum ./*.go "$scratch/"
+(
+    cd -- "$scratch"
+    go mod edit -replace 'github.com/caffeineduck/goru=./goru'
+    if [[ ${FROSTLINE_GORU_TEST:-0} == 1 ]]; then
+        # Containment applies to every thread only without cgo, as in the kit build.
+        CGO_ENABLED=0 go test -mod=readonly .
+    fi
+    CGO_ENABLED=0 go build -mod=readonly -buildvcs=false -trimpath -o "$output" .
+)
+
+if [[ -n $notices ]]; then
+    curl -fLsS --max-time 120 -o "$scratch/QuickJS-LICENSE" \
+        'https://raw.githubusercontent.com/quickjs-ng/quickjs/v0.11.0/LICENSE'
+    (
+        cd -- "$scratch"
+        sha256sum --check --status <<'SUMS'
+98de27cc1e8c21a61cb242021aeb5b3711d694fab59fd75ad5b84c36b2c86b7e  QuickJS-LICENSE
+SUMS
+    )
+    {
+        printf 'QuickJS-NG v0.11.0\n'
+        cat -- "$scratch/QuickJS-LICENSE"
+        printf '\nGo runtime %s\n' "$(go env GOVERSION)"
+        cat -- "$(go env GOROOT)/LICENSE"
+        for module in github.com/caffeineduck/goru github.com/tetratelabs/wazero github.com/evanw/esbuild golang.org/x/sys; do
+            go list -m -f '{{.Path}} {{.Version}}' "$module"
+            src=$(go list -m -f '{{.Dir}}' "$module")
+            if [[ -f $src/LICENSE ]]; then
+                cat -- "$src/LICENSE"
+            else
+                cat -- "$src/LICENSE.md"
+            fi
+            printf '\n'
+        done
+    } > "$notices"
+fi

@@ -38,6 +38,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 
 VERSION = 1
@@ -658,7 +659,7 @@ def _note_inconclusive(custody_path, record, status):
         status['record'] = 'unwritable'
 
 
-def _background_check(directory, record, custody_path, revoke, fingerprint_fn=None, delay_override=None, recheck_s=0.0):
+def _background_check(directory, record, custody_path, revoke, fingerprint_fn=None, delay_override=None, recheck_s=0.0, status=None):
     """full fingerprint after a delay, nice 19 + ionice idle with one process; returns the status dict the thread updates.
     fingerprint_fn (tests) replaces the walk; it returns (fingerprint, entries) or raises when the scan cannot complete.
     When recheck_s > 0, the thread wakes when the cooldown expires, checks whether another process already refreshed
@@ -667,16 +668,26 @@ def _background_check(directory, record, custody_path, revoke, fingerprint_fn=No
     # Priority choice, not a correctness bound: let the app's own first page-ins and first-minute idle windows go first.
     delay_s = float(os.environ.get('FROSTLINE_CUSTODY_CHECK_DELAY_S', CUSTODY_CHECK_DELAY_S)) if delay_override is None else float(delay_override)
     retry_s = float(os.environ.get('FROSTLINE_CUSTODY_RETRY_S', CUSTODY_RETRY_S))
-    status = {'state': 'deferred' if recheck_s > 0 else 'scheduled', 'delay_s': round(delay_s, 3)}
+    if status is None:
+        status = {'state': 'deferred' if recheck_s > 0 else 'scheduled', 'delay_s': round(delay_s, 3)}
+    else:   # go-device-worker r3: re-armed after a parked runner came back; the record keeps the same status dict
+        status['rearmed'] = int(status.get('rearmed', 0)) + 1
     walk = fingerprint_fn or (lambda: fingerprint(directory, processes=1, nice=19, ionice_idle=True))
 
     def say(fields):
         print('frostline-integrity base-layer-custody ' + json.dumps(fields), file=sys.stderr, flush=True)
 
     def run():
+        me = threading.get_ident()
         wait = delay_s
         while wait > 0:
+            entry = {'directory': directory, 'record': record, 'custody_path': custody_path, 'revoke': revoke,
+                     'recheck_s': recheck_s, 'status': status, 'wake_monotonic': time.monotonic() + wait}
+            with _SLEEP_LOCK:
+                SLEEPING[me] = entry
             time.sleep(wait)
+            with _SLEEP_LOCK:   # held by a runner that is parking: this check wakes only if the park fails
+                SLEEPING.pop(me, None)
             if recheck_s <= 0:
                 break
             try:
@@ -731,6 +742,46 @@ def _background_check(directory, record, custody_path, revoke, fingerprint_fn=No
             revoke('base layer fingerprint differs from its custody record')
     threading.Thread(target=run, name='base-layer-custody-check', daemon=True).start()
     return status
+
+
+# go-device-worker r3 (DESIGN-go-device-worker.md 9.1a): an installed runner parks into the Go worker while idle, and
+# exec ends every thread. A check that is only SLEEPING until its delay or cooldown ends (the custody re-check sleeps up
+# to an hour) holds nothing but its arguments, so it does not keep the runner in Python: park_sleepers() freezes the
+# sleepers (none can start walking while the park holds _SLEEP_LOCK) and hands their arguments over; the worker wakes the
+# runner at the earliest wake_monotonic and rearm() starts each check again in the resumed runner with the same status
+# dict, so the walk, its retries and its verdict happen in Python exactly as before. A check that is walking or between
+# attempts is not a sleeper: the runner stays in Python until it ends.
+_SLEEP_LOCK = threading.Lock()
+SLEEPING = {}   # thread ident -> the check's arguments and when it wakes
+
+
+def park_sleepers(names):
+    """hold the sleeping checks and return their handover entries; None (nothing held) when a thread named in names is
+    a check that is not sleeping. release_sleepers() undoes it when the park does not happen."""
+    _SLEEP_LOCK.acquire()
+    live = {t.ident for t in threading.enumerate() if t.name in names}
+    if not live <= set(SLEEPING):
+        _SLEEP_LOCK.release()
+        return None
+    return [SLEEPING[i] for i in sorted(live)]
+
+
+def release_sleepers():
+    _SLEEP_LOCK.release()
+
+
+def sleeping_idents():
+    with _SLEEP_LOCK:
+        return set(SLEEPING)
+
+
+def rearm(entries):
+    """start the handed-over checks again; each sleeps what is left of its wait (at least 1 ms, so the cooldown check
+    after the sleep runs as it would have)"""
+    now = time.monotonic()
+    for e in entries:
+        _background_check(e['directory'], e['record'], Path(e['custody_path']), e['revoke'],
+                          delay_override=max(e['wake_monotonic'] - now, 0.001), recheck_s=e['recheck_s'], status=e['status'])
 
 
 if __name__ == '__main__':   # canon4.11: one entry point (canon P97 bgcheck + lab 4 L4-0048 fingerprint workers)

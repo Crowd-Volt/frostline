@@ -1,0 +1,101 @@
+package main
+
+// dnssd-hold: serve.py after ready.json (see README). Parks the wait for the private mdnsd until the bound, then execs back
+// into serve.py --resume-fd for its own finally block (kill, post-checks, result.json).
+
+import (
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+)
+
+func dnssdMain(args []string) int {
+	var resume []string
+	for i, a := range args {
+		if a == "--" {
+			resume = args[i+1:]
+			args = args[:i]
+			break
+		}
+	}
+	if len(resume) < 2 || !filepath.IsAbs(resume[0]) {
+		logf("dnssd-hold: no resume argv")
+		return 2
+	}
+	fd, okfd := argInt(args, "--handoff-fd")
+	sum := argStr(args, "--handoff-sha256")
+	var rec map[string]any
+	var err error
+	if okfd {
+		rec, _, err = readHandoff(fd, sum, "dnssd-hold")
+		setCloexec(fd, true)
+	} else {
+		err = os.ErrInvalid
+	}
+	child := rInt(rec, "child_pid")
+	if err == nil && child <= 1 {
+		err = os.ErrInvalid
+	}
+	if err != nil {
+		logf("fallback: %v", err)
+		// #1184 review 1: Python's cleanup context is its own sealed record; it goes back untouched (the fd stays open
+		// across the exec) and serve.py re-verifies it against the digest it wrote.
+		back := map[string]any{"kind": "dnssd-hold-resume", "v": 1, "event": "stay", "why": err.Error()}
+		var keep []int
+		if okfd && fd > 2 {
+			back["handoff_fd"], back["handoff_sha256"] = fd, sum
+			keep = []int{fd}
+		}
+		holdSignals(nil, syscall.SIGINT, syscall.SIGTERM)
+		e := execBack(resume, back, keep)
+		logf("cannot return to Python: %v", e)
+		return 1
+	}
+	// #1184 review 3: SIGINT is KeyboardInterrupt in serve.py's wait, which runs its cleanup: go back for it. r3: SIGTERM
+	// too (serve.py's handler ends its wait the same way and writes result.json)
+	intr := earlySig // subscribed in init (r4)
+	// the deadline is on CLOCK_MONOTONIC (Python's time.monotonic), which execve does not reset
+	var ts syscall.Timespec
+	clockMonotonic(&ts)
+	now := float64(ts.Sec) + float64(ts.Nsec)/1e9
+	remaining := rNum(rec, "deadline_monotonic") - now
+	if remaining < 0.1 {
+		remaining = 0.1
+	}
+	waited := make(chan string, 1)
+	go func() {
+		event := "deadline"
+		if pfd, err := pidfdOpen(child); err == nil {
+			if len(pollIn([]int{pfd}, int(remaining*1000))) > 0 {
+				event = "exited"
+			}
+			syscall.Close(pfd)
+		} else {
+			end := time.Now().Add(time.Duration(remaining * float64(time.Second)))
+			for time.Now().Before(end) {
+				if st := procState(child); st == "" || st == "Z" {
+					event = "exited"
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+		waited <- event
+	}()
+	var event string
+	select {
+	case event = <-waited:
+	case sig := <-intr:
+		event = "interrupt"
+		if sig == syscall.SIGTERM {
+			event = "terminate"
+		}
+	}
+	// never reaped here: serve.py's own wait reads the exit status after the exec back
+	rec["kind"], rec["event"] = "dnssd-hold-resume", event
+	holdSignals(intr, syscall.SIGINT, syscall.SIGTERM)
+	e := execBack(resume, rec, nil)
+	logf("cannot return to Python: %v", e)
+	return 1
+}

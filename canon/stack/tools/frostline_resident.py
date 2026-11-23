@@ -1,0 +1,244 @@
+"""Park a per-device resident Python process into the kit's Go worker (frostline-resident), in place.
+
+The Python process does its work up to the point where it would only wait, then execs the verified Go binary in the same
+PID with a sealed handoff record (a memfd that only this PID holds). The PID, its parent and children, its fds (the device's
+LAUNCH.lock), cgroup, affinity and namespace are kernel state the exec keeps, so every reader of the PID (session.json,
+`ps`, `down`, killrun, systemd) sees no change. The Go worker execs back into the same Python entry point with a resume
+record for the end of life. FROSTLINE_GO_WORKER=0 turns parking off (the Python process stays resident as before).
+
+Design: a private note (go-device-worker lane, 2026-11-21).
+"""
+import hashlib
+import json
+import os
+import stat
+import sys
+from pathlib import Path
+
+NAME = 'frostline-resident'
+MEMFD_NAME = 'frostline-handoff'
+SEALS = 0x1 | 0x2 | 0x4 | 0x8   # F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE
+MAX_RECORD = 1 << 20
+F_ADD_SEALS, F_GET_SEALS = 1033, 1034
+
+
+def enabled(env=None):
+    return (env if env is not None else os.environ).get('FROSTLINE_GO_WORKER', '1') != '0'
+
+
+def binary(tools_dir=None):
+    return Path(tools_dir) / NAME if tools_dir else Path(__file__).resolve().with_name(NAME)
+
+
+def pin(path):
+    try:   # #1184 review 2: a non-ASCII pin is no pin (UnicodeDecodeError is a ValueError)
+        return Path(str(path) + '.sha256').read_bytes().decode('ascii').split()[0].strip()
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def _root_file(fd, path):
+    """go-device-worker r4: a file root execs (or trusts) must be root's and writable by no one else (checked on the fd)"""
+    st = os.fstat(fd)
+    if st.st_uid != 0 or st.st_mode & 0o022:
+        raise OSError('%s is not root-owned and closed to group/other writes' % path)
+
+
+def verified_fd(path, root_owned=False):
+    """An O_RDONLY descriptor of PATH whose bytes match PATH.sha256 (the kit pin), or raise OSError. The exec goes through
+    /proc/self/fd/N of this descriptor, so a file swapped after the check is never run. ROOT_OWNED (a root caller): the
+    binary and its pin file must be root's and not group/other-writable."""
+    if root_owned:
+        try:
+            pfd = os.open(str(path) + '.sha256', os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError as error:
+            raise OSError('no pin for %s: %s' % (path, error.strerror))
+        try:
+            _root_file(pfd, str(path) + '.sha256')
+            if not stat.S_ISREG(os.fstat(pfd).st_mode):
+                raise OSError('pin of %s is not a file' % path)
+            want = os.read(pfd, 4096).decode('ascii', 'replace').split()
+            want = want[0].strip() if want else None
+        finally:
+            os.close(pfd)
+    else:
+        want = pin(path)
+    if not want:
+        raise OSError('no pin for %s' % path)
+    fd = os.open(str(path), os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or not st.st_mode & 0o111:
+            raise OSError('%s is not an executable file' % path)
+        if root_owned:
+            _root_file(fd, path)
+        h, off = hashlib.sha256(), 0
+        while True:
+            chunk = os.pread(fd, 1 << 20, off)
+            if not chunk:
+                break
+            h.update(chunk)
+            off += len(chunk)
+        if h.hexdigest() != want:
+            raise OSError('%s digest does not match its pin' % path)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def seal(record):
+    """(fd, sha256) of a sealed, inheritable memfd holding RECORD as JSON."""
+    data = json.dumps(record, separators=(',', ':')).encode()
+    if len(data) > MAX_RECORD:
+        raise OSError('handoff record too large (%d bytes)' % len(data))
+    fd = os.memfd_create(MEMFD_NAME, os.MFD_ALLOW_SEALING)
+    try:
+        off = 0
+        while off < len(data):
+            off += os.write(fd, data[off:])
+        import fcntl
+        fcntl.fcntl(fd, F_ADD_SEALS, SEALS)
+        os.set_inheritable(fd, True)
+        return fd, hashlib.sha256(data).hexdigest()
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def read_sealed(fd, want_sha, kind):
+    """The record behind a resume fd (closed after reading). Refuses anything that is not our sealed memfd."""
+    import fcntl
+    try:
+        link = os.readlink('/proc/self/fd/%d' % fd)
+        if not link.startswith('/memfd:' + MEMFD_NAME):
+            raise OSError('resume fd is not a handoff memfd: %s' % link)
+        if fcntl.fcntl(fd, F_GET_SEALS) & SEALS != SEALS:
+            raise OSError('resume record is not sealed')
+        size = os.fstat(fd).st_size
+        if not 0 < size <= MAX_RECORD:
+            raise OSError('resume record size %d' % size)
+        data = os.pread(fd, size, 0)
+        if hashlib.sha256(data).hexdigest() != want_sha:
+            raise OSError('resume record digest does not match')
+        rec = json.loads(data)
+        if rec.get('kind') != kind or rec.get('v') != 1:
+            raise OSError('resume record kind %r' % rec.get('kind'))
+        return rec
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def inherited_fds(skip=()):
+    """The fds this process would pass through an exec (inheritable, above stdio): the ones its parent handed it."""
+    out = []
+    for name in os.listdir('/proc/self/fd'):
+        fd = int(name)
+        if fd <= 2 or fd in skip:
+            continue
+        try:
+            if os.get_inheritable(fd):
+                out.append(fd)
+        except OSError:
+            pass
+    return sorted(out)
+
+
+def park(personality, record, resume_argv, extra_argv=(), tools_dir=None, log=None, root_owned=False, hold=()):
+    """Exec the Go worker in place. Returns only when parking was not possible (the reason), so the caller carries on in
+    Python exactly as before. HOLD: signals blocked across the Python->Go execve itself; note signal handling across exec
+    switches is best-effort because the Go runtime unblocks SIGINT/SIGTERM before init() signal.Notify runs (so a signal
+    pending at exec or arriving in early Go startup can still kill the worker without cleanup, and a signal arriving on
+    another Go thread during a Go->Python switch can be dropped). `frostline down` is the guaranteed cleanup path. The
+    Python side unblocks signals held by the worker on resume with unhold()."""
+    if not enabled():
+        return 'FROSTLINE_GO_WORKER=0'
+    path = binary(tools_dir)
+    try:
+        exe = verified_fd(path, root_owned=root_owned)
+    except OSError as error:
+        return str(error)
+    try:
+        mfd, digest = seal(dict(record, kind=personality, v=1))
+    except OSError as error:
+        os.close(exe)
+        return str(error)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (OSError, ValueError):
+            pass
+    argv = [str(path), personality, *extra_argv, '--handoff-fd', str(mfd), '--handoff-sha256', digest, '--', *resume_argv]
+    import signal
+    if hold:
+        signal.pthread_sigmask(signal.SIG_BLOCK, hold)
+    try:
+        os.execv('/proc/self/fd/%d' % exe, argv)
+    except OSError as error:
+        if hold:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, hold)
+        os.close(mfd)
+        os.close(exe)
+        return 'exec: %s' % error
+
+
+def unhold(*signals):
+    """After a resume, with this process's handlers installed again: unblock signals held across the Go->Python exec."""
+    import signal
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)
+
+
+class AdoptedChild:
+    """A child this PID started before an exec (Popen is gone): poll/wait/returncode with Popen's conventions."""
+    def __init__(self, pid):
+        self.pid, self.returncode, self.args = pid, None, ['pid', str(pid)]
+
+    def _status(self, status):
+        self.returncode = -os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
+        return self.returncode
+
+    def poll(self):
+        if self.returncode is not None:
+            return self.returncode
+        try:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+        except ChildProcessError:
+            self.returncode = 0 if self.returncode is None else self.returncode
+            return self.returncode
+        return self._status(status) if pid == self.pid else None
+
+    def wait(self, timeout=None):
+        import select
+        import subprocess
+        import time
+        if self.poll() is not None:
+            return self.returncode
+        if timeout is None:
+            try:
+                _, status = os.waitpid(self.pid, 0)
+                return self._status(status)
+            except ChildProcessError:
+                return self.poll()
+        end = time.monotonic() + max(0.0, float(timeout))
+        try:
+            pfd = os.pidfd_open(self.pid)
+        except OSError:
+            pfd = None
+        try:
+            while self.poll() is None:
+                rem = end - time.monotonic()
+                if rem <= 0:
+                    raise subprocess.TimeoutExpired(['pid', str(self.pid)], timeout)
+                if pfd is not None:
+                    p = select.poll()
+                    p.register(pfd, select.POLLIN)
+                    p.poll(max(1, int(min(rem, 1.0) * 1000)))
+                else:
+                    time.sleep(min(rem, 0.05))
+            return self.returncode
+        finally:
+            if pfd is not None:
+                os.close(pfd)

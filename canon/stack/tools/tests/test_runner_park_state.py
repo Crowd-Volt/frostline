@@ -1,0 +1,413 @@
+"""go-device-worker r2/r3: the runner state a parked run.py hands over (runtime/demoapp-launch/run.py _ParkPickler,
+_park_unpickle, IntegrityRevoke, the sleeping base-layer check). Loads run.py as the installed entrypoint does."""
+from _scratch import scratch_dir
+import importlib.util
+import io
+import json
+import os
+import pickle
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parents[1]
+REPO = TOOLS.parents[2]
+sys.path.insert(0, str(TOOLS))
+sys.dont_write_bytecode = True
+os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
+os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-park-state-'))
+
+
+def runner():
+    spec = importlib.util.spec_from_file_location('frostline_provider_runner', REPO / 'runtime/demoapp-launch/run.py')
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules['frostline_provider_runner'] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def handover(m, state):
+    buf = io.BytesIO()
+    pickle.dump({n: (p, d) for n, (p, d, _) in m._LOADED.items()}, buf, protocol=4)
+    m._ParkPickler(buf).dump(state)
+    return buf.getvalue()
+
+RESUME_FAIL = r"""
+import json, os, signal, subprocess, sys, time
+sys.path.insert(0, os.environ['T_TOOLS'])
+import frostline_resident as FR
+T = os.environ['T_DIR']
+kids = [subprocess.Popen(['sleep', '60'], start_new_session=True).pid,            # the kept server / device host: own groups
+        subprocess.Popen(['sh', '-c', 'trap "" TERM; sleep 60 & wait'], start_new_session=True).pid]   # ignores SIGTERM
+open(os.path.join(T, 'kids.json'), 'w').write(json.dumps(kids))
+open(os.path.join(T, 'result.json'), 'w').write(json.dumps({'status': 'running', 'launch': {'pid': 1}}))
+state = os.path.join(T, 'runner-park-1.pickle')
+if os.environ.get('T_STATE') == 'wrong':
+    os.close(os.open(state, os.O_WRONLY | os.O_CREAT, 0o600)); open(state, 'wb').write(b'not the state')
+rec = {'kind': 'runner-resume', 'v': 1, 'event': 'generation', 'state_file': state, 'state_sha256': 'ab' * 32,
+       'run_dir': T}
+fd, sha = FR.seal(rec)
+os.execv(sys.executable, [sys.executable, '-B', os.environ['T_RUNPY'], '--resume-fd', str(fd), '--resume-sha256', sha])
+"""
+
+
+class ParkState(unittest.TestCase):
+    def setUp(self):
+        from unittest import mock
+        env = mock.patch.dict(os.environ, {'FROSTLINE_HOME': str(TOOLS.parents[1])})   # the kit root: stack/tools under it
+        env.start()
+        self.addCleanup(env.stop)
+        self.m = runner()
+        self.blc = self.m.load('runtime_base_layer_cache', REPO / 'runtime/ui-runtime-inputs/base_layer_cache.py')
+
+    def test_round_trip_keeps_identity_children_and_revoke(self):
+        m = self.m
+        record = {'steps': [], 'runtime_base_layer_cache': {'background': {'state': 'deferred'}}}
+        integrity = {'revoked': None, 'app_session': None}
+        child = subprocess.Popen(['sleep', '30'])
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        adopted = m._resident_module_any().AdoptedChild(child.pid)   # r3 live: a child adopted on an earlier resume
+        reaped = m._resident_module_any().AdoptedChild(1)
+        reaped.returncode = -9
+        state = {'S': {'record': record, 'integrity': integrity, 'path': Path('/x/y'), 'base_layer_cache': self.blc,
+                       'kids': [child, adopted, reaped]},
+                 'sleepers': [{'status': record['runtime_base_layer_cache']['background'],
+                               'revoke': m.IntegrityRevoke(integrity, record), 'custody_path': Path('/x/c'),
+                               'wake_monotonic': 1.0, 'recheck_s': 3600.0, 'record': {}, 'directory': '/x'}]}
+        back = m._park_unpickle(handover(m, state))
+        S = back['S']
+        self.assertIs(back['sleepers'][0]['status'], S['record']['runtime_base_layer_cache']['background'])
+        rv = back['sleepers'][0]['revoke']
+        self.assertIs(rv.record, S['record'])
+        self.assertIs(rv.integrity, S['integrity'])
+        self.assertEqual([k.pid for k in S['kids']], [child.pid, child.pid, 1])
+        self.assertEqual(S['kids'][2].returncode, -9)   # reaped before: never waited for again
+        self.assertIsNone(S['kids'][1].poll())
+        self.assertTrue(hasattr(S['base_layer_cache'], 'rearm'))
+        self.assertEqual(S['path'], Path('/x/y'))
+
+    def test_cache_hit_record_survives_the_handover_and_its_post_check(self):
+        # #1212 review 1: a cache hit returns base_layer_cache._LazyEntries (a dict subclass whose entries load on first use);
+        # the handover must keep its mapping and lazy entries, and the production after() must accept the record it brings back
+        from unittest import mock
+        m, blc = self.m, self.blc
+        root = Path(scratch_dir(prefix='fl-park-lazy-'))
+        layer, cache = root / 'layer', root / 'cache'
+        (layer / 'RuntimeRoot' / 'a').mkdir(parents=True)
+        (layer / 'RuntimeRoot' / 'a' / 'f').write_text('x')
+        (layer / 'receipt.json').write_text('{}')
+        (layer / 'inventory.jsonl.xz').write_bytes(b'')
+        mod_path = root / 'base_layer.py'
+        mod_path.write_text('def verify(directory, digest):\n'
+                            '    return {"directory": str(directory), "receipt_sha256": digest, "stat_digest": "s1", "entries": [1, 2]}\n'
+                            'def after(record):\n'
+                            '    return dict(record, unchanged_after=True)\n')
+        module = m.load('fake_base_layer', mod_path)
+        with mock.patch.object(blc, '_background', lambda *a, **k: False):
+            first, info1 = blc.verify(module, mod_path, layer, 'd' * 64, cache)
+            hit, info2 = blc.verify(module, mod_path, layer, 'd' * 64, cache)
+        self.assertEqual((info1['cache'], info2['cache']), ('miss', 'hit'))
+        self.assertIsInstance(hit, blc._LazyEntries)
+        back = m._park_unpickle(handover(m, {'S': {'base_layer': hit}}))['S']['base_layer']
+        self.assertEqual(type(back).__qualname__, '_LazyEntries')   # the resumed runner's own load of the module
+        self.assertEqual(dict(back), dict(hit))
+        self.assertNotIn('entries', dict.keys(back))   # still lazy after the trip
+        self.assertEqual(back['entries'], [1, 2])
+        done = blc.after(module, mod_path, back, cache)
+        self.assertEqual(done['directory'], str(layer))
+        self.assertTrue(done['unchanged_after'])
+
+    def resume_fails(self, **env):
+        t = Path(scratch_dir(prefix='fl-park-fail-'))
+        (t / 'helper.py').write_text(RESUME_FAIL)
+        e = dict(os.environ, T_DIR=str(t), T_TOOLS=str(TOOLS), T_RUNPY=str(REPO / 'runtime/demoapp-launch/run.py'),
+                 FROSTLINE_HOME=str(TOOLS.parents[1]), **env)
+        with open(t / 'out', 'w+') as out, open(t / 'err', 'w+') as err:
+            p = subprocess.run([sys.executable, '-B', str(t / 'helper.py')], env=e, stdout=out, stderr=err, timeout=60)
+        p.stdout, p.stderr = (t / 'out').read_text(), (t / 'err').read_text()
+        kids = json.loads((t / 'kids.json').read_text())
+        for k in kids:   # ended and reaped by the runner (a process that exits leaves no zombie to us: gone from /proc)
+            self.assertFalse(Path('/proc/%d' % k).exists() and open('/proc/%d/stat' % k).read().rsplit(')', 1)[1].split()[0] != 'Z',
+                             (k, p.stderr[-2000:]))
+        res = json.loads((t / 'result.json').read_text())
+        return p, res
+
+    def test_resume_without_its_state_file_ends_the_children_and_writes_the_receipt(self):
+        # #1212 review 2: before, a missing state file raised in main() before anything owned the children or wrote result.json
+        p, res = self.resume_fails()
+        self.assertEqual(p.returncode, 1, p.stderr[-2000:])
+        self.assertEqual(res['status'], 'blocked')
+        self.assertTrue(res['resume_failed'])
+        self.assertEqual(len(res['resume_stopped_children']), 2)
+        self.assertIn('cannot resume', p.stderr)
+
+    def test_resume_with_a_changed_state_file_ends_the_children_and_writes_the_receipt(self):
+        p, res = self.resume_fails(T_STATE='wrong')
+        self.assertEqual(p.returncode, 1, p.stderr[-2000:])
+        self.assertEqual(res['status'], 'blocked')
+        self.assertIn('digest', res['error'])
+
+    def test_a_stay_latches_the_run_in_python(self):
+        # #1212 review 2: a 'stay' (the worker failed) must not park the same, still eligible generation again
+        from unittest import mock
+        m = self.m
+        S = {'record': {}, 'args': mock.Mock(), 'run': Path('/x'), 'prefix': '/p', 'launch_secrets': None, 'LIMITS': []}
+        seen = {}
+        with mock.patch.object(m, 'record_writer', return_value=(None, None, None, lambda: None)), \
+                mock.patch.object(m, '_generations', lambda S: seen.update(ready=m.runner_park_ready(S, {}))), \
+                mock.patch.object(m, '_runner_end', lambda S: None), \
+                mock.patch.dict(os.environ, {'FROSTLINE_GO_WORKER': '1'}), \
+                mock.patch.dict(m.RUNNER_PARK, {'latched': None}):
+            m.runner_resume_main({'S': S, 'verdicts': None}, {'event': 'stay', 'why': 'panic: test'})
+        self.assertEqual(seen['ready'], 'go worker failed: panic: test')
+
+    def test_adopt_keeps_a_reaped_generations_pid(self):
+        # #1212 review 4: the DeviceHost reaped the generation while the runner was parked; its exit packet is on the
+        # channel. The verified PID stays the generation's identity (history, kill_session); no pidfd, so no signal by it.
+        import socket
+        dc = self.m.load('device_channel', REPO / 'runtime/demoapp-launch/device_channel.py')
+        gone = subprocess.Popen(['true'])
+        gone.wait()
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        b.send(b'E 3 0\n')
+        gen = dc.DeviceGeneration.adopt(a, os.getpid(), 3, gone.pid, 12345)
+        self.assertEqual((gen.pid, gen.pidfd), (gone.pid, None))
+        self.assertEqual(gen.wait(5), 0)
+        self.assertEqual(gen.tree(), [])
+
+    def test_the_state_manifest_is_data_only_and_stdmod_imports_nothing(self):
+        # review 1212 (handoff integrity): no class in the manifest; a persistent ID cannot import a module
+        m = self.m
+        data = io.BytesIO()
+        pickle.dump({'x': Path('/x')}, data, protocol=4)
+        with self.assertRaises(pickle.UnpicklingError):
+            m._park_unpickle(data.getvalue())
+        data = io.BytesIO()
+        pickle.dump({}, data, protocol=4)
+
+        class P(pickle.Pickler):
+            def persistent_id(self, obj):
+                return ('stdmod', 'antigravity') if obj == 'M' else None
+        P(data, protocol=4).dump({'m': 'M'})
+        sys.modules.pop('antigravity', None)
+        with self.assertRaises(pickle.UnpicklingError):
+            m._park_unpickle(data.getvalue())
+        self.assertNotIn('antigravity', sys.modules)
+
+    def test_revoke_object_records_and_stops_sessions(self):
+        m = self.m
+        sess = subprocess.Popen(['sleep', '30'], start_new_session=True)
+        integrity, record = {'revoked': None, 'app_session': sess.pid}, {}
+        m.IntegrityRevoke(integrity, record)('changed')
+        self.assertEqual(sess.wait(5), -15)
+        self.assertEqual((integrity['revoked'], record['integrity_revoked']['reason']), ('changed', 'changed'))
+
+    def test_classes_outside_the_allow_list_are_refused(self):
+        m = self.m
+
+        class Evil:
+            def __reduce__(self):
+                return (os.system, ('true',))
+        data = io.BytesIO()
+        pickle.dump({}, data, protocol=4)
+        pickle.dump({'x': Evil()}, data, protocol=4)
+        with self.assertRaises(pickle.UnpicklingError):
+            m._park_unpickle(data.getvalue())
+
+    def test_a_changed_module_is_refused(self):
+        m = self.m
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t) / 'mod.py'
+            p.write_text('X = 1\n')
+            mod = m.load('park_test_mod', p)
+            data = handover(m, {'mod': mod})
+            p.write_text('X = 2\n')
+            with self.assertRaises(RuntimeError):
+                m._park_unpickle(data)
+            m._LOADED.pop('park_test_mod', None)
+
+    def test_a_second_park_drops_the_previous_resume_args(self):
+        # r3 live: the second park handed the stale --resume-fd pair back first and the next resume read the old fd
+        argv = ['-B', 'run.py', '--x', '1', '--resume-fd', '10', '--resume-sha256', 'ab' * 32]
+        self.assertEqual(self.m._without_resume_args(argv), ['-B', 'run.py', '--x', '1'])
+
+    def test_resume_restores_the_watchers_clock_before_watching_a_dead_server(self):
+        # r3 live (kill -9 darlingserver while parked): the watcher ran with start=None, died with a TypeError and the
+        # run read app-exited instead of server-died. The resumed generation and start must be set before server_watch.
+        import inspect
+        src = inspect.getsource(self.m._generations)
+        resumed = src.index('kept_server, device = _adopt_kept_server(')
+        self.assertLess(src.index("generation, start = R['L']['generation'], R['L']['start']", resumed),
+                        src.index('server_watch(kept_server)', resumed))
+
+    def test_park_ready_ignores_a_sleeping_custody_check_only(self):
+        m, blc = self.m, self.blc
+        with tempfile.TemporaryDirectory() as t:
+            path = Path(t) / 'c.marshal'
+            rec = {'fingerprint': 'f', 'established': time.time()}
+            blc._store(path, rec)
+            status = blc._background_check(t, rec, path, None, fingerprint_fn=lambda: ('f', 1), delay_override=30)
+            deadline = time.monotonic() + 5
+            while not blc.sleeping_idents() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            S = {'base_layer_cache': blc}
+            self.assertEqual(len(m._sleeping_checks(S)), 1)
+            entries = blc.park_sleepers({m.CUSTODY_CHECK_THREAD})
+            self.assertEqual(entries[0]['status'], status)
+            blc.release_sleepers()
+
+    def test_pending_sigint_and_grace_interrupt_raise_after_adoption_and_stop_kept_child(self):
+        # #1219 review B1: pending SIGINT must stay blocked until kept_server, device host and generation are adopted,
+        # and grace resume must honour S['_interrupt'] and unblock SIGINT after adoption (before _GraceResume).
+        helper = r"""
+import argparse, hashlib, io, json, os, pickle, signal, socket, subprocess, sys, time
+from pathlib import Path
+sys.path.insert(0, os.environ['T_TOOLS'])
+import frostline_resident as FR
+T = Path(os.environ['T_DIR'])
+run = T / 'run'
+prefix = T / 'prefix'
+ctl = T / 'control'
+for d in (run, prefix / 'frames', prefix / 'private/var/log', ctl):
+    d.mkdir(parents=True, exist_ok=True)
+(run / 'stdout.log').write_bytes(b'')
+(run / 'stderr.log').write_bytes(b'')
+(run / 'server.log').write_bytes(b'')
+(T / 'app').mkdir(exist_ok=True)
+hmod_path = T / 'fake_h.py'
+hmod_path.write_text('''
+import os, signal
+from pathlib import Path
+class Server:
+    def stop(self):
+        Path(self.exec_dir, 'kept_stopped').write_text(str(self.proc.pid))
+        if self.proc.poll() is None:
+            try:
+                os.killpg(self.proc.pid, signal.SIGTERM)
+            except OSError:
+                try:
+                    os.kill(self.proc.pid, signal.SIGTERM)
+                except OSError:
+                    pass
+            try:
+                self.proc.wait(timeout=5)
+            except Exception:
+                pass
+def kill_session(pid):
+    pass
+''')
+spec = __import__('importlib.util').util.spec_from_file_location('frostline_provider_runner', os.environ['T_RUNPY'])
+m = __import__('importlib.util').util.module_from_spec(spec)
+sys.modules['frostline_provider_runner'] = m
+spec.loader.exec_module(m)
+hmod = m.load('fake_harness', hmod_path)
+kept = subprocess.Popen(['sleep', '60'], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+dev = subprocess.Popen(['sleep', '60'], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+gen = subprocess.Popen(['sleep', '60'], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+mine, peer = socket.socketpair()
+os.set_inheritable(mine.fileno(), True)
+(T / 'pids.json').write_text(json.dumps({'kept': kept.pid, 'dev': dev.pid, 'gen': gen.pid}))
+ticks = int(Path('/proc/%d/stat' % gen.pid).read_text().rsplit(')', 1)[1].split()[19])
+args = argparse.Namespace(
+    relaunch_requests=True, relaunch_keep_server=True, device_host=True, seconds=60,
+    textinputui_input=None, full_record=False, software_display=False,
+    uis_initialization=False, hid_exit_origin_trace=False, hid_client_four_site_trace=False,
+    runtime_base_layer_cache=None, observe_frontboard_endpoint=False, frontboard_listener=False,
+    core_record='', core_sha256='', runtime_composition='', runtime_receipt='',
+)
+record = {'status': 'running', 'launch': {'pid': gen.pid, 'kept_server_pid': kept.pid, 'generations': [{'generation': 1}]}, 'steps': []}
+now_m = time.monotonic()
+S = {
+    'SRC': Path(os.environ['T_REPO']) / 'runtime',
+    'args': args, 'app': T / 'app', 'app_copy': T / 'app', 'control': ctl, 'h': hmod,
+    'prefix': str(prefix), 'receipt': {'executable': 'App'}, 'record': record, 'run': run,
+    'LIMITS': [], 'launch_secrets': None, 'xct': False, 'integrity': {'revoked': None, 'app_session': gen.pid},
+    'seeded': {}, 'servers': [], 'snapshots': [1, 2, 3, 4], 'base_layer': None, 'dns_process': None,
+    'map_host_process': None, 'resource_view': None, 'additions': None, 'base_layer_cache': None,
+    'base_layer_module': None, 'bootstrap': None, 'build': {'artifacts': {}}, 'cache_view': None,
+    'dyld_cache': None, 'dyld_cache_pending': None, 'env': {}, 'generation': 1, 'geo_dir': None,
+    'guest_policy': None, 'guest_roots': [], 'nonce': '', 'plistlib': None, 'relaunch': None,
+    'shared_dns': None, 'start': now_m, 'users': None, 'users_seed': None, 'verdict_module': None,
+    'view_binding': None, 'workspace': None, 'INFRA': None, 'argv': [],
+}
+L = {
+    'generation': 1, 'start': now_m, 'snapshots': [1, 2, 3, 4], 'servers': [], 'prev_request': None,
+    'gen_start': now_m, 'policy_offset': 0, 'policy_checked': True, 'killed_app': None, 'gen_hang': False,
+    'dev_app': None, 'dev_exe': 'App', 'dev_registered': set(), 'live_receipts': {}, 'gen_reg_key': None,
+    'dyld_cache_pending': None, 'server_dir': run,
+}
+state = {
+    'sleepers': [], 'S': S, 'L': L,
+    'loaded': {n: (p, d) for n, (p, d, _) in m._LOADED.items()}, 'verdicts': None,
+    'gen': {'pid': gen.pid, 'ticks': ticks, 'gen': 1},
+    'device': {'pid': dev.pid, 'fd': mine.fileno()},
+    'kept': {'pid': kept.pid, 'argv': ['sleep', '60'], 'exec_dir': str(run), 'prefix': str(prefix)},
+    'self_sha256': m.sha(os.environ['T_RUNPY']),
+}
+if os.environ.get('T_GRACE'):
+    state.update(at='grace', grace=now_m + 2)
+buf = io.BytesIO()
+pickle.dump({n: (p, d) for n, (p, d, _) in m._LOADED.items()}, buf, protocol=4)
+m._ParkPickler(buf).dump(state)
+data = buf.getvalue()
+sfile = ctl / 'runner-park-1.pickle'
+fd_s = os.open(sfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd_s, 'wb') as f:
+    f.write(data)
+rec = {'kind': 'runner-resume', 'v': 1, 'event': os.environ['T_EVENT'],
+       'state_file': str(sfile), 'state_sha256': hashlib.sha256(data).hexdigest(), 'state_bytes': len(data),
+       'run_dir': str(run)}
+rfd, rsha = FR.seal(rec)
+if os.environ.get('T_PENDING_SIGINT'):
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+    os.kill(os.getpid(), signal.SIGINT)
+os.execv(sys.executable, [sys.executable, '-B', os.environ['T_RUNPY'], '--resume-fd', str(rfd), '--resume-sha256', rsha])
+"""
+        cases = (
+            ('normal-pending-sigint', {'T_EVENT': 'generation', 'T_PENDING_SIGINT': '1'}),
+            ('grace-pending-sigint', {'T_EVENT': 'teardown', 'T_GRACE': '1', 'T_PENDING_SIGINT': '1'}),
+            ('grace-interrupt-event', {'T_EVENT': 'interrupt', 'T_GRACE': '1'}),
+        )
+        for label, extra in cases:
+            with self.subTest(case=label):
+                t = Path(scratch_dir(prefix='fl-park-b1-'))
+                (t / 'helper.py').write_text(helper)
+                env = dict(os.environ, T_DIR=str(t), T_TOOLS=str(TOOLS), T_REPO=str(REPO),
+                           T_RUNPY=str(REPO / 'runtime/demoapp-launch/run.py'),
+                           FROSTLINE_HOME=str(TOOLS.parents[1]), **extra)
+                pids = {}
+                try:
+                    with open(t / 'out', 'w+') as out, open(t / 'err', 'w+') as err:
+                        p = subprocess.run([sys.executable, '-B', str(t / 'helper.py')], env=env,
+                                           stdout=out, stderr=err, timeout=10)
+                    p_out, p_err = (t / 'out').read_text(), (t / 'err').read_text()
+                    pids = json.loads((t / 'pids.json').read_text())
+                    self.assertNotEqual(p.returncode, 0, (label, p_out, p_err))
+                    self.assertIn('KeyboardInterrupt', p_err, (label, p_err[-2000:]))
+                    self.assertTrue((t / 'run' / 'kept_stopped').exists(), (label, 'kept_server.stop not called', p_err[-2000:]))
+                    res = json.loads((t / 'run' / 'result.json').read_text())
+                    self.assertIn('finished_utc', res, (label, res))
+                    kept_pid = pids['kept']
+                    alive = Path('/proc/%d/stat' % kept_pid).exists() and \
+                        Path('/proc/%d/stat' % kept_pid).read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+                    self.assertFalse(alive, (label, 'kept child still alive', kept_pid))
+                finally:
+                    if not pids and (t / 'pids.json').exists():
+                        pids = json.loads((t / 'pids.json').read_text())
+                    for k in pids.values():
+                        try:
+                            os.killpg(k, 9)
+                        except OSError:
+                            try:
+                                os.kill(k, 9)
+                            except OSError:
+                                pass
+
+
+if __name__ == '__main__':
+    unittest.main()

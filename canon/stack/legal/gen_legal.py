@@ -3,7 +3,7 @@
 
   gen_legal.py --kit KIT.tar --darling DARLING_TREE --indium INDIUM_TREE --out DIR
 
-Every component's kit paths must match the kit listing; every native binary (ELF or Mach-O) and every archive in the kit
+Every component's required kit paths must match the kit listing; every native binary (ELF or Mach-O) and every archive in the kit
 must belong to a component or to Frostline's own (ours_native); otherwise it refuses (exit 3), so a new vendored file
 cannot ship without its notice. Licence texts are read from where they live (the host's common-licenses, the Darling tree,
 Indium's LICENSE, the kit's own files)."""
@@ -131,7 +131,7 @@ def main():
         for g in c['paths']:
             if not any(fnmatch.fnmatch(n, g) for n in names):
                 problems.append('component %s: nothing in the kit matches %s' % (c['name'], g))
-    covered = [g for c in d['run_kit'] for g in c['paths']] + d['ours_native'] + d.get('apple_derived_paths', [])
+    covered = [g for c in d['run_kit'] for g in c['paths'] + c.get('optional_paths', [])] + d['ours_native'] + d.get('apple_derived_paths', [])
     natives = {}
     for m in members:
         k = native_or_archive(tar, m)
@@ -163,6 +163,8 @@ def main():
     for c in d['run_kit']:
         n += ['%s  %s' % (c['name'], c['version']), '  Licence: %s' % c['licence'], '  Upstream: %s' % c['url'],
               '  %s' % c['copyright'], '  In the kit: %s' % ', '.join(c['paths'])]
+        if c.get('optional_paths'):
+            n.append('  Optional in the kit: %s' % ', '.join(c['optional_paths']))
         if c.get('note'):
             n.append('  Note: %s' % c['note'])
         n.append('')

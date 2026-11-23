@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """frostline setup: fetch, decrypt, extract, verify and seal a genuine iOS simulator RuntimeRoot on Linux.
 
-No Apple ID, no Mac, no root. The default path is Apple's anonymous MobileAsset route:
+No Apple ID, no Mac, no root. Setup streams Apple's anonymous MobileAsset through libcrypto and unpacks APFS
+as it downloads. The legacy file path uses the same source:
 
   public index2.dvtdownloadableindex -> POST gdmf.apple.com/v2/assets (Apple root CA pinned) -> asset record
   (updates.cdn-apple.com URL, _Measurement-SHA256, ArchiveDecryptionKey)
   -> resumable ranged download (.part, If-Range, SHA-256 == pinned == _Measurement)
-  -> AEA decrypt (vendored ipsw `fw aea`, key in a 0600 config file that is deleted in finally; never argv, never logs)
+  -> AEA decrypt (pinned ipsw `fw aea`, key in a 0600 config file that is deleted in finally; never argv, never logs)
   -> bounded-memory AppleArchive/PBZX stream to the DMG member (archive deleted unless --keep-archive)
   -> vendored 7-Zip 23.01 extracts the RuntimeRoot subtree of the APFS volume (decrypted archive deleted first)
   -> symlinks 7-Zip refuses are restored from the pinned manifest (structured metadata, containment recorded)
@@ -23,7 +24,7 @@ No Apple ID, no Mac, no root. The default path is Apple's anonymous MobileAsset 
 Cache layout ($FROSTLINE_CACHE, else $XDG_CACHE_HOME/frostline, else ~/.cache/frostline):
   runtimes/<key>/{RuntimeRoot,inventory.jsonl.xz,receipt.json}   the sealed base layer (read-only)
   runtimes/<key>.setup.json                                         provenance (no key), receipt sha256, counts
-  tools/<tool>/...                                                  vendored tools, sha256-verified before use
+  tools/<tool>/...                                                  fetched tools, sha256-verified before use
   work/<key>/                                                       resumable intermediates (removed on success)
 """
 import argparse
@@ -34,6 +35,7 @@ import contextlib
 import errno
 import fcntl
 import hashlib
+import http.client
 import importlib.util
 import json
 import lzma
@@ -220,52 +222,59 @@ def fetch(url, dest, sha256, timeout=120):
     os.replace(tmp, dest)
 
 
-def tools(cache, tools_dir=None, fetch_missing=True):
-    """name -> verified executable path. Looks in --tools-dir (a kit's vendored copy) then the cache; fetches pinned
-    release archives when missing. Every archive and binary is checked against tools.json before use."""
-    table = load_tools_table()
+def pinned_tool(name, spec, cache, tools_dir=None, fetch_missing=True):
     plat = machine()
-    out = {}
-    for name, spec in table['tools'].items():
-        if name == 'apple_root_ca':
-            continue
-        row = spec.get(plat)
-        if row is None:
-            raise SetupError('no pinned %s build for %s' % (name, plat))
-        candidates = []
-        if tools_dir:
-            candidates.append(Path(tools_dir) / name / row['binary'])
-        candidates.append(SETUP_DATA / 'vendor' / name / row['binary'])   # the kit's vendored copy (stack/setup/vendor)
-        candidates.append(cache / 'tools' / ('%s-%s-%s' % (name, spec['version'], plat)) / row['binary'])
-        found = None
-        for c in candidates:
-            if c.is_file() and sha_file(c) == row['binary_sha256']:
-                found = c
-                break
-        if found is None:
-            if not fetch_missing:
-                raise SetupError('%s %s not vendored (run frostline setup --fetch-tools)' % (name, spec['version']))
-            d = cache / 'tools' / ('%s-%s-%s' % (name, spec['version'], plat))
-            d.mkdir(parents=True, exist_ok=True)
-            arc = d / row['archive_name']
-            log('fetching %s %s (%s)' % (name, spec['version'], row['url']))
+    row = spec.get(plat)
+    if row is None:
+        raise SetupError('no pinned %s build for %s' % (name, plat))
+    binary = row['binary']
+    version = spec['version']
+    old_dir = cache / 'tools' / ('%s-%s-%s' % (name, version, plat))
+    dest = cache / 'tools' / 'ipsw' / ('%s-%s' % (version, plat)) if name == 'ipsw' else old_dir
+    candidates = []
+    if tools_dir:
+        candidates.append(Path(tools_dir) / name / binary)
+    candidates += [SETUP_DATA / 'vendor' / name / binary, dest / binary]
+    if dest != old_dir:
+        candidates.append(old_dir / binary)   # caches populated by older kits
+
+    try:
+        for path in candidates:
+            if path.is_file() and os.access(path, os.X_OK) and sha_file(path) == row['binary_sha256']:
+                return path
+        if not fetch_missing:
+            raise SetupError('no local executable matches the pin')
+        dest.mkdir(parents=True, exist_ok=True, mode=0o700)
+        log('fetching %s %s (%s)' % (name, version, row['url']))
+        # A private directory on the destination filesystem keeps concurrent or failed
+        # downloads from sharing temporary names. Only the verified executable is published.
+        with tempfile.TemporaryDirectory(prefix='.fetch-', dir=dest) as scratch:
+            arc = Path(scratch) / row['archive_name']
+            tmp = Path(scratch) / binary
             fetch(row['url'], arc, row['archive_sha256'])
             with tarfile.open(arc) as t:
                 member = t.getmember(row['archive_member'])
-                assert member.isfile()
-                src = t.extractfile(member)
-                tmp = d / (row['binary'] + '.tmp')
-                with open(tmp, 'wb') as f:
+                if not member.isfile():
+                    raise SetupError('%s archive member is not a regular file' % binary)
+                with t.extractfile(member) as src, tmp.open('xb') as f:
                     shutil.copyfileobj(src, f)
             if sha_file(tmp) != row['binary_sha256']:
-                tmp.unlink()
                 raise SetupError('%s binary sha256 differs from pin' % name)
-            os.chmod(tmp, 0o755)
-            os.replace(tmp, d / row['binary'])
-            arc.unlink()
-            found = d / row['binary']
-        out[name] = found
-    out['apple_root_ca'] = apple_root(table['tools']['apple_root_ca'], cache, fetch_missing)
+            tmp.chmod(0o755)
+            os.replace(tmp, dest / binary)
+    except (SetupError, OSError, http.client.HTTPException, tarfile.TarError, KeyError, EOFError) as e:
+        raise SetupError('could not prepare pinned setup tool %s %s (%s): %s. '
+                         'Offline, supply the verified executable at DIR/%s/%s with --tools-dir DIR.'
+                         % (name, version, plat, e, name, binary)) from e
+    return dest / binary
+
+
+def tools(cache, tools_dir=None, fetch_missing=True, *, include_ipsw=False):
+    """Resolve the tools for streaming setup. Legacy AEA decryption resolves ipsw separately."""
+    table = load_tools_table()['tools']
+    out = {name: pinned_tool(name, spec, cache, tools_dir, fetch_missing) for name, spec in table.items()
+           if name != 'apple_root_ca' and (name != 'ipsw' or include_ipsw)}
+    out['apple_root_ca'] = apple_root(table['apple_root_ca'], cache, fetch_missing)
     return out
 
 
@@ -1112,6 +1121,9 @@ def run_setup(a):
                     prov['asset'] = rec
                     return url
 
+                if st.get('stage') in (None, 'download', 'decrypt'):
+                    ipsw = pinned_tool('ipsw', load_tools_table()['tools']['ipsw'], cache, a.tools_dir)
+                    prov['tools']['ipsw'] = {'path': str(ipsw), 'sha256': sha_file(ipsw)}
                 if st.get('stage') in (None, 'download'):
                     st['stage'] = 'download'; _progress('download')
                     work.save()
@@ -1125,7 +1137,7 @@ def run_setup(a):
                     if 'k' not in key_box:
                         url_fn()
                     need(cache, row['archive_bytes'], min_free, 'decrypt')
-                    aa, meta = decrypt(tl['ipsw'], archive, aa_dir, key_box.pop('k'), work.dir, work.dir / 'decrypt.log', min(4, jobs))
+                    aa, meta = decrypt(ipsw, archive, aa_dir, key_box.pop('k'), work.dir, work.dir / 'decrypt.log', min(4, jobs))
                     timings['decrypt'] = meta
                     st['aa'] = str(aa)
                     st['stage'] = 'unpack'; _progress('unpack')
@@ -1229,7 +1241,7 @@ def run_setup(a):
 
 # ------------------------------------------------------------------------------------------------- devx stream path
 # DX-0001/0002 (a private note): one streaming pass from Apple to a verified tree, then a fused seal. The legacy path
-# (run_setup_legacy) is kept and used when the stream path cannot run here (no libcrypto, no LZFSE decoder, an AEA
+# (run_setup) is kept and used when the stream path cannot run here (no libcrypto, no LZFSE decoder, an AEA
 # feature it does not implement) or with --legacy.
 
 def load_manifest_mtimes(row):
@@ -2770,6 +2782,8 @@ ERRORS = (   # SetupError text -> (what, why, next command). COPY.md has the voi
      None, 'frostline setup --derive --xctest-platform PATH/TO/Xcode.app   (Xcode 26.6, copied from a Mac)'),
     ('gdmf.apple.com unreachable', "Couldn't reach Apple's asset server.",
      'Setup needs outbound HTTPS to gdmf.apple.com and updates.cdn-apple.com.', 'curl -sI https://gdmf.apple.com && frostline setup'),
+    ('could not prepare pinned setup tool', "A pinned setup tool couldn't be prepared.", None,
+     'frostline setup --tools-dir DIR   (for offline setup, see the tool path above)'),
     ('download failed', "The download from Apple kept failing.",
      'The connection to updates.cdn-apple.com dropped too often. Progress is kept.', 'frostline setup'),
     ('needs ', 'Not enough free disk space.', None, 'df -h {cache}   (free some space, or: frostline setup --cache-dir /bigger/disk)'),
@@ -2990,7 +3004,7 @@ def main(argv=None):
             ui.result(res, '%s Runtime tools ready: %s' % (ui.mark('ok'), res.get('path')))
             return 0
         if a.fetch_tools:
-            res = {n: str(p) for n, p in tools(cache, a.tools_dir).items()}
+            res = {n: str(p) for n, p in tools(cache, a.tools_dir, include_ipsw=a.legacy).items()}
             ui.result(res, ['%s  %s' % (n, p) for n, p in res.items()])
             return 0
         if a.export_state:   # canon4.24

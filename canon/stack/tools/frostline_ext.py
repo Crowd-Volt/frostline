@@ -3,22 +3,18 @@
 Extension contract notes:
 - Extensions must be regular, readable, executable files (execute-only 0111 binaries are
   skipped because the pinned resolver opens the file O_RDONLY before fexecve).
-- Caller extensions execute with kernel PR_SET_NO_NEW_PRIVS=1 via fexecve (`os.execve(fd)`),
-  so setuid/setgid bits and file capabilities cannot grant privilege.
+- Extensions execute as the caller via fexecve (`os.execve(fd)`). The dispatcher rejects
+  pinned executables with setuid/setgid bits or file capabilities.
 - Because execution uses fexecve, interpreter scripts (`#!`) receive a `/dev/fd/N` script path
   as `$0` (requiring usable `/dev/fd` / procfs) and must not locate support files via `$0`.
 """
 
-import ctypes
 import errno
 import os
 from pathlib import Path
 import re
 import stat
 import sys
-
-PR_SET_NO_NEW_PRIVS = 38
-
 
 # Keep in sync with frostline.py's top-level parser. Early verbs, aliases and the
 # separate serve entry point are reserved by the client too.
@@ -278,21 +274,6 @@ def _public_wrapper(search_path, wrapper=None):
     return '/usr/local/bin/frostline'
 
 
-def _set_no_new_privs():
-    """Enforce kernel PR_SET_NO_NEW_PRIVS=1 before execve; fail closed on any error."""
-    try:
-        libc = ctypes.CDLL(None, use_errno=True)
-        prctl = libc.prctl
-        prctl.argtypes = (ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong)
-        prctl.restype = ctypes.c_int
-    except (AttributeError, OSError) as exc:
-        raise PermissionError(errno.EPERM, 'cannot enforce PR_SET_NO_NEW_PRIVS') from exc
-    ctypes.set_errno(0)
-    if prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
-        err = ctypes.get_errno() or errno.EPERM
-        raise OSError(err, f'prctl(PR_SET_NO_NEW_PRIVS) failed: {os.strerror(err)}')
-
-
 def exec_extension(path, args, *, device, session, json_out, fd=None, wrapper=None):
     # Only unprivileged callers reach here. Keep their runtime environment (including caller PATH)
     # and rebuild the Frostline namespace from the public extension contract.
@@ -317,8 +298,10 @@ def exec_extension(path, args, *, device, session, json_out, fd=None, wrapper=No
         # Re-check regular-file, set-ID, capability, and execute invariants on the exact fd being executed.
         if not _executable_fd(target_fd, shipped=False, path=Path(path)):
             raise PermissionError(errno.EACCES, 'extension is not an unprivileged regular executable', str(path))
-        # Kernel-enforced no-privilege-gain invariant right before fexecve (fail closed on error).
-        _set_no_new_privs()
+        # The pinned fd check rejects set-ID executables and file capabilities. Leave
+        # PR_SET_NO_NEW_PRIVS alone so FROSTLINE_BIN can use the same sudo -u frostline
+        # handoff available in the caller's unprivileged shell. Restore the flag when
+        # client-to-service IPC moves from setuid sudo to a Unix socket.
         # fexecve / execve(fd) of a #! script requires the descriptor to remain open across exec so the kernel
         # can pass /dev/fd/N to the interpreter; mark inheritable only at the final execve boundary.
         os.set_inheritable(target_fd, True)

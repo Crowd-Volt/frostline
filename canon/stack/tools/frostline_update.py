@@ -27,7 +27,7 @@ It works in both routes:
               live beside it under ``<home>/.frostline-kits``; the operator points their launcher at
               ``<home>/.frostline-kits/current/bin/frostline`` (``update`` prints the path).
 
-No Frostline code hosts or distributes a kit URL; ``--from`` names wherever you put the tarball. No Apple file is
+Both .tar and .tar.zst kits are supported. No Frostline code hosts or distributes a kit URL; ``--from`` names wherever you put the tarball. No Apple file is
 ever created here, and the runtime is never copied into a tarball.
 """
 import argparse
@@ -223,6 +223,23 @@ def fetch_tarball(source, sha256, work):
         if got != sha256.lower():
             raise UpdateError('sha256 %s, expected %s (nothing was installed)' % (got, sha256.lower()))
     return src
+
+
+def unpack_zstd(archive, work):
+    """Expand a verified zstd archive once, leaving tarfile's validation and extraction shared."""
+    with archive.open('rb') as f:
+        if f.read(4) != bytes.fromhex('28 b5 2f fd'):
+            return archive
+    dest = work / 'uncompressed.tar'
+    try:
+        with dest.open('wb') as f:
+            subprocess.run(['zstd', '-dc', '--', str(archive.resolve())], stdout=f, stderr=subprocess.PIPE,
+                           check=True, text=True)
+    except FileNotFoundError as e:
+        raise UpdateError('compressed kit needs zstd', next='sudo apt-get install -y zstd') from e
+    except subprocess.CalledProcessError as e:
+        raise UpdateError('could not decompress kit: %s' % e.stderr.strip()) from e
+    return dest
 
 
 def validate_kit(tar_path):
@@ -454,7 +471,8 @@ def cmd_update(args, cfg):
     root = kits_root(cfg)
     work = Path(tempfile.mkdtemp(prefix='.frostline-update-', dir=str(cfg.state)))
     try:
-        tar_path = fetch_tarball(args.src, args.sha256, work)
+        archive = fetch_tarball(args.src, args.sha256, work)
+        tar_path = unpack_zstd(archive, work)
         kf = validate_kit(tar_path)
         newver = kf.get('version') or read_version_from_tar(tar_path)
         oldver = read_version(cfg.home) or 'unknown'
@@ -464,7 +482,7 @@ def cmd_update(args, cfg):
         except (OSError, ValueError, KeyError):
             pass
         if args.only_tarball:
-            return {'ok': True, 'tarball': str(tar_path), 'sha256': sha256_file(tar_path) if args.verbose else None,
+            return {'ok': True, 'tarball': str(archive), 'sha256': sha256_file(archive) if args.verbose else None,
                     'version': newver, 'content_sha256': kf.get('content_sha256'), 'from_version': oldver}
         dest = root / ('%s-%s' % (newver, kf['content_sha256'][:10]))
         try:
@@ -817,7 +835,8 @@ def installed_update(a, home):
     work = Path(tempfile.mkdtemp(prefix='frostline-update-', dir='/var/tmp'))
     try:
         os.chmod(work, 0o755)   # root's installer reads the tarball from here
-        tar_path = fetch_tarball(a.src, a.sha256, work)
+        archive = fetch_tarball(a.src, a.sha256, work)
+        tar_path = unpack_zstd(archive, work)
         kf = validate_kit(tar_path)
         with tarfile.open(tar_path) as t:
             try:

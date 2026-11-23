@@ -29,6 +29,14 @@ def killed_run(argv, **kwargs):
     return subprocess.CompletedProcess(argv, child.returncode, out, err)
 
 
+class _Revokes:
+    """a picklable revoke (run.py hands an IntegrityRevoke object over)"""
+    calls = []
+
+    def __call__(self, reason):
+        _Revokes.calls.append(reason)
+
+
 class CustodyCheckTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -247,6 +255,77 @@ class CustodyCheckTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'deep tamper rejected synchronously'):
                     blc.custody_verify(FakeModule(True), mod_path, self.layer, digest, cache_dir, verdict_dir, [])
         self.assertEqual(calls, [False, True])
+
+    # go-device-worker r3 (DESIGN 9.1a): a sleeping check is handed to a parking runner and re-armed when it comes back
+    def wait_for(self, cond, timeout=10):
+        deadline = time.monotonic() + timeout
+        while not cond() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return cond()
+
+    def test_a_held_sleeper_does_not_start_walking_and_its_entry_names_the_wake(self):
+        walked = []
+        t0 = time.monotonic()
+        status = blc._background_check(self.layer, self.record, self.path, self.revoked.append,
+                                       fingerprint_fn=lambda: walked.append(1) or (self.record['fingerprint'], 10), delay_override=0.4)
+        self.assertTrue(self.wait_for(lambda: blc.sleeping_idents()))
+        entries = blc.park_sleepers({'base-layer-custody-check'})
+        try:
+            self.assertIsNotNone(entries)
+            self.assertEqual(len(entries), 1)
+            self.assertAlmostEqual(entries[0]['wake_monotonic'], t0 + 0.4, delta=0.2)
+            self.assertIs(entries[0]['status'], status)
+            time.sleep(0.8)   # past its wake: held, it cannot start the walk (the runner execs away from here)
+            self.assertEqual(walked, [])
+        finally:
+            blc.release_sleepers()
+        self.assertTrue(self.wait_for(lambda: status.get('done')))   # a failed park: the check goes on as before
+        self.assertEqual((walked, status['state']), ([1], 'confirmed'))
+
+    def test_a_walking_check_keeps_the_runner(self):
+        go = threading.Event()
+        status = blc._background_check(self.layer, self.record, self.path, self.revoked.append,
+                                       fingerprint_fn=lambda: go.wait(10) and (self.record['fingerprint'], 10), delay_override=0.01)
+        self.assertTrue(self.wait_for(lambda: status.get('state') == 'running'))
+        self.assertIsNone(blc.park_sleepers({'base-layer-custody-check'}))
+        self.assertTrue(blc._SLEEP_LOCK.acquire(timeout=1))   # refused without holding anything
+        blc._SLEEP_LOCK.release()
+        go.set()
+        self.assertTrue(self.wait_for(lambda: status.get('done')))
+
+    def test_rearmed_check_walks_with_the_same_status_and_revokes(self):
+        import pickle
+        status = blc._background_check(self.layer, self.record, self.path, _Revokes(), fingerprint_fn=lambda: ('0' * 64, 3),
+                                       delay_override=30)
+        self.assertTrue(self.wait_for(lambda: blc.sleeping_idents()))
+        entries = blc.park_sleepers({'base-layer-custody-check'})
+        try:
+            handed = pickle.loads(pickle.dumps({'status': status, 'entries': entries}))   # the runner state file
+        finally:
+            blc.release_sleepers()
+        self.assertIs(handed['entries'][0]['status'], handed['status'])
+        handed['entries'][0]['wake_monotonic'] = time.monotonic() - 1   # due: the worker woke the runner
+        _Revokes.calls.clear()
+        with mock.patch.object(blc, 'fingerprint', lambda *a, **k: ('0' * 64, 3)):
+            blc.rearm(handed['entries'])
+            self.assertTrue(self.wait_for(lambda: handed['status'].get('done')))
+        self.assertEqual(handed['status']['state'], 'revoked')
+        self.assertEqual(handed['status']['rearmed'], 1)
+        self.assertEqual(_Revokes.calls, ['base layer fingerprint differs from its custody record'])
+
+    def test_rearmed_check_keeps_the_cooldown_test_after_its_sleep(self):
+        walked = []
+        rec = dict(self.record, established=time.time() - 0.5)   # refreshed by another launch: 1 s of cooldown left
+        blc._store(self.path, rec)
+        entry = {'directory': self.layer, 'record': rec, 'custody_path': str(self.path), 'revoke': self.revoked.append,
+                 'recheck_s': 1.5, 'status': {'state': 'deferred'}, 'wake_monotonic': time.monotonic() - 5}
+        with mock.patch.object(blc, 'fingerprint', lambda *a, **k: walked.append(1) or (rec['fingerprint'], 10)):
+            blc.rearm([entry])
+            later = lambda: any(e['wake_monotonic'] > time.monotonic() + 0.3 for e in list(blc.SLEEPING.values()))
+            self.assertTrue(self.wait_for(later))   # slept 1 ms, read the record, sleeps out the cooldown
+            self.assertEqual(walked, [])
+            self.assertTrue(self.wait_for(lambda: entry['status'].get('done')))
+        self.assertEqual((walked, entry['status']['state']), ([1], 'confirmed'))
 
     def test_background_check_defaults_are_deferred_single_worker_niced_ioniced(self):
         self.assertGreaterEqual(blc.CUSTODY_CHECK_DELAY_S, 120.0)

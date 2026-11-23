@@ -29,6 +29,14 @@ class ColdLaunch(unittest.TestCase):
                 self.assertEqual(vars(up.call_args.args[0]), expected)
                 self.assertEqual(state['session']['id'], 'new')
 
+    def test_a_code_mode_run_never_cold_launches(self):
+        """goru review finding 5: a recipe forwarded by a run must not start a session that outlives the run."""
+        with patch.object(F, 'IN_RUN', True), patch.object(F, 'read_session', return_value=None), \
+                patch.object(F, 'cmd_up') as up:
+            with self.assertRaisesRegex(F.StepFailed, 'does not start a session'):
+                self.launch({})
+            up.assert_not_called()
+
     def test_failed_boot_does_not_continue(self):
         for failure in ({'ok': False, 'error': 'boot failed'}, F.Fail('boot', 'boot failed')):
             with self.subTest(failure=failure), patch.object(F, 'read_session', return_value=None), \

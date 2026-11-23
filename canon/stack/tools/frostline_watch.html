@@ -77,11 +77,11 @@ html, body { margin:0; }
 .vw .over.glass { background:var(--scrim); }
 .vw .who > span:last-child { min-width:0; }
 .vw .who b, .vw .who small { overflow:hidden; text-overflow:ellipsis; }
-.vw .stage { --ratio:402/874; --screen-w:min(calc((100dvh - 140px) * 402 / 874), calc(100vw - 36px)); }
+.vw .stage { --pt-w:402; --pt-h:874; --ratio:402/874; --screen-w:min(calc((100dvh - 140px) * var(--pt-w) / var(--pt-h)), calc(100vw - 36px)); }
 .vw.zoomed { overflow:auto; }
 .vw.zoomed .stage { position:relative; top:auto; margin-top:56px; min-height:calc(100dvh - 56px); }
 .vw.zoomed .stage .scr { width:var(--zoom-width); }
-.vw .stage.land { --screen-w:min(calc((100dvh - 140px) * 874 / 402), calc(100vw - 36px)); }
+.vw .stage.land { --screen-w:min(calc((100dvh - 140px) * var(--pt-h) / var(--pt-w)), calc(100vw - 36px)); }
 .vw .dev.ghost .scr, .vw .dev.ended .scr { background:var(--surface-2); }
 .vw .scr canvas { display:block; width:100%; height:100%; }
 .vw .dev.stale canvas { filter:saturate(.5) brightness(.92); }
@@ -106,8 +106,8 @@ html, body { margin:0; }
 .vw :focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
 @media (max-width:719px) {
   .vw .top { height:52px; padding:0 10px 0 8px; gap:6px; }
-  .vw .stage { top:52px; gap:12px; --screen-w:min(calc((100dvh - 128px) * 402 / 874), calc(100vw - 28px)); }
-  .vw .stage.land { --screen-w:min(calc((100dvh - 128px) * 874 / 402), calc(100vw - 28px)); }
+  .vw .stage { top:52px; gap:12px; --screen-w:min(calc((100dvh - 128px) * var(--pt-w) / var(--pt-h)), calc(100vw - 28px)); }
+  .vw .stage.land { --screen-w:min(calc((100dvh - 128px) * var(--pt-h) / var(--pt-w)), calc(100vw - 28px)); }
   .vw .dev { padding:7px; border-radius:40px; }
   .vw .scr { border-radius:33px; }
   .vw .cap { height:36px; }
@@ -119,7 +119,7 @@ html, body { margin:0; }
 .vw .driver button, .vw .rail button, .vw .tray .secondary, .vw #keep-control { background:var(--surface-2); color:var(--ink); }
 .vw .driver #give-control, .vw .tray .confirm { background:var(--accent); color:var(--accent-ink); }
 .vw #mode.you { background:var(--accent-soft); color:var(--accent); }
-.vw .stage.land.driving { --screen-w:min(calc((100dvh - 140px) * 874 / 402), calc(100vw - 288px)); }
+.vw .stage.land.driving { --screen-w:min(calc((100dvh - 140px) * var(--pt-h) / var(--pt-w)), calc(100vw - 288px)); }
 .vw .dev.controlled { box-shadow:0 0 0 3px var(--accent), var(--shadow); }
 .vw .controlled canvas { touch-action:none; cursor:crosshair; }
 .vw .rail { position:absolute; left:calc(100% + 14px); top:50%; transform:translateY(-50%); z-index:2; display:grid; gap:4px; padding:5px; border-radius:18px; background:var(--surface); box-shadow:var(--shadow); animation:rail-in 320ms cubic-bezier(.2,.8,.2,1) both; }
@@ -138,8 +138,8 @@ html, body { margin:0; }
   .vw .rail { left:50%; top:calc(100% + 8px); transform:translateX(-50%); grid-template-columns:repeat(4, max-content); animation:none; }
   .vw .rail button { width:auto; padding:0 8px; height:32px; }
   .vw .stage.driving .devwrap { margin-bottom:80px; }
-  .vw .stage.driving { --screen-w:min(calc((100dvh - 214px) * 402 / 874), calc(100vw - 32px)); }
-  .vw .stage.land.driving { --screen-w:min(calc((100dvh - 214px) * 874 / 402), calc(100vw - 32px)); }
+  .vw .stage.driving { --screen-w:min(calc((100dvh - 214px) * var(--pt-w) / var(--pt-h)), calc(100vw - 32px)); }
+  .vw .stage.land.driving { --screen-w:min(calc((100dvh - 214px) * var(--pt-h) / var(--pt-w)), calc(100vw - 32px)); }
   .vw .cap.counting .conn { display:none; }
 }
 @media (max-width:500px) {
@@ -212,8 +212,8 @@ html, body { margin:0; }
 }
 @media (max-width:899px) {
   .vw .details { top:auto; right:8px; bottom:8px; width:calc(100% - 16px); max-height:min(45dvh, 420px); transform-origin:bottom center; }
-  .vw.details-open:not(.zoomed) .stage { bottom:min(45dvh, 420px); --screen-w:min(calc((55dvh - 116px) * 402 / 874), calc(100vw - 32px)); }
-  .vw.details-open:not(.zoomed) .stage.land { --screen-w:min(calc((55dvh - 116px) * 874 / 402), calc(100vw - 32px)); }
+  .vw.details-open:not(.zoomed) .stage { bottom:min(45dvh, 420px); --screen-w:min(calc((55dvh - 116px) * var(--pt-w) / var(--pt-h)), calc(100vw - 32px)); }
+  .vw.details-open:not(.zoomed) .stage.land { --screen-w:min(calc((55dvh - 116px) * var(--pt-h) / var(--pt-w)), calc(100vw - 32px)); }
   .vw.details-open:not(.zoomed) .stage.driving { bottom:0; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -507,9 +507,10 @@ function render() {
   if (active && action?.ok && action.point && hostSeconds() - actionTime(action) < 4 &&
       (!app?.restarted || actionTime(action) >= app.t)) {
     const [x, y] = action.point;
+    const [pw, ph] = portraitPoints();
     const landscape = picture.width > picture.height;
-    marker.style.left = (x * 100 / (landscape ? 874 : 402)) + '%';
-    marker.style.top = (y * 100 / (landscape ? 402 : 874)) + '%';
+    marker.style.left = (x * 100 / (landscape ? ph : pw)) + '%';
+    marker.style.top = (y * 100 / (landscape ? pw : ph)) + '%';
     marker.hidden = false;
   } else {
     marker.hidden = true;
@@ -517,16 +518,29 @@ function render() {
   renderDetailControls(state);
 }
 
+function portraitPoints() {
+  if (Array.isArray(session?.screen) && session.screen.length === 2 && session.screen[0] > 0 && session.screen[1] > 0) {
+    return [session.screen[0], session.screen[1]];
+  }
+  if (picture.width > 0 && picture.height > 0) {
+    return [Math.min(picture.width, picture.height), Math.max(picture.width, picture.height)];
+  }
+  return [402, 874];
+}
+
 function resizePicture() {
+  const [pw, ph] = portraitPoints();
   const zoomed = fit === 'points' || fit === 'pixels';
-  const width = fit === 'points' ? (picture.width > picture.height ? 874 : 402) : (stillWidth || picture.width) / devicePixelRatio;
+  const width = fit === 'points' ? (picture.width > picture.height ? ph : pw) : (stillWidth || picture.width) / devicePixelRatio;
   document.querySelector('.vw').classList.toggle('zoomed', zoomed);
   const stage = id('stage');
+  stage.style.setProperty('--pt-w', String(pw));
+  stage.style.setProperty('--pt-h', String(ph));
   stage.style.setProperty('--zoom-width', width + 'px');
   const landscape = replay?.thumbnail ? [3, 4].includes(replay.orientation) :
     stillUrl && fit === 'pixels' ? stillWidth > stillHeight : picture.width > picture.height;
   stage.classList.toggle('land', landscape);
-  stage.style.setProperty('--ratio', landscape ? '874/402' : '402/874');
+  stage.style.setProperty('--ratio', landscape ? `${ph}/${pw}` : `${pw}/${ph}`);
 }
 
 function painted(image, meta) {
@@ -1465,9 +1479,10 @@ function setReplay(step) {
     image.hidden = true;
   }
   if (step?.thumbnail && step.point) {
+    const [pw, ph] = portraitPoints();
     const landscape = [3, 4].includes(step.orientation);
-    marker.style.left = step.point[0] * 100 / (landscape ? 874 : 402) + '%';
-    marker.style.top = step.point[1] * 100 / (landscape ? 402 : 874) + '%';
+    marker.style.left = step.point[0] * 100 / (landscape ? ph : pw) + '%';
+    marker.style.top = step.point[1] * 100 / (landscape ? pw : ph) + '%';
     marker.hidden = false;
   } else marker.hidden = true;
   resizePicture();
@@ -1545,8 +1560,9 @@ function showHighlight(frame, orientation, visible) {
     return;
   }
   const [left, top, width, height] = frame;
+  const [pw, ph] = portraitPoints();
   const landscape = orientation === 3 || orientation === 4;
-  const base = landscape ? [874, 402] : [402, 874];
+  const base = landscape ? [ph, pw] : [pw, ph];
   mark.style.left = left * 100 / base[0] + '%';
   mark.style.top = top * 100 / base[1] + '%';
   mark.style.width = width * 100 / base[0] + '%';

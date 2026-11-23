@@ -304,6 +304,22 @@ stop_front
 # canon4.9 H11 + P81: tell the runner this is a teardown, so it skips its 60 s wait for a relaunch request, and the periodic
 # app-data saves stop (lab 3 v163: in the run's host-owned control folder, not the prefix)
 TEARDOWN_CTL=$(control_dir) && : > "$TEARDOWN_CTL/teardown" 2>/dev/null || true
+# lab 3 v193 (Wave 2C): a warm-pool standby boots with no app-data store; the runner names the claimed app's own store in
+# CONTROL/claim-appdata.json (host-owned) when `up --warm` claims it. Taken only when this launch had no store and only
+# when it is $R/appdata/<device>/<bundle id> (no link), so the save below and the cfprefsd flush follow the claimed app.
+if [ -z "${FROSTLINE_APP_DATA_STORE:-}" ] && [ -n "${TEARDOWN_CTL:-}" ] && [ -f "$TEARDOWN_CTL/claim-appdata.json" ] && [ ! -L "$TEARDOWN_CTL/claim-appdata.json" ]; then
+  CLAIM_STORE=$(python3 -B -I - "$TEARDOWN_CTL/claim-appdata.json" "$R" <<'PY' 2>/dev/null
+import json, os, sys
+d = json.load(open(sys.argv[1]))
+store, bid, base = d.get('store') or '', d.get('bundle_id') or '', os.path.realpath(os.path.join(sys.argv[2], 'appdata'))
+parent = os.path.dirname(store)
+ok = (bid and os.path.basename(store) == bid and os.path.realpath(os.path.dirname(parent)) == base
+      and not os.path.islink(parent) and not os.path.islink(store))
+print(store if ok else '')
+PY
+)
+  [ -n "$CLAIM_STORE" ] && export FROSTLINE_APP_DATA_STORE="$CLAIM_STORE" && echo "claim app data store: $CLAIM_STORE"
+fi
 # canon4.25 goal 1 (lab 3 v55 L3-0308): cfprefsd writes dirty preferences only on its 10 s tick or when it gets SIGTERM
 # (_CFPrefsSynchronizer synchronizeForDaemonTermination), so a value set in the last 10 s before down was lost to the KILL
 # below. TERM this launch's own cfprefsd first (its PIDs from killrun's list of this launch's processes; the program path

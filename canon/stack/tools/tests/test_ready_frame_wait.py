@@ -29,7 +29,7 @@ class Wait(unittest.TestCase):
         c = Clock()
         with mock.patch.object(F, 'display_present_ns', return_value=(1300, 1200), create=True), \
                 mock.patch.object(F, 'frame_bytes', side_effect=lambda s: b'old' if c.t < 0.4 else b'new'), \
-                mock.patch.object(F, 'content_sha', side_effect=lambda raw: raw), \
+                mock.patch.object(F, 'content_sha', side_effect=lambda raw, w=None: raw), \
                 mock.patch.object(F.time, 'sleep', c.sleep), \
                 mock.patch.object(F.ReadyWatch, '_find', return_value=True), \
                 mock.patch.object(F, '_milestone_lines', return_value=(b'frostline-milestone name=ui-ready mono_us=1', 1)):

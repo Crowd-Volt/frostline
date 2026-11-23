@@ -206,7 +206,10 @@ def take_device(argv):
 def sudo_argv(args, interactive, device=None):
     base = [SUDO] + ([] if interactive else ['-n']) + ['-u', SVC, '-H', BIN]
     dev = device or (None if take_device(args)[1] else (DEVICE_ARG or os.environ.get('FROSTLINE_DEVICE')))
-    return base + (['--device', dev] if dev else []) + list(args)
+    # An inner call of a code-mode run reaches only its member's own device, checked by the service at dispatch, so a device
+    # that changed hands mid-run or is only shared with the member is refused (goru review finding 4).
+    mark = ['--run-owner-only'] if os.environ.get('FROSTLINE_RUN_ID') else []
+    return base + mark + (['--device', dev] if dev else []) + list(args)
 
 
 def strip_device(args):
@@ -1379,13 +1382,13 @@ def stream_sources(argv2, sources, flags, interactive):
 OUTPUT_OPTS = {'report': {'--run', '--out', '--max-mb', '--shots', '--redact'},
                'doctor': {'--out', '--redact', '--deadline', '--max-launches'},   # only `doctor --bundle` writes a file (below)
                'record': {'--seconds', '--region', '--scale', '--max-mb', '--slowmo', '--strip-every', '--strip-count',
-                          '--motion-timeout', '--min-frames'},
+                          '--motion-timeout', '--min-frames', '--owner'},
                'strip': {'--out', '--every', '--count', '--from', '--to', '--cols', '--crop', '--element', '--motion', '--name'},
                'motion': {'--element', '--channel', '--plot', '--every', '--fields', '--top', '--target-fps', '--layers',
                           '--frames', '--mb', '--max-mb'},
                'audio': {'--out', '--mux', '--fps', '--window'},
                # lab 5 r14: explore writes its sheet and pictures into --out (diff only reads: handed over as is)
-               'explore': {'--out', '--screens', '--depth', '--minutes', '--per-screen', '--scale', '--skip', '--only', '--alerts', '--names'}}
+               'explore': {'--out', '--screens', '--depth', '--minutes', '--per-screen', '--scale', '--device-type', '--skip', '--only', '--alerts', '--names'}}
 STAGE_MARK = '.frostline-stage'
 STILL_EXIT = 17   # frostline.py EXIT['still']
 
@@ -1678,6 +1681,14 @@ def copy_back(stage, target, destination=None):
     return problems
 
 
+def _unlink_at(destination, name):
+    try:
+        destination.validate()
+        os.unlink(name, dir_fd=destination.fd)
+    except OSError:
+        pass
+
+
 def cleanup_output_stage(stage, identity, *, empty_only=False):
     """Remove only the stage inode created/opened for this invocation."""
     fd = None
@@ -1803,6 +1814,23 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
             prep.callback(shutil.rmtree, stage, ignore_errors=True)
         except OSError as e:
             return _out_fail(cmd, json_out, 'cannot make a staging dir under /var/tmp: %s' % e, nxt, code=125, error='stage')
+        if background:
+            # goru re-review finding 5: the marker is published BEFORE the service can spawn the detached recorder, so
+            # `record --stop DIR` reaches the take whatever happens to this process or the start reply (was: published only
+            # after a clean reply, and an interrupted start left a recorder that no stop could address)
+            try:
+                destination.validate()
+                marker = os.open(STAGE_MARK, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=destination.fd)
+                with os.fdopen(marker, 'w') as f:
+                    f.write(str(stage) + '\n')
+                    f.flush()
+                    os.fsync(f.fileno())
+                prep.callback(_unlink_at, destination, STAGE_MARK)
+                destination.validate()
+            except OSError as e:
+                return _out_fail(cmd, json_out, 'cannot publish the recording marker %s before the start (%s)' % (
+                                 target / STAGE_MARK, e.strerror or e), 'frostline record NEW_DIR --background ...', code=125,
+                                 error='publication')
     stage_stat = stage.lstat()
     stage_identity = (stage_stat.st_dev, stage_stat.st_ino)
     new_rest = _set_value(rest, idx, '--out' if cmd in ('report', 'doctor', 'strip', 'explore') else None, str(stage)) if idx is not None else \
@@ -1853,22 +1881,23 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
     (stage / '.redact.json').unlink(missing_ok=True)
     if cmd == 'record' and not stop and rc == 2 and not cleanup_output_stage(stage, stage_identity, empty_only=True):
         # A usage refusal before the recorder started has no output to recover.
+        if background:
+            _unlink_at(destination, STAGE_MARK)
         sys.stdout.buffer.write(data)
         sys.stdout.flush()
         return rc
-    if background and rc == 0:
-        try:
-            destination.validate()
-            marker = os.open(STAGE_MARK, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=destination.fd)
-            with os.fdopen(marker, 'w') as f:
-                f.write(str(stage) + '\n')
-            destination.validate()
-        except OSError as e:
-            return _out_fail(cmd, json_out, 'cannot publish recording marker; stage retained at %s' % stage,
-                             'inspect retained stage', code=125, error='publication')
-        sys.stdout.buffer.write(data)
-        sys.stdout.flush()
-        return rc
+    if background:
+        # the marker is already published; any other answer than a clean start leaves the take's state unknown (a detached
+        # recorder may run): keep stage and marker so `record --stop DIR` ends it, and copy nothing while it may still write
+        if rc == 0:
+            sys.stdout.buffer.write(data)
+            sys.stdout.flush()
+            return rc
+        return _out_fail(cmd, json_out, 'the recording start did not answer cleanly (%s); a recorder may be running: its stage '
+                         'is kept at %s' % (service_reason(data, rc), stage), 'frostline record --stop %s' % target,
+                         code=rc if rc > 0 else 125, error='uncertain-start',
+                         recovery=recovery_records(data) + [{'path': str(stage), 'role': 'client-stage', 'target': str(target),
+                                   'state': 'start-uncertain; stop with record --stop', 'authorization': 'caller'}])
     problems = copy_back(stage, target, destination)
     sys.stdout.buffer.write(data)
     sys.stdout.flush()
@@ -3117,12 +3146,16 @@ def member_devices_up(inventory, account):
 
 
 def run_as_caller(argv, json_out, interactive):
-    """agent-loop lane: `frostline run (- | -c SCRIPT) [--timeout S] [--out-tokens N] [--wait S]` as the calling member"""
+    """Run a code-mode script as the calling member."""
     import frostline_run as RUN
     import frostline_svc as S
     import frostline_users as USERS
+    if argv[1:] == ['--types']:
+        sys.stdout.write(RUN.typescript_declaration())
+        return 0
     rest = argv[1:]
     code_inline, stdin_script, timeout, out_tokens, wait = None, False, RUN.DEFAULT_TIMEOUT_S, RUN.DEFAULT_OUT_TOKENS, 0
+    engine, lang, source_path = 'bwrap', None, None
 
     def fail(error, message, next_step='frostline help run'):
         result = RUN.cap_result(dict(ok=False, cmd='run', error=error, message=message, next=next_step, exit=2),
@@ -3161,18 +3194,45 @@ def run_as_caller(argv, json_out, interactive):
         elif tok.startswith('--wait='):
             wait = tok.split('=', 1)[1]
             k += 1
+        elif tok in ('--engine', '--lang') and k + 1 < len(rest):
+            if tok == '--engine':
+                engine = rest[k + 1]
+            else:
+                lang = rest[k + 1]
+            k += 2
+        elif tok.startswith('--engine='):
+            engine = tok.split('=', 1)[1]
+            k += 1
+        elif tok.startswith('--lang='):
+            lang = tok.split('=', 1)[1]
+            k += 1
+        elif not tok.startswith('-') and tok.endswith(('.js', '.ts')) and source_path is None:
+            source_path = tok
+            k += 1
         else:
-            return fail('usage', 'run takes stdin (-) or inline script (-c SCRIPT)')
+            return fail('usage', 'run takes stdin (-), inline script (-c SCRIPT), or a .js or .ts file')
     try:
         S.refuse_service_account()
     except S.SvcError as error:
         return fail(error.kind, error.message, error.extra.get('next', 'frostline help run'))
-    if code_inline is not None:
+    if source_path is not None:
+        if engine != 'goru' or code_inline is not None or stdin_script:
+            return fail('usage', 'file input requires --engine goru and a single source')
+        file_lang = source_path.rsplit('.', 1)[-1]
+        if lang is not None and lang != file_lang:
+            return fail('usage', '--lang disagrees with the file extension')
+        lang = file_lang
+        try:
+            with open(source_path, 'rb') as source:
+                script = source.read(RUN.MAX_SCRIPT_BYTES + 1).decode('utf-8')
+        except (OSError, UnicodeError) as error:
+            return fail('usage', str(error))
+    elif code_inline is not None:
         script = code_inline
     elif stdin_script:
         script = sys.stdin.read(RUN.MAX_SCRIPT_BYTES + 1)
     else:
-        return fail('usage', 'provide - for stdin or -c SCRIPT')
+        return fail('usage', 'provide - for stdin, -c SCRIPT, or a .js or .ts file')
 
     try:
         run_seconds = float(timeout)
@@ -3183,31 +3243,26 @@ def run_as_caller(argv, json_out, interactive):
     def run_started():
         deadline[0] = time.monotonic() + run_seconds
 
-    def _exec_cli(cli_args, run_id):
+    def _exec_cli(cli_args, run_id, cleanup=False):
+        """one inner call as the member, within a wall budget (the run's deadline, at most RUN.MAX_CALL_S) and a byte budget on
+        its reply, both enforced while it runs; the teardown of a run has its own budget past the run's deadline"""
         env = dict(env_for(True), FROSTLINE_RUN_ID=run_id)
-        remaining = min(300, deadline[0] - time.monotonic())
+        remaining = RUN.CLEANUP_BUDGET_S if cleanup else min(RUN.MAX_CALL_S, deadline[0] - time.monotonic())
         if remaining <= 0:
             return {'ok': False, 'error': 'timeout', 'message': 'run deadline reached before the inner call'}
-        p = subprocess.Popen([sys.executable, '-B', os.path.abspath(ENTRY)] + list(cli_args),
-                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                             env=env, start_new_session=True)
         try:
-            stdout, _ = p.communicate(timeout=remaining)
-        except subprocess.TimeoutExpired:
-            # Give sudo a chance to forward the signal to the service-side command.
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(p.pid, signal.SIGTERM)
-            try:
-                p.communicate(timeout=0.7)
-            except subprocess.TimeoutExpired:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(p.pid, signal.SIGKILL)
-                p.communicate(timeout=1)
+            # a timeout gives sudo a chance to forward SIGTERM to the service-side command before the kill
+            stdout, code, status = RUN.run_capped([sys.executable, '-B', os.path.abspath(ENTRY)] + list(cli_args), env=env, timeout=remaining)
+        except OSError as error:
+            return {'ok': False, 'error': 'cli', 'message': 'inner call could not start: %s' % (error.strerror or error)}
+        if status == 'timeout':
             return {'ok': False, 'error': 'timeout', 'message': 'inner call reached the run deadline'}
+        if status == 'too-large':
+            return {'ok': False, 'error': 'budget', 'message': 'inner call reply exceeds %d bytes' % RUN.MAX_CALL_REPLY_BYTES}
         try:
             return json.loads(stdout.decode(errors='replace').strip().splitlines()[-1])
         except (ValueError, IndexError):
-            return {'ok': False, 'error': 'cli', 'message': 'inner call returned no JSON (exit %d)' % p.returncode}
+            return {'ok': False, 'error': 'cli', 'message': 'inner call returned no JSON (exit %d)' % code}
 
     multi = bool(USERS.multi_user())
     device = DEVICE_ARG
@@ -3226,7 +3281,10 @@ def run_as_caller(argv, json_out, interactive):
                 seen['rows'] = {}
         return seen['rows']
 
-    if multi and RUN.policy_status(True)[0]:
+    # One policy decision for the whole admission (goru review finding 4): it is read once here and handed to run_script, and
+    # on a team box the device is verified as the caller's own whatever that decision says.
+    policy = RUN.policy_status(multi)
+    if multi:
         try:
             device = run_device(device, inventory)
         except ValueError as error:
@@ -3243,7 +3301,8 @@ def run_as_caller(argv, json_out, interactive):
         return member_devices_up(inventory() if multi else seen.get('rows') or {}, account)
 
     out = RUN.run_script(script, _exec_cli, multi_user=multi, device=device, timeout=timeout, out_tokens=out_tokens,
-                         wait=wait, devices_up=devices_up, on_start=run_started)
+                         wait=wait, policy=policy, devices_up=devices_up, on_start=run_started, engine=engine, lang=lang,
+                         cleanup_cli=lambda cli_args, run_id: _exec_cli(cli_args, run_id, cleanup=True))
     if json_out:
         print(json.dumps(out, ensure_ascii=False, separators=(',', ':')))
     else:
@@ -3381,6 +3440,12 @@ def main():
         sys.exit(_out_fail(cmd, json_out, problem, 'frostline help ' + cmd, error='usage'))
     interactive = sys.stdin.isatty()
     passthrough = list(sys.argv[1:])
+    if cmd == 'doctor' and not CU.help_requested(argv[1:]) and not any(x for x in argv[1:] if not x.startswith('-')) \
+            and not {'--bundle', '--bisect', '--last'} & set(argv[1:]):
+        # the machine check runs the ACTIVE sandbox check here, as the member (the service account cannot run the member's
+        # launcher), and hands the answer to the service-side doctor, which prints the row
+        import frostline_run as RUN
+        passthrough += ['--sandbox-probe', RUN.doctor_probe_json(RUN.doctor_sandbox_check(multi_user=bool(USERS.multi_user()), run_check=True))]
     import frostline_guard as G
     G.detach_stdin(argv)   # tooling lane: sudo (use_pty) and the CLI's children no longer eat the caller's stdin
     if argv and argv[0] in CU.ALIASES:   # tooling lane (audit row 14): `frostline list` = `frostline apps`
@@ -3521,7 +3586,7 @@ def main():
         sys.exit(compare_as_caller(argv, json_out, interactive))
     if argv and argv[0] in ('dev', 'project') and not CU.help_requested(argv[1:]):   # agent-loop lane
         sys.exit(dev_as_caller(argv, json_out, interactive))
-    if argv and argv[0] == 'run' and argv[1:2] not in (['show'], ['list']) and not CU.help_requested(argv[1:]):   # agent-loop lane: sandboxed Python code mode
+    if argv and argv[0] == 'run' and argv[1:2] not in (['show'], ['list']) and not CU.help_requested(argv[1:]):
         sys.exit(run_as_caller(argv, json_out, interactive))
     if argv and argv[0] in ('svc', 'job') and not CU.help_requested(argv[1:]):   # agent-loop lane: your own background processes
         sys.exit(svc_as_caller(argv, json_out, interactive))

@@ -294,11 +294,12 @@ EXT.exec_extension(path, ['hello'], device=None, session=None, json_out=False, f
         ext = self.executable(self.bin, 'frostline-custom', 'echo ok\n')
         path, fd = resolve_open('custom', self.prefix, str(self.bin), restricted=False)
         try:
-            ext.chmod(0o4755)
-            with mock.patch.object(EXT.os, 'execve') as execve:
-                with self.assertRaises(OSError):
-                    EXT.exec_extension(path, [], device=None, session=None, json_out=False, fd=fd)
-                execve.assert_not_called()
+            for mode in (0o4755, 0o2755):
+                with self.subTest(mode=oct(mode)), mock.patch.object(EXT.os, 'execve') as execve:
+                    ext.chmod(mode)
+                    with self.assertRaises(PermissionError):
+                        EXT.exec_extension(path, [], device=None, session=None, json_out=False, fd=fd)
+                    execve.assert_not_called()
             ext.chmod(0o755)
             with mock.patch.object(EXT.os, 'getxattr', return_value=b'cap', create=True), \
                     mock.patch.object(EXT.os, 'execve') as execve:
@@ -370,62 +371,31 @@ EXT.exec_extension(path, ['hello'], device=None, session=None, json_out=False, f
                 self.assertEqual(payload['path'], env['PATH'])
                 self.assertFalse(payload['leaked'])
 
-    def test_exec_extension_enforces_no_new_privs_and_fails_closed(self):
+    def test_extension_can_reenter_public_wrapper_for_service_handoff(self):
         if os.getuid() == 0:
             self.skipTest('run the installed client as a non-root test user')
-        ext = self.bin / 'frostline-custom'
-        ext.write_text(f'#!{sys.executable}\n' + r"""
-from pathlib import Path
-for line in Path('/proc/self/status').read_text().splitlines():
-    if line.startswith('NoNewPrivs:'):
-        print(line.split(':', 1)[1].strip())
-        break
+        self.executable(self.bin, source='exec "$FROSTLINE_BIN" up\n')
+        # Observe the flag in the re-entered wrapper, where installed clients would invoke sudo.
+        self.executable(self.bin, 'frostline', r"""
+while read -r key value; do
+    if [ "$key" = NoNewPrivs: ]; then
+        printf '%s %s\n' "$1" "$value"
+        exit 0
+    fi
+done </proc/self/status
+exit 1
 """)
-        ext.chmod(0o755)
-        self.executable(self.bin, 'frostline')
-
-        # 1. Direct exec_extension sets PR_SET_NO_NEW_PRIVS=1 before fexecve.
-        script = f"""
-import os, sys
-from pathlib import Path
-sys.path.insert(0, {str(TOOLS)!r})
-import frostline_ext as EXT
-os.chdir({str(self.cwd)!r})
-EXT.exec_extension(Path({str(ext)!r}), [], device=None, session=None, json_out=False)
-"""
-        result = subprocess.run([sys.executable, '-B', '-c', script],
-                                env={'PATH': str(self.bin), 'HOME': str(self.root)},
-                                capture_output=True, text=True, timeout=15)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), '1', 'exec_extension must enforce NoNewPrivs: 1 in child')
-
-        # 2. Full client entrypoint sets PR_SET_NO_NEW_PRIVS=1 in the exec'd extension.
-        entry_script = ("import runpy, sys, frostline_client_main as c; c.team_member = lambda: False; "
-                        "c.handover = lambda *a, **kw: sys.exit(99); runpy.run_path('frostline_client.py', run_name='__main__')")
-        entry_env = {
+        script = ("import runpy, sys, frostline_client_main as c; c.team_member = lambda: False; "
+                  "c.handover = lambda *a, **kw: sys.exit(99); runpy.run_path('frostline_client.py', run_name='__main__')")
+        env = {
             'HOME': str(self.root), 'USER': 'extension-test-user',
             'PATH': str(self.bin), 'FROSTLINE_HOME': str(self.prefix), 'FROSTLINE_STATE': str(self.root / 'state'),
             'FROSTLINE_SERVICE_USER': 'extension-test-service',
         }
-        entry_res = subprocess.run([sys.executable, '-B', '-c', entry_script, 'custom'],
-                                   cwd=TOOLS, env=entry_env, capture_output=True, text=True, timeout=15)
-        self.assertEqual(entry_res.returncode, 0, entry_res.stderr)
-        self.assertEqual(entry_res.stdout.strip(), '1')
-
-        # 3. Fail closed if prctl fails or cannot be loaded: never invoke os.execve.
-        fake_libc = SimpleNamespace(prctl=mock.Mock(return_value=-1))
-        with mock.patch('ctypes.CDLL', return_value=fake_libc), \
-                mock.patch.object(EXT.os, 'execve') as execve:
-            with self.assertRaises(OSError):
-                EXT.exec_extension(ext, [], device=None, session=None, json_out=False)
-            execve.assert_not_called()
-            fake_libc.prctl.assert_called_once()
-
-        with mock.patch('ctypes.CDLL', side_effect=OSError('no libc')), \
-                mock.patch.object(EXT.os, 'execve') as execve:
-            with self.assertRaises(OSError):
-                EXT.exec_extension(ext, [], device=None, session=None, json_out=False)
-            execve.assert_not_called()
+        result = subprocess.run([sys.executable, '-B', '-c', script, 'custom'],
+                                cwd=TOOLS, env=env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), 'up 0')
 
     def test_explicit_frostline_wrapper_accepted_when_cwd_is_wrapper_directory(self):
         if os.getuid() == 0:

@@ -419,11 +419,13 @@ def show(run_dir, session, how, kit, route, cli, device=None, alive=None, now=No
         dc = result.get('dyld_cache') or {}
         vc = result.get('view_cache') or {}
         sc = result.get('screen_scale') or {}
+        dp = result.get('device_profile') or {}
         ts = result.get('time_scale')
         out['runtime'] = {
             'shared_cache': {'state': dc.get('state'), **({'reason': _text(dc['reason'], scrub)[:200]} if dc.get('reason') else {})} if dc else None,
             'resource_view': vc.get('state'),
             'screen_scale': {'app': sc.get('app'), 'display_px': sc.get('display_px')} if sc else None,
+            **({'device_profile': {k: dp.get(k) for k in ('id', 'name', 'points', 'sha256') if k in dp}} if dp else {}),
             'time_scale': ts if not isinstance(ts, dict) else {k: ts.get(k) for k in ('n', 'token') if k in ts},
             'cpus': (result.get('cpu_list') or {}).get('cpus'),
             'child_env': result.get('child_env_passthrough'),

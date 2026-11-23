@@ -1,16 +1,67 @@
-/* frostline canon4.2: logical points and render scale of the one owned display. Every 320x640 site
- * (DisplayHost, the FrontBoard host scene, the provider lease check, the IOHID touch injector, the probe, the glass
- * bench) reads this header. Default: the iPhone 17 class screen, 402 x 874 pt, rendered at 1x (1 px = 1 pt).
- * iPhone 17 (iPhone18,3) is 1206 x 2622 px at 3x on the device and the Mac simulator; see
- * a private note. Apps can be told 2x or 3x (fl_screen_app_scale, below); the framebuffer stays 1x. */
+/* frostline canon4.2: logical points and render scale of the one owned display. Every site that needs the screen size
+ * (DisplayHost, the FrontBoard host scene, the provider lease check, the IOHID touch injector, the AX system-wide element,
+ * the screenshot cache, the SpringBoard stand-in alerts, the probe, the glass bench) reads this header.
+ * device-sizes step 1 (2026-11-20): the size is the device profile's, not a constant. run.py --device-profile exports
+ * FROSTLINE_SCREEN_PT="W,H" (points, portrait) and FROSTLINE_SCREEN_SAFE="top,bottom" (the profile's portrait safe area,
+ * points) into the device environment, which every process of the device inherits (spawn_env.h copies DisplayHost's
+ * environment). Unset = the iPhone 17 class screen, 402 x 874 pt with safe area 62/34, exactly as before. A malformed value
+ * makes the getters answer 0: DisplayHost refuses to start (display.c screen_geometry_init), so no device runs on it.
+ * The framebuffer is rendered at 1x (1 px = 1 pt); apps can be told 2x or 3x (fl_screen_app_scale, below).
+ * Profiles: canon/stack/devices/<id>.json. */
 #ifndef FROSTLINE_SCREEN_GEOMETRY_H
 #define FROSTLINE_SCREEN_GEOMETRY_H
-#ifndef FL_SCREEN_PT_W
-#define FL_SCREEN_PT_W 402
-#endif
-#ifndef FL_SCREEN_PT_H
-#define FL_SCREEN_PT_H 874
-#endif
+#include <stdlib.h>
+/* Strict "A,B" parser: two decimal numbers (digits, at most one '.' each, no sign, no spaces). 1 = parsed. */
+static inline int fl__screen_pair(const char *e, double *a, double *b) {
+    double v[2] = {0, 0}; int k = 0, digits = 0, dot = 0; double frac = 0;
+    if (!e || !*e) return 0;
+    for (const char *c = e;; c++) {
+        if (*c >= '0' && *c <= '9') {
+            if (digits >= 6) return 0;
+            if (dot) { frac /= 10; v[k] += (*c - '0') * frac; } else v[k] = v[k] * 10 + (*c - '0');
+            digits++;
+        } else if (*c == '.' && !dot && digits) { dot = 1; frac = 1; }
+        else if ((*c == ',' && k == 0) || (!*c && k == 1)) {
+            if (!digits || (dot && frac == 1)) return 0;
+            if (!*c) break;
+            k = 1; digits = 0; dot = 0; frac = 0;
+        } else return 0;
+    }
+    *a = v[0]; *b = v[1]; return 1;
+}
+/* The screen in points: w then h. Defaults 402 x 874; malformed or out of range (whole points, 200 <= w < h <= 1400) = 0 x 0. */
+static inline void fl__screen_size(int *w, int *h) {
+    static int cw = -1, ch = -1;   /* -1 = not read yet; the value never changes within a process */
+    if (cw < 0) {
+        const char *e = getenv("FROSTLINE_SCREEN_PT"); double a = 402, b = 874; int ok = 1;
+        if (e && *e) ok = fl__screen_pair(e, &a, &b) && a == (int)a && b == (int)b && a >= 200 && a < b && b <= 1400;
+        ch = ok ? (int)b : 0; cw = ok ? (int)a : 0;
+    }
+    *w = cw; *h = ch;
+}
+static inline int fl_screen_pt_w(void) { int w, h; fl__screen_size(&w, &h); return w; }
+static inline int fl_screen_pt_h(void) { int w, h; fl__screen_size(&w, &h); return h; }
+/* The profile's portrait safe area in points (top, bottom). Defaults 62/34; malformed = 0/0 (only the opt-in scene
+ * safe-area fallback and the system alert platter read it; DisplayHost refuses a malformed value at start). */
+static inline void fl__screen_safe(double *t, double *b) {
+    static double ct = -1, cb = -1;
+    if (ct < 0) {
+        const char *e = getenv("FROSTLINE_SCREEN_SAFE"); double x = 62, y = 34; int ok = 1;
+        if (e && *e) ok = fl__screen_pair(e, &x, &y) && x <= 200 && y <= 200;
+        cb = ok ? y : 0; ct = ok ? x : 0;
+    }
+    *t = ct; *b = cb;
+}
+static inline double fl_safe_top(void) { double t, b; fl__screen_safe(&t, &b); return t; }
+static inline double fl_safe_bottom(void) { double t, b; fl__screen_safe(&t, &b); return b; }
+/* 1 when FROSTLINE_SCREEN_PT and FROSTLINE_SCREEN_SAFE (if set) are well formed. */
+static inline int fl_screen_geometry_valid(void) {
+    double t, b; fl__screen_safe(&t, &b);
+    const char *s = getenv("FROSTLINE_SCREEN_SAFE");
+    return fl_screen_pt_w() > 0 && (!(s && *s) || t > 0 || b > 0);
+}
+#define FL_SCREEN_PT_W (fl_screen_pt_w())
+#define FL_SCREEN_PT_H (fl_screen_pt_h())
 #ifndef FL_SCREEN_SCALE
 #define FL_SCREEN_SCALE 1
 #endif
@@ -21,22 +72,21 @@
 /* CA display mode bits (ca_display_info.h ca_display_info_mode: 14-bit width, 14-bit height, 60 Hz 16.16 at bit 29,
  * color code 1 and encoding 1): 320x640 = 0x1087800000a00140, 402x874 = 0x1087800000da8192. */
 #define FL_SCREEN_CA_MODE (UINT64_C(0x1087800000000000) | (uint64_t)FL_SCREEN_PX_W | ((uint64_t)FL_SCREEN_PX_H << 14))
-/* iPhone 17 portrait safe area in points (MEASURED in the Mac reference layer dump: header at y 62, UITabBar 83 =
- * 49 + 34). Used only by the opt-in scene safe-area fallback (FROSTLINE_SCENE_SAFE_AREA, host_scene.m). */
-#define FL_SAFE_TOP 62.0
-#define FL_SAFE_BOTTOM 34.0
+/* The portrait safe area in points: the profile's (iPhone 17 default 62/34, MEASURED in the Mac reference layer dump:
+ * header at y 62, UITabBar 83 = 49 + 34; device-sizes step 0 Mac probe per size). Read by the system alert platter. */
+#define FL_SAFE_TOP (fl_safe_top())
+#define FL_SAFE_BOTTOM (fl_safe_bottom())
 #if FL_SCREEN_SCALE != 1
 #error "FL_SCREEN_SCALE is the framebuffer's scale and stays 1; the scale apps see is fl_screen_app_scale() below"
 #endif
 /* lab 3 v126 (screen scale phase 2): the scale APPS are told, 1..3 (LINUX_DISPLAY_SCREEN_SCALE, set by run.py --screen-scale;
- * unset = 1). With N > 1 the genuine CA virtual display is 402N x 874N px, so every app-side producer agrees: CADisplay's mode
+ * unset = 1). With N > 1 the genuine CA virtual display is WN x HN px (402N x 874N on the default), so every app-side producer agrees: CADisplay's mode
  * (pixel size), MobileGestalt main-screen-width/height/scale (SIMULATOR_MAINSCREEN_*, read by -[CADisplayMode preferredScale]
  * for the main display: QuartzCore 23F77 0x17000, MEASURED by disassembly), FBSDisplayConfiguration (pixelSize 402N x 874N,
  * scale N, bounds 402 x 874 pt) and UIScreen. UIKit then draws backing stores at N. Everything DisplayHost owns stays in points
  * at 1x: its hosted root, the render buffer, the framebuffer, present records, recordings, screenshots, the touch injector and
  * the ui-tree; QuartzCore's composite samples the Nx backing stores down into the 1x framebuffer (lab 3 v125 cost table:
  * REPORT-v125-screen-scale.md). Returns 0 for a malformed value (callers refuse to start). */
-#include <stdlib.h>
 static inline unsigned fl_screen_app_scale(void) {
     static unsigned cached;   /* 0 = not read yet; 0xffffffff = malformed */
     if (!cached) {

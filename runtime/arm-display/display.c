@@ -299,8 +299,19 @@ extern int xpc_pipe_routine_reply(xpc_object_t);
 extern void xpc_dictionary_set_mach_send(xpc_object_t, const char *, mach_port_t);
 static mach_port_t registry, display, ca, frontboard_observer;
 static void *framebuffer;
-/* canon4.2: the owned screen is screen_geometry.h (iPhone 17 class, 402x874 pt at 1x). */
-static const uint32_t width=FL_SCREEN_PX_W, height=FL_SCREEN_PX_H, scale=FL_SCREEN_SCALE;
+/* canon4.2: the owned screen is screen_geometry.h, at 1x. device-sizes step 1: its size is the device profile's
+ * (FROSTLINE_SCREEN_PT; default 402x874), read once by screen_geometry_init before anything is sized from it. */
+static uint32_t width, height;
+static const uint32_t scale=FL_SCREEN_SCALE;
+/* 0, or EINVAL for a malformed FROSTLINE_SCREEN_PT / FROSTLINE_SCREEN_SAFE (the device does not start) */
+static int screen_geometry_init(void) {
+ if(!fl_screen_geometry_valid()){
+  fprintf(stderr,"linux-display screen-size refused FROSTLINE_SCREEN_PT=%s FROSTLINE_SCREEN_SAFE=%s\n",
+   getenv("FROSTLINE_SCREEN_PT")?getenv("FROSTLINE_SCREEN_PT"):"(unset)",getenv("FROSTLINE_SCREEN_SAFE")?getenv("FROSTLINE_SCREEN_SAFE"):"(unset)");
+  return EINVAL;}
+ width=(uint32_t)FL_SCREEN_PX_W;height=(uint32_t)FL_SCREEN_PX_H;
+ return 0;
+}
 static pthread_t registry_thread, display_thread, ca_thread, frontboard_observer_thread;
 enum { FRONTBOARD_XPC_MAX_PEERS=4, FRONTBOARD_XPC_MAX_MESSAGES=8 };
 static dispatch_queue_t frontboard_xpc_queue;
@@ -1200,8 +1211,9 @@ void linux_display_finish(void) {
  * UIKit/GraphicsServices then compute their own screen and window bounds.
  * A conflicting inherited device configuration is refused, not overwritten. */
 static int configure_simulator_screen(void) {
+ if(screen_geometry_init())return EINVAL;
  const char *names[]={"SIMULATOR_MAINSCREEN_WIDTH","SIMULATOR_MAINSCREEN_HEIGHT","SIMULATOR_MAINSCREEN_SCALE"};
- /* lab 3 v126: the app-visible screen is the virtual display, 402N x 874N px at scale N (screen_geometry.h fl_screen_app_scale) */
+ /* lab 3 v126: the app-visible screen is the virtual display, WN x HN px at scale N (screen_geometry.h fl_screen_app_scale) */
  uint32_t n=fl_screen_app_scale();if(!n)return EINVAL;
  uint32_t dimensions[]={width*n,height*n,scale*n};char values[3][16];
  if(!width||!height||width*n>=65536||height*n>=65536||!scale||scale*n>255)return EINVAL;
@@ -2939,6 +2951,7 @@ int linux_display_start(const char *path) {
 #endif
  /* lab 3 v126: apps told 2x/3x need the genuine CA server (its virtual display carries the Nx mode); the synthetic
   * CARenderServer reply (ca_display_info.h) is 1x only. A malformed LINUX_DISPLAY_SCREEN_SCALE refuses too. */
+ if(screen_geometry_init())return EINVAL;   /* device-sizes step 1: before the framebuffer is sized from it */
  if(!fl_screen_app_scale() || (fl_screen_app_scale()>1 && !genuine)){
   fprintf(stderr,"linux-display screen-scale refused value=%s genuine=%d\n",getenv("LINUX_DISPLAY_SCREEN_SCALE"),genuine!=NULL);return EINVAL;}
  const char *iohid=getenv("LINUX_DISPLAY_IOHID_TRANSPORT");
