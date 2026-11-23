@@ -78,6 +78,8 @@ from types import ModuleType
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from functools import partial as _warm_partial
 import frostline_warm_pool as WP
+import frostline_type_secret as TS   # cv-ci r2: flow secrets into React Native fields
+from frostline_type_secret import _alnum, _subseq
 import frostline_config as FC   # noqa: E402
 CFG = FC.resolve()
 INSTALLED, R, CANON, RUNS = CFG.installed, CFG.state, CFG.stack, CFG.runs
@@ -11796,6 +11798,7 @@ def _type_text(a, *, secret_text=None):
     deletes sensitive plans on success/failure, and reports its length. Flows skip
     field checks so raw command/query/before-after files are never created.
     """
+    TS.FORGET_READS[0] = bool(a.secret)   # cv-ci r2: until the next type (a --submit reads the secret field too)
     s = live_session()
     text = a.text
     if a.secret:
@@ -11830,8 +11833,9 @@ def _type_text(a, *, secret_text=None):
                 'a character' if a.secret else repr(''.join(c for c in text if hid_keys(c) is None))))
         # lab 4 L4-0138: every HID type checks the field (L4-0137 did it for --secret only); --no-check skips it
         check = getattr(a, 'check', True)
-        before = field_values(s) if check else None
-        if check and type_echo_enabled(before, a.secret):
+        paced = check and getattr(a, 'paced_check', False)   # cv-ci r2: a flow secret into a React Native field
+        before = (TS.settled(lambda: field_values(s)) if paced else field_values(s)) if check else None
+        if check and not paced and type_echo_enabled(before, a.secret):
             out.update(type_echo(s, text, keys, before))
             out['field_secure'] = True if out.get('compare') in ('hash', 'length') else field_secure
             return out
@@ -11966,7 +11970,7 @@ def field_values(s, only_pid=None, key=None):
                 return None
             nodes = [dict(n, synthetic='hosted', pid=x['pid'], hi=int(n.get('i', 0))) for x in h for n in x['nodes']]
         else:
-            nodes = get_tree(s, False, extra, forget=bool(key)).get('nodes', [])
+            nodes = get_tree(s, False, extra, forget=bool(key) or TS.FORGET_READS[0]).get('nodes', [])
     except Fail:
         return None
     out = {}
@@ -12015,15 +12019,6 @@ def _accented(v, text):
     """L4-0138: the field holds a letter with a diacritic the typed text did not have (the press-and-hold popover's pick)"""
     import unicodedata
     return any(unicodedata.decomposition(c) and c not in text for c in v)
-
-
-def _subseq(a, b):
-    it = iter(b)
-    return all(c in it for c in a)
-
-
-def _alnum(v):
-    return ''.join(c for c in str(v).casefold() if c.isalnum())
 
 
 # flow-speed r1: the first HID try's pace for a React Native text input. A controlled RN field (its JavaScript sets the value back
@@ -12324,6 +12319,9 @@ def secret_check(s, text, keys, before, secret=True):
             r = {'check': 'ok: the app changed the text (%d characters arrived)' % st[1]}
             if retyped:   # r2: a retype that ended in a formatted value still tells the pace that worked
                 r['retype_gap_ms'] = gap
+            return r
+        if secret and isinstance(st, tuple) and not _secure(after[i]) and (  # cv-ci r2: frostline_type_secret.formatted
+                r := TS.formatted(before.get(i), after[i], text, retyped, gap, _format_verdict)):
             return r
         if retyped >= SECRET_RETYPES:
             return {'ok': False, 'check': 'mismatch: the field holds %s characters where %d were typed, after %d retypes%s' % (
@@ -17259,7 +17257,8 @@ def _flow_step(s, st, out_dir, state):
         text = str(a.get('text') if isinstance(arg, dict) else arg)
         sensitive = bool(MAE.secret_spans(text, state.get('_secrets', [])))
         args = argparse.Namespace(text=None if sensitive else text, via=None,
-                                  secret=sensitive, verify=not sensitive, check=not sensitive,
+                                  secret=sensitive, verify=not sensitive, check=not sensitive or TS.flow_secret_check(state, RN_TYPE_ON, _rn_class),
+                                  paced_check=sensitive and TS.flow_secret_check(state, RN_TYPE_ON, _rn_class),
                                   responder_hint=state.get('_field_cls') if sensitive else None)   # flow-speed r2
         r = cmd_type(args, secret_text=text) if sensitive else cmd_type(args)
         if not r.get('ok'):
