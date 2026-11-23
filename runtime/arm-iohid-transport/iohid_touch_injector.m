@@ -9,6 +9,7 @@
 #include <math.h>
 #include <limits.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -24,6 +25,7 @@
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include "../arm-display/screen_geometry.h"
+#include "plan_claim.h"
 
 typedef struct __IOHIDEvent *CVTouchEventRef;
 extern CVTouchEventRef IOHIDEventCreateDigitizerEvent(const void *, uint64_t,
@@ -447,6 +449,24 @@ static CVTouchEventRef make_key(uint32_t context, uint32_t usage_page, uint32_t 
 #ifndef CV_PLAN_DIR
 #define CV_PLAN_DIR "/frames"
 #endif
+/* plan_claim.h: the probes as Linux syscalls relative to a held CV_PLAN_DIR descriptor (a Darling path miss re-reads the whole
+ * directory). Set up once, on the injector thread (the only caller); any failure, or FROSTLINE_PLAN_NATIVE=0, keeps the path calls. */
+static cv_plan_sys_fn plan_sys;
+static int plan_dirfd = -2;   /* -2 not tried, -1 path calls */
+static int plan_native_ready(void) {
+    if (plan_dirfd != -2) return plan_dirfd >= 0;
+    plan_dirfd = -1;
+    const char *off = getenv("FROSTLINE_PLAN_NATIVE");
+    if (off && !strcmp(off, "0")) return 0;
+    plan_sys = (cv_plan_sys_fn)dlsym(RTLD_DEFAULT, "__linux_syscall");
+    int fd = plan_sys ? open(CV_PLAN_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
+    /* the syscalls answer on this kernel and the directory does not case-fold (plan_claim.h CONTRACT) */
+    if (fd >= 0 && cv_plan_present(plan_sys, fd, ".") == 1 && cv_plan_dir_usable(plan_sys, fd)) plan_dirfd = fd;
+    else if (fd >= 0) close(fd);
+    fprintf(stderr, "frostline-plan-claim native=%d\n", plan_dirfd >= 0);
+    return plan_dirfd >= 0;
+}
+
 static int claim_plan(int index) {
     if (index < 1 || index > INT_MAX - 1) return EINVAL;
     char queued[160], taken[160], cancelled[160];
@@ -461,15 +481,27 @@ static int claim_plan(int index) {
     return error;
 }
 
+/* plan_claim.h first (one Linux syscall per probe); its "no answer" falls back to claim_plan's path calls */
+static int claim_plan_fast(int index) {
+    if (index >= 1 && index <= INT_MAX - 1 && plan_native_ready()) {
+        int native = cv_plan_claim_native(plan_sys, plan_dirfd, index);
+        if (native >= 0) return native;
+    }
+    return claim_plan(index);
+}
+
 /* Reads /frames/frostline-input-plan-<plan>.bin exactly once. */
 static int read_plan(int plan, struct cv_plan *out) {
     if (!out || plan < 1) return EINVAL;
-    int admission = claim_plan(plan);
+    int admission = claim_plan_fast(plan);
     if (admission) return admission;
-    char path[96];
-    snprintf(path, sizeof(path), "/frames/frostline-input-plan-%d.taken", plan);
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    char path[160];
+    snprintf(path, sizeof(path), CV_PLAN_DIR "/frostline-input-plan-%d.taken", plan);
+    /* the claim never followed a link; neither does the read, and a FIFO must not block the injector: only a regular file is a plan */
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return errno;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode)) { close(fd); return EINVAL; }
     size_t want = sizeof(struct cv_plan_header);
     size_t offset = 0;
     while (offset < want) {
@@ -1083,13 +1115,13 @@ static void *run(void *context) {
             }
         }
         clock_gettime(CLOCK_MONOTONIC, &last_plan);
-        char path[96];
-        snprintf(path, sizeof(path), "/frames/frostline-input-plan-%d.taken", index);
+        char path[160];
+        snprintf(path, sizeof(path), CV_PLAN_DIR "/frostline-input-plan-%d.taken", index);
         unlink(path);   /* consumed exactly once; keeps /frames bounded */
         if (pending == ECANCELED) {
             record(i, "{\"event\":\"frostline-plan-cancelled\",\"plan\":%d}", index);
             write_result(index, "cancelled", ECANCELED);
-            snprintf(path, sizeof(path), "/frames/frostline-input-plan-%d.cancel", index);
+            snprintf(path, sizeof(path), CV_PLAN_DIR "/frostline-input-plan-%d.cancel", index);
             unlink(path);
             continue;
         }

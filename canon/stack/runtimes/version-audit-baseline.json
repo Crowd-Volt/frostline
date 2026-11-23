@@ -807,6 +807,12 @@
     "digest": "207ff3f30b545e3d27cf2a1e76f3ae312da092450c621c459af507c107b49ef6"
    }
   },
+  "runtime/arm-iohid-transport/plan_claim.h": {
+   "offset": {
+    "count": 2,
+    "digest": "5f3bee302030127afdf1016f8a32dfa52cc41c72625e2e6d3406bc75eb934f32"
+   }
+  },
   "runtime/arm-keyboard-service/keyboard_service.m": {
    "offset": {
     "count": 12,
