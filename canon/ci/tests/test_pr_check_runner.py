@@ -2,9 +2,11 @@
 this worktree exactly as it is (an uncommitted edit and an untracked file included, an ignored file not), its output comes back line by
 line and its exit status is this run's, and a runner that cannot be reached means the check runs here and says so.
 A fake `ssh` on PATH runs the remote command on this box with HOME set to a folder of the test, so `~/fl.git` is a bare repository there."""
+import fcntl
 import importlib.util
 import json
 import os
+import select
 import subprocess
 import sys
 import tempfile
@@ -78,7 +80,7 @@ class Runner(unittest.TestCase):
                         FROSTLINE_PR_CHECK_DURATIONS_CACHE=str(self.root / 'cache.json'),
                         GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
         for k in ('FROSTLINE_PR_CHECK_SLOT_HELD', 'FROSTLINE_PR_CHECK_BUDGET_HELD', 'FROSTLINE_PR_CHECK_RUN_DIR', 'FROSTLINE_PR_CHECK_RUNNER',
-                  'FROSTLINE_PR_CHECK_ON_RUNNER', 'FROSTLINE_PR_CHECK_SPLIT_S'):
+                  'FROSTLINE_PR_CHECK_ON_RUNNER', 'FROSTLINE_PR_CHECK_SPLIT_S', 'FROSTLINE_PR_CHECK_REQUIRE_RUNNER'):
             self.env.pop(k, None)
 
     def git(self, *args, cwd=None):
@@ -139,10 +141,11 @@ import os, unittest
 class T(unittest.TestCase):
     def test_base(self):
         self.assertEqual(os.environ.get('FROSTLINE_CLI_QUALITY_BASE'), 'abc123')
+        self.assertEqual(os.environ.get('FROSTLINE_KIT_RELEASE'), '4.37.17')
 ''')
-        rc, out = self.check('--runner', 'fake-host', '--suite', 's', FROSTLINE_CLI_QUALITY_BASE='abc123')
+        rc, out = self.check('--runner', 'fake-host', '--suite', 's', FROSTLINE_CLI_QUALITY_BASE='abc123', FROSTLINE_KIT_RELEASE='4.37.17')
         self.assertEqual(rc, 0, out)
-        self.assertIn('FROSTLINE_CLI_QUALITY_BASE=abc123 bash -c', self.ssh_log.read_text())
+        self.assertIn('FROSTLINE_CLI_QUALITY_BASE=abc123 FROSTLINE_KIT_RELEASE=4.37.17 bash -c', self.ssh_log.read_text())
 
     def test_only_a_revision_is_forwarded(self):
         spec = importlib.util.spec_from_file_location('pr_check_src_probe2', SRC)
@@ -187,6 +190,61 @@ class T(unittest.TestCase):
         self.assertIn('PR-CHECK runner fake-host unreachable', out)
         self.assertIn('running here', out)
         self.assertEqual(rc, 0, log.read_text())
+
+    def test_busy_runner_sends_heartbeats_until_a_worktree_is_free(self):
+        source = self.repo / 'canon/ci/pr_check.py'
+        source.write_text(source.read_text().replace('RUNNER_SILENCE_S = 100', 'RUNNER_SILENCE_S = 2')
+                          .replace('sleep 20 & timer=', 'sleep .1 & timer='))
+        worktrees = self.runner_home / 'wt'
+        worktrees.mkdir()
+        env = dict(self.env, FROSTLINE_PR_CHECK_REQUIRE_RUNNER='1')
+        locks = [(worktrees / f'lock{i}').open('w') for i in range(1, 4)]
+        for lock in locks:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        cmd = [sys.executable, str(source), '--runner', 'fake-host', '--suite', 's']
+        try:
+            # After one silence timeout has elapsed, a healthy admission is still queued.
+            with subprocess.Popen(cmd, cwd=self.repo, env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True) as client:
+                try:
+                    self.assertTrue(select.select([client.stdout], [], [], 30)[0], 'runner did not report queue admission')
+                    self.assertIn('all 3 worktrees busy', client.stdout.readline())
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        client.wait(timeout=2.3)
+                    for lock in locks:
+                        lock.close()
+                    output, _ = client.communicate(timeout=45)
+                    self.assertEqual(client.returncode, 0, output)
+                finally:
+                    if client.poll() is None:
+                        client.kill()
+        finally:
+            for lock in locks:
+                lock.close()
+
+    def test_a_silent_runner_is_lost_even_if_its_pipe_is_open(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('pr_check_runner_watchdog', SRC)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        read, write = os.pipe()
+        try:
+            with os.fdopen(read, 'rb') as stream:
+                os.write(write, b'PR-CHECK runner heartbeat\n')
+                lines = mod.runner_lines(stream, silence=0.1)
+                self.assertEqual(next(lines), 'PR-CHECK runner heartbeat\n')
+                with self.assertRaisesRegex(TimeoutError, 'no runner heartbeat'):
+                    next(lines)
+        finally:
+            os.close(write)
+
+    def test_a_release_check_does_not_queue_locally_after_losing_the_runner(self):
+        rc, out = self.check('--runner', 'fake-host', '--suite', 's', FL_FAKE_SSH_DOWN='1',
+                             FROSTLINE_PR_CHECK_REQUIRE_RUNNER='1')
+        self.assertEqual(rc, 2, out)
+        self.assertIn('PR-CHECK CANNOT RUN: runner fake-host unreachable', out)
+        self.assertNotIn('; running here', out)
+        self.assertNotIn('PR-CHECK tests', out)
 
     def test_a_worktree_is_reused_and_left_clean_for_the_next_check(self):
         rc, out = self.check('--runner', 'fake-host', '--suite', 's')

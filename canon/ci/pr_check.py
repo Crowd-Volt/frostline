@@ -72,6 +72,7 @@ import importlib.util
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -1930,9 +1931,13 @@ RUNNER_ENV = 'FROSTLINE_PR_CHECK_RUNNER'
 RUNNER_REPO = '~/fl.git'
 RUNNER_WORKTREES = 3
 RUNNER_MARK = 'PR-CHECK runner '
+RUNNER_HEARTBEAT = RUNNER_MARK + 'heartbeat'
+RUNNER_SILENCE_S = 100
+RUNNER_SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15',
+              '-o', 'ServerAliveInterval=20', '-o', 'ServerAliveCountMax=4']
 # Variables that decide what a check compares against travel with it: a frozen release line sets FROSTLINE_CLI_QUALITY_BASE to its
 # base so the CLI quality baseline and the entry-point ratchet compare with that, not with a main that moved on after the freeze.
-RUNNER_FORWARD_ENV = ('FROSTLINE_CLI_QUALITY_BASE',)
+RUNNER_FORWARD_ENV = ('FROSTLINE_CLI_QUALITY_BASE', 'FROSTLINE_KIT_RELEASE')
 
 
 def runner_env(environ=None):
@@ -1946,6 +1951,18 @@ set -u; umask 002
 exec 3<&0
 id=$1; shift
 cd ~ || exit 97
+# Keep a separate heartbeat, including while a busy runner is waiting for its worktree.
+(
+  trap 'kill "${timer:-}" 2>/dev/null; exit' TERM
+  owner=$$
+  while kill -0 "$owner" 2>/dev/null; do
+    echo "PR-CHECK runner heartbeat"
+    sleep 20 & timer=$!
+    wait "$timer"
+  done
+) &
+pulse=$!
+trap 'kill "$pulse" 2>/dev/null; git -C %(repo)s update-ref -d "refs/check/$id"' EXIT
 mkdir -p ~/wt
 W=; n=%(n)d
 for i in $(seq 1 $n); do
@@ -1956,7 +1973,7 @@ done
 if [ -z "$W" ]; then
   i=$(( $(printf %%s "$id" | cksum | cut -d' ' -f1) %% n + 1 ))
   echo "PR-CHECK runner $(hostname): all $n worktrees busy, waiting for w$i"
-  exec 9>~/wt/lock$i; flock 9; W=~/wt/w$i
+  exec 9>~/wt/lock$i; flock 9 || exit 97; W=~/wt/w$i
 fi
 [ -d "$W" ] || git -C %(repo)s worktree add -q --detach "$W" "refs/check/$id" || exit 97
 cd "$W" || exit 97
@@ -1967,10 +1984,10 @@ echo "PR-CHECK runner $(hostname): commit $(git rev-parse --short=12 HEAD) (this
 export FROSTLINE_PR_CHECK_WORKERS_PER_CPU=${FROSTLINE_PR_CHECK_WORKERS_PER_CPU:-1.5}
 export FROSTLINE_PR_CHECK_MAX_WORKERS=${FROSTLINE_PR_CHECK_MAX_WORKERS:-12}
 # Non-interactive Bash ignores SIGINT for asynchronous commands. Restore the default before Python starts.
-FROSTLINE_PR_CHECK_ON_RUNNER=1 env --default-signal=INT python3 canon/ci/pr_check.py "$@" < /dev/null &
+FROSTLINE_PR_CHECK_ON_RUNNER=1 env --default-signal=INT python3 canon/ci/pr_check.py "$@" < /dev/null 9>&- &
 pid=$!
 # the caller closes stdin when it ends early: then the check is ended (fd 3: an & list without job control reads /dev/null)
-{ cat <&3 > /dev/null 2>&1; kill -TERM $pid 2>/dev/null; } > /dev/null 2>&1 &
+{ cat <&3 > /dev/null 2>&1; kill -TERM $pid 2>/dev/null; } > /dev/null 2>&1 9>&- &
 watch=$!
 exec 3<&-
 wait $pid; rc=$?
@@ -2068,11 +2085,29 @@ def affected_selection(suites):
     return sel, why
 
 
+def runner_lines(stream, silence=RUNNER_SILENCE_S):
+    pending = b''
+    fd = stream.fileno()
+    while True:
+        if not select.select([fd], [], [], silence)[0]:
+            raise TimeoutError('no runner heartbeat for %s s' % silence)
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            if pending:
+                yield pending.decode(errors='replace')
+            return
+        *lines, pending = (pending + chunk).split(b'\n')
+        for line in lines:
+            yield line.decode(errors='replace') + '\n'
+
+
 def run_on_runner(host, args, fetch=None, *, allow_local=True):
     """Return the runner's exit status, or None when the caller may fall back locally."""
 
+    require_runner = bool(os.environ.get('FROSTLINE_PR_CHECK_REQUIRE_RUNNER'))
+
     def unavailable(reason):
-        if allow_local:
+        if allow_local and not require_runner:
             say(f'{RUNNER_MARK}{host} {reason}; running here')
             return None
         say(f'PR-CHECK CANNOT RUN: runner {host} {reason}; use --local to run the full check here')
@@ -2087,19 +2122,25 @@ def run_on_runner(host, args, fetch=None, *, allow_local=True):
     if subprocess.run(['git', '-C', str(REPO), 'rev-parse', '-q', '--verify', 'refs/remotes/origin/main'], capture_output=True).returncode == 0:
         refspecs.append('+refs/remotes/origin/main:refs/remotes/origin/main')   # --changed / --affected need the merge base there
     t0 = time.time()
-    push = subprocess.run(['git', '-C', str(REPO), 'push', '-q', '--no-verify', url] + refspecs, capture_output=True, text=True,
-                          env=dict(os.environ, GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=15'))
+    try:
+        push = subprocess.run(['git', '-C', str(REPO), 'push', '-q', '--no-verify', url] + refspecs,
+                              capture_output=True, text=True, timeout=105,
+                              env=dict(os.environ, GIT_SSH_COMMAND=shlex.join(RUNNER_SSH)))
+    except subprocess.TimeoutExpired:
+        return unavailable('git push timed out after 105 s')
     if push.returncode != 0:
         detail = (push.stderr.strip().splitlines() or [f'exit {push.returncode}'])[-1][:160]
         return unavailable(f'unreachable (git push: {detail})')
     script = RUNNER_SCRIPT % {'n': RUNNER_WORKTREES, 'repo': RUNNER_REPO, 'out': RUNNER_OUT}
     remote = ' '.join(runner_env() + ['bash -c']) + ' ' + shlex.quote(script) + ' pr-check-runner ' + ' '.join(shlex.quote(x) for x in [ref.split('/', 2)[2]] + list(args))
-    p = subprocess.Popen(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=30', host, remote],
-                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', bufsize=1)
+    p = subprocess.Popen([*RUNNER_SSH, host, remote],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     started = False
     where = None
     try:
-        for line in p.stdout:
+        for line in runner_lines(p.stdout):
+            if line.rstrip() == RUNNER_HEARTBEAT:
+                continue
             if not started and line.startswith(RUNNER_MARK) and ': commit ' in line:
                 started = True
                 where = line.rstrip().rsplit(' in ', 1)[-1]
@@ -2107,6 +2148,10 @@ def run_on_runner(host, args, fetch=None, *, allow_local=True):
             sys.stdout.write(line)
             sys.stdout.flush()
         rc = p.wait()
+    except TimeoutError as e:
+        say(f'{RUNNER_MARK}{host}: {e}; nothing from it counts. Run it again.')
+        p.terminate()
+        return 2
     finally:
         if p.poll() is None:              # this run is ending early (SIGTERM, Ctrl-C): closing stdin ends the check on the runner
             try:
@@ -2114,16 +2159,17 @@ def run_on_runner(host, args, fetch=None, *, allow_local=True):
             except OSError:
                 pass
             try:
-                p.wait(30)
+                p.wait(5)
             except subprocess.TimeoutExpired:
                 p.kill()
+                p.wait()
     if not started:
         return unavailable(f'did not start the check (ssh exit {rc})')
     if rc == 255:
         say(f'{RUNNER_MARK}{host}: the connection was lost during the check; nothing from it counts. Run it again.')
         return 2
     for name, local in (fetch or {}).items():      # what the check wrote there (a file a failed run did not write is not there)
-        r = subprocess.run(['ssh', '-o', 'BatchMode=yes', host, f'cat {shlex.quote(where)}/{RUNNER_OUT}/{name}.json'], capture_output=True)
+        r = subprocess.run([*RUNNER_SSH, host, f'cat {shlex.quote(where)}/{RUNNER_OUT}/{name}.json'], capture_output=True)
         if r.returncode == 0 and r.stdout:
             Path(local).write_bytes(r.stdout)
             say(f'{RUNNER_MARK}{host}: {name} copied to {local}')
@@ -2296,6 +2342,7 @@ def main(argv=None):
         env.pop('FROSTLINE_PR_CHECK_SHORT_DIR', None)
         env.pop('FROSTLINE_PR_CHECK_RUN_DIR', None)   # this run's folder: a nested check a test starts makes its own (inside this budget)
         env.pop(RUNNER_ENV, None)                    # a local fallback must also keep nested fixture checks local
+        env.pop('FROSTLINE_PR_CHECK_REQUIRE_RUNNER', None)
         if do_lint:
             rc = max(rc, lint(env))
         if do_tests:

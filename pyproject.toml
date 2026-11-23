@@ -6,6 +6,10 @@ dependencies = []
 
 [dependency-groups]
 dev = ["ruff==0.17.5", "ty"]
+proof-lint = [
+    "tree-sitter==0.25.2",
+    "tree-sitter-bash==0.25.1",
+]
 
 [tool.uv]
 package = false
