@@ -1210,25 +1210,8 @@ class HomeWatch:
 
 
 def context_id(fr, *, bounded=False):
-    paths = fr.glob('uis-initialization-*.json')
-    if bounded:
-        from itertools import islice
-        paths = islice(paths, 512)
-    rows = sorted(paths, key=lambda p: (p.lstat() if bounded else p.stat()).st_mtime, reverse=True)
-    for p in rows[:200]:
-        try:
-            value = _control_receipt(p, 256 * 1024) if bounded else json.loads(p.read_text())
-        except (OSError, ValueError):
-            continue
-        for holder in (value.get('frame') or {}, value):
-            if not isinstance(holder, dict):
-                continue
-            snap = holder.get('snapshot')
-            layers = holder.get('scene_layers') or (snap.get('layers') if isinstance(snap, dict) else None)
-            for layer in layers or []:
-                if layer.get('is_ca_context') and int(layer.get('level', 0)) == 0 and int(layer.get('context_id') or 0):
-                    return int(layer['context_id'])
-    return None
+    from frostline_framelogs import context_id as frame_context_id
+    return frame_context_id(fr, read_receipt=_control_receipt if bounded else None)
 
 
 # ------------------------------------------------------------------------------------------------ input channels

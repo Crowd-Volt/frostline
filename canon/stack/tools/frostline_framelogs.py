@@ -23,6 +23,8 @@ FROSTLINE_FRAMELOGS=off to disable.
   python3 frostline_framelogs.py FRAMES OUT      one copy now (for scripts and for a look at a live device)
 """
 import json, os, re, stat, sys, threading, time
+from collections.abc import Callable
+from itertools import islice
 from pathlib import Path
 
 PERIOD_S = 2.0
@@ -33,6 +35,60 @@ RD = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 WR = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
 CHUNK = 1 << 20
 RESTART = b'\n--- frostline: the source file started again (relaunch or a new frames/) ---\n'
+
+
+def _level_zero_context(layers: object, key: str, *, snapshot: bool = False) -> int | None:
+    if not isinstance(layers, list):
+        return None
+    for layer in layers:
+        if not isinstance(layer, dict) or (snapshot and not layer.get('is_ca_context')):
+            continue
+        try:
+            level = int(layer.get('level', 0))
+            context = int(layer.get(key) or 0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if level == 0 and context:
+            return context
+    return None
+
+
+def context_id(
+    frames: Path, *, read_receipt: Callable[[Path, int], dict] | None = None
+) -> int | None:
+    """Find the app context, preferring snapshots over scene-layer-set receipts."""
+    paths = frames.glob('uis-initialization-*.json')
+    if read_receipt is not None:
+        paths = islice(paths, 512)
+    rows = []
+    for path in paths:
+        try:
+            mtime = (path.lstat() if read_receipt is not None else path.stat()).st_mtime
+        except OSError:
+            continue
+        rows.append((mtime, path))
+    rows.sort(key=lambda row: row[0], reverse=True)
+
+    fallback = None
+    for _, path in rows[:200]:
+        try:
+            value = read_receipt(path, 256 * 1024) if read_receipt is not None else json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(value, dict):
+            continue
+        for holder in (value.get('frame'), value):
+            if not isinstance(holder, dict):
+                continue
+            snap = holder.get('snapshot')
+            layers = holder.get('scene_layers') or (snap.get('layers') if isinstance(snap, dict) else None)
+            context = _level_zero_context(layers, 'context_id', snapshot=True)
+            if context is not None:
+                return context
+        # A refused first frame may leave no snapshot even after the scene starts drawing.
+        if fallback is None and value.get('event') == 'scene-layer-set':
+            fallback = _level_zero_context(value.get('layers'), 'context')
+    return fallback
 
 
 def _mb(name, default):
