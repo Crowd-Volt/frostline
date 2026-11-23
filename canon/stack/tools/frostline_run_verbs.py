@@ -26,7 +26,13 @@ labels labels_total rows rows_total nodes tree screen diff baseline verdict blan
 hits found matches label x y c confidence text language logs lines cursor source size bytes status
 run runs disk reclaimable planned before after limits down detail checks next ports forwards address host port
 url loopback registered build added removed targets report archive diagnostic pass failed tests passed skipped
-available result docs verbs examples content plan warnings anomalies truncated image_attached image_reason image_bounds image_scale image_error
+available result docs verbs examples content plan warnings anomalies truncated
+changed_vs_last gen refs partial frozen frame index expected presented snapshots snapshot quota action posture
+applied shift served misses moves values samples stutters missed missed_frames layers samples_total target_fps
+limits report steps summary analysis proof saved renamed replaced files bytes
+on t_start time_scale timeline t hitch_count hitches t_s gap_ms span_s period_ms app_fps missed_total element
+element_held_frames time_base cx cy opacity sx sy angle distance duration_ms duration_s overshoot_pct residual_rms
+outputs n target accepted phase available why clock clock_why state ready_by profile root sha256 subject image_attached image_reason image_bounds image_scale image_error
 """.split()
 )
 PRIVATE_KEY = re.compile(
@@ -144,7 +150,7 @@ def vector(value: object, count: int) -> list[Any]:
 
 
 def option_type(kind: str) -> str:
-    """the TypeScript type of a route option kind (fl.d.ts and the verb-argument errors use the same words)"""
+    """Type notation for an option in a legacy JSON step"""
     if kind == "F":
         return "boolean"
     if kind == "N2":
@@ -161,7 +167,7 @@ def option_type(kind: str) -> str:
 
 
 def verb_usage(name: str) -> str:
-    """one line: how to call d.verb(NAME, ...), from the route record"""
+    """One line describing a legacy JSON step"""
     route = routes()[name]
     params = [option_type(kind) for kind in route["pos"]]
     for i, choices in enumerate(route.get("choices", [])):
@@ -192,7 +198,7 @@ def verb_usage(name: str) -> str:
             + more
             + "}"
         )
-    return f'd.verb("{name}"' + (", {" + ", ".join(fields) + "})" if fields else ")")
+    return f"{name} step" + (": {" + ", ".join(fields) + "}" if fields else "")
 
 
 SAFE_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,39}")
@@ -210,7 +216,7 @@ def flag_name(key: str) -> str:
 
 
 class VerbArgsError(ValueError):
-    """d.verb arguments that do not fit the route: names the argument, says what is wrong and prints the accepted shape"""
+    """A malformed CLI route argument, with the accepted step shape"""
 
     kind = "usage"
 
@@ -233,7 +239,7 @@ class VerbArgsError(ValueError):
             else ""
         )
         shape = f" Accepted: {self.accepted}" if self.accepted else ""
-        super().__init__(f'd.verb("{self.verb}"): {argument} {problem}.{hint}{shape}')
+        super().__init__(f"{self.verb}: {argument} {problem}.{hint}{shape}")
 
     def record(self) -> dict[str, Any]:
         out: dict[str, Any] = {"argument": self.argument}
@@ -472,7 +478,7 @@ def _flag_argv(
                     f"{name} needs admin permission for this option",
                 )
         try:
-            tail = _one_flag(flag, kind, value, root, opts) or tail
+            tail = append_flag(flag, kind, value, root, opts) or tail
         except ValueError as error:
             raise VerbArgsError(
                 name,
@@ -482,7 +488,7 @@ def _flag_argv(
     return opts, tail
 
 
-def _one_flag(
+def append_flag(
     flag: str, kind: str, value: object, root: Path, opts: list[str]
 ) -> list[str] | None:
     """append FLAG's argv to OPTS; a wait condition returns its tail instead"""
@@ -651,3 +657,123 @@ def generic_outputs(
         if route["flags"].get("--" + key) in ("PO", "PO-")
     )
     return [Path(artifact_path(root, value, output=True)) for value in sources]
+
+
+def rename(args: dict[str, Any], names: dict[str, str]) -> dict[str, Any]:
+    return {names.get(key, key): value for key, value in args.items()}
+
+
+def condition_flags(args: dict[str, Any], *, prefix: str = "") -> dict[str, Any]:
+    flags: dict[str, Any] = {}
+    for key, value in args.items():
+        if key in ("visible", "gone") and isinstance(value, str):
+            value = [value]
+        if key == "timeout":
+            value = f"{value}s"
+        flags[prefix + key] = value
+    return flags
+
+
+def look_args(args: dict[str, Any]) -> dict[str, Any]:
+    args = dict(args)
+    image = args.pop("image", False)
+    if isinstance(zoom := args.get("zoom"), dict):
+        args["zoom"] = ",".join(str(zoom[key]) for key in ("x", "y", "w", "h"))
+    if args.pop("diff", False):
+        args["diff"] = "last"
+    return {
+        "image": image,
+        "flags": rename(
+            args, {"allLabels": "all-labels", "saveBaseline": "save-baseline"}
+        ),
+    }
+
+
+def gesture_args(args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    kind = args["kind"]
+    if kind == "multitouch":
+        return "multitouch", {"pos": [args["plan"]]}
+    flags = condition_flags(args.get("expect", {}), prefix="expect-")
+    if kind == "pinch":
+        pos = [args["center"]["x"], args["center"]["y"], args["scale"]]
+        for key in ("distance", "angle"):
+            if key in args:
+                flags[key] = args[key]
+        if "durationMs" in args:
+            flags["duration"] = f"{args['durationMs']}ms"
+        return "pinch", {"pos": pos, "flags": flags}
+    flags["to"] = [args["to"]["x"], args["to"]["y"]]
+    for key, flag in (("holdMs", "ms"), ("moveMs", "move-ms"), ("afterMs", "after-ms")):
+        if key in args:
+            flags[flag] = f"{args[key]}ms"
+    return "hold", {
+        "pos": [args["fromPoint"]["x"], args["fromPoint"]["y"]],
+        "flags": flags,
+    }
+
+
+def watch_duration(value: object, unit: str) -> float:
+    from frostline_cliux import DUR_RE
+
+    match = DUR_RE.fullmatch(str(value))
+    if not match or match[1] == "wall":
+        raise ValueError("watch durations need a number of app seconds or milliseconds")
+    amount = float(match[2])
+    source = match[3] or unit
+    if source != unit:
+        amount = amount / 1000 if unit == "s" else amount * 1000
+    if not math.isfinite(amount):
+        raise ValueError("watch duration must be finite")
+    return amount
+
+
+def watch_action(step: dict[str, Any]) -> str:
+    """Compile a CLI watch step to a typed call before sending the check."""
+    name = step["name"]
+    args = normalized(name, step.get("args", {}))
+    pos, flags = args["pos"], args["flags"]
+    if not isinstance(pos, list):
+        raise ValueError("watch step arguments must name their target")
+    fields: dict[str, Any] = {}
+    expect = {}
+    for key, value in flags.items():
+        if key.startswith("expect-"):
+            expect[key.removeprefix("expect-")] = value
+        else:
+            fields[key] = value
+    if "timeout" in expect:
+        expect["timeout"] = watch_duration(expect["timeout"], "s")
+    if expect:
+        fields["expect"] = expect
+    if name in ("tap-label", "tap") and 1 <= len(pos) <= 2:
+        target = (
+            {"label": pos[0]}
+            if name == "tap-label"
+            else ({"x": pos[0], "y": pos[1]} if len(pos) == 2 else {"ref": pos[0]})
+        )
+        return (
+            "d.tap("
+            + json.dumps(target)
+            + ","
+            + json.dumps(rename(fields, {"hold": "holdMs"}))
+            + ")"
+        )
+    if name == "wait-for" and len(pos) == 1:
+        return "d.wait(" + json.dumps(pos[0]) + "," + json.dumps(fields) + ")"
+    if name == "type" and len(pos) == 1:
+        return (
+            "d.type("
+            + json.dumps(pos[0])
+            + ","
+            + json.dumps(rename(fields, {"replace": "clear"}))
+            + ")"
+        )
+    if name == "key" and len(pos) == 1:
+        if "hold" in fields:
+            fields["holdMs"] = round(watch_duration(fields.pop("hold"), "ms"))
+        return "d.key(" + json.dumps(pos[0]) + "," + json.dumps(fields) + ")"
+    if name == "swipe" and 4 <= len(pos) <= 5 and not fields:
+        return "d.swipe(" + ", ".join(map(json.dumps, pos)) + ")"
+    raise ValueError(
+        "watch plans take tap, tap-label, type, key, swipe and wait-for steps"
+    )

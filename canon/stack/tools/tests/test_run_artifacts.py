@@ -77,11 +77,8 @@ class RunArtifactTests(unittest.TestCase):
     def verb(
         broker: run.Broker, verb: str, path: str, **flags: object
     ) -> dict[str, Any]:
-        return broker.handle(
-            {
-                "op": "verb",
-                "args": {"name": verb, "args": {"pos": [path], "flags": flags}},
-            }
+        return broker._generic_call(
+            {"name": verb, "args": {"pos": [path], "flags": flags}}, 1, 0
         )
 
     @staticmethod

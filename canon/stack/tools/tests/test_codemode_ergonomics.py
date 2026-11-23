@@ -1,6 +1,6 @@
 """Code mode answers the way agents write (agent-checks round 2: the five costliest patterns in the three-arm eval).
 
-1. a refused d.verb names the argument and prints the accepted shape (was "verb arguments or artifacts were refused");
+1. a malformed CLI step names the argument and prints the accepted shape (was "verb arguments or artifacts were refused");
 2. search and fl.d.ts describe every call and give its declaration;
 3. top-level return and await work (the script is an async function body);
 4. d.* calls are synchronous, their results can be awaited or chained, and an unknown name answers with the one to use;
@@ -17,11 +17,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-import frostline_mcp as MCP  # noqa: E402
 import frostline_run as RUN  # noqa: E402
 import frostline_run_verbs as VERBS  # noqa: E402
 
@@ -80,7 +80,7 @@ class VerbArguments(unittest.TestCase):
         self.assertIn('flags["expect-visible"]', error.did_you_mean)
         assert error.accepted is not None
         self.assertTrue(
-            error.accepted.startswith('d.verb("tap-label", {pos: [string], flags?: {')
+            error.accepted.startswith("tap-label step: {pos: [string], flags?: {")
         )
         self.assertIn('"wait"?: number', error.accepted)
         self.assertIn("Accepted:", str(error))
@@ -97,21 +97,12 @@ class VerbArguments(unittest.TestCase):
         self.assertNotIn("hunter2", str(caught.exception))
         self.assertEqual(caught.exception.argument, "<an option>")
 
-    def test_the_broker_reply_carries_the_fields(self) -> None:
-        broker = RUN.Broker(
-            lambda *a, **k: {"ok": True}, run_id="r-test", journal=False
-        )
-        reply = broker.handle(
-            {
-                "op": "verb",
-                "args": {"name": "tap-label", "args": {"pos": ["Go"], "element": "x"}},
-            }
-        )
-        self.assertFalse(reply["ok"])
+    def test_untyped_bridge_operation_is_rejected(self) -> None:
+        cli = mock.Mock()
+        broker = RUN.Broker(cli, run_id="r-test", journal=False)
+        reply = broker.handle({"op": "verb", "args": {"name": "tap-label"}})
         self.assertEqual(reply["error"], "usage")
-        self.assertEqual(reply["argument"], "element")
-        self.assertIn('d.verb("tap-label"', reply["accepted"])
-        self.assertNotIn("verb arguments or artifacts were refused", reply["message"])
+        cli.assert_not_called()
 
 
 class MotionRoute(unittest.TestCase):
@@ -138,40 +129,29 @@ class TypedCalls(unittest.TestCase):
         broker = RUN.Broker(
             lambda *a, **k: {"ok": True}, run_id="r-test", journal=False
         )
-        reply = broker.handle({"op": "type", "args": {"text": "hi", "into": "Name"}})
-        self.assertFalse(reply["ok"])
-        self.assertIn("d.type does not take into", reply["message"])
+        reply = broker.handle(
+            {
+                "op": "device",
+                "args": {
+                    "path": "type",
+                    "options": {"text": "hi", "target": "Name"},
+                },
+            }
+        )
+        self.assertEqual(reply["error"], "usage")
+        self.assertEqual(reply["argument"], "target")
         self.assertEqual(reply["accepted"], RUN.call_declaration("type"))
-        self.assertIn("target?: string", reply["accepted"])
 
     def test_every_call_is_described_and_declared(self) -> None:
-        calls = RUN.code_calls()
-        self.assertEqual(
-            [name for name, call in calls.items() if not call.get("doc")], []
-        )
-        for name in ("tap", "type", "wait"):
-            found = [
-                op
-                for op in MCP.search({"query": name})["operations"]
-                if op["operation"] == "d." + name
-            ]
-            self.assertEqual(len(found), 1, name)
-            self.assertTrue(found[0]["description"])
-            self.assertEqual(found[0]["declaration"], RUN.call_declaration(name))
-        self.assertIn("{label: string", RUN.call_declaration("tap") or "")
-        verb = [
-            op
-            for op in MCP.search({"query": "motion"})["operations"]
-            if op.get("verb") == "motion"
-        ]
-        self.assertTrue(
-            verb[0]["declaration"].startswith(
-                'd.verb("motion", {pos: ["start" | "stop"'
+        from frostline_code_mode import entries
+
+        for entry in entries():
+            path = entry["path"]
+            self.assertTrue(entry["description"])
+            self.assertEqual(entry["signature"], RUN.call_declaration(path[2:]))
+            self.assertIn(
+                entry["signature"].split(".")[-1], RUN.typescript_declaration()
             )
-        )
-        types = RUN.typescript_declaration()
-        self.assertIn("top-level await and return work", types)
-        self.assertIn(calls["wait"]["doc"], types)
 
 
 class ScriptBody(unittest.TestCase):
@@ -208,7 +188,7 @@ class GuestPrelude(unittest.TestCase):
     def run_guest(self, script: str) -> tuple[int, str, list]:
         bridge = (
             "const frames = []; globalThis.call = (op, args) => { frames.push([op, args]);"
-            " return op === 'look' ? {ok: true, rows: []} : {ok: true, op}; };"
+            " return args.path === 'look' ? {ok: true, rows: []} : {ok: true, op: args.path || op}; };"
             " process.on('exit', () => process.stdout.write('\\nFRAMES ' + JSON.stringify(frames)));\n"
         )
         source = bridge + RUN.goru_prelude() + RUN.guest_body(script)
@@ -224,7 +204,7 @@ class GuestPrelude(unittest.TestCase):
             "const r = await d.look();\nreturn {rows: r.rows.length}"
         )
         self.assertEqual((code, out.strip()), (0, '{"rows":0}'))
-        self.assertEqual(frames, [["look", {}]])
+        self.assertEqual(frames, [["device", {"path": "look", "options": {}}]])
 
     def test_short_forms_and_aliases(self) -> None:
         code, _, frames = self.run_guest(
@@ -235,15 +215,79 @@ class GuestPrelude(unittest.TestCase):
         self.assertEqual(
             frames,
             [
-                ["tap", {"label": "Save"}],
-                ["tap", {"x": 120, "y": 300}],
-                ["type", {"text": "hi", "submit": "return", "target": "Name"}],
-                ["wait", {"label": "Done", "timeout": 30}],
-                ["key", {"name": "return"}],
-                ["type", {"text": "x", "target": "Name"}],
-                ["wait", {"label": "Done"}],
+                ["device", {"path": "tap", "options": {"target": "Save"}}],
+                [
+                    "device",
+                    {"path": "tap", "options": {"target": {"x": 120, "y": 300}}},
+                ],
+                [
+                    "device",
+                    {
+                        "path": "type",
+                        "options": {"text": "hi", "submit": True, "into": "Name"},
+                    },
+                ],
+                [
+                    "device",
+                    {"path": "wait", "options": {"label": "Done", "timeout": 30}},
+                ],
+                ["device", {"path": "key", "options": {"name": "return"}}],
+                [
+                    "device",
+                    {
+                        "path": "type",
+                        "options": {"text": "x", "submit": False, "into": "Name"},
+                    },
+                ],
+                ["device", {"path": "wait", "options": {"label": "Done"}}],
             ],
         )
+
+    def test_saved_check_short_forms_preserve_options(self) -> None:
+        code, out, frames = self.run_guest(
+            'd.up("App", {minutes: 2}); d.look(); d.tap("Go", {wait: 3});'
+            ' d.type("hello", {target: "Name"}); d.type("hi", {replace: true});'
+            ' d.wait("Ready", {timeout: 4}); d.key("return", {count: 2});'
+            " d.swipe(10, 20, 30, 40, 250);"
+            ' d.watch({target: "Card", during: () => d.tap(10, 20)}); d.down();'
+        )
+        self.assertEqual(code, 0, out)
+        self.assertEqual(
+            frames,
+            [
+                ["device", {"path": "up", "options": {"app": "App", "minutes": 2}}],
+                ["device", {"path": "look", "options": {}}],
+                ["device", {"path": "tap", "options": {"target": "Go", "wait": 3}}],
+                [
+                    "device",
+                    {"path": "type", "options": {"text": "hello", "into": "Name"}},
+                ],
+                ["device", {"path": "type", "options": {"text": "hi", "clear": True}}],
+                [
+                    "device",
+                    {"path": "wait", "options": {"label": "Ready", "timeout": 4}},
+                ],
+                ["device", {"path": "key", "options": {"name": "return", "count": 2}}],
+                [
+                    "device",
+                    {
+                        "path": "swipe",
+                        "options": {"x1": 10, "y1": 20, "x2": 30, "y2": 40, "ms": 250},
+                    },
+                ],
+                ["watch", {"action": "start", "target": "Card"}],
+                ["device", {"path": "tap", "options": {"target": {"x": 10, "y": 20}}}],
+                ["watch", {"action": "stop"}],
+                ["device", {"path": "down", "options": {}}],
+            ],
+        )
+
+    def test_retired_dispatch_points_to_search(self) -> None:
+        rc, out, frames = self.run_guest('d["verb"]()')
+        self.assertNotEqual(rc, 0)
+        self.assertIn('Use search("query") to find a typed method', out)
+        self.assertNotIn("Accepted: d.key", out)
+        self.assertEqual(frames, [])
 
     def test_results_await_and_chain(self) -> None:
         code, out, _ = self.run_guest(
@@ -256,15 +300,18 @@ class GuestPrelude(unittest.TestCase):
         )
 
     def test_an_unknown_name_answers_with_the_one_to_use(self) -> None:
-        for name, use in (
-            ("tapLabel", "use d.tap({label})"),
-            ("openUrl", "use d.open_url({url})"),
-            ("lok", "use d.look ("),
-            ("waitFor", "use d.wait({label, timeout})"),
+        for name, replacement in (
+            ("tapLabel", "tap"),
+            ("doubleTap", "tap"),
+            ("openUrl", "device.openUrl"),
+            ("lok", "look"),
+            ("waitFor", "wait"),
+            ("frame.foo", "frame.step"),
         ):
-            code, out, frames = self.run_guest(f'd.{name}({{label: "x"}})')
+            code, out, frames = self.run_guest(f"d.{name}()")
             self.assertNotEqual(code, 0)
-            self.assertIn(f"d.{name} is not a device operation; {use}", out)
+            self.assertIn(f"d.{name} is not a device method", out)
+            self.assertIn("Accepted: " + (RUN.call_declaration(replacement) or ""), out)
             self.assertEqual(frames, [])
         code, out, _ = self.run_guest(
             "return [typeof d.then, typeof d.toJSON, Object.keys(d).includes('tap')]"
@@ -272,23 +319,23 @@ class GuestPrelude(unittest.TestCase):
         self.assertEqual(json.loads(out), ["undefined", "undefined", True])
 
     def test_wrong_shapes_fail_with_the_declaration_not_a_malformed_frame(self) -> None:
-        code, out, frames = self.run_guest('d.tap(["Save"])')
+        code, out, frames = self.run_guest('d.tap("Save", [])')
         self.assertNotEqual(code, 0)
-        self.assertIn("d.tap takes one object. Accepted: d.tap({x: number", out)
+        self.assertIn("Accepted: " + (RUN.call_declaration("tap") or ""), out)
         self.assertEqual(frames, [])
         code, out, _ = self.run_guest("setTimeout(() => 1, 100)")
-        self.assertIn("Wait for a condition with d.wait({label, timeout})", out)
+        self.assertIn("Wait with d.wait.", out)
 
     def test_watch_takes_a_synchronous_callback(self) -> None:
         code, out, frames = self.run_guest(
             'return d.watch({target: "Card", during: () => d.tap({label: "Go"})}).ok'
         )
         self.assertEqual((code, out.strip()), (0, "true"))
-        self.assertEqual([op for op, _ in frames], ["watch", "tap", "watch"])
+        self.assertEqual([op for op, _ in frames], ["watch", "device", "watch"])
         code, out, _ = self.run_guest(
             'd.watch({target: "Card", during: async () => { await d.tap({label: "Go"}); }})'
         )
-        self.assertIn("without async or await", out)
+        self.assertIn("runs its callback synchronously", out)
 
 
 @unittest.skipUnless(
@@ -305,18 +352,53 @@ class WorkerScriptBody(unittest.TestCase):
             return {"ok": True, "rows": []}
 
         result = RUN.run_script(
-            "const r = d.rows();\nreturn {n: r.rows.length}", exec_cli, journal=False
+            "const r = d.look();\nreturn {n: r.rows.length}",
+            exec_cli,
+            journal=False,
+            goru_bin=os.environ["FROSTLINE_TEST_GORU"],
         )
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["stdout"].strip(), '{"n":0}')
-        result = RUN.run_script("\nd.tapLabel({label: 'x'})", exec_cli, journal=False)
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["error"], "script-error")
-        self.assertIn(
-            "d.tapLabel is not a device operation; use d.tap({label})",
-            result["message"],
+        result = RUN.run_script(
+            "\nd.tapLabel({label: 'x'})",
+            exec_cli,
+            journal=False,
+            goru_bin=os.environ["FROSTLINE_TEST_GORU"],
         )
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "usage")
+        self.assertEqual(result["accepted"], RUN.call_declaration("tap"))
         self.assertIn("<run>:2", result["message"])
+
+    def test_direct_namespace_failures_are_recoverable(self) -> None:
+        calls = []
+
+        def exec_cli(argv: list[str], run_id: str, **_: object) -> dict:
+            calls.append(argv[1])
+            if argv[1] == "status":
+                return {"ok": True, "state": "ready"}
+            return {"ok": False, "error": "timeout"}
+
+        result = RUN.run_script(
+            """
+            const failures = [
+                d.net.probe({url:"https://example.test"}), d.device.rotate({orientation:"portrait"}),
+                d.device.appearance({style:"dark"}), d.device.openUrl({url:"example:fixture"}),
+                d.device.list()
+            ];
+            return {errors: failures.map(x => x.error), state: d.status().state};
+            """,
+            exec_cli,
+            journal=False,
+            goru_bin=os.environ["FROSTLINE_TEST_GORU"],
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(
+            json.loads(result["stdout"]), {"errors": ["timeout"] * 5, "state": "ready"}
+        )
+        self.assertEqual(
+            calls, ["net", "rotate", "appearance", "open-url", "devices", "status"]
+        )
 
 
 if __name__ == "__main__":

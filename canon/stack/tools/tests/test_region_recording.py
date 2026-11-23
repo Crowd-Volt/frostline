@@ -215,6 +215,20 @@ class Regions(unittest.TestCase):
         self.assertFalse((destination / "motion.jsonl").exists())
         self.assertEqual(list((state / "tmp").iterdir()), [])
 
+    def test_legacy_watch_durations_compile_to_typed_options(self) -> None:
+        from frostline_run_verbs import watch_action
+
+        self.assertEqual(
+            watch_action({"name": "key", "args": {"pos": ["return"], "hold": "500ms"}}),
+            'd.key("return",{"holdMs": 500})',
+        )
+        for verb in ("tap-label", "type", "key"):
+            with self.subTest(verb=verb):
+                action = watch_action(
+                    {"name": verb, "args": {"pos": ["Go"], "expect-timeout": "5s"}}
+                )
+                self.assertIn('"expect": {"timeout": 5.0}', action)
+
     def test_cli_uses_the_same_watch_and_preserves_image(self) -> None:
         plan = self.path / "actions.json"
         plan.write_text('[{"name":"tap-label","args":{"pos":["Card"]}}]')
@@ -223,7 +237,7 @@ class Regions(unittest.TestCase):
 
         def execute(argv: list[str], json_out: bool, interactive: bool) -> None:
             self.assertIn("d.watch", argv[2])
-            self.assertIn("d.verb(step.name,step.args)", argv[2])
+            self.assertIn('d.tap({"label": "Card"},{})', argv[2])
             self.assertTrue(json_out)
             print(
                 json.dumps(
@@ -260,6 +274,7 @@ class WatchBridge(unittest.TestCase):
         export = card_capture(raw)
         calls = []
         directory = None
+        fail_tap = False
 
         def backend(argv: list[str], run_id: str, **kwargs: object) -> dict[str, Any]:
             nonlocal directory
@@ -278,11 +293,17 @@ class WatchBridge(unittest.TestCase):
                 calls.append("stop")
             else:
                 calls.append(verb)
+                if fail_tap and verb == "tap-label":
+                    return {
+                        "ok": False,
+                        "error": "not-found",
+                        "message": "Go is not visible",
+                    }
             return {"ok": True}
 
         result = run.run_script(
             """
-            const r = d.watch({target:{label:"Card"}, during:()=>d.verb("tap-label",{pos:["Go"]})});
+            const r = d.watch({target:{label:"Card"}, during:()=>d.tap("Go")});
             console.log(JSON.stringify({ok:r.ok, frames:r.frames, attached:r.image_attached}));
         """,
             backend,
@@ -303,6 +324,46 @@ class WatchBridge(unittest.TestCase):
         )
         assert directory is not None
         self.assertFalse(directory.exists())
+
+        fail_tap = True
+        calls.clear()
+        plan = scratch / "actions.json"
+        plan.write_text('[{"name":"tap-label","args":{"pos":["Go"]}}]')
+        output = io.StringIO()
+
+        def execute(argv: list[str], json_out: bool, interactive: bool) -> None:
+            result = run.run_script(
+                argv[2],
+                backend,
+                device="fake",
+                capture_images=True,
+                journal=False,
+                goru_bin=str(_worker()),
+                token_policy={"scopes": ["drive"], "devices": ["fake"]},
+            )
+            self.assertEqual(result["failed_call"]["verb"], "tap")
+            print(json.dumps(result))
+
+        with (
+            mock.patch.object(client, "run_as_caller", side_effect=execute),
+            redirect_stdout(output),
+        ):
+            rc = client.watch_as_caller(
+                ["--element", "Card", "--during", str(plan)], False
+            )
+        self.assertEqual(rc, 2)
+        failed = json.loads(output.getvalue())
+        self.assertEqual(failed["error"], "not-found")
+        self.assertEqual(failed["message"], "Go is not visible")
+        self.assertEqual(
+            failed["actions"],
+            [{"ok": False, "error": "not-found", "message": "Go is not visible"}],
+        )
+        self.assertEqual(calls, ["start-ready", "tap-label", "stop"])
+        self.assertEqual(len(failed["_images"]), 1)
+        self.assertTrue(
+            base64.b64decode(failed["_images"][0]["data"]).startswith(b"\x89PNG")
+        )
 
     def test_permission_and_fourth_image_are_checked_before_start(self) -> None:
         backend = mock.Mock()

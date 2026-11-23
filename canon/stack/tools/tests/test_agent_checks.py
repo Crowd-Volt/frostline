@@ -2,7 +2,7 @@
 
 Covers the resolver contract shared by the box (frostline_mcp.agent_file) and the laptop client (canon/remote/frostline), the MCP
 execute({file}) route in both server modes, the client's MCP line filter and `run FILE`, the typed flow header error and the code-mode
-redirect for d.verb("flow")."""
+typed path for staged flows."""
 
 import importlib.machinery
 import importlib.util
@@ -436,8 +436,8 @@ class FlowHeader(unittest.TestCase):
         )  # never rewritten to internal
 
 
-class VerbRedirect(unittest.TestCase):
-    def test_flow_verb_is_redirected_to_a_file_run(self) -> None:
+class StagedFlow(unittest.TestCase):
+    def test_machine_paths_are_refused_by_the_broker(self) -> None:
         calls = []
         broker = RUN.Broker(
             lambda argv, run_id, **_: calls.append(argv) or {"ok": True},
@@ -445,15 +445,17 @@ class VerbRedirect(unittest.TestCase):
             journal=False,
         )
         reply = broker.handle(
-            {"op": "verb", "args": {"name": "flow", "args": {"pos": ["checks/x.yaml"]}}}
+            {
+                "op": "device",
+                "args": {
+                    "path": "test.flow",
+                    "options": {"file": "/private/flow.yaml"},
+                },
+            }
         )
-        self.assertEqual(reply["error"], "use-execute-file")
-        self.assertIn("execute({file: PATH})", reply["message"])
+        self.assertEqual(reply["error"], "usage")
+        self.assertEqual(reply["accepted"], RUN.call_declaration("test.flow"))
         self.assertEqual(calls, [])
-        self.assertIsNotNone(broker.first_failure)  # a check that used it fails
-        self.assertNotIn(
-            "flow", json.loads((HERE / "verbs.json").read_text())["code_mode"]["routes"]
-        )
 
 
 class RunFlowKind(unittest.TestCase):

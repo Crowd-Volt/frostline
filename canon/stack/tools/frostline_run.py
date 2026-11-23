@@ -3,7 +3,6 @@ import argparse
 import base64
 import contextlib
 import fcntl
-import functools
 import hashlib
 import json
 import math
@@ -26,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import frostline_artifacts as ART
+import frostline_code_mode as CODE
 import frostline_region_record as REGION
 import frostline_run_verbs as VERBS
 import frostline_serve_policy as AUTH
@@ -34,8 +34,6 @@ from frostline_run_verbs import artifact_root
 RUN_POLICY_FILE = Path('/etc/frostline/run')
 
 MAX_SCRIPT_BYTES = 64 * 1024
-# code-mode verbs that would open a path on this machine for a file on the agent's side: the typed redirect (verbs.json)
-VERB_REDIRECTS = json.loads((Path(__file__).with_name('verbs.json')).read_text())['code_mode']['check_files']['redirects']
 MAX_REQ_BYTES = 64 * 1024
 MAX_REPLY_BYTES = 4 * 1024 * 1024
 MAX_CALLS = 2000
@@ -316,11 +314,10 @@ def _url(args: dict, byte_limit: int) -> str:
 
 # The guest is untrusted, including callers using the socket without Device.
 ARG_KEYS = {
-    'verb': 'name args',
     'artifacts': 'action id cursor limit range',
     'watch': 'action target frames scale expectedEnd',
     'record': 'target path seconds scale video',
-    'tap': 'ref label x y contains index wait hold_ms',
+    'tap': 'ref label text x y contains index wait hold_ms',
     'type': 'target text submit replace via',
     'swipe': 'x1 y1 x2 y2 ms', 'key': 'name count hold', 'back': 'timeout',
     'wait': 'label gone contains still ms timeout or_after',
@@ -334,6 +331,7 @@ ARG_KEYS = {
     'devices': '', 'snapshot': 'timeout', 'rotate': 'orientation',
     'appearance': 'style', 'inspect': '',
 }
+GUEST_OPS = ('device', 'watch', 'tree', 'rows', 'artifacts', 'search')
 BOOL_KEYS = {'contains', 'replace', 'gone', 'still', 'diff', 'all', 'compact', 'image', 'video', 'since_last', 'native'}
 
 
@@ -569,6 +567,18 @@ class Broker:
                     raise ValueError('invalid ref %r' % ref)
                 argv = ['tap', LK.norm_ref(ref)] + (['--hold', str(hold)] if hold is not None else [])
                 return argv, ref, 'action'
+            if args.get('text') is not None:
+                text = _str(args['text'], 'text', 256)
+                argv = ['tap', '--text=' + text]
+                if args.get('contains'):
+                    argv.append('--contains')
+                if args.get('index') is not None:
+                    argv += ['--nth', str(_int(args['index'], 'index', 0, 500))]
+                if args.get('wait') is not None:
+                    argv += ['--wait', str(_num(args['wait'], 'wait', 0, 120))]
+                if hold is not None:
+                    argv += ['--hold', str(hold)]
+                return argv, '', 'action'
             if args.get('label') is not None:
                 label = _str(args['label'], 'label', 256)
                 argv = ['tap-label']
@@ -578,6 +588,8 @@ class Broker:
                     argv += ['--index', str(_int(args['index'], 'index', 0, 500))]
                 if args.get('wait') is not None:
                     argv += ['--wait', str(_num(args['wait'], 'wait', 0, 120))]
+                if hold is not None:
+                    argv += ['--hold', str(hold)]
                 argv += ['--', label]
                 return argv, label[:40], 'action'
             if args.get('x') is not None and args.get('y') is not None:
@@ -925,6 +937,10 @@ class Broker:
             if AUTH.device_for(rec, self.device) != self.device:
                 raise AUTH.Refused(403, 'scope', 'watch requires access to the selected device')
             AUTH.require_verb_scope(rec, 'record')
+        shape = {key: value for key, value in CODE.methods()['watch']['args'].items() if key != 'during'}
+        if (bad := CODE.mismatch({key: value for key, value in args.items() if key != 'action'}, shape)) is not None:
+            key = VERBS.shown_key(bad) if bad else 'options'
+            raise TypedArgsError('watch', f'refused {key}', [key])
         target = args.get('target')
         argv = REGION.target_args(target)
         count = _int(args.get('frames', 8), 'frames', 2, 12)
@@ -971,7 +987,7 @@ class Broker:
         settled = None
         stopped = None
         try:
-            if publish:
+            if publish and self.first_failure is None:
                 settled = self._run_cli(['wait-stable', '250', '--timeout=wall:2s', '--or-after=wall:2s'],
                                         max_seconds=3)
         finally:
@@ -1074,6 +1090,8 @@ class Broker:
             amount = math.ceil(flags.get('max-mb', 512) * (1 << 20))
             if 'max-mb' not in flags:
                 argv.append('--max-mb=512')
+        if name in ('state-save', 'state-restore'):
+            amount = int(flags.get('limit-mib', 2048) or 2048) << 20
         if name == 'motion':
             amount = math.ceil(max(flags.get('mb', 64), flags.get('max-mb', 512) if options['pos'][0] == 'stop' else 0) * (1 << 20))
         if name in ('report', 'doctor', 'strip', 'explore', 'snapshot') and writes and 'out' not in flags:
@@ -1111,8 +1129,8 @@ class Broker:
                        if sidecar and writes else contextlib.nullcontext())
         handles = []
         with reservation:
-            if name == 'screenshot':
-                targets[0].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            for target in targets:
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             reply = self._run_cli(argv, input_data=input_data)
             if not isinstance(reply, dict) or result_size(reply) > MAX_CALL_REPLY_BYTES:
                 return self._reject(name, seq, started, 'verb reply exceeds its budget', error='budget', terminal=False)
@@ -1162,13 +1180,81 @@ class Broker:
         projected = device_reply('snapshot', reply) if name == 'snapshot' else project(reply)
         return projected | kept
 
+    def _typed_call(self, path: str, spec: dict[str, Any], args: dict[str, Any], seq: int, started: float) -> dict[str, Any]:
+        """Dispatch only catalogued methods. The caller cannot choose a CLI route."""
+        if spec.get('route'):
+            options = CODE.route_args(spec, args)
+            if path == 'state.pushFile' and not AUTH.APPNAME.fullmatch(args['app']):
+                raise ValueError('pushFile needs an added app name or bundle ID')
+            if path == 'test.flow':
+                if Path(args['file']).is_absolute() or not args['file'].endswith(('.yaml', '.yml')):
+                    raise ValueError('flow takes a staged Maestro YAML file')
+                options['flags'].setdefault('output', f'out/{self.run_id}-{seq}')
+            return self._generic_call({'name': spec['route'], 'args': options}, seq, started)
+        custom = spec['custom']
+        if custom == 'artifacts':
+            return self._artifact_call({**args, 'action': 'read' if 'id' in args else 'list'})
+        if custom == 'net_unavailable':
+            if self.token_policy is not None:
+                AUTH.authorize_code_call(self.token_policy, self.device, ['net'])
+            return self._reject(path, seq, started, 'This kit has no device network tape lifecycle',
+                                error='unsupported', terminal=False)
+        if custom == 'expect':
+            route, options = 'expect', {'flags': VERBS.condition_flags(args)}
+        elif custom == 'gesture':
+            route, options = VERBS.gesture_args(args)
+        elif custom == 'look':
+            route, options = 'look', VERBS.look_args(args)
+        else:
+            raise ValueError('operation has no broker route')
+        return self._generic_call({'name': route, 'args': options}, seq, started)
+
+    def _typed_direct(self, spec: dict[str, Any], args: dict[str, Any]) -> tuple[str, dict[str, Any], int, dict[str, Any]] | None:
+        """Adapt typed arguments to the existing bounded device handlers."""
+        if 'direct' in spec:
+            return spec['direct'], args, 1, {}
+        custom = spec['custom']
+        if custom == 'look' and not {'compare', 'saveBaseline', 'allLabels'}.intersection(args):
+            return 'look', args, 1, {}
+        if custom == 'wait':
+            return 'wait', VERBS.rename(args, {'orAfter': 'or_after'}), 1, {}
+        if custom == 'logs':
+            return 'logs', VERBS.rename(args, {'sinceLast': 'since_last'}), 1, {}
+        if custom == 'key':
+            flags = VERBS.condition_flags(args.pop('expect', {}), prefix='expect-')
+            hold = args.pop('holdMs', None)
+            if hold is not None:
+                args['hold'] = f'{_int(hold, "holdMs", 1, 60000)}ms'
+            return 'key', args, 1, flags
+        if custom == 'type':
+            flags = VERBS.condition_flags(args.pop('expect', {}), prefix='expect-')
+            if type(args.get('submit')) is bool and args.pop('submit'):
+                args['submit'] = 'return'
+            return 'type', VERBS.rename(args, {'into': 'target', 'clear': 'replace'}), 1, flags
+        if custom == 'tap':
+            target = args.pop('target')
+            count = _int(args.pop('count', 1), 'count', 1, 10)
+            flags = VERBS.condition_flags(args.pop('expect', {}), prefix='expect-')
+            args = VERBS.rename(args, {'holdMs': 'hold_ms'})
+            if isinstance(target, str):
+                import frostline_look as LK
+                target = {'ref' if LK.is_ref(target) else 'label': target}
+            if {'text', 'id'}.intersection(target):
+                name = 'text' if 'text' in target else 'id'
+                target = {name if name == 'text' else 'label': target[name]}
+            if not {'label', 'text'}.intersection(target) and {'contains', 'index', 'wait'}.intersection(args):
+                raise ValueError('contains, index and wait require a label, ID or visible text')
+            return 'tap', {**target, **args}, count, flags
+        return None
+
     def handle(self, req):
         """One guest envelope -> one reply. Every envelope is charged to the call budget, valid or not, and an invalid one ends
         the run like any first failed call."""
         with self._lock:
             if self.closed:
                 return {'ok': False, 'error': 'run-stopped', 'message': 'the run is over'}
-            if self.first_failure:
+            closing_watch = self.active_watch is not None and req == {'op': 'watch', 'args': {'action': 'stop'}}
+            if self.first_failure and not closing_watch:
                 self.after_failure += 1
                 if self.after_failure > MAX_AFTER_FAILURE:
                     self.hangup = True
@@ -1180,6 +1266,8 @@ class Broker:
             seq = self.calls
         t0 = time.monotonic()
         op = req.get('op') if isinstance(req, dict) else None
+        typed_path = None
+        repeat, expect_flags, terminal = 1, {}, True
         try:
             if not isinstance(req, dict) or req.keys() - {'op', 'args'}:
                 raise ValueError('expected an operation and typed arguments')
@@ -1198,11 +1286,24 @@ class Broker:
                 if 'scale' in flags:
                     flags['scale'] = str(flags['scale'])
                 return self._generic_call({'name': 'screenshot', 'args': {'pos': [args.get('path')], 'flags': flags}}, seq, t0)
-            if op == 'verb':
-                redirect = VERB_REDIRECTS.get(args.get('name')) if isinstance(args, dict) else None
-                if redirect:   # a verb that would open a path on this machine for an agent's file: say where its file goes
-                    return self._reject(op, seq, t0, redirect, error='use-execute-file')
-                return self._generic_call(args, seq, t0)
+            if op == 'search':
+                return {'ok': True, **CODE.search(args)}
+            if op == 'device':
+                if not isinstance(args, dict) or set(args) != {'path', 'options'}:
+                    raise ValueError('expected a typed device method and its options')
+                typed_path = args['path'] if isinstance(args['path'], str) else None
+                spec = CODE.methods().get(typed_path or '')
+                if typed_path is None or spec is None or typed_path == 'watch':
+                    raise ValueError('operation is not allowed by the run broker')
+                terminal = spec['exposure'] == 'core'
+                args = args['options']
+                if (bad := CODE.mismatch(args, spec['args'])) is not None:
+                    key = VERBS.shown_key(bad) if bad else 'options'
+                    raise TypedArgsError(typed_path, f'refused {key}', [key])
+                direct = self._typed_direct(spec, args) if ('direct' in spec or 'custom' in spec) else None
+                if direct is None:
+                    return self._typed_call(typed_path, spec, args, seq, t0)
+                op, args, repeat, expect_flags = direct
             if op == 'artifacts':
                 return self._artifact_call(args)
             if op == 'watch':
@@ -1217,21 +1318,29 @@ class Broker:
             if self.scoped and self.token_policy is not None and op == 'take':
                 AUTH.authorize_code_call(self.token_policy, self.device, ['record'])
             argv, target, kind = self._translate(op, args)
+            if repeat == 2 and op == 'tap' and ('ref' in args or 'x' in args):
+                argv, repeat = ['double-tap', *argv[1:]], 1
+            action_argv = _with_expect(argv, expect_flags)
             if self.scoped and self.token_policy is not None:
-                AUTH.authorize_code_call(self.token_policy, self.device, argv)
+                AUTH.authorize_code_call(self.token_policy, self.device, action_argv)
         except (ART.ArtifactError, REGION.RegionError) as error:
             return self._reject(op, seq, t0, str(error), error=error.code, terminal=False)
         except AUTH.Refused as error:
-            code = 'scope' if op != 'verb' or error.error == 'device' else error.error
+            code = 'scope' if error.error == 'device' else error.error
             safe = error.message if error.error == 'scope' else 'operation refused (%s)' % code
             return self._reject(op, seq, t0, safe, error=code, terminal=False)
-        except VERBS.VerbArgsError as error:   # names the argument and prints the accepted shape, never the guest's values
-            return self._reject(op, seq, t0, str(error), error=error.kind, terminal=False, extra=error.record())
+        except VERBS.VerbArgsError:
+            accepted = call_declaration(typed_path)
+            message = f'd.{typed_path} refused its options. Accepted: {accepted}' if accepted else 'operation refused its options'
+            return self._reject(typed_path or op, seq, t0, message, terminal=False,
+                                extra={'accepted': accepted} if accepted else None)
         except TypedArgsError as error:
-            return self._reject(op, seq, t0, str(error), error=error.kind, extra=error.record())
+            if typed_path and error.op != typed_path:
+                error = TypedArgsError(typed_path, 'refused its options')
+            return self._reject(typed_path or op, seq, t0, str(error), error=error.kind, terminal=terminal, extra=error.record())
         except (OSError, ValueError, OverflowError, TypeError, RecursionError) as e:
-            if op in ('verb', 'artifacts', 'snapshot', 'screenshot', 'record', 'watch'):
-                accepted = call_declaration(op)
+            if typed_path or op in ('artifacts', 'snapshot', 'screenshot', 'record', 'watch', 'search'):
+                accepted = call_declaration(typed_path or op)
                 why = str(e)[:200] if isinstance(e, ValueError) and str(e) else 'the arguments were refused'
                 return self._reject(op, seq, t0, why + (f'. Accepted: {accepted}' if accepted else ''),
                                     terminal=False, extra={'accepted': accepted} if accepted else None)
@@ -1247,7 +1356,12 @@ class Broker:
                 argv.append('--remember-frame')
             if args.get('image') and self.capture_images:
                 argv.append('--inline-png')
-        res: dict[str, Any] = self._run_cli(argv, max_seconds=max_seconds)
+        res: dict[str, Any] = {}
+        for index in range(repeat):
+            final = index == repeat - 1
+            res = self._run_cli(_with_expect(argv, expect_flags) if final else argv, max_seconds=max_seconds)
+            if not isinstance(res, dict) or not res.get('ok') or result_size(res) > MAX_CALL_REPLY_BYTES:
+                break
         dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
         if not isinstance(res, dict):
             res = {'ok': False, 'error': 'protocol-error', 'message': 'inner call returned no result object'}
@@ -1328,7 +1442,7 @@ class Broker:
                 }
             self.last_rows = rows
 
-        if not ok and self.first_failure is None:
+        if not ok and terminal and self.first_failure is None:
             fail_rows = res.get('rows')
             if not self.scoped and fail_rows is None and op not in PRIVATE_FAILURE_OPS | {'rows', 'svc', 'logs', 'autopsy'}:
                 with self._lock:
@@ -1348,19 +1462,21 @@ class Broker:
         return res
 
 
-@functools.lru_cache(maxsize=1)
-def code_calls() -> dict[str, Any]:
-    return json.loads(Path(__file__).with_name('verbs.json').read_text(encoding='utf-8'))['code_mode']['calls']
-
-
-def call_declaration(op: object) -> str | None:
-    """d.OP's accepted argument shapes in TypeScript, from verbs.json (search, fl.d.ts and the argument errors say the same)"""
-    call = code_calls().get(op) if isinstance(op, str) else None
-    if call is None:
+def call_declaration(path: object) -> str | None:
+    if not isinstance(path, str):
         return None
-    shapes = ' | '.join('{' + ', '.join(f'{key}: {kind}' for key, kind in variant.items()) + '}' if variant else '{}'
-                        for variant in call['args'])
-    return f'd.{op}({shapes})'
+    spec = CODE.methods().get(path)
+    return CODE.declaration(path, spec) if spec else None
+
+
+def _with_expect(argv: list[str], flags: dict[str, Any]) -> list[str]:
+    if not flags:
+        return argv
+    opts = []
+    for key, value in flags.items():
+        kind = AUTH.VERBS[argv[0]][2]['--' + key]
+        VERBS.append_flag('--' + key, kind, value, Path('.'), opts)
+    return [argv[0], *opts, *argv[1:]]
 
 
 class TypedArgsError(ValueError):
@@ -1389,7 +1505,7 @@ def guest_body(script: str) -> str:
             'console.log(typeof value === "string" ? value : JSON.stringify(value)); });')
 
 
-SCRIPT_ERROR = re.compile(r'^(?:Possibly unhandled promise rejection: )?((?:[A-Z][A-Za-z]*)?Error: .{1,400})$', re.M)
+SCRIPT_ERROR = re.compile(r'^(?:Possibly unhandled promise rejection: )?((?:[A-Z][A-Za-z]*)?Error: .{1,2048})$', re.M)
 SCRIPT_AT = re.compile(r'\(?(<run>:\d+(?::\d+)?)\)?')
 
 
@@ -1407,81 +1523,123 @@ def script_error_message(stdout_text: str | None) -> str | None:
 
 
 def goru_prelude():
-    declarations = {op: call_declaration(op) for op in ARG_KEYS if call_declaration(op)}
-    device_api = '''
-const DECLARATIONS = %s;
-// The obvious short forms: d.tap("Save"), d.tap(120, 300), d.type("hello", {into: "Name"}), d.wait("Done"), d.key("return").
-const text = v => typeof v === "string";
-const num = v => typeof v === "number";
-const plainObject = v => v !== null && typeof v === "object" && !Array.isArray(v);
-const SHORT = {
-    tap: (a, b) => num(a) && num(b) ? {x: a, y: b} : text(a) ? {label: a, ...(plainObject(b) ? b : {})} : a,
-    type: (a, b) => text(a) ? {text: a, ...(plainObject(b) ? b : {})} : a,
-    wait: (a, b) => text(a) ? {label: a, ...(plainObject(b) ? b : {})} : a,
-    key: (a, b) => text(a) ? {name: a, ...(plainObject(b) ? b : {})} : a,
-    up: (a, b) => text(a) ? {app: a, ...(plainObject(b) ? b : {})} : a,
-    locate: a => text(a) ? {query: a} : a,
-    open_url: (a, b) => text(a) ? {url: a, ...(plainObject(b) ? b : {})} : a,
-    net_probe: (a, b) => text(a) ? {url: a, ...(plainObject(b) ? b : {})} : a,
-    screenshot: (a, b) => text(a) ? {path: a, ...(plainObject(b) ? b : {})} : a,
-    rotate: a => text(a) ? {orientation: a} : a,
-    appearance: a => text(a) ? {style: a} : a,
-    recipe: (a, b) => text(a) ? {name: a, ...(plainObject(b) ? b : {})} : a,
-    swipe: (x1, y1, x2, y2, ms) => [x1, y1, x2, y2].every(num) ? {x1, y1, x2, y2, ...(num(ms) ? {ms} : {})} : x1,
-};
-// Keys agents write for the declared ones.
-const ALIAS = {tap: {text: "label"}, type: {into: "target", field: "target", value: "text"}, wait: {for: "label", text: "label"}};
-function shaped(op, given) {
-    let args = SHORT[op] ? SHORT[op](...given) : given[0];
-    if (args === undefined) args = {};
-    if (!plainObject(args))
-        throw new TypeError("d." + op + " takes one object. " + (DECLARATIONS[op] ? "Accepted: " + DECLARATIONS[op] : ""));
-    const alias = ALIAS[op];
-    if (alias) {
-        args = {...args};
-        for (const [from, to] of Object.entries(alias))
-            if (from in args && !(to in args)) { args[to] = args[from]; delete args[from]; }
+    declarations = {entry['path'][2:]: entry['signature'] for entry in CODE.entries()}
+    device_api = r'''
+const DECLARATIONS = Object.freeze(%s);
+const NAMESPACES = %s;
+const plainObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+
+function usage(path, problem, accepted = DECLARATIONS[path]) {
+    const error = new TypeError("d." + path + " " + problem + (accepted ? ". Accepted: " + accepted : ""));
+    error.kind = "usage";
+    error.code = "usage";
+    error.accepted = accepted;
+    return error;
+}
+
+function options(path, value) {
+    if (value === undefined) return {};
+    if (!plainObject(value)) throw usage(path, "takes a named options object");
+    return {...value};
+}
+
+function withLeading(path, key, value, extra) {
+    const args = options(path, extra);
+    if (Object.hasOwn(args, key)) throw usage(path, "received " + key + " twice");
+    return {...args, [key]: value};
+}
+
+function alias(path, args, from, to) {
+    if (!Object.hasOwn(args, from)) return;
+    if (Object.hasOwn(args, to)) throw usage(path, "received " + to + " twice");
+    args[to] = args[from];
+    delete args[from];
+}
+
+function shaped(path, given) {
+    const [first, second, third, fourth, fifth] = given;
+    if (path === "tap") {
+        if (given.length > 2) throw usage(path, "takes a target and optional options");
+        if (typeof first === "number" && typeof second === "number") return {target: {x: first, y: second}};
+        if (plainObject(first)) {
+            const target = {...first};
+            const legacy = {};
+            for (const key of ["hold_ms", "contains", "index", "wait"]) {
+                if (Object.hasOwn(target, key)) {
+                    legacy[key === "hold_ms" ? "holdMs" : key] = target[key];
+                    delete target[key];
+                }
+            }
+            const args = withLeading(path, "target", target, second);
+            for (const key of Object.keys(legacy)) {
+                if (Object.hasOwn(args, key)) throw usage(path, "received " + key + " twice");
+                args[key] = legacy[key];
+            }
+            return args;
+        }
+        return withLeading(path, "target", first, second);
     }
-    if (op === "type" && typeof args.submit === "boolean") {
-        if (args.submit) args.submit = "return"; else delete args.submit;
+    if (path === "swipe" && given.length >= 4 && given.length <= 5) {
+        return {x1: first, y1: second, x2: third, y2: fourth, ...(fifth === undefined ? {} : {ms: fifth})};
     }
+    const leading = {up: "app", wait: "label", type: "text", key: "name"}[path];
+    const shortForm = leading && typeof first === "string";
+    if (given.length > (shortForm ? 2 : 1)) throw usage(path, "takes one named options object or a documented short form");
+    const args = shortForm ? withLeading(path, leading, first, second) : options(path, first);
+    if (path === "wait") {
+        alias(path, args, "or_after", "orAfter");
+        alias(path, args, "for", "label");
+        alias(path, args, "text", "label");
+    }
+    if (path === "type") {
+        alias(path, args, "target", "into");
+        alias(path, args, "field", "into");
+        alias(path, args, "value", "text");
+        alias(path, args, "replace", "clear");
+    }
+    if (path === "logs") alias(path, args, "since_last", "sinceLast");
     return args;
 }
-// Results are plain objects you can also await or chain: d.* calls finish before they return.
+
+// Replies are synchronous, with a thenable shim for saved checks that await them.
 function settled(reply) {
     if (plainObject(reply) && !Object.isFrozen(reply) && !("then" in reply)) {
         const copy = () => ({...reply});
         Object.defineProperties(reply, {
             then: {value: (done, failed) => Promise.resolve(copy()).then(done, failed)},
-            catch: {value: () => Promise.resolve(copy())},
+            catch: {value: failed => Promise.resolve(copy()).catch(failed)},
             finally: {value: after => Promise.resolve(copy()).finally(after)},
         });
     }
     return reply;
 }
-const methods = Object.fromEntries(%s.map(op => [op, (...given) => {
-    const reply = call(op, shaped(op, given));
-    if (!reply.ok && reply.error !== "scope" && !reply.artifact && op !== "snapshot" && op !== "record" && !(op === "look" && reply.error === "budget"))
-        throw new Error(reply.message || reply.error || "call failed");
+
+function invoke(path, args) {
+    const reply = call("device", {path, options: args});
+    if (reply.error === "usage") {
+        throw usage(path, reply.argument ? "refused " + reply.argument : "refused its options");
+    }
+    if (!reply.ok && reply.error !== "scope" && !reply.artifact && !path.includes(".") &&
+        !(path === "look" && reply.error === "budget")) {
+        const error = new Error(reply.message || reply.error || "call failed");
+        error.code = reply.error;
+        throw error;
+    }
     return settled(reply);
-}]));
-delete methods.artifacts;
-const artifacts = Object.freeze({
-    list: (options = {}) => settled(call("artifacts", {...options, action: "list"})),
-    read: (id, options = {}) => settled(call("artifacts", {...options, id, action: "read"})),
-});
-delete methods.watch;
-function watch({during, ...options}) {
-    if (typeof during !== "function")
-        return {ok: false, error: "usage", message: "watch needs a during callback: d.watch({target, during: () => { d.tap({label: \\"Go\\"}); }})"};
-    const start = call("watch", {...options, action: "start"});
+}
+
+function watch(...given) {
+    if (given.length !== 1) throw usage("watch", "takes one named options object");
+    const {during, ...args} = options("watch", given[0]);
+    if (typeof during !== "function") throw usage("watch", "needs a synchronous during callback");
+    if (Object.hasOwn(args, "action")) throw usage("watch", "does not take action");
+    const start = call("watch", {...args, action: "start"});
+    if (start.error === "usage") throw usage("watch", "refused its options");
     if (!start.ok) return settled(start);
     let action, result;
     try {
         action = during();
-        if (action instanceof Promise)
-            throw new Error("watch's during callback runs synchronously: d.* calls finish before they return, so write " +
-                "during: () => { d.tap({label: \\"Go\\"}); } without async or await");
+        if (action instanceof Promise) throw usage("watch", "runs its callback synchronously");
     } finally {
         result = call("watch", {action: "stop"});
     }
@@ -1489,58 +1647,80 @@ function watch({during, ...options}) {
         return settled({...result, ok: false, error: "action-failed", message: "an action in the watch failed"});
     return settled(result);
 }
-// Names agents reach for that are not operations: answer with the one to use.
-const INSTEAD = {
-    tapLabel: "d.tap({label})", tap_label: "d.tap({label})", tapText: "d.tap({label})", tapOn: "d.tap({label})",
-    click: "d.tap({label}) or d.tap({x, y})", press: "d.tap({label}) or d.key({name})", pressKey: "d.key({name})",
-    typeText: "d.type({text, target})", fill: "d.type({text, target})", input: "d.type({text, target})",
-    enterText: "d.type({text, target})", waitFor: "d.wait({label, timeout})", wait_for: "d.wait({label, timeout})",
-    waitForLabel: "d.wait({label, timeout})", waitStable: "d.wait({still: true, ms})", wait_stable: "d.wait({still: true, ms})",
-    sleep: "d.wait({label, timeout}) for a condition, or d.wait({still: true, ms}) to let the screen settle",
-    delay: "d.wait({still: true, ms})", pause: "d.wait({still: true, ms})", screen: "d.look()", labels: "d.look()",
-    ui: "d.look() or d.tree()", uiTree: "d.tree()", ui_tree: "d.tree()", getTree: "d.tree()", find: "d.locate({query})",
-    query: "d.locate({query})", scroll: "d.swipe({x1, y1, x2, y2})", drag: "d.swipe({x1, y1, x2, y2})",
-    launch: "d.up({app})", start: "d.up({app})", open: "d.open_url({url}) or d.up({app})", openUrl: "d.open_url({url})",
-    expect: "d.wait({label, timeout}) or d.look()", assert: "d.wait({label, timeout}) or d.look()",
-    motion: "d.watch({target, during}) or d.verb(\\"motion\\", {pos: [\\"start\\"]})", flow: "execute({file}) with a .yaml flow",
-    run: "execute({file})", log: "d.logs()",
-};
-function nearest(name, names) {
-    const squash = v => v.toLowerCase().replace(/[_-]/g, "");
-    const exact = names.find(n => squash(n) === squash(name));
-    if (exact) return exact;
-    const distance = (a, b) => {
-        const row = Array.from({length: b.length + 1}, (_, i) => i);
-        for (let i = 1; i <= a.length; i++) {
-            let prev = row[0]++;
-            for (let j = 1; j <= b.length; j++) {
-                const cur = row[j];
-                row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
-                prev = cur;
-            }
+
+const INSTEAD = Object.freeze({
+    tapLabel: "tap", tap_label: "tap", "tap-label": "tap", tapText: "tap", doubleTap: "tap",
+    double_tap: "tap", "double-tap": "tap", hold: "tap", tapOn: "tap", click: "tap",
+    typeText: "type", fill: "type", input: "type", enterText: "type", press: "key", pressKey: "key",
+    waitFor: "wait", wait_for: "wait", waitStable: "wait", wait_stable: "wait", sleep: "wait",
+    screenshot: "look", screen: "look", labels: "look", tree: "look", rows: "look", find: "look",
+    inspect: "status", devices: "device.list", rotate: "device.rotate", appearance: "device.appearance",
+    openUrl: "device.openUrl", open_url: "device.openUrl", net_probe: "net.probe", artifacts: "test.artifacts",
+    scroll: "swipe", drag: "gesture", launch: "up", start: "up", assert: "expect", log: "logs",
+});
+
+function distance(a, b) {
+    const row = Array.from({length: b.length + 1}, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+        let previous = row[0]++;
+        for (let j = 1; j <= b.length; j++) {
+            const current = row[j];
+            row[j] = Math.min(row[j] + 1, row[j - 1] + 1, previous + (a[i - 1] === b[j - 1] ? 0 : 1));
+            previous = current;
         }
-        return row[b.length];
-    };
-    let best = null, score = 3;
-    for (const n of names) { const s = distance(squash(name), squash(n)); if (s < score) { best = n; score = s; } }
-    return best;
+    }
+    return row[b.length];
 }
-const PROBES = new Set(["then", "toJSON", "constructor", "toString", "valueOf", "inspect", "length", "name", "prototype",
+
+const PROBES = new Set(["then", "toJSON", "constructor", "toString", "valueOf", "length", "name", "prototype",
     "nodeType", "asymmetricMatch", "$$typeof", "@@__IMMUTABLE_ITERABLE__@@"]);
-const device = Object.freeze({...methods, artifacts, watch, verb: (name, args = {}) => settled(call("verb", {name, args}))});
-const d = new Proxy(device, {
-    get(target, prop) {
-        if (typeof prop !== "string" || prop in target || PROBES.has(prop)) return target[prop];
-        const close = nearest(prop, Object.keys(target));
-        const use = INSTEAD[prop] || (close ? "d." + close + (DECLARATIONS[close] ? " (" + DECLARATIONS[close] + ")" : "") : null);
-        throw new TypeError("d." + prop + " is not a device operation" + (use ? "; use " + use : "") +
-            ". Operations: " + Object.keys(target).join(", ") + ". search lists them with their arguments.");
-    },
+function deviceObject(fields, namespace = "") {
+    return new Proxy(Object.freeze(Object.assign(Object.create(null), fields)), {
+        get(target, prop) {
+            if (typeof prop !== "string" || Object.hasOwn(target, prop) || PROBES.has(prop)) return target[prop];
+            const name = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(prop) ? prop : "<unknown>";
+            const prefix = namespace ? namespace + "." : "";
+            if (!namespace && name === "verb") {
+                throw usage(name, 'is retired. Use search("query") to find a typed method');
+            }
+            const nearest = Object.keys(DECLARATIONS).filter(path => path.startsWith(prefix) &&
+                (namespace || !path.includes("."))).reduce((best, path) => {
+                const score = distance(name.toLowerCase(), path.slice(prefix.length).toLowerCase());
+                return score < best.score ? {path, score} : best;
+            }, {path: "", score: Infinity}).path;
+            const replacement = !namespace && Object.hasOwn(INSTEAD, name) ? INSTEAD[name] : nearest;
+            throw usage(prefix + name, "is not a device method", DECLARATIONS[replacement]);
+        },
+    });
+}
+
+const d = (() => {
+    const core = {};
+    const groups = Object.fromEntries(NAMESPACES.map(namespace => [namespace, {}]));
+    for (const path of Object.keys(DECLARATIONS)) {
+        const [first, second] = path.split(".");
+        const method = path === "watch" ? watch : (...given) => invoke(path, shaped(path, given));
+        if (second) groups[first][second] = method;
+        else core[first] = method;
+    }
+    for (const [name, group] of Object.entries(groups)) core[name] = deviceObject(group, name);
+    return deviceObject(core);
+})();
+
+const search = (query = {}) => {
+    const reply = call("search", typeof query === "string" ? {query} : query);
+    if (!reply.ok) throw new TypeError(reply.message || "invalid search options");
+    const {items, remaining, next} = reply;
+    return {items, remaining, next};
+};
+
+const artifactAccess = Object.freeze({
+    list: (options = {}) => settled(call("artifacts", {...options, action: "list"})),
+    read: (id, options = {}) => settled(call("artifacts", {...options, id, action: "read"})),
 });
 for (const timer of ["setTimeout", "setInterval"])
-    globalThis[timer] = () => { throw new TypeError(timer + " does not exist in a run: device calls finish before they return. " +
-        "Wait for a condition with d.wait({label, timeout}), or let the screen settle with d.wait({still: true, ms})."); };
-''' % (json.dumps(declarations), json.dumps(list(ARG_KEYS)))
+    globalThis[timer] = () => { throw new TypeError(timer + " is unavailable. Wait with d.wait."); };
+''' % (json.dumps(declarations), json.dumps(list(CODE.surface()['namespaces'])))
     reducers = Path(__file__).with_name('fl.js').read_text(encoding='utf-8')
     return device_api + """
 Object.defineProperty(globalThis, "fl", {
@@ -1549,7 +1729,8 @@ Object.defineProperty(globalThis, "fl", {
         // inline, not eval: the worker removes eval and the code-from-string constructors (goru review finding 7)
         // Reducers use a checked device API. Stop the helper at the first scope failure and return that reply.
         const refused = new WeakSet();
-        const device = Object.freeze(Object.fromEntries(Object.entries(d).map(([op, invoke]) => [op, args => {
+        const internal = {...d, tree: args => call("tree", args), rows: args => call("rows", args)};
+        const device = Object.freeze(Object.fromEntries(Object.entries(internal).filter(([, method]) => typeof method === "function").map(([op, invoke]) => [op, args => {
             const reply = invoke(args);
             if (!reply.ok && reply.error === "scope") {
                 refused.add(reply);
@@ -1557,15 +1738,15 @@ Object.defineProperty(globalThis, "fl", {
             }
             return reply;
         }])));
-        const helpers = (d => { return %s })(device);
-        const reducers = Object.freeze(Object.fromEntries(Object.entries(helpers).map(([name, helper]) => [name, (...args) => {
+        const helpers = (device => { return %s })(device);
+        const reducers = Object.freeze({...Object.fromEntries(Object.entries(helpers).map(([name, helper]) => [name, (...args) => {
             try {
                 return helper(...args);
             } catch (error) {
                 if (refused.has(error)) return error;
                 throw error;
             }
-        }])));
+        }])), artifacts: artifactAccess});
         Object.defineProperty(globalThis, "fl", {value: reducers, configurable: false});
         return reducers;
     }
@@ -1875,7 +2056,7 @@ def worker_argv(run_id, fd, wall_ms, cpu_s, out_cap):
              '--ro-bind-fd', str(fd), '/goru', '--proc', '/proc', '--remount-ro', '/', '--chdir', '/']
     for name, value in GORU_ENV.items():
         argv += ['--setenv', name, value]
-    return argv + ['--', '/goru', 'run', str(wall_ms), str(cpu_s), str(out_cap), *ARG_KEYS]
+    return argv + ['--', '/goru', 'run', str(wall_ms), str(cpu_s), str(out_cap), *GUEST_OPS]
 
 
 def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAULT_TIMEOUT_S,
@@ -2098,6 +2279,10 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
         if not ok:
             result['error'] = re.sub(r'[^A-Za-z0-9_-]', '-', str(err_kind)[:40])
             result['message'] = err_msg
+            if err_kind == 'script-error' and isinstance(err_msg, str) and err_msg.startswith('TypeError: d.') and '. Accepted: ' in err_msg:
+                accepted = err_msg.partition('. Accepted: ')[2].split(' at <run>', 1)[0]
+                if any(entry['signature'] == accepted for entry in CODE.entries()):
+                    result.update(error='usage', accepted=accepted)
             if broker.first_failure:
                 result['failed_call'] = broker.first_failure['call']
                 result.update({key: broker.first_failure[key] for key in ('image_reason', 'image_attached', 'image_error',

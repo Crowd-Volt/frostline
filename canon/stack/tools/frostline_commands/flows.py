@@ -174,7 +174,7 @@ RUN = Command(
     examples=(
         "frostline run show --json            the last run of this device",
         "frostline run list",
-        "frostline run -c 'console.log(d.rows({only: \"buttons\"}))'",
+        "frostline run -c 'console.log(d.look({only: \"buttons\"}))'",
         "frostline run - --timeout 60 --out-tokens 3000 < script.py",
     ),
     manifest_verbs={
@@ -224,6 +224,7 @@ RUN = Command(
                 "frostline_artifacts.py",
                 "frostline_backend_origin.py",
                 "frostline_client_main.py",
+                "frostline_code_mode.py",
                 "frostline_commands/flows.py",
                 "frostline_commands/host.py",
                 "frostline_commands/schema.py",
@@ -303,6 +304,7 @@ RUN = Command(
                 "frostline_artifacts.py",
                 "frostline_backend_origin.py",
                 "frostline_client_main.py",
+                "frostline_code_mode.py",
                 "frostline_commands/flows.py",
                 "frostline_commands/host.py",
                 "frostline_commands/schema.py",

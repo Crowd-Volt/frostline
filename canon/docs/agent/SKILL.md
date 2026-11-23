@@ -15,8 +15,8 @@ Screen space is points, 402x874, origin top-left. Durations are app time (`frost
 
 Drive the device with MCP `execute` or `frostline run script.ts`. Use `search` or read `frostline://run/fl.d.ts` for operations.
 
-Keep files with `d.screenshot({path: "out/shot.png"})` or `d.snapshot()`. Use the returned artifact ID with
-`d.artifacts.read(id, {range: {offset: 0, length: 65536}})` and follow `next` until it is null. Use `d.artifacts.list()`
+Keep a baseline with `d.look({saveBaseline: "out/checkout"})`. Read its artifact ID with
+`fl.artifacts.read(id, {range: {offset: 0, length: 65536}})` and follow `next` until it is null. Use `fl.artifacts.list()`
 for files from earlier runs. The CLI equivalents are `frostline artifacts list` and `frostline artifacts read ID --offset 0 --length 65536`.
 In MCP, read `frostline://artifacts` to list files.
 
@@ -27,7 +27,7 @@ A check is a `.ts` file on your machine. Run that file (its text is sent, up to 
 Run: MCP `execute({file: "/work/checks/x.ts"})` or `frostline run checks/x.ts`; CI runs it after `frostline up App`.
 A Maestro `.yaml` runs the same way; its first lines are `appId: BUNDLE` and `---` (`flow-header-missing` names them).
 
-`d.verb("forward")` lists forwards. Pass `{pos: ["address"]}` for the device address. The laptop owns tunnel changes.
+Use `ls` and `address` with `frostline forward` to inspect tunnels.
 Run `frostline --device DEVICE forward 8081` on the laptop to create a tunnel or `frostline --device DEVICE forward rm 8081` to remove it.
 
 ## The loop
@@ -96,7 +96,7 @@ frostline data clear MyApp                    # erase saved data without launchi
 | Check a font, icon or 1-pixel border at 3x | `d.look({zoom:"Continue"})` | `frostline look --zoom Continue --json` |
 | See only the region that changed since the last look | `d.look({diff:true})` | `frostline look --diff --json` |
 | See a region move, up to ~1,500 tokens | `d.watch({target, during})` | `frostline watch --element Card --during steps.json` |
-| Files to keep | `d.screenshot({path})` or `d.record({target})` | Retained PNG or cropped take. |
+| Files to keep | `d.look({saveBaseline})` or `d.watch({target, during})` | Retained baseline or cropped capture. |
 
 Natural image size costs about width × height / 750 Claude tokens. A full 3x shot is about 4,200 tokens before client downscaling. An MCP execute attaches up to three images. Sparse trees, alerts and failed expectations can attach a 1x image automatically.
 
@@ -130,7 +130,7 @@ frostline expect --navigated --step open-detail   # another screen than before; 
 
 ## 5. Record, and slow time down for animations
 
-Use `frostline watch --element "Card" --during steps.json` to see one region move. The JSON plan is a list of `{name,args}` verb calls.
+Use `frostline watch --element "Card" --during steps.json` to see one region move. The JSON plan is a list of `{name,args}` steps using tap, tap-label, type, key, swipe or wait-for.
 Keep the frames with `frostline record /tmp/take --element "Card"` or `--rect x,y,w,h` for a fixed crop. See `frostline help record` for video and timing options.
 
 ## 6. Limits you must know

@@ -188,7 +188,7 @@
             label: display(name), c: c.slice(),
             ref() {
                 if (!c.length || Array.from(name).length > 120) throw new Error("action cannot be resolved to a button row");
-                const {rows} = d.rows({only: "buttons"});
+                const {rows} = device.rows({only: "buttons"});
                 if (rows.length >= maxRows) throw new Error("button rows may be incomplete");
                 const hits = rows.filter(row => row.label === name && row.c?.[0] === c[0] && row.c?.[1] === c[1]);
                 if (hits.length !== 1 || !freshRef.test(hits[0].ref?.trim())) {
@@ -315,7 +315,7 @@
 
     const observations = new WeakMap();
     function snapshot() {
-        const reply = d.tree({compact: false});
+        const reply = device.tree({compact: false});
         const result = new Snapshot(reply);
         observations.set(result, {elapsed: reply.run_elapsed_ms, screen: reply.screen});
         return result;
@@ -337,7 +337,7 @@
             const remaining = deadline - observations.get(last).elapsed;
             if (remaining <= 0) break;
             const delay = Math.max(1, Math.min(remaining, interval * 1000, 60000));
-            const waited = d.wait({still: true, ms: Math.max(50, Math.ceil(delay)), or_after: delay / 1000});
+            const waited = device.wait({still: true, ms: Math.max(50, Math.ceil(delay)), or_after: delay / 1000});
             if (waited.run_elapsed_ms >= deadline) break;
             last = snapshot();
         }
@@ -364,8 +364,8 @@
             const [x, y] = [w / 2, h / 2];
             const [dx, dy] = {down: [0, h / 4], up: [0, -h / 4], left: [-w / 4, 0], right: [w / 4, 0]}[dir];
             const before = Snapshot.fingerprint(snap);
-            d.swipe({x1: x + dx, y1: y + dy, x2: x - dx, y2: y - dy});
-            if (settle_ms) d.wait({still: true, ms: Math.max(50, settle_ms), or_after: settle_ms / 1000});
+            device.swipe({x1: x + dx, y1: y + dy, x2: x - dx, y2: y - dy});
+            if (settle_ms) device.wait({still: true, ms: Math.max(50, settle_ms), or_after: settle_ms / 1000});
             snap = snapshot();
             if (Snapshot.fingerprint(snap) === before) return pred(snap) || null;
         }
@@ -374,7 +374,7 @@
     function tap_and_diff(target, {max = 12} = {}) {
         limit(max);
         const before = snapshot();
-        d.tap(target);
+        device.tap(target);
         const after = snapshot();
         const diff = after.diff(before, max);
         const changed = ["changed", "added", "removed"].some(key => diff[key]?.length || diff.omitted[key]);
@@ -398,7 +398,7 @@
             const action = alert.actions.find(({label}) => allow.includes(label));
             if (!action || !alert.actions.complete || alert.actions.omitted || !action.c.length) break;
             if (alert.action(action.label) !== action) break;
-            d.tap({ref: action.ref()});
+            device.tap({ref: action.ref()});
             dismissed.push(action.label);
             previous = signature;
         }
@@ -412,8 +412,8 @@
         if (!snap.find({text_re: "\\S", max: 1}).length) issues.push("No visible content");
         if (!snap.complete || alerts.omitted) issues.push("Observation incomplete");
         if (check_logs) {
-            const js = d.logs({source: "js", since_last: true});
-            const native = d.logs({source: "native", since_last: true});
+            const js = device.logs({source: "js", since_last: true});
+            const native = device.logs({source: "native", since_last: true});
             if (js.lines.some(row => row.level === "error" || row.level === "fatal")) issues.push("JS errors in device logs");
             const nativeFatal = /\b(?:fatal (?:error|exception)|uncaught exception|EXC_BAD_ACCESS|SIG(?:SEGV|ABRT|BUS|ILL|TRAP))\b/i;
             if (native.lines.some(line => nativeFatal.test(line))) issues.push("Fatal errors in native logs");
@@ -452,5 +452,7 @@
         "\ufb05": "st", "\ufb06": "st", "\ufb13": "\u0574\u0576", "\ufb14": "\u0574\u0565", "\ufb15": "\u0574\u056b",
         "\ufb16": "\u057e\u0576", "\ufb17": "\u0574\u056d"
     };
-    return Object.freeze({snapshot, visible_text, wait_until, first, scroll_until, tap_and_diff, dismiss_alerts, assert_clean});
+    const diff = (previous, current, max) => current.diff(previous, max);
+    const alerts = max => snapshot().alerts(max);
+    return Object.freeze({snapshot, diff, alerts, visible_text, wait_until, first, scroll_until, tap_and_diff, dismiss_alerts, assert_clean});
 })();

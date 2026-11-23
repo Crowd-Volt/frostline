@@ -20,10 +20,10 @@ class RunTypes(unittest.TestCase):
     def test_diagnostic_declarations_have_typed_arguments_and_replies(self) -> None:
         declaration = run.typescript_declaration()
         for call in (
-            'open_url: { args: { url: string; wait?: number }; reply:',
-            'net_probe: { args: { url: string; timeout?: number }; reply:',
-            'logs: { args: { source?: FrostlineLogSource; tail?: number; grep?: string; since_last?: boolean }; reply: FrostlineLogs',
-            'autopsy: { args: Record<string, never>; reply: FrostlineAutopsy',
+            'openUrl(options: { url: string; wait?: number }): FrostlineOpenUrl',
+            'probe(options: { url: string; timeout?: number }): FrostlineProbe',
+            'logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean }): FrostlineLogs',
+            'autopsy(): FrostlineAutopsy',
             'assert_clean(options?: { check_logs?: boolean })',
         ):
             with self.subTest(call=call):
@@ -31,15 +31,9 @@ class RunTypes(unittest.TestCase):
 
     def test_checked_in_declaration_matches_broker_and_manifest(self):
         manifest = json.loads(Path(run.__file__).with_name('verbs.json').read_text())
-        calls = manifest['code_mode']['calls']
-        keys = {op: {key.removesuffix('?') for variant in spec['args'] for key in variant} for op, spec in calls.items()}
-        if manifest['code_mode'].get('routes'):
-            keys['verb'] = {'name', 'args'}
-            self.assertIn('readonly verb: <K extends FrostlineVerbName>', run.typescript_declaration())
-        keys['watch'].remove('during')
-        keys['watch'].add('action')
-        keys['artifacts'] = {'action', 'id', 'cursor', 'limit', 'range'}
-        self.assertEqual(keys, {op: set(fields.split()) for op, fields in run.ARG_KEYS.items()})
+        self.assertNotIn('verb', run.GUEST_OPS)
+        for unwanted in ('FrostlineVerbs', 'pos: [arg1', 'tap-label', 'ui-tree', 'd.' + 'verb', '_supervise'):
+            self.assertNotIn(unwanted, run.typescript_declaration())
         self.assertEqual(run.typescript_declaration(), generate.render(manifest))
 
     def test_cli_and_mcp_return_the_same_declaration(self):

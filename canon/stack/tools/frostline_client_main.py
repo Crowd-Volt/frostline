@@ -43,7 +43,7 @@ from collections.abc import Callable
 from functools import cache
 from pathlib import Path
 from types import ModuleType
-from typing import NoReturn
+from typing import Any, NoReturn
 
 ENTRY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'frostline_client.py')   # the command's entry point: it runs from the bytecode cache
 
@@ -2909,7 +2909,7 @@ def watch_as_caller(argv, interactive):
     from io import StringIO
 
     import frostline_region_record as region
-    from frostline_run_verbs import routes
+    from frostline_run_verbs import watch_action
 
     parser = _json_usage_parser('watch', description='Observe a region while a JSON plan acts.')
     region.add_watch_arguments(parser)
@@ -2928,33 +2928,49 @@ def watch_as_caller(argv, interactive):
         steps = json.loads(data) if len(data) <= 32768 else None
         if not isinstance(steps, list) or not 1 <= len(steps) <= 12 or any(
                 not isinstance(step, dict) or step.keys() - {'name', 'args'}
-                or not isinstance(step.get('name'), str) or step['name'] not in routes()
+                or not isinstance(step.get('name'), str)
                 or not isinstance(step.get('args', {}), dict) for step in steps):
             raise ValueError('during needs 1 to 12 declared verb calls in at most 32 KiB')
         locator = dict(zip(('x', 'y', 'w', 'h'), region.point_rect(args.rect), strict=True)) if args.rect else args.element
         region.target_args(locator)
+        actions = ','.join('()=>'+watch_action(step) for step in steps)
         options = json.dumps({'target': locator, 'frames': args.frames,
                               'scale': 'native' if args.scale == 'native' else 1})
     except (ValueError, OSError, UnicodeError) as error:
         return reply({'ok': False, 'error': 'usage', 'message': str(error)[:200]})
     script = (
         'const actions=[];const result=d.watch({...' + options + ',during:()=>{for (const step of '
-        + json.dumps(steps) + ') {const action=d.verb(step.name,step.args);'
-        'actions.push({ok:action.ok,error:action.error});if(!action.ok) break;}}});'
+        + '[' + actions + ']) {'
+        'let action;try {action=step();} catch (error) {'
+        'action={ok:false,error:error.code,message:error.message};}'
+        'actions.push({ok:action.ok,error:action.error,message:action.message});'
+        'if(!action.ok) return action;}}});'
         'console.log(JSON.stringify({...result,actions}));'
     )
     out = StringIO()
     with redirect_stdout(out):
         run_as_caller(['run', '-c', script, '--mcp-images'], True, interactive)
+    run_receipt: dict[str, Any] = {}
+    observation: dict[str, Any] = {'ok': False, 'error': 'capture', 'message': 'watch returned no observation'}
     try:
-        run_receipt = json.loads(out.getvalue())
-        observation = json.loads(run_receipt['stdout'])
-        observation['run'] = run_receipt.get('run_id')
-        observation['_images'] = run_receipt.get('_images', [])
-        observation['ok'] = observation['ok'] and all(action['ok'] for action in observation['actions'])
-        return reply(observation)
-    except (ValueError, KeyError):
-        return reply({'ok': False, 'error': 'capture', 'message': 'watch returned no observation'})
+        receipt = json.loads(out.getvalue())
+        if isinstance(receipt, dict):
+            run_receipt = receipt
+            parsed = json.loads(run_receipt.get('stdout') or '')
+            if isinstance(parsed, dict):
+                observation = parsed
+    except (ValueError, TypeError):
+        pass
+    observation['run'] = run_receipt.get('run_id')
+    observation['_images'] = run_receipt.get('_images', [])
+    actions = observation.get('actions')
+    failed = next((action for action in actions if isinstance(action, dict) and not action.get('ok')), None) \
+        if isinstance(actions, list) else None
+    if failed is not None or run_receipt.get('ok') is False:
+        failed = failed or {}
+        observation.update(ok=False, error=failed.get('error') or run_receipt.get('error') or observation.get('error'),
+                           message=failed.get('message') or run_receipt.get('message') or observation.get('message'))
+    return reply(observation)
 
 
 def artifacts_as_caller(argv):

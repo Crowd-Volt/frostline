@@ -196,20 +196,68 @@ def mcp(box, tok, msg, sid=None):
 
 
 class C1Mcp(unittest.TestCase):
+    @unittest.skipUnless(os.getenv('FROSTLINE_TEST_GORU'), 'requires a built frostline-goru worker')
+    def test_typed_execute_keeps_the_http_token_scope_and_device(self) -> None:
+        import frostline_code_mode as code
+        import frostline_mcp as MCP
+        import frostline_run as RUN
+        from frostline_serve import McpSession
+
+        calls = []
+        with Box() as box:
+            root = Path(box.td.name)
+
+            def send(session: McpSession, msg: dict[str, Any], **_: object) -> dict[str, Any] | None:
+                def cli(argv: list[str], _run_id: str) -> dict[str, bool]:
+                    calls.append(argv)
+                    return {'ok': True, 'frozen': False}
+
+                def invoke(argv: list[str], input_data: bytes | None) -> subprocess.CompletedProcess[bytes]:
+                    assert input_data is not None
+                    dev = argv[argv.index('--device') + 1]
+                    result = RUN.run_script(
+                        input_data.decode(), cli, device=dev, token_policy=session.rec, journal=False,
+                        policy_file=root / 'policy', goru_bin=os.environ['FROSTLINE_TEST_GORU'],
+                    )
+                    return subprocess.CompletedProcess(argv, int(not result['ok']), json.dumps(result).encode())
+
+                return MCP.request(msg, invoke, session.device)
+
+            with mock.patch.object(S.McpSession, 'send', send), mock.patch.object(RUN, 'artifact_root', return_value=root):
+                token = box.token('typed', ['drive'], ['d1'])
+                _, _, header = mcp(box, token, {'id': 1, 'method': 'initialize'})
+                sid = header['Mcp-Session-Id']
+                _, answer, _ = mcp(box, token, {'id': 2, 'method': 'tools/call', 'params': {
+                    'name': 'execute', 'arguments': {'script': """
+                        return {
+                            frame: d.frame.status(),
+                            denied: d.device.trustAddRoot({certificate: "input/root.pem"}),
+                            found: search({namespace: "frame"})
+                        };
+                    """},
+                }}, sid)
+                receipt = json.loads(answer['result']['content'][0]['text'])
+                self.assertTrue(receipt['ok'], receipt)
+                result = json.loads(receipt['stdout'])
+                self.assertEqual(result['frame'], {'ok': True, 'frozen': False})
+                self.assertEqual(result['denied']['error'], 'scope')
+                self.assertEqual(result['found'], code.search({'namespace': 'frame'}))
+                self.assertEqual(calls, [['--json', '--device', 'd1', 'frame', 'status']])
+
     def test_tools_call_without_id_is_refused_and_audited(self):
         with Box() as b:
             t = b.token('p', ['drive'], ['d1'])
             st, _, h = mcp(b, t, {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}})
             sid = h['Mcp-Session-Id']
             st, ans, _ = mcp(b, t, {'jsonrpc': '2.0', 'method': 'tools/call',
-                                    'params': {'name': 'execute', 'arguments': {'script': 'console.log(d.inspect())', 'device': 'd2'}}}, sid)
+                                    'params': {'name': 'execute', 'arguments': {'script': 'console.log(d.status())', 'device': 'd2'}}}, sid)
             self.assertEqual(st, 400)
             st, ans, _ = mcp(b, t, {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
-                                    'params': {'name': 'execute', 'arguments': {'script': 'console.log(d.inspect())', 'device': 'd2'}}}, sid)
+                                    'params': {'name': 'execute', 'arguments': {'script': 'console.log(d.status())', 'device': 'd2'}}}, sid)
             self.assertTrue(ans['result']['isError'])
             self.assertEqual(json.loads(ans['result']['content'][0]['text'])['error'], 'device')
             st, ans, _ = mcp(b, t, {'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call',
-                                    'params': {'name': 'execute', 'arguments': {'script': 'console.log(d.inspect())'}}}, sid)
+                                    'params': {'name': 'execute', 'arguments': {'script': 'console.log(d.status())'}}}, sid)
             self.assertEqual(ans['result']['content'][0]['text'], 'ran')
             st, ans, _ = mcp(b, t, {'jsonrpc': '2.0', 'id': 3, 'method': 'resources/read', 'params': {}}, sid)
             self.assertEqual(st, 200)

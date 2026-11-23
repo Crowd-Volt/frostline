@@ -68,9 +68,12 @@ class GenericVerbs(unittest.TestCase):
             journal=False,
             token_policy={"scopes": [scope], "devices": ["d2"]},
         )
-        result = broker.handle(
-            {"op": "verb", "args": {"name": name, "args": options or {}}}
-        )
+        try:
+            result = broker._generic_call({"name": name, "args": options or {}}, 1, 0)
+        except verbs.VerbArgsError:
+            result = {"ok": False, "error": "usage"}
+        except auth.Refused as error:
+            result = {"ok": False, "error": error.error}
         return result, cli, broker
 
     def entry(

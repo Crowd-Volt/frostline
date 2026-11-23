@@ -164,7 +164,7 @@ COMMAND = Command[TapArgs, Host, Result](
             ),
         ),
         reply="FrostlineResult",
-        doc='Tap an element by its exact accessibility label (contains: true matches a substring, index picks the Nth match, wait is seconds to wait for it to appear), by ref from d.rows(), or at x, y in points. hold_ms makes a long press. Short forms: d.tap("Save"), d.tap(120, 300).',
+        doc='Tap an element by its exact accessibility label (contains: true matches a substring, index picks the Nth match, wait is seconds to wait for it to appear), by ref from d.look({only: "all"}), or at x, y in points. hold_ms makes a long press. Short forms: d.tap("Save"), d.tap(120, 300).',
     ),
     manifest_routes={
         "tap": {

@@ -60,8 +60,8 @@ class Protocol(unittest.TestCase):
         )
         self.assertEqual(record(call("look", {}))["error"], "usage")
         self.assertEqual(
-            record(call("search", {"query": "rotate"}))["operations"][0]["operation"],
-            "d.rotate",
+            record(call("search", {"query": "rotate"}))["items"][0]["path"],
+            "d.device.rotate",
         )
 
     def test_validates_arguments_before_invoking_member(self) -> None:
@@ -410,12 +410,16 @@ class WorkerPictures(unittest.TestCase):
             ),
         ):
             for scope, expected, calls in (
-                ("drive", [True, True, "scope", "scope", True], ["up", "find", "down"]),
-                ("install", ["scope", "scope", True, "scope", "scope"], ["apps"]),
+                (
+                    "drive",
+                    [True, True, "scope", "scope", True],
+                    ["up", "frame", "down"],
+                ),
+                ("install", ["scope", "scope", True, "scope", "scope"], ["push-file"]),
                 (
                     "admin",
                     [True, True, True, True, True],
-                    ["up", "find", "apps", "gc", "down"],
+                    ["up", "frame", "push-file", "trust", "down"],
                 ),
             ):
                 with self.subTest(scope=scope):
@@ -434,19 +438,13 @@ class WorkerPictures(unittest.TestCase):
                             "execute",
                             {
                                 "script": """
-                            const up = d.verb("up", {pos: ["settings"]});
-                            const find = d.verb("find", {pos: ["Settings"]});
-                            const apps = d.verb("apps");
-                            asyncCall("verb", {name: "gc-plan"}).then(gc => {
-                                const down = d.verb("down");
-                                console.log(JSON.stringify([up, find, apps, gc, down].map(x => x.ok || x.error)));
-                            });
-                        """.replace(
-                                    'const apps = d.verb("apps");',
-                                    'const apps = d.verb("apps");'
-                                    if scope != "drive"
-                                    else 'const apps = d.verb("add", {pos:["input/x.app"],flags:{name:"x"}});',
-                                )
+                            const up = d.up("settings");
+                            const frame = d.frame.status();
+                            const push = d.state.pushFile({app: "settings", source: "input/seed.txt"});
+                            const trust = d.device.trustAddRoot({certificate: "input/test.pem"});
+                            const down = d.down();
+                            return [up, frame, push, trust, down].map(x => x.ok || x.error);
+                        """,
                             },
                             invoke,
                         )
@@ -460,7 +458,7 @@ class WorkerPictures(unittest.TestCase):
                 rejected = record(
                     call(
                         "execute",
-                        {"script": 'd.verb("status")', "device": "d3"},
+                        {"script": "d.status()", "device": "d3"},
                         invoke,
                     )
                 )
@@ -501,7 +499,10 @@ class WorkerPictures(unittest.TestCase):
             {
                 "id": 3,
                 "method": "tools/call",
-                "params": {"name": "search", "arguments": {"query": "inspect"}},
+                "params": {
+                    "name": "search",
+                    "arguments": {"namespace": "frame", "limit": 2},
+                },
             },
             {
                 "id": 4,
@@ -509,7 +510,7 @@ class WorkerPictures(unittest.TestCase):
                 "params": {
                     "name": "execute",
                     "arguments": {
-                        "script": 'console.log(d.verb("not-declared").error, 6 * 7)'
+                        "script": 'return search({namespace: "frame", limit: 2})'
                     },
                 },
             },
@@ -533,12 +534,18 @@ class WorkerPictures(unittest.TestCase):
             json.loads(line)["result"] for line in proc.stdout.splitlines()
         ]
         self.assertEqual({x["name"] for x in listed["tools"]}, {"execute", "search"})
-        self.assertIn("readonly inspect:", types["contents"][0]["text"])
         self.assertIn(
-            "d.inspect", [row["operation"] for row in record(search)["operations"]]
+            "readonly frame: FrostlineFrameNamespace", types["contents"][0]["text"]
         )
+        self.assertNotIn("d." + "verb", types["contents"][0]["text"])
+        self.assertFalse(search["isError"])
         self.assertTrue(record(execute)["ok"], execute)
-        self.assertEqual(record(execute)["stdout"].strip(), "usage 42")
+        self.assertEqual(json.loads(record(execute)["stdout"]), record(search))
+        self.assertEqual(
+            [row["path"] for row in record(search)["items"]],
+            ["d.frame.freeze", "d.frame.step"],
+        )
+        self.assertEqual(record(search)["next"], 2)
 
     def test_scoped_execute_permits_owned_device_flow_and_resumes_after_refusals(
         self,
@@ -569,7 +576,7 @@ class WorkerPictures(unittest.TestCase):
                 "script": """
             const up = d.up({app: 'Settings'});
             const look = d.look();
-            const denied = d.recipe({name: 'fixture'});
+            const denied = d.device.trustAddRoot({certificate: 'input/test.pem'});
             const tap = d.tap({x: 10, y: 20});
             const down = d.down();
             console.log(JSON.stringify([up.ok, look.ok, denied, tap.ok, down.ok]));
@@ -586,7 +593,7 @@ class WorkerPictures(unittest.TestCase):
             {
                 "ok": False,
                 "error": "scope",
-                "message": "recipe requires admin permission",
+                "message": "trust-add-root requires admin permission",
             },
         )
         self.assertEqual(

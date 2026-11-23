@@ -17,7 +17,7 @@ import frostline_artifacts as ART
 import frostline_config as FC
 import frostline_errors as ERR
 import frostline_run as RUN
-import frostline_run_verbs as VERBS
+import frostline_code_mode as CODE
 import frostline_users as USERS
 
 RUN_TYPES_RESOURCE = {
@@ -107,7 +107,7 @@ def agent_file(path, contract=CHECK_FILES):
 
 
 TOOLS = (
-    ('execute', 'Run a contained script with device object d and helpers fl, or a check file saved on your machine.',
+    ('execute', CODE.execute_description(),
      obj({'script': {'type': 'string', 'description': 'JavaScript or TypeScript source, up to 64 KiB'},
           'file': {'type': 'string', 'description': 'Instead of script: a check file on your machine (.ts, .js, or a .yaml Maestro '
                                                     'flow). Its text is sent, up to 64 KiB. Save checks this way so the file you ran is '
@@ -118,7 +118,10 @@ TOOLS = (
           'wait': {'type': 'number', 'minimum': 0, 'maximum': RUN.MAX_TIMEOUT_S},
           'out_tokens': {'type': 'integer', 'minimum': RUN.MIN_OUT_TOKENS, 'maximum': RUN.MAX_OUT_TOKENS}})),
     ('search', 'Find code-mode operations and their TypeScript declarations.',
-     obj({'query': {'type': 'string', 'description': 'Operation name or a word in its documentation', 'maxLength': 120}})),
+     obj({'query': {'type': 'string', 'description': 'Operation name or documentation words', 'maxLength': 120},
+          'namespace': {'type': 'string', 'enum': list(CODE.surface()['namespaces'])},
+          'limit': {'type': 'integer', 'minimum': 1, 'maximum': CODE.MAX_LIMIT},
+          'offset': {'type': 'integer', 'minimum': 0}})),
 )
 CORE_TOOLS = tuple(name for name, _, _ in TOOLS)
 
@@ -135,8 +138,8 @@ def encode(value):
     return (dumps(value) + '\n').encode()
 
 
-def tool_result(record, images=()):
-    return {'content': [{'type': 'text', 'text': dumps(record)}, *images], 'isError': record.get('ok') is not True}
+def tool_result(record, images=(), *, success=False):
+    return {'content': [{'type': 'text', 'text': dumps(record)}, *images], 'isError': not success and record.get('ok') is not True}
 
 
 def tool_error(error, message):
@@ -172,29 +175,7 @@ def run_input(args):
     return argv, data
 
 
-def search(args):
-    query = args.get('query', '')
-    if not isinstance(query, str) or len(query) > 120:
-        raise ValueError('query must be a string up to 120 characters')
-    tokens = query.casefold().split()
-    contract = json.loads(Path(RUN.__file__).with_name('verbs.json').read_text())['code_mode']
-    operations = []
-    for name, text in (('artifacts.list', 'List retained artifact handles from this caller’s runs.'),
-                       ('artifacts.read', 'Read a retained artifact byte range up to 64 KiB.')):
-        terms = (name + ' ' + text).casefold()
-        if all(token in terms for token in tokens):
-            operations.append({'operation': 'd.' + name, 'description': text})
-    for name, spec in contract['calls'].items():
-        text = spec.get('doc', '')
-        terms = (name.replace('_', ' ') + ' ' + name + ' ' + text).casefold()
-        if all(token in terms for token in tokens):
-            operations.append({'operation': 'd.' + name, 'description': text, 'declaration': RUN.call_declaration(name),
-                               'returns': spec['reply']})
-    for name in contract.get('routes', {}):
-        terms = name.replace('-', ' ') + ' ' + name + ' cli verb'
-        if all(token in terms for token in tokens):
-            operations.append({'operation': 'd.verb', 'verb': name, 'declaration': VERBS.verb_usage(name)})
-    return {'ok': True, 'operations': operations[:64], 'types': RUN_TYPES_RESOURCE['uri']}
+search = CODE.search
 
 
 def resolve_file(args, files):
@@ -245,7 +226,7 @@ def call_tool(name, args, device, invoke, files='local'):
         return tool_error('usage', 'unexpected tool argument')
     try:
         if name == 'search':
-            return tool_result(search(args))
+            return tool_result(search(args), success=True)
         return execute(args, device, invoke, files)
     except subprocess.TimeoutExpired:
         return tool_error('timeout', 'frostline run timed out')

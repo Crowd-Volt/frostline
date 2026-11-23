@@ -51,8 +51,23 @@ def render_manifest(template: str) -> str:
         raise ValueError(
             f"Missing registry entries in verbs.template.json: {sorted(expected - seen)}"
         )
-    json.loads(result)
-    return result
+    manifest = json.loads(result)
+    exposures = {
+        verb: method["exposure"]
+        for method in manifest["code_mode"]["surface"]["methods"].values()
+        for verb in method.get("cli_verbs", ())
+    }
+
+    def expose(match: re.Match[str]) -> str:
+        verb = match[1]
+        return f'{match[0][:-1]}, "exposure": "{exposures.get(verb, "cli-only")}"' + "}"
+
+    header, verbs = result.split('  "verbs": {\n', 1)
+    return (
+        header
+        + '  "verbs": {\n'
+        + re.sub(r'(?m)^    "([^"\n]+)": \{.*\}(?=,?$)', expose, verbs)
+    )
 
 
 def main() -> int:

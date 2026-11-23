@@ -507,12 +507,12 @@ LOOP_FORMS = [{'name': 'say: tap a field, type, send',
   'cli': 'frostline do --only buttons - < steps.json',
   'instead_of': 'multiple calls and a tree filter. Use a ref from the current filtered look',
   'tool': 'execute',
-  'arguments': {'script': 'd.tap({ref: "@e1~s42"}); d.tap({label: "Past", wait: 30}); console.log(d.rows({only: "buttons"}));'}},
+  'arguments': {'script': 'd.tap({ref: "@e1~s42"}); d.tap({label: "Past", wait: 30}); console.log(d.look({only: "buttons"}));'}},
  {'name': 'reach a screen after launch: the dev launcher, a menu, sign-in',
   'cli': 'frostline up MyApp && frostline recipe open-dev',
   'instead_of': 'up, tap-label, wait-for, tap, wait-for and a shell script',
   'tool': 'execute',
-  'arguments': {'script': 'd.up({app: "MyApp"}); console.log(d.recipe({name: "open-dev"}));'}}]
+  'arguments': {'script': 'd.up({app: "MyApp"}); console.log(d.status());'}}]
 LOOP_RECIPE = [
     '# open the dev bundle and hide the dev overlay',
     'appId: com.example.MyApp',
@@ -620,7 +620,7 @@ A shell call prints one JSON MCP tool result with content blocks and exits 1
 if the tool reports an error. Arguments default to {}.
 
 examples:
-  frostline mcp call execute '{"device":"sim-2","script":"console.log(d.inspect())"}'
+  frostline mcp call execute '{"device":"sim-2","script":"console.log(d.status())"}'
   claude mcp add frostline -- frostline mcp
   claude mcp add frostline -- ssh USER@BOX frostline mcp
 The tools mirror the CLI verbs (up, tap, screenshot, ui_tree, ...); the `help` tool lists every verb and option."""

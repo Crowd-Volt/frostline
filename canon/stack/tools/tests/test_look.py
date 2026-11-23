@@ -348,7 +348,7 @@ class Cli(unittest.TestCase):
         self.assertFalse((Path(self.s['run']) / 'expect').exists())
         broker = RUN.Broker(mock.Mock(return_value=dict(evidence, ok=False, error='expectation')),
                             run_id='expect-fixture', journal=False, capture_images=True)
-        result = broker.handle({'op': 'verb', 'args': {'name': 'expect', 'args': {'flags': {'visible': ['Missing']}}}})
+        result = broker.handle({'op': 'device', 'args': {'path': 'expect', 'options': {'visible': ['Missing']}}})
         self.assertEqual(result['error'], 'expectation')
         self.assertTrue(result['image_attached'])
         self.assertEqual(broker.image_reasons, [{'index': 1, 'reason': 'failed-expectation'}])

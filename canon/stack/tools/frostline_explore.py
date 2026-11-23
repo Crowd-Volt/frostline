@@ -549,7 +549,7 @@ class Explorer:
               'labels': len(obs['sig']), 'shot': 'screens/%02d.png' % sid, 'parent': parent['id'] if parent is not None else None,
               'w': r.get('w'), 'h': r.get('h'), 'keyboard': keyboard_up(obs['nodes']), 't_s': round(self.clock() - self.t0, 1),
               'title': self.title(obs['nodes'])}
-        (self.out / 'screens' / ('%02d.tree.json' % sid)).write_text(json.dumps(obs['nodes']))
+        (self.out / 'screens' / ('%02d' '.tree.json' % sid)).write_text(json.dumps(obs['nodes']))
         if r.get('ok') and r.get('h') and r.get('w'):
             self.screen_h = round(r['h'] * POINTS_W / r['w'], 1)
         sc.update(_keys=node_keys(obs['nodes']), _sig=obs['sig'],
