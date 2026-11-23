@@ -40,6 +40,24 @@ class DoctorAppErrors(unittest.TestCase):
         self.assertEqual(skia['count'], 2)
         self.assertEqual(skia['category'], 'app')
 
+    def test_sidecars_belong_to_the_full_run_name(self) -> None:
+        spec = importlib.util.spec_from_file_location('doctor_sidecars', TOOLS / 'frostline_doctor.py')
+        assert spec is not None and spec.loader is not None
+        doctor = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(doctor)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        run = root / 'run-41'
+        run.mkdir()
+        other = root / 'run-41-retry'
+        other.mkdir()
+        (other / 'summary.json').write_text('{}')
+        for name in ('run-41.log', 'run-41-stderr.log', 'queue-41.log', 'run-41-retry.log'):
+            (root / name).touch()
+        self.assertEqual(
+            {Path(path).name for path in doctor.sibling_paths(str(run))},
+            {'run-41.log', 'run-41-stderr.log'},
+        )
+
     def test_app_errors_rank_first(self):
         self.check(self.doctor('app'))
 

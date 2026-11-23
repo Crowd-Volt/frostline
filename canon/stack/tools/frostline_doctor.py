@@ -2258,17 +2258,6 @@ def p_launch_result(run, path):
                                                            'unrequested_exit', 'start_hang_killed', 'cleared_state')})
 
 
-def p_stop_json(run, path):
-    try:
-        with open_text(path) as fh:
-            d = json.load(fh)
-    except ValueError:
-        return
-    if isinstance(d, dict) and d.get('app') is None and any(e.get('phase') == 'no-live-app' for e in d.get('events', [])
-                                                             if isinstance(e, dict)):
-        run.events.append({'kind': 'stop-no-live-app', 't': None, 'src': os.path.relpath(path, run.root)})
-
-
 GENERIC_FATAL = re.compile(r'native-fault |Invalid wlh state|Disconnect with invalid receive port|__simple_abort|'
                            r'Terminating app due to uncaught|EXC_BAD_ACCESS|Too many open files|errSec\w+|'
                            r'AG::precondition_failure|BAD SEND STATUS')
@@ -2347,7 +2336,6 @@ PARSERS = [
      is not None or
      (b.startswith('maps') and re.match(rb'^[0-9a-f]+-[0-9a-f]+ [r-]', h) is not None), p_maps, 1,
      '/proc maps snapshots for module+offset symbolization'),
-    ('stop', lambda r, b, h: re.match(r'stop\d*-\d+\.json$', b) is not None, p_stop_json, 1, 'lab 3 stop records'),
     ('app-stderr', lambda r, b, h: b in ('stderr.log', 'stderr.log.gz') and ('app' in r.split(os.sep) or 'demoapp-launch' in r or
                                                                            'launch' in r.split(os.sep)),
      None, 2, 'app process stderr: darling/linux-display/frostline lines, NSLog, glog'),
@@ -2364,12 +2352,7 @@ PARSERS = [
 # Discovery
 # ---------------------------------------------------------------------------------------------
 def sibling_paths(root):
-    """1.1.2: sidecar files of this run in its parent directory. <run>.* and <run>-* always belong to the run. The
-    legacy "*-<N>.*" sidecars (valtools/lab 3 files of numbered runs: c3-41 -> queue-41.log, canon900 ->
-    sigtrace21-900.txt) are taken only when the sidecar carries N as a whole token after "-" or "_" ("-41." or "-41"),
-    and the sidecar is a file that does not belong to another run of that directory. Before, the run number was any
-    trailing digits (c4.8-s60 -> 60) matched after any non-digit, so c4.6-s60 and c4.7-rk60 were merged into
-    c4.8-s60's report (canon4.8 soak), and whole sibling run directories were walked."""
+    """Sidecars named after this run, excluding siblings owned by longer run names."""
     parent = os.path.dirname(root.rstrip('/'))
     base = os.path.basename(root.rstrip('/'))
     try:
@@ -2384,22 +2367,18 @@ def sibling_paths(root):
     def owned_by_other(n):
         # a longer run name that this one is a prefix of (c4.9-s3-1 vs c4.9-s3-12) owns its own sidecars
         return any(n == o or n.startswith((o + '.', o + '-')) for o in others if len(o) > len(base) or not base.startswith(o))
-    num = re.search(r'(\d{2,})$', base)
-    tok = re.compile(r'(^|[-_])%s($|[._-])' % re.escape(num.group(1))) if num else None
     out = []
     for n in names:
         if n == base or owned_by_other(n):
             continue
         if n.startswith((base + '.', base + '-')):
             out.append(os.path.join(parent, n))
-        elif tok and tok.search(n) and os.path.isfile(os.path.join(parent, n)):
-            out.append(os.path.join(parent, n))
     return out
 
 
 def discover(run, extras=(), siblings=True, max_bytes=400 << 20):
     """Collect candidate files: the run dir (recursive), files the run points to (app stderr dir),
-    sibling sidecars named after the run (<run>.*, *-<N>.*), and --extra paths."""
+    sibling sidecars named after the run (<run>.*, <run>-*), and --extra paths."""
     roots = [run.root]
     tl = None
     for cand in ('run/timeline.jsonl', 'run/run/timeline.jsonl', 'timeline.jsonl'):
@@ -3973,7 +3952,7 @@ def main(argv=None):
     ap.add_argument('runs', nargs='*', help='run directories (or a pulled copy of one)')
     ap.add_argument('-o', '--out', help='output directory (default ./doctor-out/<run>)')
     ap.add_argument('--extra', action='append', default=[], help='extra file/dir to include (any run)')
-    ap.add_argument('--no-siblings', action='store_true', help='do not pull <run>.* / *-<N>.* sidecars from the parent dir')
+    ap.add_argument('--no-siblings', action='store_true', help='do not pull <run>.* / <run>-* sidecars from the parent dir')
     ap.add_argument('--symbolizer', help='llvm-nm binary (e.g. llvm-nm-19) to name symbols when the images exist locally')
     ap.add_argument('--top', type=int, default=25, help='rows in the missing-links table')
     ap.add_argument('--max-bytes', type=int, default=400 << 20)
