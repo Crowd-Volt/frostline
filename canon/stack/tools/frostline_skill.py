@@ -178,7 +178,7 @@ GUIDE_TOPICS = ('record', 'motion', 'test', 'update', 'mcp', 'shared', 'releases
 
 
 def guide(topic, root=None):
-    """the text of one reference guide (SKILL.md keeps a line about each: the page an agent reads on every turn stays short), or None"""
+    """Return the text of one reference guide, or None for an unknown topic."""
     if topic not in GUIDE_TOPICS:
         return None
     out, keep = [], False

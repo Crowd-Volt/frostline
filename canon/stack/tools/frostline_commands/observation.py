@@ -302,7 +302,8 @@ STATS = Command(
                 "frostline_stats.py",
             ],
             "policy": ["stats", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },
@@ -668,7 +669,8 @@ UI_TREE = Command(
                 "frostline_ui.py",
             ],
             "policy": ["ui-tree", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },

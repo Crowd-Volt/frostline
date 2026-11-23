@@ -387,7 +387,8 @@ ADD = Command(
                 "frostline_users.py",
             ],
             "policy": ["add", "plan"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },
@@ -661,7 +662,8 @@ DATA = Command(
                 "frostline_users.py",
             ],
             "policy": ["data", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "This route has no dedicated tool in the current MCP surface.",
         },
         "data clear": {
@@ -687,7 +689,8 @@ DATA = Command(
                 "frostline_users.py",
             ],
             "policy": ["data", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "This route has no dedicated tool in the current MCP surface.",
         },
         "data list": {
@@ -1120,7 +1123,8 @@ DOWN = Command(
                 "frostline_users.py",
             ],
             "policy": ["down", "late"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },
@@ -1676,7 +1680,8 @@ RELAUNCH = Command(
                 "frostline_parser.py",
             ],
             "policy": ["relaunch", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },
@@ -2435,7 +2440,8 @@ TEST = Command(
                 "frostline_test.py",
             ],
             "policy": ["test", "busy"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         },
         "test --headless": {

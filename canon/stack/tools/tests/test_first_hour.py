@@ -54,11 +54,8 @@ class FirstHour(unittest.TestCase):
         for st in CU.FIRST_HOUR:
             self.assertIn(st['cli'], text)
 
-    def test_the_agent_docs_show_the_same_commands(self):
+    def test_the_agent_skill_points_to_the_first_hour_walkthrough(self):
         skill = (DC.AGENT_DOCS / 'SKILL.md').read_text()
-        first = skill[skill.index('## 1. The first hour'):skill.index('## 2.')]
-        for st in CU.FIRST_HOUR:
-            self.assertIn('frostline ' + DC.tokens(st['cli'])[0] + ' ', first, 'SKILL.md section 1 lacks: %s' % st['cli'])
         self.assertIn('frostline help first-hour', skill)
         self.assertIn('code-mode examples', skill)
 

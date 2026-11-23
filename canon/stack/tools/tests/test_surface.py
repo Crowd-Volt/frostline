@@ -125,7 +125,7 @@ class ShippedDocs(unittest.TestCase):
 
     def test_agent_docs_parse(self):
         rows = DC.run(DC.AGENT_DOCS, DC.AGENT_NAMES)
-        self.assertGreater(len(rows), 60)
+        self.assertEqual({r['doc'] for r in rows}, set(DC.AGENT_NAMES))
         self.assertEqual([(r['doc'], r['line'], r['command'], r['why']) for r in rows if not r['ok']], [])
 
     def test_no_internal_words(self):
@@ -137,8 +137,8 @@ class ShippedDocs(unittest.TestCase):
             for n, line in enumerate((d / name).read_text().splitlines(), 1):
                 self.assertIsNone(re.search(r'(^|[;&|`\s])sleep\s+[\d.]', line), '%s:%d shows a fixed sleep: wait on a condition' % (name, n))
 
-    def test_first_hour_is_in_every_entry_doc(self):
-        for d, name in ((DC.AGENT_DOCS, 'SKILL.md'), (DC.AGENT_DOCS, 'AGENTS.md'), (DC.KIT_DOCS, 'ALPHA-QUICKSTART.md')):
+    def test_first_hour_is_in_the_setup_docs(self):
+        for d, name in ((DC.AGENT_DOCS, 'AGENTS.md'), (DC.KIT_DOCS, 'ALPHA-QUICKSTART.md')):
             text = (d / name).read_text()
             self.assertIn('first hour', text.lower(), name)
             for verb in ('doctor --host', 'add ', 'up ', 'look', 'wait-for ', 'record ', 'down --all --wait'):

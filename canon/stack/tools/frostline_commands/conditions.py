@@ -295,7 +295,8 @@ WAIT = Command(
                 "frostline_wait.py",
             ],
             "policy": ["wait", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },
@@ -663,7 +664,8 @@ WAIT_FOR = Command(
                 "frostline_parser.py",
             ],
             "policy": ["wait-for", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },
@@ -869,7 +871,8 @@ WAIT_STABLE = Command(
                 "frostline_parser.py",
             ],
             "policy": ["wait-stable", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },
@@ -1046,7 +1049,8 @@ EXPECT = Command(
                 "frostline_parser.py",
             ],
             "policy": ["expect", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },

@@ -943,7 +943,8 @@ RECORD = Command(
                 "frostline_users.py",
             ],
             "policy": ["record", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },
@@ -1209,7 +1210,8 @@ MOTION = Command(
                 "frostline_parser.py",
             ],
             "policy": ["motion", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         },
         "motion analyze": {

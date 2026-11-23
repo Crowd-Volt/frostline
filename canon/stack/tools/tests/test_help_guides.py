@@ -69,28 +69,8 @@ class GuideText(unittest.TestCase):
         self.assertEqual(DC.internal_words(SK.GUIDES_MD), [])
 
 
-class FirstTimeAgent(unittest.TestCase):
-    """round 4 of root (the last prefix cut): with the setup check and the troubleshooting sections behind `help check` / `help trouble`, a first-time agent reading only the
-    page can still make its first three calls: up (after add), look, and one action that checks itself"""
-
-    def test_the_page_alone_gives_add_up_look_and_a_checked_action_in_order(self):
-        import re
-        page = (KIT / 'docs/agent/SKILL.md').read_text()
-        block = re.search(r'## 1\. The first hour\n\n```sh\n(.*?)```', page, re.S).group(1)
-        lines = [l.split('#')[0].strip() for l in block.splitlines() if l.strip()]
-        first = [next(i for i, l in enumerate(lines) if l.startswith(prefix)) for prefix in
-                 ('frostline doctor --host', 'frostline add ', 'frostline up ', 'frostline look', 'frostline tap-label ')]
-        self.assertEqual(first, sorted(first), 'doctor, add, up, look, then the action: in that order')
-        action = next(l for l in lines if l.startswith('frostline tap-label '))
-        self.assertIn('--expect-visible', action, 'the first action checks itself')
-        self.assertIn('--json', next(l for l in lines if l.startswith('frostline up ')))
-        for needed in ('frostline wait-for', 'frostline down --all --wait'):
-            self.assertTrue(any(l.startswith(needed) for l in lines), needed)
-
-    def test_what_was_cut_is_one_command_away_and_the_page_says_so(self):
-        page = (KIT / 'docs/agent/SKILL.md').read_text()
-        self.assertIn('help trouble', page)
-        self.assertIn('`check`', page)
+class SetupAndTroubleshootingGuides(unittest.TestCase):
+    def test_check_and_trouble_have_detailed_examples(self):
         rc, out, _ = cli('help', 'check')
         self.assertEqual(rc, 0)
         for word in ('doctor --host', 'selftest', 'ffmpeg'):
@@ -100,10 +80,6 @@ class FirstTimeAgent(unittest.TestCase):
         guide = json.loads(out.strip().splitlines()[-1])['guide']
         for word in ('frostline report', 'gc --dry-run', 'next'):
             self.assertIn(word, guide)
-
-    def test_the_page_is_smaller_than_it_was(self):
-        self.assertLess(len((KIT / 'docs/agent/SKILL.md').read_bytes()), 12000)   # 22,907 sealed; 14,755 before this cut
-
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,5 +1,5 @@
 """`frostline skill`: prints where the agent cheat sheet is, installs it only where asked, and the skill stays in shape
-(frontmatter, under 285 lines, every `frostline <cmd>` it shows is a real command or one it marks as a later release)."""
+(frontmatter, at most 70 lines, and real CLI commands in shell examples)."""
 import contextlib
 import io
 import json
@@ -85,11 +85,11 @@ class SkillFile(unittest.TestCase):
         m = re.match(r'---\nname: frostline\ndescription: (.+)\n---\n', text)
         self.assertTrue(m, 'SKILL.md needs name/description frontmatter')
         self.assertGreater(len(m.group(1)), 80)
-        self.assertLess(len(text.splitlines()), 285)   # the first-hour path and the release table earn 40 lines, the loop block 35
+        self.assertLessEqual(len(text.splitlines()), 70)
         self.assertLessEqual(len((KIT / 'docs/agent/AGENTS.md').read_text().splitlines()), 40)
 
     def test_commands_exist(self):
-        """Every `frostline WORD` in a code block is a CLI command (rotate is marked as a later release; motion ships in 4.36, lab 4 L4-0196)."""
+        """Every `frostline WORD` in a code block is a CLI command."""
         sys.argv = ['frostline']
         os.environ.setdefault('FROSTLINE_HOME', str(KIT))
         os.environ.setdefault('FROSTLINE_STATE', scratch_dir(self.addCleanup, prefix='fl-skill-'))
@@ -101,8 +101,6 @@ class SkillFile(unittest.TestCase):
         words = set(re.findall(r'(?:^|[;&|(]\s*)frostline (?:--device \S+ )?([a-z][a-z-]*)', blocks, re.M))
         self.assertTrue(words)
         self.assertEqual(sorted(words - known), [])
-        for later in ('rotate',):
-            self.assertNotIn('frostline ' + later, blocks)
 
 
 if __name__ == '__main__':

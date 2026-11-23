@@ -132,7 +132,8 @@ ROTATE = Command(
                 "frostline_parser.py",
             ],
             "policy": ["rotate", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },
@@ -575,7 +576,8 @@ SWIPE = Command(
                 "frostline_parser.py",
             ],
             "policy": ["swipe", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },
@@ -826,7 +828,8 @@ TYPE = Command(
                 "frostline_parser.py",
             ],
             "policy": ["type", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },
@@ -947,7 +950,8 @@ HOLD = Command(
                 "frostline_parser.py",
             ],
             "policy": ["hold", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },
@@ -1154,7 +1158,8 @@ KEY = Command(
                 "frostline_parser.py",
             ],
             "policy": ["key", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },
@@ -1811,7 +1816,8 @@ BACK = Command(
                 "frostline_parser.py",
             ],
             "policy": ["back", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },

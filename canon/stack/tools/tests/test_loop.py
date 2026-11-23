@@ -88,17 +88,13 @@ class LoopText(unittest.TestCase):
                 self.assertIn(line, text.stdout)
 
 
-    def test_the_agent_page_shows_the_same_commands(self):
+    def test_the_agent_skill_shows_the_check_loop_and_links_to_examples(self):
         skill = (DC.AGENT_DOCS / 'SKILL.md').read_text()
-        self.assertIn('## The loop', skill)
-        block = skill[skill.index('## The loop'):skill.index('## 1. The first hour')]
-        for cli in ('frostline dev', 'frostline recipe NAME', 'frostline type "hello" --into "Message" --submit', CU.LOOP[2]['cli'], CU.LOOP[3]['cli'],
-                    CU.LOOP[6]['cli']):   # what the page keeps; `help loop` carries every form and step (checked above)
-            self.assertIn(cli, block)
-        self.assertIn('`help loop`', block)
-        self.assertLessEqual(len(block.splitlines()), 20)
-        self.assertLessEqual(len(block.encode()), 1600)   # the page is 8.8k tokens of a 19.8k prefix: the block earns 1.6 kB
-        self.assertEqual(DC.internal_words(block), [])
+        loop = skill.split('## The loop\n', 1)[1].split('## Recipes\n', 1)[0]
+        for example in ('frostline dev', 'frostline up APP', 'frostline recipe NAME',
+                        'd.tap("Open", {expect: {visible: "Details"}})', 'frostline look --diff'):
+            self.assertIn(example, loop)
+        self.assertIn('frostline help loop', skill)
 
 
 class Recipes(unittest.TestCase):

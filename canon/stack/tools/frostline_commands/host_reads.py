@@ -164,7 +164,8 @@ PS = Command(
                 "frostline_users.py",
             ],
             "policy": ["ps", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },
@@ -323,7 +324,8 @@ DEVICES = Command(
                 "frostline_users.py",
             ],
             "policy": ["devices", "free"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },
@@ -569,7 +571,8 @@ GC = Command(
                 "frostline_users.py",
             ],
             "policy": ["gc", "plan"],
-            "skill": True,
+            "skill": False,
+            "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
         }
     },
