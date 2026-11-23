@@ -1,6 +1,7 @@
 """Run a directory of Maestro flows on dedicated, provisioned team accounts."""
 
 import argparse
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
@@ -19,6 +20,7 @@ import threading
 import time
 import uuid
 import xml.etree.ElementTree as ET
+from typing import Any
 
 import frostline_users as users
 
@@ -64,7 +66,42 @@ def parser():
     p.add_argument('--app-id')
     p.add_argument('--env-file', type=Path, action='append', default=[])
     p.add_argument('--shard-env-file', action='append', default=[], metavar='INDEX=FILE')
+    p.add_argument('--config', type=Path, help='Maestro workspace config (default: config.yaml in the folder)')
+    p.add_argument('--include-tags', help='comma-separated tags: run only flows with one of them')
+    p.add_argument('--exclude-tags', help='comma-separated tags: skip flows with any of them')
+    p.add_argument('--pin', action='append', default=[], metavar='GLOB=INDEX',
+                   help='run the flows whose path matches GLOB on shard INDEX (as a `shard:` header would), e.g. flows that '
+                        'share fixture state; repeatable')
     return p
+
+
+def pins(specs: list[str]) -> list[tuple[re.Pattern[str], int]]:
+    out = []
+    for spec in specs:
+        pattern, sep, index = spec.rpartition('=')
+        if not sep or not pattern or not index.isascii() or not index.isdecimal() or int(index) < 1:
+            raise ShardError('--pin needs GLOB=INDEX with a one-based shard index')
+        out.append((glob_regex(pattern), int(index)))
+    return out
+
+
+def apply_pins(flows: list['Flow'], specs: list[str]) -> list['Flow']:
+    """--pin wins over a flow's own `shard:` header; a pin that matches no flow is a usage error (a typo would
+    otherwise split flows that must stay together)."""
+    rules = pins(specs)
+    used = set()
+    out = []
+    for flow in flows:
+        pin = flow.pin
+        for n, (pattern, index) in enumerate(rules):
+            if pattern.fullmatch(flow.filename) or pattern.fullmatch(flow.name):
+                pin = index
+                used.add(n)
+        out.append(Flow(flow.name, flow.filename, pin, flow.app_id))
+    missing = [specs[n] for n in range(len(rules)) if n not in used]
+    if missing:
+        raise ShardError(f'--pin matches no flow: {", ".join(missing)}')
+    return out
 
 
 LEAD_FIRST_BOOT_S = 30 * 60
@@ -115,33 +152,134 @@ class Flow:
     app_id: str = ''
 
 
-def discover(directory):
+CONFIG_NAMES = ('config.yaml', 'config.yml')
+# cv-ci r2: the shard's copy of the suite is named .maestro, because `frostline flow FILE` stages the nearest .maestro folder
+# above FILE (else FILE's own folder): a nested flow's `runFlow: ../visual/_common/x.yaml` resolved only from a .maestro tree
+# (MEASURED: every e2e/ and e2e-money/ flow of DemoApp failed with exit 12 "cannot read flow sign-in.yaml" from `suite/`).
+STAGED_SUITE = '.maestro'
+CHILD_ENV_PREFIX = 'FROSTLINE_CHILD_ENV_'
+CHILD_ENV_NAME = re.compile(r'FROSTLINE_CHILD_ENV_[A-Za-z0-9_]{1,64}')
+CHILD_ENV_VALUE = re.compile(r'[A-Za-z0-9_.,:=+-]{0,64}')   # the member rule of frostline.py's CHILD_ENV_SWITCH
+
+
+def _yaml() -> Any:   # noqa: ANN401 - PyYAML ships without type information
     import yaml
 
-    flows = []
-    for path in sorted(directory.iterdir()):
-        if path.suffix.lower() not in {'.yaml', '.yml'} or not path.is_file():
+    return yaml
+
+
+def glob_regex(pattern: str) -> re.Pattern[str]:
+    """Maestro's workspace glob (Java PathMatcher glob): `*` and `?` stay inside one folder, `**` crosses folders."""
+    out, i = [], 0
+    while i < len(pattern):
+        if pattern.startswith('**/', i):
+            out.append('(?:.*/)?')
+            i += 3
+        elif pattern.startswith('**', i):
+            out.append('.*')
+            i += 2
+        elif pattern[i] == '*':
+            out.append('[^/]*')
+            i += 1
+        elif pattern[i] == '?':
+            out.append('[^/]')
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile(''.join(out))
+
+
+def tag_list(value: object, where: str) -> set[str]:
+    if value is None:
+        return set()
+    if isinstance(value, str):
+        value = [part.strip() for part in value.split(',')]
+    if not isinstance(value, list) or not all(isinstance(tag, str) for tag in value):
+        raise ShardError(f'{where} needs a list of tags')
+    return {tag for tag in value if tag}
+
+
+def workspace(
+    directory: Path, config: Path | str | None = None, include_tags: object = None, exclude_tags: object = None
+) -> tuple[list[re.Pattern[str]], set[str], set[str]]:
+    """The suite's flow selection, as Maestro reads a workspace: `config.yaml` (or --config) at the top may list
+    `flows:` globs relative to the folder and `includeTags`/`excludeTags`; without `flows:` only the top-level files are
+    flows and subfolders hold helpers. Command-line tags replace the file's, as in `maestro test`."""
+    yaml = _yaml()
+
+    path = config or next((directory / name for name in CONFIG_NAMES if (directory / name).is_file()), None)
+    data = {}
+    if path is not None:
+        try:
+            data = yaml.safe_load(Path(path).read_text()) or {}
+        except (OSError, UnicodeError, yaml.YAMLError):
+            raise ShardError(f'{Path(path).name} is not a readable YAML workspace config') from None
+        if not isinstance(data, dict):
+            raise ShardError(f'{Path(path).name} needs a mapping (flows, includeTags, excludeTags)')
+    globs = data.get('flows') or ['*']
+    if isinstance(globs, str):
+        globs = [globs]
+    if not isinstance(globs, list) or not all(isinstance(g, str) and g and not g.startswith('/') and '..' not in g.split('/')
+                                              for g in globs):
+        raise ShardError('config flows: needs relative globs inside the suite folder')
+    include = tag_list(include_tags, '--include-tags') if include_tags is not None else tag_list(data.get('includeTags'), 'includeTags')
+    exclude = tag_list(exclude_tags, '--exclude-tags') if exclude_tags is not None else tag_list(data.get('excludeTags'), 'excludeTags')
+    return [glob_regex(g) for g in globs], include, exclude
+
+
+def discover(
+    directory: Path, config: Path | str | None = None, include_tags: object = None, exclude_tags: object = None
+) -> list['Flow']:
+    yaml = _yaml()
+
+    patterns, include, exclude = workspace(directory, config, include_tags, exclude_tags)
+    found = []
+    for path in sorted(directory.rglob('*')):
+        rel = path.relative_to(directory).as_posix()
+        if (path.suffix.lower() not in {'.yaml', '.yml'} or not path.is_file() or path.is_symlink()
+                or rel in CONFIG_NAMES or not any(p.fullmatch(rel) for p in patterns)):
             continue
         try:
             docs = yaml.safe_load_all(path.read_text())
             header = next(docs, None)
         except (UnicodeError, yaml.YAMLError):
-            raise ShardError(f'{path.name} has an invalid YAML header') from None
+            raise ShardError(f'{rel} has an invalid YAML header') from None
         if isinstance(header, list):
             continue
         if not isinstance(header, dict) or not isinstance(header.get('appId'), str) or not header['appId']:
-            raise ShardError(f'{path.name} needs a config header with appId')
+            raise ShardError(f'{rel} needs a config header with appId')
+        tags = tag_list(header.get('tags'), f'{rel} tags')
+        if (include and not tags & include) or tags & exclude:
+            continue
         pin = header.get('shard')
         if pin is not None and (type(pin) is not int or pin < 1):
-            raise ShardError(f'{path.name} needs a positive one-based shard index')
-        if not re.fullmatch(r'[A-Za-z0-9_.-]+', path.stem) or path.stem in {'.', '..'}:
-            raise ShardError(f'{path.name} needs a filename made of letters, digits, dots, underscores or hyphens')
-        flows.append(Flow(path.stem, path.name, pin, header['appId']))
-    if not flows:
+            raise ShardError(f'{rel} needs a positive one-based shard index')
+        parts = rel[:-len(path.suffix)].split('/')
+        if not all(re.fullmatch(r'[A-Za-z0-9_.-]+', part) and part not in {'.', '..'} for part in parts):
+            raise ShardError(f'{rel} needs a path made of letters, digits, dots, underscores or hyphens')
+        found.append((parts, rel, pin, header['appId']))
+    if not found:
         raise ShardError('the directory contains no Maestro flows with appId')
+    # A flow is named by its file stem; flows in different folders that share a stem are named by their path.
+    stems = [parts[-1] for parts, *_ in found]
+    flows = [Flow(parts[-1] if stems.count(parts[-1]) == 1 else '.'.join(parts), rel, pin, app_id)
+             for parts, rel, pin, app_id in found]
     if len({flow.name for flow in flows}) != len(flows):
-        raise ShardError('flow filenames must have unique stems')
+        raise ShardError('flow names must be unique (rename one of the flows that share a name)')
     return flows
+
+
+def child_env(environ: Mapping[str, str]) -> list[str]:
+    """`sudo -u fl-shard-N` resets the environment, so an app opt-in such as FROSTLINE_CHILD_ENV_FROSTLINE_TREE_MODAL=1
+    set for the run never reached the shard devices (cv-ci r1, MEASURED). Pass each one on explicitly, after sudo, under
+    the same rule the shared box applies to a member's own values (short switches, no paths)."""
+    pairs = []
+    for key in sorted(k for k in environ if k.startswith(CHILD_ENV_PREFIX)):
+        if not CHILD_ENV_NAME.fullmatch(key) or not CHILD_ENV_VALUE.fullmatch(environ[key]):
+            raise ShardError(f'{key} takes a short switch value (letters, digits and _.,:=+-, at most 64) for shard devices')
+        pairs.append(f'{key}={environ[key]}')
+    return ['/usr/bin/env', *pairs] if pairs else []
 
 
 def split(flows, count, mode, times):
@@ -213,10 +351,21 @@ def import_artifacts(stream, destination):
 
 
 class Device:
-    def __init__(self, index, account, cli, sudo, options, run_id, output, env_count):
+    def __init__(
+        self,
+        index: int,
+        account: str,
+        cli: str,
+        sudo: str,
+        options: argparse.Namespace,
+        run_id: str,
+        output: Path,
+        env_count: int,
+        passed_env: Sequence[str] = (),
+    ) -> None:
         self.index = index
         self.name = users.default_device(account)
-        self.prefix = [sudo, '-n', '-H', '-u', account, '--']
+        self.prefix = [sudo, '-n', '-H', '-u', account, '--', *passed_env]
         self.cli = cli
         self.options = options
         self.sid = f'flow-{run_id}-s{index}'
@@ -387,7 +536,7 @@ class Device:
         local.mkdir(parents=True)
         row['artifacts'] = str(local)
         remote = self.stage / folder
-        args = [str(self.stage / 'suite' / flow.filename), '--output', str(remote),
+        args = [str(self.stage / STAGED_SUITE / flow.filename), '--output', str(remote),
                 f'--deadline={self.options.deadline}']
         for n in range(self.env_count):
             args += ['--env-file', str(self.stage / f'env-{n}')]
@@ -413,7 +562,10 @@ class Device:
             row['first_failing_step'] = (result.get('failure') or {}).get('step') or next(
                 (step.get('n') for step in row['steps'] if step.get('status') == 'failed'), None)
             self.artifacts(remote, local)
-            self.check()
+            # cv-ci r2: a flow stopped at its deadline inside launchApp leaves the session `relaunching` (MEASURED: DemoApp's
+            # whos-interested at 4 devices, reported as "device became unavailable (relaunching)" and never reset). That is a
+            # timed-out flow on a working device: report it as one, and the reset below relaunches the app.
+            self.check(in_flow=result.get('error') == 'timeout')
             if result.get('ok'):
                 row['status'] = 'passed'
             elif result.get('error') in {'flow-failed', 'unsupported', 'usage', 'timeout'}:
@@ -618,7 +770,7 @@ def env_files(args, count):
 
 def make_archive(archive, suite, files):
     with tarfile.open(archive, 'w') as tar:
-        tar.add(suite, arcname='suite')
+        tar.add(suite, arcname=STAGED_SUITE)
         for index, path in enumerate(files):
             with os.fdopen(os.open(path.expanduser(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as source:
                 info = os.fstat(source.fileno())
@@ -633,8 +785,8 @@ def make_archive(archive, suite, files):
 
 def run(args, cli, sudo, snapshot, state):
     start = time.monotonic()
-    if bool(args.shard_index) != bool(args.shards) or (args.shards and args.devices):
-        raise ShardError('use --shard-index I with --shards N, or use --devices N')
+    if bool(args.shard_index) != bool(args.shards):
+        raise ShardError('use --shard-index I with --shards N (and --devices N for local devices per shard), or --devices N')
     if args.shards and args.shard_index > args.shards:
         raise ShardError('--shard-index exceeds --shards')
     budget = capacity(state)
@@ -642,10 +794,15 @@ def run(args, cli, sudo, snapshot, state):
         count = budget['admitted']
     else:
         try:
-            count = positive_int(args.devices) if args.devices else args.shards or 1
+            count = positive_int(args.devices) if args.devices else 1
         except (ValueError, argparse.ArgumentTypeError):
             raise ShardError('--devices needs a positive integer or auto') from None
-    requested_count = 1 if args.shards else count
+    # cv-ci r2: a CI matrix of K runners with N local devices each (--shards K --shard-index I --devices N) splits the suite
+    # over K x N slots; runner I runs slots (I-1)*N+1 .. I*N on its own N devices (before: one device per runner).
+    local = count
+    requested_count = local
+    if args.shards:
+        count = args.shards * local
     if requested_count > budget['admitted'] and not args.force:
         raise ShardError(f'{requested_count} devices requested, {budget["admitted"]} admitted: {budget["arithmetic"]}')
     if requested_count > 4:
@@ -659,8 +816,13 @@ def run(args, cli, sudo, snapshot, state):
     if args.timings or not args.shards:
         try:
             previous = json.loads((args.timings or cache).expanduser().read_text())
-            history = {row['flow']: row['wall_s'] for shard in previous['shards'] for row in shard['flows']
-                       if row['status'] == 'passed'}
+            # cv-ci r2: a flow that failed still took its time; without it one failing flow sent the whole next run back
+            # to a count split (a passed time wins over a failed one)
+            history = {}
+            for status in ('failed', 'passed'):
+                history.update({row['flow']: row['wall_s'] for shard in previous['shards'] for row in shard['flows']
+                                if row['status'] == status and not row.get('recovered')
+                                and isinstance(row.get('wall_s'), (int, float)) and row['wall_s'] > 0})
         except (OSError, ValueError, KeyError, TypeError):
             if args.timings:
                 raise ShardError('--timings needs a readable summary.json from a previous sharded flow run') from None
@@ -668,13 +830,16 @@ def run(args, cli, sudo, snapshot, state):
     if count > 1024:
         raise ShardError('at most 1024 matrix shards are supported')
     env = env_files(args, count)
-    picked = [args.shard_index] if args.shards else list(range(1, count + 1))
+    passed_env = child_env(os.environ)
+    config = args.config.expanduser().resolve(strict=True) if args.config else None
+    first_slot = (args.shard_index - 1) * local if args.shards else 0
+    picked = list(range(first_slot + 1, first_slot + local + 1))
     run_id = uuid.uuid4().hex[:12]
     with tempfile.TemporaryDirectory(prefix='frostline-flow-') as temp:
         scratch = Path(temp)
         suite = scratch / 'suite'
         snapshot(directory, suite)
-        flows = discover(suite)
+        flows = apply_pins(discover(suite, config, args.include_tags, args.exclude_tags), args.pin)
         mode, assignments = split(flows, count, mode, history)
         summary = {'ok': True, 'run': run_id, 'split': mode, 'capacity': budget,
                    'assignments': {i: [f.name for f in jobs] for i, jobs in enumerate(assignments, 1)}, 'shards': []}
@@ -690,10 +855,11 @@ def run(args, cli, sudo, snapshot, state):
         archives = []
         members = users.members()
         for i in picked:
-            account = f'fl-shard-{1 if args.shards else i}'
+            account = f'fl-shard-{i - first_slot}'
             if account not in members:
                 raise ShardError(f'provision {account} with the existing frostline-users team group')
-            output_devices.append(Device(i, account, cli, sudo, args, run_id, out / f'shard-{i}', len(env[i])))
+            output_devices.append(Device(i, account, cli, sudo, args, run_id, out / f'shard-{i}', len(env[i]),
+                                         passed_env))
             archive = scratch / f'shard-{i}.tar'
             make_archive(archive, suite, env[i])
             archives.append(archive)

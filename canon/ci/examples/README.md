@@ -9,7 +9,7 @@ example for a neutral app: nothing here runs in this repository's own CI, and ev
 | --- | --- |
 | `maestro-suite.yml` | the workflow |
 | `reset-fixtures.sh` | a template of the helper that goes into the runner **image** and brings the job's disposable fixtures to a known state |
-| `stage-maestro-suite.py` | flattens a nested Maestro folder tree into the one-level suite that `frostline flow --devices` shards (copy it to `.github/frostline/`) |
+| `stage-maestro-suite.py` | for kits before 4.37.17 only: flattens a nested Maestro folder tree into one level (newer kits read the tree and its `config.yaml` themselves) |
 
 ## Trust model
 
@@ -57,14 +57,16 @@ guard in its own `if`.
 2. Get the app's simulator build from the producer run, restore the execute bits on its Mach-O files (zip drops
    them) and `frostline add` it. If the pull request only changes JavaScript, bundle that into the build here with
    the app's own tooling.
-3. Flatten the suite with `stage-maestro-suite.py` and run `frostline flow DIR --devices N --env-file ...`. The
-   sharder splits by the last run's measured flow times when the runner has them and by count otherwise.
+3. Run `frostline flow .maestro --config FILE --devices N --env-file ...`. Flows are chosen as Maestro chooses them
+   (`flows:` globs, `includeTags`/`excludeTags`); nested flows keep their relative `runFlow` paths; `--pin GLOB=I` keeps
+   flows that share fixture state on one shard. The split uses `--timings` (a previous run's `summary.json`, failed
+   flows included), else the runner's own history, else counts.
 4. Upload `junit.xml`, `summary.json`, `summary.txt` and the shard folders as artifacts.
 
 Measure your own suite on your own runner: how long the reset, the app setup and the flows take, how the time splits
 over 1 to 4 devices, and what a job costs at your runner's price. Frostline supports four local devices per machine
-and each device takes about two vCPUs; for more parallelism use more runners with `--shard-index I --shards K` and
-the same timings file.
+and each device takes about two vCPUs; for more parallelism use a matrix of runners with `--shards K --shard-index I
+--devices N` (the suite splits over K x N slots, runner I runs its N on its own devices) and the same timings file.
 
 ## Runner image
 
@@ -79,8 +81,6 @@ Prepare once, capture, start ephemeral runners from it:
 
 ## Gaps to know about
 
-- `frostline flow --devices` takes only top-level flows: use `stage-maestro-suite.py`, or keep the flows in one folder.
 - At most four local devices per machine.
-- `frostline flow --devices` cannot pass a device opt-in such as `FROSTLINE_CHILD_ENV_...` to its shard accounts:
-  `sudo -n -H -u fl-shard-N` drops it (the installed `env_keep` covers only the hop to the service). Pass it with
-  `env` after `sudo` if a suite needs one.
+- `FROSTLINE_CHILD_ENV_*` switches set for the job reach the shard accounts (short switch values only; a path is refused).
+- A flow over its `--deadline` (default 240 s) is a failed flow (`timeout`); long flows on a loaded runner may need more.
