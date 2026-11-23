@@ -19103,7 +19103,7 @@ def parser():
     ra.add_argument('--expect-visible', help='exact app label that must be visible after a fresh bundle response')
     ra.add_argument('--timeout', type=float, default=90)
     ra.add_argument('--settle', type=float, default=None, metavar='S', help='seconds to keep after the previous reload reached home before this one starts '
-                    '(0 to 300; default %g; `frostline dev` takes it from reload_settle_s in the project file)' % RELOAD_SETTLE_S)
+                    '(0 to 300; default %g; `frostline dev` takes it from settle_s in the project reload section)' % RELOAD_SETTLE_S)
     dc = sub.add_parser('doctor', **ex('frostline doctor            check this machine (no app running) or explain the last launch', 'frostline doctor RUN_DIR'))
     dc.add_argument('run', nargs='?')
     dc.add_argument('--host', action='store_true', help='check this machine even when a launch could be explained')
@@ -19240,7 +19240,7 @@ def parser():
     cm.add_argument('--report-only', action='store_true', help='always exit 0; the report and result say what changed')
     cm.add_argument('--pixels', choices=('measured', 'off'), default='measured', help='measured: pictures compared with the noise between the two base runs left out; off: rows only')
     cm.add_argument('--trust-source', metavar='COMMIT', action='append', help='the commit of a fetched source you trust (as dev --trust-source); give it once for the base and once for the head')
-    cm.add_argument('--head-ready', metavar='TEXT', help='the label the head shows when it is ready, when the change moves the project file\'s ready_label (as dev --expect-visible, for the head only)')
+    cm.add_argument('--head-ready', metavar='TEXT', help='the label the head shows when it is ready, when the change moves the project file\'s reload.ready (as dev --expect-visible, for the head only)')
     pj = sub.add_parser('project', help='what exists in this project (.frostline/): the app and whether it is added, bundle, build command, recipes, services, baselines, the device; and what to run next', **ex(
         'frostline project status'))
     pj.add_argument('action', nargs='?', default='status', help='status')

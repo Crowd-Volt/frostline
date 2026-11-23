@@ -167,7 +167,7 @@ def summary(start=None, home=None, uid=None):
     settings, problems = read_project_file(root, uid) if root is not None else ({}, [])
     services, service_problems = read_services(root, uid) if root is not None else ({}, [])
     native, native_problems = read_native(root, uid) if root is not None else ([], [])
-    reload_cfg, reload_problems = read_reload(root, settings, uid) if root is not None else (None, [])
+    reload_cfg, reload_problems = read_reload(root, uid) if root is not None else (None, [])
     return {'project': str(root) if root is not None else None, 'recipes': rows, 'cut': cut,
             'settings': settings, 'settings_problems': problems + service_problems + native_problems + reload_problems,
             'services': services, 'native': native, 'reload': reload_cfg}
@@ -175,7 +175,7 @@ def summary(start=None, home=None, uid=None):
 
 PROJECT_FILE = ('.frostline', 'project.yaml')
 MAX_PROJECT_BYTES = 8 * 1024
-PROJECT_KEYS = ('app', 'default_recipe', 'bundle', 'build', 'metro_service', 'ready_label', 'backend_env', 'backend_arg', 'reload_settle_s', 'visual_parity', 'surprise_mask')
+PROJECT_KEYS = ('app', 'default_recipe', 'bundle', 'build', 'backend_env', 'backend_arg', 'visual_parity', 'surprise_mask')
 _ENV_RE = re.compile(r'^[A-Z_][A-Z0-9_]{0,63}$')
 _ARG_RE = re.compile(r'^--?[A-Za-z][A-Za-z0-9_.-]{0,62}$')
 BUNDLE_SUFFIXES = ('.app', '.zip', '.tar.gz', '.tgz')
@@ -190,7 +190,6 @@ def read_project_file(root, uid=None):
         build: ./scripts/build-sim.sh   # the project's own command that makes the bundle: `frostline dev --build` runs it, nothing else does
         backend_env: EXPO_PUBLIC_API_URL   # how `frostline dev --backend URL` tells the app: an environment variable of the commands dev starts
         backend_arg: --api-url             # or a launch argument of the app, given before the URL (either or both)
-        reload_settle_s: 20                # seconds `frostline dev` keeps between a reload's app-ready and the next reload (0 to 300; default 20)
     Returns ({key: value}, [problems]); an unreadable, oversized or foreign file is a problem and reads as empty. Unknown keys
     are ignored (a later release may read them)."""
     uid = os.getuid() if uid is None else uid
@@ -223,6 +222,9 @@ def read_project_file(root, uid=None):
         if not sep or not key:
             problems.append('line %d is not "key: value"' % n)
             continue
+        if key in ('metro_service', 'ready_label', 'reload_settle_s'):
+            problems.append('line %d: %s moved to reload: {kind: metro, service, settle_s, ready}' % (n, key))
+            continue
         if key not in PROJECT_KEYS:
             continue
         if key == 'visual_parity' and value not in ('true', 'false'):
@@ -231,7 +233,7 @@ def read_project_file(root, uid=None):
             problems.append('line %d: surprise_mask is too long' % n)
         elif key == 'app' and not _APP_RE.match(value):
             problems.append('line %d: app must be the name of an added app (letters, digits, . _ - and spaces)' % n)
-        elif key in ('default_recipe', 'metro_service') and not NAME_RE.fullmatch(value):
+        elif key == 'default_recipe' and not NAME_RE.fullmatch(value):
             problems.append('line %d: %s must be a name' % (n, key))
         elif key == 'bundle' and (not value.endswith(BUNDLE_SUFFIXES) or value.startswith(('/', '~')) or '..' in Path(value).parts or len(value) > 200):
             problems.append('line %d: bundle is a built .app, .zip or .tar.gz inside the project (a relative path without ..)' % n)
@@ -239,8 +241,6 @@ def read_project_file(root, uid=None):
             problems.append('line %d: backend_env is an environment variable name (CAPITALS, digits, _)' % n)
         elif key == 'backend_arg' and not _ARG_RE.fullmatch(value):
             problems.append('line %d: backend_arg is a launch argument such as --api-url' % n)
-        elif key == 'reload_settle_s' and not (re.fullmatch(r'[0-9]{1,3}', value) and 0 <= int(value) <= 300):
-            problems.append('line %d: reload_settle_s is a whole number of seconds, 0 to 300' % n)
         elif key == 'build' and (not value or len(value) > 400 or any(not c.isprintable() for c in value)):
             problems.append('line %d: build is one line, at most 400 characters' % n)
         else:
@@ -450,22 +450,7 @@ def _validate_reload_ready(value):
     return text, None
 
 
-def normalize_reload(settings=None, reload_cfg=None):
-    """Return normalized reload hook dict ({kind: 'exec'|'metro', ...}) or None, preserving legacy top-level keys."""
-    if isinstance(reload_cfg, dict) and reload_cfg.get('kind') in RELOAD_KINDS:
-        return dict(reload_cfg)
-    settings = settings or {}
-    if settings.get('metro_service'):
-        entry = {'kind': 'metro', 'service': settings['metro_service'], 'legacy': True}
-        if settings.get('reload_settle_s') is not None:
-            entry['settle_s'] = str(settings['reload_settle_s'])
-        if settings.get('ready_label'):
-            entry['ready_label'] = settings['ready_label']
-        return entry
-    return None
-
-
-def parse_reload_text(text, root, settings=None):
+def parse_reload_text(text, root):
     """Parse and validate the `reload:` section from explicit YAML text (live file or committed Git blob).
 
     Trust promise for `reload: { kind: exec }`: `--trust-source <40-hex-SHA>` binds the parsed
@@ -474,9 +459,8 @@ def parse_reload_text(text, root, settings=None):
     and repository dependencies invoked by that hook run from the caller-owned checkout tree.
     """
     import shlex
-    settings = settings or {}
     if not re.search(r'(?m)^reload\s*:', text):
-        return normalize_reload(settings, None), []
+        return None, []
     try:
         import yaml
         data = yaml.safe_load(text)
@@ -486,7 +470,7 @@ def parse_reload_text(text, root, settings=None):
         return None, ['reload: %s' % str(e).splitlines()[0][:120]]
     block = data.get('reload') if isinstance(data, dict) else None
     if block is None:
-        return normalize_reload(settings, None), []
+        return None, []
     if not isinstance(block, dict):
         return None, ['reload: must be a mapping with `kind: exec` or `kind: metro`']
     kind = block.get('kind')
@@ -494,35 +478,29 @@ def parse_reload_text(text, root, settings=None):
         return None, ['reload: kind must be exec or metro (got %r)' % (kind,)]
     problems = []
     if kind == 'metro':
-        service = block.get('service') if block.get('service') is not None else block.get('metro_service')
-        legacy_svc = settings.get('metro_service')
+        if block.keys() - {'kind', 'service', 'settle_s', 'ready'}:
+            return None, ['reload: kind metro accepts kind, service, settle_s and ready']
+        service = block.get('service')
         if service is not None:
             if not isinstance(service, str) or not NAME_RE.fullmatch(service.strip()):
                 problems.append('reload: service must be a service name')
                 service = None
             else:
                 service = service.strip()
-        if service and legacy_svc and service != legacy_svc:
-            problems.append('reload: service (%s) conflicts with top-level metro_service (%s)' % (service, legacy_svc))
-        service = service or legacy_svc
-        settle = block.get('settle_s') if block.get('settle_s') is not None else block.get('reload_settle_s')
+        settle = block.get('settle_s')
         if settle is not None:
             if isinstance(settle, bool) or not (isinstance(settle, int) or (isinstance(settle, str) and re.fullmatch(r'[0-9]{1,3}', settle.strip()))) or not 0 <= int(str(settle).strip()) <= 300:
                 problems.append('reload: settle_s must be a whole number of seconds, 0 to 300')
                 settle = None
             else:
                 settle = str(int(str(settle).strip()))
-        else:
-            settle = settings.get('reload_settle_s')
-        ready = block.get('ready') if block.get('ready') is not None else block.get('ready_label')
+        ready = block.get('ready')
         if ready is not None:
             if not isinstance(ready, str) or not ready.strip() or len(ready.strip()) > RELOAD_MAX_READY_BYTES or any(not c.isprintable() for c in ready):
                 problems.append('reload: ready must be a printable label string')
                 ready = None
             else:
                 ready = _clean(ready, RELOAD_MAX_READY_BYTES)
-        else:
-            ready = settings.get('ready_label')
         if problems:
             return None, problems
         entry = {'kind': 'metro'}
@@ -598,7 +576,7 @@ def parse_reload_text(text, root, settings=None):
     return entry, []
 
 
-def read_reload(root, settings=None, uid=None):
+def read_reload(root, uid=None):
     """Read and normalize the `reload:` section of `.frostline/project.yaml`.
 
     Stack-agnostic schema:
@@ -611,25 +589,22 @@ def read_reload(root, settings=None, uid=None):
 
         reload:
           kind: metro                     # opt-in RN/Expo adapter
-          service: metro                  # service name in `services:` (or legacy top-level `metro_service:`)
-          settle_s: 20                    # optional 0..300 (or legacy top-level `reload_settle_s:`)
-          ready: Home                     # optional ready label (or legacy top-level `ready_label:`)
-
-    Legacy files with top-level `metro_service:` (and optional `reload_settle_s:`/`ready_label:`) normalize to `kind: metro`.
+          service: metro                  # service name in `services:`
+          settle_s: 20                    # optional 0..300
+          ready: Home                     # optional ready label
     """
     uid = os.getuid() if uid is None else uid
-    settings = settings or {}
     path = Path(root).joinpath(*PROJECT_FILE)
     try:
         st = os.lstat(path)
         if not stat.S_ISREG(st.st_mode) or not _owned(st, uid) or st.st_size > MAX_PROJECT_BYTES:
-            return normalize_reload(settings, None), []
+            return None, []
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, 'rb') as f:
             text = f.read(MAX_PROJECT_BYTES + 1).decode('utf-8', 'replace')
     except OSError:
-        return normalize_reload(settings, None), []
-    return parse_reload_text(text, root, settings)
+        return None, []
+    return parse_reload_text(text, root)
 
 
 def find_recipe(sm, name):

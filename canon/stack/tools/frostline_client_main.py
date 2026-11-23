@@ -2870,7 +2870,7 @@ def dev_from_source(options, say, multi_user):
     if trust is not None and not ref and not fetched_stage:
         local_root = Path(path).expanduser().resolve() if path else Path.cwd()
         local_sm = project.summary(local_root) if local_root.is_dir() else None
-        local_reload = project.normalize_reload((local_sm or {}).get('settings'), (local_sm or {}).get('reload'))
+        local_reload = (local_sm or {}).get('reload')
         if not (local_reload and local_reload.get('kind') == 'exec'):
             raise source.SourceError('choose --source PATH, or --ref REF (of --repo REPOSITORY, else of this folder\'s own repository)')
     receipt = None

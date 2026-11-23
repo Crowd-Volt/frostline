@@ -107,7 +107,7 @@ Metal layer are the same as 4.37.9's. `frostline update` builds the shared cache
   takes its device and its services down after a short grace. `up --from DEVICE` starts a new device with a stopped device's
   saved app data (also as `from` over MCP). On a team box the saved app data is kept per device inside one account.
 - **`dev`:** `--ref` takes a pull request number, a second `--ref` switches the checkout in place, and `--app` and
-  `--backend` pick the project's app and backend. `--settle` on `restart-app` (or `reload_settle_s` in the project file)
+  `--backend` pick the project's app and backend. `--settle` on `restart-app` (or `settle_s` in the project reload section)
   sets the pause between reloads; the default stays 20 s.
 - **`compare`** runs one recipe on two builds as a check before a merge: `--trust-source` per commit, `--deadline`, and
   noise filtered by the shape of a label.

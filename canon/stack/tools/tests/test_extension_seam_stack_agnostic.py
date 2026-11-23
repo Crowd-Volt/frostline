@@ -1,6 +1,6 @@
 """Extension Seam PR 2: stack-agnostic `compare` (--base-app/--head-app/--flow), stack-agnostic
 `reload:` hooks (`kind: exec` behind #972 immutable-SHA `--trust-source` gate, and `kind: metro`
-with legacy `metro_service`/`reload_settle_s` normalization), and RN/Metro-free default `--help`.
+with its structured configuration), and RN/Metro-free default `--help`.
 
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_extension_seam_stack_agnostic
 """
@@ -464,7 +464,7 @@ class FakeDeviceBox:
 
 
 class StackAgnosticReloadHooks(unittest.TestCase):
-    """`reload: { kind: exec, cmd, ready }` gated by #972 immutable-SHA `--trust-source`, plus `kind: metro` & legacy compat."""
+    """`reload: { kind: exec, cmd, ready }` gated by #972 immutable-SHA `--trust-source`, plus `kind: metro`."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -715,29 +715,7 @@ reload:
             self.assertEqual((rc, out['ok']), (0, True), out)
             self.assertEqual(canary.read_text().strip(), 'OK')
 
-    def test_reload_metro_explicit_and_legacy_normalization_backward_compat(self):
-        # 1. Legacy flat keys normalize cleanly to kind: metro
-        legacy_dir = self.root / 'legacy'
-        (legacy_dir / '.frostline').mkdir(parents=True)
-        (legacy_dir / '.frostline' / 'project.yaml').write_text(
-            'app: MyApp\nmetro_service: metro\nreload_settle_s: 9\nready_label: Ready\n'
-            'services:\n  metro:\n    run: sh -c "echo up; sleep 61"\n    ready: log:up\n    port: auto\n    ttl: 120\n'
-        )
-        sm_legacy = P.summary(legacy_dir, home=self.root / 'home')
-        self.assertEqual(sm_legacy['settings_problems'], [])
-        self.assertEqual(sm_legacy['reload'], {'kind': 'metro', 'service': 'metro', 'settle_s': '9', 'ready_label': 'Ready', 'legacy': True})
-        # Also verify legacy reload_settle_s reaches the actual restart-app --settle call end-to-end
-        legacy_box = FakeDeviceBox(app_up=False)
-        rc, out = DV.dev(sm_legacy, legacy_box, no_recipe=True)
-        self.assertEqual((rc, out['ok']), (0, True), out)
-        legacy_box.calls.clear()
-        rc, out = DV.dev(sm_legacy, legacy_box, reload=True, no_recipe=True)
-        self.assertEqual((rc, out['ok']), (0, True), out)
-        legacy_restart = next(c for c in legacy_box.calls if c[0] == 'restart-app')
-        self.assertEqual(legacy_restart[legacy_restart.index('--settle') + 1], '9')
-        self.assertEqual(legacy_restart[legacy_restart.index('--expect-visible') + 1], 'Ready')
-
-        # 2. New structured `reload: { kind: metro, service, settle_s, ready }` works end-to-end
+    def test_reload_metro_uses_structured_config(self):
         modern_dir = self.root / 'modern'
         (modern_dir / '.frostline').mkdir(parents=True)
         (modern_dir / '.frostline' / 'project.yaml').write_text(
@@ -1061,6 +1039,17 @@ reload:
         self.assertIn('failed hash authentication', out.get('message', ''))
         self.assertFalse(canary.exists())
 
+    def test_project_status_reports_retired_reload_settings(self):
+        d = self.root / 'retired-proj'
+        (d / '.frostline').mkdir(parents=True)
+        (d / '.frostline/project.yaml').write_text(
+            'app: A\nmetro_service: m\nready_label: Ready\nreload_settle_s: 9\n')
+        sm = P.summary(d, home=self.root / 'home')
+        self.assertIsNone(sm['reload'])
+        for key in ('metro_service', 'ready_label', 'reload_settle_s'):
+            with self.subTest(key=key):
+                self.assertTrue(any(key in problem and 'reload:' in problem for problem in sm['settings_problems']))
+
     def test_reload_schema_rejects_invalid_configs(self):
         d = self.root / 'badproj'
         (d / '.frostline').mkdir(parents=True)
@@ -1072,7 +1061,7 @@ reload:
             'app: A\nreload:\n  kind: exec\n  cmd: echo hi\n  ready: ftp:123\n',
             'app: A\nreload:\n  kind: exec\n  cmd: echo hi\n  cwd: ../outside\n',
             'app: A\nreload:\n  kind: exec\n  cmd: echo hi\n  timeout_s: 9999\n',
-            'app: A\nmetro_service: m1\nreload:\n  kind: metro\n  service: m2\n',
+            'app: A\nreload:\n  kind: metro\n  metro_service: m2\n',
         )
         for text in bad_yamls:
             with self.subTest(text=text):
@@ -1174,23 +1163,6 @@ class PlantedBugMutationChecks(unittest.TestCase):
                     mock.patch.object(CMP, '_walk_bundle_fd', mutated_fn), \
                     self.assertRaises(AssertionError):
                 case.test_safe_app_bundle_and_flow_path_validation_refuses_symlinks_escapes_and_invalid_bundles()
-        finally:
-            case.doCleanups()
-
-    def test_mutation_3_legacy_metro_normalization_dropping_settle_is_caught(self):
-        """Planted bug: normalize_reload drops reload_settle_s when normalizing legacy metro_service."""
-        source = Path(P.__file__).read_text()
-        old = "if settings.get('reload_settle_s') is not None:"
-        new = "if False:"
-        self.assertEqual(source.count(old), 1)
-        mutant = {}
-        exec(compile(source.replace(old, new), '<mutation-legacy-metro>', 'exec'), mutant)
-        mutated_fn = FunctionType(mutant['normalize_reload'].__code__, P.__dict__)
-        case = StackAgnosticReloadHooks('test_reload_metro_explicit_and_legacy_normalization_backward_compat')
-        case.setUp()
-        try:
-            with mock.patch.object(P, 'normalize_reload', mutated_fn), self.assertRaises(AssertionError):
-                case.test_reload_metro_explicit_and_legacy_normalization_backward_compat()
         finally:
             case.doCleanups()
 

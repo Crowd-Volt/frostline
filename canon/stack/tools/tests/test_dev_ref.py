@@ -35,8 +35,10 @@ def commit(repo, files, message='test: fixture'):
 
 
 PROJECT = """app: MyApp
-metro_service: metro
-ready_label: Ready
+reload:
+  kind: metro
+  service: metro
+  ready: Ready
 backend_env: API_URL
 backend_arg: --api-url
 services:
@@ -314,7 +316,7 @@ class WarmPath(Remote):
         self.assertEqual(rc, 0, out)
         verbs = self.box.verbs()
         self.assertIn('restart-app', verbs)
-        self.assertNotIn('--settle', next(c for c in self.box.calls if c[0] == 'restart-app'))   # no reload_settle_s: the command's default (20 s)
+        self.assertNotIn('--settle', next(c for c in self.box.calls if c[0] == 'restart-app'))   # no settle_s: the command's default (20 s)
         self.assertNotIn('up', verbs)
         self.assertNotIn('add', verbs)
         stages = {s['stage']: s for s in out['stages']}
@@ -386,7 +388,7 @@ class ReloadSettle(Remote):
     """r14 (r11 ruling a): the seconds kept between a reload's app-ready and the next reload are a project-file setting"""
 
     def setUp(self):
-        keep = patch.object(sys.modules[__name__], 'PROJECT', PROJECT + 'reload_settle_s: 5\n')
+        keep = patch.object(sys.modules[__name__], 'PROJECT', PROJECT.replace('  ready: Ready\n', '  ready: Ready\n  settle_s: 5\n'))
         keep.start()
         self.addCleanup(keep.stop)
         super().setUp()
@@ -404,18 +406,13 @@ class ReloadSettle(Remote):
 
 
 class OptionsAndProject(unittest.TestCase):
-    def test_reload_settle_s_is_a_whole_number_of_seconds_0_to_300(self):
-        with tempfile.TemporaryDirectory() as d:
-            (Path(d) / '.frostline').mkdir()
-            path = Path(d) / '.frostline' / 'project.yaml'
-            os.chmod(Path(d) / '.frostline', 0o700)
-            for text, want, bad in (('app: A\nreload_settle_s: 7\n', '7', 0), ('app: A\nreload_settle_s: 0\n', '0', 0), ('app: A\nreload_settle_s: 300\n', '300', 0),
-                                    ('app: A\n', None, 0), ('app: A\nreload_settle_s: 301\n', None, 1), ('app: A\nreload_settle_s: -1\n', None, 1),
-                                    ('app: A\nreload_settle_s: 2.5\n', None, 1), ('app: A\nreload_settle_s: soon\n', None, 1)):
-                path.write_text(text)
-                os.chmod(path, 0o600)
-                found, problems = P.read_project_file(d)
-                self.assertEqual((found.get('reload_settle_s'), len(problems)), (want, bad), text)
+    def test_reload_settle_is_a_whole_number_of_seconds_0_to_300(self):
+        for settle, want in ((7, '7'), (0, '0'), (300, '300'), (301, None),
+                             (-1, None), (2.5, None), ('soon', None), (True, None)):
+            with self.subTest(settle=settle):
+                text = f'reload:\n  kind: metro\n  settle_s: {str(settle).lower()}\n'
+                found, problems = P.parse_reload_text(text, '.')
+                self.assertEqual(((found or {}).get('settle_s'), bool(problems)), (want, want is None))
 
     def test_restart_app_takes_settle_in_range_and_refuses_the_rest_before_touching_a_session(self):
         import argparse

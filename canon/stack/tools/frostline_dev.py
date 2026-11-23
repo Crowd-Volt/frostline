@@ -215,7 +215,7 @@ def project_status(sm, cli, device=None):
             add('bundle', False, e.message)
     if settings.get('build'):
         add('build', True, 'would run: %s   (shown, not run; only `frostline dev --build` runs it)' % settings['build'])
-    rel = P.normalize_reload(settings, sm.get('reload'))
+    rel = sm.get('reload')
     if rel:
         if rel['kind'] == 'exec':
             add('reload', True, 'kind: exec — would run: %s%s (shown, not run; requires --trust-source COMMIT)' % (
@@ -357,12 +357,12 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
     if problems or not app:
         return refuse('project', ('the project file has problems: ' + '; '.join(problems)) if problems else 'no `app:` in .frostline/project.yaml',
                       'frostline project status')
-    reload_cfg = P.normalize_reload(settings, sm.get('reload'))
+    reload_cfg = sm.get('reload')
     is_metro = bool(reload_cfg and reload_cfg.get('kind') == 'metro')
     is_exec = bool(reload_cfg and reload_cfg.get('kind') == 'exec')
     metro = reload_cfg.get('service') if is_metro else None
-    settle_s = (reload_cfg.get('settle_s') if is_metro else None) or settings.get('reload_settle_s')
-    expected = expect_visible or (reload_cfg.get('ready_label') if is_metro else None) or settings.get('ready_label')
+    settle_s = reload_cfg.get('settle_s') if is_metro else None
+    expected = expect_visible or (reload_cfg.get('ready_label') if is_metro else None)
     if reload:
         if is_metro and (not metro or not expected):
             return refuse('reload', 'reload (kind: metro) needs a metro service and an expected app label', 'frostline help dev')
