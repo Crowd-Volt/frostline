@@ -257,7 +257,10 @@ def cli_calls():
     tools = Path(TREE) / 'canon/stack/tools' if TREE else TOOLS
     source_path = tools / 'frostline.py'
     src = source_path.read_text()
-    for path in (tools / 'frostline_open_url.py', tools / 'frostline_posture.py'):
+    parser_modules = ('frostline_open_url.py', 'frostline_posture.py',
+                      'frostline_cliux.py', 'frostline_look.py', 'frostline_record.py')
+    for name in parser_modules:
+        path = tools / name
         if path.is_file():
             src += '\n' + re.sub(r"\(\s*'", "('", path.read_text().replace('"', "'"))
     calls = {}

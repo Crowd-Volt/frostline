@@ -243,7 +243,7 @@ KEY_ALIASES = {'arrowleft': 'left', 'arrowright': 'right', 'arrowup': 'up', 'arr
                'rightarrow': 'right', 'uparrow': 'up', 'downarrow': 'down', 'spacebar': 'space', 'meta': 'cmd',
                'super': 'cmd', 'lctrl': 'ctrl', 'lshift': 'shift', 'lalt': 'alt', 'lcmd': 'cmd', 'ret': 'return'}
 EXIT = {'ok': 0, 'error': 1, 'session': 3, 'device-failed': 20, 'tool-failed': 21, 'internal': 22, 'usage': 2, 'no-session': 3, 'busy': 4, 'full': 4, 'timeout': 5, 'gone': 6, 'not-found': 7,
-        'launch-failed': 8, 'disk': 9, 'verify': 10, 'flow-failed': 11, 'unsupported': 12, 'ambiguous': 13, 'audit': 14,
+        'launch-failed': 8, 'disk': 9, 'verify': 10, 'flow-failed': 11, 'unsupported': 12, 'ambiguous': 13, 'selection-changed': 13, 'audit': 14,
         'metal-mismatch': 1, 'not-navigated': 15,   # lab 4 t95: back changed the screen but did not navigate
         'expectation': 16,   # lab 5 r5: a step's expected result did not happen (frostline expect, --expect-*); canon4.37.5: 16, 15 is not-navigated
         'still': 17,   # lab 5 r6: a recording in which the screen never changed (canon4.37.5: 15 not-navigated, 16 expectation)
@@ -317,7 +317,7 @@ NEXT_BY_KIND = {
     'verify': 'frostline doctor',
     'flow-failed': 'frostline screenshot and frostline ui-tree --compact at the failing step',
     'disk': 'free disk space (frostline doctor lists what Frostline keeps), then retry',
-    'ambiguous': 'add --index N or a longer label',
+    'ambiguous': 'add --index N or a longer label', 'selection-changed': 'read the current tree and retry',
     'ownership': 'record into a new output directory (the existing take is kept as it is)',
     'publication': 'keep the recording named in the message and ask the administrator to check the outputs directory',
     'session': 'frostline status   (the session changed), then start the recording again',
@@ -14309,11 +14309,14 @@ def cmd_find(a):
     s = live_session()
     hits, nodes = find_nodes(s, a)
     report = None
-    if not hits and getattr(a, 'scroll', 0):
+    unique = getattr(a, 'unique', False)
+    if not hits and not unique and getattr(a, 'scroll', 0):
         hits, nodes, report = scroll_find(s, a)
     if not hits:
         raise Fail('not-found', 'no visible node labelled %r%s' % (a.label, scroll_note(report)), visible=[x['label'] for x in compact(nodes)][:60],
                    **({'scroll': report} if report else {}))
+    if unique and len(hits) != 1:
+        raise Fail('ambiguous', 'expected one visible match', count=len(hits), candidates=CU.selection_candidates(hits))
     hit_annotate(s, nodes, hits[:64])   # lab 2 t115
     hits = nodes_to_interface(scene_orientation(s), hits, size=screen_size(s))   # lab 2 C119
     return {'ok': True, 'matches': [dict({'i': n['i'], 'label': n.get('label') or n.get('text'), 'c': n['c'], 'f': n['f'],
@@ -14396,14 +14399,17 @@ def cmd_tap_label(a):
     s = live_session()
     hits, nodes = find_nodes(s, a)
     scroll_report = None
-    if not hits and getattr(a, 'scroll', 0):
+    unique = getattr(a, 'unique', False)
+    if not hits and not unique and getattr(a, 'scroll', 0):
         hits, nodes, scroll_report = scroll_find(s, a)
     scrolled = (scroll_report or {}).get('pages', 0)
     if not hits:
         raise Fail('not-found', 'no visible node labelled %r%s' % (a.label, scroll_note(scroll_report)),
                    visible=[x['label'] for x in compact(nodes)][:60], **({'scroll': scroll_report} if scroll_report else {}))
+    if unique and len(hits) != 1:
+        raise Fail('ambiguous', 'expected one visible match', count=len(hits), candidates=CU.selection_candidates(hits))
     # exact matches first, then the topmost (latest in window-level / subview order), button nodes preferred
-    allow_covered = getattr(a, 'allow_occluded', False)
+    allow_covered = not unique and getattr(a, 'allow_occluded', False)
     covered_by, covered_nodes = [], set()
 
     def candidates(hits, nodes):
@@ -14434,7 +14440,7 @@ def cmd_tap_label(a):
         return choices[a.index] if a.index is not None and a.index < len(choices) else choices[-1]
 
     pool = candidates(hits, nodes)
-    if not allow_covered and all(n.get('hit') is False for n in pool):
+    if not unique and not allow_covered and all(n.get('hit') is False for n in pool):
         end = time.time() + max(float(a.wait or 0), 2.0)
         while time.time() < end and all(n.get('hit') is False for n in pool):
             time.sleep(0.5)
@@ -14458,9 +14464,10 @@ def cmd_tap_label(a):
                     occ_info = {'skipped_covered': len(pool) - len(clear), 'scrolled': attempt}
                 pool = clear or pool
                 break
-            if attempt == 2:
-                raise Fail('occluded', '%r is only under the %s; scrolled twice and it stayed covered' % (
-                    a.label, sorted({v for v in cov.values() if v})[0]), frames=[n.get('f') for n in pool][:6])
+            if unique or attempt == 2:
+                raise Fail('occluded', '%r is only under the %s%s' % (
+                    a.label, sorted({v for v in cov.values() if v})[0], '' if unique else '; scrolled twice and it stayed covered'),
+                    frames=[n.get('f') for n in pool][:6])
             sw, sh = screen_size(s)
             top = min(f[1] for f, _, why in occ if why == 'keyboard') if any(w == 'keyboard' for _, _, w in occ) else sh * 0.6
             target = pool[-1]['c'][1]
@@ -14487,6 +14494,8 @@ def cmd_tap_label(a):
         settle.update(waited_ms=w['wall_ms'], stable=w['settled'])
         target_animating = not w['settled'] and bool(w['moving']['tiles'])
         refreshed, tree = find_nodes(s, argparse.Namespace(**dict(vars(a), wait=0, drawn=False)))
+        if unique and (len(refreshed) != 1 or not CU.same_selection(node, refreshed[0])):
+            raise Fail('selection-changed', 'the unique candidate changed while settling')
         if refreshed:
             fresh_pool = candidates(refreshed, tree)
             if not allow_covered:
@@ -14503,7 +14512,7 @@ def cmd_tap_label(a):
     if not allow_covered and node.get('hit') is False:
         receiver = _tap_receiver(nodes, node)
         who = '%s %r' % (receiver['cls'], receiver['label']) if receiver.get('label') else receiver['cls']
-        if getattr(a, 'strict_hit', False):
+        if unique or getattr(a, 'strict_hit', False):
             raise Fail('occluded', '%r is covered by %s' % (a.label, who), covered_by=[receiver], frames=[node.get('f')])
         occluded_tap = 'not hittable: the touch goes to %s' % who
     x, y = node['c']
@@ -18887,26 +18896,7 @@ def parser():
     st.add_argument('--crop', help='x,y,w,h in points')
     st.add_argument('--element', help="crop to this element's bounds over the window (needs a motion export)")
     st.add_argument('--motion', help='the motion export (default: RECORDING/motion)')
-    for name in ('tap-label', 'find'):
-        tl = sub.add_parser(name, **ex('frostline %s "Settings"' % name, 'frostline %s "Sign" --contains --wait 5' % name))
-        tl.add_argument('label')
-        tl.add_argument('--contains', action='store_true')
-        tl.add_argument('--exact', action='store_true', help='match the whole label (the default; the opposite of --contains)')
-        tl.add_argument('--index', type=int)
-        tl.add_argument('--wait', type=dur_syntax, default=0, help='keep looking up to S app seconds (wall:S = host seconds)')
-        tl.add_argument('--hold', type=int, default=80)
-        tl.add_argument('--no-settle', action='store_true', help='lab 2 C60: tap the first read (no wait for the screen to settle)')
-        tl.add_argument('--drawn', action='store_true', help='lab 4 L4-0138: only matches drawn on screen (ink in the frame, or OCR)')
-        tl.add_argument('--allow-occluded', action='store_true', help='canon4.24: also tap a match the keyboard covers (as before)')
-        tl.add_argument('--strict-hit', action='store_true', help='lab 2 t115: fail (occluded) when every match is covered by another '
-                        'view (hit false), as XCUITest refuses; default: wait, then tap and warn (occluded_tap)')
-        tl.add_argument('--scroll', type=int, default=0, metavar='N', help='perf(ax): when no match is on screen, scroll up to N pages '
-                        '(at most %d) and look again after each. A default read lists only the visible part of a long list. The largest '
-                        'visible scroll view moves, the way its own content offset says (right in any orientation); the search ends at the end of '
-                        'that view\'s content or when a page does not move it, not when labels repeat. The view stays where the search '
-                        'stops, found or not; the result\'s scroll says where (pages, stopped, offset). Default 0: look at the screen as it is' % SCROLL_MAX_PAGES)
-        tl.add_argument('--scroll-dir', choices=('down', 'up'), default='down', help='with --scroll: down = later content (the default), '
-                        'up = earlier content, along the scroll view\'s own axis')
+    CU.add_label_selection_args(sub, ex, dur_syntax, SCROLL_MAX_PAGES)
     bk = sub.add_parser('back')
     bk.add_argument('--timeout', type=float, default=15)
     for _name in EXPECT_ACTIONS:   # lab 5 r5: every action can say what must happen after it

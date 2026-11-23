@@ -8,6 +8,8 @@ import argparse
 import os
 import difflib
 import re
+from collections.abc import Callable
+from typing import Any
 
 # L4-0183: the `up` readiness budget. `--timeout` (default 240) is the whole-launch host budget and `--ui-timeout`
 # (default 300) is the first-screen wait. The supervisor decides a launch that never shows a first screen at ui_timeout
@@ -743,3 +745,50 @@ def dur_syntax(v: str, number: type[float] | type[int] = float) -> float | int |
         return number(v) if number is float else int(float(v)) if float(v).is_integer() else float(v)
     except ValueError:
         return str(v).strip()
+
+
+def add_label_selection_args(
+    sub: argparse._SubParsersAction, ex: Callable[..., dict[str, Any]], dur_syntax: Callable[[str], Any], scroll_max: int
+) -> None:
+    for name in ('tap-label', 'find'):
+        tl = sub.add_parser(name, **ex(f'frostline {name} "Settings"', f'frostline {name} "Sign" --contains --wait 5'))
+        tl.add_argument('label')
+        tl.add_argument('--contains', action='store_true')
+        tl.add_argument('--exact', action='store_true', help='match the whole label (the default; the opposite of --contains)')
+        selection = tl.add_mutually_exclusive_group()
+        selection.add_argument('--index', type=int)
+        selection.add_argument('--unique', action='store_true', help='require exactly one visible match without scrolling or ranking candidates')
+        tl.add_argument('--wait', type=dur_syntax, default=0, help='keep looking up to S app seconds (wall:S = host seconds)')
+        tl.add_argument('--hold', type=int, default=80)
+        tl.add_argument('--no-settle', action='store_true', help='lab 2 C60: tap the first read (no wait for the screen to settle)')
+        tl.add_argument('--drawn', action='store_true', help='lab 4 L4-0138: only matches drawn on screen (ink in the frame, or OCR)')
+        tl.add_argument('--allow-occluded', action='store_true', help='canon4.24: also tap a match the keyboard covers (as before)')
+        tl.add_argument('--strict-hit', action='store_true', help='lab 2 t115: fail (occluded) when every match is covered by another '
+                        'view (hit false), as XCUITest refuses; default: wait, then tap and warn (occluded_tap)')
+        tl.add_argument('--scroll', type=int, default=0, metavar='N', help='perf(ax): when no match is on screen, scroll up to N pages '
+                        f'(at most {scroll_max}) and look again after each. A default read lists only the visible part of a long list. The largest '
+                        'visible scroll view moves, the way its own content offset says (right in any orientation); the search ends at the end of '
+                        'that view\'s content or when a page does not move it, not when labels repeat. The view stays where the search '
+                        'stops, found or not; the result\'s scroll says where (pages, stopped, offset). Default 0: look at the screen as it is')
+        tl.add_argument('--scroll-dir', choices=('down', 'up'), default='down', help='with --scroll: down = later content (the default), '
+                        'up = earlier content, along the scroll view\'s own axis')
+
+
+def selection_candidates(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Bounded diagnostics that omit secure field text."""
+    return [
+        {
+            key: str(node[key])[:240] if key in ("label", "cls") else node[key]
+            for key in ("i", "label", "cls", "f", "c")
+            if key in node and (key != "label" or not (node.get("secure") or node.get("isSecure")))
+        }
+        for node in hits[:8]
+    ]
+
+
+def same_selection(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """Check stable observation and ownership fields after settling."""
+    return all(
+        before.get(key) == after.get(key)
+        for key in ("i", "p", "id", "label", "text", "cls", "process", "pid", "hi", "synthetic", "hosted", "f", "c")
+    )

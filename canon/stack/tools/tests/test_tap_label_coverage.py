@@ -48,5 +48,40 @@ class TapLabelCoverage(unittest.TestCase):
         self.assertEqual(result.exception.extra['covered_by'][0]['cls'], 'SheetBackdrop')
 
 
+    def test_unique_rejects_duplicate_before_hit_ranking(self) -> None:
+        self.args.unique = True
+        matches = [self.covered, self.switch]
+        with (mock.patch.object(F, 'live_session', return_value={}),
+              mock.patch.object(F, 'find_nodes', return_value=(matches, matches)),
+              mock.patch.object(F, 'send_plan') as send):
+            for command in (F.cmd_find, F.cmd_tap_label):
+                with self.assertRaises(F.Fail) as result:
+                    command(self.args)
+                self.assertEqual(result.exception.kind, 'ambiguous')
+                self.assertEqual(result.exception.extra['count'], 2)
+        send.assert_not_called()
+
+    def test_unique_refuses_covered_match_even_when_unsafe_override_is_set(self) -> None:
+        self.args.unique = self.args.no_settle = self.args.allow_occluded = True
+        with (mock.patch.object(F, 'live_session', return_value={}),
+              mock.patch.object(F, 'find_nodes', return_value=([self.covered], [self.covered, self.overlay])),
+              mock.patch.object(F, 'send_plan') as send):
+            with self.assertRaises(F.Fail) as result:
+                F.cmd_tap_label(self.args)
+        self.assertEqual(result.exception.kind, 'occluded')
+        send.assert_not_called()
+
+    def test_unique_refuses_changed_settled_match(self) -> None:
+        self.args.unique = True
+        with (mock.patch.object(F, 'live_session', return_value={}),
+              mock.patch.object(F, 'find_nodes', side_effect=[([self.switch], [self.switch]), ([], [])]),
+              mock.patch.object(F, 'watch_screen', return_value={'wall_ms': 300, 'settled': True}),
+              mock.patch.object(F, 'send_plan') as send):
+            with self.assertRaises(F.Fail) as result:
+                F.cmd_tap_label(self.args)
+        self.assertEqual(result.exception.kind, 'selection-changed')
+        send.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()
