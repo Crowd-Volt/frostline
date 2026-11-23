@@ -6,6 +6,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import frostline_labels as LBL
+
 from .host import Host
 from .schema import Command, Result, Route
 
@@ -70,6 +72,7 @@ def run(a: StatusArgs, host: Host) -> Result:
         "ready_by": s.get("ready_by"),
         "config": host.cmd_status_config(),
         "device": host.DEVICE,
+        "label": LBL.shown(s, alive=alive),
     }
     if hasattr(host, "session_device_type"):
         dt = host.session_device_type(s)
@@ -279,6 +282,7 @@ COMMAND = Command[StatusArgs, Host, Result](
                 "frostline_forward.py",
                 "frostline_guard.py",
                 "frostline_human.py",
+                "frostline_labels.py",
                 "frostline_parser.py",
                 "frostline_record.py",
                 "frostline_runs.py",

@@ -11,6 +11,7 @@ from pathlib import Path
 import frostline_config as FC
 import frostline_devices as DEV
 import frostline_human as H
+import frostline_labels as LBL
 import frostline_users as USERS
 
 from .host import Host
@@ -213,6 +214,7 @@ def devices(a: DevicesArgs | argparse.Namespace, host: Host) -> Result:
             {
                 "device": dname,
                 "session": s.get("id"),
+                "label": LBL.shown(s, alive=alive),
                 # lab 4 L4-0224: who it belongs to (owner.json; None: the solo session, the runtime's devices, single-user)
                 "owner": USERS.read_owner(p.parent) if dname else None,
                 # lab 3 v62 (L3-0340): the runtime's own device (the background shared-cache build and its order and
@@ -320,6 +322,7 @@ DEVICES = Command(
                 "frostline_devices.py",
                 "frostline_guard.py",
                 "frostline_human.py",
+                "frostline_labels.py",
                 "frostline_parser.py",
                 "frostline_users.py",
             ],

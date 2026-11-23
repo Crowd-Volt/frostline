@@ -795,6 +795,7 @@ STANDBY_BOOTING = (
 )  # an unclaimed standby before ready: `up` writes booting, the supervisor launching
 # every `up` option by what it means for a claim (test_warm_pool_auto fails when an option is in none or two of these)
 WARM_PLAIN_ONLY = (
+    "label",  # dj-field B2: a pooled claim returns before the label is written
     "name",
     "app_arg",
     "secrets",

@@ -3924,8 +3924,13 @@ def _launch_secrets(a, sid):
                 old.unlink()
     path = SECRETS_DIR / ('%s.json' % sid)
     fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, 'w') as f:
-        json.dump(body, f)
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(body, f)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            path.unlink()
+        raise
     return path, {'env': sorted(body['env']), 'args': [str(x) for x in refs], 'file': str(path)}
 
 

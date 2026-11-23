@@ -10,9 +10,12 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+import frostline_labels as LBL
 
 from . import up_plan as plan
 from .host import Host
@@ -84,13 +87,49 @@ class StagedLaunch:
     lifetime: dict[str, object] | None
 
 
+def _check_label(label: str, host: Host) -> None:
+    rows = LBL.live_rows(
+        host.session_files(), host.USERS.read_owner, host.supervisor_alive, host.DEVICE
+    )
+    owner = host.CALLER if host.MULTI else None
+    if error := LBL.label_error(label, host.AGENT_ROOT / "devices", owner, rows):
+        raise host.Fail("usage", error, next="frostline up ... --label NAME")
+
+
+@contextlib.contextmanager
+def _label_lock(label: str | None, host: Host) -> Generator[int | None]:
+    if label is None:
+        yield None
+        return
+    directory = host.AGENT_ROOT / "devices"
+    directory.mkdir(parents=True, exist_ok=True)
+    fd = os.open(directory / "CPUS.lock", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        _check_label(label, host)
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def launch(a: argparse.Namespace, host: Host) -> Result:
+    label = getattr(a, "label", None)
+    if label is not None:
+        _check_label(label, host)
     intent = configure_launch(a, host)
     if isinstance(intent, dict):
         return intent
     reservation = reserve_launch(a, host, intent)
-    staged = stage_launch(a, host, intent, reservation)
-    proc, cache_warning = start_supervisor(a, host, intent, reservation, staged)
+    a._pending_launch_secrets = None
+    try:
+        with _label_lock(label, host) as label_fd:
+            staged = stage_launch(a, host, intent, reservation, label_fd=label_fd)
+            proc, cache_warning = start_supervisor(a, host, intent, reservation, staged)
+    finally:
+        if a._pending_launch_secrets is not None:
+            with contextlib.suppress(OSError):
+                a._pending_launch_secrets.unlink()
+            a._pending_launch_secrets = None
     return wait_for_launch(
         a, host, intent, staged, proc, cache_warning, reservation.free_gb
     )
@@ -489,7 +528,12 @@ def reserve_launch(
 
 
 def stage_launch(
-    a: argparse.Namespace, host: Host, intent: LaunchIntent, reservation: Reservation
+    a: argparse.Namespace,
+    host: Host,
+    intent: LaunchIntent,
+    reservation: Reservation,
+    *,
+    label_fd: int | None = None,
 ) -> StagedLaunch:
     overlay_expected = intent.overlay_expected
     device_type_info = intent.device_type_info
@@ -512,6 +556,7 @@ def stage_launch(
     launch_secrets_file, secrets_kept = host._launch_secrets(
         a, sid
     )  # canon4.26 goal 2 (raises before anything starts)
+    a._pending_launch_secrets = launch_secrets_file
     run.mkdir(parents=True)
     if host.MULTI:
         host.USERS.claim(
@@ -790,50 +835,48 @@ def stage_launch(
     ):  # L4-0228 (#438 review L1): a member cannot shrink everyone's CPU blocks
         slots = min(max(slots, 0), os.cpu_count() or 1)
     cpu_fd = None
-    if want:
+    if want and label_fd is None:
         (host.AGENT_ROOT / "devices").mkdir(parents=True, exist_ok=True)
         cpu_fd = os.open(
             host.AGENT_ROOT / "devices" / "CPUS.lock", os.O_RDWR | os.O_CREAT, 0o644
         )
-        fcntl.flock(
-            cpu_fd, fcntl.LOCK_EX
-        )  # held until this session (with its budget) is written
-        try:
-            host.capacity_check(
-                evict=False
-            )  # L4-0245: two `up`s racing past the early check: the second is refused here
+    try:
+        if cpu_fd is not None:
+            fcntl.flock(cpu_fd, fcntl.LOCK_EX)
+        if want:
+            host.capacity_check(evict=False)
             cpus, s["cpu_budget"] = host.allocate_cpus(want, slots)
-        except host.Fail:
+            if cpus is not None:
+                s["cpus"] = cpus
+        if getattr(
+            a, "standby", False
+        ):  # lab 3 v193: the supervisor waits for the claim; `up` returns at standby
+            s["standby"] = {
+                "profile_app": (s.get("app") or {}).get("source"),
+                "profile_bundle_id": (s.get("app") or {}).get("bundle_id"),
+                "idle_s": a.standby_idle_s,  # lab 3 v194 (F5)
+                "profile_decisions": host._standby_profile_decisions(
+                    s["app"]
+                ),  # lab 3 v196
+                # lab 3 v197: what a claim must match (_warm_mismatch) and who may claim it (team hosts)
+                "settings": host._warm_env_settings(),
+                "owner": host.CALLER if host.MULTI else None,
+                "given": getattr(a, "_standby_given", None) or [],
+            }  # lab 3 v198 (REVIEW-1266 P2-5)
+            if getattr(a, "_pool", None):
+                s["standby"]["pool"] = (
+                    a._pool
+                )  # booted by the pool manager (the host's, not a member's, until claimed)
+        elif getattr(a, "_warm", None):
+            s["warm"] = (
+                a._warm
+            )  # lab 3 v197: why this up launched plain (and what discarding a standby cost)
+        if getattr(a, "label", None) is not None:
+            s["label"] = a.label
+        host.write_session(s)
+    finally:
+        if cpu_fd is not None:
             os.close(cpu_fd)
-            raise
-        if cpus is not None:
-            s["cpus"] = cpus
-    if getattr(
-        a, "standby", False
-    ):  # lab 3 v193: the supervisor waits for the claim; `up` returns at standby
-        s["standby"] = {
-            "profile_app": (s.get("app") or {}).get("source"),
-            "profile_bundle_id": (s.get("app") or {}).get("bundle_id"),
-            "idle_s": a.standby_idle_s,  # lab 3 v194 (F5)
-            "profile_decisions": host._standby_profile_decisions(
-                s["app"]
-            ),  # lab 3 v196
-            # lab 3 v197: what a claim must match (_warm_mismatch) and who may claim it (team hosts)
-            "settings": host._warm_env_settings(),
-            "owner": host.CALLER if host.MULTI else None,
-            "given": getattr(a, "_standby_given", None) or [],
-        }  # lab 3 v198 (REVIEW-1266 P2-5)
-        if getattr(a, "_pool", None):
-            s["standby"]["pool"] = (
-                a._pool
-            )  # booted by the pool manager (the host's, not a member's, until claimed)
-    elif getattr(a, "_warm", None):
-        s["warm"] = (
-            a._warm
-        )  # lab 3 v197: why this up launched plain (and what discarding a standby cost)
-    host.write_session(s)
-    if cpu_fd is not None:
-        os.close(cpu_fd)
     return StagedLaunch(s, sid, run, launch_secrets_file, app_seconds, lifetime)
 
 
@@ -947,6 +990,7 @@ def start_supervisor(
         env=env,
         preexec_fn=pin,
     )
+    a._pending_launch_secrets = None  # the supervisor owns the file from here
     os.close(
         lock_fd
     )  # the supervisor's copy of the open file description keeps LAUNCH.lock
@@ -1110,6 +1154,7 @@ def wait_for_launch(
         "ui": s.get("ui", True),
         "ns_prune": s.get("ns_prune"),
         "device": host.DEVICE,
+        "label": LBL.shown(s),
         "device_type": host.session_device_type(s),
         "moved": getattr(a, "_moved", None),
         "cpu_budget": s.get("cpu_budget"),

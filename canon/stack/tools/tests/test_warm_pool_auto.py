@@ -338,6 +338,7 @@ UP_DEFAULTS = dict(
 )
 GIVEN = {
     "name": "x",
+    "label": "rt1",
     "variant": "device",
     "profile": "lean",
     "framestats": True,

@@ -254,6 +254,12 @@ class UpArgs:
         help="with --from: refuse a copy above N MiB (default 2048)",
         convert=int,
     )
+    label: str | None = flag(
+        None,
+        "--label",
+        metavar="NAME",
+        help="a name shown beside the device name in devices and status, for this session only (it never selects a device)",
+    )
     take_over_data: str | None = flag(
         None,
         "--take-over-data",
@@ -438,6 +444,7 @@ COMMAND = Command[UpArgs, Host, Result](
                 "frostline_core.py",
                 "frostline_guard.py",
                 "frostline_human.py",
+                "frostline_labels.py",
                 "frostline_overlay.py",
                 "frostline_parser.py",
                 "frostline_stats.py",

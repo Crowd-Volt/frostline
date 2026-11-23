@@ -302,7 +302,8 @@ def device_check(cmd, device, devdir, user, live, force, sub=None):
             own = own_devices(user)
             return ('device %s is not one of yours: on a shared box you start devices named %s, %s ... %s' % (
                         device, own[0], own[1], own[-1]),
-                    'frostline --device %s %s ...%s' % (own[0], cmd, '   (or --device auto: the first free one of yours, or an agent session: eval $(frostline session start))' if cmd == 'up' else ''))
+                    'frostline --device %s %s ...%s' % (own[0], cmd, '   (or --device auto: the first free one of yours, or an agent session: eval $(frostline session start); '
+                                                                     '--label NAME shows your own name beside it)' if cmd == 'up' else ''))
         else:
             return None   # an unused device: free to claim
     elif owner == user:   # two accounts fold to one name and the uid suffix did not separate them: fail closed
