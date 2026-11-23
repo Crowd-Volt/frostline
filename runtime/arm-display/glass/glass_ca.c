@@ -373,6 +373,13 @@ static int fg_out_dest(void *ctx, void *s0, fg_dst *d, int *seeded, int gx, int 
     if (o && (sw <= 0 || sh <= 0 || !sp || ((cy + d->y0 - sy) >= 0 && (cy + d->y0 - sy) < sh && (cx + d->x0 - sx) >= 0 && (cx + d->x0 - sx) < sw &&
               sp[(long)(cy + d->y0 - sy) * sst + (long)(cx + d->x0 - sx) * 4 + 3] == 0))) {
         uintptr_t p = RD(uintptr_t, o, 0x8);
+        /* lab 2 t149 (#750's black pill, MEASURED Yattee 02-tab-2, frostline-glass-ca gself diag): with always_seed the output is a
+         * pooled intermediate that still holds this filter's previous output (call n's output pixels = call n-1's result, opaque), so
+         * compositing the surface below UNDER it let nothing through and the gaussian + the pill's colour matrix (1.185 gain, -0.2
+         * bias) ran on its own last result each frame: 230 -> 208 -> 183 -> 155 -> ... -> 0,0,0,255. The output depends only on the
+         * input: clear it first, then the surface below is what it is seeded with. */
+        if (always_seed)
+            for (int y = 0; y < d->h; y++) memset(d->px + (long)y * d->st, 0, (size_t)d->w * 4);
         for (int depth = 1; depth <= 8; depth++) {
             uint8_t *pp; long pst; int px0, py0, pw, ph;
             if (p) { pp = RD(uint8_t *, p, 0xa0); pst = RD(long, p, 0x98); px0 = RD(int, p, 0x30); py0 = RD(int, p, 0x34); pw = RD(int, p, 0x38); ph = RD(int, p, 0x3c); }
@@ -1388,8 +1395,15 @@ static void fg_gauss_render(const void *self, const void *filter, const void *la
      * iOS 26.5 sim: pill right half (61,55,55) -> (62,59,60), sim (61,59,60); R-G 30 pt right of the edge 6 -> 2, sim 1). */
     if (surfaces && surfaces[0] && filter && ctx) {
         fg_load_hints(fg_now());
-        if (!fg_gauss_original && fg_tune.gauss_self >= 0.5f) {
-            void *s0 = surfaces[0];
+        void *s0 = surfaces[0];
+        /* lab 2 t149 (MEASURED Damus 06-eula, gself diag): a layer filter (SwiftUI .blur, radius 70, no colour matrix) renders onto the
+         * surface the layer is drawn into (402x874, already holding the white page), not into an output of its own; seeding that
+         * surface from the layer's content replaced the page with the layer's transparent pixels (dark page, 4 of 4 runs). The blur
+         * here is only for a filter output of its own (output rect = capture rect, e.g. the selected-tab pill); the rest stays CA's. */
+        fg_dst dq; int sq = 0;
+        int own = fg_out_dest(ctx, s0, &dq, &sq, -1, -1, 0) && dq.x0 == RD(int, s0, 0x30) && dq.y0 == RD(int, s0, 0x34) &&
+                  dq.w == RD(int, s0, 0x28) && dq.h == RD(int, s0, 0x2c);
+        if (own && !fg_gauss_original && fg_tune.gauss_self >= 0.5f) {
             const void *kva = RD(void *, filter, 0x28);
             float r = kva && fg_get_float ? (float)fg_get_float(kva, A_RADIUS, 0) : 0;
             fg_dst d; int seeded = 0;
