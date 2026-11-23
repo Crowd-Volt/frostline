@@ -46,7 +46,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'audio', 'audiowav', 'noaudio',   # lab 2 C78/C79: audiohald server in DisplayHost (default; `audio` kept as a no-op) / + a WAV per IO session / off
                       'noiosurfremote',   # lab 2 C77: no com.apple.IOSurface.Remote server (the pre-C77 route)
                       'noprewarmui',   # lab 2 C73: no @ui prewarm of sharingd/lsd
-                      'lean', 'pwkbd', 'pwpicker',   # lab 2 t175: the lean device profile (frostline up --profile lean) and its per-service opt-ins
+                      'lean', 'pwkbd', 'pwpicker', 'pwsharingd',   # lab 2 t175: the lean device profile (frostline up --profile lean) and its per-service opt-ins
                       'nosearchd', 'pwsearchd',   # lab 2 C172: no hosted searchd / searchd prewarmed after the first UI
                       'noliveact',   # lab 2 C183: no hosted liveactivitiesd/chronod
                       'nonetstate',   # lab 2 t143: no hosted configd_sim network state
@@ -213,6 +213,16 @@ def test_route_parity(xct_mode, tokens):
     if xct_mode is None:
         return True
     return xct_mode in ('hosted', 'ui') and 'notestparity' not in set(tokens)
+
+
+def sharingd_prewarm_requested(tokens):
+    """lab 2 t174, t175: the post-UI start of sharingd (C73). Warm (the default): on. Lean: off, sharingd starts on the first
+    lookup of one of its names (+360 MiB per idle device: sharingd, pkd and configd_sim stay out); pwsharingd keeps it warm.
+    FROSTLINE_PREWARM_SHARINGD=0|1 sets either profile's default. noprewarmui keeps it off either way."""
+    if 'sharingd' not in tokens or 'noprewarmui' in tokens:
+        return False
+    default = '1' if device_profile(tokens) == 'warm' or 'pwsharingd' in tokens else '0'
+    return os.environ.get('FROSTLINE_PREWARM_SHARINGD', default) != '0'
 
 
 def pasteboard_on_route(xct_mode, tokens, base_layer):
@@ -923,6 +933,9 @@ def main():
         # locprobe2, frostline mcp). A test run hosts no sharingd: there locationd now starts at the first lookup of its names,
         # and a test whose app never asks runs none of the four (FSNotes board, testparity: peak device PSS 2299 -> 2177 MB).
         # pwloc = the prewarm on test runs too; nopwloc = no prewarm on app launches either.
+        # lab 2 t175: the lean profile keeps this prewarm on app launches. Without sharingd's boot nothing else starts locationd,
+        # and a cold one fails a call made during launch (t174: CLLocationManager first call 2.51 s at launch, FAIL against the
+        # probe's 2.5 s budget, 3 of 3; 93-181 ms warm). nopwloc drops the 427 MiB of the four daemons where an app never asks.
         flags += ['--location-prewarm'] if ('pwloc' in tokens or (not args.xct and 'nopwloc' not in tokens)) else []   # route-exception: locprewarm (lab 2 t150: opt-in on test runs, pwloc)
     if 'assistant' in tokens:   # lab 2 C53 (a demand job whatever its plist says: assistantd is RunAtLoad on a device)
         flags += ['--launchd-demand-job', 'com.apple.assistantd']
@@ -986,10 +999,11 @@ def main():
         # lab 2 C58: pasted at arming (nopwpasted = off): its demand start (~0.7 s, lab 2 t19) was inside the first paste, which ran at
         # 1.5-2.0 s of CompatProbe's 2 s uikit.pasteboard budget under load
         pw += ['pasted@0'] if 'com.apple.pasteboard.pasted' in jobs and 'nopwpasted' not in tokens else []
-        # lab 2 C73: Frostline warms sharingd and lsd after the first UI. The simulator plist for sharingd sets
-        # RunAtLoad and KeepAlive. CompatProbe's share-sheet, document-picker and WebKit probes timed out with
-        # both jobs cold (MEASURED lab 2 t27 cp-def).
-        pw += ['sharingd@ui'] if 'sharingd' in tokens and 'noprewarmui' not in tokens else []
+        # lab 2 C73: sharingd and lsd are demand jobs on the default route; the warm profile starts them after the app's first UI
+        # (@ui) instead of during its launch: warm for the first share sheet / LaunchServices call (CompatProbe's uikit.share-sheet,
+        # document-picker and WebKit probes timed out on their cold start: MEASURED lab 2 t27 cp-def). The lean profile leaves
+        # sharingd to its first lookup (sharingd_prewarm_requested); lsd stays warm in both.
+        pw += ['sharingd@ui'] if sharingd_prewarm_requested(tokens) else []
         pw += ['lsd@ui'] if 'com.apple.lsd' in jobs and 'pwlsd' not in tokens and 'noprewarmui' not in tokens else []
         # lab 2 C182: the keyboard daemon kbd (a demand job) after the first UI too: its first lookup came from the first text
         # field to take focus, so its cold start and first input manager were inside the keyboard bring-up. MEASURED lab 2 t70,
