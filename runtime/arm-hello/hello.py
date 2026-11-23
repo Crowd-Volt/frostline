@@ -106,7 +106,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 BOOTSTRAP = os.path.join(REPO, "runtime", "arm-bootstrap")
-NATIVE = os.path.join(REPO, "native-build")
+NATIVE = os.path.join(REPO, "runtime", "compiler-inputs")
 sys.path.insert(0, BOOTSTRAP)
 import macho  # noqa: E402  arm-bootstrap's Mach-O reader
 

@@ -1133,6 +1133,12 @@
     "digest": "459e93bb3f126b5177c671e4a587f77f36961452ddd99478b443a5737164ea88"
    }
   },
+  "runtime/compiler-inputs/macho.py": {
+   "offset": {
+    "count": 7,
+    "digest": "6997e8b1c02af412d9d7bc69318bb4f1ec692e2843ea3afe5238d5116186a94e"
+   }
+  },
   "runtime/demoapp-launch/ax_lookup_cache.m": {
    "version": {
     "count": 1,

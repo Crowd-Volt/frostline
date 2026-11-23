@@ -31,7 +31,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 
-ROOTS = ('canon', 'runtime', 'native-build')
+ROOTS = ('canon', 'runtime')
 CODE_EXT = {'.py', '.sh', '.c', '.h', '.m', '.mm', '.cpp', '.cc', '.S', '.s', '.go', '.metal'}
 DATA_EXT = {'.json', '.plist', '.yaml', '.yml'}
 PATCH_EXT = {'.patch', '.diff'}
