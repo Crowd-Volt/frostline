@@ -263,9 +263,7 @@ if [ -n "$KIT" ]; then
     if [ ${#missing_k[@]} -eq 0 ]; then
       KIT_SHA=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -c 'import json,sys;print(json.load(sys.stdin)["content_sha256"])')
       KIT_VER=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -c 'import json,sys;print(json.load(sys.stdin).get("version",""))')
-      # lab 4 L4-0189 (dogfood 4.34 #9): the release name (KIT-FILES.json "release"; older kits: the source-offer tarball name)
-      KIT_REL=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -c 'import json,re,sys;m=re.search(r"canon(\d+\.\d+(?:\.\d+)?)",str(json.load(sys.stdin).get("release") or ""));print("canon "+m.group(1) if m else "")')
-      [ -n "$KIT_REL" ] || KIT_REL=$(tar -xOf "$KIT" ./stack/SOURCE-OFFER.json 2>/dev/null | python3 -c 'import json,re,sys;m=re.search(r"canon(\d+\.\d+(?:\.\d+)?)",str(json.load(sys.stdin).get("tarball") or ""));print("canon "+m.group(1) if m else "")' 2>/dev/null || true)
+      KIT_REL=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -c 'import json,re,sys;m=re.search(r"canon(\d+\.\d+(?:\.\d+){0,2})",str(json.load(sys.stdin).get("release") or ""));print("canon "+m.group(1) if m else "")')
       [ -n "$KIT_REL" ] && KIT_VER="$KIT_REL"
       ok "kit" "$(basename "$KIT") ($(du -h "$KIT" | cut -f1), $KIT_VER, content ${KIT_SHA:0:12})"
     else bad "kit" "$KIT lacks: ${missing_k[*]}"; fi

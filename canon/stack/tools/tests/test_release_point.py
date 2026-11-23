@@ -1,6 +1,6 @@
 """canon4.37.6.1: a fast-lane point release (four parts) is named in full by the CLI and by the updater."""
 from _scratch import scratch_dir
-import json, os, sys, tempfile, unittest
+import json, os, re, sys, tempfile, unittest
 from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import frostline_config as FC
@@ -23,6 +23,18 @@ class ReleasePoint(unittest.TestCase):
             d = self.kit(rel)
             self.assertEqual(FC.kit_release(d), want)
             self.assertEqual(FU.kit_release(d), want)
+
+    def test_installer_banner_uses_the_same_release_pattern(self) -> None:
+        install = (Path(__file__).resolve().parents[2] / 'kit/install.sh').read_text()
+        line = next(line for line in install.splitlines() if 'KIT_REL=$(tar' in line)
+        self.assertEqual(re.findall(r're\.search\(r"([^"]+)"', line), [FC.RELEASE_RE])
+        self.assertEqual(re.findall(FC.RELEASE_RE, 'canon4.37.7.2'), ['4.37.7.2'])
+
+    def test_source_offer_is_not_a_release_record(self) -> None:
+        d = self.kit(None)
+        (d / 'stack' / 'SOURCE-OFFER.json').write_text(json.dumps({'tarball': 'source-canon4.34.tar'}))
+        self.assertIsNone(FC.kit_release(d))
+        self.assertIsNone(FU.kit_release(d))
 
 
 if __name__ == '__main__':

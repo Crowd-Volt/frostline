@@ -288,12 +288,12 @@ def fixture(cfg, session):
 
 # lab 4 L4-0189 (dogfood 4.34 #9): the release a kit is, for --version, update --list and the overview. The kit's own
 # "version" (KIT-FILES.json/core.json) is the recipe format (4.12.0) and never moved, so users could not see they were on
-# the alpha RC. Newer kits carry "release" in KIT-FILES.json; older ones are recognised by their source-offer tarball name.
+# the alpha RC. The release label comes from KIT-FILES.json or the lab core record.
 RELEASE_RE = r'canon(\d+\.\d+(?:\.\d+){0,2})'   # 4.37.6.1: a fast-lane point release has four parts (it read as 4.37.6)
 
 
 def kit_release(home):
-    """'canon 4.34' for the kit at HOME, or None. Order: KIT-FILES.json release, core.json release, SOURCE-OFFER tarball."""
+    """'canon 4.34' for the kit at HOME, or None. Read the release from KIT-FILES.json or core.json."""
     import json
     import re
     home = Path(home)
@@ -305,11 +305,7 @@ def kit_release(home):
         m = re.search(RELEASE_RE, str(v or ''))
         if m:
             return 'canon ' + m.group(1)
-    try:
-        m = re.search(RELEASE_RE, json.loads((home / 'stack/SOURCE-OFFER.json').read_text()).get('tarball') or '')
-    except (OSError, ValueError, AttributeError):
-        m = None
-    return 'canon ' + m.group(1) if m else None
+    return None
 
 
 if __name__ == '__main__':   # run.sh: `frostline_config.py --app-cpus VARIANT` (the same app set launch.py computes)

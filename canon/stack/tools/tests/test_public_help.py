@@ -55,6 +55,7 @@ class PublicHelp(unittest.TestCase):
             'tarball': 'frostline-darling-source-canon4.34.tar.xz', 'sha256': 'ab' * 32, 'darling_base': 'c' * 40, 'series': 'D01-D172',
             'where': 'TODO(founder): where this tarball is offered.'}))
         (home / 'stack/KIT-FILES.json').write_text(json.dumps({'version': '4.12.0', 'content_sha256': 'd' * 64, 'files': {}}))
+        (home / 'stack/core.json').write_text(json.dumps({'release': 'canon4.34'}))
         os.environ['FROSTLINE_HOME'] = str(home)
         v = fl.kit_version()
         self.assertEqual(v['release'], 'canon 4.34')

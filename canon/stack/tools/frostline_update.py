@@ -149,14 +149,6 @@ def read_version(kit):
         return None
 
 
-def read_release(kit):
-    """canon4.35: the release name users see ("canon 4.35"), from the kit's KIT-FILES.json; None for older kits."""
-    try:
-        return json.loads((Path(kit) / 'stack/KIT-FILES.json').read_text()).get('release') or None
-    except (OSError, ValueError, AttributeError):
-        return None
-
-
 def list_kits(cfg):
     root = kits_root(cfg)
     out = {'kits_root': str(root), 'current_home': str(cfg.home), 'current_version': read_version(cfg.home), 'current_release': kit_release(cfg.home),
@@ -631,9 +623,8 @@ RELEASE_RE = r'canon(\d+\.\d+(?:\.\d+){0,2})'   # 4.37.6.1: a fast-lane point re
 
 def kit_release(home):
     """lab 4 L4-0189 (dogfood 4.34 #9): 'canon 4.34' for the kit at HOME, or None (as frostline_config.kit_release; this file runs
-    outside the kit, from /usr/local/lib/frostline, so it carries its own copy). KIT-FILES.json/core.json "release", else the
-    source-offer tarball name (kits before 4.35)."""
-    for rel, key in (('stack/KIT-FILES.json', 'release'), ('stack/core.json', 'release'), ('stack/SOURCE-OFFER.json', 'tarball')):
+    outside the kit, from /usr/local/lib/frostline, so it carries its own reader for KIT-FILES.json/core.json)."""
+    for rel, key in (('stack/KIT-FILES.json', 'release'), ('stack/core.json', 'release')):
         try:
             m = re.search(RELEASE_RE, str(json.loads((Path(home) / rel).read_text()).get(key) or ''))
         except (OSError, ValueError, AttributeError):
