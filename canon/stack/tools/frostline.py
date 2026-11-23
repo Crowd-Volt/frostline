@@ -8935,21 +8935,21 @@ def _mux_window(FA, d, frames_dir):
             'basis': 'seconds from the take\'s first frame on the device CLOCK_MONOTONIC'}
 
 
-def _take_source(folder, *, allow_legacy=False):
+def _take_source(folder):
     """A take names a session. Only trusted run records provide source paths."""
     p = Path(folder) / 'session.json'
     try:
         with os.fdopen(os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as handle:
             ident = json.loads(handle.read(32769))
     except FileNotFoundError:
-        if allow_legacy:
-            return {}, require_read(read_session(), DEVICE)
         raise Fail('permission', 'The recording has no verifiable source session.') from None
     except (OSError, ValueError):
         raise Fail('permission', 'The recording source could not be verified.') from None
+    if not isinstance(ident, dict) or not isinstance(ident.get('session'), str) or not ident['session']:
+        raise Fail('permission', 'The recording source could not be verified.')
     if not USERS.multi_user():
-        return ident, dict(ident, id=ident.get('session'))   # one account: nothing to check but the take's own manifest
-    if not isinstance(ident, dict) or not isinstance(ident.get('session'), str) or not isinstance(ident.get('run'), str) or not ident['run']:
+        return ident, dict(ident, id=ident['session'])
+    if not isinstance(ident.get('run'), str) or not ident['run']:
         raise Fail('permission', 'The recording source could not be verified.')
     try:
         _, _, _, session = _run_arg(ident['run'])
@@ -8979,7 +8979,7 @@ def cmd_audio(a):
 
 def _cmd_audio(a):
     import frostline_audio as FA
-    ident, src = _take_source(a.mux, allow_legacy=True) if a.mux else ({}, require_read(read_session(), DEVICE))
+    ident, src = _take_source(a.mux) if a.mux else ({}, require_read(read_session(), DEVICE))
     if not src:
         raise Fail('no-session', 'no frostline session')
     d = FA.find(src.get('frames'), src.get('run'))
@@ -9010,9 +9010,6 @@ def _cmd_audio(a):
             raise Fail('tool-failed', 'mux failed: %s' % error, next='frostline doctor --host   (is ffmpeg installed?), then frostline audio --window 1')
         out['ok'] = out['mux']['ok']
         out['window'] = win
-        if not ident:
-            out['warning'] = ('the take has no session.json (recorded before L4-0171): the capture used is the current session\'s; '
-                              'check window.audio_start_s')
     elif a.out:
         out['copy'] = FA.copy(d, a.out)
     st = FA.stats(d, window=a.window)

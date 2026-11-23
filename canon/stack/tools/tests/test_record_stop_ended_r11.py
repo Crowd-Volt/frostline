@@ -64,7 +64,8 @@ class StopEnded(unittest.TestCase):
 
     def test_unwritable_and_not_ended_still_refuses(self):
         with tempfile.TemporaryDirectory() as t:
-            (Path(t) / 'summary.json').write_text('{}')
+            d = ended_take(t, self.SUMMARY)
+            (d / 'recording-complete.json').unlink()
             with mock.patch.object(Path, 'write_text', side_effect=PermissionError(13, 'Permission denied')):
                 with self.assertRaises(OSError):
                     R.stop(t, wait=1)

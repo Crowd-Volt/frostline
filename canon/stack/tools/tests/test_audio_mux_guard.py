@@ -46,6 +46,25 @@ class MuxGuard(unittest.TestCase):
         self.assertEqual((w['audio_start_s'], w['audio_end_s'], w['video_s']), (-8.0, 2.0, 2.9))
         self.assertEqual(w['overlap_s'], 2.0)
 
+    def test_refuses_take_without_source_session(self) -> None:
+        out = self.tmp / 'take'
+        take(out, 108 * 10**9)
+        with self.assertRaises(F.Fail) as e:
+            F.cmd_audio(self.args(out))
+        self.assertEqual(e.exception.kind, 'permission')
+        self.assertIn('no verifiable source session', e.exception.message)
+
+    def test_single_user_refuses_invalid_recording_source(self) -> None:
+        from unittest.mock import patch
+        out = self.tmp / 'take'
+        take(out, 108 * 10**9)
+        for ident in ({}, []):
+            with self.subTest(ident=ident), patch.object(F.USERS, 'multi_user', return_value=False):
+                (out / 'session.json').write_text(json.dumps(ident))
+                with self.assertRaises(F.Fail) as e:
+                    F.cmd_audio(self.args(out))
+                self.assertEqual(e.exception.kind, 'permission')
+
     def test_refuses_capture_of_another_take(self):
         capture(self.tmp / 'run/audio', 144 * 10**9)   # a later capture: +36 s against the take
         take(self.tmp / 'take', 108 * 10**9)

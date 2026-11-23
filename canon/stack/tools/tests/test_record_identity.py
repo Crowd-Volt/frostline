@@ -103,7 +103,19 @@ while time.monotonic()<end:
             R.complete_identity(out)
             self.assertEqual(R.stop(out, wait=0), {'kept':1, 'already_ended':True})   # lab 5 r11: it ended before the stop
             (out/'recorder-identity.json').unlink()
-            self.assertEqual(R.stop(out, wait=0), {'kept':1})   # a legacy take has no receipt to say so
+            with self.assertRaises(R.OwnershipError):
+                R.stop(out, wait=0)
+
+    def test_completed_summary_without_identity_refuses_immediately(self) -> None:
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            (out / 'summary.json').write_text('{"kept": 1}')
+            (out / 'session.json').write_text('{"session": "s1"}')
+            start = time.monotonic()
+            with self.assertRaisesRegex(R.OwnershipError, 'no recorder-identity.json'):
+                R.stop(out, wait=5)
+            self.assertLess(time.monotonic() - start, 1)
 
     def test_exit_between_pidfd_open_and_validation_never_signals(self):
         with tempfile.TemporaryDirectory() as d:

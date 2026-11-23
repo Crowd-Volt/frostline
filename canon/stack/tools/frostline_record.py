@@ -952,10 +952,7 @@ def complete_identity(out):
 
 
 def _completed(out):
-    # Legacy completed summaries remain readable. New takes need the final
-    # commit marker: Recorder.finish's pre-encode summary is only partial.
-    if not (out / 'recorder-identity.json').exists():
-        return True
+    # A pre-encode summary is partial. Require the final commit marker.
     try:
         value = json.loads((out / 'recording-complete.json').read_text())
         return all(value[name] == hashlib.sha256((out / name).read_bytes()).hexdigest()
@@ -1009,7 +1006,7 @@ def ended(out):
     """The summary of a take that has already ended (its completion marker commits summary.json), else None."""
     out = Path(out)
     try:
-        if not (out / 'recorder-identity.json').exists() or not (out / 'summary.json').exists() or not _completed(out):
+        if not _completed(out):
             return None
         return json.loads((out / 'summary.json').read_text())
     except (OSError, ValueError):
@@ -1017,10 +1014,12 @@ def ended(out):
 
 
 def stop(out, wait=30.0):
-    """Marker completion remains supported for legacy takes; uncertain ownership never signals.
+    """Request recorder shutdown. Uncertain ownership never signals.
     lab 5 r11: a take that has already ended answers with its summary (already_ended), also when its directory has since
     been handed to the caller and the stop marker can no longer be written there (was: Permission denied on DIR/stop)."""
     out = Path(out).resolve()
+    if (out / 'summary.json').is_file() and not (out / 'recorder-identity.json').exists() and not _starting(out):
+        raise OwnershipError(f'take has no recorder-identity.json; retained at {out}')
     was_done = ended(out)
     try:
         (out / 'stop').write_text('')

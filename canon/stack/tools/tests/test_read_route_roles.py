@@ -18,9 +18,11 @@ OTHER = {'T_OTHER_UID_USER': 'flbob'}   # the test runner stands in for every ac
 class OwnTree(Base):
     """strip, motion and audio --mux read a folder the caller names: no links, and the files are the caller's"""
 
-    def take(self, name='take', link=False):
+    def take(self, name='take', link=False, *, source: str = 'flalice'):
         d = self.state / name
         d.mkdir()
+        session = self.sessions[source]
+        (d / 'session.json').write_text(json.dumps({'session': session['id'], 'run': session['run'], 'frames': session['frames']}))
         (d / 'frames.json').write_text(json.dumps({'frames': []}))
         if link:
             target = self.state / 'other-frames'
@@ -52,7 +54,7 @@ class OwnTree(Base):
                     self.assertNotIn('000000', text)
 
     def test_someone_elses_folder_is_refused_for_a_member_and_an_admin(self):
-        d = self.take()
+        d = self.take(source='flbob')
         for env in (OTHER, dict(OTHER, T_ADMIN='flbob')):
             for verb, args in self.read_verbs(d).items():
                 with self.subTest(verb=verb, admin=bool(env.get('T_ADMIN'))):
