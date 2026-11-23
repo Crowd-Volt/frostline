@@ -33,7 +33,7 @@ class RegistryContract(unittest.TestCase):
 from frostline_commands.registry import COMMANDS
 parser = frostline.parser()
 subparsers = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
-positionals = {"_shot": ["capture.png"], "_evidence": ["capture.png"], "rotate": ["portrait"], "double-tap": ["1"], "pinch": ["1"], "hold": ["1"], "tap-label": ["Settings"]}
+positionals = {"_shot": ["capture.png"], "_evidence": ["capture.png"], "rotate": ["portrait"], "double-tap": ["1"], "pinch": ["1"], "hold": ["1"], "tap-label": ["Settings"], "wait": ["--for", "device-gone"], "wait-for": ["Ready"]}
 print(json.dumps({
     command.name: {
         "options": [action.dest for action in subparsers.choices[command.name]._actions],
@@ -69,10 +69,9 @@ print(json.dumps({
                 defaults = vars(parsed_defaults).copy()
                 for option in fields(args_object):
                     flag = option.metadata.get("flag")
-                    if (
-                        flag
-                        and not flag.names[0].startswith("-")
-                        and flag.nargs is None
+                    if flag and (
+                        flag.required
+                        or (not flag.names[0].startswith("-") and flag.nargs is None)
                     ):
                         defaults.pop(option.name, None)
                 self.assertEqual(

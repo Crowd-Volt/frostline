@@ -187,9 +187,9 @@ class Command(unittest.TestCase):
         self.assertEqual(f.kind, 'usage')
 
     def test_the_parser_and_the_mcp_tool(self):
-        self.assertEqual(F._rect_arg('0,100,402,300'), [0, 100, 402, 300])
+        self.assertEqual(F.CONDITIONS._rect_arg('0,100,402,300'), [0, 100, 402, 300])
         with self.assertRaises(argparse.ArgumentTypeError):
-            F._rect_arg('0,100,402')
+            F.CONDITIONS._rect_arg('0,100,402')
 
 
 if __name__ == '__main__':

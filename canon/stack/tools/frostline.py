@@ -57,7 +57,6 @@ import json
 import marshal
 import os
 import re
-import select
 import shutil
 import shlex
 import signal
@@ -85,6 +84,8 @@ from frostline_commands import host_reads  # noqa: E402
 from frostline_commands import observation  # noqa: E402
 from frostline_commands import input as INPUT  # noqa: E402
 from frostline_commands.input import KICK_MS, KICK_PT, SCROLL_MAX_PAGES  # noqa: E402
+from frostline_commands import conditions as CONDITIONS, logs as LOGS  # noqa: E402
+from frostline_commands.conditions import EXPECT_TIMEOUT_S, LOOP_SHARE  # noqa: E402
 from frostline_commands.host import Host as CommandHost  # noqa: E402
 from frostline_commands.registry import COMMANDS  # noqa: E402
 from frostline_commands.schema import Converter as CommandConverter  # noqa: E402
@@ -277,7 +278,7 @@ CALL = {'argv': sys.argv[1:]}
 import frostline_posture as POSTURE  # noqa: E402
 import frostline_net_probe as NP  # noqa: E402
 import frostline_open_url as URL  # noqa: E402
-from frostline_report import drop_runtime_lines, js_http_endpoint, js_log_matches, js_redact  # noqa: E402
+from frostline_report import js_http_endpoint, js_redact  # noqa: E402
 import frostline_human as H   # noqa: E402
 H.RECIPE_GATED = GATED
 H.CALLER = CALLER if MULTI else None   # lab 4 L4-0224: resolve_app looks in the caller's apps, then the shared ones
@@ -7208,105 +7209,7 @@ WAIT_GRACE_S = 8.0   # how long `wait --for first-ui|ready` lets an `up` started
 
 
 def cmd_wait(a):
-    """tooling lane (audit row 3): frostline wait --for CONDITION [ARG] --timeout S (frostline_wait.py)"""
-    import frostline_wait as FW
-    try:
-        cond, arg = FW.parse(a.cond)
-    except FW.Usage as e:
-        raise Fail('usage', str(e), next='frostline wait --help')
-
-    if not math.isfinite(a.timeout) or a.timeout < 0:
-        raise Fail('usage', '--timeout must be a finite number of seconds, 0 or greater')
-    t_wait = time.time()
-    progress = FW.Progress()
-    hold = getattr(a, 'hold', None)
-    if hold is not None and (cond != 'quiet' or not math.isfinite(hold) or hold < 0):
-        raise Fail('usage', '--hold S (seconds, 0 or more) goes with --for quiet', next='frostline wait --for quiet --hold 180')
-    quiet_hold = FW.Hold(hold or 0.0)
-
-    def probe(cond, arg):
-        if cond == 'file':
-            return FW.check_file(arg)
-        if cond in ('cache-ready', 'background-idle', 'quiet'):
-            bg, sc = _background_state(), _shared_cache_state()
-            seen = {'background': bg.get('job') or 'idle', 'eta_s': bg.get('eta_s'), 'shared_cache': sc.get('background'),
-                    'last_launch': sc.get('last_launch')}
-            # lab 2 t142: a pass that outlived its eta showed "eta_s 0.0" until the wait's own timeout (1,200 s). The wait now
-            # says how long it runs, who runs it, and stops at once when it is stalled.
-            seen.update({k: bg[k] for k in ('since_s', 'overdue_s', 'holder_pid', 'holder_alive', 'holder_cpu_s') if k in bg})
-            if cond == 'cache-ready':
-                ready = _cache_ready(sc)
-                if ready is None:
-                    raise FW.Stop('this is the lab route: it has no shared-cache background build to wait for', why='lab-route')
-                if ready:
-                    seen.update(admitted_key=sc['admitted_key'], background_running=bg.get('running', False),
-                                background_queued=bg.get('queued', False))
-                    return True, seen
-                if not _cache_build_running(bg) and not bg.get('queued'):
-                    failed = sc.get('background') == 'failed'
-                    message = sc.get('note') if failed else 'no shared-cache build is running or queued'
-                    raise FW.Stop(message or 'shared-cache build failed', why='cache-failed' if failed else 'no-build',
-                                  shared_cache=sc, next=sc.get('next') or CACHE_RETRY)
-            why = progress.stalled(bg)
-            if why:
-                raise FW.Stop('%s: waiting longer will not change it' % why, why='stalled', background=bg,
-                              next='frostline ps   (what runs on this box); a launch does not need the pass: frostline up works now. '
-                                   'A stuck pass ends with its process: kill %s as the service user' % bg.get('holder_pid'))
-            if cond == 'background-idle':
-                return not bg.get('running') and not bg.get('queued'), seen
-            if cond == 'quiet':
-                # the whole box: every background job of the kit (build, order pass, app registration, queued ones) and every
-                # device (an order pass measures a box nobody else uses). A member sees counts, never another member's device.
-                up = len(_ps_sessions(include_internal=False))
-                busy = [x for x in (('background job: %s' % bg['job']) if bg.get('running') else None,
-                                    ('a background job is queued: %s' % bg['job']) if bg.get('queued') else None,
-                                    ('%d device(s) up' % up) if up else None) if x]
-                done, held = quiet_hold.update(not busy, time.monotonic())
-                seen.update(devices_up=up, quiet=not busy, held_s=held, hold_s=quiet_hold.hold_s)
-                if busy:
-                    seen['busy'] = '; '.join(busy)
-                return done, seen
-            return False, seen
-        if cond == 'run-done':
-            FRU, d, how, s = _run_arg(arg)
-            if not s:
-                raise FW.Stop('run %s has no session record, so its end cannot be seen' % d.name, why='no-session-record',
-                              next='frostline run show %s' % d.name)
-            alive = supervisor_alive(s)
-            st = s.get('state') if alive or s.get('state') in ('ended', 'failed') else 'orphaned'
-            return st in ('ended', 'failed', 'orphaned'), {'run': d.name, 'state': st, 'cause': s.get('reason')}
-        s = require_read(read_session(), DEVICE)
-        alive = bool(s) and supervisor_alive(s)
-        st = (s or {}).get('state')
-        if cond == 'device-gone':
-            pid = app_pid(s) if s and s.get('frames') and alive else None
-            return (not s or st in ('ended', 'failed') or not alive) and not pid, \
-                {'state': st or 'none', 'supervisor_alive': alive, 'app_pid': pid}
-        if not s or st in ('ended', 'failed') or not alive:   # first-ui / ready on a device with nothing starting
-            if time.time() - t_wait < WAIT_GRACE_S:   # MEASURED on lab-clean1: `up &` then `wait` saw the previous, ended session
-                return False, {'state': 'no live session yet (last: %s)' % (st or 'none')}
-            msg, extra = ERR.no_session(s, alive, DEVICE, CU.session_limit(CANON))
-            raise FW.Stop(msg, **extra)
-        seen = {'state': st, 'first_ui': bool(s.get('first_ui')), 'up_for_s': round(time.time() - s['t_up'], 1) if s.get('t_up') else None}
-        return (bool(s.get('first_ui')) or st == 'ready') if cond == 'first-ui' else st == 'ready', seen
-
-    # The monotonic loop bounds its sleeps. The CLI's hard timer also bounds a blocked cache probe.
-    disarm = G.arm('wait', a.timeout) if cond == 'cache-ready' and a.timeout > 0 and getattr(a, 'deadline', None) is None else None
-    try:
-        out = FW.wait(cond, arg, probe, a.timeout)
-    except G.Expired:
-        if disarm is None:
-            raise
-        raise Fail('timeout', 'cache-ready did not happen within %g s (wall time)' % a.timeout,
-                   timeout_s=a.timeout, next=FW.NEXT[cond], **{'for': cond})
-    finally:
-        if disarm:
-            disarm()
-    if not out['ok']:
-        kind = 'timeout' if out.pop('error') == 'timeout' else 'stalled' if out.get('why') == 'stalled' else ('no-session' if out.get('why') in (
-            'never-started', 'down', 'minutes', 'launch-failed', 'ended', 'supervisor-gone') else 'error')
-        raise Fail(kind, out.pop('message'), **{k: v for k, v in out.items() if k != 'ok'})
-    return out
+    return CONDITIONS.wait(a, CommandHost(globals(), entry_file=__file__))
 
 
 # render cost of a native frame, ms (typical for an 8-core arm64 box: lab 3 v152 measured 56-57 at 3x and 27 at 2x; tooling measured 41-43 at 3x on
@@ -9937,7 +9840,6 @@ ALERT_CLS = re.compile(r'AlertController|FrostlineSystemAlert|RCTRedBox|RedBox|L
 ALERT_WORDS = re.compile(r"\b(error|errors|failed|failure|fatal|unable to|could ?n[o']t|couldn’t|can ?not|can['’]t|not found|"
                          r"timed out|went wrong|try again|denied|invalid|no (?:internet|connection|network)|offline|crashed)\b", re.I)
 WAIT_FAILURE_PREFIXES = re.compile(r"^(?:error loading app\b|failed to connect\b|couldn['’]t load your feed\b)", re.I)
-WAIT_STILL_S = 10.0
 
 
 def node_name(n):
@@ -10269,122 +10171,7 @@ def wait_label_hints(nodes, label, contains):
 
 
 def cmd_wait_for(a):
-    """wait until a label is on screen (or, with --gone, until it is not); returns the node. --timeout is app seconds."""
-    s = live_session()
-    n = session_time_scale(s)
-    a.timeout = dur(a.timeout, '--timeout', 's', n=n)
-    deadline = time.time() + a.timeout * n
-    evidence = typed_evidence = None
-    if getattr(a, 'new', False):
-        if getattr(a, 'include_typed', False):
-            raise Fail('usage', '--new and --include-typed cannot be combined')
-        if a.gone:
-            raise Fail('usage', '--new checks for an appearing label; use --appear-within with --gone')
-        evidence = read_action_evidence(s)
-        if not evidence or evidence.get('before') is None:
-            raise Fail('expectation', 'no pre-action tree is available to check for a new label', next='frostline look')
-    elif not a.gone and not getattr(a, 'include_typed', False):
-        last = read_action_evidence(s) or {}
-        if last.get('kind') == 'type':
-            typed_evidence = last
-    tw = TreeWait(s, 0.25)   # lab 5 r5: the tree is read only when the display presented since the last read
-    watch = WaitWatch(getattr(a, 'fail_if', None))
-    stop_on_alert = not getattr(a, 'ignore_alerts', False)
-    still_limit = dur(getattr(a, 'still_for', WAIT_STILL_S), '--still-for', 's', n=n)
-    t0 = time.time()
-    appear = getattr(a, 'appear_within', None)
-    if appear is not None and not a.gone:
-        raise Fail('usage', '--appear-within is for a --gone wait')
-    appear_by = min(deadline, t0 + dur(appear, '--appear-within', 's', n=n) * n) if appear is not None else None
-    seen = False
-    missing = 'no new visible node labelled' if evidence is not None else 'no visible node labelled'
-    while True:
-        nodes = (tw.last() if time.time() >= deadline else tw.read()).get('nodes', [])   # at the deadline: never an older tree
-        polls = tw.reads
-        hits = match(fresh_nodes(nodes, evidence) if evidence is not None else nodes, a.label, a.contains)
-        echo_only = False
-        if hits and typed_evidence and typed_evidence.get('typed_scope'):
-            orient = scene_orientation(s)
-            upright = nodes_to_interface(orient, hits)
-            upright_all = nodes_to_interface(orient, nodes)
-            kept = [original for original, node in zip(hits, upright)
-                    if not is_typed_echo(node, typed_evidence, a.label, a.contains, nodes=upright_all)]
-            echo_only = not kept
-            hits = kept
-        failed = watch.see(nodes)
-        seen = seen or bool(hits)
-        waited = round((time.time() - t0) / n, 1)
-        want = ('%r to go' if a.gone else '%r') % a.label
-        visible = [x['label'] for x in compact(nodes)][:40]
-        hint = watch.alert_hint(nodes) if stop_on_alert else ()
-        if not hint:
-            watch.checked_alert = ()
-        builtin = next((name for _, name in hint if WAIT_FAILURE_PREFIXES.search(name)), None)
-        if failed or builtin or (hint and hint != watch.checked_alert):
-            alerts, appeared, line, nxt = wait_alert_extra(s, nodes, watch)
-            watch.checked_alert = hint
-            if failed or builtin or alerts:
-                blocker = failed[1] if failed else builtin
-                reason = line if alerts else '%r is on screen' % blocker
-                extra = {'failed_on': blocker} if blocker else {}
-                if failed:
-                    extra['fail_if'] = failed[0]
-                raise Fail('expectation', 'stopped waiting for %s after %.1f s: %s' % (want, waited, reason),
-                           waited_s=waited, stopped_early=True, alerts=alerts, appeared=appeared, visible=visible,
-                           polls=polls, checks=tw.checks, next=nxt or 'frostline look', **extra)
-        if hits and not a.gone:
-            hits = nodes_to_interface(scene_orientation(s), hits, size=screen_size(s))
-            h = next((node for node in reversed(hits) if node.get('synthetic') == 'hosted'), hits[0])
-            node = {'i': h['i'], 'label': h.get('label') or h.get('text'),
-                    'c': h.get('c'), 'f': h.get('f'), 'cls': h.get('cls'), 'button': h.get('button', False)}
-            if GFLAGS['verbose']:
-                from frostline_look import hosted_owner
-                node.update(hosted_owner(h))
-            answer = {'ok': True, 'label': a.label, 'polls': polls, 'checks': tw.checks, 'node': node, 'matches': len(hits)}
-            if typed_evidence and not typed_evidence.get('typed_scope') and GFLAGS['verbose']:
-                answer['typed_echo'] = 'field evidence was unavailable'
-            return answer
-        if a.gone and not hits and (seen or appear_by is None):
-            answer = {'ok': True, 'label': a.label, 'gone': True, 'seen': seen, 'polls': polls, 'checks': tw.checks}
-            if not seen:
-                answer['note'] = 'label was never seen; use appear_within to require a transition'
-            return answer
-        if a.gone and not seen and appear_by is not None and time.time() >= appear_by:
-            raise Fail('timeout', '%r did not appear before the appearance deadline' % a.label,
-                       seen=False, polls=polls, checks=tw.checks, visible=[x['label'] for x in compact(nodes)][:40],
-                       next='frostline look')
-        if time.time() >= deadline:
-            alerts, appeared, line, nxt = wait_alert_extra(s, nodes, watch)
-            more = {'alerts': alerts, 'appeared': appeared} if (alerts or appeared) else {}
-            if a.gone:
-                raise Fail('timeout', '%r is still on screen after %.1f s%s' % (a.label, a.timeout, ('; ' + line) if line else ''),
-                           polls=polls, checks=tw.checks, **more,
-                           next=nxt or 'frostline wait-for %s --gone --timeout %d   (longer), or frostline screenshot to see why' % (
-                               json.dumps(a.label), max(2 * a.timeout, 10)))
-            if echo_only and not line:
-                line, nxt = typed_wait_failure(a.label, a.contains)
-                more['typed_echo_only'] = True
-            hints = wait_label_hints(nodes, a.label, a.contains) if evidence is None and not nxt else {}
-            hints.setdefault('next', nxt or ('frostline look' if evidence is not None else
-                'frostline wait-for %s --contains --timeout %d, or tap --text %s (OCR) if it is drawn but not in the tree' %
-                (json.dumps(a.label), max(2 * a.timeout, 10), json.dumps(a.label))))
-            suggestion = ' Did you mean %r?' % hints['near_matches'][0] if hints.get('near_matches') else ''
-            raise Fail('timeout', '%s %r after %.1f s%s%s' % (missing, a.label, a.timeout, ('; ' + line) if line else '', suggestion),
-                       polls=polls, checks=tw.checks, visible=visible, **more, **hints)
-        if not a.gone and still_limit and tw.fresh:
-            still_s = watch.still_for(nodes, frame_bytes(s)) / n
-            if still_s >= still_limit:
-                if echo_only:
-                    line, nxt = typed_wait_failure(a.label, a.contains)
-                    raise Fail('expectation', line, stopped_early=True, waited_s=waited, still_s=round(still_s, 1),
-                               polls=polls, checks=tw.checks, visible=visible, typed_echo_only=True, next=nxt)
-                hints = wait_label_hints(nodes, a.label, a.contains) if evidence is None else {}
-                hints.setdefault('next', 'frostline look')
-                suggestion = ' Did you mean %r?' % hints['near_matches'][0] if hints.get('near_matches') else ''
-                raise Fail('expectation', '%s %r and the screen has been still for %.1f s%s' % (
-                               missing, a.label, still_s, suggestion), stopped_early=True, waited_s=waited, still_s=round(still_s, 1),
-                           polls=polls, checks=tw.checks, visible=visible, **hints)
-        tw.pause()
+    return CONDITIONS.wait_for(a, CommandHost(globals(), entry_file=__file__))
 
 
 def tree_diff(prev, cur):
@@ -11224,17 +11011,6 @@ def cmd_key(a):
     return INPUT.key(a, CommandHost(globals(), entry_file=__file__))
 
 
-def _rect_arg(v):
-    """X,Y,W,H in interface points"""
-    try:
-        r = [int(float(x)) for x in str(v).split(',')]
-    except ValueError:
-        r = []
-    if len(r) != 4 or r[2] <= 0 or r[3] <= 0:
-        raise argparse.ArgumentTypeError('a rectangle is X,Y,W,H in points, e.g. 0,100,402,300 (got %r)' % v)
-    return r
-
-
 def still_rectangles(rect, watch, size=None):
     """Tile-aligned rectangles in the watched area outside the movement bounds."""
     visible = set(range(TILE_COLS * TILE_ROWS)) if watch is None else watch
@@ -11300,58 +11076,7 @@ def _moving_words(m, part=False):
 
 
 def cmd_wait_stable(a):
-    s = live_session()
-    n = session_time_scale(s)   # lab 3 v61 L3-0331: MS and --timeout are app time; on the host they last N times longer
-    a.ms, a.timeout = dur(a.ms, 'stable for', 'ms', n=n), dur(a.timeout, '--timeout', 's', n=n)
-    or_after = getattr(a, 'or_after', None)
-    if or_after is not None:
-        or_after = dur(or_after, '--or-after', 's', n=n)
-    # lab 5 r6 (dogfood 1 item 12: wait-stable timed out on spinners 4 of 4): still = every tile unchanged for MS, or only
-    # a small region (a spinner, a caret, a looping banner) still moving while the rest has been still for MS and >= 1 s.
-    # --whole without a region mask counts every pixel, including the status bar.
-    # lab 5 r9 (lab 4: 67 fixed waits left on screens that never settle: game menus, maps, onboarding loops): --region /
-    # --ignore choose what is watched, --allow-moving PCT how much may keep moving, and --or-after S ends the wait with
-    # ok and still: false, saying what moves, where a timeout failure told the flow nothing it could act on.
-    sz = screen_size(s)
-    watch = None
-    if getattr(a, 'region', None):
-        watch = set().union(*[tiles_in(r, size=sz) for r in a.region])
-    for r in getattr(a, 'ignore', None) or ():
-        watch = (watch if watch is not None else set(range(TILE_COLS * TILE_ROWS))) - tiles_in(r, size=sz)
-    if watch is not None and not watch:
-        raise Fail('usage', '--region / --ignore leave nothing to watch (the grid is %d x %d tiles below the status bar)' % (
-            TILE_COLS, TILE_ROWS), next='frostline wait-stable 500 --region 0,100,402,300')
-    share = LOOP_SHARE if getattr(a, 'allow_moving', None) is None else max(0.0, min(100.0, a.allow_moving)) / 100.0
-    limit = a.timeout if or_after is None else or_after
-    whole = getattr(a, 'whole', False)
-    w = watch_screen(s, a.ms / 1000.0, limit, loops=not whole, watch=watch, loop_share=share,
-                     early_regions=not whole and getattr(a, 'allow_moving', None) is None, full_frame=whole and watch is None)
-    if w['settled'] or w.get('regional'):
-        stable_ms = a.ms
-        if w.get('regional'):
-            stable_ms = LOOP_HOLD_S * 1000 if w['settled'] else 0
-        out = {'ok': True, 'still': w['settled'], 'stable_ms': round(stable_ms * n), 'changes': w['changes'], 'waited_ms': w['app_ms'],
-               'sha256': content_sha(frame_bytes(s))}
-        if n > 1:
-            out.update(stable_app_ms=round(stable_ms), waited_wall_ms=w['wall_ms'])
-        if w['animating']:
-            out.update(_moving_report(s, w, watch))
-            out['still'] = bool(out['still_region'])
-            out['note'] = 'check still_region before tapping. --whole waits for every pixel' if out['still'] else 'motion covers the watched area'
-        return out
-    m = _moving_report(s, w, watch)
-    if or_after is not None:
-        out = dict({'ok': True, 'still': False, 'changes': w['changes'], 'waited_ms': w['app_ms']}, **m)
-        if n > 1:
-            out['waited_wall_ms'] = w['wall_ms']
-        out['note'] = 'still animating after %g s of app time: %s' % (or_after, _moving_words(m, watch is not None))
-        return out
-    nxt = 'frostline wait-stable %d --or-after 5   (go on after 5 s and learn what moves)' % a.ms
-    if m.get('animating') and m['moving_pct'] <= 50:
-        nxt += ', or --ignore %s' % ','.join(str(v) for v in m['animating'])
-    raise Fail('timeout', 'the screen did not settle for %d ms within %.1f s of app time (%d changes): %s' % (
-        a.ms, a.timeout, w['changes'], _moving_words(m, watch is not None)), changes=w['changes'],
-        next=nxt + ', or frostline wait-for LABEL --timeout 20', **m)
+    return CONDITIONS.wait_stable(a, CommandHost(globals(), entry_file=__file__))
 
 
 def watch_home(s, timeout, tree_period=0.5):
@@ -11366,12 +11091,7 @@ def watch_home(s, timeout, tree_period=0.5):
 
 
 def cmd_wait_home(a):
-    s = live_session()
-    a.timeout = dur(a.timeout, '--timeout', 's', n=session_time_scale(s))
-    w = watch_home(s, a.timeout * session_time_scale(s))   # lab 3 v61 L3-0331
-    if w.ready() is None:
-        raise Fail('timeout', 'home not detected within %.0f s' % a.timeout)
-    return {'ok': True, 'by': getattr(w, 'by', None) or ('tree' if w.tree and (not w.pixel or w.tree <= w.pixel) else 'pixel')}
+    return CONDITIONS.wait_home(a, CommandHost(globals(), entry_file=__file__))
 
 
 # the runtime's own stderr lines, and the pieces of its multi-line dumps (xpc dictionaries: tab-indented "KEY" => ..., lone braces)
@@ -11496,109 +11216,7 @@ def _logs_of_run(a):
 
 
 def cmd_logs(a):
-    broker_window = getattr(a, 'broker_window', None)
-    if broker_window is not None:
-        CALL['argv'] = ['logs']
-    if getattr(a, 'run', None) or getattr(a, 'service', None) or getattr(a, 'launcher', False):
-        if broker_window is not None:
-            raise Fail('usage', 'bounded logs read only the selected device')
-        return _logs_of_run(a)
-    s = live_session(need_ready=False)
-    if not s.get('frames'):
-        raise Fail('no-session', 'session has no launch prefix yet', state=s.get('state'))
-    if a.native or a.app_stdout:
-        if not s.get('app_run'):
-            raise Fail('no-session', 'app run directory not known yet')
-        path = Path(s['app_run']) / ('stdout.log' if a.app_stdout else 'stderr.log')
-    else:
-        path = frames(s) / 'frostline-js-console.log'
-    if broker_window is not None:
-        source = 'native' if a.native else 'app-stdout' if a.app_stdout else 'js'
-        from frostline_run import broker_logs
-        return broker_logs(a, path, source, CFG, js_log_line, Fail)
-    try:
-        size = path.stat().st_size
-    except OSError:
-        out = {'ok': True, 'source': str(path), 'lines': [], 'cursor': 0, 'read_source': _log_source(s.get('run'), s)}
-        if not (a.native or a.app_stdout):   # lab 5 r19: an app that never ran JavaScript has no console file, and that is when
-            out['lines'] = _logs_metro_rows(s, a)   # the Metro side matters most
-            out['count'] = len(out['lines'])
-            _logs_on_screen(s, out)
-        return out
-    js = not (a.native or a.app_stdout)
-    rx = re.compile(a.grep) if a.grep else None
-    import frostline_report as FR
-    known = FR.gather_secrets(CFG, None)
-    sc = None
-    if not js:   # the live device's app logs leave through the same scrubber as logs --run; --grep sees the scrubbed text
-
-        def sc(l):
-            return FR.scrub_bytes(l.encode('utf-8', 'replace'), known, redact_ip_email=False).decode('utf-8', 'replace') \
-                if isinstance(l, str) else l
-    hide, hidden = bool(a.native and not a.grep and not getattr(a, 'all', False)), [0]
-    if a.cursor is None and a.tail and not (js and a.since is not None):
-        # L4-0141: --tail N reads back from the end until N lines (N matches with --grep) are found. It used to read only the
-        # last 1 MiB, so an app's own lines earlier in a busy stderr.log were cut (MEASURED: 15,628 lines returned, none from
-        # the app, while the named file had 19,340 lines, 291 of them the app's).
-        def keep(l):
-            if js:
-                try:
-                    row = json.loads(l)
-                    return isinstance(row, dict) and row.get('kind') != 'http-origin' and (not rx or js_log_matches(rx, js_log_line(row, known)))
-                except ValueError:
-                    return False
-            elif sc:
-                l = sc(l)
-            if hide and RUNTIME_LINE.match(l if isinstance(l, str) else l.decode('utf-8', 'replace')):
-                hidden[0] += 1   # DOGFOOD-1 #15: left out before --tail counts its lines
-                return False
-            return not rx or bool(rx.search(l))
-        lines, start, end, truncated = read_log_tail(path, size, a.tail, keep)
-    else:
-        lines, start, end = read_log_window(path, size, a.cursor)
-        truncated = start > 0 and a.cursor is None
-    if sc:
-        import frostline_runs as FRU
-        lines = FRU.collapse_pem([sc(l) for l in lines])   # a private key block is one <redacted> line
-    if not (a.native or a.app_stdout):
-        rows = []
-        for l in lines:
-            try:
-                row = json.loads(l)
-                if isinstance(row, dict) and row.get('kind') != 'http-origin':
-                    rows.append(row)
-            except ValueError:
-                continue
-        if a.since is not None:
-            cut = time.time() - a.since
-            rows = [r for r in rows if (r.get('t') or 0) >= cut]
-        lines = [js_log_line(r, known) for r in rows]
-        ev = _logs_metro_rows(s, a, filtered=False)   # lab 5 r19 (DJ audit L5-2): the Metro side of the bundle load, in time order
-        if ev:
-            lines = sorted(lines + ev, key=lambda r: r.get('t') or 0)
-        if getattr(a, 'level', None):
-            rank = {v: k for k, v in JS_LEVELS.items()}
-            lines = [l for l in lines if rank.get(l['level'], -1) >= rank[a.level]]
-    if rx:
-        lines = [l for l in lines if js_log_matches(rx, l)] if js else [l for l in lines if rx.search(l)]
-    if a.tail:
-        lines = lines[-a.tail:]
-    # L4-0141: say when the view starts after the file's start, so a caller never takes a window for the whole log
-    out = {'ok': True, 'source': 'app-stdout' if a.app_stdout else 'native' if a.native else 'js', 'path': str(path), 'cursor': end, 'count': len(lines),
-           'read_source': _log_source(s.get('run'), s),
-           'start': start, 'size': size, 'truncated': truncated, 'lines': lines}
-    if js:
-        _logs_on_screen(s, out)
-    if rx:   # wishlist (lab 5): one stated dialect, and the usual slip named when nothing matched
-        out['pattern'] = 'Python regular expression (alternation is a|b; \\| is a literal bar)'
-        if not lines and '\\|' in a.grep:
-            out['note'] = 'no line matched. This pattern has \\| in it, which here means a literal "|": for "a or b" write a|b'
-    if hide:   # DOGFOOD-1 #15 (a --cursor read is filtered here; a --tail read was filtered while reading)
-        out = drop_runtime_lines(out, RUNTIME_LINE)
-        if hidden[0]:
-            out['runtime_lines_hidden'] = out.get('runtime_lines_hidden', 0) + hidden[0]
-            out['note'] = '%d runtime lines (frostline-*, linux-display, darling: and their dumps) were skipped: --all shows them, --grep RE searches them' % out['runtime_lines_hidden']
-    return out
+    return LOGS.logs(a, CommandHost(globals(), entry_file=__file__))
 
 
 # L4-0170: rows carry RCTLogLevel numbers (rctlog) or nothing (older exception rows); `logs` names the level so an agent can
@@ -11934,7 +11552,6 @@ def get_tree(s, all_nodes=False, extra='', forget=False):
 #   frostline expect --visible "24 events nearby" --timeout 30 --step feed-loaded      (after any other command)
 # Timeouts are app time (frostline help time). A failed expectation exits 16 with error "expectation": step, expected,
 # unmet, waited_app_ms, screenshot and tree (files in RUN/expect/), and what is on screen instead.
-EXPECT_TIMEOUT_S = 10.0
 EVIDENCE_NAME = re.compile(r'[0-9]{6}-[A-Za-z0-9_.-]{1,40}\.(png|tree\.json)')   # what Expect._evidence writes
 EXPECT_NAV_JACCARD = 0.6   # the same rule `back` uses for "another screen"
 
@@ -11956,7 +11573,6 @@ TILE_COLS, TILE_ROWS = 6, 12
 SETTLE_QUIET_S = 0.25      # nothing moved this long = still
 SETTLE_NO_CHANGE_S = 0.7   # nothing changed this long after the action = it had no visible effect
 SETTLE_MAX_S = 5.0         # give up waiting for still (settled: false); --settle-timeout
-LOOP_SHARE = 0.12          # a looping region may cover at most this share of the tiles
 REGIONAL_SHARE = 0.5      # an unproven loop must stay in one rectangle no larger than half the content
 LOOP_HOLD_S = 1.0          # ... and must have been the only thing moving this long
 SETTLE_ACTIONS = ('tap', 'double-tap', 'swipe', 'hold', 'key', 'type', 'tap-label', 'back')
@@ -12651,16 +12267,7 @@ class Expect:
 
 
 def cmd_expect(a):
-    """frostline expect: stop a drive here unless the screen is what the next step assumes (see Expect)"""
-    pixel = getattr(a, 'pixel', None)
-    if not (a.visible or a.gone or a.change or a.navigated or pixel):
-        raise Fail('usage', 'expect what? --visible LABEL, --gone LABEL, --pixel X,Y=RRGGBB, --change or --navigated',
-                   next='frostline expect --visible "Done" --timeout 20 --step save')
-    sz0 = screen_size(read_session())
-    for t in pixel or ():
-        pixel_spec(t, size=sz0)   # a mistyped condition is a usage error before any device is asked
-    e = Expect(live_session(), a.visible, a.gone, a.change, a.navigated, a.timeout, a.step, a.contains, pixel).arm()
-    return dict(e.check(), ok=True)
+    return CONDITIONS.expect(a, CommandHost(globals(), entry_file=__file__))
 
 
 EXPECT_ACTIONS = ('tap', 'double-tap', 'swipe', 'hold', 'key', 'type', 'tap-label', 'back', 'pinch')
@@ -16911,47 +16518,10 @@ def parser():
     loc = sub.add_parser('locate', help='deterministic element locator over current rows (label, role, position, next-to, ordinals); returns up to 5 candidates with scores and resolved/ambiguous',
                          **ex('frostline locate "the past tab"', 'frostline tap --locate "top right button"', 'frostline type --locate "username field" "alice"'))
     loc.add_argument('query', help='plain description of the element to locate')
-    ws = sub.add_parser('wait-stable')
-    ws.add_argument('ms', type=dur_ms, nargs='?', default=1000, help='the frame must stay the same this long: ms of app time (default 1000)')
-    ws.add_argument('--timeout', type=dur_syntax, default=15, help='app seconds (default 15); wall:S = host seconds')
-    ws.add_argument('--whole', action='store_true',
-                    help='require every pixel, including the status bar, to stay unchanged for MS (unless limited by a region or mask)')
-    ws.add_argument('--or-after', type=dur_syntax, default=None, metavar='S',
-                    help='stop waiting after S app seconds and answer ok with still: false and what is moving (where, how '
-                         'much of the screen, which labels), instead of failing at --timeout')
-    ws.add_argument('--region', type=_rect_arg, action='append', metavar='X,Y,W,H',
-                    help='watch only this rectangle, in points (repeatable; counted in screen tiles of about 67 x 64 points)')
-    ws.add_argument('--ignore', type=_rect_arg, action='append', metavar='X,Y,W,H',
-                    help='do not watch this rectangle: a video, a map, a looping animation (repeatable)')
-    ws.add_argument('--allow-moving', type=float, default=None, metavar='PCT',
-                    help='this share of the screen may keep moving while the rest is still (default %g)' % (LOOP_SHARE * 100))
-    wh = sub.add_parser('wait-home')
-    wh.add_argument('--timeout', type=dur_syntax, default=60, help='app seconds (default 60); wall:S = host seconds')
-    lg = sub.add_parser('logs', **ex('frostline logs --native --tail 40', 'frostline logs --grep Error'))
-    g = lg.add_mutually_exclusive_group()
-    g.add_argument('--js', action='store_true')
-    g.add_argument('--native', action='store_true', help='the app process stderr: the app\'s own lines (NSLog, print, crashes); --all adds the runtime\'s')
-    g.add_argument('--app-stdout', action='store_true', help='the app process stdout')
-    g.add_argument('--launcher', action='store_true', help='what the launcher wrote for the run (run-sh.log)')
-    g.add_argument('--service', metavar='NAME', help="a device service's stderr; `--service list` names the ones this run has")
-    lg.add_argument('--run', metavar='NAME', help='read a run record instead of the live session: last, or a run name (frostline run list). Lines are scrubbed of secrets')
-    lg.add_argument('--all', action='store_true', help='--native: also the runtime\'s own lines (frostline-*, linux-display, darling:, FLIndiumMetal, unimplemented syscalls, the write guard, objc duplicates inside the runtime), hidden by default')
-    lg.add_argument('--since', type=float, help='js only: the last S seconds')
-    lg.add_argument('--cursor', type=int, help='byte offset from a previous call')
-    lg.add_argument('--broker-window', help=argparse.SUPPRESS)
-    lg.add_argument('--tail', type=int, help='the last N lines (N matches with --grep), read back from the end of the whole file')
-    lg.add_argument('--head', type=int, help='with --run: the first N lines (N matches with --grep) instead of the last')
-    lg.add_argument('--grep', help='a Python regular expression (a|b for "a or b"). With --run the whole file is searched and the answer '
-                    'says how many lines matched (matches) and how many it does not show (not_shown)')
-    lg.add_argument('--level', choices=['trace', 'info', 'warn', 'error', 'fatal'],
-                    help='js only: this level and above (L4-0170; boundary-caught React Native errors are error)')
-    wt = sub.add_parser('wait', help='block until something is true: first-ui, ready, device-gone, cache-ready, background-idle, quiet, run-done NAME, file PATH',
-                        **ex('frostline wait --for ready --timeout 120', 'frostline wait --for device-gone', 'frostline wait --for cache-ready --timeout 1800', 'frostline wait --for quiet --hold 180 --timeout 1200',
-                             'frostline wait --for run-done agent-20261117T224057-961439950', 'frostline wait --for file /var/tmp/out/done.json --timeout 600'))
-    wt.add_argument('--for', dest='cond', nargs='+', required=True, metavar='CONDITION',
-                    help='first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH')
-    wt.add_argument('--timeout', type=float, default=300.0, help='wall seconds (default 300); on timeout: exit 5 and the last thing seen')
-    wt.add_argument('--hold', type=float, help='with --for quiet: the box must stay quiet this many seconds in a row (the timeout covers the hold)')
+    _add_registered_parser(sub, CONDITIONS.WAIT_STABLE)
+    _add_registered_parser(sub, CONDITIONS.WAIT_HOME)
+    _add_registered_parser(sub, LOGS.LOGS)
+    _add_registered_parser(sub, CONDITIONS.WAIT)
     rn = sub.add_parser('run', help='run sandboxed JavaScript or TypeScript next to the device (`run -c SCRIPT | -`), or inspect past runs (`run show|list`)',
                         **ex('frostline run show --json            the last run of this device', 'frostline run list',
                              "frostline run -c 'console.log(d.rows({only: \"buttons\"}))'",
@@ -16968,21 +16538,7 @@ def parser():
     rn.add_argument('--limit', type=int, default=20, help='list: at most this many (default 20)')
     rn.add_argument('--all', action='store_true', help="list: also the kit's own launches (warm-up and cache builds)")
     _add_registered_parser(sub, observation.UI_TREE)
-    wf = sub.add_parser('wait-for', help='wait until a label is on screen (or --gone); returns its node',
-                        **ex('frostline wait-for "Done" --timeout 10', 'frostline wait-for "Loading" --gone'))
-    wf.add_argument('label')
-    wf.add_argument('--gone', action='store_true', help='wait until no visible node has the label')
-    wf.add_argument('--contains', action='store_true')
-    wf.add_argument('--exact', action='store_true', help='match the whole label (the default; the opposite of --contains)')
-    wf.add_argument('--timeout', type=dur_syntax, default=10.0, help='app seconds (default 10); wall:S = host seconds')
-    wf.add_argument('--fail-if', action='append', metavar='LABEL', help='stop at once (exit 16) when a visible label contains this, '
-                    'e.g. the app\'s error text; repeat for more')
-    wf.add_argument('--new', action='store_true', help='match only labels added since the last action, excluding typed text')
-    wf.add_argument('--include-typed', action='store_true', help='allow the input field to match the text just typed')
-    wf.add_argument('--appear-within', help='with --gone, first require the label to appear within this app-time duration')
-    wf.add_argument('--ignore-alerts', action='store_true', help='keep waiting through alerts and built-in error labels')
-    wf.add_argument('--still-for', type=dur_syntax, default=WAIT_STILL_S,
-                    help='stop after this many app seconds of a still screen with the requested label absent (default 10; 0 disables)')
+    _add_registered_parser(sub, CONDITIONS.WAIT_FOR)
     mo = sub.add_parser('motion', help='per-element motion: what moved, timelines, curve fits, stutter (the app\'s per-frame layer export)',
                         **ex('frostline motion start', 'frostline motion stop /tmp/motion',
                              'frostline motion analyze /tmp/motion --element "Card" --plot /tmp/curve.png',
@@ -17044,21 +16600,7 @@ def parser():
         add_expect_args(sub.choices[_name])
     for _name in ROW_ACTIONS:   # lab 5 r6
         add_settle_args(sub.choices[_name], default=_name in SETTLE_ACTIONS)
-    xp = sub.add_parser('expect', help='stop a drive here unless the screen is what the next step assumes (exit 16, screenshot + tree)',
-                        **ex('frostline expect --visible "24 events nearby" --timeout 30 --step feed-loaded',
-                             'frostline expect --gone "Loading" --timeout 20',
-                             'frostline tap 64 230 --expect-change --step open-result   (the same check on an action)'))
-    xp.add_argument('--visible', action='append', metavar='LABEL', help='this label is on screen (repeatable)')
-    xp.add_argument('--gone', action='append', metavar='LABEL', help='this label is not on screen (repeatable)')
-    xp.add_argument('--pixel', action='append', metavar='COND',
-                    help='a colour test in display points, for screens without labels (a map, a game, a canvas): X,Y=RRGGBB = that '
-                         'point is that colour; X,Y,W,H=RRGGBB@P = at least P %% of the region is (default 50); ~T = per-channel '
-                         'tolerance (default 24); != = is not. Repeatable. Example: --pixel 0,300,402,300=ff3b30~40@1')
-    xp.add_argument('--change', action='store_true', help='the screen changes (pixels) from now')
-    xp.add_argument('--navigated', action='store_true', help='another screen than now: most visible labels are different')
-    xp.add_argument('--contains', action='store_true', help='labels match as substrings')
-    xp.add_argument('--timeout', type=dur_syntax, default=None, help='app seconds (default %g); wall:S = host seconds' % EXPECT_TIMEOUT_S)
-    xp.add_argument('--step', help='a name for this step in the failure')
+    _add_registered_parser(sub, CONDITIONS.EXPECT)
     ra = sub.add_parser('restart-app')
     ra.add_argument('--expect-visible', help='exact app label that must be visible after a fresh bundle response')
     ra.add_argument('--timeout', type=float, default=90)
@@ -19553,8 +19095,8 @@ def main():
                 out = registered.handler(registered.bind(a), CommandHost(globals(), entry_file=__file__))
             else:
                 fn = {'prewarm': cmd_prewarm, 'add': cmd_add, 'data': cmd_data, 'push-file': cmd_push_file, 'trust': cmd_trust, '_front-source': cmd_front_source, 'down': cmd_down, 'control': cmd_control, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'multitouch': cmd_multitouch,
-                      'expect': cmd_expect, 'record': cmd_record, 'capture': cmd_capture, 'take': cmd_take, 'wait-stable': cmd_wait_stable, 'wait-home': cmd_wait_home,
-                      'logs': cmd_logs, 'run': cmd_run, '_read-run': cmd_read_run, 'wait': cmd_wait, 'do': cmd_do, 'locate': cmd_locate, 'find': cmd_find, 'ocr': cmd_ocr, 'motion': cmd_motion, 'explore': cmd_explore, 'strip': cmd_strip, 'wait-for': cmd_wait_for, 'audio': cmd_audio,
+                      'record': cmd_record, 'capture': cmd_capture, 'take': cmd_take,
+                      'run': cmd_run, '_read-run': cmd_read_run, 'do': cmd_do, 'locate': cmd_locate, 'find': cmd_find, 'ocr': cmd_ocr, 'motion': cmd_motion, 'explore': cmd_explore, 'strip': cmd_strip, 'audio': cmd_audio,
                       'restart-app': cmd_restart_app, 'relaunch': cmd_relaunch, 'flow': cmd_flow, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, '_scrub': cmd_scrub,
                       'net': net, 'snapshot': cmd_snapshot, 'test': cmd_test, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
                       '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, 'remove': cmd_remove}[a.cmd]
