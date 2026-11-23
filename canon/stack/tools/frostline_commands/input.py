@@ -574,6 +574,7 @@ SWIPE = Command(
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
+                "frostline_tapjudge.py",
             ],
             "policy": ["swipe", "free"],
             "skill": False,
@@ -826,6 +827,7 @@ TYPE = Command(
                 "frostline_human.py",
                 "frostline_look.py",
                 "frostline_parser.py",
+                "frostline_tapjudge.py",
             ],
             "policy": ["type", "free"],
             "skill": False,
@@ -1489,9 +1491,16 @@ def tap_label(a: TapLabelArgs | argparse.Namespace, host: Host) -> Result:
                 node["drawn"] = (
                     host.node_drawn(host.frame_bytes(s), node, size=sz) or was
                 )
+    import frostline_tapjudge as TJ
+
     occluded_tap = None
-    if not allow_covered and node.get("hit") is False:
-        receiver = host._tap_receiver(nodes, node)
+    receiver = (
+        host._tap_receiver(nodes, node)
+        if not allow_covered and node.get("hit") is False
+        else None
+    )
+    own_field = TJ.own_field(receiver, node)
+    if receiver and not own_field:
         who = (
             "{} {!r}".format(receiver["cls"], receiver["label"])
             if receiver.get("label")
@@ -1537,7 +1546,7 @@ def tap_label(a: TapLabelArgs | argparse.Namespace, host: Host) -> Result:
         out["covered_by"] = covered_by
     if covered_nodes and node.get("hit") is not False:
         out["skipped_unhittable"] = len(covered_nodes)
-    if node.get("hit") is True:
+    if node.get("hit") is True or own_field:
         out["selected_hittable"] = True
     if moved:
         out["hit_moved"] = moved
@@ -1613,6 +1622,7 @@ TAP_LABEL = Command(
                 "frostline_human.py",
                 "frostline_look.py",
                 "frostline_parser.py",
+                "frostline_tapjudge.py",
             ],
             "policy": ["tap-label", "free"],
             "skill": True,

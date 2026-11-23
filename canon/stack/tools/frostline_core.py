@@ -10320,6 +10320,14 @@ class Settle:
             effect.update(screen_may_be_stale=True, note='Screen may be stale. The tree changed while the pixels stayed the same.',
                           check="frostline logs --run %s --native --grep 'frostline-host-request throttled'" % shlex.quote(run))
         none = not screen_changed and not effect['tree_changed']
+        if none and effect.get('target_animating') and self.base is not None:
+            import frostline_tapjudge as TJ
+            ignored = tiles_in(moving, start_row=0 if self.verify else STATUS_ROWS, size=sz) if moving else ()
+            none = TJ.rejudge_after_animation(
+                self, effect,
+                lambda limit: watch_screen(self.s, SETTLE_QUIET_S, limit, base=self.base, loops=False,
+                                           full_frame=self.verify, verify=self.verify, clock_rect=self.clock_rect),
+                _tree_signature, ignored)
         if none:
             if self.cmd == 'swipe':
                 effect['note'] = ('no movement recognised: the screen did not change. A drag that starts slowly is read as a '

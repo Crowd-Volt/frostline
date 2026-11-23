@@ -360,7 +360,7 @@ class Effect(unittest.TestCase):
         frame = bytearray(base)
         frame[100 * F.ROW + 4 * 336] = 255
         w = {'settled': True, 'changed': True, 'changes': 4, 'app_ms': 1010, 'wall_ms': 1010, 'animating': banner}
-        with mock.patch.object(F, 'frame_bytes', side_effect=[base, bytes(frame)]), \
+        with mock.patch.object(F, 'frame_bytes', side_effect=[base, bytes(frame), bytes(frame)]), \
                 mock.patch.object(F, 'session_time_scale', return_value=1):
             a = argparse.Namespace(cmd='tap-label', strict=False)
             with mock.patch.object(F, 'watch_screen', return_value=w), mock.patch.object(
@@ -369,6 +369,31 @@ class Effect(unittest.TestCase):
         self.assertFalse(out['effect']['screen_changed'])
         self.assertFalse(out['effect']['navigated'])
         self.assertTrue(out['effect']['target_animating'])
+
+    def test_verified_tap_rejudges_a_loop_using_full_frame_tiles(self) -> None:
+        banner = [335, 100, 67, 64]
+        watch_result = {'settled': True, 'changed': False, 'changes': 4,
+                        'app_ms': 1000, 'wall_ms': 1000, 'animating': banner}
+
+        clock_rect = (10, 0, 40, 20)
+
+        def watch_screen(*args: object, **kwargs: object) -> dict:
+            if 'no_change_s' in kwargs:
+                return dict(watch_result)
+            self.assertTrue(kwargs.get('full_frame'))
+            self.assertTrue(kwargs.get('verify'))
+            self.assertEqual(kwargs.get('clock_rect'), clock_rect)
+            return dict(watch_result, settled=kwargs.get('loops', True))
+
+        a = argparse.Namespace(cmd='tap-label', strict=False, verify_settle=True)
+        with mock.patch.object(F, 'frame_bytes', return_value=bytes(F.FB_BYTES)), \
+                mock.patch.object(F, 'get_tree', return_value={'nodes': self.NODES}), \
+                mock.patch.object(F, 'scene_orientation', return_value=1), \
+                mock.patch.object(F, 'settle_clock', return_value=clock_rect), \
+                mock.patch.object(F, 'watch_screen', side_effect=watch_screen):
+            fin = F.Settle({}, a).arm()
+            result = fin.finish({'ok': True, 'tap': [352, 120], 'target_animating': True})
+        self.assertIn('kept animating', result['effect']['unjudged'])
 
     def test_type_with_no_focused_field_sends_no_plan(self):
         # Masked DJ seq 545: the HID path sent hardware shortcuts from the home feed.

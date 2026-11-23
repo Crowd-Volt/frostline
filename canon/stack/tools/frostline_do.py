@@ -486,13 +486,22 @@ def action_failure(record: object) -> str | None:
         )
     effect = record.get("effect")
     if isinstance(effect, dict):
-        if effect.get("covered") is True:
+        # dj-field B10/B16: a step that changed the screen or the tree did something. A raw-point tap is not "covered" for
+        # it (the point was the target), the tree's hittable guess loses to a change, and a target that kept animating is
+        # "unjudged", not "no-effect": each false failure stopped a DJ sequence (6 of ~45 steps).
+        changed = (
+            effect.get("screen_changed") is True or effect.get("tree_changed") is True
+        )
+        if effect.get("covered") is True and not (
+            changed and record.get("cmd") == "tap"
+        ):
             return "covered"
-        if effect.get("target_hittable") is False:
+        if effect.get("target_hittable") is False and not changed:
             return "not-hittable"
         if (
             effect.get("screen_changed") is False
             and effect.get("tree_changed") is not True
+            and not effect.get("unjudged")
         ):
             return "no-effect"
     return None

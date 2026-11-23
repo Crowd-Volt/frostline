@@ -238,6 +238,7 @@ COMMAND = Command[TapArgs, Host, Result](
                 "frostline_human.py",
                 "frostline_look.py",
                 "frostline_parser.py",
+                "frostline_tapjudge.py",
             ],
             "policy": ["tap", "free"],
             "skill": True,
