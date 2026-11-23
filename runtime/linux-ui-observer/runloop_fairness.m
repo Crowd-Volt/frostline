@@ -53,10 +53,62 @@
 #include <string.h>
 #include <stdint.h>
 
-static const uint8_t frl_cf_uuid[16] = {0xE7,0x4D,0x7B,0x62,0x0A,0xAC,0x30,0x13,0xA5,0x5B,0xF1,0x51,0x35,0xD4,0xBD,0x2E};
-enum { FRL_SITE = 0x92854, FRL_BW_RESUME = 0x92870, FRL_POLL_PATH = 0x928c8, FRL_DOOBS = 0x92204 };
-static const uint32_t frl_site_bytes[6] = {0x340003b7, 0x39424268, 0x362800a8, 0xaa1403e0, 0xaa1303e1, 0x52800402};
-static const uint32_t frl_doobs_bytes[4] = {0xa9ba6ffc, 0xa90167fa, 0xa9025ff8, 0xa90357f6};
+/* The four CoreFoundation sites per LC_UUID: canon/stack/runtimes/<runtime>.json patch anchors corefoundation.runloop.*. */
+/* BEGIN GENERATED runtime anchors (canon/stack/runtimes/runtime_anchor_scan.py emit-c): do not edit, rescan. */
+#ifndef FL_ANCHOR_ROW_DEFINED
+#define FL_ANCHOR_ROW_DEFINED 1
+#include <stdint.h>
+#include <string.h>
+/* One runtime's site of a patch anchor: the image's LC_UUID, the site's offset from the image header, and what the
+ * code must find at the site before it touches it (nwords instruction words, or the SHA-256 of sha_bytes bytes). */
+typedef struct fl_anchor_row {
+    const char *runtime;
+    uint8_t uuid[16];
+    uint32_t offset, nwords, words[8], sha_bytes;
+    uint8_t sha256[32];
+} fl_anchor_row;
+/* The LC_UUID of a loaded 64-bit Mach-O image (file or shared cache), or NULL. */
+static inline __attribute__((unused)) const uint8_t *fl_anchor_image_uuid(const void *header) {
+    uint32_t h[6];
+    if (!header) return 0;
+    memcpy(h, header, sizeof h);
+    if (h[0] != 0xfeedfacfu) return 0;
+    const uint8_t *lc = (const uint8_t *)header + 32, *end = lc + h[5];
+    for (uint32_t i = 0; i < h[4] && lc + 8 <= end; i++) {
+        uint32_t c[2];
+        memcpy(c, lc, sizeof c);
+        if (c[1] < 8 || lc + c[1] > end) return 0;
+        if (c[0] == 0x1b && c[1] >= 24) return lc + 8;
+        lc += c[1];
+    }
+    return 0;
+}
+/* The row for the image at header (matched by its LC_UUID), or NULL: no row means this runtime has no measured site. */
+static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const fl_anchor_row *rows, unsigned n, const void *header) {
+    const uint8_t *u = fl_anchor_image_uuid(header);
+    for (unsigned i = 0; u && i < n; i++)
+        if (!memcmp(rows[i].uuid, u, 16)) return &rows[i];
+    return 0;
+}
+#define FL_ANCHOR(name, header) fl_anchor_find(fl_anchor_##name, (unsigned)(sizeof(fl_anchor_##name) / sizeof(fl_anchor_##name[0])), (header))
+#endif
+/* corefoundation.runloop.before-waiting-resume: __CFRunLoopRun +0x360 in CoreFoundation.framework/CoreFoundation */
+static const fl_anchor_row fl_anchor_frl_bw_resume[] __attribute__((unused)) = {
+    {"ios-26.5-23F77", {0xe7,0x4d,0x7b,0x62,0x0a,0xac,0x30,0x13,0xa5,0x5b,0xf1,0x51,0x35,0xd4,0xbd,0x2e}, 0x92870, 0, {0}, 0, {0}},
+};
+/* corefoundation.runloop.do-observers: __CFRunLoopDoObservers in CoreFoundation.framework/CoreFoundation */
+static const fl_anchor_row fl_anchor_frl_doobs[] __attribute__((unused)) = {
+    {"ios-26.5-23F77", {0xe7,0x4d,0x7b,0x62,0x0a,0xac,0x30,0x13,0xa5,0x5b,0xf1,0x51,0x35,0xd4,0xbd,0x2e}, 0x92204, 4, {0xa9ba6ffc,0xa90167fa,0xa9025ff8,0xa90357f6}, 0, {0}},
+};
+/* corefoundation.runloop.poll-path: __CFRunLoopRun +0x3b8 in CoreFoundation.framework/CoreFoundation */
+static const fl_anchor_row fl_anchor_frl_poll_path[] __attribute__((unused)) = {
+    {"ios-26.5-23F77", {0xe7,0x4d,0x7b,0x62,0x0a,0xac,0x30,0x13,0xa5,0x5b,0xf1,0x51,0x35,0xd4,0xbd,0x2e}, 0x928c8, 0, {0}, 0, {0}},
+};
+/* corefoundation.runloop.observers: __CFRunLoopRun +0x344 in CoreFoundation.framework/CoreFoundation */
+static const fl_anchor_row fl_anchor_frl_site[] __attribute__((unused)) = {
+    {"ios-26.5-23F77", {0xe7,0x4d,0x7b,0x62,0x0a,0xac,0x30,0x13,0xa5,0x5b,0xf1,0x51,0x35,0xd4,0xbd,0x2e}, 0x92854, 6, {0x340003b7,0x39424268,0x362800a8,0xaa1403e0,0xaa1303e1,0x52800402}, 0, {0}},
+};
+/* END GENERATED runtime anchors */
 
 /* read by frl_stub */
 void *frl_main_rl, *frl_doobs, *frl_bw_resume, *frl_poll_path;
@@ -139,16 +191,6 @@ static const struct mach_header_64 *frl_cf(void) {
     }
     return NULL;
 }
-static int frl_uuid_ok(const struct mach_header_64 *h) {
-    if (!h || h->magic != MH_MAGIC_64) return 0;
-    const uint8_t *p = (const uint8_t *)(h + 1);
-    for (uint32_t i = 0; i < h->ncmds; ++i) {
-        const struct load_command *lc = (const struct load_command *)p;
-        if (lc->cmd == LC_UUID) return !memcmp(((const struct uuid_command *)lc)->uuid, frl_cf_uuid, 16);
-        p += lc->cmdsize;
-    }
-    return 0;
-}
 
 /* tests only (FROSTLINE_RUNLOOP_FAIRNESS_TEST_THREAD=1): a second thread inside CFRunLoopRun when the installer checks */
 static void frl_test_timer(CFRunLoopTimerRef t, void *info) { (void)t; (void)info; }
@@ -211,14 +253,16 @@ __attribute__((constructor)) static void frl_install(void) {
     const char *e = getenv("FROSTLINE_RUNLOOP_FAIRNESS");
     if (e && !strcmp(e, "0")) { fprintf(stderr, "frostline-runloop-fairness off (FROSTLINE_RUNLOOP_FAIRNESS=0)\n"); return; }
     const struct mach_header_64 *h = frl_cf();
-    uint8_t *base = (uint8_t *)h, *site = base + FRL_SITE;
+    const fl_anchor_row *at_site = FL_ANCHOR(frl_site, h), *at_doobs = FL_ANCHOR(frl_doobs, h),
+                        *at_bw = FL_ANCHOR(frl_bw_resume, h), *at_poll = FL_ANCHOR(frl_poll_path, h);
+    uint8_t *base = (uint8_t *)h, *site = at_site ? base + at_site->offset : NULL;
     const uint32_t jump[2] = {0x58000050, 0xd61f0200};   /* ldr x16, #8; br x16 */
     const char *why = NULL;
-    if (!frl_uuid_ok(h)) why = "CoreFoundation LC_UUID is not 23F77's";
+    if (!at_site || !at_doobs || !at_bw || !at_poll) why = "no run-loop anchors for this CoreFoundation LC_UUID";
     else if (!memcmp(site, jump, sizeof(jump))) {   /* the other Frostline image patched it */
         fprintf(stderr, "frostline-runloop-fairness already installed by another image\n"); return; }
-    else if (memcmp(site, frl_site_bytes, sizeof(frl_site_bytes))) why = "patch-site bytes differ";
-    else if (memcmp(base + FRL_DOOBS, frl_doobs_bytes, sizeof(frl_doobs_bytes))) why = "__CFRunLoopDoObservers bytes differ";
+    else if (memcmp(site, at_site->words, 4 * at_site->nwords)) why = "patch-site bytes differ";
+    else if (memcmp(base + at_doobs->offset, at_doobs->words, 4 * at_doobs->nwords)) why = "__CFRunLoopDoObservers bytes differ";
     if (why) { fprintf(stderr, "frostline-runloop-fairness not installed: %s\n", why); return; }
     if (getenv("FROSTLINE_RUNLOOP_FAIRNESS_TEST_THREAD") && !strcmp(getenv("FROSTLINE_RUNLOOP_FAIRNESS_TEST_THREAD"), "1")) frl_test_start_thread();
     double ms = 16; const char *t = getenv("FROSTLINE_RUNLOOP_FAIRNESS_MS");
@@ -228,7 +272,7 @@ __attribute__((constructor)) static void frl_install(void) {
     frl_log = getenv("FROSTLINE_RUNLOOP_FAIRNESS_LOG") && !strcmp(getenv("FROSTLINE_RUNLOOP_FAIRNESS_LOG"), "1");
     frl_pair = !(getenv("FROSTLINE_RUNLOOP_FAIRNESS_PAIR") && !strcmp(getenv("FROSTLINE_RUNLOOP_FAIRNESS_PAIR"), "0"));
     frl_main_rl = (void *)CFRunLoopGetMain();
-    frl_doobs = base + FRL_DOOBS; frl_bw_resume = base + FRL_BW_RESUME; frl_poll_path = base + FRL_POLL_PATH;
+    frl_doobs = base + at_doobs->offset; frl_bw_resume = base + at_bw->offset; frl_poll_path = base + at_poll->offset;
     uint32_t patch[4]; memcpy(patch, jump, sizeof(jump)); *(uint64_t *)&patch[2] = (uint64_t)(uintptr_t)frl_stub;
     uintptr_t pg = (uintptr_t)site & ~(uintptr_t)(PAGE_SIZE - 1);
     size_t len = ((uintptr_t)site + sizeof(patch) - pg + PAGE_SIZE - 1) & ~(size_t)(PAGE_SIZE - 1);

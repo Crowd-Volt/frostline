@@ -12,11 +12,28 @@ the pinned mDNSResponder source archive (Apple open source; sha256-pinned) into 
 """
 import argparse, contextlib, hashlib, json, os, shutil, stat, sys, time, urllib.request
 from pathlib import Path
+from types import ModuleType
 
 HOME = Path(os.environ.get('FROSTLINE_HOME') or Path(__file__).resolve().parents[2])
 STATE = Path(os.environ.get('FROSTLINE_STATE') or '/var/lib/frostline')
 CACHE = Path(os.environ.get('FROSTLINE_CACHE') or STATE / 'cache')
-RUNTIME = 'ios-26.5-23F77-arm64'
+_RUNTIMES = []
+
+
+def _runtimes() -> ModuleType:
+    """frostline_runtimes.py beside this file (the default runtime, from the runtime descriptors); loaded once."""
+    if not _RUNTIMES:
+        import importlib.util as _ilu
+        spec = _ilu.spec_from_file_location('frostline_runtimes', Path(__file__).resolve().with_name('frostline_runtimes.py'))
+        if spec is None or spec.loader is None:
+            raise SystemExit("frostline: cannot load the runtime catalog reader")
+        m = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        _RUNTIMES.append(m)
+    return _RUNTIMES[0]
+
+
+RUNTIME = _runtimes().default_setup_key()   # the default runtime's setup key (canon/stack/runtimes)
 
 
 def sha(p):

@@ -132,18 +132,21 @@ keys lab 2's full verify and the view plan by a metadata fingerprint of every la
 
 ## Adding a build
 
-Add a row to `BUILDS` in `frostline_setup.py` with:
+A runtime build is one descriptor file, `canon/stack/runtimes/<ios-VERSION-BUILD>.json` (schema 2; the kit ships it
+as `stack/runtimes/`). `frostline_setup.BUILDS`, the base layer's manifest pins (`base_layer.MANIFESTS`) and the
+additions pins (`additions.RUNTIME_PINS`) are generated from it; nothing in the code names a build. The descriptor holds:
 
-- platform, version, build and arch;
+- platform, version, build, arch and the Mach-O cpu type;
 - the DVT identifier, the asset type and the audience;
-- the archive bytes and sha256 (equal to the Pallas `_Measurement-SHA256`);
-- the DMG member and its bytes;
-- the volume's `RuntimeRoot` path;
-- the Mach-O cpu type.
+- the archive bytes and sha256 (equal to the Pallas `_Measurement-SHA256`), the DMG member and its bytes;
+- the volume's `RuntimeRoot` path, the full manifest path and its decompressed sha256, and the APFS layout (or null);
+- `pins` (base layer manifest; additions receipts and the libobjc trampolines file) and `capabilities` (named
+  behavioural differences such as `scene_regions`, each with MEASURED/INFERRED evidence and a scanner probe);
+- `status`: `partial` until the patch anchors are scanned (`runtime_anchor_scan.py verify --image ...`), then `complete`.
 
 Then add the build's full manifest (made once from a verified tree, for example a first `--import-from`) to
-`stack/setup/manifests/` with its decompressed sha256, and the matching `FULL_MANIFEST` pin in `base_layer.py` (lab 2
-pins one manifest today). INFERRED: the x86_64+arm64 23F77 variant (10.6 GB) needs only a new row and its manifest.
+`stack/setup/manifests/`. A partial runtime is set up only on request (`frostline setup --key KEY`) and is listed by
+`--status` only once installed. Validate with `python3 canon/stack/runtimes/runtime_descriptor.py validate --key KEY`.
 
 ## Licensing (INFERRED)
 

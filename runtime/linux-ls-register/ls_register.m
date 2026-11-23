@@ -257,14 +257,64 @@ static void ls_probe(void) {
 
 // lab 2 turn 16 (C53 DIAGNOSTIC): the client-side NSError of a failed registration. -[LSApplicationWorkspace registerApplication:]
 // is _LSRegisterURL(url, false) -> __LSRegisterBundleURL(NULL, url, 0x8000000, NULL, &error) -> OSStatus, and the error itself is
-// dropped (MEASURED, 23F77 CoreServices disassembly). Pins: registerApplication: IMP at CoreServices +0x17c7cc,
-// __LSRegisterBundleURL at +0x127918; any mismatch -> no call, one log line.
+// dropped (MEASURED, 23F77 CoreServices disassembly). Pins per CoreServices LC_UUID (canon/stack/runtimes/<runtime>.json patch
+// anchors coreservices.register-application and coreservices.register-bundle-url): the registerApplication: IMP and
+// __LSRegisterBundleURL; no row or any mismatch -> no call, one log line.
+/* BEGIN GENERATED runtime anchors (canon/stack/runtimes/runtime_anchor_scan.py emit-c): do not edit, rescan. */
+#ifndef FL_ANCHOR_ROW_DEFINED
+#define FL_ANCHOR_ROW_DEFINED 1
+#include <stdint.h>
+#include <string.h>
+/* One runtime's site of a patch anchor: the image's LC_UUID, the site's offset from the image header, and what the
+ * code must find at the site before it touches it (nwords instruction words, or the SHA-256 of sha_bytes bytes). */
+typedef struct fl_anchor_row {
+    const char *runtime;
+    uint8_t uuid[16];
+    uint32_t offset, nwords, words[8], sha_bytes;
+    uint8_t sha256[32];
+} fl_anchor_row;
+/* The LC_UUID of a loaded 64-bit Mach-O image (file or shared cache), or NULL. */
+static inline __attribute__((unused)) const uint8_t *fl_anchor_image_uuid(const void *header) {
+    uint32_t h[6];
+    if (!header) return 0;
+    memcpy(h, header, sizeof h);
+    if (h[0] != 0xfeedfacfu) return 0;
+    const uint8_t *lc = (const uint8_t *)header + 32, *end = lc + h[5];
+    for (uint32_t i = 0; i < h[4] && lc + 8 <= end; i++) {
+        uint32_t c[2];
+        memcpy(c, lc, sizeof c);
+        if (c[1] < 8 || lc + c[1] > end) return 0;
+        if (c[0] == 0x1b && c[1] >= 24) return lc + 8;
+        lc += c[1];
+    }
+    return 0;
+}
+/* The row for the image at header (matched by its LC_UUID), or NULL: no row means this runtime has no measured site. */
+static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const fl_anchor_row *rows, unsigned n, const void *header) {
+    const uint8_t *u = fl_anchor_image_uuid(header);
+    for (unsigned i = 0; u && i < n; i++)
+        if (!memcmp(rows[i].uuid, u, 16)) return &rows[i];
+    return 0;
+}
+#define FL_ANCHOR(name, header) fl_anchor_find(fl_anchor_##name, (unsigned)(sizeof(fl_anchor_##name) / sizeof(fl_anchor_##name[0])), (header))
+#endif
+/* coreservices.register-application: -[LSApplicationWorkspace registerApplication:] in CoreServices.framework/CoreServices */
+static const fl_anchor_row fl_anchor_ls_register_application[] __attribute__((unused)) = {
+    {"ios-26.5-23F77", {0x27,0xd2,0x32,0x0d,0x91,0xdf,0x39,0x74,0xa8,0x15,0xfb,0xee,0x43,0x75,0x32,0x7a}, 0x17c7cc, 0, {0}, 0, {0}},
+};
+/* coreservices.register-bundle-url: __LSRegisterBundleURL in CoreServices.framework/CoreServices */
+static const fl_anchor_row fl_anchor_ls_register_bundle_url[] __attribute__((unused)) = {
+    {"ios-26.5-23F77", {0x27,0xd2,0x32,0x0d,0x91,0xdf,0x39,0x74,0xa8,0x15,0xfb,0xee,0x43,0x75,0x32,0x7a}, 0x127918, 0, {0}, 0, {0}},
+};
+/* END GENERATED runtime anchors */
 static void ls_register_error(NSString *path) {
 	Method m = class_getInstanceMethod(NSClassFromString(@"LSApplicationWorkspace"), @selector(registerApplication:));
 	Dl_info di; IMP imp = m ? method_getImplementation(m) : NULL;
-	if (!imp || !dladdr((void *)imp, &di) || (char *)imp - (char *)di.dli_fbase != 0x17c7cc) {
+	const fl_anchor_row *at_imp = NULL, *at_reg = NULL;
+	if (!imp || !dladdr((void *)imp, &di) || !(at_imp = FL_ANCHOR(ls_register_application, di.dli_fbase)) ||
+	    !(at_reg = FL_ANCHOR(ls_register_bundle_url, di.dli_fbase)) || (char *)imp - (char *)di.dli_fbase != at_imp->offset) {
 		fprintf(stderr, "frostline-lsregister register-error pin mismatch (imp off=%lx)\n", imp && dladdr((void *)imp, &di) ? (unsigned long)((char *)imp - (char *)di.dli_fbase) : 0UL); return; }
-	BOOL (*reg)(void *, CFURLRef, uint32_t, void *, NSError **) = (BOOL (*)(void *, CFURLRef, uint32_t, void *, NSError **))((char *)di.dli_fbase + 0x127918);
+	BOOL (*reg)(void *, CFURLRef, uint32_t, void *, NSError **) = (BOOL (*)(void *, CFURLRef, uint32_t, void *, NSError **))((char *)di.dli_fbase + at_reg->offset);
 	{ NSURL *u = [NSURL fileURLWithPath:path isDirectory:YES];
 	  CFBundleRef b = CFBundleCreate(NULL, (__bridge CFURLRef)u);
 	  CFDictionaryRef idir = CFBundleCopyInfoDictionaryInDirectory((__bridge CFURLRef)u);

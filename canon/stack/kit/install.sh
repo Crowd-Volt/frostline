@@ -242,10 +242,12 @@ if [ -n "$KIT" ]; then
     members=$(tar -tf "$KIT" 2>/dev/null) || { bad "kit" "$KIT is not a readable tar"; members=""; }
     missing_k=()
     for m in ./bin/frostline ./stack/tools/frostline.py ./stack/tools/kit_verify.py ./stack/tools/frostline_derive.py \
+             ./stack/tools/frostline_runtimes.py ./stack/runtimes/runtime_descriptor.py \
              ./stack/KIT-FILES.json ./stack/core.json ./install/systemd/frostline-gc.service ./install/systemd/frostline-gc.timer; do
       grep -qxF -- "$m" <<< "$members" || missing_k+=("$m")
     done
     grep -q '^\./stack/setup/manifests/' <<< "$members" || missing_k+=("./stack/setup/manifests/*")
+    grep -q '^\./stack/runtimes/ios-.*\.json$' <<< "$members" || missing_k+=("./stack/runtimes/ios-*.json")   # #1255 review R3
     if [ ${#missing_k[@]} -eq 0 ]; then
       KIT_SHA=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -c 'import json,sys;print(json.load(sys.stdin)["content_sha256"])')
       KIT_VER=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -c 'import json,sys;print(json.load(sys.stdin).get("version",""))')

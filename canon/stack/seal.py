@@ -468,6 +468,8 @@ def build():
         **({'runtime_base': _runtime_base()} if (STACK / 'runtime-base.json').exists() else {}),
         **(_xct() if (STACK / 'runner/xct-run.py').exists() else {}),
         **({'setup_files': tree(STACK / 'setup')} if (STACK / 'setup').is_dir() else {}),
+        # iOS-version-as-data (#1255 review R3): the runtime descriptor catalog the setup and launch pins come from
+        **({'runtimes_files': tree(STACK / 'runtimes')} if (STACK / 'runtimes').is_dir() else {}),
         'rnskia_include': {'path': str(rnskia / 'cpp/skia'), 'tree_sha256': tree_digest(rnskia), 'files': len(tree(rnskia)),
                            'origin': 'lab 2 lab2-waitfix3/visual/rnskia (react-native-skia 2.4.18 cpp/skia include + modules of the app build)'},
         'dns_sd_serve': {'path': str(PROVIDER / 'runtime/arm-dnssd/serve.py'), 'sha256': sha(PROVIDER / 'runtime/arm-dnssd/serve.py')},
@@ -482,6 +484,22 @@ def build():
         'variants': {'path': str(STACK / 'variants.json'), 'sha256': sha(STACK / 'variants.json'),
                      'note': 'diagnostic bisect cores (launch.sh VARIANT core-<name>); not part of frostline-canon3'},
     }
+
+
+def runtimes_problems(recorded, root):
+    """The sealed runtime catalog against the folder: every recorded file present with its digest, and no file the seal
+    did not record (an added descriptor could otherwise supply pins outside the sealed set)."""
+    out = []
+    root = Path(root)
+    for rel, digest in sorted(recorded.items()):
+        try:
+            if sha(root / rel) != digest:
+                out.append('differs: %s' % (root / rel))
+        except OSError as error:
+            out.append('missing: %s (%s)' % (root / rel, error))
+    present = tree(root) if root.is_dir() else {}
+    out += ['not sealed: %s' % (root / rel) for rel in sorted(set(present) - set(recorded))]
+    return out
 
 
 def verify():
@@ -525,6 +543,8 @@ def verify():
             check(recipe['runtime_base']['setup']['path'], recipe['runtime_base']['setup']['sha256'])
     for rel, digest in (recipe.get('setup_files') or {}).items():
         check(STACK / 'setup' / rel, digest)
+    if 'runtimes_files' in recipe or (STACK / 'runtimes').is_dir():
+        problems += runtimes_problems(recipe.get('runtimes_files') or {}, STACK / 'runtimes')
     if 'variants' in recipe:
         check(recipe['variants']['path'], recipe['variants']['sha256'])
         for name, v in json.loads(Path(recipe['variants']['path']).read_text())['cores'].items():

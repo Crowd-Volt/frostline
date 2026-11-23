@@ -564,7 +564,8 @@ class RealTable(unittest.TestCase):
             compared.add(({'uikit_services': 'UIKitServices', 'board_services': 'BoardServices'}[which], int(off, 16)))
         compared.add(('FrontBoardServices', int(re.search(r'CVOwnedOrientationSetterOffset=(0x[0-9a-f]+)',
                                                            self.source('arm-frontboard-provider/host_scene.m')).group(1), 16)))
-        compared.add(('libxpc.dylib', int(re.search(r'binding\.dli_fbase!=(0x[0-9a-f]+)', self.source('arm-display/display.c')).group(1), 16)))
+        # display.c compares the export at its generated patch-anchor row (runtime_anchor_scan.py emit-c); 23F77's offset:
+        compared.add(('libxpc.dylib', int(re.search(r'fl_anchor_uis_listener_port_23F77 = (0x[0-9a-f]+)', self.source('arm-display/display.c')).group(1), 16)))
         self.assertEqual(compared, declared)
 
     def test_literal_words_are_the_sources_words(self):

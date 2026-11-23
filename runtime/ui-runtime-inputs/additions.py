@@ -12,8 +12,8 @@ of the lab 3 copy and is kept so sealed receipts stay valid.
   python3 additions.py make --trampolines DIR --template DIR --out DIR
   -> prints the receipt sha256 to pass as --runtime-additions-receipt.
 
-Version as data (lab 3 v189): the pins that used to be 23F77 constants are a row of RUNTIME_PINS, chosen by the
-receipt's runtime_build. `derive` builds the same tree for another runtime from an existing (verified) one:
+Version as data (lab 3 v189): the pins that used to be 23F77 constants are a row of RUNTIME_PINS (read from the runtime
+descriptors), chosen by the receipt's runtime_build. `derive` builds the same tree for another runtime from an existing (verified) one:
 
   python3 additions.py derive --base DIR --base-receipt SHA --runtime-root RuntimeRoot --out DIR
 
@@ -31,27 +31,35 @@ import plistlib
 import shutil
 import stat
 
-FULL_RECEIPT = 'a33d16727f7a2c041e16f80b71f6e6cebc4de5ac88ba9b33536d172daa62b231'
-FULL_MANIFEST = '0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9'
+import importlib.util
+
+
+def _runtime_pins():
+    spec = importlib.util.spec_from_file_location('frostline_runtime_pins_add', Path(__file__).with_name('runtime_pins.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+_PINS = _runtime_pins()
+# runtime_build -> the pins verify() checks, from the runtime descriptors (canon/stack/runtimes/<key>.json
+# pins.additions; lab 3 v189 #1220 made them a per-build table, the descriptors hold it now). None = the runtime has no
+# such record (24B8117 comes from `frostline setup`, not a Mac capture with a full receipt; its trampolines come
+# straight from the runtime layer, without a separate receipt).
+RUNTIME_PINS = {build: {k: row[k] for k in ('runtime_version', 'source_full_receipt_sha256', 'source_full_manifest_sha256',
+                                            'trampolines_receipt_sha256', 'sha256', 'size')}
+                for build, row in _PINS.ADDITIONS.items()}
+_DEFAULT = RUNTIME_PINS[_PINS.DEFAULT_BUILD]   # `make` builds the default runtime's tree
+FULL_RECEIPT = _DEFAULT['source_full_receipt_sha256']
+FULL_MANIFEST = _DEFAULT['source_full_manifest_sha256']
 NAME = 'libobjc-trampolines.dylib'
 RELATIVE = 'usr/lib/' + NAME
-SHA256 = 'a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92'
-SIZE = 68256
-TRAMPOLINES_RECEIPT = '094d473b5ea86c1632212de71462b20641146bfda403582afbc3e17eccaeab8b'
+SHA256 = _DEFAULT['sha256']
+SIZE = _DEFAULT['size']
+TRAMPOLINES_RECEIPT = _DEFAULT['trampolines_receipt_sha256']
 KIND = 'lab3-pinned-runtime-additive-tree-input'
 RESOURCES = 'resources'
-# runtime_build -> the pins verify() checks. None = the runtime has no such record (27.2 comes from `frostline setup`'s
-# 24B8117 row, not a Mac capture with a full receipt; its trampolines come straight from the runtime layer, without a
-# separate receipt). The manifest pin is base_layer.MANIFESTS['24B8117'] (Apple's link targets; lab 3 v190).
-RUNTIME_PINS = {
-    '23F77': {'runtime_version': '26.5', 'source_full_receipt_sha256': FULL_RECEIPT,
-              'source_full_manifest_sha256': FULL_MANIFEST, 'trampolines_receipt_sha256': TRAMPOLINES_RECEIPT,
-              'sha256': SHA256, 'size': SIZE},
-    '24B8117': {'runtime_version': '27.2', 'source_full_receipt_sha256': None,
-                'source_full_manifest_sha256': '5bbe7e0fa294f72ad1d481224863bfefdcc026c710c5d5bc6eb7e8cd94af9eee',
-                'trampolines_receipt_sha256': None,
-                'sha256': '12da24de1e85cfe0f8661bf76c36424fa7de9d32c64f619fd641982c7e3b3ccb', 'size': 67968},
-}
+assert all(row['relative'] == RELATIVE for row in _PINS.ADDITIONS.values()), 'trampolines path differs from ' + RELATIVE
 GENUINE_ORIGIN = '/Library/Developer/CoreSimulator/'   # a resource whose origin is a runtime path (not Frostline-made)
 
 

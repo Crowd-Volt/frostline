@@ -1,8 +1,10 @@
 {
   "kind": "frostline-runtime-descriptor",
-  "schema_version": 1,
+  "schema_version": 2,
   "key": "ios-26.5-23F77",
   "label": "iOS 26.5 (23F77) arm64",
+  "default": true,
+  "status": "complete",
   "runtime": {
     "platform": "iOS",
     "version": "26.5",
@@ -41,6 +43,64 @@
       "link_min_version": "15.1",
       "link_sdk_version": "26.5",
       "note": "runtime build 23F77 is not the SDK build 23F81a (MEASURED runtime/arm-ca-fixture/source_config.py:32)"
+    }
+  },
+  "pins": {
+    "base_layer": {
+      "full_manifest_sha256": "0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9"
+    },
+    "additions": {
+      "source_full_receipt_sha256": "a33d16727f7a2c041e16f80b71f6e6cebc4de5ac88ba9b33536d172daa62b231",
+      "source_full_manifest_sha256": "0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9",
+      "trampolines_receipt_sha256": "094d473b5ea86c1632212de71462b20641146bfda403582afbc3e17eccaeab8b",
+      "trampolines": {
+        "relative": "usr/lib/libobjc-trampolines.dylib",
+        "sha256": "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92",
+        "size": 68256
+      }
+    }
+  },
+  "capabilities": {
+    "ls_legacy_register_dictionary": {
+      "value": true,
+      "evidence": "MEASURED: every 26.5 launch registers apps with -[LSApplicationWorkspace registerApplicationDictionary:] (linux-ls-register); 27.2 refuses it (lab 3 v192, #1240)",
+      "probe": {
+        "kind": "manual",
+        "match": "",
+        "note": "the selector exists on 27.2 too but only logs a fault and returns NO: needs a device run"
+      }
+    },
+    "scene_regions": {
+      "value": false,
+      "evidence": "INFERRED: #1221 refuses runtimes older than 27.1; UIView reservedRegions(kind:) is new in 27.1 (MEASURED present on 27.2, lab 3 v190)",
+      "probe": {
+        "kind": "objc_class",
+        "match": "UIKitCore.framework/UIKitCore:_UISceneRegion"
+      }
+    },
+    "keyboard_arbiter_in_inputui": {
+      "value": false,
+      "evidence": "MEASURED: 23F77 ships neither UIKit/kbarbiter_in_inputui nor keyboard_frontboard_scenes; 24B8117 ships both FeatureComplete (lab 3 v188, #1214)",
+      "probe": {
+        "kind": "feature_flag",
+        "match": "UIKit/kbarbiter_in_inputui"
+      }
+    },
+    "keyboard_arbiter_deferring_graph": {
+      "value": false,
+      "evidence": "MEASURED: KeyboardArbiter/DeferringGraph is new in 24B8117 (lab 3 v189, #1214)",
+      "probe": {
+        "kind": "feature_flag",
+        "match": "KeyboardArbiter/DeferringGraph"
+      }
+    },
+    "libdyld_in_prebuilt_cache_only": {
+      "value": false,
+      "evidence": "MEASURED: 23F77 has usr/lib/system/libdyld.dylib as a file; 24B8117 has it only in the prebuilt shared cache (tpidrro_pins.py, lab 3 v127)",
+      "probe": {
+        "kind": "file",
+        "match": "!usr/lib/system/libdyld.dylib"
+      }
     }
   },
   "dyld_cache": {
@@ -250,11 +310,14 @@
       "library": "UIKitCore.framework/UIKitCore",
       "symbol": "-[UIGestureEnvironment _forceUpdateForSpringBoardOnly]",
       "kind": "uuid_symbol_pattern",
-      "uuid": "12364677be3438f79e113421bbf362fc",
+      "uuid": "12463677be3438f79e113421bbf362fc",
       "offset_hint": 13158360,
       "offset_hint_hex": "0xc8c7d8",
       "pattern_hex": "d100c3ff a9014ff4 a9027bfd 910083fd b40004a0 aa0003f3 9000dfe8 f947d508",
-      "source": "runtime/linux-ui-observer/passthrough_gate.m:47"
+      "c": {
+        "file": "runtime/linux-ui-observer/passthrough_gate.m",
+        "name": "pg_force"
+      }
     },
     {
       "id": "corefoundation.runloop.observers",
@@ -268,8 +331,12 @@
       "offset_hint": 600148,
       "offset_hint_hex": "0x92854",
       "pattern_hex": "340003b7 39424268 362800a8 aa1403e0 aa1303e1 52800402",
-      "source": "runtime/linux-ui-observer/runloop_fairness.m:57",
-      "note": "The byte signature locates an interior site (__CFRunLoopRun+0x344) within __CFRunLoopRun."
+      "note": "The byte signature locates an interior site (__CFRunLoopRun+0x344) within __CFRunLoopRun.",
+      "c": {
+        "file": "runtime/linux-ui-observer/runloop_fairness.m",
+        "name": "frl_site"
+      },
+      "symbol_mangled": "___CFRunLoopRun"
     },
     {
       "id": "glengine.gle-clip-poly.entry",
@@ -281,7 +348,10 @@
       "offset_hint_hex": "0x12e40",
       "pattern_sha256": "29af224ce4f2bf745e2cb15fe9166e310878d20a4b7376233c0db80adcc502db",
       "pattern_bytes": 16,
-      "source": "runtime/linux-ui-observer/gl_clip_edge.m:131"
+      "c": {
+        "file": "runtime/linux-ui-observer/gl_clip_edge.m",
+        "name": "gl_clip_entry"
+      }
     },
     {
       "id": "libxpc.copy-listener-port-4sim",
@@ -291,8 +361,13 @@
       "image_sha256": "881bf664546a48e7a3ad84da34c794f76e2557ff5cd96ce8f987aa7baac22c5b",
       "offset_hint": 142852,
       "offset_hint_hex": "0x22e04",
-      "pattern_hex": "c1feff17 718dff17 080c40f9 290c40f9 1f0109eb e0179f1a c0035fd6 00600091",
-      "source": "runtime/arm-display/display.c:1136"
+      "pattern_hex": "17fffec1 17ff8d71 f9400c08 f9400c29 eb09011f 1a9f17e0 d65f03c0 91006000",
+      "uuid": "ff603b08461e35c482e63ad8e5d12848",
+      "c": {
+        "file": "runtime/arm-display/display.c",
+        "name": "uis_listener_port",
+        "const": true
+      }
     },
     {
       "id": "quartzcore.main-display",
@@ -314,7 +389,11 @@
       "kind": "objc_method_offset",
       "offset_hint": 1558476,
       "offset_hint_hex": "0x17c7cc",
-      "source": "runtime/linux-ls-register/ls_register.m:265"
+      "uuid": "27d2320d91df3974a815fbee4375327a",
+      "c": {
+        "file": "runtime/linux-ls-register/ls_register.m",
+        "name": "ls_register_application"
+      }
     },
     {
       "id": "uikitcore.uiscreen.display-info",
@@ -324,7 +403,7 @@
       "offset_hint": 14011620,
       "offset_hint_hex": "0xd5cce4",
       "source": "runtime/arm-uis-initialization/initialization.m:200",
-      "uuid": "12364677be3438f79e113421bbf362fc"
+      "uuid": "12463677be3438f79e113421bbf362fc"
     },
     {
       "id": "quartzcore.swcontext.blend-table",
@@ -333,10 +412,15 @@
       "kind": "image_offset",
       "offset_hint": 3371096,
       "offset_hint_hex": "0x337058",
-      "source": "runtime/arm-genuine-ca/sw_ignore_alpha.h:19",
       "site_type": "data",
       "image_sha256": "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
-      "note": "Blend kernel table indexed by draw_elements."
+      "note": "Blend kernel table indexed by draw_elements.",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_ignore_alpha.h",
+        "name": "cvia_table",
+        "const": true
+      }
     },
     {
       "id": "quartzcore.updater.add-background-filters",
@@ -346,7 +430,12 @@
       "offset_hint": 949976,
       "offset_hint_hex": "0xe7ed8",
       "pattern_hex": "d10283ff a9046ffc a90567fa a9065ff8",
-      "source": "runtime/arm-genuine-ca/sw_hidden_skip.h:20"
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_hidden_skip.h",
+        "name": "cvhid_abf",
+        "const": true
+      }
     },
     {
       "id": "libxpc.init-pid-domain",
@@ -355,8 +444,122 @@
       "kind": "image_offset",
       "offset_hint": 119548,
       "offset_hint_hex": "0x1d2fc",
-      "source": "runtime/arm-display/display.c:1261",
-      "image_sha256": "881bf664546a48e7a3ad84da34c794f76e2557ff5cd96ce8f987aa7baac22c5b"
+      "source": "runtime/arm-display/display.c:1306",
+      "image_sha256": "881bf664546a48e7a3ad84da34c794f76e2557ff5cd96ce8f987aa7baac22c5b",
+      "symbol_mangled": "__xpc_init_pid_domain"
+    },
+    {
+      "id": "corefoundation.runloop.before-waiting-resume",
+      "library": "CoreFoundation.framework/CoreFoundation",
+      "symbol": "__CFRunLoopRun",
+      "kind": "symbol_offset",
+      "site_position": "interior",
+      "symbol_offset": 864,
+      "symbol_offset_hex": "0x360",
+      "uuid": "e74d7b620aac3013a55bf15135d4bd2e",
+      "offset_hint": 600176,
+      "offset_hint_hex": "0x92870",
+      "note": "Where a forced BeforeWaiting turn resumes __CFRunLoopRun (frl_stub branch target).",
+      "c": {
+        "file": "runtime/linux-ui-observer/runloop_fairness.m",
+        "name": "frl_bw_resume"
+      },
+      "symbol_mangled": "___CFRunLoopRun"
+    },
+    {
+      "id": "corefoundation.runloop.poll-path",
+      "library": "CoreFoundation.framework/CoreFoundation",
+      "symbol": "__CFRunLoopRun",
+      "kind": "symbol_offset",
+      "site_position": "interior",
+      "symbol_offset": 952,
+      "symbol_offset_hex": "0x3b8",
+      "uuid": "e74d7b620aac3013a55bf15135d4bd2e",
+      "offset_hint": 600264,
+      "offset_hint_hex": "0x928c8",
+      "note": "The poll path of __CFRunLoopRun (frl_stub branch target).",
+      "c": {
+        "file": "runtime/linux-ui-observer/runloop_fairness.m",
+        "name": "frl_poll_path"
+      },
+      "symbol_mangled": "___CFRunLoopRun"
+    },
+    {
+      "id": "corefoundation.runloop.do-observers",
+      "library": "CoreFoundation.framework/CoreFoundation",
+      "symbol": "__CFRunLoopDoObservers",
+      "kind": "uuid_symbol_pattern",
+      "uuid": "e74d7b620aac3013a55bf15135d4bd2e",
+      "offset_hint": 598532,
+      "offset_hint_hex": "0x92204",
+      "pattern_hex": "a9ba6ffc a90167fa a9025ff8 a90357f6",
+      "c": {
+        "file": "runtime/linux-ui-observer/runloop_fairness.m",
+        "name": "frl_doobs"
+      },
+      "symbol_mangled": "___CFRunLoopDoObservers"
+    },
+    {
+      "id": "coreservices.register-bundle-url",
+      "library": "CoreServices.framework/CoreServices",
+      "symbol": "__LSRegisterBundleURL",
+      "kind": "symbol_offset",
+      "uuid": "27d2320d91df3974a815fbee4375327a",
+      "offset_hint": 1210648,
+      "offset_hint_hex": "0x127918",
+      "note": "Called directly for the registration error (lab 2 C53 diagnostic).",
+      "c": {
+        "file": "runtime/linux-ls-register/ls_register.m",
+        "name": "ls_register_bundle_url"
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.blend-add",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::Blend::Mode<Add, true>::blend",
+      "symbol_mangled": "__ZN2CA3OGL2SW5Blend4ModeINS2_3AddELb1EE5blendEPjPKjS8_mS8_",
+      "kind": "symbol_offset",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "image_sha256": "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+      "offset_hint": 1090700,
+      "offset_hint_hex": "0x10a48c",
+      "note": "Blend kernel the blend table must hold (sw_ignore_alpha.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_ignore_alpha.h",
+        "name": "cvia_kernel_add"
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.blend-subs",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::Blend::Mode<SubS, false>::blend",
+      "symbol_mangled": "__ZN2CA3OGL2SW5Blend4ModeINS2_4SubSELb0EE5blendEPjPKjS8_mS8_",
+      "kind": "symbol_offset",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "image_sha256": "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+      "offset_hint": 1090848,
+      "offset_hint_hex": "0x10a520",
+      "note": "Blend kernel the blend table must hold (sw_ignore_alpha.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_ignore_alpha.h",
+        "name": "cvia_kernel_subs"
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.blend-plusd",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::Blend::Mode<PlusD, true>::blend",
+      "symbol_mangled": "__ZN2CA3OGL2SW5Blend4ModeINS2_5PlusDELb1EE5blendEPjPKjS8_mS8_",
+      "kind": "symbol_offset",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "image_sha256": "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+      "offset_hint": 1092492,
+      "offset_hint_hex": "0x10ab8c",
+      "note": "Blend kernel the blend table must hold (sw_ignore_alpha.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_ignore_alpha.h",
+        "name": "cvia_kernel_plusd"
+      }
     }
   ],
   "audit": {

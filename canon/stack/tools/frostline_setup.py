@@ -41,6 +41,7 @@ import json
 import lzma
 import os
 from pathlib import Path, PurePosixPath
+from types import ModuleType
 import plistlib
 import posixpath
 import random
@@ -65,49 +66,27 @@ GDMF = 'https://gdmf.apple.com/v2/assets'
 INDEX2 = 'https://devimages-cdn.apple.com/downloads/xcode/simulators/index2.dvtdownloadableindex'
 UA = 'frostline-setup/' + VERSION
 
-# Pinned builds. Add a row per build/arch; every value below was MEASURED for 23F77 arm64 (setup spike + canon4.8).
-BUILDS = {
-    'ios-26.5-23F77-arm64': {
-        'platform': 'iOS', 'version': '26.5', 'build': '23F77', 'arch': 'arm64',
-        'dvt_identifier': 'com.apple.dmg.iPhoneSimulatorSDK26_5_arm64',
-        'asset_type': 'com.apple.MobileAsset.iOSSimulatorRuntime',
-        'asset_audience': '02d8e57e-dd1c-4090-aa50-b4ed2aef0062',
-        'archive_bytes': 8522825728,
-        'archive_sha256': 'a0872c9d79380c56f1b3a6397bd15a59d8a50534ac67727d979e56a94e8f840b',
-        'dmg_member': 'AssetData/Restore/094-56039-099.dmg',
-        'dmg_bytes': 8494282293,
-        'volume_runtime_root': 'Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.5.simruntime/Contents/Resources/RuntimeRoot',
-        'manifest': 'manifests/ios-26.5-23F77-arm64.manifest.jsonl.xz',
-        'manifest_sha256': '0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9',  # decompressed bytes
-        'manifest_prefix': 'Contents/Resources/RuntimeRoot/',
-        'runtime_bytes': 16907322654,
-        'mach_o_cpu': 0x0100000c,
-        # canon4.26 goal 4: the DMG's structural map (frostline_apfs.py make-layout; offsets, lengths, codecs, checksums,
-        # no Apple bytes) so the download installs the tree directly, without the DMG on disk. Missing or different: DMG path.
-        'apfs_layout': 'layouts/ios-26.5-23F77-arm64.apfs-layout.xz',
-        'apfs_layout_sha256': '5e5832953adda7054b9698f93c57198065f38e9842f9cffa74fdf4cf3dffde3e',
-    },
-    # lab 3 v190: iOS 27.2 as a second row (version as data; 26.5 above unchanged). Pallas values MEASURED 2026-11-22
-    # (anonymous query: size and _Measurement-SHA256; v127 download: DMG member and size). The manifest is the v127
-    # extraction's with Apple's link targets restored (base_layer.MANIFESTS). No APFS layout yet: the DMG route.
-    'ios-27.2-24B8117-arm64': {
-        'platform': 'iOS', 'version': '27.2', 'build': '24B8117', 'arch': 'arm64',
-        'dvt_identifier': 'com.apple.dmg.iPhoneSimulatorSDK27_2_arm64',
-        'asset_type': 'com.apple.MobileAsset.iOSSimulatorRuntime',
-        'asset_audience': '02d8e57e-dd1c-4090-aa50-b4ed2aef0062',
-        'archive_bytes': 8321499136,
-        'archive_sha256': 'cf0271763d4ff4f1b3ed4623c0e74dae4d522b716e0e949bfbd4d7a9e6c9ff80',
-        'dmg_member': 'AssetData/Restore/141-80522-035.dmg',
-        'dmg_bytes': 8315434484,
-        'volume_runtime_root': 'Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot',
-        'manifest': 'manifests/ios-27.2-24B8117-arm64.manifest.jsonl.xz',
-        'manifest_sha256': '5bbe7e0fa294f72ad1d481224863bfefdcc026c710c5d5bc6eb7e8cd94af9eee',  # decompressed bytes
-        'manifest_prefix': 'Contents/Resources/RuntimeRoot/',
-        'runtime_bytes': 17855151104,
-        'mach_o_cpu': 0x0100000c,
-    },
-}
-DEFAULT_KEY = 'ios-26.5-23F77-arm64'
+def _runtime_descriptors() -> ModuleType:
+    """canon/stack/runtimes (checkout) or stack/runtimes (kit): one descriptor per runtime build (iOS-version-as-data),
+    through frostline_runtimes.py beside this file."""
+    import importlib.util as _ilu
+    spec = _ilu.spec_from_file_location('frostline_runtimes', HERE / 'frostline_runtimes.py')
+    if spec is None or spec.loader is None:
+        raise SystemExit("frostline: cannot load the runtime catalog reader")
+    m = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m.loader()
+
+
+RD = _runtime_descriptors()
+# Pinned builds, generated from the runtime descriptors (canon/stack/runtimes/<key>.json): a new runtime is a descriptor
+# file, not a row here. Same field names and values as the hand-written rows they replace (tests/test_runtime_rows.py
+# holds the B8 23F77 row and fails if the generated one differs). Rows are setup-key -> row, default runtime first.
+BUILDS = RD.setup_rows()
+DEFAULT_KEY = RD.default_setup_key()
+# runtimes a plain `frostline setup --status` reports even when absent; a partial descriptor (anchors not scanned yet,
+# e.g. 27.2 today) is set up only on request (--key/--build) and listed only once installed or in progress
+OFFERED = frozenset(d['runtime']['cache_key'] for d in RD.all_descriptors() if d['status'] == 'complete')
 KEY_FIELDS = ('ArchiveDecryptionKey',)
 
 
@@ -117,6 +96,37 @@ class SetupError(Exception):
 
 def log(msg):
     print('[setup %s] %s' % (time.strftime('%H:%M:%S'), msg), file=sys.stderr, flush=True)
+
+
+def select(a: argparse.Namespace) -> tuple[str, dict]:
+    """(setup key, row) for --key, else --build/--arch, else the descriptor default: the one rule setup, derive and the
+    APFS tools share (#1255 review R5)."""
+    if getattr(a, 'key', None):
+        return a.key, BUILDS[a.key]
+    default = BUILDS[DEFAULT_KEY]
+    build, arch = getattr(a, 'build', None), getattr(a, 'arch', None)
+    if build or arch:
+        return build_for(build or default['build'], arch or default['arch'])
+    return DEFAULT_KEY, default
+
+
+def data_only(key: str) -> bool:
+    """A partial runtime (not OFFERED) is installed as data only: no derive, no prewarm, the launch generation stays as
+    it is (#1255 review R4)."""
+    return key not in OFFERED
+
+
+def require_available(row: dict) -> None:
+    """Refuse, before any download or extraction, a runtime whose pinned manifest this kit does not carry (#1255 R4)."""
+    if not (SETUP_DATA / row['manifest']).is_file():
+        raise SetupError(f"iOS {row['version']} ({row['build']}) is not available in this kit: its manifest {row['manifest']} is not staged")
+
+
+def list_rows() -> dict:
+    """`setup --list` rows with the descriptor status and whether this kit can set them up."""
+    return {k: dict({x: v[x] for x in ('platform', 'version', 'build', 'arch', 'archive_bytes', 'archive_sha256', 'runtime_bytes')},
+                    status='complete' if k in OFFERED else 'partial', available=(SETUP_DATA / v['manifest']).is_file())
+            for k, v in BUILDS.items()}
 
 
 def build_for(build, arch):
@@ -898,7 +908,8 @@ def layer_manifest_pin(m, build):
     pins = getattr(m, 'MANIFESTS', None)
     if pins is not None:
         return pins.get(build, (None, None))[1]
-    return m.FULL_MANIFEST if build == '23F77' else None
+    # a legacy module pins one manifest: it belongs to the build whose row has that manifest (#1255 review R5)
+    return m.FULL_MANIFEST if any(r['build'] == build and r['manifest_sha256'] == m.FULL_MANIFEST for r in BUILDS.values()) else None
 
 
 def seal(staging, row, shas, jobs, module_path=None):
@@ -1087,7 +1098,7 @@ def runtime_tools(row, extracted, meta, layer, receipt_sha):
 
 def run_setup(a):
     """The file-based path (canon4.8..4.11): archive, decrypted AA and DMG on disk, ipsw + 7-Zip, separate verify."""
-    key, row = (a.key, BUILDS[a.key]) if a.key else build_for(a.build, a.arch)
+    key, row = select(a)
     cache = cache_root(a.cache_dir)
     min_free = int(a.min_free_gb * 1e9)
     jobs = a.jobs or max(1, min(6, os.cpu_count() or 1))
@@ -1550,7 +1561,7 @@ def apfs_layout(row):
 
 def run_setup_stream(a, ui):
     """frostline setup: download -> verified tree -> sealed layer -> launch inputs, with progress on `ui`."""
-    key, row = (a.key, BUILDS[a.key]) if a.key else build_for(a.build, a.arch)
+    key, row = select(a)
     cache = cache_root(a.cache_dir)
     min_free = int(a.min_free_gb * 1e9)
     jobs = a.jobs or max(2, min(8, len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 2)))
@@ -2160,7 +2171,7 @@ def _kit_version():
 
 
 def export_state(a, ui):
-    key, row = (a.key, BUILDS[a.key]) if a.key else build_for(a.build, a.arch)
+    key, row = select(a)
     cache = cache_root(a.cache_dir)
     rt = cache / 'runtimes'
     layer = rt / key
@@ -2319,7 +2330,7 @@ def _records(manifest, prefix):
 def run_import(a, ui):
     """frostline setup --import FILE: a prepared state from another machine -> this machine's sealed layer + runtime tools
     (then derive, lab 2's verify and the first launch, as after a download)."""
-    key, row = (a.key, BUILDS[a.key]) if a.key else build_for(a.build, a.arch)
+    key, row = select(a)
     cache = cache_root(a.cache_dir)
     min_free = int(a.min_free_gb * 1e9)
     jobs = a.jobs or max(2, min(8, len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 2)))
@@ -2519,7 +2530,7 @@ def image_layer(cache, key):
 
 
 def export_image(a, ui):
-    key, row = (a.key, BUILDS[a.key]) if a.key else build_for(a.build, a.arch)
+    key, row = select(a)
     cache = cache_root(a.cache_dir)
     layer = cache / 'runtimes' / key
     pin = image_pin(key)
@@ -2554,7 +2565,7 @@ def export_image(a, ui):
 
 def run_import_image(a, ui):
     """frostline setup --import-image FILE|-: a kit-pinned runtime image -> this machine's sealed, mounted layer."""
-    key, row = (a.key, BUILDS[a.key]) if a.key else build_for(a.build, a.arch)
+    key, row = select(a)
     cache = cache_root(a.cache_dir)
     min_free = int(a.min_free_gb * 1e9)
     pin = image_pin(key)
@@ -2742,7 +2753,8 @@ def status(a):
     for key in BUILDS:
         p = cache / 'runtimes' / (key + '.setup.json')
         w = cache / 'work' / key / 'state.json'
-        e = {'installed': p.exists() and (cache / 'runtimes' / key).exists()}
+        e = {'installed': p.exists() and (cache / 'runtimes' / key).exists(),
+             'descriptor_status': 'complete' if key in OFFERED else 'partial'}
         if p.exists():
             prov = json.loads(p.read_text())
             e.update({k: prov.get(k) for k in ('receipt_sha256', 'entries', 'files', 'symlinks', 'complete', 'source',
@@ -2753,6 +2765,8 @@ def status(a):
                 e['verified'] = {'ok': True, 'deep': r['deep_checked'], 'entries': r['entries_count']}
         if w.exists():
             e['in_progress_stage'] = json.loads(w.read_text()).get('stage')
+        if key not in OFFERED and not p.exists() and not w.exists():
+            continue    # a partial runtime nobody set up: not part of this machine's status
         out['runtimes'][key] = e
     # lab 3 v62 (L3-0342): the Xcode whose XCTest files `setup --derive` put in this state (machine.json is readable only by the
     # service user; tools such as the build stream's flb compare it with the Xcode their products were built with)
@@ -2857,7 +2871,10 @@ def refresh_base_layer_custody():
     if refused:
         return {'skipped': 'refused: ' + '; '.join(refused)}
     cpath = blc._custody_path(verdict_dir, rb_receipt)
-    mods = (blc._sha(launch_module), blc._sha(blc.__file__))
+    spec = importlib.util.spec_from_file_location('runtime_base_layer_refresh', launch_module)
+    bl_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bl_mod)
+    mods = blc.custody_modules(bl_mod, launch_module)   # #1255 review R6: the identity the custody writer stores
     try:
         rec = blc._load(cpath) if cpath.is_file() else None
     except (OSError, EOFError, ValueError, TypeError):
@@ -2887,9 +2904,6 @@ def refresh_base_layer_custody():
             except OSError:
                 pass
             force_full = True
-    spec = importlib.util.spec_from_file_location('runtime_base_layer_refresh', launch_module)
-    bl_mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(bl_mod)
     _, info = blc.custody_verify(bl_mod, launch_module, rb_path, rb_receipt, cache_dir, verdict_dir, guest_roots,
                                  force_full=force_full)
     return {k: info.get(k) for k in ('cache', 'custody', 'seconds', 'custody_fingerprint_s')}
@@ -2907,8 +2921,8 @@ def main(argv=None):
                '  frostline setup --import-from ~/Downloads/iOS_26.5.dmg   use a runtime you already have\n'
                '  frostline setup --export /data/fl-state.zst   one file with this machine\'s prepared runtime\n'
                '  ssh a cat /data/fl-state.zst | frostline setup --import -   set up from it (no download)\n')
-    ap.add_argument('--build', default='23F77', help=argparse.SUPPRESS)
-    ap.add_argument('--arch', default='arm64', help=argparse.SUPPRESS)
+    ap.add_argument('--build', help=argparse.SUPPRESS)   # omitted: the descriptor default (#1255 review R5)
+    ap.add_argument('--arch', help=argparse.SUPPRESS)
     ap.add_argument('--key', choices=sorted(BUILDS), help=argparse.SUPPRESS)
     ap.add_argument('--cache-dir', help='where the runtime lives (default $FROSTLINE_STATE/cache on an installed box)')
     ap.add_argument('--tools-dir', help=argparse.SUPPRESS)
@@ -2966,9 +2980,10 @@ def main(argv=None):
         ui = U.UI(json_out=True if a.json else None, verbose=a.verbose, quiet=a.quiet, out=out)
     try:
         if a.list:
-            res = {k: {x: v[x] for x in ('platform', 'version', 'build', 'arch', 'archive_bytes', 'archive_sha256', 'runtime_bytes')}
-                   for k, v in BUILDS.items()}
-            ui.result(res, ['%s  iOS %s (%s) %s · %s download' % (k, v['version'], v['build'], v['arch'], _hb(v['archive_bytes']))
+            res = list_rows()
+            ui.result(res, ['%s  iOS %s (%s) %s · %s download%s%s' % (k, v['version'], v['build'], v['arch'], _hb(v['archive_bytes']),
+                                                                     '' if v['status'] == 'complete' else ' · partial: --key %s' % k,
+                                                                     '' if v['available'] else ' · not in this kit')
                             for k, v in res.items()])
             return 0
         if a.status or a.verify or a.deep:
@@ -2992,7 +3007,7 @@ def main(argv=None):
             ui.result(res, lines)
             return 0
         if a.runtime_tools:   # lab 4 L4-0066 (canon4.12 port)
-            key, row = (a.key, BUILDS[a.key]) if a.key else build_for(a.build, a.arch)
+            key, row = select(a)
             layer = Path(a.runtime_layer) if a.runtime_layer else cache / 'runtimes' / key
             if not a.runtime_tools_dmg:
                 raise SetupError('--runtime-tools needs --runtime-tools-dmg (a fresh setup keeps the tools itself)')
@@ -3025,13 +3040,17 @@ def main(argv=None):
             ui.result(res, '%s Base-layer custody: %s.' % (ui.mark('ok'), res.get('state') or res.get('custody') or res.get('skipped')))
             return 0
         if a.derive:
+            if select(a)[0] != DEFAULT_KEY:
+                raise SetupError('the kit can derive launch inputs only for its default runtime')
             res = derive_with_progress(a, ui)
             res['views_gc'] = gc_views_after_derive(res)   # canon4.34
             res['base_layer_custody'] = refresh_base_layer_custody()
             ui.result(res, '%s Launch inputs ready.' % ui.mark('ok'))
             return 0
-        key, row = (a.key, BUILDS[a.key]) if a.key else build_for(a.build, a.arch)
+        key, row = select(a)
         installed = (cache / 'runtimes' / key).exists() and (cache / 'runtimes' / (key + '.setup.json')).exists()
+        if not installed or a.force or a.import_state:
+            require_available(row)
         if installed:
             image_layer(cache, key)   # canon4.26: an image-backed layer is mounted again (no frostline-image.service)
         if not installed and not a.import_from and not a.import_state and not a.import_image:
@@ -3057,9 +3076,14 @@ def main(argv=None):
         # read-only on the layer); its stage reports when both are done
         start_lab2_check()   # canon4.23: normally already running since the publish (run_setup_stream)
         chk = LAB2_VERIFY.get('chk', {})
-        res['derive'] = derive_with_progress(a, ui) if (not prov.get('already') or a.force or derive_stale()) \
-            else {'skipped': 'already derived'}
-        res['views_gc'] = gc_views_after_derive(res['derive'])   # canon4.34
+        partial = data_only(key)
+        res['descriptor_status'] = 'partial' if partial else 'complete'
+        if partial:   # #1255 review R4: the layer is data; derive, views and prewarm stay on the launch runtime
+            res['derive'] = res['views_gc'] = {'skipped': 'partial runtime: data only, the launch generation is unchanged'}
+        else:
+            res['derive'] = derive_with_progress(a, ui) if (not prov.get('already') or a.force or derive_stale()) \
+                else {'skipped': 'already derived'}
+            res['views_gc'] = gc_views_after_derive(res['derive'])   # canon4.34
         if LAB2_VERIFY.get('run'):
             with ui.stage('Check the sealed runtime') as stg:
                 t = LAB2_VERIFY['t0']
@@ -3082,7 +3106,8 @@ def main(argv=None):
         # canon4.34 r8: and when this kit has not been prewarmed on this box (_prewarm_kits: a new runtime receipt, a new store key)
         _, core_now, core_last = _prewarm_core()
         kit_now, kits_done = _prewarm_kits()
-        res['prewarm'] = prewarm(a, ui, prov.get('path') or str(cache / 'runtimes' / key)) if not prov.get('already') or a.force or \
+        res['prewarm'] = {'skipped': 'partial runtime: data only'} if partial else \
+            prewarm(a, ui, prov.get('path') or str(cache / 'runtimes' / key)) if not prov.get('already') or a.force or \
             (core_now and core_now != core_last) or (kit_now and kit_now not in kits_done) else {'skipped': 'already set up'}
         if (res['prewarm'] or {}).get('skipped') == 'already set up':
             res['shared_cache'] = kick_shared_cache(prov.get('path') or str(cache / 'runtimes' / key))   # canon4.24 (lab 3 v52)

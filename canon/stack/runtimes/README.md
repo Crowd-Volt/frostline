@@ -7,9 +7,11 @@ anchors it names.
 
 | File | What it is |
 |---|---|
-| `ios-26.5-23F77.json` | iOS 26.5 (23F77) arm64 — matches the current pins exactly |
-| `runtime_descriptor.py` | loader/validator; falls back to `canon/stack/tools/frostline_setup.BUILDS` when no descriptor exists |
-| `runtime_anchor_scan.py` | `verify` (schema + anchors vs Mach-O images) and `audit` (version/offset drift) |
+| `ios-26.5-23F77.json` | iOS 26.5 (23F77) arm64, the default (`"default": true`, status complete) |
+| `ios-27.2-24B8117.json` | iOS 27.2 (24B8117) arm64, status partial: setup and additions pins measured by lab 3 (from #1232/#1220), anchors not scanned |
+| `runtime_descriptor.py` | loader/validator (schema 1 and 2); generates `frostline_setup.BUILDS`, `base_layer.MANIFESTS`, `additions.RUNTIME_PINS`; no fallback |
+| `runtime_census.py` | census of runtime facts still written by hand in the tree, classified data / derivable / behaviour |
+| `runtime_anchor_scan.py` | `verify` (schema + anchors vs Mach-O images), `resolve` (find sites in a new image), `emit-c` (the C anchor tables) and `audit` (version/offset drift) |
 | `version-audit-baseline.json` | the measured drift baseline the audit ratchets against |
 
 ```sh
@@ -37,6 +39,28 @@ changed set of such lines. Regenerate the baseline only when a change is intende
 python3 canon/stack/runtimes/runtime_anchor_scan.py audit --write
 ```
 
+## Patch anchors in C (`resolve`, `emit-c`)
+
+The injected C does not carry anchor values by hand. An anchor with `"c": {"file": "runtime/…", "name": "x"}` has a
+GENERATED block in that file (between the `BEGIN/END GENERATED runtime anchors` markers) holding one row per runtime:
+the image's LC_UUID, the site's offset from the image header, and the words (or the SHA-256 of N bytes) the code must
+find there. The code picks its row with `FL_ANCHOR(x, header)` from the image it actually loaded; no row means this
+runtime has no measured site, and the code refuses exactly as it does on a byte mismatch. `"const": true` also emits
+`fl_anchor_x_<build>` for a compile-time DH_CACHE_* declaration. A C anchor needs `uuid` and `offset_hint`.
+
+```sh
+python3 canon/stack/runtimes/runtime_anchor_scan.py emit-c --check    # CI drift test: blocks == descriptors
+python3 canon/stack/runtimes/runtime_anchor_scan.py emit-c --write    # after a descriptor change
+# a new runtime: start from the default's anchors; files via --image, cache-only images via --cache-dir
+python3 canon/stack/runtimes/runtime_anchor_scan.py resolve --key ios-X-B --anchors-from ios-26.5-23F77 \
+  --image GLEngine=…/GLEngine --cache-dir …/RuntimeRoot/System/Library/Caches/com.apple.dyld [--write]
+```
+
+`resolve` finds each site from its symbol (plus `symbol_offset` for an interior site) or from the one aligned text hit
+of its pattern, never from its hint; the pin (words or SHA-256) must hold at the site found. On the image an anchor was
+measured on it may keep the hint by identity (data sites with no symbol). Anything else is reported `HUMAN` with the
+reason (a cached image exports no local symbols and no ObjC method names; a prologue pattern can be ambiguous).
+
 Design and migration plan: `a private note` (private tree).
 
 Use `verify --require-verified` with one `--image LIB=PATH` per library to require binary evidence for every anchor.
@@ -45,3 +69,15 @@ Pattern sites must be aligned inside Mach-O text and cross-check the named symbo
 The audit covers `.py`, `.m`, `.c`, `.h`, `.mm`, `.sh` and `.S` under `canon/stack`, `canon/darling` and `runtime`, and runs against the real checkout in the private `canon/stack/runtimes` suite (`canon/ci/suites.json`).
 The offset audit tracks hexadecimal literals of five digits or more. The descriptor excludes fixtures, tests, generated receipts and other paths listed in its audit settings. Other extensions
 and paths such as `canon/valtools` are outside the audit.
+
+Schema 2 adds `default`, `status` (`complete` needs patch anchors; `partial` is set up only on request), `pins`
+(`base_layer.full_manifest_sha256`, `additions` receipt chain and trampolines file) and `capabilities` (named behavioural
+differences: `value`, `evidence` starting MEASURED/INFERRED/SCANNED, and a `probe` the scanner can evaluate). Consumers:
+`canon/stack/tools/frostline_setup.py` (BUILDS, DEFAULT_KEY, OFFERED), `canon/stack/tools/frostline_runtimes.py` (default
+key and label for derive, doctor, home screen), `runtime/ui-runtime-inputs/runtime_pins.py` (base layer, additions,
+resource view, TextInputUI). The kit ships the descriptors and the loader as `stack/runtimes/` (make_kit412.py).
+`tests/test_descriptor_matches_b8.py` holds B8's literal values and fails if a consumer or a descriptor drifts.
+
+```sh
+python3 canon/stack/runtimes/runtime_census.py --markdown census.md   # where runtime facts are still hand-written
+```

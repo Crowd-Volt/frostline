@@ -1,0 +1,166 @@
+{
+  "kind": "frostline-runtime-descriptor",
+  "schema_version": 2,
+  "key": "ios-27.2-24B8117",
+  "label": "iOS 27.2 (24B8117) arm64",
+  "status": "partial",
+  "runtime": {
+    "platform": "iOS",
+    "version": "27.2",
+    "build": "24B8117",
+    "arch": "arm64",
+    "mach_o_cpu": 16777228,
+    "dvt_identifier": "com.apple.dmg.iPhoneSimulatorSDK27_2_arm64",
+    "asset_type": "com.apple.MobileAsset.iOSSimulatorRuntime",
+    "asset_audience": "02d8e57e-dd1c-4090-aa50-b4ed2aef0062",
+    "volume_runtime_root": "Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot",
+    "cache_key": "ios-27.2-24B8117-arm64",
+    "runtime_bytes": 17855151104,
+    "manifest": {
+      "path": "manifests/ios-27.2-24B8117-arm64.manifest.jsonl.xz",
+      "sha256": "5bbe7e0fa294f72ad1d481224863bfefdcc026c710c5d5bc6eb7e8cd94af9eee",
+      "prefix": "Contents/Resources/RuntimeRoot/"
+    },
+    "archive": {
+      "bytes": 8321499136,
+      "sha256": "cf0271763d4ff4f1b3ed4623c0e74dae4d522b716e0e949bfbd4d7a9e6c9ff80",
+      "dmg_member": "AssetData/Restore/141-80522-035.dmg",
+      "dmg_bytes": 8315434484
+    },
+    "apfs_layout": null,
+    "sdk": {
+      "version": "27.2",
+      "build": "",
+      "link_min_version": "15.1",
+      "link_sdk_version": "27.2",
+      "note": "INFERRED: the 27.2 SDK build is not recorded here (Mac A has Xcode 27.2 27B52). Frostline links its own helpers against the kit SDK, not this field, until slice 2 moves link flags to the toolchain row."
+    }
+  },
+  "pins": {
+    "base_layer": {
+      "full_manifest_sha256": "5bbe7e0fa294f72ad1d481224863bfefdcc026c710c5d5bc6eb7e8cd94af9eee"
+    },
+    "additions": {
+      "source_full_receipt_sha256": null,
+      "source_full_manifest_sha256": "5bbe7e0fa294f72ad1d481224863bfefdcc026c710c5d5bc6eb7e8cd94af9eee",
+      "trampolines_receipt_sha256": null,
+      "trampolines": {
+        "relative": "usr/lib/libobjc-trampolines.dylib",
+        "sha256": "12da24de1e85cfe0f8661bf76c36424fa7de9d32c64f619fd641982c7e3b3ccb",
+        "size": 67968
+      }
+    }
+  },
+  "capabilities": {
+    "ls_legacy_register_dictionary": {
+      "value": false,
+      "evidence": "MEASURED: 24B8117 -registerApplicationDictionary: logs a fault and returns NO for every app (lab 3 v192, #1240)",
+      "probe": {
+        "kind": "manual",
+        "match": "",
+        "note": "the selector exists on 27.2 too but only logs a fault and returns NO: needs a device run"
+      }
+    },
+    "scene_regions": {
+      "value": true,
+      "evidence": "MEASURED: _UISceneRegion and UIView reservedRegions(kind:) present on Apple 27.2 (lab 3 v190, Mac A FLPostureProbe)",
+      "probe": {
+        "kind": "objc_class",
+        "match": "UIKitCore.framework/UIKitCore:_UISceneRegion"
+      }
+    },
+    "keyboard_arbiter_in_inputui": {
+      "value": true,
+      "evidence": "MEASURED: 24B8117 ships UIKit/kbarbiter_in_inputui and keyboard_frontboard_scenes FeatureComplete (lab 3 v188, #1214)",
+      "probe": {
+        "kind": "feature_flag",
+        "match": "UIKit/kbarbiter_in_inputui"
+      }
+    },
+    "keyboard_arbiter_deferring_graph": {
+      "value": true,
+      "evidence": "MEASURED: 24B8117 ships KeyboardArbiter/DeferringGraph (lab 3 v189, #1214)",
+      "probe": {
+        "kind": "feature_flag",
+        "match": "KeyboardArbiter/DeferringGraph"
+      }
+    },
+    "libdyld_in_prebuilt_cache_only": {
+      "value": true,
+      "evidence": "MEASURED: 24B8117 libdyld exists only in the prebuilt shared cache (tpidrro_pins.py, lab 3 v127)",
+      "probe": {
+        "kind": "file",
+        "match": "!usr/lib/system/libdyld.dylib"
+      }
+    }
+  },
+  "dyld_cache": {
+    "mode": "optional",
+    "note": "SLIM-PROFILE section 2: launches run without the shared cache; prewarm builds it.",
+    "root_relative": "System/Library/Caches/com.apple.dyld",
+    "builder": "update_dyld_sim_shared_cache",
+    "builder_sim": "update_dyld_sim_shared_cache.sim",
+    "order_files": [
+      "dylib-order.txt",
+      "dirty-data-segments-order.txt"
+    ],
+    "cache_stem": "dyld_sim_shared_cache_arm64",
+    "suffixes": [
+      ".dylddata",
+      ".dylddata.D",
+      ".symbols",
+      ".map"
+    ],
+    "builder_retarget": {
+      "platform": 7,
+      "minos": "0x1a0500",
+      "sdk": "0x1a0500"
+    }
+  },
+  "daemons": {
+    "default_route": [],
+    "services_opt_in": [],
+    "view_services": [],
+    "hosted": []
+  },
+  "frameworks": {
+    "host_frameworks": [],
+    "xpc_services": [],
+    "native_build_frameworks": []
+  },
+  "patch_anchors": [],
+  "audit": {
+    "roots": [
+      "canon/stack",
+      "canon/darling",
+      "runtime"
+    ],
+    "code_extensions": [
+      ".py",
+      ".m",
+      ".c",
+      ".h",
+      ".mm",
+      ".sh",
+      ".S"
+    ],
+    "ignore_globs": [
+      "canon/stack/runtimes/",
+      "*/tests/*",
+      "*/fixtures/*",
+      "*/observed/*",
+      "*/receipts/*",
+      "*/metadata/*",
+      "*/docs/*"
+    ],
+    "version_patterns": [
+      "26\\.5",
+      "23F77",
+      "ios-26\\.5",
+      "ios26\\.5",
+      "26_5"
+    ],
+    "offset_pattern": "0x[0-9a-fA-F]{5,}"
+  },
+  "note": "Setup and additions pins MEASURED by lab 3 v189/v190 (from drafts #1232 and #1220, which this file supersedes). Patch anchors, daemons and frameworks are not scanned yet: status partial. No APFS structural map yet: setup takes the DMG route."
+}

@@ -151,7 +151,7 @@ TOOLS = ['frostline.py', 'frostline_shutdown.py', 'frostline_mcp.py', 'frostline
          'frostline_config.py', 'frostline_gc.py', 'frostline_stats.py', 'frostline_rate.py', 'frostline_rate_page.py', 'frostline_look.py', 'frostline_ps.py', 'frostline_wait.py', 'frostline_forward.py', 'frostline_forward_lease.py', 'frostline_fwdnames.py', 'frostline_bench.py', 'frostline_runs.py', 'frostline_errors.py', 'frostline_guard.py', 'frostline_cliux.py', 'verdict_store.py', 'readahead.py', 'dnssd_reuse.py', 'frostline_mount.py', 'frostline_netlock.py', 'frostline_net.py', 'frostline_ui.py', 'frostline_stream.py', 'frostline_apfs.py', 'frostline_extract.py', 'frostline_human.py', 'frostline_hostcheck.py', 'frostline_client.py', 'frostline_client_main.py', 'frostline_ext.py', 'nsprune.py', 'kit_native_prebuilt.py', 'frostline_ocr.py', 'frostline_exec.py', 'appdata.py', 'frostline_cow.py', 'frostline_record.py', 'frostline_audio.py', 'frostline_framelogs.py', 'frostline_report.py', 'frostline_update.py', 'frostline_views.py', 'frostline_skill.py', 'frostline_project.py', 'frostline_recipes.py', 'frostline_svc.py', 'frostline_dev.py', 'frostline_backend_origin.py', 'frostline_net_probe.py', 'frostline_open_url.py', 'frostline_devsource.py', 'frostline_compare.py', 'frostline_compare_images.py', 'frostline_session.py', 'frostline_lookdiff.py', 'frostline_surprise.py',
          'frostline_users.py', 'frostline_motion.py', 'frostline_maestro.py', 'frostline_flow_shards.py', 'frostline_view.py', 'frostline_watch.html', 'frostline_watch.py', 'frostline_agent_device.py',
          'frostline_posture.py', 'frostline_devices.py', 'frostline_autopsy.py',
-         'frostline_explore.py', 'frostline_nsguard.py', 'frostline_mcp_member.py', 'frostline_laptop.py', 'frostline_locate.py', 'frostline_run.py', 'frostline_run_verbs.py', 'frostline_artifacts.py', 'frostline_resident.py', 'frostline-resident', 'frostline_region_record.py', 'verbs.json', 'frostline-goru', 'fl.js', 'fl.d.ts', 'frostline_mcpimg.py', 'frostline_guard_uninstall.py', 'frostline_cgroup.py', 'frostline_ksm.py', 'frostline_ctrl_sock.py']   # canon4.37.7.1: lab 3 v143 #792's F1 helper (sudoers entry in install.sh)   # canon4.37.7: lab 5 #766 frostline explore (the take left it out of the kit; found by the import check below)   # canon4.34: lab 4 #312 report, #314 update, the view GC   # canon4.29: lab 2 C109 frostline audio (#226 left it out of the kit)   # canon4.25 goal 1 (run.sh saves app data)   # canon4.22: lab 3 v48 frostline exec (#43)   # canon4.16 lab 4 L4-0109 (OCR engine fetched on first use)   # canon4.15 lab 3 v34 0223   # canon4.12 r18 lab 4 L4-0095   # canon4.12 devx DX-0001..0006   # canon4.11 lab 4 L4-0050/0051/0054   # canon4.11 H13: one resolver. stack/harness (lab app fixtures) is never shipped
+         'frostline_explore.py', 'frostline_nsguard.py', 'frostline_mcp_member.py', 'frostline_laptop.py', 'frostline_locate.py', 'frostline_run.py', 'frostline_run_verbs.py', 'frostline_artifacts.py', 'frostline_resident.py', 'frostline-resident', 'frostline_region_record.py', 'verbs.json', 'frostline-goru', 'fl.js', 'fl.d.ts', 'frostline_mcpimg.py', 'frostline_guard_uninstall.py', 'frostline_cgroup.py', 'frostline_ksm.py', 'frostline_ctrl_sock.py', 'frostline_runtimes.py']   # canon4.37.7.1: lab 3 v143 #792's F1 helper (sudoers entry in install.sh)   # canon4.37.7: lab 5 #766 frostline explore (the take left it out of the kit; found by the import check below)   # canon4.34: lab 4 #312 report, #314 update, the view GC   # canon4.29: lab 2 C109 frostline audio (#226 left it out of the kit)   # canon4.25 goal 1 (run.sh saves app data)   # canon4.22: lab 3 v48 frostline exec (#43)   # canon4.16 lab 4 L4-0109 (OCR engine fetched on first use)   # canon4.15 lab 3 v34 0223   # canon4.12 r18 lab 4 L4-0095   # canon4.12 devx DX-0001..0006   # canon4.11 lab 4 L4-0050/0051/0054   # canon4.11 H13: one resolver. stack/harness (lab app fixtures) is never shipped
 
 
 def put_goru_worker():
@@ -233,6 +233,21 @@ for p in sorted((S / 'devices').glob('*.json')):
 for p in sorted((S / 'xct').rglob('*')):
     if p.is_file() and '__pycache__' not in p.parts:
         put('stack/xct/' + str(p.relative_to(S / 'xct')), p, mode=0o755 if os.access(p, os.X_OK) else 0o644)
+# iOS-version-as-data: the runtime descriptors and their loader, next to stack/tools as in the checkout (frostline_setup
+# BUILDS, frostline_runtimes and runtime/ui-runtime-inputs/runtime_pins.py read them; a kit without them cannot set up)
+import importlib.util as _ilu
+_rds = _ilu.spec_from_file_location('kit_runtime_descriptor', S / 'runtimes/runtime_descriptor.py')
+_rd = _ilu.module_from_spec(_rds)
+_rds.loader.exec_module(_rd)
+try:   # #1255 review R3/R4: the exact catalog (one complete default, unique builds and pins), complete manifests staged
+    _cat = _rd.check_catalog(S / 'setup')
+except _rd.DescriptorError as _e:
+    raise SystemExit('make_kit: %s' % _e)
+if _cat['unstaged_partial']:
+    print('make_kit: partial runtimes without a staged manifest (setup reports them unavailable): %s'
+          % ', '.join(_cat['unstaged_partial']), file=sys.stderr)
+for _n in _cat['files']:
+    put('stack/runtimes/' + _n, S / 'runtimes' / _n)
 for p in sorted((S / 'setup').rglob('*')):
     if p.is_file() and '__pycache__' not in p.parts and 'vendor' not in p.parts:
         put('stack/setup/' + str(p.relative_to(S / 'setup')), p)

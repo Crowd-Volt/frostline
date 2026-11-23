@@ -1,10 +1,10 @@
-"""Sealed read-only base layer of the genuine iOS 26.5 (23F77) RuntimeRoot for the resource view.
+"""Sealed read-only base layer of a genuine iOS simulator RuntimeRoot (a pinned runtime build) for the resource view.
 
 The composed runtime the resource view links to is a DemoApp load closure (3,178 of 727,863 manifest entries).
 A base layer is any subset of the genuine RuntimeRoot (the wave-1 dependency closure today, the complete runtime
 later) laid out at its manifest-relative paths under DIR/RuntimeRoot. Every entry is checked against the pinned full
-manifest of its runtime build (MANIFESTS: the decompressed manifest.jsonl sha256 per build; FULL_MANIFEST is the
-26.5 23F77 default) when the layer is sealed: files by size
+manifest of its runtime build (MANIFESTS, from the runtime descriptors: the decompressed manifest.jsonl sha256 per
+build; FULL_MANIFEST is the default runtime's) when the layer is sealed: files by size
 and sha256, directories by type, symlinks by their exact target text. Nothing else may be present. Sealing makes the
 tree read-only (directories 0555, files 0444 or 0555 as in the manifest) and writes:
 
@@ -29,17 +29,23 @@ import lzma
 import os
 from pathlib import Path, PurePosixPath
 import stat
+import importlib.util
+
+
+def _runtime_pins():
+    spec = importlib.util.spec_from_file_location('frostline_runtime_pins_bl', Path(__file__).with_name('runtime_pins.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 
 KIND = 'frostline-runtime-base-layer'
-# The pinned full runtime manifests, as data: runtime build -> (runtime version, decompressed manifest sha256).
-# A manifest selects its row by its own digest; a new runtime is one more row (frostline_setup.BUILDS names the same pin).
-MANIFESTS = {
-    '23F77': ('26.5', '0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9'),
-    # lab 3 v190: the v127 27.2 extraction's manifest with Apple's 176 absolute link targets and the 3 links 7-Zip
-    # refuses put back (819,848 entries, 261 symlinks); a fresh `frostline setup` download verifies against it.
-    '24B8117': ('27.2', '5bbe7e0fa294f72ad1d481224863bfefdcc026c710c5d5bc6eb7e8cd94af9eee'),
-}
-FULL_MANIFEST = MANIFESTS['23F77'][1]
+_PINS = _runtime_pins()
+# The pinned full runtime manifests, as data (canon/stack/runtimes/<key>.json pins.base_layer): runtime build ->
+# (runtime version, decompressed manifest sha256). A manifest selects its row by its own digest (lab 3 v190, #1232).
+MANIFESTS = _PINS.MANIFESTS
+FULL_MANIFEST = MANIFESTS[_PINS.DEFAULT_BUILD][1]   # the default runtime's
+# base_layer_cache adds this to the module identity: a verdict cached under this file's hash must not outlive the pins
+PINS_DIGEST = _PINS.digest({'manifests': MANIFESTS})
 MANIFEST_PREFIX = 'Contents/Resources/RuntimeRoot/'
 ROOT = 'RuntimeRoot'
 INVENTORY = 'inventory.jsonl.xz'
@@ -84,6 +90,12 @@ def build_of(manifest_sha256):
         if digest == manifest_sha256:
             return build, version
     raise AssertionError('manifest differs from every pinned full runtime manifest')
+
+
+def checks_text(build):
+    """The receipt's `checks` field (23F77 receipts keep their exact bytes)."""
+    return ('every entry is in the pinned %s manifest with the same type; files match its size and sha256; '
+            'symlinks match its target text; parents present; tree made read-only before the stat digest' % build)
 
 
 def manifest_entries(manifest, with_pin=False):

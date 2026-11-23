@@ -4,6 +4,7 @@ Original hardlink targets are receipt metadata only. Never open those targets or
 admit another framework. No Apple bytes are embedded in this helper.
 """
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -12,8 +13,23 @@ import stat
 
 FRAMEWORK = 'System/Library/PrivateFrameworks/TextInputUI.framework'
 RUNTIME_PREFIX = 'Contents/Resources/RuntimeRoot/'
-FULL_MANIFEST = '0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9'
-FULL_RECEIPT = 'a33d16727f7a2c041e16f80b71f6e6cebc4de5ac88ba9b33536d172daa62b231'
+def _runtime_pins():
+    spec = importlib.util.spec_from_file_location('frostline_runtime_pins_tiu', Path(__file__).with_name('runtime_pins.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+_PINS = _runtime_pins()
+# the default runtime's Mac-captured pins (iOS-version-as-data: from the runtime descriptors, not literals here)
+_DEFAULT = _PINS.ADDITIONS[_PINS.DEFAULT_BUILD]
+FULL_MANIFEST = _DEFAULT['source_full_manifest_sha256']
+FULL_RECEIPT = _DEFAULT['source_full_receipt_sha256']
+
+
+def _pinned_runtime(record):
+    """The record names the default runtime, whose pins FULL_MANIFEST/FULL_RECEIPT are (B8 accepted the default pair only)."""
+    return _PINS.default_runtime(record.get('runtime_version'), record.get('runtime_build'))
 ENTRIES_SHA = '4b8757cdf8a9a997de94b37b2fdd1c5e5dd91a86ecf57ba9b79dc4c616a54793'
 NORMALIZATION = 'Manifest hardlinks copied as independent byte-identical regular files (nlink1); original file/dir modes preserved; no symlinks or source aliases.'
 ENTRY_COUNT = 240
@@ -139,7 +155,7 @@ def verify(directory, digest):
                             'source_full_receipt_sha256', 'framework_relative', 'consumer',
                             'source_entries', 'source_entries_sha256', 'binary_sha256', 'normalization'}, 'TextInputUI receipt fields changed'
     assert receipt['kind'] == 'pinned-runtime-additive-framework-input'
-    assert receipt['runtime_version'] == '26.5' and receipt['runtime_build'] == '23F77'
+    assert _pinned_runtime(receipt), 'runtime is not a pinned build'
     assert receipt['source_full_manifest_sha256'] == FULL_MANIFEST
     assert receipt['source_full_receipt_sha256'] == FULL_RECEIPT
     assert receipt['framework_relative'] == FRAMEWORK

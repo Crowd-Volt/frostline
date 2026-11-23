@@ -121,8 +121,8 @@
     "digest": "7376ee150ff8a862e8f9766d1b30dcb86c10bb56a2d7f497d0173d17dfe69b5b"
    },
    "version": {
-    "count": 6,
-    "digest": "6e2d463d806fe6a51990b8320903af353b567cda9fa4a4b8a10e89646b44876c"
+    "count": 4,
+    "digest": "4fdd94878cc58f17abb2db2059838f8ad21150918a3f780c3aefe000f3c9aba2"
    }
   },
   "canon/stack/tools/frostline_autopsy.py": {
@@ -149,12 +149,6 @@
     "digest": "5f015369b2da6733744efc2ea4144bcc396a3572e851b377d8dd55e4a0de8310"
    }
   },
-  "canon/stack/tools/frostline_derive.py": {
-   "version": {
-    "count": 1,
-    "digest": "0b1e6930fc29d5f8c59a275643f4c372e8dae57264143191aeef7675c25ffcb0"
-   }
-  },
   "canon/stack/tools/frostline_doctor.py": {
    "offset": {
     "count": 28,
@@ -177,20 +171,12 @@
    "offset": {
     "count": 1,
     "digest": "be60750fbef52e47991da306858543ba0855e5471dfb38a5172554549f4cad34"
-   },
-   "version": {
-    "count": 2,
-    "digest": "657e5901adf82effd65a2dce9815f218eec04b840b5324066ef90a53b2ecac96"
    }
   },
   "canon/stack/tools/frostline_human.py": {
    "offset": {
     "count": 4,
     "digest": "c4a0a45a33cb4a21671d417228787bf0f9f533cb5e1c6c5fb5f5c1106c3dffff"
-   },
-   "version": {
-    "count": 4,
-    "digest": "b3d4d8064509e0d80656e728c394f5053ac241ee28584e845bdb602537744966"
    }
   },
   "canon/stack/tools/frostline_mcpimg.py": {
@@ -229,20 +215,14 @@
     "digest": "b9622114f671b341a44295ccfb853d8275ef758c8729296a3114e69a79005605"
    }
   },
-  "canon/stack/tools/frostline_run.py": {
-   "offset": {
-    "count": 3,
-    "digest": "a59b46f24b12e863d3366f595626fd4b79e77226174d7aa6921ef9e73700cc06"
-   }
-  },
   "canon/stack/tools/frostline_setup.py": {
    "offset": {
-    "count": 8,
-    "digest": "ac09407a814bdddeef90f6efd7983e28b83480db91fbb36710de86fb65abba24"
+    "count": 6,
+    "digest": "3109cec9a437bca3476e073f4ee225c82ac5cef5f04953e5add11264fffd56ac"
    },
    "version": {
-    "count": 14,
-    "digest": "249d7440c56922ce5bf8f60ba1e023e4ebe0f9526521d65c81c01e5d6b4a5444"
+    "count": 6,
+    "digest": "666260104e970f3c782bda394a6ea641c865225d72070234297270a2852bfcec"
    }
   },
   "canon/stack/tools/frostline_stats.py": {
@@ -391,8 +371,8 @@
   },
   "runtime/arm-display/display.c": {
    "offset": {
-    "count": 23,
-    "digest": "34fcf171d76010f34ba2876b6897bfb6a55e641a433b3f79606abd1b13ee6ad4"
+    "count": 19,
+    "digest": "788862c21d14f2e3460642702163a5a92a3f23d4200040f536d9449a2685dcbb"
    },
    "version": {
     "count": 3,
@@ -623,18 +603,18 @@
   },
   "runtime/arm-genuine-ca/sw_hidden_skip.h": {
    "offset": {
-    "count": 22,
-    "digest": "bf6fcc977284ef92207c0467da09bb9ac47990e843711c3d418879c9f7293801"
+    "count": 19,
+    "digest": "9252d8741940885ac42f3a97b228fdc3bb2d1297389443afb3f6570ecd5a6636"
    },
    "version": {
-    "count": 1,
-    "digest": "48698801c84766dfbff4d7792487d41f2921bed49990dba0996221044239ce2b"
+    "count": 3,
+    "digest": "8cc25c753d3b897c1e41a9d2de33ee3299408113664f9f5cecba2752b2f68bef"
    }
   },
   "runtime/arm-genuine-ca/sw_ignore_alpha.h": {
    "offset": {
-    "count": 6,
-    "digest": "716256cb5923c205ee012bbaecdf37bca0d0391f06733c356c0e09eea6343506"
+    "count": 5,
+    "digest": "828ec925c6501a60fe4d80d22632959b30086bd700082e29718fade2f7ba394b"
    },
    "version": {
     "count": 1,
@@ -1633,12 +1613,12 @@
   },
   "runtime/linux-ls-register/ls_register.m": {
    "offset": {
-    "count": 11,
-    "digest": "cf8a7c93a6282dd2afb48a6fec21939bc9adcc3f055e65b1238fe706a96d1706"
+    "count": 7,
+    "digest": "3811a5c4f9204b644a7e7d98c9d298da372d661038ed5ddd12282fcaa7c8b02d"
    },
    "version": {
     "count": 2,
-    "digest": "fffe4ba85828c7f0851eeb568f3222976b086778595589261f9a595861eaa641"
+    "digest": "e237b1c78b0163a03ea688bee5dc2c840fc839cfd258b4bc67a6962768c0eedf"
    }
   },
   "runtime/linux-ui-observer/extension_registry.m": {
@@ -1649,8 +1629,8 @@
   },
   "runtime/linux-ui-observer/gl_clip_edge.m": {
    "offset": {
-    "count": 3,
-    "digest": "b27b49e88ff606e5f8a74552dbfbe12bef3cc2ac480126e5c2c545a5b63f2b5e"
+    "count": 2,
+    "digest": "f23b8ad2caa35d5e588065bf273900ff08a386b15f82d713d15fd3f2054de116"
    },
    "version": {
     "count": 4,
@@ -1682,23 +1662,19 @@
    }
   },
   "runtime/linux-ui-observer/passthrough_gate.m": {
-   "offset": {
-    "count": 2,
-    "digest": "21b11bd10ed087729c75cb40ae7b763db58f60c77efdea6f76768ac10e429d25"
-   },
    "version": {
-    "count": 4,
-    "digest": "5f0773b4a918393094f8f70ef67ba7e8e318df2306dbd0cf4ebd0c6edb11837f"
+    "count": 2,
+    "digest": "a5653e7169321715e5895fa6dc3a20a48c8212606e5a2867138ccc6640f6e732"
    }
   },
   "runtime/linux-ui-observer/runloop_fairness.m": {
    "offset": {
-    "count": 4,
-    "digest": "e697e0e18a9c3041485ce397c1597ad17a038b625f3067bc493619bd4bf02928"
+    "count": 1,
+    "digest": "ff671b9841c0cde22d8273980a401eb7ca09c7363553999c91725a5418dd70f6"
    },
    "version": {
-    "count": 3,
-    "digest": "9421b11c2dea40c9df50088ed37e47c2619fcabc4256d36f2f8f8fc78a151c15"
+    "count": 2,
+    "digest": "93648531b8768b370a13708800a0db1848f912a0b89a87efb937a840b5921a9f"
    }
   },
   "runtime/linux-ui-observer/share_sheet.m": {
@@ -1763,20 +1739,14 @@
   },
   "runtime/ui-runtime-inputs/additions.py": {
    "version": {
-    "count": 4,
-    "digest": "aaf6cd2b902263dfe9a9e56d4faf314a736c6240004e5c6db940407592608c48"
-   }
-  },
-  "runtime/ui-runtime-inputs/test_additions_pins.py": {
-   "version": {
-    "count": 5,
-    "digest": "2ccec67dc5aeb35f2e3ddf4c6a193fbe33dd9114fd5d5ac50353b177e61519a0"
+    "count": 3,
+    "digest": "7956c870535e547920562856eb85ec7213cd97db542ca0c5a416771ddf4e40df"
    }
   },
   "runtime/ui-runtime-inputs/base_layer.py": {
    "version": {
-    "count": 5,
-    "digest": "979cf3af6c57ca09753faaaff7c40ab31492e69f19f3bf83247b3e090fb4f5d2"
+    "count": 2,
+    "digest": "32f25d0da50a5c42d93db3043cbf155626a64c929d3db16ffb5d4c1e8adf0c70"
    }
   },
   "runtime/ui-runtime-inputs/dh_cache_pins.py": {
@@ -1843,8 +1813,20 @@
     "digest": "abfad6c0d0b7848ac29bf3d94ea2cb44142893718fd2abe6e7d375c8515970fd"
    },
    "version": {
-    "count": 6,
-    "digest": "07d846cf0e61991d3258ee9ce8e6350ebe2cc48963e9f595dc9dc97fcaabfbc0"
+    "count": 2,
+    "digest": "5d33fa7fa9f441b713b6d68bc42f8f9186550665fad64a41c29ce4a92a23aa6f"
+   }
+  },
+  "runtime/ui-runtime-inputs/runtime_pins.py": {
+   "version": {
+    "count": 1,
+    "digest": "f7a00664278322f70b45e7e5ec8594a82ef670ab54d6b5bd9a64806992c91f89"
+   }
+  },
+  "runtime/ui-runtime-inputs/test_additions_pins.py": {
+   "version": {
+    "count": 5,
+    "digest": "2ccec67dc5aeb35f2e3ddf4c6a193fbe33dd9114fd5d5ac50353b177e61519a0"
    }
   },
   "runtime/ui-runtime-inputs/test_base_layer_builds.py": {
@@ -1869,12 +1851,6 @@
    "version": {
     "count": 1,
     "digest": "5b72b8e77438f8baf9a5695623380e44188d0d6584c6d23d1a7e512d2383e5e1"
-   }
-  },
-  "runtime/ui-runtime-inputs/textinputui.py": {
-   "version": {
-    "count": 1,
-    "digest": "1c6472bf9cde64c1492b5992fd809916b6f85c76e68beacc5a906b7d696f4689"
    }
   }
  },

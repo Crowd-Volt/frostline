@@ -65,8 +65,11 @@ class ExportImport(unittest.TestCase):
         (setup / 'manifests/t.jsonl.xz').write_bytes(lzma.compress(raw))
         pin = hashlib.sha256(raw).hexdigest()
         bl = (REPO / 'runtime/ui-runtime-inputs/base_layer.py').read_text()
-        bl = bl.replace(S.BUILDS[S.DEFAULT_KEY]['manifest_sha256'], pin)   # lab 3 v190: the 23F77 row of base_layer.MANIFESTS
         (t / 'base_layer.py').write_text(bl)
+        # base_layer.py reads its manifest pins from runtime_pins.py beside it (the runtime descriptors); the copy gets
+        # a stand-in that pins this test's manifest as the 23F77 row
+        (t / 'runtime_pins.py').write_text(f'MANIFESTS = {{"23F77": ("26.5", {pin!r})}}\nADDITIONS = {{}}\nDEFAULT_BUILD = "23F77"\n'
+                                           'def digest(table):\n    return "0" * 64\n')
         self.row = dict(S.BUILDS[S.DEFAULT_KEY], manifest='manifests/t.jsonl.xz', manifest_sha256=pin,
                         runtime_bytes=sum(map(len, files.values())), build='23F77')
         self.key = 'test-key'

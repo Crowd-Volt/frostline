@@ -17,16 +17,63 @@
  * island that returns when node && (node->flags & 0x18) && !(node->flags & 0x1000), else runs the original first instruction and
  * continues at +0xe7edc. The 16 pinned bytes at the entry are checked before anything is written; any mismatch leaves QuartzCore
  * unchanged (one log line). FROSTLINE_HIDDEN_SKIP=0 turns it off. */
-#define CVHID_ABF 0xe7ed8   /* CA::Render::Updater::add_background_filters_(GlobalState&, LocalState&, Layer const*, LayerNode*, ...) */
+/* CA::Render::Updater::add_background_filters_(GlobalState&, LocalState&, Layer const*, LayerNode*, ...) and its 4 entry words
+ * (sub sp,#0xa0; stp x28,x27; stp x26,x25; stp x24,x23 on 23F77) per QuartzCore LC_UUID: canon/stack/runtimes/<runtime>.json
+ * patch anchor quartzcore.updater.add-background-filters. */
+/* BEGIN GENERATED runtime anchors (canon/stack/runtimes/runtime_anchor_scan.py emit-c): do not edit, rescan. */
+#ifndef FL_ANCHOR_ROW_DEFINED
+#define FL_ANCHOR_ROW_DEFINED 1
+#include <stdint.h>
+#include <string.h>
+/* One runtime's site of a patch anchor: the image's LC_UUID, the site's offset from the image header, and what the
+ * code must find at the site before it touches it (nwords instruction words, or the SHA-256 of sha_bytes bytes). */
+typedef struct fl_anchor_row {
+    const char *runtime;
+    uint8_t uuid[16];
+    uint32_t offset, nwords, words[8], sha_bytes;
+    uint8_t sha256[32];
+} fl_anchor_row;
+/* The LC_UUID of a loaded 64-bit Mach-O image (file or shared cache), or NULL. */
+static inline __attribute__((unused)) const uint8_t *fl_anchor_image_uuid(const void *header) {
+    uint32_t h[6];
+    if (!header) return 0;
+    memcpy(h, header, sizeof h);
+    if (h[0] != 0xfeedfacfu) return 0;
+    const uint8_t *lc = (const uint8_t *)header + 32, *end = lc + h[5];
+    for (uint32_t i = 0; i < h[4] && lc + 8 <= end; i++) {
+        uint32_t c[2];
+        memcpy(c, lc, sizeof c);
+        if (c[1] < 8 || lc + c[1] > end) return 0;
+        if (c[0] == 0x1b && c[1] >= 24) return lc + 8;
+        lc += c[1];
+    }
+    return 0;
+}
+/* The row for the image at header (matched by its LC_UUID), or NULL: no row means this runtime has no measured site. */
+static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const fl_anchor_row *rows, unsigned n, const void *header) {
+    const uint8_t *u = fl_anchor_image_uuid(header);
+    for (unsigned i = 0; u && i < n; i++)
+        if (!memcmp(rows[i].uuid, u, 16)) return &rows[i];
+    return 0;
+}
+#define FL_ANCHOR(name, header) fl_anchor_find(fl_anchor_##name, (unsigned)(sizeof(fl_anchor_##name) / sizeof(fl_anchor_##name[0])), (header))
+#endif
+/* quartzcore.updater.add-background-filters: CA::Render::Updater::add_background_filters_ in QuartzCore.framework/QuartzCore */
+enum { fl_anchor_cvhid_abf_23F77 = 0xe7ed8 };   /* compile-time only: the dh cache pin declaration asserts against it */
+static const fl_anchor_row fl_anchor_cvhid_abf[] __attribute__((unused)) = {
+    {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0xe7ed8, 4, {0xd10283ff,0xa9046ffc,0xa90567fa,0xa9065ff8}, 0, {0}},
+};
+/* END GENERATED runtime anchors */
 /* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
-DH_CACHE_TEXT("hidden-skip.add-background-filters", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", CVHID_ABF, 0xe7ed8, 16);
-DH_CACHE_ISLAND("hidden-skip", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", CVHID_ABF, 48, 0xe7ed8);
+DH_CACHE_TEXT("hidden-skip.add-background-filters", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvhid_abf_23F77, 0xe7ed8, 16);
+DH_CACHE_ISLAND("hidden-skip", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvhid_abf_23F77, 48, 0xe7ed8);
 
 static int cvhid_install(const void *qcBase){
     const char *e=getenv("FROSTLINE_HIDDEN_SKIP");if(e && !strcmp(e,"0")){fprintf(stderr,"frostline-hidden-skip off (FROSTLINE_HIDDEN_SKIP=0)\n");return 0;}
-    static const uint32_t pin[4]={0xd10283ffu,0xa9046ffcu,0xa90567fau,0xa9065ff8u};   /* sub sp,#0xa0; stp x28,x27; stp x26,x25; stp x24,x23 */
-    uint32_t *w=(uint32_t *)((uintptr_t)qcBase+CVHID_ABF);
-    if(memcmp(w,pin,sizeof(pin))){fprintf(stderr,"frostline-hidden-skip refused: entry words %08x %08x\n",w[0],w[1]);return EPROTO;}
+    const fl_anchor_row *at=FL_ANCHOR(cvhid_abf,qcBase);
+    if(!at||at->nwords!=4){fprintf(stderr,"frostline-hidden-skip refused: no add_background_filters_ anchor for this QuartzCore LC_UUID\n");return EPROTO;}
+    uint32_t *w=(uint32_t *)((uintptr_t)qcBase+at->offset);
+    if(memcmp(w,at->words,4*at->nwords)){fprintf(stderr,"frostline-hidden-skip refused: entry words %08x %08x\n",w[0],w[1]);return EPROTO;}
     size_t page=getpagesize();
     uint32_t code[12]={
         0xb40000e3u,   /* cbz  x3, 1f            (no node: original) */
@@ -36,7 +83,7 @@ static int cvhid_install(const void *qcBase){
         0xf274021fu,   /* tst  x16, #0x1000      (kept although hidden: the renderer draws it) */
         0x54000041u,   /* b.ne 1f */
         0xd65f03c0u,   /* ret                    (the renderer skips this node: no contribution) */
-        0xd10283ffu,   /* 1: sub sp, sp, #0xa0   (the original first instruction) */
+        at->words[0],  /* 1: the original first instruction (sub sp, sp, #0xa0 on 23F77; pinned, not PC-relative) */
         0x58000050u,   /* ldr  x16, 2f */
         0xd61f0200u,   /* br   x16 */
         0,0};          /* 2: .quad entry + 4 */

@@ -1126,20 +1126,66 @@ static int uis_capture_child_audit(const void *bytes,size_t length,const struct 
  IOHID_LEASE_STORE(uis_audit_state,1,memory_order_release);
  return 0;
 }
+/* xpc_endpoint_copy_listener_port_4sim per libxpc LC_UUID: canon/stack/runtimes/<runtime>.json patch anchor
+ * libxpc.copy-listener-port-4sim (its export offset and its first 8 instruction words). */
+/* BEGIN GENERATED runtime anchors (canon/stack/runtimes/runtime_anchor_scan.py emit-c): do not edit, rescan. */
+#ifndef FL_ANCHOR_ROW_DEFINED
+#define FL_ANCHOR_ROW_DEFINED 1
+#include <stdint.h>
+#include <string.h>
+/* One runtime's site of a patch anchor: the image's LC_UUID, the site's offset from the image header, and what the
+ * code must find at the site before it touches it (nwords instruction words, or the SHA-256 of sha_bytes bytes). */
+typedef struct fl_anchor_row {
+    const char *runtime;
+    uint8_t uuid[16];
+    uint32_t offset, nwords, words[8], sha_bytes;
+    uint8_t sha256[32];
+} fl_anchor_row;
+/* The LC_UUID of a loaded 64-bit Mach-O image (file or shared cache), or NULL. */
+static inline __attribute__((unused)) const uint8_t *fl_anchor_image_uuid(const void *header) {
+    uint32_t h[6];
+    if (!header) return 0;
+    memcpy(h, header, sizeof h);
+    if (h[0] != 0xfeedfacfu) return 0;
+    const uint8_t *lc = (const uint8_t *)header + 32, *end = lc + h[5];
+    for (uint32_t i = 0; i < h[4] && lc + 8 <= end; i++) {
+        uint32_t c[2];
+        memcpy(c, lc, sizeof c);
+        if (c[1] < 8 || lc + c[1] > end) return 0;
+        if (c[0] == 0x1b && c[1] >= 24) return lc + 8;
+        lc += c[1];
+    }
+    return 0;
+}
+/* The row for the image at header (matched by its LC_UUID), or NULL: no row means this runtime has no measured site. */
+static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const fl_anchor_row *rows, unsigned n, const void *header) {
+    const uint8_t *u = fl_anchor_image_uuid(header);
+    for (unsigned i = 0; u && i < n; i++)
+        if (!memcmp(rows[i].uuid, u, 16)) return &rows[i];
+    return 0;
+}
+#define FL_ANCHOR(name, header) fl_anchor_find(fl_anchor_##name, (unsigned)(sizeof(fl_anchor_##name) / sizeof(fl_anchor_##name[0])), (header))
+#endif
+/* libxpc.copy-listener-port-4sim: xpc_endpoint_copy_listener_port_4sim in /usr/lib/system/libxpc.dylib */
+enum { fl_anchor_uis_listener_port_23F77 = 0x22e04 };   /* compile-time only: the dh cache pin declaration asserts against it */
+static const fl_anchor_row fl_anchor_uis_listener_port[] __attribute__((unused)) = {
+    {"ios-26.5-23F77", {0xff,0x60,0x3b,0x08,0x46,0x1e,0x35,0xc4,0x82,0xe6,0x3a,0xd8,0xe5,0xd1,0x28,0x48}, 0x22e04, 8, {0x17fffec1,0x17ff8d71,0xf9400c08,0xf9400c29,0xeb09011f,0x1a9f17e0,0xd65f03c0,0x91006000}, 0, {0}},
+};
+/* END GENERATED runtime anchors */
 static mach_port_t uis_copy_listener_port(xpc_endpoint_t endpoint) {
  typedef mach_port_t (*copy_fn)(xpc_endpoint_t);
  void *symbol=dlsym(RTLD_DEFAULT,"xpc_endpoint_copy_listener_port_4sim");
  Dl_info binding={0},anchor={0};
- static const unsigned char code[32]={0xc1,0xfe,0xff,0x17,0x71,0x8d,0xff,0x17,0x08,0x0c,0x40,0xf9,0x29,0x0c,0x40,0xf9,0x1f,0x01,0x09,0xeb,0xe0,0x17,0x9f,0x1a,0xc0,0x03,0x5f,0xd6,0x00,0x60,0x00,0x91};
+ const fl_anchor_row *site=NULL;
  if(!symbol||!dladdr(symbol,&binding)||!dladdr((const void *)xpc_endpoint_create,&anchor)||
-    !binding.dli_fname||binding.dli_fbase!=anchor.dli_fbase||
-    (uintptr_t)symbol-(uintptr_t)binding.dli_fbase!=0x22e04||memcmp(symbol,code,sizeof(code)))return MACH_PORT_NULL;
+    !binding.dli_fname||binding.dli_fbase!=anchor.dli_fbase||!(site=FL_ANCHOR(uis_listener_port,binding.dli_fbase))||
+    (uintptr_t)symbol-(uintptr_t)binding.dli_fbase!=site->offset||memcmp(symbol,site->words,4*site->nwords))return MACH_PORT_NULL;
  const char *suffix="/usr/lib/system/libxpc.dylib";
  size_t length=strlen(binding.dli_fname),suffix_length=strlen(suffix);
  if(length<suffix_length||strcmp(binding.dli_fname+length-suffix_length,suffix))return MACH_PORT_NULL;
  mach_port_t port=((copy_fn)symbol)(endpoint);
  char record[384];int n=snprintf(record,sizeof(record),
-  "{\"event\":\"listener-port-export\",\"expected_libxpc_sha256\":\"881bf664546a48e7a3ad84da34c794f76e2557ff5cd96ce8f987aa7baac22c5b\",\"export_offset\":\"0x22e04\",\"live_code32_matched\":true,\"port\":%u,\"ui_passed\":false,\"actual_input\":false}",port);
+  "{\"event\":\"listener-port-export\",\"anchor_runtime\":\"%s\",\"export_offset\":\"0x%x\",\"live_code32_matched\":true,\"port\":%u,\"ui_passed\":false,\"actual_input\":false}",site->runtime,(unsigned)site->offset,port);
  uis_record_json(NULL,record,(size_t)n);return port;
 }
 void linux_display_finish(void) {
@@ -2135,16 +2181,16 @@ static void frontboard_xpc_peer_event(unsigned peer_index,xpc_object_t message) 
  frontboard_xpc_record(index,peer_index,message);
 }
 /* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
-DH_CACHE_CODE("display.libxpc-endpoint-binding", "/usr/lib/system/libxpc.dylib", 0x22e04, 0x22e04, 32);
+DH_CACHE_CODE("display.libxpc-endpoint-binding", "/usr/lib/system/libxpc.dylib", fl_anchor_uis_listener_port_23F77, 0x22e04, 32);
 static int frontboard_xpc_start(void) {
  typedef mach_port_t (*copy_listener_port_fn)(xpc_endpoint_t);
  void *symbol=dlsym(RTLD_DEFAULT,"xpc_endpoint_copy_listener_port_4sim");
  Dl_info binding={0},anchor={0};
- static const unsigned char pinned_code[32]={0xc1,0xfe,0xff,0x17,0x71,0x8d,0xff,0x17,0x08,0x0c,0x40,0xf9,0x29,0x0c,0x40,0xf9,0x1f,0x01,0x09,0xeb,0xe0,0x17,0x9f,0x1a,0xc0,0x03,0x5f,0xd6,0x00,0x60,0x00,0x91};
+ const fl_anchor_row *site=NULL;   /* patch anchor libxpc.copy-listener-port-4sim (GENERATED block above) */
  if(!symbol||!dladdr(symbol,&binding)||!dladdr((const void *)xpc_endpoint_create,&anchor)||
-    !binding.dli_fname||binding.dli_fbase!=anchor.dli_fbase||
-    (uintptr_t)symbol-(uintptr_t)binding.dli_fbase!=0x22e04||
-    !dh_code_same(symbol,pinned_code,sizeof(pinned_code)))return ENOTSUP;   /* lab 2 t176: cache rewrites allowed (dh_image.h) */
+    !binding.dli_fname||binding.dli_fbase!=anchor.dli_fbase||!(site=FL_ANCHOR(uis_listener_port,binding.dli_fbase))||
+    (uintptr_t)symbol-(uintptr_t)binding.dli_fbase!=site->offset||
+    !dh_code_same(symbol,site->words,4*site->nwords))return ENOTSUP;   /* lab 2 t176: cache rewrites allowed (dh_image.h) */
  const char *suffix="/usr/lib/system/libxpc.dylib";size_t path_length=strlen(binding.dli_fname),suffix_length=strlen(suffix);
  if(path_length<suffix_length||strcmp(binding.dli_fname+path_length-suffix_length,suffix))return ENOTSUP;
  frontboard_xpc_queue=dispatch_queue_create("com.rowan.display.frontboard-xpc",DISPATCH_QUEUE_SERIAL);
@@ -2183,8 +2229,8 @@ static int frontboard_xpc_start(void) {
  FILE *file=fopen("/frames/frontboard-xpc-listener.json","wbx");if(!file){rc=errno;goto failed;}
  fprintf(file,"{\"kind\":\"frontboard-xpc-transport-listener\",\"image\":");frontboard_json_string(file,binding.dli_fname,path_length,1024);
  fputs(",\"symbol\":",file);frontboard_json_string(file,binding.dli_sname,binding.dli_sname?strlen(binding.dli_sname):0,128);
- fprintf(file,",\"expected_image_sha256\":\"881bf664546a48e7a3ad84da34c794f76e2557ff5cd96ce8f987aa7baac22c5b\",\"image_base\":\"%p\",\"export_address\":\"%p\",\"export_offset\":\"0x22e04\",\"live_code32_matched\":true,\"listener_port\":%u,\"send_right_verified\":true,\"max_retained_peers\":%u,\"max_retained_messages\":%u,\"retained_until_provider_exit\":true,\"semantic_reply_sent\":false,\"activation_qualified\":false,\"ui_passed\":false,\"actual_input\":false}\n",
-  binding.dli_fbase,symbol,frontboard_xpc_port,FRONTBOARD_XPC_MAX_PEERS,FRONTBOARD_XPC_MAX_MESSAGES);
+ fprintf(file,",\"anchor_runtime\":\"%s\",\"image_base\":\"%p\",\"export_address\":\"%p\",\"export_offset\":\"0x%x\",\"live_code32_matched\":true,\"listener_port\":%u,\"send_right_verified\":true,\"max_retained_peers\":%u,\"max_retained_messages\":%u,\"retained_until_provider_exit\":true,\"semantic_reply_sent\":false,\"activation_qualified\":false,\"ui_passed\":false,\"actual_input\":false}\n",
+  site->runtime,binding.dli_fbase,symbol,(unsigned)site->offset,frontboard_xpc_port,FRONTBOARD_XPC_MAX_PEERS,FRONTBOARD_XPC_MAX_MESSAGES);
  int write_failed=ferror(file);if(fclose(file)||write_failed){rc=EIO;goto failed;}
  frontboard_admit_service(frontboard_xpc_port);
  fprintf(stderr,"linux-display frontboard-xpc-listener started port=%u peers-bound=%u messages-bound=%u transport-only=1 semantic-replies=0\n",frontboard_xpc_port,FRONTBOARD_XPC_MAX_PEERS,FRONTBOARD_XPC_MAX_MESSAGES);

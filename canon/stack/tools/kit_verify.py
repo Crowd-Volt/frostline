@@ -59,9 +59,28 @@ def save_stat_cache(content, files):
         pass
 
 
+def runtime_catalog_problems(files: dict[str, str]) -> list[str]:
+    prefix = "stack/runtimes/"
+    root = HOME / prefix
+    recorded = {name for name in files if name.startswith(prefix)}
+    if not recorded and not root.exists() and "stack/tools/frostline_runtimes.py" not in files:
+        return []
+    present = {
+        path.relative_to(HOME).as_posix()
+        for path in [root / "runtime_descriptor.py", *root.glob("ios-*.json")]
+        if path.is_file()
+    }
+    problems = ["not sealed: " + name for name in sorted(present - recorded)]
+    if prefix + "runtime_descriptor.py" not in recorded or not any(
+        Path(name).parent == Path(prefix) and Path(name).match("ios-*.json") for name in recorded
+    ):
+        problems.append("KIT-FILES.json is missing the runtime descriptor loader or catalog")
+    return problems
+
+
 def verify():
-    problems = []
     kf = json.loads((HOME / 'stack/KIT-FILES.json').read_text())
+    problems = runtime_catalog_problems(kf['files'])
     recipe = json.loads((HOME / 'stack/core.json').read_text())
     if hashlib.sha256(json.dumps(kf['files'], sort_keys=True).encode()).hexdigest() != kf['content_sha256']:
         problems.append('KIT-FILES.json content digest differs')

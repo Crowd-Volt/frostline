@@ -46,6 +46,7 @@ def anchor(**kw) -> dict:
 def tiny_descriptor(anchors, audit=None) -> dict:
     d = copy.deepcopy(RD.load_descriptor())
     d['patch_anchors'] = anchors
+    d['status'] = 'complete' if anchors else 'partial'   # schema 2: a complete descriptor carries its anchors
     if audit is not None:
         d['audit'] = audit
     return d

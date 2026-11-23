@@ -22,6 +22,7 @@ import time
 import zipfile
 from collections import deque
 from pathlib import Path
+from types import ModuleType
 
 import frostline_ui as U
 import frostline_users as USERS
@@ -30,6 +31,22 @@ SETTINGS_APP = 'Applications/Preferences.app'   # Apple's Settings, from the use
 
 
 # ---------------------------------------------------------------------------------------------------- output mode
+
+_RUNTIMES = []
+
+
+def _runtimes() -> ModuleType:
+    """frostline_runtimes.py beside this file (the default runtime, from the runtime descriptors); loaded once."""
+    if not _RUNTIMES:
+        import importlib.util as _ilu
+        spec = _ilu.spec_from_file_location('frostline_runtimes', Path(__file__).resolve().with_name('frostline_runtimes.py'))
+        if spec is None or spec.loader is None:
+            raise SystemExit("frostline: cannot load the runtime catalog reader")
+        m = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        _RUNTIMES.append(m)
+    return _RUNTIMES[0]
+
 
 def wants_json(argv_json=False):
     mode = os.environ.get('FROSTLINE_OUTPUT', '').lower()
@@ -109,7 +126,11 @@ def runtime_layer(cfg):
         m = json.loads((cfg.state / 'machine.json').read_text())
         return Path(m['runtime_base']['path'])
     except (OSError, ValueError, KeyError):
-        p = Path(cfg.cache) / 'runtimes' / 'ios-26.5-23F77-arm64'
+        try:
+            key = _runtimes().default_setup_key()
+        except SystemExit:
+            return None
+        p = Path(cfg.cache) / 'runtimes' / key
         return p if p.is_dir() else None
 
 
@@ -1092,12 +1113,12 @@ def overview(ui, cfg, read_session):
     apps = list_apps(cfg)
     s = read_session()
     lines = ['%s  %s' % (ui.c('1', 'Frostline %s' % version), _dim(ui, 'iOS simulator apps on this Linux box')), '']
-    lines.append('  Runtime   %s' % ('iOS 26.5 (23F77), ready' if ready else ui.c('33', 'not set up yet')))
+    lines.append('  Runtime   %s' % (f"{_runtimes().default_label()}, ready" if ready else ui.c('33', 'not set up yet')))
     lines.append('  Apps      %s' % (', '.join(a['name'] for a in apps[:6]) + (' …' if len(apps) > 6 else '') if apps else 'none added'))
     lines.append('  Running   %s' % ((s.get('app') or {}).get('app_name', 'an app').removesuffix('.app') if s and s.get('state') == 'ready' else 'nothing'))
     lines.append('')
     if not ready:
-        steps = [('frostline setup', 'get iOS 26.5 from Apple (about 12 min)'), ('frostline add MyApp.app', 'install your simulator build'),
+        steps = [('frostline setup', f"get iOS {_runtimes().default_version()} from Apple (about 12 min)"), ('frostline add MyApp.app', 'install your simulator build'),
                  ('frostline up MyApp', 'launch it')]
     elif not apps:
         steps = [('frostline add MyApp.app', 'install your simulator build'), ('frostline up settings', 'or open iOS Settings right now')]
@@ -1111,7 +1132,7 @@ def overview(ui, cfg, read_session):
 
 
 HELP = [
-    ('Get going', [('setup', 'get iOS 26.5 from Apple and prepare this machine (once)'),
+    ('Get going', [('setup', 'get iOS {ios} from Apple and prepare this machine (once)'),
                    ('add APP', 'install a simulator build (.app, .zip or .tar.gz)'),
                    ('apps', 'list installed apps'),
                    ('data list · data clear NAME', "apps' saved data (kept across sessions), erase one"),
@@ -1149,7 +1170,8 @@ def help_lines(ui):
     for title, rows in HELP:
         lines.append(ui.c('1', title))
         w = 26
-        lines += ['  %s %s' % (c.ljust(w), _dim(ui, d)) for c, d in rows]
+        lines += ['  %s %s' % (c.ljust(w), _dim(ui, d.replace('{ios}', _runtimes().default_version()) if '{ios}' in d else d))
+                  for c, d in rows]
         lines.append('')
     lines += [_dim(ui, 'Every command takes --help with examples. All commands: frostline help --all (agents: frostline help --json).'),
               _dim(ui, 'Output is JSON when piped, or with --json.')]

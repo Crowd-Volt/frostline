@@ -14,12 +14,29 @@ import socket
 import struct
 import subprocess
 from pathlib import Path
+from types import ModuleType
 
 
 # canon4.37.9 (setup 5): the memory floors of kit/install.sh (FLOOR_MEM_MIB, WARN_MEM_MIB there; tests/test_floors.py compares
 # the two files). In MiB of MemTotal: a machine sold as 8 GiB reports about 7.7 GiB, one sold as 12 GiB about 11.6 GiB.
 FLOOR_MEM_MIB = 7400    # an 8 GiB machine: below this, fail
 WARN_MEM_MIB = 11400    # below a 12 GiB machine: warn
+
+
+_RUNTIMES = []
+
+
+def _runtimes() -> ModuleType:
+    """frostline_runtimes.py beside this file (the default runtime, from the runtime descriptors); loaded once."""
+    if not _RUNTIMES:
+        import importlib.util as _ilu
+        spec = _ilu.spec_from_file_location('frostline_runtimes', Path(__file__).resolve().with_name('frostline_runtimes.py'))
+        if spec is None or spec.loader is None:
+            raise SystemExit("frostline: cannot load the runtime catalog reader")
+        m = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        _RUNTIMES.append(m)
+    return _RUNTIMES[0]
 
 
 def _check(name, status, saw, fix=None):
@@ -249,17 +266,20 @@ def run(cfg, read_session=None):
     except Exception:   # noqa: BLE001 - advisory
         GC = None
     # runtime and kit
-    if ready:
+    catalog_error = _runtimes().catalog_error()
+    if catalog_error:
+        out.append(_check('runtime', 'fail', catalog_error, 'reinstall the kit'))
+    elif ready:
         try:
             m = json.loads((state / 'machine.json').read_text())
             rb = Path(m['runtime_base']['path'])
             ok = (rb / 'receipt.json').is_file()
-            out.append(_check('runtime', 'ok' if ok else 'fail', 'iOS 26.5 (23F77) at %s' % rb if ok else 'machine.json names a missing runtime',
+            out.append(_check('runtime', 'ok' if ok else 'fail', f"{_runtimes().default_label()} at {rb}" if ok else 'machine.json names a missing runtime',
                               None if ok else 'frostline setup'))
         except (OSError, ValueError, KeyError) as e:
             out.append(_check('runtime', 'fail', 'machine.json unreadable (%s)' % type(e).__name__, 'frostline setup --derive'))
     else:
-        layer = Path(cfg.cache) / 'runtimes' / 'ios-26.5-23F77-arm64'
+        layer = Path(cfg.cache) / 'runtimes' / _runtimes().default_setup_key()
         out.append(_check('runtime', 'fail', 'not set up yet' if not layer.is_dir() else 'downloaded, launch inputs not prepared',
                           'frostline setup' if not layer.is_dir() else 'frostline setup --derive'))
         for host in ('gdmf.apple.com', 'updates.cdn-apple.com'):

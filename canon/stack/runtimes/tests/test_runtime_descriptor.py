@@ -1,8 +1,8 @@
 """The runtime descriptor is the single source of the runtime's identity.
 
-These tests pin it to the legacy pins it replaces (``frostline_setup.BUILDS``,
-``core.json:runtime_base``, ``setup/images.json``) so the two cannot drift during the migration,
-and prove the validator rejects each class of broken descriptor.
+``frostline_setup.BUILDS`` is generated from it; test_descriptor_matches_b8.py holds the B8 literal values. These
+tests pin it to ``core.json:runtime_base`` and ``setup/images.json`` and prove the validator rejects each class of
+broken descriptor.
 """
 import copy
 import json
@@ -148,6 +148,24 @@ class Validation(unittest.TestCase):
         d['schema_version'] = 99
         self.assertInvalid(d, 'schema_version')
 
+    def test_rejects_v2_pin_and_capability_mistakes(self):
+        d = copy.deepcopy(shipped())
+        d['pins']['base_layer']['full_manifest_sha256'] = 'a' * 64
+        self.assertInvalid(d, 'pins.base_layer.full_manifest_sha256')
+        d = copy.deepcopy(shipped())
+        d['pins']['additions']['trampolines']['size'] = 0
+        self.assertInvalid(d, 'pins.additions.trampolines.size')
+        d = copy.deepcopy(shipped())
+        d['capabilities']['scene_regions']['evidence'] = 'looks right'
+        self.assertInvalid(d, 'capabilities.scene_regions.evidence')
+        d = copy.deepcopy(shipped())
+        d['capabilities']['Bad-Name'] = {'value': True, 'evidence': 'MEASURED x', 'probe': {'kind': 'manual'}}
+        self.assertInvalid(d, 'capabilities.Bad-Name')
+        d = copy.deepcopy(shipped())
+        d['status'] = 'complete'
+        d['patch_anchors'] = []
+        self.assertInvalid(d, 'status')
+
     def test_rejects_bad_version_build_arch(self):
         d = copy.deepcopy(shipped())
         d['runtime']['version'] = '26.x'
@@ -219,31 +237,24 @@ class Validation(unittest.TestCase):
                 RD.load_descriptor(path=p)
 
 
-class Fallback(unittest.TestCase):
-    def test_missing_descriptor_falls_back_to_setup_pins(self):
-        saved = RD.DESCRIPTOR_DIR
-        try:
-            with tempfile.TemporaryDirectory() as t:
-                RD.DESCRIPTOR_DIR = Path(t)
-                d = RD.load_descriptor(KEY)
-                self.assertTrue(d.get('fallback'))
-                self.assertEqual(d['runtime']['version'], '26.5')
-                self.assertEqual(d['runtime']['build'], '23F77')
-                self.assertEqual(d['runtime']['archive']['sha256'], FS.BUILDS[LEGACY_KEY]['archive_sha256'])
-                self.assertEqual(d['patch_anchors'], [])
-                self.assertEqual(RD.validate_descriptor(d), [])
-        finally:
-            RD.DESCRIPTOR_DIR = saved
-
-    def test_unknown_key_without_pins_is_an_error(self):
+class NoFallback(unittest.TestCase):
+    """frostline_setup.BUILDS is generated from the descriptors now, so a missing descriptor is an error, not a fallback."""
+    def test_missing_descriptor_is_an_error(self):
         saved = RD.DESCRIPTOR_DIR
         try:
             with tempfile.TemporaryDirectory() as t:
                 RD.DESCRIPTOR_DIR = Path(t)
                 with self.assertRaises(RD.DescriptorError):
+                    RD.load_descriptor(KEY)
+                with self.assertRaises(RD.DescriptorError):
                     RD.load_descriptor('ios-99.9-99Z99-arm64')
         finally:
             RD.DESCRIPTOR_DIR = saved
+
+    def test_setup_key_is_an_alias_and_one_default(self):
+        self.assertEqual(RD.canonical_key(LEGACY_KEY), KEY)
+        self.assertEqual(RD.DEFAULT_KEY, KEY)
+        self.assertEqual([d['key'] for d in RD.all_descriptors() if d.get('default')], [KEY])
 
     def test_available_keys_lists_the_shipped_descriptor_and_hides_the_baseline(self):
         keys = RD.available_keys()

@@ -63,6 +63,9 @@ class SetupIpsw(unittest.TestCase):
 
     def run_cli(self, *args: str, expected_rc: int = 2):
         tools = self.table['tools']
+        manifest = self.data / setup.BUILDS[setup.DEFAULT_KEY]['manifest']
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.touch()
         sevenz = self.data / 'vendor/7zip/7zzs'
         sevenz.parent.mkdir(parents=True)
         sevenz.write_bytes(b'fake 7zzs')

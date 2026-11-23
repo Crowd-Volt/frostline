@@ -170,6 +170,8 @@ canon/stack/scoreboard/flows/vocable.json
 canon/stack/scoreboard/flows/voyager.json
 canon/stack/scoreboard/flows/wikipedia.json
 canon/stack/scoreboard/flows/wordpress.json
+canon/stack/runtimes/ios-*.json
+canon/stack/runtimes/runtime_descriptor.py
 canon/stack/setup/
 canon/stack/tools/
 canon/stack/xct/

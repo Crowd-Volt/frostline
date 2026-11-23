@@ -44,9 +44,51 @@ static void (*pg_force_update)(id);   /* -[UIGestureEnvironment _forceUpdateForS
 static Ivar pg_gate_ivar, pg_updating_ivar;
 static unsigned pg_applied;
 
-static const uint8_t pg_uuid[16] = {0x12,0x46,0x36,0x77,0xBE,0x34,0x38,0xF7,0x9E,0x11,0x34,0x21,0xBB,0xF3,0x62,0xFC};   /* 23F77 UIKitCore */
-static const uint32_t pg_force_offset = 0xc8c7d8;
-static const uint32_t pg_force_bytes[8] = {0xd100c3ff,0xa9014ff4,0xa9027bfd,0x910083fd,0xb40004a0,0xaa0003f3,0x9000dfe8,0xf947d508};
+/* The force-update site per UIKitCore LC_UUID: canon/stack/runtimes/<runtime>.json patch anchor
+ * uikitcore.gesture-environment.force-update. */
+/* BEGIN GENERATED runtime anchors (canon/stack/runtimes/runtime_anchor_scan.py emit-c): do not edit, rescan. */
+#ifndef FL_ANCHOR_ROW_DEFINED
+#define FL_ANCHOR_ROW_DEFINED 1
+#include <stdint.h>
+#include <string.h>
+/* One runtime's site of a patch anchor: the image's LC_UUID, the site's offset from the image header, and what the
+ * code must find at the site before it touches it (nwords instruction words, or the SHA-256 of sha_bytes bytes). */
+typedef struct fl_anchor_row {
+    const char *runtime;
+    uint8_t uuid[16];
+    uint32_t offset, nwords, words[8], sha_bytes;
+    uint8_t sha256[32];
+} fl_anchor_row;
+/* The LC_UUID of a loaded 64-bit Mach-O image (file or shared cache), or NULL. */
+static inline __attribute__((unused)) const uint8_t *fl_anchor_image_uuid(const void *header) {
+    uint32_t h[6];
+    if (!header) return 0;
+    memcpy(h, header, sizeof h);
+    if (h[0] != 0xfeedfacfu) return 0;
+    const uint8_t *lc = (const uint8_t *)header + 32, *end = lc + h[5];
+    for (uint32_t i = 0; i < h[4] && lc + 8 <= end; i++) {
+        uint32_t c[2];
+        memcpy(c, lc, sizeof c);
+        if (c[1] < 8 || lc + c[1] > end) return 0;
+        if (c[0] == 0x1b && c[1] >= 24) return lc + 8;
+        lc += c[1];
+    }
+    return 0;
+}
+/* The row for the image at header (matched by its LC_UUID), or NULL: no row means this runtime has no measured site. */
+static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const fl_anchor_row *rows, unsigned n, const void *header) {
+    const uint8_t *u = fl_anchor_image_uuid(header);
+    for (unsigned i = 0; u && i < n; i++)
+        if (!memcmp(rows[i].uuid, u, 16)) return &rows[i];
+    return 0;
+}
+#define FL_ANCHOR(name, header) fl_anchor_find(fl_anchor_##name, (unsigned)(sizeof(fl_anchor_##name) / sizeof(fl_anchor_##name[0])), (header))
+#endif
+/* uikitcore.gesture-environment.force-update: -[UIGestureEnvironment _forceUpdateForSpringBoardOnly] in UIKitCore.framework/UIKitCore */
+static const fl_anchor_row fl_anchor_pg_force[] __attribute__((unused)) = {
+    {"ios-26.5-23F77", {0x12,0x46,0x36,0x77,0xbe,0x34,0x38,0xf7,0x9e,0x11,0x34,0x21,0xbb,0xf3,0x62,0xfc}, 0xc8c7d8, 8, {0xd100c3ff,0xa9014ff4,0xa9027bfd,0x910083fd,0xb40004a0,0xaa0003f3,0x9000dfe8,0xf947d508}, 0, {0}},
+};
+/* END GENERATED runtime anchors */
 
 static const struct mach_header_64 *pg_uikit(void) {
     for (uint32_t i = 0, n = _dyld_image_count(); i < n; ++i) {
@@ -56,17 +98,6 @@ static const struct mach_header_64 *pg_uikit(void) {
         if (l >= s && !strcmp(name + l - s, suffix)) return (const struct mach_header_64 *)_dyld_get_image_header(i);
     }
     return NULL;
-}
-
-static int pg_uuid_ok(const struct mach_header_64 *h) {
-    if (!h || h->magic != MH_MAGIC_64) return 0;
-    const uint8_t *p = (const uint8_t *)(h + 1);
-    for (uint32_t i = 0; i < h->ncmds; ++i) {
-        const struct load_command *lc = (const struct load_command *)p;
-        if (lc->cmd == LC_UUID) return !memcmp(((const struct uuid_command *)lc)->uuid, pg_uuid, 16);
-        p += lc->cmdsize;
-    }
-    return 0;
 }
 
 static void pg_marker(id self, SEL cmd) {}
@@ -89,10 +120,11 @@ __attribute__((constructor)) static void pg_install(void) {
     if (e && !strcmp(e, "0")) { fprintf(stderr, "frostline-passthrough-gate off (FROSTLINE_PASSTHROUGH_GATE=0)\n"); return; }
     Class interaction = objc_getClass("_UIPassthroughScrollInteraction"), environment = objc_getClass("UIGestureEnvironment");
     const struct mach_header_64 *h = pg_uikit();
+    const fl_anchor_row *force = FL_ANCHOR(pg_force, h);
     const char *why = NULL;
     if (!interaction || !environment) why = "classes missing";
-    else if (!pg_uuid_ok(h)) why = "UIKitCore LC_UUID is not 23F77's";
-    else if (memcmp((const char *)h + pg_force_offset, pg_force_bytes, sizeof(pg_force_bytes))) why = "force-update bytes differ";
+    else if (!force) why = "no force-update anchor for this UIKitCore LC_UUID";
+    else if (memcmp((const char *)h + force->offset, force->words, 4 * force->nwords)) why = "force-update bytes differ";
     else if (!(pg_gate_ivar = class_getInstanceVariable(interaction, "_gestureGate"))) why = "_gestureGate ivar missing";
     else if (!(pg_updating_ivar = class_getInstanceVariable(environment, "_isUpdatingGestureEnvironment"))) why = "_isUpdatingGestureEnvironment ivar missing";
     else if (![UIApplication instancesRespondToSelector:@selector(_gestureEnvironment)]) why = "-[UIApplication _gestureEnvironment] missing";
@@ -100,7 +132,7 @@ __attribute__((constructor)) static void pg_install(void) {
     if (!why && !m) why = "-_tearDown missing";
     if (why) { fprintf(stderr, "frostline-passthrough-gate not installed: %s\n", why); return; }
     if (!class_addMethod(interaction, sel_registerName("_frostlinePassthroughGate"), (IMP)pg_marker, "v@:")) return;   /* another image installed it */
-    pg_force_update = (void (*)(id))((const char *)h + pg_force_offset);
+    pg_force_update = (void (*)(id))((const char *)h + force->offset);
     pg_teardown_orig = (void (*)(id, SEL))method_setImplementation(m, (IMP)pg_teardown);
     fprintf(stderr, "frostline-passthrough-gate installed\n");
 }

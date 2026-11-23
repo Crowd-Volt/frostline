@@ -46,6 +46,20 @@ FINGERPRINT_VERSION = 2
 CUSTODY_DEPTH = 2
 
 
+def _module_id(module, module_path):
+    """The module's identity in cache keys: its file hash, plus the digest of the runtime pins it reads from the runtime
+    descriptors when it has one (iOS-version-as-data), so a verdict never outlives a change of either."""
+    pins = getattr(module, 'PINS_DIGEST', None)
+    digest = _sha(module_path)
+    return digest if not pins else hashlib.sha256(('%s\n%s' % (digest, pins)).encode()).hexdigest()
+
+
+def custody_modules(module, module_path):
+    """The module identities a custody record stores (base_layer with its pins digest, this file); the writer and
+    frostline setup's install-time refresh both use this (#1255 review R6)."""
+    return (_module_id(module, module_path), _sha(__file__))
+
+
 def _sha(path):
     h = hashlib.sha256()
     with open(path, 'rb') as f:
@@ -382,7 +396,7 @@ def verify(module, module_path, directory, digest, cache_dir, force_full=False):
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     (fk, nd), early_s = _fast(directory)
-    module_sha = _sha(module_path)
+    module_sha = _module_id(module, module_path)
     info = {'fast_key': fk, 'fast_dirs': nd, 'fast_s': round(time.monotonic() - t0, 2), 'fast_prefetched_s': early_s}
     seal_path = cache_dir / (fk + '.seal')
     if force_full and seal_path.is_file():
@@ -457,7 +471,7 @@ def after(module, module_path, record, cache_dir):
                             after_mode='fast', after_slice=k, after_s=round(time.monotonic() - t0, 2),
                             background_check=(__import__('json').loads(bg.read_text()) if bg.is_file() else None))
     fp, _ = fingerprint(record['directory'])
-    key = hashlib.sha256(('%s\n%s\n%s\n' % (record['receipt_sha256'], _sha(module_path), fp)).encode()).hexdigest()
+    key = hashlib.sha256(('%s\n%s\n%s\n' % (record['receipt_sha256'], _module_id(module, module_path), fp)).encode()).hexdigest()
     if (cache_dir / (key + '.verify')).is_file():
         again = _load(cache_dir / (key + '.verify'))
         assert again['stat_digest'] == record['stat_digest'], 'base layer changed during the launch'
@@ -560,7 +574,7 @@ def custody_verify(module, module_path, directory, digest, cache_dir, verdict_di
     verdicts = _verdicts_module()
     t0 = time.monotonic()
     refused = [r for r in (verdicts.protected(p, guest_roots) for p in (directory, cache_dir, verdict_dir)) if r]
-    module_digests = (_sha(module_path), _sha(__file__))
+    module_digests = custody_modules(module, module_path)
     path = _custody_path(verdict_dir, digest)
     record = None
     if not refused and not force_full:

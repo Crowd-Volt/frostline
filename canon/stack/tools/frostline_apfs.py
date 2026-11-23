@@ -1232,16 +1232,17 @@ def main(argv=None):
     m = sub.add_parser('make-layout', help='write the layout of a runtime DMG')
     m.add_argument('dmg')
     m.add_argument('out')
-    m.add_argument('--key', default='ios-26.5-23F77-arm64')
+    m.add_argument('--key', help='setup key (default: the default runtime descriptor)')
     c = sub.add_parser('check-layout', help='install a tree from a DMG file through the stream sink (as setup would)')
     c.add_argument('dmg')
     c.add_argument('layout')
     c.add_argument('dest')
-    c.add_argument('--key', default='ios-26.5-23F77-arm64')
+    c.add_argument('--key', help='setup key (default: the default runtime descriptor)')
     c.add_argument('--jobs', type=int, default=4)
     c.add_argument('--writers', type=int, default=4)
     a = ap.parse_args(argv)
     S = _setup_mod()
+    a.key = a.key or S.DEFAULT_KEY
     row = S.BUILDS[a.key]
     lz = _lzfse(S)
     if a.cmd == 'make-layout':

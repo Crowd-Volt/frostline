@@ -11,6 +11,16 @@ Two checks, both driven by ``canon/stack/runtimes/<key>.json``:
     earn.  ``--check-sources`` (default on) also proves each anchor's ``source: path:line``
     exists and still contains its ``offset_hint_hex``.
 
+``resolve``
+    Find each anchor's site in an image from its symbol (plus ``symbol_offset``) or its pattern, never from
+    its hint; ``--anchors-from`` starts a new runtime from another descriptor's anchors, ``--cache-dir`` reads
+    images that exist only in a dyld_sim shared cache, ``--write`` stores the resolved anchors.
+
+``emit-c``
+    The GENERATED anchor table in each C file an anchor names (``c: {file, name}``): one row per runtime,
+    keyed by the loaded image's LC_UUID (the tpidrro_pins.py emit-c pattern, D227). ``--write`` rewrites
+    the blocks, ``--check`` fails when a block and the descriptors disagree.
+
 ``audit``
     Version/offset drift against a checked-in baseline
     (``version-audit-baseline.json``).  Any new hard-coded ``26.5`` / ``23F77`` / raw ``0x…``
@@ -826,6 +836,432 @@ def check_sources(anchor: dict, repo: Path = REPO) -> dict | None:
 
 
 # ---------------------------------------------------------------------------------------------
+# Resolve: find each anchor's site in an image from its symbol or pattern, never from its hint
+
+LC_DYLD_INFO_ONLY = 0x80000022
+LC_DYLD_EXPORTS_TRIE = 0x80000033
+CACHE_BASE = 'dyld_sim_shared_cache_arm64'
+
+
+def _uleb(buf, p: int) -> tuple[int, int]:
+    value = shift = 0
+    while True:
+        b = buf[p]
+        p += 1
+        value |= (b & 0x7f) << shift
+        if not b & 0x80:
+            return value, p
+        shift += 7
+        if shift > 63:
+            raise ScanError('ULEB128 too long')
+
+
+def _export_trie(buf, off: int, size: int) -> dict[str, int]:
+    """Exported names -> image-relative address (re-exports skipped)."""
+    out: dict[str, int] = {}
+    stack, seen = [(0, '')], set()
+    while stack:
+        node, prefix = stack.pop()
+        if node in seen or node >= size:
+            continue
+        seen.add(node)
+        p = off + node
+        term, p = _uleb(buf, p)
+        if term:
+            flags, q = _uleb(buf, p)
+            if not flags & 0x08:
+                addr, _q = _uleb(buf, q)
+                out.setdefault(prefix, addr)
+            p += term
+        count = buf[p]
+        p += 1
+        for _ in range(count):
+            end = buf.index(b'\0', p)
+            edge = bytes(buf[p:end]).decode('ascii', 'replace')
+            child, p = _uleb(buf, end + 1)
+            stack.append((child, prefix + edge))
+    return out
+
+
+def parse_cache_image(cache_dir: str | Path, install: str) -> dict:
+    """An image found only in a dyld_sim shared cache, shaped like ``parse_macho``'s result.
+
+    Only ``__TEXT`` is carried (``data`` is its bytes, file offset 0 = the header), and ``symbols`` are
+    the image's exported names: a cache has no local symbols, so a static function resolves by pattern
+    or not at all. ``sha256`` is None (a cached image has no file of its own).
+    """
+    import mmap
+    cache_dir = Path(cache_dir)
+    names = sorted(n.name for n in cache_dir.iterdir()
+                   if n.name == CACHE_BASE or (n.name.startswith(CACHE_BASE + '.') and n.name[len(CACHE_BASE) + 1:].isdigit()))
+    if CACHE_BASE not in names:
+        raise ScanError('%s: no %s' % (cache_dir, CACHE_BASE))
+    maps, views = [], {}
+    for n in names:
+        with open(cache_dir / n, 'rb') as f:
+            m = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ)
+        if m[:16] != b'dyld_v1   arm64\0':
+            raise ScanError('%s: not an arm64 dyld cache' % n)
+        views[n] = m
+        moff, mcount = struct.unpack_from('<II', m, 16)
+        for k in range(mcount):
+            addr, size, fileoff = struct.unpack_from('<QQQ', m, moff + 32 * k)
+            maps.append((addr, size, fileoff, m))
+
+    def vm(addr: int, n: int) -> bytes:
+        for a, size, fileoff, m in maps:
+            if a <= addr and addr + n <= a + size:
+                return m[fileoff + addr - a:fileoff + addr - a + n]
+        raise ScanError('%s: 0x%x+%d is in no cache mapping' % (install, addr, n))
+
+    main = views[CACHE_BASE]
+    ioff, icount = struct.unpack_from('<II', main, 0x1c0)
+    want = install.encode() + b'\0'
+    hits = []
+    for k in range(icount):
+        addr, _mt, _ino, poff = struct.unpack_from('<QQQI', main, ioff + 32 * k)
+        if main[poff:poff + len(want)] == want:
+            hits.append(addr)
+    if len(hits) != 1:
+        raise ScanError('%s is in the cache %d times' % (install, len(hits)))
+    hdr = hits[0]
+    magic, _ct, _cs, _ft, ncmds, sizeofcmds = struct.unpack('<IiiIII', vm(hdr, 24))
+    if magic != MH_MAGIC_64:
+        raise ScanError('%s: bad Mach-O magic in the cache' % install)
+    cmds = vm(hdr + 32, sizeofcmds)
+    uuid, segs, sects, trie = None, {}, [], None
+    off = 0
+    for _ in range(ncmds):
+        cmd, size = struct.unpack_from('<II', cmds, off)
+        if cmd == LC_UUID:
+            uuid = bytes(cmds[off + 8:off + 24])
+        elif cmd == LC_SEGMENT_64:
+            name = cmds[off + 8:off + 24].split(b'\0', 1)[0].decode()
+            vmaddr, vmsize, fileoff, _fs, _mp, _ip, nsects, _fl = struct.unpack_from('<QQQQiiII', cmds, off + 24)
+            segs[name] = (vmaddr, vmsize, fileoff)
+            for s in range(nsects):
+                so = off + 72 + 80 * s
+                sname = cmds[so:so + 16].split(b'\0', 1)[0].decode()
+                addr, ssize = struct.unpack_from('<QQ', cmds, so + 32)
+                sects.append((sname, name, addr, ssize))
+        elif cmd == LC_DYLD_EXPORTS_TRIE:
+            trie = struct.unpack_from('<II', cmds, off + 8)
+        elif cmd == LC_DYLD_INFO_ONLY and trie is None:
+            trie = struct.unpack_from('<II', cmds, off + 40)
+        off += size
+    text = segs.get('__TEXT')
+    if not text or text[0] != hdr:
+        raise ScanError('%s: __TEXT does not start at the header' % install)
+    data = vm(hdr, text[1])
+    symbols: dict[str, int] = {}
+    le = segs.get('__LINKEDIT')
+    if trie and trie[1] and le:
+        blob = vm(le[0] + trie[0] - le[2], trie[1])
+        symbols = {k: hdr + v for k, v in _export_trie(blob, 0, len(blob)).items()}
+    return {
+        'file': '%s:%s' % (cache_dir, install), 'bytes': len(data), 'sha256': None, 'uuid': uuid,
+        'cputype': None, 'cpusubtype': None, 'chained_fixups': None, 'image_base': hdr,
+        'segments': [{'name': '__TEXT', 'vmaddr': hdr, 'vmsize': text[1], 'fileoff': 0, 'filesize': text[1]}],
+        'sections': [{'name': n, 'segment': sg, 'addr': a, 'size': sz, 'offset': a - hdr}
+                     for n, sg, a, sz in sects if sg == '__TEXT'],
+        'symbols': symbols, 'data': data, 'cached': True,
+    }
+
+
+def _site_words(image: dict, site_vm: int, n: int) -> str | None:
+    off = vm_to_file_range(image, site_vm, 4 * n)
+    if off is None:
+        return None
+    return ' '.join('%08x' % w for w in struct.unpack_from('<%dI' % n, image['data'], off))
+
+
+def resolve_anchor(anchor: dict, image: dict) -> dict:
+    """Locate one anchor's site in ``image`` without its hint.
+
+    Order: the symbol (plus ``symbol_offset`` for an interior site), else the one aligned text hit of
+    the pattern, else the pinned identity (the image IS the one the anchor was measured on: its LC_UUID
+    or SHA-256 matches and ``verify_anchor`` passes, so the hint stands). The site's pin (pattern
+    words or site SHA-256) must hold at the site found. Returns ``{'id', 'status': 'resolved' |
+    'human', 'how', 'offset', 'uuid', 'detail'}``; ``human`` means a person must find the site.
+    """
+    out = {'id': anchor.get('id', '?'), 'status': 'human', 'how': None, 'offset': None,
+           'uuid': image['uuid'].hex() if image.get('uuid') else None, 'detail': ''}
+    base = image['image_base']
+    pat = pattern_bytes(anchor)
+    interior = anchor.get('site_position', 'entry') == 'interior'
+    delta = anchor.get('symbol_offset')
+    vm_sym, err = resolve_symbol(image, anchor.get('symbol'), mangled=anchor.get('symbol_mangled'))
+    if err:
+        out['detail'] = err
+        return out
+    site, how = None, None
+    if vm_sym is not None and (not interior or delta is not None):
+        site, how = vm_sym + (delta if interior else 0), ('symbol+offset' if interior else 'symbol')
+    elif pat is not None:
+        hits = list(find_all(image, pat))
+        if len(hits) == 1:
+            site, how = file_to_vm(image, hits[0]), 'pattern'
+        elif hits:
+            out['detail'] = 'pattern found %d times' % len(hits)
+            return out
+    if site is None:
+        same = ((anchor.get('uuid') and out['uuid'] == anchor['uuid'])
+                or (anchor.get('image_sha256') and image.get('sha256') == anchor['image_sha256']))
+        if same and anchor.get('offset_hint') is not None and verify_anchor(anchor, image)['status'] == 'pass':
+            site, how = base + anchor['offset_hint'], 'pinned identity'
+        else:
+            why = []
+            if vm_sym is None:
+                why.append('symbol %r not in the image%s' % (anchor.get('symbol_mangled') or anchor.get('symbol'),
+                                                             ' (exports only: cached image)' if image.get('cached') else ''))
+            elif interior:
+                why.append('interior site has no symbol_offset')
+            why.append('pattern not in __text' if pat is not None else 'no pattern to search')
+            out['detail'] = '; '.join(why)
+            return out
+    if pat is not None:
+        got = _site_words(image, site, len(pat) // 4)
+        if got != anchor.get('pattern_hex') and got != ' '.join('%08x' % w for w in struct.unpack('<%dI' % (len(pat) // 4), pat)):
+            out.update(offset=site - base, how=how, detail='site found by %s at 0x%x but its words differ: %s'
+                       % (how, site - base, got))
+            return out
+    elif anchor.get('pattern_sha256') is not None:
+        n = anchor.get('pattern_bytes') or 0
+        f = vm_to_file_range(image, site, n) if n else None
+        got = hashlib.sha256(image['data'][f:f + n]).hexdigest() if f is not None else None
+        if got != anchor['pattern_sha256']:
+            out.update(offset=site - base, how=how, detail='site found by %s at 0x%x but its SHA-256 differs' % (how, site - base))
+            return out
+    out.update(status='resolved', how=how, offset=site - base,
+               detail='0x%x by %s' % (site - base, how))
+    return out
+
+
+def apply_resolved(anchor: dict, r: dict, image: dict) -> dict:
+    """The anchor with ``r``'s site and the image's identity written in (a copy)."""
+    a = dict(anchor)
+    a['offset_hint'] = r['offset']
+    a['offset_hint_hex'] = '0x%x' % r['offset']
+    if 'uuid' in a or 'c' in a:
+        a['uuid'] = r['uuid']
+    if 'image_sha256' in a:
+        if image.get('sha256'):
+            a['image_sha256'] = image['sha256']
+        else:
+            a.pop('image_sha256')
+    return a
+
+
+def _open_image(lib: str, images: dict[str, Path], cache_dir: Path | None) -> dict | None:
+    if lib in images:
+        return parse_macho(images[lib])
+    if cache_dir is not None:
+        install = lib if lib.startswith('/') else '/System/Library/%s/%s' % (
+            'PrivateFrameworks' if lib.startswith('UIKitCore') else 'Frameworks', lib)
+        return parse_cache_image(cache_dir, install)
+    return None
+
+
+def cmd_resolve(args) -> int:
+    d = _load(args.key, args.descriptor)
+    source = _load(args.anchors_from, None) if args.anchors_from else d
+    images = _parse_images(args.image)
+    cache_dir = Path(args.cache_dir) if args.cache_dir else None
+    parsed: dict[str, dict | None] = {}
+    results, anchors = [], []
+    for a in source.get('patch_anchors') or []:
+        lib = a.get('library')
+        if lib not in parsed:
+            try:
+                parsed[lib] = _open_image(lib, images, cache_dir)
+            except ScanError as e:
+                parsed[lib] = None
+                results.append({'id': a['id'], 'status': 'human', 'how': None, 'offset': None, 'uuid': None,
+                                'detail': 'image unreadable: %s' % e})
+                continue
+        img = parsed[lib]
+        if img is None:
+            results.append({'id': a['id'], 'status': 'human', 'how': None, 'offset': None, 'uuid': None,
+                            'detail': 'no image for %r' % lib})
+            continue
+        r = resolve_anchor(a, img)
+        results.append(r)
+        if r['status'] == 'resolved':
+            anchors.append(apply_resolved(a, r, img))
+    if args.json:
+        print(json.dumps({'descriptor': d['key'], 'anchors_from': source['key'], 'results': results}, indent=1))
+    else:
+        for r in results:
+            print('%-8s %-46s %s' % (r['status'].upper(), r['id'], r['detail']))
+        print('resolve %s (anchors of %s): %d resolved, %d need a human'
+              % (d['key'], source['key'], sum(r['status'] == 'resolved' for r in results),
+                 sum(r['status'] != 'resolved' for r in results)))
+    if args.write:
+        path = Path(args.descriptor) if args.descriptor else HERE / ('%s.json' % d['key'])
+        doc = json.loads(path.read_text(encoding='utf-8'))
+        doc['patch_anchors'] = anchors
+        problems = RD.validate_descriptor(doc)
+        if problems:
+            raise ScanError('resolved descriptor is invalid: %s' % '; '.join(problems[:5]))
+        path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+        print('wrote %s: %d anchors' % (path, len(anchors)))
+    return 0 if all(r['status'] == 'resolved' for r in results) else 1
+
+
+# ---------------------------------------------------------------------------------------------
+# emit-c: the GENERATED anchor tables in the C that consumes them
+
+GEN_BEGIN = '/* BEGIN GENERATED runtime anchors (canon/stack/runtimes/runtime_anchor_scan.py emit-c): do not edit, rescan. */'
+GEN_END = '/* END GENERATED runtime anchors */'
+C_MAX_WORDS = 8
+_C_PRELUDE = r'''#ifndef FL_ANCHOR_ROW_DEFINED
+#define FL_ANCHOR_ROW_DEFINED 1
+#include <stdint.h>
+#include <string.h>
+/* One runtime's site of a patch anchor: the image's LC_UUID, the site's offset from the image header, and what the
+ * code must find at the site before it touches it (nwords instruction words, or the SHA-256 of sha_bytes bytes). */
+typedef struct fl_anchor_row {
+    const char *runtime;
+    uint8_t uuid[16];
+    uint32_t offset, nwords, words[8], sha_bytes;
+    uint8_t sha256[32];
+} fl_anchor_row;
+/* The LC_UUID of a loaded 64-bit Mach-O image (file or shared cache), or NULL. */
+static inline __attribute__((unused)) const uint8_t *fl_anchor_image_uuid(const void *header) {
+    uint32_t h[6];
+    if (!header) return 0;
+    memcpy(h, header, sizeof h);
+    if (h[0] != 0xfeedfacfu) return 0;
+    const uint8_t *lc = (const uint8_t *)header + 32, *end = lc + h[5];
+    for (uint32_t i = 0; i < h[4] && lc + 8 <= end; i++) {
+        uint32_t c[2];
+        memcpy(c, lc, sizeof c);
+        if (c[1] < 8 || lc + c[1] > end) return 0;
+        if (c[0] == 0x1b && c[1] >= 24) return lc + 8;
+        lc += c[1];
+    }
+    return 0;
+}
+/* The row for the image at header (matched by its LC_UUID), or NULL: no row means this runtime has no measured site. */
+static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const fl_anchor_row *rows, unsigned n, const void *header) {
+    const uint8_t *u = fl_anchor_image_uuid(header);
+    for (unsigned i = 0; u && i < n; i++)
+        if (!memcmp(rows[i].uuid, u, 16)) return &rows[i];
+    return 0;
+}
+#define FL_ANCHOR(name, header) fl_anchor_find(fl_anchor_##name, (unsigned)(sizeof(fl_anchor_##name) / sizeof(fl_anchor_##name[0])), (header))
+#endif'''
+
+
+def _c_row(key: str, a: dict) -> str:
+    words = [int(w, 16) for w in a['pattern_hex'].split()] if a.get('pattern_hex') else []
+    if len(words) > C_MAX_WORDS:
+        raise ScanError('%s: %d pattern words (the C row holds %d)' % (a['id'], len(words), C_MAX_WORDS))
+    sha = bytes.fromhex(a['pattern_sha256']) if a.get('pattern_sha256') else b''
+    uuid = bytes.fromhex(a['uuid'])
+    return '    {"%s", {%s}, 0x%x, %d, {%s}, %d, {%s}},' % (
+        key, ','.join('0x%02x' % b for b in uuid), a['offset_hint'], len(words),
+        ','.join('0x%08x' % w for w in words) or '0', a.get('pattern_bytes') or 0 if sha else 0,
+        ','.join('0x%02x' % b for b in sha) or '0')
+
+
+def c_blocks(descriptors: list[dict]) -> dict[str, str]:
+    """``{repo-relative file: GENERATED block}`` for every anchor that names a C consumer (``c``)."""
+    specs: dict[str, dict] = {}
+    rows: dict[str, list[str]] = {}
+    consts: dict[str, list[str]] = {}
+    for d in sorted(descriptors, key=lambda d: d['key']):
+        for a in d.get('patch_anchors') or []:
+            c = a.get('c')
+            if not c:
+                continue
+            prev = specs.setdefault(a['id'], {'c': c, 'anchor': a})
+            if prev['c'] != c:
+                raise ScanError('%s: C consumer differs between descriptors (%r vs %r)' % (a['id'], prev['c'], c))
+            if not a.get('uuid') or a.get('offset_hint') is None:
+                raise ScanError('%s in %s: a C anchor needs uuid and offset_hint' % (a['id'], d['key']))
+            rows.setdefault(a['id'], []).append(_c_row(d['key'], a))
+            if c.get('const'):
+                consts.setdefault(a['id'], []).append('enum { fl_anchor_%s_%s = 0x%x };   /* compile-time only: the dh cache pin declaration asserts against it */'
+                                                      % (c['name'], d['runtime']['build'], a['offset_hint']))
+    names: dict[str, str] = {}
+    files: dict[str, list[str]] = {}
+    for aid, s in sorted(specs.items(), key=lambda kv: (kv[1]['c']['file'], kv[1]['c']['name'])):
+        c, a = s['c'], s['anchor']
+        if not _CPP_IDENT_RE.match(c['name']) or c['name'] in names:
+            raise ScanError('%s: C name %r is not a unique identifier' % (aid, c['name']))
+        names[c['name']] = aid
+        what = a.get('symbol') + (' +%s' % a['symbol_offset_hex'] if a.get('symbol_offset_hex') else '')
+        part = ['/* %s: %s in %s */' % (aid, what, a['library'])]
+        part += consts.get(aid, [])
+        part += ['static const fl_anchor_row fl_anchor_%s[] __attribute__((unused)) = {' % c['name']] + rows[aid] + ['};']
+        files.setdefault(c['file'], []).append('\n'.join(part))
+    return {f: '\n'.join([GEN_BEGIN, _C_PRELUDE] + parts + [GEN_END]) for f, parts in files.items()}
+
+
+def replace_block(text: str, block: str, where: str) -> str:
+    if text.count(GEN_BEGIN) != 1 or text.count(GEN_END) != 1:
+        raise ScanError('%s: expected one GENERATED runtime anchors block' % where)
+    head, rest = text.split(GEN_BEGIN, 1)
+    _old, tail = rest.split(GEN_END, 1)
+    return head + block + tail
+
+
+def emit_c_drift(descriptors: list[dict], repo: Path = REPO) -> list[str]:
+    """Problems between the descriptors and the GENERATED blocks in the tree (empty = in sync)."""
+    problems = []
+    blocks = c_blocks(descriptors)
+    for rel, block in sorted(blocks.items()):
+        p = repo / rel
+        if not p.is_file():
+            problems.append('%s: missing (a C anchor names it)' % rel)
+            continue
+        text = p.read_text(encoding='utf-8')
+        try:
+            if replace_block(text, block, rel) != text:
+                problems.append('%s: GENERATED block differs from the descriptors (run emit-c --write)' % rel)
+        except ScanError as e:
+            problems.append(str(e))
+    for root in ('runtime', 'canon/stack'):
+        for p in sorted((repo / root).rglob('*')):
+            if p.suffix in ('.c', '.m', '.h', '.mm') and p.is_file():
+                rel = p.relative_to(repo).as_posix()
+                if rel not in blocks and GEN_BEGIN in p.read_text(encoding='utf-8', errors='replace'):
+                    problems.append('%s: GENERATED block that no anchor names' % rel)
+    return problems
+
+
+def _catalog_descriptors() -> list[dict]:
+    try:
+        return list(RD.catalog()['docs'].values())
+    except RD.DescriptorError as e:
+        raise ScanError(str(e)) from e
+
+
+def cmd_emit_c(args) -> int:
+    repo = Path(args.repo) if args.repo else REPO
+    descriptors = _catalog_descriptors()
+    if args.check:
+        problems = emit_c_drift(descriptors, repo)
+        for p in problems:
+            print('DRIFT    %s' % p)
+        print('emit-c: %d files, %d problems' % (len(c_blocks(descriptors)), len(problems)))
+        return 1 if problems else 0
+    blocks = c_blocks(descriptors)
+    for rel, block in sorted(blocks.items()):
+        p = repo / rel
+        text = p.read_text(encoding='utf-8')
+        new = replace_block(text, block, rel)
+        if args.write:
+            if new != text:
+                p.write_text(new, encoding='utf-8')
+                print('wrote %s' % rel)
+        else:
+            print('// %s\n%s' % (rel, block))
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------
 # Drift audit
 
 
@@ -840,9 +1276,13 @@ def _scan_file(path: Path, version_rx: list[re.Pattern], offset_rx: re.Pattern) 
         text = path.read_text(encoding='utf-8', errors='replace')
     except OSError:
         return {}
+    generated = False
     for raw in text.splitlines():
         line = raw.strip()
-        if not line:
+        if line == GEN_BEGIN or line == GEN_END:   # emit-c blocks are descriptor data, held in sync by emit-c --check
+            generated = line == GEN_BEGIN
+            continue
+        if not line or generated:
             continue
         if any(rx.search(line) for rx in version_rx):
             version_lines.append(line)
@@ -1059,6 +1499,20 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument('--repo', help='repository root to scan (default: this checkout)')
     a.add_argument('--json', action='store_true')
     a.set_defaults(func=cmd_audit)
+    r = sub.add_parser('resolve', help="find each anchor's site in an image by symbol or pattern (not its hint)")
+    r.add_argument('--key', default=RD.DEFAULT_KEY, help='the descriptor to report on (and --write)')
+    r.add_argument('--descriptor')
+    r.add_argument('--anchors-from', help='take the anchors from this descriptor key (a new runtime starts from the default)')
+    r.add_argument('--image', action='append', metavar='LIB=PATH', help='Mach-O image for a library (repeatable)')
+    r.add_argument('--cache-dir', help='a dyld_sim shared cache directory for libraries with no --image')
+    r.add_argument('--write', action='store_true', help="write the resolved anchors into the descriptor's patch_anchors")
+    r.add_argument('--json', action='store_true')
+    r.set_defaults(func=cmd_resolve)
+    e = sub.add_parser('emit-c', help='write (or --check) the GENERATED anchor tables in the C that uses them')
+    e.add_argument('--write', action='store_true', help='rewrite the GENERATED blocks in place')
+    e.add_argument('--check', action='store_true', help='exit 1 when a GENERATED block and the descriptors disagree')
+    e.add_argument('--repo', help='repository root (default: this checkout)')
+    e.set_defaults(func=cmd_emit_c)
     args = ap.parse_args(argv)
     try:
         return args.func(args)

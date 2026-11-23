@@ -127,21 +127,64 @@ static int image_uuid(const struct mach_header_64 *h, char out[33]) {
     return 0;
 }
 
+// _gleClipPoly's entry per GLEngine LC_UUID, with the SHA-256 of its 16 entry bytes (stack frame setup only; no PC-relative
+// instructions): canon/stack/runtimes/<runtime>.json patch anchor glengine.gle-clip-poly.entry.
+/* BEGIN GENERATED runtime anchors (canon/stack/runtimes/runtime_anchor_scan.py emit-c): do not edit, rescan. */
+#ifndef FL_ANCHOR_ROW_DEFINED
+#define FL_ANCHOR_ROW_DEFINED 1
+#include <stdint.h>
+#include <string.h>
+/* One runtime's site of a patch anchor: the image's LC_UUID, the site's offset from the image header, and what the
+ * code must find at the site before it touches it (nwords instruction words, or the SHA-256 of sha_bytes bytes). */
+typedef struct fl_anchor_row {
+    const char *runtime;
+    uint8_t uuid[16];
+    uint32_t offset, nwords, words[8], sha_bytes;
+    uint8_t sha256[32];
+} fl_anchor_row;
+/* The LC_UUID of a loaded 64-bit Mach-O image (file or shared cache), or NULL. */
+static inline __attribute__((unused)) const uint8_t *fl_anchor_image_uuid(const void *header) {
+    uint32_t h[6];
+    if (!header) return 0;
+    memcpy(h, header, sizeof h);
+    if (h[0] != 0xfeedfacfu) return 0;
+    const uint8_t *lc = (const uint8_t *)header + 32, *end = lc + h[5];
+    for (uint32_t i = 0; i < h[4] && lc + 8 <= end; i++) {
+        uint32_t c[2];
+        memcpy(c, lc, sizeof c);
+        if (c[1] < 8 || lc + c[1] > end) return 0;
+        if (c[0] == 0x1b && c[1] >= 24) return lc + 8;
+        lc += c[1];
+    }
+    return 0;
+}
+/* The row for the image at header (matched by its LC_UUID), or NULL: no row means this runtime has no measured site. */
+static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const fl_anchor_row *rows, unsigned n, const void *header) {
+    const uint8_t *u = fl_anchor_image_uuid(header);
+    for (unsigned i = 0; u && i < n; i++)
+        if (!memcmp(rows[i].uuid, u, 16)) return &rows[i];
+    return 0;
+}
+#define FL_ANCHOR(name, header) fl_anchor_find(fl_anchor_##name, (unsigned)(sizeof(fl_anchor_##name) / sizeof(fl_anchor_##name[0])), (header))
+#endif
+/* glengine.gle-clip-poly.entry: _gleClipPoly in GLEngine */
+static const fl_anchor_row fl_anchor_gl_clip_entry[] __attribute__((unused)) = {
+    {"ios-26.5-23F77", {0x6c,0x96,0xaf,0x09,0x6c,0x81,0x3c,0xf8,0x9d,0xe7,0x97,0xc1,0x4e,0xd3,0x10,0xdf}, 0x12e40, 0, {0}, 16, {0x29,0xaf,0x22,0x4c,0xe4,0xf2,0xbf,0x74,0x5e,0x2c,0xb1,0x5f,0xe9,0x16,0x6e,0x31,0x08,0x78,0xd2,0x0a,0x4b,0x73,0x76,0x23,0x3c,0x0d,0xb8,0x0a,0xdc,0xc5,0x02,0xdb}},
+};
+/* END GENERATED runtime anchors */
+
 static void install(const struct mach_header *header) {
-    static const char uuid_23f77[] = "6c96af096c813cf89de797c14ed310df";
-    // SHA-256 of the 16 entry bytes of _gleClipPoly (stack frame setup only; no PC-relative instructions).
-    static const char entry_sha[] = "29af224ce4f2bf745e2cb15fe9166e310878d20a4b7376233c0db80adcc502db";
-    const uint32_t entry_off = 0x12e40;
     const struct mach_header_64 *h = (const void *)header;
     char uuid[33] = {0}, msg[256];
-    if (h->magic != MH_MAGIC_64 || !image_uuid(h, uuid) || strcmp(uuid, uuid_23f77)) {
+    const fl_anchor_row *entry = h->magic == MH_MAGIC_64 && image_uuid(h, uuid) ? FL_ANCHOR(gl_clip_entry, h) : NULL;
+    if (!entry || entry->sha_bytes != 16) {
         snprintf(msg, sizeof msg, "frostline-gl-clip-edge refused uuid=%s\n", uuid); say(msg); atomic_store(&g_state, 2); return;
     }
-    uint32_t *site = (uint32_t *)((const char *)header + entry_off);
+    uint32_t *site = (uint32_t *)((const char *)header + entry->offset);
     unsigned char d[CC_SHA256_DIGEST_LENGTH]; char hex[65];
     CC_SHA256(site, 16, d);
     for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) snprintf(hex + 2 * i, 3, "%02x", d[i]);
-    if (strcmp(hex, entry_sha)) {
+    if (memcmp(d, entry->sha256, sizeof d)) {
         snprintf(msg, sizeof msg, "frostline-gl-clip-edge refused entry-sha256=%s\n", hex); say(msg); atomic_store(&g_state, 2); return;
     }
     uint32_t *tramp = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_ANON | MAP_PRIVATE, -1, 0);

@@ -103,6 +103,9 @@ class KitArchive(unittest.TestCase):
         for rel in (*update.KIT_REQUIRED, './stack/tools/kit_verify.py', './stack/setup/manifests/test',
                     './install/systemd/frostline-gc.service', './install/systemd/frostline-gc.timer'):
             self.put(rel, text='')
+        for rel in ('tools/frostline_runtimes.py', 'runtimes/runtime_descriptor.py',
+                    'runtimes/ios-26.5-23F77.json'):
+            self.put(f'stack/{rel}', STACK / rel)
         self.put('install/install.sh', text='# accepts --keep-prev\n')
         source = self.root / 'darling-source.tar.xz'
         source.write_bytes(b'fixture source')
