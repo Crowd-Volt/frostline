@@ -626,11 +626,14 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     long _rotLastRequested; BOOL _rotRequestSeen; NSUInteger _emptyDiffsAccepted;   /* lab 2 C99: the client's last requested orientation (C98 acts on a change) */
     long _devicePending, _deviceApplied;   /* lab 2 C170: the device orientation to apply once the scene is up / the last one sent */
     long _appearancePending;   /* lab 2 t134: the appearance (1 light, 2 dark) to apply once the scene is up */
+    NSString *_regionsPending;   /* lab 3 v189: scene regions spec to send once the scene is up (nil = none) */
     id _sceneSettings; uint64_t _createNS;
 }
 - (void)pacingKickSoon;
 @end
 static void CVHostAuthorityWake(void);   /* lab 3 v176: below, with the quiet tick */
+static NSArray *CVSceneRegionsFromSpec(NSString *spec, NSError **error);   /* lab 3 v189 posture P3, below */
+static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, below */
 @implementation CVFrontBoardHostScene
 /* /frames is shared with the recorder. Append one line per transition and per
  * paced sample, on the same clock as display.present. Multiple local scenes
@@ -940,6 +943,26 @@ static void CVHostAuthorityWake(void);   /* lab 3 v176: below, with the quiet ti
                     id value=((id (*)(id,SEL,double))objc_msgSend)([conf alloc],@selector(initWithCornerRadius:),radius);
                     ((void (*)(id,SEL,id))objc_msgSend)(settings,set,value);
                     fprintf(stderr,"frostline-scene-corner-radius set %g\n",radius);
+                }
+            }
+            /* lab 3 v189 posture P3 (FROSTLINE_SCENE_REGIONS="kind:x,y,w,h[;kind:x,y,w,h]", runner --scene-regions / --posture half).
+             * Checked here, sent as the first settings UPDATE once the scene is up (applyPendingSceneRegions): UIKit's region client
+             * reads regions only from a settings diff (MEASURED 27.2 probe: regions in the initial settings reach the app's
+             * UIApplicationSceneSettings, 2 of 2, but -[UIView _sceneRegionsWithTypes:] returns 0). */
+            {   const char *rg=getenv("FROSTLINE_SCENE_REGIONS"), *rl=getenv("FROSTLINE_SCENE_REGIONS_LIVE");
+                /* lab 3 v190: the scene declares the region extension (as a device's scene host does for a 27.1+ app), so the
+                 * client FBSScene installs _UISceneRegionClientComponent; without it -[UIView _sceneRegionsWithTypes:] stays empty. */
+                if ((rg && *rg) || (rl && !strcmp(rl,"1"))) {
+                    int added=CVAddSceneRegionExtension(settings);
+                    id names=[settings respondsToSelector:NSSelectorFromString(@"_sceneExtensionNames")]?[settings valueForKey:@"_sceneExtensionNames"]:nil;
+                    fprintf(stderr,"frostline-scene-regions extension %s (settings extensions: %s)\n",added==1?"added":added==0?"present":"abi-differs",
+                            [[[names description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] UTF8String]);
+                }
+                if (rg && *rg) {
+                    NSError *regionError=nil;
+                    if (CVSceneRegionsFromSpec(@(rg),&regionError)) _regionsPending=@(rg);
+                    else if (regionError.code==EINVAL) { if(error)*error=regionError;return NO; }
+                    else fprintf(stderr,"frostline-scene-regions abi-differs: %s\n",regionError.localizedDescription.UTF8String);
                 }
             }
             /* lab 2 glass phase K (P80): FROSTLINE_SCENE_USER_INTERFACE_STYLE=light|dark (runner --user-interface-style). On a
@@ -1434,19 +1457,19 @@ static BOOL CVDeviceOrientationEnabled(void) {
  * lab 3 v174 (review of #1098): the watch is the followers' own thread (frostline.scene-watch), not the touch injector's plan
  * watch, so a scene change is delivered while the injector runs a long gesture or a queue of plans (v172 drained it only between
  * plans). The thread blocks in read() on the inotify descriptor: no timed wakeups. A lost watch (IN_IGNORED, IN_DELETE_SELF,
- * IN_MOVE_SELF, IN_UNMOUNT, a read error) or a queue overflow (IN_Q_OVERFLOW) kicks both followers (a change may have been
+ * IN_MOVE_SELF, IN_UNMOUNT, a read error) or a queue overflow (IN_Q_OVERFLOW) kicks the followers (a change may have been
  * dropped); a lost watch also drops the followers to the 100 ms poll until it is re-armed (100 ms, then backing off to 5 s while
  * it keeps failing). The followers' timer follows the watch state on every fire, in both directions.
  * Re-check of #1098: an overflow is treated as a possible loss too (MEASURED by the reviewer: a full queue followed by a move of
- * the watched directory delivered the overflow and no loss event), so it clears the live flag, kicks both followers and reopens
+ * the watched directory delivered the overflow and no loss event), so it clears the live flag, kicks the followers and reopens
  * the watch, exactly as a loss does.
  * lab 3 v176: the followers' watch is DisplayHost's one /frames
  * watch thread (frostline.frames-watch, fl_dir_watch.h; it also carries the quiet tick's native-file wake), which replaces the
- * thread above and its overflow fix: an overflow or a lost watch reopens against the current path and kicks both followers, a
+ * thread above and its overflow fix: an overflow or a lost watch reopens against the current path and kicks the followers, a
  * dead descriptor cannot spin, and the followers' timers read the watch's armed state (1 s armed, 100 ms otherwise).
  * FROSTLINE_SCENE_FILE_POLL=1 (DisplayHost's environment; run.py ROLLBACK_SWITCHES) = the old poll only: no watch, no kicks. */
 enum { CV_SCENE_FILE_POLL_MS = 100, CV_SCENE_FILE_RECHECK_MS = 1000 };
-static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance;   /* unretained; the sources are kept in cvSceneFileKeep */
+static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance, cvSceneKickRegions;   /* unretained; the sources are kept in cvSceneFileKeep */
 static NSMutableArray *cvSceneFileKeep;
 static fl_dir_watch cvFramesWatch;      /* lab 3 v176: the one /frames watch (frostline.frames-watch, with the quiet tick below) */
 static void CVFramesWatchStart(void);
@@ -1469,7 +1492,7 @@ static void CVSceneFileFollow(dispatch_queue_t q,_Atomic(void *) *slot,const cha
             period=want;
             dispatch_source_set_timer(t,dispatch_time(DISPATCH_TIME_NOW,(int64_t)want*NSEC_PER_MSEC),(uint64_t)want*NSEC_PER_MSEC,
                                       (uint64_t)want*NSEC_PER_MSEC/5);
-            static _Atomic unsigned lines;   /* shared by both followers, whose serial queues can run at once */
+            static _Atomic unsigned lines;   /* shared by the followers, whose serial queues can run at once */
             if (atomic_fetch_add(&lines,1)<16) fprintf(stderr,"frostline-scene-file %s: %d ms re-check\n",what,want);
         }
     };
@@ -1581,8 +1604,54 @@ static long CVReadDeviceOrientation(void) {
  * traitCollectionDidChange: / registerForTraitChanges. Here the touch injector writes FRAMES/appearance (1 or 2; tmp + rename,
  * as C170's FRAMES/device-orientation) and this host sends every scene it made the settings diff. A scene made later (a view
  * service, a relaunched UI-test target) starts in the published appearance. FROSTLINE_LIVE_APPEARANCE=0: off. */
+/* lab 3 v189 posture P3. Scene regions an iOS 27.1+ app reads with UIView reservedRegions(kind:) (-[UIView _sceneRegionsWithTypes:
+ * (1 << kind)]; occlusion = _UISceneRegionType 1, division = 3, MEASURED 27.2 UIKitCore). On a device the scene host sets them;
+ * here this host is the scene host. ABI (MEASURED 24B8117): +[_UISceneRegion regionWithIdentifier:referenceFrame:type:active:],
+ * -[UIMutableApplicationSceneSettings setSceneRegions:]. Spec "kind:x,y,w,h[;...]" in scene points, kind occlusion|division|1-4;
+ * "" = no regions. Errors: EINVAL bad spec, EPROTO ABI differs (an older runtime). */
+static NSArray *CVSceneRegionsFromSpec(NSString *spec, NSError **error) {
+    Class region=NSClassFromString(@"_UISceneRegion"); SEL make=@selector(regionWithIdentifier:referenceFrame:type:active:);
+    Method m=region?class_getClassMethod(region,make):NULL;
+    if (!m || strcmp(method_getTypeEncoding(m),"@68@0:8@16{CGRect={CGPoint=dd}{CGSize=dd}}24Q56B64") ||
+        ![NSClassFromString(@"UIMutableApplicationSceneSettings") instancesRespondToSelector:@selector(setSceneRegions:)]) {
+        if(error)*error=fail(EPROTO,[NSString stringWithFormat:@"Scene region ABI differs (factory %s).",m?method_getTypeEncoding(m):"(none)"]);
+        return nil;
+    }
+    NSMutableArray *regions=[NSMutableArray array]; unsigned n=0;
+    for (NSString *part in [spec componentsSeparatedByString:@";"]) {
+        if (!part.length) continue;
+        NSArray *kv=[part componentsSeparatedByString:@":"]; double x,y,w,h; unsigned long type=0;
+        if (kv.count==2) {
+            NSString *kind=kv[0];
+            if ([kind isEqualToString:@"occlusion"]) type=1; else if ([kind isEqualToString:@"division"]) type=3;
+            else if (kind.integerValue>0 && kind.integerValue<=4) type=(unsigned long)kind.integerValue;
+        }
+        if (!type || sscanf([kv[1] UTF8String],"%lf,%lf,%lf,%lf",&x,&y,&w,&h)!=4 || w<0 || h<0) {
+            if(error)*error=fail(EINVAL,@"Scene regions must be kind:x,y,w,h[;...] with kind occlusion|division|1-4.");return nil;
+        }
+        id r=((id (*)(id,SEL,id,CGRect,unsigned long,BOOL))objc_msgSend)(region,make,[NSString stringWithFormat:@"frostline.%@.%u",kv[0],n++],
+                                                                          CGRectMake(x,y,w,h),type,YES);
+        if (!r) { if(error)*error=fail(EPROTO,@"Scene region factory returned nil.");return nil; }
+        [regions addObject:r];
+    }
+    return regions;
+}
+/* lab 3 v190 posture P3. A client FBSScene makes a scene component only for the extensions its settings carry
+ * (-[FBSScene _callOutQueue_updateExtensionsFromSettings:toSettings:withDiff:]); the spec's defaultExtensions are not enough.
+ * MEASURED 27.2 probe: without this the client settings' _orderedExtensions is empty and _lock_components nil.
+ * 1 added, 0 already present, -1 ABI differs (an older runtime: no region extension or no -_addSceneExtension:). */
+static int CVAddSceneRegionExtension(id settings) {
+    Class ext=NSClassFromString(@"_UISceneRegionExtension"); SEL add=NSSelectorFromString(@"_addSceneExtension:");
+    SEL all=NSSelectorFromString(@"_allSceneExtensions");   /* the settings' own set (-conformsToExtension: also answers from the class) */
+    if (!ext || !settings || !signature(settings,add,"v24@0:8#16") || !signature(settings,all,"@16@0:8")) return -1;
+    if ([((id (*)(id,SEL))objc_msgSend)(settings,all) containsObject:ext]) return 0;
+    ((void (*)(id,SEL,Class))objc_msgSend)(settings,add,ext);
+    return [((id (*)(id,SEL))objc_msgSend)(settings,all) containsObject:ext] ? 1 : -1;
+}
+#define CV_REGIONS_FILE "/frames/scene-regions"   /* live posture: the runner/CLI writes a spec; empty file = no regions */
 #define CV_APPEARANCE_FILE "/frames/appearance"
 static NSHashTable *cv_appearance_scenes;
+static NSHashTable *cv_region_scenes;   /* lab 3 v189 */
 static long CVReadAppearance(void) {
     int fd=open(CV_APPEARANCE_FILE,O_RDONLY|O_CLOEXEC); if (fd<0) return 0;
     char b[16]={0}; ssize_t n=read(fd,b,sizeof(b)-1); close(fd);
@@ -1633,6 +1702,63 @@ static long CVReadAppearance(void) {
     });
     long v=CVReadAppearance();
     if (v) @synchronized(self) { _appearancePending=v; }
+}
+- (void)applyPendingSceneRegions {
+    NSString *pending=nil;
+    @synchronized(self) { pending=_regionsPending; }
+    if (pending) [self applySceneRegions:pending];
+    const char *live=getenv("FROSTLINE_SCENE_REGIONS_LIVE");
+    if (!live || strcmp(live,"1")) return;
+    @synchronized([CVFrontBoardHostScene class]) {
+        if (!cv_region_scenes) cv_region_scenes=[NSHashTable weakObjectsHashTable];
+        [cv_region_scenes addObject:self];
+    }
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        dispatch_queue_t q=dispatch_queue_create("org.frostline.scene-regions",DISPATCH_QUEUE_SERIAL);
+        __block struct timespec seenTime={0}; __block ino_t seenIno=0;
+        { struct stat st; if (!stat(CV_REGIONS_FILE,&st)) { seenTime=st.st_mtimespec; seenIno=st.st_ino; } }
+        CVSceneFileFollow(q,&cvSceneKickRegions,"scene-regions",^{
+            struct stat st; if (stat(CV_REGIONS_FILE,&st)) return;
+            if (st.st_ino==seenIno && st.st_mtimespec.tv_sec==seenTime.tv_sec && st.st_mtimespec.tv_nsec==seenTime.tv_nsec) return;
+            seenIno=st.st_ino; seenTime=st.st_mtimespec;
+            NSString *spec=[[NSString stringWithContentsOfFile:@CV_REGIONS_FILE encoding:NSUTF8StringEncoding error:nil]
+                            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+            NSArray *scenes=nil; @synchronized([CVFrontBoardHostScene class]) { scenes=cv_region_scenes.allObjects; }
+            int sent=0;
+            for (CVFrontBoardHostScene *scene in scenes) if ([scene applySceneRegions:spec]==1) sent++;
+            char line[256]; int n=snprintf(line,sizeof line,"spec=%s scenes=%lu sent=%d\n",spec.UTF8String,(unsigned long)scenes.count,sent);
+            int fd=open("/frames/.scene-regions-status.tmp",O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
+            if (fd>=0) { ssize_t w=write(fd,line,(size_t)n); close(fd);
+                if (w==n) rename("/frames/.scene-regions-status.tmp","/frames/scene-regions-status"); }
+        });
+        fprintf(stderr,"frostline-scene-regions watching %s\n",CV_REGIONS_FILE);
+    });
+}
+/* 1 sent, 2 pending (scene not up yet), -1 refused */
+- (int)applySceneRegions:(NSString *)spec {
+    id params=nil, connection=nil, identity=nil;
+    @synchronized(self) {
+        if (_closed) return -1;
+        if (!_createSent || !_parameters || !_connection || !_identity) { _regionsPending=spec; return 2; }
+        _regionsPending=nil; params=_parameters; connection=_connection; identity=_identity;
+    }
+    NSError *regionError=nil; NSArray *regions=CVSceneRegionsFromSpec(spec,&regionError);
+    if (!regions) { fprintf(stderr,"frostline-scene-regions refused: %s\n",regionError.localizedDescription.UTF8String); return -1; }
+    id settings=[params settings], next=[settings mutableCopy];
+    if (!signature(next,@selector(setSceneRegions:),"v24@0:8@16")) {
+        fprintf(stderr,"frostline-scene-regions refused: settings %s has no setSceneRegions:\n",object_getClassName(next));return -1;
+    }
+    CVAddSceneRegionExtension(next);   /* lab 3 v190: idempotent; covers a scene made before the extension was asked for */
+    ((void (*)(id,SEL,id))objc_msgSend)(next,@selector(setSceneRegions:),regions);
+    if ([self sendSceneSettings:next base:settings parameters:params connection:connection identity:identity orientation:0
+                            tag:"scene-regions" completion:nil]) {
+        fprintf(stderr,"frostline-scene-regions sent %lu spec=%s\n",(unsigned long)regions.count,spec.UTF8String);
+        [self record:@{@"event":@"scene-regions-sent",@"count":@(regions.count),@"spec":spec}];
+        return 1;
+    }
+    @synchronized(self) { if (!_closed) _regionsPending=spec; }
+    return 2;
 }
 - (void)applyPendingAppearance {
     long pending=0;
@@ -2367,6 +2493,7 @@ static int CVFramesWatchMatch(const char *name, void *unused) {
     if ((!strcmp(name,"frostline-native-shot.req") || !strcmp(name,"frostline-native-record")) && cvFramesFileWake) cvFramesFileWake();
     else if (!strcmp(name,"device-orientation")) CVSceneFileKick(&cvSceneKickOrientation);   /* lab 3 v172/v176: scene followers */
     else if (!strcmp(name,"appearance")) CVSceneFileKick(&cvSceneKickAppearance);
+    else if (!strcmp(name,"scene-regions")) CVSceneFileKick(&cvSceneKickRegions);
     return 0;   /* keep waiting: the thread only dispatches */
 }
 static void *CVFramesWatchRun(void *unused) {
@@ -2375,6 +2502,7 @@ static void *CVFramesWatchRun(void *unused) {
         if (fl_dir_watch_wait(&cvFramesWatch,CV_FRAMES_WATCH_FAST_MS,CV_FRAMES_WATCH_RECHECK_MS,CVFramesWatchMatch,NULL)==FL_DW_RESCAN) {
             /* an overflow, a lost watch or a re-arm: a change may have been missed, every user re-checks */
             CVSceneFileKick(&cvSceneKickOrientation); CVSceneFileKick(&cvSceneKickAppearance);
+            CVSceneFileKick(&cvSceneKickRegions);
             if (cvFramesFileWake) cvFramesFileWake();
         }
     return NULL;
@@ -2765,6 +2893,7 @@ static void CVHostPacingKick(void) {
         if (!callError) [self answerOrientationRequest:argumentAt(arguments,2)];   /* lab 2 C98: the transition context carries requests */
         if (!callError) [self applyPendingDeviceOrientation];   /* lab 2 C170 */
         if (!callError) [self applyPendingAppearance];   /* lab 2 t134 */
+        if (!callError) [self applyPendingSceneRegions];   /* lab 3 v189 posture P3 */
 #endif
         break;
     case CVInReceiveActions:

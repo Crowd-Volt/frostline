@@ -91,7 +91,8 @@ def check_variant(variant, recipe_path=None):
               or re.fullmatch(r'job\.[A-Za-z0-9._-]+|logs\.[a-z0-9_]+', tok) is not None
               or re.fullmatch(r'location\.-?[0-9]{1,2}(\.[0-9]{1,8})?_-?[0-9]{1,3}(\.[0-9]{1,8})?', tok) is not None
               or re.fullmatch(r'timescale\.[0-9]{1,4}', tok) is not None   # lab 3 v61 L3-0331
-              or re.fullmatch(r'screenscale\.[123]', tok) is not None)   # lab 3 v126
+              or re.fullmatch(r'screenscale\.[123]', tok) is not None   # lab 3 v126
+              or re.fullmatch(r'posture\.(closed|half|open)', tok) is not None)   # lab 3 v189 posture P3
         (keep if ok else drop).append(tok)
     return {'accepted': '+'.join(keep), 'dropped': drop}
 
@@ -396,6 +397,9 @@ def main():
     uis = [t for t in tokens if t in ('uislight', 'uisdark')]
     assert len(uis) <= 1, args.variant
     tokens -= set(uis)
+    posture = [t for t in tokens if t.startswith('posture.')]   # lab 3 v189: frostline up --posture (iOS 27.1+ scene regions)
+    assert len(posture) <= 1, args.variant
+    tokens -= set(posture)
     sb941 = 'sb941' in tokens
     tokens -= {'sb941'}
     # lab 2 C188: set.<name>.<on|off> = a device setting (run.py --device-setting name=on|off; the names are run.py's table)
@@ -1077,6 +1081,7 @@ def main():
     flags += ['--system-alert-policy', 'allow'] if 'alertallow' in tokens else ['--system-alert-policy', 'deny'] if 'alertdeny' in tokens else []
     flags += ['--software-keyboard'] if 'swkbd' in tokens else []   # canon4.9 P85: UIKit software keyboard (no forced HW mode)
     flags += ['--user-interface-style', uis[0][3:]] if uis else []   # canon4.10 P87 (lab 2 P80)
+    flags += ['--posture', posture[0][len('posture.'):]] if posture else []   # lab 3 v189 posture P3
     flags += ['--status-bar-time', '9:41'] if sb941 and 'nostatusbar' not in tokens else []   # canon4.10 P87 (lab 2 P80)
     for t in dset:   # lab 2 C188
         flags += ['--device-setting', '%s=%s' % tuple(t.split('.')[1:])]

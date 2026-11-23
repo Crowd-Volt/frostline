@@ -515,6 +515,12 @@
     "digest": "d1e6d33fbdaafdc718441679bc5fadbcbc19b694e6b3da6328d528a7c33425ba"
    }
   },
+  "runtime/arm-frontboard-provider/probes/posture/build.sh": {
+   "version": {
+    "count": 1,
+    "digest": "f7671a15ae583b126e1bbeece7cfc8f1d1b8341bacc524665278afd6513561d2"
+   }
+  },
   "runtime/arm-genuine-ca/current_scene_snapshot_fixture.m": {
    "offset": {
     "count": 9,

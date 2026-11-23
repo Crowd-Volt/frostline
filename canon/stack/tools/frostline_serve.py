@@ -277,6 +277,7 @@ VERBS = {
                              '--timeout': 'W', '--step': 'W'}),
     'run': ('drive', ['W', 'RUN'], {'--limit': 'N:200', '--all': 'F'}),   # show [RUN] | list; list output: own device's runs
     'appearance': ('drive', ['W'], {'--wait': 'N:600'}),   # light | dark on the live device (lab 2 t134, dd4bc5b5)
+    'posture': ('drive', ['W'], {'--wait': 'N:600'}),      # closed | half | open on the live device (lab 3 v190)
 }
 for _v in EXPECT_ACTIONS:
     VERBS[_v][2].update(_EXPECT_OPTS)

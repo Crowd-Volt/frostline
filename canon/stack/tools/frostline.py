@@ -257,6 +257,7 @@ if JOURNAL_MINE:
 CALL = {'argv': sys.argv[1:]}
 # devx DX-0004: TTY-aware output. JSON (the agent contract) when stdout is not a terminal or with --json; on a terminal
 # the same objects are rendered as a few plain lines by frostline_human.py. --json/-v/-q are accepted anywhere.
+import frostline_posture as POSTURE  # noqa: E402
 import frostline_human as H   # noqa: E402
 H.CALLER = CALLER if MULTI else None   # lab 4 L4-0224: resolve_app looks in the caller's apps, then the shared ones
 import frostline_ui as U      # noqa: E402
@@ -344,19 +345,9 @@ def session_time_scale(s=None):
 # divided by N). Limits are checked in app time and the message gives both. Every duration a command resolved is echoed in
 # its result as time.durations.NAME = {app_ms, wall_ms, given} with time.scale and time.base, so nobody converts by hand.
 # Launch-type timeouts (up, restart-app, relaunch, down, prewarm, snapshot) stay host seconds and say so in their help.
-DUR_RE = re.compile(r'\s*(?:(app|wall)\s*:\s*)?(\d+(?:\.\d+)?)\s*(ms|s)?\s*')
+DUR_RE = CU.DUR_RE
 DUR_ECHO = {}
-
-
-def dur_syntax(v, number=float):
-    """argparse type: a duration's spelling is checked at once, its value is resolved against the live session later.
-    A plain number stays the number it always was (int ms, float seconds); a value with a unit stays text for dur()."""
-    if not DUR_RE.fullmatch(str(v)):
-        raise argparse.ArgumentTypeError('%r: use a number, 800ms, 1.5s, app:4s or wall:64s' % (v,))
-    try:
-        return number(v) if number is float else int(float(v)) if float(v).is_integer() else float(v)
-    except ValueError:
-        return str(v).strip()
+dur_syntax = CU.dur_syntax
 
 
 def dur_ms(v):
@@ -1546,7 +1537,7 @@ def stall_request(s, trigger, **detail):
 
 INPUT_COMMANDS = {
     'tap', 'double-tap', 'tap-label', 'swipe', 'hold', 'pinch', 'multitouch',
-    'key', 'type', 'back', 'rotate', 'appearance', 'restart-app', 'relaunch', 'test',
+    'key', 'type', 'back', 'rotate', 'appearance', 'posture', 'restart-app', 'relaunch', 'test',
 }
 _control_depth = 0
 
@@ -4748,6 +4739,7 @@ def _cmd_up(a):
         else (getattr(a, 'app_arg', None) or [])   # with a --secret-arg every argument goes through the secrets file, in order
     auto_args = devmenu_launch_args(a)   # r27 (DJ ask): a Metro launch into a dev-menu app hides the overlay by default
     extra = (['uis' + a.appearance] if getattr(a, 'appearance', None) else []) + (['sb941'] if getattr(a, 'status_bar_941', False) else []) + \
+            (['posture.' + a.posture] if getattr(a, 'posture', None) else []) + \
             ['set.%s.%s' % (n, getattr(a, d)) for n, d in DEVICE_SETTING_FLAGS if getattr(a, d, None)] + \
             ['arg.' + x.encode().hex() for x in auto_args + plain_args]   # lab 2 C188: device settings (--reduce-motion on|off, ...)
     if extra:
@@ -9248,6 +9240,10 @@ def cmd_rotate(a):
     return {'ok': r.get('status') == 'done', 'device': names[d], 'interface': iface.get(after, after),
             'interface_before': iface.get(before, before), 'followed': after == expect if expect else None, 'plan': n,
             'injector': r.get('status')}
+
+
+def posture(a):
+    return POSTURE.run(a, lambda: frames(live_session()), Fail)
 
 
 def cmd_appearance(a):
@@ -18550,6 +18546,8 @@ def parser():
     u.add_argument('--secret-arg', action=_OrderedArg, dest='app_arg', metavar='NAME', help='one more launch argument: the secret '
                    'NAME\'s value, in order with --app-arg (repeatable; prefer --secret-env: arguments show in the host\'s process list)')
     u.add_argument('--appearance', choices=('light', 'dark'), help='light or dark mode')
+    u.add_argument('--posture', choices=('closed', 'half', 'open'), help='foldable posture at launch (iOS 27.1+ runtimes): half grants a '
+                   'division scene region (UIView reservedRegions(kind: .division)); change it live with `frostline posture`')
     u.add_argument('--language', help='the device language, e.g. fr-FR (default: what the device has; a new device has en-US, '
                    'as on the Mac simulator); kept for later launches, like Settings > Language & Region')
     u.add_argument('--locale', help='the device region format, e.g. fr_FR (default: from --language, else en_US)')
@@ -18720,14 +18718,7 @@ def parser():
     t.add_argument('--nth', type=int, help='with --text: which match when several places show it (0 = top-left first)')
     t.add_argument('--wait', type=dur_syntax, default=0, help='with --text: keep looking up to S app seconds (wall:S = host seconds)')
     t.add_argument('--ocr-only', action='store_true', help='with --text: skip the ui-tree, read the frame only')
-    ro = sub.add_parser('rotate', help="turn the device; the app's interface follows if the app supports it (lab 2 C170)", **ex(
-        'frostline rotate landscape-left', 'frostline rotate portrait', 'frostline rotate 4   (UIDeviceOrientation)'))
-    ro.add_argument('orientation', help='portrait, landscape-left, landscape-right, upside-down, face-up, face-down, or 1..6')
-    ro.add_argument('--wait', type=dur_syntax, default=3.0, help='app seconds to wait for the interface to turn (default 3)')
-    ap_ = sub.add_parser('appearance', help="switch the running device to light or dark, like simctl ui appearance; it survives relaunch", **ex(
-        'frostline appearance dark', 'frostline appearance light --wait 5'))
-    ap_.add_argument('style', help='light or dark')
-    ap_.add_argument('--wait', type=dur_syntax, default=3.0, help='app seconds to wait for the app to apply it and the screen to settle (default 3)')
+    POSTURE.add_display_parsers(sub, ex, dur_syntax)
     au = sub.add_parser('audio', help="the device's sound output, captured on the device clock (16-bit WAV): stats, copy, mux with a frame capture (lab 2 C109)")
     au.add_argument('--out', help='copy the WAV here (or, with --mux, the MP4)')
     au.add_argument('--mux', metavar='FRAMES_DIR', help='a frame capture (frames.raw + frames.json, CLOCK_MONOTONIC times) to mux with the audio')
@@ -21340,7 +21331,7 @@ def _refuse(cmd, refused, **extra):
 ACTS_ON_LIVE_DEVICE = frozenset((
     'status', 'look', 'tap', 'double-tap', 'swipe', 'type', 'key', 'back', 'hold', 'pinch', 'multitouch', 'tap-label', 'screenshot',
     'ui-tree', 'ocr', 'find', 'wait-for', 'wait-stable', 'wait-home', 'logs', 'down', 'relaunch', 'restart-app', 'record', 'take',
-    'capture', 'audio', 'motion', 'rotate', 'appearance', 'expect', 'locate', 'do', 'strip', 'stats', 'explore', 'snapshot', 'run'))
+    'capture', 'audio', 'motion', 'rotate', 'appearance', 'posture', 'expect', 'locate', 'do', 'strip', 'stats', 'explore', 'snapshot', 'run'))
 
 
 def own_live_devices():
@@ -21562,7 +21553,7 @@ def main():
     if _DEV_ARG == 'auto' and a.cmd != 'up':   # lab 4 L4-0097
         emit({'ok': False, 'cmd': a.cmd, 'error': 'usage', 'message': '--device auto is for up; name the device'})
         sys.exit(EXIT['usage'])
-    fn = {'prewarm': cmd_prewarm, 'add': cmd_add, 'apps': cmd_apps, 'data': cmd_data, 'push-file': cmd_push_file, 'trust': cmd_trust, '_shot': cmd_shot, '_evidence': cmd_evidence, '_front-source': cmd_front_source, 'up': cmd_up, 'down': cmd_down, 'status': cmd_status, 'control': cmd_control, 'screenshot': cmd_screenshot, 'tap': cmd_tap, 'double-tap': cmd_double_tap, 'rotate': cmd_rotate, 'appearance': cmd_appearance, 'pinch': cmd_pinch, 'multitouch': cmd_multitouch,
+    fn = {'prewarm': cmd_prewarm, 'add': cmd_add, 'apps': cmd_apps, 'data': cmd_data, 'push-file': cmd_push_file, 'trust': cmd_trust, '_shot': cmd_shot, '_evidence': cmd_evidence, '_front-source': cmd_front_source, 'up': cmd_up, 'down': cmd_down, 'status': cmd_status, 'control': cmd_control, 'screenshot': cmd_screenshot, 'tap': cmd_tap, 'double-tap': cmd_double_tap, 'rotate': cmd_rotate, 'appearance': cmd_appearance, 'posture': posture, 'pinch': cmd_pinch, 'multitouch': cmd_multitouch,
           'expect': cmd_expect, 'swipe': cmd_swipe, 'record': cmd_record, 'capture': cmd_capture, 'take': cmd_take, 'type': cmd_type, 'key': cmd_key, 'hold': cmd_hold, 'wait-stable': cmd_wait_stable, 'wait-home': cmd_wait_home,
           'logs': cmd_logs, 'run': cmd_run, '_read-run': cmd_read_run, 'wait': cmd_wait, 'ps': cmd_ps, 'do': cmd_do, 'look': cmd_look, 'locate': cmd_locate, 'stats': cmd_stats, 'gc': cmd_gc, 'ui-tree': cmd_ui_tree, 'tap-label': cmd_tap_label, 'find': cmd_find, 'ocr': cmd_ocr, 'motion': cmd_motion, 'explore': cmd_explore, 'strip': cmd_strip, 'wait-for': cmd_wait_for, 'audio': cmd_audio,
           'restart-app': cmd_restart_app, 'relaunch': cmd_relaunch, 'doctor': cmd_doctor, 'back': cmd_back, 'flow': cmd_flow, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, 'sandbox': cmd_dev, '_scrub': cmd_scrub,

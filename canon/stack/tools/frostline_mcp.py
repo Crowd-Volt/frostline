@@ -265,7 +265,10 @@ KEYS = ['return', 'enter', 'escape', 'backspace', 'tab', 'space']   # the common
 def cli_has(command):
     """whether this kit's CLI has a subcommand (lab 4 L4-0216: rotate arrives with lab 2 C170)"""
     try:
-        return ("add_parser('%s'" % command).encode() in CLI.read_bytes()
+        if ("add_parser('%s'" % command).encode() in CLI.read_bytes():
+            return True
+        display = CLI.with_name('frostline_posture.py')
+        return bool(re.search(rf'add_parser\(\s*"{re.escape(command)}"', display.read_text()))
     except OSError:
         return False
 
@@ -471,6 +474,11 @@ TOOLS = [
         obj({'style': {'type': 'string', 'enum': ['light', 'dark']},
              'wait': num('app seconds to wait for the app to apply it (default 3)')}, ('style',)))]
       if cli_has('appearance') else []),
+    *([('posture', 'Change the foldable posture of the running device (iOS 27.1+, started with up --posture): half grants the '
+                   'division scene region the app reads with UIView reservedRegions(kind:); closed and open remove it. No panel switch yet.',
+        obj({'state': {'type': 'string', 'enum': ['closed', 'half', 'open']},
+             'wait': num('wall seconds to wait for the host to send it (default 3)')}, ('state',)))]
+      if cli_has('posture') else []),
     ('ui_tree', 'The app\'s view tree: labelled/texted/identified views with frames and tap centres.',
      obj({'all': {'type': 'boolean', 'description': 'every view, not only labelled ones, and every element of a long list or table, unbanded (the default reads only the visible rows of a long table); still bounded: lists over 4000 elements are not read, slow containers are cut, one read stops after 1.5 s; slow on a long list (about 1 s of the app main thread for 3000 rows)'},
           'compact': {'type': 'boolean', 'description': 'short rows in screen order (default true)'},
@@ -879,7 +887,7 @@ EXAMPLES = {
     'pinch': {'x': 201, 'y': 437, 'scale': 1.5},
     'multitouch': {'fingers': [[[0, 150, 400], [300, 100, 400]], [[0, 250, 400], [300, 300, 400]]]},
     'type': {'text': 'hello', 'into': 'Message', 'submit': 'return'}, 'hold': {'x': 105, 'y': 165, 'ms': '600ms'}, 'key': {'name': 'return'}, 'back': {},
-    'rotate': {'orientation': 'landscape-left'}, 'appearance': {'style': 'dark'}, 'ui_tree': {'compact': True},
+    'rotate': {'orientation': 'landscape-left'}, 'appearance': {'style': 'dark'}, 'posture': {'state': 'half'}, 'ui_tree': {'compact': True},
     'find': {'label': 'Sign in', 'contains': True, 'wait': 5}, 'wait_stable': {'ms': 500, 'or_after': 5},
     'logs': {'source': 'native', 'tail': 40}, 'doctor': {}, 'test': {'target': '/home/me/test-products', 'junit': '/tmp/junit.xml'},
     'snapshot': {}, 'flow': {'file': '/home/me/login.yaml'}, 'devices': {}, 'double_tap': {'x': 201, 'y': 437},
@@ -1471,6 +1479,12 @@ def _argv_for(name, a):
         if a['style'] not in ('light', 'dark'):
             raise ValueError('style is light or dark')
         args = ['appearance', a['style']]
+        flag(args, 'wait', a.get('wait'))
+        return args
+    if name == 'posture':   # lab 3 v190
+        if a['state'] not in ('closed', 'half', 'open'):
+            raise ValueError('state is closed, half or open')
+        args = ['posture', a['state']]
         flag(args, 'wait', a.get('wait'))
         return args
     if name == 'rotate':   # lab 4 L4-0216

@@ -21,7 +21,7 @@ import sys
 PARSER_VERBS = frozenset("""
     add appearance apps audio back bench capture compare control data dev devices do
     doctor double-tap down expect explore find flow forward gc help hold job key
-    locate logs look ls-prep motion multitouch ocr pinch prewarm project ps push-file
+    locate logs look ls-prep motion multitouch ocr pinch posture prewarm project ps push-file
     recipe record relaunch remove report restart-app rotate run sandbox screenshot
     selftest session snapshot stats status strip svc swipe take tap tap-label test
     trust type ui-tree up use wait wait-for wait-home wait-stable

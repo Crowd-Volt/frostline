@@ -1,6 +1,6 @@
 """lab 3 v172 (#1098): DisplayHost's device-orientation and appearance followers wake on the /frames watch instead of polling.
 host_scene.m is Objective-C against Apple frameworks, so this reads the source for the wiring that must not drift:
-both followers go through the one CVSceneFileFollow; its timer re-times from the watch's armed state (1 s armed, 100 ms not) on
+all followers go through the one CVSceneFileFollow; its timer re-times from the watch's armed state (1 s armed, 100 ms not) on
 the timer AND on a kick; no kick source exists under the forced poll (FROSTLINE_SCENE_FILE_POLL=1); the watch thread kicks the
 followers on their file names and on every RESCAN (loss, overflow, re-arm). No Apple frameworks."""
 import re
@@ -31,8 +31,8 @@ class SceneFollowerWiring(unittest.TestCase):
         cls.text = SRC.read_text()
         cls.follow = function(cls.text, 'static void CVSceneFileFollow(')
 
-    def test_both_followers_use_the_shared_follow(self):
-        for name in ('device-orientation', 'appearance'):
+    def test_followers_use_the_shared_follow(self):
+        for name in ('device-orientation', 'appearance', 'scene-regions'):
             self.assertRegex(self.text, r'CVSceneFileFollow\(q,&cvSceneKick\w+,"%s"' % name)
         self.assertNotRegex(self.text, r'dispatch_source_set_timer\(t,dispatch_time\(DISPATCH_TIME_NOW,100\*NSEC_PER_MSEC\)')
 
@@ -53,9 +53,11 @@ class SceneFollowerWiring(unittest.TestCase):
         match = function(self.text, 'static int CVFramesWatchMatch(')
         self.assertRegex(match, r'"device-orientation"\)\)\s*CVSceneFileKick\(&cvSceneKickOrientation\)')
         self.assertRegex(match, r'"appearance"\)\)\s*CVSceneFileKick\(&cvSceneKickAppearance\)')
+        self.assertRegex(match, r'"scene-regions"\)\)\s*CVSceneFileKick\(&cvSceneKickRegions\)')
         run = function(self.text, 'static void *CVFramesWatchRun(')
         self.assertIn('FL_DW_RESCAN', run)
         self.assertIn('CVSceneFileKick(&cvSceneKickOrientation); CVSceneFileKick(&cvSceneKickAppearance);', run)
+        self.assertIn('CVSceneFileKick(&cvSceneKickRegions);', run)
 
     def test_kick_merges_into_the_slots_source(self):
         kick = function(self.text, 'static void CVSceneFileKick(')

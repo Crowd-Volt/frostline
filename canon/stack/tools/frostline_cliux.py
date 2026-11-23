@@ -7,6 +7,7 @@ other than 10/23/60 was refused 14 times. Everything here is pure (no device, no
 import argparse
 import os
 import difflib
+import re
 
 # A guessed verb that means exactly one existing verb and takes the same arguments runs as that verb.
 # Only verbs the installed client hands over untouched are aliased (it stages paths for add, up, screenshot, ...).
@@ -682,3 +683,17 @@ def help_json(p, exit_codes=None, version=None, only=None, limit=None):
         out['limits'] = {'session_minutes': {'max': limit['max'], 'also': limit['also'], 'why': limit['why']}}
         out['units'] = dict(UNITS, minutes=UNITS['minutes'] + '; ' + session_limit_line(limit))
     return out
+
+
+DUR_RE = re.compile(r'\s*(?:(app|wall)\s*:\s*)?(\d+(?:\.\d+)?)\s*(ms|s)?\s*')
+
+
+def dur_syntax(v: str, number: type[float] | type[int] = float) -> float | int | str:
+    """argparse type: a duration's spelling is checked at once, its value is resolved against the live session later.
+    A plain number stays the number it always was (int ms, float seconds); a value with a unit stays text for dur()."""
+    if not DUR_RE.fullmatch(str(v)):
+        raise argparse.ArgumentTypeError(f"{v!r}: use a number, 800ms, 1.5s, app:4s or wall:64s")
+    try:
+        return number(v) if number is float else int(float(v)) if float(v).is_integer() else float(v)
+    except ValueError:
+        return str(v).strip()
