@@ -35,6 +35,7 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 EXIT_TIMEOUT, EXIT_EXEC, EXIT_NOT_RUNNABLE, EXIT_NOT_FOUND = 124, 125, 126, 127
@@ -45,7 +46,7 @@ SUBST_RE = re.compile(r'\{MAP(\d*)\}')
 # what the tool inherits from the launch's app environment: the runtime roots, the device identity, the Darling
 # launch keys and the home. Nothing about the display, UI observer, daemons or the app.
 ENV_KEYS = ('DYLD_ROOT_PATH', 'IPHONE_SIMULATOR_ROOT', 'SIMULATOR_ROOT', 'HOME', 'CFFIXED_USER_HOME', 'TMPDIR', 'PATH',
-            '__CFPREFERENCES_AVOID_DAEMON', '__mldr_host_profile', '__mldr_sockpath', '__mldr_tpidrro_emulation',
+            '__CFPREFERENCES_AVOID_DAEMON', '__mldr_host_profile', '__mldr_ptracer', '__mldr_sockpath', '__mldr_tpidrro_emulation',
             '__mldr_vchroot', 'XPC_SIMULATOR_LAUNCHD_NAME')
 DEFAULT_SLOTS = 8
 
@@ -218,6 +219,42 @@ def launch_record(s, fl):
     if not mldr or not os.access(mldr, os.X_OK):
         raise ExecError(EXIT_EXEC, 'the launch record names no mldr')
     return env, mldr
+
+
+# core-438 (review of D253 P1): the runner's checked darlingserver identity (__mldr_ptracer) and the other loader keys come
+# only from the host-owned launch record; no exec --env or test-plan environment may replace them
+RESERVED_LAUNCH_ENV = '__mldr_'
+
+
+def apply_env(env: dict[str, str], assignments: Iterable[str] | None) -> dict[str, str]:
+    """the caller's --env K=V over the launch environment; a reserved loader key is an error, never an override"""
+    for kv in assignments or []:
+        k, sep, v = kv.partition('=')
+        if not sep or not k:
+            raise ExecError(EXIT_EXEC, f'--env wants K=V, got {kv!r}')
+        if k.startswith(RESERVED_LAUNCH_ENV):
+            raise ExecError(EXIT_EXEC, f'--env {k} is reserved: the runner sets it for the device')
+        env[k] = v
+    return env
+
+
+def tracer_still_current(env: Mapping[str, str], env_now: Mapping[str, str]) -> None:
+    """core-438 (review of D253 P2, stale record): just before the spawn, after the slot wait, the launch record must still
+    name the server this exec's environment names, and that server must still run (PID and start time). Otherwise the
+    device moved to another generation, or its server died, while the exec waited."""
+    want = env.get('__mldr_ptracer')
+    if want is None:
+        return
+    if env_now.get('__mldr_ptracer') != want:
+        raise ExecError(EXIT_EXEC, 'the device started a new generation while this exec waited for a slot: run it again')
+    pid, _, start = want.partition(':')
+    try:
+        with open('/proc/%d/stat' % int(pid), 'rb') as f:
+            now = f.read().rsplit(b')', 1)[1].split()[19].decode()
+    except (OSError, ValueError, IndexError):
+        now = None
+    if now != start:
+        raise ExecError(EXIT_EXEC, "the device's darlingserver is gone: start the device again (`frostline up`)")
 
 
 def donor_pid(s, mldr):
@@ -1101,11 +1138,7 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
         env['FROSTLINE_MAP%d' % i] = g
         if i == 0:
             env['FROSTLINE_MAP'] = g
-    for kv in a.env:
-        k, sep, v = kv.partition('=')
-        if not sep or not k:
-            raise ExecError(EXIT_EXEC, '--env wants K=V, got %r' % kv)
-        env[k] = v
+    apply_env(env, a.env)
     rep.update(device=fl.DEVICE or 'default', session=s.get('id'), app=(s.get('app') or {}).get('display'),
                donor_pid=donor, program=a.program, maps=a.map, guests={str(hp): g for hp, g in maps.items},
                diag=str(diag), exec_up_s=s.get('exec_up_s'))
@@ -1183,6 +1216,7 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
             slot_record(fl.STATE, slot_i, program=os.path.basename(a.program or ''), t=time.time(),
                         session=(s or {}).get('id'))   # REVIEW-1286 F6: a down for another session leaves this exec alone
         activity(fl)   # canon4.25 goal 6: an exec-host device's idle clock restarts (and while the slot is held it never ends)
+        tracer_still_current(env, launch_record(s, fl)[0])   # core-438: the record may have moved on during the slot wait
         try:
             libc = __import__('ctypes').CDLL(None, use_errno=True)
             libc.prctl(36, 1, 0, 0, 0)   # PR_SET_CHILD_SUBREAPER: the tool's orphans come back here to be killed by PID
@@ -1487,8 +1521,7 @@ def test_main(argv, fl):
         t = logic[0]
         bundle, _ = FT._resolve(xr.parent, t['TestBundlePath'])
         root = bundle.parent
-        env.update({k: v for k, v in t.get('EnvironmentVariables', {}).items() if k not in FT.DROP_ENV})
-        env.update(t.get('TestingEnvironmentVariables', {}))
+        env.update(FT.test_plan_env(t))
         args += list(t.get('CommandLineArguments', []))
         name = t['BlueprintName']
     else:

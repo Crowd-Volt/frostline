@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline contributors <contributors@frostline.invalid>
+Date: Sun, 22 Nov 2026 23:11:33 +0000
+Subject: [PATCH] fix(darlingserver): debug_list_* calls answer ENOSYS outside
+ extended-debug builds (D261)
+
+debug_list_processes/ports/members/messages are unmanaged calls: any process that reaches .darlingserver.sock, checked
+in or not, listed every Darling process, every port name, right and reference count of any task, port set members and
+queued message senders and sizes. Three of them never closed the pipe's write end (one server descriptor leaked per
+call); all four wrote the whole table into a 64 KiB pipe before replying, so a task with about 2,700 ports blocked a
+server worker for good and repeated calls stalled the pool; and the port table was walked without the space lock.
+
+Rule applied (root ruling 4): removed from release builds rather than authorized. They now answer ENOSYS, before any
+pipe or lookup, unless darlingserver is built with DSERVER_EXTENDED_DEBUG (off in every Frostline core). Authorizing
+them (the D259 rule) would have left the leak, the stall and the unlocked walk. No canon tool calls them; darlingserver's
+own dserverdbg is the only client and no kit ships it. Wire numbers are unchanged.
+---
+ src/external/darlingserver/src/call.cpp | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 3083378..26d21c5 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -1356,6 +1356,16 @@ void DarlingServer::Call::Groups::processCall() {
+ };
+ 
+ void DarlingServer::Call::DebugListProcesses::processCall() {
++#if !DSERVER_EXTENDED_DEBUG
++	// Darling D261: the debug_list_* calls answer ENOSYS unless darlingserver is built with DSERVER_EXTENDED_DEBUG (off
++	// in every Frostline core). They are unmanaged, so any process that reaches the socket, checked in or not, listed
++	// every process's ports, rights and queued message senders; the three per-task ones leaked the pipe's write end on
++	// every call; each wrote its whole table into a 64 KiB pipe before replying, so a task with some 2,700 ports blocked
++	// a server worker for good (enough calls stalled them all); and the port table was walked without the space lock. No
++	// canon tool calls them (only darlingserver's own dserverdbg, which no kit ships). Authorizing them would have left
++	// the other three; answering before any pipe or lookup ends all four.
++	_sendReply(-ENOSYS, 0, -1);
++#else
+ 	int code = 0;
+ 	auto processes = processRegistry().copyEntries();
+ 	int pipes[2] = {-1, -1};
+@@ -1373,9 +1383,13 @@ void DarlingServer::Call::DebugListProcesses::processCall() {
+ 	}
+ 
+ 	_sendReply(code, processes.size(), pipes[0]);
++#endif
+ };
+ 
+ void DarlingServer::Call::DebugListPorts::processCall() {
++#if !DSERVER_EXTENDED_DEBUG
++	_sendReply(-ENOSYS, 0, -1);   // Darling D261 (DebugListProcesses)
++#else
+ 	int code = 0;
+ 	uint64_t portCount = 0;
+ 	int pipes[2] = {-1, -1};
+@@ -1404,9 +1418,13 @@ void DarlingServer::Call::DebugListPorts::processCall() {
+ 	}
+ 
+ 	_sendReply(code, portCount, pipes[0]);
++#endif
+ };
+ 
+ void DarlingServer::Call::DebugListMembers::processCall() {
++#if !DSERVER_EXTENDED_DEBUG
++	_sendReply(-ENOSYS, 0, -1);   // Darling D261 (DebugListProcesses)
++#else
+ 	int code = 0;
+ 	uint64_t portCount = 0;
+ 	int pipes[2] = {-1, -1};
+@@ -1435,9 +1453,13 @@ void DarlingServer::Call::DebugListMembers::processCall() {
+ 	}
+ 
+ 	_sendReply(code, portCount, pipes[0]);
++#endif
+ };
+ 
+ void DarlingServer::Call::DebugListMessages::processCall() {
++#if !DSERVER_EXTENDED_DEBUG
++	_sendReply(-ENOSYS, 0, -1);   // Darling D261 (DebugListProcesses)
++#else
+ 	int code = 0;
+ 	uint64_t portCount = 0;
+ 	int pipes[2] = {-1, -1};
+@@ -1464,6 +1486,7 @@ void DarlingServer::Call::DebugListMessages::processCall() {
+ 	}
+ 
+ 	_sendReply(code, portCount, pipes[0]);
++#endif
+ };
+ 
+ DSERVER_CLASS_SOURCE_DEFS;
+-- 
+2.43.0
+

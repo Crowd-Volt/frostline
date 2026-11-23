@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Thu, 19 Nov 2026 05:48:23 +0000
+Subject: [PATCH] fix(libsystem_kernel): persona PIDINFO/GET answer ESRCH
+ quietly, as for a process without a persona on a Mac (D250)
+
+---
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c      | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index 65ae3cd..b226b7c 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -383,6 +383,21 @@ static long sys_memorystatus_control(uint32_t command, int32_t pid, uint32_t fla
+ 	return __unknown_syscall(440);   /* the unknown path (ENOSYS, logged), as before */
+ }
+ 
++/* lab 3 v150 D250: persona (494). The only caller seen across the 78-app board (census v148: 67 apps, 3,386 logged lines) is
++ * -[_CFXPreferencesHandle init] (CoreFoundation): kpersona_pidinfo(getpid(), &info), which only acts on success with a
++ * managed/enterprise persona (type 4 or 6). A simulator process on macOS has no persona, and XNU answers PERSONA_OP_PIDINFO
++ * and PERSONA_OP_GET for a process without one with ESRCH (INFERRED from XNU's sys_persona.c; the caller treats any error
++ * alike, so behaviour is unchanged). Answer those two quietly; other operations keep the logged unknown path. */
++#define DARLING_PERSONA_OP_GET     4
++#define DARLING_PERSONA_OP_PIDINFO 6
++static long sys_persona(uint32_t operation, uint32_t flags, void* info, void* id, void* idlen, char* path)
++{
++	(void) flags; (void) info; (void) id; (void) idlen; (void) path;
++	if (operation == DARLING_PERSONA_OP_PIDINFO || operation == DARLING_PERSONA_OP_GET)
++		return -3; /* ESRCH, same value on Linux and XNU */
++	return __unknown_syscall(494);
++}
++
+ static long sys_renameatx_np(int oldfd, const char* oldpath, int newfd, const char* newpath, unsigned int flags)
+ {
+ 	const unsigned int known = FROSTLINE_RENAME_SECLUDE | FROSTLINE_RENAME_SWAP
+@@ -775,6 +790,7 @@ void* __bsd_syscall_table[600] = {
+ 	[516] = sys_ulock_wake,
+ 	[517] = sys_fclonefileat,
+ 	[489] = sys_mremap_encrypted,
++	[494] = sys_persona,   /* D250 */
+ 	[520] = sys_terminate_with_payload,
+ 	[521] = sys_abort_with_payload,
+ 	[524] = sys_setattrlistat,
+-- 
+2.43.0
+

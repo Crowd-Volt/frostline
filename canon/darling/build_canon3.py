@@ -122,6 +122,25 @@ def header_hits(out):
     return {f for suf, f in KH_SUFFIX.items() if ('/emulation/include/' + suf) in txt or ('/darling/emulation/' + suf) in txt}
 
 
+# lab 3 v166 (D253): libsystem_kernel units include mldr's <elfcalls.h> through the plan's -I (o2's copy), so a changed mldr
+# elfcalls header never reached them (MEASURED: "no member named 'ptracer_pid' in 'struct elf_calls'"). The changed copies
+# go first for every kernel unit whose dependency file lists them.
+MLDR_EC = {os.path.basename(f): f for f in MLDR_HEADERS if f.startswith('src/startup/mldr/elfcalls/') and f.endswith('.h')}
+SHADOW_EC = build / 'shadow-elfcalls'
+for name, f in MLDR_EC.items():
+    SHADOW_EC.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(T / f, SHADOW_EC / name)
+
+
+def elfcalls_hits(out):
+    dep = BASE / 'build' / (out + '.d')
+    if not MLDR_EC or not dep.exists():
+        return set()
+    txt = dep.read_text(errors='replace')
+    # the plan reaches it as mldr/elfcalls/NAME or as the SDK copy usr/include/NAME (MEASURED: elfcalls_wrapper.c)
+    return {f for name, f in MLDR_EC.items() if ('/mldr/elfcalls/' + name) in txt or ('/usr/include/' + name) in txt}
+
+
 header_units = []
 DS_PREFIXES = [(str(root / 'src/external/darlingserver'), str(T / 'src/external/darlingserver')) for root in (H84, O2SRC)]
 
@@ -131,6 +150,15 @@ def remap_ds(arg):
         if old in arg:
             arg = arg.replace(old, new)
     return arg
+
+
+# lane darling-identity (D264; canon/darling/b5/REPORT.md gap 2): o2's lab-only server overlay
+# (o2/server-overlay/darlingserver/process.hpp) is first on -I for every server unit and shadows the tree's process.hpp. It
+# only added the S2C helper declarations; once the tree declares them (D264), a server unit rebuilt from the tree uses the
+# tree's header, so a group that changes process.hpp is compiled with it (MEASURED lab 4: without this, "no member named
+# 'linuxProcessExited'"). Trees without D264 keep the overlay, as before.
+SERVER_OVERLAY = '-I' + str(BASE / 'server-overlay')
+TREE_DECLARES_S2C = 'registerS2CHelperThread' in (T / SERVER / 'internal-include/darlingserver/process.hpp').read_text(errors='replace')
 
 
 # canon4.9: units that #include a changed helper .c (see INCLUDED below), as canon source paths
@@ -146,18 +174,20 @@ for out, args in plan['compiles'].items():
         continue
     src = args[args.index('-c') + 1]
     hits = header_hits(out) if out.startswith(KERNEL) else set()
+    ec_hits = elfcalls_hits(out) if out.startswith(KERNEL) else set()   # lab 3 v166 (D253)
     rel = rel_of(src)
-    if rel is None and not hits:
+    if rel is None and not hits and not ec_hits:
         continue
     new = canon_real(rel) if rel is not None else Path(src)   # generated sources (rpc.c) stay the plan's
     whole_server = out.startswith(SERVER) and SERVER_HEADERS
     mldr_hdr = out.startswith(MLDR) and new.exists() and any(('/' + os.path.basename(h) + '"') in new.read_text(errors='replace')
                                                          or ('"' + os.path.basename(h) + '"') in new.read_text(errors='replace') for h in MLDR_HEADERS)
-    if not new.exists() or (new.read_bytes() == Path(src).read_bytes() and not whole_server and not hits and not mldr_hdr):
+    if not new.exists() or (new.read_bytes() == Path(src).read_bytes() and not whole_server and not hits and not mldr_hdr
+                                                                             and not ec_hits):
         continue
     if whole_server:
         # a darlingserver header changed: every server unit is rebuilt from the canon3 tree, includes included
-        args = [remap_ds(x) for x in args]
+        args = [remap_ds(x) for x in args if not (TREE_DECLARES_S2C and x == SERVER_OVERLAY)]
     used.add(os.path.relpath(new, T))
     a = list(args)
     a[a.index('-c') + 1] = str(new)
@@ -186,6 +216,11 @@ for out, args in plan['compiles'].items():
         first = min(i for i, x in enumerate(a) if x.startswith('-I'))
         a.insert(first, '-I' + str(overlay))
         includer_units.append(out)
+    if ec_hits:   # lab 3 v166 (D253): the changed mldr elfcalls headers before every -I
+        first = min(i for i, x in enumerate(a) if x.startswith('-I'))
+        a.insert(first, '-I' + str(SHADOW_EC))
+        header_units.append(out)
+        used.update(ec_hits)
     tgt = build / out
     a[a.index('-o') + 1] = str(tgt)
     if '-MF' in a:
@@ -392,6 +427,7 @@ receipt = {
     'darling_tree': {'path': str(T), 'head': head, 'base': git('rev-parse', 'base').strip(), 'series': series},
     'recompiled': {o: {'source': a[a.index('-c') + 1], 'sha256': sha(a[a.index('-c') + 1])} for o, a in compiles.items()},
     'darlingserver_headers_changed': sorted(SERVER_HEADERS),
+    'server_overlay_dropped': bool(SERVER_HEADERS) and TREE_DECLARES_S2C,   # D264
     'kernel_emulation_headers_changed': sorted(KERNEL_HEADERS), 'header_units': sorted(header_units),
     'compile_checked_not_linked': sorted(checks),
     'artifacts': core['build']['artifacts'],
@@ -411,6 +447,16 @@ if 'wl_gate_handoff' in (T / 'src/external/xnu/darling/src/libsystem_kernel/emul
 # in-process psynch (D218) on by default again
 if all('darling_kqchan_server_gone' in (T / LIBKQ / 'src/linux' / f).read_text(errors='replace') for f in ('machport.c', 'proc.c')):
     core['capabilities'] = sorted(set(core.get('capabilities') or []) | {'kqchan-eof-exit'})
+# canon 4.38 (D251): the libsystem_kernel time page reader. `up --variant framestep` (frame-step tools, #1224) refuses up front
+# on a core without it, instead of starting a device whose clocks ignore the page
+if '__fl_ts_live' in (T / 'src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/clock_gettime.c').read_text(errors='replace'):
+    core['capabilities'] = sorted(set(core.get('capabilities') or []) | {'live-time-page'})
+# Darling D260 (lane darling-identity): darlingserver answers task_identity_for_pidfd and libsystem_kernel exports
+# __frostline_task_identity_for_pidfd; DisplayHost's launcher reads a child's audit token only through it and fails closed
+# on a core without this capability
+if 'TaskIdentityForPidfd::processCall' in (T / 'src/external/darlingserver/src/call.cpp').read_text(errors='replace') and \
+        '__frostline_task_identity_for_pidfd' in (T / KERNEL / 'emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c').read_text(errors='replace'):
+    core['capabilities'] = sorted(set(core.get('capabilities') or []) | {'task-identity-for-pidfd'})
 if (owner / 'system-link-inputs.json').is_file():
     core['system_link_inputs'] = json.loads((owner / 'system-link-inputs.json').read_text())
 (owner / 'core.json').write_text(json.dumps(core, indent=2))

@@ -1,0 +1,174 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 22 Nov 2026 22:10:32 +0000
+Subject: [PATCH] fix(darlingserver): task_for_pid gives a control port only to
+ the task or its live ancestor (D259)
+
+task_for_pid handed any process the control port of any other task: read and write its memory, set its threads' state,
+take its port rights, all done by darlingserver, the one process the kernel lets trace every guest (D253).
+
+Now a control port goes only to the task itself or to a live ancestor of it in the kernel's process tree at the time of
+the call: Yama ptrace_scope 1, the kernel's own rule on these devices. The tree is read from /proc (PPid), every link
+twice, the second pass top-down, with both processes alive before and after, so a reused pid never becomes an ancestor
+(review F7: not the Darling parent snapshot of round 1, which a non-Darling middle process broke and which kept naming a
+parent the kernel had replaced). task_name_for_pid is unchanged (a name port carries no control). Refusals log
+d259-task-for-pid-refused caller= target= (first 8, then powers of two).
+
+Who loses access: lldb/debugserver attach, sample/spindump/CoreSymbolication by pid, any sibling that asks for the
+app's task (testmanagerd in UI tests: the device census counts the refusals). No caller in canon uses it (grep); tsamp
+is Linux ptrace and unaffected.
+---
+ .../darlingserver/duct-tape/src/task.c        |  9 +++
+ .../darlingserver/identity.hpp                | 76 +++++++++++++++++++
+ src/external/darlingserver/src/process.cpp    | 21 +++++
+ 3 files changed, 106 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/src/task.c b/src/external/darlingserver/duct-tape/src/task.c
+index ec94023..5337432 100644
+--- a/src/external/darlingserver/duct-tape/src/task.c
++++ b/src/external/darlingserver/duct-tape/src/task.c
+@@ -686,6 +686,9 @@ kern_return_t task_unregister_dyld_image_infos(task_t task, dyld_kernel_image_in
+ 	dtape_stub_unsupported_kr();
+ };
+ 
++// Darling D259: darlingserver src/process.cpp (the task itself or a live Darling ancestor of it)
++extern bool dserver_task_control_allowed(void* caller_context, void* target_context);
++
+ static kern_return_t task_for_pid_internal(mach_port_name_t target_tport, int pid, uintptr_t t, bool task_name) {
+ 	kern_return_t kr = KERN_FAILURE;
+ 	task_t receiving_task = TASK_NULL;
+@@ -709,6 +712,12 @@ static kern_return_t task_for_pid_internal(mach_port_name_t target_tport, int pi
+ 		if (&looked_up_task->xnu_task == current_task()) {
+ 			right = convert_task_to_port_pinned(&looked_up_task->xnu_task);
+ 		} else {
++			// Darling D259: before, any process got any task's control port by pid. A name port (task_name_for_pid)
++			// carries no control and stays open, as on XNU.
++			dtape_task_t* caller = dtape_task_for_xnu_task(current_task());
++			if (!dserver_task_control_allowed(caller ? caller->context : NULL, looked_up_task->context)) {
++				goto out;   // KERN_FAILURE, as XNU answers a refused task_for_pid; `out` releases looked_up_task
++			}
+ 			right = convert_task_to_port(&looked_up_task->xnu_task);
+ 		}
+ 	}
+diff --git a/src/external/darlingserver/internal-include/darlingserver/identity.hpp b/src/external/darlingserver/internal-include/darlingserver/identity.hpp
+index 4c6ac72..787b5af 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/identity.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/identity.hpp
+@@ -228,6 +228,82 @@ namespace DarlingServer {
+ 			closedir(dir);
+ 			return found;
+ 		};
++
++		/* Darling D259: the Linux parent of process `pid` now (PPid, darlingserver's view); -1 when it is gone, 0 when
++		 * the parent is outside the namespace /proc shows. */
++		static inline pid_t linuxParentOf(pid_t pid) {
++			if (pid <= 0) {
++				return -1;
++			}
++			char path[64];
++			snprintf(path, sizeof(path), "/proc/%d/status", (int)pid);
++			Status s;
++			return readStatus(path, s) ? s.ppid : -1;
++		};
++
++		/* Darling D259: is Linux process `ancestor` an ancestor of Linux process `pid` in the kernel's process tree now?
++		 * The walk reads parent pids from /proc, and a pid can be reused between two reads, so every link is read twice,
++		 * the second pass from the top down. If both end processes are still alive afterwards (the caller checks), each
++		 * link named the same live process at both reads: a process's parent changes only when that parent exits, and then
++		 * to a reaper that was alive all along (another thread of the same process, a subreaper ancestor, the namespace's
++		 * init), so its pid differs; equal parent pids at two times therefore mean one parent, alive in between, which
++		 * makes the next link's reads genuine as well. ppidOf(pid) -> pid_t (tests replace it). At most 256 links. */
++		template<class PPidOf>
++		static inline bool isLinuxAncestor(pid_t ancestor, pid_t pid, PPidOf ppidOf) {
++			if (ancestor <= 0 || pid <= 0 || ancestor == pid) {
++				return false;
++			}
++			pid_t chain[257];
++			int n = 0;
++			chain[n++] = pid;
++			for (;;) {
++				if (n > 256) {
++					return false;
++				}
++				pid_t parent = ppidOf(chain[n - 1]);
++				if (parent <= 0) {
++					return false;
++				}
++				chain[n++] = parent;
++				if (parent == ancestor) {
++					break;
++				}
++			}
++			for (int i = n - 2; i >= 0; --i) {
++				if (ppidOf(chain[i]) != chain[i + 1]) {
++					return false;
++				}
++			}
++			return true;
++		};
++
++		static inline bool isLinuxAncestor(pid_t ancestor, pid_t pid) {
++			return isLinuxAncestor(ancestor, pid, linuxParentOf);
++		};
++
++		/* Darling D259: may `caller` be handed a control port of `target` (task_for_pid)? A task control port lets its
++		 * holder read and write the task's memory, set its threads' state and take its port rights, all done by
++		 * darlingserver, the one process the kernel lets trace every guest (D253). On these devices the kernel's own rule
++		 * for that power is Yama ptrace_scope 1: a process may trace itself and its live descendants. Darling grants no
++		 * more: the target itself, or a live ancestor of the target in the kernel's process tree at the time of the call
++		 * (review F7). Not the Darling parent recorded at registration: a non-Darling process between the two (a shell)
++		 * broke that chain, and it went on naming a parent the kernel had replaced. As with Yama, when a middle process
++		 * exits its descendants go to the reaper (a subreaper ancestor keeps control, others lose it), and siblings (such
++		 * as testmanagerd and the app it tests) never control each other. Both entries must be live before and after the
++		 * walk, so the pids it read were theirs throughout. P: id(), isDead(), linuxProcessExited(). */
++		template<class P>
++		static inline bool mayControl(const P* caller, const P* target) {
++			if (!caller || !target) {
++				return false;
++			}
++			if (caller == target) {
++				return true;
++			}
++			if (!live(caller) || !live(target) || !isLinuxAncestor(caller->id(), target->id())) {
++				return false;
++			}
++			return live(caller) && live(target);
++		};
+ 	};
+ };
+ 
+diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
+index 175bb3e..cc763d4 100644
+--- a/src/external/darlingserver/src/process.cpp
++++ b/src/external/darlingserver/src/process.cpp
+@@ -939,6 +939,27 @@ void DarlingServer::Process::_dispose() {
+ 	_selfReference = nullptr;
+ };
+ 
++/* Darling D259: duct-tape task.c task_for_pid asks before it makes a control port of another task (identity.hpp
++ * mayControl: the task itself or a live ancestor in the kernel's process tree now; the server's own kernel threads
++ * always). Refusals log
++ * d259-task-for-pid-refused with both Darling pids (first 8, then powers of two). */
++extern "C" bool dserver_task_control_allowed(void* callerContext, void* targetContext) {
++	auto caller = static_cast<const DarlingServer::Process*>(callerContext);
++	auto target = static_cast<const DarlingServer::Process*>(targetContext);
++	if (caller && caller == DarlingServer::Process::kernelProcess().get()) {
++		return true;
++	}
++	if (DarlingServer::Identity::mayControl(caller, target)) {
++		return true;
++	}
++	static std::atomic<unsigned> refused{0};
++	unsigned n = ++refused;
++	if (n <= 8 || !(n & (n - 1))) {
++		dprintf(2, "darlingserver: d259-task-for-pid-refused caller=%d target=%d n=%u\n", caller ? (int)caller->nsid() : -1, target ? (int)target->nsid() : -1, n);
++	}
++	return false;
++};
++
+ bool DarlingServer::Process::linuxProcessExited() const {
+ 	// Darling D257: the kernel's answer, independent of when the death monitor runs
+ 	return _pidfd && Identity::exited(_pidfd->fd());
+-- 
+2.43.0
+

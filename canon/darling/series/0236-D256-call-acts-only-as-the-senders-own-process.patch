@@ -1,0 +1,274 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 22 Nov 2026 22:08:45 +0000
+Subject: [PATCH] fix(darlingserver): a call acts only as the sender's own
+ process (D256)
+
+The first managed call for a Darling pid created its process entry from the pid in the call header, which is client
+memory. Only the Linux pid from the message credentials (SO_PASSCRED) was checked, and only after the thread lookup. A
+call naming an unused pid made a ghost entry: Darling pid and audit-token val[5] of the named pid, Linux pid of the
+sender, and the pid's real owner could then never check in. A call naming a live process's pid and tid moved that
+thread's reply address to the caller's socket before it was refused.
+
+Now:
+- the factory registers only the sender's own pid as the kernel reports it in the guests' pid namespace (identity.hpp
+  guestPidOf): the server's own namespace on a Frostline device, launchd's one level down in container mode. A sender
+  in any other pid namespace (one of its own making, where it picks its own pid and tids) is never registered (review
+  F1);
+- the entry must be the sender's (its Linux pid = the credentials pid) before any thread is looked up or changed
+  (review F2). Refusals log d256-foreign-pid-refused / d256-foreign-process-refused (first 8, then powers of two).
+
+Not defended: a sender that dies after sending and whose pid is reused before the server reads the message (needs
+SCM_PIDFD per datagram).
+---
+ .../darlingserver/identity.hpp                | 140 ++++++++++++++++++
+ src/external/darlingserver/src/call.cpp       |  35 ++++-
+ .../darlingserver/src/darlingserver.cpp       |   4 +
+ 3 files changed, 175 insertions(+), 4 deletions(-)
+ create mode 100644 src/external/darlingserver/internal-include/darlingserver/identity.hpp
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/identity.hpp b/src/external/darlingserver/internal-include/darlingserver/identity.hpp
+new file mode 100644
+index 0000000..428fe6a
+--- /dev/null
++++ b/src/external/darlingserver/internal-include/darlingserver/identity.hpp
+@@ -0,0 +1,140 @@
++/**
++ * This file is part of Darling.
++ *
++ * Copyright (C) 2026 Darling developers
++ *
++ * Darling is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * Darling is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/* Darling D256-D260 (Frostline lane darling-identity): who a call comes from, read from the kernel and never from the
++ * call. Header-only and free of darlingserver types, so the same code is compiled into the server and into host tests
++ * (canon/darling/tests/identity).
++ *
++ * Pid namespaces. The kernel gives a message's sender pid (SO_PASSCRED) in darlingserver's own pid namespace. Any guest
++ * can make pid namespaces of its own (unshare(CLONE_NEWUSER | CLONE_NEWPID) needs no privilege) and choose, inside one,
++ * the pid and tids it sees for itself. So darlingserver serves only processes in the guests' namespace: its own on a
++ * Frostline device (`--unprivileged-prefix` makes none), launchd's one level down in Darling's container mode. A process
++ * in any other namespace is never registered, no call of it runs, and the pidfd query refuses it (review F1). */
++
++#ifndef _DARLINGSERVER_IDENTITY_HPP_
++#define _DARLINGSERVER_IDENTITY_HPP_
++
++#include <sys/types.h>
++#include <sys/stat.h>
++#include <sys/vfs.h>
++#include <sys/syscall.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <dirent.h>
++#include <unistd.h>
++#include <cerrno>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <memory>
++
++namespace DarlingServer {
++	namespace Identity {
++		/* What a /proc status file says about a task: PPid, and NSpid, its pid (or tid) in every pid namespace from the one
++		 * /proc was mounted for down to its own (at most 33: MAX_PID_NS_LEVEL is 32). Read line by line with no length
++		 * limit, so a long Groups or NSpid line is never cut. */
++		struct Status {
++			pid_t ppid = -1;
++			int depth = 0;
++			pid_t nspid[33] = {};
++			pid_t own() const { return depth > 0 ? nspid[depth - 1] : -1; }
++		};
++
++		static inline bool parseNSpid(const char* text, Status& out) {
++			out.depth = 0;
++			while (*text) {
++				while (*text == ' ' || *text == '\t') {
++					++text;
++				}
++				if (*text == '\n' || *text == '\0') {
++					break;
++				}
++				char* end = nullptr;
++				long value = strtol(text, &end, 10);
++				if (end == text || out.depth >= 33) {
++					out.depth = 0;
++					return false;
++				}
++				out.nspid[out.depth++] = (pid_t)value;
++				text = end;
++			}
++			return out.depth > 0;
++		};
++
++		static inline bool readStatus(const char* statusPath, Status& out) {
++			out = Status();
++			FILE* f = fopen(statusPath, "re");
++			if (!f) {
++				return false;
++			}
++			char* line = nullptr;
++			size_t cap = 0;
++			bool ok = false;
++			while (getline(&line, &cap, f) > 0) {
++				if (strncmp(line, "PPid:", 5) == 0) {
++					out.ppid = (pid_t)strtol(line + 5, nullptr, 10);
++				} else if (strncmp(line, "NSpid:", 6) == 0) {
++					ok = parseNSpid(line + 6, out);
++					break;   // PPid comes first
++				}
++			}
++			free(line);
++			fclose(f);
++			return ok;
++		};
++
++		/* How many pid namespaces /proc shows down to darlingserver's own (1 when /proc is the server's, as on every
++		 * device). Read once. 0 if unreadable: then no identity check passes. */
++		static inline int serverDepth() {
++			static const int depth = [] {
++				Status s;
++				return readStatus("/proc/self/status", s) ? s.depth : 0;
++			}();
++			return depth;
++		};
++
++		/* How far below darlingserver's pid namespace the guests live: 0 on a Frostline device, 1 in Darling's container
++		 * mode (darlingserver.cpp sets it before serving). */
++		static inline int& guestLevel() {
++			static int level = 0;
++			return level;
++		};
++
++		/* Darling D256: the pid the sender of a message knows itself by, from the kernel, or -1 when it lives in any pid
++		 * namespace but the guests' (one of its own making, where it picks its own pid) or is gone. credentialsPid is the
++		 * message's SO_PASSCRED pid, in darlingserver's namespace; its column of NSpid must be that same pid, so /proc and
++		 * the credentials agree on who this is. Before, the last NSpid column was taken at whatever depth the sender lived:
++		 * a guest in a nested namespace named any pid it liked (review F1). */
++		static inline pid_t guestPidOf(pid_t credentialsPid) {
++			int depth = serverDepth();
++			if (credentialsPid <= 0 || depth <= 0) {
++				return -1;
++			}
++			char path[64];
++			snprintf(path, sizeof(path), "/proc/%d/status", (int)credentialsPid);
++			Status s;
++			if (!readStatus(path, s) || s.depth != depth + guestLevel() || s.nspid[depth - 1] != credentialsPid) {
++				return -1;
++			}
++			return s.own();
++		};
++	};
++};
++
++#endif // _DARLINGSERVER_IDENTITY_HPP_
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index e6c5e95..d74e000 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -31,6 +31,7 @@
+ #include <sys/fcntl.h>
+ #include <sys/syscall.h>
+ #include <darlingserver/kqchan.hpp>
++#include <darlingserver/identity.hpp>
+ 
+ /* lab 3 0220: which of two replies belongs to an interrupted call. A reply's header carries its call number; on a collision
+  * the reply matching the frame's interrupted call is kept and the other dropped (logged), instead of throwing (an uncaught
+@@ -53,6 +54,15 @@ DarlingServer::Log DarlingServer::Call::rpcReplyLog("replies");
+ 
+ extern "C" void dserver_frostline_count_call(int pid, unsigned int number);   // lab 2 C24 (server.cpp)
+ 
++/* Darling D256-D258: one stderr line per refused or repaired identity, the first 8 of each kind and then powers of two
++ * (a hostile client cannot flood the log) */
++static void identityEvent(const char* what, unsigned& count, int credentialsPid, int headerPid, int headerTid, int other) {
++	unsigned n = ++count;
++	if (n <= 8 || !(n & (n - 1))) {
++		dprintf(2, "darlingserver: %s pid=%d header_pid=%d header_tid=%d other=%d n=%u\n", what, credentialsPid, headerPid, headerTid, other, n);
++	}
++};
++
+ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Message&& requestMessage) {
+ 	if (requestMessage.data().size() < sizeof(dserver_rpc_callhdr_t)) {
+ 		throw std::invalid_argument("Message buffer was too small for call header");
+@@ -87,6 +97,18 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 		process = processRegistry().registerIfAbsent(header->pid, [&]() {
+ 			std::shared_ptr<Process> tmp = nullptr;
+ 
++			// Darling D256: only the sender's own pid registers, read from the kernel in the guests' pid namespace
++			// (identity.hpp guestPidOf). The header is client memory; the credentials are the kernel's. Before, a call
++			// naming an unused pid created a "ghost" entry (Darling pid and audit-token val[5] = that pid, Linux pid = the
++			// sender) and the pid's real owner could then never check in; and a sender in a pid namespace of its own
++			// making registered whatever pid it had chosen there.
++			pid_t own = Identity::guestPidOf(requestMessage.pid());
++			if (header->pid <= 0 || own != header->pid) {
++				static unsigned d256Refused;
++				identityEvent("d256-foreign-pid-refused", d256Refused, requestMessage.pid(), header->pid, header->tid, own);
++				return tmp;
++			}
++
+ 			int lifetimePipe = -1;
+ 
+ 			if (header->number == dserver_callnum_checkin) {
+@@ -115,6 +137,15 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 			return nullptr;
+ 		}
+ 
++		// Darling D256 (review F2): the entry must be the sender's before any thread is looked up, registered or changed.
++		// This check came last before: a call naming a live process's pid and tid first moved that thread's reply address
++		// to the caller's socket (and could register a thread in that process), and only then was refused.
++		if (process->id() != requestMessage.pid()) {
++			static unsigned d256Foreign;
++			identityEvent("d256-foreign-process-refused", d256Foreign, requestMessage.pid(), header->pid, header->tid, process->id());
++			return nullptr;
++		}
++
+ 		thread = threadRegistry().registerIfAbsent(header->tid, [&]() {
+ 			std::shared_ptr<Thread> tmp = nullptr;
+ 
+@@ -145,10 +176,6 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 		}
+ 
+ 		thread->setAddress(requestMessage.address());
+-
+-		if (process->id() != requestMessage.pid()) {
+-			throw std::runtime_error("System-reported message PID != darlingserver-recorded PID");
+-		}
+ 	}
+ 
+ 	auto pidString = (process) ? (std::to_string(process->id()) + " (" + std::to_string(process->nsid()) + ")") : (std::to_string(header->pid) + " (-1)");
+diff --git a/src/external/darlingserver/src/darlingserver.cpp b/src/external/darlingserver/src/darlingserver.cpp
+index 729dd08..a4f2ad3 100644
+--- a/src/external/darlingserver/src/darlingserver.cpp
++++ b/src/external/darlingserver/src/darlingserver.cpp
+@@ -43,6 +43,7 @@
+ 
+ #include <darlingserver/server.hpp>
+ #include <darlingserver/config.hpp>
++#include <darlingserver/identity.hpp>
+ 
+ #ifndef DARLINGSERVER_INIT_PROCESS
+ 	#define DARLINGSERVER_INIT_PROCESS "/sbin/launchd"
+@@ -837,6 +838,9 @@ int main(int argc, char** argv) {
+ 		dserver_install_fatal_signal_log();   // lab 3 v82 D187
+ 	}
+ 
++	// Darling D256: container mode; the guests live in launchd's pid namespace, one level below this one (identity.hpp)
++	DarlingServer::Identity::guestLevel() = 1;
++
+ 	// create the server
+ 	auto server = new DarlingServer::Server(prefix);
+ 
+-- 
+2.43.0
+

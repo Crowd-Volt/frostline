@@ -1,0 +1,946 @@
+From 0f4ec28f0c92a79f48683fb5d028926b7b8a8f25 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 19 Nov 2026 18:18:15 +0000
+Subject: [PATCH] feat(darling): live time scale: a shared time page every
+ device process reads, and finite waits that follow a switch (D251)
+
+The page (fl_time_page.h, layout 2) holds two segment slots and a pending mark. While a switch is written, readers cap
+their host reading at the mark's time, so device time can stand still for the microseconds of a write but never step back
+(review of #916). Readers wait only between the writer's first two writes (64 yields, then sleeps from 10 us doubling to
+10 ms), never busy. libsystem_kernel, darlingserver and libkqueue read it through the one header. Finite waits sleep in
+100 ms host slices against their device-time deadline and end only when their device deadline has passed (never on the
+last slice's estimate): poll, select/pselect, ulock, in-process psynch, mach_wait_until, kevent waits (sub-millisecond on
+the high-resolution path), one-shot and periodic EVFILT_TIMERs, and darlingserver's host timer. While time is held, waits
+and darlingserver look again every 5 ms. darlingserver exits when the page is set but unusable.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../duct-tape/src/rtclock_arm64.c             |  63 +++++++
+ src/external/libkqueue/src/linux/platform.c   |  37 +++++
+ src/external/libkqueue/src/linux/timer.c      |  78 ++++++++-
+ .../linux_premigration/ext/fl_time_page.h     |  62 +++++++
+ .../linux_premigration/ext/clock_gettime.c    | 157 ++++++++++++++++--
+ .../src/xnu_syscall/bsd/impl/process/execve.c |  25 ++-
+ .../bsd/impl/psynch/psynch_inproc.c           |  31 +++-
+ .../xnu_syscall/bsd/impl/psynch/ulock_wait.c  |  38 ++++-
+ .../src/xnu_syscall/bsd/impl/select/poll.c    |  27 ++-
+ .../src/xnu_syscall/bsd/impl/select/pselect.c |  35 ++++
+ .../src/xnu_syscall/mach/impl/mach_time.c     |  17 ++
+ .../src/xnu_syscall/mach/impl/mach_traps.c    |   4 +-
+ 12 files changed, 541 insertions(+), 33 deletions(-)
+ create mode 100644 src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/fl_time_page.h
+
+diff --git a/src/external/darlingserver/duct-tape/src/rtclock_arm64.c b/src/external/darlingserver/duct-tape/src/rtclock_arm64.c
+index 1c66c91..054c90a 100644
+--- a/src/external/darlingserver/duct-tape/src/rtclock_arm64.c
++++ b/src/external/darlingserver/duct-tape/src/rtclock_arm64.c
+@@ -27,14 +27,49 @@ int clock_gettime(int clk_id, struct timespec *tp);
+ extern char* getenv(const char*);
+ static int64_t fl_ts_n = -1, fl_ts_e;
+ 
++/* lab 3 v152 D251: the live time page (FROSTLINE_TIME_PAGE, written by run.py; layout as libsystem_kernel clock_gettime.c).
++ * Mach time = a + (host - h) / n of the current segment; the one host timer is armed at most one slice ahead, and
++ * dtape_timer_fired re-arms with the queue's next deadline, so a switch reaches every server timer within one slice. */
++extern int sched_yield(void);
++extern int nanosleep(const struct timespec*, struct timespec*);
++#define FL_TS_PAUSE(tries) do { if ((tries) < 64) sched_yield(); else { \
++        long fl_pn = 10000L << ((tries) - 64 < 10 ? (tries) - 64 : 10); struct timespec fl_ps = { 0, fl_pn }; nanosleep(&fl_ps, 0); } } while (0)
++#define FL_TS_CLOCK_FENCE() __asm__ __volatile__("isb" ::: "memory")
++#include "../../../xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/fl_time_page.h"   /* lab 3 v153: shared */
++static const struct fl_ts_page2* fl_ts_pg;
++static long long fl_ts_last_mach;
++extern int open(const char*, int, ...);
++extern int close(int);
++extern void* mmap(void*, unsigned long, int, int, int, long);
++extern int dprintf(int, const char*, ...);
++extern void _exit(int);
++
+ static void
+ fl_ts_init(void)
+ {
+ 	const char* n = getenv("FROSTLINE_TIME_SCALE");
+ 	const char* e = getenv("FROSTLINE_TIME_EPOCH_NS");
++	const char* page = getenv("FROSTLINE_TIME_PAGE");
+ 	int64_t vn = 0, ve = 0;
+ 	for (; n && *n >= '0' && *n <= '9'; n++) vn = vn * 10 + (*n - '0');
+ 	for (; e && *e >= '0' && *e <= '9'; e++) ve = ve * 10 + (*e - '0');
++	if (page && page[0] == '/' && n && !*n && e && !*e && vn >= 1 && vn <= 1000 && ve > 0) {   /* D251 */
++		int fd = open(page, 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */);
++		void* m = fd >= 0 ? mmap(0, 4096, 1 /* PROT_READ */, 1 /* MAP_SHARED */, fd, 0) : (void*)-1;
++		if (fd >= 0) close(fd);
++		if (m != (void*)-1 && ((const struct fl_ts_page2*)m)->magic == FL_TS_MAGIC2) {
++			fl_ts_pg = (const struct fl_ts_page2*)m;
++			fl_ts_e = ve;
++			__atomic_store_n(&fl_ts_n, 2, __ATOMIC_RELEASE);   /* the gate; n comes from the page */
++			return;
++		}
++		/* lab 3 v153 (review of #916): a live device whose server cannot read the page would keep Mach time on the static
++		 * scale while its processes follow the page. Say so and stop: the launch fails loudly instead of the clocks
++		 * disagreeing after the first switch. */
++		dprintf(2, "darlingserver: FROSTLINE_TIME_PAGE=%s cannot be %s; a live time-scaled device needs it (D251)\n",
++			page, fd < 0 ? "opened" : "mapped as a time page");
++		_exit(70);
++	}
+ 	if (!n || *n || !e || *e || vn <= 1 || vn > 1000 || ve <= 0) vn = 1;
+ 	fl_ts_e = ve;
+ 	__atomic_store_n(&fl_ts_n, vn, __ATOMIC_RELEASE);
+@@ -58,6 +93,11 @@ rtc_nanotime_read(void)
+ 	clock_gettime(CLOCK_MONOTONIC, &ts);
+ 	uint64_t ns = (uint64_t)ts.tv_sec * NSEC_PER_SEC + ts.tv_nsec;
+ 	int64_t n = fl_ts_scale();
++	if (__builtin_expect(fl_ts_pg != 0, 0)) {   /* D251 */
++		struct fl_ts_seg2 s2;
++		fl_ts_page_read(fl_ts_pg, &s2);
++		return (uint64_t)fl_ts_page_value(&s2, 0, (long long)ns, &fl_ts_last_mach);
++	}
+ 	if (__builtin_expect(n > 1, 0)) {
+ 		int64_t d = (int64_t)ns - fl_ts_e;
+ 		int64_t q = d / n;
+@@ -72,6 +112,30 @@ uint64_t
+ dtape_fl_ts_host_deadline(uint64_t deadline)
+ {
+ 	int64_t n = fl_ts_scale();
++	if (__builtin_expect(fl_ts_pg != 0, 0)) {
++		/* D251: from the device time still to go, at most one slice ahead of now. Not from the segment's absolute
++		 * mapping: while a switch holds device time at its cap, that host time slips into the past and the timer would
++		 * fire, expire nothing and re-arm at once (MEASURED lab 3 v153: darlingserver at 1.08 CPU during a held write). */
++		if (deadline == 0 || deadline == UINT64_MAX)
++			return deadline;
++		struct fl_ts_seg2 s2;
++		struct timespec ts;
++		uint64_t now, dev_now, r;
++		clock_gettime(CLOCK_MONOTONIC, &ts);
++		now = (uint64_t)ts.tv_sec * NSEC_PER_SEC + ts.tv_nsec;
++		fl_ts_page_read(fl_ts_pg, &s2);
++		/* device time held at a switch's cap (now past it): look again in 5 ms. Checked first: a timer the queue does not
++		 * yet count as expired at the held time would otherwise be armed for now, fire, stay, and re-arm at once (MEASURED
++		 * v153: darlingserver at 1.1 CPU, 8,000 timerfd_settime/s while a write was held) */
++		if (s2.stalled || (s2.pm > 0 && (long long)now > s2.pm))
++			return now + 5000000ULL;
++		dev_now = (uint64_t)fl_ts_page_value(&s2, 0, (long long)now, &fl_ts_last_mach);
++		if (deadline <= dev_now)
++			return now;   /* due */
++		if (__builtin_mul_overflow(deadline - dev_now, (uint64_t)s2.n, &r) || r > (uint64_t)s2.slice)
++			r = (uint64_t)s2.slice;
++		return now + (r ? r : 1);
++	}
+ 	if (n <= 1 || deadline == 0 || deadline == UINT64_MAX || (int64_t)deadline <= fl_ts_e)
+ 		return deadline;
+ 	uint64_t span = deadline - (uint64_t)fl_ts_e, r;
+diff --git a/src/external/libkqueue/src/linux/platform.c b/src/external/libkqueue/src/linux/platform.c
+index c3c173c..499f690 100644
+--- a/src/external/libkqueue/src/linux/platform.c
++++ b/src/external/libkqueue/src/linux/platform.c
+@@ -167,6 +167,11 @@ static void fl_ts_scale_ts(struct timespec* t)
+     t->tv_nsec = ns % 1000000000ULL;
+ }
+ 
++/* D251: a live time scale (clock_gettime.c): a finite kevent wait sleeps in slices against its device-time deadline */
++extern int __fl_ts_live;
++extern unsigned long long __fl_ts_app_now(void);
++extern unsigned long long __fl_ts_slice(unsigned long long app_deadline, int* last);
++
+ int
+ linux_kevent_wait(
+         struct kqueue *kq, 
+@@ -177,6 +182,38 @@ linux_kevent_wait(
+ 	struct epoll_event* epevt;
+     struct timespec fl_ts;
+ 
++    if (__builtin_expect(__fl_ts_live, 0) && ts != NULL && ts->tv_sec >= 0 && ts->tv_nsec >= 0 && (ts->tv_sec || ts->tv_nsec)) {
++        unsigned long long span = ts->tv_sec > 9000000000LL ? 9000000000000000000ULL
++                                  : (unsigned long long)ts->tv_sec * 1000000000ULL + (unsigned long long)ts->tv_nsec;
++        unsigned long long deadline = __fl_ts_app_now() + span;
++        epevt = epevt_get();
++        for (;;) {
++            int last;
++            unsigned long long h = __fl_ts_slice(deadline, &last);
++            if (h && h < 1000000ULL) {   /* v153: a sub-millisecond wait keeps the high-resolution path, as without a scale */
++                struct timespec hs = { 0, (long)h };
++                nret = linux_kevent_wait_hires(kq, &hs);
++                if (nret < 0)
++                    return (nret);   /* v153: a 0 here is a slice ending, not the deadline (the next slice decides) */
++                if (nret > 0) {
++                    nret = epoll_wait(kqueue_epfd(kq), &epevt[0], nevents, 0);
++                    if (nret != 0)
++                        return (nret);
++                }
++                continue;
++            }
++            int ms = h ? (int)((h + 999999ULL) / 1000000ULL) : 0;
++            nret = epoll_wait(kqueue_epfd(kq), &epevt[0], nevents, ms);
++            if (nret < 0 && errno == EINTR)
++                continue;
++            if (nret < 0) {
++                dbg_perror("epoll_wait");
++                return (-1);
++            }
++            if (nret != 0 || !h)
++                return (nret);   /* v153: not on `last` */
++        }
++    }
+     if (__builtin_expect(__fl_ts_n > 1, 0) && ts != NULL) {   /* lab 3 L3-0331: a kevent timeout is a device-time span */
+         fl_ts = *ts;
+         fl_ts_scale_ts(&fl_ts);
+diff --git a/src/external/libkqueue/src/linux/timer.c b/src/external/libkqueue/src/linux/timer.c
+index 13e677f..9348d54 100644
+--- a/src/external/libkqueue/src/linux/timer.c
++++ b/src/external/libkqueue/src/linux/timer.c
+@@ -101,7 +101,44 @@ static void fl_ts_scale_ts(struct timespec* t)
+     t->tv_nsec = ns % 1000000000ULL;
+ }
+ 
+-static int convert_to_itimerspec(struct itimerspec *dst, uint64_t src, bool oneshot, int fflags)
++/* D251: a live time scale. A one-shot timer keeps its device-time deadline in the knote (kn_extra_buffer, used only by
++ * EVFILT_MACHPORT knotes) and its timerfd is armed one slice at a time; a slice that ends before the deadline re-arms and its
++ * wake is dropped (EVFILT_DROP), so a scale switch reaches the timer within one slice. Periodic timers keep the scale they
++ * were armed under until they are modified (documented limit). */
++extern int __fl_ts_live;
++extern unsigned long long __fl_ts_app_now(void);
++extern unsigned long long __fl_ts_slice(unsigned long long app_deadline, int* last);
++#define FL_TS_KN_DEADLINE(kn) (*(unsigned long long*)(void*)(kn)->kn_extra_buffer)
++/* lab 3 v153: and a periodic timer keeps its device-time interval beside the deadline; its timerfd is one-shot slices and
++ * each due wake reports the number of intervals that elapsed in device time, then arms the next deadline */
++#define FL_TS_KN_INTERVAL(kn) (*(unsigned long long*)(void*)((kn)->kn_extra_buffer + 8))
++/* v153 (review of #916): the device-time span and interval come from this conversion (convert_to_itimerspec out-parameters),
++ * never from a process-wide variable another thread's timer could have set in between */
++static void fl_ts_live_arm(struct knote *kn, struct itimerspec *ts, unsigned long long fl_ts_last_span, unsigned long long fl_ts_last_interval)
++{
++    FL_TS_KN_DEADLINE(kn) = 0;
++    FL_TS_KN_INTERVAL(kn) = 0;
++    if (!__fl_ts_live || !fl_ts_last_span)
++        return;
++    unsigned long long deadline = __fl_ts_app_now() + fl_ts_last_span;
++    int last;
++    unsigned long long h = __fl_ts_slice(deadline, &last);
++    if (!h)
++        h = 1;
++    if (ts->it_interval.tv_sec || ts->it_interval.tv_nsec) {   /* periodic: driven from here in device time */
++        if (!fl_ts_last_interval)
++            return;
++        FL_TS_KN_INTERVAL(kn) = fl_ts_last_interval;
++        ts->it_interval.tv_sec = ts->it_interval.tv_nsec = 0;
++        last = 0;
++    }
++    ts->it_value.tv_sec = h / 1000000000ULL;
++    ts->it_value.tv_nsec = h % 1000000000ULL;
++    FL_TS_KN_DEADLINE(kn) = deadline;   /* v153: always, so every wake is checked against the device deadline */
++    (void)last;
++}
++
++static int convert_to_itimerspec(struct itimerspec *dst, uint64_t src, bool oneshot, int fflags, unsigned long long *span_out, unsigned long long *interval_out)
+ {
+ 	time_t sec, nsec;
+ 	struct timeval now;
+@@ -186,6 +223,8 @@ static int convert_to_itimerspec(struct itimerspec *dst, uint64_t src, bool ones
+     /* Set the initial expiration */
+     dst->it_value.tv_sec = sec;
+     dst->it_value.tv_nsec = nsec;
++    *span_out = (sec >= 0 && nsec >= 0 && sec < 9000000000LL) ? (unsigned long long)sec * 1000000000ULL + (unsigned long long)nsec : 0;   /* D251 */
++    *interval_out = oneshot ? 0 : *span_out;   /* v153: a periodic timer's device-time interval */
+     /* lab 3 L3-0331: the timer's span (an absolute deadline was made relative above, in device time) runs N times longer */
+     fl_ts_scale_ts(&dst->it_value);
+     fl_ts_scale_ts(&dst->it_interval);
+@@ -213,6 +252,35 @@ evfilt_timer_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+         return -1; /* Never manufacture an expiry on a failed timerfd read. */
+     } 
+     dst->data = expired;
++    if (__builtin_expect(__fl_ts_live, 0) && FL_TS_KN_DEADLINE(src)) {   /* D251: a slice, not the deadline yet? */
++        int last;
++        unsigned long long h = __fl_ts_slice(FL_TS_KN_DEADLINE(src), &last);
++        if (!h && FL_TS_KN_INTERVAL(src)) {   /* v153: a periodic timer is due: intervals elapsed, then the next deadline */
++            unsigned long long iv = FL_TS_KN_INTERVAL(src), now = __fl_ts_app_now(), n = 1 + (now - FL_TS_KN_DEADLINE(src)) / iv;
++            FL_TS_KN_DEADLINE(src) += n * iv;
++            dst->data = n;
++            h = __fl_ts_slice(FL_TS_KN_DEADLINE(src), &last);
++            struct itimerspec ts;
++            memset(&ts, 0, sizeof(ts));
++            ts.it_value.tv_sec = (h ? h : 1) / 1000000000ULL;
++            ts.it_value.tv_nsec = (h ? h : 1) % 1000000000ULL;
++            timerfd_settime(src->data.pfd, 0, &ts, NULL);
++            return (0);
++        }
++        if (h) {
++            struct itimerspec ts;
++            memset(&ts, 0, sizeof(ts));
++            ts.it_value.tv_sec = h / 1000000000ULL;
++            ts.it_value.tv_nsec = h % 1000000000ULL;
++            /* v153: the deadline stays until a wake finds it reached (h == 0): a switch inside the last slice must not
++             * deliver the timer early */
++            if (timerfd_settime(src->data.pfd, 0, &ts, NULL) == 0) {
++                dst->filter = EVFILT_DROP;   /* re-armed: this wake is not the timer's */
++                return (0);
++            }
++        }
++        FL_TS_KN_DEADLINE(src) = 0;
++    }
+ 
+     return (0);
+ }
+@@ -233,7 +301,9 @@ evfilt_timer_knote_create(struct filter *filt, struct knote *kn)
+     }
+     dbg_printf("created timerfd %d", tfd);
+ 
+-    if(convert_to_itimerspec(&ts, kn->kev.data, kn->kev.flags & EV_ONESHOT, kn->kev.fflags)<0) {__close_for_kqueue(tfd);return -1;}
++    unsigned long long span = 0, interval = 0;
++    if(convert_to_itimerspec(&ts, kn->kev.data, kn->kev.flags & EV_ONESHOT, kn->kev.fflags, &span, &interval)<0) {__close_for_kqueue(tfd);return -1;}
++    fl_ts_live_arm(kn, &ts, span, interval);   /* D251 */
+     if (timerfd_settime(tfd, 0, &ts, NULL) < 0) {
+         dbg_printf("timerfd_settime(2): %s", strerror(errno));
+         __close_for_kqueue(tfd);
+@@ -263,11 +333,13 @@ evfilt_timer_knote_modify(struct filter *filt, struct knote *kn,
+     /* A timerfd's clock is immutable. Reject domain replacement before
+      * changing the live registration; callers may delete and add a new note. */
+     if((kn->kev.fflags^kev->fflags)&NOTE_MACH_CONTINUOUS_TIME) {errno=ENOTSUP;return -1;}
+-    if(convert_to_itimerspec(&ts,kev->data?kev->data:1,kev->flags&EV_ONESHOT,kev->fflags)<0)return -1;
++    unsigned long long span = 0, interval = 0;
++    if(convert_to_itimerspec(&ts,kev->data?kev->data:1,kev->flags&EV_ONESHOT,kev->fflags,&span,&interval)<0)return -1;
+     kn->kev.data = kev->data?kev->data:1;
+     kn->kev.flags = kev->flags;
+     kn->kev.fflags = kev->fflags;
+     kn->kev.ext[0]=kev->ext[0];kn->kev.ext[1]=kev->ext[1];
++    fl_ts_live_arm(kn, &ts, span, interval);   /* D251 */
+     if (timerfd_settime(tfd, 0, &ts, NULL) < 0) {
+         dbg_printf("timerfd_settime(2): %s", strerror(errno));
+         return (-1);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/fl_time_page.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/fl_time_page.h
+new file mode 100644
+index 0000000..c50e415
+--- /dev/null
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/fl_time_page.h
+@@ -0,0 +1,82 @@
++/* lab 3 v153 (D251, review of #916): the live time page, one definition shared by libsystem_kernel (clock_gettime.c),
++ * darlingserver (duct-tape rtclock_arm64.c) and the host race test (canon/stack/runner/tests/test_time_page_race.py, which
++ * compiles this file unchanged). Written by run.py's TimePage; little-endian 64-bit words:
++ *   seq, magic, pend_mono, pend_real, slice_ns, slot[2] = {n, h_mono, a_mono, h_real, a_real}
++ * The segment in force is slot[seq & 1]. A switch, in the writer's order:
++ *   1. pend = -1 (pending, no time yet); 2. read the host clocks, pend = that time (the cap); 3. H = now, fill the other
++ *   slot from the old mapping's value at H; 4. seq + 1; 5. pend = 0 (in a finally).
++ * A reader caps its host reading at pend while one is set: every reading taken before step 1 was visible is earlier than
++ * the cap (read after it), and the new segment starts at or after the cap, so device time stands still for the
++ * microseconds of a write and never steps back. A reader retries a not-yet-written cap or a changing generation up
++ * to 80 times with back-off, then holds its last returned value. The immutable boot slot seeds new readers. The low
++ * bit of seq selects the slot; either parity is valid. Only the runner can write.
++ * The includer defines FL_TS_PAUSE(tries) (yield or sleep a little) and FL_TS_CLOCK_FENCE() (order the host clock reading
++ * before the page loads that follow it). */
++#ifndef FL_TIME_PAGE_H
++#define FL_TIME_PAGE_H
++#define FL_TS_MAGIC2 0x3247415053544632LL   /* "2FTSPAG2", page layout 2 */
++struct fl_ts_slot { long long n, hm, am, hr, ar; };
++struct fl_ts_page2 { unsigned long long seq; long long magic, pend_mono, pend_real, slice_ns; struct fl_ts_slot slot[2], boot; };
++struct fl_ts_seg2 { long long n, hm, am, hr, ar, pm, pr, slice; int stalled; };
++static unsigned long long fl_ts_page_fallback_count __attribute__((used));
++static long long fl_ts_page_last_scale = 1;
++
++static inline void fl_ts_page_read(const struct fl_ts_page2* p, struct fl_ts_seg2* g)
++{
++	FL_TS_CLOCK_FENCE();
++	for (unsigned tries = 0; tries < 80; tries++) {
++		unsigned long long a = __atomic_load_n(&p->seq, __ATOMIC_ACQUIRE);
++		const struct fl_ts_slot* s = &p->slot[a & 1];
++		g->pm = __atomic_load_n(&p->pend_mono, __ATOMIC_ACQUIRE);
++		g->pr = __atomic_load_n(&p->pend_real, __ATOMIC_RELAXED);
++		g->n = __atomic_load_n(&s->n, __ATOMIC_RELAXED);
++		g->hm = __atomic_load_n(&s->hm, __ATOMIC_RELAXED);
++		g->am = __atomic_load_n(&s->am, __ATOMIC_RELAXED);
++		g->hr = __atomic_load_n(&s->hr, __ATOMIC_RELAXED);
++		g->ar = __atomic_load_n(&s->ar, __ATOMIC_RELAXED);
++		g->slice = __atomic_load_n(&p->slice_ns, __ATOMIC_RELAXED);
++		__atomic_thread_fence(__ATOMIC_ACQUIRE);
++		/* A pending cap or a generation that changed during the copy is retried. */
++		if (g->pm >= 0 && g->pr >= 0 && g->n >= 1 && g->n <= 1000 &&
++		    g->hm > 0 && g->am > 0 && g->hr > 0 && g->ar >= 0 &&
++		    __atomic_load_n(&p->seq, __ATOMIC_RELAXED) == a) {
++			g->stalled = 0;
++			if (g->slice <= 0 || g->slice > 100000000LL) g->slice = 100000000LL;
++			if (__atomic_load_n(&fl_ts_page_last_scale, __ATOMIC_RELAXED) != g->n)
++				__atomic_store_n(&fl_ts_page_last_scale, g->n, __ATOMIC_RELAXED);
++			return;
++		}
++		FL_TS_PAUSE(tries);
++	}
++	__atomic_add_fetch(&fl_ts_page_fallback_count, 1, __ATOMIC_RELAXED);
++	*g = (struct fl_ts_seg2) { .n = __atomic_load_n(&fl_ts_page_last_scale, __ATOMIC_RELAXED),
++	    .hm = p->boot.hm, .am = p->boot.am, .hr = p->boot.hr, .ar = p->boot.ar,
++	    .slice = 5000000LL, .stalled = 1 };
++}
++
++/* a host reading t (ns) of MONOTONIC-like (real = 0) or REALTIME-like (real = 1) clocks -> device ns */
++static inline long long fl_ts_page_map(const struct fl_ts_seg2* g, int real, long long t)
++{
++	long long h = real ? g->hr : g->hm, a = real ? g->ar : g->am, p = real ? g->pr : g->pm;
++	if (p > 0 && t > p)
++		t = p;   /* a switch is being written: time does not pass the cap */
++	long long d = t - h;
++	if (d < 0)
++		d = 0;   /* a reading from before the segment began: its start, never earlier */
++	long long value;
++	return __builtin_add_overflow(a, d / g->n, &value) ? 0x7fffffffffffffffLL : value;
++}
++
++/* Publish only a coherent mapped value. Max keeps concurrent in-flight reads and recovery monotonic. */
++static inline long long fl_ts_page_value(const struct fl_ts_seg2* g, int real, long long t, long long* last)
++{
++	long long prior = __atomic_load_n(last, __ATOMIC_RELAXED);
++	if (g->stalled && prior) return prior;
++	long long value = g->stalled ? (real ? g->ar : g->am) : fl_ts_page_map(g, real, t);
++	for (unsigned i = 0; i < 8 && value > prior; i++) {
++		if (__atomic_compare_exchange_n(last, &prior, value, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
++			return value;
++	}
++	return prior;
++}
++#endif
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/clock_gettime.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/clock_gettime.c
+index 53d4cae..0c989e3 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/clock_gettime.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/clock_gettime.c
+@@ -15,7 +15,70 @@
+  * cost is one predicted-not-taken branch per clock read or timed wait). Read once at init (mach_traps.c __lab3_0255_init). */
+ __attribute__((visibility("hidden"))) long long __fl_ts_n;
+ static long long fl_ts_e, fl_ts_er;
+-__attribute__((visibility("hidden"))) char __fl_ts_env[3][64];
++__attribute__((visibility("hidden"))) char __fl_ts_env[4][320];
++
++/* lab 3 v152 (live time scale, D251): with FROSTLINE_TIME_PAGE=<host path> the scale can change while the device runs. The
++ * page (4 KiB, written by run.py, mapped read-only here, in darlingserver and in DisplayHost) holds the current segment under a
++ * seqlock: app(t) = a + (t - h) / n for t >= h, both clocks. A switch at host time H sets a' = app_old(H), h' = H and the new n,
++ * so every clock stays continuous and monotonic across it, in every process at the same instant. A reading taken just before
++ * a switch that meets the new segment is clamped to its start (a'), which keeps readings monotonic across threads. Then
++ * __fl_ts_n is 2 for good (the gate of every scaled path) and the helpers below take n from the page, n = 1 included. Finite
++ * waits longer than the page's slice (default 100 ms host) sleep in slices and recompute their host span from an app-time
++ * deadline after each one (poll, ulock, mach_wait_until, libkqueue), so a switch reaches waits already in flight. Without
++ * the variable nothing changes: the static mapping above, read once. */
++/* the page's reader waits only between a switch's first two steps: a short spin, then sleeps of up to 1 ms */
++#define FL_TS_PAUSE(tries) do { if ((tries) < 64) LINUX_SYSCALL(__NR_sched_yield); else { \
++        long fl_pn = 10000L << ((tries) - 64 < 10 ? (tries) - 64 : 10); struct timespec fl_ps = { 0, fl_pn }; LINUX_SYSCALL(__NR_nanosleep, &fl_ps, 0); } } while (0)
++#if defined(__aarch64__) || defined(__arm64__)
++#define FL_TS_CLOCK_FENCE() __asm__ __volatile__("isb" ::: "memory")
++#else
++#define FL_TS_CLOCK_FENCE() __asm__ __volatile__("lfence" ::: "memory")
++#endif
++#include "../../../include/linux_premigration/ext/fl_time_page.h"   /* lab 3 v153: the page and its one reader, shared with darlingserver and the host test */
++static const struct fl_ts_page2* fl_ts_pg;
++static long long fl_ts_last_clock[10];
++__attribute__((visibility("hidden"))) int __fl_ts_live;
++struct fl_ts_seg { long long n, hm, am, hr, ar, slice; int stalled; };
++static int frostline_clock_read(int clockid, struct timespec* result);
++static void fl_ts_seg(struct fl_ts_seg* g)   /* the segment in force, for the helpers that need n or the slice */
++{
++    const struct fl_ts_page2* p = fl_ts_pg;
++    if (!p) {
++        g->n = __fl_ts_n; g->hm = g->am = fl_ts_e; g->hr = g->ar = fl_ts_er; g->slice = 0; g->stalled = 0;
++        return;
++    }
++    struct fl_ts_seg2 s2;
++    fl_ts_page_read(p, &s2);
++    g->n = s2.n; g->hm = s2.hm; g->am = s2.am; g->hr = s2.hr; g->ar = s2.ar; g->slice = s2.slice; g->stalled = s2.stalled;
++}
++
++static void fl_ts_page_init(const char* path)
++{
++    if (!path || path[0] != '/')
++        return;
++    if (__builtin_strlen(path) > 280) {   /* the execve copy (__fl_ts_env[3]) holds 320 bytes with its name */
++        __simple_fprintf(2, "darling: FROSTLINE_TIME_PAGE is longer than 280 bytes: the static time scale applies (D251)\n");
++        return;
++    }
++    int fd = LINUX_SYSCALL(__NR_openat, -100 /* AT_FDCWD */, path, 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */);
++    if (fd < 0) {
++        __simple_fprintf(2, "darling: FROSTLINE_TIME_PAGE=%s cannot be opened (%d): the static time scale applies (D251)\n", path, fd);
++        return;
++    }
++    long m = LINUX_SYSCALL(__NR_mmap, 0, 4096, 1 /* PROT_READ */, 1 /* MAP_SHARED */, fd, 0);
++    LINUX_SYSCALL(__NR_close, fd);
++    if (m < 0 && m > -4096) {
++        __simple_fprintf(2, "darling: FROSTLINE_TIME_PAGE=%s cannot be mapped (%ld) (D251)\n", path, m);
++        return;
++    }
++    const struct fl_ts_page2* p = (const struct fl_ts_page2*)m;
++    if (__atomic_load_n(&p->magic, __ATOMIC_ACQUIRE) != FL_TS_MAGIC2) {
++        __simple_fprintf(2, "darling: FROSTLINE_TIME_PAGE=%s is not a time page (D251)\n", path);
++        return;
++    }
++    fl_ts_pg = p;
++    __fl_ts_live = 1;
++}
+ 
+ static long long fl_ts_atoll(const char* s, int* ok)
+ {
+@@ -34,10 +97,23 @@ static long long fl_ts_atoll(const char* s, int* ok)
+     return v;
+ }
+ 
+-__attribute__((visibility("hidden"))) void __fl_ts_init(const char* n, const char* e, const char* er)
++__attribute__((visibility("hidden"))) void __fl_ts_init(const char* n, const char* e, const char* er, const char* page)
+ {
+     int ok1, ok2, ok3;
+     long long vn = fl_ts_atoll(n, &ok1), ve = fl_ts_atoll(e, &ok2), ver = fl_ts_atoll(er, &ok3);
++    if (page && page[0] && ok1 && vn >= 1 && vn <= 1000 && ok2 && ok3 && ve > 0 && ver > 0) {   /* lab 3 v152 D251: live */
++        fl_ts_e = ve;
++        fl_ts_er = ver;
++        fl_ts_page_init(page);
++        if (__fl_ts_live) {
++            __simple_sprintf(__fl_ts_env[0], "FROSTLINE_TIME_SCALE=%s", n);
++            __simple_sprintf(__fl_ts_env[1], "FROSTLINE_TIME_EPOCH_NS=%s", e);
++            __simple_sprintf(__fl_ts_env[2], "FROSTLINE_TIME_EPOCH_REAL_NS=%s", er);
++            __simple_snprintf(__fl_ts_env[3], sizeof(__fl_ts_env[3]), "FROSTLINE_TIME_PAGE=%s", page);
++            __atomic_store_n(&__fl_ts_n, 2, __ATOMIC_RELEASE);   /* the gate; n itself comes from the page */
++            return;
++        }
++    }
+     if (!ok1 || vn <= 1)
+         return;
+     if (vn > 1000 || !ok2 || !ok3 || ve <= 0 || ver <= 0) {
+@@ -55,21 +131,28 @@ __attribute__((visibility("hidden"))) void __fl_ts_init(const char* n, const cha
+ /* host reading of a Linux clock -> device time (REALTIME*, MONOTONIC*, BOOTTIME*; CPU-time clocks are not scaled) */
+ __attribute__((visibility("hidden"))) void __fl_ts_app(int clk, struct timespec* t)
+ {
+-    long long n = __fl_ts_n, base;
+-    if (n <= 1 || !t)
++    if (__fl_ts_n <= 1 || !t)
+         return;
++    int real;
+     switch (clk) {
+-    case 0: case 5: case 8: base = fl_ts_er; break;            /* REALTIME, _COARSE, _ALARM */
+-    case 1: case 4: case 6: case 7: case 9: base = fl_ts_e; break;   /* MONOTONIC, _RAW, _COARSE, BOOTTIME, _ALARM */
++    case 0: case 5: case 8: real = 1; break;                     /* REALTIME, _COARSE, _ALARM */
++    case 1: case 4: case 6: case 7: case 9: real = 0; break;     /* MONOTONIC, _RAW, _COARSE, BOOTTIME, _ALARM */
+     default: return;
+     }
+     long long ns = (long long)t->tv_sec * 1000000000LL + t->tv_nsec;
+-    long long d = ns - base;
+-    /* floor division, so a later host reading never maps to an earlier device time */
+-    long long q = d / n;
+-    if ((d % n) < 0)
+-        q--;
+-    ns = base + q;
++    if (fl_ts_pg) {   /* D251: the live page, through the one shared reader and mapping (fl_time_page.h) */
++        struct fl_ts_seg2 s2;
++        fl_ts_page_read(fl_ts_pg, &s2);
++        ns = fl_ts_page_value(&s2, real, ns, &fl_ts_last_clock[clk]);
++    } else {          /* the static scale (L3-0331), unchanged */
++        long long n = __fl_ts_n, base = real ? fl_ts_er : fl_ts_e;
++        long long d = ns - base;
++        /* floor division, so a later host reading never maps to an earlier device time */
++        long long q = d / n;
++        if ((d % n) < 0)
++            q--;
++        ns = base + q;
++    }
+     t->tv_sec = ns / 1000000000LL;
+     t->tv_nsec = ns % 1000000000LL;
+ }
+@@ -78,6 +161,11 @@ __attribute__((visibility("hidden"))) void __fl_ts_app(int clk, struct timespec*
+ __attribute__((visibility("hidden"))) unsigned long long __fl_ts_rel_ns(unsigned long long ns)
+ {
+     unsigned long long n = (unsigned long long)__fl_ts_n, r;
++    if (fl_ts_pg) {   /* D251: the current segment's n */
++        struct fl_ts_seg g;
++        fl_ts_seg(&g);
++        n = (unsigned long long)g.n;
++    }
+     if (n <= 1)
+         return ns;
+     if (__builtin_mul_overflow(ns, n, &r) || r > 0x7fffffffffffffffULL)
+@@ -105,6 +193,22 @@ __attribute__((visibility("hidden"))) unsigned long long __fl_ts_abs_host(unsign
+     long long n = __fl_ts_n;
+     if (n <= 1)
+         return app_ns;
++    if (fl_ts_pg) {   /* D251: through the current segment; a deadline before its start is due now (its start) */
++        struct fl_ts_seg g;
++        fl_ts_seg(&g);
++        if (g.stalled) {
++            struct timespec t;
++            frostline_clock_read(1, &t);
++            return (unsigned long long)t.tv_sec * 1000000000ULL + t.tv_nsec + 5000000ULL;
++        }
++        if ((long long)app_ns <= g.am)
++            return (unsigned long long)g.hm;
++        unsigned long long span, r;
++        if (__builtin_mul_overflow(app_ns - (unsigned long long)g.am, (unsigned long long)g.n, &span) ||
++            __builtin_add_overflow(span, (unsigned long long)g.hm, &r) || r > 0x7fffffffffffffffULL)
++            return 0x7fffffffffffffffULL;
++        return r;
++    }
+     if ((long long)app_ns <= fl_ts_e)
+         return app_ns;   /* already past at any scale */
+     unsigned long long span = __fl_ts_rel_ns(app_ns - (unsigned long long)fl_ts_e), r;
+@@ -112,6 +216,41 @@ __attribute__((visibility("hidden"))) unsigned long long __fl_ts_abs_host(unsign
+         return 0x7fffffffffffffffULL;
+     return r;
+ }
++
++/* D251: slices for finite waits. __fl_ts_app_now: the device's MONOTONIC now (ns). __fl_ts_slice: the host span to sleep next
++ * for a wait that ends at app-time deadline D: 0 = due now; *last = 1 when this slice reaches D (no more slices). */
++__attribute__((visibility("hidden"))) unsigned long long __fl_ts_app_now(void)
++{
++    struct timespec t;
++    frostline_clock_read(1, &t);
++    __fl_ts_app(1, &t);
++    return (unsigned long long)t.tv_sec * 1000000000ULL + (unsigned long long)t.tv_nsec;
++}
++__attribute__((visibility("hidden"))) unsigned long long __fl_ts_slice(unsigned long long app_deadline, int* last)
++{
++    unsigned long long now = __fl_ts_app_now();
++    *last = 1;
++    if (now >= app_deadline)
++        return 0;
++    struct fl_ts_seg g;
++    fl_ts_seg(&g);
++    if (fl_ts_pg) {   /* device time held at a switch's cap: the time still to go does not shrink, so look again in 5 ms */
++        struct fl_ts_seg2 s2;
++        struct timespec ht;
++        fl_ts_page_read(fl_ts_pg, &s2);
++        frostline_clock_read(1, &ht);
++        if (s2.stalled || (s2.pm > 0 && (long long)ht.tv_sec * 1000000000LL + ht.tv_nsec > s2.pm)) {
++            *last = 0;
++            return 5000000ULL;
++        }
++    }
++    unsigned long long host = __fl_ts_rel_ns(app_deadline - now);
++    if (host > (unsigned long long)g.slice) {
++        *last = 0;
++        return (unsigned long long)g.slice;
++    }
++    return host ? host : 1;
++}
+ extern struct elf_calls* _elfcalls;
+ typedef int (*frostline_vdso_clock_fn)(int, struct timespec*);
+ static void* frostline_vdso_clock;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
+index 17ba638..6a14d02 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
+@@ -246,26 +246,39 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
+ 	/* lab 3 L3-0331: the device's time scale is a property of the device, not of a program's environment: a program
+ 	 * started with a replaced environment (launchd-style jobs, posix_spawn with envp) still reads the device's clocks */
+ 	extern long long __fl_ts_n;
+-	extern char __fl_ts_env[3][64];
++	extern char __fl_ts_env[4][320];
++	extern int __fl_ts_live;   /* D251: and the live time page */
+ 	if (__builtin_expect(__fl_ts_n > 1, 0))
+ 	{
+-		int n = 0, has = 0;
++		int n = 0, has = 0, has_page = 0;
+ 		while (envp[n])
+ 		{
+ 			const char* k = "FROSTLINE_TIME_SCALE=";
++			const char* kp = "FROSTLINE_TIME_PAGE=";   /* lab 3 v153: and the page, on its own (review of #916) */
+ 			int j = 0;
+ 			while (k[j] && envp[n][j] == k[j])
+ 				j++;
+ 			if (!k[j])
+ 				has = 1;
++			j = 0;
++			while (kp[j] && envp[n][j] == kp[j])
++				j++;
++			if (!kp[j])
++				has_page = 1;
+ 			n++;
+ 		}
+-		if (!has)
++		if (!has || (__fl_ts_live && !has_page))
+ 		{
+-			const char** e2 = (const char**)__builtin_alloca(sizeof(void*) * (n + 4));
+-			e2[0] = __fl_ts_env[0]; e2[1] = __fl_ts_env[1]; e2[2] = __fl_ts_env[2];
++			const char** e2 = (const char**)__builtin_alloca(sizeof(void*) * (n + 5));
++			int k = 0;
++			if (!has)
++			{
++				e2[k++] = __fl_ts_env[0]; e2[k++] = __fl_ts_env[1]; e2[k++] = __fl_ts_env[2];
++			}
++			if (__fl_ts_live && !has_page)
++				e2[k++] = __fl_ts_env[3];
+ 			for (int i = 0; i <= n; i++)
+-				e2[3 + i] = envp[i];
++				e2[k + i] = envp[i];
+ 			envp = e2;
+ 		}
+ 	}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c
+index 24cedf0..c506191 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c
+@@ -98,6 +98,13 @@ static uint64_t pi_now_ns(void)
+ /* lab 3 L3-0331 --time-scale (clock_gettime.c): a relative device wait lasts N times longer on the host */
+ extern long long __fl_ts_n;
+ extern unsigned long long __fl_ts_rel_ns(unsigned long long ns);
++/* D251 follow-up (lab 3 v153): under a live time scale the waits' deadlines are kept in device time (pi_dev_ns) and a wait
++ * sleeps in slices against it (pi_block), so a scale switch reaches a waiting thread within one slice */
++extern int __fl_ts_live;
++extern unsigned long long __fl_ts_app_now(void);
++extern unsigned long long __fl_ts_slice(unsigned long long app_deadline, int* last);
++static uint64_t pi_now_ns(void);
++static inline uint64_t pi_dev_ns(void) { return __builtin_expect(__fl_ts_live, 0) ? (uint64_t)__fl_ts_app_now() : pi_now_ns(); }
+ 
+ /* all signals except the synchronous fault signals (a fault inside this code must still reach Darling's handler) */
+ static const uint64_t pi_block_set = ~((1ull << (4 - 1)) | (1ull << (5 - 1)) | (1ull << (7 - 1)) | (1ull << (8 - 1)) | (1ull << (11 - 1)));
+@@ -367,7 +374,7 @@ static void wakeup(void* chan)
+ /* ---- time ---------------------------------------------------------------------------------------------------------- */
+ static void microuptime(struct timeval* tv)
+ {
+-	uint64_t n = pi_now_ns();
++	uint64_t n = pi_dev_ns();
+ 	tv->tv_sec = (long)(n / 1000000000ull);
+ 	tv->tv_usec = (long)((n % 1000000000ull) / 1000);
+ }
+@@ -377,13 +384,13 @@ static uint64_t tvtoabstime(struct timeval* tv)
+ }
+ static void nanoseconds_to_absolutetime(uint64_t ns, uint64_t* abs)
+ {
+-	if (__builtin_expect(__fl_ts_n > 1, 0))
++	if (__builtin_expect(__fl_ts_n > 1, 0) && !__fl_ts_live)   /* live: deadlines stay in device time */
+ 		ns = __fl_ts_rel_ns(ns);
+ 	*abs = ns;
+ }
+ static void clock_absolutetime_interval_to_deadline(uint64_t interval, uint64_t* deadline)
+ {
+-	*deadline = pi_now_ns() + interval;
++	*deadline = pi_dev_ns() + interval;
+ }
+ 
+ /* psynch_wq_cleanup's delayed call: run by the next psynch call after the deadline */
+@@ -463,7 +470,23 @@ static void pi_block(struct uthread* ut)
+ 	}
+ 	while (__atomic_load_n(&ut->wstate, __ATOMIC_ACQUIRE) == WS_WAITING)
+ 	{
++		int live = __builtin_expect(__fl_ts_live, 0) && ut->deadline;
++		if (live)   /* D251: the next slice toward the device-time deadline */
++		{
++			int last;
++			unsigned long long h = __fl_ts_slice(ut->deadline, &last), t = pi_now_ns() + h;
++			if (!h)   /* v153: the device deadline is reached: time out (never on a slice's end alone) */
++			{
++				uint32_t w = WS_WAITING;
++				__atomic_compare_exchange_n(&ut->wstate, &w, WS_TIMEDOUT, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
++				continue;
++			}
++			abs.tv_sec = (long)(t / 1000000000ull);
++			abs.tv_nsec = (long)(t % 1000000000ull);
++		}
+ 		long r = pi_futex_wait(&ut->wstate, WS_WAITING, absp);
++		if (r == -PI_LINUX_ETIMEDOUT && live)
++			continue;   /* a slice ended: the next pass decides whether the device deadline is reached */
+ 		if (r == -PI_LINUX_ETIMEDOUT)
+ 		{
+ 			uint32_t w = WS_WAITING;
+@@ -711,7 +734,7 @@ static inline struct uthread* pi_enter(void)
+ 	ut->prev_self = t->self;
+ 	t->self = ut;
+ 	uint64_t at = __atomic_load_n(&pi_cleanup_at, __ATOMIC_ACQUIRE);
+-	if (__builtin_expect(at != 0, 0) && pi_now_ns() >= at)
++	if (__builtin_expect(at != 0, 0) && pi_dev_ns() >= at)
+ 	{
+ 		__atomic_store_n(&pi_cleanup_at, 0, __ATOMIC_RELEASE);
+ 		pi_psynch_wq_cleanup(NULL, NULL);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
+index 9476346..afce365 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
+@@ -143,6 +143,9 @@ static int ulock_waiter_leave(int slot)
+ /* lab 3 L3-0331: --time-scale (linux_premigration/ext/clock_gettime.c) */
+ extern long long __fl_ts_n;
+ extern unsigned long long __fl_ts_rel_ns(unsigned long long ns);
++extern int __fl_ts_live;   /* D251 */
++extern unsigned long long __fl_ts_app_now(void);
++extern unsigned long long __fl_ts_slice(unsigned long long app_deadline, int* last);
+ 
+ // timeout is in us
+ long sys_ulock_wait(uint32_t operation, void* addr, uint64_t value, uint32_t timeout)
+@@ -171,10 +174,37 @@ long sys_ulock_wait(uint32_t operation, void* addr, uint64_t value, uint32_t tim
+ 	op = operation & XNU_UL_OPCODE_MASK;
+ 	if (op == XNU_UL_COMPARE_AND_WAIT || op == XNU_UL_UNFAIR_LOCK)
+ 	{
+-		int slot = ulock_waiter_enter(addr);
+-		ret = LINUX_SYSCALL(__NR_futex, addr, FUTEX_WAIT | FUTEX_PRIVATE_FLAG,
+-			value, (timeout != 0) ? & ts : NULL);
+-		int remaining = ulock_waiter_leave(slot);
++		int slot, remaining;
++		if (__builtin_expect(__fl_ts_live, 0) && timeout > 0)
++		{
++			/* D251: a live time scale: slices against the device-time deadline (a switch reaches the wait within one) */
++			unsigned long long deadline = __fl_ts_app_now() + (unsigned long long)timeout * 1000ULL;
++			for (;;)
++			{
++				int last;
++				unsigned long long h = __fl_ts_slice(deadline, &last);
++				if (!h)
++				{
++					ret = -LINUX_ETIMEDOUT;
++					remaining = 0;
++					break;
++				}
++				ts.tv_sec = h / 1000000000ULL;
++				ts.tv_nsec = h % 1000000000ULL;
++				slot = ulock_waiter_enter(addr);
++				ret = LINUX_SYSCALL(__NR_futex, addr, FUTEX_WAIT | FUTEX_PRIVATE_FLAG, value, &ts);
++				remaining = ulock_waiter_leave(slot);
++				if (ret != -LINUX_ETIMEDOUT)
++					break;   /* v153: a timeout loops until the next slice finds the device deadline reached */
++			}
++		}
++		else
++		{
++			slot = ulock_waiter_enter(addr);
++			ret = LINUX_SYSCALL(__NR_futex, addr, FUTEX_WAIT | FUTEX_PRIVATE_FLAG,
++				value, (timeout != 0) ? & ts : NULL);
++			remaining = ulock_waiter_leave(slot);
++		}
+ 
+ 		if (ret == 0 || ret == -LINUX_EAGAIN)
+ 			ret = remaining;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/poll.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/poll.c
+index 9f47b91..11810c3 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/poll.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/poll.c
+@@ -22,15 +22,38 @@ long sys_poll(struct pollfd* fds, unsigned int nfds, int timeout)
+ 	return sys_poll_nocancel(fds, nfds, timeout);
+ }
+ 
++extern int __fl_ts_live;   /* D251 (clock_gettime.c) */
++extern unsigned long long __fl_ts_app_now(void);
++extern unsigned long long __fl_ts_slice(unsigned long long app_deadline, int* last);
++static long fl_poll_once(struct pollfd* fds, unsigned int nfds, int timeout);
++
+ long sys_poll_nocancel(struct pollfd* fds, unsigned int nfds, int timeout)
+ {
+-	int ret;
+-
++	/* D251: under a live time scale a finite wait sleeps in slices against its device-time deadline, so a scale switch
++	 * reaches it within one slice (100 host ms) instead of ending on the scale it started under */
++	if (__builtin_expect(__fl_ts_live, 0) && timeout > 0)
++	{
++		unsigned long long deadline = __fl_ts_app_now() + (unsigned long long)timeout * 1000000ULL;
++		for (;;)
++		{
++			int last;
++			unsigned long long h = __fl_ts_slice(deadline, &last);
++			long r = fl_poll_once(fds, nfds, h ? (int)((h + 999999ULL) / 1000000ULL) : 0);
++			if (r != 0 || !h)
++				return r;   /* v153: not on `last`: a switch inside the last slice must not end the wait early */
++		}
++	}
+ 	if (__builtin_expect(__fl_ts_n > 1, 0) && timeout > 0)   /* lab 3 L3-0331: a device-time wait */
+ 	{
+ 		unsigned long long ms = __fl_ts_rel_ns((unsigned long long)timeout) ;
+ 		timeout = ms > 0x7fffffffULL ? 0x7fffffff : (int)ms;
+ 	}
++	return fl_poll_once(fds, nfds, timeout);
++}
++
++static long fl_poll_once(struct pollfd* fds, unsigned int nfds, int timeout)
++{
++	int ret;
+ 
+ 	#if defined(__NR_poll)
+ 		ret = LINUX_SYSCALL(__NR_poll, fds, nfds, timeout);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/pselect.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/pselect.c
+index 8b89b87..e369e03 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/pselect.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/pselect.c
+@@ -12,6 +12,10 @@
+ extern long long __fl_ts_n;
+ extern unsigned long long __fl_ts_rel_ns(unsigned long long ns);
+ 
++extern int __fl_ts_live;   /* D251 (clock_gettime.c) */
++extern unsigned long long __fl_ts_app_now(void);
++extern unsigned long long __fl_ts_slice(unsigned long long app_deadline, int* last);
++
+ long sys_pselect(int nfds, void* rfds, void* wfds, void* efds, struct bsd_timeval* timeout, const sigset_t* mask)
+ {
+ 	CANCELATION_POINT();
+@@ -56,6 +60,37 @@ long sys_pselect_nocancel(int nfds, void* rfds, void* wfds, void* efds, struct b
+ 		data[1] = 65/8; // _NSIG / 8
+ 	}
+ 
++	/* D251 follow-up (lab 3 v153): a live time scale. A finite wait sleeps in slices against its device-time deadline, as
++	 * poll does; the descriptor sets are restored before each slice (Linux clears them on a timeout). select comes here on
++	 * arm64 too (no __NR_select). Sets larger than 8 KiB keep the single wait. */
++	if (__builtin_expect(__fl_ts_live, 0) && timeout != NULL && timeout->tv_sec >= 0 && timeout->tv_usec >= 0 &&
++		(timeout->tv_sec || timeout->tv_usec) && nfds >= 0 && nfds <= 65536)
++	{
++		size_t nb = ((size_t)nfds + 63) / 64 * 8;
++		unsigned char* keep = (unsigned char*)__builtin_alloca(nb * 3 + 1);
++		void* sets[3] = { rfds, wfds, efds };
++		for (int i = 0; i < 3; i++)
++			if (sets[i])
++				__builtin_memcpy(keep + nb * i, sets[i], nb);
++		unsigned long long deadline = __fl_ts_app_now() +
++			(unsigned long long)timeout->tv_sec * 1000000000ULL + (unsigned long long)timeout->tv_usec * 1000ULL;
++		for (int first = 1;; first = 0)
++		{
++			int last;
++			unsigned long long h = __fl_ts_slice(deadline, &last);
++			if (!first)
++				for (int i = 0; i < 3; i++)
++					if (sets[i])
++						__builtin_memcpy(sets[i], keep + nb * i, nb);
++			struct linux_timespec sl = { (long)(h / 1000000000ULL), (long)(h % 1000000000ULL) };
++			ret = LINUX_SYSCALL(__NR_pselect6, nfds, rfds, wfds, efds, &sl, (mask != NULL) ? data : NULL);
++			if (ret != 0 || !h)
++				break;   /* v153: not on `last` (a switch inside the last slice must not end the wait early) */
++		}
++		if (ret < 0)
++			ret = errno_linux_to_bsd(ret);
++		return ret;
++	}
+ 	ret = LINUX_SYSCALL(__NR_pselect6, nfds, rfds, wfds, efds,
+ 			(timeout != NULL) ? &lts : NULL,
+ 			(mask != NULL) ? data : NULL);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_time.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_time.c
+index 140261c..8749d80 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_time.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_time.c
+@@ -22,9 +22,26 @@ kern_return_t		mach_timebase_info_trap_impl(
+ extern long long __fl_ts_n;
+ extern unsigned long long __fl_ts_abs_host(unsigned long long app_ns);
+ 
++extern int __fl_ts_live;   /* D251 */
++extern unsigned long long __fl_ts_app_now(void);
++extern unsigned long long __fl_ts_slice(unsigned long long app_deadline, int* last);
++
+ kern_return_t		mach_wait_until_impl(
+ 						uint64_t		deadline)
+ {
++	if (__builtin_expect(__fl_ts_live, 0))   /* D251: in slices, against the device-time deadline */
++	{
++		for (;;)
++		{
++			int last;
++			unsigned long long h = __fl_ts_slice(deadline, &last);
++			if (!h)
++				return KERN_SUCCESS;
++			struct timespec rel = { h / NSEC_PER_SEC, h % NSEC_PER_SEC };
++			if (clock_nanosleep(CLOCK_MONOTONIC, 0, &rel, 0) == -1 && errno != EINTR)
++				return KERN_FAILURE;
++		}
++	}
+ 	if (__builtin_expect(__fl_ts_n > 1, 0))
+ 		deadline = __fl_ts_abs_host(deadline);   /* lab 3 L3-0331: a device-time Mach deadline -> host CLOCK_MONOTONIC */
+ 	struct timespec ts = { deadline / NSEC_PER_SEC, deadline % NSEC_PER_SEC };
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 1a3568e..2d61ed9 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -284,7 +284,7 @@ static void lab3_tmr_end(mach_port_name_t name, uint64_t gen, uint32_t kind, uin
+ long __lab3_rseq_off;
+ int __lab3_rseq_ok;
+ 
+-void __fl_ts_init(const char* n, const char* e, const char* er);   /* lab 3 L3-0331 (clock_gettime.c) */
++void __fl_ts_init(const char* n, const char* e, const char* er, const char* page);   /* lab 3 L3-0331, D251 (clock_gettime.c) */
+ void __fl_d173_init(const char* v);   /* lab 3 v75 D173 (network/bind.c) */
+ void __fl_d210_init(const char* v);   /* Darling D210 (mman/mman.c) */
+ void __psynch_inproc_init(const char* v);   /* lab 3 v85 D194 (psynch/psynch_inproc.c) */
+@@ -301,7 +301,7 @@ void __lab3_0255_init(void)
+ 	char* (*ge)(const char*) = (char* (*)(const char*))_elfcalls->dlsym(h, "getenv");
+ 	const char* ev = ge ? ge("FROSTLINE_RPC_ELIDE") : NULL;
+ 	if (ge)
+-		__fl_ts_init(ge("FROSTLINE_TIME_SCALE"), ge("FROSTLINE_TIME_EPOCH_NS"), ge("FROSTLINE_TIME_EPOCH_REAL_NS"));   /* lab 3 L3-0331 */
++		__fl_ts_init(ge("FROSTLINE_TIME_SCALE"), ge("FROSTLINE_TIME_EPOCH_NS"), ge("FROSTLINE_TIME_EPOCH_REAL_NS"), ge("FROSTLINE_TIME_PAGE"));   /* lab 3 L3-0331, D251 */
+ 	const char* rv = ge ? ge("FROSTLINE_RSEQ_CPU") : NULL;
+ 	__lab3_0295_init(ge ? ge("FROSTLINE_OBJC_SCAN") : NULL, ge ? ge("FROSTLINE_OBJC_SCAN_LOG") : NULL);   /* lab 3 v52 */
+ 	__fl_d173_init(ge ? ge("FROSTLINE_BIND_V6ONLY") : NULL);   /* lab 3 v75 D173 */
+-- 
+2.43.0
+

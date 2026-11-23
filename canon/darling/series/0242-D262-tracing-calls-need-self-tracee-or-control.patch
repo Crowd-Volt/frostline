@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline contributors <contributors@frostline.invalid>
+Date: Sun, 22 Nov 2026 23:12:08 +0000
+Subject: [PATCH] fix(darlingserver): tracing calls act only on the caller, its
+ tracee or a process it may control (D262)
+
+set_tracer, ptrace_sigexc and ptrace_thupdate took a target pid or tid and checked nothing: any guest could make itself
+the tracer of any process (and lock its real debugger out), switch any task's signal-exception mode and resume it, or
+queue a signal on any thread of any process.
+
+Rule applied: D259's. A process may act on itself, on the process that accepted it as tracer, or on a process it may
+control (identity.hpp mayControl: a live ancestor in the kernel's process tree at the time of the call, Yama
+ptrace_scope 1). set_tracer: PT_TRACE_ME may name only the caller's live parent in the kernel's tree (or none);
+PT_ATTACHEXC may name only the caller, as tracer of a process it may control. A refusal answers EPERM (an ordinary,
+positive error, as the calls' ESRCH, so libsystem_kernel does not abort) and logs d262-trace-refused.
+---
+ src/external/darlingserver/src/call.cpp | 57 +++++++++++++++++++++++--
+ 1 file changed, 54 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 26d21c5..bfa8848 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -32,6 +32,7 @@
+ #include <sys/syscall.h>
+ #include <darlingserver/kqchan.hpp>
+ #include <darlingserver/identity.hpp>
++#include <atomic>
+ 
+ /* lab 3 0220: which of two replies belongs to an interrupted call. A reply's header carries its call number; on a collision
+  * the reply matching the frame's interrupted call is kept and the other dropped (logged), instead of throwing (an uncaught
+@@ -1156,6 +1157,32 @@ void DarlingServer::Call::StopAfterExec::processCall() {
+ 	_sendReply(code);
+ };
+ 
++/* Darling D262: who may make a process traced, switch its signal-exception mode (and resume it) or queue a signal on
++ * one of its threads: the process itself, the tracer it accepted, or a process that may control it (identity.hpp
++ * mayControl, D259's rule: a live ancestor in the kernel's process tree at the time of the call; Yama ptrace_scope 1).
++ * Before, set_tracer, ptrace_sigexc and ptrace_thupdate did whatever any guest asked to any process. Refusals answer
++ * EPERM (an ordinary, positive error, as ESRCH here) and log d262-trace-refused (first 8, then powers of two). */
++static void d262Refused(const char* what, const std::shared_ptr<DarlingServer::Process>& caller, const std::shared_ptr<DarlingServer::Process>& target) {
++	static std::atomic<unsigned> refused{0};
++	unsigned n = ++refused;
++	if (n <= 8 || !(n & (n - 1))) {
++		dprintf(2, "darlingserver: d262-trace-refused call=%s caller=%d target=%d n=%u\n", what, caller ? (int)caller->nsid() : -1, target ? (int)target->nsid() : -1, n);
++	}
++};
++
++static bool d262MayTrace(const char* what, const std::shared_ptr<DarlingServer::Process>& caller, const std::shared_ptr<DarlingServer::Process>& target) {
++	if (caller && target && (caller == target || target->tracerProcess() == caller || DarlingServer::Identity::mayControl(caller.get(), target.get()))) {
++		return true;
++	}
++	d262Refused(what, caller, target);
++	return false;
++};
++
++static std::shared_ptr<DarlingServer::Process> d262Caller(const std::weak_ptr<DarlingServer::Thread>& thread) {
++	auto t = thread.lock();
++	return t ? t->process() : nullptr;
++};
++
+ void DarlingServer::Call::SetTracer::processCall() {
+ 	int code = 0;
+ 	std::shared_ptr<Process> targetProcess = nullptr;
+@@ -1184,6 +1211,22 @@ void DarlingServer::Call::SetTracer::processCall() {
+ 			}
+ 		}
+ 
++		// Darling D262: PT_TRACE_ME names the caller's own tracer, which must be its live parent in the kernel's tree now
++		// (or none); PT_ATTACHEXC names the caller as the tracer of a process it may control
++		if (code == 0) {
++			auto caller = d262Caller(_thread);
++			bool allowed;
++			if (caller && targetProcess == caller) {
++				allowed = !tracerProcess || (Identity::live(tracerProcess.get()) && Identity::linuxParentOf(caller->id()) == tracerProcess->id());
++			} else {
++				allowed = caller && tracerProcess == caller && Identity::mayControl(caller.get(), targetProcess.get());
++			}
++			if (!allowed) {
++				d262Refused("set_tracer", caller, targetProcess);
++				code = EPERM;
++			}
++		}
++
+ 		if (code == 0) {
+ 			if (!targetProcess->setTracerProcess(tracerProcess)) {
+ 				// again, not negated because this isn't an internal error;
+@@ -1219,8 +1262,12 @@ void DarlingServer::Call::PtraceSigexc::processCall() {
+ 	if (auto maybeProcess = processRegistry().lookupEntryByNSID(_body.target)) {
+ 		auto process = *maybeProcess;
+ 
+-		dtape_task_set_sigexc_enabled(process->_dtapeTask, _body.enabled);
+-		dtape_task_try_resume(process->_dtapeTask);
++		if (!d262MayTrace("ptrace_sigexc", d262Caller(_thread), process)) {
++			code = EPERM;   // Darling D262
++		} else {
++			dtape_task_set_sigexc_enabled(process->_dtapeTask, _body.enabled);
++			dtape_task_try_resume(process->_dtapeTask);
++		}
+ 	} else {
+ 		// not negated because this isn't an internal error
+ 		code = ESRCH;
+@@ -1235,7 +1282,11 @@ void DarlingServer::Call::PtraceThupdate::processCall() {
+ 	if (auto maybeThread = threadRegistry().lookupEntryByNSID(_body.target)) {
+ 		auto thread = *maybeThread;
+ 
+-		thread->setPendingSignal(_body.signum);
++		if (!d262MayTrace("ptrace_thupdate", d262Caller(_thread), thread->process())) {
++			code = EPERM;   // Darling D262
++		} else {
++			thread->setPendingSignal(_body.signum);
++		}
+ 	} else {
+ 		// not negated because this isn't an internal error
+ 		code = ESRCH;
+-- 
+2.43.0
+

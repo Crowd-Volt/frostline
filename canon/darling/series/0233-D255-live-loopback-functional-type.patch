@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <authors@frostline.invalid>
+Date: Sat, 21 Nov 2026 22:07:37 +0000
+Subject: [PATCH] fix(darling): report live loopback interface functional type (D255)
+
+Linux returns ENOTTY for the Darwin functional-type ioctl used by Network.framework.
+Resolve the published loopback alias and query live Linux interface flags.
+Report the Darwin loopback functional type only for an interface carrying IFF_LOOPBACK.
+
+Canon3-Id: D255
+Evidence: ParityLab Lab 4 t125, native ioctl and NWPath loopback checks.
+
+---
+ .../src/xnu_syscall/bsd/helper/ioctl/socket.c | 48 +++++++++++++++++++
+ 1 file changed, 48 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c
+index f890ab2..cbccc25 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c
+@@ -1,4 +1,7 @@
+ #include <darling/emulation/xnu_syscall/bsd/helper/ioctl/socket.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/ioctl/ioctl.h>
+ 
+ #include <sys/errno.h>
+ #include <sys/socket.h>
+@@ -8,10 +11,55 @@
+ #include <sys/sockio.h>
+ #include <netinet6/in6_var.h>
+ 
++#define DARWIN_SIOCGIFFUNCTIONALTYPE _IOWR('i', 173, struct ifreq)
++#define LINUX_SIOCGIFFLAGS 0x8913
++#define LINUX_IFF_LOOPBACK 0x0008
++
++/* Linux LP64 ifreq has a 16-byte name and 24-byte union. */
++struct linux_ifreq_flags {
++    char name[16];
++    union {
++        unsigned short flags;
++        unsigned long alignment[3];
++    };
++};
++_Static_assert(sizeof(struct linux_ifreq_flags) == 40, "Linux LP64 ifreq layout");
++
++static int interface_functional_type(int fd, struct ifreq* request)
++{
++    if (!request)
++        return -EFAULT;
++
++    struct linux_ifreq_flags host = {0};
++    for (size_t i = 0; i < sizeof(host.name); i++) {
++        host.name[i] = request->ifr_name[i];
++        if (!host.name[i])
++            break;
++    }
++    if (host.name[sizeof(host.name) - 1])
++        return -ENXIO;
++
++    /* D81 exposes Linux lo as lo0 in the Darwin interface list. */
++    if (host.name[0] == 'l' && host.name[1] == 'o' && host.name[2] == '0' && !host.name[3])
++        host.name[2] = '\0';
++
++    long status = __real_ioctl(fd, LINUX_SIOCGIFFLAGS, &host);
++    if (status < 0)
++        return errno_linux_to_bsd(status);
++    if (!(host.flags & LINUX_IFF_LOOPBACK))
++        return -ENOTTY;
++
++    request->ifr_ifru.ifru_functional_type = IFRTYPE_FUNCTIONAL_LOOPBACK;
++    return 0;
++}
++
+ int handle_socket(int fd, unsigned int cmd, void* arg, int* retval)
+ {
+ 	switch (cmd)
+ 	{
++        case DARWIN_SIOCGIFFUNCTIONALTYPE:
++            *retval = interface_functional_type(fd, arg);
++            return IOCTL_HANDLED;
+ 		// TODO: This has to be implemented for container with separate networking
+ 		case SIOCGIFFLAGS:
+ 		case SIOCSIFFLAGS:
+-- 
+2.43.0
+

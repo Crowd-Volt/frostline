@@ -1,0 +1,374 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 22 Nov 2026 22:11:42 +0000
+Subject: [PATCH] feat(darlingserver): task_identity_for_pidfd answers a
+ process's audit token by pidfd (D260)
+
+No query returned another process's identity, so DisplayHost's launcher learned a child's pidversion (audit-token
+val[7]) from the first message that claimed that pid: a stale token or a racing process could bind first (R1202-P1b,
+R1205-B3a) and a child that messaged before its slot existed was refused (A1).
+
+New append-only RPC task_identity_for_pidfd(pidfd) -> val0..val7, eid, and the libsystem_kernel export
+__frostline_task_identity_for_pidfd(int pidfd, uint32_t token[8], uint64_t *eid) (0 or a BSD errno). darlingserver
+answers only when its entry for the pidfd's pid is that same Linux process: the same pidfs inode (Linux 6.9+), or, on
+older kernels, both processes alive with that pid. The entry's Darling pid must be the process's own pid. Otherwise:
+EBADF (not a pidfd, or a thread pidfd), ESRCH (exited or not visible), EPERM (outside the guests' pid namespace,
+or a ghost entry), EAGAIN (not checked in yet), ESTALE (the entry is an earlier process's, or dead). The task is read
+under the process's lock and retained while its token is copied; the death release takes it out under the same lock
+(review F3). The core declares capability task-identity-for-pidfd.
+
+Anyone holding a pidfd may ask: the answer is not secret (any receiver of a message from that process reads the same
+token), and pidfd_open needs no permission. What the answer is worth is the binding: it describes the process the pidfd
+pins, never a recycled pid.
+
+Not defended: identity is per Linux process, so a Darwin execve keeps val[7] (XNU bumps it at exec), and code a process
+loads into itself runs as that process.
+---
+ .../include/darlingserver/duct-tape.h         |   2 +
+ .../darlingserver/duct-tape/src/task.c        |  12 ++
+ .../darlingserver/identity.hpp                | 130 ++++++++++++++++++
+ .../darlingserver/process.hpp                 |   2 +
+ .../scripts/generate-rpc-wrappers.py          |  19 +++
+ src/external/darlingserver/src/call.cpp       |  35 +++++
+ src/external/darlingserver/src/process.cpp    |  17 ++-
+ .../src/xnu_syscall/bsd/impl/misc/proc_info.c |  23 ++++
+ 8 files changed, 238 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+index ac815c0..2e403ea 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+@@ -66,6 +66,8 @@ typedef void (*dtape_kqchan_mach_port_context_release_f)(void* context);
+ dtape_task_t* dtape_task_create(dtape_task_t* parent_task, uint32_t nsid, void* context, dserver_rpc_architecture_t architecture);
+ /* Assign the registry identity before publishing the process. */
+ bool dtape_task_assign_eternal_id(dtape_task_t* task, dtape_eternal_id_t eid);
++/* Darling D260: copy the task's audit token (val[0..7]); false for a null task */
++bool dtape_task_audit_token(dtape_task_t* task, uint32_t out[8]);
+ dtape_thread_t* dtape_thread_create(dtape_task_t* task, uint64_t nsid, void* context);
+ dtape_kqchan_mach_port_t* dtape_kqchan_mach_port_create(dtape_task_t* owning_task, uint32_t port, uint64_t receive_buffer, uint64_t receive_buffer_size, uint64_t saved_filter_flags, dtape_kqchan_mach_port_notification_callback_f notification_callback, void* context, dtape_kqchan_mach_port_context_release_f context_release);
+ dtape_semaphore_t* dtape_semaphore_create(dtape_task_t* owning_task, int initial_value);
+diff --git a/src/external/darlingserver/duct-tape/src/task.c b/src/external/darlingserver/duct-tape/src/task.c
+index 5337432..42f5209 100644
+--- a/src/external/darlingserver/duct-tape/src/task.c
++++ b/src/external/darlingserver/duct-tape/src/task.c
+@@ -155,6 +155,18 @@ bool dtape_task_assign_eternal_id(dtape_task_t* task, dtape_eternal_id_t eid) {
+ 	return true;
+ };
+ 
++bool dtape_task_audit_token(dtape_task_t* task, uint32_t out[8]) {
++	if (!task || !out) {
++		return false;
++	}
++	task_lock(&task->xnu_task);
++	for (int i = 0; i < 8; ++i) {
++		out[i] = task->xnu_task.audit_token.val[i];
++	}
++	task_unlock(&task->xnu_task);
++	return true;
++};
++
+ void dtape_task_destroy(dtape_task_t* task) {
+ 	dtape_log_debug("%d: task being destroyed", task->saved_pid);
+ 
+diff --git a/src/external/darlingserver/internal-include/darlingserver/identity.hpp b/src/external/darlingserver/internal-include/darlingserver/identity.hpp
+index 787b5af..b7696c5 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/identity.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/identity.hpp
+@@ -304,6 +304,136 @@ namespace DarlingServer {
+ 			}
+ 			return live(caller) && live(target);
+ 		};
++
++		/* Darling D260: what the kernel says about a pidfd (/proc/self/fdinfo/<fd>): pid = the process's pid in the
++		 * server's namespace (-1 once it exited, 0 if it is not visible from here); nspid and depth = its NSpid line (its
++		 * own pid and how many namespaces it is below the one /proc shows). False when fd is not a pidfd. */
++		struct PidfdInfo {
++			pid_t pid = 0;
++			pid_t nspid = 0;
++			int depth = 0;
++		};
++
++		static inline bool pidfdInfo(int fd, PidfdInfo& out) {
++			out = PidfdInfo();
++			char path[64];
++			snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", fd);
++			FILE* f = fopen(path, "re");
++			if (!f) {
++				return false;
++			}
++			char* line = nullptr;
++			size_t cap = 0;
++			bool sawPid = false;
++			while (getline(&line, &cap, f) > 0) {
++				if (strncmp(line, "Pid:", 4) == 0) {
++					out.pid = (pid_t)strtol(line + 4, nullptr, 10);
++					sawPid = true;
++				} else if (strncmp(line, "NSpid:", 6) == 0) {
++					Status s;
++					if (parseNSpid(line + 6, s)) {
++						out.nspid = s.own();
++						out.depth = s.depth;
++					}
++				}
++			}
++			free(line);
++			fclose(f);
++			if (sawPid && out.depth == 0 && out.pid > 0) {
++				out.nspid = out.pid;   // kernels that print no NSpid line for a pidfd have no namespace to report
++				out.depth = 1;
++			}
++			return sawPid;
++		};
++
++		/* pidfs (Linux 6.9+): every pidfd of one process shares one inode, unique for the boot. Older kernels give all
++		 * pidfds one anonymous inode. The capability is read from the descriptors themselves. */
++		static constexpr long pidfsMagic = 0x50494446;   // PID_FS_MAGIC
++
++		static inline bool onPidfs(int fd) {
++#ifdef DARLINGSERVER_IDENTITY_TEST_NO_PIDFS   // host tests: run the pre-6.9 rule on a pidfs kernel
++			(void)fd;
++			return false;
++#else
++			struct statfs s;
++			return fstatfs(fd, &s) == 0 && (long)s.f_type == pidfsMagic;
++#endif
++		};
++
++		enum class Sameness { Same, Different, Unknown };
++
++		/* Darling D260: do two descriptors name the same Linux process? With pidfs: the same inode. Without it (kernels
++		 * 5.3-6.8): both processes alive with the same pid, the query's liveness read after its pid (two live processes
++		 * never share a pid, and a process that is alive at the last read was alive at the first). Unknown when the
++		 * entry holds a client lifetime pipe (only on a kernel without pidfd_open, where no pidfd query exists). */
++		static inline Sameness sameLinuxProcess(int entryFd, int queryFd) {
++			if (entryFd < 0 || queryFd < 0) {
++				return Sameness::Unknown;
++			}
++			if (onPidfs(entryFd) && onPidfs(queryFd)) {
++				struct stat a, b;
++				if (fstat(entryFd, &a) != 0 || fstat(queryFd, &b) != 0) {
++					return Sameness::Unknown;
++				}
++				return (a.st_dev == b.st_dev && a.st_ino == b.st_ino) ? Sameness::Same : Sameness::Different;
++			}
++			PidfdInfo q, e;
++			if (!pidfdInfo(queryFd, q) || q.pid <= 0) {
++				return Sameness::Different;
++			}
++			if (!pidfdInfo(entryFd, e)) {
++				return Sameness::Unknown;
++			}
++			if (e.pid <= 0 || exited(entryFd) || e.pid != q.pid) {
++				return Sameness::Different;
++			}
++			return exited(queryFd) ? Sameness::Different : Sameness::Same;
++		};
++
++		/* Darling D260: the registered entry of the Linux process a pidfd names, or why there is none:
++		 *   -EBADF  fd is not a process pidfd: not a pidfd, or a thread pidfd (PIDFD_THREAD, Linux 6.9+: it names one
++		 *           thread and turns readable when that thread exits; review F8);
++		 *   -ESRCH  the process exited (even if not yet reaped), or it is not visible from the server's pid namespace;
++		 *   -EPERM  the process lives outside the guests' pid namespace (in one of its own making it picks its own pid,
++		 *           so it never has a Darling identity: review F1), or the entry's Darling pid is not its own (a ghost;
++		 *           D256 stops new ones);
++		 *   -EAGAIN no entry for its pid yet (it has not checked in);
++		 *   -ESTALE the entry is another (earlier) process's, or that entry is already dead.
++		 * Reg: lookupEntryByID(pid) -> std::optional<std::shared_ptr<P>>; P: lifetimeFD(), nsid(), isDead(). */
++		template<class Reg, class P>
++		static inline int lookupByPidfd(Reg& registry, int fd, std::shared_ptr<P>& out) {
++			out = nullptr;
++			PidfdInfo info;
++			if (fd < 0 || !pidfdInfo(fd, info)) {
++				return -EBADF;
++			}
++			int flags = fcntl(fd, F_GETFL);
++			if (flags < 0 || (flags & O_EXCL) != 0) {
++				return -EBADF;   // PIDFD_THREAD is O_EXCL
++			}
++			if (info.pid <= 0 || exited(fd)) {
++				return -ESRCH;   // an exited process has no identity to report, on every kernel
++			}
++			if (info.depth != serverDepth() + guestLevel()) {
++				return -EPERM;
++			}
++			auto maybeEntry = registry.lookupEntryByID(info.pid);
++			if (!maybeEntry) {
++				return exited(fd) ? -ESRCH : -EAGAIN;
++			}
++			auto entry = *maybeEntry;
++			if (entry->isDead()) {
++				return -ESTALE;
++			}
++			if (sameLinuxProcess(entry->lifetimeFD(), fd) != Sameness::Same) {
++				return exited(fd) ? -ESRCH : -ESTALE;
++			}
++			if (entry->nsid() != info.nspid) {
++				return -EPERM;
++			}
++			out = entry;
++			return 0;
++		};
+ 	};
+ };
+ 
+diff --git a/src/external/darlingserver/internal-include/darlingserver/process.hpp b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+index 49405fa..1c5e714 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/process.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+@@ -211,6 +211,8 @@ namespace DarlingServer {
+ 		/* Darling D257: the kernel reports this entry's Linux process gone (its pidfd is readable), whether or not the
+ 		 * death monitor has run yet */
+ 		bool linuxProcessExited() const;
++		/* Darling D260: the descriptor the server watches for this process (its own pidfd; -1 for the kernel process) */
++		int lifetimeFD() const;
+ 
+ 		static std::shared_ptr<Process> currentProcess();
+ 		static std::shared_ptr<Process> kernelProcess();
+diff --git a/src/external/darlingserver/scripts/generate-rpc-wrappers.py b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+index 5abc57a..cc79a77 100755
+--- a/src/external/darlingserver/scripts/generate-rpc-wrappers.py
++++ b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+@@ -751,6 +751,25 @@ calls = [
+ 		('offset', 'uint64_t'),
+ 		('fd', '@fd'),
+ 	]),
++
++	# Darling D260 (append-only): the audit token and eternal id of the process a pidfd names, answered only when the
++	# server's entry for that pid is that same Linux process (pidfs inode, or both alive with the pid on older kernels) and
++	# its Darling pid is the process's own. Lets a launcher that took the pidfd at clone read its child's identity from the
++	# authority instead of from the first message that claims it. Errors: -EBADF, -ESRCH, -EAGAIN, -ESTALE, -EPERM
++	# (internal-include/darlingserver/identity.hpp lookupByPidfd).
++	('task_identity_for_pidfd', [
++		('pidfd', '@fd'),
++	], [
++		('val0', 'uint32_t'),
++		('val1', 'uint32_t'),
++		('val2', 'uint32_t'),
++		('val3', 'uint32_t'),
++		('val4', 'uint32_t'),
++		('val5', 'uint32_t'),
++		('val6', 'uint32_t'),
++		('val7', 'uint32_t'),
++		('eid', 'uint64_t'),
++	]),
+ ]
+ 
+ ALLOWED_PRIVATE_TYPES = [
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index d65215f..3083378 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -1533,6 +1533,41 @@ void DarlingServer::Call::ProcIdentitySelf::processCall() {
+     _sendReply(code,uniqueid,parent_uniqueid,generation,uuid_low,uuid_high);
+ }
+ 
++/* Darling D260: the audit token of the process a pidfd names (the launcher's query for a child it cloned with
++ * CLONE_PIDFD). identity.hpp lookupByPidfd decides; the token is read from that entry's task. The pidfd is closed by
++ * the call's destructor. */
++void DarlingServer::Call::TaskIdentityForPidfd::processCall() {
++	int code = -EBADF;
++	uint32_t val[8] = {0, 0, 0, 0, 0, 0, 0, 0};
++	uint64_t eid = 0;
++	if (_body.pidfd >= 0) {
++		std::shared_ptr<Process> target;
++		code = Identity::lookupByPidfd(processRegistry(), _body.pidfd, target);
++		if (code == 0) {
++			// review F3: a Darwin exec (Process::notifyCheckin) replaces the task and releases the old one, and the death
++			// release (Process::notifyDead) frees it, both on other threads; both do it under the process's lock. So the
++			// task is read under that lock and retained before its token is copied.
++			dtape_task_t* task = nullptr;
++			{
++				std::shared_lock lock(target->_rwlock);
++				if (!target->_dead && target->_dtapeTask) {
++					task = target->_dtapeTask;
++					dtape_task_retain(task);
++				}
++			}
++			if (!task || !dtape_task_audit_token(task, val)) {
++				code = -ESTALE;
++			} else {
++				eid = target->eternalID();
++			}
++			if (task) {
++				dtape_task_release(task);
++			}
++		}
++	}
++	_sendReply(code, val[0], val[1], val[2], val[3], val[4], val[5], val[6], val[7], eid);
++};
++
+ /* lab 3 v85 D195: the identity of the memory behind a process-shared pthread object (duct-tape psynch.c vm_map_page_info).
+  * XNU keys process-shared mutexes, condition variables and rwlocks by (VM object, offset) so that every process mapping
+  * the same memory finds the same wait queue. darlingserver gave libpthread's kernel side no vm_map_page_info callback:
+diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
+index cc763d4..4c6fed1 100644
+--- a/src/external/darlingserver/src/process.cpp
++++ b/src/external/darlingserver/src/process.cpp
+@@ -928,8 +928,17 @@ void DarlingServer::Process::notifyDead() {
+ 			dtape_semaphore_destroy(self->_dtapeForkWaitSemaphore);
+ 			self->_dtapeForkWaitSemaphore = nullptr;
+ 		}
+-		dtape_task_release(self->_dtapeTask);
+-		self->_dtapeTask = nullptr;
++		// Darling D260 (review F3): taken out under the lock, so a concurrent task_identity_for_pidfd has either retained
++		// the task already or finds none
++		dtape_task_t* task = nullptr;
++		{
++			std::unique_lock lock(self->_rwlock);
++			task = self->_dtapeTask;
++			self->_dtapeTask = nullptr;
++		}
++		if (task) {
++			dtape_task_release(task);
++		}
+ 	});
+ 
+ 	processRegistry().unregisterEntry(shared_from_this());
+@@ -965,6 +974,10 @@ bool DarlingServer::Process::linuxProcessExited() const {
+ 	return _pidfd && Identity::exited(_pidfd->fd());
+ };
+ 
++int DarlingServer::Process::lifetimeFD() const {
++	return _pidfd ? _pidfd->fd() : -1;
++};
++
+ bool DarlingServer::Process::isDead() const {
+ 	std::shared_lock lock(_rwlock);
+ 	return _dead;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+index bb4bcf5..59bef9c 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+@@ -211,6 +211,29 @@ static long _proc_pidonfo_uniqinfo(int32_t pid, void* buffer, int32_t bufsize)
+ #endif
+ }
+ 
++/* Darling D260: the launcher's identity query. DisplayHost clones a child with CLONE_PIDFD and, once the child has checked
++ * in, asks darlingserver for that child's audit token by the pidfd (darlingserver task_identity_for_pidfd). Returns 0 and
++ * fills token[0..7] and *eid, or a BSD errno: EBADF (not a pidfd), ESRCH (exited, or not visible), EAGAIN (not checked in
++ * yet), ESTALE (darlingserver's entry for that pid is another process), EPERM (the entry's Darling pid is not its own),
++ * EFAULT (null out pointer), EIO (no answer). Exported for DisplayHost; core capability task-identity-for-pidfd. */
++VISIBLE
++int __frostline_task_identity_for_pidfd(int pidfd, uint32_t token[8], uint64_t* eid)
++{
++#ifndef VARIANT_DYLD
++    uint32_t v[8]={0};
++    uint64_t e=0;
++    if (!token || !eid) return EFAULT;
++    int ret=dserver_rpc_task_identity_for_pidfd(pidfd,&v[0],&v[1],&v[2],&v[3],&v[4],&v[5],&v[6],&v[7],&e);
++    if (ret<0) return errno_linux_to_bsd(-ret);
++    if (ret) return EIO;
++    memcpy(token,v,sizeof(v));
++    *eid=e;
++    return 0;
++#else
++    return ENOTSUP;
++#endif
++}
++
+ // glibc bits/confname.h
+ #define _SC_CLK_TCK 2
+ 
+-- 
+2.43.0
+

@@ -6,6 +6,7 @@ dead standby generation; an unbound standby generation ends when the runner clos
 
 import fcntl
 import importlib.util
+import json
 import os
 from pathlib import Path
 import socket
@@ -155,8 +156,9 @@ class Fallback(unittest.TestCase):
                 generation=1, start=runner.time.monotonic(), prefix=root, run=root, control=control, app=root,
                 app_copy=root, receipt={'executable': 'Profile', 'bundle_id': 'profile'}, users=users,
                 standby_seed=seed, argv=['Profile'], env={}, integrity={'revoked': None}, bootstrap=None,
-                record={'launch': {}, 'launch_orientation': {'orientation': 1}}, save=Mock(),
-                seeded={'seed': b'owned'}, h=SimpleNamespace(Server=lambda *_: server),
+                record={'launch': {'argv': ['Profile']}, 'launch_orientation': {'orientation': 1}}, save=Mock(),
+                seeded={'seed': b'owned'}, h=SimpleNamespace(Server=lambda *_: server, SERVER='darlingserver'),
+                build={'artifacts': {'darlingserver': {'path': '/fake/darlingserver'}}},
             )
             claim = {'body': {}, 'taken_wall': runner.time.time()}
             generations = []
@@ -175,8 +177,13 @@ class Fallback(unittest.TestCase):
                 self.assertIn('env\tFROSTLINE_SCENE_INTERFACE_ORIENTATION=4', lines)
                 raise StartedFallback
 
+            def device_host_start(run, prefix, argv, env, *args, **kwargs):
+                self.assertEqual(env['__mldr_ptracer'], '2:42')
+                return device
+
             with patch.multiple(runner,
-                                device_host_start=Mock(return_value=device), standby_generation_supported=Mock(return_value=True),
+                                device_host_start=device_host_start, standby_generation_supported=Mock(return_value=True),
+                                ptracer_for=Mock(return_value='2:42'), ptrace_policy=Mock(return_value=1),
                                 descendants=Mock(return_value=[]), standby_settle=Mock(return_value=(0, 0)),
                                 standby_wait=Mock(return_value=(claim, 'claimed')), device_generation=device_generation,
                                 launch_orientation=Mock(return_value={'orientation': 4}),
@@ -188,6 +195,8 @@ class Fallback(unittest.TestCase):
                     runner._generations(state)
                 runner._runner_end(state)
                 runner.device_host_stop.assert_called_once_with(device, root)
+            launch = json.loads((control / 'launch.json').read_text())
+            self.assertEqual(launch['env']['__mldr_ptracer'], '2:42')
             self.assertEqual(generations, [1, 2])
             self.assertEqual((root / 'frames.standby/provider-stage-pid.txt').read_text(), '42')
             device.channel.close.assert_called_once()

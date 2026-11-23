@@ -14,8 +14,9 @@ xct_agg.py). The launch itself is an ordinary frostline session: launch.py --xct
   junit(summary)              -> JUnit XML text
 """
 import hashlib, json, os, plistlib, re, shutil, stat, subprocess, time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any
 from xml.sax.saxutils import escape, quoteattr
 
 import sys   # noqa: E402
@@ -56,6 +57,15 @@ ACTIVITY = re.compile(r"^(?:Test Case '|Test Suite '|\S* ?Test (?:\S.*?\)|\"[^\n
 # symbols are swift-testing's Event.Symbol (Unicode forms, plus the SF Symbols private-use plane): ◇ ➜ ✔ ✘ ⚠ ↳ ⎙ ±.
 ST_SYMBOL = '[\u25C7\u279C\u2714\u2718\u26A0\u21B3\u2399\u00B1\U00100000-\U0010FFFF]\uFE0E?'
 GLUED = re.compile(r"(?<=[^\n])(?=" + ST_SYMBOL + r" Test |Test Case '-\[|Test Suite '[^'\n]+' (?:started|passed|failed) at)")
+
+
+def test_plan_env(t: Mapping[str, Any]) -> dict[str, str]:
+    """a test target's EnvironmentVariables then TestingEnvironmentVariables, without DROP_ENV and without the loader keys
+    the runner owns (core-438, review of D253 P1: a test plan must not replace the device's checked darlingserver, and the
+    hosted route hands child_env to the app child's mldr directly)"""
+    env = {k: v for k, v in (t.get('EnvironmentVariables') or {}).items() if k not in DROP_ENV}
+    env.update(t.get('TestingEnvironmentVariables') or {})
+    return {k: v for k, v in env.items() if not k.startswith('__mldr_')}
 
 
 def unglue(txt):
@@ -559,8 +569,7 @@ def prepare(xctestrun, target=None, platform=None):
         v = v.replace('__PLATFORMS__/iPhoneSimulator.platform', '@SIMROOT@')
         v = v.replace('__TESTROOT__/' + tr, '@APPDIR@' if hosted else '@APP@') if tr else v.replace('__TESTROOT__', '@APPDIR@' if hosted else '@APP@')
         return v.replace('__TESTHOST__', '@APP@')
-    env = {k: v for k, v in t.get('EnvironmentVariables', {}).items() if k not in DROP_ENV}
-    env.update(t.get('TestingEnvironmentVariables', {}))
+    env = test_plan_env(t)
     ins = ':'.join(x for x in env.get('DYLD_INSERT_LIBRARIES', '').split(':') if x and not x.endswith('/libRPAC.dylib'))
     env.pop('DYLD_INSERT_LIBRARIES', None)
     if ins:

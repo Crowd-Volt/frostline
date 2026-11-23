@@ -1,0 +1,22 @@
+{
+  "_doc": "Unmodified Darling (GPL-3.0-or-later) source the identity host tests compile. Darling tree 8a365316 is the 4.38 core group's tree (#1253): the shipped core's tree 1e0c6814 plus 0227-0235, none of which touches these files. The tests apply the series' hunks to these whole files (exactly, no fuzz) to get the patched form, then compile darlingserver's own code from them: Call::callFromMessage's process and thread lookup, Process::Process, the tid lookup of Thread::Thread, Process::notifyDead's task release, and the call handlers the series changes.",
+  "darling_tree": "8a365316ceac323ee9890ed4a182816e5792d8fc",
+  "files": {
+    "call.cpp": {
+      "from": "src/external/darlingserver/src/call.cpp",
+      "sha256": "13b037ef00659451f2123b708737c92e9af285ee4d3f943b7d27bda484eaec4d"
+    },
+    "process.cpp": {
+      "from": "src/external/darlingserver/src/process.cpp",
+      "sha256": "65680fc3392a7dc320155682e06135fd6b348d62d2279e180f2db1a6950ad4e7"
+    },
+    "thread.cpp": {
+      "from": "src/external/darlingserver/src/thread.cpp",
+      "sha256": "b4ce1bc6dc76382f0ba2b3fc6d08dfb8e06ae36b39a10f28bcdc757786e232d1"
+    },
+    "registry.hpp": {
+      "from": "src/external/darlingserver/internal-include/darlingserver/registry.hpp",
+      "sha256": "5a770e8313b39b2010a734d3463f96322919f5da138acce6cd466c21bdbabc1c"
+    }
+  }
+}

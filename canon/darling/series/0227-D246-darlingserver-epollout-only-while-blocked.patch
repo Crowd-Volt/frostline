@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Wed, 18 Nov 2026 14:38:10 +0000
+Subject: [PATCH] perf(darlingserver): watch the listener for write space only
+ while a send is blocked (D246)
+
+---
+ src/external/darlingserver/src/server.cpp | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 30d334e..e54a23e 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -769,7 +769,10 @@ DarlingServer::Server::Server(std::string prefix):
+ 
+ 	struct epoll_event settings;
+ 	settings.data.ptr = this;
+-	settings.events = EPOLLIN | EPOLLOUT | EPOLLET;
++	/* lab 3 v141 D246: EPOLLOUT only while a send is blocked (see the _canWrite block in the loop). Since lab 2 C23 the
++	 * workers send replies themselves, so with EPOLLOUT always on, every reply freeing socket space woke the epoll thread
++	 * for nothing: 956 of 2,936 epoll returns (33 %) on a still NetNewsWire screen (MEASURED lab 3 v141 wk-nnw2). */
++	settings.events = EPOLLIN | EPOLLET;
+ 
+ 	if (epoll_ctl(_epollFD, EPOLL_CTL_ADD, _listenerSocket, &settings) < 0) {
+ 		throw std::system_error(errno, std::generic_category(), "Failed to add listener socket to epoll context");
+@@ -894,6 +897,14 @@ void DarlingServer::Server::start() {
+ 				throw std::system_error(errno, std::generic_category(), "Failed to modify eventfd in epoll context");
+ 			}
+ 			wakeArmed = _canWrite;
++			/* D246: watch for write space only while the outbox is blocked; MOD re-checks readiness, so a socket that
++			 * already drained reports EPOLLOUT at once and no wakeup is lost */
++			struct epoll_event listen;
++			listen.data.ptr = this;
++			listen.events = EPOLLIN | EPOLLET | (_canWrite ? 0 : EPOLLOUT);
++			if (epoll_ctl(_epollFD, EPOLL_CTL_MOD, _listenerSocket, &listen) < 0) {
++				throw std::system_error(errno, std::generic_category(), "Failed to modify listener socket in epoll context");
++			}
+ 		}
+ 
+ 		/* verdict21: return freed heap to the kernel at most every 30 s. With dead threads now released (0157) a
+-- 
+2.43.0
+

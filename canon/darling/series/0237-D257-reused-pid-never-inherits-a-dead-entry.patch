@@ -1,0 +1,225 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 22 Nov 2026 22:09:15 +0000
+Subject: [PATCH] fix(darlingserver): a reused pid never inherits a dead
+ process's entry (D257)
+
+A process entry outlived its Linux process in two ways: its death monitor runs on the server loop after the messages
+already read (and a message flood delays it), and a client lifetime pipe whose write end another process held kept it
+open forever. The next process given that pid took the entry over: the dead process's task, ports and audit token val[7].
+
+Now:
+- the server always watches its own pidfd; a client lifetime pipe only on a kernel without pidfd_open;
+- the kernel is asked (one poll of the entry's pidfd) whenever the caller may be a new process: at checkin, for a thread
+  the entry does not have or that is another entry's, or on a reply socket the thread did not use before. An exited
+  entry is retired (d257-exited-entry-retired) and the caller registers fresh. A known thread on its own socket costs no
+  system call more (review F4). A Darwin exec checks in again from the same live process: its entry stays;
+- a new entry adopts a Darling parent only if that entry's process is alive, and is not made at all if its own process
+  exited while its parent and port donor were read from /proc (review F8).
+
+Not defended: a process that reuses the pid AND binds the dead thread's released socket name on purpose before the
+death monitor runs (ORDER-identity.md: the per-batch check that would close it is measured on the lab).
+---
+ .../darlingserver/identity.hpp                | 52 +++++++++++++++++++
+ .../darlingserver/process.hpp                 |  3 ++
+ src/external/darlingserver/src/call.cpp       | 33 ++++++++++--
+ src/external/darlingserver/src/process.cpp    | 19 ++++++-
+ 4 files changed, 102 insertions(+), 5 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/identity.hpp b/src/external/darlingserver/internal-include/darlingserver/identity.hpp
+index 428fe6a..3beab72 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/identity.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/identity.hpp
+@@ -134,6 +134,58 @@ namespace DarlingServer {
+ 			}
+ 			return s.own();
+ 		};
++
++		/* Darling D257: the descriptor a process entry watches for its process's death. The server's own pidfd whenever
++		 * the kernel has pidfd_open (5.3+; Frostline devices need 6.11+): it names the Linux process, not the number, and
++		 * no other process can hold it open. A client's lifetime pipe only where the kernel has no pidfds: its write end
++		 * is client-held, so another process holding a copy kept a dead process's entry registered forever, and the next
++		 * process given that pid inherited it. Takes ownership of clientPipe; -1 with errno on failure. */
++		static inline int lifetimeDescriptor(pid_t pid, int clientPipe) {
++			int fd = (int)syscall(SYS_pidfd_open, pid, 0);
++			if (fd >= 0) {
++				if (clientPipe >= 0) {
++					close(clientPipe);
++				}
++				return fd;
++			}
++			int err = errno;
++			if (err == ENOSYS && clientPipe >= 0) {
++				return clientPipe;
++			}
++			if (clientPipe >= 0) {
++				close(clientPipe);
++			}
++			errno = err;
++			return -1;
++		};
++
++		/* Darling D257: the kernel says the process behind a lifetime descriptor is gone (a pidfd turns readable at exit;
++		 * a lifetime pipe hangs up; a descriptor that is no longer valid cannot vouch for anything). */
++		static inline bool exited(int fd) {
++			if (fd < 0) {
++				return false;
++			}
++			struct pollfd p = { fd, POLLIN, 0 };
++			int r;
++			do {
++				r = poll(&p, 1, 0);
++			} while (r < 0 && errno == EINTR);
++			return r > 0 && (p.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0;
++		};
++
++		/* Darling D257: two client addresses name the same socket (A: raw() -> sockaddr_un, rawSize()) */
++		template<class A>
++		static inline bool sameAddress(const A& a, const A& b) {
++			return a.rawSize() == b.rawSize() && memcmp(&a.raw(), &b.raw(), a.rawSize()) == 0;
++		};
++
++		/* Darling D257: an entry may stand for its process (as a parent, a port donor, a controller) only while it is not
++		 * retired and the kernel says its process is alive: a dead process's entry, its pid since reused, must not
++		 * (review F4, F8). P: isDead(), linuxProcessExited(). */
++		template<class P>
++		static inline bool live(const P* p) {
++			return p && !p->isDead() && !p->linuxProcessExited();
++		};
+ 	};
+ };
+ 
+diff --git a/src/external/darlingserver/internal-include/darlingserver/process.hpp b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+index 2bfb545..49405fa 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/process.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+@@ -208,6 +208,9 @@ namespace DarlingServer {
+ 		 */
+ 		void notifyDead();
+ 		bool isDead() const;
++		/* Darling D257: the kernel reports this entry's Linux process gone (its pidfd is readable), whether or not the
++		 * death monitor has run yet */
++		bool linuxProcessExited() const;
+ 
+ 		static std::shared_ptr<Process> currentProcess();
+ 		static std::shared_ptr<Process> kernelProcess();
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index d74e000..905c80e 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -94,7 +94,8 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 
+ 	if ((header->number & DSERVER_CALL_UNMANAGED_FLAG) == 0) {
+ 		// now let's lookup (and possibly create) the process and thread making this call
+-		process = processRegistry().registerIfAbsent(header->pid, [&]() {
++		bool created = false;   // Darling D257
++		auto processFactory = [&]() {
+ 			std::shared_ptr<Process> tmp = nullptr;
+ 
+ 			// Darling D256: only the sender's own pid registers, read from the kernel in the guests' pid namespace
+@@ -126,8 +127,10 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 			}
+ 
+ 			Server::sharedInstance().monitorProcess(tmp);
++			created = true;
+ 			return tmp;
+-		});
++		};
++		process = processRegistry().registerIfAbsent(header->pid, processFactory);
+ 
+ 		if (!process) {
+ 			callLog.error() << "Received call from non-existent process?" << callLog.endLog;
+@@ -146,7 +149,31 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 			return nullptr;
+ 		}
+ 
+-		thread = threadRegistry().registerIfAbsent(header->tid, [&]() {
++		// Darling D257: a new process on a reused pid must not run in the entry of the dead process that had that pid. Such an
++		// entry is still registered while its death monitor has not run (it runs on this loop, after the messages already
++		// read, and a flood of messages delays it), or, before D257's pidfd, while a client lifetime pipe kept it open.
++		// Before, the new process took it over: the dead process's task, ports and audit token val[7]. The kernel is asked
++		// (one poll of the entry's pidfd) only when the caller may be a new process: at checkin, for a thread the entry
++		// does not have or that is another entry's, or on a reply socket the thread did not use before. A known thread on
++		// its own socket costs nothing more (review F4). An exited entry is retired and the caller registers fresh. A
++		// Darwin exec checks in again from the same, live, Linux process: its entry stays. Not caught here: a process that
++		// binds the dead thread's released socket name on purpose (ORDER-identity.md).
++		std::shared_ptr<Thread> known = nullptr;
++		if (auto maybeKnown = threadRegistry().lookupEntryByNSID(header->tid)) {
++			known = *maybeKnown;
++		}
++		if (!created && (header->number == dserver_callnum_checkin || !known || known->process() != process || !Identity::sameAddress(known->address(), requestMessage.address())) && process->linuxProcessExited()) {
++			static unsigned d257Retired;
++			identityEvent("d257-exited-entry-retired", d257Retired, requestMessage.pid(), header->pid, header->tid, (int)process->eternalID());
++			process->notifyDead();
++			known = nullptr;
++			process = processRegistry().registerIfAbsent(header->pid, processFactory);
++			if (!process || process->id() != requestMessage.pid()) {
++				return nullptr;
++			}
++		}
++
++		thread = known ? known : threadRegistry().registerIfAbsent(header->tid, [&]() {
+ 			std::shared_ptr<Thread> tmp = nullptr;
+ 
+ 			void* stackHint = nullptr;
+diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
+index ffc4061..175bb3e 100644
+--- a/src/external/darlingserver/src/process.cpp
++++ b/src/external/darlingserver/src/process.cpp
+@@ -19,6 +19,7 @@
+ 
+ #include <darlingserver/process.hpp>
+ #include <darlingserver/registry.hpp>
++#include <darlingserver/identity.hpp>
+ #include <sys/syscall.h>
+ #include <unistd.h>
+ #include <sys/uio.h>
+@@ -99,7 +100,8 @@ DarlingServer::Process::Process(ID id, NSID nsid, Architecture architecture, int
+ 	_nspid(nsid),
+ 	_architecture(architecture)
+ {
+-	int pidfd = (pipe >= 0) ? pipe : syscall(SYS_pidfd_open, _pid, 0);
++	// Darling D257: the server's own pidfd; a client lifetime pipe only on a kernel without pidfd_open (identity.hpp)
++	int pidfd = Identity::lifetimeDescriptor(_pid, pipe);
+ 	if (pidfd < 0) {
+ 		throw std::system_error(errno, std::generic_category(), "Failed to open pidfd for process");
+ 	}
+@@ -125,7 +127,9 @@ DarlingServer::Process::Process(ID id, NSID nsid, Architecture architecture, int
+ 				throw std::runtime_error("Failed to parse parent process ID");
+ 			}
+ 
+-			if (auto maybeParentProcess = processRegistry().lookupEntryByID(std::stoi(id))) {
++			// Darling D257 (review F8): an entry under the parent's pid whose Linux process is gone belongs to a dead process
++			// (that pid's new owner has not checked in yet); it is nobody's parent
++			if (auto maybeParentProcess = processRegistry().lookupEntryByID(std::stoi(id)); maybeParentProcess && Identity::live(maybeParentProcess->get())) {
+ 				parentProcess = *maybeParentProcess;
+ 				_parentProcess = parentProcess;
+ 			}
+@@ -188,6 +192,12 @@ DarlingServer::Process::Process(ID id, NSID nsid, Architecture architecture, int
+ 		}
+ 	}
+ 
++	// Darling D257 (review F8): the parent and the donor above were found by pid in /proc; if this process exited while
++	// they were read, its pid may already be another process's and what was read is not about it: no entry
++	if (Identity::exited(pidfd)) {
++		throw std::system_error(ESRCH, std::generic_category(), "Process exited while it was registered");
++	}
++
+ 	// NOTE: see thread.cpp for why it's okay to use `this` here
+ 	_dtapeTask = dtape_task_create(parentProcess ? parentProcess->_dtapeTask : (portDonor ? portDonor->_dtapeTask : nullptr), _nspid, this, static_cast<dserver_rpc_architecture_t>(_architecture));
+ 	_dtapeForkWaitSemaphore = dtape_semaphore_create(_dtapeTask, 0);
+@@ -929,6 +939,11 @@ void DarlingServer::Process::_dispose() {
+ 	_selfReference = nullptr;
+ };
+ 
++bool DarlingServer::Process::linuxProcessExited() const {
++	// Darling D257: the kernel's answer, independent of when the death monitor runs
++	return _pidfd && Identity::exited(_pidfd->fd());
++};
++
+ bool DarlingServer::Process::isDead() const {
+ 	std::shared_lock lock(_rwlock);
+ 	return _dead;
+-- 
+2.43.0
+

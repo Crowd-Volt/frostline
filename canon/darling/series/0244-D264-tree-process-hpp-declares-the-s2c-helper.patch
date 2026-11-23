@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 22 Nov 2026 23:37:32 +0000
+Subject: [PATCH] fix(darlingserver): the tree's process.hpp declares the S2C
+ helper members its sources use (D264)
+
+canon's call.cpp and process.cpp use Process::registerS2CHelperThread and _s2cHelperThread, but only the lab-only o2 server
+overlay (o2/server-overlay/darlingserver/process.hpp, first on -I for every server unit) declares them; the tree's own
+process.hpp does not, so the tree does not compile darlingserver alone (canon/darling/b5/REPORT.md, gap 2), and a group
+that changes process.hpp (D257, D260, D263) was shadowed by the overlay's stale copy (MEASURED on lab 4: no member named
+linuxProcessExited). The two declarations are now in the tree, exactly as in the overlay; build_canon3.py builds server
+units without the overlay once the tree declares them.
+---
+ .../darlingserver/internal-include/darlingserver/process.hpp  | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/process.hpp b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+index 7df5168..97f841d 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/process.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+@@ -91,6 +91,7 @@ namespace DarlingServer {
+ 		std::shared_ptr<FD> _pidfd;
+ 		mutable std::shared_mutex _rwlock;
+ 		std::unordered_map<uint64_t, std::weak_ptr<Thread>> _threads;
++		std::weak_ptr<Thread> _s2cHelperThread;
+ 		std::string _cachedVchrootPath;
+ 		std::shared_ptr<FD> _vchrootDescriptor;
+ 		dtape_task_t* _dtapeTask;
+@@ -175,6 +176,9 @@ namespace DarlingServer {
+ 		bool writeMemory(uintptr_t remoteAddress, const void* localBuffer, size_t length, int* errorCode = nullptr) const;
+ 
+ 		void notifyCheckin(Architecture architecture);
++		// Darling D264: declared here as in the lab-only o2 server overlay the shipped server was built with (call.cpp and
++		// process.cpp use both); the tree alone now compiles darlingserver
++		void registerS2CHelperThread(std::shared_ptr<Thread> thread);
+ 		void setPendingReplacement();
+ 
+ 		void registerKqchan(std::shared_ptr<Kqchan> kqchan);
+-- 
+2.43.0
+

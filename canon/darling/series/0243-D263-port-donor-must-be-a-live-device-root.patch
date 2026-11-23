@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline contributors <contributors@frostline.invalid>
+Date: Sun, 22 Nov 2026 23:12:23 +0000
+Subject: [PATCH] fix(darlingserver): a bootstrap port donor must be a live
+ device root (D263)
+
+L3-0272: a process darlingserver sees with no Darling parent takes the special and exception ports (and with them the
+task's security and audit token fields) of the same-uid Darling process its exec environment names in
+DARLING_BOOTSTRAP_DONOR_PID. Any process with no Darling parent could use it: one started outside Darling, or a guest's
+double-forked grandchild, named any Darling process (an app, a daemon) and took its ports; a dead process's entry, its
+pid reused, also counted.
+
+Rule applied: not D259's (frostline exec's donor, DisplayHost, is never an ancestor of the tool it starts, so that rule
+would break exec). The donor must be a device root, a process itself registered with no Darling parent (DisplayHost and
+the other processes the runner starts from Linux), and alive by the kernel (identity.hpp live). Same uid as before. A
+guest can still name a device root, which gives it what frostline exec gives a tool (ORDER-identity.md).
+---
+ .../internal-include/darlingserver/process.hpp           | 2 ++
+ src/external/darlingserver/src/process.cpp               | 9 ++++++++-
+ 2 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/process.hpp b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+index 1c5e714..7df5168 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/process.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+@@ -104,6 +104,8 @@ namespace DarlingServer {
+ 		std::weak_ptr<Process> _tracerProcess;
+ 		std::string _executablePath;
+ 		bool _dead = false;
++		// Darling D263: registered with no Darling parent (a device root, such as DisplayHost: the only possible port donors)
++		bool _rootProcess = false;
+ 		std::shared_ptr<Process> _selfReference = nullptr;
+ 		std::vector<uint32_t> _groups;
+ 
+diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
+index 4c6fed1..27f5ec4 100644
+--- a/src/external/darlingserver/src/process.cpp
++++ b/src/external/darlingserver/src/process.cpp
+@@ -182,7 +182,12 @@ DarlingServer::Process::Process(ID id, NSID nsid, Architecture architecture, int
+ 			if (donorID > 0 && donorID != id) {
+ 				if (auto maybeDonor = processRegistry().lookupEntryByID(donorID)) {
+ 					std::string mine = uidOf(id);
+-					if (!mine.empty() && mine == uidOf(donorID)) {
++					// Darling D263: the donor must also be a device root (registered with no Darling parent: DisplayHost,
++					// which frostline exec names) whose Linux process is alive. Before, any process with no Darling parent
++					// (one started outside Darling, or a guest's double-forked grandchild) named any Darling process of
++					// the same uid and took its special and exception ports and its audit token, or a dead process's
++					// entry whose pid had been reused.
++					if (!mine.empty() && mine == uidOf(donorID) && (*maybeDonor)->_rootProcess && Identity::live(maybeDonor->get())) {
+ 						portDonor = *maybeDonor;
+ 					}
+ 				}
+@@ -198,6 +203,8 @@ DarlingServer::Process::Process(ID id, NSID nsid, Architecture architecture, int
+ 		throw std::system_error(ESRCH, std::generic_category(), "Process exited while it was registered");
+ 	}
+ 
++	_rootProcess = !parentProcess;   // Darling D263
++
+ 	// NOTE: see thread.cpp for why it's okay to use `this` here
+ 	_dtapeTask = dtape_task_create(parentProcess ? parentProcess->_dtapeTask : (portDonor ? portDonor->_dtapeTask : nullptr), _nspid, this, static_cast<dserver_rpc_architecture_t>(_architecture));
+ 	_dtapeForkWaitSemaphore = dtape_semaphore_create(_dtapeTask, 0);
+-- 
+2.43.0
+

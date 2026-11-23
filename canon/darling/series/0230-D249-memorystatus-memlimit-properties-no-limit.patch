@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Thu, 19 Nov 2026 02:26:05 +0000
+Subject: [PATCH] fix(libsystem_kernel): memorystatus_control
+ GET_MEMLIMIT_PROPERTIES answers no limit for the own process, as on a Mac
+ (D249)
+
+---
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c   | 22 +++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index 14c5424..65ae3cd 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -362,6 +362,27 @@ static long sys___mac_syscall(const char* policy, int call, void* arg)
+ #define FROSTLINE_EINVAL 22  /* same value on Linux and XNU */
+ #define FROSTLINE_EEXIST 17  /* same value on Linux and XNU */
+ 
++/* lab 3 v149 D249: memorystatus_control (440), command 8 MEMORYSTATUS_CMD_GET_MEMLIMIT_PROPERTIES for the caller's own process,
++ * answered as for an iOS Simulator process on macOS, which has no Jetsam limit: active = inactive = -1 (no limit), attributes 0.
++ * Before, every command took the unknown-syscall path (ENOSYS) and bmalloc::availableMemory (JavaScriptCore, also WTF's
++ * memory-pressure handler) fell back to its hard-coded 896 MB instead of 1 GB (MEASURED lab 3 v149: flprobe148 rc=-1 errno=78,
++ * bmalloc_available_mb=896). Other commands (24 GET_PROCESS_IS_FROZEN, 18 SET_PROCESS_IS_FREEZABLE) and other pids keep the
++ * unknown path: their callers only log or report telemetry (census v148). */
++#define DARLING_MEMORYSTATUS_CMD_GET_MEMLIMIT_PROPERTIES 8
++static long sys_memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void* buffer, size_t buffersize)
++{
++	if (command == DARLING_MEMORYSTATUS_CMD_GET_MEMLIMIT_PROPERTIES && pid == (int32_t) sys_getpid()) {
++		struct { int32_t active; uint32_t active_attr; int32_t inactive; uint32_t inactive_attr; } props = { -1, 0, -1, 0 };
++		if (flags != 0 || buffersize < sizeof(props))
++			return -22; /* EINVAL, as XNU */
++		if (!buffer)
++			return -14; /* EFAULT */
++		__builtin_memcpy(buffer, &props, sizeof(props));
++		return 0;
++	}
++	return __unknown_syscall(440);   /* the unknown path (ENOSYS, logged), as before */
++}
++
+ static long sys_renameatx_np(int oldfd, const char* oldpath, int newfd, const char* newpath, unsigned int flags)
+ {
+ 	const unsigned int known = FROSTLINE_RENAME_SECLUDE | FROSTLINE_RENAME_SWAP
+@@ -717,6 +738,7 @@ void* __bsd_syscall_table[600] = {
+ 	[430] = sys_fileport_makeport,
+ 	[431] = sys_fileport_makefd,
+ 	[432] = sys_audit_session_port,
++	[440] = sys_memorystatus_control,   /* D249 */
+ 	[441] = sys_guarded_open_np,
+ 	[442] = sys_guarded_close_np,
+ 	[443] = sys_guarded_kqueue_np,
+-- 
+2.43.0
+

@@ -1,0 +1,189 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 22 Nov 2026 06:39:18 +0000
+Subject: [PATCH] fix(darlingserver): a timer cancel never re-arms; fired
+ expires what came due; same deadline not re-armed; arms follow the queue lock
+ (D254)
+
+---
+ .../darlingserver/duct-tape/src/timer.c       | 45 +++++++++++++++++--
+ .../duct-tape/xnu/osfmk/kern/timer_call.c     | 31 +++++++++++++
+ .../internal-include/darlingserver/server.hpp |  1 +
+ src/external/darlingserver/src/server.cpp     |  9 ++++
+ 4 files changed, 82 insertions(+), 4 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/timer.c b/src/external/darlingserver/duct-tape/src/timer.c
+index caa6778..6de8f70 100644
+--- a/src/external/darlingserver/duct-tape/src/timer.c
++++ b/src/external/darlingserver/duct-tape/src/timer.c
+@@ -45,8 +45,28 @@ int serverperfmode = 1;
+ 
+ static mpqueue_head_t timer_queue;
+ 
++/* lab 3 v171 D254: the host timerfd is only a wakeup; Mach timers expire only in timer_queue_expire, which compares every
++ * deadline with now. The one invariant is "armed host deadline <= earliest queued deadline". A cancel removes an entry, so the
++ * earliest deadline can only stay or move later and the armed one still satisfies it: a cancel no longer re-arms. Before, every
++ * cancel re-armed (override) to the new queue head, and the commonest cancel (thread_go waking a kernelAsync runner out of its
++ * 200 ms timed wait, which dtape_timer_fired's own kernelAsync causes) re-armed to the head whose expiry had just been queued:
++ * a deadline in the past, so the timerfd fired again at once (MEASURED lab 3 v170: 421-455 past arms/s and 598-650
++ * dtape_timer_fired/s on a still Settings screen, 99.9% from that one stack). Real XNU's timer_queue_cancel likewise
++ * reprograms only to push the interrupt later. Not re-arming costs at most one spurious expiry per cancelled head:
++ * dtape_timer_fired expires nothing and arms the true next deadline (or disarms). DARLING_TIMER_CANCEL_REARM=1 restores the
++ * old re-arm.
++ * Ordering (#1096 review, upstream darlingserver 0dec1ec8): every arm that can move the host deadline later (the re-arm after
++ * an expiry, a cancel re-arm under the switch) is decided and issued with the timer queue locked, from the queue's actual
++ * head; an insertion arms after it is in the queue, also under the lock, and only ever earlier (override false). So no arm
++ * computed from an older queue state can replace an earlier deadline queued since. */
++static int dtape_timer_cancel_rearm;
++extern char* getenv(const char*);
++void dtape_timer_queue_rearm(mpqueue_head_t* queue);   /* timer_call.c, D254 */
++
+ void dtape_timer_init(void) {
+ 	mpqueue_init(&timer_queue, LCK_GRP_NULL, LCK_ATTR_NULL);
++	const char* e = getenv("DARLING_TIMER_CANCEL_REARM");
++	dtape_timer_cancel_rearm = e && e[0] == '1' && !e[1];
+ };
+ 
+ #if __x86_64__ || __i386__
+@@ -58,8 +78,17 @@ uint64_t _rtc_nanotime_read(pal_rtc_nanotime_t* rntp) {
+ #endif
+ 
+ void dtape_timer_fired(void) {
+-	uint64_t next_deadline = timer_queue_expire(&timer_queue, mach_absolute_time());
+-	dtape_hooks->timer_arm(next_deadline, true);
++	/* D254: a deadline that came due while the queue was expiring is expired here (up to 8 rounds), not by arming the
++	 * timerfd for "now", taking its expiry through the epoll loop and a kernelAsync runner, and expiring again */
++	uint64_t now = mach_absolute_time();
++	uint64_t next_deadline = timer_queue_expire(&timer_queue, now);
++	for (int rounds = 1; rounds < 8 && next_deadline != UINT64_MAX && next_deadline <= (now = mach_absolute_time()); rounds++)
++		next_deadline = timer_queue_expire(&timer_queue, now);
++	/* D254: next_deadline is a snapshot taken before timer_queue_expire dropped the queue lock; a call inserted since then can
++	 * be earlier, and overriding the host timer with the snapshot (a later deadline, or a disarm) would lose that call's
++	 * wakeup. The re-arm is decided and issued under the queue lock, from the queue's actual head (timer_call.c
++	 * dtape_timer_queue_rearm), as upstream darlingserver 0dec1ec8 does. next_deadline only decides another round above. */
++	dtape_timer_queue_rearm(&timer_queue);
+ };
+ 
+ void timer_call_nosync_cpu(int cpu, void (*fn)(void* arg), void* arg) {
+@@ -67,12 +96,20 @@ void timer_call_nosync_cpu(int cpu, void (*fn)(void* arg), void* arg) {
+ };
+ 
+ mpqueue_head_t* timer_queue_assign(uint64_t deadline) {
+-	dtape_hooks->timer_arm(deadline, false);
++	/* D254: the host timer is armed after the call is in the queue, under the queue lock (timer_call.c
++	 * timer_call_entry_enqueue_deadline). Arming here, before insertion, let a short deadline fire, and dtape_timer_fired
++	 * expire and re-arm without it, before the call was queued; it then never fired (upstream darlingserver 0dec1ec8). */
+ 	return &timer_queue;
+ };
+ 
++/* D254: the one way the queue reaches the host timer; timer_call.c calls it with the timer queue locked */
++void dtape_timer_arm_locked(uint64_t deadline, bool override) {
++	dtape_hooks->timer_arm(deadline, override);
++};
++
+ void timer_queue_cancel(mpqueue_head_t* queue, uint64_t deadline, uint64_t new_deadline) {
+-	dtape_hooks->timer_arm(new_deadline, true);
++	if (dtape_timer_cancel_rearm)   /* D254: the armed deadline stays (see dtape_timer_init) */
++		dtape_hooks->timer_arm(new_deadline, true);
+ };
+ 
+ mpqueue_head_t* timer_queue_cpu(int cpu) {
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/kern/timer_call.c b/src/external/darlingserver/duct-tape/xnu/osfmk/kern/timer_call.c
+index 4983e26..2b3fdec 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/kern/timer_call.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/kern/timer_call.c
+@@ -75,6 +75,10 @@ LCK_GRP_DECLARE(timer_longterm_lck_grp, "timer_longterm");
+ #define timer_queue_unlock(queue)               \
+ 	lck_mtx_unlock_always(&queue->lock_data)
+ 
++#ifdef __DARLING__
++void dtape_timer_arm_locked(uint64_t deadline, bool override);   /* duct-tape timer.c, D254 */
++#endif
++
+ /*
+  * The longterm timer object is a global structure holding all timers
+  * beyond the short-term, local timer queue threshold. The boot processor
+@@ -380,6 +384,13 @@ timer_call_entry_enqueue_deadline(
+ 
+ 	new_mpqueue->earliest_soft_deadline = thead->tc_flags & TIMER_CALL_RATELIMITED ? thead->tc_pqlink.deadline : thead->tc_soft_deadline;
+ 
++#ifdef __DARLING__
++	/* D254: arm the host timer for the actual head of the queue, under the queue lock and after insertion (upstream
++	 * darlingserver 0dec1ec8). Override false: an insertion only brings the host deadline earlier; a later one already armed
++	 * (a cancelled head, see duct-tape timer.c) only costs a spurious expiry. */
++	dtape_timer_arm_locked(thead->tc_pqlink.deadline, false);
++#endif
++
+ 	if (old_mpqueue) {
+ 		old_mpqueue->count--;
+ 	}
+@@ -1016,6 +1027,26 @@ timer_queue_expire(
+ 	return timer_queue_expire_with_options(queue, deadline, FALSE);
+ }
+ 
++#ifdef __DARLING__
++/*
++ * D254: re-arm the host timer after an expiry from the queue's actual head, deciding and issuing it with the queue locked, so a
++ * call inserted after timer_queue_expire dropped the lock keeps its earlier deadline (upstream darlingserver 0dec1ec8 does
++ * this inside timer_queue_expire_with_options; here it follows dtape_timer_fired's re-expire rounds, so a due head is
++ * expired in place instead of armed in the past and taken through the epoll loop).
++ */
++void
++dtape_timer_queue_rearm(
++	mpqueue_head_t          *queue)
++{
++	spl_t s = splclock();
++	timer_queue_lock_spin(queue);
++	timer_call_t head = priority_queue_min(&queue->mpq_pqhead, struct timer_call, tc_pqlink);
++	dtape_timer_arm_locked(head ? head->tc_pqlink.deadline : UINT64_MAX, true);
++	timer_queue_unlock(queue);
++	splx(s);
++}
++#endif
++
+ extern int serverperfmode;
+ static uint32_t timer_queue_migrate_lock_skips;
+ /*
+diff --git a/src/external/darlingserver/internal-include/darlingserver/server.hpp b/src/external/darlingserver/internal-include/darlingserver/server.hpp
+index b960f17..9651b8a 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/server.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/server.hpp
+@@ -49,6 +49,7 @@ namespace DarlingServer {
+ 		int _wakeupFD;
+ 		int _timerFD;
+ 		uint64_t _currentTimerDeadline = 0;
++		bool _timerPending = false;   // lab 3 v171 D254: armed with a nonzero deadline whose expiry the epoll loop has not read
+ 		std::mutex _timerLock;
+ 		std::vector<std::shared_ptr<Monitor>> _monitors;
+ 		std::vector<std::shared_ptr<Monitor>> _monitorsWaitingToDie;
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 30d334e..1557509 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -211,7 +211,14 @@ struct DTapeHooks {
+ 			return;
+ 		}
+ 
++		// lab 3 v171 D254: the same deadline as the one armed and not yet read (or a disarm while disarmed) changes nothing;
++		// timerfd_settime would only reset and re-arm it. After the epoll loop read the expiry, the same deadline is re-armed.
++		if (deadline_ns == server._currentTimerDeadline && (deadline_ns == 0 || server._timerPending)) {
++			return;
++		}
++
+ 		server._currentTimerDeadline = deadline_ns;
++		server._timerPending = deadline_ns != 0;
+ 
+ 		if (timerfd_settime(server._timerFD, TFD_TIMER_ABSTIME, &newSpec, NULL) < 0) {
+ 			throw std::system_error(errno, std::generic_category(), "Failed to set timerfd expiration deadline");
+@@ -1013,6 +1020,8 @@ void DarlingServer::Server::start() {
+ 					continue;
+ 				}
+ 
++				_timerPending = false;   // D254: the armed deadline has fired; the same deadline may be armed again
++
+ 				// we're done handling the timerfd;
+ 				// we don't need to lock anymore (and the following call might need to arm the timer again)
+ 				lock.unlock();
+-- 
+2.43.0
+

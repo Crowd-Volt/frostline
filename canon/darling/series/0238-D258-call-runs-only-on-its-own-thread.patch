@@ -1,0 +1,257 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 22 Nov 2026 22:10:08 +0000
+Subject: [PATCH] fix(darlingserver): a call runs only on a thread of its own
+ process (D258)
+
+Threads are registered by the tid in the call header, which is client memory. A registry hit was never checked against
+the calling process: a call naming another process's thread (or a server kernel thread, ids 1<<22 and up) ran on that
+thread, in that task, with that task's audit token, and moved the thread's reply address to the caller's socket. A miss
+bound a forged tid to the caller's only unregistered thread, or picked one by ptrace-attaching the caller's threads with
+a blocking waitpid on the server loop.
+
+Now:
+- a thread is registered only for a tid the kernel lists in the caller's process (review F5);
+- a hit owned by another process is refused (d258-foreign-thread-refused) before anything about it changes, unless the
+  kernel lists the tid in the caller and no longer in the owner: then the owner's thread is gone, it is retired
+  (d258-stale-thread-retired) and the caller's registered;
+- both checks read /proc/<pid>/task/<tid> once in the guests' pid namespace (server's own on a device): no directory scan
+  on the server loop (review F6), and a tid chosen inside a guest's own pid namespace never matches (review F1);
+- thread.cpp finds the tid directly in that layout and no longer guesses (no ptrace, no waitpid).
+---
+ .../darlingserver/identity.hpp                | 42 ++++++++++
+ src/external/darlingserver/src/call.cpp       | 40 ++++++++-
+ src/external/darlingserver/src/thread.cpp     | 82 ++++---------------
+ 3 files changed, 98 insertions(+), 66 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/identity.hpp b/src/external/darlingserver/internal-include/darlingserver/identity.hpp
+index 3beab72..4c6ac72 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/identity.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/identity.hpp
+@@ -186,6 +186,48 @@ namespace DarlingServer {
+ 		static inline bool live(const P* p) {
+ 			return p && !p->isDead() && !p->linuxProcessExited();
+ 		};
++
++		/* Darling D258: Linux process `pid` (darlingserver's view) runs a thread whose own id is `nstid`, in the guests'
++		 * pid namespace. On a device (guests in the server's namespace) that is one read of /proc/<pid>/task/<nstid>,
++		 * never a directory scan, so a refused call costs the server loop O(1) whatever the caller's thread count (review
++		 * F6); a thread of another namespace never matches (review F1). Container mode: the guests' tids are not the
++		 * server's, so the caller's task list is scanned, at most 4096 entries. Strict: no "only unregistered thread"
++		 * fallback, so it never vouches for a thread it did not find. */
++		static inline bool threadInProcess(pid_t pid, pid_t nstid) {
++			int depth = serverDepth();
++			if (pid <= 0 || nstid <= 0 || depth <= 0) {
++				return false;
++			}
++			char path[96];
++			Status s;
++			if (guestLevel() == 0) {
++				snprintf(path, sizeof(path), "/proc/%d/task/%d/status", (int)pid, (int)nstid);
++				return readStatus(path, s) && s.depth == depth && s.own() == nstid;
++			}
++			snprintf(path, sizeof(path), "/proc/%d/task", (int)pid);
++			DIR* dir = opendir(path);
++			if (!dir) {
++				return false;
++			}
++			bool found = false;
++			int seen = 0;
++			while (struct dirent* entry = readdir(dir)) {
++				if (entry->d_name[0] < '0' || entry->d_name[0] > '9') {
++					continue;
++				}
++				if (++seen > 4096) {
++					break;
++				}
++				char status[128];
++				snprintf(status, sizeof(status), "/proc/%d/task/%s/status", (int)pid, entry->d_name);
++				if (readStatus(status, s) && s.depth == depth + guestLevel() && s.own() == nstid) {
++					found = true;
++					break;
++				}
++			}
++			closedir(dir);
++			return found;
++		};
+ 	};
+ };
+ 
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 905c80e..d65215f 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -173,9 +173,19 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 			}
+ 		}
+ 
+-		thread = known ? known : threadRegistry().registerIfAbsent(header->tid, [&]() {
++		auto threadFactory = [&]() {
+ 			std::shared_ptr<Thread> tmp = nullptr;
+ 
++			// Darling D258 (review F5): a thread is registered only for a tid the kernel lists in the caller's process
++			// (one /proc read, never a scan: identity.hpp threadInProcess). Before, a tid nobody had was bound to the
++			// caller's only unregistered thread (a forged tid, even one in the server's kernel-thread range), or, with two
++			// or more, to one picked by ptrace-attaching them with a blocking waitpid on the server loop.
++			if (!Identity::threadInProcess(requestMessage.pid(), header->tid)) {
++				static unsigned d258Unlisted;
++				identityEvent("d258-unlisted-thread-refused", d258Unlisted, requestMessage.pid(), header->pid, header->tid, -1);
++				return tmp;
++			}
++
+ 			void* stackHint = nullptr;
+ 
+ 			if (header->number == dserver_callnum_checkin) {
+@@ -192,7 +202,8 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 			tmp->setAddress(requestMessage.address());
+ 			tmp->registerWithProcess();
+ 			return tmp;
+-		});
++		};
++		thread = known ? known : threadRegistry().registerIfAbsent(header->tid, threadFactory);
+ 
+ 		if (!thread) {
+ 			callLog.error() << "Received call from non-existent thread?" << callLog.endLog;
+@@ -202,6 +213,31 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 			return nullptr;
+ 		}
+ 
++		// Darling D258: the thread a call names must be the caller's. Threads are registered by the header's tid, which is
++		// client memory, and a registry hit was never checked against the calling process: a call naming another
++		// process's thread (or a server kernel thread, ids 1<<22 and up) ran on that thread, in that task, with that
++		// task's audit token on every Mach message it sent, and its reply address became the caller's socket, so the
++		// victim's replies (and the descriptors in them) went to the caller. Now:
++		//   - the kernel lists the tid in the caller's process and no longer in the registered owner's: that thread is
++		//     gone (its owner did not report the exit) and its tid now the caller's, so it is retired and the caller's
++		//     thread registered. Both reads are in the guests' pid namespace, where a tid names one live thread (review
++		//     F1: in a namespace of its own a guest picks its tids);
++		//   - otherwise the call is dropped before anything about the named thread changes.
++		if (thread->process() != process) {
++			static unsigned d258Retired, d258Refused;
++			auto owner = thread->process();
++			if (owner && owner->id() > 0 && Identity::threadInProcess(requestMessage.pid(), header->tid) && !Identity::threadInProcess(owner->id(), header->tid)) {
++				identityEvent("d258-stale-thread-retired", d258Retired, requestMessage.pid(), header->pid, header->tid, owner->id());
++				thread->notifyDead();
++				thread = threadRegistry().registerIfAbsent(header->tid, threadFactory);
++			}
++			if (!thread || thread->process() != process) {
++				owner = thread ? thread->process() : nullptr;
++				identityEvent("d258-foreign-thread-refused", d258Refused, requestMessage.pid(), header->pid, header->tid, owner ? owner->id() : -1);
++				return nullptr;
++			}
++		}
++
+ 		thread->setAddress(requestMessage.address());
+ 	}
+ 
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index 58b29e1..f0aa406 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -25,6 +25,7 @@
+ #include <darlingserver/call.hpp>
+ #include <darlingserver/server.hpp>
+ #include <darlingserver/logging.hpp>
++#include <darlingserver/identity.hpp>
+ 
+ /* lab 2 C32: microthread context switches without a syscall. glibc's aarch64 getcontext/setcontext save and restore the
+  * signal mask with rt_sigprocmask on every switch: 5.1 of darlingserver's 15.3 syscalls per RPC (MEASURED lab 2 tp-sn-j,
+@@ -346,7 +347,19 @@ DarlingServer::Thread::Thread(std::shared_ptr<Process> process, NSID nsid, void*
+ {
+ 	_tid = -1;
+ 
++	// Darling D258: guests in darlingserver's own pid namespace (every Frostline device): the tid is the directory name
++	{
++		Identity::Status status;
++		std::string path = "/proc/" + std::to_string(process->id()) + "/task/" + std::to_string(_nstid) + "/status";
++		if (Identity::guestLevel() == 0 && Identity::readStatus(path.c_str(), status) && status.depth == Identity::serverDepth() && status.own() == _nstid) {
++			_tid = _nstid;
++		}
++	}
++
+ 	for (const auto& entry: std::filesystem::directory_iterator("/proc/" + std::to_string(process->id()) + "/task")) {
++		if (_tid != -1) {
++			break;
++		}
+ 		std::ifstream statusFile(entry.path() / "status");
+ 		std::string line;
+ 
+@@ -374,70 +387,11 @@ DarlingServer::Thread::Thread(std::shared_ptr<Process> process, NSID nsid, void*
+ 		}
+ 	}
+ 
+-	// if we can't determine the thread id from procfs, try some other more costly methods.
+-	if (_tid == -1) {
+-		std::vector<pid_t> ids;
+-		auto& registry = threadRegistry();
+-		for (const auto& entry: std::filesystem::directory_iterator("/proc/" + std::to_string(process->id()) + "/task")) {
+-			pid_t currentId = std::stoi(entry.path().filename().string());
+-			// Skip threads that are already registered, as we're sure they're not the ones we want.
+-			if (registry.lookupEntryByID(currentId).has_value()) {
+-				continue;
+-			}
+-			ids.push_back(currentId);
+-		}
+-
+-		// we're sure this is the thread we want as this is the only unregistered thread.
+-		if (ids.size() == 1) {
+-			_tid = ids[0];
+-		} else if (stackHint != nullptr) {
+-			pid_t chosenId = -1;
+-			intptr_t nearest = std::numeric_limits<intptr_t>::max();
+-
+-			for (auto id : ids) {
+-				if (ptrace(PTRACE_ATTACH, id, 0, 0) == -1) {
+-					continue;
+-				}
+-
+-				int status;
+-				int waitStatus = waitpid(id, &status, 0);
+-
+-				if (waitStatus < 0) {
+-					continue;
+-				}
+-
+-#if defined(__aarch64__)
+-				struct user_regs_struct regs;
+-				struct iovec iov = { &regs, sizeof(regs) };
+-				if (ptrace(PTRACE_GETREGSET, id, (void*)NT_PRSTATUS, &iov) == -1) {
+-					continue;
+-				}
+-				intptr_t stackDiff = (intptr_t)stackHint - (intptr_t)regs.sp;
+-				if (stackDiff >= 0 && stackDiff < nearest) {
+-#elif defined(__x86_64__)
+-				struct user_regs_struct regs;
+-				if (ptrace(PTRACE_GETREGS, id, 0, &regs) == -1) {
+-					continue;
+-				}
+-				intptr_t stackDiff = (intptr_t)stackHint - (intptr_t)regs.rsp;
+-				if (stackDiff >= 0 && stackDiff < nearest) {
+-#else
+-	#error Unsupported architecture
+-				if (true) {
+-#endif
+-					chosenId = id;
+-					nearest = stackDiff;
+-				}
+-
+-				// this is critical: we're tracing a process but cannot detach from it, and it'll not run normally.
+-				if (ptrace(PTRACE_DETACH, id, 0, 0) == -1) {
+-					throw std::system_error(errno, std::generic_category(), "Failed to detach from process.");
+-				}
+-			}
+-
+-			_tid = chosenId;
+-		}
+-	}
++	// Darling D258 (review F5): no guess when procfs does not list the tid in this process. Before, the process's only
++	// unregistered thread was taken for it, or, with two or more and a stack hint, one was picked by ptrace-attaching each
++	// with a blocking waitpid on the server loop. call.cpp registers only a tid the kernel lists (identity.hpp
++	// threadInProcess), so this is reached only if that thread exited in between: no entry.
++	(void)stackHint;
+ 
+ 	if (_tid == -1) {
+ 		throw std::system_error(ESRCH, std::generic_category(), "Failed to find thread ID within darlingserver's namespace");
+-- 
+2.43.0
+
