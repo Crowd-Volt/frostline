@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 
@@ -55,6 +56,20 @@ os.execv(sys.executable, [sys.executable, '-B', os.environ['T_RUNPY'], '--resume
 
 
 class ParkState(unittest.TestCase):
+    def test_parking_reports_which_session_requirement_is_missing(self) -> None:
+        from unittest.mock import patch
+        mod = runner()
+        active = {'kept_server': object(), 'device': object()}
+        app = {'args': SimpleNamespace(relaunch_requests=True)}
+        no_relaunch = {'args': SimpleNamespace(relaunch_requests=False)}
+        with patch.dict(os.environ, {'FROSTLINE_GO_WORKER': '1'}):
+            self.assertIn('add device to --variant', mod.runner_park_ready(app, {}))
+            self.assertIn('omit norelaunch', mod.runner_park_ready(no_relaunch, active))
+            self.assertIn('XCTest', mod.runner_park_ready(dict(app, xct=True), active))
+            with patch.object(mod, '_park_threads_idle', return_value=None) as threads_idle:
+                self.assertIsNone(mod.runner_park_ready(app, active, grace=True))
+                threads_idle.assert_called_once_with(app)
+
     def setUp(self):
         from unittest import mock
         env = mock.patch.dict(os.environ, {'FROSTLINE_HOME': str(TOOLS.parents[1])})   # the kit root: stack/tools under it

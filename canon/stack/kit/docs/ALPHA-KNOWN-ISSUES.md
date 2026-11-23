@@ -4,6 +4,13 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
+## Idle runner memory
+
+The installed runner can park in the Go worker on an ordinary DeviceHost app session. Add `device` to `--variant`,
+for example `--variant device+dhcache`, and leave relaunch enabled. The handoff waits for the guest policy check,
+four task snapshots and active background checks to finish. Launch secrets, XCTest, and `FROSTLINE_GO_WORKER=0`
+keep the Python runner. The launch worker log records why the runner stayed in Python.
+
 ## Timings you can expect
 
 - **Install:** about 11 minutes (646 s, the median of three fresh installs of 4.37.8 on a 4-CPU cloud machine; 4.37.7.2 on the same machine, alternating: 675 s. Our goal is 600 s and it is not met). Most of it is downloading and unpacking Apple's simulator runtime and checking it; a slower
