@@ -513,12 +513,12 @@
   },
   "runtime/arm-frontboard-provider/host_scene.m": {
    "offset": {
-    "count": 66,
-    "digest": "bb4f7096471398e276bba3c28eb6fbcab304546654cd5beeb930376dca00f98f"
+    "count": 67,
+    "digest": "067e4037c7518fd1f037ca549ff1d2799a5b42d60e4ad956241376d096a51eb3"
    },
    "version": {
-    "count": 5,
-    "digest": "f5770dcb7926a363a2f7b85934e93b9191b90aa113aacdd9aea733287a61bfc1"
+    "count": 8,
+    "digest": "321d856a95920a78df5f70a71d566471e7b6f324ca23fd486e9aac75f0883a08"
    }
   },
   "runtime/arm-frontboard-provider/pin_memo.h": {
@@ -1181,8 +1181,8 @@
     "digest": "06847ceef40175fe8678157226a8d03f3a238b78985ceb482b75620682658b18"
    },
    "version": {
-    "count": 33,
-    "digest": "138c19eb36fc3450964c7c1b6706fb2c14aa93b2437287621bc77efebf3b854a"
+    "count": 34,
+    "digest": "2a5e4d79f4ed46286950efa8fbea064f629bf3ebc4c0242b650f02024b20450c"
    }
   },
   "runtime/demoapp-launch/skia_raster_bg.mm": {

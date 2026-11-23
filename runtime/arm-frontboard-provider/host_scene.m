@@ -276,6 +276,32 @@ static const char *unqualified(const char *type) {
 }
 /* L4-0070: the full comparison below runs once per (class, selector, types, resolved IMP) */
 static BOOL signatureUncached(id object, SEL selector, const char *types);
+/* lab 3 v168: FROSTLINE_SCENE_SAFE_AREA="top,bottom[,landscape_bottom]" (run.py writes it from the device profile). Two fields
+ * (older runners): the landscape bottom is 20 pt (iOS 26.5 Mac, every Face ID iPhone) when the portrait bottom is not 0. */
+static BOOL CVParseSceneSafeArea(const char *sa, double *top, double *bottom, double *lbottom) {
+    int n=sscanf(sa,"%lf,%lf,%lf",top,bottom,lbottom);
+    if (n==2) *lbottom=*bottom>0?20:0;
+    return (n==2 || n==3) && *top>=0 && *bottom>=0 && *lbottom>=0;
+}
+static BOOL signature(id object, SEL selector, const char *types);
+/* lab 3 v168 (Device Sizes blocker 2): the landscape safeAreaInsets.bottom UIKit gives a window is the scene's
+ * homeAffordanceOverlayAllowance, not the bottom of safeAreaInsetsLandscapeLeft/Right. MEASURED by disassembly of 23F77
+ * UIKitCore: -[UIWindowScene _safeAreaInsetsForInterfaceOrientation:] (+0x14e342c), when the scene has no populated
+ * _UISceneSafeAreaSettings resolver, takes -[UIWindowScene _displayInfoProvider] (the scene's UIApplicationSceneSettings once
+ * they carry safe-area insets), rotates safeAreaInsetsPortrait to the orientation on a phone, and returns
+ * bottom = max(rotated bottom, homeAffordanceOverlayAllowance); in landscape the rotated bottom is the portrait left (0).
+ * Unset, the allowance is 0, so every landscape window read bottom 0 (Mac: 20). The value set is the profile's landscape
+ * bottom (20), not the display edge info's allowance (21, which the screen's provider keeps): 21 here would give 21. */
+static void CVApplyHomeAffordanceAllowance(id settings, double allowance, const char *tag) {
+    SEL set=@selector(setHomeAffordanceOverlayAllowance:);
+    if (!signature(settings,set,"v24@0:8d16")) {
+        Method m=class_getInstanceMethod(object_getClass(settings),set);
+        fprintf(stderr,"frostline-scene-safe-area allowance abi-differs encoding=%s\n",m?method_getTypeEncoding(m):"(none)");
+        return;
+    }
+    ((void (*)(id,SEL,double))objc_msgSend)(settings,set,allowance);
+    fprintf(stderr,"frostline-scene-safe-area home-affordance-allowance=%g (%s)\n",allowance,tag);
+}
 static BOOL signature(id object, SEL selector, const char *types) {
     IMP imp=NULL; if (cvSigMemoHit(object,selector,types,&imp)) return YES;
     BOOL ok=signatureUncached(object,selector,types); if (ok) cvSigMemoStore(object,selector,types,imp); return ok;
@@ -879,13 +905,15 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
                     fprintf(stderr,"frostline-scene-orientation-mode set %ld\n",mode);
                 }
             }
-            /* canon4.2 fallback (FROSTLINE_SCENE_SAFE_AREA="top,bottom", runner --scene-safe-area): on a device
-             * SpringBoard grants the scene its safe area; here this host is the scene host. Portrait insets only. */
+            /* canon4.2 fallback (FROSTLINE_SCENE_SAFE_AREA="top,bottom[,landscape_bottom]", runner --scene-safe-area): on a device
+             * SpringBoard grants the scene its safe area; here this host is the scene host. The third field is the device
+             * profile's safe_area_landscape.bottom (lab 3 v168; default 20 when the portrait bottom is not 0). */
             {   const char *sa=getenv("FROSTLINE_SCENE_SAFE_AREA");
                 if (sa && *sa) {
-                    double top=-1,bottom=-1; SEL set=@selector(setSafeAreaInsetsPortrait:);
-                    if (sscanf(sa,"%lf,%lf",&top,&bottom)!=2 || top<0 || bottom<0 || top>FL_SCREEN_PT_H/4 || bottom>FL_SCREEN_PT_H/4) {
-                        if(error)*error=fail(EINVAL,@"FROSTLINE_SCENE_SAFE_AREA must be top,bottom points.");return NO;
+                    double top=-1,bottom=-1,lbottom=-1; SEL set=@selector(setSafeAreaInsetsPortrait:);
+                    if (!CVParseSceneSafeArea(sa,&top,&bottom,&lbottom) || top>FL_SCREEN_PT_H/4 || bottom>FL_SCREEN_PT_H/4 ||
+                        lbottom>FL_SCREEN_PT_W/4) {
+                        if(error)*error=fail(EINVAL,@"FROSTLINE_SCENE_SAFE_AREA must be top,bottom[,landscape_bottom] points.");return NO;
                     }
                     if (!signature(settings,set,"v48@0:8{UIEdgeInsets=dddd}16")) {
                         Method m=class_getInstanceMethod(object_getClass(settings),set);
@@ -895,17 +923,19 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
                     typedef struct { double top,left,bottom,right; } CVSceneInsets;
                     ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(settings,set,(CVSceneInsets){top,0,bottom,0});
                     fprintf(stderr,"frostline-scene-safe-area set top=%g bottom=%g\n",top,bottom);
+                    CVApplyHomeAffordanceAllowance(settings,lbottom,"create");
                     /* C90: a landscape launch also needs the landscape insets SpringBoard grants: the sensor housing's
-                     * inset on both long sides and the home indicator's 21 pt (every Face ID iPhone in landscape). */
+                     * inset on both long sides and the home indicator's (iOS 26.5: 20 pt on every Face ID iPhone, Mac). UIKit
+                     * reads its bottom from the allowance above (lab 3 v168), the sides from the rotated portrait insets. */
                     if (CVLaunchInterfaceOrientation()>=3) {
                         SEL sides[2]={@selector(setSafeAreaInsetsLandscapeLeft:),@selector(setSafeAreaInsetsLandscapeRight:)};
                         for (int k=0;k<2;k++) {
                             if (!signature(settings,sides[k],"v48@0:8{UIEdgeInsets=dddd}16")) {
                                 fprintf(stderr,"frostline-scene-safe-area landscape abi-differs %s\n",sel_getName(sides[k]));continue;
                             }
-                            ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(settings,sides[k],(CVSceneInsets){0,top,bottom>0?21:0,top});
+                            ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(settings,sides[k],(CVSceneInsets){0,top,lbottom,top});
                         }
-                        fprintf(stderr,"frostline-scene-safe-area landscape left=right=%g bottom=%g\n",top,bottom>0?21.0:0.0);
+                        fprintf(stderr,"frostline-scene-safe-area landscape left=right=%g bottom=%g\n",top,lbottom);
                     }
                 }
             }
@@ -1382,12 +1412,13 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
 /* lab 2 C170 (from C98): C90's landscape insets on settings turned to a landscape orientation, if the launch did not grant them */
 static void CVApplyLandscapeInsets(id next, long want) {
     if (want<3) return;
-    const char *sa=getenv("FROSTLINE_SCENE_SAFE_AREA"); double top=-1,bottom=-1;
-    if (sa && sscanf(sa,"%lf,%lf",&top,&bottom)==2 && top>=0 && bottom>=0) {
+    const char *sa=getenv("FROSTLINE_SCENE_SAFE_AREA"); double top=-1,bottom=-1,lbottom=-1;
+    if (sa && CVParseSceneSafeArea(sa,&top,&bottom,&lbottom)) {
         typedef struct { double top,left,bottom,right; } CVSceneInsets;
         SEL sides[2]={@selector(setSafeAreaInsetsLandscapeLeft:),@selector(setSafeAreaInsetsLandscapeRight:)};
         for (int k=0;k<2;k++) if (signature(next,sides[k],"v48@0:8{UIEdgeInsets=dddd}16"))
-            ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(next,sides[k],(CVSceneInsets){0,top,bottom>0?21:0,top});
+            ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(next,sides[k],(CVSceneInsets){0,top,lbottom,top});
+        CVApplyHomeAffordanceAllowance(next,lbottom,"rotation");
     }
 }
 /* lab 2 C170 (from C98): send changed scene settings as a settings diff on the scene's workspace connection, keep them as the
