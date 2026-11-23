@@ -71,6 +71,7 @@ import math
 import zlib
 from decimal import Decimal
 from pathlib import Path
+from types import ModuleType
 
 # canon4.11 H13: paths, mode and host resources come from one resolver (tools/frostline_config.py): FROSTLINE_HOME = an
 # installed kit (env, /etc/frostline/home or the kit this file is in), FROSTLINE_STATE = writable state; else the main lab.
@@ -5104,15 +5105,27 @@ def _test_device():
                'again.' % DEVICE_MAX, next='frostline devices   (which test runs are live)')   # L4-0247
 
 
-def cmd_test(a):
+def cmd_test(a: argparse.Namespace) -> dict:
+    import frostline_test as ft
+    if getattr(a, 'list', False):
+        return _cmd_test(a, None, ft, None)
+    import frostline_exec as FX
+    name = a.name or time.strftime('test-%Y%m%dT%H%M%S', time.gmtime())
+    if not re.fullmatch(r'[0-9A-Za-z.-]+', name):
+        raise Fail('usage', 'name must match [0-9A-Za-z.-]+')
+    out = RUNS / (name + '.test')
+    RUNS.mkdir(parents=True, exist_ok=True)
+    with session_lock(out):
+        return _cmd_test(a, out, ft, FX)
+
+
+def _cmd_test(a, out: Path | None, ft: ModuleType, FX: ModuleType | None):
     """canon4.9 H11: run an XCTest bundle (xcodebuild test-without-building emulation, lab 3 verdict24). Each iteration is
     one frostline session whose DisplayHost child is the test host app (hosted bundle) or the xctest agent (logic
     bundle); after a crash or hang the next iteration skips every test that already started (xcodebuild-style relaunch).
     Writes RUN/summary.json and JUnit XML."""
     if (getattr(a, 'keychain', False) or getattr(a, 'keep_keychain', False) or getattr(a, 'force', False)) and not getattr(a, 'clear_state', False):
         raise Fail('usage', '--keychain / --keep-keychain / --force go with --clear-state')
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import frostline_test as ft
     if INSTALLED and not getattr(a, 'list', False):   # canon4.16 (lab 3 v36): without the user's Xcode XCTest files the launcher had no additions-xct (KeyError); C155: --list needs none
         try:
             derived = json.loads((R / 'machine.json').read_text()).get('derived') or {}
@@ -5156,7 +5169,7 @@ def cmd_test(a):
         raise Fail('usage', str(e))
     receipt = json.loads((d / 'receipt.json').read_text())
     dev = _test_device()   # lab 3 v58 (L3-0321): its own device when another session is live
-    import frostline_exec as FX
+    assert FX is not None
     # lab 3 v58 (L3-0317): the products (at their original path when the client staged them) and every directory compiled into
     # their binaries are shown at their own path inside the device, as on the Mac simulator
     aliases = [tuple(x.split('=', 1)) for x in (getattr(a, 'path_alias', None) or []) if '=' in x]
@@ -5169,21 +5182,14 @@ def cmd_test(a):
         raise Fail('usage', str(e), why='frostline runs as its service user; a --same-path directory must be readable by it.',
                    next='chmod o+x every parent and chmod -R a+rX the folder, or copy it under /var/tmp and pass '
                         '--same-path COPY=ORIGINAL_PATH')
-    name = a.name or time.strftime('test-%Y%m%dT%H%M%S', time.gmtime())
-    if not re.fullmatch(r'[0-9A-Za-z.-]+', name):
-        raise Fail('usage', 'name must match [0-9A-Za-z.-]+')
-    out = RUNS / (name + '.test')
-    if out.exists():
-        # wishlist (lab 4): the refusal named no way on. --replace runs it again under the same name.
-        if not getattr(a, 'replace', False):
-            raise Fail('usage', 'a test run named %s is already there (%s)' % (name, out), why='name-taken',
-                       next='run it again with --replace (removes the old results of that name), or pick another --name; '
-                            'without --name every run gets its own')
-        if out.is_symlink() or not out.is_dir():
-            raise Fail('usage', '%s is not a test run folder' % out)
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
+    assert out is not None
+    name = out.stem
+    ft.prepare_evidence_run(out, CALLER, getattr(a, 'replace', False), Fail)
+    evidence_out = Path(a.evidence_dir) if getattr(a, 'evidence_dir', None) and OUTS else out
+    if OUTS is not None and evidence_out != out:
+        OUTS.map[str(out)] = str(evidence_out)
     skip = out / 'skip.txt'
+
     skip.write_text(''.join(x + '\n' for x in cfg.get('skip_identifiers') or []))
     log = open(out / 'test.log', 'a')
     def note(m):
@@ -5277,6 +5283,7 @@ def cmd_test(a):
         if blocked:
             note('iteration %s: the launch stopped before the test runner started: %s' % (iname, blocked))
             log.close()
+            ft.publish_test_evidence(CFG, out, evidence_out)
             raise Fail('launch-failed', 'the test launch stopped before the runner started: %s' % blocked[:900], why='launch-blocked',
                        test_dir=str(out), iteration=i, waited_s=round(time.time() - t0, 1),
                        failed_step='test launch', failure_text=blocked[:900], evidence=str(out / 'test.log'),
@@ -5293,7 +5300,7 @@ def cmd_test(a):
                            **({'session_tests': len(chunk)} if chunk else {})})
         if plan:   # C173: the next session takes the next tests (lab 2 t64: with the relaunch rules below, applied per session)
             cls = ft.open_class(ft.logs(app_run)) if (app_run and not new and stop in ('exit', 'test-hang', 'stall', 'bound')) else None
-            act, retries = _test_session_after(plan, chunk, new, new_st, cls, old, retries, getattr(a, 'no_progress_retries', 2),
+            act, retries = ft.test_session_after(plan, chunk, new, new_st, cls, old, retries, getattr(a, 'no_progress_retries', 2),
                                                iterations[-1]['seconds'])
             if act == 'skip-class':
                 skip.write_text(''.join(x + '\n' for x in sorted(old | {cls})))
@@ -5352,7 +5359,11 @@ def cmd_test(a):
                    recipe_sha256=hashlib.sha256(RECIPE.read_bytes()).hexdigest())
     (out / 'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
     jpath = Path(a.junit).resolve() if a.junit else out / 'junit.xml'
-    jpath.write_text(ft.junit(summary, cfg['blueprint']))
+    junit = ft.junit(summary, cfg['blueprint'])
+    (out / 'junit.xml').write_text(junit)
+    if jpath != out / 'junit.xml':
+        jpath.write_text(junit)
+    ft.publish_test_evidence(CFG, out, evidence_out)
     counts = {k: summary[k] for k in ('run', 'passed', 'failed', 'skipped', 'crashed', 'iterations')}
     sk = summary['skipped_classes']
     ok = summary['run'] > 0 and summary['failed'] == 0 and summary['crashed'] == 0 and summary['finished'] and not sk
@@ -5417,23 +5428,6 @@ def _test_session_chunk(plan, skip, note):
     if chunk:
         note('session: %d of %d remaining tests' % (len(chunk), len(left)))
     return chunk
-
-
-def _test_session_after(plan, chunk, new, new_st, open_cls, old, retries, retries_max, seconds=0.0):
-    """lab 2 t64 (C173 follow-up): what a split run does after a session, with the relaunch rules of a one-session run:
-    'next' (progress: the next session takes the next tests), 'skip-class' (lab 3 L3-0320: the host died in OPEN_CLS's
-    setUp/tearDown, outside a test case: that class is skipped, the rest of the chunk is run next), 'retry' (lab 3 L3-0337: no
-    test started; the same chunk again, up to --no-progress-retries times in a row) or 'drop' (no test started and no retry left:
-    the chunk's tests are reported not started, so the run cannot loop). Returns (action, retries)."""
-    plan['measured'].append((len(new), seconds))   # auto sizing (sessions that started no test do not count)
-    if new or new_st:
-        return 'next', max(0, retries_max)
-    if open_cls and open_cls not in old:
-        return 'skip-class', retries
-    if retries > 0:
-        return 'retry', retries - 1
-    plan['dropped'] += [x for x in chunk if x not in plan['dropped']]
-    return 'drop', retries
 
 
 def phases(run_dir):
@@ -18465,6 +18459,7 @@ def parser():
                     '--test-hang and the stall bound are app seconds')
     te.add_argument('--test-timeout', type=int, default=0, help='XCTest per-test execution allowance (FROSTLINE_XCT_TIMEOUT; 0 = off)')
     te.add_argument('--stall', type=int, default=240, help='stop when the test process printed no suite line after this many seconds')
+    te.add_argument('--evidence-dir', help=argparse.SUPPRESS)
     te.add_argument('--junit', help='JUnit XML output path (default RUN.test/junit.xml)')
     te.add_argument('--variant', default='', help='diagnostic launch variant tokens (as up; e.g. a bisect core-<name>)')
     _add_device_setting_flags(te)   # lab 2 C188: as frostline up
@@ -21021,10 +21016,11 @@ def _member_io(a):
             staged_admin_flow = True
     caller_report = (a.cmd == 'report' or (a.cmd == 'doctor' and getattr(a, 'bundle', False))) and CALLER and not GATED
     caller_app = CALLER and not GATED and a.cmd in ('add', 'up', 'relaunch', 'push-file', 'flow') and bool(_member_inputs(a))
-    if not (member_route or caller_report or caller_app or staged_admin_flow):
+    caller_test = CALLER and not GATED and a.cmd == 'test' and getattr(a, 'evidence_dir', None)
+    if not (member_route or caller_report or caller_app or staged_admin_flow or caller_test):
         return
     OUTS = USERS.Outputs(CALLER, AGENT_ROOT / 'outputs', None if caller_report else AGENT_ROOT,
-                         strict_acl=a.cmd in ('flow', 'report'))
+                         strict_acl=a.cmd in ('flow', 'report', 'test'))
     cmd = a.cmd
     try:
         if cmd == 'snapshot' and a.out and not a.action:
@@ -21073,6 +21069,7 @@ def _member_io(a):
             a.path = OUTS.file(a.path)
         elif cmd == 'test':
             a.junit = OUTS.file(a.junit)
+            a.evidence_dir = OUTS.dir(getattr(a, 'evidence_dir', None))
         elif cmd == 'multitouch':
             os.close(USERS.stage_open(CALLER, a.path, os.O_RDONLY | os.O_NONBLOCK))
         # lab 4 L4-0240 (#438 review #3 R3): input paths are read as the service user: only what the member could read

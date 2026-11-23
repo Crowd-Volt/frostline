@@ -16,6 +16,7 @@ spec = importlib.util.spec_from_file_location('fl', HERE / 'frostline.py')
 fl = importlib.util.module_from_spec(spec)
 sys.argv = ['frostline']
 spec.loader.exec_module(fl)
+import frostline_test as ft  # noqa: E402
 
 
 class FakeFT:
@@ -84,28 +85,28 @@ class Sessions(unittest.TestCase):
 
     def test_after_progress_resets_retries(self):
         p = plan('2', ['A/t1', 'A/t2', 'A/t3'])
-        self.assertEqual(fl._test_session_after(p, ['A/t1', 'A/t2'], ['A/t1'], set(), None, set(), 0, 2, 120.0), ('next', 2))
+        self.assertEqual(ft.test_session_after(p, ['A/t1', 'A/t2'], ['A/t1'], set(), None, set(), 0, 2, 120.0), ('next', 2))
         self.assertEqual(p['measured'], [(1, 120.0)])
         # Swift Testing progress alone is progress too (L3-0337)
-        self.assertEqual(fl._test_session_after(p, ['A/t2'], [], {'x()'}, None, set(), 1, 2), ('next', 2))
+        self.assertEqual(ft.test_session_after(p, ['A/t2'], [], {'x()'}, None, set(), 1, 2), ('next', 2))
 
     def test_after_class_died_outside_a_test_is_skipped_not_dropped(self):
         tests = ['A/t1', 'B/t1', 'B/t2', 'C/t1']
         p = plan('3', tests)
-        act = fl._test_session_after(p, tests[:3], [], set(), 'Mod.A', set(), 2, 2)
+        act = ft.test_session_after(p, tests[:3], [], set(), 'Mod.A', set(), 2, 2)
         self.assertEqual(act, ('skip-class', 2))
         self.assertEqual(p['dropped'], [])
         self.skip.write_text('Mod.A\n')   # cmd_test writes the class to the skip list: the next chunk starts after it
         self.assertEqual(fl._test_session_chunk(p, self.skip, lambda m: None), ['B/t1', 'B/t2', 'C/t1'])
         # the same class again (already skipped) is not a new skip: a retry
-        self.assertEqual(fl._test_session_after(p, ['B/t1'], [], set(), 'Mod.A', {'Mod.A'}, 2, 2), ('retry', 1))
+        self.assertEqual(ft.test_session_after(p, ['B/t1'], [], set(), 'Mod.A', {'Mod.A'}, 2, 2), ('retry', 1))
 
     def test_after_no_progress_retries_then_drops(self):
         tests = ['A/t1', 'A/t2', 'A/t3']
         p = plan('2', tests)
-        self.assertEqual(fl._test_session_after(p, tests[:2], [], set(), None, set(), 1, 2), ('retry', 0))
+        self.assertEqual(ft.test_session_after(p, tests[:2], [], set(), None, set(), 1, 2), ('retry', 0))
         self.assertEqual(fl._test_session_chunk(p, self.skip, lambda m: None), tests[:2])   # the same chunk again
-        self.assertEqual(fl._test_session_after(p, tests[:2], [], set(), None, set(), 0, 2), ('drop', 0))
+        self.assertEqual(ft.test_session_after(p, tests[:2], [], set(), None, set(), 0, 2), ('drop', 0))
         self.assertEqual(fl._test_session_chunk(p, self.skip, lambda m: None), ['A/t3'])
 
     def test_bad_value(self):

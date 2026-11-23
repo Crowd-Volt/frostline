@@ -14,6 +14,7 @@ xct_agg.py). The launch itself is an ordinary frostline session: launch.py --xct
   junit(summary)              -> JUnit XML text
 """
 import hashlib, json, os, plistlib, re, shutil, stat, subprocess, time
+from collections.abc import Callable
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
@@ -787,6 +788,72 @@ def aggregate(iterations):
             # lab 3 v46: iterations whose Swift Testing run never printed its "Test run with N tests" line; the Swift tests
             # that did not start there are not counted anywhere (run is a lower bound)
             'swift_testing_incomplete': st_incomplete_its}
+
+
+def test_session_after(
+    plan: dict, chunk: list[str], new: list[str], new_st: set[str], open_cls: str | None,
+    old: set[str], retries: int, retries_max: int, seconds: float = 0.0,
+) -> tuple[str, int]:
+    """lab 2 t64 (C173 follow-up): what a split run does after a session, with the relaunch rules of a one-session run:
+    'next' (progress: the next session takes the next tests), 'skip-class' (lab 3 L3-0320: the host died in OPEN_CLS's
+    setUp/tearDown, outside a test case: that class is skipped, the rest of the chunk is run next), 'retry' (lab 3 L3-0337: no
+    test started; the same chunk again, up to --no-progress-retries times in a row) or 'drop' (no test started and no retry left:
+    the chunk's tests are reported not started, so the run cannot loop). Returns (action, retries)."""
+    plan['measured'].append((len(new), seconds))   # auto sizing (sessions that started no test do not count)
+    if new or new_st:
+        return 'next', max(0, retries_max)
+    if open_cls and open_cls not in old:
+        return 'skip-class', retries
+    if retries > 0:
+        return 'retry', retries - 1
+    plan['dropped'] += [x for x in chunk if x not in plan['dropped']]
+    return 'drop', retries
+
+
+TEST_EVIDENCE_FILES = {'summary.json': 8 << 20, 'junit.xml': 8 << 20, 'test.log': 1 << 20}
+
+
+def prepare_evidence_run(out: Path, caller: str | None, replace: bool, fail: Callable[..., Exception]) -> None:
+    from frostline_users import claim, read_owner
+
+    if os.path.lexists(out):
+        if out.is_symlink() or not out.is_dir() or (caller is not None and read_owner(out) != caller):
+            raise fail('usage', f'a test run named {out.stem} is already there', why='name-taken',
+                       next='pick another --name, or omit --name')
+        if not replace:
+            raise fail('usage', f'a test run named {out.stem} is already there ({out})', why='name-taken',
+                       next='run it again with --replace, or pick another --name')
+        shutil.rmtree(out)
+    out.mkdir(parents=True, mode=0o700)
+    claim(out, caller)
+
+
+def publish_test_evidence(cfg: "FC.Config", source: Path, dest: Path) -> None:
+    """Copy the completed invocation's allowlisted files into its private output stage."""
+    from frostline_report import gather_secrets, scrub_bytes
+
+    if dest == source:
+        return
+    secrets = gather_secrets(cfg, None)
+    for name, cap in TEST_EVIDENCE_FILES.items():
+        try:
+            fd = os.open(source / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            continue
+        with os.fdopen(fd, 'rb') as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                continue
+            head = b''
+            if info.st_size > cap:
+                if name != 'test.log':
+                    continue
+                handle.seek(info.st_size - cap)
+                head = f'[{info.st_size - cap} earlier bytes omitted]\n'.encode()
+            body = scrub_bytes(head + handle.read(cap), secrets, redact_ip_email=False)
+        fd = os.open(dest / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(body)
 
 
 def failure_result(summary, out):

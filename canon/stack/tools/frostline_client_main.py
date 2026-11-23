@@ -38,6 +38,7 @@ import subprocess
 import sys
 import tarfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 ENTRY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'frostline_client.py')   # the command's entry point: it runs from the bytecode cache
@@ -351,7 +352,63 @@ def flow_failure_to_caller(data, fetch, dest=None):
     return data.replace(m.group(0), str(out).encode())
 
 
-def expect_as_caller(passthrough, cmd, json_out, interactive, quiet=False):
+def copy_test_evidence(result: dict, stage: Path, dest: Path) -> dict:
+    """Keep only the result paths that were published for the caller."""
+    copies = {}
+    for name in ('summary.json', 'junit.xml', 'test.log'):
+        source = stage / name
+        if source.is_symlink() or not source.is_file():
+            continue
+        with source.open('rb') as src:
+            target = dest / name
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'wb') as dst:
+                shutil.copyfileobj(src, dst)
+        copies[name] = str(target)
+    for key in ('summary', 'junit', 'evidence'):
+        path = result.pop(key, None)
+        if isinstance(path, str) and Path(path).name in copies:
+            result[key] = copies[Path(path).name]
+    if copies:
+        result['test_dir'] = str(dest)
+    else:
+        result.pop('test_dir', None)
+        result['evidence_error'] = 'No test evidence was published to your account.'
+    return result
+
+
+def test_as_caller(argv: list[str], json_out: bool, interactive: bool, quiet: bool) -> int:
+    import tempfile
+
+    try:
+        stage = private_stage('test-')
+    except OSError as error:
+        return _out_fail('test', json_out, str(error), 'frostline help test', code=125, error='stage')
+    saved = None
+    try:
+        def retain(result: dict) -> dict:
+            nonlocal saved
+            if not result.get('test_dir'):
+                return result
+            try:
+                saved = Path(tempfile.mkdtemp(prefix='frostline-test-', dir=evidence_dir()))
+                return copy_test_evidence(result, stage, saved)
+            except OSError as error:
+                for key in ('summary', 'junit', 'evidence', 'test_dir'):
+                    result.pop(key, None)
+                result['evidence_error'] = str(error)
+                return result
+
+        at = argv.index('--') if '--' in argv else len(argv)
+        args = argv[:at] + ['--evidence-dir', str(stage)] + argv[at:]
+        return expect_as_caller(args, 'test', json_out, interactive, quiet, transform=retain)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+        if saved and not any(saved.iterdir()):
+            saved.rmdir()
+
+
+def expect_as_caller(passthrough, cmd, json_out, interactive, quiet=False, *, transform: Callable[[dict], dict] | None = None):
     """run a command that states an expectation; when it is not met, the evidence is copied to the caller (fetch_evidence)"""
     import frostline_human as H
     p = subprocess.run(sudo_argv(passthrough, interactive), stdout=subprocess.PIPE, env=env_for(True))
@@ -365,6 +422,8 @@ def expect_as_caller(passthrough, cmd, json_out, interactive, quiet=False):
         return p.returncode
     if o.get('error') == 'expectation':
         o = fetch_evidence(o, interactive)
+    if transform is not None:
+        o = transform(o)
     if json_out:
         print(json.dumps(o, ensure_ascii=False, separators=(',', ':')))
         return p.returncode
@@ -3737,6 +3796,8 @@ def main():
         passthrough = stage_member_input_args(passthrough, argv)
     except OSError as e:
         sys.exit(_out_fail(argv[0], json_out, str(e), 'frostline help %s' % argv[0], code=125, error='stage'))
+    if argv[:1] == ['test'] and not_service_user() and not CU.help_requested(argv[1:]) and '--list' not in argv[1:]:
+        sys.exit(test_as_caller(passthrough, json_out, interactive, flags['quiet']))
     if argv and argv[0] == 'push-file' and len(argv) > 2 and argv[2] != '-':   # canon4.26: SRC is read as you, streamed as a tar
         sys.exit(stream_sources(['push-file', argv[1], '-'] + argv[3:], [argv[2]], flags, interactive))
     if argv and argv[:2] == ['photos', 'add'] and len(argv) > 2 and '-' not in argv[2:]:   # canon4.26: images read as you
