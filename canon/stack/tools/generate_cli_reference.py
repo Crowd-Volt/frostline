@@ -72,7 +72,10 @@ def main() -> int:
     if not args.check:
         manifest.write_text(generated, encoding="utf-8")
     skill = Path(__file__).resolve().parents[2] / "docs/agent/SKILL.md"
-    if write_skill(skill, COMMANDS, check=args.check):
+    examples = tuple(
+        command for command in COMMANDS if command.name in ("status", "tap", "up")
+    )
+    if write_skill(skill, examples, check=args.check):
         return 0
     print(
         "Frostline skill reference is stale. Run canon/stack/tools/generate_cli_reference.py."

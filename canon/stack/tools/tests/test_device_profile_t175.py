@@ -75,11 +75,12 @@ class Status(unittest.TestCase):
             self.assertEqual(eval(self.EXPR, {'s': s}), want, s)   # noqa: S307  (the shipped expression, nothing else)
 
     def test_status_json_carries_the_profile(self):
-        src = (HERE / 'frostline.py').read_text()
+        src = (HERE / 'frostline_commands/host_reads.py').read_text()
         status = (HERE / 'frostline_commands/status.py').read_text()
         self.assertIn('"profile":', status)
         self.assertIn(self.EXPR.replace("'", '"'), status)
-        self.assertEqual(src.count("'profile': " + self.EXPR + ","), 1, 'device rows')
+        self.assertIn('"profile":', src)
+        self.assertIn(self.EXPR.replace("'", '"'), ' '.join(src.split()))
 
     def test_human_status_names_lean_only(self):
         ui = mock.Mock()

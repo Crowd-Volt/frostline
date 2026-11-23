@@ -81,6 +81,7 @@ import frostline_warm_pool as WP
 import frostline_type_secret as TS   # cv-ci r2: flow secrets into React Native fields
 from frostline_type_secret import _alnum, _subseq
 from frostline_commands import tap as TAP_COMMAND, up_effects as UP_EFFECTS  # noqa: E402
+from frostline_commands import host_reads  # noqa: E402
 from frostline_commands.host import Host as CommandHost  # noqa: E402
 from frostline_commands.registry import COMMANDS  # noqa: E402
 from frostline_commands.schema import Converter as CommandConverter  # noqa: E402
@@ -6314,29 +6315,7 @@ def _forward_rows(devdir, rows):
 
 
 def cmd_ps(a):
-    """tooling lane (audit row 7): what is up on this box, whose, how old, and what is left over"""
-    import frostline_ps as PS
-    sessions = _ps_sessions(readable=True)
-    out = PS.table(sessions, PS.scan(), CALLER if MULTI else None)
-    if USERS.multi_user() and not USERS.read_actor()[1]:
-        out['leftover'] = []  # process paths with no authorized session have no readable provenance
-    try:   # lab 5 r16: forwards per device (address:port -> the owner's laptop)
-        import frostline_forward as FWD
-        for row in out['devices']:
-            devdir = AGENT_ROOT / 'devices' / row['device'] if row.get('device') else STATE
-            fl = FWD.listing(_forward_dir(devdir))
-            if fl:
-                row['forwards'] = _forward_rows(devdir, [{'id': x['id'], 'reach': x['reach'], 'name': x.get('name'),
-                                                          'name_mapped': x.get('name_mapped')} for x in fl])
-    except Exception:   # noqa: BLE001
-        pass
-    res = {'ok': True, 'devices': out['devices'], 'live': len([d for d in out['devices'] if not d.get('internal')]),
-           'leftover': out['leftover'], 'clean': not out['leftover']}
-    if out['leftover']:
-        res['next'] = PS.leftover_next(out['leftover'])
-    elif out['devices']:
-        res['next'] = 'frostline down --all --wait   (stops your devices and checks nothing is left)'
-    return res
+    return host_reads.ps(a, CommandHost(globals(), entry_file=__file__))
 
 
 def _down_all(a):
@@ -7052,50 +7031,7 @@ def cmd_status_config():
 
 
 def cmd_devices(a):
-    """lab 4 L4-0097: every device's session (and the solo one); `devices types` lists the supported device profiles."""
-    if getattr(a, 'action', None) == 'types':
-        return {'ok': True, 'default': DEV.DEFAULT_ID, 'types': DEV.list_types(_devices_dir())}
-    rows = []
-    for p in session_files():
-        try:
-            s = json.loads(p.read_text())
-        except (OSError, ValueError):
-            continue
-        alive = supervisor_alive(s)
-        dname = s.get('device') or (None if p.parent == AGENT_ROOT else p.parent.name)
-        if USERS.read_denial(AGENT_ROOT, dname, s):
-            continue
-        rows.append({'device': dname, 'session': s.get('id'),
-                     # lab 4 L4-0224: who it belongs to (owner.json; None: the solo session, the runtime's devices, single-user)
-                     'owner': USERS.read_owner(p.parent) if dname else None,
-                     # lab 3 v62 (L3-0340): the runtime's own device (the background shared-cache build and its order and
-                     # LaunchServices passes): tools need not know its name to tell it from a user's session
-                     'internal': dname == BG_DEVICE,
-                     'state': s.get('state') if alive or s.get('state') in ('ended', 'failed') else 'orphaned',
-                     'orphaned': not alive and s.get('state') not in ('ended', 'failed'),
-                     'app': (s.get('app') or {}).get('app_name') or ('demoapp' if s.get('id') else None),
-                     'device_type': session_device_type(s),
-                     'prefix': s.get('prefix'), 'run': s.get('run'), 'profile': 'lean' if 'lean' in (s.get('variant') or '').split('+') else 'warm',
-                     'cpu_budget': {k: (s.get('cpu_budget') or {}).get(k) for k in ('mode', 'cpus', 'pool_cpus')}
-                     if s.get('state') not in ('ended', 'failed') and s.get('cpu_budget') else None})
-    if IN_RUN and MULTI:
-        actor = USERS.read_actor()[0]
-        rows = [row for row in rows if actor is not None and row['owner'] == actor and not row['internal']]
-    fr = _bg_frozen_rec()   # canon4.16: the background build waits while the user works
-    for r in rows:
-        if r.get('device') == BG_DEVICE and fr and r['state'] not in ('ended', 'failed'):
-            r['paused'] = {'why': 'an app is starting' if fr.get('launching') else 'waiting while you use frostline',
-                          'until': None if fr.get('launching') else time.strftime('%H:%M:%S', time.localtime(fr.get('hold_until', 0)))}
-    live = sum(1 for r in rows if r['state'] not in ('ended', 'failed', 'orphaned'))
-    out = {'ok': True, 'devices': rows, 'host_cpus': cpu_text(host_cpus()), 'live': live}
-    if not getattr(a, 'all', True):
-        # DOGFOOD run-1 #18: a box that ran many sessions listed every old record (19 rows for 1 live). Ended and failed
-        # records and the runtime's own device are left out unless --all; an orphaned session stays (it needs a down).
-        shown = [r for r in rows if r['state'] not in ('ended', 'failed') and not r['internal']]
-        if len(shown) < len(rows):
-            out['not_listed'] = '%d ended or internal (--all lists them)' % (len(rows) - len(shown))
-        out['devices'] = shown
-    return out
+    return host_reads.devices(a, CommandHost(globals(), entry_file=__file__))
 
 
 CACHE_RETRY = 'frostline setup   (retry the shared cache build), then frostline wait --for cache-ready'
@@ -7464,84 +7400,7 @@ def native_raw_orphans(remove=False):
 
 
 def cmd_gc(a):
-    """tooling lane (audit row 12): what can go from this state and how much it frees; removes it only with --yes"""
-    import frostline_gc as GC
-    if MULTI and not GATED and CALLER and not USERS.is_admin(CALLER):
-        raise Fail('permission', 'gc looks at every member\'s runs: it is for admins (group %s)' % USERS.ADMIN_GROUP,
-                   next='frostline run list   (your own runs)')
-    protected = []
-    for sp in session_files():   # live sessions and the last session of every device
-        try:
-            s = json.loads(sp.read_text())
-        except (OSError, ValueError):
-            continue
-        protected += [s.get('run'), s.get('app_run')]
-    launch_r = GC.launch_roots(R)   # tooling r8: both spellings (STATE/demoapp-launch/r, STATE/launch/r), each once
-    names = GC.pins(R)
-    st = os.statvfs(R if R.exists() else '/')
-    free = st.f_bavail * st.f_frsize / 1e9
-    floor = 50.0 if not INSTALLED else FC.min_free_gb(CFG)
-    free_to = getattr(a, 'free_to', None)
-    need = max(0.0, free_to - free) * 1e9 if free_to else 0
-    pl = GC.plan(RUNS, launch_r, protected, names, a.older_than, a.keep, need_bytes=need)
-    total = sum(x['bytes'] or 0 for x in pl['remove'])
-    out = {'ok': True, 'dry_run': not a.yes, 'candidates': pl['remove'], 'count': len(pl['remove']), 'would_free_gb': round(total / 1e9, 2),
-           'kept': dict(pl['kept'], pinned_names=sorted(names)), 'free_gb': round(free, 1), 'floor_gb': floor,
-           'rule': 'run and launch records older than %g h, beyond the newest %d; never a live or last session, never a pinned run'
-                   % (max(a.older_than, GC.MIN_AGE_H), a.keep),
-           'caller_stages': GC.stages(older_than_h=a.older_than),
-           # tooling r8: what every record folder holds, old enough or not (lab 3: 52 GB of launch records, none listed)
-           'records': pl['roots']}
-    if free_to:
-        out['free_to_gb'] = free_to
-        out['rule'] += '; --free-to %g: then the oldest of the rest (never the newest %d of a folder, never under 15 minutes ' \
-                       'old) until %g GB would be free' % (free_to, a.keep, free_to)
-        if pl['short_bytes']:
-            out['short_gb'] = round(pl['short_bytes'] / 1e9, 2)
-            out['warning'] = ('the records gc may remove free %.1f GB less than --free-to %g asks: the rest of the disk is not '
-                              'run or launch records (frostline doctor --host; du -xh --max-depth=2 %s)' % (out['short_gb'], free_to, R))
-    if out['caller_stages']:
-        out['caller_stages_note'] = 'left by failed hand-overs; they belong to their callers: remove your own with rm -rf PATH'
-    snaps = GC.snapshots(R / 'appdata-snapshots', older_than_days=a.snapshot_days, remove_stages=bool(a.yes),
-                         remove_stale=bool(a.yes and a.snapshots))
-    if snaps['count'] or snaps['stages']:   # members' saved app-data snapshots: stale ones listed, never removed without --snapshots
-        out['snapshots'] = snaps
-        if snaps['stale_count'] and not (a.yes and a.snapshots):
-            snaps['next'] = 'frostline gc --yes --snapshots   (removes these stale snapshots: members\' saved logins), or the owner: frostline snapshot rm NAME'
-    orphans = native_raw_orphans(remove=bool(a.yes))
-    if orphans['count']:   # the raw frames of a killed native take: 12.6 MB a frame, written until the session ends
-        out['native_raw'] = orphans
-    stale = GC.read_copies(R / 'tmp', older_than_s=3600, remove=bool(a.yes))   # private copies of members' folders a killed strip/motion/mux left
-    if stale:
-        out['read_copies'] = {'count': len(stale), 'gb': round(sum(x['bytes'] for x in stale) / 1e9, 2), 'folders': stale[:8],
-                              'rule': 'a private copy of a folder a member named, an hour old or more: its call is gone'}
-    if a.yes:
-        done, refused = GC.remove(pl['remove'], RUNS, launch_r, names, protected)
-        st = os.statvfs(R if R.exists() else '/')
-        out.update(removed=len(done), freed_gb=round(sum(x['bytes'] or 0 for x in done) / 1e9, 2), refused=refused,
-                   free_gb=round(st.f_bavail * st.f_frsize / 1e9, 1), free_gb_before=round(free, 1))
-        out.pop('would_free_gb')
-        if orphans['count']:
-            out['freed_gb'] = round(out['freed_gb'] + orphans['gb'], 2)
-            out['native_raw_removed'] = sum(1 for f in orphans['folders'] if f.get('removed'))
-    else:
-        held = sum(r['gb'] for r in pl['roots'])
-        yes = 'frostline gc %s--yes   (removes exactly this list)' % ('--free-to %g ' % free_to if free_to else '')
-        if pl['remove'] and (free_to or free >= floor + 5 or held - total / 1e9 < 1):
-            out['next'] = yes
-        elif pl['remove']:   # the age rule frees something, but the box stays near the floor and younger records hold more
-            out['next'] = yes + ', or frostline gc --dry-run --free-to %d   (the records hold %.1f GB; this takes the oldest ' \
-                                'until %d GB are free)' % (floor + 10, held, floor + 10)
-        elif held >= 1:
-            out['next'] = ('nothing is older than %g h, but the records hold %.1f GB%s: frostline gc --dry-run --free-to %d   (the oldest '
-                           'first until %d GB are free), or --older-than 24 --keep 5' % (
-                               max(a.older_than, GC.MIN_AGE_H), held, '' if all(r['bytes_complete'] for r in pl['roots']) else ' or more',
-                               max(floor + 10, int(free) + 5), max(floor + 10, int(free) + 5)))
-        else:
-            out['next'] = 'nothing old enough: frostline gc --dry-run --older-than 24 --keep 5 looks further'
-        if orphans['count'] and not pl['remove']:
-            out['next'] = 'frostline gc --yes   (removes the %.1f GB of raw frames a killed native take left in %s)' % (orphans['gb'], R / 'tmp')
-    return out
+    return host_reads.gc(a, CommandHost(globals(), entry_file=__file__))
 
 
 def launcher_last_line(run, cap=300):
@@ -14635,104 +14494,7 @@ def cmd_snapshot(a):
 
 
 def cmd_doctor(a):
-    """canon4.6: the compatibility report of one run (stack/tools/frostline_doctor.py = frostline-doctor 1.0.0): ranked
-    missing links, root-cause signatures, resource trends. Default RUN = the current/last session's run directory;
-    writes RUN/doctor/doctor.{json,md} unless --stdout. Read-only on the run's files."""
-    import importlib.util
-    if getattr(a, 'bundle', False):
-        return _doctor_bundle(a)
-    if getattr(a, 'bisect', False):
-        return _doctor_bisect(a)
-    run = a.run
-    s = read_session()
-    live = bool(s) and s.get('state') not in ('ended', 'failed') and supervisor_alive(s)
-    failed = bool(s) and s.get('state') == 'failed'
-    if getattr(a, 'host', False) or (not run and not live and not failed and not getattr(a, 'last', False)):
-        # devx: nothing running and nothing failed -> check this machine and say what to fix
-        import frostline_hostcheck as HC
-        r = HC.run(CFG, visible_session)
-        sc = _shared_cache_state()
-        if sc.get('background') == 'failed':
-            r['shared_cache'] = sc
-            r['checks'].append({'name': 'shared cache', 'status': 'warn', 'saw': sc['note'], 'fix': sc['next']})
-            if r['status'] == 'ok':
-                r['status'] = 'warn'
-        try:   # raw frames a killed native take left behind
-            o = native_raw_orphans()
-            if o['count']:
-                r['checks'].append({'name': 'native recording scratch', 'status': 'warn', 'fix': 'frostline gc --yes',
-                                    'saw': '%d folder(s), %.1f GB of raw frames in %s: their recorder was killed and nothing reads them' % (o['count'], o['gb'], R / 'tmp')})
-                if r['status'] == 'ok':
-                    r['status'] = 'warn'
-        except Exception:   # noqa: BLE001
-            pass
-        if HUMAN:
-            print('\n'.join(HC.render(UIO, r)))
-            sys.exit(0 if r['ok'] else EXIT['error'])
-        return dict(r, cmd='doctor', mode='host')
-    if USERS.multi_user():
-        _, selected_run, _, s = _run_arg(run or 'last')
-        run = str(selected_run)
-        live = bool(s) and s.get('state') not in ('ended', 'failed') and supervisor_alive(s)
-    elif not run:
-        if not s:
-            raise Fail('no-session', 'no launch to explain yet', next='frostline doctor --host')
-        run = s['run']
-    run = str(Path(run).resolve())
-    if not os.path.isdir(run):
-        raise Fail('usage', 'not a directory: %s' % run)
-    spec = importlib.util.spec_from_file_location('fl_doctor', str(Path(__file__).resolve().with_name('frostline_doctor.py')))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    import frostline_hostcheck as HC
-    namespace = HC.launch_namespace_check(CFG)
-    if namespace and namespace['status'] == 'fail':
-        mod.HOST_CHECKS = [namespace]
-        if HUMAN and not a.stdout:
-            print('%s %s\n  %s' % (UIO.mark('fail'), namespace['saw'], namespace['fix']))
-    argv = [run, '--stdout'] if a.stdout else [run, '-o', os.path.join(run, 'doctor')]
-    if live and s.get('run') and str(Path(s['run']).resolve()) == run:   # DOGFOOD-3 F4: the live answer status and run show give
-        try:
-            import frostline_runs as FRU
-            mod.LIVE_APP_GONE = FRU.app_gone(s, True)
-        except Exception:   # noqa: BLE001 - advisory
-            pass
-    import contextlib, io
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        rc = mod.main(argv)
-    sc = _shared_cache_state()
-    try:
-        report = json.loads(buf.getvalue().strip().splitlines()[-1])
-        try:
-            report['disk'] = doctor_disk(run, s)   # free space and inodes per file system the run wrote to
-        except Exception:   # noqa: BLE001 - advisory
-            pass
-        if HUMAN and not a.stdout:
-            r = report['runs'][0]
-    except (ValueError, IndexError, KeyError):
-        print(buf.getvalue(), end='')
-        sys.exit(rc or 0)
-    if not HUMAN or a.stdout:
-        if sc.get('background') == 'failed':
-            report['shared_cache'] = sc
-        print(json.dumps(report))
-        sys.exit(rc or 0)
-    if sc.get('background') == 'failed':
-        print('%s %s. Next: %s' % (UIO.mark('warn'), sc['note'], sc['next']))
-    fs = r.get('findings') or []
-    print('%s Launch %s: %s' % (UIO.mark('ok' if r.get('outcome') in ('ok', 'ready', 'pass') else 'warn'), Path(run).name, r.get('outcome')))
-    for line in r.get('limits_hit') or []:   # tooling lane: a bound of ours this run hit, before every other finding
-        print('  %s %s' % (UIO.mark('warn'), line))
-    for f in (fs if isinstance(fs, list) else [])[:5]:
-        t = f.get('title') or f.get('summary') or f.get('id') if isinstance(f, dict) else str(f)
-        print('  · %s' % str(t)[:140])
-    for d in report.get('disk') or []:
-        print('  Disk    %s %s: %.2f GB free%s' % (d.get('what'), d.get('path'), d['free_gb'],
-                                                  ', %s%% of inodes' % d['inodes_free_pct'] if d.get('inodes_free_pct') is not None else ''))
-    if r.get('report'):
-        print('  Report  %s' % r['report'])
-    sys.exit(rc or 0)
+    return host_reads.doctor(a, CommandHost(globals(), entry_file=__file__))
 
 
 def doctor_disk(run, s):
@@ -17471,7 +17233,7 @@ def parser():
     ad.add_argument('--shared', action='store_true', help='multi-user box: add it for everyone (default: under your name, you/NAME)')
     ad.add_argument('--source-sig', help=argparse.SUPPRESS)   # lab 4 L4-0136: the client's H.source_sig of the streamed build
     ad.add_argument('--from-name', help=argparse.SUPPRESS)
-    sub.add_parser('apps', help='list installed apps', **ex('frostline apps', 'frostline apps --json'))
+    _add_registered_parser(sub, host_reads.APPS)
     rm = sub.add_parser('remove', help='remove an added app (its copy; its saved data stays: frostline data clear)', **ex(
         'frostline remove MyApp', 'frostline remove alice/MyApp --force   (an admin, another member\'s app)'))
     rm.add_argument('target', help='the added app (name, OWNER/NAME, display name or bundle id)')
@@ -17591,30 +17353,17 @@ def parser():
     d.add_argument('--started-before', type=float, metavar='EPOCH', help=argparse.SUPPRESS)   # the session keeper: leave a session started (or claimed) after this alone
     d.add_argument('--only-unclaimed', dest='unclaimed', action='store_true', help=argparse.SUPPRESS)   # down --all's row of a standby: never a claimed one
     d.add_argument('--why', help=argparse.SUPPRESS)   # who asks, in words: kept with the stop (record stop_by, RUN/stop-requests.jsonl)
-    sub.add_parser('ps', help='what is up on this box: devices, whose, how old, time left, and processes left over from ended sessions',
-                   **ex('frostline ps --json', 'frostline down --all --wait   (stop your devices and check nothing is left)'))
+    _add_registered_parser(sub, host_reads.PS)
     _add_registered_parser(sub, STATUS_SPEC)
     ctrl = sub.add_parser('control', help='Check, take or give control of the running device')
     ctrl.add_argument('action', choices=('status', 'take', 'give'))
-    dv = sub.add_parser('devices', help='the devices on this host in use: session, state, CPU budget (lab 4 L4-0097); --all adds ended ones; `devices types` lists screen sizes')
-    dv.add_argument('action', nargs='?', choices=('types',), help='types: list the supported device types and screen sizes')
-    dv.add_argument('--all', action='store_true', help='also ended and failed sessions and the runtime\'s own background device')
+    _add_registered_parser(sub, host_reads.DEVICES)
     sc = sub.add_parser('screenshot', **ex('frostline screenshot', 'frostline screenshot /var/lib/frostline/shots/home.png', 'frostline screenshot - > s.png   (PNG on stdout)'))
     sc.add_argument('path', nargs='?')
     sc.add_argument('--native', action='store_true', help='render the screen at the scale the app sees (3x: 1206x2622, Apple\'s '
                     '@3x screenshot size) instead of the presented 402x874 frame; ~0.1-0.5 s')
     sc.add_argument('--scale', type=int, choices=(1, 2, 3), help='with --native: render at this scale')
-    gc = sub.add_parser('gc', help='what Frostline keeps on disk that can go (old run and launch records), how much it frees, what each record folder holds, free space against the floor; removes only with --yes, never a pinned or live run',
-                        **ex('frostline gc --dry-run', 'frostline gc --dry-run --older-than 24 --keep 5', 'frostline gc --yes',
-                             'frostline gc --dry-run --free-to 60   (the oldest records first until 60 GB are free)',
-                             'touch RUN/PINNED   (keep a run for good; names also in STATE/gc-pins.json or FROSTLINE_GC_PIN)'))
-    gc.add_argument('--dry-run', action='store_true', help='list what would go (the default without --yes)')
-    gc.add_argument('--yes', action='store_true', help='remove exactly the listed records (and the dead hidden stages of snapshot saves)')
-    gc.add_argument('--snapshots', action='store_true', help='with --yes: also remove the stale app-data snapshots listed under `snapshots` (members\' saved logins; without this flag they are only listed)')
-    gc.add_argument('--snapshot-days', type=float, default=30.0, metavar='DAYS', help='an app-data snapshot older than this is stale (default 30)')
-    gc.add_argument('--older-than', type=float, default=72.0, metavar='HOURS', help='only records older than this (default 72; never under 0.25: a record that young may still be written)')
-    gc.add_argument('--keep', type=int, default=20, metavar='N', help='always keep the newest N of each kind (default 20)')
-    gc.add_argument('--free-to', type=float, default=None, metavar='GB', help='beyond the age rule, also take the oldest of the remaining records until this many GB would be free (never the newest --keep of a folder, a record under 15 minutes old, a pinned or a live run); `records` in the result says what each folder holds')
+    _add_registered_parser(sub, host_reads.GC)
     fwp = sub.add_parser('forward', help='what this device can reach through its owner\'s laptop: `forward ls`. A forward is added from the laptop client (frostline forward 8081): the device then reaches ADDRESS:PORT and the connection leaves from the laptop, e.g. to a local dev server or backend only the laptop can reach',
                          **ex('frostline forward ls', 'frostline forward address', 'on the laptop: frostline forward 8081'))
     fwp.add_argument('action', choices=['ls', 'address', 'agent', 'ended'], help='ls: this device\'s live forwards; address: the loopback address this device reaches them at; agent: the box end, started by the laptop client (frames on stdin/stdout)')
@@ -18002,17 +17751,7 @@ def parser():
     ra.add_argument('--timeout', type=float, default=90)
     ra.add_argument('--settle', type=float, default=None, metavar='S', help='seconds to keep after the previous reload reached home before this one starts '
                     '(0 to 300; default %g; `frostline dev` takes it from settle_s in the project reload section)' % RELOAD_SETTLE_S)
-    dc = sub.add_parser('doctor', **ex('frostline doctor            check this machine (no app running) or explain the last launch', 'frostline doctor RUN_DIR'))
-    dc.add_argument('run', nargs='?')
-    dc.add_argument('--host', action='store_true', help='check this machine even when a launch could be explained')
-    dc.add_argument('--last', action='store_true', help='explain the last launch even if it ended normally')
-    dc.add_argument('--bisect', action='store_true', help='after a failed launch: find which option it was by launching Settings, the app '
-                    'with default options, then one option at a time (each launch is ended again; needs the device free)')
-    dc.add_argument('--max-launches', type=int, default=8, help='with --bisect: stop after this many launches (default 8)')
-    dc.add_argument('--bundle', action='store_true', help='write one redacted, audited .tar.gz to attach to a bug report: versions, '
-                    'kit sha, this check, the last launch\'s doctor report and logs (secure text and tokens removed; never uploads)')
-    dc.add_argument('--out', help='with --bundle: the folder to write it in (default: .)')
-    dc.add_argument('--redact', help='with --bundle: a JSON file of extra secret values to remove')
+    _add_registered_parser(sub, host_reads.DOCTOR)
     rp = sub.add_parser('report', help='one scrubbed, audited .tar.gz bug bundle for the last session (never uploads)', **ex(
         'frostline report', 'frostline report --run DIR', 'frostline report --run SID --out /tmp --max-mb 25'))
     rp.add_argument('--run', help='a run directory or session id (default: the last session)')
@@ -18030,7 +17769,6 @@ def parser():
     ev = sub.add_parser('_evidence')   # lab 5 r9: an unmet expectation's screenshot / tree, for the client's copy
     ev.add_argument('name')
     sub.add_parser('_front-source')    # lab 5 r24: this kit's metro-ws-front.py bytes, for the client's one-call loop
-    dc.add_argument('--stdout', action='store_true')
     rl = sub.add_parser('relaunch')
     rl.add_argument('--timeout', type=float, default=120)
     rl.add_argument('--clear-state', action='store_true', help='start from the launch-time app data (Maestro clearState)')
@@ -19843,10 +19581,6 @@ def cmd_remove(a):
     return {'ok': True, 'removed': name, 'path': str(p), 'note': 'its saved data stays on each device (frostline data clear %s)' % name}
 
 
-def cmd_apps(a):
-    return {'ok': True, 'apps': apps_with_up_names(H.list_apps(CFG), H.CALLER), 'dir': str(H.apps_dir(CFG))}
-
-
 def apps_with_up_names(apps, caller):
     """DOGFOOD-2 #17: one name per app. On a team box `apps` listed T3Code (shared) next to amelia/T3Code (the caller's) and
     agents picked either. Each row now carries `up`: what to pass to `frostline up` to start exactly that app (the caller's own
@@ -20537,11 +20271,11 @@ def main():
             if registered is not None:
                 out = registered.handler(registered.bind(a), CommandHost(globals(), entry_file=__file__))
             else:
-                fn = {'prewarm': cmd_prewarm, 'add': cmd_add, 'apps': cmd_apps, 'data': cmd_data, 'push-file': cmd_push_file, 'trust': cmd_trust, '_shot': cmd_shot, '_evidence': cmd_evidence, '_front-source': cmd_front_source, 'down': cmd_down, 'control': cmd_control, 'screenshot': cmd_screenshot, 'double-tap': cmd_double_tap, 'rotate': cmd_rotate, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'pinch': cmd_pinch, 'multitouch': cmd_multitouch,
+                fn = {'prewarm': cmd_prewarm, 'add': cmd_add, 'data': cmd_data, 'push-file': cmd_push_file, 'trust': cmd_trust, '_shot': cmd_shot, '_evidence': cmd_evidence, '_front-source': cmd_front_source, 'down': cmd_down, 'control': cmd_control, 'screenshot': cmd_screenshot, 'double-tap': cmd_double_tap, 'rotate': cmd_rotate, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'pinch': cmd_pinch, 'multitouch': cmd_multitouch,
                       'expect': cmd_expect, 'swipe': cmd_swipe, 'record': cmd_record, 'capture': cmd_capture, 'take': cmd_take, 'type': cmd_type, 'key': cmd_key, 'hold': cmd_hold, 'wait-stable': cmd_wait_stable, 'wait-home': cmd_wait_home,
-                      'logs': cmd_logs, 'run': cmd_run, '_read-run': cmd_read_run, 'wait': cmd_wait, 'ps': cmd_ps, 'do': cmd_do, 'look': cmd_look, 'locate': cmd_locate, 'stats': cmd_stats, 'gc': cmd_gc, 'ui-tree': cmd_ui_tree, 'tap-label': cmd_tap_label, 'find': cmd_find, 'ocr': cmd_ocr, 'motion': cmd_motion, 'explore': cmd_explore, 'strip': cmd_strip, 'wait-for': cmd_wait_for, 'audio': cmd_audio,
-                      'restart-app': cmd_restart_app, 'relaunch': cmd_relaunch, 'doctor': cmd_doctor, 'back': cmd_back, 'flow': cmd_flow, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, '_scrub': cmd_scrub,
-                      'net': net, 'snapshot': cmd_snapshot, 'test': cmd_test, 'selftest': cmd_selftest, 'devices': cmd_devices, 'report': cmd_report, 'autopsy': autopsy,
+                      'logs': cmd_logs, 'run': cmd_run, '_read-run': cmd_read_run, 'wait': cmd_wait, 'do': cmd_do, 'look': cmd_look, 'locate': cmd_locate, 'stats': cmd_stats, 'ui-tree': cmd_ui_tree, 'tap-label': cmd_tap_label, 'find': cmd_find, 'ocr': cmd_ocr, 'motion': cmd_motion, 'explore': cmd_explore, 'strip': cmd_strip, 'wait-for': cmd_wait_for, 'audio': cmd_audio,
+                      'restart-app': cmd_restart_app, 'relaunch': cmd_relaunch, 'back': cmd_back, 'flow': cmd_flow, 'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, '_scrub': cmd_scrub,
+                      'net': net, 'snapshot': cmd_snapshot, 'test': cmd_test, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
                       '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, 'remove': cmd_remove}[a.cmd]
                 out = fn(a)
             action_ok = action_session is not None and isinstance(out, dict) and out.get('ok', True)

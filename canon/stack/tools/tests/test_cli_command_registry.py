@@ -66,9 +66,10 @@ print(json.dumps({
                 )
                 args_object = command.bind(parsed_defaults)
                 self.assertEqual(args_object, command.bind(argparse.Namespace()))
-                first = fields(args_object)[0].name
-                with self.assertRaises(FrozenInstanceError):
-                    setattr(args_object, first, getattr(args_object, first))
+                if arguments := fields(args_object):
+                    first = arguments[0].name
+                    with self.assertRaises(FrozenInstanceError):
+                        setattr(args_object, first, getattr(args_object, first))
 
     def test_skill_and_code_mode_contract(self) -> None:
         result = subprocess.run(
@@ -78,7 +79,7 @@ print(json.dumps({
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         contracts = code_mode_contracts(COMMANDS)
-        self.assertEqual(set(contracts), {"tap", "up"})
+        self.assertTrue({"tap", "up"} <= contracts.keys())
         manifest = json.loads((TOOLS / "verbs.json").read_text())
         self.assertEqual(
             {key: manifest["code_mode"]["calls"][key] for key in contracts},

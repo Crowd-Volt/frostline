@@ -155,6 +155,7 @@ TOOLS = ['frostline.py', 'frostline_shutdown.py', 'frostline_mcp.py', 'frostline
 COMMAND_TOOLS = [
     'frostline_commands/__init__.py',
     'frostline_commands/host.py',
+    'frostline_commands/host_reads.py',
     'frostline_commands/reference.py',
     'frostline_commands/registry.py',
     'frostline_commands/schema.py',
