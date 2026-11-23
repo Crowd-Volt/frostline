@@ -194,7 +194,10 @@ class CacheDisable(unittest.TestCase):
             (root / 'frostline/PROVIDER-HEAD').write_text('synthetic')
             flags = ['--cpu-list', '0'] + self.launch(root)
             entry = {'path': 'fake', 'receipt_sha256': 'receipt'}
-            ctx = dict(os=os, Path=Path, json=json, time=time, secrets=secrets,
+            helper = {'os': os, 'json': json, 'Path': Path}   # lane net-replay r2: installed_launch's child-env file step
+            exec(compile(ast.Module(body=[block(LAUNCH, lambda n: isinstance(n, ast.FunctionDef) and n.name == 'child_env_to_file')],
+                                    type_ignores=[]), '<child_env_to_file>', 'exec'), helper)
+            ctx = dict(os=os, Path=Path, json=json, time=time, secrets=secrets, child_env_to_file=helper['child_env_to_file'],
                        FL_HOME=root, FL_STATE=root, FL_CACHE=root, flags=flags,
                        args=NS(app_directory='fake.app', app_seconds=1, build_record='fake', build_sha256='sha'),
                        recipe={'_machine': {'derived': dict.fromkeys(('runtime', 'font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui'), entry)},

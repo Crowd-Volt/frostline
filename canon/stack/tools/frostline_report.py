@@ -120,7 +120,9 @@ TOKEN_SHAPES = (
 )
 
 KEYS_RE = rb'(?i)\b(?:api[_-]?key|apikey|client[_-]?secret|secret[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|passwd|pwd|token|secret)\b'
-ASSIGN_RE = rb'(?i)(\b(?:api[_-]?key|apikey|client[_-]?secret|secret[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|passwd|pwd|token|secret)\b["\']?\s*[:=]\s*)("[^"]{1,128}"|\'[^\']{1,128}\'|[^\s"\'&,;}\]]{1,128})'
+# lane net-replay r2 (REVIEW-1285 pre-existing 1): no \b before the name, so FROSTLINE_NET_TOKEN=, APP_SECRET= and MY_API_KEY=
+# (an underscore is a word character) are scrubbed too; a letter or digit next to the name still is not a match
+ASSIGN_RE = rb'(?i)((?<![A-Za-z0-9])(?:api[_-]?key|apikey|client[_-]?secret|secret[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|passwd|pwd|token|secret)(?![A-Za-z0-9])["\']?\s*[:=]\s*)("[^"]{1,128}"|\'[^\']{1,128}\'|[^\s"\'&,;}\]]{1,128})'
 
 EMAIL_RE = rb'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}'
 IP_RE = rb'(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])'

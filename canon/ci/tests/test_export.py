@@ -357,14 +357,19 @@ class TestChecks(Fixture):
         self.write('pub/lab.replay.key', '{}\n')
         self.write('pub/renamed-key.json', key_doc + '\n')
         self.write('pub/ok.json', '{"hello": "world"}\n')
+        self.write('pub/login.tape.json', '{}\n')
+        self.write('pub/renamed-tape.json', json.dumps({'format': 'frostline-net-tape', 'version': 1, 'entries': []}) + '\n')
         self.commit('cassette')
         self.export('pub/run.cassette.json\npub/renamed.json\npub/legacy.json\n'
-                    'pub/lab.replay.key\npub/renamed-key.json\npub/ok.json\n', ['--report'])
+                    'pub/lab.replay.key\npub/renamed-key.json\npub/ok.json\npub/login.tape.json\npub/renamed-tape.json\n',
+                    ['--report'])
         r = self.result('secrets')
         self.assertEqual(r['status'], 'FAIL')
         hits = {(f['path'], f['rule']) for f in r['findings'] if f['tool'] == 'own'}
         self.assertIn(('pub/run.cassette.json', 'http-replay-cassette'), hits)
         self.assertIn(('pub/renamed.json', 'http-replay-cassette'), hits)
+        self.assertIn(('pub/login.tape.json', 'http-replay-cassette'), hits)
+        self.assertIn(('pub/renamed-tape.json', 'http-replay-cassette'), hits)
         self.assertIn(('pub/legacy.json', 'http-replay-cassette'), hits)
         self.assertIn(('pub/lab.replay.key', 'http-replay-cassette'), hits)
         self.assertIn(('pub/renamed-key.json', 'http-replay-cassette'), hits)

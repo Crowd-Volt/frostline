@@ -1757,6 +1757,28 @@ def resident_worker_path(plan, home=None):
     return str(binary) if binary.is_file() else None
 
 
+def child_env_to_file(argv, folder):
+    """lane net-replay r2 (REVIEW-1285 pre-existing 2): argv with every --child-env=FROSTLINE_CHILD_ENV_<NAME>=V moved into
+    FOLDER/child-env.json (mode 0600 whatever the umask, never over an existing file or link) and one --child-env-file PATH in
+    their place. run.py expands it back (expand_child_env_file); /proc/PID/cmdline, which every user on the box can read, then
+    names only the file. Unchanged when there is none."""
+    env, rest = {}, []
+    for a in argv:
+        if a.startswith('--child-env=') and '=' in a[len('--child-env='):]:
+            k, v = a[len('--child-env='):].split('=', 1)
+            env[k] = v
+        else:
+            rest.append(a)
+    if not env:
+        return list(argv)
+    path = Path(folder) / 'child-env.json'
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        os.fchmod(f.fileno(), 0o600)
+        json.dump(env, f, sort_keys=True)
+    return rest + ['--child-env-file', str(path)]
+
+
 def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sha, xct, additions_dir, additions_sha):
     m = recipe['_machine']
     assert args.app_directory, 'installed mode launches a generic app (frostline up --app); DemoApp + Metro are lab-only'
@@ -1791,6 +1813,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     name = 'app-h85-I-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(3)
     ctl = FL_STATE / 'demoapp-launch/.local/controller-runs' / name
     (ctl / 'tmp').mkdir(parents=True, mode=0o700)
+    argv = child_env_to_file(argv, ctl / 'tmp')   # lane net-replay r2: the caller's child env off run.py's command line
     env = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C', 'PYTHONDONTWRITEBYTECODE': '1', 'GIT_OPTIONAL_LOCKS': '0',
            'ARM_RUNTIME_OUTPUT_ROOT': str(FL_STATE), 'TMPDIR': str(ctl / 'tmp'), 'FROSTLINE_HOME': str(FL_HOME),
            'FROSTLINE_STATE': str(FL_STATE), 'FROSTLINE_CACHE': str(FL_CACHE), 'OS_ACTIVITY_MODE': 'disable',

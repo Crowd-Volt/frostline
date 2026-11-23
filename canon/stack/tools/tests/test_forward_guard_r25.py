@@ -390,6 +390,7 @@ class SudoersVerbCoverage(unittest.TestCase):
         'tools/frostline_client_main.py',      # forward-run (the client's code since #1061; frostline_client.py is the entry file)
         'tools/frostline.py',                  # forward-run
         'tools/frostline_views.py',            # umount
+        'tools/frostline_net.py',              # net-lock (lane net-replay r2: a replaying device's loopback-only egress)
     }
     WRAPPERS = {'tools/frostline_setup.py': ('run_helper', 'mount_helper')}
     ADMIN_ONLY = {'tools/frostline_update.py'}                     # forward-guard --inspect/--remove: admin-only
@@ -399,6 +400,7 @@ class SudoersVerbCoverage(unittest.TestCase):
         'tools/frostline_guard_uninstall.py',
         'tools/frostline_mount.py',
         'tools/frostline_nsguard.py',
+        'tools/frostline_netlock.py',                              # the verb's implementation (its usage text)
         'kit/install.sh',                                          # the grants' own source (read by _grants())
         'kit/make_kit412.py',
     }
@@ -839,6 +841,7 @@ class SudoersEmission(unittest.TestCase):
                 '/usr/bin/python3 -B $P/stack/tools/frostline_mount.py image-umount *',
                 '/usr/bin/python3 -B $P/stack/tools/frostline_mount.py image-remove *',
                 '/usr/bin/python3 -B $P/stack/tools/frostline_mount.py forward-guard --check',
+                '/usr/bin/python3 -B $P/stack/tools/frostline_mount.py net-lock *',
                 '/usr/bin/python3 -B $P/stack/tools/frostline_nsguard.py *',
                 '/usr/bin/python3 -B $P/stack/tools/stallsnap.py *',
                 '/usr/bin/bash $P/stack/tools/sigtrace.sh *']
