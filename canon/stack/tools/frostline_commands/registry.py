@@ -1,5 +1,6 @@
 """The declarations that own their CLI handlers and reference metadata."""
 
+from .capture import COMMANDS as CAPTURE
 from .conditions import COMMANDS as CONDITIONS
 from .host_reads import COMMANDS as HOST_READS
 from .input import COMMANDS as INPUT
@@ -20,4 +21,5 @@ COMMANDS = (
     *CONDITIONS,
     *LOGS,
     *LIFECYCLE,
+    *CAPTURE,
 )

@@ -10,7 +10,11 @@ import sys
 import tempfile
 import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Never
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -138,6 +142,41 @@ class Fit(unittest.TestCase):
             with self.subTest(bad=bad):
                 with self.assertRaises(F.Fail):
                     F.record_interval_ms(args(*bad))
+
+    def test_registered_native_record_keeps_the_host_for_the_first_frame(self) -> None:
+        from frostline_commands.capture import RECORD, record
+        from frostline_commands.host import Host
+
+        class RecorderReached(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / 'take'
+            parsed = F.parser().parse_args([
+                'record', str(path), '--native', '--seconds', '0.1', '--quiet',
+            ])
+            session = {'id': 'take-session', 'frames': str(frames_dir(1))}
+            rgba = bytes((0, 0, 0, 255))
+
+            def native_recorder(
+                _frames: Path, raw_dir: Path, destination: Path, _seconds: float,
+                *, first_frame: Callable[[], tuple[bytes, int, int, int | None]],
+                **_options: object,
+            ) -> Never:
+                self.assertEqual(raw_dir.parent, root / 'tmp')
+                self.assertEqual(destination, path)
+                self.assertEqual(first_frame(), (rgba, 1, 1, 1))
+                raise RecorderReached
+
+            with (
+                mock.patch.object(F, 'R', root),
+                mock.patch.object(F, 'native_frame', return_value=(rgba, 1, 1, {'scale': 1})),
+                mock.patch.object(os, 'statvfs', return_value=SimpleNamespace(f_bavail=2**24, f_frsize=4096)),
+                mock.patch.object(REC, 'NativeRecorder', side_effect=native_recorder),
+                self.assertRaises(RecorderReached),
+            ):
+                record(RECORD.bind(parsed), Host(vars(F)), session=session)
 
     def test_raw_with_video_is_refused_before_the_take(self):
         a = args('--raw', '--video', '--seconds', '5')

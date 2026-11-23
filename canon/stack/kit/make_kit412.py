@@ -161,6 +161,7 @@ COMMAND_TOOLS = [
     'frostline_commands/lifecycle.py',
     'frostline_commands/observation.py',
     'frostline_commands/host_reads.py',
+    'frostline_commands/capture.py',
     'frostline_commands/reference.py',
     'frostline_commands/registry.py',
     'frostline_commands/schema.py',
