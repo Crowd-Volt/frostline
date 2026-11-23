@@ -1,7 +1,6 @@
 """tooling lane (TOOLING-GAP-AUDIT row 8): `frostline stats`. The app's frame rate comes only from the Metal layer's frame
 statistics; the screen's and the compositor's rates are named as such; memory and CPU come from /proc.
 Run: python3 -m unittest canon/stack/tools/tests/test_stats.py"""
-from _scratch import scratch_dir
 import os
 import struct
 import sys
@@ -9,14 +8,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-stats-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
-import frostline_stats as ST   # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_stats as ST  # noqa: E402
 
 # the line FLIndiumMetal.mm writes (runtime/indium-metal, fl_stats_main), with the log prefix of an app's stderr
 LINE = ('2026-11-17 23:10:01.123 Game[77:1a] FLIndiumMetal: framestats mode=linear frames=%d interval_ms p50=%.1f p90=%.1f mean=%.1f '

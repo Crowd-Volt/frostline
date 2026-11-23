@@ -605,7 +605,7 @@ class Admission(unittest.TestCase):
                 overlay.require_local(True, env={})
 
     def test_real_cli_refuses_team_admin_solo_and_member(self) -> None:
-        cli = TOOLS / "frostline.py"
+        cli = TOOLS / "frostline_core.py"
         shim = f"""
 import runpy, sys
 sys.path.insert(0, {str(TOOLS)!r})
@@ -820,7 +820,7 @@ class CacheAndProvenance(unittest.TestCase):
             "args": SimpleNamespace(dev_overlay_snapshot=Path("/private/snapshot")),
             "os": SimpleNamespace(environ={"FROSTLINE_HOME": str(kit)}),
             "load": load,
-            "__file__": str(kit / "frostline/runtime/demoapp-launch/run.py"),
+            "CLI_FILE": str(kit / "frostline/runtime/demoapp-launch/run.py"),
         }
         with self.assertRaises(StopIteration):
             execute([stage], ctx)
@@ -1081,7 +1081,7 @@ class CacheAndProvenance(unittest.TestCase):
                 "alive": False,
             }
             learn = block(
-                TOOLS / "frostline.py",
+                TOOLS / "frostline_core.py",
                 lambda n: (
                     isinstance(n, ast.FunctionDef)
                     and n.name == "_learn_services_at_down"
@@ -1230,7 +1230,7 @@ class CacheAndProvenance(unittest.TestCase):
         self,
     ) -> None:
         resume = block(
-            TOOLS / "frostline.py",
+            TOOLS / "frostline_core.py",
             lambda n: isinstance(n, ast.FunctionDef) and n.name == "_supervise_resume",
         )
         existing = Mock()
@@ -1290,7 +1290,7 @@ class CacheAndProvenance(unittest.TestCase):
 
     def test_generic_app_readiness_requires_native_overlay_receipt(self) -> None:
         supervisor = block(
-            TOOLS / "frostline.py",
+            TOOLS / "frostline_core.py",
             lambda n: isinstance(n, ast.FunctionDef) and n.name == "cmd_supervise",
         )
         gate = next(

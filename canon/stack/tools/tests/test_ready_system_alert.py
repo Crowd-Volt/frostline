@@ -1,7 +1,6 @@
 """lab 5 r9: an app that asks for a permission at launch is ready when its system alert is on screen. Since 4.37.5 the alert
 deactivates the app's scene (as on a device), so the ui-ready milestone cannot come before someone answers it, and `up`
 waited out the 10 s settle fallback (MEASURED on a lab box, NetNewsWire: up 10.4 s on 4.37.4, 18.8 s on 4.37.5)."""
-from _scratch import scratch_dir
 import os
 import sys
 import tempfile
@@ -11,13 +10,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 sys.dont_write_bytecode = True
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-ready-alert-'))
 sys.argv = ['frostline']
-import frostline as F   # noqa: E402
+import frostline_core as F  # noqa: E402
 
 ALERT = (b'frostline-scene-deactivation sent reasons=0x0->0x1000 why=system-alert\n'
          b'frostline-system-alert show serial=1 pid=7 title="\xe2\x80\x9cNetNewsWire\xe2\x80\x9d Would Like to Send You Notifications" '

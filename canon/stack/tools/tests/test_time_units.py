@@ -5,8 +5,8 @@ import argparse
 import importlib.util
 import os
 import sys
-import time
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent.parent
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 _state = tempfile.TemporaryDirectory()
 os.environ.setdefault('FROSTLINE_STATE', _state.name)
-spec = importlib.util.spec_from_file_location('fl_units', HERE / 'frostline.py')
+spec = importlib.util.spec_from_file_location('fl_units', HERE / 'frostline_core.py')
 fl = importlib.util.module_from_spec(spec)
 sys.argv = ['frostline']
 spec.loader.exec_module(fl)

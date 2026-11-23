@@ -1,6 +1,5 @@
 """tooling lane (TOOLING-GAP-AUDIT row 7): `frostline ps` and `frostline down --all --wait`.
 Run: python3 -m unittest canon/stack/tools/tests/test_ps.py"""
-from _scratch import scratch_dir
 import json
 import os
 import subprocess
@@ -11,14 +10,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-ps-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
-import frostline_ps as PS   # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_ps as PS  # noqa: E402
 
 P1, P2, P3 = '/var/lib/frostline/dn-aaaaaa11/p', '/var/lib/frostline/dn-bbbbbb22/p', '/var/lib/frostline/dn-cccccc33/p'
 

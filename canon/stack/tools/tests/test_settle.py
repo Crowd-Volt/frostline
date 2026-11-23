@@ -1,6 +1,5 @@
 """lab 5 r6 (audit rows 2 and 4, dogfood 1 item 12, root wishlist 11-17): input verbs wait for "changed, then still" and
 report their effect; a spinner does not keep a wait from ending; a slow drag leaves the long-press slop at once."""
-from _scratch import scratch_dir
 import argparse
 import math
 import os
@@ -10,13 +9,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 sys.dont_write_bytecode = True
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-settle-'))
 sys.argv = ['frostline']
-import frostline as F   # noqa: E402
+import frostline_core as F  # noqa: E402
 
 NT = F.TILE_COLS * F.TILE_ROWS
 

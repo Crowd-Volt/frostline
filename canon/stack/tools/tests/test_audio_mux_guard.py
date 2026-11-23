@@ -1,6 +1,5 @@
 """lab 4 L4-0171: `audio --mux` uses the take's own session capture and refuses a capture that is not the take's; run names
 are single-use."""
-from _scratch import scratch_dir
 import json
 import os
 import struct
@@ -10,12 +9,14 @@ import types
 import unittest
 from pathlib import Path
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-mux-'))
 sys.argv = ['frostline']
-import frostline as F   # noqa: E402
+import frostline_core as F  # noqa: E402
 
 
 def capture(d, epoch_ns, seconds=10, rate=48000):

@@ -2,22 +2,23 @@
 host-owned control folder (R/control/<run name>/launch.json), never from RUN/result.json, which the device can write; the
 bootstrap donor named by a device PID receipt counts only below the session's runner."""
 
-from _scratch import scratch_dir
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
+
+from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-execrec-'))
-import frostline as F  # noqa: E402
+import frostline_core as F  # noqa: E402
 import frostline_exec as E  # noqa: E402
 
 NAME = '20261120T150000Z-abcd'

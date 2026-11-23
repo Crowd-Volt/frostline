@@ -1,7 +1,6 @@
 """R13 piece 3: `up --from DEVICE` starts a device with a copy of another stopped device's saved app data of the app being launched (one login
 serves N agents). Copy-on-write where the filesystem has it, a plain copy otherwise, a size cap, never an overwrite, only the caller's own devices.
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_app_data_fork"""
-from _scratch import scratch_dir
 import errno
 import hashlib
 import json
@@ -13,6 +12,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
@@ -21,8 +22,9 @@ sys.dont_write_bytecode = True
 _argv = sys.argv
 sys.argv = ['frostline']
 import appdata  # noqa: E402
-import frostline as F  # noqa: E402
+import frostline_core as F  # noqa: E402
 import frostline_users as U  # noqa: E402
+
 sys.argv = _argv
 
 BUNDLE = 'com.example.app'

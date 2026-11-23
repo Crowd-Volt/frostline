@@ -62,7 +62,7 @@ class OwnDevices(unittest.TestCase):
 
 class CliWiring(unittest.TestCase):
     """the CLI's auto loop and busy hints (frostline.py is a script with module-level side effects: checked as source)"""
-    SRC = (TOOLS / 'frostline.py').read_text()
+    SRC = (TOOLS / 'frostline_core.py').read_text()
 
     def test_auto_uses_own_names_on_a_shared_box(self):
         body = self.SRC[self.SRC.index('def _auto_names'):self.SRC.index('def _another_device_text')]

@@ -2,7 +2,6 @@
 on a field that already has focus. The journal rows, the mapping to flow steps, the file text (deterministic, secrets as
 ${SECRET_n} placeholders, never a raw secret), overwrite protection, the CLI and client splits, and that a saved document
 loads as a supported flow. Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_recipe_save"""
-from _scratch import scratch_dir
 import argparse
 import importlib.util
 import io
@@ -15,6 +14,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 TOOLS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS_DIR.parent))
@@ -22,9 +23,10 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-rs-'))
 sys.dont_write_bytecode = True
 _argv = sys.argv
 sys.argv = ['frostline']
-import frostline as F           # noqa: E402
-import frostline_project as P   # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_project as P  # noqa: E402
 import frostline_recipes as RC  # noqa: E402
+
 sys.argv = _argv
 _cspec = importlib.util.spec_from_file_location('frostline_client_rs', TOOLS_DIR / 'frostline_client_main.py')
 FCL = importlib.util.module_from_spec(_cspec)

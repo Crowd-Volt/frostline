@@ -2,7 +2,6 @@
 CPUWeight=idle) and on the background quarter only while a foreground launch is before its first screen; the order-record and
 LaunchServices passes keep the quarter; FROSTLINE_BG_CPUS=quarter keeps the old rule.
 Run: python3 -m unittest canon/stack/tools/tests/test_bg_build_cpus.py"""
-from _scratch import scratch_dir
 import json
 import os
 import sys
@@ -13,13 +12,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-bgcpus-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
+import frostline_core as F  # noqa: E402
 
 
 class BuildCpus(unittest.TestCase):

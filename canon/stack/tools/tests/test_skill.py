@@ -1,6 +1,5 @@
 """`frostline skill`: prints where the agent cheat sheet is, installs it only where asked, and the skill stays in shape
 (frontmatter, under 285 lines, every `frostline <cmd>` it shows is a real command or one it marks as a later release)."""
-from _scratch import scratch_dir
 import contextlib
 import io
 import json
@@ -11,9 +10,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
-import frostline_skill as S   # noqa: E402
+import frostline_skill as S  # noqa: E402
 
 KIT = HERE.parents[1]   # canon/ (stack/tools/../..), laid out like an unpacked kit
 SKILL = KIT / 'docs/agent/SKILL.md'
@@ -92,7 +93,7 @@ class SkillFile(unittest.TestCase):
         sys.argv = ['frostline']
         os.environ.setdefault('FROSTLINE_HOME', str(KIT))
         os.environ.setdefault('FROSTLINE_STATE', scratch_dir(self.addCleanup, prefix='fl-skill-'))
-        import frostline as F
+        import frostline_core as F
         sub = next(a for a in F.parser()._subparsers._group_actions)
         known = set(sub.choices) | {'setup', 'update', 'mcp', 'exec', 'skill', 'view'}   # dispatched before argparse (view: L4-0202)
         text = SKILL.read_text()

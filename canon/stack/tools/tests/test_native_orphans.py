@@ -1,7 +1,6 @@
 """a killed native recorder (inbox/tooling/FROM-root-killed-recorder-raw-leak.md): the switch does not outlive its recorder, gc reclaims the
 scratch folder it left, status and doctor count it, and `record --stop` returns the video already encoded.
 Run: python3 -m unittest canon/stack/tools/tests/test_native_orphans.py"""
-from _scratch import scratch_dir
 import os
 import signal
 import subprocess
@@ -11,13 +10,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-orphans-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline_record as REC   # noqa: E402
+import frostline_record as REC  # noqa: E402
 
 
 def dead_pid():
@@ -97,7 +98,7 @@ class Orphans(unittest.TestCase):
         self.assertTrue(live.exists() and (self.tmp / 'something-else').exists())
 
     def test_gc_lists_then_reclaims_what_a_killed_take_left(self):
-        import frostline as F
+        import frostline_core as F
         gone = self.host(dead_pid(), 1, size=2 << 20)
         runs = self.t / 'runs'
         runs.mkdir()
@@ -114,7 +115,7 @@ class Orphans(unittest.TestCase):
             self.assertNotIn('native_raw', F.cmd_gc(p.parse_args(['gc'])))
 
     def test_status_says_how_much_a_killed_take_left(self):
-        import frostline as F
+        import frostline_core as F
         self.host(dead_pid(), 1, size=2 << 20)
         with mock.patch.object(F, 'R', self.t):
             o = F.native_raw_orphans()

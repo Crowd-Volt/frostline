@@ -1,7 +1,6 @@
 """lab 4 (inbox/tooling/FROM-lab4-flow-errno28-no-path.md): a flow died with "[Errno 28] No space left on device" and no path while saving failure evidence.
 Evidence is a courtesy: it must not replace the step's own failure, and an OSError must name the operation, the path and the room left.
 Run: python3 -m unittest canon/stack/tools/tests/test_flow_evidence_enospc.py"""
-from _scratch import scratch_dir
 import errno
 import os
 import sys
@@ -9,13 +8,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-enospc-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline_errors as ERR   # noqa: E402
+import frostline_errors as ERR  # noqa: E402
 
 
 class OsErrorWhere(unittest.TestCase):
@@ -43,7 +44,7 @@ class OsErrorWhere(unittest.TestCase):
 
 class FlowFailureEvidence(unittest.TestCase):
     def test_the_evidence_of_a_failed_step_never_hides_the_failure(self):
-        import frostline as F
+        import frostline_core as F
         run = Path(scratch_dir(self.addCleanup, prefix='fl-enospc-run-'))
         w = F.Expect.__new__(F.Expect)
         w.s, w.step = {'run': str(run)}, 'step one'
@@ -55,7 +56,7 @@ class FlowFailureEvidence(unittest.TestCase):
         self.assertIn(str(run / 'expect'), out['evidence_error'])
 
     def test_the_flow_failure_screenshot_is_evidence_not_the_flow_s_cause_of_death(self):
-        import frostline as F
+        import frostline_core as F
         d = Path(scratch_dir(self.addCleanup, prefix='fl-enospc-flow-'))
         failure = {}
         with mock.patch.object(Path, 'write_bytes', side_effect=OSError(errno.ENOSPC, 'No space left on device')):
@@ -71,7 +72,7 @@ class WhereTheRoomWent(unittest.TestCase):
     """lab 4 asks 2 and 3: `doctor` says how much room each file system the run wrote to has, and the session sample carries the device prefix tmpfs use"""
 
     def test_doctor_names_every_file_system_once_with_free_space_and_inodes(self):
-        import frostline as F
+        import frostline_core as F
         d = Path(scratch_dir(self.addCleanup, prefix='fl-disk-'))
         (d / 'run').mkdir()
         (d / 'prefix').mkdir()

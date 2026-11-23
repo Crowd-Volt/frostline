@@ -1,11 +1,12 @@
 """tooling lane: a launch that fails because the launcher itself gave up says the launcher's last line (it was only in
 RUN/run/launch.stderr, which the caller cannot read). Run: python3 -m unittest canon/stack/tools/tests/test_launch_failed_why.py"""
-from _scratch import scratch_dir
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -13,7 +14,7 @@ os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-lfw-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
+import frostline_core as F  # noqa: E402
 
 
 class Why(unittest.TestCase):
@@ -44,7 +45,7 @@ class Why(unittest.TestCase):
         self.assertNotIn('hunter2', line)
 
     def test_the_supervisor_adds_it_to_the_reason(self):
-        src = (HERE / 'frostline.py').read_text()
+        src = (HERE / 'frostline_core.py').read_text()
         self.assertIn("reason += ': the launcher said: ' + why", src)
 
 

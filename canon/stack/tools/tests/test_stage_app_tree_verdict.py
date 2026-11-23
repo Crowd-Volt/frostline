@@ -74,7 +74,7 @@ class Helper:
 
 
 def load(apps: Path, helper: Helper) -> Record:
-    tree = ast.parse((HERE.parent / "frostline.py").read_text())
+    tree = ast.parse((HERE.parent / "frostline_core.py").read_text())
     keep: list[ast.stmt] = [
         n
         for n in tree.body

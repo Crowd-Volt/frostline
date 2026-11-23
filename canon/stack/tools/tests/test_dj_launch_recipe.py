@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent.parent
 os.environ.setdefault("FROSTLINE_HOME", str(HERE.parent))
 os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="launch-recipe-"))
 sys.path.insert(0, str(HERE))
-spec = importlib.util.spec_from_file_location("fl_djrecipe", HERE / "frostline.py")
+spec = importlib.util.spec_from_file_location("fl_djrecipe", HERE / "frostline_core.py")
 assert spec and spec.loader
 fl = importlib.util.module_from_spec(spec)
 with mock.patch.object(sys, "argv", ["frostline"]):

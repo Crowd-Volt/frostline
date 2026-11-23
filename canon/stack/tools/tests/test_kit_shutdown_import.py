@@ -5,13 +5,13 @@ Only source tools are staged; this does not build a runtime or qualify a full ki
 import ast
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 STACK = Path(__file__).resolve().parents[2]
 
@@ -43,7 +43,7 @@ class KitShutdownImport(unittest.TestCase):
         script = '''import ast,json,sys
 from pathlib import Path
 sys.path.insert(0,sys.argv[1])
-tree=ast.parse((Path(sys.argv[1])/'frostline.py').read_text())
+tree=ast.parse((Path(sys.argv[1])/'frostline_core.py').read_text())
 node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='shutdown_resources')
 state=Path(sys.argv[2])/'state'
 ns=dict(R=state,roots=lambda s:[],own_app_run=lambda s:None,Fail=RuntimeError)
@@ -65,7 +65,7 @@ print(json.dumps(ns['shutdown_resources']({'prefix':str(state/'dn-12345678/p')})
     def test_packaged_pixel_quiet_dependency_closure(self):
         script = """import ast,sys,struct,os,time,hashlib,json
 from pathlib import Path
-p=Path(sys.argv[1])/'frostline.py'
+p=Path(sys.argv[1])/'frostline_core.py'
 tree=ast.parse(p.read_text())
 names={'_flow_read_file','flow_frame','_flow_change','flow_settle','content_sha'}
 nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names]

@@ -251,58 +251,16 @@ def ahead(verb, opt):
 
 
 def cli_calls():
-    """{(verb, --option): the rest of its add_argument line} from frostline.py's argparse calls (sub.add_parser +
-    VAR.add_argument; tap-label/find share a loop; option helpers applied to a tuple of verbs: add_expect_args, add_settle_args)"""
-    import re
+    """Inspect options on the same argparse actions the real CLI uses."""
     tools = Path(TREE) / 'canon/stack/tools' if TREE else TOOLS
-    source_path = tools / 'frostline.py'
-    src = source_path.read_text()
-    parser_modules = ('frostline_open_url.py', 'frostline_posture.py',
-                      'frostline_cliux.py', 'frostline_look.py', 'frostline_record.py')
-    for name in parser_modules:
-        path = tools / name
-        if path.is_file():
-            src += '\n' + re.sub(r"\(\s*'", "('", path.read_text().replace('"', "'"))
-    calls = {}
-    starts = [(m.start(), m.group(1), [m.group(2)]) for m in re.finditer(r"^\s+(\w+) = sub\.add_parser\('([\w-]+)'", src, re.M)]
-    starts += [(m.start(), 'tl', ['tap-label', 'find']) for m in re.finditer(r"for name in \('tap-label', 'find'\):", src)]
-    starts.sort()
-    for i, (pos, var, verbs) in enumerate(starts):
-        end = starts[i + 1][0] if i + 1 < len(starts) else pos + 6000
-        block = src[pos:end]
-        groups = re.findall(r"^\s*(\w+) = %s\.add_mutually_exclusive_group\(" % re.escape(var), block, re.M)
-        variables = '|'.join(map(re.escape, [var, *groups]))
-        for m in re.finditer(r"\b(?:%s)\.add_argument\('(--[\w-]+)'([^\n]*)" % variables, block):
-            for v in verbs:
-                calls.setdefault((v, m.group(1)), m.group(2))
-    for m in re.finditer(r"\bg\.add_argument\('(--[\w-]+)'([^\n]*)", src):   # the logs source group
-        calls.setdefault(('logs', m.group(1)), m.group(2))
-    for helper, tup in (('add_expect_args', 'EXPECT_ACTIONS'), ('add_settle_args', 'SETTLE_ACTIONS')):
-        m = re.search(r"^%s = \(([^)]*)\)" % tup, src, re.M)
-        f = re.search(r"^def %s\(p\):\n(.*?)(?=^\S)" % helper, src, re.M | re.S)
-        if m and f and re.search(r"%s\(sub\.choices" % helper, src):
-            for o in re.finditer(r"\bg\.add_argument\('(--[\w-]+)'([^\n]*)", f.group(1)):
-                for v in re.findall(r"'([\w-]+)'", m.group(1)):
-                    calls[(v, o.group(1))] = o.group(2)
-    region = source_path.with_name('frostline_region_record.py')
-    if region.exists():
-        watch = region.read_text().split('def add_watch_arguments(', 1)[1].split('def point_rect', 1)[0]
-        for arg in re.finditer(r'''(?:parser|target)\.add_argument\(\s*['"](\-\-[\w-]+)['"](.*?)\)''', watch, re.S):
-            calls[('watch', arg[1])] = arg[2]
-    parser_tools = Path(TREE) / 'canon/stack/tools' if TREE else TOOLS
-    if (parser_tools / 'frostline_commands').is_dir():
-        with tempfile.TemporaryDirectory() as state:
-            env = dict(os.environ, FROSTLINE_HOME=str(parser_tools.parent), FROSTLINE_STATE=state)
-            probe = """import argparse, json, sys
+    probe = """import argparse, json, sys
 sys.path.insert(0, sys.argv[1])
 import frostline
-from frostline_commands.registry import COMMANDS
 parser = frostline.parser()
 subparsers = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
 rows = []
-# find reuses the tap-label declaration while keeping its own dispatch.
-for verb in ('find', *(command.name for command in COMMANDS)):
-    for action in subparsers.choices[verb]._actions:
+for verb, command in subparsers.choices.items():
+    for action in command._actions:
         if isinstance(action, (argparse._StoreTrueAction, argparse._StoreFalseAction, argparse._CountAction)):
             kind = 'store_true'
         elif isinstance(action, argparse._AppendAction):
@@ -313,10 +271,10 @@ for verb in ('find', *(command.name for command in COMMANDS)):
                     for opt in action.option_strings)
 print(json.dumps(rows))
 """
-            data = subprocess.check_output([sys.executable, '-B', '-c', probe, str(parser_tools)], env=env)
-        for verb, option, kind in json.loads(data):
-            calls[(verb, option)] = kind
-    return calls
+    with tempfile.TemporaryDirectory() as state:
+        env = dict(os.environ, FROSTLINE_HOME=str(tools.parent), FROSTLINE_STATE=state)
+        data = subprocess.check_output([sys.executable, '-B', '-c', probe, str(tools)], env=env)
+    return {(verb, option): kind for verb, option, kind in json.loads(data)}
 
 
 def cli_options():

@@ -1,16 +1,17 @@
 """flow-speed r1/r2: waitForAnimationToEnd counts quiet that already passed since the previous step's settled tap in the same app
 generation (never from before that tap, never across any other step); the tap settle itself is the old 500 ms."""
-from _scratch import scratch_dir
 import os
 import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from _scratch import scratch_dir
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault('FROSTLINE_HOME', str(Path(__file__).resolve().parents[2]))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fast-settle-test-'))
-import frostline as F  # noqa: E402
+import frostline_core as F  # noqa: E402
 
 
 class Clock:

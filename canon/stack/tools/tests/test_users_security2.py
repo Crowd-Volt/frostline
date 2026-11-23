@@ -2,7 +2,6 @@
 here as a test that it no longer works. CLI-level checks reuse test_users_security's child runner (multi-user mode switched on,
 SUDO_USER naming a member, the member's stage roots given by T_STAGE).
 Run: python3 -m unittest canon/stack/tools/tests/test_users_security2.py"""
-from _scratch import scratch_dir
 import ctypes
 import importlib.util
 import json
@@ -15,12 +14,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / 'tests'))
 sys.dont_write_bytecode = True
-import frostline_users as U   # noqa: E402
-from test_users_security import cli, StateCase, FCL   # noqa: E402
+import frostline_users as U  # noqa: E402
+from test_users_security import FCL, StateCase, cli  # noqa: E402
 
 _kit = tempfile.TemporaryDirectory()
 
@@ -197,7 +198,7 @@ class N3Outputs(StageCase):
         self.assertEqual(os.stat(self.stage / 'take' / 'hard').st_ino != os.stat(self.victim).st_ino, True)
 
     def test_one_helper_for_every_output_option(self):
-        src = (HERE / 'frostline.py').read_text()
+        src = (HERE / 'frostline_core.py').read_text()
         body = src[src.index('def _member_io(a):'):src.index('def _member_io_finish():')]
         for needle in ("a.out = OUTS.dir(a.out or '.')", 'a.out = OUTS.dir(raw', 'a.out = OUTS.file(a.out)',
                        'a.out = OUTS.dir(a.out or a.recording)', 'a.dir = OUTS.dir(a.dir)', 'a.plot = OUTS.file(a.plot)',
@@ -389,7 +390,7 @@ class N7Reads(StageCase):
             self.assertEqual(out.get('error'), 'not-found', '%s: %s' % (args, text[-300:]))   # unreadable = absent, whichever way it is named
             self.assertNotIn('private', text)
             self.assertNotIn('bob secret', text)
-        src = (HERE / 'frostline.py').read_text()   # lab 4 t80 (MEASURED): a session id looked up from an unreadable cwd gave a
+        src = (HERE / 'frostline_core.py').read_text()   # lab 4 t80 (MEASURED): a session id looked up from an unreadable cwd gave a
         body = src[src.index('def _own_run(arg):'):src.index('def _member_io(a):')]   # traceback; the lookup is inside the try now
         self.assertIn("else Path(CFG.runs) / str(arg)", body)   # never relative to the caller's cwd
 

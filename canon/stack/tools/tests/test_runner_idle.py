@@ -1,5 +1,4 @@
 """tooling r32: runner python idle wakeups and event-driven waits (pidfd/inotify, monitor idle cadence, flmslc serve)."""
-from _scratch import scratch_dir
 import importlib.util
 import json
 import os
@@ -11,6 +10,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+
+from _scratch import scratch_dir
 
 TOOLS = Path(__file__).resolve().parents[1]
 REPO = TOOLS.parents[2]
@@ -97,6 +98,7 @@ class BlockingWaits(unittest.TestCase):
 
     def test_poll_fds_works_above_fd_1024(self):
         import resource
+
         import frostline_watch as FW
         soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
         if soft <= 1030:
@@ -251,7 +253,7 @@ class MonitorIdleAndRelease(unittest.TestCase):
 
 class SupervisorIdle(unittest.TestCase):
     def test_boot_id_is_cached_and_repin_follow_is_stat_gated(self):
-        import frostline as F
+        import frostline_core as F
         b1 = F._boot_id()
         self.assertIsNotNone(b1)
         self.assertEqual(F._boot_id(), b1)
@@ -277,7 +279,7 @@ class SupervisorIdle(unittest.TestCase):
                 F.SESSION, F.read_session = old_sess, old_read
 
     def test_supervise_tail_stop_file_wakes_immediately_even_after_dir_replacement(self):
-        import frostline as F
+        import frostline_core as F
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
             state_dir = d / 'state'; state_dir.mkdir()
@@ -318,7 +320,7 @@ class SupervisorIdle(unittest.TestCase):
                     proc.wait()
 
     def test_supervise_tail_rebinds_app_pidfd_on_receipt_change_and_leaks_no_fd(self):
-        import frostline as F
+        import frostline_core as F
         import frostline_runs as FRU
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)

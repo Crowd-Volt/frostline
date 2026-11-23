@@ -69,7 +69,7 @@ class SnapshotBounds(unittest.TestCase):
         self.refuse(header('app', kind=tarfile.DIRTYPE) + b'\0'*1024, RecursionError('extended header chain'))
 
     def test_member_io_discards_outputs_on_unexpected_error(self):
-        source = TOOLS / 'frostline.py'
+        source = TOOLS / 'frostline_core.py'
         node = next(n for n in ast.parse(source.read_text()).body if isinstance(n, ast.FunctionDef) and n.name == '_member_io')
         with tempfile.TemporaryDirectory() as d:
             users = mock.Mock(Outputs=U.Outputs, StageError=U.StageError)

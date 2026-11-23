@@ -4,7 +4,6 @@ with its structured configuration), and RN/Metro-free default `--help`.
 
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_extension_seam_stack_agnostic
 """
-from _scratch import scratch_dir
 import errno
 import importlib.util
 import json
@@ -22,6 +21,8 @@ from pathlib import Path
 from types import FunctionType
 from unittest import mock
 
+from _scratch import scratch_dir
+
 TOOLS_DIR = Path(__file__).resolve().parents[1]
 KIT_DIR = TOOLS_DIR.parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
@@ -29,12 +30,12 @@ os.environ.setdefault('FROSTLINE_HOME', str(TOOLS_DIR.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-seam2-'))
 sys.dont_write_bytecode = True
 
-import frostline_compare as CMP        # noqa: E402
+import frostline_compare as CMP  # noqa: E402
 import frostline_compare_images as IMG  # noqa: E402
-import frostline_dev as DV             # noqa: E402
-import frostline_devsource as DS       # noqa: E402
-import frostline_project as P          # noqa: E402
-import frostline_svc as S              # noqa: E402
+import frostline_dev as DV  # noqa: E402
+import frostline_devsource as DS  # noqa: E402
+import frostline_project as P  # noqa: E402
+import frostline_svc as S  # noqa: E402
 
 _cspec = importlib.util.spec_from_file_location('frostline_client_seam2', TOOLS_DIR / 'frostline_client_main.py')
 FCL = importlib.util.module_from_spec(_cspec)
@@ -229,7 +230,7 @@ class ZeroConfigAppCompare(unittest.TestCase):
 
     def test_app_compare_falls_back_on_metal_mismatch_and_every_full_start_response(self):
         # 1. Verify production _relaunch_stage emits needs='down + up' on metal-mismatch and no-device-host.
-        fl_src = (TOOLS_DIR / 'frostline.py').read_text()
+        fl_src = (TOOLS_DIR / 'frostline_core.py').read_text()
         relaunch_start = fl_src.index('def _relaunch_stage(s, a):')
         relaunch_end = fl_src.index('\ndef _macho_slice(', relaunch_start)
         relaunch_body = fl_src[relaunch_start:relaunch_end]
@@ -1108,7 +1109,7 @@ class StackAgnosticHelpSurface(unittest.TestCase):
         argv = sys.argv
         sys.argv = ['frostline']
         try:
-            import frostline as FL
+            import frostline_core as FL
             p = FL.parser()
         finally:
             sys.argv = argv

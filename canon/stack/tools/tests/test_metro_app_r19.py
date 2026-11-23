@@ -14,6 +14,8 @@ def _tmpdir(prefix='tmp'):
     _TEMP_DIRS.append(d)
     return d
 import atexit as _atexit
+
+
 @_atexit.register
 def _clean_tmp_dirs():
     import shutil as _sh
@@ -284,7 +286,7 @@ class UpCheck(unittest.TestCase):
         os.environ['FROSTLINE_HOME'] = os.path.dirname(os.path.dirname(os.path.abspath(TOOLS)))
         os.environ.setdefault('FROSTLINE_STATE', _tmpdir(prefix='metro-app-'))
         sys.argv = ['frostline']
-        import frostline as F
+        import frostline_core as F
         cls.F = F
 
     def check(self, trees, fronts, route='front', deadline=60.0):

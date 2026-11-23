@@ -388,7 +388,7 @@ class SudoersVerbCoverage(unittest.TestCase):
         'tools/frostline_setup.py',            # the runtime image verbs, through run_helper/mount_helper
         'tools/frostline_hostcheck.py',        # forward-guard --check (the doctor's inspection)
         'tools/frostline_client_main.py',      # forward-run (the client's code since #1061; frostline_client.py is the entry file)
-        'tools/frostline.py',                  # forward-run
+        'tools/frostline_core.py',                  # forward-run
         'tools/frostline_commands/up_effects.py',  # audited display hint
         'tools/frostline_views.py',            # umount
         'tools/frostline_net.py',              # net-lock (lane net-replay r2: a replaying device's loopback-only egress)

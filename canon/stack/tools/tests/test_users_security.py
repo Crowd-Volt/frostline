@@ -2,7 +2,6 @@
 review's PoCs (test_poc.py) is here inverted: it must now fail to work. CLI-level checks run frostline.py in a child with
 multi-user mode switched on (frostline_users patched in the child) and SUDO_USER naming a member, as sudo would.
 Run: python3 -m unittest canon/stack/tools/tests/test_users_security.py"""
-from _scratch import scratch_dir
 import importlib.util
 import json
 import os
@@ -16,10 +15,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
-import frostline_users as U   # noqa: E402
+import frostline_users as U  # noqa: E402
 
 spec = importlib.util.spec_from_file_location('frostline_client_sec', HERE / 'frostline_client_main.py')
 FCL = importlib.util.module_from_spec(spec)
@@ -101,7 +102,7 @@ class C1ScoreboardFlow(StateCase):
         self.assertEqual(out.get('error'), 'permission')
 
     def test_single_user_runner_drops_gated(self):
-        src = (HERE / 'frostline.py').read_text()
+        src = (HERE / 'frostline_core.py').read_text()
         self.assertIn('env.pop(USERS.GATE_ENV, None)   # L4-0228', src)
 
 
@@ -393,7 +394,7 @@ class H4Names(StateCase):
                 self.assertIsNone(U.device_check('up', 'shared1', Path(d) / 'shared1', 'carol', False, False))   # admin
 
     def test_app_data_is_keyed_on_the_account(self):
-        src = (HERE / 'frostline.py').read_text()
+        src = (HERE / 'frostline_core.py').read_text()
         i = src.index('def app_data_device(')
         body = src[i:src.index('\ndef ', i + 10)]
         self.assertIn("who = owner if owner and OWNER_FORCE and USERS.is_admin(CALLER) else CALLER", body)   # only an admin's --force reaches the owner's data
@@ -430,7 +431,7 @@ class L2Functional(unittest.TestCase):
         import argparse
         os.environ.setdefault('FROSTLINE_HOME', tempfile.gettempdir())
         os.environ.setdefault('FROSTLINE_STATE', tempfile.gettempdir())
-        sp = importlib.util.spec_from_file_location('frostline_cli_sec', HERE / 'frostline.py')
+        sp = importlib.util.spec_from_file_location('frostline_cli_sec', HERE / 'frostline_core.py')
         fl = importlib.util.module_from_spec(sp)
         argv, sys.argv = sys.argv, ['frostline', '--help-all']
         try:

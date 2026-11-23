@@ -2,12 +2,13 @@
 account, so the folder's owner could swap a frame for a link to another member's frame after the check passed. The folder is now copied into a private
 folder of the service account (every entry opened without following links, relative to its parent's descriptor, checked on the open descriptor) and the
 verb reads only the copy. Run: python3 -m unittest canon/stack/tools/tests/test_read_copy.py"""
-from _scratch import scratch_dir
 import os
 import sys
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -15,7 +16,7 @@ os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-readcopy-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
+import frostline_core as F  # noqa: E402
 
 
 class ReadCopy(unittest.TestCase):

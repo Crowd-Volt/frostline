@@ -13,7 +13,7 @@ os.environ['FROSTLINE_HOME'] = _kit.name
 os.environ['FROSTLINE_STATE'] = _kit.name
 sys.dont_write_bytecode = True
 _argv, sys.argv = sys.argv, ['frostline.py']
-spec = importlib.util.spec_from_file_location('frostline_t209', Path(__file__).resolve().parents[1] / 'frostline.py')
+spec = importlib.util.spec_from_file_location('frostline_t209', Path(__file__).resolve().parents[1] / 'frostline_core.py')
 F = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(F)
 sys.argv = _argv

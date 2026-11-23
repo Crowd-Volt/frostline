@@ -1,10 +1,11 @@
 """ReadyWatch waits for changed pixels when the ready commit cannot be identified."""
-from _scratch import scratch_dir
 import os
 import sys
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from _scratch import scratch_dir
 
 sys.dont_write_bytecode = True
 TOOLS = Path(__file__).resolve().parents[1]
@@ -12,7 +13,7 @@ sys.path.insert(0, str(TOOLS))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-ready-frame-'))
 sys.argv = ['frostline']
-import frostline as F   # noqa: E402
+import frostline_core as F  # noqa: E402
 
 
 class Clock:

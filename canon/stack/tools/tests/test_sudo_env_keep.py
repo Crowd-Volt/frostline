@@ -144,7 +144,7 @@ class SudoEnvKeep(unittest.TestCase):
         os.environ.setdefault('FROSTLINE_HOME', str(STACK.parent))
         os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-envkeep-'))
         sys.argv = ['frostline']
-        import frostline as F
+        import frostline_core as F
         self.assertEqual(F._app_data_period(None), 300.0)
         self.assertEqual(F._app_data_period(''), 0.0)
         self.assertEqual(F._app_data_period('0'), 0.0)

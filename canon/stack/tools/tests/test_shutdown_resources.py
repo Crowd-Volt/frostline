@@ -150,7 +150,7 @@ class PublicPaths(unittest.TestCase):
         import ast
         import time
         import types
-        source = Path(__file__).resolve().parents[1] / 'frostline.py'
+        source = Path(__file__).resolve().parents[1] / 'frostline_core.py'
         names = {'shutdown_resources', 'Fail'} | {'stop_requester', '_proc_ppid_uid', '_proc_comm', '_why_text', 'note_stop', 'session_started', '_epoch_text', 'down_mismatch', '_down_addressed', '_standby_claim_held', '_down_ask', 'STOP_REQUESTS', 'STOP_REQUESTS_MAX_BYTES'}
         nodes = [n for n in ast.parse(source.read_text()).body if getattr(n, 'name', None) in names
                  or (isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', None) in names)]

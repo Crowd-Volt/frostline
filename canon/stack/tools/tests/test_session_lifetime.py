@@ -4,11 +4,12 @@ of host time after the launch, with remaining_s counting down in host seconds. T
 time), and is now said everywhere: `up` returns `lifetime` in both clocks, `status` returns remaining_s (host) and
 remaining_app_s and help says which.
 Run: python3 -m unittest canon/stack/tools/tests/test_session_lifetime.py"""
-from _scratch import scratch_dir
 import os
 import sys
 import unittest
 from pathlib import Path
+
+from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -16,9 +17,9 @@ os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-life-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
-import frostline_human as H   # noqa: E402
-import frostline_cliux as CU   # noqa: E402
+import frostline_cliux as CU  # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_human as H  # noqa: E402
 
 
 def args(*argv):

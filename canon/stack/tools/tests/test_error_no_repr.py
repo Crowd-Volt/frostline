@@ -2,7 +2,6 @@
 through cli") once). No error an agent can see is an exception name and a repr, or the bare words "failed" / "Service failed". Each of the
 three is a test, the formatters are tested for every common exception type, and a static check keeps repr(e) out of message fields.
 Run: python3 -m unittest canon/stack/tools/tests/test_error_texts.py"""
-from _scratch import scratch_dir
 import importlib.util
 import os
 import re
@@ -11,14 +10,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-errtxt-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
-import frostline_errors as ERR   # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_errors as ERR  # noqa: E402
 
 BARE = re.compile(r"^\s*(\w+\.)*\w*(Error|Exception|Exit)\(|^\s*(Service )?failed\.?\s*$", re.I)
 
@@ -59,7 +60,7 @@ class Texts(unittest.TestCase):
             self.assertIsNone(pattern.search(text), '%s fills an error message with repr(): use ERR.unexpected or str(e)' % name)
 
     def test_the_generic_handler_uses_the_formatter(self):
-        src = (HERE / 'frostline.py').read_text()
+        src = (HERE / 'frostline_core.py').read_text()
         self.assertIn("msg, extra = ERR.unexpected(e, a.cmd)", src)
         self.assertNotIn("'message': repr(e)[:500]", src)
 

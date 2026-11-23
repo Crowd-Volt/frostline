@@ -9,6 +9,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE = Path("canon/ci/cli_quality_baseline.json")
+ENTRYPOINT = "canon/stack/tools/frostline.py"
+SERVICE_CORE = "canon/stack/tools/frostline_core.py"
 SOURCES = ("canon/stack/tools", "canon/ci/cli_quality.py")
 UV = ("uv", "run", "--locked", "--python", "3.12", "--no-python-downloads")
 
@@ -78,7 +80,13 @@ def check() -> int:
             text=True,
         )
         if prior.returncode == 0:
-            growth = increased(allowed, json.loads(prior.stdout))
+            previous: Allowances = json.loads(prior.stdout)
+            # Transfer the existing service code's allowance once, when the
+            # comparison base still contains it in the former entry point.
+            if SERVICE_CORE in allowed and SERVICE_CORE not in previous:
+                if ENTRYPOINT in previous:
+                    previous[SERVICE_CORE] = previous.pop(ENTRYPOINT)
+            growth = increased(allowed, previous)
             if growth:
                 print("CLI quality FAIL: baseline allowances increased")
                 print("\n".join(growth))

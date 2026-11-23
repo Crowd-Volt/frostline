@@ -24,7 +24,7 @@ sys.path.insert(0, str(HERE))
 os.environ.setdefault("FROSTLINE_HOME", str(HERE.parent))
 os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-agent-checks-"))
 
-import frostline as F  # noqa: E402
+import frostline_core as F  # noqa: E402
 import frostline_mcp as MCP  # noqa: E402
 import frostline_run as RUN  # noqa: E402
 

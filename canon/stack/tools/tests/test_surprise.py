@@ -47,7 +47,7 @@ class Surprise(unittest.TestCase):
         self.assertIsNone(S.observe(rows, rows, {}, config, 'tree', 'tap', 'app', None))
 
     def test_surprise_configuration_requests_the_settled_rows_it_needs(self):
-        import frostline as F
+        import frostline_core as F
 
         config = '--surprise-config={"visual":false,"masks":[],"keep":[]}'
         parser = F.parser()

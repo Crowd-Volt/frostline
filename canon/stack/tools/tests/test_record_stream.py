@@ -3,7 +3,6 @@ disk file; the tools now follow it, hand each frame to an encoder child and punc
 holds more than the frames that wait. These tests run the real recorder against the fake DisplayHost with a fake encoder (no ffmpeg
 needed); the real x264 path is proved on a device.
 Run: python3 -m unittest canon/stack/tools/tests/test_record_stream.py"""
-from _scratch import scratch_dir
 import json
 import os
 import sys
@@ -11,17 +10,19 @@ import tempfile
 import textwrap
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from pathlib import Path
+
+from _scratch import scratch_dir
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
 os.environ.setdefault('FROSTLINE_HOME', str(Path(__file__).resolve().parents[2]))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-rstream-'))
-import frostline_record as REC   # noqa: E402
-from test_record_live import FakeDisplayHost, shot, W, H   # noqa: E402
+import frostline_record as REC  # noqa: E402
+from test_record_live import FakeDisplayHost, H, W, shot  # noqa: E402
 
 FRAME = W * 3 * H * 3 * 4
 FAKE = textwrap.dedent('''
@@ -222,7 +223,7 @@ class Pieces(unittest.TestCase):
             REC.ffmpeg = saved
 
     def test_without_ffmpeg_a_take_stays_as_before_and_says_so(self):
-        import frostline as F
+        import frostline_core as F
         a = F.parser().parse_args(['record', '/tmp/x', '--native'])
         saved, REC.ffmpeg = REC.ffmpeg, lambda: None
         try:
@@ -233,7 +234,7 @@ class Pieces(unittest.TestCase):
         self.assertIn('ffmpeg is not installed', note)
 
     def test_quality_selection(self):
-        import frostline as F
+        import frostline_core as F
         saved, REC.ffmpeg = REC.ffmpeg, lambda: '/usr/bin/ffmpeg'
         try:
             def cfg(*argv):

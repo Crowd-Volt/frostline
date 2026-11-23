@@ -6,7 +6,6 @@ to failed because /proc/<pid>/cmdline did not show the supervise command at that
 
 Run: python3 -m unittest canon/stack/tools/tests/test_up_supervisor_race.py
 """
-from _scratch import scratch_dir
 import json
 import os
 import signal
@@ -16,13 +15,15 @@ import time
 import unittest
 from pathlib import Path
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ['FROSTLINE_HOME'] = str(HERE.parent)
 os.environ['FROSTLINE_STATE'] = scratch_dir(prefix='lab-l4-0250-')
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
+import frostline_core as F  # noqa: E402
 
 
 def fork_without_exec():

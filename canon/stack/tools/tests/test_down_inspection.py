@@ -4,15 +4,15 @@ import contextlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
-from pathlib import Path
-import subprocess
 import types
 import unittest
+from pathlib import Path
 from unittest.mock import Mock
 
-SOURCE = Path(__file__).resolve().parents[1] / 'frostline.py'
+SOURCE = Path(__file__).resolve().parents[1] / 'frostline_core.py'
 
 
 DOWN_BY_SESSION = {'stop_requester', '_proc_ppid_uid', '_proc_comm', '_why_text', 'note_stop', 'session_started', '_epoch_text', 'down_mismatch', '_down_addressed', '_standby_claim_held', '_down_ask', 'STOP_REQUESTS', 'STOP_REQUESTS_MAX_BYTES'}   # the stop record helpers _cmd_down calls

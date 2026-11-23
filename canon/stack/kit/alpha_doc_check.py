@@ -130,7 +130,8 @@ class CLI:
         sys.argv = ['frostline', '--help-all']   # build the --help-all options too (they exist; help only hides them)
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                self.fl = _load('frostline_doccheck', TOOLS / 'frostline.py')
+                core = TOOLS / 'frostline_core.py'
+                self.fl = _load('frostline_doccheck', core if core.is_file() else TOOLS / 'frostline.py')
         finally:
             sys.argv = argv0
         self.parser = self.fl.parser()

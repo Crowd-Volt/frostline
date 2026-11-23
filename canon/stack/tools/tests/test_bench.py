@@ -12,7 +12,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
-import frostline_bench as B   # noqa: E402
+import frostline_bench as B  # noqa: E402
 
 CENSUS = HERE.parents[1] / 'valtools/perf-census/budgets.json'
 
@@ -133,7 +133,7 @@ class Run(unittest.TestCase):
             self.assertEqual(bench(FakeBox(), reps=1, budgets_file=os.path.join(d, 'none.json'))['error'], 'usage')
 
     def test_the_verb_is_wired(self):
-        self.assertIn("argv[:1] == ['bench']", (HERE / 'frostline.py').read_text())
+        self.assertIn("argv[:1] == ['bench']", (HERE / 'frostline_core.py').read_text())
         self.assertIn("argv[0] == 'bench'", (HERE / 'frostline_client_main.py').read_text())
         self.assertEqual(B.main(['--reps', '1', '--budgets', '/nonexistent/x.json', '--json'], ['/bin/false']), 2)
 

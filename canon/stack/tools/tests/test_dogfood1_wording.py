@@ -1,6 +1,5 @@
 """lab 4 DOGFOOD-1 wording findings: #11 paths say they are on the box, #17 no internal words in tool text, #18 short devices /
 up / status results, #19 `mcp --connect` names a host the laptop knows."""
-from _scratch import scratch_dir
 import json
 import os
 import re
@@ -10,14 +9,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 TOOLS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS_DIR.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-df1w-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline_mcp as M   # noqa: E402
-import frostline_human as H   # noqa: E402
+import frostline_human as H  # noqa: E402
+import frostline_mcp as M  # noqa: E402
 
 INTERNAL = re.compile(r'\blab \d|\bL4-\d|\bC\d{3}\b|canon4|LAUNCH\.lock|DisplayHost|darlingserver|\bDarling\b|on this host|this box')
 
@@ -44,7 +45,7 @@ class Wording(unittest.TestCase):
 
 
     def test_cli_devices_hides_ended_unless_all(self):
-        import frostline as F
+        import frostline_core as F
         rows = [({'id': 'a', 'state': 'ready', 'device': 'd1'}, True), ({'id': 'b', 'state': 'ended', 'device': 'd2'}, False),
                 ({'id': 'c', 'state': 'ready', 'device': F.BG_DEVICE}, True), ({'id': 'd', 'state': 'ready', 'device': 'd3'}, False)]
         files = []

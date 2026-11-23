@@ -1,7 +1,6 @@
 """tooling lane, DOGFOOD-1 items 10, 22, 23: a flow file directly in the home folder, ui-tree --text, and a flow failure that
 says what was on screen and where a picture the caller can open is.
 Run: python3 -m unittest canon/stack/tools/tests/test_dogfood1_tooling.py"""
-from _scratch import scratch_dir
 import io
 import json
 import os
@@ -12,14 +11,16 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-df1-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
-import frostline_client as FCL   # noqa: E402
+import frostline_client as FCL  # noqa: E402
+import frostline_core as F  # noqa: E402
 
 # the service CLI, faked: records its argv; FAKE_MODE fail = a step failed (exit 11) after writing the failure picture where
 # the client asked and, with --output, the report folder

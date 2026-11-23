@@ -1,6 +1,5 @@
 """tooling lane (TOOLING-GAP-AUDIT rows 3 and 11): `frostline wait --for ...` and the background job / cache readiness in status.
 Run: python3 -m unittest canon/stack/tools/tests/test_wait.py"""
-from _scratch import scratch_dir
 import hashlib
 import json
 import os
@@ -12,14 +11,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-wait-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
-import frostline_wait as FW   # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_wait as FW  # noqa: E402
 
 
 class Clock:

@@ -11,7 +11,7 @@ import unittest
 
 class SessionMerge(unittest.TestCase):
     def test_repin_survives_stale_parent_write(self):
-        src = Path(__file__).resolve().parents[1] / 'frostline.py'
+        src = Path(__file__).resolve().parents[1] / 'frostline_core.py'
         names = {'write_session', 'session_lock', '_boot_id'}
         nodes = [n for n in ast.parse(src.read_text()).body
                  if isinstance(n, ast.FunctionDef) and n.name in names]

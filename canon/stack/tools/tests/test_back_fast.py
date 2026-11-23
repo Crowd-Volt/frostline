@@ -1,12 +1,13 @@
 """flow-speed r2: `back` samples pixels and reads the tree as soon as the screen changed (not tree + 0.2 s sleeps), and ends on
 BACK_QUIET_S of matching valid frames once the tree shows the navigation. Success still needs the tree's navigation evidence."""
-from _scratch import scratch_dir
 import argparse
 import os
 import sys
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -15,8 +16,8 @@ os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-back-fast-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
-from test_back_navigation import BACK, TITLE_GENERAL, TITLE_ABOUT, ROWS   # noqa: E402
+import frostline_core as F  # noqa: E402
+from test_back_navigation import BACK, ROWS, TITLE_ABOUT, TITLE_GENERAL  # noqa: E402
 
 N = 402 * 874 * 4
 ABOUT = [BACK, TITLE_ABOUT] + ROWS

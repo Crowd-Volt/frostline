@@ -2,7 +2,6 @@
 --prediction [on|off] become launch tokens set.<name>.<on|off>, launch.py passes run.py --device-setting name=on|off, and run.py
 seeds one preference key each (DEVICE_SETTINGS) in the device user's and the managed preference file, kept for later launches.
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_device_settings"""
-from _scratch import scratch_dir
 import ast
 import os
 import plistlib
@@ -12,13 +11,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-devset-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
+import frostline_core as F  # noqa: E402
 
 LAUNCH = (HERE.parent / 'runner/launch.py').read_text()
 RUN_PY = HERE.parents[2] / 'runtime/demoapp-launch/run.py'

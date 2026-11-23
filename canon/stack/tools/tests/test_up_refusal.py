@@ -1,21 +1,22 @@
 """Actual preboot refusals must survive cleanup of a claimed run."""
-from _scratch import scratch_dir
 import contextlib
 import os
-from pathlib import Path
 import plistlib
 import socket
 import sys
 import tempfile
 import types
 import unittest
+from pathlib import Path
 from unittest.mock import patch
+
+from _scratch import scratch_dir
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ['FROSTLINE_HOME'] = str(Path(__file__).resolve().parents[2])
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='up-refusal-'))
 sys.argv = ['frostline']
-import frostline as F
+import frostline_core as F
 from frostline_commands import up_effects  # noqa: E402
 
 

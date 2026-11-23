@@ -1,7 +1,6 @@
 """lab 4 t82: L4-0242 (the frame monitor tracks only its own launch's processes; idle cadence after first UI) and L4-0245 (`up`
 refuses at once when the box is full, naming who holds which device; re-pinning keeps a device's CPUs where it can and locks
 the session file it rewrites). Run: python3 -m unittest canon/stack/tools/tests/test_idle_capacity_t82.py"""
-from _scratch import scratch_dir
 import ctypes
 import json
 import os
@@ -12,6 +11,8 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from _scratch import scratch_dir
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
@@ -114,7 +115,7 @@ class MonitorWakeFloor(unittest.TestCase):
 
 class _Fl(unittest.TestCase):
     def setUp(self):
-        import frostline as FL
+        import frostline_core as FL
         self.FL = FL
         self.p = [mock.patch.object(FL, 'host_cpus', lambda: list(range(8))), mock.patch.object(FL, 'DEVICE', 'd9'),
                   mock.patch.object(FL, '_mem_available_gb', lambda: 20.0), mock.patch.dict(os.environ, {}, clear=False)]
@@ -222,7 +223,7 @@ class RepinKeepsCpus(_Fl):
         self.assertEqual(pick, [4, 5])
 
     def test_session_rewrite_locked_on_both_sides(self):
-        src = (TOOLS / 'frostline.py').read_text()
+        src = (TOOLS / 'frostline_core.py').read_text()
         self.assertIn('with session_lock(path):   # L4-0245', src)
         self.assertIn('with session_lock(SESSION):', src)
 

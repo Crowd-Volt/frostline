@@ -2,7 +2,6 @@
 remaining time were found out one failure at a time. `record` now refuses up front with the arithmetic and says what fits, and
 --fps / --every keep at most one presented frame per interval of APP time.
 Run: python3 -m unittest canon/stack/tools/tests/test_record_fit.py"""
-from _scratch import scratch_dir
 import json
 import os
 import struct
@@ -16,6 +15,8 @@ from types import SimpleNamespace
 from typing import Never
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -23,10 +24,10 @@ os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-rfit-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
-import frostline_record as REC   # noqa: E402
-from test_record import FakeCompositor   # noqa: E402
-from test_record_live import FakeDisplayHost, shot, W, H   # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_record as REC  # noqa: E402
+from test_record import FakeCompositor  # noqa: E402
+from test_record_live import FakeDisplayHost, H, W, shot  # noqa: E402
 
 
 def args(*argv):

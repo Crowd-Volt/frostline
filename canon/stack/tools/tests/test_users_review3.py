@@ -15,8 +15,8 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / 'tests'))
 sys.dont_write_bytecode = True
-import frostline_users as U   # noqa: E402
-from test_users_security2 import StageCase   # noqa: E402
+import frostline_users as U  # noqa: E402
+from test_users_security2 import StageCase  # noqa: E402
 
 ME = pwd.getpwuid(os.geteuid()).pw_name
 
@@ -49,7 +49,7 @@ class R2RedactCopy(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_cli_uses_it(self):
-        src = (HERE / 'frostline.py').read_text()
+        src = (HERE / 'frostline_core.py').read_text()
         self.assertIn("a.redact = str(OUTS.temp('redact.json', body))", src)
         self.assertNotIn("OUTS._scratch() / 'redact.json'", src)
 
@@ -119,8 +119,8 @@ class R3Inputs(StageCase):
 
     def test_names_are_not_paths(self):
         import importlib.util
-        spec = importlib.util.spec_from_file_location('fl_r3', HERE / 'frostline.py')
-        src = (HERE / 'frostline.py').read_text()
+        spec = importlib.util.spec_from_file_location('fl_r3', HERE / 'frostline_core.py')
+        src = (HERE / 'frostline_core.py').read_text()
         self.assertIn('def _pathish(x):', src)
         ns = {}
         exec(src[src.index('def _pathish(x):'):src.index('def _member_inputs(a):')], {'os': os}, ns)

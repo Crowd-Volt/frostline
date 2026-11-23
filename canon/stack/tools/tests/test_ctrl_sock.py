@@ -1,11 +1,9 @@
 """Exercise the host control transport and its legacy adapter on inert fixtures."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import hashlib
 import json
 import os
-from pathlib import Path
 import socket
 import statistics
 import struct
@@ -15,6 +13,8 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -414,7 +414,7 @@ class CliBridge(unittest.TestCase):
         self.top = Path(self.enterContext(tempfile.TemporaryDirectory()))
         with mock.patch.dict(os.environ, {'FROSTLINE_HOME': str(TOOLS.parent), 'FROSTLINE_STATE': str(self.top / 'state')}), \
                 mock.patch.object(sys, 'argv', ['frostline']):
-            import frostline
+            import frostline_core as frostline
         self.cli = frostline
         self.state = self.top / 'agent'
         self.state.mkdir(mode=0o700)

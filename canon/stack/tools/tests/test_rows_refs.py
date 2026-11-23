@@ -26,7 +26,7 @@ def _load(name):
     return mod
 
 
-F = _load('frostline')
+F = _load('frostline_core')
 M = _load('frostline_mcp')
 
 

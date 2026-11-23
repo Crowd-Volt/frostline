@@ -14,7 +14,7 @@ os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 _STATE = tempfile.TemporaryDirectory(prefix='fl-test-failure-')
 os.environ.setdefault('FROSTLINE_STATE', _STATE.name)
 sys.argv = ['frostline']
-import frostline as F
+import frostline_core as F
 import frostline_test as ft
 
 

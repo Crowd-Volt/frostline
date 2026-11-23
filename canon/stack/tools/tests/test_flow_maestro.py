@@ -3,7 +3,6 @@ subset, relative selectors, the recursive parser (runFlow file relative to the c
 retry, openLink, stopApp; cycle and depth guards), the executor's control flow (env passing, when, retry, optional,
 assertTrue with copyTextFrom) on a mocked step runner, and the mode-600 env file with redaction."""
 import collections
-from _scratch import scratch_dir
 import json
 import os
 import sys
@@ -13,13 +12,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-maestro-'))
 sys.argv = ['frostline']
-import frostline as F   # noqa: E402
-import frostline_maestro as M   # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_maestro as M  # noqa: E402
 
 APP = 'dev.example.app'
 ORIG = {k: getattr(F, k) for k in ('read_session', 'fixture', 'flow_step', 'live_session', 'get_tree')}

@@ -9,7 +9,6 @@ every exit path, also when the start is interrupted and when the broker itself d
   "recorder gone"
 Real processes stand in for the service CLI and the recorder; no sudo, no device.
 Run: python3 -m unittest canon/stack/tools/tests/test_take_interrupted.py"""
-from _scratch import scratch_dir
 import importlib.util
 import io
 import json
@@ -24,6 +23,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
@@ -32,8 +33,8 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('frostline_client_ti', HERE / 'frostline_client_main.py')
 FCL = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(FCL)
-import frostline_record as REC   # noqa: E402
-import frostline_run as RUN   # noqa: E402
+import frostline_record as REC  # noqa: E402
+import frostline_run as RUN  # noqa: E402
 
 # the service CLI stand-in. Start: check the marker is already published, spawn a detached "recorder" that writes into the
 # stage until DIR/stop appears, then die by SIGKILL before answering (the interrupted reply). Stop: what REC.stop does.
@@ -216,7 +217,7 @@ class OwnerLease(unittest.TestCase):
         self.assertIsNone(REC.owner_lease(REC.owner_spec())())
 
     def test_the_end_check_combines_session_and_owner(self):
-        import frostline as FL
+        import frostline_core as FL
         self.assertIsNone(FL._take_ended(lambda: None, lambda: None)())
         self.assertEqual(FL._take_ended(lambda: None, lambda: {'state': 'owner-gone'})()['state'], 'owner-gone')
         sess = lambda: {'state': 'ended'}

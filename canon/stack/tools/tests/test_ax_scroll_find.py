@@ -1,7 +1,6 @@
 """perf(ax): the default tree reads the visible part of a long list; `tap-label LABEL --scroll N` finds a label further down by scrolling,
 and `ui-tree --all` (MCP ui_tree all) is the explicit way to read every element.
 Run: python3 -m unittest canon/stack/tools/tests/test_ax_scroll_find.py"""
-from _scratch import scratch_dir
 import argparse
 import importlib.util
 import json
@@ -12,13 +11,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-axscroll-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
+import frostline_core as F  # noqa: E402
 
 _kit = tempfile.TemporaryDirectory()
 (Path(_kit.name) / 'stack').mkdir()

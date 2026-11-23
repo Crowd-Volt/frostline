@@ -17,7 +17,7 @@ os.environ.setdefault("FROSTLINE_HOME", str(HERE.parent))
 _STATE = tempfile.TemporaryDirectory(prefix="fl-posture-")
 unittest.addModuleCleanup(_STATE.cleanup)
 os.environ.setdefault("FROSTLINE_STATE", _STATE.name)
-import frostline as F  # noqa: E402
+import frostline_core as F  # noqa: E402
 import frostline_ext as X  # noqa: E402
 import frostline_serve as S  # noqa: E402
 

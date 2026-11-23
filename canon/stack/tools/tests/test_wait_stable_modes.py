@@ -1,7 +1,6 @@
 """lab 5 r9 (DOGFOOD-2 run-1 item 12; lab 4: 67 fixed waits left on screens that never settle): wait-stable on a screen
 that keeps moving. --or-after answers ok with still: false and what moves, --region / --ignore choose what is watched,
 --allow-moving sets how much may keep moving, and the timeout failure says what kept moving."""
-from _scratch import scratch_dir
 import argparse
 import os
 import sys
@@ -11,15 +10,17 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from _scratch import scratch_dir
+
 sys.dont_write_bytecode = True
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-wsm-'))
 sys.argv = ['frostline']
-import frostline as F   # noqa: E402
-import frostline_human as H   # noqa: E402
-import frostline_ui as U   # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_human as H  # noqa: E402
+import frostline_ui as U  # noqa: E402
 
 NT = F.TILE_COLS * F.TILE_ROWS
 TOP = set(range(0, 36))      # the upper half: a map, a game scene

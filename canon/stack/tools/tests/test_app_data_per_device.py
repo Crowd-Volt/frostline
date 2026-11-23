@@ -3,7 +3,6 @@ the account for the account's default device ('@bob', what was saved before stay
 device of theirs ('@bob@bob-2'); two sessions on ONE device's data are still refused; an admin's --force acts on the owner's data of
 that device. The concurrent cases run real processes (one `up`'s data step each) against one state folder.
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_app_data_per_device"""
-from _scratch import scratch_dir
 import json
 import os
 import re
@@ -15,6 +14,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -23,8 +24,9 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-adperdev-'))
 sys.dont_write_bytecode = True
 _argv = sys.argv
 sys.argv = ['frostline']
-import frostline as F   # noqa: E402
-import frostline_users as U   # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_users as U  # noqa: E402
+
 sys.argv = _argv
 
 BUNDLE = 'com.example.app'

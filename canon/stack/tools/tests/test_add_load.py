@@ -14,7 +14,7 @@ from unittest import mock
 _kit = tempfile.TemporaryDirectory()
 os.environ.setdefault('FROSTLINE_HOME', _kit.name)
 os.environ.setdefault('FROSTLINE_STATE', _kit.name)
-spec =importlib.util.spec_from_file_location('frostline_cli_addload', Path(__file__).resolve().parents[1] / 'frostline.py')
+spec =importlib.util.spec_from_file_location('frostline_cli_addload', Path(__file__).resolve().parents[1] / 'frostline_core.py')
 fl = importlib.util.module_from_spec(spec)
 sys.dont_write_bytecode = True
 spec.loader.exec_module(fl)

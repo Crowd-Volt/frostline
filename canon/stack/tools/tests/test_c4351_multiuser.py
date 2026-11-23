@@ -10,14 +10,14 @@ from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
-import frostline_client as FCL   # noqa: E402
+import frostline_client as FCL  # noqa: E402
 
 _kit = tempfile.TemporaryDirectory()
 os.environ.setdefault('FROSTLINE_HOME', _kit.name)
 os.environ.setdefault('FROSTLINE_STATE', _kit.name)
 sys.dont_write_bytecode = True
 _argv, sys.argv = sys.argv, ['frostline.py']
-_spec = importlib.util.spec_from_file_location('frostline_t4351', TOOLS / 'frostline.py')
+_spec = importlib.util.spec_from_file_location('frostline_t4351', TOOLS / 'frostline_core.py')
 F = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(F)
 sys.argv = _argv

@@ -20,7 +20,7 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-rec-'))
 sys.dont_write_bytecode = True
 _argv = sys.argv
 sys.argv = ['frostline']
-import frostline as F              # noqa: E402
+import frostline_core as F              # noqa: E402
 import frostline_project as P      # noqa: E402
 import frostline_recipes as RC     # noqa: E402
 sys.argv = _argv

@@ -18,7 +18,7 @@
     "ruff:unformatted": 1,
     "ty:invalid-argument-type": 1
   },
-  "canon/stack/tools/frostline.py": {
+  "canon/stack/tools/frostline_core.py": {
     "ruff:ANN001": 1583,
     "ruff:ANN002": 4,
     "ruff:ANN003": 10,

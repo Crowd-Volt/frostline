@@ -9,15 +9,15 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..'))
 sys.path.insert(0, HERE)
-import frostline_fwdnames as FN   # noqa: E402
-import frostline_forward as F     # noqa: E402
-from test_forward_names_r17 import Daemon, request, read_reply   # noqa: E402
+import frostline_forward as F  # noqa: E402
+import frostline_fwdnames as FN  # noqa: E402
+from test_forward_names_r17 import Daemon, read_reply, request  # noqa: E402
 
 
 def nfds():
@@ -312,13 +312,13 @@ class TeamBoxGate(unittest.TestCase):
     """#791 review 8 H2: on a team box `forward agent` refuses unless the guard helper is in the kit and in sudo. No switch."""
     def run_cli(self, guard_rule):
         with tempfile.TemporaryDirectory() as d:
-            src = Path(HERE).parent / 'frostline.py'
+            src = Path(HERE).parent / 'frostline_core.py'
             text = src.read_text()
             a = text.index('def cmd_forward(a):')
             b = text.index('\ndef ', a + 10)
             body = text[a:b]
             (Path(d) / 'frostline_nsguard.py').write_text('')    # the helper is in the kit; the question is the sudo rule
-            ns = {'INSTALLED': False, 'MULTI': True, 'CALLER': 'm1', 'DEVICE': 'm1', 'Path': Path, 'sys': sys, 'os': os, '__file__': str(Path(d) / 'frostline.py'),
+            ns = {'INSTALLED': False, 'MULTI': True, 'CALLER': 'm1', 'DEVICE': 'm1', 'Path': Path, 'sys': sys, 'os': os, 'CLI_FILE': str(Path(d) / 'frostline_core.py'),
                   'SESSION': Path(d) / 'session.json', 'AGENT_ROOT': Path(d), 'STATE': Path(d)}
 
             class Fail(Exception):
@@ -366,14 +366,14 @@ class TeamBoxGate(unittest.TestCase):
         e, started, _asked = self.run_cli(True)
         self.assertIsNone(e)
         self.assertEqual(len(started), 1)
-        text = (Path(HERE).parent / 'frostline.py').read_text()
+        text = (Path(HERE).parent / 'frostline_core.py').read_text()
         self.assertNotIn('FROSTLINE_FORWARD_UNGUARDED', text)
 
 
 class NamesHidden(unittest.TestCase):
     """I1: status and ps show mapped names to the owner and admins only"""
     def rows(self, caller, admin):
-        text = (Path(HERE).parent / 'frostline.py').read_text()
+        text = (Path(HERE).parent / 'frostline_core.py').read_text()
         a = text.index('def _forward_rows(devdir, rows):')
         body = text[a:text.index('\ndef ', a + 10)]
         ns = {'MULTI': True, 'CALLER': caller, 'Path': Path,

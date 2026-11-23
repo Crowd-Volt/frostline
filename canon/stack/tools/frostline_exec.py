@@ -1709,5 +1709,5 @@ def hang_watch(FT, proc, cap, test_hang, state):
 
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import frostline   # noqa: E402  (the CLI module: session, state and device helpers)
+    import frostline_core as frostline   # noqa: E402  (the CLI module: session, state and device helpers)
     sys.exit(main(sys.argv[1:], frostline))

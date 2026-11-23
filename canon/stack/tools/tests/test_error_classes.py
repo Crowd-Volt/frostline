@@ -1,6 +1,5 @@
 """direction rules 2, 5 and 8 + the eval lane's asks: one list of error classes with a build test, the
 call journal (FROSTLINE_JOURNAL, FROSTLINE_EVAL_RUN), `report --usage`, and `status` limits. Run: python3 -m unittest canon/stack/tools/tests/test_error_classes.py"""
-from _scratch import scratch_dir
 import glob
 import json
 import os
@@ -11,13 +10,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-errclass-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline_errors as ERR   # noqa: E402
+import frostline_errors as ERR  # noqa: E402
 
 # spellings that match the scan but are not result error classes
 NOT_ERRORS = {'string', 'cli', 'base', 'sync'}
@@ -145,7 +146,8 @@ class ReportUsageRuns(unittest.TestCase):
 
     def test_the_service_side_never_reads_a_path_a_member_names(self):
         import argparse
-        import frostline as F
+
+        import frostline_core as F
         with mock.patch.object(F.USERS, 'multi_user', return_value=True):
             with self.assertRaises(F.Fail) as e:
                 F.cmd_report(argparse.Namespace(usage=True, journal=str(self.journal), tag=None, run=None, out=None))
@@ -255,7 +257,7 @@ class TheGate(unittest.TestCase):
         self.assertTrue(fixed['next'])
 
     def test_emit_and_the_mcp_builder_pass_through_the_gate(self):
-        import frostline as F
+        import frostline_core as F
         with self.assertRaises(ERR.BadErrorResult):
             F.emit({'ok': False, 'cmd': 'x', 'error': 'error', 'message': 'bad'})
 
@@ -270,7 +272,7 @@ class TheGate(unittest.TestCase):
 
 class Limits(unittest.TestCase):
     def test_status_says_what_a_take_may_cost_before_it_starts(self):
-        import frostline as F
+        import frostline_core as F
         lim = F.status_limits({'bound_end': time.time() + 600, 'state': 'ready', 'time_scale': {'n': 6}})
         self.assertEqual((lim['take']['max_host_s'], lim['take']['max_app_s'], lim['time_scale']), (600, 100.0, 6))
         self.assertEqual(lim['take']['frame_mb'], {'presented': 1.41, 'native_2x': 5.6, 'native_3x': 12.6})
@@ -296,7 +298,7 @@ class FormerlyGeneric(unittest.TestCase):
     """the sites that said only `error` now say what failed, with the number or name that matters, and what to run"""
 
     def test_a_device_that_does_not_answer_is_device_failed_with_its_status(self):
-        import frostline as F
+        import frostline_core as F
         with mock.patch.object(F, 'text_cmd', return_value={'status': 'timeout'}):
             with self.assertRaises(F.Fail) as e:
                 F.get_tree({'id': 's'})
@@ -305,7 +307,7 @@ class FormerlyGeneric(unittest.TestCase):
         self.assertTrue(e.exception.extra.get('next'))
 
     def test_every_class_a_fail_can_name_has_an_exit_code_and_a_next(self):
-        import frostline as F
+        import frostline_core as F
         for kind in ('session', 'device-failed', 'tool-failed', 'internal', 'disk', 'not-found', 'unsupported', 'verify', 'permission', 'usage'):
             self.assertIn(kind, F.EXIT, kind)
             self.assertTrue(F.default_next(kind, 'x'), kind)

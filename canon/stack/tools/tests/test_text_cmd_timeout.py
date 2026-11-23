@@ -16,11 +16,11 @@ PROBE = ('import importlib.util, inspect, sys\n'
          "sys.argv = ['frostline']; spec.loader.exec_module(m)\n"
          "print('IMPORTED', file=sys.stderr, flush=True)\n"
          "print(repr(m.text_cmd_timeout()), repr(m.text_cmd_timeout()))\n"
-         "print(inspect.signature(m.text_cmd).parameters['timeout'].default)\n" % str(HERE / 'frostline.py'))
+         "print(inspect.signature(m.text_cmd).parameters['timeout'].default)\n" % str(HERE / 'frostline_core.py'))
 
 
 def probe(env_value, code=PROBE, args=()):
-    """-> (exit code, stdout lines, stderr text) of a fresh interpreter that imports frostline.py with the variable set (or not)"""
+    """-> (exit code, stdout lines, stderr text) of a fresh interpreter that imports frostline_core.py with the variable set (or not)"""
     env = {k: v for k, v in os.environ.items() if not k.startswith('FROSTLINE_')}
     if env_value is not None:
         env['FROSTLINE_TEXT_CMD_TIMEOUT_S'] = env_value
@@ -67,7 +67,7 @@ class TextCmdTimeout(unittest.TestCase):
         for bad in ('abc', '-1', '1e999'):
             with self.subTest(value=bad):
                 code = ("import sys, runpy; sys.argv = ['frostline', '--help']\n"
-                        "runpy.run_path(%r, run_name='__main__')\n" % str(HERE / 'frostline.py'))
+                        "runpy.run_path(%r, run_name='__main__')\n" % str(HERE / 'frostline_core.py'))
                 rc, out, err = probe(bad, code)
                 self.assertEqual(rc, 0, err[-400:])
                 self.assertNotIn('Traceback', err)

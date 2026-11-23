@@ -1,18 +1,19 @@
 """lab 3 v131: `up` states the app's CPU budget (app_cpus) and `--cpus N` is a count of dedicated CPUs."""
-from _scratch import scratch_dir
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
+
+from _scratch import scratch_dir
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ['FROSTLINE_HOME'] = str(Path(__file__).resolve().parents[2])
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='app-cpus-'))
 sys.argv = ['frostline']
-import frostline as F
+import frostline_core as F
 
 
 class AppCpusStated(unittest.TestCase):

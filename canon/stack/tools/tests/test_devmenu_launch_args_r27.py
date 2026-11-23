@@ -2,7 +2,6 @@
 `up --metro`/`--metro-url` adds the three dev-menu defaults for an app whose BUNDLE carries the dev menu (its contents,
 never a bundle id or a name); a key the app's Info.plist sets itself keeps its own value; a non-Expo app gets nothing.
 The arguments travel as arg.<hex> variant tokens (launch.py decodes them), so spaces and leading dashes are data."""
-from _scratch import scratch_dir
 import os
 import sys
 import tempfile
@@ -10,10 +9,12 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from _scratch import scratch_dir
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault('FROSTLINE_HOME', str(Path(__file__).resolve().parents[2]))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='devmenu-test-'))
-import frostline as F
+import frostline_core as F
 
 
 def _app(tmp, *, devmenu=True, plist=None):

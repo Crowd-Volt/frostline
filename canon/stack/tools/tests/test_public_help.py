@@ -15,7 +15,7 @@ os.environ.setdefault('FROSTLINE_HOME', _kit.name)
 os.environ.setdefault('FROSTLINE_STATE', _kit.name)
 _argv = sys.argv
 sys.argv = ['frostline', '--help-all']   # ADVANCED (--help-all) options are built only when it is on the command line
-spec = importlib.util.spec_from_file_location('frostline_cli_help', Path(__file__).resolve().parents[1] / 'frostline.py')
+spec = importlib.util.spec_from_file_location('frostline_cli_help', Path(__file__).resolve().parents[1] / 'frostline_core.py')
 fl = importlib.util.module_from_spec(spec)
 sys.dont_write_bytecode = True
 spec.loader.exec_module(fl)
@@ -31,9 +31,12 @@ def all_help():
     return out
 
 
+from frostline_parser import _PROV_ANY  # noqa: E402
+
+
 class PublicHelp(unittest.TestCase):
     def test_no_provenance_in_help(self):
-        bad = [(n, line.strip()) for n, text in all_help() for line in text.splitlines() if fl._PROV_ANY.search(line)]
+        bad = [(n, line.strip()) for n, text in all_help() for line in text.splitlines() if _PROV_ANY.search(line)]
         self.assertEqual(bad, [])
 
     def test_strip_shapes(self):

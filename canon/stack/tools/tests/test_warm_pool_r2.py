@@ -77,7 +77,7 @@ def _load(**fakes: object) -> Record:
         "APP_DATA_PERIOD_S": 300.0,
     }
     ns.update(fakes)
-    return load(HERE.parent / "frostline.py", NAMES, CONSTS, ns)
+    return load(HERE.parent / "frostline_core.py", NAMES, CONSTS, ns)
 
 
 PROF = {"services": None, "bridge": None, "tcc": None, "scale": 3, "metal": False}

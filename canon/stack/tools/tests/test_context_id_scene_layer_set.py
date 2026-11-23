@@ -14,7 +14,7 @@ os.environ["FROSTLINE_HOME"] = str(Path(__file__).resolve().parents[2])
 from _scratch import scratch_dir  # noqa: E402
 
 os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="ctx-id-"))
-import frostline as F  # noqa: E402
+import frostline_core as F  # noqa: E402
 
 SNAP = {
     "event": "owned-portrait-frame-refused",

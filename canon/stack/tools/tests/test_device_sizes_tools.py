@@ -18,20 +18,20 @@ REPO = TOOLS.parents[2]
 DEVICES = TOOLS.parent / 'devices'
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(HERE))
-from _scratch import scratch_dir   # noqa: E402
+from _scratch import scratch_dir  # noqa: E402
 
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-ds-tools-'))
 
-import frostline as F   # noqa: E402
-import frostline_devices as DEV   # noqa: E402
-import frostline_dev as FD   # noqa: E402
-import frostline_explore as FX   # noqa: E402
-import frostline_human as FH   # noqa: E402
-import frostline_lookdiff as LD   # noqa: E402
-import frostline_report as FR   # noqa: E402
-import frostline_serve as FS   # noqa: E402
-import frostline_view as FV   # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_dev as FD  # noqa: E402
+import frostline_devices as DEV  # noqa: E402
+import frostline_explore as FX  # noqa: E402
+import frostline_human as FH  # noqa: E402
+import frostline_lookdiff as LD  # noqa: E402
+import frostline_report as FR  # noqa: E402
+import frostline_serve as FS  # noqa: E402
+import frostline_view as FV  # noqa: E402
 
 FIVE = {
     'iphone-16': (393, 852),

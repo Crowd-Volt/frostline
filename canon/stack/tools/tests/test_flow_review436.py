@@ -6,7 +6,6 @@
 - ${true} / ${false} / ${null} are literals (they looked up environment variables), and "x".includes() is an ExprError
   (it raised IndexError and aborted the report).
 """
-from _scratch import scratch_dir
 import os
 import sys
 import tempfile
@@ -14,13 +13,15 @@ import textwrap
 import unittest
 from pathlib import Path
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 os.environ['FROSTLINE_HOME'] = str(HERE.parent)
 os.environ['FROSTLINE_STATE'] = scratch_dir(prefix='lab-l4-0253-')
 sys.argv = ['frostline']
-import frostline as F   # noqa: E402
-import frostline_maestro as M   # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_maestro as M  # noqa: E402
 
 
 def write(d, name, text):

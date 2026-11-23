@@ -1,5 +1,4 @@
 """Offline production detector tests. No device or runtime commands."""
-from _scratch import scratch_dir
 import os
 import sys
 import tempfile
@@ -7,10 +6,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from _scratch import scratch_dir
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault('FROSTLINE_HOME', str(Path(__file__).resolve().parents[2]))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='quiet-test-'))
-import frostline as F
+import frostline_core as F
 
 
 class Clock:
@@ -299,6 +300,7 @@ assert len(os.listdir('/proc/self/fd'))==before
 class Public(unittest.TestCase):
     def test_warning_serializes_and_remains_nonfatal(self):
         import json
+
         import frostline_maestro as M
         clock = Clock()
         runner = F._FlowRun(lambda cmd: Path('/unused'), M.Env({}))

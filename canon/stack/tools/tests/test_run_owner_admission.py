@@ -1,7 +1,6 @@
 """Goru stack security review, finding 4: one policy decision per run admission, the device verified as the caller's own under
 it, and an owner-only check at dispatch for every inner call of a run.
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_run_owner_admission"""
-from _scratch import scratch_dir
 import contextlib
 import io
 import json
@@ -11,17 +10,19 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-runowner-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
-import frostline_client_main as client   # noqa: E402
-import frostline_run as RUN   # noqa: E402
-import frostline_svc as svc   # noqa: E402
-import frostline_users as users   # noqa: E402
+import frostline_client_main as client  # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_run as RUN  # noqa: E402
+import frostline_svc as svc  # noqa: E402
+import frostline_users as users  # noqa: E402
 
 
 class OnePolicyDecision(unittest.TestCase):

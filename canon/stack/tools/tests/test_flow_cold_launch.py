@@ -1,5 +1,4 @@
 """Cold flow dispatch uses the public launch defaults and stops on boot failure."""
-from _scratch import scratch_dir
 import os
 import sys
 import tempfile
@@ -7,12 +6,15 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from _scratch import scratch_dir
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ['FROSTLINE_HOME'] = str(Path(__file__).resolve().parents[2])
 os.environ['FROSTLINE_STATE'] = scratch_dir(prefix='flow-cold-')
 sys.argv = ['frostline']
-import frostline as F  # noqa: E402
+import frostline_core as F  # noqa: E402
 from frostline_commands import up_effects  # noqa: E402
+
 
 class ColdLaunch(unittest.TestCase):
     def launch(self, state):

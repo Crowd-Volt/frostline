@@ -1,6 +1,5 @@
 """tooling lane (TOOLING-GAP-AUDIT section 7): the error messages agents met most now say why and what to run next.
 Run: python3 -m unittest canon/stack/tools/tests/test_error_texts.py"""
-from _scratch import scratch_dir
 import json
 import os
 import subprocess
@@ -11,14 +10,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-err-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
-import frostline_errors as ERR   # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_errors as ERR  # noqa: E402
 
 APP = {'display': 'Hello', 'app_name': 'Hello.app'}
 
@@ -167,7 +168,7 @@ class WishlistRound5(unittest.TestCase):
         self.assertIn('frostline doctor --host', extra['next'])
 
     def test_main_uses_it(self):
-        src = (HERE / 'frostline.py').read_text()
+        src = (HERE / 'frostline_core.py').read_text()
         self.assertIn('except subprocess.CalledProcessError as e:', src[src.index('def main('):])
 
     def test_a_blocked_test_launch_is_seen_at_once(self):   # lab 3: `frostline test` ran 10 min after status=blocked
@@ -234,7 +235,7 @@ class WishlistRound5(unittest.TestCase):
         failed.assert_not_called()
 
     def test_a_used_test_name_says_how_to_go_on(self):   # lab 4: "usage: test directory exists" with next `frostline test --help`
-        src = (HERE / 'frostline.py').read_text()
+        src = (HERE / 'frostline_core.py').read_text()
         self.assertNotIn("'test directory exists: %s'", src)
         a = F.parser().parse_args(['test', '/x', '--name', 'n1', '--replace'])
         self.assertTrue(a.replace)

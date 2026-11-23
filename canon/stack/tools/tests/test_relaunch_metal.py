@@ -2,7 +2,6 @@
 the rule would turn on, switched into a device that started without Metal, is refused with metal-mismatch + a next; the
 reverse (a Metal device, a non-Metal app) is fine. _session_metal_on reads the running session's decision; _metal_mismatch is
 the pure decision; _new_app_metal_on reuses launch.py's flutter_metal_auto through the staged probe layout."""
-from _scratch import scratch_dir
 import ast
 import os
 import shutil
@@ -10,11 +9,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent
 
 
 def _load(names):
-    tree = ast.parse((HERE.parent / 'frostline.py').read_text())
+    tree = ast.parse((HERE.parent / 'frostline_core.py').read_text())
     fns = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
     ns = {'os': os, 'json': __import__('json'), 'time': __import__('time'), 'shutil': shutil, 'Path': Path}
     exec(compile(ast.Module(body=fns, type_ignores=[]), 'frostline.py', 'exec'), ns)

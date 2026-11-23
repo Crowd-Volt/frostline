@@ -100,7 +100,7 @@ class Fail(Exception):
 
 
 def _tree() -> ast.Module:
-    return ast.parse((HERE.parent / "frostline.py").read_text())
+    return ast.parse((HERE.parent / "frostline_core.py").read_text())
 
 
 def _load(**fakes: object) -> Record:
@@ -115,7 +115,7 @@ def _load(**fakes: object) -> Record:
         "sys": sys,
         "Fail": Fail,
         "contextlib": contextlib,
-        "__file__": str(HERE.parent / "frostline.py"),
+        "CLI_FILE": str(HERE.parent / "frostline_core.py"),
         "subprocess": __import__("subprocess"),
         "math": __import__("math"),
         "MULTI": False,
@@ -126,7 +126,7 @@ def _load(**fakes: object) -> Record:
         "DEFAULT_UP_TIMEOUT": 4,
     }
     ns.update(fakes)
-    return load(HERE.parent / "frostline.py", NAMES, CONSTS, ns)
+    return load(HERE.parent / "frostline_core.py", NAMES, CONSTS, ns)
 
 
 class Box:
@@ -147,7 +147,7 @@ class Box:
             "runner/launch.py",
             "runner/run.py",
             "runner/run.sh",
-            "tools/frostline.py",
+            "tools/frostline_core.py",
             "core.json",
         ):
             (self.canon / f).parent.mkdir(parents=True, exist_ok=True)
@@ -392,7 +392,7 @@ class OptionTable(unittest.TestCase):
         os.environ.setdefault("FROSTLINE_HOME", str(HERE.parent.parent))
         with tempfile.TemporaryDirectory() as st:
             os.environ.setdefault("FROSTLINE_STATE", st)
-            import frostline as F
+            import frostline_core as F
 
             u = F.parser()._subparsers._group_actions[0].choices["up"]
             dests = {a.dest for a in u._actions}

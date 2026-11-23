@@ -1,6 +1,5 @@
 """lab 2 C173 (t63, ported to canon 4.34 and extended in t64): frostline test --max-tests-per-session: the session chunks (fixed N
 and auto sizing) and the relaunch rules inside a split run (class skip, no-progress retries, drop)."""
-from _scratch import scratch_dir
 import argparse
 import importlib.util
 import os
@@ -9,10 +8,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))   # as the other CLI tests (a buildkit/CI copy has no installed kit)
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-sessions-'))
-spec = importlib.util.spec_from_file_location('fl', HERE / 'frostline.py')
+spec = importlib.util.spec_from_file_location('fl', HERE / 'frostline_core.py')
 fl = importlib.util.module_from_spec(spec)
 sys.argv = ['frostline']
 spec.loader.exec_module(fl)

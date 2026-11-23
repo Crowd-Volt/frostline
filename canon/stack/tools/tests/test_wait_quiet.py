@@ -2,12 +2,13 @@
 state files plus `devices` live==0 held for 3 minutes) once called a box quiet while an older kit was still building its cache.
 One verb knows every background job of the kit and every device, and the hold restarts on any activity.
 Run: python3 -m unittest canon/stack/tools/tests/test_wait_quiet.py"""
-from _scratch import scratch_dir
 import os
 import sys
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -15,8 +16,8 @@ os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-wq-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
-import frostline_wait as FW   # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_wait as FW  # noqa: E402
 
 IDLE = {'job': None, 'running': False, 'queued': False}
 SC = {'admitted_key': 'current', 'last_launch': 'admitted', 'background': 'done', 'build_queued': False}

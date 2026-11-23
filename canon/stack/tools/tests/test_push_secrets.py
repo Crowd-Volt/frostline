@@ -1,7 +1,6 @@
 """canon4.26 goal 2: `frostline push-file` (into an app's saved home and the running one) and `up --secrets` (fixture secrets
 as launch environment / arguments: a 0600 file, names only in the session, values redacted from the runner's record).
 Run: python3 -m unittest canon/stack/tools/tests/test_push_secrets.py"""
-from _scratch import scratch_dir
 import argparse
 import importlib.util
 import io
@@ -15,10 +14,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 _kit = tempfile.TemporaryDirectory()
 os.environ.setdefault('FROSTLINE_HOME', _kit.name)
 os.environ.setdefault('FROSTLINE_STATE', _kit.name)
-spec = importlib.util.spec_from_file_location('frostline_cli_push', Path(__file__).resolve().parents[1] / 'frostline.py')
+spec = importlib.util.spec_from_file_location('frostline_cli_push', Path(__file__).resolve().parents[1] / 'frostline_core.py')
 fl = importlib.util.module_from_spec(spec)
 sys.dont_write_bytecode = True
 spec.loader.exec_module(fl)

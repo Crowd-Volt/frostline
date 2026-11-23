@@ -1,7 +1,6 @@
 """lab 5 r11: the device time zone. frostline up --timezone ZONE (default: the caller's TZ, else the host's zone) becomes
 the launch.py token tz.<ZONE with . for />; run.py gives the device /etc/localtime and the zone database.
 Run: python3 -m unittest canon/stack/tools/tests/test_device_timezone_r11.py"""
-from _scratch import scratch_dir
 import argparse
 import os
 import re
@@ -13,13 +12,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-tz-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
+import frostline_core as F  # noqa: E402
 from _names import RUNNER_PY
 
 LAUNCH = HERE.parent / 'runner/launch.py'

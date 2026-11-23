@@ -1,5 +1,4 @@
 """lab 4 L4-0155: key chords/timelines, hold plans that fit the injector, the recorder's time-scale clock mapping."""
-from _scratch import scratch_dir
 import os
 import struct
 import sys
@@ -7,13 +6,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-keys-'))
 sys.argv = ['frostline']
-import frostline as F   # noqa: E402
-import frostline_record as REC   # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_record as REC  # noqa: E402
 
 U = lambda s: struct.unpack('<IIddII', s)   # noqa: E731
 

@@ -2,7 +2,6 @@
 the frostline MCP) had `back` report success after a pixel change while the app had not navigated: a false pass. Now a screen
 whose pixels changed but whose back controls, nav-bar title and labels did not is the distinct error not-navigated (exit 15).
 Run: python3 -m unittest canon/stack/tools/tests/test_back_navigation.py"""
-from _scratch import scratch_dir
 import argparse
 import os
 import sys
@@ -11,13 +10,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-back-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
+import frostline_core as F  # noqa: E402
 
 BACK = {'label': 'Back', 'vis': True, 'button': True, 'c': [30, 75], 'f': [10, 60, 40, 30]}
 TITLE_GENERAL = {'label': 'General', 'vis': True, 'statictext': True, 'c': [201, 75], 'f': [160, 64, 82, 22]}

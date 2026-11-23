@@ -12,7 +12,7 @@ sys.path.insert(0, str(TOOLS))
 state = tempfile.TemporaryDirectory()
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
 os.environ.setdefault('FROSTLINE_STATE', state.name)
-import frostline as F  # noqa: E402
+import frostline_core as F  # noqa: E402
 
 
 class TapLabelCoverage(unittest.TestCase):

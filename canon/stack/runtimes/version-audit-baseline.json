@@ -99,7 +99,7 @@
     "digest": "3fb054ea471fa221e28299ee5c1484d56107bdbcfcb668f2d81051035297ae14"
    }
   },
-  "canon/stack/tools/frostline.py": {
+  "canon/stack/tools/frostline_core.py": {
    "offset": {
     "count": 14,
     "digest": "ac3aee3c4032f31f34c01365e669f1e98b0d879793d683195a0365dd8561b694"

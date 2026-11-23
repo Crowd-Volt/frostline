@@ -4,19 +4,20 @@ code signature says; (c) `gc` scans every launch-record folder, says what each h
 (d) a launch that failed in a helper daemon names the daemon's own stderr line; (e) the session limit is said in help and
 first-hour, and refused at `up`, for as long as the kit's DNS daemon has it.
 Run: cd canon/stack/tools/tests; python3 -m unittest test_see_through_r8"""
-from _scratch import scratch_dir
 import argparse
 import json
 import os
 import re
-import types
 import struct
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -24,11 +25,11 @@ os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-r8-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
-import frostline_cliux as CU   # noqa: E402
-import frostline_errors as ERR   # noqa: E402
-import frostline_gc as GC   # noqa: E402
-import frostline_human as H   # noqa: E402
+import frostline_cliux as CU  # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_errors as ERR  # noqa: E402
+import frostline_gc as GC  # noqa: E402
+import frostline_human as H  # noqa: E402
 from _names import STATE_RUN_DIR
 
 BITWARDEN = (

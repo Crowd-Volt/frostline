@@ -21,7 +21,7 @@ os.environ.setdefault("FROSTLINE_HOME", str(HERE.parent))
 os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-take-fs-"))
 sys.argv = ["frostline"]
 sys.dont_write_bytecode = True
-import frostline as F  # noqa: E402
+import frostline_core as F  # noqa: E402
 import frostline_frame as FRAME  # noqa: E402
 import frostline_motion as MO  # noqa: E402
 

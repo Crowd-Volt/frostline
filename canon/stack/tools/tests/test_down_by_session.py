@@ -11,19 +11,20 @@ acts only on the session it read first (F4). Every stop asked is kept, with who 
 
 Each test drives the real `_cmd_down` of frostline.py against a scratch device folder; the callers' subprocess is routed to it.
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_down_by_session"""
-from _scratch import scratch_dir
 import argparse
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
-import io
 import time
 import unittest
 from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from unittest import mock
+
+from _scratch import scratch_dir
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
@@ -31,7 +32,7 @@ os.environ['FROSTLINE_HOME'] = str(TOOLS.parent)
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='down-by-session-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F  # noqa: E402
+import frostline_core as F  # noqa: E402
 import frostline_session as SES  # noqa: E402
 
 
@@ -567,7 +568,7 @@ class OwnChildren(unittest.TestCase):
     def test_no_own_child_caller_runs_a_bare_device_down(self):
         """every place frostline.py downs a device it started names the session (down_own); a bare `['down']` is how B8's kill and
         the F8 busy kills happened"""
-        src = (TOOLS / 'frostline.py').read_text()
+        src = (TOOLS / 'frostline_core.py').read_text()
         for bare in ("+ ['down']", "_capture_child(['down']", "+ ['down'],"):
             self.assertNotIn(bare, src)
 

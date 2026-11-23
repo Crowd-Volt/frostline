@@ -1,14 +1,15 @@
 """`frostline take` v1: the change timeline, tiles at change points, flags as text, and the
 orchestration against a stand-in recorder. Run: python3 -m unittest canon/stack/tools/tests/test_take.py"""
-from _scratch import scratch_dir
 import json
 import os
-import time
 import signal
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -16,7 +17,7 @@ os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-take-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
+import frostline_core as F   # noqa: E402
 import frostline_frame as FRAME   # noqa: E402
 import frostline_motion as MO   # noqa: E402
 
@@ -280,7 +281,7 @@ sys.path.insert(0, %r)
 os.environ['FROSTLINE_HOME'] = %r
 os.environ['FROSTLINE_STATE'] = %r
 sys.argv = ['frostline']
-import frostline as F
+import frostline_core as F
 log = Path(%r)
 def child(args, timeout, rows, shown=None):
     log.open('a').write(json.dumps([str(x) for x in args]) + '\\n')

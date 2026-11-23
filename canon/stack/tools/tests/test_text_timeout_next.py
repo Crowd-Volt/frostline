@@ -1,5 +1,4 @@
 """lab 2 t135 (DOGFOOD-2 N2): a text command the observer never answers says which side stopped and names `relaunch`."""
-from _scratch import scratch_dir
 import os
 import sys
 import tempfile
@@ -7,13 +6,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 TOOLS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS_DIR.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-ttn-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
+import frostline_core as F  # noqa: E402
 
 
 class TextTimeoutNext(unittest.TestCase):

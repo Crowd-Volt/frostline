@@ -11,7 +11,7 @@ from _names import RUNNER_PY
 
 HERE = Path(__file__).resolve().parent
 RUNNER = HERE.parents[3] / RUNNER_PY
-CLI = HERE.parents[1] / 'tools/frostline.py'
+CLI = HERE.parents[1] / 'tools/frostline_core.py'
 
 
 def load(path, name, extra=None):

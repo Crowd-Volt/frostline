@@ -3,12 +3,11 @@ check and stopped by down. The supervisor and the commands are real (small shell
 scratch one. What is held: ownership and modes, every way a job ends and what is written, secrets never in the log or the record,
 the whole process group stopped, a killed supervisor leaving no command behind, the client's hooks (svc, job, wait --for job:NAME, down).
 Run: python3 -m unittest canon/stack/tools/tests/test_svc.py"""
-from _scratch import scratch_dir
 import importlib.util
 import io
 import json
-import pwd
 import os
+import pwd
 import signal
 import sys
 import textwrap
@@ -18,6 +17,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 TOOLS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS_DIR.parent))
@@ -25,8 +26,9 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-svc-'))
 sys.dont_write_bytecode = True
 _argv = sys.argv
 sys.argv = ['frostline']
-import frostline_project as P      # noqa: E402
-import frostline_svc as S          # noqa: E402
+import frostline_project as P  # noqa: E402
+import frostline_svc as S  # noqa: E402
+
 sys.argv = _argv
 _cspec = importlib.util.spec_from_file_location('frostline_client_svc', TOOLS_DIR / 'frostline_client_main.py')
 FCL = importlib.util.module_from_spec(_cspec)
@@ -535,7 +537,8 @@ class ServiceAccount(Base):
 
     def test_the_service_side_verb_is_refused_whenever_the_kit_is_installed_or_root(self):
         import argparse
-        import frostline as F
+
+        import frostline_core as F
         a = argparse.Namespace(cmd='svc', action='status', name=None, rest=[])
         with mock.patch.object(F, 'INSTALLED', True):
             with self.assertRaises(F.Fail) as c:

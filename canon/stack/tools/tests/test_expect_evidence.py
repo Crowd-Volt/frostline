@@ -1,7 +1,6 @@
 """lab 5 r9: an unmet expectation's screenshot and tree reach the caller. They are saved in the run directory, which is the
 service user's, so on the installed route the failure named two paths its caller could not open, and an agent on MCP got
 no picture at all (canon on 4.37.5 r1; DOGFOOD-2 #11)."""
-from _scratch import scratch_dir
 import argparse
 import importlib.util
 import io
@@ -13,20 +12,22 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 _state = tempfile.TemporaryDirectory()
 os.environ.setdefault('FROSTLINE_STATE', _state.name)
-spec = importlib.util.spec_from_file_location('fl_evidence', HERE / 'frostline.py')
+spec = importlib.util.spec_from_file_location('fl_evidence', HERE / 'frostline_core.py')
 fl = importlib.util.module_from_spec(spec)
 _argv, sys.argv = sys.argv, ['frostline']
 spec.loader.exec_module(fl)
 sys.argv = _argv
-import frostline_client as C   # noqa: E402
-import frostline_human as H   # noqa: E402
-import frostline_ui as U   # noqa: E402
-import frostline_users as USERS   # noqa: E402
+import frostline_client as C  # noqa: E402
+import frostline_human as H  # noqa: E402
+import frostline_ui as U  # noqa: E402
+import frostline_users as USERS  # noqa: E402
 
 PNG = b'\x89PNG\r\n\x1a\n' + b'x' * 32
 TREE = json.dumps([{'label': 'Home'}]).encode()

@@ -231,7 +231,7 @@ class CacheDisable(unittest.TestCase):
             self.assertEqual(ctx['plan']['env']['FROSTLINE_OVERLAY_VERSION'], 'legacy-kit')
 
     def test_background_off_gates_and_spawn_environment(self):
-        source = ROOT / 'canon/stack/tools/frostline.py'
+        source = ROOT / 'canon/stack/tools/frostline_core.py'
         ctx = dict(os=os, Path=Path, INSTALLED=True, DEVICE='foreground', BG_DEVICE='bgcache')
         with patch.dict(os.environ, {'FROSTLINE_BG_REORDER': 'off', 'FROSTLINE_DYLD_CACHE': 'off'}):
             for name, args in (('_cache_reorder_kick', ()), ('_cache_lazy', ({}, None)),
@@ -242,7 +242,7 @@ class CacheDisable(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 popen = Mock(return_value=NS(pid=123))
                 ctx.update(AGENT_ROOT=Path(tmp), _bg_busy=lambda: False, _bg_cpus=lambda: '0',
-                           sys=sys, __file__=str(source), subprocess=NS(Popen=popen, DEVNULL=-3))
+                           sys=sys, CLI_FILE=str(source.with_name("frostline.py")), subprocess=NS(Popen=popen, DEVNULL=-3))
                 node = block(source, lambda n: isinstance(n, ast.FunctionDef) and n.name == '_cache_spawn')
                 execute([node], ctx)
                 ctx['_cache_spawn']('fake.app', 'nodyldcache', 'test', ls_only=True)

@@ -6,7 +6,6 @@
 import ast
 import json
 import os
-from pathlib import Path
 import shutil
 import signal
 import subprocess
@@ -15,11 +14,12 @@ import tempfile
 import time
 import types
 import unittest
+from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1]
-SOURCE = TOOLS / 'frostline.py'
+SOURCE = TOOLS / 'frostline_core.py'
 sys.path.insert(0, str(TOOLS))
-import frostline_framelogs as FL   # noqa: E402
+import frostline_framelogs as FL  # noqa: E402
 
 DROP = 'notifyd: knote_copyout failed filter=-8 errno=0\n'
 

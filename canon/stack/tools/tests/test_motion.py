@@ -230,17 +230,17 @@ class StripTest(unittest.TestCase):
 
 class CliTest(unittest.TestCase):
     def test_every_error_kind_has_next(self):
-        src = (HERE.parent / 'frostline.py').read_text()
+        src = (HERE.parent / 'frostline_core.py').read_text()
         kinds = set(re.findall(r"Fail\('([a-z-]+)'", src))
         sys.path.insert(0, str(HERE.parent))
-        import frostline as F
+        import frostline_core as F
         missing = sorted(k for k in kinds if not F.default_next(k, 'x'))
         self.assertEqual(missing, [], 'error kinds without a next step')
         self.assertIn('frostline up', F.default_next('no-session', 'tap'))
         self.assertIn('frostline down', F.default_next('busy', 'up'))
 
     def test_tree_diff(self):
-        import frostline as F
+        import frostline_core as F
         a = [{'i': 0, 'label': 'Home', 'cls': 'UILabel', 'f': [0, 0, 50, 20], 'vis': True},
              {'i': 1, 'label': 'Card', 'cls': 'UIView', 'f': [10, 100, 80, 60], 'vis': True},
              {'i': 2, 'label': 'Old', 'cls': 'UILabel', 'f': [0, 300, 50, 20], 'vis': True}]
@@ -254,7 +254,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(d['same'], 1)
 
     def test_parser_has_the_new_commands(self):
-        import frostline as F
+        import frostline_core as F
         p = F.parser()
         a = p.parse_args(['motion', 'analyze', '/tmp/m', '--element', 'Card', '--plot', '/tmp/c.png'])
         self.assertEqual((a.cmd, a.action, a.dir, a.element), ('motion', 'analyze', '/tmp/m', 'Card'))

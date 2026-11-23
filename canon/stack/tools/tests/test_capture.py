@@ -1,11 +1,12 @@
 """lab 5 r6 (plan part D): frostline capture's own arithmetic: the time scale picked from a measured frame cost, the
 cost taken from a rehearsal take, and per-step timings on the app clock."""
-from _scratch import scratch_dir
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from _scratch import scratch_dir
 
 sys.dont_write_bytecode = True
 TOOLS = Path(__file__).resolve().parents[1]
@@ -13,7 +14,7 @@ sys.path.insert(0, str(TOOLS))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-capture-'))
 sys.argv = ['frostline']
-import frostline as F   # noqa: E402
+import frostline_core as F  # noqa: E402
 
 
 class Capture(unittest.TestCase):

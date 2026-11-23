@@ -20,7 +20,7 @@ class Fail(Exception):
 def _load():
     names = {'_warm_pool_args', '_standby_refusal', 'up_poll_verdict', '_standby_idle_s', '_warm_given'}
     consts = {'STANDBY_REFUSED', 'STANDBY_IDLE_DEFAULT_MIN', 'WARM_DEFAULT_ONLY', 'WARM_PLAIN_ONLY'}
-    return load(HERE.parent / 'frostline.py', names, consts, {'os': os, 'Fail': Fail})
+    return load(HERE.parent / 'frostline_core.py', names, consts, {'os': os, 'Fail': Fail})
 
 
 NS = _load()

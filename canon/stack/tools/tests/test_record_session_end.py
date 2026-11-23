@@ -3,7 +3,6 @@ kept saying "recording" with presented 0, and every later `record --stop` ended 
 an empty folder. Now a take notices that its session is over, ends with the frames it has and says why; a recorder that died
 without a summary is answered from what is on disk; a failed stop carries the service's own reason.
 Run: python3 -m unittest canon/stack/tools/tests/test_record_session_end.py"""
-from _scratch import scratch_dir
 import json
 import os
 import sys
@@ -14,15 +13,17 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-rse-'))
 sys.dont_write_bytecode = True
-import frostline_record as REC   # noqa: E402
-from test_record import FakeCompositor   # noqa: E402
-from test_record_live import FakeDisplayHost, shot   # noqa: E402
+import frostline_record as REC  # noqa: E402
+from test_record import FakeCompositor  # noqa: E402
+from test_record_live import FakeDisplayHost, shot  # noqa: E402
 
 GONE = {'state': 'ended', 'reason': 'its --minutes limit ran out', 'ended_unix': 1234.5}
 
@@ -119,7 +120,7 @@ class StopAnswersFromWhatExists(unittest.TestCase):
 
 class Cli(unittest.TestCase):
     def setUp(self):
-        import frostline as F
+        import frostline_core as F
         self.F = F
 
     def sessions(self, rows, alive=True):

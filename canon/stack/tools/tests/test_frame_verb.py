@@ -23,7 +23,7 @@ os.environ.setdefault("FROSTLINE_HOME", str(HERE.parent))
 os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-frame-verb-"))
 sys.argv = ["frostline"]
 sys.dont_write_bytecode = True
-import frostline as F  # noqa: E402
+import frostline_core as F  # noqa: E402
 import frostline_frame as FRAME  # noqa: E402
 
 RUN_PY = (HERE.parents[2] / "runtime/demoapp-launch/run.py").read_text()

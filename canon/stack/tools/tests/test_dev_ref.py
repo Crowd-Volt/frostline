@@ -3,7 +3,6 @@ through the repository's own refs/pull/N/head, a second ref on the same device i
 leaves the running services alone until the new commit is named, --backend reaches the app the way the project file declares,
 and a switch with the app up reloads the same native app from the same Metro. Fixtures: real local Git repositories, real
 supervised services, a fake device (test_dev.FakeBox)."""
-from _scratch import scratch_dir
 import json
 import os
 import subprocess
@@ -14,9 +13,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import test_dev
-from test_dev import FCL, FakeBox, Base, DV, P, S
 import frostline_devsource as DS
+import test_dev
+from _scratch import scratch_dir
+from test_dev import DV, FCL, Base, FakeBox, P, S
 
 IDENT = ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid']
 
@@ -423,7 +423,7 @@ class OptionsAndProject(unittest.TestCase):
         import argparse
         argv, sys.argv = sys.argv, ['frostline']
         try:
-            import frostline as MAIN
+            import frostline_core as MAIN
         finally:
             sys.argv = argv
         for value in (-1, 301, 1e9):

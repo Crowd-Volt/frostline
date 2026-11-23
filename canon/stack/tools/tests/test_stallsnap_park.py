@@ -3,7 +3,6 @@
 Each case runs the helper as this (unprivileged) user on a fake state root, twice: FROSTLINE_GO_WORKER=0 (all Python) and
 with the worker built for this host (skipped without `go`). The root path (sudo, the effective ids dropped in the worker,
 the root-owned binary check) is proven live on a lab VM. Run: python3 -m unittest canon/stack/tools/tests/test_stallsnap_park.py"""
-from _scratch import scratch_dir
 import json
 import os
 import subprocess
@@ -13,6 +12,8 @@ import time
 import unittest
 from pathlib import Path
 
+from _scratch import scratch_dir
+
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -20,8 +21,8 @@ sys.dont_write_bytecode = True
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-sspark-'))
 
-from test_resident_worker import worker_binary   # noqa: E402
-import frostline_resident as FR   # noqa: E402
+import frostline_resident as FR  # noqa: E402
+from test_resident_worker import worker_binary  # noqa: E402
 
 
 def comm(pid):
@@ -250,7 +251,7 @@ class ParkedStallsnap(unittest.TestCase):
                 self.assertEqual(comm(h.p.pid), 'python3')
             finally:
                 h.close()
-        src = (TOOLS / 'frostline.py').read_text()
+        src = (TOOLS / 'frostline_core.py').read_text()
         self.assertIn("no_go = ['--no-go-worker'] if os.environ.get('FROSTLINE_GO_WORKER', '1') == '0' else []", src)
         self.assertIn("str(CANON / 'tools/stallsnap.py'), *no_go, prefix", src)
 

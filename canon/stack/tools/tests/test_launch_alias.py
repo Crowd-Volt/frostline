@@ -2,19 +2,20 @@
 STATE/<the run-record directory>, which stays where it is: lab records live there), every printed path is rewritten to it, and both
 spellings resolve to the same files. Also: `record --video` without ffmpeg says so and names the install command.
 Run: python3 -m unittest canon/stack/tools/tests/test_launch_alias.py"""
-from _scratch import scratch_dir
 import importlib.util
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
 from _names import STATE_RUN_DIR
+from _scratch import scratch_dir
 
 _kit = tempfile.TemporaryDirectory()
 os.environ.setdefault('FROSTLINE_HOME', _kit.name)
 os.environ.setdefault('FROSTLINE_STATE', _kit.name)
-spec = importlib.util.spec_from_file_location('frostline_cli_alias', Path(__file__).resolve().parents[1] / 'frostline.py')
+spec = importlib.util.spec_from_file_location('frostline_cli_alias', Path(__file__).resolve().parents[1] / 'frostline_core.py')
 fl = importlib.util.module_from_spec(spec)
 sys.dont_write_bytecode = True
 spec.loader.exec_module(fl)

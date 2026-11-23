@@ -269,7 +269,7 @@ class ServiceSide(unittest.TestCase):
     """what the service user decides: who may start an agent session's device, and what a call with no device and no session does"""
     def setUp(self):
         sys.argv = ['frostline']
-        import frostline as F
+        import frostline_core as F
         self.F = F
 
     def sessions(self, owners):

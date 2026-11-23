@@ -2,13 +2,14 @@
 `look` prints (`<secure field>` for a password field), CLI and MCP. The device is a fake (the tree, the focus query, the tap, the key); what is held:
 a field that needs a tap, a field that already has focus, a secure field, the submit key and a keyboard with no return key, and that plain
 `type TEXT` is untouched. Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_type_into"""
-from _scratch import scratch_dir
 import argparse
 import os
 import sys
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from _scratch import scratch_dir
 
 TOOLS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
@@ -17,9 +18,10 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-ti-'))
 sys.dont_write_bytecode = True
 _argv = sys.argv
 sys.argv = ['frostline']
-import frostline as F           # noqa: E402
-import frostline_look as LK     # noqa: E402
-import frostline_do as DO       # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_do as DO  # noqa: E402
+import frostline_look as LK  # noqa: E402
+
 sys.argv = _argv
 
 

@@ -1,7 +1,6 @@
 """tooling lane (TOOLING-GAP-AUDIT row 1): `frostline run show|list` and `frostline logs --run/--service`, readable by the
 caller without sudo, with secrets scrubbed; DOGFOOD-1 #15: logs --native hides the runtime's own lines.
 Run: python3 -m unittest canon/stack/tools/tests/test_runs.py"""
-from _scratch import scratch_dir
 import json
 import os
 import sys
@@ -11,15 +10,17 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-runs-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
-import frostline_report as FR   # noqa: E402
-import frostline_runs as FRU   # noqa: E402
+import frostline_core as F  # noqa: E402
+import frostline_report as FR  # noqa: E402
+import frostline_runs as FRU  # noqa: E402
 from _names import STATE_RUN_DIR
 
 SECRET = 'Fl-' + 'abcdefABCDEF' + '0123456789'   # joined at run time
@@ -100,7 +101,7 @@ class Resolve(Box):
         self.assertEqual(FRU.session_of(self.new, [])[0]['state'], 'booting')
 
     def test_every_session_write_is_mirrored(self):   # MEASURED on lab-clean1: the supervisor writes through _write_session
-        src = (HERE / 'frostline.py').read_text()
+        src = (HERE / 'frostline_core.py').read_text()
         body = src[src.index('def _write_session(s):'):src.index('def write_session(s, fields=None')]
         self.assertIn('_mirror_session(s)', body)
 

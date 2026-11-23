@@ -3,7 +3,6 @@ registry answers a caller with the caller's own apps, the shared ones and the ru
 path needs the caller's own read access. Before, a registry result was checked as a path too, and the app store is under the service
 state, which no member can search: a member's `flow --app NAME` was always refused (Errno 13, MEASURED on a team-layout box).
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_flow_app_member"""
-from _scratch import scratch_dir
 import os
 import sys
 import types
@@ -11,13 +10,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-flowapp-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline as F   # noqa: E402
+import frostline_core as F  # noqa: E402
 
 STORE = '/var/lib/frostline/apps'
 APPS = [{'name': 'Hello', 'path': STORE + '/Hello.app', 'shared': True, 'bundle_id': 'dev.example.hello'},

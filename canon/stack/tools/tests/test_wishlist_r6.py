@@ -1,6 +1,5 @@
 """tooling lane round 6: lab 4's two CLI bugs (screenshot argument order, up --app NAME) and lab 3 v141's server death.
 Run: python3 -m unittest canon/stack/tools/tests/test_wishlist_r6.py"""
-from _scratch import scratch_dir
 import json
 import os
 import subprocess
@@ -10,12 +9,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-import frostline_client as C   # noqa: E402
-import frostline_runs as R   # noqa: E402
+import frostline_client as C  # noqa: E402
+import frostline_runs as R  # noqa: E402
 
 
 class Screenshot(unittest.TestCase):
@@ -111,7 +112,7 @@ class AppGone(unittest.TestCase):
         self.assertIsNone(R.dead_app_pid(session))
 
     def test_relaunch_only_reports_a_process_in_the_session(self) -> None:
-        import frostline as F
+        import frostline_core as F
         _, session = self.session(os.getppid())
         session['runsh_pid'] = os.getpid()
         self.assertIsNone(F._new_app(session, old=None, timeout=0.1))
@@ -146,7 +147,7 @@ class AppGone(unittest.TestCase):
         self.assertTrue(out['app_exit']['observed_at'])
         self.assertIn('last line [redacted]', out['app_exit']['log_tail'])
 
-        import frostline as F
+        import frostline_core as F
         with mock.patch.object(F, 'app_exit_scrubber', return_value=scrub), mock.patch.object(F, '_control_input') as control:
             with self.assertRaises(F.Fail) as refused:
                 F.send_plan(s, [])
@@ -171,7 +172,7 @@ class AppGone(unittest.TestCase):
     def test_status_and_doctor_agree_with_run_show(self):
         import importlib
         os.environ['FROSTLINE_STATE'] = scratch_dir(self.addCleanup)
-        F = importlib.import_module('frostline')
+        F = importlib.import_module('frostline_core')
         for pid, death, want in ((self.dead_pid(), None, ('app-exited', 'app-exited')), (os.getpid(), None, ('ready', None)),
                                  (os.getpid(), ServerDeath.DEATH, ('ended', 'server-died'))):
             d, s = self.session(pid, death=death)
