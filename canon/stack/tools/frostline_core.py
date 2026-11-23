@@ -6525,7 +6525,7 @@ def cmd_forward(a):
     if a.action == 'ls':
         ended = []
         out = {'ok': True, 'device': DEVICE, 'forwards': FWD.listing(_forward_dir(), stopped=ended),
-               'next': 'forwards are added from the laptop client: frostline forward 8081'}
+               'next': FWD.client_hint('forwards are added by the client on the machine that holds the target', DEVICE)}
         if ended:
             out['ended'] = ended
         return out
@@ -6542,8 +6542,8 @@ def cmd_forward(a):
         return {'ok': True, 'device': DEVICE, 'address': FWD.device_address(str(AGENT_ROOT), DEVICE),
                 'note': 'this device reaches its forwards at this address; nothing listens there until a forward is added'}
     if a.port is None or not a.id:
-        raise Fail('usage', 'forward agent --id ID --port N [--name HOST] is started by the laptop client',
-                   next='on your laptop: frostline forward 8081')
+        raise Fail('usage', 'forward agent --id ID --port N [--name HOST] is started by the remote client',
+                   next=FWD.client_hint('run the client on the machine that holds the target', DEVICE))
     owner_ok = None
     if MULTI:
         # review 8 H2: on a team box every device runs as one service user, and an unguarded process of that user can move

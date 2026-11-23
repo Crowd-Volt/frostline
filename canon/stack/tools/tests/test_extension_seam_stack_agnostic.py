@@ -1072,7 +1072,7 @@ class StackAgnosticHelpSurface(unittest.TestCase):
         self.assertEqual(rc, 2, err)
         error = json.loads(out)
         self.assertEqual(error['error'], 'usage')
-        self.assertIn('frostline forward', error['next'])
+        self.assertIn('frostline --device NAME forward 8081', error['next'])
         self.assertIsNone(self.JARGON_RE.search(out))
 
     def test_first_hour_is_framework_agnostic(self) -> None:

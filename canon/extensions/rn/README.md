@@ -22,11 +22,11 @@ frostline --device my-device down
 
 The extension passes ordered launch arguments through `up --app-arg`. These launches bypass the warm standby. The extension sends dev-menu defaults without opening the registry's app directory. Supply additional `--app-arg=VALUE` flags after the defaults to override them. Keep URL userinfo, queries, and fragments out of launch arguments.
 
-For a laptop SSH context, install the extension on the laptop from the same release as the remote CLI. From a source checkout:
+For an SSH context, run the Frostline client on the Mac or Linux machine that runs Metro. Install it there with `ssh YOU@BOX frostline client --script | sh -s ssh://YOU@BOX`. Install the extension from the same release as the remote CLI. From a source checkout:
 
 ```sh
 install -Dm 0755 canon/extensions/rn/frostline-rn "$HOME/.local/libexec/frostline/frostline-rn"
 frostline --context my-box --device my-device rn up MyApp --wait-for "Home"
 ```
 
-The packager stays on the laptop. The extension carries device traffic over the existing SSH forward stream and uses a private Unix socket for its status and reload commands.
+The packager stays on the client machine. The extension carries device traffic over the existing SSH forward stream and uses a private Unix socket for its status and reload commands.

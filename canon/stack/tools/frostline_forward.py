@@ -33,6 +33,15 @@ import threading
 import time
 from pathlib import Path
 
+CLIENT_INSTALL = 'ssh YOU@BOX frostline client --script | sh -s ssh://YOU@BOX'   # dj-field B1
+
+
+def client_hint(what: str, device: str | None) -> str:
+    """dj-field B1: the client runs on any Mac or Linux machine that ssh's to the box, not only a laptop"""
+    return (f'{what} (a laptop or any Linux box you ssh from; install the client there: {CLIENT_INSTALL}): '
+            f'frostline --device {device or "NAME"} forward 8081')
+
+
 PROTO = 1
 HELLO, OPEN, OPENED, FAIL, DATA, EOF, CLOSE, PING, PONG, EVENT, BYE = range(1, 12)
 HDR = struct.Struct('>BII')
