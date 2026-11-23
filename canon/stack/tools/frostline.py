@@ -461,14 +461,12 @@ def direct_timer_reads(app_dir):
 # lab 4 L4-0189 (dogfood 4.34 #10): the runner keeps each app run under STATE/demoapp-launch/r/ (an internal name the sealed
 # runner, the derive guest roots and the gc timer all use, and lab records live there), so the directory itself stays. Users see
 # STATE/launch/r/... instead: `launch` is a relative symlink to it, made on first use, and every path the CLI prints is rewritten
-# to it. Both spellings resolve to the same files. FROSTLINE_NEUTRAL_PATHS=0 prints the internal paths.
+# to it. Both spellings resolve to the same files.
 LAUNCH_INTERNAL, LAUNCH_PUBLIC = 'demoapp-launch', 'launch'
 
 
 def launch_alias(root=None):
     """(internal prefix, public prefix) when STATE/launch is (or could be made) the alias of STATE/demoapp-launch, else None"""
-    if os.environ.get('FROSTLINE_NEUTRAL_PATHS', '1') == '0':
-        return None
     root = Path(root or R)
     real, pub = root / LAUNCH_INTERNAL, root / LAUNCH_PUBLIC
     try:

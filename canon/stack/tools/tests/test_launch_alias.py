@@ -9,7 +9,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 from _names import STATE_RUN_DIR
 
 _kit = tempfile.TemporaryDirectory()
@@ -48,9 +47,7 @@ class LaunchAlias(unittest.TestCase):
         self.assertEqual(o['message'], 'see ' + want)
         self.assertEqual(o['other'], STATE_RUN_DIR + 'er')
 
-    def test_off_switch_and_a_foreign_launch_entry(self):
-        with mock.patch.dict(os.environ, {'FROSTLINE_NEUTRAL_PATHS': '0'}):
-            self.assertIsNone(fl.launch_alias(self.r))
+    def test_foreign_launch_entry_does_not_get_replaced(self):
         (self.r / 'launch').mkdir()   # something else already named launch: left alone, nothing rewritten
         self.assertIsNone(fl.launch_alias(self.r))
         self.assertTrue((self.r / 'launch').is_dir() and not (self.r / 'launch').is_symlink())
