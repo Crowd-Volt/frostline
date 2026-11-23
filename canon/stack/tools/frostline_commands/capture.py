@@ -151,11 +151,11 @@ class RecordArgs:
         "to choose); --raw is then BGRA. Costs about 40 to 60 ms of render per frame at 3x and about 27 ms at 2x (measured), "
         "so a moving screen is recorded at 10 to 15 frames a second at 3x",
     )
-    max_mb: int = flag(
-        4096,
+    max_mb: int | None = flag(
+        None,
         "--max-mb",
         convert=int,
-        help="a safety stop: the take ends when what it has written passes this (default 4096; the raw frames the device writes count unless --release-raw frees them: 12.6 MB each at 3x). What a frame costs: "
+        help="a safety stop: the take ends when what it has written passes this (default: sized from the duration and frame rate, with 2 GB reserved on disk; native uses the device pacing rate and keeps a 4 GB cap when the duration is omitted; the raw frames the device writes count unless --release-raw frees them: 12.6 MB each at 3x). What a frame costs: "
         "the 402x874 screen is 1.4 MB raw at 1x, 5.6 MB at 2x, 12.6 MB at 3x (PNG files are about a third of that; --native "
         "writes every presented frame raw first). A screen that moves all the time presents 60 frames a second: 3x fills 4096 MB "
         "in about 5 app seconds, 40000 MB in 53. Native preflight budgets the raw writes even with --release-raw. "
@@ -450,6 +450,16 @@ def record(
             "--raw writes unencoded frames and --video encodes PNGs: drop --raw (PNG is the default; a 3x raw frame is 12.6 MB)",
         )
     interval_ms = host.record_interval_ms(a)
+    native_rate = host.native_pacing_rate(s) if getattr(a, "native", False) else None
+    REC.size_take(
+        a,
+        interval_ms,
+        lambda: host.record_frame_mb(s, a, host.frames(s))[0],
+        native_rate=native_rate,
+        native_scratch=host.R / "tmp" if native_rate else None,
+        cap_mb=REC.DEFAULT_MAX_MB if native_rate and default_duration else None,
+    )
+    assert a.max_mb is not None
     if crop and getattr(a, "native", False):
         a.quality = "full"
     stream_cfg, quality_note = host.record_stream(a)
@@ -504,10 +514,10 @@ def record(
             next="frostline record /tmp/take ...   (a directory you and Frostline can both write)",
         ) from None
     st = os.statvfs(str(out))
-    if st.f_bavail * st.f_frsize < (a.max_mb + 2048) * 1e6:
+    if st.f_bavail * st.f_frsize < (a.max_mb + REC.DISK_RESERVE_MB) * 1e6:
         raise host.Fail(
             "disk",
-            f"less than --max-mb + 2 GB free under {out} ({st.f_bavail * st.f_frsize / 1e9:.1f} GB free, {(a.max_mb + 2048) / 1e3:.1f} GB needed)",
+            f"less than --max-mb + 2 GB free under {out} ({st.f_bavail * st.f_frsize / 1e9:.1f} GB free, {(a.max_mb + REC.DISK_RESERVE_MB) / 1e3:.1f} GB needed)",
             next="frostline gc --dry-run, or a smaller --max-mb, or another directory",
         )
     if any(
@@ -539,6 +549,8 @@ def record(
         ]
         if default_duration:
             argv += ["--seconds", str(a.seconds)]
+        if getattr(a, "max_mb_auto", None):
+            argv += ["--max-mb", str(a.max_mb)]
         with open(out / "recorder.json", "wb") as record_log:
             # the worker's progress lines would land in recorder.json (its stdout): it reports through DIR/live.json only
             p = subprocess.Popen(
@@ -652,13 +664,13 @@ def record(
                 f"cannot use the state tmp dir for the native take: {e}",
                 next="frostline doctor --host",
             ) from e
-        if hs.f_bavail * hs.f_frsize < (a.max_mb + 2048) * 1e6:
+        if hs.f_bavail * hs.f_frsize < (a.max_mb + REC.DISK_RESERVE_MB) * 1e6:
             raise host.Fail(
                 "disk",
                 "less than --max-mb + 2 GB free under {} ({:.1f} GB free, {:.1f} GB needed)".format(
                     host.R / "tmp",
                     hs.f_bavail * hs.f_frsize / 1e9,
-                    (a.max_mb + 2048) / 1e3,
+                    (a.max_mb + REC.DISK_RESERVE_MB) / 1e3,
                 ),
                 next="frostline gc --yes   (raw frames of a killed native take), then a smaller --max-mb or --scale 2",
             )

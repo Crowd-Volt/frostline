@@ -6394,7 +6394,7 @@ def status_limits(s=None):
     n = session_time_scale(s) if s else 1
     sw, sh = screen_size(s)
     px = sw * sh * 4
-    out = {'take': {'max_host_s': REC.MAX_SECONDS, 'max_app_s': round(REC.MAX_SECONDS / float(n), 1), 'max_mb_default': 4096,
+    out = {'take': {'max_host_s': REC.MAX_SECONDS, 'max_app_s': round(REC.MAX_SECONDS / float(n), 1), 'max_mb_default': 'duration × frame rate × frame size, with 2 GB free disk reserved',
                     'frame_mb': {'presented': round(px / 1e6, 2), 'native_2x': round(px * 4 / 1e6, 1), 'native_3x': round(px * 9 / 1e6, 1)},
                     'render_ms_typical': dict(STATUS_RENDER_MS)},
            'time_scale': n, 'kit': kit_version().get('release')}

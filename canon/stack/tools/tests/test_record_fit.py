@@ -33,6 +33,8 @@ from test_record_live import FakeDisplayHost, H, W, shot  # noqa: E402
 def args(*argv):
     a = F.parser().parse_args(['record', '/tmp/x'] + list(argv))
     a.seconds = F.dur(a.seconds if a.seconds is not None else 10, '--seconds', 's')
+    if a.max_mb is None:   # dj-field B9: cmd_record sizes it first (REC.size_take); these cases keep the old fixed default
+        a.max_mb = REC.DEFAULT_MAX_MB
     return a
 
 
@@ -43,6 +45,56 @@ def frames_dir(scale=3, w=402, h=874):
 
 
 class Fit(unittest.TestCase):
+    def auto_budget_preflight(self, free_mb: int, *argv: str) -> tuple[int, float]:
+        a = F.parser().parse_args(['record', '/tmp/x', '--raw', *argv])
+        session = {'frames': str(frames_dir(1))}
+
+        class PreflightDone(Exception):
+            pass
+
+        with (mock.patch.object(REC, '_free_mb', return_value=free_mb),
+              mock.patch.object(F, 'read_session', return_value=None),
+              mock.patch.object(F, 'require_read', return_value=session),
+              mock.patch.object(F, 'slowmo_check', side_effect=PreflightDone)):
+            with self.assertRaises(PreflightDone):
+                F.cmd_record(a, session=session)
+        return a.max_mb, a.seconds
+
+    def test_auto_budget_uses_the_two_gb_reserve(self) -> None:
+        budget, _ = self.auto_budget_preflight(3500, '--seconds', '10', '--fps', '30')
+        self.assertGreater(budget, 420)
+        self.assertLessEqual(budget, 3500 - 2048)
+
+    def test_auto_native_budget_uses_device_pacing_even_with_fps(self) -> None:
+        budget, _ = self.auto_budget_preflight(100_000, '--native', '--seconds', '30', '--fps', '10')
+        self.assertGreater(budget, 22_680)
+
+    def test_default_native_duration_still_clamps_at_four_gb(self) -> None:
+        budget, duration = self.auto_budget_preflight(100_000, '--native')
+        self.assertLessEqual(budget, 4096)
+        self.assertLess(duration, 6)
+
+    def test_background_worker_inherits_the_default_native_budget(self) -> None:
+        out = Path(scratch_dir(self.addCleanup)) / 'take'
+        argv = ['frostline', 'record', str(out), '--native', '--raw', '--background']
+        a = F.parser().parse_args(argv[1:])
+        session = {'id': 'take-session', 'frames': str(frames_dir(1))}
+
+        class WorkerStarted(Exception):
+            pass
+
+        with (mock.patch.object(REC, '_free_mb', return_value=100_000),
+              mock.patch.object(F.os, 'statvfs', return_value=SimpleNamespace(f_bavail=100_000, f_frsize=1_000_000)),
+              mock.patch.object(F, 'read_session', return_value=None),
+              mock.patch.object(F, 'require_read', return_value=session),
+              mock.patch.object(F.sys, 'argv', argv),
+              mock.patch.object(F.subprocess, 'Popen', side_effect=WorkerStarted) as popen,
+              self.assertRaises(WorkerStarted)):
+            F.cmd_record(a, session=session)
+        worker = popen.call_args.args[0]
+        self.assertIn('--max-mb', worker)
+        self.assertEqual(worker[worker.index('--max-mb') + 1], str(a.max_mb))
+
     def test_what_a_frame_costs(self):
         d = frames_dir(1)
         for argv, mb, sc in (([], 1.4, 1), (['--native'], 12.6, 3), (['--native', '--scale', '2'], 5.6, 2), (['--native', '--scale', '1'], 1.4, 1)):

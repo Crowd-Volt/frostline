@@ -27,9 +27,11 @@ epoch. --seconds is app seconds (at most 600 s of wall time). The video plays at
 Scale: the device's native pixel scale is the framebuffer's (display.present "scale"; 1 on every kit so far, screen_geometry.h
 phase 1). --scale 2|3 on a 1x device upscales (nearest neighbour) the video only, and says so ("upscaled": true); the frames stay
 native. Native 2x/3x needs DisplayHost phase 2 (lab 3)."""
+import argparse
 import bisect
 import hashlib
 import json
+import math
 import mmap
 import os
 import queue
@@ -42,6 +44,7 @@ import sys
 import threading
 import time
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 
 MAGIC = 0x52504c46   # 'FLPR'
@@ -312,6 +315,42 @@ def session_ended_note(summ: dict) -> dict:
     note = (f"the {what} after {summ.get('seconds') or 0.0:.1f} app s ({ended.get('reason')}): the take stopped and holds the "
             f"{summ.get('frames', 0)} frames captured until then")
     return {'note': note, **({'killed_by': ended['killed_by']} if ended.get('killed_by') else {})}
+
+DEFAULT_MAX_MB = 4096
+DISK_RESERVE_MB = 2048   # cmd_record refuses a take with less than --max-mb + this free
+
+
+def size_take(a: argparse.Namespace, interval_ms: float | None, frame_mb: Callable[[], float], *,
+              native_rate: int | None = None, native_scratch: Path | None = None, cap_mb: int | None = None) -> float | None:
+    """Supply a budget for an implicit --max-mb, leaving the capture interval unchanged."""
+    if getattr(a, 'max_mb', None) is not None:
+        return interval_ms
+    rate = native_rate or (1000.0 / interval_ms if interval_ms else 60.0)
+    reserved = 0 if native_rate is None else 1 + (native_rate // 10 if getattr(a, 'start_on_motion', False) else 0)
+    try:
+        need = math.ceil((math.ceil(float(a.seconds) * rate) + reserved) * frame_mb() * 1.05) + 64
+    except (TypeError, ValueError, OverflowError, OSError):
+        need = DEFAULT_MAX_MB
+    free = _free_mb(Path(getattr(a, 'out', None) or '.'))
+    if native_scratch is not None:
+        free = min(free, _free_mb(native_scratch))
+    free = max(0, free - DISK_RESERVE_MB)
+    if cap_mb is not None:
+        need = min(need, cap_mb)
+    a.max_mb = max(64, min(need, free))
+    a.max_mb_auto = {'need_mb': need, 'free_mb_for_takes': free, 'rate': rate}
+    return interval_ms
+
+
+def _free_mb(path: Path) -> int:
+    p = path.resolve()
+    while not p.exists() and p != p.parent:
+        p = p.parent
+    try:
+        st = os.statvfs(str(p))
+    except OSError:
+        return DEFAULT_MAX_MB + DISK_RESERVE_MB
+    return int(st.f_bavail * st.f_frsize // 1_000_000)
 
 
 def check_session_end(rec, now, every=1.0):
