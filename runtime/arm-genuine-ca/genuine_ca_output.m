@@ -1624,6 +1624,8 @@ static BOOL cvAboveOverlay(double level) {
         fail(error,EBUSY,@"Private renderer requires its bound reserved lane.");return nil;}
     uint64_t frameStartNS=nowNS(),flushNS=0,syncNS=0,renderStartNS=0,renderEndNS=0,packedNS=0;
     __block uint64_t copyNS=0;
+    int timingClip=0;
+    int32_t timingBox[4]={0};
     NSDictionary *result=nil;
     int dmgRendered=0,dmgSettled=0;   /* L4-0085: a damage render that neither presented nor matched the presented frame */
     _pcRestEqual=NO;   /* lab 3 v175: set below only by a render that proves the presented frame current */
@@ -1748,6 +1750,9 @@ static BOOL cvAboveOverlay(double level) {
             fail(error,EAGAIN,@"Genuine synchronous named-display render failed before the first copy; retried.");return nil;}
         fail(error,EIO,@"Genuine synchronous named-display render failed.");return nil;}
     renderEndNS=nowNS();
+    timingClip=clip;
+    if(clip)memcpy(timingBox,cvdmg.box,sizeof(timingBox));
+    else {timingBox[2]=(int32_t)_width;timingBox[3]=(int32_t)_height;}
     cvpres_composed((uint32_t)_width,(uint32_t)_height,renderEndNS);
     if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after render; no copy.");return nil;}
     NSData *actual=[self packed:error];if(!actual)return nil;packedNS=nowNS();
@@ -1954,10 +1959,11 @@ static BOOL cvAboveOverlay(double level) {
         if(dmgRendered && !result && !dmgSettled)cvdmg.fallback=cvdmg.fallback>1?cvdmg.fallback:1;   /* L4-0085 */
         static unsigned frameTimingCount;
         if(getenv("FROSTLINE_FRAME_TIMING") && frameTimingCount++<8192)
-            fprintf(stderr,"frostline-frame-timing start=%llu flush=%llu sync=%llu render_begin=%llu render_end=%llu packed=%llu copied=%llu end=%llu\n",
+            /* Log the primary render box. A frame without a successful render records an empty box. */
+            fprintf(stderr,"frostline-frame-timing start=%llu flush=%llu sync=%llu render_begin=%llu render_end=%llu packed=%llu copied=%llu end=%llu clip=%d box=%d,%d,%d,%d\n",
                 (unsigned long long)frameStartNS,(unsigned long long)flushNS,(unsigned long long)syncNS,
                 (unsigned long long)renderStartNS,(unsigned long long)renderEndNS,(unsigned long long)packedNS,
-                (unsigned long long)copyNS,(unsigned long long)nowNS());
+                (unsigned long long)copyNS,(unsigned long long)nowNS(),timingClip,timingBox[0],timingBox[1],timingBox[2],timingBox[3]);
     }
 }
 /* L4-0027 frame pacing. Damage comes from QuartzCore's own render-side bookkeeping: every CA::Render::Context carries a
