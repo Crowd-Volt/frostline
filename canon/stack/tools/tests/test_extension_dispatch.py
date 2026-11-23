@@ -119,6 +119,7 @@ class ExtensionDispatch(unittest.TestCase):
 
     def test_shipped_precedence_and_permissions(self):
         local = self.executable(self.bin)
+        self.assertEqual(self.resolve(), local)
         shipped = self.executable(self.prefix / 'libexec' / 'frostline')
         for parent in (self.prefix, shipped.parent.parent, shipped.parent):
             parent.chmod(0o755)
@@ -139,16 +140,16 @@ class ExtensionDispatch(unittest.TestCase):
                 self.assertEqual(self.resolve(restricted=True), shipped)
                 shipped.chmod(0o775)
                 self.assertIsNone(self.resolve(restricted=True))
-            self.assertEqual(self.resolve(), local)
+            self.assertIsNone(self.resolve())
             shipped.chmod(0o755)
             for parent in (self.prefix, shipped.parent.parent, shipped.parent):
                 with self.subTest(parent=parent):
                     parent.chmod(0o775)
-                    self.assertEqual(self.resolve(), local)
+                    self.assertIsNone(self.resolve())
                     parent.chmod(0o755)
             shipped.unlink()
             shipped.symlink_to(local)
-            self.assertEqual(self.resolve(), local)
+            self.assertIsNone(self.resolve())
 
     def test_empty_restricted_allowlist_skips_shipped_and_path(self):
         self.executable(self.bin)
@@ -205,6 +206,67 @@ print(json.dumps(sorted({name for a in p._actions if isinstance(a, argparse._Sub
             C.dispatch_extension(['custom'], None, None)
             run.assert_not_called()
 
+    def test_restricted_origins_never_grant_extension_or_forward_execution(self) -> None:
+        for marker in ('SSH_ORIGINAL_COMMAND', 'FROSTLINE_SERVE_CHILD', 'FROSTLINE_RUN_ID',
+                       'FROSTLINE_MCP_RUN_AUTH', 'FROSTLINE_JOURNAL_VIA', 'FROSTLINE_GATED'):
+            with self.subTest(marker=marker), mock.patch.dict(os.environ, {marker: ''}, clear=True), \
+                    mock.patch.object(C, 'not_service_user', return_value=True), \
+                    mock.patch.object(C, 'team_member', return_value=False), \
+                    mock.patch.object(os, 'getuid', return_value=2000), \
+                    mock.patch.object(os, 'geteuid', return_value=2000), \
+                    mock.patch.object(EXT, 'RESTRICTED_SHIPPED_VERBS', {'custom'}), \
+                    mock.patch.object(EXT, 'resolve_open', return_value=None) as resolve, \
+                    mock.patch.object(C, 'read_default_device', return_value=None), \
+                    mock.patch.object(C, '_out_fail', return_value=2), \
+                    mock.patch.object(C, 'handover', side_effect=AssertionError('handover')), \
+                    mock.patch.object(os, 'execv', side_effect=AssertionError('execv')):
+                C.dispatch_extension(['custom'], None, None)
+                resolve.assert_not_called()
+                for operation in ('add', 'allow', 'disallow', 'rm', 'agent'):
+                    with mock.patch.object(sys, 'argv', ['frostline', 'forward', operation]):
+                        with self.assertRaises(SystemExit) as denied:
+                            C.main()
+                        self.assertEqual(denied.exception.code, 2)
+
+    def test_restricted_environment_uses_only_the_installed_wrapper_and_system_path(self) -> None:
+        extension = self.executable(self.bin)
+        wrapper = self.executable(self.bin, 'frostline')
+        env = {'PATH': str(self.bin), 'FROSTLINE_WRAPPER': str(wrapper),
+               'LD_PRELOAD': 'fixture', 'PYTHONPATH': 'fixture', 'ENV': 'fixture', 'BASH_ENV': 'fixture'}
+        fd = os.open(extension, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(EXT, '_open_pinned_file', return_value=os.dup(fd)) as open_wrapper, \
+                mock.patch.object(EXT, '_executable_fd', return_value=True), \
+                mock.patch.object(os, 'execve') as execute:
+            EXT.exec_extension(extension, [], device=None, session=None, json_out=False, fd=fd, restricted=True)
+        open_wrapper.assert_called_once_with(Path('/usr/local/bin/frostline'), shipped=True)
+        self.assertEqual(execute.call_args.args[2], {
+            'FROSTLINE_BIN': '/usr/local/bin/frostline', 'PATH': '/usr/bin:/bin',
+        })
+
+    def test_up_refuses_url_credentials_before_handover(self) -> None:
+        for value in ('https://user:fixture@localhost:8081/root', 'demo://localhost/start?fixture=example'):
+            with self.subTest(value=value), mock.patch.object(sys, 'argv', ['frostline', 'up', 'App', '--app-arg=' + value]), \
+                    mock.patch.object(C, 'read_default_device', return_value=None), \
+                    mock.patch.object(C, '_out_fail', return_value=2) as failure, \
+                    mock.patch.object(C, 'handover', side_effect=AssertionError('handover')):
+                with self.assertRaises(SystemExit) as denied:
+                    C.main()
+                self.assertEqual(denied.exception.code, 2)
+                self.assertNotIn(value, str(failure.call_args))
+
+    def test_shipped_resolution_uses_loaded_kit(self) -> None:
+        with mock.patch.object(C, 'HOME', str(self.prefix)), \
+                mock.patch.object(C, 'team_member', return_value=False), \
+                mock.patch.object(C, 'not_service_user', return_value=True), \
+                mock.patch.object(os, 'getuid', return_value=2000), \
+                mock.patch.object(os, 'geteuid', return_value=2000), \
+                mock.patch.dict(os.environ, {'PATH': str(self.bin)}, clear=True), \
+                mock.patch.object(EXT, 'resolve_open', return_value=None) as resolve:
+            C.dispatch_extension(['custom'], None, None)
+        self.assertEqual(Path(resolve.call_args.args[1]), TOOLS.parents[1])
+
     def test_entrypoint_preserves_uid_stdio_status_and_argument_tail(self):
         if os.getuid() == 0:
             self.skipTest('run the installed client as a non-root test user')
@@ -252,7 +314,9 @@ sys.exit(37)
         rec = {'hash': 'fixture-admin', 'scopes': ['admin']}
         args = SERVE.checked_argv(rec, ['custom'])
         with mock.patch.object(SERVE, 'RES', {}), mock.patch.dict(os.environ, {'PATH': str(self.bin)}, clear=True):
-            self.assertEqual(SERVE.run_cli(rec, [cli.name, *args], None, 3, self.cwd), (0, b'1', b''))
+            for command in (cli.name, str(cli)):
+                with self.subTest(command=command):
+                    self.assertEqual(SERVE.run_cli(rec, [command, *args], None, 3, self.cwd), (0, b'1', b''))
 
     def test_resolve_and_exec_pin_same_file_object_and_recheck_before_exec(self):
         if os.getuid() == 0:

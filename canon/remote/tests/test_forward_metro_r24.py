@@ -8,9 +8,11 @@ import io
 import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import http.server
 from pathlib import Path
@@ -26,6 +28,7 @@ loader.exec_module(R)
 FAKE_FRONT = b'''#!/usr/bin/env python3
 """a stand-in for metro-ws-front.py: binds a port of the range, reports it, writes the ready file, answers the app state"""
 import http.server, json, os, socket, sys, threading, time
+# FRONT_DEVICE_PORT and FRONT_LEASE_FD are part of the required front contract.
 first, _, last = sys.argv[1].partition('-')
 port = None
 for p in range(int(first), int(last or first) + 1):
@@ -113,9 +116,19 @@ class Loop(unittest.TestCase):
         self.home = mock.patch.object(R, 'HOME', Path(self.tmp.name))
         self.home.start()
         self.addCleanup(self.home.stop)
+        self.fronts = []
+        real_popen = subprocess.Popen
+
+        def spawn(*args, **kwargs):
+            child = real_popen(*args, **kwargs)
+            self.fronts.append(child)
+            return child
+
+        self.enterContext(mock.patch.object(R.subprocess, 'Popen', side_effect=spawn))
+        self.addCleanup(self.stop_fronts)
         self.calls = []
 
-        def fake_fwd(t, ctx, rest, device):
+        def fake_fwd(t, ctx, rest, device, **kwargs):
             self.calls.append(list(rest))
             if rest and rest[0] == 'add':
                 return {'ok': True, 'cmd': 'forward', 'reach': '127.9.9.9:%s' % rest[1], 'address': '127.9.9.9'}
@@ -127,6 +140,12 @@ class Loop(unittest.TestCase):
         self.range.start()
         self.addCleanup(self.range.stop)
 
+    def stop_fronts(self):
+        for child in self.fronts:
+            if child.poll() is None:
+                child.terminate()
+                child.wait(timeout=5)
+
     def test_the_loop_carries_metro_through_its_own_front_and_gates_on_ready(self):
         metro = FakeMetro()
         t = FakeT()
@@ -136,22 +155,23 @@ class Loop(unittest.TestCase):
         fport = out['front_port']
         self.assertTrue(39171 <= fport <= 39230)
         self.assertEqual(out['front']['ready'], 'ready')
-        self.assertEqual(out['reach'], '127.9.9.9:%d' % fport)
+        self.assertEqual(out['reach'], '127.9.9.9:%d' % metro.port)
         self.assertEqual(out['app']['loaded_s'] is not None, True)
         self.assertIn(['allow', 'localhost:%d' % fport], self.calls)
-        self.assertIn(['add', str(fport), '--to', 'localhost:%d' % fport], self.calls)
+        self.assertIn(['add', str(metro.port), '--to', 'localhost:%d' % fport], self.calls)
         self.assertIn('--metro-url', t.up_argv)
-        self.assertEqual(t.up_argv[t.up_argv.index('--metro-url') + 1], '127.9.9.9:%d' % fport)   # the app dials the forward
+        self.assertEqual(t.up_argv[t.up_argv.index('--metro-url') + 1], '127.9.9.9:%d' % metro.port)   # the app dials the forward
         self.assertEqual(t.up_argv[t.up_argv.index('--app') if '--app' in t.up_argv else t.up_argv.index('up') + 1], 'me/fwdrn')
         self.assertLess(out['front']['waited_s'], 30)
         self.assertLess(out['app']['loaded_s'], 60)
         # the front was fetched from the box's kit into the private config dir
-        self.assertEqual((R.fwd_dir() / 'metro-front.py').read_bytes(), FAKE_FRONT)
-        self.assertEqual(os.stat(R.fwd_dir() / 'metro-front.py').st_mode & 0o777, 0o600)
-        try:
-            os.kill(out['front_pid'], 15)
-        except OSError:
-            pass
+        directory = Path(out['front_log']).parent
+        self.assertEqual(directory.parent, R.fwd_dir())
+        self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((directory / 'metro-front.py').read_bytes(), FAKE_FRONT)
+        self.assertEqual((directory / 'metro-front.py').stat().st_mode & 0o777, 0o600)
+        other = R.forward_metro(t, ctx, ['--port', str(metro.port), '--minutes', '5'], 'other')
+        self.assertNotEqual(Path(other['front_log']).parent, directory)
 
     def test_upstream_must_use_metros_port(self):
         metro = FakeMetro()
@@ -187,10 +207,6 @@ class Loop(unittest.TestCase):
                 out = R.forward_metro(t, ctx, ['--port', str(metro.port), '--upstream', '%s:%d' % (host, metro.port),
                                                '--minutes', '1'], 'me')
                 self.assertTrue(out['ok'], (host, out))
-                try:
-                    os.kill(out['front_pid'], 15)
-                except OSError:
-                    pass
 
     def test_a_failing_add_stops_the_front_and_re_raises(self):
         """r27 look fix: the loop's own test for the failure path - the front must not be left listening"""
@@ -198,7 +214,7 @@ class Loop(unittest.TestCase):
         t = FakeT()
         ctx = {'name': 'box', 'url': 'ssh://me@box', 'user': 'me'}
 
-        def failing(t, ctx, rest, device):
+        def failing(t, ctx, rest, device, **kwargs):
             if rest and rest[0] == 'add':
                 raise R.Fail('forward', 'taken', 'the device already has a listener on that port')
             return {'ok': True, 'cmd': 'forward allow'}
@@ -207,37 +223,7 @@ class Loop(unittest.TestCase):
             with self.assertRaises(R.Fail) as e:
                 R.forward_metro(t, ctx, ['--port', str(metro.port), '--minutes', '5'], 'me')
         self.assertIn('taken', str(e.exception))
-        end, live = time.time() + 8, [1]
-        while time.time() < end:
-            live = []
-            for p in range(39171, 39231):
-                s = socket.socket()
-                s.settimeout(0.2)
-                try:
-                    s.connect(('127.0.0.1', p))
-                    live.append(p)
-                except OSError:
-                    pass
-                finally:
-                    s.close()
-            if not live:
-                break
-            time.sleep(0.2)
-        self.assertEqual(live, [], 'the front was left listening on %s' % live)
-
-    def _live_in_the_range(self):
-        live = []
-        for p in range(39171, 39231):
-            s = socket.socket()
-            s.settimeout(0.2)
-            try:
-                s.connect(('127.0.0.1', p))
-                live.append(p)
-            except OSError:
-                pass
-            finally:
-                s.close()
-        return live
+        self.assertIsNotNone(self.fronts[-1].wait(timeout=5))
 
     def test_any_exception_during_add_stops_the_front(self):
         """r27 re-read fix: only Fail used to stop the front - an OSError left it listening"""
@@ -245,7 +231,7 @@ class Loop(unittest.TestCase):
         t = FakeT()
         ctx = {'name': 'box', 'url': 'ssh://me@box', 'user': 'me'}
 
-        def raising(t, ctx, rest, device):
+        def raising(t, ctx, rest, device, **kwargs):
             if rest and rest[0] == 'add':
                 raise OSError('boom from the box side')
             return {'ok': True, 'cmd': 'forward allow'}
@@ -253,10 +239,7 @@ class Loop(unittest.TestCase):
         with mock.patch.object(R, 'forward_cmd', raising):
             with self.assertRaises(OSError):
                 R.forward_metro(t, ctx, ['--port', str(metro.port), '--minutes', '1'], 'me')
-        end = time.time() + 8
-        while time.time() < end and self._live_in_the_range():
-            time.sleep(0.2)
-        self.assertEqual(self._live_in_the_range(), [], 'the front was left listening')
+        self.assertIsNotNone(self.fronts[-1].wait(timeout=5))
 
     def test_a_front_that_exits_after_its_port_file_fails_fast(self):
         """r27 re-read fix: a dead front used to be reported ok:true with the forward left in place"""
@@ -320,6 +303,8 @@ class Loop(unittest.TestCase):
         out = R.forward_metro(t, ctx, ['--port', str(metro.port), '--app', 'me/fwdrn'], 'me')
         self.assertFalse(out['ok'])
         self.assertEqual(out['up']['error'], 'bundle-failed')
+        self.assertIn(['rm', str(metro.port)], self.calls)
+        self.assertIsNotNone(self.fronts[-1].wait(timeout=5))
 
 
 if __name__ == '__main__':

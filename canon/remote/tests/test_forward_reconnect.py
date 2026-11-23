@@ -52,14 +52,14 @@ class Transport:
 
 
 class Reconnect(unittest.TestCase):
-    def run_daemon(self, boxes, hold):
-        tmp = Path(tempfile.mkdtemp())
+    def run_daemon(self, boxes, hold, transport=Transport):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         server = socket.socket()
         server.bind(('127.0.0.1', 0))
         server.listen(4)
         to = '127.0.0.1:%d' % server.getsockname()[1]
         states = []
-        t = Transport(boxes)
+        t = transport(boxes)
         result = {}
         with mock.patch.object(R, 'HOME', tmp), mock.patch.object(R, 'fwd_allowed', lambda: {to}), \
                 mock.patch.object(R, 'FWD_RECONNECT_STEPS', (0.01,)), mock.patch('signal.signal'), \
@@ -95,6 +95,36 @@ class Reconnect(unittest.TestCase):
         self.assertEqual((rc, t.opened), (0, 2))
         self.assertEqual(max(s['reconnects'] for s in states), 1)
         self.assertIsNone(states[-1]['last_error'])
+
+    def test_local_forward_does_not_rearm_after_transport_loss(self):
+        first, second = Box(), Box()
+
+        class LocalBox(Transport, R.LocalTransport):
+            pass
+
+        def hold(server, transport):
+            first.send(R.F_HELLO, payload=b'{"address": "127.1.2.3", "session": "s1"}')
+            first.drop()
+            second.send(R.F_HELLO, payload=b'{"address": "127.1.2.3", "session": "s1"}')
+            second.send(R.F_BYE, payload=b'{}')
+            second.drop()
+
+        rc, _, transport = self.run_daemon([first, second], hold, LocalBox)
+        self.assertEqual((rc, transport.opened), (0, 1))
+
+    def test_remote_reconnect_keeps_the_original_session(self):
+        first, second = Box(), Box()
+
+        def hold(server, transport):
+            first.send(R.F_HELLO, payload=b'{"address": "127.1.2.3", "session": "s1"}')
+            first.drop()
+            second.send(R.F_HELLO, payload=b'{"address": "127.1.2.3", "session": "s2"}')
+            second.send(R.F_BYE, payload=b'{}')
+            second.drop()
+
+        rc, states, transport = self.run_daemon([first, second], hold)
+        self.assertEqual((rc, transport.opened), (0, 2))
+        self.assertEqual({state['session'] for state in states}, {'s1'})
 
     def test_no_answer_from_the_box_is_retried_and_a_refusal_ends_it(self):
         down, refused = Box(), Box(stderr=b'{"error": "no-session", "message": "no device is up"}\n')

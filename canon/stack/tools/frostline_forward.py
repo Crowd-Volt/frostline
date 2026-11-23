@@ -41,6 +41,7 @@ CHUNK = 64 * 1024
 QUEUE_CAP = 64 * 1024 * 1024   # bytes waiting to be written, summed over ALL connections of one forward (review 8 M2)
 MAX_OPEN = 128                 # open plus pending connections of one forward (Metro holds fewer than 10)
 OPEN_RATE, OPEN_BURST = 50, 100   # new connections per second, and the burst allowed on top
+ARM_TTL_S = 120
 IDLE_S = 75                    # no frame at all from the laptop for this long: the channel is dead (it pings every 15 s)
 ID_RE = __import__('re').compile(r'^[a-z0-9][a-z0-9-]{0,31}\Z')      # I2 (review 13): \Z, so a trailing newline is not an id
 NAME_RE = __import__('re').compile(r'^(?=.{1,253}\Z)[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*\Z')
@@ -445,7 +446,8 @@ class Agent:
         self.next_id = 1
         self.stats = {'connections': 0, 'refused': 0, 'limited': 0, 'bytes_to_device': 0, 'bytes_from_device': 0}
         self.session = None      # the live session admitted now: {'id', 'unit', 'cgroup', 'cgroup_id'}
-        self.seen_live = False
+        self.granted_session = None
+        self.arm_deadline = time.monotonic() + ARM_TTL_S
         self.stop = threading.Event()
         self.why = None
         self.listener = None
@@ -506,32 +508,35 @@ class Agent:
                     'forward another port, or ask the box admin who listens there: sudo ss -ltnp \'sport = :%d\'' % port)
 
     def refresh_session(self):
+        if self.granted_session is None and time.monotonic() >= self.arm_deadline:
+            self.why = 'arm-timeout'
+            self.stop.set()
+            return
         try:
             s = self.session_fn()
         except Exception:   # noqa: BLE001  (a half-written session file must not end the forward)
             return
-        if s and s.get('unit'):
-            if not self.session or self.session['id'] != s['id'] or self.session.get('cgroup_id') is None:
-                cg = unit_cgroup(s['unit'])
-                new = {'id': s['id'], 'unit': s['unit'], 'cgroup': cg, 'cgroup_id': cgroup_id(cg) if cg else None,
-                       'prefix': s.get('prefix')}
-                first = not self.session or self.session['id'] != new['id']
-                if first and self.owner_ok is not None and not self.owner_ok():
-                    self.session = None      # somebody else's session on this device name: nothing of theirs is carried
-                    self.why = 'owner'
-                    self.stop.set()
-                    return
-                self.session = new
-                if first:
-                    self.seen_live = True
-                    if self.hello_sent:
-                        self.event({'event': 'session', 'session': new['id']})
-                        self.write_state()
-        elif s and s.get('starting'):
-            pass   # `up` is on its way: nothing is admitted until the unit exists
-        elif self.seen_live:
-            self.why = 'down'
+        if self.granted_session is not None and (not s or s.get('id') != self.granted_session):
+            self.session = None
+            self.why = 'session-changed' if s else 'down'
             self.stop.set()
+            return
+        if not s or not s.get('unit'):
+            return
+        first = self.granted_session is None
+        if first and self.owner_ok is not None and not self.owner_ok():
+            self.why = 'owner'
+            self.stop.set()
+            return
+        if self.session is None or self.session.get('cgroup_id') is None:
+            cg = unit_cgroup(s['unit'])
+            self.session = {'id': s['id'], 'unit': s['unit'], 'cgroup': cg,
+                            'cgroup_id': cgroup_id(cg) if cg else None, 'prefix': s.get('prefix')}
+        if first:
+            self.granted_session = s['id']
+            if self.hello_sent:
+                self.event({'event': 'session', 'session': self.granted_session})
+                self.write_state()
 
     # ---- the name (lab 5 r17): this device, and only it, resolves spec['name'] to its forward address
     def names(self):
@@ -736,6 +741,9 @@ class Agent:
                     except OSError:
                         continue
                     self.refresh_session()   # the device may have come up since the last look
+                    if self.stop.is_set():
+                        conn.close()
+                        break
                     try:
                         self.on_accept(conn)
                     except (OSError, ValueError):

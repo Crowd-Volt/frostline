@@ -20,6 +20,28 @@ DEFAULT_UP_TIMEOUT = 240.0
 DEFAULT_UI_TIMEOUT = 300.0
 
 
+APP_ARG_URL_ERROR = 'pass URLs with userinfo, a query or a fragment via --secrets and --secret-arg'
+_APP_ARG_URL = re.compile(r'(?:^|=)[a-z][a-z0-9+.-]*://([^/?#]*)([^\s]*)', re.IGNORECASE)
+
+
+def app_arg_exposes_url(value: str) -> bool:
+    url = _APP_ARG_URL.search(value)
+    return bool(url and ('@' in url[1] or '?' in url[2] or '#' in url[2]))
+
+
+def argv_exposes_app_url(rest: list[str]) -> bool:
+    for index, word in enumerate(rest):
+        if word == '--':
+            break
+        option, eq, value = word.partition('=')
+        if option.startswith('--app-a') and '--app-arg'.startswith(option):
+            if not eq and index + 1 < len(rest):
+                value = rest[index + 1]
+            if app_arg_exposes_url(value):
+                return True
+    return False
+
+
 def up_readiness_budget(timeout: str | int | float | None, ui_timeout: str | int | float | None) -> float:
     """The host seconds `frostline up` waits for 'ready' given the raw flag values (None = the default)."""
     t = DEFAULT_UP_TIMEOUT if timeout is None else float(timeout)

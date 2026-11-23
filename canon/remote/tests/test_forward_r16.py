@@ -21,7 +21,7 @@ KIT = Path(__file__).resolve().parents[2] / 'stack' / 'tools'
 
 class Allowlist(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp()
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.p = mock.patch.object(R, 'HOME', Path(self.tmp))
         self.p.start()
         self.ctx = {'name': 'box', 'url': 'ssh://me@box', 'user': 'me', 'team': True}
@@ -77,7 +77,7 @@ class Frames(unittest.TestCase):
 
 class Scope(unittest.TestCase):
     def mono(self):
-        root = Path(tempfile.mkdtemp())
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         def pkg(rel, name, deps=()):
             (root / rel).mkdir(parents=True)
             (root / rel / 'package.json').write_text(json.dumps({'name': name, 'dependencies': {d: '*' for d in deps}}))

@@ -79,7 +79,7 @@ class Refused(Exception):
         self.kind = kind
 
 
-def request(uid, argv, svc, team):
+def request(uid, argv, svc, team, *, state: Path | None = None):
     parser = argparse.ArgumentParser(prog='frostline forward agent')
     parser.add_argument('--device')
     parser.add_argument('--id', required=True)
@@ -94,7 +94,11 @@ def request(uid, argv, svc, team):
         if uid == svc.pw_uid or not USERS.in_group(caller, USERS.USERS_GROUP):
             raise Refused('permission', 'a team forward must be started from your member account')
         args.device = args.device or USERS.default_device(caller)
-        if args.device not in USERS.own_devices(caller) and args.device != USERS.tool_device(caller):
+        if re.fullmatch(USERS.SESSION_DEVICE_RE, args.device or ''):
+            allowed = state is not None and USERS.read_owner(state / 'frostline-agent' / 'devices' / args.device) == caller
+        else:
+            allowed = args.device in USERS.own_devices(caller) or args.device == USERS.tool_device(caller)
+        if not allowed:
             raise Refused('permission', 'start forwards on a device assigned to your member account')
     if args.device is not None and (not re.fullmatch(USERS.DEVICE_RE, args.device) or args.device.lower() in USERS.RESERVED):
         raise Refused('usage', 'invalid device name for a forward')
@@ -684,7 +688,7 @@ def run(state, uid, argv):
             raise Refused('permission', 'the forward agent requires an unprivileged service account')
         if not os.access(NFT, os.X_OK):
             raise Refused('unsupported', 'this box has no nftables (%s): an installed forward needs it' % NFT)
-        caller, args = request(uid, argv, svc, USERS.multi_user())
+        caller, args = request(uid, argv, svc, USERS.multi_user(), state=state)
         return supervise(state, svc, caller, args, uid)
     except (Refused, OSError, KeyError) as exc:
         kind = getattr(exc, 'kind', 'forward')

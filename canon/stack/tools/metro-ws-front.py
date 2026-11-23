@@ -90,7 +90,7 @@ chains multiply. This front:
     device-facing port equals Metro's port, so the URLs Metro writes already name the device's address (r26).
 One log line per connection: time, kind (ws|http), request line, bytes relayed or frames seen.
 """
-import base64, errno, gzip, hashlib, json, os, re, socket, sys, threading, time, zlib
+import base64, errno, gzip, hashlib, json, os, re, select, socket, stat, sys, threading, time, zlib
 
 LISTEN_SPEC, LOG = sys.argv[1], sys.argv[3]
 LISTEN = int(LISTEN_SPEC.split('-')[0])   # lab 4 L4-0101: the bound port once main() has bound one
@@ -106,7 +106,7 @@ STATS = {'lines': 0, 'dropped': 0, 'ws_open': 0, 'ws_active': 0, 'ws_frames': 0,
          'streamed': 0, 'ws_relayed': 0, 'upstream_refused': 0}
 BUNDLE_SHA256 = {'9650f59cb99b7977c581a77ee20270f31584db87147adc080c0d2cde682bd058'}
 GZIP = os.environ.get('FRONT_GZIP', '1') == '1'
-GZ_CACHE = os.path.join(os.environ.get('FROSTLINE_STATE') or '/run/ios-linux-lab-1000', 'tmp/frostline-canon3-gz')   # canon4.10 H13
+GZ_CACHE = os.path.join(os.path.dirname(os.path.abspath(LOG)), 'front-gzip-cache')
 gz_lock = threading.Lock()
 MESSAGE_SOCKETS = {}   # conn -> send lock, for /message sockets held open
 RELAYED = {'message': 0}   # /message sockets carried to a real Metro (its own POST /reload reaches them)
@@ -144,13 +144,29 @@ FETCHING = {}         # key -> when the last background fetch for that key start
 PUBLIC_HOST = os.environ.get('FRONT_PUBLIC_HOST') or '127.0.0.1'
 
 
+def private_file(path: str, flags: int) -> int:
+    fd = os.open(path, (flags & ~os.O_TRUNC) | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+            raise PermissionError(errno.EACCES, 'front files must be caller-owned regular files', path)
+        if flags & os.O_WRONLY:
+            os.fchmod(fd, 0o600)
+        if flags & os.O_TRUNC:
+            os.ftruncate(fd, 0)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def log(line, force=False):
     with log_lock:
         if STATS['lines'] >= LOG_CAP and not force:
             STATS['dropped'] += 1
             return
         STATS['lines'] += 1
-        with open(LOG, 'a') as f:
+        with open(LOG, 'a', opener=private_file) as f:
             f.write('%.3f %s\n' % (time.time(), line))
 
 
@@ -289,8 +305,9 @@ def gzip_body(body):
     with gz_lock:
         data = None
         try:
-            meta = json.load(open(side))
-            data = open(path, 'rb').read()
+            with open(side, opener=private_file) as meta_file, open(path, 'rb', opener=private_file) as cache_file:
+                meta = json.load(meta_file)
+                data = cache_file.read()
             if meta.get('raw_sha256') != digest or hashlib.sha256(data).hexdigest() != meta.get('gz_sha256'):
                 data = None
         except (OSError, ValueError, AttributeError):
@@ -300,12 +317,17 @@ def gzip_body(body):
             if hashlib.sha256(gzip.decompress(data)).hexdigest() != digest:
                 return None, digest
             try:
-                os.makedirs(GZ_CACHE, exist_ok=True)
+                os.makedirs(GZ_CACHE, mode=0o700, exist_ok=True)
+                cache = os.stat(GZ_CACHE, follow_symlinks=False)
+                if not stat.S_ISDIR(cache.st_mode) or cache.st_uid != os.geteuid() or stat.S_IMODE(cache.st_mode) != 0o700:
+                    return data, digest
                 tmp = path + '.%d.tmp' % os.getpid()
-                open(tmp, 'wb').write(data)
+                with open(tmp, 'wb', opener=private_file) as compressed:
+                    compressed.write(data)
                 os.rename(tmp, path)
-                open(tmp, 'w').write(json.dumps({'raw_sha256': digest, 'gz_sha256': hashlib.sha256(data).hexdigest(),
-                                                 'raw_bytes': len(body), 'gz_bytes': len(data)}))
+                with open(tmp, 'w', opener=private_file) as metadata:
+                    json.dump({'raw_sha256': digest, 'gz_sha256': hashlib.sha256(data).hexdigest(),
+                               'raw_bytes': len(body), 'gz_bytes': len(data)}, metadata)
                 os.rename(tmp, side)
             except OSError:
                 pass
@@ -322,7 +344,7 @@ def event(level, message):
             return
         EV['n'] += 1
         try:
-            with open(EVENTS, 'a') as f:
+            with open(EVENTS, 'a', opener=private_file) as f:
                 f.write(json.dumps({'t': round(time.time(), 3), 'level': level, 'kind': 'metro', 'message': message[:1000]}) + '\n')
         except OSError:
             pass
@@ -783,7 +805,7 @@ def http_status(head):
 def prewarm_write(rec):
     if PREWARM_FILE:
         try:
-            with open(PREWARM_FILE + '.tmp', 'w') as f:
+            with open(PREWARM_FILE + '.tmp', 'w', opener=private_file) as f:
                 f.write(json.dumps(rec) + '\n')
             os.rename(PREWARM_FILE + '.tmp', PREWARM_FILE)
         except OSError:
@@ -805,7 +827,7 @@ def ready_write(state, detail, **kw):
         READY.update(rec)
     if READY_FILE:
         try:
-            with open(READY_FILE + '.tmp', 'w') as f:
+            with open(READY_FILE + '.tmp', 'w', opener=private_file) as f:
                 f.write(json.dumps(READY) + '\n')
             os.rename(READY_FILE + '.tmp', READY_FILE)
         except OSError:
@@ -1514,12 +1536,12 @@ def main():
                 % (PUBLIC_HOST, os.environ['FRONT_PUBLIC_HOST']))
         dev_file = os.environ.get('FRONT_DEVICE_FILE')
         if dev_file:
-            with open(dev_file + '.tmp', 'w') as f:
+            with open(dev_file + '.tmp', 'w', opener=private_file) as f:
                 f.write('%s:%d\n' % (PUBLIC_HOST, UPSTREAM))
             os.rename(dev_file + '.tmp', dev_file)
     port_file = os.environ.get('FRONT_PORT_FILE')
     if port_file:
-        with open(port_file + '.tmp', 'w') as f:
+        with open(port_file + '.tmp', 'w', opener=private_file) as f:
             f.write('%d\n' % LISTEN)
         os.rename(port_file + '.tmp', port_file)
     log('listen %d upstream %d%s seconds %d gzip %d'
@@ -1530,17 +1552,22 @@ def main():
     threading.Thread(target=health_loop, daemon=True).start()      # lab 5 r24: drop held copies when Metro restarts
     next_stats = time.time() + 60
     deadline = time.time() + SECONDS
-    srv.settimeout(1.0)
-    while time.time() < deadline:
-        if time.time() >= next_stats:
-            stats(); next_stats += 60
-        try:
-            c, _ = srv.accept()
-        except socket.timeout:
-            continue
-        threading.Thread(target=handle, args=(c,), daemon=True).start()
+    lease = os.environ.get('FRONT_LEASE_FD')
+    lease_fd = int(lease) if lease is not None else None
+    watched = [srv, lease_fd] if lease_fd is not None else [srv]
+    with srv:
+        while time.time() < deadline:
+            if time.time() >= next_stats:
+                stats()
+                next_stats += 60
+            ready, _, _ = select.select(watched, [], [], 1)
+            if lease_fd in ready:
+                log('forward ended', force=True)
+                break
+            if srv in ready:
+                c, _ = srv.accept()
+                threading.Thread(target=handle, args=(c,), daemon=True).start()
     stats()
-    log('deadline', force=True)
 
 
 if __name__ == '__main__':

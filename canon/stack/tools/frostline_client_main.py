@@ -2877,11 +2877,12 @@ def look_diff_as_caller(o, opts, keep):
     return o
 
 
-def _self_cli(args, timeout=1800):
+def _self_cli(args, timeout=1800, *, input_data: bytes | None = None):
     """one frostline command through this same client (as you, with the device you chose), its JSON answer: (exit code, object or None).
     Progress on stderr reaches your terminal."""
     try:
-        p = subprocess.run([sys.executable, '-B', os.path.abspath(ENTRY)] + list(args) + ['--json'], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,
+        p = subprocess.run([sys.executable, '-B', os.path.abspath(ENTRY)] + list(args) + ['--json'], stdout=subprocess.PIPE,
+                           stdin=subprocess.DEVNULL if input_data is None else None, input=input_data,
                            env=env_for(True), timeout=timeout)
     except subprocess.TimeoutExpired:
         return 5, {'ok': False, 'error': 'timeout', 'message': 'frostline %s did not finish in %d s' % (args[0], timeout)}
@@ -3509,6 +3510,18 @@ def surprise_as_caller(passthrough, cmd, json_out, interactive):
     return done.returncode
 
 
+RESTRICTED_FORWARD_COMMANDS = frozenset(('forward', action) for action in ('add', 'allow', 'disallow', 'rm', 'agent'))
+
+
+def restricted_origin() -> bool:
+    import frostline_users as USERS
+
+    return any(key in os.environ for key in (
+        'SSH_ORIGINAL_COMMAND', 'FROSTLINE_SERVE_CHILD', 'FROSTLINE_RUN_ID',
+        'FROSTLINE_MCP_RUN_AUTH', 'FROSTLINE_JOURNAL_VIA', USERS.GATE_ENV,
+    ))
+
+
 def dispatch_extension(raw, env_dev, session):
     import frostline_cliux as CU
     import frostline_ext as EXT
@@ -3523,10 +3536,11 @@ def dispatch_extension(raw, env_dev, session):
     uid = os.getuid()
     if not uid or uid != os.geteuid() or not not_service_user():
         return
-    restricted = team_member() or any(key in os.environ for key in (
-        'SSH_ORIGINAL_COMMAND', 'FROSTLINE_SERVE_CHILD', 'FROSTLINE_JOURNAL_VIA', USERS.GATE_ENV,
-    ))
-    resolved = EXT.resolve_open(verb, HOME, os.environ.get('PATH', ''), restricted=restricted)
+    if restricted_origin():
+        return
+    restricted = team_member()
+    kit = Path(__file__).resolve().parents[2]
+    resolved = EXT.resolve_open(verb, kit, os.environ.get('PATH', ''), restricted=restricted)
     if resolved is None:
         return
     path, fd = resolved
@@ -3536,7 +3550,7 @@ def dispatch_extension(raw, env_dev, session):
             sys.exit(_out_fail(verb, json_out, problem, 'frostline help', error='usage'))
         try:
             EXT.exec_extension(path, tail, device=device, session=session, json_out=json_out,
-                               fd=fd, wrapper=os.environ.get('FROSTLINE_WRAPPER'))
+                               fd=fd, wrapper=os.environ.get('FROSTLINE_WRAPPER'), restricted=restricted)
         except OSError as e:
             sys.exit(_out_fail(verb, json_out, 'cannot run the extension (%s)' % e.strerror,
                                'check that frostline-%s is executable' % verb, code=126))
@@ -3562,6 +3576,8 @@ def main():
     json_out = H.wants_json(flags['json'])
     import frostline_users as USERS
     cmd = argv[0] if argv else ''
+    if cmd == 'up' and CU.argv_exposes_app_url(argv[1:]):
+        sys.exit(_out_fail(cmd, json_out, CU.APP_ARG_URL_ERROR, 'frostline help up', code=2, error='usage'))
     if cmd.split('=', 1)[0] == '--dev-overlay':
         sys.exit(_out_fail('up', json_out, '--dev-overlay requires the developer UID without sudo', None))
     if cmd == 'use' and not CU.help_requested(argv[1:]):   # Part C (agent-loop lane): set/show/clear the session's default device
@@ -3619,8 +3635,11 @@ def main():
         from frostline_surprise import configured
         if configured(argv):
             sys.exit(surprise_as_caller(passthrough, cmd, json_out, interactive))
+    if tuple(argv[:2]) in RESTRICTED_FORWARD_COMMANDS and restricted_origin():
+        sys.exit(_out_fail(cmd, json_out, 'forward changes require a direct shell as your Unix account',
+                           'frostline forward ls', error='permission'))
     if argv[:2] == ['forward', 'agent']:
-        helper = os.path.join(HOME, 'stack/tools/frostline_mount.py')
+        helper = str(Path(__file__).resolve().with_name('frostline_mount.py'))
         device = ['--device', DEVICE_ARG] if DEVICE_ARG else []
         os.execv(SUDO, [SUDO, '-n', '/usr/bin/python3', '-I', '-B', helper, 'forward-run', *device, *argv[2:]])
     if argv and argv[0] == 'look':

@@ -20,6 +20,30 @@ class ForwardStartup(unittest.TestCase):
                 self.assertEqual(agent.run(), 1)
             bind.assert_not_called()
 
+    def test_forward_never_admits_a_replacement_session(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            sessions = iter(({'id': 'first', 'unit': 'device'}, {'id': 'second', 'unit': 'replacement'}))
+            agent = F.Agent({'id': 'test', 'port': 443}, lambda: next(sessions),
+                            directory, directory, 'device', io.BytesIO(), io.BytesIO())
+            with mock.patch.object(F, 'unit_cgroup', return_value='/fixture'), \
+                    mock.patch.object(F, 'cgroup_id', return_value=7):
+                agent.refresh_session()
+                self.assertEqual((agent.session or {}).get('id'), 'first')
+                agent.refresh_session()
+            self.assertTrue(agent.stop.is_set())
+            self.assertEqual(agent.why, 'session-changed')
+            self.assertEqual(agent.admit(None), ('no-device', None))
+
+    def test_armed_forward_expires_even_if_client_is_active(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(F.time, 'monotonic') as clock:
+            clock.return_value = 1
+            agent = F.Agent({'id': 'test', 'port': 443}, lambda: None,
+                            directory, directory, 'device', io.BytesIO(), io.BytesIO())
+            clock.return_value = 122
+            agent.refresh_session()
+            self.assertTrue(agent.stop.is_set())
+            self.assertEqual(agent.why, 'arm-timeout')
+
 
 class DNSReadDeadline(unittest.TestCase):
     def test_incomplete_frame_read_returns_on_deadline(self):

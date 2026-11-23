@@ -3953,6 +3953,8 @@ def _launch_secrets(a, sid):
     """canon4.26 goal 2: --secret-env VAR=NAME / --secret-arg NAME from --secrets (a JSON object; - = stdin). Writes the values
     for the runner to a 0600 file; returns (path, what the session may keep: names only). Values are never printed."""
     args_all = list(getattr(a, 'app_arg', None) or [])
+    if any(CU.app_arg_exposes_url(value) for value in args_all if not isinstance(value, _SecretRef)):
+        raise Fail('usage', CU.APP_ARG_URL_ERROR, next='frostline help up')
     sec_env = list(getattr(a, 'secret_env', None) or [])
     refs = [x for x in args_all if isinstance(x, _SecretRef)]
     if not refs and not sec_env:
@@ -4492,9 +4494,7 @@ def _cmd_up(a):
             os.close(host_fd)
             os.close(lock_fd)
             busy_solo_holds_box()   # L4-0247 (was: 'a solo launch holds LAUNCH.lock (devices wait for it to end)')
-    # lab 4 L4-0095: launch namespaces left by runs whose runner died before its cleanup (stack/tools/nsprune.py: only
-    # unmounted, unused, owned namespaces untouched for 30 min; never another live session's)
-    # L4-0097: every live session's namespace (solo and devices) is kept
+    # Prune only stale, unused namespaces and keep every live session's namespace.
     keep = sorted({os.path.dirname(x['prefix']) for _, x in live_sessions() if x.get('prefix')})
     try:
         pr = _run_up_preparation(['python3', '-B', str(CANON / 'tools/nsprune.py'), 'stale', *keep], up_deadline, limit=900,
@@ -8363,7 +8363,7 @@ def _forward_dir(device_dir=None):
 
 
 def _forward_session():
-    """for the forward agent: the device's live session as {'id', 'unit'} once its app unit exists, {'starting': True} while
+    """for the forward agent: the device's live session as {'id', 'unit'} once its app unit exists, {'id', 'starting'} while
     `up` is on its way, None when no session is live"""
     s = read_session()
     if not s or s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
@@ -8371,7 +8371,7 @@ def _forward_session():
     try:
         unit = re.search(r'"unit": "([^"]+)"', (Path(s['run']) / 'run' / 'launch.stdout').read_text(errors='replace')).group(1)
     except (OSError, AttributeError, KeyError, TypeError):
-        return {'starting': True}
+        return {'id': s['id'], 'starting': True}
     return {'id': s['id'], 'unit': unit, 'prefix': s.get('prefix')}
 
 
@@ -18372,7 +18372,7 @@ def parser():
                    'ADDRESS:PORT that `frostline forward PORT` prints). The launch result and status say whether it answers'))
     u.add_argument('--metro-bundle-sha256', help=adv('refuse the launch unless Metro serves this JS bundle'))
     u.add_argument('--ui-timeout', type=float, default=None, help='host seconds to wait for the first screen, independent of --time-scale (default 300)')
-    u.add_argument('--app-arg', action=_OrderedArg, default=[], help='one more launch argument for the app (repeatable)')
+    u.add_argument('--app-arg', action=_OrderedArg, default=[], help='one more public launch argument for the app (repeatable). Pass credentials using --secrets.')
     u.add_argument('--secrets', help='a JSON object of name -> value (a fixture\'s 0600 secrets.json; - = stdin) for --secret-env '
                    'and --secret-arg; values are never printed, logged or kept in the session')
     u.add_argument('--secret-env', action='append', default=[], metavar='VAR=NAME', help='the app\'s environment variable VAR = '

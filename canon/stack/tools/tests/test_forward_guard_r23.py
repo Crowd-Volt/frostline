@@ -198,6 +198,22 @@ class Request(unittest.TestCase):
         caller, a = FL.request(1002, self.args('--device', 'toolx'), self.SVC, True)
         self.assertEqual((caller, a.device), ('m1002', 'toolx'))
 
+    def test_session_devices_require_a_recorded_matching_owner(self) -> None:
+        self.m['in_group'].return_value = True
+        self.m['own_devices'].return_value = []
+        device = 'a-session1'
+        with tempfile.TemporaryDirectory() as state, mock.patch.object(FL.USERS, 'read_owner') as owner:
+            for identity in (None, 'm1001'):
+                with self.subTest(identity=identity):
+                    owner.return_value = identity
+                    with self.assertRaises(FL.Refused) as denied:
+                        FL.request(1002, self.args('--device', device), self.SVC, True, state=Path(state))
+                    self.assertEqual(denied.exception.kind, 'permission')
+            owner.return_value = 'm1002'
+            caller, args = FL.request(1002, self.args('--device', device), self.SVC, True, state=Path(state))
+            self.assertEqual((caller, args.device), ('m1002', device))
+            owner.assert_called_with(Path(state) / 'frostline-agent' / 'devices' / device)
+
     def test_reserved_and_invalid_device_names(self):
         for name in ('default', 'bgcache', 'bad name', 'x' * 17):
             with self.assertRaises(FL.Refused) as e:

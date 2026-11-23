@@ -4,6 +4,7 @@ leaves the running services alone until the new commit is named, --backend reach
 and a switch with the app up reloads the same native app from the same Metro. Fixtures: real local Git repositories, real
 supervised services, a fake device (test_dev.FakeBox)."""
 from _scratch import scratch_dir
+import json
 import os
 import subprocess
 import sys
@@ -64,8 +65,9 @@ class DeviceBox(FakeBox):
         self.apps['MyApp'] = 'com.x.app'
         self.metro = None
 
-    def __call__(self, args):
+    def __call__(self, args, *, input_data: bytes | None = None):
         if args[0] == 'up':
+            self.launch_input = input_data
             self.calls.append(list(args))
             self.metro = args[args.index('--metro-url') + 1] if '--metro-url' in args else None
             self.session = {'app': {'bundle_id': 'com.x.app', 'display': 'MyApp', 'metro_url': self.metro}, 'remaining_s': 900, 'session': 's1'}
@@ -295,7 +297,10 @@ class WarmPath(Remote):
         self.assertEqual((self.worktree / 'api.txt').read_text().strip(), 'https://api.test.example/v1?token=secret')
         up = next(c for c in self.box.calls if c[0] == 'up')
         self.assertIn('--app-arg=--api-url', up)
-        self.assertIn('--app-arg=https://api.test.example/v1?token=secret', up)
+        self.assertIn('--secret-arg=frostline.backend', up)
+        self.assertNotIn('token=secret', ' '.join(up))
+        assert self.box.launch_input is not None
+        self.assertEqual(json.loads(self.box.launch_input), {'frostline.backend': 'https://api.test.example/v1?token=secret'})
         self.assertEqual(out['backend'], {'url': 'https://api.test.example/v1', 'env': 'API_URL', 'arg': '--api-url'})
         self.assertNotIn('token=secret', repr(out))
         self.assertNotIn('token=secret', next(s for s in out['stages'] if s['stage'] == 'project')['detail'])

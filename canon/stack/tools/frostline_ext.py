@@ -196,6 +196,14 @@ def resolve_open(name, prefix, search_path, *, restricted):
         return shipped, fd
     if restricted:
         return None
+    try:
+        shipped.lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    else:
+        return None
     cwd = Path.cwd()
     for candidate in _path_candidates(filename, search_path, cwd):
         if found := _caller_open(candidate, cwd):
@@ -274,13 +282,24 @@ def _public_wrapper(search_path, wrapper=None):
     return '/usr/local/bin/frostline'
 
 
-def exec_extension(path, args, *, device, session, json_out, fd=None, wrapper=None):
+def exec_extension(path, args, *, device, session, json_out, fd=None, wrapper=None, restricted: bool = False):
     # Only unprivileged callers reach here. Keep their runtime environment (including caller PATH)
     # and rebuild the Frostline namespace from the public extension contract.
     if wrapper is None:
         wrapper = os.environ.get('FROSTLINE_WRAPPER')
     env = {key: value for key, value in os.environ.items() if not key.startswith('FROSTLINE_')}
-    env['FROSTLINE_BIN'] = _public_wrapper(env.get('PATH', ''), wrapper=wrapper)
+    if restricted:
+        wrapper = Path('/usr/local/bin/frostline')
+        wrapper_fd = _open_pinned_file(wrapper, shipped=True)
+        if wrapper_fd is None:
+            raise PermissionError(errno.EACCES, 'the installed Frostline wrapper is required', str(wrapper))
+        os.close(wrapper_fd)
+        env = {key: value for key, value in env.items()
+               if not key.startswith(('LD_', 'PYTHON')) and key not in ('ENV', 'BASH_ENV')}
+        env['PATH'] = '/usr/bin:/bin'
+        env['FROSTLINE_BIN'] = str(wrapper)
+    else:
+        env['FROSTLINE_BIN'] = _public_wrapper(env.get('PATH', ''), wrapper=wrapper)
     if device:
         env['FROSTLINE_DEVICE'] = device
     if session:
@@ -290,13 +309,13 @@ def exec_extension(path, args, *, device, session, json_out, fd=None, wrapper=No
     owned_fd = False
     target_fd = fd
     if target_fd is None:
-        target_fd = _open_pinned_file(Path(path), shipped=False)
+        target_fd = _open_pinned_file(Path(path), shipped=restricted)
         if target_fd is None:
             raise PermissionError(errno.EACCES, 'extension is not an unprivileged regular executable', str(path))
         owned_fd = True
     try:
         # Re-check regular-file, set-ID, capability, and execute invariants on the exact fd being executed.
-        if not _executable_fd(target_fd, shipped=False, path=Path(path)):
+        if not _executable_fd(target_fd, shipped=restricted, path=Path(path)):
             raise PermissionError(errno.EACCES, 'extension is not an unprivileged regular executable', str(path))
         # The pinned fd check rejects set-ID executables and file capabilities. Leave
         # PR_SET_NO_NEW_PRIVS alone so FROSTLINE_BIN can use the same sudo -u frostline

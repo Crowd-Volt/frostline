@@ -15,6 +15,7 @@ A start that stops half way says which stage failed, what is running, and leaves
 running `dev` again skips what is already satisfied.
 """
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -23,6 +24,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import frostline_backend_origin as BO
+import frostline_cliux as CU
 import frostline_project as P
 import frostline_devsource as DS
 import frostline_svc as S
@@ -134,14 +136,12 @@ def state_file(root):
 
 def read_state(root):
     try:
-        import json
         return json.loads(state_file(root).read_text())
     except (OSError, ValueError):
         return {}
 
 
 def write_state(root, data):
-    import json
     f = state_file(root)
     os.makedirs(f.parent, mode=0o700, exist_ok=True)
     tmp = '%s.%d' % (f, os.getpid())
@@ -732,10 +732,18 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
             plan.append('backend probe: check the configured URL from inside the device')
     else:
         t = time.time()
-        options = list(launch) + (['--app-arg=' + bk_arg, '--app-arg=' + backend] if backend and bk_arg else [])
+        options: list[str] = list(launch)
+        launch_io = {}
+        if backend and bk_arg:
+            options.append('--app-arg=' + bk_arg)
+            if CU.app_arg_exposes_url(backend):
+                options.extend(('--secrets=-', '--secret-arg=frostline.backend'))
+                launch_io['input_data'] = json.dumps({'frostline.backend': backend}).encode()
+            else:
+                options.append('--app-arg=' + backend)
         if origin is not None:
             options.append('--project-origin=' + origin)
-        rc, o = cli(up_args(name or app, minutes, options, metro_url))
+        rc, o = cli(up_args(name or app, minutes, options, metro_url), **launch_io)
         backend_receipt = (o or {}).get('backend_probe')
         if rc or (o or {}).get('state') != 'ready':
             done('app', False, (o or {}).get('message') or 'up did not reach a ready screen (exit %s)' % rc)
