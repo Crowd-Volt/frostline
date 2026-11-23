@@ -229,14 +229,14 @@ def pinned_tool(name, spec, cache, tools_dir=None, fetch_missing=True):
         raise SetupError('no pinned %s build for %s' % (name, plat))
     binary = row['binary']
     version = spec['version']
-    old_dir = cache / 'tools' / ('%s-%s-%s' % (name, version, plat))
-    dest = cache / 'tools' / 'ipsw' / ('%s-%s' % (version, plat)) if name == 'ipsw' else old_dir
+    if name == 'ipsw':
+        dest = cache / 'tools' / 'ipsw' / ('%s-%s' % (version, plat))
+    else:
+        dest = cache / 'tools' / ('%s-%s-%s' % (name, version, plat))
     candidates = []
     if tools_dir:
         candidates.append(Path(tools_dir) / name / binary)
     candidates += [SETUP_DATA / 'vendor' / name / binary, dest / binary]
-    if dest != old_dir:
-        candidates.append(old_dir / binary)   # caches populated by older kits
 
     try:
         for path in candidates:
@@ -269,11 +269,11 @@ def pinned_tool(name, spec, cache, tools_dir=None, fetch_missing=True):
     return dest / binary
 
 
-def tools(cache, tools_dir=None, fetch_missing=True, *, include_ipsw=False):
+def tools(cache, tools_dir=None, fetch_missing=True):
     """Resolve the tools for streaming setup. Legacy AEA decryption resolves ipsw separately."""
     table = load_tools_table()['tools']
     out = {name: pinned_tool(name, spec, cache, tools_dir, fetch_missing) for name, spec in table.items()
-           if name != 'apple_root_ca' and (name != 'ipsw' or include_ipsw)}
+           if name not in ('apple_root_ca', 'ipsw')}
     out['apple_root_ca'] = apple_root(table['apple_root_ca'], cache, fetch_missing)
     return out
 
@@ -1242,7 +1242,7 @@ def run_setup(a):
 # ------------------------------------------------------------------------------------------------- devx stream path
 # DX-0001/0002 (a private note): one streaming pass from Apple to a verified tree, then a fused seal. The legacy path
 # (run_setup) is kept and used when the stream path cannot run here (no libcrypto, no LZFSE decoder, an AEA
-# feature it does not implement) or with --legacy.
+# feature it does not implement).
 
 def load_manifest_mtimes(row):
     """rel -> (kind, size, sha256, target, exec, mtime_ns) plus the raw rows the inventory needs (one decompression)."""
@@ -1568,7 +1568,7 @@ def run_setup_stream(a, ui):
                 st.ok('iOS %s (%s), receipt %s' % (row['version'], row['build'], prov['receipt_sha256'][:12]))
             prov['already'] = True
             return prov
-        FS, lz = (None, None) if a.legacy else stream_available(cache, a.tools_dir, ui)
+        FS, lz = stream_available(cache, a.tools_dir, ui)
         if FS is None:
             raise Fallback('stream path unavailable here')
         t_start = time.monotonic()
@@ -2939,7 +2939,6 @@ def main(argv=None):
     ap.add_argument('--prewarm-app', action='append', default=[], help='canon4.12 (lab 4 L4-0060): also launch this simulator .app '
                     'once at the end of setup (its own verdicts and readahead record); repeatable')
     ap.add_argument('--prewarm-variant', default='', help='variant for the prewarm launches (the one later launches use)')
-    ap.add_argument('--legacy', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--stream-apfs', action='store_true', help='unpack the runtime while it downloads, with no DMG on disk (the default '
                     'since canon4.37.8; falls back to the DMG path on any mismatch)')
     ap.add_argument('--no-stream-apfs', action='store_true', help='download the DMG, then unpack it (the default before canon4.37.8)')
@@ -3004,7 +3003,7 @@ def main(argv=None):
             ui.result(res, '%s Runtime tools ready: %s' % (ui.mark('ok'), res.get('path')))
             return 0
         if a.fetch_tools:
-            res = {n: str(p) for n, p in tools(cache, a.tools_dir, include_ipsw=a.legacy).items()}
+            res = {n: str(p) for n, p in tools(cache, a.tools_dir).items()}
             ui.result(res, ['%s  %s' % (n, p) for n, p in res.items()])
             return 0
         if a.export_state:   # canon4.24
@@ -3039,7 +3038,7 @@ def main(argv=None):
             prov = run_import_image(a, ui)
         elif a.import_state:   # canon4.24: a --export file from another machine
             prov = run_import(a, ui)
-        elif a.import_from or a.legacy:
+        elif a.import_from:
             with ui.stage('Set up the runtime (file path)'):
                 prov = run_setup(a)
         else:

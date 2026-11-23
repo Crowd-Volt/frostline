@@ -44,10 +44,9 @@ allocated (external `du` sampler every 2 s) and `/` never went below 183 GB free
 ## Pinned tools (`stack/setup/tools.json`)
 
 Setup verifies each fetched archive and checks the executable against its own SHA-256 pin before use.
-The default streaming path uses libcrypto for AEA decryption. The file-based path (`--legacy`, or when streaming is
-unavailable) fetches `ipsw` when it needs to decrypt an archive and has no verified local copy. To prepare that helper
-ahead of time, run `frostline setup --fetch-tools --legacy`, supply the pinned executable at `DIR/ipsw/ipsw` with
-`--tools-dir DIR`, or build a kit with `build.sh --include-ipsw`.
+The default streaming path uses libcrypto for AEA decryption. When streaming is unavailable, file-based setup fetches
+`ipsw` if it needs to decrypt an archive and has no verified local copy. To prepare that helper ahead of time, supply the
+pinned executable at `DIR/ipsw/ipsw` with `--tools-dir DIR` or build a kit with `build.sh --include-ipsw`.
 
 | tool | version | linux-arm64 binary sha256 | linux-amd64 binary sha256 | use |
 |---|---|---|---|---|

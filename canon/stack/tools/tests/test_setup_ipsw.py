@@ -61,7 +61,7 @@ class SetupIpsw(unittest.TestCase):
     def resolve(self):
         return setup.pinned_tool('ipsw', self.spec, self.cache)
 
-    def run_cli(self, *args):
+    def run_cli(self, *args: str, expected_rc: int = 2):
         tools = self.table['tools']
         sevenz = self.data / 'vendor/7zip/7zzs'
         sevenz.parent.mkdir(parents=True)
@@ -71,8 +71,14 @@ class SetupIpsw(unittest.TestCase):
         out = io.StringIO()
         with patch.object(setup, 'apple_root', return_value=sevenz), patch.object(setup, 'apple_ctx'), \
              contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(setup.main(['--json', '--log', str(self.root / 'setup.log'), *args]), 2)
+            self.assertEqual(setup.main(['--json', '--log', str(self.root / 'setup.log'), *args]), expected_rc)
         return json.loads(out.getvalue())
+
+    def test_fetch_tools_leaves_ipsw_to_file_based_setup(self):
+        result = self.run_cli('--fetch-tools', expected_rc=0)
+        self.assertIn('7zip', result)
+        self.assertNotIn('ipsw', result)
+        self.urlopen.assert_not_called()
 
     def test_default_stream_apfs_does_not_resolve_ipsw(self):
         fs = SimpleNamespace(LZFSE_SRC={'url': 'unused', 'sha256': 'unused'},
@@ -92,7 +98,7 @@ class SetupIpsw(unittest.TestCase):
         self.urlopen.assert_not_called()
         self.assertFalse((self.cache / 'tools/ipsw').exists())
 
-    def check_legacy_decrypt(self, *args):
+    def test_unavailable_stream_fetches_ipsw_before_decrypt(self):
         def decrypt(binary, *_):
             self.assertEqual(binary, self.dest)
             self.assertEqual(binary.read_bytes(), self.binary)
@@ -103,17 +109,11 @@ class SetupIpsw(unittest.TestCase):
              patch.object(setup, 'load_manifest', return_value={}), patch.object(setup, 'need'), \
              patch.object(setup, 'download'), patch.object(setup, 'resolve', return_value=({}, 'apple', 'fixture-key')), \
              patch.object(setup, 'decrypt', side_effect=decrypt) as called:
-            self.assertIn('fixture reached decrypt', str(self.run_cli(*args)))
-        self.assertEqual(stream.call_count, int(not args))
+            self.assertIn('fixture reached decrypt', str(self.run_cli()))
+        stream.assert_called_once()
         called.assert_called_once()
         self.urlopen.assert_called_once()
         self.assertEqual(list(self.dest.parent.iterdir()), [self.dest])
-
-    def test_explicit_legacy_fetches_before_decrypt(self):
-        self.check_legacy_decrypt('--legacy')
-
-    def test_unavailable_stream_falls_back_to_legacy(self):
-        self.check_legacy_decrypt()
 
     def test_atomic_publication_and_verified_cache_reuse(self):
         replace = os.replace
@@ -134,14 +134,12 @@ class SetupIpsw(unittest.TestCase):
         self.urlopen.assert_called_once()
         self.assertEqual(list(self.dest.parent.iterdir()), [self.dest])
 
-    def test_old_cache_path_and_bundled_binary_still_work(self):
-        old = self.cache / 'tools/ipsw-3.1.742-linux-arm64/ipsw'
+    def test_uses_verified_bundled_binary_offline(self):
         bundled = self.data / 'vendor/ipsw/ipsw'
-        for path in (old, bundled):
-            path.parent.mkdir(parents=True)
-            path.write_bytes(self.binary)
-            path.chmod(0o755)
-            self.assertEqual(self.resolve(), path)
+        bundled.parent.mkdir(parents=True)
+        bundled.write_bytes(self.binary)
+        bundled.chmod(0o755)
+        self.assertEqual(self.resolve(), bundled)
         self.urlopen.assert_not_called()
 
     def test_archive_sha_mismatch_is_refused_before_opening_tar(self):
