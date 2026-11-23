@@ -1,0 +1,191 @@
+"""DJ trace audit 2026-11-18, item T7 (sections 6 and 8). The agent learned by trial that the DJ dev client needs
+    up {app: DJ, minutes: 60, variant: indiummetal, timezone: America/New_York}
+(180 minutes failed, no indiummetal = no Skia, the default zone made the NYC shows read wrong), repeated it on every `up`
+and saved it in its own memory. `add` already keeps metro_url beside the app; the launch that worked is kept there too and
+the next `up DJ` replays it."""
+
+import argparse
+import importlib.util
+import json
+import os
+import plistlib
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from _scratch import scratch_dir
+
+HERE = Path(__file__).resolve().parent.parent
+os.environ.setdefault("FROSTLINE_HOME", str(HERE.parent))
+os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="launch-recipe-"))
+sys.path.insert(0, str(HERE))
+spec = importlib.util.spec_from_file_location("fl_djrecipe", HERE / "frostline.py")
+assert spec and spec.loader
+fl = importlib.util.module_from_spec(spec)
+with mock.patch.object(sys, "argv", ["frostline"]):
+    spec.loader.exec_module(fl)
+H = fl.H
+
+WORKED = {"variant": "indiummetal", "minutes": 60, "timezone": "America/New_York"}
+
+
+def ns(**kw: object) -> argparse.Namespace:
+    return argparse.Namespace(
+        **dict(dict(variant="", minutes=23, timezone=None, no_recipe=False), **kw)
+    )
+
+
+class Replay(unittest.TestCase):
+    def test_a_plain_up_gets_the_options_of_the_launch_that_worked(self) -> None:
+        a = ns()
+        given, replayed = H.up_recipe(a, dict(WORKED, at=1), [])
+        self.assertEqual(
+            (a.variant, a.minutes, a.timezone), ("indiummetal", 60, "America/New_York")
+        )
+        self.assertEqual(replayed, WORKED)
+        self.assertEqual(given, {"variant": None, "minutes": None, "timezone": None})
+
+    def test_an_option_the_caller_gives_wins_and_the_rest_is_replayed(self) -> None:
+        a = ns(minutes=180, variant="indiummetal+alertallow")
+        given, replayed = H.up_recipe(
+            a, WORKED, ["--variant=indiummetal+alertallow", "--minutes", "180"]
+        )
+        self.assertEqual(
+            (a.variant, a.minutes, a.timezone),
+            ("indiummetal+alertallow", 180, "America/New_York"),
+        )
+        self.assertEqual(replayed, {"timezone": "America/New_York"})
+        self.assertEqual(
+            given,
+            {"variant": "indiummetal+alertallow", "minutes": 180, "timezone": None},
+        )
+
+    def test_no_recipe_no_stored_recipe_and_a_tz_token_in_the_variant(self) -> None:
+        a = ns(no_recipe=True)
+        self.assertEqual(H.up_recipe(a, WORKED, [])[1], {})
+        self.assertEqual((a.variant, a.minutes, a.timezone), ("", 23, None))
+        self.assertEqual(H.up_recipe(ns(), None, [])[1], {})
+        a = ns(variant="tz.Europe.Paris")
+        self.assertNotIn(
+            "timezone", H.up_recipe(a, WORKED, ["--variant=tz.Europe.Paris"])[1]
+        )
+
+    def test_a_stored_minutes_value_this_kit_refuses_is_not_replayed(self) -> None:
+        a = ns()
+        self.assertNotIn("minutes", H.up_recipe(a, dict(WORKED, minutes=99999), [])[1])
+        self.assertEqual(a.minutes, 23)
+
+
+class Store(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = argparse.Namespace(state=Path(self.tmp.name))
+        self.apps = H.apps_dir(self.cfg)
+        (self.apps / "DJ.app").mkdir(parents=True)
+        self.app = self.apps / "DJ.app"
+
+    def test_the_recipe_is_kept_beside_the_app_with_the_metro_url(self) -> None:
+        (self.apps / "DJ.launch.json").write_text(
+            json.dumps({"metro_url": "127.0.0.1:8081", "metro_bundle_sha256": None})
+        )
+        r = H.save_recipe(self.cfg, self.app, WORKED, now=100)
+        self.assertEqual(r, dict(WORKED, at=100))
+        kept = H.launch_settings(self.app, self.cfg)
+        self.assertEqual(kept["metro_url"], "127.0.0.1:8081")
+        self.assertEqual(kept["recipe"], dict(WORKED, at=100))
+        self.assertEqual(
+            H.recipe_line(kept["recipe"]),
+            "--variant indiummetal --minutes 60 --timezone America/New_York",
+        )
+
+    def test_a_plain_launch_does_not_erase_it_and_the_same_recipe_is_not_rewritten(
+        self,
+    ) -> None:
+        H.save_recipe(self.cfg, self.app, WORKED, now=100)
+        self.assertEqual(
+            H.save_recipe(self.cfg, self.app, {}, now=200), dict(WORKED, at=100)
+        )
+        self.assertEqual(
+            H.save_recipe(self.cfg, self.app, WORKED, now=300), dict(WORKED, at=100)
+        )
+        self.assertEqual(
+            H.save_recipe(self.cfg, self.app, dict(WORKED, minutes=30), now=400),
+            dict(WORKED, minutes=30, at=400),
+        )
+
+    def test_nothing_is_written_beside_an_app_outside_the_store(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            mine = Path(d) / "Mine.app"
+            mine.mkdir()
+            self.assertIsNone(H.save_recipe(self.cfg, mine, WORKED))
+            self.assertEqual(os.listdir(d), ["Mine.app"])
+
+    def test_apps_shows_what_up_replays(self) -> None:
+        row = {
+            "name": "DJ",
+            "version": "1.0",
+            "bundle_id": "com.demoapp.dev",
+            "launch": {"recipe": dict(WORKED, at=1)},
+        }
+        ui = mock.Mock()
+        ui.dim = lambda x: x
+        with mock.patch.object(H, "_dim", lambda ui, x: x):
+            line = H.r_apps(ui, {"apps": [row]}, None)[0]
+        self.assertIn(
+            "up replays: --variant indiummetal --minutes 60 --timezone America/New_York",
+            line,
+        )
+
+    def test_second_member_can_select_app_but_cannot_read_or_overwrite_recipe(
+        self,
+    ) -> None:
+        app = self.apps / "alice" / "DJ.app"
+        app.mkdir(parents=True)
+        (app / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleIdentifier": "example.test"})
+        )
+        for member, expected in [("alice", WORKED), ("bob", None)]:
+            with (
+                mock.patch.object(H, "CALLER", member),
+                mock.patch.object(H, "RECIPE_GATED", False),
+            ):
+                saved = H.save_recipe(self.cfg, app, WORKED, now=100)
+                self.assertEqual(saved, dict(WORKED, at=100) if expected else None)
+                self.assertEqual(H.resolve_registry_app(self.cfg, "alice/DJ"), str(app))
+                self.assertEqual(
+                    H.list_apps(self.cfg)[0].get("launch", {}).get("recipe"), saved
+                )
+                with (
+                    mock.patch.object(fl, "CFG", self.cfg),
+                    mock.patch.object(fl, "GATED", False),
+                    mock.patch.object(fl, "IN_RUN", True),
+                    mock.patch.object(fl, "CU", mock.Mock()),
+                    mock.patch.object(
+                        fl,
+                        "up_readiness_budget",
+                        side_effect=RuntimeError("end before launch"),
+                    ),
+                ):
+                    a = ns(target="alice/DJ", app=None, timeout=None)
+                    with self.assertRaisesRegex(RuntimeError, "end before launch"):
+                        fl._cmd_up(a)
+                    self.assertEqual(a.minutes, 60 if expected else 23)
+        with mock.patch.object(H, "CALLER", "alice"):
+            self.assertEqual(
+                H.launch_settings(app, self.cfg)["recipe"], dict(WORKED, at=100)
+            )
+
+
+class Surface(unittest.TestCase):
+    def test_switch_is_in_parser_and_scoped_verb_manifest(self) -> None:
+        self.assertTrue(fl.parser().parse_args(["up", "DJ", "--no-recipe"]).no_recipe)
+        self.assertIn('"--no-recipe": "F"', (HERE / "verbs.json").read_text())
+
+    def test_minutes_given_is_read_from_the_command_line(self) -> None:
+        self.assertTrue(H.explicit_flag(["up", "DJ", "--minutes=60"], "--minutes"))
+        self.assertFalse(
+            H.explicit_flag(["up", "DJ", "--", "--minutes=60"], "--minutes")
+        )

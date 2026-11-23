@@ -7,6 +7,7 @@ and turns failures into: what went wrong, why, and the exact next command (COPY.
 Also here: the no-argument overview, `frostline add` / `frostline apps` (install a simulator build once, by name),
 and app name resolution for `frostline up NAME`.
 """
+import argparse
 import hashlib
 import json
 import os
@@ -18,14 +19,17 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import zipfile
 from collections import deque
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
+import frostline_cliux as CU
 import frostline_ui as U
 import frostline_users as USERS
+from frostline_config import Config
 
 SETTINGS_APP = 'Applications/Preferences.app'   # Apple's Settings, from the user's own runtime (frostline up settings)
 
@@ -148,6 +152,7 @@ def app_info(path):
             'platforms': info.get('CFBundleSupportedPlatforms'), 'executable': info.get('CFBundleExecutable')}
 
 
+RECIPE_GATED: bool = False
 CALLER = None   # lab 4 L4-0224: set by frostline.py in multi-user mode (the account sudo names)
 
 
@@ -177,8 +182,8 @@ def list_apps(cfg):
                     except (OSError, ValueError, AttributeError):
                         by = None
                     i['owner'], i['shared'] = by, True
-                if launch_settings(p):   # canon4.16
-                    i['launch'] = launch_settings(p)
+                if settings := launch_settings(p, cfg):
+                    i['launch'] = settings
                 out.append(i)
     return out
 
@@ -487,7 +492,7 @@ def check_signatures(app, limit=20000):
                        'export the build again from Xcode or flb and add that copy (compare sizes: stat -c %%s %s)' % rel)
 
 
-def launch_settings(path):
+def _launch_settings(path: str | Path) -> dict:
     """canon4.16: the launch settings `frostline add` stored beside an added app (APP.launch.json), or {}."""
     p = Path(path)
     try:
@@ -495,6 +500,138 @@ def launch_settings(path):
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def devmenu_default_args(app: str | Path | None) -> list[str]:
+    """r27 (root's DJ ask): a Metro launch into an app that carries the expo dev-menu should land with the dev overlay
+    OFF - the menu's first-launch onboarding and the floating button cost a dev 3-4 menu actions per session. Returns
+    the launch arguments to add: -EXDevMenuShowsAtLaunch NO, -EXDevMenuIsOnboardingFinished YES,
+    -EXDevMenuShowFloatingActionButton NO. The app is recognised from its BUNDLE'S CONTENTS (the dev-menu's own files),
+    never from a bundle id or a name; a key the app's Info.plist sets itself keeps its own value (its argument is not
+    added). A caller can still override any of them with an explicit --app-arg (appended after these)."""
+    if not app or not os.path.isdir(app):
+        return []
+    import glob as _glob
+    named = ('EXDevMenu.bundle', 'EXDevMenu.framework', 'ExpoDevMenu.framework',
+             'Frameworks/EXDevMenu.framework', 'Frameworks/ExpoDevMenu.framework')
+    found = any(os.path.exists(os.path.join(app, n)) for n in named) or bool(
+        _glob.glob(os.path.join(app, '*DevMenu*')) + _glob.glob(os.path.join(app, 'Frameworks', '*DevMenu*')))
+    if not found:
+        return []
+    keys = (('EXDevMenuShowsAtLaunch', 'NO'), ('EXDevMenuIsOnboardingFinished', 'YES'),
+            ('EXDevMenuShowFloatingActionButton', 'NO'))
+    set_by_app = set()
+    try:
+        with open(os.path.join(app, 'Info.plist'), 'rb') as f:
+            pl = plistlib.load(f)
+        set_by_app = {k for k, _ in keys if k in pl}
+    except Exception:   # noqa: BLE001  (no Info.plist or unreadable: no key counts as set)
+        pass
+    out = []
+    for k, v in keys:
+        if k not in set_by_app:
+            out += ['-' + k, v]
+    return out
+
+
+def devmenu_launch_args(a: argparse.Namespace | SimpleNamespace) -> list[str]:
+    """the dev-menu defaults, only for a Metro launch (--metro or --metro-url): a launch without Metro leaves every
+    default alone."""
+    if not (getattr(a, 'metro', False) or getattr(a, 'metro_url', None)):
+        return []
+    return devmenu_default_args(getattr(a, 'app', None))
+
+
+RECIPE_KEYS = ('variant', 'minutes', 'timezone')
+
+
+def recipe_allowed(cfg: Config | SimpleNamespace, path: str | Path) -> bool:
+    """Only the registry app's owner can read or replace its launch recipe."""
+    try:
+        rel = Path(path).resolve().relative_to(apps_dir(cfg).resolve())
+    except (OSError, ValueError):
+        return False
+    return not RECIPE_GATED and len(rel.parts) in (1, 2) and (
+        CALLER is None or USERS.app_owner(apps_dir(cfg), path) == CALLER
+    )
+
+
+def launch_settings(path: str | Path, cfg: Config | SimpleNamespace | None = None) -> dict:
+    settings = _launch_settings(path)
+    recipe = settings.pop('recipe', None)
+    if isinstance(recipe, dict) and cfg is not None and recipe_allowed(cfg, path) and recipe.get('_owner') == CALLER:
+        settings['recipe'] = {k: v for k, v in recipe.items() if k != '_owner'}
+    return settings
+
+
+def explicit_flag(argv: list[str], flag: str) -> bool:
+    for token in argv:
+        if token == '--':
+            break
+        if token == flag or token.startswith(flag + '='):
+            return True
+    return False
+
+
+def up_recipe(a: argparse.Namespace, stored: dict | None, argv: list[str]) -> tuple[dict, dict]:
+    """Replay only options the caller omitted, before variant tokens are added."""
+    given = {'variant': a.variant or None, 'minutes': a.minutes if explicit_flag(argv, '--minutes') else None,
+             'timezone': getattr(a, 'timezone', None)}
+    replayed = {}
+    if not stored or getattr(a, 'no_recipe', False):
+        return given, replayed
+    if stored.get('variant') and not given['variant'] and not explicit_flag(argv, '--variant'):
+        a.variant = replayed['variant'] = stored['variant']
+    if stored.get('timezone') and not given['timezone'] and not re.search(r'(^|\+)tz\.', a.variant or ''):
+        a.timezone = replayed['timezone'] = stored['timezone']
+    if stored.get('minutes') and given['minutes'] is None:
+        try:
+            a.minutes = replayed['minutes'] = CU.minutes(str(stored['minutes']))
+        except argparse.ArgumentTypeError:
+            pass
+    return given, replayed
+
+
+def save_recipe(cfg: Config | SimpleNamespace, app_path: str | Path, given: dict, now: float | None = None) -> dict | None:
+    if not recipe_allowed(cfg, app_path):
+        return None
+    p = Path(app_path)
+    recipe = {k: given[k] for k in RECIPE_KEYS if given.get(k) not in (None, '')}
+    prior = launch_settings(p, cfg).get('recipe')
+    if not recipe or (prior and {k: v for k, v in prior.items() if k != 'at'} == recipe):
+        return prior
+    recipe['at'] = int(now if now is not None else time.time())
+    cur = _launch_settings(p)
+    cur['recipe'] = dict(recipe, _owner=CALLER)
+    side = p.with_name(p.stem + '.launch.json')
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', dir=side.parent, delete=False) as f:
+            tmp = Path(f.name)
+            f.write(json.dumps(cur, sort_keys=True) + '\n')
+        os.replace(tmp, side)
+    except OSError:
+        return None
+    finally:
+        if tmp:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return recipe
+
+
+def launch_recipe_result(cfg: Config | SimpleNamespace, app_path: str | Path, given: dict, replayed: dict) -> dict:
+    kept = save_recipe(cfg, app_path, {**replayed, **{k: v for k, v in given.items() if v not in (None, '')}})
+    out: dict[str, object] = {'replayed': replayed} if replayed else {}
+    if kept:
+        out['kept'] = {k: v for k, v in kept.items() if k != 'at'}
+        out['note'] = 'the next up of this app replays these options unless you override them or pass --no-recipe'
+    return out
+
+
+def recipe_line(recipe: dict) -> str:
+    return ' '.join(f'--{k} {recipe[k]}' for k in RECIPE_KEYS if recipe.get(k) not in (None, ''))
 
 
 def _tree_rows(app):
@@ -567,8 +704,8 @@ def added_unchanged(cfg, name, sig):
     except (OSError, AddError):
         return None
     info = app_info(dest)
-    if info and launch_settings(dest):
-        info['launch'] = launch_settings(dest)
+    if info and (settings := launch_settings(dest, cfg)):
+        info['launch'] = settings
     return info
 
 
@@ -577,7 +714,7 @@ def add_app(cfg, src, name=None, replace=True, shown=None, launch=None, sig=None
     launch: canon4.16 settings kept beside the app ({'metro_url', 'metro_bundle_sha256'}); None keeps what an earlier add stored.
     lab 4 L4-0224: name_fn maps the name to the one it is filed under (owner/name), check(dest) raises AddError when the caller
     may not replace an existing app there, added_by is recorded beside a shared app (its owner)."""
-    import tempfile   # lab 4 L4-0233 (#438 second review N5): a fresh mkdtemp, never a pid name in the shared tmp
+    import tempfile  # lab 4 L4-0233 (#438 second review N5): a fresh mkdtemp, never a pid name in the shared tmp
     (cfg.state / 'tmp').mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='add-', dir=str(cfg.state / 'tmp')))
     try:
@@ -603,6 +740,9 @@ def add_app(cfg, src, name=None, replace=True, shown=None, launch=None, sig=None
         os.rename(app, dest)
         side = dest.with_name(dest.stem + '.launch.json')
         if launch:
+            kept_recipe = _launch_settings(dest).get('recipe')   # T7: a new Metro URL does not erase the launch recipe
+            if kept_recipe and 'recipe' not in launch:
+                launch = dict(launch, recipe=kept_recipe)
             tmp = side.with_name(side.name + '.%d' % os.getpid())
             tmp.write_text(json.dumps(launch, sort_keys=True) + '\n')
             os.replace(tmp, side)
@@ -622,8 +762,8 @@ def add_app(cfg, src, name=None, replace=True, shown=None, launch=None, sig=None
         if dest.parent != apps_dir(cfg):
             info['name'], info['owner'] = '%s/%s' % (dest.parent.name, dest.stem), dest.parent.name
         info['bytes'] = sum(p.stat().st_size for p in dest.rglob('*') if p.is_file() and not p.is_symlink())
-        if launch_settings(dest):
-            info['launch'] = launch_settings(dest)
+        if settings := launch_settings(dest, cfg):
+            info['launch'] = settings
         return info
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -895,7 +1035,8 @@ def r_apps(ui, o, cfg):
         return ['No apps added yet.  Add one: frostline add MyApp.app   (or try: frostline up settings)']
     w = max(len(a['name']) for a in apps)
     return ['%-*s  %-10s %s%s' % (w, a['name'], a.get('version') or '', _dim(ui, a.get('bundle_id') or ''),
-                                 _dim(ui, '  Metro %s' % a['launch']['metro_url']) if (a.get('launch') or {}).get('metro_url') else '') for a in apps] + \
+                                 _dim(ui, '  Metro %s' % a['launch']['metro_url']) if (a.get('launch') or {}).get('metro_url') else '') +
+            (_dim(ui, '  up replays: ' + recipe_line(a['launch']['recipe'])) if (a.get('launch') or {}).get('recipe') else '') for a in apps] + \
            [_dim(ui, 'Launch one: frostline up NAME')]
 
 

@@ -266,6 +266,7 @@ import frostline_net_probe as NP  # noqa: E402
 import frostline_open_url as URL  # noqa: E402
 from frostline_report import drop_runtime_lines, js_http_endpoint, js_log_matches, js_redact  # noqa: E402
 import frostline_human as H   # noqa: E402
+H.RECIPE_GATED = GATED
 H.CALLER = CALLER if MULTI else None   # lab 4 L4-0224: resolve_app looks in the caller's apps, then the shared ones
 import frostline_ui as U      # noqa: E402
 import frostline_cliux as CU   # noqa: E402  (tooling lane, audit row 14: aliases, did-you-mean, --minutes, help --json)
@@ -4160,45 +4161,7 @@ def _timezone_variant(a):
     a.variant = '+'.join(x for x in (a.variant, 'tz.' + name.replace('/', '.')) if x)
 
 
-def devmenu_default_args(app):
-    """r27 (root's DJ ask): a Metro launch into an app that carries the expo dev-menu should land with the dev overlay
-    OFF - the menu's first-launch onboarding and the floating button cost a dev 3-4 menu actions per session. Returns
-    the launch arguments to add: -EXDevMenuShowsAtLaunch NO, -EXDevMenuIsOnboardingFinished YES,
-    -EXDevMenuShowFloatingActionButton NO. The app is recognised from its BUNDLE'S CONTENTS (the dev-menu's own files),
-    never from a bundle id or a name; a key the app's Info.plist sets itself keeps its own value (its argument is not
-    added). A caller can still override any of them with an explicit --app-arg (appended after these)."""
-    if not app or not os.path.isdir(app):
-        return []
-    import glob as _glob
-    named = ('EXDevMenu.bundle', 'EXDevMenu.framework', 'ExpoDevMenu.framework',
-             'Frameworks/EXDevMenu.framework', 'Frameworks/ExpoDevMenu.framework')
-    found = any(os.path.exists(os.path.join(app, n)) for n in named) or bool(
-        _glob.glob(os.path.join(app, '*DevMenu*')) + _glob.glob(os.path.join(app, 'Frameworks', '*DevMenu*')))
-    if not found:
-        return []
-    keys = (('EXDevMenuShowsAtLaunch', 'NO'), ('EXDevMenuIsOnboardingFinished', 'YES'),
-            ('EXDevMenuShowFloatingActionButton', 'NO'))
-    set_by_app = set()
-    try:
-        import plistlib
-        with open(os.path.join(app, 'Info.plist'), 'rb') as f:
-            pl = plistlib.load(f)
-        set_by_app = {k for k, _ in keys if k in pl}
-    except Exception:   # noqa: BLE001  (no Info.plist or unreadable: no key counts as set)
-        pass
-    out = []
-    for k, v in keys:
-        if k not in set_by_app:
-            out += ['-' + k, v]
-    return out
-
-
-def devmenu_launch_args(a):
-    """the dev-menu defaults, only for a Metro launch (--metro or --metro-url): a launch without Metro leaves every
-    default alone."""
-    if not (getattr(a, 'metro', False) or getattr(a, 'metro_url', None)):
-        return []
-    return devmenu_default_args(getattr(a, 'app', None))
+devmenu_default_args, devmenu_launch_args = H.devmenu_default_args, H.devmenu_launch_args
 
 
 def _checked_member_app_path(a, path):
@@ -4349,6 +4312,14 @@ def _cmd_up(a):
     _standby_variant_refused(a)   # lab 3 v194 (F3)
     if getattr(a, 'standby', False):   # lab 3 v193 (Wave 2C part 1)
         _warm_pool_args(a)
+    recipe_app = None
+    given, replayed = {}, {}
+    if getattr(a, 'target', None) and not getattr(a, 'app', None) and not GATED and DEVICE not in (BG_DEVICE, LS_DEVICE) \
+            and not any(getattr(a, k, False) for k in ('standby', 'exec_host', 'xct', 'ui_test')):
+        hit = _resolve_caller_app(a, a.target)
+        if hit and H.recipe_allowed(CFG, hit):
+            recipe_app = hit
+            given, replayed = H.up_recipe(a, H.launch_settings(hit, CFG).get('recipe'), sys.argv[1:])
     host_timeout = DEFAULT_UP_TIMEOUT if a.timeout is None else float(a.timeout)
     ui_timeout = DEFAULT_UI_TIMEOUT if getattr(a, 'ui_timeout', None) is None else float(a.ui_timeout)
     budget = up_readiness_budget(a.timeout, getattr(a, 'ui_timeout', None))
@@ -4365,6 +4336,8 @@ def _cmd_up(a):
     if not getattr(a, 'standby', False) and DEVICE and DEVICE not in (BG_DEVICE, LS_DEVICE):   # lab 3 v197: this device's standby, when it can serve this up
         claimed = _pool_up(a)
         if claimed is not None:
+            if claimed.get('state') == 'ready' and recipe_app and (recipe := H.launch_recipe_result(CFG, recipe_app, given, replayed)):
+                claimed['recipe'] = recipe
             return claimed
     if getattr(a, 'from_device', None) and not (getattr(a, 'app', None) or getattr(a, 'target', None)):
         a.target = _snapshot_app_target(a.from_device)
@@ -4397,7 +4370,7 @@ def _cmd_up(a):
     if getattr(a, 'target', None):
         if a.app:
             raise Fail('usage', 'give the app once: frostline up NAME (or --app PATH)')
-        hit = _resolve_caller_app(a, a.target)
+        hit = recipe_app or _resolve_caller_app(a, a.target)
         if not hit:
             names = [x['name'] for x in H.list_apps(CFG)]
             raise Fail('not-found', 'no app called %r' % a.target, apps=names,
@@ -4900,6 +4873,8 @@ def _cmd_up(a):
             if out['metro'].get('answering') is not False:
                 out.pop('warning', None)
     if s.get('state') == 'ready':
+        if recipe_app and (recipe := H.launch_recipe_result(CFG, recipe_app, given, replayed)):
+            out.update(recipe=recipe)
         out['mcp'] = H.mcp_line(CFG)
         if DEVICE != BG_DEVICE:   # canon4.15: no shared cache for this view yet: build it in the background (bounded retries)
             try:
@@ -18360,6 +18335,7 @@ def parser():
     u.add_argument('target', nargs='?', help='an added app by name (frostline apps), "settings", or a .app path')
     u.add_argument('--name', help=adv('session name ([0-9A-Za-z.-]+); default agent-<UTC time>'))
     u.add_argument('--minutes', type=CU.minutes, default=23, metavar='N', help='how long the session may live, in HOST (wall-clock) minutes whatever --time-scale is: any whole number 1..1440 (default 23; `frostline status` shows remaining_s). The app\'s clock runs at 1/N of that: --minutes 240 --time-scale 6 is 40 app minutes. For A app minutes ask --minutes A x N' + _MINUTES_LIMIT_HELP)
+    u.add_argument('--no-recipe', action='store_true', help=adv('do not replay the options of this app\'s last launch that worked (frostline apps shows them)'))
     u.add_argument('--variant', default='', help='launch variant tokens joined by + (ALPHA-KNOWN-ISSUES.md names the ones to try)')
     u.add_argument('--profile', choices=_PROFILES, default=None, help='device profile (default warm, or FROSTLINE_DEVICE_PROFILE): warm starts the keyboard, '
                    'document picker and share services in the background after the first screen; lean leaves them to their first use: about '

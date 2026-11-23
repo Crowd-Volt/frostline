@@ -859,6 +859,7 @@ WARM_CLAIM_OK = (
     "force",
     "ephemeral",
     "no_warm",
+    "no_recipe",
     "standby",
     "standby_idle",
     "help",
