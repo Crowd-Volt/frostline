@@ -32,11 +32,12 @@ cp -- go.mod go.sum ./*.go "$scratch/"
 (
     cd -- "$scratch"
     go mod edit -replace 'github.com/caffeineduck/goru=./goru'
+    go mod vendor
     if [[ ${FROSTLINE_GORU_TEST:-0} == 1 ]]; then
         # Containment applies to every thread only without cgo, as in the kit build.
-        CGO_ENABLED=0 go test -mod=readonly .
+        CGO_ENABLED=0 go test -mod=vendor .
     fi
-    CGO_ENABLED=0 go build -mod=readonly -buildvcs=false -trimpath -o "$output" .
+    CGO_ENABLED=0 go build -mod=vendor -buildvcs=false -trimpath -ldflags=-buildid= -o "$output" .
 )
 
 if [[ -n $notices ]]; then

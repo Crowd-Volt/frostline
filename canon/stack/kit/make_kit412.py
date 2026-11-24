@@ -13,7 +13,6 @@ import hashlib, json, lzma, os, re, shutil, stat, subprocess, sys, tempfile
 from pathlib import Path
 
 C = Path('/run/ios-linux-lab-1000/frostline-canon3')
-S = C / 'stack'
 LABR = Path('/run/ios-linux-lab-1000')
 V10 = LABR / 'tool/fastloop-app5-taskBfix/runtime-verdict10'
 HELLO = Path('/home/user/work/ios-linux-lab/arm-hello')
@@ -23,9 +22,12 @@ COMBINED = Path('/home/user/work/ios-linux-lab/runtime-memory-20261031T033747Z-c
 RECORD = Path(os.environ.get('FROSTLINE_PREBUILT_RECORD') or LABR / 'tmp/frostline-prebuilt-record-c412b')
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument('stage', type=Path)
+parser.add_argument('--canon', type=Path, default=C, help='composed kit source tree')
 parser.add_argument('--include-ipsw', action='store_true', help='bundle the pinned executable for offline legacy setup')
 args = parser.parse_args()
 STAGE = args.stage
+C = args.canon.resolve()
+S = C / 'stack'
 # canon4.11 (fresh-VM K3): every variant the CLI/MCP documents must have recorded entries (build.sh --record-prebuilt)
 VARIANTS = [l.split('#')[0].strip() for l in (S / 'kit/variants.txt').read_text().splitlines() if l.split('#')[0].strip()]
 VERSION = '4.12.0'   # the recipe format (frostline_update.py and install.sh read it); the release is RELEASE

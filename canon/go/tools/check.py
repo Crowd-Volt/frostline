@@ -95,6 +95,7 @@ def check(mode):
             run('go', '-C', ROOT / 'tools', 'install', 'go.uber.org/nilaway/cmd/nilaway', env=tool_env)
             run(Path(bin_dir) / 'nilaway', '-include-pkgs=frostline/', './...', env=env)
     if mode in ('all', 'tests'):
+        run('bash', ROOT.parent / 'stack/kit/go-pins.sh', env=env)
         run('go', 'vet', './...', env=env)
         run('go', 'test', '-race', '-shuffle=on', './...', env=env)
         output = run('go', 'test', '-json', '-list=^Fuzz', './...', env=env, capture=True)

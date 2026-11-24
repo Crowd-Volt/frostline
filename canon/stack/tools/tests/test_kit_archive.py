@@ -57,11 +57,14 @@ class KitArchive(unittest.TestCase):
         tool.mkdir()
         shutil.copyfile(KIT_TOOLS / 'build.sh', tool / 'build.sh')
         shutil.copyfile(KIT_TOOLS / 'install.sh', tool / 'install.sh')
+        shutil.copyfile(KIT_TOOLS / 'go-pins.sh', tool / 'go-pins.sh')
         # Stub the lab-only staging steps. The actual build.sh still writes the manifest,
         # selects the archive format and compares repeated builds under different umasks.
         (tool / 'make_kit412.py').write_text(
             'import os, shutil, sys\nfrom pathlib import Path\n'
             'src, dest = Path(os.environ["KIT_FIXTURE"]), Path(sys.argv[1])\n'
+            'for pin in Path(sys.argv[3]).rglob("linux-arm64.sha256"):\n'
+            '    assert pin.read_text().strip() == os.environ["KIT_GO_DIGEST"]\n'
             'for p in sorted(src.rglob("*")):\n'
             '    d = dest / p.relative_to(src)\n'
             '    if p.is_dir():\n'
@@ -77,10 +80,21 @@ class KitArchive(unittest.TestCase):
         canon = out / 'canon'
         (canon / 'stack').mkdir(parents=True)
         (canon / 'stack/seal.py').write_text('print("verify: OK")\n')
-        env = dict(os.environ, PATH=f'{tool}:{os.environ["PATH"]}', KIT_FIXTURE=str(self.stage))
+        pins = []
+        for source in ('go/cmd/frostline-core', 'stack/tools/resident-worker', 'stack/tools/goru-worker'):
+            target = canon / source
+            target.mkdir(parents=True)
+            (target / 'build.sh').write_text('printf "mock worker" > "$1"\n')
+            pin = target / 'linux-arm64.sha256'
+            pin.write_text('stale\n')
+            pins.append(pin)
+        env = dict(os.environ, PATH=f'{tool}:{os.environ["PATH"]}', KIT_FIXTURE=str(self.stage),
+                   KIT_GO_DIGEST=hashlib.sha256(b'mock worker').hexdigest())
         flags = ['--zstd'] if compressed else []
         subprocess.run(['bash', str(tool / 'build.sh'), '--out', str(out), '--canon', str(canon),
                         '--check-reproducible', *flags], check=True, env=env, capture_output=True)
+        for pin in pins:
+            self.assertEqual(pin.read_text(), 'stale\n')
         kit = out / ('frostline-kit-canon4.12.tar.zst' if compressed else 'frostline-kit-canon4.12.tar')
         subprocess.run(['sha256sum', '-c', str(kit) + '.sha256'], check=True, capture_output=True)
         return kit

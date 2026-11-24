@@ -1282,7 +1282,8 @@ def go_check(env, *, do_lint, do_tests):
     root = REPO / 'canon/go'
     release = bool(env.get('FROSTLINE_KIT_RELEASE'))
     paths = None if release else changed_paths()
-    if paths is not None and not any(path.startswith('canon/go/') or path == 'canon/ci/pr_check.py' for path in paths):
+    if paths is not None and not any(path.startswith(('canon/go/', 'canon/stack/tools/resident-worker/', 'canon/stack/tools/goru-worker/'))
+            or path in ('canon/ci/pr_check.py', 'canon/stack/kit/go-pins.sh') for path in paths):
         return 0
     if not root.is_dir():
         return 0
