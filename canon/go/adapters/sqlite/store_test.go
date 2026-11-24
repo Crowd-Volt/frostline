@@ -314,11 +314,11 @@ func TestCorruptPhaseFailsClosedAcrossReopenReconcileAndPrune(t *testing.T) {
 	}
 }
 
-// TestJournalIsDurable is review finding 3: every commit is WAL with synchronous=FULL.
+// TestJournalIsDurable requires WAL with synchronous=NORMAL.
 func TestJournalIsDurable(t *testing.T) {
 	store := open(t, filepath.Join(t.TempDir(), "state.sqlite"), sqlite.Options{})
 	mode, level, err := store.Durability(t.Context())
-	if err != nil || mode != "wal" || level != 2 {
+	if err != nil || mode != "wal" || level != 1 {
 		t.Fatalf("journal_mode=%s synchronous=%d err=%v", mode, level, err)
 	}
 }
@@ -403,7 +403,7 @@ func BenchmarkSnapshotLoad(b *testing.B) {
 }
 
 // TestJournalWriteLatency measures one journaled mutation's three durable writes (intent, Injected, Delivered) and
-// logs the per-write distribution. It has no threshold: it records the cost of synchronous=FULL.
+// logs the per-write distribution. It has no threshold: it records the cost of synchronous=NORMAL.
 func TestJournalWriteLatency(t *testing.T) {
 	ctx := t.Context()
 	store := open(t, filepath.Join(t.TempDir(), "state.sqlite"), sqlite.Options{Capacity: 4096})

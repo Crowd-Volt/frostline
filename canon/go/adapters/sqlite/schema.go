@@ -61,6 +61,16 @@ func migrations() []migration {
 				`CREATE INDEX transitions_device ON transitions (device, seq)`,
 			},
 		},
+		{
+			version:     2,
+			compatFloor: 2,
+			statements: []string{
+				`CREATE TABLE host_boot (
+					singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+					boot_id TEXT NOT NULL CHECK (boot_id <> '')
+				) WITHOUT ROWID`,
+			},
+		},
 	}
 }
 

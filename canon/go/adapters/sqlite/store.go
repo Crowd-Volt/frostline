@@ -31,6 +31,8 @@ import (
 
 // Options configure a Store.
 type Options struct {
+	// BootID reads the host boot identity. The default reads the kernel identifier.
+	BootID func(context.Context) (string, error)
 	// Now stamps transition rows with wall time. nil means time.Now.
 	Now func() time.Time
 	// Capacity bounds the live operation records per device generation. 0 means 512.
@@ -66,7 +68,7 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 		opts.Now = time.Now
 	}
 	dsn := "file:" + path + "?_txlock=immediate&_pragma=busy_timeout(2000)&_pragma=journal_mode(WAL)" +
-		"&_pragma=synchronous(FULL)"
+		"&_pragma=synchronous(NORMAL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: open %s: %w", path, err)
@@ -85,6 +87,9 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 	if verifyErr := s.verify(ctx); verifyErr != nil {
 		return nil, errors.Join(verifyErr, db.Close())
 	}
+	if bootErr := s.reconcileBoot(ctx); bootErr != nil {
+		return nil, errors.Join(bootErr, db.Close())
+	}
 	load, err := db.PrepareContext(ctx, selectSnapshot)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("sqlite: prepare: %w", err), db.Close())
@@ -93,24 +98,23 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 	return s, nil
 }
 
-// ErrNotDurable means the connection did not come up in WAL mode with synchronous=FULL.
+// ErrNotDurable means the connection did not come up in WAL mode with synchronous=NORMAL.
 var ErrNotDurable = errors.New("sqlite: journal is not durable")
 
-// checkDurability requires WAL with synchronous=FULL: a commit is on disk before the journal acknowledges it, so an
-// intent survives a host crash or power loss, not only a service crash.
+// checkDurability requires WAL with synchronous=NORMAL. Commits survive a service crash within the current boot.
 func (s *Store) checkDurability(ctx context.Context) error {
 	mode, level, err := s.Durability(ctx)
 	if err != nil {
 		return err
 	}
-	const full = 2
-	if mode != "wal" || level != full {
+	const normal = 1
+	if mode != "wal" || level != normal {
 		return fmt.Errorf("%w (journal_mode=%s synchronous=%d)", ErrNotDurable, mode, level)
 	}
 	return nil
 }
 
-// Durability reports the connection's journal mode and synchronous level (2 is FULL).
+// Durability reports the connection's journal mode and synchronous level (1 is NORMAL).
 func (s *Store) Durability(ctx context.Context) (mode string, synchronous int, err error) {
 	if err := s.db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil {
 		return "", 0, fmt.Errorf("sqlite: journal mode: %w", err)

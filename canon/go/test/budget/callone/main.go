@@ -6,8 +6,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
+	"runtime/metrics"
 	"strconv"
 	"time"
 
@@ -51,6 +53,11 @@ func main() {
 		case wire.Exit:
 			if side := os.NewFile(3, "timing"); side != nil && os.Getenv("CALLONE_TIMING_FD") == "3" {
 				_, _ = side.WriteString(strconv.FormatInt(v.Timing.DeviceNS, 10))
+			}
+			if os.Getenv("FROSTLINE_BUDGET_COLLECT") == "1" {
+				sample := []metrics.Sample{{Name: "/gc/heap/allocs:objects"}}
+				metrics.Read(sample)
+				_, _ = fmt.Fprintf(os.Stderr, "budget-client %d\n", sample[0].Value.Uint64())
 			}
 			os.Exit(v.Code)
 		default:
