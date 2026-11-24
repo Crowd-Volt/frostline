@@ -18,6 +18,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
+if __name__ == '__main__':
+    from frostline_resident import protect_dumpability
+
+    protect_dumpability()
+
+
 def _resume_record():
     """go-device-worker r4 (DESIGN 9.2): the record the Go worker hands back when it execs this monitor again (same PID)."""
     if '--resume-fd' not in sys.argv:

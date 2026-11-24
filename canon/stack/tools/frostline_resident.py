@@ -22,6 +22,15 @@ MAX_RECORD = 1 << 20
 F_ADD_SEALS, F_GET_SEALS = 1033, 1034
 
 
+def protect_dumpability() -> None:
+    """Disable same-UID proc-root access after the kernel resets it on exec."""
+    import ctypes
+
+    pr_set_dumpable = 4
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(pr_set_dumpable, 0, 0, 0, 0) != 0:
+        raise SystemExit('frostline: could not disable helper dumpability')
+
 def binary(tools_dir=None):
     return Path(tools_dir) / NAME if tools_dir else Path(__file__).resolve().with_name(NAME)
 

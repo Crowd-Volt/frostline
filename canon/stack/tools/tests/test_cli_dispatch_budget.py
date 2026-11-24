@@ -1,5 +1,9 @@
 """Deterministic import budget for the service CLI before handler entry."""
 
+import errno
+import os
+import select
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -70,3 +74,96 @@ class DispatchBudget(unittest.TestCase):
                         unexpected,
                         f"Unexpected imports before {command}: {sorted(unexpected)}",
                     )
+
+    @unittest.skipIf(
+        os.geteuid() == 0, "root may bypass proc-root restrictions with CAP_SYS_PTRACE"
+    )
+    def test_legacy_main_disables_same_uid_proc_root_access(self) -> None:
+        child = """
+import sys
+import frostline_core as core
+def parked(_argv):
+    print("ready", flush=True)
+    sys.stdin.read()
+    raise SystemExit(0)
+core.G.detach_stdin = parked
+core.main()
+"""
+        with tempfile.TemporaryDirectory() as state:
+            for protected in (False, True):
+                with self.subTest(protected=protected):
+                    env = environment(state)
+                    env["PYTHONPATH"] = str(TOOLS)
+                    env["FROSTLINE_CORE_NONDUMPABLE"] = str(int(protected))
+                    with subprocess.Popen(
+                        [sys.executable, "-B", "-c", child],
+                        env=env,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                    ) as proc:
+                        assert proc.stdin is not None and proc.stdout is not None
+                        try:
+                            ready, _, _ = select.select([proc.stdout], [], [], 10)
+                            self.assertTrue(
+                                ready, "legacy child did not reach dispatch"
+                            )
+                            self.assertEqual(proc.stdout.readline(), b"ready\n")
+                            root = f"/proc/{proc.pid}/root"
+                            if protected:
+                                with self.assertRaises(PermissionError) as caught:
+                                    os.readlink(root)
+                                self.assertEqual(caught.exception.errno, errno.EACCES)
+                            else:
+                                os.readlink(root)
+                        finally:
+                            proc.stdin.close()
+                            proc.wait(timeout=10)
+
+    @unittest.skipIf(
+        os.geteuid() == 0, "root may bypass proc-root restrictions with CAP_SYS_PTRACE"
+    )
+    def test_helpers_disable_same_uid_proc_root_access_at_startup(self) -> None:
+        child = """
+import builtins
+import runpy
+import sys
+
+path, boundary = sys.argv[1:]
+import_module = builtins.__import__
+
+def parked(name, *args, **kwargs):
+    if name == boundary:
+        print("ready", flush=True)
+        sys.stdin.read()
+        raise SystemExit(0)
+    return import_module(name, *args, **kwargs)
+
+builtins.__import__ = parked
+runpy.run_path(path, run_name="__main__")
+"""
+        for script, boundary in (
+            ("monitor.py", "frostline_config"),
+            ("appdata.py", "frostline_cow"),
+        ):
+            with self.subTest(script=script), tempfile.TemporaryDirectory() as state:
+                env = environment(state)
+                env["PYTHONPATH"] = str(TOOLS)
+                with subprocess.Popen(
+                    [sys.executable, "-B", "-c", child, str(TOOLS / script), boundary],
+                    env=env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                ) as proc:
+                    assert proc.stdin is not None and proc.stdout is not None
+                    try:
+                        ready, _, _ = select.select([proc.stdout], [], [], 10)
+                        self.assertTrue(
+                            ready, "helper child did not reach startup boundary"
+                        )
+                        self.assertEqual(proc.stdout.readline(), b"ready\n")
+                        with self.assertRaises(PermissionError) as caught:
+                            os.readlink(f"/proc/{proc.pid}/root")
+                        self.assertEqual(caught.exception.errno, errno.EACCES)
+                    finally:
+                        proc.stdin.close()
+                        proc.wait(timeout=10)

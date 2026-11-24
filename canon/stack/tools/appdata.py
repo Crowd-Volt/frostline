@@ -32,7 +32,13 @@ import sys
 import time
 from pathlib import Path
 
-import frostline_cow
+if __name__ == '__main__':
+    from frostline_resident import protect_dumpability
+
+    protect_dumpability()
+
+
+import frostline_cow  # noqa: E402
 
 
 def _copy(src, dst, counts):

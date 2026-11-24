@@ -26,7 +26,7 @@ printf png >"$FROSTLINE_CORE_IO_DIR/path.png"
 chmod 0644 "$FROSTLINE_CORE_IO_DIR/path.png"
 `), 0o600))
 	must(t, os.Chmod(script, 0o700)) //nolint:gosec // private test executable
-	runner := legacyBridge{r: &legacy.Runner{State: state, Wrapper: script}}
+	runner := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: script}}
 	callArgs, err := service.SchemaDecoders(catalog())["screenshot"]([]byte(`{"path":"` + requested + `"}`))
 	must(t, err)
 	var got []byte
@@ -107,7 +107,7 @@ func TestScreenshotSizeCapAndFailedPublication(t *testing.T) {
 	script := filepath.Join(state, "frostline")
 	must(t, os.WriteFile(script, []byte("#!/bin/sh\nprintf partial > \"$FROSTLINE_CORE_IO_DIR/path.png\"\nexit 3\n"), 0o600))
 	must(t, os.Chmod(script, 0o700)) //nolint:gosec // private test executable
-	runner := legacyBridge{r: &legacy.Runner{State: state, Wrapper: script}}
+	runner := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: script}}
 	args, err := service.SchemaDecoders(catalog())["screenshot"]([]byte(`{"path":"/sample.png"}`))
 	must(t, err)
 	out := runner.Run(t.Context(), &service.Call{Verb: "screenshot", Args: args, Stdout: io.Discard, Stderr: io.Discard, Artifact: publish})
@@ -134,7 +134,7 @@ func TestGestureBridgeRejectsMissingOrInvalidInputBeforeSpawn(t *testing.T) {
 	state := t.TempDir()
 	path := filepath.Join(state, "gesture.json")
 	must(t, os.WriteFile(path, []byte(`[[[0,10,10],[1e9,20,20]]]`), 0o600))
-	b := legacyBridge{r: &legacy.Runner{State: state, Wrapper: "/bin/true"}}
+	b := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: "/bin/true"}}
 	input, err := os.Open(path) //nolint:gosec // private test fixture
 	must(t, err)
 	defer func() { _ = input.Close() }()
@@ -176,7 +176,7 @@ func TestArchiveQuotaRefusesASecondCallBeforeStaging(t *testing.T) {
 	input, err := os.Open(path) //nolint:gosec // private test fixture
 	must(t, err)
 	defer func() { _ = input.Close() }()
-	bridge := &legacyBridge{r: &legacy.Runner{State: state, Wrapper: "/bin/true"}}
+	bridge := &legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: "/bin/true"}}
 	const uid uint32 = 1000
 	bridge.archives.active = map[uint32]archiveUsage{uid: {bytes: 1}}
 	var stderr strings.Builder
@@ -207,7 +207,7 @@ if test "${FIXTURE_KILL:-}" = 1; then kill -KILL $$; fi
 	must(t, os.Chmod(script, 0o700)) //nolint:gosec // private test wrapper
 	source := filepath.Join(state, "fixture.tar")
 	must(t, os.WriteFile(source, []byte("archive"), 0o600))
-	b := legacyBridge{r: &legacy.Runner{State: state, Wrapper: script}, archives: archiveBudget{
+	b := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: script}, archives: archiveBudget{
 		probe: func(string) (archiveUsage, uint64, error) {
 			return archiveUsage{bytes: 64 << 30, inodes: 1_000_000}, 4096, nil
 		},

@@ -752,7 +752,7 @@ if [ "$RESUME" = 0 ]; then
   doit "Files in $PREFIX" sh -c "mkdir -p '$PREFIX' && tar -xf '$KIT' -C '$PREFIX' --no-same-owner && chown -R root:root '$PREFIX' && chmod -R a+rX,go-w '$PREFIX'"
 fi
 doit "State in $STATE" sh -c "install -d -o root -g root -m 0755 /etc/frostline && printf '%s\n' '$STATE' > /etc/frostline/state && printf '%s\n' '$PREFIX' > /etc/frostline/home && printf '%s\n' '$SVC_USER' > /etc/frostline/user && chmod 0644 /etc/frostline/state /etc/frostline/home /etc/frostline/user"
-doit "State folders in $STATE" state_dirs "$STATE" "$STATE/home" "$STATE/cache" "$STATE/apps" "$STATE/logs"
+doit "State folders in $STATE" state_dirs "$STATE" "$STATE/home" "$STATE/cache" "$STATE/apps" "$STATE/logs" "$STATE/core-io"
 # lab 4 L4-0243 (review #4 F2): the image store, made by root (root-owned 0755 from the start; mkdir never follows a link and
 # an existing entry is left alone: frostline_mount.py checks it on a descriptor before every use)
 doit "The image store in $STATE/images" sh -c "mkdir -m 0755 '$STATE/images' 2>/dev/null || true"

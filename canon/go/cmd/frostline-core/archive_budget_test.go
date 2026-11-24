@@ -14,7 +14,7 @@ import (
 
 func TestSecondArchiveCannotCrossFloorBeforeQuarantine(t *testing.T) {
 	state := t.TempDir()
-	b := legacyBridge{r: &legacy.Runner{State: state}}
+	b := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state}}
 	b.archives.probe = func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveDiskFloor + 300000, inodes: archiveInodeFloor + 1000}, 4096, nil
 	}
@@ -69,7 +69,7 @@ func TestKilledInstallerLeavesNoCallStaging(t *testing.T) {
 		"kill -KILL $$\n"
 	must(t, os.WriteFile(script, []byte(body), 0o600))
 	must(t, os.Chmod(script, 0o700)) //nolint:gosec // private test executable
-	b := legacyBridge{r: &legacy.Runner{State: state, Wrapper: script}}
+	b := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: script}}
 	b.archives.probe = func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}, 4096, nil
 	}

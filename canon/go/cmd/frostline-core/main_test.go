@@ -114,7 +114,7 @@ func newBoxWith(t *testing.T, team bool, drain time.Duration, native map[string]
 	reads := &countingPolicy{p: local.StaticPolicy(pol)}
 	srv := service.NewServer(&service.Config{Policies: reads, Accounts: local.SystemAccounts(), Verbs: verbs,
 		Decoders: decoders(native), Facts: hostfacts.Host{State: state, GroupFile: group, PasswdFile: passwd},
-		Legacy: &legacyBridge{r: runner}, EnvKeep: keep, DrainCap: drain, Handlers: native})
+		Legacy: &legacyBridge{procRoot: hostProcFixture(t), r: runner}, EnvKeep: keep, DrainCap: drain, Handlers: native})
 	sock := shortSocket(t)
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	must(t, err)

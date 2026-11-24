@@ -36,6 +36,11 @@ func lean() {
 var earlySig = make(chan os.Signal, 4)
 
 func init() {
+	// Exec resets the dumpability protection set by the Python supervisor.
+	if _, _, errno := syscall.RawSyscall6(syscall.SYS_PRCTL, syscall.PR_SET_DUMPABLE, 0, 0, 0, 0, 0); errno != 0 {
+		logf("disable resident dumpability: %v", errno)
+		os.Exit(1)
+	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "monitor":

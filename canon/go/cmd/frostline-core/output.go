@@ -71,6 +71,13 @@ func (b *legacyBridge) privateDir(pattern string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	proc := b.procRoot
+	if proc == "" {
+		proc = "/proc"
+	}
+	if checkErr := checkCoreIONamespaces(proc, root, os.Geteuid()); checkErr != nil {
+		return "", checkErr
+	}
 	work, err := os.MkdirTemp(root, pattern)
 	if err != nil {
 		return "", fmt.Errorf("create private output directory: %w", err)

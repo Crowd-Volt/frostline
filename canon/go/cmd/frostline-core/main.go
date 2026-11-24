@@ -30,6 +30,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: frostline-core serve [--home DIR] [--state DIR] [--callers FILE]")
 		os.Exit(2)
 	}
+	if err := protectCoreProcess(); err != nil {
+		fmt.Fprintln(os.Stderr, "frostline-core:", err)
+		os.Exit(1)
+	}
 	if err := serve(os.Args[2:]); err != nil {
 		fmt.Fprintln(os.Stderr, "frostline-core:", err)
 		os.Exit(1)
@@ -58,6 +62,7 @@ func switching(lock string) error {
 
 // legacyBridge turns a service call into the adapter's request.
 type legacyBridge struct {
+	procRoot string
 	r        *legacy.Runner
 	gestures gestureCopies
 	archives archiveBudget

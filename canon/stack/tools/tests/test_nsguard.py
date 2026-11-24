@@ -1,18 +1,20 @@
 """lab 3 v142 (F1): frostline_nsguard.py refuses everything outside its one shape. Unprivileged unit tests of each refusal;
 the root-only end-to-end case runs when the tests run as root (sudo python3 -m unittest ...) and is skipped otherwise.
 Run: python3 -m unittest canon/stack/tools/tests/test_nsguard.py"""
-from _scratch import scratch_dir
 import importlib.util
 import json
 import os
 import pwd
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from _scratch import scratch_dir
 
 HELPER = Path(__file__).resolve().parents[1] / 'frostline_nsguard.py'
 spec = importlib.util.spec_from_file_location('frostline_nsguard_t', HELPER)
@@ -162,15 +164,77 @@ class EnvFile(unittest.TestCase):
 class Precreate(unittest.TestCase):
     def test_view_created_0700_once(self):
         with tempfile.TemporaryDirectory() as st:
-            self.assertEqual(ns.precreate(st, os.getuid(), os.getgid()), ['view', 'control-socket'])
+            self.assertEqual(ns.precreate(st, os.getuid(), os.getgid()), ['view', 'control-socket', 'core-io'])
             self.assertEqual(oct(os.stat(os.path.join(st, 'view')).st_mode & 0o777), '0o700')
             # made before a tree starts, so a device started first is still hidden from it (REVIEW-1422 M1)
             self.assertEqual(oct(os.stat(os.path.join(st, 'control-socket')).st_mode & 0o777), '0o700')
+            self.assertEqual(os.stat(os.path.join(st, 'core-io')).st_mode & 0o777, 0o700)
             self.assertEqual(ns.precreate(st, os.getuid(), os.getgid()), [])
+
+    def test_core_io_is_published_with_final_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as state:
+            before = os.umask(0o777)
+            try:
+                ns.precreate(state, os.getuid(), os.getgid())
+                state_info = (Path(state) / 'core-io').stat()
+                self.assertEqual(stat.S_IMODE(state_info.st_mode), 0o700)
+                self.assertEqual((state_info.st_uid, state_info.st_gid), (os.getuid(), os.getgid()))
+            finally:
+                self.assertEqual(os.umask(before), 0o777)
+
+    @unittest.skipUnless(os.geteuid() == 0, 'requires switching effective uid and gid')
+    def test_creation_syscall_uses_service_credentials(self) -> None:
+        nobody = pwd.getpwnam('nobody')
+        uid, gid = nobody.pw_uid, nobody.pw_gid
+        with tempfile.TemporaryDirectory() as state:
+            os.chown(state, uid, gid)
+            mkdir = os.mkdir
+
+            def observe(name: str, mode: int, *, dir_fd: int) -> None:
+                self.assertEqual((os.geteuid(), os.getegid()), (uid, gid))
+                mkdir(name, mode, dir_fd=dir_fd)
+                created = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                self.assertEqual((created.st_uid, created.st_gid), (uid, gid))
+                self.assertEqual(stat.S_IMODE(created.st_mode), 0o700)
+
+            with mock.patch.object(ns.os, 'mkdir', side_effect=observe):
+                ns.precreate(state, uid, gid)
+            self.assertEqual(os.geteuid(), 0)
+
+    def test_creation_sets_credentials_before_mkdir(self) -> None:
+        with tempfile.TemporaryDirectory() as state:
+            calls = mock.Mock()
+            calls.seteuid.side_effect = os.seteuid
+            calls.setegid.side_effect = os.setegid
+            calls.mkdir.side_effect = os.mkdir
+            with mock.patch.object(ns.os, 'seteuid', calls.seteuid), \
+                    mock.patch.object(ns.os, 'setegid', calls.setegid), \
+                    mock.patch.object(ns.os, 'mkdir', calls.mkdir), \
+                    mock.patch.object(ns.os, 'chown', calls.chown):
+                ns.precreate(state, os.getuid(), os.getgid(), names=('core-io',))
+            self.assertEqual([call[0] for call in calls.mock_calls],
+                             ['setegid', 'seteuid', 'mkdir', 'seteuid', 'setegid'])
+
+    def test_noncanonical_state_configuration_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'state-config'
+            config.write_text('/absolute/../redirected')
+            trusted = mock.Mock(st_uid=0, st_mode=stat.S_IFREG | 0o644)
+            with mock.patch.object(ns, 'STATE_FILE', str(config)), \
+                    mock.patch.object(ns.os, 'lstat', return_value=trusted), \
+                    mock.patch.object(ns.os.path, 'realpath', return_value='/redirected'), \
+                    self.assertRaisesRegex(ns.Refused, 'canonical'):
+                ns.state_root()
+
+    def test_missing_state_directory_refuses_precreation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ns.Refused, 'cannot pin state directory'):
+                ns.precreate(str(Path(directory) / 'missing'), os.getuid(), os.getgid())
 
     def test_foreign_state_untouched(self):
         with tempfile.TemporaryDirectory() as st:
-            self.assertEqual(ns.precreate(st, os.getuid() + 1, os.getgid()), [])
+            with self.assertRaises(ns.Refused):
+                ns.precreate(st, os.getuid() + 1, os.getgid())
             self.assertFalse(os.path.exists(os.path.join(st, 'view')))
 
 
@@ -206,10 +270,56 @@ class Targets(unittest.TestCase):
         lc.unshare.return_value = 0
         lc.mount.return_value = 0
         with mock.patch.object(ns.os, 'mkdir', side_effect=lambda p, m: calls.append(('mkdir', p))), \
-                mock.patch.object(ns, 'open_target', side_effect=lambda b, p, o, d: calls.append(('open', os.path.join(b, *p))) or None):
+                mock.patch.object(ns, 'open_target', side_effect=lambda b, p, o, d, **kw: calls.append(('open', os.path.join(b, *p))) or None):
             ns.hide(lc, 999, None, None)
         self.assertEqual(calls[0], ('mkdir', '/run/frostline'))
         self.assertIn(('open', '/run/frostline'), calls)
+
+    def test_private_core_io_is_masked_by_a_read_only_empty_mount(self) -> None:
+        lc = mock.Mock()
+        lc.unshare.return_value = 0
+        lc.mount.return_value = 0
+        uid, gid = os.getuid(), os.getgid()
+        with tempfile.TemporaryDirectory() as state:
+            ns.precreate(state, uid, gid)
+            original = ns.open_target
+
+            def open_core_io(base: str, parts: tuple[str, ...], owner: int | None, is_dir: bool, *, mandatory: bool = False) -> int | None:
+                if base == state and parts == ('core-io',):
+                    return original(base, parts, owner, is_dir, mandatory=mandatory)
+                return None
+
+            with mock.patch.object(ns.os, 'mkdir'), mock.patch.object(ns, 'open_target', side_effect=open_core_io):
+                hidden = ns.hide(lc, uid, None, state)
+            self.assertEqual(hidden, [os.path.join(state, 'core-io')])
+        source, _, fs_type, flags, options = lc.mount.call_args.args
+        self.assertEqual(source, b'frostline-nsguard')
+        self.assertEqual(fs_type, b'tmpfs')
+        self.assertTrue(flags & ns.MS_RDONLY)
+        self.assertIn(b'nr_inodes=2', options)
+
+    def test_mandatory_targets_never_skip_a_bad_directory(self) -> None:
+        lc = mock.Mock()
+        lc.unshare.return_value = 0
+        lc.mount.return_value = 0
+        uid, gid = os.getuid(), os.getgid()
+        for fault in ('missing', 'link', 'file', 'mode', 'owner'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as state:
+                ns.precreate(state, uid, gid)
+                core_io = Path(state) / 'core-io'
+                if fault == 'mode':
+                    core_io.chmod(0o755)
+                elif fault != 'owner':
+                    core_io.rmdir()
+                    if fault == 'link':
+                        core_io.symlink_to(Path(state) / 'view')
+                    elif fault == 'file':
+                        core_io.touch()
+                expected_uid = uid + 1 if fault == 'owner' else uid
+                with mock.patch.object(ns.os, 'mkdir'), \
+                        mock.patch.object(ns, 'hide_list', return_value=[('dir', state, ('core-io',), expected_uid)]), \
+                        self.assertRaises(ns.Refused):
+                    ns.hide(lc, uid, None, state)
 
     def test_open_target_refuses_links_and_foreign_owner(self):
         with tempfile.TemporaryDirectory() as d:

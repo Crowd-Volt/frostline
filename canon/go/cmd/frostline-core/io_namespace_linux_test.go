@@ -1,0 +1,281 @@
+package main
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"frostline/adapters/legacy"
+)
+
+func TestCoreIOBackstopChecksSameUIDMountNamespaces(t *testing.T) {
+	const target = "/state with spaces/core-io"
+	const host = "24 1 0:19 / / rw - overlay overlay rw\n"
+	const mask = `25 24 0:20 / /state\040with\040spaces/core-io ro,nosuid,nodev,noexec - tmpfs frostline-nsguard ro` + "\n"
+	for _, tc := range []struct {
+		name   string
+		ns     string
+		mounts string
+		uid    string
+		allow  bool
+	}{
+		{"host", "mnt:[1]", host, "1000", true},
+		{"nondumpable host", "", host, "1000", true},
+		{"other uid", "mnt:[2]", host, "1001", true},
+		{"saved uid", "mnt:[2]", host, "1001 1001 1000 1001", false},
+		{"fs uid", "mnt:[2]", host, "1001 1001 1001 1000", false},
+		{"missing uid", "mnt:[2]", host, "", false},
+		{"status disappeared", "mnt:[2]", host, "", true},
+		{"mountinfo disappeared", "mnt:[2]", "", "1000", true},
+		{"malformed uid", "mnt:[2]", host, "1001 1001", false},
+		{"hidden state", "mnt:[2]", host, "1000", true},
+		{"bind elsewhere", "mnt:[2]", host + `30 24 0:19 /state\040with\040spaces /run/alias rw - overlay overlay rw` + "\n", "1000", false},
+		{"masked bind elsewhere", "mnt:[2]", host + mask + `30 24 0:19 /state\040with\040spaces /run/alias rw - overlay overlay rw` + "\n", "1000", false},
+		{"different userns", "mnt:[2]", host, "1000", false},
+		{"hide then unmount", "mnt:[2]", host + mask, "1000", false},
+		{"chroot with outside cwd", "mnt:[2]", host, "1000", false},
+		{"visible state", "mnt:[2]", host, "1000", false},
+		{"mountinfo read failure", "mnt:[2]", "", "1000", false},
+		{"duplicated mask", "mnt:[2]", host + mask + mask, "1000", false},
+		{"wrong mask source", "mnt:[2]", host + strings.ReplaceAll(mask, "frostline-nsguard", "other"), "1000", false},
+		{"old device", "mnt:[2]", host, "1000", false},
+		{"masked device", "mnt:[2]", host + mask, "1000", true},
+		{"no namespace comparison available", "", "24 1 0:19 / / rw - overlay overlay rw,nosuid\n", "1000", false},
+		{"writable replacement", "mnt:[2]", host + mask + `26 24 0:21 / /state\040with\040spaces/core-io rw - tmpfs other rw` + "\n", "1000", false},
+		{"writable cover", "mnt:[2]", host + `25 24 0:20 / /state\040with\040spaces/core-io rw,nosuid,nodev,noexec - tmpfs frostline-nsguard rw` + "\n", "1000", false},
+		{"wrong filesystem", "mnt:[2]", host + `25 24 0:20 / /state\040with\040spaces/core-io ro,nosuid,nodev,noexec - overlay frostline-nsguard ro` + "\n", "1000", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proc := t.TempDir()
+			self := filepath.Join(proc, "self")
+			peer := filepath.Join(proc, "123", "task", "123")
+			must(t, os.MkdirAll(filepath.Join(self, "ns"), 0o700))
+			must(t, os.MkdirAll(filepath.Join(peer, "ns"), 0o700))
+			must(t, os.Symlink("mnt:[1]", filepath.Join(self, "ns", "mnt")))
+			must(t, os.Symlink("user:[1]", filepath.Join(self, "ns", "user")))
+			hostRoot := filepath.Join(self, "root")
+			must(t, os.Mkdir(hostRoot, 0o700))
+			userNS := "user:[1]"
+			if tc.name == "different userns" || tc.name == "hide then unmount" {
+				userNS = "user:[2]"
+			}
+			must(t, os.Symlink(userNS, filepath.Join(peer, "ns", "user")))
+			must(t, os.WriteFile(filepath.Join(self, "mountinfo"), []byte(host), 0o600))
+			switch tc.name {
+			case "mountinfo disappeared":
+				// The peer exited after status was read.
+			case "mountinfo read failure":
+				must(t, os.Mkdir(filepath.Join(peer, "mountinfo"), 0o700))
+			default:
+				must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte(tc.mounts), 0o600))
+			}
+			status := ""
+			if tc.uid != "" {
+				ids := tc.uid
+				if !strings.Contains(ids, " ") {
+					ids = strings.TrimSpace(strings.Repeat(ids+" ", 4))
+				}
+				status = "Uid:\t" + ids + "\n"
+			}
+			if tc.name != "status disappeared" {
+				must(t, os.WriteFile(filepath.Join(peer, "status"), []byte(status), 0o600))
+			}
+			root := filepath.Join(peer, "root")
+			switch tc.name {
+			case "hidden state", "bind elsewhere", "masked bind elsewhere", "different userns", "hide then unmount":
+				must(t, os.Symlink(hostRoot, root))
+			case "visible state":
+				must(t, os.Symlink(hostRoot, root))
+				must(t, os.Mkdir(filepath.Join(hostRoot, strings.TrimPrefix(filepath.Dir(target), "/")), 0o700))
+			case "chroot with outside cwd":
+				must(t, os.Mkdir(root, 0o700))
+				must(t, os.Symlink(hostRoot, filepath.Join(peer, "cwd")))
+			}
+			if tc.ns != "" {
+				must(t, os.Symlink(tc.ns, filepath.Join(peer, "ns", "mnt")))
+			}
+			err := checkCoreIONamespaces(proc, target, 1000)
+			if (tc.allow && err != nil) || (!tc.allow && !errors.Is(err, errUnmaskedCoreIO)) {
+				t.Fatalf("allow=%t, got %v", tc.allow, err)
+			}
+		})
+	}
+}
+
+func TestCoreIODumpabilityBlocksUnguardedSameUIDPeer(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may bypass proc-root restrictions with CAP_SYS_PTRACE")
+	}
+	const childMode = "FROSTLINE_TEST_CORE_DUMPABLE"
+	if mode := os.Getenv(childMode); mode != "" {
+		if mode == "protected" {
+			must(t, protectCoreProcess())
+		}
+		fmt.Println("ready")
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return
+	}
+	executable, err := os.Executable()
+	must(t, err)
+	for _, mode := range []string{"baseline", "protected"} {
+		t.Run(mode, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), executable, "-test.run=^TestCoreIODumpabilityBlocksUnguardedSameUIDPeer$") //nolint:gosec // re-execute test binary
+			cmd.Env = append(os.Environ(), childMode+"="+mode)
+			stdout, pipeErr := cmd.StdoutPipe()
+			must(t, pipeErr)
+			stdin, pipeErr := cmd.StdinPipe()
+			must(t, pipeErr)
+			must(t, cmd.Start())
+			defer func() {
+				_ = stdin.Close()
+				_ = cmd.Wait()
+			}()
+			ready, readErr := bufio.NewReader(stdout).ReadString('\n')
+			must(t, readErr)
+			if ready != "ready\n" {
+				t.Fatalf("child failed: %s", ready)
+			}
+			path := filepath.Join(string(os.PathSeparator), "proc", fmt.Sprint(cmd.Process.Pid), "root")
+			_, linkErr := os.Readlink(path)
+			if mode == "baseline" && linkErr != nil {
+				t.Fatalf("unguarded peer precondition failed: %v", linkErr)
+			}
+			if mode == "protected" && !errors.Is(linkErr, os.ErrPermission) {
+				t.Fatalf("unguarded peer accessed protected process root: %v", linkErr)
+			}
+		})
+	}
+}
+
+func hostProcFixture(t *testing.T) string {
+	t.Helper()
+	proc := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(proc, "self", "ns"), 0o700))
+	must(t, os.Symlink("mnt:[1]", filepath.Join(proc, "self", "ns", "mnt")))
+	must(t, os.WriteFile(filepath.Join(proc, "self", "mountinfo"), []byte("24 1 0:19 / / rw - overlay overlay rw\n"), 0o600))
+	must(t, os.Symlink("user:[1]", filepath.Join(proc, "self", "ns", "user")))
+	must(t, os.Mkdir(filepath.Join(proc, "self", "root"), 0o700))
+	return proc
+}
+
+func TestUnmaskedNamespaceRefusesStagingBeforeCreatingWork(t *testing.T) {
+	state := t.TempDir()
+	proc := hostProcFixture(t)
+	peer := filepath.Join(proc, "123", "task", "123")
+	must(t, os.MkdirAll(filepath.Join(peer, "ns"), 0o700))
+	must(t, os.Symlink("mnt:[2]", filepath.Join(peer, "ns", "mnt")))
+	must(t, os.Symlink("user:[1]", filepath.Join(peer, "ns", "user")))
+	uid := os.Geteuid()
+	must(t, os.WriteFile(filepath.Join(peer, "status"), []byte(fmt.Sprintf("Uid:\t%d\t%d\t%d\t%d\n", uid, uid, uid, uid)), 0o600))
+	must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte("26 1 0:19 / / rw - overlay overlay rw\n"), 0o600))
+	b := &legacyBridge{procRoot: proc, r: &legacy.Runner{State: state}}
+	if work, err := b.privateDir("shot-"); work != "" || !errors.Is(err, errUnmaskedCoreIO) {
+		t.Fatalf("allocated work %q with unmasked namespace: %v", work, err)
+	}
+	entries, err := os.ReadDir(filepath.Join(state, "core-io"))
+	must(t, err)
+	if len(entries) != 0 {
+		t.Fatalf("private work escaped admission: %v", entries)
+	}
+}
+
+func TestExitedProcessErrorsAreIgnored(t *testing.T) {
+	for _, errno := range []error{syscall.ESRCH, syscall.ENOENT} {
+		if !processGone(&os.PathError{Op: "read", Path: "status", Err: errno}) {
+			t.Errorf("process disappearance refused: %v", errno)
+		}
+	}
+	if processGone(syscall.EACCES) {
+		t.Fatal("permission failure treated as process exit")
+	}
+}
+
+func TestCoreMainWiresDumpabilityBeforeServe(t *testing.T) {
+	src, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	if src == nil || err != nil {
+		t.Fatalf("parse core startup: %v", err)
+	}
+	guard, serve := token.NoPos, token.NoPos
+	for _, decl := range src.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "main" {
+			continue
+		}
+		for _, stmt := range fn.Body.List {
+			node := ast.Node(stmt)
+			if branch, ok := stmt.(*ast.IfStmt); ok {
+				// Only an unconditional init runs before its condition.
+				node = branch.Init
+			}
+			if node == nil {
+				continue
+			}
+			ast.Inspect(node, func(node ast.Node) bool {
+				call, ok := node.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				name, ok := call.Fun.(*ast.Ident)
+				if ok && name.Name == "protectCoreProcess" {
+					guard = call.Pos()
+				}
+				if ok && name.Name == "serve" {
+					serve = call.Pos()
+				}
+				return true
+			})
+		}
+	}
+	if !guard.IsValid() || !serve.IsValid() || guard >= serve {
+		t.Fatal("core main must disable dumpability before calling serve")
+	}
+}
+
+func TestRootVisibilityRefusesPermissionErrorsAndEmptyState(t *testing.T) {
+	dir := t.TempDir()
+	host, err := os.Stat(dir)
+	must(t, err)
+	different, absent := stateAbsentInProcessRoot(dir, "/state", host, func(string) (*os.Root, error) {
+		return nil, syscall.EACCES
+	})
+	if different || absent {
+		t.Fatal("unreadable peer root was treated as absent")
+	}
+	must(t, os.Symlink(dir, filepath.Join(dir, "root")))
+	if _, emptyAbsent := stateAbsentInProcessRoot(dir, "/", host, os.OpenRoot); emptyAbsent {
+		t.Fatal("empty state was treated as absent")
+	}
+	must(t, os.Symlink("/outside", filepath.Join(dir, "escape")))
+	if _, escapedAbsent := stateAbsentInProcessRoot(dir, "/escape/state", host, os.OpenRoot); escapedAbsent {
+		t.Fatal("unsafe stat error was treated as absent")
+	}
+}
+
+func TestBackstopChecksLiveThreadWithExitedLeader(t *testing.T) {
+	proc := hostProcFixture(t)
+	group := filepath.Join(proc, "123")
+	leader := filepath.Join(group, "task", "123")
+	peer := filepath.Join(group, "task", "124")
+	must(t, os.MkdirAll(leader, 0o700))
+	must(t, os.MkdirAll(filepath.Join(peer, "ns"), 0o700))
+	zombie := []byte("State: Z (zombie)\nUid: 1000 1000 1000 1000\n")
+	must(t, os.WriteFile(filepath.Join(group, "status"), zombie, 0o600))
+	must(t, os.WriteFile(filepath.Join(leader, "status"), zombie, 0o600))
+	must(t, os.WriteFile(filepath.Join(peer, "status"), []byte("State: S (sleeping)\nUid: 1000 1000 1000 1000\n"), 0o600))
+	must(t, os.Symlink("mnt:[2]", filepath.Join(peer, "ns", "mnt")))
+	must(t, os.Symlink("user:[1]", filepath.Join(peer, "ns", "user")))
+	must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte("26 1 0:19 / / rw - overlay overlay rw\n"), 0o600))
+	if err := checkCoreIONamespaces(proc, "/state/core-io", 1000); !errors.Is(err, errUnmaskedCoreIO) {
+		t.Fatalf("live thread escaped the backstop: %v", err)
+	}
+}

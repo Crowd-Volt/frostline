@@ -16999,6 +16999,13 @@ def tap_shadow_for(a: argparse.Namespace, enabled: str | None, held: bool, settl
 
 
 def main(*, session_limit=None):
+    if os.environ.get('FROSTLINE_CORE_NONDUMPABLE') == '1':
+        # Exec resets dumpability. Restore it before starting any legacy work.
+        import ctypes
+
+        pr_set_dumpable = 4
+        if ctypes.CDLL(None, use_errno=True).prctl(pr_set_dumpable, 0, 0, 0, 0) != 0:
+            raise SystemExit('frostline: could not disable legacy process dumpability')
     argv = ['--help' if x == '--help-all' else x for x in ARGV]
     G.detach_stdin(argv)   # tooling lane: stdin is /dev/null unless this command reads it (no `< /dev/null` needed)
     # lab 4 L4-0228 (#438 review C3): the device name is checked before anything uses it (exec and test --headless run

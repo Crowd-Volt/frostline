@@ -30,7 +30,7 @@ func TestMemberCannotReachServiceAuthority(t *testing.T) {
 	var out bytes.Buffer
 	req := &Request{Stdout: &out, Stderr: &out, Account: "bob", Output: "json",
 		Env: map[string]string{"SUDO_USER": "frostline", "SUDO_UID": "0", "FROSTLINE_GATED": "1",
-			"FROSTLINE_CORE_IO_DIR": "/tmp/x", "FROSTLINE_HOME": "/home/bob/kit", "PATH": "/home/bob/bin",
+			"FROSTLINE_CORE_IO_DIR": "/tmp/x", "FROSTLINE_CORE_NONDUMPABLE": "0", "FROSTLINE_HOME": "/home/bob/kit", "PATH": "/home/bob/bin",
 			"FROSTLINE_DEVICE": "bob"}}
 	res, err := r.Run(context.Background(), req)
 	if err != nil || res.Code != 0 {
@@ -38,12 +38,12 @@ func TestMemberCannotReachServiceAuthority(t *testing.T) {
 	}
 	env := out.String()
 	for _, want := range []string{"SUDO_USER=bob\n", "FROSTLINE_HOME=/opt/frostline\n", "PATH=" + SecurePath + "\n",
-		"FROSTLINE_OUTPUT=json\n", "USER=frostline\n"} {
+		"FROSTLINE_OUTPUT=json\n", "FROSTLINE_CORE_NONDUMPABLE=1\n", "USER=frostline\n"} {
 		if !strings.Contains(env, want) {
 			t.Errorf("missing %q in\n%s", want, env)
 		}
 	}
-	for _, bad := range []string{"SUDO_UID=", "FROSTLINE_GATED=", "FROSTLINE_CORE_IO_DIR=", "SUDO_USER=frostline", "FROSTLINE_DEVICE="} {
+	for _, bad := range []string{"SUDO_UID=", "FROSTLINE_GATED=", "FROSTLINE_CORE_IO_DIR=", "FROSTLINE_CORE_NONDUMPABLE=0", "SUDO_USER=frostline", "FROSTLINE_DEVICE="} {
 		if strings.Contains(env, bad) {
 			t.Errorf("caller value %q reached the CLI", bad)
 		}

@@ -90,8 +90,8 @@ def hide_list(uid, home, state):
         for rel in (('.config', 'frostline-serve'), ('.local', 'share', 'frostline-serve'), ('.ssh',), ('.gnupg',)):
             out.append(('dir', home, rel, uid))
     if state:
-        # dispatcher socket + audit log (F6), viewer tokens/plans, every device's control socket (REVIEW-1422 M1)
-        for rel in (('dispatch',), ('view',), ('control-socket',)):
+        # Hide service sockets, viewer tokens, and private caller staging from the device tree.
+        for rel in (('dispatch',), ('view',), ('control-socket',), ('core-io',)):
             out.append(('dir', state, rel, uid))
     return out
 
@@ -197,42 +197,49 @@ def read_env_file(path, uid, runtime='/run/user'):
 
 def state_root():
     try:
-        st = os.stat(STATE_FILE)
-        if st.st_uid != 0 or st.st_mode & 0o022:
-            return None
-        s = open(STATE_FILE).read().strip()
-        return s if s.startswith('/') else None
-    except OSError:
+        st = os.lstat(STATE_FILE)
+        if st.st_uid != 0 or st.st_mode & 0o022 or not stat.S_ISREG(st.st_mode):
+            raise Refused('invalid state configuration')
+        with open(STATE_FILE) as state_file:
+            state = state_file.read().strip()
+        if not state.startswith('/') or os.path.realpath(state) != state:
+            raise Refused('state directory must be canonical')
+        return state
+    except FileNotFoundError:
         return None
 
 
-def open_target(base, parts, owner, want_dir):
-    """O_PATH fd of base/parts without following links; None when it does not exist. Refused when it exists but is wrong."""
+MANDATORY_STATE_HIDES = ('view', 'control-socket', 'core-io')
+
+
+def open_target(base, parts, owner, want_dir, *, mandatory: bool = False):
+    """Pin a target with O_PATH without following its components."""
+    fd = None
     try:
-        fd = os.open(base, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
-    except OSError:
-        return None
-    try:
+        fd = os.open(base, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         for i, p in enumerate(parts):
             if p in ('', '.', '..') or '/' in p:
                 raise Refused('bad component %r' % p)
             last = i == len(parts) - 1
             flags = os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC | (os.O_DIRECTORY if (not last or want_dir) else 0)
-            try:
-                nfd = os.open(p, flags, dir_fd=fd)
-            except OSError:
-                return None
+            nfd = os.open(p, flags, dir_fd=fd)
             os.close(fd)
             fd = nfd
         st = os.fstat(fd)
         ok = stat.S_ISDIR(st.st_mode) if want_dir else stat.S_ISSOCK(st.st_mode)
-        if not ok or (owner is not None and st.st_uid != owner):
-            os.close(fd)
+        if not ok or (owner is not None and st.st_uid != owner) or (mandatory and stat.S_IMODE(st.st_mode) != 0o700):
+            if mandatory:
+                raise Refused('invalid mandatory hide target ' + os.path.join(base, *parts))
             return None
-        return fd
-    except Refused:
-        os.close(fd)
-        raise
+        result, fd = fd, None
+        return result
+    except OSError as error:
+        if mandatory:
+            raise Refused('cannot pin mandatory hide target ' + os.path.join(base, *parts)) from error
+        return None
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def libc():
@@ -247,26 +254,32 @@ def check_errno(rc, what):
         raise Refused('%s: %s' % (what, os.strerror(e)))
 
 
-def precreate(state, uid, gid, names=('view', 'control-socket')):
-    """REVIEW-7 N5: STATE/view is made on demand by the first viewer; create it now (0700, the caller's) when STATE is the
-    caller's own directory, so a tree started before it is still hidden from it. Through STATE's fd, O_NOFOLLOW; a name
-    that exists in any form is left alone (open_target then judges it)."""
+def precreate(state, uid, gid, names=MANDATORY_STATE_HIDES):
+    """Publish private mountpoints directly with their final owner and mode."""
     made = []
     try:
         sfd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError:
-        return made
+    except OSError as error:
+        raise Refused('cannot pin state directory for mandatory hides') from error
+    original_uid, original_gid = os.geteuid(), os.getegid()
+    original_umask = os.umask(0o077)
     try:
         if os.fstat(sfd).st_uid != uid:
-            return made
-        for n in names:
+            raise Refused('invalid state owner for mandatory hides')
+        os.setegid(gid)
+        os.seteuid(uid)
+        for name in names:
             try:
-                os.mkdir(n, 0o700, dir_fd=sfd)
-            except OSError:
+                os.mkdir(name, 0o700, dir_fd=sfd)
+            except FileExistsError:
                 continue
-            os.chown(n, uid, gid, dir_fd=sfd, follow_symlinks=False)
-            made.append(n)
+            made.append(name)
+    except OSError as error:
+        raise Refused('cannot create mandatory hide targets') from error
     finally:
+        os.seteuid(original_uid)
+        os.setegid(original_gid)
+        os.umask(original_umask)
         os.close(sfd)
     return made
 
@@ -284,7 +297,8 @@ def hide(lc, uid, home, state):
     except FileExistsError:
         pass
     for kind, base, parts, owner in hide_list(uid, home, state):
-        fd = open_target(base, parts, owner, kind == 'dir')
+        mandatory = (base == state and len(parts) == 1 and parts[0] in MANDATORY_STATE_HIDES)
+        fd = open_target(base, parts, owner, kind == 'dir', mandatory=mandatory)
         if fd is None:
             continue
         try:

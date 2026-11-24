@@ -60,6 +60,7 @@ type Result struct {
 // variable when the call names no device.
 func stripped(name string) bool {
 	return strings.HasPrefix(name, "SUDO_") || name == "FROSTLINE_GATED" || name == "FROSTLINE_CORE_IO_DIR" ||
+		name == "FROSTLINE_CORE_NONDUMPABLE" ||
 		name == "FROSTLINE_DEVICE"
 }
 
@@ -74,6 +75,7 @@ func (r *Runner) Environ(req *Request) []string {
 		}
 	}
 	env["FROSTLINE_OUTPUT"] = req.Output
+	env["FROSTLINE_CORE_NONDUMPABLE"] = "1"
 	if req.Cols > 0 {
 		env["COLUMNS"] = strconv.Itoa(req.Cols)
 	}
