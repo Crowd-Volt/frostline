@@ -285,22 +285,38 @@ class Firewall:
         return [(int(row['rule']['handle']), row['rule'].get('comment', ''))
                 for row in rows if 'rule' in row and row['rule']['chain'] == 'fwd_out']
 
+    @staticmethod
+    def stale_localhost_rules(guards: list[tuple[str, int, str]], current: int) -> list[str]:
+        # The kernel caps comments at 128 bytes. Track cgroups by inode, without putting their path in a comment.
+        owned = [(family, handle, int(match[1])) for family, handle, comment in guards
+                 if (match := re.fullmatch(r'fwd-local:(\d+):\d+(?::.*)?', comment))]
+        pending = {group for _, _, group in owned} - {current}
+        if not pending:
+            return []
+
+        def fail(error: OSError) -> None:
+            raise error
+
+        for path, _, _ in os.walk('/sys/fs/cgroup', onerror=fail):
+            pending.discard(FWD.cgroup_id(path))
+            if not pending:
+                break
+        return [f'delete rule {family} {TABLE} fwd_out handle {handle}\n'
+                for family, handle, group in owned if group in pending]
+
     def attach_localhost(self, tag: str, cgroup: str, cgroup_id: int, addr: str, port: int, high: int) -> str:
         selector = f'socket cgroupv2 level {len(cgroup.split("/"))} "{cgroup}"'
-        guard = f'fwd-local:{cgroup_id}:{port}:{cgroup}'
+        guard = f'fwd-local:{cgroup_id}:{port}'
         fd = self._locked()
         try:
             rules = self.rules()
             if not any(chain == 'fwd_nat' and comment == tag for chain, _handle, comment in rules):
                 raise Refused('forward-firewall', 'the forwarding lease ended before localhost could be attached')
             guard_rows = [(handle, comment) for chain, handle, comment in rules if chain == 'fwd_out']
-            stale = []
-            for handle, comment in guard_rows:
-                if comment.startswith('fwd-local:'):
-                    _, old_id, _port, old_cgroup = comment.split(':', 3)
-                    if FWD.cgroup_id('/sys/fs/cgroup/' + old_cgroup) != int(old_id):
-                        stale.append(f'delete rule ip {TABLE} fwd_out handle {handle}\n')
-            script = ''.join(stale)
+            v6 = self.ipv6_localhost_guards()
+            guards = [('ip', handle, comment) for handle, comment in guard_rows]
+            guards.extend(('ip6', handle, comment) for handle, comment in v6)
+            script = ''.join(self.stale_localhost_rules(guards, cgroup_id))
             if not guard_rows:
                 script += f'add chain ip {TABLE} fwd_out {{ type filter hook output priority 0; policy accept; }}\n'
             if not any(comment == guard for _handle, comment in guard_rows):
@@ -308,15 +324,9 @@ class Firewall:
                            f'reject with tcp reset comment "{guard}"\n')
             script += (f'add rule ip {TABLE} fwd_nat {selector} ip daddr 127.0.0.1 tcp dport {port} '
                        f'dnat to {addr}:{high} comment "{tag}"\n')
-            v6 = self.ipv6_localhost_guards()
             if not v6:
                 script += f'add table ip6 {TABLE}\n'
                 script += f'add chain ip6 {TABLE} fwd_out {{ type filter hook output priority 0; policy accept; }}\n'
-            for handle, comment in v6:
-                if comment.startswith('fwd-local:'):
-                    _, old_id, _port, old_cgroup = comment.split(':', 3)
-                    if FWD.cgroup_id('/sys/fs/cgroup/' + old_cgroup) != int(old_id):
-                        script += f'delete rule ip6 {TABLE} fwd_out handle {handle}\n'
             if not any(comment == guard for _handle, comment in v6):
                 script += (f'add rule ip6 {TABLE} fwd_out {selector} ip6 daddr ::1 tcp dport {port} '
                            f'reject with tcp reset comment "{guard}"\n')

@@ -75,14 +75,25 @@ class Rules(unittest.TestCase):
     def test_localhost_rule_matches_only_device_cgroup(self) -> None:
         lease = tag(1001, '127.150.7.9', 8081, 40777)
         firewall = Recorded([('fwd_nat', 3, lease)])
-        device = 'user.slice/user-999.slice/user@999.service/app.slice/ios-linux-app-test.service'
-        firewall.attach_localhost(lease, device, 54321, '127.150.7.9', 8081, 40777)
+        device = 'user.slice/user-999.slice/user@999.service/app.slice/ios-linux-app-' + 'x' * 90 + '.service'
+        guard = firewall.attach_localhost(lease, device, 54321, '127.150.7.9', 8081, 40777)
+        self.assertEqual(guard, 'fwd-local:54321:8081')
         script = firewall.scripts[-1]
         self.assertIn(f'socket cgroupv2 level 5 "{device}" ip daddr 127.0.0.1 tcp dport 8081 dnat to 127.150.7.9:40777', script)
         self.assertIn(f'socket cgroupv2 level 5 "{device}" ip daddr 127.0.0.1 tcp dport 8081 reject with tcp reset', script)
-        self.assertIn('comment "fwd-local:54321:8081:', script)
+        self.assertIn('comment "fwd-local:54321:8081"', script)
         self.assertIn(f'socket cgroupv2 level 5 "{device}" ip6 daddr ::1 tcp dport 8081 reject with tcp reset', script)
         self.assertEqual(script.count('ip6 daddr ::1'), 1)
+
+    def test_only_gone_cgroup_guards_are_swept_in_both_families(self) -> None:
+        rows = [('ip', 1, 'fwd-local:42:8081'), ('ip6', 2, 'fwd-local:42:8081'),
+                ('ip', 3, 'fwd-local:43:8081'), ('ip6', 4, 'fwd-local:44:8081'),
+                ('ip6', 5, 'unrelated')]
+        with mock.patch.object(FL.os, 'walk', return_value=[('/live', [], [])]), \
+                mock.patch.object(F, 'cgroup_id', return_value=43):
+            stale = FL.Firewall.stale_localhost_rules(rows, current=44)
+        self.assertEqual(stale, [f'delete rule {family} {FL.TABLE} fwd_out handle {handle}\n'
+                                 for family, handle in [('ip', 1), ('ip6', 2)]])
 
     def test_localhost_refuses_other_device_unit_and_account(self) -> None:
         with tempfile.TemporaryDirectory() as directory, subprocess.Popen(
