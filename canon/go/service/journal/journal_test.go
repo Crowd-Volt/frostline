@@ -1,0 +1,515 @@
+package journal_test
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"sync"
+	"testing"
+
+	"frostline/domain/domaintest"
+	"frostline/domain/model"
+	"frostline/domain/request"
+	"frostline/domain/settle"
+	"frostline/ports"
+	"frostline/ports/fake"
+	"frostline/service/journal"
+)
+
+// Ports DispatchTest from #1383's test_core_v2_dispatch.py (head 4adf0ac6) through the reference dispatcher in
+// dispatch_test.go, plus reconciliation and the lost-reply property.
+
+func key() ports.OperationKey {
+	return ports.OperationKey{Owner: "owner", Session: domaintest.Session(), RequestID: "request"}
+}
+
+func command() *tapRequest {
+	args := domaintest.Args()
+	args.Wait = model.WaitImmediate
+	return &tapRequest{RequestID: "request", Target: domaintest.Session(), Args: args, Budget: domaintest.Budget()}
+}
+
+func newContext(t *testing.T, store ports.StateStore, device ports.Device, clock ports.Clock,
+	mode model.DeviceMode) *tapContext {
+	t.Helper()
+	seed(t, store)
+	return &tapContext{
+		Owner: "owner", DeviceID: domaintest.Session().DeviceID, Geometry: domaintest.Geometry(), Mode: mode,
+		Windows: domaintest.Windows(), Device: device, Store: store, Clock: clock, Journal: journal.New(store, clock),
+		Mutation: &sync.Mutex{}, Render: ports.RenderOnDemand,
+	}
+}
+
+// seed publishes the live snapshot (generation 3, epoch 2, Ready) unless the store already has one.
+func seed(t *testing.T, store ports.StateStore) {
+	t.Helper()
+	if _, ok, err := store.Load(t.Context(), domaintest.Session().DeviceID); err != nil || ok {
+		return
+	}
+	snap := domaintest.Snapshot()
+	if ok, err := store.CompareAndSwap(t.Context(), nil, &snap); err != nil || !ok {
+		t.Fatalf("seed snapshot: %v", err)
+	}
+}
+
+func operation(t *testing.T, store ports.StateStore) request.State {
+	t.Helper()
+	state, found, err := store.Operation(t.Context(), key())
+	if err != nil || !found || state == nil {
+		t.Fatalf("operation %v %v", found, err)
+	}
+	return state
+}
+
+func commandError(t *testing.T, err error) model.CommandError {
+	t.Helper()
+	var refused model.CommandError
+	if !errors.As(err, &refused) {
+		t.Fatalf("want CommandError, got %v", err)
+	}
+	return refused
+}
+
+var errLostReply = errors.New("reply lost after the device received the action")
+
+// lostReplyDevice records the operation state at injection, delivers, then loses the reply.
+type lostReplyDevice struct {
+	*fake.Device
+	store       ports.StateStore
+	atInjection request.State
+}
+
+func (d *lostReplyDevice) Inject(ctx context.Context, plan *model.InputPlan, id model.RequestID,
+	b model.Budget) (model.ActionReceipt, error) {
+	d.atInjection, _, _ = d.store.Operation(ctx, key())
+	if _, err := d.Device.Inject(ctx, plan, id, b); err != nil {
+		return nil, err
+	}
+	return nil, errLostReply
+}
+
+func TestLostDeviceReplyDoesNotReplayAnInjectedTap(t *testing.T) {
+	clock := fake.NewClock(100)
+	store := fake.NewStore(0)
+	device := &lostReplyDevice{Device: fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: domaintest.Receipt()}}),
+		store: store}
+	c := newContext(t, store, device, clock, model.ModeControl)
+	_, err := execute(t.Context(), c, command())
+	first := commandError(t, err)
+	if first.Code != model.CodeOutcomeUnknown || first.Effect != model.EffectUnknown {
+		t.Fatalf("first reply %v", first)
+	}
+	if _, ok := device.atInjection.(request.InjectedState); !ok {
+		t.Fatalf("injection ran before Injected was durable: %#v", device.atInjection)
+	}
+	if _, ok := operation(t, store).(request.OutcomeUnknownState); !ok {
+		t.Fatalf("record %#v", operation(t, store))
+	}
+	_, err = execute(t.Context(), c, command())
+	if again := commandError(t, err); again != first {
+		t.Fatalf("retry %v, first %v", again, first)
+	}
+	if n := len(device.Injections()); n != 1 || device.Duplicates() != 0 {
+		t.Fatalf("%d injections, %d duplicates", n, device.Duplicates())
+	}
+}
+
+type failedReceiptStore struct{ *fake.Store }
+
+func (s failedReceiptStore) CompareAndSwapOperation(ctx context.Context, expected, replacement request.State) (bool,
+	error) {
+	if _, delivered := replacement.(request.DeliveredState); delivered {
+		return false, ports.ErrJournalUnavailable
+	}
+	return s.Store.CompareAndSwapOperation(ctx, expected, replacement)
+}
+
+func TestDurableReceiptWriteFailureDoesNotReplay(t *testing.T) {
+	clock := fake.NewClock(100)
+	store := failedReceiptStore{fake.NewStore(0)}
+	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: domaintest.Receipt()}})
+	c := newContext(t, store, device, clock, model.ModeControl)
+	_, err := execute(t.Context(), c, command())
+	first := commandError(t, err)
+	if first.Code != model.CodeOutcomeUnknown {
+		t.Fatalf("reply %v", first)
+	}
+	if _, ok := operation(t, store).(request.InjectedState); !ok {
+		t.Fatalf("record %#v", operation(t, store))
+	}
+	_, err = execute(t.Context(), c, command())
+	if again := commandError(t, err); again != first || len(device.Injections()) != 1 {
+		t.Fatalf("retry %v, %d injections", again, len(device.Injections()))
+	}
+}
+
+func TestDeliveredReceiptCanBeLookedUpWithoutNewInjection(t *testing.T) {
+	clock := fake.NewClock(100)
+	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: domaintest.Receipt()}})
+	c := newContext(t, fake.NewStore(0), device, clock, model.ModeControl)
+	for range 2 {
+		reply, err := execute(t.Context(), c, command())
+		if err != nil || !reflect.DeepEqual(reply, receiptReply{Receipt: domaintest.Receipt()}) {
+			t.Fatalf("reply %#v %v", reply, err)
+		}
+	}
+	if n := len(device.Injections()); n != 1 {
+		t.Fatalf("%d injections", n)
+	}
+	state, found, err := c.Journal.Lookup(t.Context(), key())
+	if err != nil || !found || state == nil || state.Phase() != request.Delivered {
+		t.Fatalf("lookup %#v %v %v", state, found, err)
+	}
+}
+
+// lateClock wakes one nanosecond late for the final probe at 136.
+type lateClock struct{ *fake.Clock }
+
+func (c lateClock) WaitUntil(ctx context.Context, at model.MonotonicNS) error {
+	if at == 136 {
+		at++
+	}
+	return c.Clock.WaitUntil(ctx, at)
+}
+
+// stillDevice answers every probe with an unchanged presentation drawn now.
+type stillDevice struct {
+	*fake.Device
+	clock        ports.Clock
+	observations int
+}
+
+func (d *stillDevice) Observe(_ context.Context, _ ports.EvidenceRequest, _ model.Budget) (model.Observation, error) {
+	now := d.clock.Now()
+	d.observations++
+	if now > 137 {
+		return nil, errors.New("probe after the late wakeup")
+	}
+	return model.Presented{
+		Sample:      model.SampleIdentity{Session: domaintest.Session(), AppEpoch: 2, Sequence: model.Sequence(d.observations), At: now},
+		PresentedAt: now,
+		Evidence:    []model.Evidence{domaintest.Still()},
+	}, nil
+}
+
+func TestFinalProbeIsClassifiedAfterLateWakeup(t *testing.T) {
+	clock := lateClock{fake.NewClock(100)}
+	device := &stillDevice{Device: fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: domaintest.Receipt()}}),
+		clock: clock}
+	c := newContext(t, fake.NewStore(0), device, clock, model.ModeControl)
+	cmd := command()
+	cmd.Args, cmd.Budget = domaintest.Args(), model.Budget{Deadline: 136}
+	reply, err := execute(t.Context(), c, cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reply.Settlement.(settle.SettledOutcome); !ok {
+		t.Fatalf("settlement %#v", reply.Settlement)
+	}
+	if clock.Now() != 137 || device.observations != 4 {
+		t.Fatalf("now %d, %d observations", clock.Now(), device.observations)
+	}
+}
+
+// TestQueuedFrameStepNeverObservesOrReinjects is the dispatcher half of "a quiet frame never authorizes a resend".
+func TestQueuedFrameStepNeverObservesOrReinjects(t *testing.T) {
+	clock := fake.NewClock(100)
+	queued := domaintest.Queued()
+	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: queued}})
+	c := newContext(t, fake.NewStore(0), device, clock, model.ModeFrameStep)
+	cmd := command()
+	cmd.Args = domaintest.Args()
+	for range 3 {
+		reply, err := execute(t.Context(), c, cmd)
+		if err != nil || !reflect.DeepEqual(reply, receiptReply{Receipt: queued}) {
+			t.Fatalf("reply %#v %v", reply, err)
+		}
+	}
+	if len(device.Observations()) != 0 || len(device.Injections()) != 1 {
+		t.Fatalf("%d observations, %d injections", len(device.Observations()), len(device.Injections()))
+	}
+}
+
+// generationSwapStore ends the session the moment Injected becomes durable.
+type generationSwapStore struct{ *fake.Store }
+
+func (s generationSwapStore) CompareAndSwapOperation(ctx context.Context, expected, replacement request.State) (bool,
+	error) {
+	recorded, err := s.Store.CompareAndSwapOperation(ctx, expected, replacement)
+	if _, injected := replacement.(request.InjectedState); recorded && injected {
+		snap := domaintest.Snapshot()
+		ended := snap
+		ended.Revision, ended.Phase = 2, model.PhaseEnded
+		if ok, swapErr := s.CompareAndSwap(ctx, &snap, &ended); !ok || swapErr != nil {
+			return false, errors.New("could not end the session")
+		}
+	}
+	return recorded, err
+}
+
+func TestSessionIsRevalidatedAfterDurableAdmission(t *testing.T) {
+	clock := fake.NewClock(100)
+	store := generationSwapStore{fake.NewStore(0)}
+	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: domaintest.Receipt()}})
+	c := newContext(t, store, device, clock, model.ModeControl)
+	_, err := execute(t.Context(), c, command())
+	if refused := commandError(t, err); refused.Code != model.CodeStaleSession || refused.Effect != model.EffectNone {
+		t.Fatalf("reply %v", refused)
+	}
+	if len(device.Injections()) != 0 {
+		t.Fatal("injected into an ended session")
+	}
+	if _, ok := operation(t, store).(request.RejectedState); !ok {
+		t.Fatalf("record %#v", operation(t, store))
+	}
+}
+
+// TestInjectedIntentSurvivesStoreRestartWithoutReplaying ports the journal half of the Python test. The SQLite half
+// (an Injected record survives close and reopen) is in adapters/sqlite.
+func TestInjectedIntentSurvivesStoreRestartWithoutReplaying(t *testing.T) {
+	clock := fake.NewClock(100)
+	store := fake.NewStore(0)
+	seed(t, store)
+	plan := domaintest.Plan()
+	plan.Wait = model.WaitImmediate
+	op := request.Operation{Owner: "owner", RequestID: "request", Plan: plan}
+	intent := request.IntentRecordedState{Op: op}
+	injected := request.InjectedState{Op: op}
+	for _, pair := range [][2]request.State{{nil, intent}, {intent, injected}} {
+		if ok, err := store.CompareAndSwapOperation(t.Context(), pair[0], pair[1]); !ok || err != nil {
+			t.Fatal("setup")
+		}
+	}
+	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: domaintest.Receipt()}})
+	c := newContext(t, store, device, clock, model.ModeControl) // a fresh journal, as after a restart
+	_, err := execute(t.Context(), c, command())
+	if refused := commandError(t, err); refused.Code != model.CodeOutcomeUnknown {
+		t.Fatalf("reply %v", refused)
+	}
+	if !reflect.DeepEqual(operation(t, store), request.State(injected)) || len(device.Injections()) != 0 {
+		t.Fatalf("record %#v, %d injections", operation(t, store), len(device.Injections()))
+	}
+}
+
+// TestJournalCapacityKeepsExistingDeduplicationReceipts ports the Python capacity test under the review's capacity
+// rule: a full generation evicts its oldest settled receipt into a tombstone, so the session keeps making progress,
+// and a retry of the evicted request id is answered without a second injection.
+func TestJournalCapacityKeepsExistingDeduplicationReceipts(t *testing.T) {
+	clock := fake.NewClock(100)
+	other := command()
+	other.RequestID = "other"
+	otherReceipt := domaintest.Receipt()
+	otherReceipt.RequestID = "other"
+	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: domaintest.Receipt()}, {Receipt: otherReceipt}})
+	c := newContext(t, fake.NewStore(1), device, clock, model.ModeControl)
+	if reply, err := execute(t.Context(), c, command()); err != nil || reply.Receipt != model.ActionReceipt(domaintest.Receipt()) {
+		t.Fatalf("first %#v %v", reply, err)
+	}
+	if reply, err := execute(t.Context(), c, other); err != nil || reply.Receipt != model.ActionReceipt(otherReceipt) {
+		t.Fatalf("a full journal blocked a live generation: %#v %v", reply, err)
+	}
+	_, err := execute(t.Context(), c, command())
+	if refused := commandError(t, err); refused.Code != model.CodeOutcomeUnknown {
+		t.Fatalf("evicted retry %v", refused)
+	}
+	if reply, err := execute(t.Context(), c, other); err != nil || reply.Receipt != model.ActionReceipt(otherReceipt) {
+		t.Fatalf("lookup %#v %v", reply, err)
+	}
+	if n, dup := len(device.Injections()), device.Duplicates(); n != 2 || dup != 0 {
+		t.Fatalf("%d injections, %d duplicates", n, dup)
+	}
+}
+
+// TestFullJournalOfPendingRecordsIsBusy: with nothing settled to evict, a new request is refused with Busy.
+func TestFullJournalOfPendingRecordsIsBusy(t *testing.T) {
+	clock := fake.NewClock(100)
+	store := fake.NewStore(1)
+	seed(t, store)
+	pending := request.Operation{Owner: "owner", RequestID: "pending", Plan: domaintest.Plan()}
+	if ok, err := store.CompareAndSwapOperation(t.Context(), nil, request.IntentRecordedState{Op: pending}); !ok || err != nil {
+		t.Fatal(err)
+	}
+	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: domaintest.Receipt()}})
+	c := newContext(t, store, device, clock, model.ModeControl)
+	_, err := execute(t.Context(), c, command())
+	if refused := commandError(t, err); refused.Code != model.CodeBusy || len(device.Injections()) != 0 {
+		t.Fatalf("full of pending: %v", refused)
+	}
+}
+
+func TestReusedRequestIDForAnotherTapIsRefused(t *testing.T) {
+	clock := fake.NewClock(100)
+	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: domaintest.Receipt()}})
+	c := newContext(t, fake.NewStore(0), device, clock, model.ModeControl)
+	if _, err := execute(t.Context(), c, command()); err != nil {
+		t.Fatal(err)
+	}
+	moved := command()
+	moved.Args.Point.X++
+	_, err := execute(t.Context(), c, moved)
+	if refused := commandError(t, err); refused.Code != model.CodeUsage {
+		t.Fatalf("reused id %v", refused)
+	}
+}
+
+func TestReconcileSettlesPendingRecordsAfterRestart(t *testing.T) {
+	ctx := t.Context()
+	store := fake.NewStore(0)
+	seed(t, store)
+	unsent := request.Operation{Owner: "owner", RequestID: "unsent", Plan: domaintest.Plan()}
+	sent := request.Operation{Owner: "owner", RequestID: "sent", Plan: domaintest.Plan()}
+	done := request.Operation{Owner: "owner", RequestID: "done", Plan: domaintest.Plan()}
+	receipt := domaintest.Receipt()
+	receipt.RequestID = "done"
+	setup := [][2]request.State{
+		{nil, request.IntentRecordedState{Op: unsent}},
+		{nil, request.IntentRecordedState{Op: sent}},
+		{request.IntentRecordedState{Op: sent}, request.InjectedState{Op: sent}},
+		{nil, request.IntentRecordedState{Op: done}},
+		{request.IntentRecordedState{Op: done}, request.InjectedState{Op: done}},
+		{request.InjectedState{Op: done}, request.DeliveredState{Op: done, Receipt: receipt}},
+	}
+	for _, pair := range setup {
+		if ok, err := store.CompareAndSwapOperation(ctx, pair[0], pair[1]); !ok || err != nil {
+			t.Fatalf("setup %#v", pair[1])
+		}
+	}
+	j := journal.New(store, fake.NewClock(500))
+	got, err := j.Reconcile(ctx)
+	if err != nil || got != (journal.Reconciled{Unsent: 1, Unknown: 1}) {
+		t.Fatalf("reconciled %+v %v", got, err)
+	}
+	want := map[model.RequestID]request.State{
+		"unsent": request.RejectedState{Op: unsent, Error: journal.Restarted()},
+		"sent":   request.OutcomeUnknownState{Op: sent},
+		"done":   request.DeliveredState{Op: done, Receipt: receipt},
+	}
+	for id, state := range want {
+		k := key()
+		k.RequestID = id
+		if got, _, _ := j.Lookup(ctx, k); !reflect.DeepEqual(got, state) {
+			t.Errorf("%s: %#v", id, got)
+		}
+	}
+	if again, err := j.Reconcile(ctx); err != nil || again != (journal.Reconciled{}) {
+		t.Fatalf("second reconcile %+v %v", again, err)
+	}
+}
+
+// faultyDevice injects through a fake device and then, by script, delivers, loses the reply, refuses with an unknown
+// effect, or crashes the service (the journal context is cancelled and the store forgets nothing).
+type faultyDevice struct {
+	*fake.Device
+	fault int
+}
+
+const (
+	faultNone = iota
+	faultLostReply
+	faultUnknownEffect
+	faultForeignReceipt
+)
+
+func (d *faultyDevice) Inject(ctx context.Context, plan *model.InputPlan, id model.RequestID,
+	b model.Budget) (model.ActionReceipt, error) {
+	receipt, err := d.Device.Inject(ctx, plan, id, b)
+	if err != nil {
+		return nil, err
+	}
+	switch d.fault {
+	case faultLostReply:
+		return nil, errLostReply
+	case faultUnknownEffect:
+		return nil, model.Fail(model.CodeDeviceFailure, model.StageInject, model.EffectUnknown, "socket reset")
+	case faultForeignReceipt:
+		r, _ := model.ReceiptOf(receipt)
+		r.Session.Generation++
+		return model.DeliveredReceipt{Receipt: r}, nil
+	}
+	return receipt, nil
+}
+
+// TestLostReplyGivesExactlyOneInjectionAndOutcomeUnknown is the lost-reply property: whatever goes wrong after the
+// gesture leaves (a lost reply, an unknown-effect refusal, a receipt for another generation, a failed receipt write,
+// a restart and reconcile), and however often the caller retries the same request id, the device sees exactly one
+// injection and the request ends OutcomeUnknown. Never a resend.
+func TestLostReplyGivesExactlyOneInjectionAndOutcomeUnknown(t *testing.T) {
+	rng := domaintest.Rand(1383)
+	for trial := range 256 {
+		clock := fake.NewClock(100)
+		inner := fake.NewStore(0)
+		var store ports.StateStore = inner
+		fault := []int{faultLostReply, faultUnknownEffect, faultForeignReceipt, faultNone}[rng.IntN(4)]
+		if fault == faultNone {
+			store = failedReceiptStore{inner} // the receipt itself is lost on the way to disk
+		}
+		device := &faultyDevice{Device: fake.NewDevice(clock, nil,
+			[]fake.ReceiptStep{{Receipt: domaintest.Receipt()}}), fault: fault}
+		c := newContext(t, store, device, clock, model.ModeControl)
+		retries := 1 + rng.IntN(5)
+		for attempt := range retries {
+			if attempt > 0 && rng.IntN(3) == 0 {
+				// The service restarts: a fresh journal reconciles before taking calls.
+				c.Journal = journal.New(store, clock)
+				if _, err := c.Journal.Reconcile(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := execute(t.Context(), c, command())
+			if refused := commandError(t, err); refused.Code != model.CodeOutcomeUnknown {
+				t.Fatalf("trial %d fault %d attempt %d: %v", trial, fault, attempt, refused)
+			}
+		}
+		if n := len(device.Injections()); n != 1 || device.Duplicates() != 0 {
+			t.Fatalf("trial %d fault %d: %d injections, %d duplicates", trial, fault, n, device.Duplicates())
+		}
+		state := operation(t, inner)
+		_, unknown := state.(request.OutcomeUnknownState)
+		_, injected := state.(request.InjectedState)
+		if !unknown && (fault != faultNone || !injected) {
+			t.Fatalf("trial %d fault %d: record %#v", trial, fault, state)
+		}
+		if injected {
+			// The receipt write failed, so the record still says Injected until a restart reconciles it.
+			if _, err := journal.New(inner, clock).Reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := operation(t, inner).(request.OutcomeUnknownState); !ok {
+				t.Fatalf("trial %d: reconcile left %#v", trial, operation(t, inner))
+			}
+		}
+	}
+}
+
+func TestBusyWhileAnotherMutationRuns(t *testing.T) {
+	clock := fake.NewClock(100)
+	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: domaintest.Receipt()}})
+	c := newContext(t, fake.NewStore(0), device, clock, model.ModeControl)
+	c.Mutation.Lock()
+	_, err := execute(t.Context(), c, command())
+	c.Mutation.Unlock()
+	if refused := commandError(t, err); refused.Code != model.CodeBusy || len(device.Injections()) != 0 {
+		t.Fatalf("busy %v", refused)
+	}
+}
+
+func TestDeadlineBeforeInjectionRecordsARejection(t *testing.T) {
+	clock := fake.NewClock(100)
+	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: domaintest.Receipt()}})
+	store := fake.NewStore(0)
+	j := journal.New(store, clock)
+	op := request.Operation{Owner: "owner", RequestID: "request", Plan: domaintest.Plan()}
+	seed(t, store)
+	_, err := j.Run(t.Context(), &journal.Mutation{Op: op, Budget: model.Budget{Deadline: 100},
+		Recheck: func(context.Context) error { return nil },
+		Inject: func(ctx context.Context) (model.ActionReceipt, error) {
+			plan := op.Plan
+			return device.Inject(ctx, &plan, op.RequestID, model.Budget{Deadline: 100})
+		}})
+	if refused := commandError(t, err); refused.Code != model.CodeDeadline || refused.Effect != model.EffectNone {
+		t.Fatalf("deadline %v", refused)
+	}
+	if _, ok := operation(t, store).(request.RejectedState); !ok || len(device.Injections()) != 0 {
+		t.Fatalf("record %#v", operation(t, store))
+	}
+}

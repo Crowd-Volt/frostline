@@ -1,0 +1,761 @@
+// Package sqlite is the box service's one state authority: session snapshots, the operation journal and an
+// append-only transition log, in a service-only SQLite database (modernc.org/sqlite, no cgo).
+//
+// Every compare-and-swap is one IMMEDIATE transaction that reads the current record, checks it against the expected
+// value and the domain's replacement policy, writes the replacement and appends the transition. The database uses
+// WAL with synchronous=NORMAL: a committed intent survives a service crash, which is the failure the journal guards.
+//
+// Schema changes are additive migrations. Each migration records the oldest schema version that can still use the
+// database, so the previous core keeps working on a database the next core migrated (rollback is kit-level).
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"frostline/domain/lifecycle"
+	"frostline/domain/model"
+	"frostline/domain/request"
+	"frostline/ports"
+
+	// Registers the pure-Go "sqlite" database/sql driver.
+	_ "modernc.org/sqlite"
+)
+
+// Options configure a Store.
+type Options struct {
+	// Now stamps transition rows with wall time. nil means time.Now.
+	Now func() time.Time
+	// Capacity bounds the live operation records per device generation. 0 means 512.
+	Capacity int
+	// MaxTombstones bounds the evicted request ids a device generation remembers. 0 means 65536.
+	MaxTombstones int
+	// RetainTransitions is how many transition log rows to keep. 0 means 20000.
+	RetainTransitions int
+}
+
+// Store implements ports.StateStore.
+type Store struct {
+	db       *sql.DB
+	load     *sql.Stmt
+	opts     Options
+	appended atomic.Int64
+}
+
+const selectSnapshot = `SELECT revision, generation, owner, phase, app_epoch, time_scale FROM sessions WHERE device = ?`
+
+// Open opens or creates the database at path and migrates it.
+func Open(ctx context.Context, path string, opts Options) (*Store, error) {
+	if opts.Capacity <= 0 {
+		opts.Capacity = 512
+	}
+	if opts.MaxTombstones <= 0 {
+		opts.MaxTombstones = 1 << 16
+	}
+	if opts.RetainTransitions <= 0 {
+		opts.RetainTransitions = 20000
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	dsn := "file:" + path + "?_txlock=immediate&_pragma=busy_timeout(2000)&_pragma=journal_mode(WAL)" +
+		"&_pragma=synchronous(FULL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: open %s: %w", path, err)
+	}
+	// One connection serializes writers in process; IMMEDIATE transactions serialize across processes.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxLifetime(0)
+	s := &Store{db: db, opts: opts}
+	if migrateErr := s.migrate(ctx); migrateErr != nil {
+		return nil, errors.Join(migrateErr, db.Close())
+	}
+	if checkErr := s.checkDurability(ctx); checkErr != nil {
+		return nil, errors.Join(checkErr, db.Close())
+	}
+	if verifyErr := s.verify(ctx); verifyErr != nil {
+		return nil, errors.Join(verifyErr, db.Close())
+	}
+	load, err := db.PrepareContext(ctx, selectSnapshot)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("sqlite: prepare: %w", err), db.Close())
+	}
+	s.load = load
+	return s, nil
+}
+
+// ErrNotDurable means the connection did not come up in WAL mode with synchronous=FULL.
+var ErrNotDurable = errors.New("sqlite: journal is not durable")
+
+// checkDurability requires WAL with synchronous=FULL: a commit is on disk before the journal acknowledges it, so an
+// intent survives a host crash or power loss, not only a service crash.
+func (s *Store) checkDurability(ctx context.Context) error {
+	mode, level, err := s.Durability(ctx)
+	if err != nil {
+		return err
+	}
+	const full = 2
+	if mode != "wal" || level != full {
+		return fmt.Errorf("%w (journal_mode=%s synchronous=%d)", ErrNotDurable, mode, level)
+	}
+	return nil
+}
+
+// Durability reports the connection's journal mode and synchronous level (2 is FULL).
+func (s *Store) Durability(ctx context.Context) (mode string, synchronous int, err error) {
+	if err := s.db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil {
+		return "", 0, fmt.Errorf("sqlite: journal mode: %w", err)
+	}
+	if err := s.db.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&synchronous); err != nil {
+		return "", 0, fmt.Errorf("sqlite: synchronous: %w", err)
+	}
+	return mode, synchronous, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error {
+	if err := errors.Join(s.load.Close(), s.db.Close()); err != nil {
+		return fmt.Errorf("sqlite: close: %w", err)
+	}
+	return nil
+}
+
+// Load implements ports.SnapshotStore.
+func (s *Store) Load(ctx context.Context, device model.DeviceID) (model.Snapshot, bool, error) {
+	return scanSnapshot(s.load.QueryRowContext(ctx, string(device)), device)
+}
+
+func scanSnapshot(row *sql.Row, device model.DeviceID) (model.Snapshot, bool, error) {
+	var snap model.Snapshot
+	var phase string
+	err := row.Scan(&snap.Revision, &snap.Session.Generation, &snap.Owner, &phase, &snap.AppEpoch, &snap.TimeScale)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.Snapshot{}, false, nil
+	}
+	if err != nil {
+		return model.Snapshot{}, false, fmt.Errorf("sqlite: load %s: %w", device, err)
+	}
+	snap.Session.DeviceID = device
+	var ok bool
+	if snap.Phase, ok = parseSessionPhase(phase); !ok {
+		return model.Snapshot{}, false, fmt.Errorf("sqlite: stored session phase %q", phase)
+	}
+	if err := snap.Validate(); err != nil {
+		return model.Snapshot{}, false, fmt.Errorf("sqlite: stored snapshot: %w", err)
+	}
+	return snap, true, nil
+}
+
+func parseSessionPhase(name string) (model.SessionPhase, bool) {
+	for _, p := range model.SessionPhases() {
+		if p.String() == name {
+			return p, true
+		}
+	}
+	return 0, false
+}
+
+// CompareAndSwap implements ports.SnapshotStore.
+func (s *Store) CompareAndSwap(ctx context.Context, expected, replacement *model.Snapshot) (bool, error) {
+	if !lifecycle.CanReplace(expected, replacement) {
+		return false, nil
+	}
+	device := replacement.Session.DeviceID
+	swapped := false
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		current, ok, err := scanSnapshot(tx.QueryRowContext(ctx, selectSnapshot, string(device)), device)
+		if err != nil {
+			return err
+		}
+		if (expected == nil && ok) || (expected != nil && (!ok || current != *expected)) {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sessions (device, revision, generation, owner, phase, app_epoch,
+			time_scale) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (device) DO UPDATE SET revision = excluded.revision,
+			generation = excluded.generation, owner = excluded.owner, phase = excluded.phase,
+			app_epoch = excluded.app_epoch, time_scale = excluded.time_scale`,
+			string(device), int64(replacement.Revision), int64(replacement.Session.Generation),
+			string(replacement.Owner), replacement.Phase.String(), int64(replacement.AppEpoch),
+			int64(replacement.TimeScale)); err != nil {
+			return fmt.Errorf("sqlite: write session %s: %w", device, err)
+		}
+		from := ""
+		if ok {
+			from = current.Phase.String()
+		}
+		if err := s.appendTransition(ctx, tx, &transition{
+			kind: "session", device: device, generation: replacement.Session.Generation, owner: replacement.Owner,
+			from: from, to: replacement.Phase.String(), revision: replacement.Revision,
+		}); err != nil {
+			return err
+		}
+		swapped = true
+		return nil
+	})
+	return swapped, err
+}
+
+// evictedPhase marks a tombstone: the request id had a settled record that was evicted. It is a store-level phase,
+// never a domain state, and its payload is empty.
+const evictedPhase = "evicted"
+
+// Operation implements ports.OperationStore.
+func (s *Store) Operation(ctx context.Context, key ports.OperationKey) (request.State, bool, error) {
+	state, found, err := readOperation(ctx, s.db, key)
+	if errors.Is(err, ports.ErrReceiptEvicted) {
+		return nil, false, err
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: %w", ports.ErrJournalUnavailable, err)
+	}
+	return state, found, nil
+}
+
+type querier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func readOperation(ctx context.Context, q querier, key ports.OperationKey) (request.State, bool, error) {
+	var phase, payload string
+	err := q.QueryRowContext(ctx, `SELECT phase, payload FROM operations
+		WHERE device = ? AND generation = ? AND owner = ? AND request_id = ?`,
+		string(key.Session.DeviceID), int64(key.Session.Generation), string(key.Owner),
+		string(key.RequestID)).Scan(&phase, &payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("sqlite: read operation: %w", err)
+	}
+	if phase == evictedPhase {
+		if payload != "" {
+			return nil, false, corrupt("tombstone with a payload")
+		}
+		return nil, false, ports.ErrReceiptEvicted
+	}
+	state, err := decodeOperation(key, phase, payload)
+	if err != nil {
+		return nil, false, err
+	}
+	return state, true, nil
+}
+
+// CompareAndSwapOperation implements ports.OperationStore.
+func (s *Store) CompareAndSwapOperation(ctx context.Context, expected, replacement request.State) (bool, error) {
+	if !request.CanReplace(expected, replacement) {
+		return false, nil
+	}
+	op := request.OperationOf(replacement)
+	key := ports.KeyOf(&op)
+	payload, encodeErr := encodeOperation(replacement)
+	if encodeErr != nil {
+		return false, encodeErr
+	}
+	swapped := false
+	txErr := s.tx(ctx, func(tx *sql.Tx) error {
+		current, _, readErr := readOperation(ctx, tx, key)
+		if errors.Is(readErr, ports.ErrReceiptEvicted) {
+			return nil
+		}
+		if readErr != nil {
+			return readErr
+		}
+		if current != expected {
+			return nil
+		}
+		if request.Fenced(expected, replacement) {
+			live, ok, err := scanSnapshot(tx.QueryRowContext(ctx, selectSnapshot, string(key.Session.DeviceID)),
+				key.Session.DeviceID)
+			if err != nil {
+				return err
+			}
+			if !ok || !request.Live(&live, &op) {
+				return ports.ErrStaleGeneration
+			}
+		}
+		if expected == nil {
+			if err := s.makeRoom(ctx, tx, key.Session); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO operations (device, generation, owner, request_id, phase, payload,
+			touched) VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(touched), 0) + 1 FROM operations))
+			ON CONFLICT (device, generation, owner, request_id)
+			DO UPDATE SET phase = excluded.phase, payload = excluded.payload, touched = excluded.touched`,
+			string(key.Session.DeviceID), int64(key.Session.Generation), string(key.Owner), string(key.RequestID),
+			replacement.Phase().String(), payload); err != nil {
+			return fmt.Errorf("sqlite: write operation: %w", err)
+		}
+		from := ""
+		if expected != nil {
+			from = expected.Phase().String()
+		}
+		if err := s.appendTransition(ctx, tx, &transition{
+			kind: "operation", device: key.Session.DeviceID, generation: key.Session.Generation, owner: key.Owner,
+			requestID: key.RequestID, from: from, to: replacement.Phase().String(),
+		}); err != nil {
+			return err
+		}
+		swapped = true
+		return nil
+	})
+	switch {
+	case errors.Is(txErr, ports.ErrJournalFull), errors.Is(txErr, ports.ErrStaleGeneration):
+		return false, txErr
+	case txErr != nil:
+		return false, fmt.Errorf("%w: %w", ports.ErrJournalUnavailable, txErr)
+	}
+	return swapped, nil
+}
+
+// makeRoom keeps a generation within Capacity live records by turning its least recently written settled record into
+// a tombstone. With nothing settled, or with MaxTombstones tombstones already, it returns ErrJournalFull.
+func (s *Store) makeRoom(ctx context.Context, tx *sql.Tx, session model.SessionKey) error {
+	var live, tombs int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE phase <> ?), COUNT(*) FILTER (WHERE phase = ?)
+		FROM operations WHERE device = ? AND generation = ?`, evictedPhase, evictedPhase, string(session.DeviceID),
+		int64(session.Generation)).Scan(&live, &tombs); err != nil {
+		return fmt.Errorf("sqlite: count operations: %w", err)
+	}
+	if live < s.opts.Capacity {
+		return nil
+	}
+	if tombs >= s.opts.MaxTombstones {
+		return ports.ErrJournalFull
+	}
+	var key ports.OperationKey
+	var phase, payload string
+	err := tx.QueryRowContext(ctx, `SELECT owner, request_id, phase, payload FROM operations
+		WHERE device = ? AND generation = ? AND phase IN (?, ?, ?) ORDER BY touched LIMIT 1`,
+		string(session.DeviceID), int64(session.Generation), request.Delivered.String(), request.Rejected.String(),
+		request.OutcomeUnknown.String()).Scan(&key.Owner, &key.RequestID, &phase, &payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ports.ErrJournalFull
+	}
+	if err != nil {
+		return fmt.Errorf("sqlite: pick eviction: %w", err)
+	}
+	key.Session = session
+	if _, err := decodeOperation(key, phase, payload); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE operations SET phase = ?, payload = '' WHERE device = ? AND generation = ?
+		AND owner = ? AND request_id = ?`, evictedPhase, string(session.DeviceID), int64(session.Generation),
+		string(key.Owner), string(key.RequestID)); err != nil {
+		return fmt.Errorf("sqlite: evict: %w", err)
+	}
+	return s.appendTransition(ctx, tx, &transition{kind: "operation", device: session.DeviceID,
+		generation: session.Generation, owner: key.Owner, requestID: key.RequestID, from: phase, to: evictedPhase})
+}
+
+// PendingOperations implements ports.OperationStore.
+func (s *Store) PendingOperations(ctx context.Context) ([]request.State, error) {
+	var pending []request.State
+	err := s.eachOperation(ctx, s.db, "", func(_ ports.OperationKey, state request.State) error {
+		if state != nil && state.Phase().Pending() {
+			pending = append(pending, state)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ports.ErrJournalUnavailable, err)
+	}
+	return pending, nil
+}
+
+type rowsQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// eachOperation decodes every operation row (of one device when device is not empty) and calls fn with its key and
+// state; a tombstone has a nil state. A row that does not decode stops the scan with ErrCorruptRecord.
+func (s *Store) eachOperation(ctx context.Context, q rowsQuerier, device model.DeviceID,
+	fn func(ports.OperationKey, request.State) error) (err error) {
+	rows, err := q.QueryContext(ctx, `SELECT device, generation, owner, request_id, phase, payload FROM operations
+		WHERE ? = '' OR device = ? ORDER BY device, generation, owner, request_id`, string(device), string(device))
+	if err != nil {
+		return fmt.Errorf("sqlite: list operations: %w", err)
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	type row struct {
+		phase, payload string
+		key            ports.OperationKey
+	}
+	var all []row
+	for rows.Next() {
+		var r row
+		if scanErr := rows.Scan(&r.key.Session.DeviceID, &r.key.Session.Generation, &r.key.Owner, &r.key.RequestID,
+			&r.phase, &r.payload); scanErr != nil {
+			return fmt.Errorf("sqlite: scan operation: %w", scanErr)
+		}
+		all = append(all, r)
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return fmt.Errorf("sqlite: list operations: %w", rowsErr)
+	}
+	for _, r := range all {
+		var state request.State
+		if r.phase == evictedPhase {
+			if r.payload != "" {
+				return corrupt("tombstone with a payload")
+			}
+		} else if state, err = decodeOperation(r.key, r.phase, r.payload); err != nil {
+			return err
+		}
+		if err := fn(r.key, state); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// PruneOperations implements ports.OperationStore. It reads the live generation in its own transaction, so a caller
+// can never name a generation the store has not published.
+func (s *Store) PruneOperations(ctx context.Context, device model.DeviceID) (int, error) {
+	pruned := 0
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		live, ok, err := scanSnapshot(tx.QueryRowContext(ctx, selectSnapshot, string(device)), device)
+		if err != nil || !ok {
+			return err
+		}
+		var doomed []ports.OperationKey
+		err = s.eachOperation(ctx, tx, device, func(key ports.OperationKey, state request.State) error {
+			if key.Session.Generation >= live.Session.Generation {
+				return nil
+			}
+			if state == nil || state.Phase().Settled() || state.Phase() == request.Queued {
+				doomed = append(doomed, key)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		for _, key := range doomed {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM operations WHERE device = ? AND generation = ? AND owner = ?
+				AND request_id = ?`, string(key.Session.DeviceID), int64(key.Session.Generation), string(key.Owner),
+				string(key.RequestID)); err != nil {
+				return fmt.Errorf("sqlite: prune: %w", err)
+			}
+		}
+		pruned = len(doomed)
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("%w: prune: %w", ports.ErrJournalUnavailable, err)
+	}
+	return pruned, nil
+}
+
+// verify decodes every stored session and operation. Open runs it before the store admits a call: corruption is
+// fatal, never skipped.
+func (s *Store) verify(ctx context.Context) (err error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT device FROM sessions ORDER BY device`)
+	if err != nil {
+		return fmt.Errorf("sqlite: list sessions: %w", err)
+	}
+	var devices []model.DeviceID
+	for rows.Next() {
+		var device model.DeviceID
+		if err := rows.Scan(&device); err != nil {
+			return errors.Join(fmt.Errorf("sqlite: scan session: %w", err), rows.Close())
+		}
+		devices = append(devices, device)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("sqlite: list sessions: %w", err)
+	}
+	for _, device := range devices {
+		if _, _, err := scanSnapshot(s.db.QueryRowContext(ctx, selectSnapshot, string(device)), device); err != nil {
+			return corrupt("session %s: %v", device, err)
+		}
+	}
+	return s.eachOperation(ctx, s.db, "", func(ports.OperationKey, request.State) error { return nil })
+}
+
+// Transition is one row of the append-only transition log.
+type Transition struct {
+	Wall       time.Time
+	Kind       string
+	Device     model.DeviceID
+	Owner      model.Owner
+	RequestID  model.RequestID
+	From, To   string
+	Seq        int64
+	Generation model.Generation
+	Revision   model.Revision
+}
+
+// Transitions returns up to limit of the device's most recent log rows, newest first.
+func (s *Store) Transitions(ctx context.Context, device model.DeviceID, limit int) (out []Transition, err error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT seq, wall_ns, kind, device, generation, owner, request_id, from_phase,
+		to_phase, revision FROM transitions WHERE device = ? ORDER BY seq DESC LIMIT ?`, string(device), limit)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: transitions: %w", err)
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	for rows.Next() {
+		var t Transition
+		var wall int64
+		if err := rows.Scan(&t.Seq, &wall, &t.Kind, &t.Device, &t.Generation, &t.Owner, &t.RequestID, &t.From, &t.To,
+			&t.Revision); err != nil {
+			return nil, fmt.Errorf("sqlite: scan transition: %w", err)
+		}
+		t.Wall = time.Unix(0, wall)
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("sqlite: transitions: %w", err)
+	}
+	return out, nil
+}
+
+type transition struct {
+	kind, from, to string
+	device         model.DeviceID
+	owner          model.Owner
+	requestID      model.RequestID
+	generation     model.Generation
+	revision       model.Revision
+}
+
+// pruneEvery is how many appends pass between retention sweeps.
+const pruneEvery = 256
+
+func (s *Store) appendTransition(ctx context.Context, tx *sql.Tx, t *transition) error {
+	result, err := tx.ExecContext(ctx, `INSERT INTO transitions (wall_ns, kind, device, generation, owner, request_id,
+		from_phase, to_phase, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, s.opts.Now().UnixNano(), t.kind,
+		string(t.device), int64(t.generation), string(t.owner), string(t.requestID), t.from, t.to, int64(t.revision))
+	if err != nil {
+		return fmt.Errorf("sqlite: append transition: %w", err)
+	}
+	if s.appended.Add(1)%pruneEvery != 0 {
+		return nil
+	}
+	seq, err := result.LastInsertId()
+	if err != nil {
+		return fmt.Errorf("sqlite: append transition: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM transitions WHERE seq <= ?`,
+		seq-int64(s.opts.RetainTransitions)); err != nil {
+		return fmt.Errorf("sqlite: transition retention: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) tx(ctx context.Context, fn func(*sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("sqlite: begin: %w", err)
+	}
+	if err := fn(tx); err != nil {
+		return errors.Join(err, rollback(tx))
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("sqlite: commit: %w", err)
+	}
+	return nil
+}
+
+func rollback(tx *sql.Tx) error {
+	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		return fmt.Errorf("sqlite: rollback: %w", err)
+	}
+	return nil
+}
+
+// payload is the stored form of an operation. Identity (owner, device, generation, request id) is in the key columns.
+type payload struct {
+	ReceiptAt    *int64   `json:"receipt_at,omitempty"`
+	Route        string   `json:"route"`
+	Wait         string   `json:"wait"`
+	Expectations []string `json:"expectations"`
+	Error        []string `json:"error,omitempty"`
+	X            float64  `json:"x"`
+	Y            float64  `json:"y"`
+	Epoch        int64    `json:"epoch"`
+	Hold         int64    `json:"hold"`
+	InjectorPlan int64    `json:"injector_plan,omitempty"`
+}
+
+func encodeOperation(state request.State) (string, error) {
+	plan := request.OperationOf(state).Plan
+	p := payload{
+		Epoch: int64(plan.AppEpoch), X: plan.Point.X, Y: plan.Point.Y, Hold: int64(plan.Hold),
+		Route: plan.Route.String(), Wait: plan.Wait.String(), Expectations: []string{},
+	}
+	for _, r := range plan.Expectation.Requirements() {
+		p.Expectations = append(p.Expectations, r.String())
+	}
+	var receipt *model.Receipt
+	switch state := state.(type) {
+	case request.QueuedState:
+		receipt = &state.Receipt.Receipt
+	case request.DeliveredState:
+		receipt = &state.Receipt.Receipt
+	case request.RejectedState:
+		e := state.Error
+		p.Error = []string{e.Code.String(), e.Phase.String(), e.Effect.String(), e.Reason}
+	case request.AdmittedState:
+		return "", &model.InvalidValue{Field: "admitted requests have no durable record"}
+	case request.IntentRecordedState, request.InjectedState, request.OutcomeUnknownState:
+	}
+	if receipt != nil {
+		at := int64(receipt.At)
+		p.ReceiptAt, p.InjectorPlan = &at, int64(receipt.InjectorPlan)
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return "", fmt.Errorf("sqlite: encode operation: %w", err)
+	}
+	return string(raw), nil
+}
+
+// ErrCorruptRecord means a stored record does not decode to a valid domain value.
+var ErrCorruptRecord = errors.New("sqlite: corrupt stored record")
+
+func corrupt(format string, args ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{ErrCorruptRecord}, args...)...)
+}
+
+func decodeOperation(key ports.OperationKey, phaseName, raw string) (request.State, error) {
+	phase, ok := request.ParsePhase(phaseName)
+	if !ok {
+		return nil, corrupt("phase %q", phaseName)
+	}
+	var p payload
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
+		return nil, corrupt("payload: %v", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, corrupt("payload has trailing data")
+	}
+	if err := consistent(phase, &p); err != nil {
+		return nil, err
+	}
+	hold, err := model.NewAppMilliseconds(p.Hold)
+	if err != nil {
+		return nil, corrupt("hold: %v", err)
+	}
+	plan := model.InputPlan{
+		Session: key.Session, AppEpoch: model.AppEpoch(p.Epoch),
+		Point: model.Point{X: p.X, Y: p.Y, Space: model.SpaceDisplay}, Hold: hold,
+	}
+	if plan.Route, ok = parseRoute(p.Route); !ok {
+		return nil, corrupt("route %q", p.Route)
+	}
+	if plan.Wait, ok = parseWait(p.Wait); !ok {
+		return nil, corrupt("wait %q", p.Wait)
+	}
+	for _, name := range p.Expectations {
+		r, ok := parseExpectation(name)
+		if !ok {
+			return nil, corrupt("expectation %q", name)
+		}
+		plan.Expectation |= model.Expect(r)
+	}
+	op := request.Operation{Owner: key.Owner, RequestID: key.RequestID, Plan: plan}
+	state, err := stateOf(phase, &op, &p)
+	if err != nil {
+		return nil, err
+	}
+	if err := request.ValidateState(state); err != nil {
+		return nil, corrupt("%v", err)
+	}
+	return state, nil
+}
+
+// consistent refuses a payload whose fields contradict its phase: receipt fields belong to Queued and Delivered, an
+// error to Rejected, and an injector plan number to a receipt.
+func consistent(phase request.Phase, p *payload) error {
+	hasReceipt := phase == request.Queued || phase == request.Delivered
+	switch {
+	case (p.ReceiptAt != nil) != hasReceipt:
+		return corrupt("receipt fields do not match phase %s", phase)
+	case p.InjectorPlan != 0 && !hasReceipt:
+		return corrupt("injector plan without a receipt")
+	case (p.Error != nil) != (phase == request.Rejected):
+		return corrupt("error fields do not match phase %s", phase)
+	}
+	return nil
+}
+
+func stateOf(phase request.Phase, op *request.Operation, p *payload) (request.State, error) {
+	receipt := func() (model.Receipt, error) {
+		if p.ReceiptAt == nil {
+			return model.Receipt{}, corrupt("receipt time missing")
+		}
+		return model.Receipt{Session: op.Plan.Session, AppEpoch: op.Plan.AppEpoch, RequestID: op.RequestID,
+			At: model.MonotonicNS(*p.ReceiptAt), InjectorPlan: model.PlanID(p.InjectorPlan)}, nil
+	}
+	switch phase {
+	case request.IntentRecorded:
+		return request.IntentRecordedState{Op: *op}, nil
+	case request.Injected:
+		return request.InjectedState{Op: *op}, nil
+	case request.OutcomeUnknown:
+		return request.OutcomeUnknownState{Op: *op}, nil
+	case request.Queued:
+		r, err := receipt()
+		return request.QueuedState{Op: *op, Receipt: model.QueuedReceipt{Receipt: r}}, err
+	case request.Delivered:
+		r, err := receipt()
+		return request.DeliveredState{Op: *op, Receipt: model.DeliveredReceipt{Receipt: r}}, err
+	case request.Rejected:
+		e, err := decodeError(p.Error)
+		return request.RejectedState{Op: *op, Error: e}, err
+	case request.Admitted:
+	}
+	return nil, corrupt("admitted requests have no durable record")
+}
+
+func decodeError(fields []string) (model.CommandError, error) {
+	if len(fields) != 4 {
+		return model.CommandError{}, corrupt("rejection")
+	}
+	code, okCode := model.ParseErrorCode(fields[0])
+	phase, okPhase := model.ParseErrorPhase(fields[1])
+	effect, okEffect := model.ParseEffectStatus(fields[2])
+	if !okCode || !okPhase || !okEffect || effect != model.EffectNone || fields[3] == "" {
+		return model.CommandError{}, corrupt("rejection")
+	}
+	return model.Fail(code, phase, effect, fields[3]), nil
+}
+
+func parseRoute(name string) (model.Route, bool) {
+	for _, r := range []model.Route{model.RouteControl, model.RouteMailbox} {
+		if r.String() == name {
+			return r, true
+		}
+	}
+	return 0, false
+}
+
+func parseWait(name string) (model.WaitMode, bool) {
+	for _, w := range []model.WaitMode{model.WaitSettle, model.WaitImmediate} {
+		if w.String() == name {
+			return w, true
+		}
+	}
+	return 0, false
+}
+
+func parseExpectation(name string) (model.Expectation, bool) {
+	for _, e := range model.Expectations() {
+		if e.String() == name {
+			return e, true
+		}
+	}
+	return 0, false
+}

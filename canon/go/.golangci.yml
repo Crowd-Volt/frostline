@@ -34,7 +34,7 @@ linters:
       rules:
         domain:
           files: ['${config-path}/domain/**']
-          allow: [$gostd]
+          allow: [$gostd, frostline/domain$, frostline/domain/]
           deny:
             - pkg: os$
             - pkg: os/

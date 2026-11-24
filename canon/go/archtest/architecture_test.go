@@ -76,7 +76,9 @@ func allowedImport(dir, path string, stdlib bool) bool {
 	case within(path, "frostline/cmd"):
 		return false
 	case within(dir, "domain"):
-		return stdlib && !within(path, "os") && !within(path, "net") && !within(path, "syscall")
+		// The domain's subpackages (model, machine, settle, ...) may import each other and nothing else.
+		return within(path, "frostline/domain") ||
+			(stdlib && !within(path, "os") && !within(path, "net") && !within(path, "syscall"))
 	case within(dir, "ports"):
 		return stdlib || within(path, "frostline/domain") ||
 			(within(dir, "ports/fake") && path == "frostline/ports")

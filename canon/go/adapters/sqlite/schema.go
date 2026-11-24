@@ -1,0 +1,126 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+// migration moves the schema to version. Statements must be additive (CREATE TABLE, CREATE INDEX, ALTER TABLE ...
+// ADD COLUMN) so an older core can keep using the database. compatFloor is the oldest version that can.
+type migration struct {
+	statements  []string
+	version     int
+	compatFloor int
+}
+
+// migrations returns the full schema history, oldest first. Never edit a shipped entry; append a new one.
+func migrations() []migration {
+	return []migration{
+		{
+			version:     1,
+			compatFloor: 1,
+			statements: []string{
+				`CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID`,
+				`CREATE TABLE sessions (
+				device TEXT PRIMARY KEY,
+				revision INTEGER NOT NULL CHECK (revision >= 0),
+				generation INTEGER NOT NULL CHECK (generation >= 0),
+				owner TEXT NOT NULL CHECK (owner <> ''),
+				phase TEXT NOT NULL CHECK (phase IN ('claimed', 'booting', 'ready', 'stopping', 'failed', 'cleaning',
+					'ended', 'cleaned', 'resetting')),
+				app_epoch INTEGER NOT NULL CHECK (app_epoch >= 0),
+				time_scale INTEGER NOT NULL CHECK (time_scale BETWEEN 1 AND 1000)
+			) WITHOUT ROWID`,
+				`CREATE TABLE operations (
+				device TEXT NOT NULL,
+				generation INTEGER NOT NULL,
+				owner TEXT NOT NULL,
+				request_id TEXT NOT NULL,
+				phase TEXT NOT NULL CHECK (phase IN ('intent_recorded', 'injected', 'queued', 'delivered', 'rejected',
+					'outcome_unknown', 'evicted')),
+				payload TEXT NOT NULL,
+				touched INTEGER NOT NULL,
+				PRIMARY KEY (device, generation, owner, request_id)
+			) WITHOUT ROWID`,
+				`CREATE INDEX operations_pending ON operations (phase) WHERE phase IN ('intent_recorded', 'injected')`,
+				`CREATE INDEX operations_age ON operations (device, generation, touched)`,
+				`CREATE TABLE transitions (
+				seq INTEGER PRIMARY KEY AUTOINCREMENT,
+				wall_ns INTEGER NOT NULL,
+				kind TEXT NOT NULL,
+				device TEXT NOT NULL,
+				generation INTEGER NOT NULL,
+				owner TEXT NOT NULL,
+				request_id TEXT NOT NULL,
+				from_phase TEXT NOT NULL,
+				to_phase TEXT NOT NULL,
+				revision INTEGER NOT NULL
+			)`,
+				`CREATE INDEX transitions_device ON transitions (device, seq)`,
+			},
+		},
+	}
+}
+
+// SchemaVersion is the newest schema this core writes.
+func SchemaVersion() int {
+	all := migrations()
+	return all[len(all)-1].version
+}
+
+// ErrIncompatibleSchema means the database was migrated past what this core can use.
+var ErrIncompatibleSchema = errors.New("sqlite: database schema is newer than this core can use")
+
+func (s *Store) migrate(ctx context.Context) error {
+	var version int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return fmt.Errorf("sqlite: read schema version: %w", err)
+	}
+	latest := SchemaVersion()
+	if version > latest {
+		var floor int
+		if err := s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'compat_floor'`).Scan(&floor); err != nil {
+			return fmt.Errorf("sqlite: schema %d has no compatibility floor: %w", version, err)
+		}
+		if floor > latest {
+			return fmt.Errorf("%w (schema %d needs core schema %d, have %d)", ErrIncompatibleSchema, version, floor,
+				latest)
+		}
+		return nil
+	}
+	for _, m := range migrations() {
+		if m.version <= version {
+			continue
+		}
+		err := s.tx(ctx, func(tx *sql.Tx) error {
+			for _, stmt := range m.statements {
+				if _, err := tx.ExecContext(ctx, stmt); err != nil {
+					return fmt.Errorf("sqlite: migration %d: %w", m.version, err)
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES ('compat_floor', ?)
+				ON CONFLICT (key) DO UPDATE SET value = excluded.value`, m.compatFloor); err != nil {
+				return fmt.Errorf("sqlite: migration %d: %w", m.version, err)
+			}
+			if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, m.version)); err != nil {
+				return fmt.Errorf("sqlite: migration %d: %w", m.version, err)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MigrationStatements lists every statement of every migration, for the additive-only check.
+func MigrationStatements() []string {
+	var all []string
+	for _, m := range migrations() {
+		all = append(all, m.statements...)
+	}
+	return all
+}

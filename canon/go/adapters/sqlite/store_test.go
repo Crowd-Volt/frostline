@@ -1,0 +1,444 @@
+package sqlite_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"frostline/adapters/sqlite"
+	"frostline/domain/domaintest"
+	"frostline/domain/lifecycle"
+	"frostline/domain/model"
+	"frostline/domain/request"
+	"frostline/ports"
+	"frostline/ports/fake"
+)
+
+func open(t *testing.T, path string, opts sqlite.Options) *sqlite.Store {
+	t.Helper()
+	store, err := sqlite.Open(t.Context(), path, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return store
+}
+
+func TestSQLiteStoreContract(t *testing.T) {
+	fake.StateStoreContract(t, func(t *testing.T, opts fake.StoreOptions) ports.StateStore {
+		return open(t, filepath.Join(t.TempDir(), "state.sqlite"),
+			sqlite.Options{Capacity: opts.Capacity, MaxTombstones: opts.Tombstones})
+	})
+}
+
+func op() request.Operation {
+	plan := domaintest.Plan()
+	plan.Wait = model.WaitImmediate
+	return request.Operation{Owner: "owner", RequestID: "request", Plan: plan}
+}
+
+// TestInjectedIntentSurvivesRestart ports the SQLite half of test_injected_intent_survives_store_restart_without_
+// replaying: an Injected record and the snapshot survive close and reopen, and reconciliation can then settle it.
+func TestInjectedIntentSurvivesRestart(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	before, openErr := sqlite.Open(ctx, path, sqlite.Options{})
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	snap := domaintest.Snapshot()
+	intent := request.IntentRecordedState{Op: op()}
+	injected := request.InjectedState{Op: op()}
+	if ok, err := before.CompareAndSwap(ctx, nil, &snap); !ok || err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]request.State{{nil, intent}, {intent, injected}} {
+		if ok, err := before.CompareAndSwapOperation(ctx, pair[0], pair[1]); !ok || err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := before.Close(); err != nil {
+		t.Fatal(err)
+	}
+	after := open(t, path, sqlite.Options{})
+	o := op()
+	got, found, readErr := after.Operation(ctx, ports.KeyOf(&o))
+	if readErr != nil || !found || !reflect.DeepEqual(got, request.State(injected)) {
+		t.Fatalf("after restart %#v %v %v", got, found, readErr)
+	}
+	if loaded, ok, err := after.Load(ctx, snap.Session.DeviceID); err != nil || !ok || loaded != snap {
+		t.Fatalf("snapshot %+v %v %v", loaded, ok, err)
+	}
+	pending, err := after.PendingOperations(ctx)
+	if err != nil || !reflect.DeepEqual(pending, []request.State{injected}) {
+		t.Fatalf("pending %#v %v", pending, err)
+	}
+}
+
+func TestEveryRequestStateRoundTrips(t *testing.T) {
+	ctx := t.Context()
+	store := open(t, filepath.Join(t.TempDir(), "state.sqlite"), sqlite.Options{})
+	snap := domaintest.Snapshot()
+	if ok, err := store.CompareAndSwap(ctx, nil, &snap); !ok || err != nil {
+		t.Fatal(err)
+	}
+	queued := domaintest.Queued()
+	queued.InjectorPlan = 7
+	paths := [][]request.Event{
+		{request.Persist{}, request.BeginInjection{}, request.ReceiptArrived{Receipt: queued},
+			request.ReceiptArrived{Receipt: domaintest.Receipt()}},
+		{request.Persist{}, request.BeginInjection{}, request.LostReceipt{}},
+		{request.Persist{}, request.InjectionRejected{Error: model.Fail(model.CodeServiceRestarting, model.StagePlan,
+			model.EffectNone, "service restarted before injection")}},
+	}
+	for i, path := range paths {
+		o := op()
+		o.RequestID = model.RequestID(fmt.Sprintf("request-%d", i))
+		for j := range path {
+			if r, ok := path[j].(request.ReceiptArrived); ok {
+				f, _ := model.ReceiptOf(r.Receipt)
+				f.RequestID = o.RequestID
+				if _, queuedReceipt := r.Receipt.(model.QueuedReceipt); queuedReceipt {
+					path[j] = request.ReceiptArrived{Receipt: model.QueuedReceipt{Receipt: f}}
+				} else {
+					path[j] = request.ReceiptArrived{Receipt: model.DeliveredReceipt{Receipt: f}}
+				}
+			}
+		}
+		var state request.State = request.AdmittedState{Op: o}
+		var stored request.State
+		for _, event := range path {
+			next, _, transitionErr := request.Transition(state, event)
+			if transitionErr != nil {
+				t.Fatal(transitionErr)
+			}
+			if ok, err := store.CompareAndSwapOperation(ctx, stored, next); !ok || err != nil {
+				t.Fatalf("store %#v: %v", next, err)
+			}
+			got, _, err := store.Operation(ctx, ports.KeyOf(&o))
+			if err != nil || !reflect.DeepEqual(got, next) {
+				t.Fatalf("round trip %#v != %#v (%v)", got, next, err)
+			}
+			state, stored = next, next
+		}
+	}
+}
+
+func TestTransitionsAreLoggedAndRetained(t *testing.T) {
+	ctx := t.Context()
+	wall := time.Unix(1_800_000_000, 0)
+	store := open(t, filepath.Join(t.TempDir(), "state.sqlite"),
+		sqlite.Options{Capacity: 1000, RetainTransitions: 300, Now: func() time.Time { return wall }})
+	snap := domaintest.Snapshot()
+	if ok, err := store.CompareAndSwap(ctx, nil, &snap); !ok || err != nil {
+		t.Fatal(err)
+	}
+	for i := range 600 {
+		o := op()
+		o.RequestID = model.RequestID(fmt.Sprintf("r%d", i))
+		if ok, err := store.CompareAndSwapOperation(ctx, nil, request.IntentRecordedState{Op: o}); !ok || err != nil {
+			t.Fatalf("intent %d: %v", i, err)
+		}
+	}
+	rows, err := store.Transitions(ctx, snap.Session.DeviceID, 10_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Retention runs every 256 appends, so the log holds between RetainTransitions and RetainTransitions+256 rows.
+	if len(rows) < 300 || len(rows) > 300+256 {
+		t.Fatalf("%d rows retained", len(rows))
+	}
+	newest := rows[0]
+	if newest.Kind != "operation" || newest.RequestID != "r599" || newest.From != "" ||
+		newest.To != request.IntentRecorded.String() || !newest.Wall.Equal(wall) {
+		t.Fatalf("newest row %+v", newest)
+	}
+	for i := 1; i < len(rows); i++ {
+		if rows[i].Seq >= rows[i-1].Seq {
+			t.Fatal("log is not append-only")
+		}
+	}
+}
+
+func TestMigrationsAreAdditive(t *testing.T) {
+	for _, stmt := range sqlite.MigrationStatements() {
+		normalized := strings.Join(strings.Fields(strings.ToUpper(stmt)), " ")
+		additive := strings.HasPrefix(normalized, "CREATE TABLE ") || strings.HasPrefix(normalized, "CREATE INDEX ") ||
+			(strings.HasPrefix(normalized, "ALTER TABLE ") && strings.Contains(normalized, " ADD COLUMN "))
+		if !additive {
+			t.Errorf("non-additive migration statement: %s", stmt)
+		}
+	}
+}
+
+func TestSchemaFloorGatesNewerDatabases(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	first, openErr := sqlite.Open(ctx, path, sqlite.Options{})
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	future := sqlite.SchemaVersion() + 1
+	raw := rawDB(t, path)
+	exec(t, raw, fmt.Sprintf("PRAGMA user_version = %d", future))
+	exec(t, raw, "ALTER TABLE sessions ADD COLUMN future_note TEXT")
+	// A newer additive schema that this core can still use opens.
+	store, err := sqlite.Open(ctx, path, sqlite.Options{})
+	if err != nil {
+		t.Fatalf("additive newer schema refused: %v", err)
+	}
+	snap := domaintest.Snapshot()
+	if ok, err := store.CompareAndSwap(ctx, nil, &snap); !ok || err != nil {
+		t.Fatalf("write to a newer additive schema: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, raw, fmt.Sprintf("UPDATE meta SET value = %d WHERE key = 'compat_floor'", future))
+	if _, err := sqlite.Open(ctx, path, sqlite.Options{}); !errors.Is(err, sqlite.ErrIncompatibleSchema) {
+		t.Fatalf("incompatible schema opened: %v", err)
+	}
+}
+
+func rawDB(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func exec(t *testing.T, db *sql.DB, stmt string) {
+	t.Helper()
+	if _, err := db.ExecContext(t.Context(), stmt); err != nil {
+		t.Fatalf("%s: %v", stmt, err)
+	}
+}
+
+func TestCorruptRecordsAreUnavailableNotGuessed(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	store := open(t, path, sqlite.Options{})
+	snap := domaintest.Snapshot()
+	if ok, err := store.CompareAndSwap(ctx, nil, &snap); !ok || err != nil {
+		t.Fatal(err)
+	}
+	o := op()
+	if ok, err := store.CompareAndSwapOperation(ctx, nil, request.IntentRecordedState{Op: o}); !ok || err != nil {
+		t.Fatal(err)
+	}
+	raw := rawDB(t, path)
+	valid := `{"epoch":2,"x":1,"y":1,"hold":1,"route":"control","wait":"settle","expectations":[]}`
+	for _, payload := range []string{`{"epoch":2}`,
+		`{"epoch":2,"x":1,"y":1,"hold":-1,"route":"control","wait":"settle","expectations":[]}`, `not json`,
+		`{"epoch":2,"x":1,"y":1,"hold":1,"route":"teleport","wait":"settle","expectations":[]}`,
+		`{"epoch":2,"x":1,"y":1,"hold":1,"route":"control","wait":"settle","expectations":[],"extra":1}`,
+		valid + `{"epoch":3}`, valid + ` []`,
+		`{"epoch":2,"x":1,"y":1,"hold":1,"route":"control","wait":"settle","expectations":[],"receipt_at":5}`,
+		`{"epoch":2,"x":1,"y":1,"hold":1,"route":"control","wait":"settle","expectations":[],"error":["busy","plan","none","x"]}`,
+		`{"epoch":2,"x":1,"y":1,"hold":1,"route":"control","wait":"settle","expectations":[],"injector_plan":3}`} {
+		exec(t, raw, "UPDATE operations SET payload = '"+payload+"'")
+		if _, _, err := store.Operation(ctx, ports.KeyOf(&o)); !errors.Is(err, ports.ErrJournalUnavailable) ||
+			!errors.Is(err, sqlite.ErrCorruptRecord) {
+			t.Errorf("payload %s: %v", payload, err)
+		}
+	}
+	exec(t, raw, "UPDATE operations SET payload = '"+valid+"'")
+	if _, err := raw.ExecContext(ctx, "UPDATE operations SET phase = 'teleported'"); err == nil {
+		t.Error("the schema accepted an unknown operation phase")
+	}
+	if _, err := raw.ExecContext(ctx, "INSERT INTO sessions VALUES ('d7', 1, 1, 'o', 'x', 0, 1)"); err == nil {
+		t.Error("the schema accepted an unknown session phase")
+	}
+}
+
+// TestCorruptPhaseFailsClosedAcrossReopenReconcileAndPrune is review finding 4: a row whose phase is unknown (written
+// past the CHECK constraint) must stop the store from opening, and must never be skipped or pruned.
+func TestCorruptPhaseFailsClosedAcrossReopenReconcileAndPrune(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	store, openErr := sqlite.Open(ctx, path, sqlite.Options{})
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	snap := domaintest.Snapshot()
+	o := op()
+	if ok, err := store.CompareAndSwap(ctx, nil, &snap); !ok || err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.CompareAndSwapOperation(ctx, nil, request.IntentRecordedState{Op: o}); !ok || err != nil {
+		t.Fatal(err)
+	}
+	raw := rawDB(t, path)
+	exec(t, raw, "PRAGMA ignore_check_constraints = ON")
+	exec(t, raw, "UPDATE operations SET phase = 'teleported'")
+	if _, err := store.PendingOperations(ctx); !errors.Is(err, sqlite.ErrCorruptRecord) {
+		t.Errorf("reconcile skipped a corrupt row: %v", err)
+	}
+	reset, _, resetErr := lifecycle.Transition(snap, lifecycle.Reset{Session: snap.Session, AppEpoch: snap.AppEpoch})
+	if resetErr != nil {
+		t.Fatal(resetErr)
+	}
+	if ok, err := store.CompareAndSwap(ctx, &snap, &reset); !ok || err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PruneOperations(ctx, snap.Session.DeviceID); !errors.Is(err, sqlite.ErrCorruptRecord) {
+		t.Errorf("prune passed over a corrupt row: %v", err)
+	}
+	var rows int
+	if err := raw.QueryRowContext(ctx, "SELECT COUNT(*) FROM operations").Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("the corrupt row was deleted: %d %v", rows, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sqlite.Open(ctx, path, sqlite.Options{}); !errors.Is(err, sqlite.ErrCorruptRecord) {
+		t.Fatalf("a store with a corrupt row opened: %v", err)
+	}
+}
+
+// TestJournalIsDurable is review finding 3: every commit is WAL with synchronous=FULL.
+func TestJournalIsDurable(t *testing.T) {
+	store := open(t, filepath.Join(t.TempDir(), "state.sqlite"), sqlite.Options{})
+	mode, level, err := store.Durability(t.Context())
+	if err != nil || mode != "wal" || level != 2 {
+		t.Fatalf("journal_mode=%s synchronous=%d err=%v", mode, level, err)
+	}
+}
+
+func TestConcurrentSwapsHaveOneWinner(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	stores := []*sqlite.Store{open(t, path, sqlite.Options{}), open(t, path, sqlite.Options{})}
+	snap := domaintest.Snapshot()
+	if ok, err := stores[0].CompareAndSwap(ctx, nil, &snap); !ok || err != nil {
+		t.Fatal(err)
+	}
+	var wins sync.WaitGroup
+	results := make([]bool, 16)
+	for i := range results {
+		wins.Add(1)
+		go func() {
+			defer wins.Done()
+			next := snap
+			next.Revision = 2
+			next.AppEpoch = model.AppEpoch(2 + i)
+			ok, err := stores[i%2].CompareAndSwap(context.WithoutCancel(ctx), &snap, &next)
+			if err != nil {
+				t.Error(err)
+			}
+			results[i] = ok
+		}()
+	}
+	wins.Wait()
+	if n := len(slices.DeleteFunc(results, func(ok bool) bool { return !ok })); n != 1 {
+		t.Fatalf("%d winners", n)
+	}
+}
+
+// TestSnapshotLoadLatency measures the snapshot load on the service's hot path and requires p95 < 1 ms.
+func TestSnapshotLoadLatency(t *testing.T) {
+	ctx := t.Context()
+	store := open(t, filepath.Join(t.TempDir(), "state.sqlite"), sqlite.Options{})
+	for i := range 64 {
+		snap := domaintest.Snapshot()
+		snap.Session.DeviceID = model.DeviceID(fmt.Sprintf("d%d", i))
+		if ok, err := store.CompareAndSwap(ctx, nil, &snap); !ok || err != nil {
+			t.Fatal(err)
+		}
+	}
+	const samples = 5000
+	durations := make([]time.Duration, 0, samples)
+	for i := range samples {
+		device := model.DeviceID(fmt.Sprintf("d%d", i%64))
+		start := time.Now()
+		if _, ok, err := store.Load(ctx, device); err != nil || !ok {
+			t.Fatal(err)
+		}
+		durations = append(durations, time.Since(start))
+	}
+	slices.Sort(durations)
+	p50, p95, p99 := durations[samples/2], durations[samples*95/100], durations[samples*99/100]
+	t.Logf("snapshot load over %d samples: p50 %v p95 %v p99 %v max %v", samples, p50, p95, p99, durations[samples-1])
+	if raceEnabled {
+		t.Skip("latency threshold not checked under the race detector")
+	}
+	if p95 >= time.Millisecond {
+		t.Fatalf("snapshot load p95 %v >= 1ms", p95)
+	}
+}
+
+func BenchmarkSnapshotLoad(b *testing.B) {
+	store, err := sqlite.Open(b.Context(), filepath.Join(b.TempDir(), "state.sqlite"), sqlite.Options{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	snap := domaintest.Snapshot()
+	if ok, err := store.CompareAndSwap(b.Context(), nil, &snap); !ok || err != nil {
+		b.Fatal(err)
+	}
+	for b.Loop() {
+		if _, _, err := store.Load(b.Context(), snap.Session.DeviceID); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// TestJournalWriteLatency measures one journaled mutation's three durable writes (intent, Injected, Delivered) and
+// logs the per-write distribution. It has no threshold: it records the cost of synchronous=FULL.
+func TestJournalWriteLatency(t *testing.T) {
+	ctx := t.Context()
+	store := open(t, filepath.Join(t.TempDir(), "state.sqlite"), sqlite.Options{Capacity: 4096})
+	snap := domaintest.Snapshot()
+	if ok, err := store.CompareAndSwap(ctx, nil, &snap); !ok || err != nil {
+		t.Fatal(err)
+	}
+	const mutations = 300
+	durations := make([]time.Duration, 0, 3*mutations)
+	for i := range mutations {
+		o := op()
+		o.RequestID = model.RequestID(fmt.Sprintf("r%d", i))
+		receipt := domaintest.Receipt()
+		receipt.RequestID = o.RequestID
+		var state request.State
+		for _, event := range []request.Event{request.Persist{}, request.BeginInjection{},
+			request.ReceiptArrived{Receipt: receipt}} {
+			from := state
+			if from == nil {
+				from = request.AdmittedState{Op: o}
+			}
+			next, _, err := request.Transition(from, event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			if ok, err := store.CompareAndSwapOperation(ctx, state, next); !ok || err != nil {
+				t.Fatalf("write %d: %v", i, err)
+			}
+			durations = append(durations, time.Since(start))
+			state = next
+		}
+	}
+	slices.Sort(durations)
+	n := len(durations)
+	t.Logf("journal write over %d writes: p50 %v p95 %v p99 %v max %v", n, durations[n/2], durations[n*95/100],
+		durations[n*99/100], durations[n-1])
+}
