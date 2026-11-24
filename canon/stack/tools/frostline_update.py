@@ -672,7 +672,8 @@ def _root(argv, interactive):
 
 def _as_service(home, args, interactive, capture=True):
     svc = _etc('user', 'frostline')
-    argv = [SUDO] + ([] if interactive else ['-n']) + ['-u', svc, '-H', str(Path(home) / 'bin/frostline')] + list(args)
+    # REVIEW-1430 r2: the sudo rules name the kit directories, never the PREFIX link: run the resolved kit's command
+    argv = [SUDO] + ([] if interactive else ['-n']) + ['-u', svc, '-H', os.path.join(os.path.realpath(home), 'bin/frostline')] + list(args)
     env = dict(os.environ, FROSTLINE_OUTPUT='json')
     if capture:
         p = subprocess.run(argv, capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
@@ -796,10 +797,19 @@ def _warm_installed(home, since, args, interactive):
                        interactive)
 
 
+def previous_kit(home: str | Path) -> tuple[Path, bool]:
+    """(prev, versioned): the kit to roll back to. Versioned (root ruling 9: PREFIX is a link into PREFIX-kits) it is
+    PREFIX-kits/prev; an unversioned install keeps PREFIX.prev."""
+    home = Path(home)
+    if home.is_symlink():
+        return Path(str(home) + '-kits') / 'prev', True
+    return Path(str(home) + '.prev'), False
+
+
 def installed_update(a, home):
     t0 = time.time()
     interactive = sys.stdin.isatty()
-    prev = Path(str(home) + '.prev')
+    prev, versioned = previous_kit(home)
     if a.list:
         return {'ok': True, 'cmd': 'list', 'route': 'installed', 'active': str(home), 'active_kit': _kit_label(home),
                 'prev': str(prev) if prev.is_dir() else None, 'prev_kit': _kit_label(prev) if prev.is_dir() else None}
@@ -809,6 +819,20 @@ def installed_update(a, home):
         if not (prev / 'stack/KIT-FILES.json').is_file():
             raise UpdateError('nothing to roll back to (%s is missing)' % prev)
         frm, to = _kit_label(home), _kit_label(prev)
+        if versioned:
+            # REVIEW-1430 F4: the active kit's installer re-activates the previous kit's directory (no unpack): it writes the
+            # sudo rules for the kits in use, flips PREFIX, prunes what nothing uses and rewrites the rules again. Running
+            # devices keep their kit; the service user's manager is not stopped.
+            target = os.path.realpath(prev)
+            argv = ['bash', os.path.join(os.path.realpath(home), 'install/install.sh'), '--yes', '--kit', target, '--keep-prev',
+                    '--prefix', str(home)]
+            if getattr(a, 'no_warm', False):
+                argv.append('--no-prewarm')
+            if _root(argv, interactive):
+                raise UpdateError(f'the installer could not re-activate {target} (see above); nothing else was changed')
+            warm = _warm_installed(home, t0, a, interactive)
+            return {'ok': True, 'cmd': 'rollback', 'route': 'installed', 'from': frm, 'to': to, 'kit_dir': target,
+                    'warm_up': warm, 'seconds': round(time.time() - t0, 1), 'prev_now': _kit_label(prev)}
         service = _etc('user', 'frostline')
         uid = subprocess.run(['id', '-u', service], capture_output=True, text=True).stdout.strip()
         marker = Path(_etc('state', '/var/lib/frostline')) / 'protected/readahead/.gen-last.json'

@@ -441,8 +441,8 @@ class SudoersVerbCoverage(unittest.TestCase):
         """the (verb, argument pattern) grants install.sh writes for the mount helper: the service line's
         comma-separated entries and the forward line. Other helpers' grants on the line are ignored."""
         sh = Path(KIT, 'install.sh').read_text()
-        svc = re.search(r'^svc_rule="([^"]+)"', sh, re.M).group(1)
-        fwd = re.search(r'^forward_rule="([^"]+)"', sh, re.M).group(1)
+        svc = re.search(r'^[ \t]*svc_rule="([^"]+)"', sh, re.M).group(1)
+        fwd = re.search(r'^[ \t]*forward_rule="([^"]+)"', sh, re.M).group(1)
         out = []
         for entry in [e.strip() for e in svc.split(',')] + [fwd.strip()]:
             toks = entry.split()
@@ -880,22 +880,37 @@ class SudoersEmission(unittest.TestCase):
 
     def emitted(self, team, admin='theadmin'):
         tmp = _tmpdir()
-        env = dict(os.environ, TEAM=str(team), ADMIN_RULE='1', ADMIN=admin, PREFIX='$P', SVC_USER='frostline',
-                   SUDOERS_TMP=os.path.join(tmp, 'sudoers'))
-        p = subprocess.run(['bash', '-c', self._block()], env=env, capture_output=True, text=True)
+        # root ruling 9 / REVIEW-1430: the rules are rendered by KIT_SWITCH_PY once per checked kit directory (never the
+        # PREFIX link); here one kit directory under a plain prefix, mapped back to $P for the expectations
+        sh = Path(KIT, 'install.sh').read_text()
+        found = re.search(r"^KIT_SWITCH_PY='\n(.*?)^'\n", sh, re.S | re.M)
+        assert found, 'install.sh has no KIT_SWITCH_PY'
+        helper = found.group(1)
+        env = dict(os.environ, TEAM=str(team), ADMIN_RULE='1', ADMIN=admin, PREFIX='/opt/fltest', SVC_USER='frostline',
+                   KITS='/opt/fltest-kits', KIT_ID='k1', OLD_ID='', SUDOERS_TMP=os.path.join(tmp, 'sudoers'),
+                   KIT_SWITCH_PY=helper)
+        prelude = 'kit_roots=(/opt/fltest-kits/k1)\n'
+        p = subprocess.run(['bash', '-c', prelude + self._block()], env=env, capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
-        return [l for l in Path(tmp, 'sudoers').read_text().splitlines() if l.strip() and not l.startswith('#')]
+        return [l.replace('/opt/fltest', '$P') for l in Path(tmp, 'sudoers').read_text().splitlines()
+                if l.strip() and not l.startswith('#')]
+
+    KIT_ROOTS = ('$P-kits/k1',)   # the checked kit directories only: never the PREFIX link (REVIEW-1430 F2)
+
+    def per_kit(self, rules: list[str]) -> str:
+        return ', '.join(r.replace('$P/', root + '/') for root in self.KIT_ROOTS for r in rules)
 
     def expected(self, team, admin='theadmin'):
         lines = list(self.DEFAULTS)
-        lines.append('frostline ALL=(root) NOPASSWD: ' + ', '.join(self.SVC_TAIL))
+        fwd = self.per_kit([self.FWD])
+        lines.append('frostline ALL=(root) NOPASSWD: ' + self.per_kit(self.SVC_TAIL))
         if team == 0:
-            lines.append('frostline ALL=(root) NOPASSWD: ' + self.FWD)
-        lines.append('%s ALL=(frostline) NOPASSWD: $P/bin/frostline' % admin)
-        lines.append('%s ALL=(root) NOPASSWD: %s' % (admin, self.FWD))
+            lines.append('frostline ALL=(root) NOPASSWD: ' + fwd)
+        lines.append('%s ALL=(frostline) NOPASSWD: %s' % (admin, self.per_kit(['$P/bin/frostline'])))
+        lines.append('%s ALL=(root) NOPASSWD: %s' % (admin, fwd))
         if team == 1:
-            lines.append('%frostline-users ALL=(frostline) NOPASSWD: $P/bin/frostline')
-            lines.append('%frostline-users ALL=(root) NOPASSWD: ' + self.FWD)
+            lines.append('%frostline-users ALL=(frostline) NOPASSWD: ' + self.per_kit(['$P/bin/frostline']))
+            lines.append('%frostline-users ALL=(root) NOPASSWD: ' + fwd)
         return lines
 
     def problems(self, team, got=None):
@@ -918,12 +933,12 @@ class SudoersEmission(unittest.TestCase):
 
     def test_team_mode_emits_exactly_these_grants(self):
         self.assertEqual(self.problems(1), [])
-        self.assertIn('%frostline-users ALL=(root) NOPASSWD: ' + self.FWD, self.emitted(1))
+        self.assertIn('%frostline-users ALL=(root) NOPASSWD: ' + self.per_kit([self.FWD]), self.emitted(1))
 
     def test_a_grant_moved_between_principals_fails(self):
         got = self.emitted(0)
         moved = [l.replace('theadmin ALL=(root) NOPASSWD: ', 'frostline ALL=(root) NOPASSWD: ')
-                 if l == 'theadmin ALL=(root) NOPASSWD: ' + self.FWD else l for l in got]
+                 if l == 'theadmin ALL=(root) NOPASSWD: ' + self.per_kit([self.FWD]) else l for l in got]
         self.assertTrue(self.problems(0, got=moved), 'a grant moved to another principal must fail')
 
     def test_a_widened_grant_fails(self):

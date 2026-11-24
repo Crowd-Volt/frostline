@@ -26,7 +26,8 @@ class ReleasePoint(unittest.TestCase):
 
     def test_installer_banner_uses_the_same_release_pattern(self) -> None:
         install = (Path(__file__).resolve().parents[2] / 'kit/install.sh').read_text()
-        line = next(line for line in install.splitlines() if 'KIT_REL=$(tar' in line)
+        # REVIEW-1430 r2: one kit_name() names every kit (tarball, --kit DIR, adopted kit)
+        line = next(line for line in install.splitlines() if line.startswith('kit_name(){'))
         self.assertEqual(re.findall(r're\.search\(r"([^"]+)"', line), [FC.RELEASE_RE])
         self.assertEqual(re.findall(FC.RELEASE_RE, 'canon4.37.7.2'), ['4.37.7.2'])
 

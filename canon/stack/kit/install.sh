@@ -16,7 +16,7 @@
 #                     on a set-up machine) instead of downloading it: about 13 GB of disk instead of 80, mounted read-only;
 #                     - reads it from stdin (curl URL | sudo ./install.sh --yes --image -), so it is on disk only once
 #   --no-prewarm      with setup: skip its first launch (the first `frostline up` does that one-time work instead)
-#   --keep-prev       on an upgrade, keep the old kit in PREFIX.prev (frostline update --rollback goes back to it)
+#   --keep-prev       on an upgrade, keep the previous kit (PREFIX-kits/prev) even when no device uses it any more
 #   --no-admin-rule   do not let the installing admin run frostline without a password
 #   --team            several people on this box (lab 4 L4-0226): creates the groups frostline-users (may run frostline; each
 #                     member gets their own default device and app names) and frostline-admin (may act on anyone's device
@@ -29,9 +29,13 @@
 #   --force           continue although a platform check failed (unsupported; for experiments)
 #   --lab-validation  Frostline developers only: install beside a Frostline lab tree
 #
-# Upgrade: run the new kit's installer the same way. When PREFIX holds another Frostline kit it upgrades in place: stops
-# the service user's devices and background jobs, moves the old kit to PREFIX.prev, unpacks the new one, and keeps the state
-# (the iOS runtime, your apps, their data); setup then reuses the runtime and rebuilds only what the new kit changed.
+# Upgrade: run the new kit's installer the same way. Kits are versioned directories, PREFIX-kits/<release>-<content sha>,
+# and PREFIX is a link to the active one (root ruling 9). The new kit is unpacked beside the old one and PREFIX is flipped
+# in one rename: running devices are not stopped and keep the kit they launched with (the CLI exports the resolved kit
+# path to everything it starts) until their next launch. A retired kit is removed only when no process uses it any more.
+# The state (the iOS runtime, your apps, their data) is kept; setup reuses the runtime and rebuilds only what changed.
+# The first upgrade from an unversioned PREFIX (a plain directory, canon4.37 and older) still stops the service user's
+# devices once: they were launched with PREFIX itself and cannot keep it while it becomes a link.
 #
 # What it does: checks the machine (arm64 with ARMv8.4 RCPC2 and JSCVT, Ubuntu 24.04, kernel >= 6.8 with PROCMAP_QUERY (6.11+), 4 KiB pages, >= 2 CPUs, an 8 GiB machine or larger,
 # >= 45 GB free for a first install: the floors are one block, FLOOR_MEM_MIB .. FLOOR_DISK_GB, below), installs packages (python3, git, xz-utils, zstd, curl, ca-certificates, iproute2, util-linux,
@@ -104,7 +108,7 @@ if [ "$MODE" = uninstall ]; then
     systemctl daemon-reload
     echo "install.sh: frostline-core units removed"
   fi
-  echo "install.sh: a full uninstall still removes $PREFIX, $STATE and /etc/sudoers.d/frostline."
+  echo "install.sh: a full uninstall still removes $PREFIX, ${PREFIX}-kits, $STATE and /etc/sudoers.d/frostline."
   exit 0
 fi
 case "$STATE" in (/run/*|/tmp/*|/dev/shm/*) echo "install.sh: --state $STATE is a tmpfs here and empties on reboot; use a disk path (default /var/lib/frostline)" >&2; exit 2;; esac
@@ -126,6 +130,22 @@ state_parents_ok() {   # state_parents_ok DIR: prints the first unsafe parent an
   done
   return 0
 }
+# REVIEW-1430 F1/F5: the kit prefix gets the same parent rule as STATE: sudo rules name kits under PREFIX-kits, so every
+# folder above PREFIX must be root's and writable only by root, and the name itself plain (no whitespace, globs, quotes,
+# "&" or backslash: the rules are literal paths). PREFIX may be a link (a versioned kit); its parent must not.
+prefix_parents_ok() {   # prefix_parents_ok PREFIX: prints why it is refused and returns 1, or returns 0
+  local d=$1 parent
+  [[ "$d" =~ ^/[A-Za-z0-9._/-]+$ ]] && [[ "$d" != */ ]] && [[ "$d" != *//* ]] && [[ "/$d/" != */./* ]] && [[ "/$d/" != */../* ]] \
+    || { echo "$d (use an absolute path of letters, digits, '.', '_', '-' and '/')"; return 1; }
+  parent=$(dirname -- "$d")
+  [ "$d" != / ] && [ "$parent" != "$d" ] || { echo "$d (not a folder below /)"; return 1; }
+  state_parents_ok "$parent/x" >/dev/null || { state_parents_ok "$parent/x"; return 1; }
+  [ "$(realpath -m -- "$parent")" = "$parent" ] || { echo "$parent (it resolves elsewhere; pass the resolved path)"; return 1; }
+  return 0
+}
+if ! bad_prefix=$(prefix_parents_ok "$PREFIX"); then
+  echo "install.sh: --prefix $PREFIX is refused: $bad_prefix. Every folder above the kit prefix must be root-owned and writable only by root (default /opt/frostline)" >&2; exit 2
+fi
 if ! bad_parent=$(state_parents_ok "$STATE"); then
   echo "install.sh: --state $STATE is refused: $bad_parent. Every folder above the state root must be root-owned and writable only by root; use a path like /var/lib/frostline or /srv/frostline" >&2; exit 2
 fi
@@ -174,6 +194,229 @@ doit() { # doit "what" cmd...: in the install phase run it (output to the log) a
 # canon4.35.2 (review): stop the background shared-cache job named in the service user's holder file. The file is read with
 # O_NOFOLLOW (a regular file only); the PID is pinned with a pidfd first, then checked (the service user's frostline.py
 # _cache-build), then signalled through the pidfd: a PID reused after the check is never hit. Exit 0 when there is nothing to stop.
+# The versioned-kit switch (root ruling 9). adopt PREFIX KITS ID: an unversioned PREFIX directory becomes KITS/ID and
+# PREFIX a link to it. activate PREFIX KITS ID: KITS/ID.partial (just unpacked) becomes KITS/ID, the active kit is
+# remembered as KITS/prev, and PREFIX is flipped to KITS/ID in one rename. prune PREFIX KITS KEEP_PREV: every other kit
+# directory that no process uses (exe, cwd, root, an open file, a mapping, or FROSTLINE_HOME in its environment) is
+# removed; one in use is kept for a later install. Prints one JSON line.
+KIT_SWITCH_PY='
+import json, os, re, shutil, stat, sys
+
+# REVIEW-1430: every path this helper trusts is checked, never assumed.
+#   - names: PREFIX matches PATH_RE (absolute, no whitespace, globs, quotes, "&" or backslash), kit basenames NAME_RE;
+#   - KITS and every kit directory: a real directory (lstat: never a link), owned by OWNER (root: install.sh passes 0),
+#     not writable by group or others, and KITS is its own canonical path;
+#   - sudo rules are rendered here by literal string replacement over those checked paths (no shell expansion).
+PATH_RE = re.compile(r"^/[A-Za-z0-9._/-]+$")
+NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+def fail(msg):
+    print(json.dumps({"ok": False, "error": msg}))
+    raise SystemExit(1)
+
+def good_path(p):
+    return bool(PATH_RE.match(p)) and "//" not in p and not p.endswith("/") and all(c not in (".", "..") for c in p.split("/")[1:])
+
+def owned_dir(p, owner):
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == owner and not (st.st_mode & 0o022)
+
+def check_kits(kits, owner, create=False):
+    if not good_path(kits):
+        fail("%r is not an allowed kit folder path" % kits)
+    if not os.path.lexists(kits):
+        if not create:
+            return False
+        os.mkdir(kits, 0o755)
+        os.chmod(kits, 0o755)
+    if not owned_dir(kits, owner):
+        fail("%s must be a real directory owned by uid %d and writable only by its owner" % (kits, owner))
+    if os.path.realpath(kits) != kits:
+        fail("%s is not its own canonical path" % kits)
+    return True
+
+def kit_dirs(kits, owner):
+    out = []
+    for name in sorted(os.listdir(kits)):
+        path = os.path.join(kits, name)
+        if name == "prev" or name.endswith(".partial") or not NAME_RE.match(name) or name in (".", ".."):
+            continue
+        if os.path.islink(path) or not os.path.isdir(path):
+            continue
+        if not owned_dir(path, owner):
+            print("frostline: %s is not owned by uid %d or is writable by others: not authorized" % (path, owner), file=sys.stderr)
+            continue
+        out.append(path)
+    return out
+
+def flip(link, target):
+    tmp = link + ".new"
+    if os.path.lexists(tmp):
+        os.unlink(tmp)
+    os.symlink(target, tmp)
+    os.replace(tmp, link)
+
+def under(path, root):
+    path = os.path.normpath(path)
+    return path == root or path.startswith(root + "/")
+
+# users: PIDs of processes that use anything under root: exe, cwd, root, any open fd, any mapping, any cmdline word (a
+# sudo-run helper names its script there), or FROSTLINE_HOME; each read on its own (one unreadable item never hides the
+# others) and compared as strings (never resolved as root: an untrusted path is never followed).
+def users(root):
+    found = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        base = "/proc/" + pid
+        hit = False
+        for name in ("exe", "cwd", "root"):
+            try:
+                hit = hit or under(os.readlink(base + "/" + name), root)
+            except OSError:
+                pass
+        try:
+            fds = os.listdir(base + "/fd")
+        except OSError:
+            fds = []
+        for fd in fds:
+            if hit:
+                break
+            try:
+                hit = under(os.readlink(base + "/fd/" + fd), root)
+            except OSError:
+                pass
+        for item, sep in (("maps", b"\n"), ("cmdline", b"\0"), ("environ", b"\0")):
+            if hit:
+                break
+            try:
+                with open(base + "/" + item, "rb") as f:
+                    data = f.read(1 << 20)
+            except OSError:
+                continue
+            for word in data.split(sep):
+                text = word.decode(errors="replace")
+                if item == "maps":
+                    parts = text.split(None, 5)
+                    text = parts[5].strip() if len(parts) == 6 else ""
+                elif item == "environ":
+                    if not text.startswith("FROSTLINE_HOME="):
+                        continue
+                    text = text[len("FROSTLINE_HOME="):]
+                if text.startswith("/") and under(text, root):
+                    hit = True
+                    break
+        if hit:
+            found.append(int(pid))
+    return found
+
+cmd = sys.argv[1]
+out = {"cmd": cmd, "ok": True}
+if cmd == "kits":            # kits KITS OWNER: check (and make, 0755) the kit folder
+    check_kits(sys.argv[2], int(sys.argv[3]), create=True)
+elif cmd == "roots":         # roots PREFIX KITS OWNER [PLANNED_ID]: the directories sudo rules may name, one per line
+    prefix, kits, owner = sys.argv[2], sys.argv[3], int(sys.argv[4])
+    planned = sys.argv[5] if len(sys.argv) > 5 else ""
+    if not good_path(prefix):
+        fail("%r is not an allowed prefix" % prefix)
+    if os.path.isdir(prefix) and not os.path.islink(prefix):   # an unversioned kit (before its adoption): PREFIX itself
+        if not owned_dir(prefix, owner):
+            fail("%s is not a directory owned by uid %d and closed to group and others" % (prefix, owner))
+        print(prefix)
+        raise SystemExit(0)
+    roots = kit_dirs(kits, owner) if check_kits(kits, owner) else []
+    if planned and NAME_RE.match(planned) and os.path.join(kits, planned) not in roots:
+        roots.append(os.path.join(kits, planned))   # a plan run: the kit this install would unpack
+    for r in roots:
+        print(r)
+    raise SystemExit(0)
+elif cmd == "rules":         # rules PREFIX TEMPLATE ROOT...: TEMPLATE (written for PREFIX) once per root, comma-separated
+    prefix, template, roots = sys.argv[2], sys.argv[3], sys.argv[4:]
+    if not good_path(prefix) or not roots or any(not good_path(r) for r in roots) or (prefix + "/") not in template:
+        fail("refused to render sudo rules: a path outside the allowed characters, or no root")
+    print(", ".join(template.replace(prefix + "/", r + "/") for r in roots))
+    raise SystemExit(0)
+elif cmd == "adopt":         # adopt PREFIX KITS ID OWNER: an unversioned PREFIX directory becomes KITS/ID, PREFIX a link
+    prefix, kits, kid, owner = sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])
+    if not NAME_RE.match(kid):
+        fail("bad kit id %r" % kid)
+    check_kits(kits, owner, create=True)
+    dest = os.path.join(kits, kid)
+    if os.path.lexists(dest):
+        fail("adopt: %s exists" % dest)
+    os.rename(prefix, dest)
+    flip(prefix, dest)
+    out["adopted"] = dest
+elif cmd == "kept":          # kept KITS ID SHA OWNER: exit 0 when KITS/ID may be reused as is (else unpack it again)
+    kits, kid, sha, owner = sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])
+    dest = os.path.join(kits, kid)
+    if not NAME_RE.match(kid) or not check_kits(kits, owner) or not owned_dir(dest, owner):
+        raise SystemExit(1)
+    try:
+        with open(os.path.join(dest, "stack", "KIT-FILES.json"), "rb") as f:
+            if json.load(f).get("content_sha256") != sha:
+                raise SystemExit(1)
+        for top, dirs, files in os.walk(dest):   # REVIEW-1430 r2: every entry root-owned, nothing group/world writable
+            for n in dirs + files:
+                st = os.lstat(os.path.join(top, n))
+                if st.st_uid != owner or (not stat.S_ISLNK(st.st_mode) and st.st_mode & 0o022):
+                    raise SystemExit(1)
+    except (OSError, ValueError):
+        raise SystemExit(1)
+    raise SystemExit(0)
+elif cmd == "place":         # place KITS ID OWNER: KITS/ID.partial (just unpacked) becomes KITS/ID
+    kits, kid, owner = sys.argv[2], sys.argv[3], int(sys.argv[4])
+    if not NAME_RE.match(kid):
+        fail("bad kit id %r" % kid)
+    check_kits(kits, owner)
+    dest = os.path.join(kits, kid)
+    if os.path.isdir(dest + ".partial") and not os.path.islink(dest + ".partial"):
+        if os.path.lexists(dest):
+            shutil.rmtree(dest)
+        os.rename(dest + ".partial", dest)
+    if not owned_dir(dest, owner):
+        fail("place: %s is not an unpacked kit owned by uid %d" % (dest, owner))
+    out["placed"] = dest
+elif cmd == "activate":      # activate PREFIX KITS ID OWNER: remember the active kit as KITS/prev, flip PREFIX to KITS/ID
+    prefix, kits, kid, owner = sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])
+    if not NAME_RE.match(kid) or not good_path(prefix):
+        fail("bad kit id or prefix")
+    check_kits(kits, owner)
+    dest = os.path.join(kits, kid)
+    if not owned_dir(dest, owner):
+        fail("activate: %s is not an unpacked kit owned by uid %d" % (dest, owner))
+    old = os.path.realpath(prefix) if os.path.islink(prefix) else None
+    if old and old != dest:
+        flip(os.path.join(kits, "prev"), old)
+    flip(prefix, dest)
+    out.update(active=dest, prev=old if old != dest else None)
+elif cmd == "prune":         # prune PREFIX KITS KEEP_PREV OWNER: remove the kits no process uses
+    prefix, kits, keep_prev, owner = sys.argv[2], sys.argv[3], sys.argv[4] == "1", int(sys.argv[5])
+    if not check_kits(kits, owner):
+        fail("no kit folder")
+    active = os.path.realpath(prefix)
+    prevlink = os.path.join(kits, "prev")
+    prev = os.path.realpath(prevlink) if os.path.islink(prevlink) else None
+    removed, in_use = [], {}
+    for path in kit_dirs(kits, owner):
+        if os.path.dirname(path) != kits or path == active or (keep_prev and path == prev):
+            continue
+        pids = users(path)
+        if pids:
+            in_use[path] = pids[:8]
+            continue
+        shutil.rmtree(path)
+        removed.append(path)
+    if prev and not os.path.isdir(prev):
+        os.unlink(prevlink)
+    out.update(removed=removed, in_use=in_use, active=active)
+else:
+    fail("usage: kits|roots|rules|adopt|kept|place|activate|prune")
+print(json.dumps(out))
+'
 STOP_BG_PY='
 import json, os, pwd, signal, stat, sys
 holder, svc = sys.argv[1:3]
@@ -240,8 +483,22 @@ if [ -e /run/ios-linux-lab-1000/frostline-canon3/CHECKPOINT.md ] || [ -e /etc/fr
   elif [ "$MODE" = install ]; then bad "not a Frostline lab" "lab tree detected: refusing to install here"; exit 1
   else warn "not a Frostline lab" "lab tree detected: an install would refuse"; fi
 else ok "not a Frostline lab"; fi
-KIT_SHA=""; KIT_VER=""; KIT_REL=""
-if [ -n "$KIT" ]; then
+KIT_SHA=""; KIT_VER=""; KIT_DIR=0
+# REVIEW-1430 r2: the one kit name (KIT-FILES.json on stdin): "canon X.Y.Z" from the release, else the format version. Every kit
+# id (kit_id below) comes from it: the kit being installed, an unpacked --kit DIR and an adopted unversioned kit alike.
+kit_name(){ python3 -c 'import json,re,sys;d=json.load(sys.stdin);m=re.search(r"canon(\d+\.\d+(?:\.\d+){0,2})",str(d.get("release") or ""));print("canon "+m.group(1) if m else d.get("version",""))'; }
+if [ -n "$KIT" ] && [ -d "$KIT" ]; then
+  # REVIEW-1430 F4: an already unpacked kit in PREFIX-kits (frostline update --rollback re-activates the previous one): a
+  # checked kit directory there whose own content hash names it; nothing is unpacked, the rest of the install runs as usual.
+  kd=$(realpath -e -- "$KIT" 2>/dev/null || true); kst=$(stat -c '%u %a' -- "$kd" 2>/dev/null || true)
+  if [ -n "$kd" ] && [ -n "$kst" ] && [ "$(dirname -- "$kd")" = "${PREFIX}-kits" ] && [ ! -L "$KIT" ] && \
+     [ "${kst%% *}" = "$ROOT_UID" ] && [ $(( 8#${kst#* } & 8#022 )) -eq 0 ] && [ -f "$kd/stack/KIT-FILES.json" ]; then
+    KIT_SHA=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["content_sha256"])' "$kd/stack/KIT-FILES.json")
+    KIT_VER=$(kit_name < "$kd/stack/KIT-FILES.json")
+    KIT="$kd"; KIT_DIR=1
+    ok "kit" "$(basename "$kd") (unpacked in ${PREFIX}-kits, $KIT_VER, content ${KIT_SHA:0:12})"
+  else bad "kit" "$KIT is not an unpacked kit directory in ${PREFIX}-kits owned by root"; fi
+elif [ -n "$KIT" ]; then
   if [ -f "$KIT" ]; then
     if [ "$(od -An -tx1 -N4 -- "$KIT" | tr -d '[:space:]')" = 28b52ffd ] && ! command -v zstd >/dev/null; then
       echo "install.sh: this kit needs zstd. Run sudo apt-get install -y zstd, then retry." >&2
@@ -258,27 +515,37 @@ if [ -n "$KIT" ]; then
     grep -q '^\./stack/runtimes/ios-.*\.json$' <<< "$members" || missing_k+=("./stack/runtimes/ios-*.json")   # #1255 review R3
     if [ ${#missing_k[@]} -eq 0 ]; then
       KIT_SHA=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -c 'import json,sys;print(json.load(sys.stdin)["content_sha256"])')
-      KIT_VER=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -c 'import json,sys;print(json.load(sys.stdin).get("version",""))')
-      KIT_REL=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -c 'import json,re,sys;m=re.search(r"canon(\d+\.\d+(?:\.\d+){0,2})",str(json.load(sys.stdin).get("release") or ""));print("canon "+m.group(1) if m else "")')
-      [ -n "$KIT_REL" ] && KIT_VER="$KIT_REL"
+      KIT_VER=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | kit_name)
       ok "kit" "$(basename "$KIT") ($(du -h "$KIT" | cut -f1), $KIT_VER, content ${KIT_SHA:0:12})"
     else bad "kit" "$KIT lacks: ${missing_k[*]}"; fi
   else bad "kit" "$KIT not found"; fi
 else
   [ "$MODE" = install ] && bad "kit" "no frostline-kit-*.tar or .tar.zst next to install.sh: pass --kit FILE" || warn "kit" "no kit found: kit checks skipped (pass --kit FILE)"
 fi
-RESUME=0; UPGRADE=0
+RESUME=0; UPGRADE=0; LEGACY=0; OLD_ID=""
+KITS="${PREFIX}-kits"   # root ruling 9: the versioned kits; PREFIX links to the active one
+kit_id(){ printf '%s-%s' "${1:-kit}" "${2:0:12}" | tr -c 'A-Za-z0-9._-' '-'; }
+KIT_ID=$(kit_id "$KIT_VER" "$KIT_SHA")
+if [ "$KIT_DIR" = 1 ] && [ "$(basename -- "$KIT")" != "$KIT_ID" ]; then bad "kit" "$KIT is not named for its content ($KIT_ID)"; fi
 if [ -e "$PREFIX" ]; then
   cur=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["content_sha256"])' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
   if [ -n "$cur" ] && [ "$cur" = "$KIT_SHA" ]; then RESUME=1; ok "prefix" "$PREFIX holds this kit: resuming"
   elif [ -n "$cur" ] && [ -n "$KIT_SHA" ] && [ -x "$PREFIX/bin/frostline" ]; then   # canon4.23: upgrade in place
     UPGRADE=1; curver=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("release") or d.get("version",""))' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)   # canon4.37.6 (DOGFOOD-2 N4): the release (canon4.37.5), not the kit format number (4.12.0)
-    ok "prefix" "$PREFIX holds Frostline ${curver:-${cur:0:12}}: upgrading in place (runtime, apps and state kept)"
+    ok "prefix" "$PREFIX holds Frostline ${curver:-${cur:0:12}}: upgrading beside it (runtime, apps and state kept)"
   else bad "prefix" "$PREFIX holds another install (remove it, or pass --prefix DIR)"; fi
+  if [ "$UPGRADE" = 1 ] && [ ! -L "$PREFIX" ]; then   # an unversioned kit (a plain directory): adopted into KITS once
+    LEGACY=1; OLD_ID=$(kit_id "$(kit_name < "$PREFIX/stack/KIT-FILES.json")" "$cur")
+    warn "prefix" "$PREFIX is an unversioned kit: this one upgrade stops the running devices (later ones do not)"
+  fi
 else ok "prefix" "$PREFIX (new)"; fi
 
 WRAP=/usr/local/bin/frostline
-ours(){ [ -f "$1" ] && [ ! -L "$1" ] && grep -qF "$PREFIX/" "$1" && grep -qF 'frostline (install.sh)' "$1"; }
+# REVIEW-1430 r2: the wrapper carries a marker line naming its PREFIX (WRAP_MARK); a wrapper from before versioned kits names
+# "$PREFIX/" in its exec lines instead. The marker ends in "/" so that an older installer (whose ours() looks for "$PREFIX/"
+# and the "frostline (install.sh)" line) still recognises this wrapper: going back to an older kit by its tarball works.
+WRAP_MARK="# frostline-wrapper prefix=$PREFIX/"
+ours(){ [ -f "$1" ] && [ ! -L "$1" ] && grep -qF 'frostline (install.sh)' "$1" && { grep -qxF "$WRAP_MARK" "$1" || grep -qF "$PREFIX/" "$1"; }; }
 ours_old(){ [ -f "$1" ] && [ ! -L "$1" ] && grep -qF "exec $PREFIX/bin/frostline" "$1"; }
 if [ -e "$WRAP" ] || [ -L "$WRAP" ]; then
   if ours "$WRAP" || ours_old "$WRAP"; then ok "command" "$WRAP (this install's)"
@@ -634,6 +901,12 @@ if [ "$TEAM" = 1 ]; then
       doit "Add $ADMIN to frostline-admin and frostline-users" usermod -aG frostline-admin,frostline-users "$ADMIN"
   fi
 fi
+# The sudo rules (step 5) as a function (REVIEW-1430 F4): written once the new kit is unpacked (before PREFIX flips, so its
+# helpers are named before anything runs them) and again right after prune, so a pruned or rolled-back kit drops out at
+# once. Each write is visudo-checked and replaces the file atomically.
+write_sudoers() {
+  mapfile -t kit_roots < <(python3 -I -c "$KIT_SWITCH_PY" roots "$PREFIX" "$KITS" "$ROOT_UID" $([ "$PHASE" = apply ] || printf '%s' "$KIT_ID"))
+  if [ ${#kit_roots[@]} -eq 0 ]; then bad "sudoers" "no checked kit directory to name in the sudo rules"; [ "$PHASE" = apply ] && exit 1; return 0; fi
 SUDOERS=/etc/sudoers.d/frostline
 # lab 4 L4-0240 (review #3 R6): the draft goes into a fresh mktemp file (not a predictable /tmp name a local user could create first).
 # review 20 (root's tenth read): in the apply phase the candidate is a hidden SIBLING of the destination, so the replace is one
@@ -664,15 +937,24 @@ finally:
     os.close(dfd)
 '
 # SUDOERS_DRAFT_BEGIN
-# Name the service user's exact mount verbs. A wildcard would expose installer-only teardown,
-# and tmpfs is required for the private launch prefix.
-svc_rule="/usr/bin/python3 -B $PREFIX/stack/tools/killrun.py *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py mount *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py umount *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py tmpfs *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py image-install *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py image-mount *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py image-umount *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py image-remove *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py forward-guard --check, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py net-lock *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_nsguard.py *, /usr/bin/python3 -B $PREFIX/stack/tools/stallsnap.py *, /usr/bin/bash $PREFIX/stack/tools/sigtrace.sh *"
-forward_rule="/usr/bin/python3 -I -B $PREFIX/stack/tools/frostline_mount.py forward-run *"
-# Preserve UI-test overrides and app-child switches across sudo, plus device selection and
-# documented per-call tuning. Keep paths, programs and machine policy out of env_keep.
-cat > "$SUDOERS_TMP" <<EOF
-# Frostline (install.sh). The service user's PID-scoped teardown and diagnostics helpers:
-$SVC_USER ALL=(root) NOPASSWD: $svc_rule
+{
+  printf '%s\n' "# Frostline (install.sh). The service user's PID-scoped teardown and diagnostics helpers:"
+  # review 19/20 (root's ninth and tenth reads): the service account's helper line names the verbs it actually uses. The
+  # wildcard `frostline_mount.py *` also covered `forward-guard --uninstall-units`, so the teardown was reachable through
+  # the service account's sudo even though the helper refused it; the teardown now lives in an installer-only script
+  # (frostline_guard_uninstall.py) and this line cannot name it. `forward-guard --check` is the doctor's inspection.
+  # `tmpfs` is the launcher's private prefix mount (runner/run.sh); dropping it silently sends an eligible launch to disk.
+  svc_rule="/usr/bin/python3 -B $PREFIX/stack/tools/killrun.py *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py mount *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py umount *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py tmpfs *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py image-install *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py image-mount *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py image-umount *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py image-remove *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py forward-guard --check, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py net-lock *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_nsguard.py *, /usr/bin/python3 -B $PREFIX/stack/tools/stallsnap.py *, /usr/bin/bash $PREFIX/stack/tools/sigtrace.sh *"
+  # root ruling 9, REVIEW-1430 F2/F5: helpers run from the kit their caller resolved, so the rule above (written for PREFIX)
+  # is rendered once per checked kit directory: the resolved kit folders under PREFIX-kits (root-owned, never links), never
+  # the PREFIX link itself; an unversioned PREFIX (before its adoption) names itself. Literal paths, rendered by
+  # KIT_SWITCH_PY (no shell word splitting, globbing or pattern replacement).
+  render(){ python3 -I -c "$KIT_SWITCH_PY" rules "$PREFIX" "$1" "${kit_roots[@]}"; }
+  svc_rule=$(render "$svc_rule") || { echo "install.sh: the sudo rules could not be rendered" >&2; exit 1; }
+  printf '%s\n' "$SVC_USER ALL=(root) NOPASSWD: $svc_rule"
+  # Preserve UI-test overrides and app-child switches across sudo, plus device selection and
+  # documented per-call tuning. Keep paths, programs and machine policy out of env_keep.
+  cat <<EOF
 # The frostline command keeps these when it hands a command to the service user:
 Defaults>$SVC_USER env_keep += "FROSTLINE_OUTPUT FROSTLINE_CALLER NO_COLOR COLUMNS"
 Defaults>$SVC_USER env_keep += "FROSTLINE_UITEST_* FROSTLINE_UITARGET_* FROSTLINE_CHILD_ENV_*"
@@ -687,28 +969,32 @@ Defaults>$SVC_USER env_keep += "FROSTLINE_IOHID_INJECTOR FROSTLINE_OCR_FETCH FRO
 Defaults>$SVC_USER env_keep += "FROSTLINE_MONITOR_MIN_PERIOD_S"
 Defaults>$SVC_USER env_keep += "FROSTLINE_ADAPTIVE_RATE"
 EOF
-# Team forwards must enter under the member's own uid for ownership checks.
-if [ "$TEAM" != 1 ]; then
-  cat >> "$SUDOERS_TMP" <<EOF
-$SVC_USER ALL=(root) NOPASSWD: $forward_rule
-EOF
-fi
-if [ "$ADMIN_RULE" = 1 ] && [ -n "$ADMIN" ]; then
-  cat >> "$SUDOERS_TMP" <<EOF
-$ADMIN ALL=($SVC_USER) NOPASSWD: $PREFIX/bin/frostline
-$ADMIN ALL=(root) NOPASSWD: $forward_rule
-EOF
-fi
-if [ "$TEAM" = 1 ]; then
-  cat >> "$SUDOERS_TMP" <<EOF
-%frostline-users ALL=($SVC_USER) NOPASSWD: $PREFIX/bin/frostline
-%frostline-users ALL=(root) NOPASSWD: $forward_rule
-EOF
-fi
+  # Forward setup enters the privileged supervisor directly so sudo still knows the member's uid (one entry per kit).
+  forward_rule="/usr/bin/python3 -I -B $PREFIX/stack/tools/frostline_mount.py forward-run *"
+  forward_rule=$(render "$forward_rule") || exit 1
+  bin_rule=$(render "$PREFIX/bin/frostline") || exit 1   # the CLI, per kit (the wrapper resolves PREFIX once)
+  # review 13 I1: on a team box a forward must come from the member's own account (request() refuses the service uid
+  # there, and device code runs as the service user), so the service user gets no root forward-run at all; the
+  # %frostline-users line below is the way in. Single-user boxes keep it: the box has no member to name the caller.
+  if [ "$TEAM" != 1 ]; then
+    printf '%s\n' "$SVC_USER ALL=(root) NOPASSWD: $forward_rule"
+  fi
+  if [ "$ADMIN_RULE" = 1 ] && [ -n "$ADMIN" ]; then
+    printf '%s\n' "# The admin who installed Frostline runs it without a password (only this command, only as $SVC_USER):"
+    printf '%s\n' "$ADMIN ALL=($SVC_USER) NOPASSWD: $bin_rule"
+    printf '%s\n' "$ADMIN ALL=(root) NOPASSWD: $forward_rule"
+  fi
+  if [ "$TEAM" = 1 ]; then   # lab 4 L4-0226: everyone in frostline-users runs it (as themselves to the CLI: sudo names them)
+    printf '%s\n' "# Team box: members of frostline-users run frostline (only this command, only as $SVC_USER):"
+    printf '%s\n' "%frostline-users ALL=($SVC_USER) NOPASSWD: $bin_rule"
+    printf '%s\n' "%frostline-users ALL=(root) NOPASSWD: $forward_rule"
+  fi
+} > "$SUDOERS_TMP"
 # SUDOERS_DRAFT_END
 if [ -e "$SUDOERS" ] && cmp -s "$SUDOERS" "$SUDOERS_TMP"; then ok "sudoers" "$SUDOERS"; rm -f "$SUDOERS_TMP"
 else doit "Sudo rules${ADMIN:+ (incl. $ADMIN runs frostline)}" sh -c 'chmod 0440 "$1" && visudo -c -f "$1" >/dev/null && python3 -I -c "$2" "$1" "$3"' _ "$SUDOERS_TMP" "$SUDOERS_APPLY_PY" "$SUDOERS"; fi
 rm -f "$SUDOERS_TMP"   # L4-0240: a plan run (or a refused draft) leaves no file behind
+}
 
 # ---- 6. files ---------------------------------------------------------------------------------------------------------
 # The box service is held for the whole switch by a root-owned lock, then stopped, socket included. Both units carry
@@ -729,7 +1015,7 @@ if [ -e /etc/systemd/system/frostline-core.socket ] || [ -e /etc/systemd/system/
   systemctl stop frostline-core.socket frostline-core.service
 fi'
 doit "Hold the Frostline core for the switch" sh -c "$CORE_HOLD_SH"
-if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's devices and background jobs run in the service user's own systemd manager
+if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's background jobs (and, on an unversioned kit, its devices)
   SVC_UID=$(id -u "$SVC_USER")
   # canon4.34: the background shared-cache job setup starts runs outside that manager and outlived it: after an update it kept the
   # background lock (reorder passes, ~30 min), so the new kit's cache never built and every launch ran uncached beside its launches
@@ -743,13 +1029,34 @@ if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's devices and background 
   if [ -f /etc/systemd/system/frostline-readahead.service ]; then
     doit "Stop runtime page prefetch" systemctl stop frostline-readahead.service
   fi
-  doit "Stop the running Frostline" systemctl stop "user@$SVC_UID.service"
   doit "Clear the previous kit's boot replay selection" sudo -u "$SVC_USER" rm -f -- "$STATE/protected/readahead/.gen-last.json"
-  doit "Old kit to $PREFIX.prev" sh -c "rm -rf '$PREFIX.prev' && mv '$PREFIX' '$PREFIX.prev'"
-  doit "Start the service user's manager" systemctl start "user@$SVC_UID.service"
+  # root ruling 9: running devices are not stopped; they keep their kit. Only an unversioned kit's devices are, once.
+  if [ "$LEGACY" = 1 ]; then
+    doit "Stop the running Frostline (once: unversioned kit)" systemctl stop "user@$SVC_UID.service"
+    doit "Old kit to $KITS/$OLD_ID" python3 -I -c "$KIT_SWITCH_PY" adopt "$PREFIX" "$KITS" "$OLD_ID" "$ROOT_UID"
+    doit "Start the service user's manager" systemctl start "user@$SVC_UID.service"
+  fi
 fi
-if [ "$RESUME" = 0 ]; then
-  doit "Files in $PREFIX" sh -c "mkdir -p '$PREFIX' && tar -xf '$KIT' -C '$PREFIX' --no-same-owner && chown -R root:root '$PREFIX' && chmod -R a+rX,go-w '$PREFIX'"
+if [ "$PHASE" != apply ]; then
+  write_sudoers   # a plan: the rules this install would write
+elif [ "$RESUME" = 0 ]; then
+  if [ -L "$PREFIX" ] || [ ! -e "$PREFIX" ]; then   # versioned: unpack beside the active kit, then flip PREFIX
+    doit "Kit folder $KITS" python3 -I -c "$KIT_SWITCH_PY" kits "$KITS" "$ROOT_UID"   # a real root-owned 0755 dir, never a link
+    if python3 -I -c "$KIT_SWITCH_PY" kept "$KITS" "$KIT_ID" "$KIT_SHA" "$ROOT_UID" > /dev/null 2>&1; then
+      # reused (a rollback, or a re-install of a kit still kept): only when its whole tree is already root-owned and closed to
+      # group and others (REVIEW-1430 r2); anything else is unpacked again from the kit
+      ok "Files in $KITS/$KIT_ID" "kept (checked: root-owned, not group or world writable)"
+    else
+      doit "Files in $KITS/$KIT_ID" sh -c "rm -rf '$KITS/$KIT_ID.partial' && mkdir -m 0755 '$KITS/$KIT_ID.partial' && tar -xf '$KIT' -C '$KITS/$KIT_ID.partial' --no-same-owner && chown -R root:root '$KITS/$KIT_ID.partial' && chmod -R a+rX,go-w '$KITS/$KIT_ID.partial'"
+    fi
+    doit "Kit in place: $KITS/$KIT_ID" python3 -I -c "$KIT_SWITCH_PY" place "$KITS" "$KIT_ID" "$ROOT_UID"
+    write_sudoers   # the new kit is named before PREFIX points at it
+    doit "Active kit: $PREFIX -> $KITS/$KIT_ID" python3 -I -c "$KIT_SWITCH_PY" activate "$PREFIX" "$KITS" "$KIT_ID" "$ROOT_UID"
+    # REVIEW-1430 F3: the long-running guard monitor runs a root helper by PREFIX; restart it on the new kit
+    doit "Guard monitor on the new kit" sh -c "systemctl try-restart frostline-forward-guard-monitor.service || true"
+  else bad "prefix" "$PREFIX is still a directory: the switch to versioned kits did not happen"; exit 1; fi
+else
+  write_sudoers   # a resume: the same kit, the rules as they should be now
 fi
 doit "State in $STATE" sh -c "install -d -o root -g root -m 0755 /etc/frostline && printf '%s\n' '$STATE' > /etc/frostline/state && printf '%s\n' '$PREFIX' > /etc/frostline/home && printf '%s\n' '$SVC_USER' > /etc/frostline/user && chmod 0644 /etc/frostline/state /etc/frostline/home /etc/frostline/user"
 doit "State folders in $STATE" state_dirs "$STATE" "$STATE/home" "$STATE/cache" "$STATE/apps" "$STATE/logs" "$STATE/core-io"
@@ -757,13 +1064,25 @@ doit "State folders in $STATE" state_dirs "$STATE" "$STATE/home" "$STATE/cache" 
 # an existing entry is left alone: frostline_mount.py checks it on a descriptor before every use)
 doit "The image store in $STATE/images" sh -c "mkdir -m 0755 '$STATE/images' 2>/dev/null || true"
 WRAPPER="#!/bin/sh
-# frostline (install.sh): the CLI runs as the service user; from any other account it is handed over with sudo
-export FROSTLINE_HOME=$PREFIX FROSTLINE_STATE=$STATE FROSTLINE_WRAPPER=$WRAP
-if [ \"\$(id -un)\" = $SVC_USER ]; then exec $PREFIX/bin/frostline \"\$@\"; fi
+# frostline (install.sh): the CLI runs as the service user; from any other account it is handed over with sudo.
+# PREFIX is a link to the active kit: it is resolved once here, so this command and everything it starts use one kit
+# (root ruling 9, REVIEW-1430 F2) and the sudo rules name the paths of that kit.
+$WRAP_MARK
+K=\$(readlink -f $PREFIX) || exit 1
+export FROSTLINE_HOME=\$K FROSTLINE_STATE=$STATE FROSTLINE_WRAPPER=$WRAP
+if [ \"\$(id -un)\" = $SVC_USER ]; then exec \$K/bin/frostline \"\$@\"; fi
 if [ \"\${1:-}\" = update ] && [ -f /usr/local/lib/frostline/frostline_update.py ]; then exec python3 -B /usr/local/lib/frostline/frostline_update.py \"\$@\"; fi
-exec python3 -B $PREFIX/stack/tools/frostline_client.py \"\$@\"
+exec python3 -B \$K/stack/tools/frostline_client.py \"\$@\"
 "
-doit "The frostline command" sh -c "printf '%s' '$WRAPPER' > '$WRAP.tmp.$$' && chmod 0755 '$WRAP.tmp.$$' && mv -f '$WRAP.tmp.$$' '$WRAP'"
+# REVIEW-1430 r2: written without any shell quoting of its text (printf of a variable to a new temp file), checked (sh -n, the
+# marker, the exact text), then renamed over WRAP; any failure fails the install
+write_wrapper(){
+  local t; t=$(mktemp "$WRAP.tmp.XXXXXX") || return 1
+  if printf '%s' "$WRAPPER" > "$t" && chmod 0755 "$t" && sh -n "$t" && ours "$t" && [ "$(cat -- "$t"; printf x)" = "${WRAPPER}x" ] \
+     && mv -f -- "$t" "$WRAP"; then return 0; fi
+  rm -f -- "$t"; echo "install.sh: could not write $WRAP" >&2; return 1
+}
+doit "The frostline command" write_wrapper
 # canon4.34: `frostline update` (run as the admin) lives outside the kit, so it works from whichever kit is active after a rollback
 if [ "$PHASE" = preflight ] || [ -f "$PREFIX/stack/tools/frostline_update.py" ]; then
   doit "The frostline update command" sh -c "install -d -m 0755 /usr/local/lib/frostline && install -m 0644 '$PREFIX/stack/tools/frostline_update.py' /usr/local/lib/frostline/frostline_update.py"
@@ -948,7 +1267,7 @@ elif [ "$RUN_SETUP" = 1 ]; then would "runtime" "frostline setup (Apple iOS 26.5
 else
   say INFO "runtime" "skipped (--no-setup); later: frostline setup"
   if [ "$PHASE" = apply ] && [ -f "$STATE/machine.json" ] && [ -f "$PREFIX/stack/tools/frostline_setup.py" ]; then
-    doit "Base-layer custody" sudo -u "$SVC_USER" -H env FROSTLINE_HOME="$PREFIX" FROSTLINE_STATE="$STATE" /usr/bin/nice -n 19 /usr/bin/python3 -B "$PREFIX/stack/tools/frostline_setup.py" --refresh-custody --json
+    doit "Base-layer custody" sudo -u "$SVC_USER" -H env FROSTLINE_HOME="$(readlink -f "$PREFIX")" FROSTLINE_STATE="$STATE" /usr/bin/nice -n 19 /usr/bin/python3 -B "$(readlink -f "$PREFIX")/stack/tools/frostline_setup.py" --refresh-custody --json
   fi
 fi
 
@@ -971,7 +1290,11 @@ echo
 if [ "$MODE" = check ]; then
   echo "  ${D}$WOULD change$([ $WOULD = 1 ] || echo s) would be made. Nothing was changed.${N}"; [ "$FAIL" -eq 0 ]; exit $?
 fi
-if [ "$UPGRADE" = 1 ] && [ "$RUN_SETUP" = 1 ] && [ "$KEEP_PREV" = 0 ]; then rm -rf "$PREFIX.prev"; log "upgrade: removed $PREFIX.prev"; fi   # canon4.23 (canon4.34: unless --keep-prev)
+if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ]; then   # retired kits nobody uses any more (root ruling 9), on every install
+  log "upgrade: $(python3 -I -c "$KIT_SWITCH_PY" prune "$PREFIX" "$KITS" "$KEEP_PREV" "$ROOT_UID" 2>&1)"
+  rm -rf "$PREFIX.prev"   # canon4.23's unversioned leftover, if an older install left one
+  write_sudoers   # REVIEW-1430 F4: a pruned (or rolled-back-from, unused) kit's rules go at once
+fi
 ELAPSED=$(( $(date +%s) - T0 ))
 newver=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("release") or "")' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
 [ "$UPGRADE" = 1 ] && echo "${G}${OKM}${N} ${B}Upgraded from ${curver:-the previous kit}${newver:+ to $newver}${N}  ${D}(your apps and their data are kept)${N}"

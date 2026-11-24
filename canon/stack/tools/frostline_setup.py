@@ -2496,7 +2496,8 @@ def mount_helper(*args, stdin=None):
     home = os.environ.get('FROSTLINE_HOME')
     if not home:
         raise SetupError('runtime images need an installed kit (its root mount helper)')
-    return subprocess.Popen(['sudo', '-n', '/usr/bin/python3', '-B', str(Path(home) / 'stack/tools/frostline_mount.py')] + list(args),
+    # the resolved kit (REVIEW-1430 F2): the sudo rules name kit directories, never the PREFIX link
+    return subprocess.Popen(['sudo', '-n', '/usr/bin/python3', '-B', str(Path(os.path.realpath(home)) / 'stack/tools/frostline_mount.py')] + list(args),
                             stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 

@@ -1,0 +1,686 @@
+"""Versioned kits (root ruling 9) and REVIEW-1430: install.sh unpacks each kit beside the active one under PREFIX-kits and
+flips PREFIX, a link, in one rename. The kit folder and every kit directory are checked (real, root-owned, not writable by
+others), the sudo rules name only checked, resolved kit directories (rendered without shell expansion), and a retired kit
+is removed only when no process uses it. KIT_SWITCH_PY runs here on scratch trees with this account as the owner."""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parents[1]
+KIT = TOOLS.parent / "kit"
+INSTALL = (KIT / "install.sh").read_text()
+sys.path.insert(0, str(TOOLS))
+ME = os.getuid()
+
+
+def switch_py() -> str:
+    m = re.search(r"^KIT_SWITCH_PY='\n(.*?)^'\n", INSTALL, re.S | re.M)
+    if not m:
+        raise AssertionError("KIT_SWITCH_PY not found in install.sh")
+    return m.group(1)
+
+
+def run(*args: str, ok: bool = True) -> dict:
+    p = subprocess.run(
+        [sys.executable, "-I", "-c", switch_py(), *args],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if ok and p.returncode:
+        raise AssertionError(f"{args}: {p.stdout} {p.stderr}")
+    if not ok and not p.returncode:
+        raise AssertionError(f"{args} was accepted: {p.stdout}")
+    try:
+        return (
+            json.loads(p.stdout.splitlines()[-1])
+            if p.stdout.strip() and p.stdout.strip().startswith("{")
+            else {"lines": p.stdout.splitlines()}
+        )
+    except json.JSONDecodeError:
+        return {"lines": p.stdout.splitlines()}
+
+
+def kit(path: Path, tag: str) -> Path:
+    (path / "stack" / "tools").mkdir(parents=True)
+    (path / "stack" / "tools" / "marker").write_text(tag)
+    os.chmod(path, 0o755)
+    return path
+
+
+class Switch(unittest.TestCase):
+    def setUp(self) -> None:
+        top = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        os.chmod(top, 0o755)
+        self.top = Path(os.path.realpath(top))
+        self.prefix = str(self.top / "frostline")
+        self.kits = str(self.top / "frostline-kits")
+
+    def marker(self) -> str:
+        return (Path(self.prefix) / "stack" / "tools" / "marker").read_text()
+
+    def install(self, kit_id: str, tag: str) -> dict:
+        run("kits", self.kits, str(ME))
+        kit(Path(self.kits) / (kit_id + ".partial"), tag)
+        run("place", self.kits, kit_id, str(ME))
+        return run("activate", self.prefix, self.kits, kit_id, str(ME))
+
+    def roots(self, planned: str = "") -> list[str]:
+        return run(
+            "roots", self.prefix, self.kits, str(ME), *([planned] if planned else [])
+        )["lines"]
+
+    def test_an_unversioned_prefix_is_adopted_then_flipped(self) -> None:
+        kit(Path(self.prefix), "old")
+        self.assertEqual(
+            self.roots(), [self.prefix]
+        )  # before its adoption the unversioned kit names itself
+        run("adopt", self.prefix, self.kits, "old-1", str(ME))
+        self.assertTrue(os.path.islink(self.prefix))
+        out = self.install("new-2", "new")
+        self.assertEqual(self.marker(), "new")
+        self.assertEqual(out["prev"], os.path.join(self.kits, "old-1"))
+        self.assertFalse(os.path.exists(os.path.join(self.kits, "new-2.partial")))
+
+    # F2: the rules never name the PREFIX link, only the checked kit directories
+    def test_the_roots_are_the_kit_directories_never_the_prefix_link(self) -> None:
+        self.install("a-1", "a")
+        self.install("b-2", "b")
+        self.assertEqual(
+            self.roots(),
+            [os.path.join(self.kits, "a-1"), os.path.join(self.kits, "b-2")],
+        )
+        self.assertNotIn(self.prefix, self.roots())
+
+    # F1: a kit folder that is a link, or writable by others, is refused; a kit dir of another owner is not authorized
+    def test_the_kit_folder_and_kit_dirs_are_checked(self) -> None:
+        self.install("a-1", "a")
+        os.chmod(os.path.join(self.kits, "a-1"), 0o777)
+        self.assertEqual(
+            self.roots(), []
+        )  # a group/other-writable kit dir is never named
+        os.chmod(os.path.join(self.kits, "a-1"), 0o755)
+        os.chmod(self.kits, 0o777)
+        run("roots", self.prefix, self.kits, str(ME), ok=False)
+        os.chmod(self.kits, 0o755)
+        elsewhere = self.top / "elsewhere"
+        elsewhere.mkdir(mode=0o755)
+        os.rename(self.kits, str(self.top / "kits-real"))
+        os.symlink(
+            str(self.top / "kits-real"), self.kits
+        )  # PREFIX-kits replaced by a link
+        run("roots", self.prefix, self.kits, str(ME), ok=False)
+        run("prune", self.prefix, self.kits, "0", str(ME), ok=False)
+        run("roots", self.prefix, self.kits, str(ME + 1), ok=False)  # another owner
+
+    # F5: rules are literal and only for allowed paths; a glob, space or "&" in a path is refused
+    def test_rules_are_rendered_literally_and_refuse_odd_paths(self) -> None:
+        t = "/usr/bin/python3 -B /opt/frostline/stack/tools/killrun.py *"
+        out = run(
+            "rules",
+            "/opt/frostline",
+            t,
+            "/opt/frostline-kits/a-1",
+            "/opt/frostline-kits/b-2",
+        )["lines"][0]
+        self.assertEqual(
+            out.split(", "),
+            [
+                t.replace("/opt/frostline/", r + "/")
+                for r in ("/opt/frostline-kits/a-1", "/opt/frostline-kits/b-2")
+            ],
+        )
+        for bad in (
+            "/opt/frostline-kits/a*",
+            "/opt/frostline-kits/a b",
+            "/opt/frostline-kits/a&b",
+            "/opt//x",
+            "/opt/x/../y",
+        ):
+            run("rules", "/opt/frostline", t, bad, ok=False)
+        run("rules", "/opt/frost line", t, "/opt/frostline-kits/a-1", ok=False)
+
+    # F3: the active kit and a kit a live sudo helper names (cmdline) are never pruned; an unused one is
+    def test_prune_keeps_the_active_kit_and_a_live_helpers_kit(self) -> None:
+        self.install("a-1", "a")
+        self.install("b-2", "b")
+        self.install("c-3", "c")
+        a_dir = os.path.join(self.kits, "a-1")
+        helper = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import time; time.sleep(30)",
+                os.path.join(a_dir, "stack/tools/frostline_mount.py"),
+            ],
+            cwd="/",
+            env={"PATH": os.environ["PATH"]},
+        )  # a sudo-run helper: only its cmdline names the kit
+        self.addCleanup(helper.wait)
+        self.addCleanup(helper.kill)
+        time.sleep(0.2)
+        out = run("prune", self.prefix, self.kits, "0", str(ME))
+        self.assertIn(a_dir, out["in_use"])
+        self.assertEqual(out["removed"], [os.path.join(self.kits, "b-2")])
+        self.assertEqual(out["active"], os.path.join(self.kits, "c-3"))
+        self.assertTrue(os.path.isdir(os.path.join(self.kits, "c-3")))
+        self.assertEqual(self.marker(), "c")
+
+    def test_a_long_running_client_keeps_its_kit_by_its_environment(self) -> None:
+        self.install("a-1", "a")
+        a_dir = os.path.join(self.kits, "a-1")
+        client = subprocess.Popen(
+            ["sleep", "30"],
+            cwd="/",
+            env={"PATH": os.environ["PATH"], "FROSTLINE_HOME": a_dir},
+        )
+        self.addCleanup(client.wait)
+        self.addCleanup(client.kill)
+        self.install("b-2", "b")
+        time.sleep(0.2)
+        self.assertIn(
+            a_dir, run("prune", self.prefix, self.kits, "0", str(ME))["in_use"]
+        )
+
+    def test_a_kept_kit_is_reused_only_when_its_whole_tree_is_closed(self) -> None:
+        # REVIEW-1430 r2: checked BEFORE any chown; anything else is unpacked again
+        run("kits", self.kits, str(ME))
+        d = kit(Path(self.kits) / "k-1", "k")
+        (d / "stack/KIT-FILES.json").write_text(
+            json.dumps({"content_sha256": "s" * 64})
+        )
+        subprocess.run(
+            ["chmod", "-R", "go-w", str(d)], check=True
+        )  # whatever this account's umask is
+        run("kept", self.kits, "k-1", "s" * 64, str(ME))
+        run(
+            "kept", self.kits, "k-1", "t" * 64, str(ME), ok=False
+        )  # another kit's content
+        os.chmod(
+            d / "stack/tools/marker", 0o664
+        )  # one group-writable file deep in the tree
+        run("kept", self.kits, "k-1", "s" * 64, str(ME), ok=False)
+        os.chmod(d / "stack/tools/marker", 0o644)
+        os.chmod(d / "stack/tools", 0o777)
+        run("kept", self.kits, "k-1", "s" * 64, str(ME), ok=False)
+        os.chmod(d / "stack/tools", 0o755)
+        run("kept", self.kits, "k-1", "s" * 64, str(ME + 1), ok=False)  # another owner
+        (Path(self.kits) / "k-2").symlink_to(d)
+        run(
+            "kept", self.kits, "k-2", "s" * 64, str(ME), ok=False
+        )  # a link is never a kit
+        run("kept", self.kits, "missing", "s" * 64, str(ME), ok=False)
+
+    def test_an_unversioned_prefix_is_named_only_when_it_is_closed(self) -> None:
+        kit(Path(self.prefix), "old")
+        self.assertEqual(self.roots(), [self.prefix])
+        os.chmod(self.prefix, 0o777)
+        run("roots", self.prefix, self.kits, str(ME), ok=False)
+        os.chmod(self.prefix, 0o755)
+        run("roots", self.prefix, self.kits, str(ME + 1), ok=False)
+
+    def test_keep_prev_keeps_the_previous_kit(self) -> None:
+        self.install("a-1", "a")
+        self.install("b-2", "b")
+        self.assertEqual(
+            run("prune", self.prefix, self.kits, "1", str(ME))["removed"], []
+        )
+
+
+class InstallScript(unittest.TestCase):
+    def test_prefix_parents_ok(self) -> None:
+        # the real system's root-owned folders: nothing is created; ROOT_UID is the real root
+        m = re.search(r"^state_parents_ok\(\) \{.*?^\}\n", INSTALL, re.S | re.M)
+        n = re.search(r"^prefix_parents_ok\(\) \{.*?^\}\n", INSTALL, re.S | re.M)
+        assert m is not None and n is not None
+
+        def ok(prefix: str) -> bool:
+            script = "ROOT_UID=0\n" + m.group(0) + n.group(0) + 'prefix_parents_ok "$1"'
+            return (
+                subprocess.run(
+                    ["bash", "-c", script, "_", prefix], capture_output=True
+                ).returncode
+                == 0
+            )
+
+        self.assertTrue(ok("/opt/frostline-test-prefix"))  # / and /opt: root's, 0755
+        self.assertTrue(ok("/usr/local/frostline-test"))
+        self.assertFalse(ok("/tmp/frostline"))  # /tmp is writable by everyone
+        if os.path.islink("/bin"):
+            self.assertFalse(
+                ok("/bin/frostline")
+            )  # a parent that is a link (merged /usr)
+        for bad in (
+            "/opt/a b",
+            "/opt/a&b",
+            "/opt/a*",
+            "/opt//x",
+            "/opt/x/",
+            "relative",
+            "/",
+        ):
+            self.assertFalse(ok(bad), bad)
+
+    def test_the_prefix_check_runs_before_anything(self) -> None:
+        self.assertIn('if ! bad_prefix=$(prefix_parents_ok "$PREFIX"); then', INSTALL)
+
+    def test_sudoers_are_written_before_the_flip_and_again_after_prune(self) -> None:
+        place = INSTALL.index('doit "Kit in place: $KITS/$KIT_ID"')
+        first = INSTALL.index(
+            "write_sudoers   # the new kit is named before PREFIX points at it"
+        )
+        flip = INSTALL.index('doit "Active kit: $PREFIX -> $KITS/$KIT_ID"')
+        self.assertLess(place, first)
+        self.assertLess(first, flip)
+        prune = INSTALL.index(
+            'KIT_SWITCH_PY" prune "$PREFIX" "$KITS" "$KEEP_PREV" "$ROOT_UID"'
+        )
+        self.assertLess(prune, INSTALL.index("write_sudoers   # REVIEW-1430 F4", prune))
+
+    def test_the_rules_are_rendered_by_the_helper_never_by_shell_expansion(
+        self,
+    ) -> None:
+        self.assertNotIn("per_kit", INSTALL)
+        self.assertIn(
+            'render(){ python3 -I -c "$KIT_SWITCH_PY" rules "$PREFIX" "$1" "${kit_roots[@]}"; }',
+            INSTALL,
+        )
+        self.assertIn('bin_rule=$(render "$PREFIX/bin/frostline")', INSTALL)
+        self.assertNotRegex(INSTALL, r"NOPASSWD: \$PREFIX/bin/frostline")
+
+    def wrapper_script(self) -> str:
+        mark = re.search(r'^WRAP_MARK="[^\n]*"\n', INSTALL, re.M)
+        ours = re.search(r"^ours\(\)\{[^\n]*\n", INSTALL, re.M)
+        text = re.search(r'^WRAPPER="#!/bin/sh\n.*?^"\n', INSTALL, re.S | re.M)
+        write = re.search(r"^write_wrapper\(\)\{\n.*?^\}\n", INSTALL, re.S | re.M)
+        doit = re.search(r"^doit\(\) \{.*?^\}\n", INSTALL, re.S | re.M)
+        assert mark and ours and text and write and doit
+        return (
+            "log(){ :; }; would(){ :; }; PHASE=apply; VERBOSE=0; LOG=/dev/null; G= R= N= D= OKM= BADM=\n"
+            + mark.group(0)
+            + ours.group(0)
+            + text.group(0)
+            + write.group(0)
+            + doit.group(0)
+        )
+
+    def test_the_wrapper_is_written_checked_and_runs_the_resolved_kit(self) -> None:
+        # REVIEW-1430 r2 blocker 1: an apostrophe in the text once broke a single-quoted sh -c printf (root ran the client
+        # and the wrapper was never written, exit 0). Here the real block writes it, and the result is run.
+        with tempfile.TemporaryDirectory() as top:
+            t = Path(os.path.realpath(top))
+            real = kit(t / "frostline-kits" / "k-1", "k")
+            (real / "stack/tools/frostline_client.py").write_text(
+                "import os, sys\nprint(os.environ['FROSTLINE_HOME'], *sys.argv[1:])\n"
+            )
+            prefix = t / "frostline"
+            prefix.symlink_to(real)
+            wrap = t / "bin" / "frostline"
+            wrap.parent.mkdir()
+            env = dict(
+                os.environ,
+                PREFIX=str(prefix),
+                STATE=str(t / "state"),
+                SVC_USER="nobody-flt",
+                WRAP=str(wrap),
+            )
+            script = self.wrapper_script()
+            done = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    "set -u\n" + script + 'doit "The frostline command" write_wrapper\n'
+                    'ours "$WRAP" && echo OURS\nprintf %s "$WRAPPER" | cmp -s - "$WRAP" && echo SAME\n',
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("OURS", done.stdout)
+            self.assertIn("SAME", done.stdout)
+            self.assertEqual(os.stat(wrap).st_mode & 0o777, 0o755)
+            self.assertEqual(subprocess.run(["sh", "-n", str(wrap)]).returncode, 0)
+            self.assertEqual(
+                [p.name for p in wrap.parent.iterdir()], ["frostline"]
+            )  # no temp file left
+            got = subprocess.run(
+                [str(wrap), "status", "it's"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(
+                got.stdout.split(), [str(real), "status", "it's"]
+            )  # FROSTLINE_HOME = the resolved kit
+
+    def test_a_wrapper_that_cannot_be_written_fails_the_install(self) -> None:
+        with tempfile.TemporaryDirectory() as top:
+            env = dict(
+                os.environ,
+                PREFIX="/opt/frostline",
+                STATE="/var/lib/frostline",
+                SVC_USER="frostline",
+                WRAP=str(Path(top) / "missing-dir" / "frostline"),
+            )
+            done = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    self.wrapper_script()
+                    + 'doit "The frostline command" write_wrapper\necho NOT-REACHED\n',
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertNotEqual(done.returncode, 0)
+            self.assertNotIn("NOT-REACHED", done.stdout)
+        self.assertIn('doit "The frostline command" write_wrapper', INSTALL)
+        self.assertNotIn("printf '%s' '$WRAPPER'", INSTALL)
+
+    def test_each_post_write_check_failing_fails_the_install_and_keeps_the_old_wrapper(
+        self,
+    ) -> None:
+        # REVIEW-1430 r3: each check in write_wrapper (sh -n, the marker, the exact text) must on its own stop the install,
+        # leave the existing wrapper untouched and remove the temp file. Each case breaks one check after the real block loads.
+        breaks = {
+            "sh -n": 'sh(){ if [ "$1" = -n ]; then return 1; fi; command sh "$@"; }\n',
+            "marker": "ours(){ return 1; }\n",
+            "exact text": 'cat(){ command cat "$@"; printf drift; }\n',
+        }
+        for name, shim in breaks.items():
+            with self.subTest(check=name), tempfile.TemporaryDirectory() as top:
+                wrap = Path(top) / "bin" / "frostline"
+                wrap.parent.mkdir()
+                wrap.write_text("#!/bin/sh\necho old\n")
+                env = dict(
+                    os.environ,
+                    PREFIX="/opt/frostline",
+                    STATE="/var/lib/frostline",
+                    SVC_USER="frostline",
+                    WRAP=str(wrap),
+                )
+                done = subprocess.run(
+                    [
+                        "bash",
+                        "-c",
+                        self.wrapper_script()
+                        + shim
+                        + 'doit "The frostline command" write_wrapper\necho NOT-REACHED\n',
+                    ],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertNotIn("NOT-REACHED", done.stdout)
+                self.assertEqual(wrap.read_text(), "#!/bin/sh\necho old\n")
+                self.assertEqual([p.name for p in wrap.parent.iterdir()], ["frostline"])
+
+    def test_ours_knows_the_new_wrapper_and_the_one_before_versioned_kits(self) -> None:
+        # REVIEW-1430 r2 blocker 2: the next upgrade after the new wrapper is written must recognise it
+        with tempfile.TemporaryDirectory() as top:
+            t = Path(top)
+            old = t / "old"
+            old.write_text(
+                "#!/bin/sh\n# frostline (install.sh): the CLI runs as the service user; from any other account it is handed"
+                " over with sudo\nexport FROSTLINE_HOME=/opt/frostline FROSTLINE_STATE=/var/lib/frostline\n"
+                'exec python3 -B /opt/frostline/stack/tools/frostline_client.py "$@"\n'
+            )
+            other = t / "other"
+            other.write_text('#!/bin/sh\nexec /usr/bin/something-else "$@"\n')
+            env = dict(
+                os.environ,
+                PREFIX="/opt/frostline",
+                STATE="/var/lib/frostline",
+                SVC_USER="frostline",
+                WRAP=str(t / "new"),
+            )
+            done = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    self.wrapper_script() + "write_wrapper || exit 9\n"
+                    'for f in "$WRAP" "$1" "$2"; do ours "$f" && echo yes || echo no; done\n'
+                    'PREFIX=/opt/frostline2; WRAP_MARK="# frostline-wrapper prefix=$PREFIX"; ours "$WRAP" && echo yes || echo no\n',
+                    "_",
+                    str(old),
+                    str(other),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(
+                done.stdout.split(), ["yes", "yes", "no", "no"], done.stderr
+            )
+
+    def test_an_older_installer_recognises_the_new_wrapper(self) -> None:
+        # the drill (r13): B10's installer refused the new wrapper ("not Frostline's"), so going back to an older kit by
+        # its tarball failed. These are the checks of every installer before versioned kits (canon4.37.18 and main).
+        old_ours = (
+            'ours(){ [ -f "$1" ] && [ ! -L "$1" ] && grep -qF "$PREFIX/" "$1" && '
+            "grep -qF 'frostline (install.sh)' \"$1\"; }\n"
+        )
+        with tempfile.TemporaryDirectory() as top:
+            env = dict(
+                os.environ,
+                PREFIX="/opt/frostline",
+                STATE="/var/lib/frostline",
+                SVC_USER="frostline",
+                WRAP=str(Path(top) / "frostline"),
+            )
+            done = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    self.wrapper_script()
+                    + "write_wrapper || exit 9\n"
+                    + old_ours
+                    + 'ours "$WRAP" && echo OLD-INSTALLER-OK\n',
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertIn("OLD-INSTALLER-OK", done.stdout, done.stderr)
+
+    def test_an_adopted_kit_and_a_kit_dir_get_the_same_id(self) -> None:
+        # REVIEW-1430 r2 blocker 3: rollback to an adopted kit passes the --kit DIR name check
+        name = re.search(r"^kit_name\(\)\{[^\n]*\n", INSTALL, re.M)
+        kid = re.search(r"^kit_id\(\)\{[^\n]*\n", INSTALL, re.M)
+        adopt = re.search(r"^\s*LEGACY=1; (OLD_ID=[^\n]*)\n", INSTALL, re.M)
+        kdir = re.search(
+            r'^\s*(KIT_VER=\$\(kit_name < "\$kd/stack/KIT-FILES.json"\))\n',
+            INSTALL,
+            re.M,
+        )
+        tar = re.search(
+            r'^\s*(KIT_VER=\$\(tar -xOf "\$KIT" ./stack/KIT-FILES.json \| kit_name\))\n',
+            INSTALL,
+            re.M,
+        )
+        assert name and kid and adopt and kdir and tar
+        self.assertIn('KIT_ID=$(kit_id "$KIT_VER" "$KIT_SHA")', INSTALL)
+        with tempfile.TemporaryDirectory() as top:
+            for files in (
+                {"release": "canon4.37.18", "version": "4.12.0"},
+                {"version": "4.12.0"},
+            ):
+                sha = "b1651739e417" + "0" * 52
+                files["content_sha256"] = sha
+                (Path(top) / "stack").mkdir(exist_ok=True)
+                (Path(top) / "stack/KIT-FILES.json").write_text(json.dumps(files))
+                script = (
+                    name.group(0)
+                    + kid.group(0)
+                    + f"PREFIX={top}; kd={top}; cur={sha}; KIT_SHA={sha}\n"
+                    + adopt.group(1)
+                    + "\n"
+                    + kdir.group(1)
+                    + '\nKIT_ID=$(kit_id "$KIT_VER" "$KIT_SHA")\n'
+                    'echo "$OLD_ID" "$KIT_ID"\n'
+                )
+                out = subprocess.run(
+                    ["bash", "-c", script], capture_output=True, text=True, timeout=60
+                ).stdout.split()
+                self.assertEqual(len(out), 2, script)
+                self.assertEqual(out[0], out[1])
+                self.assertTrue(out[0].endswith("-b1651739e417"), out)
+                if "release" in files:
+                    self.assertEqual(out[0], "canon-4.37.18-b1651739e417")
+
+    def test_the_wrapper_resolves_prefix_once(self) -> None:
+        self.assertIn("K=\\$(readlink -f $PREFIX) || exit 1", INSTALL)
+        self.assertIn("export FROSTLINE_HOME=\\$K ", INSTALL)
+
+    def test_a_reused_kit_has_its_ownership_enforced_and_the_guard_monitor_restarts(
+        self,
+    ) -> None:
+        # REVIEW-1430 r2: checked before reuse (kept), never chown-ed into shape
+        self.assertNotIn("chown -R root:root '$KITS/$KIT_ID' &&", INSTALL)
+        kept = INSTALL.index(
+            'python3 -I -c "$KIT_SWITCH_PY" kept "$KITS" "$KIT_ID" "$KIT_SHA" "$ROOT_UID"'
+        )
+        self.assertLess(kept, INSTALL.index("mkdir -m 0755 '$KITS/$KIT_ID.partial'"))
+        self.assertIn(
+            "systemctl try-restart frostline-forward-guard-monitor.service", INSTALL
+        )
+
+    def test_the_user_manager_is_stopped_only_for_an_unversioned_kit(self) -> None:
+        stops = [m.start() for m in re.finditer(r'systemctl stop "user@', INSTALL)]
+        self.assertEqual(len(stops), 1)
+        self.assertLess(INSTALL.index('if [ "$LEGACY" = 1 ]; then'), stops[0])
+
+
+class Callers(unittest.TestCase):
+    """F2: the remaining callers resolve PREFIX (the sudo rules name kit directories, never the link)."""
+
+    def test_the_resolver_exports_the_resolved_kit(self) -> None:
+        import frostline_config as FC
+
+        with tempfile.TemporaryDirectory() as top:
+            real = kit(Path(top) / "frostline-kits" / "k-1", "k")
+            link = Path(top) / "frostline"
+            link.symlink_to(real)
+            saved = dict(os.environ)
+            try:
+                os.environ.update(
+                    {
+                        "FROSTLINE_HOME": str(link),
+                        "FROSTLINE_STATE": str(Path(top) / "state"),
+                    }
+                )
+                cfg = FC.resolve(export=True)
+                self.assertEqual(str(cfg.home), str(real))
+                self.assertEqual(os.environ["FROSTLINE_HOME"], str(real))
+            finally:
+                os.environ.clear()
+                os.environ.update(saved)
+
+    def test_client_setup_exec_and_views_name_the_resolved_kit(self) -> None:
+        for name, needle in (
+            ("frostline_client_main.py", "HOME = os.path.realpath("),
+            (
+                "frostline_setup.py",
+                "str(Path(os.path.realpath(home)) / 'stack/tools/frostline_mount.py')",
+            ),
+            (
+                "frostline_exec.py",
+                "Path(os.path.realpath(os.environ.get('FROSTLINE_HOME')",
+            ),
+            ("frostline_views.py", "INSTALLED_HELPER = os.path.realpath("),
+        ):
+            self.assertIn(needle, (TOOLS / name).read_text(), name)
+
+
+class Rollback(unittest.TestCase):
+    """F4: frostline update --rollback on a versioned install re-activates PREFIX-kits/prev through the installer."""
+
+    def test_rollback_reactivates_the_previous_kit_dir(self) -> None:
+        from unittest import mock
+
+        import frostline_update as U
+
+        with tempfile.TemporaryDirectory() as top:
+            kits = Path(top) / "frostline-kits"
+            a, b = kit(kits / "a-1", "a"), kit(kits / "b-2", "b")
+            for k in (a, b):
+                (k / "stack/KIT-FILES.json").write_text(
+                    json.dumps({"release": "canon4.37.18", "content_sha256": "x" * 64})
+                )
+            home = Path(top) / "frostline"
+            home.symlink_to(b)
+            (kits / "prev").symlink_to(a)
+            prev, versioned = U.previous_kit(home)
+            self.assertTrue(versioned)
+            self.assertEqual(prev, kits / "prev")
+            calls = []
+            with (
+                mock.patch.object(
+                    U,
+                    "_root",
+                    side_effect=lambda argv, interactive: calls.append(argv) or 0,
+                ),
+                mock.patch.object(U, "_warm_installed", return_value=None),
+            ):
+                out = U.installed_update(
+                    mock.Mock(list=False, rollback=True, src=None, no_warm=False), home
+                )
+            self.assertEqual(
+                calls,
+                [
+                    [
+                        "bash",
+                        str(b / "install/install.sh"),
+                        "--yes",
+                        "--kit",
+                        str(a),
+                        "--keep-prev",
+                        "--prefix",
+                        str(home),
+                    ]
+                ],
+            )
+            self.assertEqual(out["kit_dir"], str(a))
+            self.assertNotIn("systemctl stop", json.dumps(calls))
+
+    def test_the_service_command_is_the_resolved_kits(self) -> None:
+        # REVIEW-1430 r2: sudo rules name kit directories only, so _as_service runs the resolved kit's bin/frostline
+        from unittest import mock
+
+        import frostline_update as U
+
+        with tempfile.TemporaryDirectory() as top:
+            real = kit(Path(top) / "frostline-kits" / "k-1", "k")
+            home = Path(top) / "frostline"
+            home.symlink_to(real)
+            seen = []
+            done = mock.Mock(stdout='{"ok": true}\n', returncode=0, stderr="")
+            with mock.patch.object(
+                U.subprocess,
+                "run",
+                side_effect=lambda argv, **kw: seen.append(argv) or done,
+            ):
+                U._as_service(home, ["setup"], False)
+            self.assertIn(
+                os.path.join(os.path.realpath(real), "bin/frostline"), seen[0]
+            )
+            self.assertNotIn(str(home / "bin/frostline"), seen[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

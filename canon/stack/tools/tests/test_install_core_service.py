@@ -36,9 +36,9 @@ class CoreService(unittest.TestCase):
         self.assertNotRegex(INSTALL, r"systemctl (un)?mask")
         held = pos('doit "Hold the Frostline core for the switch"')
         for later in (
-            'doit "Stop the running Frostline"',
-            'doit "Old kit to $PREFIX.prev"',
-            'doit "Files in $PREFIX"',
+            'doit "Stop the running Frostline',  # once, for an unversioned kit (root ruling 9)
+            'doit "Old kit to $KITS/$OLD_ID"',
+            'doit "Files in $KITS/$KIT_ID"',
         ):
             self.assertLess(held, pos(later), later)
 
@@ -66,7 +66,7 @@ class CoreService(unittest.TestCase):
             units.index("systemctl start frostline-core.socket"),
         )
         self.assertLess(
-            pos('doit "Files in $PREFIX"'), pos('doit "Frostline core service')
+            pos('doit "Files in $KITS/$KIT_ID"'), pos('doit "Frostline core service')
         )
         # a kit without the units releases it too; uninstall removes it
         self.assertIn(

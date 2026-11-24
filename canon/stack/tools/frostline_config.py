@@ -72,6 +72,10 @@ def resolve(export=True):
     if not home and not here.is_relative_to(LAB_HOME):   # the lab's own tools stay lab tools on a box that also has an install
         home = _etc('home')
     if home:
+        # root ruling 9: an installed PREFIX is a link to the active versioned kit. The resolved kit is what this command,
+        # and everything it starts (run.sh, launch.py, the device's supervisor), uses: a running device keeps the kit it
+        # launched with across an upgrade, until its next launch.
+        home = os.path.realpath(home)
         state = env.get('FROSTLINE_STATE') or _etc('state') or '/var/lib/frostline'
         cache = env.get('FROSTLINE_CACHE') or str(Path(state) / 'cache')
         cfg = Config(True, home, state, cache)

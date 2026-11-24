@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 
 ENTRY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'frostline_client.py')   # the command's entry point: it runs from the bytecode cache
 
-HOME = os.environ.get('FROSTLINE_HOME') or '/opt/frostline'
+HOME = os.path.realpath(os.environ.get('FROSTLINE_HOME') or '/opt/frostline')   # the resolved kit: the sudo rule names its bin/frostline
 
 
 def _recorded_service_user():

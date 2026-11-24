@@ -912,7 +912,8 @@ def nsguard_reexec():
     as it opens it), not argv."""
     if os.environ.get('FROSTLINE_NSGUARD') == '1':
         return
-    helper = Path(os.environ.get('FROSTLINE_HOME') or Path(__file__).resolve().parents[2]) / 'stack/tools/frostline_nsguard.py'
+    # the resolved kit (REVIEW-1430 F2): the sudo rules name kit directories, never the PREFIX link
+    helper = Path(os.path.realpath(os.environ.get('FROSTLINE_HOME') or Path(__file__).resolve().parents[2])) / 'stack/tools/frostline_nsguard.py'
     if not helper.is_file():
         sys.exit('frostline: %s is missing, so exec cannot run its payload in the guarded namespace; run the kit\'s '
                  'install.sh again (or `frostline doctor`)' % helper)

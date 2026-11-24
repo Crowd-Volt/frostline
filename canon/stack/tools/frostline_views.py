@@ -35,7 +35,9 @@ RECENT_S = 3600
 STALE_BUILD_S = 3600
 
 
-INSTALLED_HELPER = '/opt/frostline/stack/tools/frostline_mount.py'   # the one path install.sh's sudoers rule names
+# root ruling 9 / REVIEW-1430 F2: the sudo rules name each resolved kit directory, never the /opt/frostline link; the helper
+# is this kit's own (resolved), so a flip of the link mid-call never mixes kits.
+INSTALLED_HELPER = os.path.realpath('/opt/frostline/stack/tools/frostline_mount.py')
 
 
 def _umount_commands():

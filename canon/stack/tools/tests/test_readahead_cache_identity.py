@@ -14,6 +14,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from test_install_versioned_kits import switch_py
+
 spec = importlib.util.spec_from_file_location('readahead', Path(__file__).resolve().parents[1] / 'readahead.py')
 ra = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ra)
@@ -201,19 +203,22 @@ ra.main()
         for setting in ('After=frostline-image.service', 'IOSchedulingClass=idle', 'CPUQuota=100%', 'RuntimeMaxSec=90'):
             self.assertIn(setting, unit)
         self.assertIn('readahead.py boot-replay', unit)
-        self.assertLess(script.index('doit "Files in $PREFIX"'), start)
-        self.assertLess(script.index('systemctl stop frostline-readahead.service'), script.index('doit "Old kit to'))
-        self.assertLess(script.index('rm -f -- "$STATE/protected/readahead/.gen-last.json"'),
-                        script.index('doit "Old kit to'))
+        self.assertLess(script.index('doit "Active kit: $PREFIX -> $KITS/$KIT_ID"'), start)
+        upgrade = script.split('doit "Hold the Frostline core for the switch"', 1)[1]
+        legacy = upgrade.index('if [ "$LEGACY" = 1 ]; then')
+        stop = upgrade.index('systemctl stop frostline-readahead.service')
+        clear = upgrade.index('rm -f -- "$STATE/protected/readahead/.gen-last.json"')
+        self.assertLess(stop, clear)
+        self.assertLess(clear, legacy)  # Versioned upgrades and rollbacks clear it too.
         draft = script.split('# SUDOERS_DRAFT_BEGIN')[1].split('# SUDOERS_DRAFT_END')[0]
         path = Path(self.t.name) / 'sudoers'
-        env = dict(os.environ, SVC_USER='frostline', PREFIX='/opt/frostline', SUDOERS_TMP=str(path), ADMIN='root', ADMIN_RULE='1')
+        env = dict(os.environ, SVC_USER='frostline', PREFIX='/opt/frostline', SUDOERS_TMP=str(path), ADMIN='root', ADMIN_RULE='1', KIT_SWITCH_PY=switch_py())
         visudo = shutil.which('visudo')
         if visudo is None:
             self.skipTest('visudo is unavailable')
         for team in ('0', '1'):
             with self.subTest(team=team):
-                result = subprocess.run(['bash', '-eu', '-c', draft], env=dict(env, TEAM=team), capture_output=True, check=True)
+                result = subprocess.run(['bash', '-eu', '-c', 'kit_roots=(/opt/frostline-kits/k1)\n' + draft], env=dict(env, TEAM=team), capture_output=True, check=True)
                 self.assertEqual(result.stdout, b'')
                 path.chmod(0o440)
                 subprocess.run([visudo, '-c', '-f', str(path)], capture_output=True, check=True)

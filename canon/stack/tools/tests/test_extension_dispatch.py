@@ -403,7 +403,7 @@ EXT.exec_extension(path, ['hello'], device=None, session=None, json_out=False, f
         # Extract the WRAPPER template body from install.sh so the test runs the real wrapper format.
         marker = 'WRAPPER="#!/bin/sh\n'
         start = install_sh.index(marker) + len('WRAPPER="')
-        end = install_sh.index('\n"\ndoit "The frostline command"', start)
+        end = install_sh.index('\n"\n', start)
         template = install_sh[start:end].replace('\\"', '"').replace('\\$', '$')
 
         py_dir = str(Path(sys.executable).parent)
@@ -412,6 +412,7 @@ EXT.exec_extension(path, ['hello'], device=None, session=None, json_out=False, f
                 wrap_path = self.root / rel_wrap
                 wrap_path.parent.mkdir(parents=True, exist_ok=True)
                 rendered = (template
+                            .replace('$WRAP_MARK', '# frostline-wrapper prefix=$PREFIX')
                             .replace('$PREFIX', str(self.prefix))
                             .replace('$STATE', str(self.root / 'state'))
                             .replace('$WRAP', str(wrap_path))

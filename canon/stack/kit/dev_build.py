@@ -38,6 +38,7 @@ class InstalledRecipes:
         home = Path(os.fsdecode(root_bytes(HOME_CONFIG)).strip())
         if not home.is_absolute():
             raise ValueError('installed kit home must be absolute')
+        home = Path(os.path.realpath(home))   # PREFIX is a link to the versioned kit (root ruling 9); root_bytes checks the real chain
         self.home = home
         manifest = json.loads(root_bytes(home / 'stack/KIT-FILES.json'))
         self.files = manifest['files']
