@@ -1,0 +1,32 @@
+{
+  "argv": [
+    "--device",
+    "w1-corpus-absent",
+    "--json",
+    "screenshot",
+    "--native",
+    "--scale",
+    "7"
+  ],
+  "env": {
+    "HOME": "{home}",
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "TERM": "dumb"
+  },
+  "index": 13,
+  "inputs": {},
+  "name": "invalid",
+  "result": {
+    "device": "w1-corpus-absent",
+    "exit": 2,
+    "files": {},
+    "records": {},
+    "removed": [],
+    "scratch": "/tmp/fl-corpus-7seb2f5v",
+    "stderr": "",
+    "stdout": "eyJvayI6IGZhbHNlLCAiY21kIjogInNjcmVlbnNob3QiLCAicGF0aCI6IG51bGwsICJlcnJvciI6ICJ1c2FnZSIsICJtZXNzYWdlIjogImFyZ3VtZW50IC0tc2NhbGU6IGludmFsaWQgY2hvaWNlOiA3IChjaG9vc2UgZnJvbSAxLCAyLCAzKSIsICJuZXh0IjogImZyb3N0bGluZSBzdGF0dXMiLCAiZXhpdCI6IDJ9Cg=="
+  },
+  "verb": "screenshot"
+}

@@ -1,0 +1,32 @@
+{
+  "argv": [
+    "--device",
+    "w1-corpus-absent",
+    "--json",
+    "type",
+    "--via",
+    "invalid",
+    "corpus"
+  ],
+  "env": {
+    "HOME": "{home}",
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "TERM": "dumb"
+  },
+  "index": 5,
+  "inputs": {},
+  "name": "invalid",
+  "result": {
+    "device": "w1-corpus-absent",
+    "exit": 2,
+    "files": {},
+    "records": {},
+    "removed": [],
+    "scratch": "/tmp/fl-corpus-yqqf9i56",
+    "stderr": "",
+    "stdout": "eyJvayI6IGZhbHNlLCAiZXJyb3IiOiAidXNhZ2UiLCAibWVzc2FnZSI6ICJhcmd1bWVudCAtLXZpYTogaW52YWxpZCBjaG9pY2U6ICdpbnZhbGlkJyAoY2hvb3NlIGZyb20gJ2hpZCcsICd0ZXh0JykiLCAidXNhZ2UiOiAidXNhZ2U6IGZyb3N0bGluZSB0eXBlIFstaF0gWy0tdmlhIHtoaWQsdGV4dH1dIFstLW5vLXZlcmlmeV0gWy0tc2VjcmV0XVxuICAgICAgICAgICAgICAgICAgICAgIFstLWludG8gTEFCRUxdIFstLWxvY2F0ZSBRVUVSWV0gWy0taW5kZXggTl1cbiAgICAgICAgICAgICAgICAgICAgICBbLS1pbnRvLXdhaXQgU10gWy0tc3VibWl0IFtLRVldXSBbLS1yZXBsYWNlXVxuICAgICAgICAgICAgICAgICAgICAgIFstLW5vLWNoZWNrXSBbLS1leHBlY3QtdmlzaWJsZSBMQUJFTF1cbiAgICAgICAgICAgICAgICAgICAgICBbLS1leHBlY3QtZ29uZSBMQUJFTF0gWy0tZXhwZWN0LXBpeGVsIENPTkRdXG4gICAgICAgICAgICAgICAgICAgICAgWy0tZXhwZWN0LWNoYW5nZV0gWy0tZXhwZWN0LW5hdmlnYXRlZF1cbiAgICAgICAgICAgICAgICAgICAgICBbLS1leHBlY3QtY29udGFpbnNdIFstLWV4cGVjdC10aW1lb3V0IEVYUEVDVF9USU1FT1VUXVxuICAgICAgICAgICAgICAgICAgICAgIFstLXN0ZXAgU1RFUF0gWy0tb25seSB7YnV0dG9ucyxmaWVsZHMsdGV4dCxhbGx9XVxuICAgICAgICAgICAgICAgICAgICAgIFstLW5vLXdhaXRdIFstLXNldHRsZS10aW1lb3V0IFNFVFRMRV9USU1FT1VUXVxuICAgICAgICAgICAgICAgICAgICAgIFstLXN1cnByaXNlLWtleSBTVVJQUklTRV9LRVldXG4gICAgICAgICAgICAgICAgICAgICAgWy0ta2VlcC10YXJnZXQgS0VFUF9UQVJHRVRdIFstLXZlcmlmeS1zZXR0bGVdIFstLXN0cmljdF1cbiAgICAgICAgICAgICAgICAgICAgICBbLS1kZWFkbGluZSBTXVxuICAgICAgICAgICAgICAgICAgICAgIFt0ZXh0XSIsICJjbWQiOiAidHlwZSJ9Cg=="
+  },
+  "verb": "type"
+}

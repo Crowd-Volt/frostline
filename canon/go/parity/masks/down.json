@@ -1,0 +1,22 @@
+[
+  {
+    "stream": "stdout",
+    "pattern": "\"(?:ms)\":\\s*[0-9]+(?:\\.[0-9]+)?",
+    "reason": "Command wall duration varies with host load."
+  },
+  {
+    "stream": "stdout",
+    "pattern": "{device}",
+    "reason": "The lab assigns a new device and session name for each proof."
+  },
+  {
+    "stream": "stdout",
+    "pattern": "\"(?:down_s|waited_s)\":\\s*[0-9]+(?:\\.[0-9]+)?",
+    "reason": "Shutdown and wait elapsed time vary with scheduling."
+  },
+  {
+    "stream": "stdout",
+    "pattern": "\"mount_id\":\"[0-9]+\"",
+    "reason": "The kernel assigns the retained cache mount ID."
+  }
+]

@@ -1,0 +1,31 @@
+{
+  "argv": [
+    "--device",
+    "w1-corpus-absent",
+    "--json",
+    "look",
+    "--scale",
+    "7"
+  ],
+  "env": {
+    "HOME": "{home}",
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "TERM": "dumb"
+  },
+  "index": 11,
+  "inputs": {},
+  "name": "invalid",
+  "result": {
+    "device": "w1-corpus-absent",
+    "exit": 2,
+    "files": {},
+    "records": {},
+    "removed": [],
+    "scratch": "/tmp/fl-corpus-u9p7du8l",
+    "stderr": "",
+    "stdout": "eyJvayI6IGZhbHNlLCAiZXJyb3IiOiAidXNhZ2UiLCAibWVzc2FnZSI6ICJhcmd1bWVudCAtLXNjYWxlOiBpbnZhbGlkIGNob2ljZTogNyAoY2hvb3NlIGZyb20gMSwgMiwgMykiLCAidXNhZ2UiOiAidXNhZ2U6IGZyb3N0bGluZSBsb29rIFstaF0gWy0tbmF0aXZlXSBbLS1zY2FsZSB7MSwyLDN9XSBbLS1sYWJlbHMgTl1cbiAgICAgICAgICAgICAgICAgICAgICBbLS1hbGwtbGFiZWxzXSBbLS1kaWZmIFtsYXN0fGJhc2VsaW5lOk5BTUVdXVxuICAgICAgICAgICAgICAgICAgICAgIFstLW1hc2sgTkFNRXx4LHksdyxoXSBbLS1zYXZlLWJhc2VsaW5lIE5BTUVdXG4gICAgICAgICAgICAgICAgICAgICAgWy0tb25seSB7YnV0dG9ucyxmaWVsZHMsdGV4dCxhbGx9XSBbLS1kZWFkbGluZSBTXVxuICAgICAgICAgICAgICAgICAgICAgIFtwYXRoXSIsICJjbWQiOiAibG9vayJ9Cg=="
+  },
+  "verb": "look"
+}

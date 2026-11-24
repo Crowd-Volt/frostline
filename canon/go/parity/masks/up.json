@@ -1,0 +1,32 @@
+[
+  {
+    "stream": "stdout",
+    "pattern": "\"(?:ms)\":\\s*[0-9]+(?:\\.[0-9]+)?",
+    "reason": "Command wall duration varies with host load."
+  },
+  {
+    "stream": "stdout",
+    "pattern": "{device}",
+    "reason": "The lab assigns a new device and session name for each proof."
+  },
+  {
+    "stream": "stdout",
+    "pattern": "\"(?:up_s|dns_build_start|dns_build_done|precheck_done|launch_start|darlingserver|app_stderr_open|first_ui|home_ready|app_proc|first_frame|observer-installed|did-finish-launching|main-runloop|first-window|scene-connect|did-become-active|ui-ready|prepare_s|device_boot_s|install_s|launch_s|first_frame_s|settle_s|seconds)\":\\s*[0-9]+(?:\\.[0-9]+)?",
+    "reason": "Boot milestones and phase durations depend on host scheduling."
+  },
+  {
+    "stream": "stdout",
+    "pattern": "\"(?:context|pid)\":\\s*[0-9]+(?:\\.[0-9]+)?",
+    "reason": "The display context and order-check PID are assigned at launch."
+  },
+  {
+    "stream": "stdout",
+    "pattern": "\"(?:disk_free_gb)\":\\s*[0-9]+(?:\\.[0-9]+)?",
+    "reason": "Host free space changes between launches."
+  },
+  {
+    "stream": "stdout",
+    "pattern": "\"(?:after|before|recent)\":\\s*[0-9]+(?:\\.[0-9]+)?",
+    "reason": "The namespace prune census counts previous lab sessions."
+  }
+]

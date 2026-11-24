@@ -1,0 +1,34 @@
+{
+  "argv": [
+    "--device",
+    "{device}",
+    "wait",
+    "--for",
+    "ready",
+    "--timeout",
+    "3",
+    "--json"
+  ],
+  "env": {
+    "HOME": "{home}",
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "TERM": "dumb"
+  },
+  "index": 1,
+  "inputs": {},
+  "name": "json",
+  "result": {
+    "device": "c-2508b9ce647f",
+    "exit": 0,
+    "files": {},
+    "records": {},
+    "removed": [],
+    "scratch": "/tmp/fl-corpus-zbnomym8",
+    "stderr": "",
+    "stdout": "eyJvayI6dHJ1ZSwiZm9yIjoicmVhZHkiLCJ3YWl0ZWRfcyI6MC4wLCJzZWVuIjp7InN0YXRlIjoicmVhZHkiLCJmaXJzdF91aSI6dHJ1ZSwidXBfZm9yX3MiOjEwLjJ9LCJjbWQiOiJ3YWl0IiwibXMiOjU0LjZ9Cg=="
+  },
+  "timeout": 10,
+  "verb": "wait"
+}

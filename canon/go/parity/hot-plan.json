@@ -1,0 +1,818 @@
+[
+  {
+    "verb": "tap",
+    "name": "no-session",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "tap",
+      "200",
+      "500",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": false
+  },
+  {
+    "verb": "tap",
+    "name": "default",
+    "argv": [
+      "--device",
+      "{device}",
+      "tap",
+      "200",
+      "500",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": true
+  },
+  {
+    "verb": "tap",
+    "name": "json",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "tap",
+      "200",
+      "500",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "tap",
+    "name": "invalid",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "--json",
+      "tap",
+      "-1",
+      "-1",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "tap-label",
+    "name": "no-session",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "tap-label",
+      "CorpusMissingLabel",
+      "--no-settle",
+      "--no-wait",
+      "--wait",
+      "1"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": false
+  },
+  {
+    "verb": "tap-label",
+    "name": "default",
+    "argv": [
+      "--device",
+      "{device}",
+      "tap-label",
+      "Tapped",
+      "--no-settle",
+      "--no-wait",
+      "--wait",
+      "1",
+      "--contains"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": true
+  },
+  {
+    "verb": "tap-label",
+    "name": "json",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "tap-label",
+      "Tapped",
+      "--no-settle",
+      "--no-wait",
+      "--wait",
+      "1",
+      "--contains"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "tap-label",
+    "name": "invalid",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "--json",
+      "tap-label",
+      "CorpusMissingLabel",
+      "--wait",
+      "1"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "type",
+    "name": "no-session",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "type",
+      "corpus",
+      "--via",
+      "hid",
+      "--no-check",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": false
+  },
+  {
+    "verb": "type",
+    "name": "default",
+    "argv": [
+      "--device",
+      "{device}",
+      "type",
+      "corpus",
+      "--via",
+      "hid",
+      "--no-check",
+      "--no-wait",
+      "--no-verify"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": true
+  },
+  {
+    "verb": "type",
+    "name": "json",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "type",
+      "corpus",
+      "--via",
+      "hid",
+      "--no-check",
+      "--no-wait",
+      "--no-verify"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "type",
+    "name": "invalid",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "--json",
+      "type",
+      "--via",
+      "invalid",
+      "corpus"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "key",
+    "name": "no-session",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "key",
+      "escape",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": false
+  },
+  {
+    "verb": "key",
+    "name": "default",
+    "argv": [
+      "--device",
+      "{device}",
+      "key",
+      "escape",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": true
+  },
+  {
+    "verb": "key",
+    "name": "json",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "key",
+      "escape",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "key",
+    "name": "invalid",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "--json",
+      "key",
+      "not-a-key",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "swipe",
+    "name": "no-session",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "swipe",
+      "160",
+      "550",
+      "160",
+      "430",
+      "120",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": false
+  },
+  {
+    "verb": "swipe",
+    "name": "default",
+    "argv": [
+      "--device",
+      "{device}",
+      "swipe",
+      "160",
+      "550",
+      "160",
+      "430",
+      "120",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": true
+  },
+  {
+    "verb": "swipe",
+    "name": "json",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "swipe",
+      "160",
+      "550",
+      "160",
+      "430",
+      "120",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "swipe",
+    "name": "invalid",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "--json",
+      "swipe",
+      "160",
+      "550",
+      "160",
+      "430",
+      "-1",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "look",
+    "name": "no-session",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "look",
+      "look.png",
+      "--labels",
+      "0"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": false
+  },
+  {
+    "verb": "look",
+    "name": "default",
+    "argv": [
+      "--device",
+      "{device}",
+      "look",
+      "look.png",
+      "--labels",
+      "0"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": true
+  },
+  {
+    "verb": "look",
+    "name": "json",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "look",
+      "look.png",
+      "--labels",
+      "0"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "look",
+    "name": "invalid",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "--json",
+      "look",
+      "--scale",
+      "7"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "screenshot",
+    "name": "no-session",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "screenshot",
+      "screen.png"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": false
+  },
+  {
+    "verb": "screenshot",
+    "name": "default",
+    "argv": [
+      "--device",
+      "{device}",
+      "screenshot",
+      "screen.png"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": true
+  },
+  {
+    "verb": "screenshot",
+    "name": "json",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "screenshot",
+      "screen.png"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "screenshot",
+    "name": "invalid",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "--json",
+      "screenshot",
+      "--native",
+      "--scale",
+      "7"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "wait-for",
+    "name": "no-session",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "wait-for",
+      "CorpusMissingLabel",
+      "--timeout",
+      "1"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": false
+  },
+  {
+    "verb": "wait-for",
+    "name": "default",
+    "argv": [
+      "--device",
+      "{device}",
+      "wait-for",
+      "Hello from Linux (SwiftUI)",
+      "--timeout",
+      "1"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": true
+  },
+  {
+    "verb": "wait-for",
+    "name": "json",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "wait-for",
+      "Hello from Linux (SwiftUI)",
+      "--timeout",
+      "1"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "wait-for",
+    "name": "invalid",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "--json",
+      "wait-for",
+      "CorpusMissingLabel",
+      "--timeout",
+      "1"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "wait-stable",
+    "name": "no-session",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "wait-stable",
+      "100",
+      "--timeout",
+      "2"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": false
+  },
+  {
+    "verb": "wait-stable",
+    "name": "default",
+    "argv": [
+      "--device",
+      "{device}",
+      "wait-stable",
+      "100",
+      "--timeout",
+      "2"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": true
+  },
+  {
+    "verb": "wait-stable",
+    "name": "json",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "wait-stable",
+      "100",
+      "--timeout",
+      "2"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "wait-stable",
+    "name": "invalid",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "--json",
+      "wait-stable",
+      "invalid",
+      "--timeout",
+      "1"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "back",
+    "name": "no-session",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "back",
+      "--timeout",
+      "1",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": false
+  },
+  {
+    "verb": "back",
+    "name": "default",
+    "argv": [
+      "--device",
+      "{device}",
+      "back",
+      "--timeout",
+      "1",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "tty": true
+  },
+  {
+    "verb": "back",
+    "name": "json",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "back",
+      "--timeout",
+      "1",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  },
+  {
+    "verb": "back",
+    "name": "invalid",
+    "argv": [
+      "--device",
+      "w1-corpus-absent",
+      "--json",
+      "back",
+      "--timeout",
+      "invalid"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    }
+  }
+]

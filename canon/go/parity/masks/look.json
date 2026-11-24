@@ -1,0 +1,17 @@
+[
+  {
+    "stream": "stdout",
+    "pattern": "\"ms\":\\s*[0-9]+(?:\\.[0-9]+)?",
+    "reason": "Command wall duration varies with host load."
+  },
+  {
+    "stream": "stdout",
+    "pattern": "{scratch}",
+    "reason": "Each call runs in a fresh temporary caller working directory."
+  },
+  {
+    "stream": "stdout",
+    "pattern": "\"last_look_s_ago\":\\s*[0-9]+(?:\\.[0-9]+)?",
+    "reason": "Elapsed time since the previous look varies with caller scheduling."
+  }
+]

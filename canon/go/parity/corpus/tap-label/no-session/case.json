@@ -1,0 +1,34 @@
+{
+  "argv": [
+    "--device",
+    "w1-corpus-absent",
+    "tap-label",
+    "CorpusMissingLabel",
+    "--no-settle",
+    "--no-wait",
+    "--wait",
+    "1"
+  ],
+  "env": {
+    "HOME": "{home}",
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "TERM": "dumb"
+  },
+  "index": 2,
+  "inputs": {},
+  "name": "no-session",
+  "result": {
+    "device": "w1-corpus-absent",
+    "exit": 3,
+    "files": {},
+    "records": {},
+    "removed": [],
+    "scratch": "/tmp/fl-corpus-uj0v52t4",
+    "stderr": "",
+    "stdout": "eyJ3aHkiOiJuZXZlci1zdGFydGVkIiwibmV4dCI6ImZyb3N0bGluZSAtLWRldmljZSB3MS1jb3JwdXMtYWJzZW50IHVwIE5BTUUgICAoZnJvc3RsaW5lIGFwcHMgbGlzdHMgdGhlIG5hbWVzKSIsInN0YXRlIjpudWxsLCJvayI6ZmFsc2UsImNtZCI6InRhcC1sYWJlbCIsImVycm9yIjoibm8tc2Vzc2lvbiIsIm1lc3NhZ2UiOiJubyBhcHAgaXMgcnVubmluZzogbm90aGluZyBoYXMgYmVlbiBzdGFydGVkIG9uIGRldmljZSB3MS1jb3JwdXMtYWJzZW50IiwibXMiOjUzLjl9Cg=="
+  },
+  "tty": false,
+  "verb": "tap-label"
+}

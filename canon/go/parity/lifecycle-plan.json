@@ -1,0 +1,75 @@
+[
+  {
+    "verb": "up",
+    "name": "json",
+    "argv": [
+      "--device",
+      "{device}",
+      "up",
+      "hello",
+      "--name",
+      "{device}",
+      "--minutes",
+      "25",
+      "--profile",
+      "lean",
+      "--status-bar-941",
+      "--ui-timeout",
+      "90",
+      "--json"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "timeout": 240,
+    "stage": "setup"
+  },
+  {
+    "verb": "wait",
+    "name": "json",
+    "argv": [
+      "--device",
+      "{device}",
+      "wait",
+      "--for",
+      "ready",
+      "--timeout",
+      "3",
+      "--json"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "timeout": 10
+  },
+  {
+    "verb": "down",
+    "name": "json",
+    "argv": [
+      "--device",
+      "{device}",
+      "down",
+      "--wait",
+      "--timeout",
+      "30",
+      "--json"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "timeout": 45,
+    "stage": "teardown"
+  }
+]

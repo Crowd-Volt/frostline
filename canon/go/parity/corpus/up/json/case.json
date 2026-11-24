@@ -1,0 +1,41 @@
+{
+  "argv": [
+    "--device",
+    "{device}",
+    "up",
+    "hello",
+    "--name",
+    "{device}",
+    "--minutes",
+    "25",
+    "--profile",
+    "lean",
+    "--status-bar-941",
+    "--ui-timeout",
+    "90",
+    "--json"
+  ],
+  "env": {
+    "HOME": "{home}",
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "TERM": "dumb"
+  },
+  "index": 0,
+  "inputs": {},
+  "name": "json",
+  "result": {
+    "device": "c-2508b9ce647f",
+    "exit": 0,
+    "files": {},
+    "records": {},
+    "removed": [],
+    "scratch": "/tmp/fl-corpus-3us2oxxw",
+    "stderr": "",
+    "stdout": "eyJvayI6dHJ1ZSwic2Vzc2lvbiI6ImMtMjUwOGI5Y2U2NDdmIiwic3RhdGUiOiJyZWFkeSIsInJ1biI6Ii92YXIvbGliL2Zyb3N0bGluZS9ydW5zL2MtMjUwOGI5Y2U2NDdmIiwidXBfcyI6OS45LCJib290Ijp7InQwIjoiZnJvc3RsaW5lIHVwIiwiZG5zX2J1aWxkX3N0YXJ0IjoyLjY5LCJkbnNfYnVpbGRfZG9uZSI6Mi43NCwicHJlY2hlY2tfZG9uZSI6Mi42OSwibGF1bmNoX3N0YXJ0IjoyLjgsImRhcmxpbmdzZXJ2ZXIiOjUuODEsImFwcF9zdGRlcnJfb3BlbiI6NS44OSwiYXBwX2J1bmRsZV9yZXF1ZXN0IjpudWxsLCJhcHBfYnVuZGxlX3NlbnQiOm51bGwsImV2YWx1YXRlX2pzIjpudWxsLCJmaXJzdF91aSI6OC40MSwiaG9tZV9yZWFkeSI6OS42MywiYnVuZGxlX29rIjpudWxsLCJidW5kbGVfdHJhbnNwb3J0IjpbbnVsbF0sImFwcF9wcm9jIjo1Ljg5LCJmaXJzdF9mcmFtZSI6OC40MSwibWlsZXN0b25lcyI6eyJvYnNlcnZlci1pbnN0YWxsZWQiOjYuOTQsImRpZC1maW5pc2gtbGF1bmNoaW5nIjo4LjIzLCJtYWluLXJ1bmxvb3AiOjguMjMsImZpcnN0LXdpbmRvdyI6OC4zMywic2NlbmUtY29ubmVjdCI6OC4zNCwiZGlkLWJlY29tZS1hY3RpdmUiOjguNDUsInVpLXJlYWR5Ijo4LjQ1fX0sImNvbnRleHQiOjMyNjE3NjU3NDMsInBoYXNlcyI6eyJwcmVwYXJlX3MiOjIuOCwiZGV2aWNlX2Jvb3RfcyI6Mi45NiwiaW5zdGFsbF9zIjowLjEzLCJsYXVuY2hfcyI6Mi4zNCwiZmlyc3RfZnJhbWVfcyI6MC4xOCwic2V0dGxlX3MiOjEuNDgsImNhY2hlX2FkbWl0dGVkIjp0cnVlfSwiYXBwX3NlY29uZHMiOjE1MDAsImxpZmV0aW1lIjp7Imhvc3RfbWludXRlcyI6MjUsImFwcF9taW51dGVzIjoyNS4wLCJ0aW1lX3NjYWxlIjoxLCJ1bml0IjoiLS1taW51dGVzIGlzIGhvc3QgKHdhbGwtY2xvY2spIG1pbnV0ZXMifSwiZGlza19mcmVlX2diIjo0Mi4xLCJhcHAiOnsiZGlzcGxheSI6ImhlbGxvc3dpZnR1aSIsInNvdXJjZSI6Ii92YXIvbGliL2Zyb3N0bGluZS9hcHBzL2hlbGxvLmFwcCIsImRpciI6Ii92YXIvbGliL2Zyb3N0bGluZS9mcm9zdGxpbmUtYXBwcy9kZXYuZmxiLmhlbGxvc3dpZnR1aS04ZGUyM2VjOWZlMDkiLCJyZWNlaXB0X3NoYTI1NiI6IjhkZTIzZWM5ZmUwOTkxZWMzNGQwODNjMjM0N2E4OTU4YWE1Y2E1YTBkZmI2NGU1OWNkOTUzNGRiZTg1Y2VkMWQiLCJidW5kbGVfaWQiOiJkZXYuZmxiLmhlbGxvc3dpZnR1aSIsImV4ZWN1dGFibGUiOiJoZWxsb3N3aWZ0dWkiLCJhcHBfbmFtZSI6ImhlbGxvLmFwcCIsInZlcnNpb24iOiIxLjAiLCJlbWJlZGRlZF9qc19idW5kbGUiOmZhbHNlLCJtZXRybyI6ZmFsc2UsIm1ldHJvX3VybCI6bnVsbCwibWV0cm9fYnVuZGxlX3NoYTI1NiI6bnVsbH0sInVpIjp0cnVlLCJuc19wcnVuZSI6eyJhZnRlciI6MTYsImJlZm9yZSI6MTYsImJ1aWxkc19iZWZvcmUiOjAsImJ1aWxkc19yZW1vdmVkIjowLCJmYWlsZWRfZW50cmllcyI6MCwia2VwdCI6eyJyZWNlbnQiOjE2fSwibW9kZSI6InN0YWxlIiwicmVtb3ZlZCI6MCwic2Vjb25kcyI6MC4wMDR9LCJkZXZpY2UiOiJjLTI1MDhiOWNlNjQ3ZiIsImRldmljZV90eXBlIjp7ImlkIjoiaXBob25lLTE3IiwibmFtZSI6ImlQaG9uZSAxNyIsInBvaW50cyI6WzQwMiw4NzRdLCJzY2FsZSI6MywicHJvZmlsZV9zaGEyNTYiOiJkM2Q2ZDY3ZTUyMWFmNTY1MzQ1ZGU2NzI0Y2RjYmI3ZDBmNjgyMTVjNTc1ZWJmNDI1MTIyMWRhODA0YTNmMDk2In0sIm1vdmVkIjpudWxsLCJjcHVfYnVkZ2V0Ijp7Im1vZGUiOiJhdXRvIiwiY3B1cyI6IjAtNyIsInBvb2xfY3B1cyI6OCwiaG9zdCI6IjAtNyIsInNsb3RzIjoxLCJibG9ja3MiOlsiMC03Il0sImtlcHQiOltdLCJtb3ZlZCI6e30sIm90aGVycyI6e30sInNoYXJlZF93aXRoX2ZpeGVkIjowfSwicmVhZHlfYnkiOiJ1aS1yZWFkeSIsInJlYWR5X3JlYXNvbiI6bnVsbCwiYXBwX2RhdGEiOnsic3RvcmUiOiIvdmFyL2xpYi9mcm9zdGxpbmUvYXBwZGF0YS9jLTI1MDhiOWNlNjQ3Zi9kZXYuZmxiLmhlbGxvc3dpZnR1aSIsImRldmljZSI6ImMtMjUwOGI5Y2U2NDdmIiwiY2xlYXJfc3RhdGUiOmZhbHNlLCJyZXN0b3JlIjoibm9uZSBzYXZlZCJ9LCJleGVjX2hvc3QiOm51bGwsImFwcF9jcHVzIjp7ImNwdXMiOiIwLTciLCJjb3VudCI6OCwibW9kZSI6ImF1dG8iLCJob3ciOiJhIGZhaXIgYmxvY2sgb2YgdGhlIGhvc3QgQ1BVcyAoLS1jcHVzIGF1dG8pOyByZS1zcGxpdCBhbmQgbW92ZWQgd2hlbiBkZXZpY2VzIGNvbWUgYW5kIGdvIiwic3RhYmxlIjpmYWxzZSwiZW52Ijp7fX0sInN0b3JhZ2UiOnsicHJlZml4X3RtcGZzIjp0cnVlfSwibWNwIjoiY2xhdWRlIG1jcCBhZGQgZnJvc3RsaW5lIC0tIHNzaCByb3dhbkBsYWItcGFyaXR5MiBmcm9zdGxpbmUgbWNwIiwib3JkZXJfcmVjb3JkIjp7InN0YXRlIjoiY2hlY2tpbmciLCJwaWQiOjMyNzc1LCJyZXN1bHQiOiIvdmFyL2xpYi9mcm9zdGxpbmUvcnVucy9jLTI1MDhiOWNlNjQ3Zi9vcmRlci1jaGVjay5qc29uIn0sImNtZCI6InVwIiwibXMiOjk5NDEuMX0K"
+  },
+  "stage": "setup",
+  "timeout": 240,
+  "verb": "up"
+}

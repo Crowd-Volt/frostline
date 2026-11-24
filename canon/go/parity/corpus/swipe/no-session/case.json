@@ -1,0 +1,35 @@
+{
+  "argv": [
+    "--device",
+    "w1-corpus-absent",
+    "swipe",
+    "160",
+    "550",
+    "160",
+    "430",
+    "120",
+    "--no-wait"
+  ],
+  "env": {
+    "HOME": "{home}",
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "TERM": "dumb"
+  },
+  "index": 8,
+  "inputs": {},
+  "name": "no-session",
+  "result": {
+    "device": "w1-corpus-absent",
+    "exit": 3,
+    "files": {},
+    "records": {},
+    "removed": [],
+    "scratch": "/tmp/fl-corpus-aawv04dd",
+    "stderr": "",
+    "stdout": "eyJ3aHkiOiJuZXZlci1zdGFydGVkIiwibmV4dCI6ImZyb3N0bGluZSAtLWRldmljZSB3MS1jb3JwdXMtYWJzZW50IHVwIE5BTUUgICAoZnJvc3RsaW5lIGFwcHMgbGlzdHMgdGhlIG5hbWVzKSIsInN0YXRlIjpudWxsLCJvayI6ZmFsc2UsImNtZCI6InN3aXBlIiwiZXJyb3IiOiJuby1zZXNzaW9uIiwibWVzc2FnZSI6Im5vIGFwcCBpcyBydW5uaW5nOiBub3RoaW5nIGhhcyBiZWVuIHN0YXJ0ZWQgb24gZGV2aWNlIHcxLWNvcnB1cy1hYnNlbnQiLCJtcyI6NTIuOSwidGltZSI6eyJiYXNlIjoiYXBwIiwic2NhbGUiOjEsImR1cmF0aW9ucyI6eyJzd2lwZV9kdXJhdGlvbiI6eyJhcHBfbXMiOjEyMC4wLCJ3YWxsX21zIjoxMjAuMCwiZ2l2ZW4iOiIxMjAifX19fQo="
+  },
+  "tty": false,
+  "verb": "swipe"
+}
