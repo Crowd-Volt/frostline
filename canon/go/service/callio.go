@@ -19,6 +19,8 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 			expected = wire.FDSpec{Name: "path", Kind: wire.FDInFile}
 		case "add":
 			expected = wire.FDSpec{Name: "source", Kind: wire.FDInDir}
+		case "test":
+			expected = wire.FDSpec{Name: "target", Kind: wire.FDInDir}
 		}
 	}
 	if expected.Name == "" {

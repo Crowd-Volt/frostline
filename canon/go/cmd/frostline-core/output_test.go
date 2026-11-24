@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"frostline/adapters/legacy"
+	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/service"
 )
@@ -186,5 +187,65 @@ func TestArchiveQuotaRefusesASecondCallBeforeStaging(t *testing.T) {
 	out := bridge.Run(t.Context(), call)
 	if out.Started || out.Code != 125 || !strings.Contains(stderr.String(), "quota is busy") {
 		t.Fatalf("second archive call: %+v, stderr %q", out, stderr.String())
+	}
+}
+
+func TestStaticBundleStagingReservesBeforeWritesAndCleansOnExit(t *testing.T) {
+	state := t.TempDir()
+	script := filepath.Join(state, "wrapper")
+	must(t, os.WriteFile(script, []byte(`#!/bin/sh
+set -eu
+case "$FROSTLINE_CORE_IO_DIR" in */core-io/archive-*) ;; *) exit 10;; esac
+test "$(stat -c %a "$FROSTLINE_CORE_IO_DIR")" = 700
+test "$(cat "$FROSTLINE_CORE_IO_DIR/source.tar")" = archive
+test "$1" = test
+test "$2" = --target=Suite
+test "$3" = --list
+test "$4" = /Products/run.xctestrun
+if test "${FIXTURE_KILL:-}" = 1; then kill -KILL $$; fi
+`), 0o600))
+	must(t, os.Chmod(script, 0o700)) //nolint:gosec // private test wrapper
+	source := filepath.Join(state, "fixture.tar")
+	must(t, os.WriteFile(source, []byte("archive"), 0o600))
+	b := legacyBridge{r: &legacy.Runner{State: state, Wrapper: script}, archives: archiveBudget{
+		probe: func(string) (archiveUsage, uint64, error) {
+			return archiveUsage{bytes: 64 << 30, inodes: 1_000_000}, 4096, nil
+		},
+	}}
+	args, err := service.SchemaDecoders(catalog())["test"]([]byte(`{"target":"/Products/run.xctestrun","list":true,"target_name":"Suite"}`))
+	must(t, err)
+	c := &service.Call{Verb: "test", Args: args, Principal: local.Principal{UID: 1000, Account: "alice"}, Stdout: io.Discard, Stderr: io.Discard}
+	if outcome := b.Run(t.Context(), c); outcome.Code == 0 || outcome.Started {
+		t.Fatalf("missing archive spawned wrapper: %+v", outcome)
+	}
+	input, err := os.Open(source) //nolint:gosec // private test fixture
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = input.Close() }()
+	c.InputFile = input
+	must(t, b.archives.reserve(t.Context(), state, "alice", 1000, 7))
+	if outcome := b.Run(t.Context(), c); outcome.Code == 0 || outcome.Started {
+		t.Fatalf("exhausted quota spawned wrapper: %+v", outcome)
+	}
+	if _, statErr := os.Stat(filepath.Join(state, "core-io")); !os.IsNotExist(statErr) {
+		t.Fatalf("quota refusal created a private staging root: %v", statErr)
+	}
+	b.archives.release(1000)
+
+	for _, test := range []struct {
+		kill string
+		code int
+	}{{"", 0}, {"1", 137}} {
+		c.Env = map[string]string{"FIXTURE_KILL": test.kill}
+		if outcome := b.Run(t.Context(), c); outcome.Code != test.code || !outcome.Started {
+			t.Fatalf("kill=%q: %+v", test.kill, outcome)
+		}
+		entries, listErr := os.ReadDir(filepath.Join(state, "core-io"))
+		if listErr != nil || len(entries) != 0 {
+			t.Fatalf("staging not cleaned: entries=%v error=%v", entries, listErr)
+		}
+		must(t, b.archives.reserve(t.Context(), state, "alice", 1000, 7))
+		b.archives.release(1000)
 	}
 }

@@ -66,6 +66,7 @@ func TestTheLegacyCLIReadsTheCanonicalArgvAsTheCallMeansIt(t *testing.T) {
 		{argv: []string{"look", "--deadline=2.5"}, wantKey: "hard_timeout", want: 2.5},
 		{argv: []string{"swipe", "--deadline=2.5"}, wantKey: "hard_timeout", want: 2.5},
 		{argv: []string{"tap-label", "Continue", "--deadline=2.5"}, wantKey: "hard_timeout", want: 2.5},
+		{argv: []string{"test", "--list", "--target=--device=evil", "--", "/Products"}, wantKey: "target_name", want: "--device=evil"},
 		{argv: []string{"type", "--deadline=2.5"}, wantKey: "hard_timeout", want: 2.5},
 		{argv: []string{"up", "--deadline=2.5"}, wantKey: "deadline", want: 2.5},
 		{argv: []string{"wait", "--for", "ready", "--deadline=2.5"}, wantKey: "deadline", want: 2.5},

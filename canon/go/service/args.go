@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"frostline/schema"
@@ -33,7 +34,7 @@ var ErrArgs = errors.New("invalid arguments")
 func legacyVerified(name string) bool {
 	switch name {
 	case "add", "back", "devices", "down", "key", "look", "multitouch", "screenshot",
-		"swipe", "tap", "tap-label", "type", "up", "wait", "wait-for", "wait-stable":
+		"swipe", "tap", "tap-label", "test", "type", "up", "wait", "wait-for", "wait-stable":
 		return true
 	default:
 		return false
@@ -84,11 +85,47 @@ func legacyNever(name string) bool {
 func SchemaDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
 	out := map[string]ArgsDecoder{}
 	for name, route := range publicLegacyRoutes(cat) {
-		if route.audited {
-			out[name] = route.decoder
+		if !route.audited {
+			continue
 		}
+		decode := route.decoder
+		if name == "test" {
+			decode = testBundleListDecoder(cat.Parser(name), decode)
+		}
+		out[name] = decode
 	}
 	return out
+}
+
+// testBundleListDecoder keeps the private archive route read-only while the
+// execution and result-output paths receive their own audit.
+func testBundleListDecoder(grammar *schema.Grammar, decode ArgsDecoder) ArgsDecoder {
+	return func(raw json.RawMessage) (Args, error) {
+		args, err := decode(raw)
+		if err != nil {
+			return nil, err
+		}
+		fields, ok := args.(schemaArgs)
+		if !ok || string(bytes.TrimSpace(fields.raw["list"])) != "true" {
+			return nil, fmt.Errorf("%w: the resident test route requires --list", ErrArgs)
+		}
+		for _, argument := range grammar.Arguments {
+			raw := fields.raw[argument.Name]
+			if len(raw) == 0 || isNull(raw) || sameJSON(raw, argument.Default) {
+				continue
+			}
+			switch argument.Name {
+			case "list", "target", "target_name", "hard_timeout":
+			default:
+				return nil, fmt.Errorf("%w: unsupported static test list argument %q", ErrArgs, argument.Name)
+			}
+		}
+		path := FileArgument(args, "target")
+		if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" || strings.ContainsRune(path, 0) {
+			return nil, fmt.Errorf("%w: static test listing requires an absolute test products path", ErrArgs)
+		}
+		return args, nil
+	}
 }
 
 // SchemaDecoder is one verb's decoder through the generated schema (nil for a verb the schema does not know): a ported

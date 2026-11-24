@@ -68,7 +68,7 @@ var errArchiveInput = errors.New("archive input missing or caller archive quota 
 func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome {
 	var archiveLimit int64
 	clean := true
-	if c.Verb == "add" {
+	if c.Verb == "add" || c.Verb == "test" {
 		if c.InputFile == nil {
 			return artifactFailure(c, false, errArchiveInput)
 		}

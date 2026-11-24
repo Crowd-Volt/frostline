@@ -16659,10 +16659,11 @@ def _member_io(a):
     a._member_app_snapshot = None   # provenance from this invocation, never parsed from argv
     # The core creates a private directory per call. The caller's path
     # survives only in messages. All dispatch and read gates still run.
-    bound_io = a.cmd in ('add', 'multitouch') or (a.cmd == 'screenshot' and a.path not in (None, '-'))
+    bound_io = a.cmd in ('add', 'multitouch', 'test') or (a.cmd == 'screenshot' and a.path not in (None, '-'))
     if bound_io and (core_io := os.environ.pop('FROSTLINE_CORE_IO_DIR', '')):
         prefix, name = {
             'add': ('archive-', 'source.tar'),
+            'test': ('archive-', 'source.tar'),
             'screenshot': ('shot-', 'path.png'),
             'multitouch': ('gesture-', 'path.json'),
         }[a.cmd]
@@ -16692,6 +16693,27 @@ def _member_io(a):
             OUTS.map[str(tree)] = a.source
             a.source = str(tree)
             a._core_app_work = work
+            return
+        if a.cmd == 'test':
+            try:
+                import frostline_test as tests
+
+                requested = Path(a.target)
+                if (not a.list or not requested.is_absolute() or not requested.name or '..' in requested.parts
+                        or a.xctestrun or a.path_alias or a.same_path or a.junit or a.evidence_dir):
+                    raise ValueError('invalid static test bundle binding')
+                tree = work / 'products'
+                tree.mkdir(mode=0o700)
+                USERS.extract_app_archive(work / name, tree, owner=os.getuid())
+                target = tree / requested.name
+                if not tests._product_exists(tree, target):
+                    raise FileNotFoundError('test target is absent from the archive')
+                a.target = str(target)
+                if requested.suffix == '.xctestrun':
+                    a.xctestrun = str(target)
+                OUTS.map[str(target)] = str(requested)
+            except (OSError, ValueError, RuntimeError):
+                _refuse(a.cmd, ('invalid test products archive', 'retry through the frostline command'))
             return
         private = str(work / name)
         OUTS.map[private] = a.path
