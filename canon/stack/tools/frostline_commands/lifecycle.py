@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import fcntl
+import functools
 import json
 import math
 import os
@@ -2311,7 +2312,7 @@ def _cmd_test(
                     a.test_hang * tsn,
                     a.stall * tsn if a.stall else a.stall,
                     note,
-                    launch_failed=launch_failed,
+                    launch_failed=functools.partial(launch_failed, iname, app_run),
                     expect=chunk or cfg.get("only_identifiers"),
                 )
         finally:
