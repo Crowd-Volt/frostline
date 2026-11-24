@@ -46,7 +46,7 @@ print("ok")
 		t.Fatal(err)
 	}
 	defer func() { _ = input.Close() }()
-	b := legacyBridge{r: &legacy.Runner{Wrapper: wrapper, Home: home, State: state}, archives: archiveBudget{
+	b := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{Wrapper: wrapper, Home: home, State: state}, archives: archiveBudget{
 		probe: func(string) (archiveUsage, uint64, error) {
 			return archiveUsage{bytes: 64 << 30, inodes: 1_000_000}, 4096, nil
 		},
