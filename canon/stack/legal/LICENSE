@@ -26,7 +26,7 @@ DRAFT FOR LEGAL REVIEW. Frostline is in a private, invite-only alpha. Nothing in
        unmodified, built once)                    their headers
 
    Frostline's changes to it are the series in canon/darling/series:
-     D01-D251 and D253-D264 as shipped (243 patches; D165, D178, D182, D192, D204-D209, D219-D221, D232, D237, D245, D252 unused; D177 replaced by D186).
+     D01-D251 and D253-D264 as shipped (243 patches; D165, D178, D182, D192, D204-D209, D219-D221, D232, D237, D245, D252 unused; D177 replaced by D186). D265–D267 are in the working series for a later source seal.
    The complete corresponding source of the seven binaries is one archive; `frostline --version` prints its name,
    sha256 and where to get it (stack/SOURCE-OFFER.json in the kit).
 

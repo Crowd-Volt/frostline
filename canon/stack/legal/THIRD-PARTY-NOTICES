@@ -17,12 +17,14 @@ Frostline JavaScript worker dependencies  goru 9c6ed76, wazero 1.11.0, QuickJS-N
   In the kit: ./stack/tools/frostline-goru, ./stack/tools/frostline-goru-NOTICES.txt
   Note: Full licence texts and copyright notices: stack/tools/frostline-goru-NOTICES.txt
 
-Darling (modified)  upstream kkHAIKE/darling b91f0948 + series D01-D251 and D253-D264 as shipped (243 patches; D165, D178, D182, D192, D204-D209, D219-D221, D232, D237, D245, D252 unused; D177 replaced by D186)
+Darling (modified)  upstream kkHAIKE/darling b91f0948 + series D01-D251 and D253-D264 as shipped (243 patches; D165, D178, D182, D192, D204-D209, D219-D221, D232, D237, D245, D252 unused; D177 replaced by D186). D265–D267 are in the working series for a later source seal
   Licence: GPL-3.0; parts APSL-2.0 and ISC (see LICENSE section 2)
   Upstream: https://github.com/darlinghq/darling
   Copyright (C) the Darling Team and contributors; Copyright (c) Apple Inc. for the APSL parts
   In the kit: ./core/artifacts/*
   Note: source: stack/SOURCE-OFFER.json
+  Patch source: D267 darlinghq/darling-xnu@9903e299371facb4e6e99468dd88b84a39df98ed (GPL-3.0)
+  Patch source: D267 x86sim/darling-xnu@01dd7f3ad2fca97647281ab353535874397eb041 (GPL-3.0)
 
 Mesa (lavapipe Vulkan driver)  25.2.8 (Ubuntu 24.04 mesa-vulkan-drivers 25.2.8-0ubuntu0.24.04.4), unmodified
   Licence: MIT

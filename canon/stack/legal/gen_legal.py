@@ -118,11 +118,12 @@ def main():
     a = ap.parse_args()
     # The Darling series is written once, in SOURCE-OFFER.json (regenerated with every core): the notices take it from
     # there. Written by hand it stayed at "D01-D172" from canon4.34 to 4.37.8.2 while the kits shipped up to D248.
-    series = json.loads((HERE / 'SOURCE-OFFER.json').read_text()).get('series')
+    offer = json.loads((HERE / 'SOURCE-OFFER.json').read_text())
+    series = offer.get('series')
     if not series:
         print('SOURCE-OFFER.json has no "series"', file=sys.stderr)
         return 3
-    d = json.loads((HERE / 'components.json').read_text().replace('@SERIES@', series))
+    d = json.loads((HERE / 'components.json').read_text())
     tar = tarfile.open(a.kit)
     members = tar.getmembers()
     names = [m.name for m in members]
@@ -161,12 +162,15 @@ def main():
          'A. The run kit', '--------------', '']
     used = set()
     for c in d['run_kit']:
-        n += ['%s  %s' % (c['name'], c['version']), '  Licence: %s' % c['licence'], '  Upstream: %s' % c['url'],
+        n += ['%s  %s' % (c['name'], c['version'].replace('@SERIES@', series)), '  Licence: %s' % c['licence'], '  Upstream: %s' % c['url'],
               '  %s' % c['copyright'], '  In the kit: %s' % ', '.join(c['paths'])]
         if c.get('optional_paths'):
             n.append('  Optional in the kit: %s' % ', '.join(c['optional_paths']))
         if c.get('note'):
             n.append('  Note: %s' % c['note'])
+        if '@SERIES@' in c['version']:
+            for source in offer.get('patch_sources', []):
+                n.append('  Patch source: {patch} {repository}@{commit} ({licence})'.format(**source))
         n.append('')
         if c.get('text'):
             used.add(c['text'])

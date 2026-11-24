@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cristian Magherusan-Stanciu <cristi@leanercloud.com>
+Date: Mon, 21 Sep 2026 08:39:40 +0200
+Subject: [PATCH] fix(psynch): preserve cvsignal generations and the cvbroad
+ mutex (D267)
+
+From darlinghq/darling-xnu@9903e299371facb4e6e99468dd88b84a39df98ed
+From x86sim/darling-xnu@01dd7f3ad2fca97647281ab353535874397eb041
+
+Match the Darwin syscall's 64-bit cvsignal parameters so both handlers
+receive the full generation values on ARM64 and x86_64. Forward the
+actual mutex address in the cvbroad RPC.
+
+Frostline adaptation: preserve the same mutex argument in the in-process
+cvbroad path. Its RPC wrapper carries the address as an integer.
+
+Co-Authored-By: GPT-6.2 Sol <noreply@openai.com>
+---
+ .../include/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.h     | 2 +-
+ .../src/xnu_syscall/bsd/impl/psynch/psynch_cvbroad.c          | 4 ++--
+ .../src/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.c         | 2 +-
+ 3 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.h
+index 35e1ca1..48826e9 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.h
+@@ -3,7 +3,7 @@
+ 
+ #include <stdint.h>
+ 
+-long sys_psynch_cvsignal(void* cv, uint32_t cvlsgen, uint32_t cvugen, int thread_port, void* mutex, uint32_t mugen,
++long sys_psynch_cvsignal(void* cv, uint64_t cvlsgen, uint32_t cvugen, int thread_port, void* mutex, uint64_t mugen,
+ 		uint64_t tid, uint32_t flags);
+ 
+ #endif // LINUX_PSYNCH_CVSIGNAL_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvbroad.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvbroad.c
+index dc3e5d0..35d7d38 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvbroad.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvbroad.c
+@@ -15,10 +15,10 @@ long sys_psynch_cvbroad(void* cv, uint64_t cvlsgen, uint64_t cvudgen, uint32_t f
+ 		uint64_t tid)
+ {
+ 	if (PSYNCH_INPROC(flags))
+-		return __psynch_inproc_cvbroad(cv, cvlsgen, cvudgen, flags, (void*)(uintptr_t)mugen, mugen, tid);
++		return __psynch_inproc_cvbroad(cv, cvlsgen, cvudgen, flags, mutex, mugen, tid);
+ 
+ 	uint32_t retval;
+-	int ret = dserver_rpc_psynch_cvbroad(cv, cvlsgen, cvudgen, flags, mugen, mugen, tid, &retval);
++	int ret = dserver_rpc_psynch_cvbroad(cv, cvlsgen, cvudgen, flags, (uintptr_t)mutex, mugen, tid, &retval);
+ 
+ 	if (ret < 0) {
+ 		__simple_printf("psynch_cvbroad failed internally: %d", ret);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.c
+index 10cb662..4ca42b9 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.c
+@@ -11,7 +11,7 @@ extern int __psynch_inproc_on;
+ #define PSYNCH_INPROC(flags) (__builtin_expect(__psynch_inproc_on, 1) && ((flags) & 0x30) != 0x10)
+ long __psynch_inproc_cvsignal(void*, uint64_t, uint32_t, int32_t, void*, uint64_t, uint64_t, uint32_t);
+ 
+-long sys_psynch_cvsignal(void* cv, uint32_t cvlsgen, uint32_t cvugen, int thread_port, void* mutex, uint32_t mugen,
++long sys_psynch_cvsignal(void* cv, uint64_t cvlsgen, uint32_t cvugen, int thread_port, void* mutex, uint64_t mugen,
+ 		uint64_t tid, uint32_t flags)
+ {
+ 	if (PSYNCH_INPROC(flags))
