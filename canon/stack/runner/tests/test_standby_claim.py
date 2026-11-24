@@ -5,12 +5,13 @@ claimed app's data store must be STATE/appdata/<device>/<bundle id>; the wait en
 import importlib.util
 import json
 import os
-from pathlib import Path
 import tempfile
 import threading
 import time
-from types import SimpleNamespace
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[4]
 spec = importlib.util.spec_from_file_location('provider_runner_standby', ROOT / 'runtime/demoapp-launch/run.py')
@@ -83,6 +84,29 @@ class Standby(unittest.TestCase):
         self.assertEqual(why, 'claimed')
         self.assertEqual(claim['body']['app'], '/y/B.app')
         self.assertLess(time.monotonic() - t0, 5)
+
+    def test_claim_after_lookup_keeps_its_wakeup(self) -> None:
+        watch = runner._load_watch_module()
+        self.assertIsNotNone(watch)
+        take, poll = runner.standby_claim_take, watch.poll_fds
+        body = {'app': '/y/late.app'}
+
+        def insert_after_miss(control: Path) -> dict | None:
+            claim = take(control)
+            if claim is None:
+                self.write(runner.STANDBY_CLAIM, body)
+            return claim
+
+        def require_event(fds: list[int], _timeout: float) -> list[int]:
+            ready = poll(fds, 0)
+            self.assertTrue(ready, 'the claim event was drained after the lookup')
+            return ready
+
+        with (mock.patch.object(runner, 'standby_claim_take', side_effect=insert_after_miss),
+              mock.patch.object(watch, 'poll_fds', side_effect=require_event)):
+            claim, why = runner.standby_wait(self.ctl, FakeDevice(), 30, threading.Event(), watch)
+        self.assertEqual(why, 'claimed')
+        self.assertEqual(claim['body'], body)
 
     def test_store_must_be_this_state_and_bundle(self):
         good = self.r / 'appdata/d1/com.example.app'
