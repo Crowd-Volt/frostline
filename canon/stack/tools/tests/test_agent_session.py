@@ -128,20 +128,11 @@ class DefaultDevice(Base):
         os.environ[SES.ENV] = 'one'
         self.assertEqual(C.read_default_device(), 'bob-2')
 
-    def test_up_does_not_make_its_device_the_accounts_default(self):
-        fake_up = SimpleNamespace(returncode=0, stdout=b'{"ok":true,"state":"ready","device":"d4"}\n')
-        buf = io.StringIO()
-        with mock.patch.object(C.subprocess, 'run', return_value=fake_up), redirect_stdout(buf):
-            rc = C.run_with_project(['up', 'Hello', '--json'], None, True, False)
-        self.assertEqual(rc, 0)
-        self.assertIsNone(C.read_default_device())
-        self.assertFalse((Path(self.td.name) / 'frostline' / 'default-device').exists())
-
     def test_status_shows_the_sessions_device(self):
         fake = SimpleNamespace(returncode=0, stdout=b'{"ok":true,"state":"ready","device":"a-x"}\n')
         buf = io.StringIO()
         with mock.patch.object(C.subprocess, 'run', return_value=fake), redirect_stdout(buf):
-            C.run_with_project(['status', '--json'], None, True, False, default_device='a-x', show_default=True)
+            C.status_as_caller(['status', '--json'], True, False, default_device='a-x')
         self.assertEqual(json.loads(buf.getvalue())['default_device'], 'a-x')
 
     def test_precedence_flag_over_env_over_the_sessions_device(self):
@@ -161,7 +152,7 @@ class DefaultDevice(Base):
             if env_val is not None:
                 env['FROSTLINE_DEVICE'] = env_val
             with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(sys, 'argv', cli_argv), \
-                 mock.patch.object(C.subprocess, 'run', side_effect=fake_run), mock.patch.object(C, 'project_note', return_value=None), \
+                 mock.patch.object(C.subprocess, 'run', side_effect=fake_run), \
                  redirect_stdout(io.StringIO()):
                 if env_val is None:
                     os.environ.pop('FROSTLINE_DEVICE', None)

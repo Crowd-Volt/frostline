@@ -171,10 +171,14 @@ def removed_box_command(argv: list[str]) -> str | None:
                           for i, word in enumerate(argv[1:], 1) if word == '--for' or word.startswith('--for=')), '')
         if condition == 'job' or condition.startswith('job:'):
             return RUN_LOCALLY
-    if verb in ('dev', 'flb', 'project', 'recipe'):
+    if verb == 'recipe':
+        return 'Use `frostline flow FILE`.'
+    if verb in ('dev', 'flb', 'project'):
         return BUILD_LOCALLY
-    if verb == 'compare' and flags & {'--base', '--head', '--repo', '--trust-source', '--recipe'}:
+    if verb == 'compare' and flags & {'--base', '--head', '--repo', '--trust-source'}:
         return BUILD_LOCALLY
+    if verb == 'compare' and '--recipe' in flags:
+        return 'Use `frostline compare --flow FILE`.'
     if argv[:2] == ['net', 'probe'] and flags & {'--app-origin', '--project-origin'}:
         return RUN_LOCALLY
     return None

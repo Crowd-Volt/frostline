@@ -363,16 +363,10 @@ class Client(Base):
         return rc, out.getvalue(), err.getvalue()
 
     def test_svc_and_job_through_the_client_in_json_and_text(self):
-        rc, out, err = self.call(FCL.svc_as_caller, ['job', 'run', 'j', '--', 'sh', '-c', 'echo hi'], True, False)
+        rc, out, _ = self.call(FCL.svc_as_caller, ['job', 'run', 'j', '--', 'sh', '-c', 'echo hi'], True, False)
         self.assertEqual((rc, json.loads(out)['cmd'], json.loads(out)['jobs'][0]['name']), (0, 'job', 'j'))
-        self.assertEqual(sum('is deprecated' in line for line in err.splitlines()), 1)
-        self.assertIn('job is deprecated', err)
-        self.assertIn('frostline forward PORT', err)
         S.wait('j', 10)
-        rc, out, err = self.call(FCL.svc_as_caller, ['svc', 'status'], False, False)
-        self.assertEqual(sum('is deprecated' in line for line in err.splitlines()), 1)
-        self.assertIn('svc is deprecated', err)
-        self.assertIn('frostline forward PORT', err)
+        rc, out, _ = self.call(FCL.svc_as_caller, ['svc', 'status'], False, False)
         self.assertEqual(rc, 0)
         self.assertIn('j  job  exited', out)
         rc, out, _ = self.call(FCL.svc_as_caller, ['svc', 'logs', 'j'], False, False)
@@ -575,6 +569,7 @@ class McpArguments(Base):
         reply = json.loads(result.stdout.strip().splitlines()[-1])
         self.assertEqual(reply['error'], 'removed')
         self.assertIn('frostline forward PORT', reply['message'])
+        self.assertEqual(result.stderr.splitlines(), ['removed: ' + reply['message']])
         self.assertFalse(marker.exists())
         self.assertEqual(S.names(), [])
 

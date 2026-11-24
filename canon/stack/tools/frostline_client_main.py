@@ -1446,7 +1446,10 @@ def service_reason(data, rc=None):
 
 
 def _out_fail(cmd, json_out, msg, nxt, code=2, error='permission', recovery=None):
-    sys.stderr.write('x %s\n  Next:  %s\n' % (msg[0].upper() + msg[1:], nxt))
+    if error == 'removed':
+        sys.stderr.write(f'removed: {msg}\n')
+    else:
+        sys.stderr.write('x %s\n  Next:  %s\n' % (msg[0].upper() + msg[1:], nxt))
     if json_out:
         print(json.dumps({'ok': False, 'cmd': cmd, 'error': error, 'message': msg, 'next': nxt, 'exit': code, **({'recovery': recovery} if recovery else {})}))
     return code
@@ -2278,63 +2281,25 @@ def _yaml_flow_as_caller(raw, argv, json_out, interactive, resources):
     return rc
 
 
-def project_note():
-    """agent-loop lane: what the folder you are in keeps for an agent (its recipes), read as you: the service user cannot
-    read a mode-750 home. None when there is nothing to tell. A note never stops a command."""
-    try:
-        import frostline_project as P
-        return P.summary()
-    except Exception:   # noqa: BLE001 - a missing module, an unreadable folder: say nothing
-        return None
-
-
-def dev_source_line(checkout):
-    """the `status` line about a dev source checkout; a kept (cached) one says since when and how it goes away"""
-    kept = checkout.get('kept') or {}
-    when = time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(kept['at'])) if kept.get('at') else None
-    return '  Dev source  %s (%s, %d bytes%s)' % (checkout['path'], checkout['commit'], checkout['size_bytes'],
-                                                  ', kept %s, frostline down --purge removes it' % when if when else '')
-
-
-def run_with_project(passthrough, sm, json_out, interactive, *, journal=False, default_device=None, show_default=False, checkout=None):
-    """run the command through the service user, then add the recipes line / fields, (optionally) default_device and the dev source checkout.
-    The command's own output, errors and exit status are unchanged."""
-    if sm:
-        import frostline_project as P
-    env = env_for(json_out)
-    if journal:
-        env = journal_service_env(env)
-    p = subprocess.run(sudo_argv(passthrough, interactive), stdout=subprocess.PIPE, env=env)
+def status_as_caller(passthrough, json_out, interactive, *, default_device=None):
+    """Preserve the device status and add the caller's selected default device."""
+    p = subprocess.run(sudo_argv(passthrough, interactive), stdout=subprocess.PIPE,
+                       env=journal_service_env(env_for(json_out)))
     text = p.stdout.decode(errors='replace')
     if json_out:
         lines = text.rstrip('\n').split('\n')
         try:
-            o = json.loads(lines[-1])
-        except (ValueError, IndexError):
-            o = None
-        if isinstance(o, dict):
-            extra = {}
-            if sm and 'recipes' not in o:
-                extra.update(P.public(sm))
-            if checkout:
-                extra['source_checkout'] = checkout
-            if show_default:
-                extra['default_device'] = default_device
-                if os.environ.get('FROSTLINE_SESSION'):
-                    extra['agent_session'] = os.environ['FROSTLINE_SESSION']
-            if extra:
-                lines[-1] = json.dumps(dict(o, **extra))
-                text = '\n'.join(lines) + '\n'
+            answer = json.loads(lines[-1])
+        except ValueError:
+            answer = None
+        if isinstance(answer, dict):
+            answer['default_device'] = default_device
+            if session := os.environ.get('FROSTLINE_SESSION'):
+                answer['agent_session'] = session
+            lines[-1] = json.dumps(answer)
+            text = '\n'.join(lines) + '\n'
     else:
-        sys.stdout.write(text)
-        extra_lines = []
-        if show_default:
-            extra_lines.append('  Default device  %s' % (default_device or 'none'))
-        if sm and (line := P.line(sm)):
-            extra_lines.append(line)
-        if checkout:
-            extra_lines.append(dev_source_line(checkout))
-        text = ('\n'.join(extra_lines) + '\n') if extra_lines else ''
+        text += '  Default device  %s\n' % (default_device or 'none')
     sys.stdout.write(text)
     sys.stdout.flush()
     return p.returncode
@@ -2514,7 +2479,6 @@ def svc_as_caller(argv, json_out, interactive):
     import frostline_svc as S
     import frostline_users as USERS
     verb = argv[0]
-    print(f'frostline: {verb} is deprecated. Run the command on your machine and use frostline forward PORT for device access.', file=sys.stderr)
     try:
         S.refuse_service_account()   # root or the service account (read from the install's record) never starts a member's command
         sm = P.summary()
@@ -3306,70 +3270,6 @@ def flow_text_as_caller(text: str, source_name: str | None, device: str | None, 
     return 0 if out['ok'] else (code or 1)
 
 
-def surprise_as_caller(passthrough, cmd, json_out, interactive):
-    import frostline_human as H
-    import frostline_surprise as S
-    import frostline_ui as U
-    from frostline_lookdiff import DiffError, parse_masks
-
-    argv, keep, key = [], [], None
-    words = iter(passthrough)
-    for item in words:
-        if item == '--':
-            argv.extend([item, *words])
-            break
-        flag, eq, value = item.partition('=')
-        if flag not in ('--surprise-key', '--keep-target'):
-            argv.append(item)
-            continue
-        value = value if eq else next(words, '')
-        if flag == '--surprise-key':
-            key = value
-        else:
-            keep.append(value)
-    if not key or not S.KEY.fullmatch(key) or len(keep) > S.MAX_PINS or any(not label or len(label) > 120 for label in keep):
-        return _out_fail(cmd, json_out, 'expected a baseline key and up to %d nonempty target labels' % S.MAX_PINS,
-                         'frostline help ' + cmd, code=2, error='usage')
-    summary = project_note() or {}
-    project = summary.get('project') if not summary.get('settings_problems') else None
-    settings = summary.get('settings') or {}
-    visual = settings.get('visual_parity') == 'true'
-    try:
-        masks = [rect for _, rect in parse_masks([settings['surprise_mask']])] if settings.get('surprise_mask') else []
-    except DiffError:
-        project = None
-        masks = []
-    if project:
-        sep = argv.index('--') if '--' in argv else len(argv)
-        argv.insert(sep, '--surprise-config=' + json.dumps({'visual': visual, 'masks': masks, 'keep': keep}))
-    done = subprocess.run(sudo_argv(argv, interactive), stdout=subprocess.PIPE, env=env_for(True))
-    lines = done.stdout.decode(errors='replace').splitlines()
-    try:
-        result = json.loads(lines[-1])
-        if not isinstance(result, dict):
-            raise ValueError
-    except (ValueError, IndexError):
-        sys.stdout.buffer.write(done.stdout)
-        return done.returncode
-    if result.get('error') == 'expectation':
-        result = fetch_evidence(result, interactive)
-    result = S.apply(project if done.returncode == 0 else None, key, visual, result)
-    if json_out:
-        lines[-1] = json.dumps(result, ensure_ascii=False, separators=(',', ':'))
-        print('\n'.join(lines))
-    elif result.get('surprise'):
-        from frostline_look import format_row
-        print('as expected · settled in %d ms' % result['settle_ms'])
-        print('\n'.join(format_row(row) for row in result['rows']))
-    else:
-        ui = U.UI(json_out=False)
-        if result.get('ok') is False and result.get('error'):
-            print('\n'.join(H.failure(ui, cmd, result['error'], result.get('message'), result)), file=sys.stderr)
-        else:
-            print('\n'.join(H.render(ui, cmd, result)))
-    return done.returncode
-
-
 RESTRICTED_FORWARD_COMMANDS = frozenset(('forward', action) for action in ('add', 'allow', 'disallow', 'rm', 'agent'))
 
 
@@ -3610,7 +3510,7 @@ def main():
         import frostline_skill
         sys.exit(frostline_skill.run(argv[1:], json_out=json_out))
     if cmd == 'status':
-        sys.exit(run_with_project(passthrough, None, json_out, interactive, journal=True, default_device=saved_dev, show_default=True))
+        sys.exit(status_as_caller(passthrough, json_out, interactive, default_device=saved_dev))
     if argv and argv[0] == 'gc' and '--yes' in argv[1:] and '--dry-run' not in argv[1:]:
         removed = gc_caller_app_stages()
         if removed:

@@ -220,20 +220,20 @@ class ClientNote(unittest.TestCase):
         self.addCleanup(lambda: [p.stop() for p in reversed(self.patches)])
 
     def run_note(self, argv, json_out, **env):
-        sm = P.summary(self.repo, home=self.home)
         buf = io.StringIO()
         with mock.patch.dict(os.environ, env), redirect_stdout(buf):
-            code = FCL.run_with_project(argv, sm, json_out, False)
+            code = FCL.status_as_caller(argv, json_out, False)
         return code, buf.getvalue()
 
-    def test_json_adds_the_recipes_to_the_last_line_and_keeps_the_rest(self):
+    def test_json_adds_default_device_to_the_last_line_and_keeps_the_rest(self):
         code, out = self.run_note(['status'], True)
         lines = out.splitlines()
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(lines[0]), {'ok': True, 'note': 'an earlier line'})
         last = json.loads(lines[-1])
-        self.assertEqual((last['ok'], last['state'], last['project']), (True, 'ready', str(self.repo)))
-        self.assertEqual([(r['name'], r['description']) for r in last['recipes']], [('open-dj', 'open the DJ chat')])
+        self.assertEqual((last['ok'], last['state'], last['default_device']), (True, 'ready', None))
+        self.assertNotIn('project', last)
+        self.assertNotIn('recipes', last)
 
     def test_the_exit_status_and_a_failed_answer_are_the_services(self):
         code, out = self.run_note(['up', 'bad'], True, FAKE_EXIT='3')
@@ -243,18 +243,11 @@ class ClientNote(unittest.TestCase):
     def test_text_gets_one_line_after_the_answer(self):
         code, out = self.run_note(['status'], False, FAKE_HUMAN='1')
         self.assertEqual(out.splitlines()[0], '+ session ready')
-        self.assertTrue(out.splitlines()[-1].startswith('recipes here: open-dj'))
+        self.assertEqual(out.splitlines()[-1].strip(), 'Default device  none')
 
     def test_an_answer_that_is_not_json_is_printed_untouched(self):
         code, out = self.run_note(['status'], True, FAKE_HUMAN='1')
         self.assertEqual(out, '+ session ready\n')
-
-
-    def test_a_note_never_stops_a_command(self):
-        with mock.patch.dict(sys.modules, {'frostline_project': None}):
-            self.assertIsNone(FCL.project_note())
-        with mock.patch.object(P, 'summary', side_effect=OSError('unreadable')):
-            self.assertIsNone(FCL.project_note())
 
 
 if __name__ == '__main__':

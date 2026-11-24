@@ -203,7 +203,7 @@ class RunArtifactTests(unittest.TestCase):
             art.publish(root, path, "take", "r")
         self.assertEqual(art.list_artifacts(root)["artifacts"], [])
         with self.assertRaises(serve.Refused):
-            serve.check_path(str(path), self.alice, [])
+            serve.check_path(str(path), self.alice)
 
 
 class CallerVerbUsageTests(unittest.TestCase):

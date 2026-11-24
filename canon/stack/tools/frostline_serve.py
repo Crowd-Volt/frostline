@@ -269,19 +269,19 @@ def inside(path, root):
     return p == r or p.startswith(r + '/')
 
 
-def check_path(v, rec, built, out=False):
-    """an absolute path inside the token's area (relative = from the area), or an app bundle its own flb built"""
+def check_path(v, rec):
+    """An absolute path inside the token's area, or a path relative to that area."""
     if not isinstance(v, str) or not v or '\0' in v or len(v) > 4096 or v.startswith('~'):
         raise Refused(403, 'path', 'a path in your area (no ~)')
     p = os.path.normpath(v if v.startswith('/') else os.path.join(area(rec), v))
     if ART.PRIVATE_NAMES.intersection(Path(p).parts) or ART.PRIVATE_NAMES.intersection(Path(os.path.realpath(p)).parts):
         raise Refused(403, 'path', 'read retained files with frostline artifacts')
-    if inside(p, area(rec)) or (not out and any(inside(p, b) for b in built)):
+    if inside(p, area(rec)):
         return p
     raise Refused(403, 'path', 'paths must be in your area on the box (%s): %s' % ('SPOOL/' + rec['name'], v[:200]))
 
 
-def check_value(kind, v, rec, built):
+def check_value(kind, v, rec):
     if kind == 'N' or kind.startswith('N:'):
         try:
             f = float(v)
@@ -303,11 +303,11 @@ def check_value(kind, v, rec, built):
     if kind == 'A':
         if isinstance(v, str) and APPNAME.fullmatch(v) and not os.path.exists(os.path.join(area(rec), v)):
             return v   # an added app's name (the CLI looks it up in the app store, not on disk)
-        return check_path(v, rec, built)
+        return check_path(v, rec)
     if kind in ('PI', 'PO', 'PO-'):
         if kind == 'PO-' and v == '-':
             return v
-        return check_path(v, rec, built, out=kind != 'PI')
+        return check_path(v, rec)
     if kind == 'RUN':   # a name only (the CLI also takes a path under RUNS: not from a token); ownership: own_runs()
         if not isinstance(v, str) or not RUNNAME.fullmatch(v):
             raise Refused(403, 'usage', 'a run name (frostline run list), or last: %r' % str(v)[:60])
@@ -333,7 +333,7 @@ def checked_stdin_run(rec: dict[str, Any], argv: list[str]) -> list[str]:
     return result
 
 
-def checked_argv(rec, argv, built=()):
+def checked_argv(rec, argv):
     """the argv the CLI gets for a scoped token: verb, options and positionals checked against VERBS, then rebuilt (options as
     --opt=value, flags alone, positionals last, `--` before them when a text positional starts with '-'). Admin: as given,
     but never a --device option (the device comes from the device field)."""
@@ -379,7 +379,7 @@ def checked_argv(rec, argv, built=()):
                 if more:
                     if i >= len(argv):
                         raise Refused(403, 'usage', '--for %s needs %s' % (vals[0], 'a run name' if more == 'RUN' else 'a path'))
-                    vals.append(check_value(more, argv[i], rec, built)); i += 1
+                    vals.append(check_value(more, argv[i], rec)); i += 1
                 tail = [name] + vals
                 continue
             if kind == 'F':   # (a flag)
@@ -392,7 +392,7 @@ def checked_argv(rec, argv, built=()):
                     vals.append(argv[i]); i += 1
                 if len(vals) != 2:
                     raise Refused(403, 'usage', '%s takes two numbers' % name)
-                opts += [name] + [check_value('N', v, rec, built) for v in vals]
+                opts += [name] + [check_value('N', v, rec) for v in vals]
             else:
                 if not eq:
                     if i >= len(argv):
@@ -400,7 +400,7 @@ def checked_argv(rec, argv, built=()):
                     val = argv[i]; i += 1
                     if val.startswith('--'):   # review 3 L7: a flag-like value would be read as the next option
                         raise Refused(403, 'usage', '%s needs a value, not %s' % (name, val[:40]))
-                opts.append('%s=%s' % (name, check_value(kind, val, rec, built)))
+                opts.append('%s=%s' % (name, check_value(kind, val, rec)))
             continue
         if x.startswith('-') and x != '-':
             raise Refused(403, 'option', 'short options are not allowed for this token: %s' % x[:40])
@@ -410,7 +410,7 @@ def checked_argv(rec, argv, built=()):
     if any(v.startswith('--') for v in pos):
         # review 2 N10: the CLI looks for --force (and --solo, --device) anywhere in argv, also after `--`
         raise Refused(403, 'usage', 'text starting with -- is not accepted here')
-    pos = [check_value(k, v, rec, built) for k, v in zip(pos_kinds, pos)]
+    pos = [check_value(k, v, rec) for k, v in zip(pos_kinds, pos)]
     if verb == 'run' and (not pos or pos[0] not in ('show', 'list') or (pos[0] == 'list' and len(pos) > 1)):
         raise Refused(403, 'usage', 'run show [last|NAME] or run list')
     if verb == 'wait' and not tail:
@@ -580,18 +580,6 @@ def revoke_resources(live: set[str]) -> None:
         for child in children:
             kill_group(child)
 
-
-
-BUILT = {}   # token hash -> realpaths of app bundles its flb calls built (admin tokens only build; kept for relaunch --app)
-
-
-def note_built(th, out):
-    try:
-        app = json.loads(out.decode(errors='replace').strip().splitlines()[-1]).get('app')
-    except (ValueError, IndexError, AttributeError):
-        return
-    if isinstance(app, str) and app.endswith('.app') and os.path.isdir(app) and not os.path.islink(app):
-        BUILT.setdefault(th, set()).add(os.path.realpath(app))
 
 
 INODE_COST = 4096   # review 3 L2: an empty file or folder costs this much of the quota
@@ -1770,7 +1758,7 @@ class H(BaseHTTPRequestHandler):
         self._verb = 'files-delete'
         if not p:
             raise Refused(400, 'usage', 'path=')
-        full = check_path(p, rec, (), out=True)
+        full = check_path(p, rec)
         root = area(rec) / 'up'
         base = next((r for r in (str(root), os.path.realpath(root)) if full.startswith(r + '/')), None)
         if base is None:
@@ -1811,7 +1799,7 @@ class H(BaseHTTPRequestHandler):
         self._verb = 'files'
         if not p:
             raise Refused(400, 'usage', 'path=')
-        full = check_path(p, rec, (), out=True)
+        full = check_path(p, rec)
         root = area(rec)
         base = next((r for r in (str(root), os.path.realpath(root)) if full == r or full.startswith(r + '/')), None)
         if base is None:
@@ -2049,7 +2037,7 @@ class H(BaseHTTPRequestHandler):
         if argv in (['forward', 'ls', '--json'], ['forward', 'address', '--json']):
             require_verb_scope(rec, 'status')
         else:
-            argv = checked_stdin_run(rec, argv) if stdin_run and not is_admin(rec) else checked_argv(rec, argv, BUILT.get(rec['hash'], ()))
+            argv = checked_stdin_run(rec, argv) if stdin_run and not is_admin(rec) else checked_argv(rec, argv)
         want = list_limit(rec, argv)
         argv, _ = own_runs(rec, device, argv, area(rec))   # runs of the call's own device only (refused before anything runs)
         reserve = output_reserve(rec, argv)   # (may add --max-mb to a record)

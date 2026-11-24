@@ -102,33 +102,5 @@ class HttpReconnect(unittest.TestCase):
             self.assertEqual(reply['box_error']['error'], 'scope')
 
 
-class Scope(unittest.TestCase):
-    def mono(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        def pkg(rel, name, deps=()):
-            (root / rel).mkdir(parents=True)
-            (root / rel / 'package.json').write_text(json.dumps({'name': name, 'dependencies': {d: '*' for d in deps}}))
-        (root / 'package.json').write_text(json.dumps({'name': 'mono', 'private': True, 'workspaces': ['apps/*', 'packages/*']}))
-        (root / 'yarn.lock').write_text('')
-        (root / 'patches').mkdir()
-        pkg('apps/mobile', '@x/mobile', ['@x/ui', 'react-native', 'expo'])
-        pkg('apps/web', '@x/web', ['@x/ui'])
-        pkg('apps/admin', '@x/admin')
-        pkg('packages/ui', '@x/ui', ['@x/tokens'])
-        pkg('packages/tokens', '@x/tokens')
-        pkg('packages/server', '@x/server')
-        return root
-
-    def test_the_app_and_what_it_depends_on(self):
-        root = self.mono()
-        sc = R.workspace_scope(root, root / 'apps/mobile')
-        self.assertEqual(sc['packages'], ['@x/mobile', '@x/tokens', '@x/ui'])
-        self.assertEqual(sc['left_out'], ['@x/admin', '@x/server', '@x/web'])
-        self.assertTrue({'package.json', 'yarn.lock', 'patches', 'apps/mobile', 'packages/ui', 'packages/tokens'} <= set(sc['only']))
-        self.assertFalse({'apps/web', 'packages/server'} & set(sc['only']))
-        self.assertIsNone(R.workspace_scope(root, root))                       # the root itself: everything
-        self.assertIsNone(R.workspace_scope(root / 'apps/mobile', root / 'apps/mobile'))
-
-
 if __name__ == '__main__':
     unittest.main()

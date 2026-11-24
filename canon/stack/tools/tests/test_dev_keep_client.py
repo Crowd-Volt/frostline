@@ -69,16 +69,6 @@ class DownKeep(unittest.TestCase):
         self.assertEqual(rc, 1)
         removed.assert_not_called()
 
-    def test_the_status_line_says_a_kept_checkout_and_how_it_goes(self):
-        base = {'path': '/s/w', 'commit': 'abc123def45678', 'size_bytes': 4096}
-        plain = FCL.dev_source_line(dict(base))
-        self.assertIn('Dev source  /s/w (abc123def45678, 4096 bytes)', plain)
-        self.assertNotIn('kept', plain)
-        import time
-        when = time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(1763000000))
-        marked = FCL.dev_source_line(dict(base, kept={'at': 1763000000, 'lockfiles': None}))
-        self.assertIn('kept %s, frostline down --purge removes it' % when, marked)
-
     def test_purge_when_only_cache_remains_succeeds_in_human_and_json_modes(self):
         removed_rows = [{'stage': 'a' * 20, 'kept': False}]
         for exit_code in (1, 3):

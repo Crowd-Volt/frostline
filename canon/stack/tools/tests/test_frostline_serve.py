@@ -117,8 +117,7 @@ class Box:
                         mock.patch.object(S, 'AUDIT', d / 'conf' / 'audit.jsonl'), mock.patch.object(S, 'SPOOL', d / 'spool'),
                         mock.patch.dict(os.environ, {'PATH': '%s:%s' % (self.bin, os.environ['PATH']), 'FAKE_LOG': str(self.log),
                                                      'FAKE_RUNS': str(d / 'runs')}),
-                        mock.patch.object(S, 'MCP_SESSIONS', {}), mock.patch.object(S, 'RES', {}, create=True),
-                        mock.patch.object(S, 'BUILT', {}, create=True)]
+                        mock.patch.object(S, 'MCP_SESSIONS', {}), mock.patch.object(S, 'RES', {}, create=True)]
         for p in self.patches:
             p.start()
         (d / 'spool').mkdir()   # (the pre-review serve made it only in main)
