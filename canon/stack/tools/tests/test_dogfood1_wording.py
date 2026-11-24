@@ -3,6 +3,8 @@ up / status results, #19 `mcp --connect` names a host the laptop knows."""
 import json
 import os
 import re
+import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -67,12 +69,12 @@ class Wording(unittest.TestCase):
         with mock.patch.dict(os.environ, {'FROSTLINE_CONNECT_HOST': 'team-box', 'SUDO_USER': 'dogfood'}):
             self.assertEqual(H.mcp_line(None), 'claude mcp add frostline -- ssh dogfood@team-box frostline mcp')
         with mock.patch.dict(os.environ, {'FROSTLINE_CONNECT_HOST': ''}), mock.patch.object(H.Path, 'read_text', side_effect=OSError), \
-                mock.patch.object(H.subprocess, 'run', return_value=mock.Mock(returncode=0, stdout=json.dumps(
+                mock.patch.object(subprocess, 'run', return_value=mock.Mock(returncode=0, stdout=json.dumps(
                     {'Self': {'DNSName': 'team-box.tail1234' + '.ts.net.'}}).encode())):
             self.assertEqual(H.connect_host(), 'team-box')
         with mock.patch.dict(os.environ, {'FROSTLINE_CONNECT_HOST': ''}), mock.patch.object(H.Path, 'read_text', side_effect=OSError), \
-                mock.patch.object(H.subprocess, 'run', side_effect=FileNotFoundError):
-            self.assertEqual(H.connect_host(), H.socket.gethostname())
+                mock.patch.object(subprocess, 'run', side_effect=FileNotFoundError):
+            self.assertEqual(H.connect_host(), socket.gethostname())
             self.assertNotRegex(H.connect_host(), r'^\d+\.\d+\.\d+\.\d+$')
 
 

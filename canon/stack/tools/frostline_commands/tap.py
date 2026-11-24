@@ -6,8 +6,8 @@ from enum import Enum
 import frostline_look as look
 
 from .host import Host
+from .interactive_specs import TapArgs as TapArgs
 from .schema import Result
-from .specs import TapArgs as TapArgs
 
 
 class Target(Enum):

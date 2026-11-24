@@ -62,21 +62,18 @@ import stat
 import struct
 import subprocess
 import sys
-import tempfile
 import time
 import math
-import zlib
-from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
 # canon4.11 H13: paths, mode and host resources come from one resolver (tools/frostline_config.py): FROSTLINE_HOME = an
 # installed kit (env, /etc/frostline/home or the kit this file is in), FROSTLINE_STATE = writable state; else the main lab.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from functools import cache as _cache
 from functools import partial as _warm_partial
 from collections.abc import Generator
 from typing import Any, TYPE_CHECKING, Protocol
-import frostline_warm_pool as WP
 import frostline_frame as FRAME   # noqa: E402
 import frostline_type_secret as TS   # cv-ci r2: flow secrets into controlled fields
 from frostline_type_secret import _alnum, _subseq
@@ -274,7 +271,6 @@ CALL = {'argv': sys.argv[1:]}
 import frostline_posture as POSTURE  # noqa: E402
 import frostline_open_url as URL  # noqa: E402
 import frostline_markers as MK  # noqa: E402
-from frostline_report import js_http_endpoint, js_redact  # noqa: E402
 import frostline_human as H   # noqa: E402
 H.RECIPE_GATED = GATED
 H.CALLER = CALLER if MULTI else None   # lab 4 L4-0224: resolve_app looks in the caller's apps, then the shared ones
@@ -1843,6 +1839,8 @@ def text_cmd_timeout(environ=None):
 
 def text_cmd(s, verb, argument='', timeout=None, forget=False, *, pinned_frames=None, deadline=None, cancelled=None):
     """forget (lab 4 L4-0175): remove the command and its result once read (type's keyed-hash reads)"""
+    import tempfile
+
     if timeout is None:
         timeout = text_cmd_timeout()
     if pinned_frames is None:
@@ -1912,7 +1910,7 @@ def forget_files(fr, names):
 # ------------------------------------------------------------------------------------------------ up / supervisor / down
 
 APPS = R / 'frostline-apps'
-from frostline_appstage import GENERIC_KIND, app_inventory  # noqa: E402
+
 
 
 def _verdict_helper():
@@ -2044,6 +2042,8 @@ def stage_live(path):
         raise Fail('usage', 'Info.plist lacks CFBundleIdentifier/CFBundleExecutable or the executable is missing', bundle_id=bid, executable=exe)
     APPS.mkdir(parents=True, exist_ok=True)
     ids = _LiveIds(APPS / ('.%s.ids.json' % live_slot(bid).name))   # L4-0141 (was the whole verdict store: 0.35 s)
+    from frostline_appstage import GENERIC_KIND, app_inventory
+
     entries = app_inventory(src, ids, Fail)
     ids.flush()
     t_hash = time.time()
@@ -2064,6 +2064,8 @@ def stage_live(path):
     except (OSError, ValueError):
         cur = None
     prev = {}
+    from frostline_appstage import GENERIC_KIND
+
     if cur and cur.get('kind') == GENERIC_KIND:
         base = slot / 'expanded' / cur['app_name']
         prev = {e['path']: (base / e['path'], e['sha256'], e['mode']) for e in cur.get('entries', []) if e.get('kind') == 'file'}
@@ -4225,85 +4227,97 @@ def _resolve_caller_app(a, name):
 
 
 # Pass the current CLI state and operations to the warm-pool module.
-_warm_cli = WP.CLI(lambda: dict(
-    AGENT_ROOT=AGENT_ROOT, APPS=APPS, BG_DEVICE=BG_DEVICE, CALLER=CALLER, CANON=CANON, CFG=CFG,
-    DEFAULT_UI_TIMEOUT=DEFAULT_UI_TIMEOUT, DEFAULT_UP_TIMEOUT=DEFAULT_UP_TIMEOUT, DEVICE=DEVICE,
-    DEVICE_MAX=DEVICE_MAX, DEVICE_RAM_GB=DEVICE_RAM_GB, Fail=Fail, H=H, LS_DEVICE=LS_DEVICE, MULTI=MULTI, R=R,
-    RAM_RESERVE_GB=RAM_RESERVE_GB, RECIPE=RECIPE, RELAUNCH_MIN_REMAINING_S=RELAUNCH_MIN_REMAINING_S, STATE=STATE,
-    USERS=USERS, _boot_id=_boot_id, _capacity_why=_capacity_why, _checked_member_app_path=_checked_member_app_path,
-    _claim_bound_check=_claim_bound_check, _clear_keychain=_clear_keychain,
-    _device_trust_roots=_device_trust_roots, _holders=_holders, _launch_lock=_launch_lock,
-    _launch_module=_launch_module, _learned_all=_learned_all, _mem_available_gb=_mem_available_gb,
-    _member_view=_member_view, _pool_cancel_request=_pool_cancel_request,
-    _pool_cgroup_headroom_gb=_pool_cgroup_headroom_gb, _pool_discard=_pool_discard, _pool_epoch=_pool_epoch,
-    _pool_lock=_pool_lock, _pool_memory=_pool_memory, _pool_psi_some10=_pool_psi_some10,
-    _pool_reclaim_path=_pool_reclaim_path, _pool_refill_decision=_pool_refill_decision,
-    _pool_refill_eligible=_pool_refill_eligible, _pool_request_path=_pool_request_path,
-    _pool_should_yield=_pool_should_yield, _pool_staged_app=_pool_staged_app, _pool_standbys=_pool_standbys,
-    _pool_wait_standby=_pool_wait_standby, _pool_withdraw=_pool_withdraw, _proc_start_wall=_proc_start_wall,
-    _process_age_s=_process_age_s, _resolve_caller_app=_resolve_caller_app, _session_bound_end=_session_bound_end,
-    _session_device=_session_device, _standby_decisions=_standby_decisions, _standby_expire=_standby_expire,
-    _standby_idle_s=_standby_idle_s, _standby_lock=_standby_lock, _standby_refusal=_standby_refusal,
-    _standby_rules_key=_standby_rules_key, _standby_stop=_standby_stop, _up_warm=_up_warm,
-    _warm_env_settings=_warm_env_settings, _warm_given=_warm_given,
-    _warm_kit_id=_warm_kit_id, _warm_mismatch=_warm_mismatch, _warm_trust_digest=_warm_trust_digest,
-    app_data_clear=app_data_clear, app_data_device=app_data_device, app_data_holder=app_data_holder,
-    app_data_store=app_data_store, launch_up=_launch_up, control_dir=control_dir, control_write=control_write,
-    device_budget=device_budget, down_mismatch=down_mismatch, host_timezone=host_timezone, killrun=killrun,
-    launch_controller_done=launch_controller_done, live_sessions=live_sessions, own_app_run=own_app_run,
-    parser=parser, phases=phases, read_session=read_session, reap_leftovers=reap_leftovers, stage_app=stage_app,
-    stop_by_brief=stop_by_brief, stop_run=stop_run, supervisor_alive=supervisor_alive,
-    warm_pool_config=warm_pool_config, warm_pool_file_read=warm_pool_file_read, write_session=write_session,
-))
-_claim_bound_check = _warm_partial(WP._claim_bound_check, _warm_cli)
-_claim_ui_deadline = _warm_partial(WP._claim_ui_deadline, _warm_cli)
-_device_trust_roots = _warm_partial(WP._device_trust_roots, _warm_cli)
-_member_view = _warm_partial(WP._member_view, _warm_cli)
-_pool_cancel_request = _warm_partial(WP._pool_cancel_request, _warm_cli)
-_pool_cgroup_headroom_gb = _warm_partial(WP._pool_cgroup_headroom_gb, _warm_cli)
-_pool_discard = _warm_partial(WP._pool_discard, _warm_cli)
-_pool_down_cancel = _warm_partial(WP._pool_down_cancel, _warm_cli)
-_pool_epoch = _warm_partial(WP._pool_epoch, _warm_cli)
-_pool_evict_for_capacity = _warm_partial(WP._pool_evict_for_capacity, _warm_cli)
-_pool_lock = _warm_partial(WP._pool_lock, _warm_cli)
-_pool_memory = _warm_partial(WP._pool_memory, _warm_cli)
-_pool_psi_some10 = _warm_partial(WP._pool_psi_some10, _warm_cli)
-_pool_reclaim_path = _warm_partial(WP._pool_reclaim_path, _warm_cli)
-_pool_refill = _warm_partial(WP._pool_refill, _warm_cli)
-_pool_refill_decision = _warm_partial(WP._pool_refill_decision, _warm_cli)
-_pool_refill_eligible = _warm_partial(WP._pool_refill_eligible, _warm_cli)
-_pool_request_path = _warm_partial(WP._pool_request_path, _warm_cli)
-_pool_request_refill = _warm_partial(WP._pool_request_refill, _warm_cli)
-_pool_should_yield = _warm_partial(WP._pool_should_yield, _warm_cli)
-_pool_staged_app = _warm_partial(WP._pool_staged_app, _warm_cli)
-_pool_standbys = _warm_partial(WP._pool_standbys, _warm_cli)
-_pool_up = _warm_partial(WP._pool_up, _warm_cli)
-_pool_wait_standby = _warm_partial(WP._pool_wait_standby, _warm_cli)
-_pool_withdraw = _warm_partial(WP._pool_withdraw, _warm_cli)
-_pool_withdraw_all = _warm_partial(WP._pool_withdraw_all, _warm_cli)
-_proc_start_wall = _warm_partial(WP._proc_start_wall, _warm_cli)
-_process_age_s = _warm_partial(WP._process_age_s, _warm_cli)
-_session_bound_end = _warm_partial(WP._session_bound_end, _warm_cli)
-_standby_decisions = _warm_partial(WP._standby_decisions, _warm_cli)
-_standby_expire = _warm_partial(WP._standby_expire, _warm_cli)
-_standby_idle_s = _warm_partial(WP._standby_idle_s, _warm_cli)
-_standby_lock = _warm_partial(WP._standby_lock, _warm_cli)
-_standby_profile_decisions = _warm_partial(WP._standby_profile_decisions, _warm_cli)
-_standby_refusal = _warm_partial(WP._standby_refusal, _warm_cli)
-_standby_rules_key = _warm_partial(WP._standby_rules_key, _warm_cli)
-_standby_stop = _warm_partial(WP._standby_stop, _warm_cli)
-_standby_variant_refused = _warm_partial(WP._standby_variant_refused, _warm_cli)
-_supervise_standby = _warm_partial(WP._supervise_standby, _warm_cli)
-_up_warm = _warm_partial(WP._up_warm, _warm_cli)
-_visible_holders = _warm_partial(WP._visible_holders, _warm_cli)
-_warm_env_settings = _warm_partial(WP._warm_env_settings, _warm_cli)
-_warm_given = _warm_partial(WP._warm_given, _warm_cli)
-_warm_kit_id = _warm_partial(WP._warm_kit_id, _warm_cli)
-_warm_mismatch = _warm_partial(WP._warm_mismatch, _warm_cli)
-_warm_pool_args = _warm_partial(WP._warm_pool_args, _warm_cli)
-_warm_trust_digest = _warm_partial(WP._warm_trust_digest, _warm_cli)
-warm_pool_config = _warm_partial(WP.warm_pool_config, _warm_cli)
-warm_pool_file_read = _warm_partial(WP.warm_pool_file_read, _warm_cli)
+@_cache
+def _warm_cli():
+    from frostline_warm_pool import CLI as WarmPoolCLI
+
+    return WarmPoolCLI(lambda: dict(
+        AGENT_ROOT=AGENT_ROOT, APPS=APPS, BG_DEVICE=BG_DEVICE, CALLER=CALLER, CANON=CANON, CFG=CFG,
+        DEFAULT_UI_TIMEOUT=DEFAULT_UI_TIMEOUT, DEFAULT_UP_TIMEOUT=DEFAULT_UP_TIMEOUT, DEVICE=DEVICE,
+        DEVICE_MAX=DEVICE_MAX, DEVICE_RAM_GB=DEVICE_RAM_GB, Fail=Fail, H=H, LS_DEVICE=LS_DEVICE, MULTI=MULTI, R=R,
+        RAM_RESERVE_GB=RAM_RESERVE_GB, RECIPE=RECIPE, RELAUNCH_MIN_REMAINING_S=RELAUNCH_MIN_REMAINING_S, STATE=STATE,
+        USERS=USERS, _boot_id=_boot_id, _capacity_why=_capacity_why, _checked_member_app_path=_checked_member_app_path,
+        _claim_bound_check=_claim_bound_check, _clear_keychain=_clear_keychain,
+        _device_trust_roots=_device_trust_roots, _holders=_holders, _launch_lock=_launch_lock,
+        _launch_module=_launch_module, _learned_all=_learned_all, _mem_available_gb=_mem_available_gb,
+        _member_view=_member_view, _pool_cancel_request=_pool_cancel_request,
+        _pool_cgroup_headroom_gb=_pool_cgroup_headroom_gb, _pool_discard=_pool_discard, _pool_epoch=_pool_epoch,
+        _pool_lock=_pool_lock, _pool_memory=_pool_memory, _pool_psi_some10=_pool_psi_some10,
+        _pool_reclaim_path=_pool_reclaim_path, _pool_refill_decision=_pool_refill_decision,
+        _pool_refill_eligible=_pool_refill_eligible, _pool_request_path=_pool_request_path,
+        _pool_should_yield=_pool_should_yield, _pool_staged_app=_pool_staged_app, _pool_standbys=_pool_standbys,
+        _pool_wait_standby=_pool_wait_standby, _pool_withdraw=_pool_withdraw, _proc_start_wall=_proc_start_wall,
+        _process_age_s=_process_age_s, _resolve_caller_app=_resolve_caller_app, _session_bound_end=_session_bound_end,
+        _session_device=_session_device, _standby_decisions=_standby_decisions, _standby_expire=_standby_expire,
+        _standby_idle_s=_standby_idle_s, _standby_lock=_standby_lock, _standby_refusal=_standby_refusal,
+        _standby_rules_key=_standby_rules_key, _standby_stop=_standby_stop, _up_warm=_up_warm,
+        _warm_env_settings=_warm_env_settings, _warm_given=_warm_given,
+        _warm_kit_id=_warm_kit_id, _warm_mismatch=_warm_mismatch, _warm_trust_digest=_warm_trust_digest,
+        app_data_clear=app_data_clear, app_data_device=app_data_device, app_data_holder=app_data_holder,
+        app_data_store=app_data_store, launch_up=_launch_up, control_dir=control_dir, control_write=control_write,
+        device_budget=device_budget, down_mismatch=down_mismatch, host_timezone=host_timezone, killrun=killrun,
+        launch_controller_done=launch_controller_done, live_sessions=live_sessions, own_app_run=own_app_run,
+        parser=parser, phases=phases, read_session=read_session, reap_leftovers=reap_leftovers, stage_app=stage_app,
+        stop_by_brief=stop_by_brief, stop_run=stop_run, supervisor_alive=supervisor_alive,
+        warm_pool_config=warm_pool_config, warm_pool_file_read=warm_pool_file_read, write_session=write_session,
+    ))
+
+
+def _warm_call(name: str, *args: object, **kwargs: object) -> Any:  # noqa: ANN401 - legacy warm-pool callbacks have different results
+    import frostline_warm_pool
+
+    return getattr(frostline_warm_pool, name)(_warm_cli(), *args, **kwargs)
+
+
+_claim_bound_check = _warm_partial(_warm_call, '_claim_bound_check')
+_claim_ui_deadline = _warm_partial(_warm_call, '_claim_ui_deadline')
+_device_trust_roots = _warm_partial(_warm_call, '_device_trust_roots')
+_member_view = _warm_partial(_warm_call, '_member_view')
+_pool_cancel_request = _warm_partial(_warm_call, '_pool_cancel_request')
+_pool_cgroup_headroom_gb = _warm_partial(_warm_call, '_pool_cgroup_headroom_gb')
+_pool_discard = _warm_partial(_warm_call, '_pool_discard')
+_pool_down_cancel = _warm_partial(_warm_call, '_pool_down_cancel')
+_pool_epoch = _warm_partial(_warm_call, '_pool_epoch')
+_pool_evict_for_capacity = _warm_partial(_warm_call, '_pool_evict_for_capacity')
+_pool_lock = _warm_partial(_warm_call, '_pool_lock')
+_pool_memory = _warm_partial(_warm_call, '_pool_memory')
+_pool_psi_some10 = _warm_partial(_warm_call, '_pool_psi_some10')
+_pool_reclaim_path = _warm_partial(_warm_call, '_pool_reclaim_path')
+_pool_refill = _warm_partial(_warm_call, '_pool_refill')
+_pool_refill_decision = _warm_partial(_warm_call, '_pool_refill_decision')
+_pool_refill_eligible = _warm_partial(_warm_call, '_pool_refill_eligible')
+_pool_request_path = _warm_partial(_warm_call, '_pool_request_path')
+_pool_request_refill = _warm_partial(_warm_call, '_pool_request_refill')
+_pool_should_yield = _warm_partial(_warm_call, '_pool_should_yield')
+_pool_staged_app = _warm_partial(_warm_call, '_pool_staged_app')
+_pool_standbys = _warm_partial(_warm_call, '_pool_standbys')
+_pool_up = _warm_partial(_warm_call, '_pool_up')
+_pool_wait_standby = _warm_partial(_warm_call, '_pool_wait_standby')
+_pool_withdraw = _warm_partial(_warm_call, '_pool_withdraw')
+_pool_withdraw_all = _warm_partial(_warm_call, '_pool_withdraw_all')
+_proc_start_wall = _warm_partial(_warm_call, '_proc_start_wall')
+_process_age_s = _warm_partial(_warm_call, '_process_age_s')
+_session_bound_end = _warm_partial(_warm_call, '_session_bound_end')
+_standby_decisions = _warm_partial(_warm_call, '_standby_decisions')
+_standby_expire = _warm_partial(_warm_call, '_standby_expire')
+_standby_idle_s = _warm_partial(_warm_call, '_standby_idle_s')
+_standby_lock = _warm_partial(_warm_call, '_standby_lock')
+_standby_profile_decisions = _warm_partial(_warm_call, '_standby_profile_decisions')
+_standby_refusal = _warm_partial(_warm_call, '_standby_refusal')
+_standby_rules_key = _warm_partial(_warm_call, '_standby_rules_key')
+_standby_stop = _warm_partial(_warm_call, '_standby_stop')
+_standby_variant_refused = _warm_partial(_warm_call, '_standby_variant_refused')
+_supervise_standby = _warm_partial(_warm_call, '_supervise_standby')
+_up_warm = _warm_partial(_warm_call, '_up_warm')
+_visible_holders = _warm_partial(_warm_call, '_visible_holders')
+_warm_env_settings = _warm_partial(_warm_call, '_warm_env_settings')
+_warm_given = _warm_partial(_warm_call, '_warm_given')
+_warm_kit_id = _warm_partial(_warm_call, '_warm_kit_id')
+_warm_mismatch = _warm_partial(_warm_call, '_warm_mismatch')
+_warm_pool_args = _warm_partial(_warm_call, '_warm_pool_args')
+_warm_trust_digest = _warm_partial(_warm_call, '_warm_trust_digest')
+warm_pool_config = _warm_partial(_warm_call, 'warm_pool_config')
+warm_pool_file_read = _warm_partial(_warm_call, 'warm_pool_file_read')
 
 
 def _launch_up(a):
@@ -6809,6 +6823,8 @@ def _rows_doc(s):
 
 
 def _write_rows(path, doc):
+    import tempfile
+
     with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, prefix='.rows-', delete=False) as tmp:
         staging = Path(tmp.name)
         try:
@@ -7446,6 +7462,8 @@ def native_seconds_fit(max_mb, frame_mb, start_on_motion=False, *, rate=60):
 
 
 def native_fit(seconds, flag, max_mb, frame_mb, scale, start_on_motion=False, *, rate=60):
+    from decimal import Decimal
+
     fits, reserved = native_seconds_fit(max_mb, frame_mb, start_on_motion, rate=rate)
     count = math.ceil(Decimal(str(seconds)) * rate) + reserved
     frame_bytes = round(frame_mb * 1e6)
@@ -8172,6 +8190,8 @@ def _read_copy(path, cap=READ_COPY_CAP_ENTRIES):
     is taken. A file over READ_COPY_PIN_BYTES is not copied: the verified descriptor stays open and the copy holds a link to /proc/<pid>/fd/N,
     the same open file whatever the caller does to the name. Yields the copy's path (the original path when the caller is the service
     account or the box has one user); the copy is removed on exit."""
+    import tempfile
+
     if not USERS.multi_user():
         yield str(path)
         return
@@ -8546,6 +8566,8 @@ def evidence_node_key(node, salt):
 
 def remember_action(s, nodes, typed=None, *, carry_echo=False, target=None, kind=None, typed_scope=None, salt=None):
     """Keep only private fingerprints of the labels and input, scoped to this run."""
+    import tempfile
+
     if s is None:
         return
     previous = read_action_evidence(s) if carry_echo else None
@@ -10023,6 +10045,8 @@ JS_KIND_LEVEL = {'js-error': 3, 'js-exception': 3, 'soft-exception': 3, 'http-fa
 def js_log_line(r, secrets=()):
     """One js log row for `frostline logs`: named level, redacted message, and for exceptions the error name and the first JS
     stack frames as 'method (file:line:column)'."""
+    from frostline_report import js_http_endpoint, js_redact
+
     level = r.get('level')
     if not isinstance(level, int):
         level = JS_KIND_LEVEL.get(r.get('kind'))
@@ -10441,6 +10465,8 @@ def action_rows_requested(a):
 
 def tile_hashes(raw, *, full_frame=False, clock_rect=None, size=None):
     """one small hash per screen tile of a display.rgba frame (None without a frame). Full-frame mode includes every pixel"""
+    import zlib
+
     if not raw:
         return None
     sw, sh = size or screen_size(raw=raw)
@@ -12003,6 +12029,8 @@ def _new_app_metal_on(L, app, recipe):
 def _relaunch_stage(s, a):
     """lab 4 L4-0140 (contract §4c steps 1, 3, 5, 8): `relaunch --app PATH` restages PATH into the device's live slot (hard links
     for unchanged entries) and hands the runner its receipt; refused, never silently ignored, when the session cannot run it."""
+    import tempfile
+
     if not _device_host(s):
         raise Fail('usage', 'relaunch --app needs the device host, and this session runs without it (its darlingserver and device '
                    'jobs restart each generation); start it with `frostline up APP --dev` (or --variant device / services)',
@@ -16381,6 +16409,8 @@ def cmd_push_file(a):
     this device (STATE/appdata/<device>/<bundle id>/home), which the next launch restores, and into the running app's home at
     once when the app is up on this device. --to documents (default): the app's Documents; files: On My iPhone's root (the
     local file provider's storage, what the document picker and Files list there); home: DEST relative to the home."""
+    import tempfile
+
     app, bid = _app_bundle_id(a, a.app)
     store = app_data_store(bid)
     if store is None:
@@ -16388,7 +16418,7 @@ def cmd_push_file(a):
     place = PUSH_PLACES[a.to]
     if a.to == 'home' and not a.dest:
         raise Fail('usage', '--to home needs DEST (a path relative to the app\'s home)')
-    import tempfile   # lab 4 L4-0233 (#438 second review N5): a fresh mkdtemp, never a pid name in the shared R/tmp
+    # lab 4 L4-0233 (#438 second review N5): a fresh mkdtemp, never a pid name in the shared R/tmp
     (R / 'tmp').mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='push-', dir=str(R / 'tmp')))
     try:
@@ -17106,9 +17136,14 @@ def main(*, session_limit=None):
     if _DEV_ARG == 'auto' and a.cmd != 'up':   # lab 4 L4-0097
         emit({'ok': False, 'cmd': a.cmd, 'error': 'usage', 'message': '--device auto is for up; name the device'})
         sys.exit(EXIT['usage'])
-    from frostline_commands import registry
+    if a.cmd in ('screenshot', 'tap', 'look'):
+        from frostline_commands.interactive_specs import COMMANDS
 
-    registered = next((entry for entry in registry.COMMANDS if entry.name == a.cmd), None)
+        registered = COMMANDS[a.cmd]
+    else:
+        from frostline_commands import registry
+
+        registered = next((entry for entry in registry.COMMANDS if entry.name == a.cmd), None)
     tap_shadow = None
     disarm = lambda: None   # noqa: E731
     try:

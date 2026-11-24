@@ -674,7 +674,9 @@ class Leftovers(unittest.TestCase):
         src = (TOOLS / 'frostline_commands/up_effects.py').read_text()
         self.assertIn('out["stopped_by"] = host.stop_by_brief(s["stop_by"])', src)
         self.assertIn('{"stopped_by": host.stop_by_brief(s["stop_by"])}', src)
-        self.assertIn('out["stopped_by"] = fl.stop_by_brief', Path(F.WP.__file__).read_text())
+        import frostline_warm_pool as warm_pool
+
+        self.assertIn('out["stopped_by"] = fl.stop_by_brief', Path(warm_pool.__file__).read_text())
 
     def test_stop_saved_data_holder_records_who_asked(self):
         box = self.box

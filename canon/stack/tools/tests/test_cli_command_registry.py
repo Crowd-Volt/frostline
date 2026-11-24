@@ -27,7 +27,7 @@ import sys
 import frostline
 
 def loaded_handlers():
-    declarations = {"defaults", "host", "registry", "schema", "specs"}
+    declarations = {"defaults", "host", "interactive_specs", "registry", "schema", "specs"}
     return sorted(
         name for name in sys.modules
         if name.startswith("frostline_commands.")

@@ -8,20 +8,12 @@ Also here: the no-argument overview, `frostline add` / `frostline apps` (install
 and app name resolution for `frostline up NAME`.
 """
 import argparse
-import hashlib
 import json
 import os
-import plistlib
 import re
-import shutil
-import socket
 import stat
-import subprocess
 import sys
-import tarfile
-import tempfile
 import time
-import zipfile
 from collections import deque
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -106,6 +98,9 @@ def connect_host():
     """lab 4 DOGFOOD-1 #19: a name the laptop knows, not this box's private address (it printed ssh dogfood@ followed by a private 10.x address):
     FROSTLINE_CONNECT_HOST or /etc/frostline/connect-host (the admin's choice), else the box's Tailscale name, else its
     host name"""
+    import socket
+    import subprocess
+
     v = os.environ.get('FROSTLINE_CONNECT_HOST', '').strip()
     if not v:
         try:
@@ -143,6 +138,8 @@ def apps_dir(cfg):
 
 
 def app_info(path):
+    import plistlib
+
     try:
         info = plistlib.loads((Path(path) / 'Info.plist').read_bytes())
     except (OSError, ValueError, plistlib.InvalidFileException):
@@ -298,34 +295,13 @@ def check_bundle_links(app):
                     raise AddError('The bundle link %s must stay inside the app.' % path.relative_to(root)) from e
 
 
-class AppTarInfo(tarfile.TarInfo):
-    def _proc_member(self, archive):
-        metadata = (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE,
-                    tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK)
-        archive.fl_entries = getattr(archive, 'fl_entries', 0) + 1
-        check_archive_entry(self.name, archive.fl_entries, self.size)
-        if self.type in metadata:
-            archive.fl_metadata = getattr(archive, 'fl_metadata', 0) + self.size
-            archive.fl_headers = getattr(archive, 'fl_headers', 0) + 1
-            if self.size > 1 << 20 or archive.fl_metadata > APP_ARCHIVE_METADATA_BYTES or archive.fl_headers > 8:
-                raise AddError('The app exceeds the archive metadata limit')
-        else:
-            archive.fl_headers = 0
-        if self.size < 0:
-            raise AddError('The app archive has an invalid tar entry size')
-        if self.type == tarfile.GNUTYPE_SPARSE:
-            raise AddError('Sparse entries are not supported in app archives')
-        return super()._proc_member(archive)
-
-    def _reject_sparse(self, *args):
-        raise AddError('Sparse entries are not supported in app archives')
-
-    _proc_gnusparse_00 = _proc_gnusparse_01 = _proc_gnusparse_10 = _reject_sparse
-
-
 def unpack_source(src, work, shown=None, *, reserve=None):
     """A .app directory, or a .tar/.tar.gz/.tgz/.zip holding one .app (macOS AppleDouble ._* files are dropped).
     Returns the .app directory inside work."""
+    import shutil
+    import tarfile
+    import zipfile
+
     src = Path(src)
     if src.is_dir():
         if src.suffix != '.app':
@@ -361,6 +337,30 @@ def unpack_source(src, work, shown=None, *, reserve=None):
                             reserve(entry.file_size)
                         z.extract(entry, work)
     else:
+        class AppTarInfo(tarfile.TarInfo):
+            def _proc_member(self, archive):
+                metadata = (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE,
+                            tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK)
+                archive.fl_entries = getattr(archive, 'fl_entries', 0) + 1
+                check_archive_entry(self.name, archive.fl_entries, self.size)
+                if self.type in metadata:
+                    archive.fl_metadata = getattr(archive, 'fl_metadata', 0) + self.size
+                    archive.fl_headers = getattr(archive, 'fl_headers', 0) + 1
+                    if self.size > 1 << 20 or archive.fl_metadata > APP_ARCHIVE_METADATA_BYTES or archive.fl_headers > 8:
+                        raise AddError('The app exceeds the archive metadata limit')
+                else:
+                    archive.fl_headers = 0
+                if self.size < 0:
+                    raise AddError('The app archive has an invalid tar entry size')
+                if self.type == tarfile.GNUTYPE_SPARSE:
+                    raise AddError('Sparse entries are not supported in app archives')
+                return super()._proc_member(archive)
+
+            def _reject_sparse(self, *args):
+                raise AddError('Sparse entries are not supported in app archives')
+
+            _proc_gnusparse_00 = _proc_gnusparse_01 = _proc_gnusparse_10 = _reject_sparse
+
         try:
             archive = tarfile.open(src, 'r|*', tarinfo=AppTarInfo)
         except tarfile.ReadError as e:
@@ -545,6 +545,8 @@ def up_recipe(a: argparse.Namespace, stored: dict | None, argv: list[str]) -> tu
 
 
 def save_recipe(cfg: Config | SimpleNamespace, app_path: str | Path, given: dict, now: float | None = None) -> dict | None:
+    import tempfile
+
     if not recipe_allowed(cfg, app_path):
         return None
     p = Path(app_path)
@@ -607,12 +609,16 @@ def _tree_rows(app):
 
 
 def _digest(obj):
+    import hashlib
+
     return hashlib.sha256(json.dumps(obj, separators=(',', ':')).encode()).hexdigest()[:32]
 
 
 def source_sig(src):
     """lab 4 L4-0136: a cheap identity of a build to add (stat only, no hashing of app bytes): a .app folder (or a folder holding
     exactly one) by its tree; an archive by its size, mtime and first and last MiB. None when it cannot be told."""
+    import hashlib
+
     src = Path(src)
     try:
         if src.is_dir():
@@ -665,7 +671,12 @@ def add_app(cfg, src, name=None, replace=True, shown=None, sig=None, name_fn=Non
     """Copy a simulator build into STATE/apps (readable by the service user), checked. Returns the app info.
     lab 4 L4-0224: name_fn maps the name to the one it is filed under (owner/name), check(dest) raises AddError when the caller
     may not replace an existing app there, added_by is recorded beside a shared app (its owner)."""
-    import tempfile  # lab 4 L4-0233 (#438 second review N5): a fresh mkdtemp, never a pid name in the shared tmp
+    import shutil
+    import tarfile
+    import tempfile
+    import zipfile
+
+    # lab 4 L4-0233 (#438 second review N5): a fresh mkdtemp, never a pid name in the shared tmp
     (cfg.state / 'tmp').mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='add-', dir=str(cfg.state / 'tmp')))
     try:

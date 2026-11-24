@@ -169,6 +169,28 @@ def text(result):
     return L
 
 
+def dispatch_report() -> dict[str, dict[str, object]]:
+    from pathlib import Path
+
+    from frostline_dispatch_probe import COMMANDS, environment, sample
+
+    entry = str(Path(__file__).resolve().with_name('frostline.py'))
+    budget = 25
+    report: dict[str, dict[str, object]] = {}
+    with tempfile.TemporaryDirectory(prefix='frostline-dispatch-') as state:
+        env = environment(state)
+        for command in COMMANDS:
+            try:
+                times = [sample(sys.executable, entry, command, env)[0] for _ in range(20)]
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                report[command] = {'error': str(error)}
+                continue
+            median = round(statistics.median(times), 2)
+            report[command] = {'median_ms': median, 'samples': len(times), 'budget_ms': budget,
+                               'over_budget': median > budget}
+    return report
+
+
 class Bench:
     def __init__(self, cli, device=DEVICE, run=subprocess.run, clock=time.monotonic, env=None, busy=cpu_busy, cls=None):
         self.cli, self.device, self._run, self.clock, self.busy, self.cls = list(cli), device, run, clock, busy, cls
@@ -380,6 +402,11 @@ def main(argv, cli, json_out=True):
     finally:
         if a.deadline:
             signal.setitimer(signal.ITIMER_REAL, 0)
+    if (json_out or a.json) and result['ok'] and not a.deadline and os.environ.get('FROSTLINE_REPORT_DISPATCH_STARTUP') == '1':
+        try:
+            result['dispatch_startup'] = dispatch_report()
+        except OSError as error:
+            result['dispatch_startup'] = {'error': str(error)}
     if json_out or a.json:
         print(json.dumps(result))
     else:

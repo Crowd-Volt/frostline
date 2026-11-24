@@ -16,19 +16,19 @@ import frostline_ui as U
 import frostline_users as USERS
 
 from .host import Host
+from .interactive_specs import EVIDENCE as EVIDENCE
+from .interactive_specs import LOOK as LOOK
+from .interactive_specs import SCREENSHOT as SCREENSHOT
+from .interactive_specs import SHOT as SHOT
+from .interactive_specs import STATS as STATS
+from .interactive_specs import UI_TREE as UI_TREE
+from .interactive_specs import EvidenceArgs as EvidenceArgs
+from .interactive_specs import LookArgs as LookArgs
+from .interactive_specs import ScreenshotArgs as ScreenshotArgs
+from .interactive_specs import ShotArgs as ShotArgs
+from .interactive_specs import StatsArgs as StatsArgs
+from .interactive_specs import UiTreeArgs as UiTreeArgs
 from .schema import Result
-from .specs import EVIDENCE as EVIDENCE
-from .specs import LOOK as LOOK
-from .specs import SCREENSHOT as SCREENSHOT
-from .specs import SHOT as SHOT
-from .specs import STATS as STATS
-from .specs import UI_TREE as UI_TREE
-from .specs import EvidenceArgs as EvidenceArgs
-from .specs import LookArgs as LookArgs
-from .specs import ScreenshotArgs as ScreenshotArgs
-from .specs import ShotArgs as ShotArgs
-from .specs import StatsArgs as StatsArgs
-from .specs import UiTreeArgs as UiTreeArgs
 
 
 def screenshot(

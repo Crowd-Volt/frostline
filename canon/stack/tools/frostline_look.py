@@ -9,8 +9,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from frostline_commands.defaults import DEFAULT_LABEL_LIMIT as DEFAULT_LABEL_LIMIT
+
 BYTES_PER_PX = 4
-DEFAULT_LABEL_LIMIT = 50
 BAR_CLASSES = ('NavigationBar', 'TabBar', 'Toolbar', 'ToolBar', 'AlertController')
 BAR_BUTTON_CLASSES = ('TabButton', 'ToolbarButton', 'BarButton', 'AlertAction')
 

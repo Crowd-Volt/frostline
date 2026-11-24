@@ -3,14 +3,18 @@
 import argparse
 import re
 from collections.abc import Callable, Iterable
-from typing import Any, TypedDict, cast
+from typing import TypedDict, cast
 
 import frostline_cliux as CU
-import frostline_frame as FRAME
 import frostline_guard as G
-import frostline_posture as POSTURE
-from frostline_commands import specs
-from frostline_commands.schema import Command
+from frostline_commands.defaults import EXPECT_TIMEOUT_S
+
+_REGISTERED_NAMES = {
+    "DO_COMMAND": "do",
+    "READ_RUN": "_read-run",
+    "SHOT": "_shot",
+    "EVIDENCE": "_evidence",
+}
 
 
 class Examples(TypedDict):
@@ -53,13 +57,28 @@ def build_parser(
         return command is None or command in names
 
     def registered(
-        specification: Command[Any, Any, Any],
+        symbol: str,
         *,
         name: str | None = None,
         examples: tuple[str, ...] | None = None,
     ) -> None:
-        if wanted(name or specification.name):
-            register(sub, specification, name=name, examples=examples)
+        if command is not None and command != (
+            name or _REGISTERED_NAMES.get(symbol, symbol.lower().replace("_", "-"))
+        ):
+            return
+        if symbol in (
+            "SCREENSHOT",
+            "LOOK",
+            "TAP",
+            "STATS",
+            "UI_TREE",
+            "SHOT",
+            "EVIDENCE",
+        ):
+            from frostline_commands import interactive_specs as specs
+        else:
+            from frostline_commands import specs
+        register(sub, getattr(specs, symbol), name=name, examples=examples)
 
     legacy_examples = cast(Callable[..., dict[str, object]], ex)
     if wanted("prewarm"):
@@ -89,10 +108,10 @@ def build_parser(
             "launch (now), or by the background job after the shared cache is built (later; setup)",
         )
         CU.budget_args(pw)  # lab 4 L4-0100
-    registered(specs.ADD)
-    registered(specs.APPS)
-    registered(specs.REMOVE)
-    registered(specs.DATA)
+    registered("ADD")
+    registered("APPS")
+    registered("REMOVE")
+    registered("DATA")
     if wanted("push-file"):
         pf = sub.add_parser(
             "push-file",
@@ -184,13 +203,13 @@ def build_parser(
             nargs="?",
             help="a command (frostline help up), or time: durations on a --time-scale device",
         )  # canon4.37.5: `help time` parses (main() answers it before the parser)
-    registered(specs.READ_RUN)
-    registered(specs.UP)
+    registered("READ_RUN")
+    registered("UP")
     if wanted("net"):
         import frostline_net_probe as NP
 
         NP.add_parser(sub, legacy_examples)
-    registered(specs.TEST)
+    registered("TEST")
 
     if wanted("artifacts"):
         import frostline_artifacts as ART
@@ -242,12 +261,12 @@ def build_parser(
             default=argparse.SUPPRESS,
             help="replace a snapshot of this name (default: refuse)",
         )
-    registered(specs.DOWN)
-    registered(specs.PS)
-    registered(specs.STATUS)
-    registered(specs.DEVICES)
-    registered(specs.SCREENSHOT)
-    registered(specs.GC)
+    registered("DOWN")
+    registered("PS")
+    registered("STATUS")
+    registered("DEVICES")
+    registered("SCREENSHOT")
+    registered("GC")
     if wanted("forward"):
         fwp = sub.add_parser(
             "forward",
@@ -268,16 +287,18 @@ def build_parser(
         fwp.add_argument("--name", help=argparse.SUPPRESS)
         fwp.add_argument("--why", help=argparse.SUPPRESS)
         fwp.add_argument("--localhost", action="store_true", help=argparse.SUPPRESS)
-    registered(specs.STATS)
-    registered(specs.DO_COMMAND)
+    registered("STATS")
+    registered("DO_COMMAND")
     if wanted("open-url"):
         import frostline_open_url as URL
 
         URL.add_parser(sub, legacy_examples)
-    registered(specs.LOOK)
-    registered(specs.TAP)
-    registered(specs.ROTATE)
+    registered("LOOK")
+    registered("TAP")
+    registered("ROTATE")
     if wanted("posture", "appearance"):
+        import frostline_posture as POSTURE
+
         POSTURE.add_display_parsers(sub, legacy_examples, duration, command=command)
     if wanted("audio"):
         au = sub.add_parser(
@@ -306,8 +327,8 @@ def build_parser(
         )
         oc.add_argument("--text", help="only the places showing this text")
         oc.add_argument("--contains", action="store_true")
-    registered(specs.DOUBLE_TAP)
-    registered(specs.PINCH)
+    registered("DOUBLE_TAP")
+    registered("PINCH")
     if wanted("multitouch"):
         mt = sub.add_parser("multitouch", help="up to 5 fingers from a JSON path list ")
         mt.add_argument("path")
@@ -317,8 +338,8 @@ def build_parser(
             help="frames (default): the samples, linearly interpolated at frame_ms; xctest: play them as XCTest pointer-path "
             "events, the way Apple's simulator does for XCUITest and agent-device (60 Hz, Recap's curve)",
         )
-    registered(specs.SWIPE)
-    registered(specs.RECORD)
+    registered("SWIPE")
+    registered("RECORD")
     if wanted("capture"):
         cp = sub.add_parser(
             "capture",
@@ -359,7 +380,7 @@ def build_parser(
             "--check-timeout",
             type=duration,
             default=None,
-            help=f"app seconds to wait for --check (default {specs.EXPECT_TIMEOUT_S:g})",
+            help=f"app seconds to wait for --check (default {EXPECT_TIMEOUT_S:g})",
         )
         cp.add_argument(
             "--retries",
@@ -420,11 +441,13 @@ def build_parser(
             "(--up-arg=--location --up-arg=25.8,-80.2 --up-arg=--variant --up-arg=alertallow)",
         )
     if wanted("take", "frame"):
+        import frostline_frame as FRAME
+
         FRAME.add_parsers(sub, legacy_examples, command=command)
 
-    registered(specs.TYPE)
-    registered(specs.HOLD)
-    registered(specs.KEY)
+    registered("TYPE")
+    registered("HOLD")
+    registered("KEY")
     if wanted("locate"):
         loc = sub.add_parser(
             "locate",
@@ -436,14 +459,14 @@ def build_parser(
             ),
         )
         loc.add_argument("query", help="plain description of the element to locate")
-    registered(specs.WAIT_STABLE)
-    registered(specs.WAIT_HOME)
-    registered(specs.LOGS)
-    registered(specs.WAIT)
-    registered(specs.RUN)
-    registered(specs.UI_TREE)
-    registered(specs.WAIT_FOR)
-    registered(specs.MOTION)
+    registered("WAIT_STABLE")
+    registered("WAIT_HOME")
+    registered("LOGS")
+    registered("WAIT")
+    registered("RUN")
+    registered("UI_TREE")
+    registered("WAIT_FOR")
+    registered("MOTION")
     if wanted("explore"):
         xp = sub.add_parser(
             "explore",
@@ -566,19 +589,19 @@ def build_parser(
         st.add_argument(
             "--motion", help="the motion export (default: RECORDING/motion)"
         )
-    registered(specs.TAP_LABEL)
+    registered("TAP_LABEL")
     registered(
-        specs.TAP_LABEL,
+        "TAP_LABEL",
         name="find",
         examples=(
             'frostline find "Settings"',
             'frostline find "Sign" --contains --wait 5',
         ),
     )
-    registered(specs.BACK)
+    registered("BACK")
     add_input_options(sub.choices)
-    registered(specs.EXPECT)
-    registered(specs.DOCTOR)
+    registered("EXPECT")
+    registered("DOCTOR")
     if wanted("report"):
         rp = sub.add_parser(
             "report",
@@ -627,10 +650,10 @@ def build_parser(
         from frostline_autopsy import add_parser as add_autopsy_parser
 
         add_autopsy_parser(sub, legacy_examples)
-    registered(specs.SHOT)
-    registered(specs.EVIDENCE)
-    registered(specs.RELAUNCH)
-    registered(specs.FLOW)
+    registered("SHOT")
+    registered("EVIDENCE")
+    registered("RELAUNCH")
+    registered("FLOW")
     if wanted("use"):
         us = sub.add_parser(
             "use",

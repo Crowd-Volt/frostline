@@ -7,6 +7,7 @@ import math
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import asdict
@@ -425,9 +426,7 @@ def record(
     frame_out = out
     if crop:
         (host.R / "tmp").mkdir(parents=True, exist_ok=True)
-        work = host.tempfile.TemporaryDirectory(
-            prefix="region-record-", dir=host.R / "tmp"
-        )
+        work = tempfile.TemporaryDirectory(prefix="region-record-", dir=host.R / "tmp")
         frame_out = Path(work.name)
     if motion_on:
         if crop:
