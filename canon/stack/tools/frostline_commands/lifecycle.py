@@ -1151,17 +1151,8 @@ def _relaunch_app_only(
     frames/app-only.req and kills the app by its exact PID; DisplayHost retires the old scene and leases and spawns the app again
     in the same generation (a new scene client for the same bundle id). No frames archive, no new darlingserver, DisplayHost or
     jobs. Refused (the reason, and `next`) when the build needs a full relaunch."""
-    why = host._app_only_refusal(s, a, fr)
-    if why:
-        raise host.Fail(
-            "usage",
-            f"app-only refused: {why}",
-            needs="relaunch without --app-only (or down + up)",
-            next="frostline relaunch%s --until first-ui"
-            % (f" --app {a.app}" if getattr(a, "app", None) else ""),
-        )
     gen, old, t0 = host._generation(fr), host.app_pid(s), host.time.time()
-    staged = host._relaunch_stage(s, a) if getattr(a, "app", None) else None
+    staged = host._relaunch_stage(s, a, app_only_frames=fr)
     old_done = None
     try:
         old_done = json.loads((fr / "app-only.done").read_text()).get("cycle")

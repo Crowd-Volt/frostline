@@ -1,16 +1,20 @@
 import argparse
 import base64
 import hashlib
+import io
 import json
 import os
 import plistlib
+import random
 import runpy
+import shutil
 import socket
 import subprocess
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from typing import Any, cast
 from unittest import mock
 
 RN = Path(__file__).resolve().parents[3] / "extensions/rn/frostline-rn"
@@ -73,6 +77,7 @@ class RNExtension(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "has no matching directory"):
                 splice(shell, export, Path("assets"))
 
+    @unittest.skipUnless(shutil.which("zstd"), "zstd is unavailable")
     def test_push_uses_paths_and_only_caches_after_success(self) -> None:
         rn = runpy.run_path(str(RN))
         with tempfile.TemporaryDirectory() as scratch:
@@ -107,8 +112,23 @@ class RNExtension(unittest.TestCase):
                 shared=False,
                 stage_only=False,
             )
-            results = iter((1, 0, 0))
+            results = iter((1, 0, 0, 0))
             calls = []
+            bundles = [header + random.Random(0).randbytes(128 << 10) + b"a" * 4096]
+            remote = runpy.run_path(str(RN.parents[2] / "remote/frostline"))
+            real_run = subprocess.run
+            descriptors = []
+
+            def request(
+                method: str, path: str, body: object, *args: object, **kwargs: object
+            ) -> tuple[int, bytes]:
+                if method == "POST":
+                    assert isinstance(body, bytes)
+                    digest = json.loads(body)["main.jsbundle"][0]
+                    return 200, json.dumps({"missing": [digest], "zstd": True}).encode()
+                assert isinstance(body, io.BufferedIOBase)
+                descriptors.extend(json.loads(body.readline())["sent"])
+                return 200, b'{"path":"/remote/assembled.tar"}'
 
             def run(
                 args: list[str], **kwargs: object
@@ -117,15 +137,21 @@ class RNExtension(unittest.TestCase):
                     Path(args[args.index("--bundle-output") + 1]).write_bytes(b"edited")
                     return subprocess.CompletedProcess(args, 0)
                 if args[0] == str(Path("relative-hermesc").resolve()):
-                    Path(args[args.index("-out") + 1]).write_bytes(header + b"edited")
+                    Path(args[args.index("-out") + 1]).write_bytes(bundles[-1])
                     return subprocess.CompletedProcess(args, 0)
+                if args[0] != "frostline":
+                    return real_run(args, **cast(dict[str, Any], kwargs))
                 calls.append(args)
                 app = Path(args[2])
-                self.assertEqual(
-                    (app / "main.jsbundle").read_bytes(), header + b"edited"
-                )
+                self.assertEqual((app / "main.jsbundle").read_bytes(), bundles[-1])
                 self.assertTrue((app / "native").stat().st_mode & 0o100)
-                return subprocess.CompletedProcess(args, next(results))
+                code = next(results)
+                if code == 0 and args[1] == "push":
+                    transport = remote["HttpTransport"]("https://box.example", "token")
+                    transport._req = request
+                    base = Path(args[args.index("--base") + 1])
+                    remote["upload_app_delta"](transport, app, base=base)
+                return subprocess.CompletedProcess(args, code)
 
             with (
                 mock.patch.dict(
@@ -135,12 +161,22 @@ class RNExtension(unittest.TestCase):
                 mock.patch.object(subprocess, "run", side_effect=run),
             ):
                 self.assertEqual(rn["push"](["frostline"], options), 1)
-                self.assertFalse(cache.exists())
+                self.assertEqual(list(cache.glob("*/*.app")), [])
                 self.assertEqual(rn["push"](["frostline"], options), 0)
                 self.assertEqual(len(list(cache.glob("*/*.app"))), 1)
+                bundles.append(bundles[0][:-1] + b"b")
+                self.assertEqual(rn["push"](["frostline"], options), 0)
                 options.stage_only = True
                 self.assertEqual(rn["push"](["frostline"], options), 0)
-            self.assertEqual([args[1] for args in calls], ["push", "push", "add"])
+            self.assertEqual(
+                [args[1] for args in calls], ["push", "push", "push", "add"]
+            )
+            self.assertEqual(len(descriptors), 2)
+            self.assertEqual(
+                descriptors[1][2:],
+                [hashlib.sha256(bundles[0]).hexdigest(), len(bundles[0])],
+            )
+            self.assertLess(descriptors[1][1], 4096)
 
     def test_splice_resolves_symlinked_shell_prefix(self) -> None:
         splice = runpy.run_path(str(RN))["splice_layout"]

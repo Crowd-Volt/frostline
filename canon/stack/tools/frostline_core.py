@@ -12032,7 +12032,16 @@ def _new_app_metal_on(L, app, recipe):
         shutil.rmtree(probe, ignore_errors=True)
 
 
-def _relaunch_stage(s, a):
+def _relaunch_stage(s, a, *, app_only_frames=None) -> dict[str, Any] | None:
+    with H.app_install_lock(CFG, shared=True) if a.app else contextlib.nullcontext():
+        if app_only_frames is not None and (why := _app_only_refusal(s, a, app_only_frames)):
+            raise Fail('usage', f'app-only refused: {why}',
+                       needs='relaunch without --app-only (or down + up)',
+                       next='frostline relaunch%s --until first-ui' % (f' --app {a.app}' if a.app else ''))
+        return _relaunch_stage_locked(s, a) if a.app else None
+
+
+def _relaunch_stage_locked(s, a):
     """lab 4 L4-0140 (contract §4c steps 1, 3, 5, 8): `relaunch --app PATH` restages PATH into the device's live slot (hard links
     for unchanged entries) and hands the runner its receipt; refused, never silently ignored, when the session cannot run it."""
     import tempfile
@@ -12084,7 +12093,7 @@ def _relaunch_stage(s, a):
         raise Fail('metal-mismatch', 'this app needs the Metal renderer (the auto rule would turn it on), but the running '
                    'device started without it; the switch would leave the app with its own no-Metal alert',
                    variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % app)
-    slot, digest, rc, stats = stage_live(app)
+    slot, digest, rc, stats = _stage_live(app)
     stats['decision_check'] = check_note
     return {'app': str(slot / 'expanded' / rc['app_name']), 'dir': str(slot), 'receipt_sha256': digest, 'receipt': rc, 'stats': stats}
 

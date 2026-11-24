@@ -37,6 +37,7 @@ Routes (Bearer token on all but a bare /v1/health; one request per connection):
   POST /v1/upload?name=FILE       raw body -> {path}  (in the token's area; 2 GiB max)
   POST /v1/app-delta             negotiate missing app file digests (install)
   PUT  /v1/app-delta             verify missing blobs and prepare a bundle for add (install)
+  POST /v1/app-push              install a staged delta and relaunch the device (install + drive)
   GET  /v1/files?path=P           a file (bytes) or a folder (tar, regular files only) in the token's area
   POST /v1/flows?tree=NAME&base=H (drive) a plain tar of changed YAML files + .frostline-manifest.json -> {tree, written, ...}
   GET  /v1/devices/DEV/screenshot.png   one device's screen as a PNG (runs `screenshot -` like /v1/cli; pinned tokens too)
@@ -67,11 +68,13 @@ import tarfile
 import tempfile
 import threading
 import time
+from collections.abc import Generator
 from contextlib import contextmanager
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import ThreadingUnixStreamServer
-from typing import Any
+from typing import Any, BinaryIO
 from urllib.parse import parse_qs, urlsplit
 
 import frostline_artifacts as ART
@@ -531,6 +534,28 @@ RES = {}   # token hash -> {'children': set(Popen), 'socks': set(socket)}
 def res(th):
     with RES_LOCK:
         return RES.setdefault(th, {'children': set(), 'socks': set()})
+
+
+@contextmanager
+def delta_decoder(rec: dict[str, Any], command: list[str], *, stdin: BinaryIO | None = None,
+                  stdout: int | None = None, stderr: int | None = None,
+                  pass_fds: tuple[int, ...] = ()) -> Generator[subprocess.Popen[bytes]]:
+    """Register the decoder before revoke can observe and terminate its token's children."""
+    with RES_LOCK:
+        if rec['hash'] not in valid_hashes():
+            raise Refused(401, 'unauthorized', 'a valid bearer token')
+        resources = RES.setdefault(rec['hash'], {'children': set(), 'socks': set()})
+        if len(resources['children']) >= MAX_CHILDREN:
+            raise Refused(429, 'busy', 'too many running calls for this token')
+        process = subprocess.Popen(command, stdin=stdin, stdout=stdout, stderr=stderr,
+                                   pass_fds=pass_fds, start_new_session=True)
+        resources['children'].add(process)
+    try:
+        with process:
+            yield process
+    finally:
+        with RES_LOCK:
+            resources['children'].discard(process)
 
 
 def revoker(endpoint=None):
@@ -1854,6 +1879,8 @@ class H(BaseHTTPRequestHandler):
                 raise Refused(409, 'busy', 'another app push is running on this device') from error
             rc, out, err = self.install_and_restart(rec, device, source, spec['name'])
         finally:
+            self._verb = 'app-push'
+            self._dev = device
             os.close(fd)
         self.send_json(200, {'ok': rc == 0, 'rc': rc, 'stdout_b64': base64.b64encode(out).decode(),
                              'stderr': err.decode(errors='replace')[-20000:]})
@@ -1891,6 +1918,7 @@ class H(BaseHTTPRequestHandler):
             BlobMiss,
             BlobStore,
             manifest_files,
+            wire_entries,
             write_archive,
         )
 
@@ -1906,7 +1934,7 @@ class H(BaseHTTPRequestHandler):
                 blobs = manifest_files(json.loads(self.rfile.read(length)))
                 with store.locked():
                     missing = store.missing(blobs)
-                self.send_json(200, {'missing': missing})
+                self.send_json(200, {'missing': missing, 'zstd': bool(shutil.which('zstd'))})
                 return
 
             incoming = self.receive_upload(rec, 'delta.tar', length)
@@ -1923,18 +1951,17 @@ class H(BaseHTTPRequestHandler):
                     raise ValueError('app delta needs a plain .app name')
                 rows = spec.get('files')
                 blobs = manifest_files(rows)
-                sent = spec.get('sent')
-                if not isinstance(sent, list) or any(not isinstance(key, str) or key not in blobs for key in sent):
-                    raise ValueError('unexpected blob in app delta')
-                if len(set(sent)) != len(sent) or sum(blobs[key] for key in sent) != length - len(header):
-                    raise ValueError('app delta size does not match its manifest')
+                wire = wire_entries(blobs, spec.get('sent'), length - len(header))
+                sent = list(wire)
                 output = incoming.with_name('assembled.tar')
                 expanded = sum((row[1] if len(row) == 3 else 0) + 12288 for row in rows.values()) + (32 << 10)
-                with store.locked(), room(rec, expanded + sum(blobs[key] + INODE_COST for key in sent), floor=True):
+                frame_space = max((size for size, codec in wire.values() if codec is not None), default=0)
+                write_space = expanded + frame_space + sum(blobs[key] + INODE_COST for key in sent)
+                with store.locked(), room(rec, write_space, floor=True):
                     absent = set(store.missing(blobs, touch=True))
                     if absent.difference(sent):
                         raise Refused(409, 'app-delta-miss', 'the app cache changed during upload')
-                    store.put_batch(blobs, sent, source)
+                    store.put_batch(blobs, sent, source, wire=wire, spawn=partial(delta_decoder, rec))
                     if store.missing(blobs):
                         raise Refused(409, 'app-delta-miss', 'the app cache changed during upload')
                     write_archive(store, output, name, rows)

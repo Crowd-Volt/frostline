@@ -2081,65 +2081,75 @@ def push(cli, options):
     key = hashlib.sha256(json.dumps([str(project), options.name, fingerprint, layout], sort_keys=True).encode()).hexdigest()
     cache = options.cache_dir.expanduser().resolve() / key
     print(f'Native fingerprint {fingerprint}', file=sys.stderr, flush=True)
-    if options.shell:
-        shell = options.shell.expanduser().resolve()
-        if shell.suffix != '.app' or not (shell / 'Info.plist').is_file():
-            raise ValueError('provide a locally built simulator .app as the shell')
-    else:
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    with (cache.parent / (key + '.lock')).open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
         shells = list(cache.glob('*.app'))
-        if len(shells) != 1:
-            raise ValueError('native changed → full build needed; build and add the simulator .app, then pass --shell APP')
-        shell = shells[0]
-    hermesc = options.hermesc.expanduser().resolve() if options.hermesc else None
-    target = shell / options.bundle_path
-    if not target.is_file() or target.is_symlink() or not target.resolve().is_relative_to(shell):
-        raise ValueError(f'cached shell has no embedded bundle at {options.bundle_path}')
-    with tempfile.TemporaryDirectory(prefix='frostline-rn-') as work:
-        root = Path(work)
-        exported = root / 'export'
-        exported.mkdir()
-        bundle = root / 'bundle'
-        command = ['npx', '--no-install', 'expo', 'export:embed'] if options.exporter == 'expo' else [
-            'npx', '--no-install', 'react-native', 'bundle']
-        entry = options.entry_file or ('index.js' if options.exporter == 'react-native' else None)
-        if entry:
-            command.extend(('--entry-file', entry))
-        subprocess.run([*command, '--platform', 'ios', '--dev', 'false', '--minify', 'true',
-                        '--bundle-output', str(bundle), '--assets-dest', str(exported)],
-                       cwd=project, env={**os.environ, 'NODE_ENV': 'production'}, check=True)
-        if not bundle.is_file() or not bundle.stat().st_size:
-            raise ValueError('the exporter produced no bundle')
-        assets = splice_layout(shell, exported, options.assets_path)
-        app = root / shell.name
-        shutil.copytree(shell, app, symlinks=True)
-        restore_macho_modes(app)
-        protected = protected_shell_files(app)
-        compiled = embed_bundle(bundle, target, hermesc, project)
-        shutil.copyfile(compiled, app / options.bundle_path)
-        if assets:
-            shutil.rmtree(app / options.assets_path)
-            shutil.copytree(exported / options.assets_path, app / options.assets_path)
-        if options.exporter == 'expo' and (app / 'EXConstants.bundle').is_dir():
-            update_expo_constants(project, app / 'EXConstants.bundle')
-        if protected_shell_files(app) != protected:
-            raise ValueError('native files changed → build and add')
-        size = compiled.stat().st_size + sum((exported / path).stat().st_size for path in assets)
-        print(f'native unchanged → JS-only ({1 + len(assets)} files, {size / 1024:.1f} KB)', file=sys.stderr, flush=True)
-        args = ['add', str(app), '--name', options.name, '--no-warm'] if options.stage_only else ['push', str(app), '--name', options.name]
-        if options.shared:
-            args.append('--shared')
-        result = subprocess.run([*cli, *args]).returncode
-        if result == 0 and options.shell and not cache.is_dir():
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix='.new-', dir=cache.parent) as work:
-                staged = Path(work) / 'entry'
-                shutil.copytree(shell, staged / shell.name, symlinks=True)
-                try:
-                    staged.rename(cache)
-                except OSError:
-                    if not cache.is_dir():
+        if options.shell:
+            shell = options.shell.expanduser().resolve()
+            if shell.suffix != '.app' or not (shell / 'Info.plist').is_file():
+                raise ValueError('provide a locally built simulator .app as the shell')
+        else:
+            if len(shells) != 1:
+                raise ValueError('native changed → full build needed; build and add the simulator .app, then pass --shell APP')
+            shell = shells[0]
+        hermesc = options.hermesc.expanduser().resolve() if options.hermesc else None
+        target = shell / options.bundle_path
+        if not target.is_file() or target.is_symlink() or not target.resolve().is_relative_to(shell):
+            raise ValueError(f'cached shell has no embedded bundle at {options.bundle_path}')
+        with tempfile.TemporaryDirectory(prefix='frostline-rn-') as work:
+            root = Path(work)
+            exported = root / 'export'
+            exported.mkdir()
+            bundle = root / 'bundle'
+            command = ['npx', '--no-install', 'expo', 'export:embed'] if options.exporter == 'expo' else [
+                'npx', '--no-install', 'react-native', 'bundle']
+            entry = options.entry_file or ('index.js' if options.exporter == 'react-native' else None)
+            if entry:
+                command.extend(('--entry-file', entry))
+            subprocess.run([*command, '--platform', 'ios', '--dev', 'false', '--minify', 'true',
+                            '--bundle-output', str(bundle), '--assets-dest', str(exported)],
+                           cwd=project, env={**os.environ, 'NODE_ENV': 'production'}, check=True)
+            if not bundle.is_file() or not bundle.stat().st_size:
+                raise ValueError('the exporter produced no bundle')
+            assets = splice_layout(shell, exported, options.assets_path)
+            app = root / shell.name
+            shutil.copytree(shell, app, symlinks=True)
+            restore_macho_modes(app)
+            protected = protected_shell_files(app)
+            compiled = embed_bundle(bundle, target, hermesc, project)
+            shutil.copyfile(compiled, app / options.bundle_path)
+            if assets:
+                shutil.rmtree(app / options.assets_path)
+                shutil.copytree(exported / options.assets_path, app / options.assets_path)
+            if options.exporter == 'expo' and (app / 'EXConstants.bundle').is_dir():
+                update_expo_constants(project, app / 'EXConstants.bundle')
+            if protected_shell_files(app) != protected:
+                raise ValueError('native files changed → build and add')
+            size = compiled.stat().st_size + sum((exported / path).stat().st_size for path in assets)
+            print(f'native unchanged → JS-only ({1 + len(assets)} files, {size / 1024:.1f} KB)', file=sys.stderr, flush=True)
+            args = ['add', str(app), '--name', options.name, '--no-warm'] if options.stage_only else ['push', str(app), '--name', options.name]
+            if not options.stage_only:
+                base = shells[0] if len(shells) == 1 else shell
+                args.extend(('--base', str(base)))
+            if options.shared:
+                args.append('--shared')
+            result = subprocess.run([*cli, *args]).returncode
+            if result == 0:
+                with tempfile.TemporaryDirectory(prefix='.new-', dir=cache.parent) as work:
+                    staged = Path(work) / 'entry'
+                    staged.mkdir()
+                    shutil.copytree(app, staged / app.name, symlinks=True)
+                    backup = Path(work) / 'previous'
+                    if cache.exists():
+                        cache.rename(backup)
+                    try:
+                        staged.rename(cache)
+                    except OSError:
+                        if backup.exists():
+                            backup.rename(cache)
                         raise
-        return result
+            return result
 
 
 MACHO_MAGICS = {bytes.fromhex(magic) for magic in (

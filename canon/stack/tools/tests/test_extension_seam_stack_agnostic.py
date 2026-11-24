@@ -201,7 +201,7 @@ class ZeroConfigAppCompare(unittest.TestCase):
     def test_app_compare_falls_back_on_metal_mismatch_and_every_full_start_response(self):
         # 1. Verify production _relaunch_stage emits needs='down + up' on metal-mismatch and no-device-host.
         fl_src = (TOOLS_DIR / 'frostline_core.py').read_text()
-        relaunch_start = fl_src.index('def _relaunch_stage(s, a):')
+        relaunch_start = fl_src.index('def _relaunch_stage_locked(s, a):')
         relaunch_end = fl_src.index('\ndef _macho_slice(', relaunch_start)
         relaunch_body = fl_src[relaunch_start:relaunch_end]
         metal_block = relaunch_body[relaunch_body.index("raise Fail('metal-mismatch'"):]

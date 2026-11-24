@@ -70,17 +70,26 @@ class RelaunchControlDir(unittest.TestCase):
         slot = self.r / "slot"
         receipt = {"app_name": app.name}
         with (
+            mock.patch.object(F.H, "app_install_lock") as lock,
             mock.patch.object(F, "_device_host", return_value=True),
-            mock.patch.object(F, "_resolve_caller_app", return_value=str(app)),
+            mock.patch.object(F, "_resolve_caller_app") as resolve,
             mock.patch.object(
                 F, "_launch_module", side_effect=OSError("no launch receipt")
             ),
             mock.patch.object(
-                F, "stage_live", return_value=(slot, "digest", receipt, {})
+                F, "_stage_live", return_value=(slot, "digest", receipt, {})
             ) as stage,
         ):
+            def find_app(_args: RelaunchArgs, _name: str) -> str:
+                lock.return_value.__enter__.assert_called_once()
+                lock.return_value.__exit__.assert_not_called()
+                return str(app)
+
+            resolve.side_effect = find_app
             result = F._relaunch_stage({}, args)
+        lock.assert_called_once_with(F.CFG, shared=True)
         stage.assert_called_once_with(str(app))
+        assert result is not None
         self.assertEqual(result["app"], str(slot / "expanded" / app.name))
         self.assertEqual(args.app, "registered-demo")
 

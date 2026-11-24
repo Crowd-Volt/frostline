@@ -10,6 +10,7 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import lzma
 import os
 import shutil
 import socket
@@ -473,6 +474,67 @@ class AppDeltaRoutes(unittest.TestCase):
             self.assertEqual(box.req('POST', endpoint, other, rows)[1]['missing'], [digest])
             self.assertEqual(box.req('PUT', endpoint, installer, payload([], b''))[0], 200)
 
+    @unittest.skipUnless(shutil.which('zstd'), 'zstd is unavailable')
+    def test_delta_compresses_and_patches_with_a_token_private_base(self) -> None:
+        endpoint = '/v1/app-delta'
+        base = (b'base data' * 10000) + b'old'
+        target = base[:-3] + b'new'
+        base_hash = hashlib.sha256(base).hexdigest()
+        target_hash = hashlib.sha256(target).hexdigest()
+
+        def put(box: Box, token: str, digest: str, expanded_size: int, entry: list[Any], frame: bytes) -> tuple[int, dict[str, Any], dict[str, str]]:
+            rows = {'resource': [digest, expanded_size, 0o644]}
+            header = {'name': 'Demo.app', 'files': rows, 'sent': [entry]}
+            return box.req('PUT', endpoint, token, json.dumps(header).encode() + b'\n' + frame)
+
+        with tempfile.TemporaryDirectory() as temp, Box() as box:
+            reference = Path(temp) / 'reference'
+            reference.write_bytes(base)
+            target_path = reference.with_name('target')
+            target_path.write_bytes(target)
+            patch = subprocess.check_output(['zstd', '-qc', f'--patch-from={reference}', str(target_path)], stderr=subprocess.DEVNULL)
+            compressed = subprocess.check_output(['zstd', '-qc'], input=base)
+            header = [target_hash, len(patch), base_hash, len(base)]
+            a = box.token('first', ['install'])
+            b = box.token('second', ['install'])
+            with mock.patch.object(S, 'delta_decoder', wraps=S.delta_decoder) as decoder:
+                status, result, _ = put(box, a, base_hash, len(base), [base_hash, len(compressed)], compressed)
+                self.assertEqual(status, 200, result)
+                decoder.assert_called_once()
+            self.assertEqual(put(box, b, target_hash, len(target), header, patch)[0], 409)
+            wrong_digest = hashlib.sha256(b'different resource').hexdigest()
+            wrong_entry = [wrong_digest, len(patch), base_hash, len(base)]
+            self.assertEqual(put(box, a, wrong_digest, len(target), wrong_entry, patch)[0], 400)
+            status, result, _ = put(box, a, target_hash, len(target), header, patch)
+            self.assertEqual(status, 200)
+            with tarfile.open(result['path']) as archive:
+                stream = archive.extractfile('Demo.app/resource')
+                assert stream is not None
+                with stream:
+                    self.assertEqual(stream.read(), target)
+
+    def test_delta_rejects_foreign_and_concatenated_frames_before_spawning(self) -> None:
+        fixture = b'a'
+        digest = hashlib.sha256(fixture).hexdigest()
+        frame = bytes.fromhex('28b52ffd0000090000') + fixture
+        xz = lzma.compress(fixture)
+        with Box() as box, mock.patch.object(S, 'delta_decoder') as decoder, mock.patch.object(S.shutil, 'which', return_value='zstd'):
+            token = box.token('decoder', ['install'])
+            for body in (xz, frame + xz, frame + frame):
+                header = {'name': 'Demo.app', 'files': {'resource': [digest, 1, 0o644]}, 'sent': [[digest, len(body)]]}
+                status, _, _ = box.req('PUT', '/v1/app-delta', token, json.dumps(header).encode() + b'\n' + body)
+                self.assertEqual(status, 400)
+            decoder.assert_not_called()
+
+    def test_revoke_terminates_registered_delta_decoder(self) -> None:
+        token_hash = 'decoder-test-hash'
+        with mock.patch.object(S, 'valid_hashes', return_value={token_hash}):
+            with S.delta_decoder({'hash': token_hash}, [sys.executable, '-c', 'import time; time.sleep(60)']) as child:
+                self.assertIn(child, S.RES[token_hash]['children'])
+                S.revoke_resources(set(S.RES) - {token_hash})
+                self.assertNotEqual(child.wait(timeout=5), 0)
+        self.assertNotIn(token_hash, S.RES)
+
     def test_old_archive_cache_routes_are_gone(self) -> None:
         with Box() as box:
             token = box.token('installer', ['install'])
@@ -525,6 +587,29 @@ class AppDeltaRoutes(unittest.TestCase):
                 finally:
                     release.set()
                     thread.join(5)
+
+    def test_push_audit_records_outer_route_after_relaunch(self) -> None:
+        with Box() as box:
+            token = box.token('push', ['admin'])
+            folder = S.SPOOL / 'push' / 'up' / 'app'
+            folder.mkdir(parents=True)
+            source = folder / 'assembled.tar'
+            source.touch()
+
+            def update(handler: S.H, rec: dict[str, Any], device: str, path: str, name: str) -> tuple[int, bytes, bytes]:
+                handler._verb = 'relaunch'
+                return 0, b'{}', b''
+
+            audited = threading.Event()
+
+            def record(*args: object, **kwargs: object) -> None:
+                audited.set()
+
+            with mock.patch.object(S.H, 'install_and_restart', autospec=True, side_effect=update), mock.patch.object(S, 'audit', side_effect=record) as audit:
+                status, _, _ = box.req('POST', '/v1/app-push', token, {'name': 'Demo', 'source': str(source), 'device': 'd1'})
+                self.assertEqual(status, 200)
+                self.assertTrue(audited.wait(5))
+                self.assertEqual(audit.call_args.args[1:4], ('app-push', 'd1', 200))
 
     def test_delta_bounds_and_hides_its_blob_cache(self) -> None:
         digest = hashlib.sha256(b'content').hexdigest()
