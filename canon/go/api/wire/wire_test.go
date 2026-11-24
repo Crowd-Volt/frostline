@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -690,4 +691,85 @@ func TestCallOrigin(t *testing.T) {
 		t.Fatalf("unknown origin: %v", decodeErr)
 	}
 
+}
+
+func TestCallFlowEnvIsTypedScopedAndBounded(t *testing.T) {
+	c := sampleCall()
+	c.Verb = "flow"
+	c.FlowEnv = map[string]string{"lower_CASE": "  données \"avec guillemets\"  ", "EMPTY": ""}
+	payload := payloadOf(t, c)
+	frame, err := Decode(FromClient, payload)
+	check(t, err)
+	got, ok := frame.(Call)
+	if !ok || got.FlowEnv["lower_CASE"] != c.FlowEnv["lower_CASE"] || len(got.FlowEnv) != 2 || len(got.Env) != len(c.Env) {
+		t.Fatal("flow_env failed to round-trip separately from env")
+	}
+
+	c.Verb = "look"
+	if _, err := Encode(c); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("flow_env accepted on a different verb: %v", err)
+	}
+	c.Verb = "flow"
+	for _, values := range []map[string]string{
+		{"K=V": "other"},
+		{"NAME": "value\x00suffix"},
+		{"NAME": "value\nsuffix"},
+		{"NAME": "value\u2028suffix"},
+		{"NAME": strings.Repeat("\\", MaxFlowEnvJSON/2)},
+		{"NAME": strings.Repeat("測", MaxFlowEnvJSON/5)},
+	} {
+		c.FlowEnv = values
+		if _, err := Encode(c); !errors.Is(err, ErrProtocol) {
+			t.Errorf("invalid flow_env accepted: %v", err)
+		}
+	}
+	payload = []byte(strings.Replace(string(payload), `"EMPTY":""`, `"EMPTY":null`, 1))
+	if _, err := Decode(FromClient, payload); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("null flow_env value accepted: %v", err)
+	}
+}
+
+func TestFlowEnvRejectsEveryLegacyLineSeparatorWithoutLeakingValues(t *testing.T) {
+	const secret = "must-not-appear-in-wire-errors"
+	call := sampleCall()
+	call.Verb = "flow"
+	for _, separator := range "\x00\n\r\v\f\x1c\x1d\x1e\u0085\u2028\u2029" {
+		call.FlowEnv = map[string]string{"KEY": secret + string(separator) + "BAD=1"}
+		_, err := Encode(call)
+		if !errors.Is(err, ErrProtocol) || strings.Contains(err.Error(), secret) {
+			t.Errorf("invalid separator U+%04X was accepted or its secret disclosed", separator)
+		}
+	}
+	for _, key := range []string{"", "1BAD", "A B", "K=V", strings.Repeat("A", 129)} {
+		call.FlowEnv = map[string]string{key: secret}
+		_, err := Encode(call)
+		if !errors.Is(err, ErrProtocol) || strings.Contains(err.Error(), secret) {
+			t.Fatalf("invalid key was accepted or its secret disclosed")
+		}
+	}
+	call.FlowEnv = make(map[string]string, 129)
+	for i := range 128 {
+		call.FlowEnv[fmt.Sprintf("K%d", i)] = secret
+	}
+	if _, err := Encode(call); err != nil {
+		t.Fatal("valid map at key count limit refused")
+	}
+	call.FlowEnv["OVER_LIMIT"] = secret
+	if _, err := Encode(call); !errors.Is(err, ErrProtocol) || strings.Contains(err.Error(), secret) {
+		t.Fatal("entry cap was ignored or the error leaked its value")
+	}
+}
+
+func TestFlowEnvWirePresenceRequiresANonemptyStringObject(t *testing.T) {
+	for _, verb := range []VerbName{"flow", "look"} {
+		call := sampleCall()
+		call.Verb = verb
+		raw := string(payloadOf(t, call))
+		for _, invalid := range []string{`{}`, `null`, `43`, `[]`, `{"K":43}`, `{"K":null}`} {
+			payload := []byte(strings.TrimSuffix(raw, "}") + `,"flow_env":` + invalid + "}")
+			if _, err := Decode(FromClient, payload); !errors.Is(err, ErrProtocol) {
+				t.Errorf("%s accepted invalid flow_env %s: %v", verb, invalid, err)
+			}
+		}
+	}
 }

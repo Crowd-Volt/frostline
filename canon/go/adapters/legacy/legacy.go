@@ -111,14 +111,6 @@ func (r *Runner) Run(ctx context.Context, req *Request) (Result, error) {
 	cmd.Env = r.Environ(req)
 	cmd.Dir = "/"
 	cmd.Stdout, cmd.Stderr = req.Stdout, req.Stderr
-	var stdin io.WriteCloser
-	if req.Stdin != nil {
-		// Our own pipe and copier: the process's exit must not wait for the caller to close its stdin.
-		var err error
-		if stdin, err = cmd.StdinPipe(); err != nil {
-			return Result{}, fmt.Errorf("stdin: %w", err)
-		}
-	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = KillGrace
 	if req.Commit != nil {
@@ -128,6 +120,14 @@ func (r *Runner) Run(ctx context.Context, req *Request) (Result, error) {
 	}
 	if err := ctx.Err(); err != nil { // as close to the spawn as it can be
 		return Result{}, fmt.Errorf("not started: %w", err)
+	}
+	var stdin io.WriteCloser
+	if req.Stdin != nil {
+		// Our own pipe and copier: the process's exit must not wait for the caller to close its stdin.
+		var err error
+		if stdin, err = cmd.StdinPipe(); err != nil {
+			return Result{}, fmt.Errorf("stdin: %w", err)
+		}
 	}
 	if err := cmd.Start(); err != nil {
 		return Result{}, fmt.Errorf("start %s: %w", r.Wrapper, err)

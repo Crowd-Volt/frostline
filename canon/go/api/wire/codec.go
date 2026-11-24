@@ -85,7 +85,7 @@ var table = map[Type]spec{
 		req: map[string]member{"t": m(kString), "v": m(kInt), "id": m(kString), "verb": m(kString), "args": m(kObject),
 			"reply": m(kString), "output": m(kString), "tty": nested(kNested, shapeTTY), "env": m(kStrMap),
 			"cwd": m(kString), "fds": nested(kList, shapeFD)},
-		opt: map[string]member{"device": explicit(kString), "deadline_ms": explicit(kInt), "run_owner_only": explicit(kBool), "origin": explicit(kString)},
+		opt: map[string]member{"device": explicit(kString), "deadline_ms": explicit(kInt), "run_owner_only": explicit(kBool), "origin": explicit(kString), "flow_env": explicit(kStrMap)},
 	}},
 	TStdin:    {dir: FromClient, max: MaxFrame, new: func() Frame { return &Stdin{} }, shape: typed(map[string]member{"b64": m(kB64)})},
 	TStdinEOF: {dir: FromClient, max: MaxFrame, new: func() Frame { return &StdinEOF{} }, shape: typed(map[string]member{})},
@@ -159,6 +159,9 @@ func (r member) check(name string, v []byte) error {
 		var vals map[string]json.RawMessage
 		if v[0] != '{' || json.Unmarshal(v, &vals) != nil {
 			return bad("an object of strings")
+		}
+		if r.explicit && len(vals) == 0 {
+			return bad("a non-empty object of strings")
 		}
 		for _, x := range vals {
 			if x = bytes.TrimSpace(x); len(x) == 0 || x[0] != '"' {

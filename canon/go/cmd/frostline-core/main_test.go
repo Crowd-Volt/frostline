@@ -96,6 +96,7 @@ func newBoxWith(t *testing.T, team bool, drain time.Duration, native map[string]
 		pol = local.Policy{SvcUID: 4242, UsersGID: u32(gid)}
 	}
 	rows := []service.Verb{
+		{Name: "flow", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "forward", Impl: service.ImplLegacy},
 		{Name: "tap", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "look", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},

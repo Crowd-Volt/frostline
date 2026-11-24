@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"syscall"
 	"time"
@@ -71,6 +72,23 @@ type legacyBridge struct {
 var errArchiveInput = errors.New("archive input missing or caller archive quota is busy")
 
 func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome {
+	stdin := c.Stdin
+	if c.Verb == "flow" {
+		flags := c.Args.Flags()
+		if slices.Contains(flags, "--env-file") || slices.Contains(flags, "--env") {
+			return artifactFailure(c, false, errFlowEnv)
+		}
+	}
+	if len(c.FlowEnv) > 0 {
+		if c.Verb != "flow" || stdin != nil {
+			return artifactFailure(c, false, errFlowEnv)
+		}
+		input, inputErr := flowEnvStdin(c.FlowEnv)
+		if inputErr != nil {
+			return artifactFailure(c, false, inputErr)
+		}
+		stdin = input
+	}
 	var archiveLimit int64
 	clean := true
 	if c.Verb == "add" || c.Verb == "test" {
@@ -106,6 +124,9 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 		argv = append(argv, "--device", string(c.Device))
 	}
 	argv = append(argv, string(c.Verb))
+	if len(c.FlowEnv) > 0 {
+		argv = append(argv, "--env-file=-")
+	}
 	argv = append(argv, c.Args.Argv()...)
 	account := c.Principal.Account
 	if c.Principal.Role == local.RoleService {
@@ -115,7 +136,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 	if c.TTY.Stdout {
 		cols = c.TTY.Cols
 	}
-	res, err := b.r.Run(ctx, &legacy.Request{Stdin: c.Stdin, Stdout: c.Stdout, Stderr: c.Stderr, Env: c.Env, Argv: argv,
+	res, err := b.r.Run(ctx, &legacy.Request{Stdin: stdin, Stdout: c.Stdout, Stderr: c.Stderr, Env: c.Env, Argv: argv,
 		Account: account, IODir: iodir, Output: string(c.Output), Cols: cols, Commit: c.Commit})
 	switch {
 	case errors.Is(err, legacy.ErrNotCommitted):

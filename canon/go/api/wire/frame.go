@@ -16,15 +16,16 @@ const (
 
 // Caps (design §3, §4). Sizes are payload bytes, excluding the 4-byte length prefix.
 const (
-	MaxRequest  = 64 << 10 // the call frame
-	MaxFrame    = 1 << 20  // every other frame, both directions
-	MaxChunk    = 512 << 10
-	MaxFDs      = 16
-	MaxEnv      = 64
-	MaxEnvValue = 4096
-	MaxPath     = 4096
-	MaxDeadline = 24 * 60 * 60 * 1000 // ms
-	MaxMessage  = 64 << 10
+	MaxRequest     = 64 << 10 // the call frame
+	MaxFrame       = 1 << 20  // every other frame, both directions
+	MaxChunk       = 512 << 10
+	MaxFDs         = 16
+	MaxEnv         = 64
+	MaxEnvValue    = 4096
+	MaxFlowEnvJSON = 32 << 10 // encoded value of Call.FlowEnv
+	MaxPath        = 4096
+	MaxDeadline    = 24 * 60 * 60 * 1000 // ms
+	MaxMessage     = 64 << 10
 )
 
 // Type names a frame. Every frame is a JSON object whose "t" member is its type.
@@ -146,6 +147,7 @@ func (o Origin) Restricted() bool { return o != "" && o != OriginCLI }
 // Call is the request. It carries no identity: the server takes identity from the kernel (design §3).
 type Call struct {
 	Env        map[string]string `json:"env"`
+	FlowEnv    map[string]string `json:"flow_env,omitempty"`
 	ID         CallID            `json:"id"`
 	Verb       VerbName          `json:"verb"`
 	Origin     Origin            `json:"origin,omitempty"`
@@ -273,13 +275,14 @@ func (Chunk) sealed()    {}
 func (Exit) sealed()     {}
 
 var (
-	reID     = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	reVerb   = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,39}$`)
-	reDevice = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	reEnv    = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
-	reName   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
-	reKind   = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,31}$`)
-	rePhase  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+	reID      = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	reVerb    = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,39}$`)
+	reDevice  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	reEnv     = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
+	reFlowEnv = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	reName    = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+	reKind    = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,31}$`)
+	rePhase   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 )
 
 func isObject(raw json.RawMessage) bool {
@@ -321,6 +324,14 @@ func (c Call) check() error { //nolint:gocritic // a value receiver keeps Call a
 			return refuse("invalid env entry")
 		}
 	}
+	if c.FlowEnv != nil {
+		if c.Verb != "flow" {
+			return refuse("flow_env is only valid for flow")
+		}
+		if err := ValidateFlowEnv(c.FlowEnv); err != nil {
+			return err
+		}
+	}
 	names := map[SlotName]bool{}
 	for _, f := range c.FDs {
 		if !reName.MatchString(string(f.Name)) || names[f.Name] {
@@ -332,6 +343,28 @@ func (c Call) check() error { //nolint:gocritic // a value receiver keeps Call a
 		default:
 			return refuse("invalid descriptor kind")
 		}
+	}
+	return nil
+}
+
+// ValidateFlowEnv checks the legacy stdin grammar and per-call secret work budget.
+func ValidateFlowEnv(values map[string]string) error {
+	if len(values) > 128 {
+		return refuse("flow_env has too many entries")
+	}
+	for key, value := range values {
+		// The legacy env-file reader uses Python str.splitlines. Refuse
+		// every separator it recognizes before a value reaches that reader.
+		if len(key) > 128 || !reFlowEnv.MatchString(key) || strings.ContainsAny(value, "\x00\n\r\v\f\x1c\x1d\x1e\u0085\u2028\u2029") {
+			return refuse("invalid flow_env entry")
+		}
+	}
+	var raw bytes.Buffer
+	encoder := json.NewEncoder(&raw)
+	encoder.SetEscapeHTML(false)
+	err := encoder.Encode(values)
+	if err != nil || len(asciiEscape(make([]byte, 0, raw.Len()), bytes.TrimSuffix(raw.Bytes(), []byte("\n")))) > MaxFlowEnvJSON {
+		return refuse("flow_env exceeds size limit")
 	}
 	return nil
 }

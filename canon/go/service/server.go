@@ -71,6 +71,7 @@ type Call struct {
 	InputFile    *os.File
 	Stdout       io.Writer
 	Env          map[string]string
+	FlowEnv      map[string]string
 	Commit       func() error
 	Artifact     func(wire.Artifact, *os.File) error
 	Device       wire.DeviceID
@@ -681,7 +682,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	// commit is the last admission and authorization check, run by the handler (the legacy adapter: right before it
 	// starts the CLI) immediately before the call's external effect. See api/wire/SPEC.md, "Admission commit".
 	commit := func() error { return s.commitCheck(wc, p, &verb, w, args) }
-	call := &Call{Commit: commit, Artifact: func(a wire.Artifact, f *os.File) error { return c.send(a, f) }, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, InputFile: input, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env,
+	call := &Call{Commit: commit, Artifact: func(a wire.Artifact, f *os.File) error { return c.send(a, f) }, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, InputFile: input, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv,
 		Principal: p, Deadline: deadline, ID: id, Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
 		TTY: w.TTY, Gen: ticket.Gen}
 	mut := !isRead(verb.Name)

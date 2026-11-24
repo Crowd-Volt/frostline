@@ -155,3 +155,39 @@ func TestAFailedCommitStartsNothing(t *testing.T) {
 		t.Fatal("the CLI ran after its commit check failed")
 	}
 }
+
+func TestPreStartRefusalDoesNotAllocateStdinPipes(t *testing.T) {
+	r := wrapper(t, "exit 9")
+	pipes := func() int {
+		t.Helper()
+		entries, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(entries)
+	}
+	before := pipes()
+	for range 12 {
+		ctx, cancel := context.WithCancel(t.Context())
+		req := &Request{
+			Stdin: strings.NewReader("typed secrets"),
+			Commit: func() error {
+				cancel()
+				return nil
+			},
+		}
+		result, err := r.Run(ctx, req)
+		cancel()
+		if result.Started || !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled child was started: %+v %v", result, err)
+		}
+		req.Commit = func() error { return errors.New("sender revoked") }
+		result, err = r.Run(t.Context(), req)
+		if result.Started || !errors.Is(err, ErrNotCommitted) {
+			t.Fatalf("revoked child was started: %+v %v", result, err)
+		}
+	}
+	if after := pipes(); after > before {
+		t.Fatalf("pre-start refusals leaked descriptors: %d before, %d after", before, after)
+	}
+}
