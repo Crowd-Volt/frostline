@@ -151,6 +151,92 @@ def shot():
     return b'\x10\x20\x30\xff' * (W * 3 * H * 3), W * 3, H * 3, 3
 
 
+class BoundedRecorder(unittest.TestCase):
+    def test_rejects_a_frame_that_would_exceed_bytes_before_queuing(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            frames, output = Path(scratch) / 'frames', Path(scratch) / 'out'
+            frames.mkdir()
+            frame_bytes = W * H * 4
+            (frames / 'display.rgba').write_bytes(bytes(frame_bytes))
+            recorder = REC.Recorder(frames, output, 1.0, raw=True, size=(W, H), byte_limit=frame_bytes - 1)
+            recorder.run()
+            self.assertEqual((output / 'frames.raw').stat().st_size, 0)
+            self.assertEqual(recorder.rows, [])
+
+    def test_delayed_worker_cannot_lock_a_recreated_take(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            work = Path(scratch) / 'take'
+            work.mkdir(mode=0o700)
+            (work / 'identity.json').write_text(json.dumps({'instance': 'previous', 'session_id': 'same-session'}))
+            (work / 'worker.lock').touch(mode=0o600)
+            work.rename(Path(scratch) / 'retired')
+            work.mkdir(mode=0o700)
+            identity = work / 'identity.json'
+            identity.write_text(json.dumps({'instance': 'replacement', 'session_id': 'same-session'}))
+            identity.chmod(0o600)
+            (work / 'worker.lock').touch(mode=0o600)
+            with self.assertRaisesRegex(ValueError, 'instance changed'), \
+                    REC.core_worker_lease(str(work), 'previous', 'same-session'):
+                self.fail('delayed worker bound a replacement')
+            with self.assertRaisesRegex(ValueError, 'instance changed'), \
+                    REC.core_worker_lease(str(work), 'replacement', 'old-session'):
+                self.fail('worker bound a different session')
+
+    def test_worker_lease_refuses_an_exclusive_pin(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            worker_lock = Path(scratch) / 'worker.lock'
+            worker_lock.touch(mode=0o600)
+            identity = Path(scratch) / 'identity.json'
+            identity.write_text(json.dumps({'instance': 'instance', 'session_id': 'session'}))
+            identity.chmod(0o600)
+            with worker_lock.open('rb') as holder:
+                REC.fcntl.flock(holder.fileno(), REC.fcntl.LOCK_EX)
+                with self.assertRaises(BlockingIOError), REC.core_worker_lease(scratch, 'instance', 'session'):
+                    self.fail('worker ignored an exclusive cleanup lock')
+
+    def test_reauthorizes_before_mapping_a_replacement_frame(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            frames = Path(scratch) / 'frames'
+            frames.mkdir()
+            current = frames / 'display.rgba'
+            replacement = frames / 'replacement'
+            pixels = bytes(W * H * 4)
+            current.write_bytes(pixels)
+            replacement.write_bytes(pixels)
+            checks = 0
+
+            def authorize() -> None:
+                nonlocal checks
+                if sys._getframe(1).f_code.co_name == 'mapped':
+                    if checks == 2:
+                        raise RuntimeError('replacement permission revoked')
+                    return
+                checks += 1
+                if checks == 2:
+                    replacement.replace(current)
+
+            recorder = REC.Recorder(frames, Path(scratch) / 'out', 0.05, size=(W, H),
+                                    authorize=authorize, byte_limit=1024 * 1024)
+            with self.assertRaisesRegex(RuntimeError, 'replacement permission revoked'):
+                recorder.run()
+
+    def test_authorizes_before_opening_the_source(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            recorder = REC.Recorder(scratch, scratch, 1.0, byte_limit=10,
+                                    authorize=mock.Mock(side_effect=PermissionError))
+            with mock.patch.object(REC, 'read_header', side_effect=AssertionError('read before authorization')) as read_header, \
+                    self.assertRaises(PermissionError):
+                recorder.run()
+            read_header.assert_not_called()
+
+    def test_pending_frame_bytes_reduce_the_next_reservation(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            recorder = REC.Recorder(scratch, scratch, 1.0, raw=True, byte_limit=10)
+            self.assertEqual(recorder._reserve_frame(b'123456'), 6)
+            self.assertIsNone(recorder._reserve_frame(b'12345'))
+            self.assertEqual(recorder._reserve_frame(b'1234'), 4)
+
+
 class RevocationStopsCapture(unittest.TestCase):
     """#897 finding 9: a take admitted before a revoke stops acquiring frames at the next check and raises the refusal"""
 

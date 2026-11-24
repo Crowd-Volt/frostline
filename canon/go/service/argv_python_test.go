@@ -48,6 +48,7 @@ func TestTheLegacyCLIReadsTheCanonicalArgvAsTheCallMeansIt(t *testing.T) {
 			"--path-alias=/original dir/é=/private dir/é", "--path-alias=--json=/private other/資料", "--", "/Products dir/測試"},
 			wantKey: "target_name", want: "--device=evil"},
 		{argv: []string{"test", "--list", "--target=-v", "--", "/Products dir/測試"}, device: "d1", wantKey: "target_name", want: "-v"},
+		{argv: []string{"record", "--background", "--seconds=5", "--", "/takes/étape"}, device: "d1", wantKey: "background", want: true},
 		{argv: []string{"record", "--background", "--element=--device=evil", "--owner=--solo", "--", "/take dir/記録"},
 			device: "d1", wantKey: "owner", want: "--solo"},
 		{argv: []string{"record", "--element=--", "--owner=--json", "--", "/take dir/é"}, device: "d1", wantKey: "element", want: "--"},

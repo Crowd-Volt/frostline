@@ -116,7 +116,8 @@ protocol refusal.
   bounded copy into a private file, reads at offsets, and refuses the input if its size or modification time changed
   during the copy. Validation and extraction use only the copy.
 - The core never writes to a caller's descriptor or path. Outputs come back as `artifact` frames, and the front writes
-  them as the caller.
+  them as the caller. Deferred recording returns a read-only pipe with exactly the advertised archive size. The caller
+  consumes the stream before waiting for the call exit.
 
 ## Cancellation and deadlines
 

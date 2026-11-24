@@ -33,7 +33,7 @@ var ErrArgs = errors.New("invalid arguments")
 // legacyVerified limits dispatch to commands with legacy argv coverage.
 func legacyVerified(name string) bool {
 	switch name {
-	case "add", "back", "devices", "down", "flow", "key", "look", "multitouch", "screenshot",
+	case "add", "back", "devices", "down", "flow", "key", "look", "multitouch", "record", "screenshot",
 		"swipe", "tap", "tap-label", "test", "type", "up", "wait", "wait-for", "wait-stable":
 		return true
 	default:
@@ -94,6 +94,8 @@ func SchemaDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
 			decode = testBundleListDecoder(cat.Parser(name), decode)
 		case "flow":
 			decode = flowPlanDecoder(cat.Parser(name), decode)
+		case "record":
+			decode = deferredRecordDecoder(cat.Parser(name), decode)
 		}
 		out[name] = decode
 	}
@@ -167,6 +169,54 @@ func flowPlanDecoder(grammar *schema.Grammar, decode ArgsDecoder) ArgsDecoder {
 	}
 }
 
+// deferredRecordDecoder exposes only the bounded deferred recorder. Options
+// that start secondary encoders or acquire external leases require their own audit.
+func deferredRecordDecoder(grammar *schema.Grammar, decode ArgsDecoder) ArgsDecoder {
+	return func(raw json.RawMessage) (Args, error) {
+		args, err := decode(raw)
+		if err != nil {
+			return nil, err
+		}
+		decoded, ok := args.(schemaArgs)
+		if !ok {
+			return nil, ErrArgs
+		}
+		record, ok := decoded.typed.(*schema.RecordArgs)
+		if !ok {
+			return nil, ErrArgs
+		}
+		actions := 0
+		for _, flag := range []*bool{record.Background, record.Stop, record.Status} {
+			if flag != nil && *flag {
+				actions++
+			}
+		}
+		if actions != 1 {
+			return nil, fmt.Errorf("%w: choose exactly one of --background, --stop or --status", ErrArgs)
+		}
+		background := record.Background != nil && *record.Background
+		if record.MaxMb != nil && (*record.MaxMb < 1 || *record.MaxMb > 3840) {
+			return nil, fmt.Errorf("%w: --max-mb must be between 1 and 3840 for a deferred take", ErrArgs)
+		}
+		for _, argument := range grammar.Arguments {
+			raw := decoded.raw[argument.Name]
+			if len(raw) == 0 || isNull(raw) || sameJSON(raw, argument.Default) {
+				continue
+			}
+			switch argument.Name {
+			case "background", "stop", "status", "out", "hard_timeout":
+				continue
+			case "seconds", "fps", "every", "max_mb", "min_frames", "no_audio", "raw", "scale":
+				if background {
+					continue
+				}
+			}
+			return nil, fmt.Errorf("%w: unsupported deferred recording argument %q", ErrArgs, argument.Name)
+		}
+		return args, nil
+	}
+}
+
 // SchemaDecoder is one verb's decoder through the generated schema (nil for a verb the schema does not know): a ported
 // Go verb registers its own with it.
 func SchemaDecoder(cat *schema.Catalog, verb string) ArgsDecoder {
@@ -181,8 +231,9 @@ func SchemaDecoder(cat *schema.Catalog, verb string) ArgsDecoder {
 }
 
 type schemaArgs struct {
-	raw  schema.RawArgs
-	argv []string
+	typed schema.Arguments
+	raw   schema.RawArgs
+	argv  []string
 }
 
 func decodeSchema(cat *schema.Catalog, verb string, raw json.RawMessage) (Args, error) {
@@ -194,14 +245,25 @@ func decodeSchema(cat *schema.Catalog, verb string, raw json.RawMessage) (Args, 
 	if err != nil {
 		return nil, err
 	}
-	if _, decodeErr := schema.DecodeArgs(path, raw); decodeErr != nil {
-		return nil, fmt.Errorf("%w: %w", ErrArgs, decodeErr)
+	typed, err := schema.DecodeArgs(path, raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrArgs, err)
 	}
 	argv, err := CanonicalArgv(cat, verb, fields)
 	if err != nil {
 		return nil, err
 	}
-	return schemaArgs{raw: fields, argv: argv}, nil
+	return schemaArgs{typed: typed, raw: fields, argv: argv}, nil
+}
+
+// RecordArguments returns generated arguments for the recording bridge.
+func RecordArguments(args Args) *schema.RecordArgs {
+	a, ok := args.(schemaArgs)
+	if !ok {
+		return nil
+	}
+	record, _ := a.typed.(*schema.RecordArgs)
+	return record
 }
 
 // FileArgument returns a typed path value from decoded schema arguments.

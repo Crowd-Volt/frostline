@@ -50,11 +50,7 @@ func (b *archiveBudget) reserve(ctx context.Context, state, account string, uid 
 	if _, busy := b.active[uid]; busy {
 		return errArchiveInput
 	}
-	probe := b.probe
-	if probe == nil {
-		probe = archiveVolume
-	}
-	free, block, err := probe(state)
+	_, block, err := b.volume(state)
 	if err != nil {
 		return err
 	}
@@ -62,18 +58,47 @@ func (b *archiveBudget) reserve(ctx context.Context, state, account string, uid 
 	// up to 31 more, and the extractor caps explicit and implicit paths together.
 	nodes := min(uint64(size/512)*32, uint64(archiveInodeLimit)) + 16 //nolint:gosec // size is checked against the positive archive range
 	reserve := archiveUsage{bytes: 2*uint64(size) + nodes*block, inodes: nodes}
-	owner, total, err := installedUsage(ctx, filepath.Join(state, "apps"), account, block)
-	if err != nil {
+	if err := b.checkSpace(ctx, state, account, uid, block, reserve); err != nil {
 		return err
-	}
-	if !archiveFits(free, owner, total, b.held, reserve) {
-		return errArchiveSpace
 	}
 	if b.active == nil {
 		b.active = make(map[uint32]archiveUsage)
 	}
 	b.active[uid] = reserve
 	b.held = b.held.plus(reserve)
+	return nil
+}
+
+func (b *archiveBudget) volume(state string) (archiveUsage, uint64, error) {
+	if b.probe != nil {
+		return b.probe(state)
+	}
+	return archiveVolume(state)
+}
+
+// checkSpace is called under the admission mutex shared by uploads and takes.
+func (b *archiveBudget) checkSpace(ctx context.Context, state, account string, uid uint32,
+	block uint64, reserve archiveUsage) error {
+	owner, total, err := installedUsage(ctx, filepath.Join(state, "apps"), account, block)
+	if err != nil {
+		return err
+	}
+	if sweepErr := sweepRecordings(ctx, state); sweepErr != nil {
+		return sweepErr
+	}
+	takes, err := recordingUsage(ctx, state, uid, block)
+	if err != nil {
+		return err
+	}
+	// Export may have allocated the tar and released the active reservation
+	// before classification. Sample free space after that classification.
+	free, _, err := b.volume(state)
+	if err != nil {
+		return err
+	}
+	if !archiveFits(free, owner.plus(takes.owner).plus(b.active[uid]), total.plus(takes.complete), b.held.plus(takes.active), reserve) {
+		return errArchiveSpace
+	}
 	return nil
 }
 

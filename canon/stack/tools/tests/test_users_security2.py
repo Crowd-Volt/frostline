@@ -2,6 +2,7 @@
 here as a test that it no longer works. CLI-level checks reuse test_users_security's child runner (multi-user mode switched on,
 SUDO_USER naming a member, the member's stage roots given by T_STAGE).
 Run: python3 -m unittest canon/stack/tools/tests/test_users_security2.py"""
+import argparse
 import ctypes
 import importlib.util
 import json
@@ -655,3 +656,115 @@ class CorePrivateIO(StateCase):
             plan.symlink_to(outside)
             with self.assertRaises(core.FlowSpecError):
                 core._flow_docs(plan)
+
+    def test_core_record_uses_only_the_private_output_directory(self) -> None:
+        from types import SimpleNamespace
+
+        with mock.patch.dict(os.environ, {'FROSTLINE_STATE': str(self.state), 'FROSTLINE_HOME': str(self.state)}), \
+                mock.patch.object(sys, 'argv', ['frostline.py']):
+            import frostline_core as core
+
+        parent = self.state.resolve() / 'core-io'
+        parent.mkdir(mode=0o700)
+        work = parent / 'take-1000-test'
+        work.mkdir(mode=0o700)
+        output = work / 'output'
+        output.mkdir(mode=0o700)
+        identity = work / 'identity.json'
+        identity.write_text(json.dumps({'session_id': 'session', 'boot_id': core._boot_id(), 'instance': 'instance-a'}))
+        identity.chmod(0o600)
+        original = self.state / 'caller' / 'Tâche'
+        with mock.patch.object(core, 'R', self.state), mock.patch.object(core, 'GATED', False), \
+                mock.patch.object(core, 'OUTS', None), mock.patch.object(Path, 'read_text', return_value='fixture-service'), \
+                mock.patch.object(core.USERS, 'user_uid', return_value=os.getuid()):
+            with mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}):
+                args = SimpleNamespace(cmd='record', out=str(original))
+                core._member_io(args)
+                self.assertEqual(Path(args.out), output)
+                self.assertEqual(args.raw_out, str(original))
+                self.assertFalse(original.exists())
+            output.rmdir()
+            output.symlink_to(self.state, target_is_directory=True)
+            with mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}), \
+                    mock.patch.object(core, 'emit'), self.assertRaises(SystemExit):
+                core._member_io(SimpleNamespace(cmd='record', out=str(original)))
+
+    def test_deferred_record_binding_reaches_background_parent_and_worker(self) -> None:
+        from types import SimpleNamespace
+
+        with mock.patch.dict(os.environ, {'FROSTLINE_STATE': str(self.state), 'FROSTLINE_HOME': str(self.state)}), \
+                mock.patch.object(sys, 'argv', ['frostline.py']):
+            import frostline_core as core
+        import frostline_record as records
+        from frostline_commands import capture, specs
+
+        parent = self.state.resolve() / 'core-io'
+        work = parent / 'take-1000-bound'
+        output = work / 'output'
+        output.mkdir(parents=True, mode=0o700)
+        work.chmod(0o700)
+        identity = work / 'identity.json'
+        identity.write_text(json.dumps({'session_id': 'session', 'boot_id': core._boot_id(), 'instance': 'instance-a'}))
+        identity.chmod(0o600)
+        lock = work / 'worker.lock'
+        lock.touch(mode=0o600)
+        requested = '/caller/Tâche'
+        argv = ['frostline.py', 'record', '--background', requested]
+        host = mock.Mock(entry_file=str(HERE / 'frostline.py'), DEVICE='device')
+        host.USERS.multi_user.return_value = False
+        host.require_read.return_value = {'id': 'session'}
+        host.read_session_raw.return_value = {'id': 'session'}
+        host.record_interval_ms.return_value = None
+        host.record_stream.return_value = (None, None)
+        host.record_fit.return_value = None
+        host.dur.return_value = 10.0
+        host.Fail.side_effect = ValueError
+
+        def sized(args: argparse.Namespace, *unused: object, **options: object) -> None:
+            self.assertEqual(options['cap_mb'], records.CORE_MAX_MB)
+            args.max_mb = records.CORE_MAX_MB
+            args.max_mb_auto = True
+
+        process = mock.Mock(pid=4242)
+        process.poll.return_value = None
+
+        def spawn(*unused: object, **options: object) -> object:
+            self.assertIsInstance(options['env'], dict)
+            (output / 'frames.json').write_text('{}')
+            return process
+
+        with mock.patch.object(core, 'R', self.state), mock.patch.object(core, 'GATED', False), \
+                mock.patch.object(core, 'OUTS', None), mock.patch.object(Path, 'read_text', return_value='fixture-service'), \
+                mock.patch.object(core.USERS, 'user_uid', return_value=os.getuid()), \
+                mock.patch.object(sys, 'argv', argv), mock.patch.object(records, 'size_take', side_effect=sized), \
+                mock.patch.object(capture.subprocess, 'Popen', side_effect=spawn) as popen, \
+                mock.patch.object(capture.os, 'statvfs', return_value=SimpleNamespace(f_bavail=100_000_000, f_frsize=4096)):
+            with mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}):
+                args = core.parser().parse_args(argv[1:])
+                core._member_io(args)
+                result = capture.record(specs.RECORD.bind(args), host)
+                self.assertTrue(result['ok'])
+            worker_env = popen.call_args.kwargs['env']
+            self.assertEqual(worker_env['FROSTLINE_CORE_IO_DIR'], str(work))
+            self.assertEqual(worker_env['FROSTLINE_RECORD_SESSION'], 'session')
+            self.assertEqual(worker_env['FROSTLINE_RECORD_INSTANCE'], 'instance-a')
+            worker_argv = popen.call_args.args[0][3:]
+            with mock.patch.dict(os.environ, worker_env), \
+                    mock.patch.object(records, 'size_take', side_effect=RuntimeError('worker cap applied')) as worker_size:
+                child = core.parser().parse_args(worker_argv)
+                core._member_io(child)
+                with self.assertRaisesRegex(RuntimeError, 'worker cap applied'):
+                    capture.record(specs.RECORD.bind(child), host)
+                self.assertEqual(worker_size.call_args.kwargs['cap_mb'], records.CORE_MAX_MB)
+                for key in ('FROSTLINE_RECORD_INSTANCE', 'FROSTLINE_RECORD_SESSION'):
+                    worker_size.reset_mock()
+                    with self.subTest(old_parent_key=key), mock.patch.dict(os.environ, {key: 'old'}), \
+                            self.assertRaises(ValueError):
+                        capture.record(specs.RECORD.bind(child), host)
+                    worker_size.assert_not_called()
+                child.max_mb = records.CORE_MAX_MB + 1
+                worker_size.reset_mock()
+                with self.assertRaises(ValueError):
+                    capture.record(specs.RECORD.bind(child), host)
+                worker_size.assert_not_called()
+                self.assertIn("--max-mb must be between", host.Fail.call_args.args[1])

@@ -16769,12 +16769,13 @@ def _member_io(a):
     a._member_app_snapshot = None   # provenance from this invocation, never parsed from argv
     # The core creates a private directory per call. The caller's path
     # survives only in messages. All dispatch and read gates still run.
-    bound_io = a.cmd in ('add', 'multitouch', 'test', 'flow') or (a.cmd == 'screenshot' and a.path not in (None, '-'))
+    bound_io = a.cmd in ('add', 'multitouch', 'test', 'flow', 'record') or (a.cmd == 'screenshot' and a.path not in (None, '-'))
     if bound_io and (core_io := os.environ.pop('FROSTLINE_CORE_IO_DIR', '')):
         prefix, name = {
             'add': ('archive-', 'source.tar'),
             'test': ('archive-', 'source.tar'),
             'flow': ('archive-', 'plan.yaml'),
+            'record': ('take-', 'output'),
             'screenshot': ('shot-', 'path.png'),
             'multitouch': ('gesture-', 'path.json'),
         }[a.cmd]
@@ -16838,6 +16839,32 @@ def _member_io(a):
                 OUTS.map[a.file] = str(original)
             except (OSError, ValueError):
                 _refuse(a.cmd, ('invalid flow plan archive', 'retry through the frostline command'))
+            return
+        if a.cmd == 'record':
+            try:
+                output = work / name
+                info = output.lstat()
+                if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                        or stat.S_IMODE(info.st_mode) != 0o700):
+                    raise ValueError('invalid private recording directory')
+                identity_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+                with os.fdopen(os.open(work / 'identity.json', identity_flags), 'rb') as handle:
+                    st = os.fstat(handle.fileno())
+                    identity_bytes = handle.read(4097) if stat.S_ISREG(st.st_mode) else b''
+                identity = json.loads(identity_bytes)
+                if (st.st_uid != os.getuid() or st.st_nlink != 1 or stat.S_IMODE(st.st_mode) != 0o600
+                        or len(identity_bytes) > 4096 or not isinstance(identity, dict)
+                        or identity.get('boot_id') != _boot_id()
+                        or not isinstance(identity.get('instance'), str) or not identity['instance']
+                        or not isinstance(identity.get('session_id'), str) or not identity['session_id']):
+                    raise ValueError('invalid private recording identity')
+                a.core_record_session = identity['session_id']
+                a.core_record_instance = identity['instance']
+                a.raw_out, a.out = a.out, str(output)
+                OUTS.map[a.out] = a.raw_out
+                a.core_record_work = str(work)
+            except (OSError, ValueError):
+                _refuse(a.cmd, ('invalid private recording directory', 'retry through the frostline command'))
             return
         private = str(work / name)
         OUTS.map[private] = a.path

@@ -74,11 +74,7 @@ func (b *legacyBridge) privateDir(pattern string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	proc := b.procRoot
-	if proc == "" {
-		proc = "/proc"
-	}
-	if checkErr := checkCoreIONamespaces(proc, root, os.Geteuid()); checkErr != nil {
+	if checkErr := b.checkPrivateNamespaces(root); checkErr != nil {
 		return "", checkErr
 	}
 	work, err := os.MkdirTemp(root, pattern)
@@ -86,6 +82,14 @@ func (b *legacyBridge) privateDir(pattern string) (string, error) {
 		return "", fmt.Errorf("create private output directory: %w", err)
 	}
 	return work, nil
+}
+
+func (b *legacyBridge) checkPrivateNamespaces(root string) error {
+	proc := b.procRoot
+	if proc == "" {
+		proc = "/proc"
+	}
+	return checkCoreIONamespaces(proc, root, os.Geteuid())
 }
 
 func privateRoot(stateDir string) (string, error) {
@@ -119,14 +123,14 @@ func sweepPrivateIO(state string) error {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasPrefix(name, "shot-") && !strings.HasPrefix(name, "gesture-") && !strings.HasPrefix(name, "archive-") {
+		if !strings.HasPrefix(name, "shot-") && !strings.HasPrefix(name, "gesture-") && !strings.HasPrefix(name, "archive-") && !strings.HasPrefix(name, ".take-stage-") {
 			continue
 		}
 		if removeErr := os.RemoveAll(filepath.Join(root, name)); removeErr != nil {
 			return fmt.Errorf("remove stale caller I/O: %w", removeErr)
 		}
 	}
-	return nil
+	return sweepRecordings(context.Background(), state)
 }
 
 func prepareGesture(ctx context.Context, work string, input *os.File) error {

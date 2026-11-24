@@ -29,6 +29,8 @@ phase 1). --scale 2|3 on a 1x device upscales (nearest neighbour) the video only
 native. Native 2x/3x needs DisplayHost phase 2 (lab 3)."""
 import argparse
 import bisect
+import contextlib
+import fcntl
 import hashlib
 import json
 import math
@@ -44,7 +46,7 @@ import sys
 import threading
 import time
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from pathlib import Path
 
 MAGIC = 0x52504c46   # 'FLPR'
@@ -317,6 +319,7 @@ def session_ended_note(summ: dict) -> dict:
     return {'note': note, **({'killed_by': ended['killed_by']} if ended.get('killed_by') else {})}
 
 DEFAULT_MAX_MB = 4096
+CORE_MAX_MB = 3840  # leave space beneath the 4 GiB tar cap for metadata and framing
 DISK_RESERVE_MB = 2048   # cmd_record refuses a take with less than --max-mb + this free
 
 
@@ -370,11 +373,40 @@ def check_session_end(rec, now, every=1.0):
     return False
 
 
+@contextlib.contextmanager
+def core_worker_lease(work: str, instance: str, session: str) -> Generator[None]:
+    """Hold the private take against removal until this worker stops."""
+    path = Path(work) / 'worker.lock'
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o600):
+            raise ValueError('invalid deferred recording worker lock')
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        if not os.path.samestat(info, path.lstat()) or (path.parent / 'cancelled').exists():
+            raise ValueError('deferred recording was cancelled')
+        identity_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        with os.fdopen(os.open(path.parent / 'identity.json', identity_flags), 'rb') as handle:
+            identity_stat = os.fstat(handle.fileno())
+            if (not stat.S_ISREG(identity_stat.st_mode) or identity_stat.st_uid != os.getuid()
+                    or identity_stat.st_nlink != 1 or stat.S_IMODE(identity_stat.st_mode) != 0o600):
+                raise ValueError('invalid deferred recording identity')
+            body = handle.read(4097)
+        identity = json.loads(body)
+        if (len(body) > 4096 or not isinstance(identity, dict)
+                or identity.get('instance') != instance or identity.get('session_id') != session):
+            raise ValueError('deferred recording instance changed')
+        yield
+    finally:
+        os.close(fd)
+
+
 class Recorder:
     def __init__(self, frames_dir, out, seconds, region=None, raw=False, writers=3, max_frames=MAX_FRAMES, max_mb=4096,
                  log=lambda m: None, size=(402, 874), time_scale=None, redact=lambda value: value, start_on_motion=False,
                  motion_timeout=MOTION_TIMEOUT, progress=None, ended=lambda: None, interval_ms=None, authorize=lambda: None,
-                 control_out=None):
+                 control_out=None, byte_limit: int | None = None):
         self.interval_ns = int(interval_ms * 1e6) if interval_ms else None   # --fps / --every: at most one kept frame per interval (app time)
         self.capped, self.last_kept_ns = 0, None
         self.session_end, self.session_ended, self._end_checked = ended, None, 0.0
@@ -389,8 +421,13 @@ class Recorder:
         self.orientation = 1
         self.display_w, self.display_h = size
         self.size = size   # the framebuffer when there is no present record (it names its own)
-        self.rows, self.q, self.err = [], queue.Queue(QUEUE_FRAMES), None
+        # Core staging bounds queued memory as well as encoded output size.
+        queue_frames = 4 if byte_limit is not None else QUEUE_FRAMES
+        self.rows, self.q, self.err = [], queue.Queue(queue_frames), None
         self.written_bytes = 0
+        self.byte_limit = byte_limit
+        self._queued_bytes = 0
+        self._byte_lock = threading.Lock()
         self.region_hashes = []
         # lab 4 L4-0155: under `frostline up --time-scale N` every Darwin process, DisplayHost included, reads device time
         # = E + (host - E) / N, so present_ns is app time and this host process's CLOCK_MONOTONIC is not. Host readings are
@@ -402,6 +439,26 @@ class Recorder:
         """a host CLOCK_MONOTONIC reading on the device clock (identity without a time scale)"""
         return dev_clock_ns(host_ns, self.ts_n, self.ts_epoch)   # epoch None: not known yet (estimated from the first present, run())
 
+    def _frame_bound(self, data: bytes) -> int:
+        if self.byte_limit is None:
+            return 0
+        if self.raw:
+            return len(data)
+        # PNG builds h filter-prefixed RGB scanlines, one zlib stream,
+        # and three chunks. Use zlib's compressBound for the stream.
+        raw = (self.w * 3 + 1) * self.h
+        return raw + (raw >> 12) + (raw >> 14) + (raw >> 25) + 13 + 57
+
+    def _reserve_frame(self, data: bytes) -> int | None:
+        if self.byte_limit is None:
+            return 0
+        maximum = self._frame_bound(data)
+        with self._byte_lock:
+            if self.written_bytes + self._queued_bytes + maximum > self.byte_limit:
+                return None
+            self._queued_bytes += maximum
+        return maximum
+
     # ---------------------------------------------------------------- writers (zlib releases the GIL: they run beside the poller)
     def _writer(self):
         while True:
@@ -409,20 +466,27 @@ class Recorder:
             if item is None:
                 return
             i, data = item
+            reserved = self._frame_bound(data)
+            written = 0
             try:
                 if self.raw:
                     with self._raw_lock:
                         self._raw.seek(i * len(data))
-                        self._raw.write(data)
-                    self.written_bytes += len(data)
+                        written = self._raw.write(data)
                 else:
                     b = png(data, self.w, self.h)
-                    (self.out / 'frames' / ('%06d.png' % i)).write_bytes(b)
-                    self.written_bytes += len(b)
+                    if self.byte_limit is not None and len(b) > reserved:
+                        raise OSError('encoded frame exceeds its reserved size')
+                    written = (self.out / 'frames' / ('%06d.png' % i)).write_bytes(b)
             except OSError as e:
                 # Redact before repr escapes values or truncation destroys a known secret.
                 self.err = self.err or ('%s(%r)' % (type(e).__name__, self.redact(str(e))))[:200]
                 self.stop = True
+                written = reserved  # retain the charge for a possibly partial write
+            finally:
+                with self._byte_lock:
+                    self.written_bytes += written
+                    self._queued_bytes -= reserved
 
     def _region_hash(self, data):
         x, y, w, h = self.region or (0, 0, self.w, self.h)
@@ -436,6 +500,8 @@ class Recorder:
 
     def run(self):
         hdr_path, fb_path = self.fr / 'display.present', self.fr / 'display.rgba'
+        if self.byte_limit is not None:
+            self.authorize()
         first = read_header(hdr_path)
         self.clock = 'present' if first else 'observed'
         if first:
@@ -445,6 +511,8 @@ class Recorder:
         self.display_w, self.display_h = self.w, self.h
         self.orientation = orientation_at(self.fr)
         n = self.w * self.h * 4
+        if self.byte_limit is not None and (self.w <= 0 or self.h <= 0 or n > 64 << 20):
+            raise ValueError('invalid recording frame dimensions')
         if self.orientation in (3, 4):
             self.w, self.h = self.h, self.w
         if self.region:
@@ -463,6 +531,7 @@ class Recorder:
         for t in threads:
             t.start()
         def mapped():
+            self.authorize()
             # lab 4 t86: a native relaunch keeps the old generation as frames.g<N> and starts DisplayHost on a fresh frames/;
             # the take follows the path, so it maps the new files whenever the path names other files than the maps
             f = open(fb_path, 'rb')
@@ -527,7 +596,7 @@ class Recorder:
                     if check_session_end(self, now):
                         break
                     if self.written_bytes > self.max_mb * 1e6:
-                        self.err = 'stopped at --max-mb %d' % self.max_mb
+                        self.err = f'stopped at --max-mb {self.max_mb:d}'
                         break
                     if replaced(map_ids):
                         hdr_new = read_header(hdr_path) if first else None
@@ -583,6 +652,10 @@ class Recorder:
                     self.err = 'interface orientation changed; start a new recording'
                     break
                 data = upright(data, self.display_w, self.display_h, self.orientation)
+                reserved = self._reserve_frame(data)
+                if reserved is None:
+                    self.err = f'stopped at --max-mb {self.max_mb:d}'
+                    break
                 i = len(self.rows)
                 row['i'] = i
                 rh = self._region_hash(data)   # the region, or the whole frame

@@ -41,6 +41,43 @@ def record(
         a = argparse.Namespace(**asdict(a))
     import frostline_record as REC
 
+    work = getattr(a, "core_record_work", None)
+    core_worker = work and os.environ.get("FROSTLINE_RECORD_WORKER")
+    if core_worker and (
+        not a.core_record_instance
+        or a.core_record_instance != os.environ.get("FROSTLINE_RECORD_INSTANCE")
+        or not a.core_record_session
+        or a.core_record_session != os.environ.get("FROSTLINE_RECORD_SESSION")
+    ):
+        raise host.Fail("permission", "The deferred recording instance changed.")
+    lease = (
+        REC.core_worker_lease(work, a.core_record_instance, a.core_record_session)
+        if core_worker
+        else contextlib.nullcontext()
+    )
+    try:
+        with lease:
+            return _record(a, host, session, redact)
+    except BlockingIOError as error:
+        raise host.Fail(
+            "capture-start", "The deferred recording was cancelled."
+        ) from error
+
+
+def _record(
+    a: argparse.Namespace,
+    host: Host,
+    session: dict | None,
+    redact: Callable[[dict], dict],
+) -> Result:
+    import frostline_record as REC
+
+    core_work = getattr(a, "core_record_work", None)
+    core_session = getattr(a, "core_record_session", None)
+    if core_work and (
+        not core_session or (host.read_session_raw() or {}).get("id") != core_session
+    ):
+        raise host.Fail("permission", "The recording source session changed.")
     if host.USERS.multi_user() and (getattr(a, "status", False) or a.stop):
         host._take_source(a.out)
     try:  # a switch whose recorder was killed keeps the device writing raw frames: whoever looks first removes it
@@ -232,15 +269,19 @@ def record(
     s = host.require_read(
         session if session is not None else host.live_session(), host.DEVICE
     )
-    if expected := os.environ.get("FROSTLINE_RECORD_SESSION"):
+    if expected := core_session or os.environ.get("FROSTLINE_RECORD_SESSION"):
         if expected != s.get("id"):
             raise host.Fail("permission", "The recording source session changed.")
 
     def authorize() -> None:
+        if core_work and (Path(core_work) / "cancelled").exists():
+            raise host.Fail("capture-start", "The deferred recording was cancelled.")
         if host.USERS.multi_user():
             host.require_read(s, host.DEVICE)
-            if (host.read_session_raw() or {}).get("id") != s.get("id"):
-                raise host.Fail("permission", "The recording source session changed.")
+        if (core_work or host.USERS.multi_user()) and (
+            host.read_session_raw() or {}
+        ).get("id") != s.get("id"):
+            raise host.Fail("permission", "The recording source session changed.")
 
     if a.raw and a.video:
         raise host.Fail(
@@ -249,13 +290,20 @@ def record(
         )
     interval_ms = host.record_interval_ms(a)
     native_rate = host.native_pacing_rate(s) if getattr(a, "native", False) else None
+    if core_work and a.max_mb is not None and not 1 <= a.max_mb <= REC.CORE_MAX_MB:
+        raise host.Fail(
+            "usage",
+            f"--max-mb must be between 1 and {REC.CORE_MAX_MB:d} for core recordings",
+        )
     REC.size_take(
         a,
         interval_ms,
         lambda: host.record_frame_mb(s, a, host.frames(s))[0],
         native_rate=native_rate,
         native_scratch=host.R / "tmp" if native_rate else None,
-        cap_mb=REC.DEFAULT_MAX_MB if native_rate and default_duration else None,
+        cap_mb=REC.CORE_MAX_MB
+        if core_work
+        else (REC.DEFAULT_MAX_MB if native_rate and default_duration else None),
     )
     assert a.max_mb is not None
     if crop and getattr(a, "native", False):
@@ -349,6 +397,14 @@ def record(
             argv += ["--seconds", str(a.seconds)]
         if getattr(a, "max_mb_auto", None):
             argv += ["--max-mb", str(a.max_mb)]
+        worker_env = dict(
+            os.environ,
+            FROSTLINE_RECORD_WORKER="1",
+            FROSTLINE_RECORD_SESSION=s["id"],
+        )
+        if core_work:
+            worker_env["FROSTLINE_CORE_IO_DIR"] = core_work
+            worker_env["FROSTLINE_RECORD_INSTANCE"] = a.core_record_instance
         with open(out / "recorder.json", "wb") as record_log:
             # the worker's progress lines would land in recorder.json (its stdout): it reports through DIR/live.json only
             p = subprocess.Popen(
@@ -358,11 +414,7 @@ def record(
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
                 close_fds=True,
-                env=dict(
-                    os.environ,
-                    FROSTLINE_RECORD_WORKER="1",
-                    FROSTLINE_RECORD_SESSION=s["id"],
-                ),
+                env=worker_env,
             )
         # The worker publishes its own PID with the rest of the take identity.
         # A parent-created PID file would collide with repeat-start refusal.
@@ -521,6 +573,7 @@ def record(
             ended=host._take_ended(host.session_watch(s.get("id")), owner_gone),
             interval_ms=interval_ms,
             authorize=authorize,
+            byte_limit=a.max_mb * 1_000_000 if core_work else None,
             **({"control_out": out} if crop else {}),
         )
     old = host.signal.signal(host.signal.SIGTERM, lambda *x: setattr(rec, "stop", True))

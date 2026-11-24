@@ -107,7 +107,8 @@ class RecordHoldsItsLease(Base):
     def test_every_recording_path_converges_on_one_leased_run(self) -> None:
         src = (TOOLS / "frostline_commands/capture.py").read_text()
         body = src[src.index("def record(") :]
-        body = body[: body.index("\ndef ", 10)]
+        implementation = body.index("\ndef _record(")
+        body = body[: body.index("\ndef ", implementation + 1)]
         self.assertEqual(
             body.count(".run()"), 1
         )  # foreground, native, region crop, the worker: one place

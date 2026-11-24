@@ -241,6 +241,9 @@ class RecordArgs:
         help="also export every frame's layer values to DIR/motion (frostline motion)",
     )
     raw_out: str | None = None
+    core_record_work: str | None = None
+    core_record_session: str | None = None
+    core_record_instance: str | None = None
 
 
 RECORD = Command[RecordArgs, Host, Result](

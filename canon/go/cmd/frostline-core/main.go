@@ -124,6 +124,48 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 	if err != nil {
 		return artifactFailure(c, false, err)
 	}
+	var recording *recordDirectory
+	commit := c.Commit
+	if c.Verb == "record" {
+		args := service.RecordArguments(c.Args)
+		_, action, keyErr := recordKey(c.Principal.UID, args)
+		if keyErr != nil {
+			return artifactFailure(c, false, keyErr)
+		}
+		scope, scopeErr := readRecordScope(ctx, b.r.State, c.Device, c.Gen, action == recordBackground)
+		if scopeErr != nil {
+			return artifactFailure(c, false, scopeErr)
+		}
+		root, rootErr := privateRoot(b.r.State)
+		if rootErr != nil {
+			return artifactFailure(c, false, rootErr)
+		}
+		if checkErr := b.checkPrivateNamespaces(root); checkErr != nil {
+			return artifactFailure(c, false, checkErr)
+		}
+		if action == recordBackground {
+			recording, err = b.archives.beginRecording(ctx, b.r.State, c.Principal, c.Device, scope, args)
+		} else {
+			recording, err = openRecordDirectory(b.r.State, c.Principal, c.Device, scope, args)
+		}
+		if err != nil {
+			return artifactFailure(c, false, err)
+		}
+		defer recording.Close()
+		iodir = recording.path
+		commit = func() error {
+			if c.Commit != nil {
+				if commitErr := c.Commit(); commitErr != nil {
+					return commitErr
+				}
+			}
+			latest, scopeErr := readRecordScope(ctx, b.r.State, c.Device, c.Gen, action == recordBackground)
+			if scopeErr != nil || latest != scope {
+				return errRecordSession
+			}
+			return nil
+		}
+	}
 	argv := []string{}
 	if c.RunOwnerOnly {
 		argv = append(argv, "--run-owner-only") // the CLI's own Code Mode custody recheck
@@ -145,7 +187,12 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 		cols = c.TTY.Cols
 	}
 	res, err := b.r.Run(ctx, &legacy.Request{Stdin: stdin, Stdout: c.Stdout, Stderr: c.Stderr, Env: c.Env, Argv: argv,
-		Account: account, IODir: iodir, Output: string(c.Output), Cols: cols, Commit: c.Commit})
+		Account: account, IODir: iodir, Output: string(c.Output), Cols: cols, Commit: commit})
+	if recording != nil && recording.action != recordStatus && (err != nil || res.Code != 0) {
+		if cleanupErr := b.discardRecording(context.WithoutCancel(ctx), recording); cleanupErr != nil {
+			_, _ = fmt.Fprintf(c.Stderr, "frostline: retain incomplete recording reservation: %v\n", cleanupErr)
+		}
+	}
 	switch {
 	case errors.Is(err, legacy.ErrNotCommitted):
 		// The sender or its authorization changed between admission and the CLI's start: nothing started.
@@ -163,8 +210,18 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 			Message: "the command's output was cut off: " + err.Error(), Effect: wire.EffectUnknown}}
 	}
 	if err == nil && res.Code == 0 && iodir != "" && c.Verb == "screenshot" {
-		if err := sendScreenshot(c, iodir); err != nil {
-			return artifactFailure(c, true, err)
+		if sendErr := sendScreenshot(c, iodir); sendErr != nil {
+			return artifactFailure(c, true, sendErr)
+		}
+	}
+	if err == nil && res.Code == 0 && recording != nil && recording.action == recordStop {
+		if sendErr := recording.send(ctx, c); sendErr != nil {
+			if exported, exportedErr := finishedRecording(recording.path); exportedErr == nil && !exported {
+				if cleanupErr := b.discardRecording(context.WithoutCancel(ctx), recording); cleanupErr != nil {
+					_, _ = fmt.Fprintf(c.Stderr, "frostline: retain incomplete recording reservation: %v\n", cleanupErr)
+				}
+			}
+			return artifactFailure(c, true, sendErr)
 		}
 	}
 	return service.Outcome{Code: res.Code, Started: res.Started}
@@ -291,4 +348,10 @@ func serve(args []string) error {
 			}
 		}
 	}
+}
+
+func (b *legacyBridge) discardRecording(ctx context.Context, d *recordDirectory) error {
+	b.archives.mu.Lock()
+	defer b.archives.mu.Unlock()
+	return d.discard(ctx)
 }

@@ -177,3 +177,48 @@ func TestFlowPlanRefusesNonPlanFields(t *testing.T) {
 		}
 	}
 }
+
+func TestDeferredRecordDecoderAdmitsOnlyAuditedModes(t *testing.T) {
+	cat := catalog(t)
+	decode := SchemaDecoders(cat)["record"]
+	if decode == nil {
+		t.Fatal("deferred record must be registered")
+	}
+	for _, raw := range []string{
+		`{"out":"/caller/take","background":true,"seconds":2,"max_mb":32}`,
+		`{"out":"/caller/take","status":true}`,
+		`{"out":"/caller/take","stop":true}`,
+	} {
+		if _, err := decode([]byte(raw)); err != nil {
+			t.Errorf("refused %s: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{
+		`{"out":"/caller/take"}`,
+		`{"out":"/caller/take","background":true,"stop":true}`,
+		`{"out":"/caller/take","background":true,"video":true}`,
+		`{"out":"/caller/take","background":true,"native":true}`,
+		`{"out":"/caller/take","background":true,"owner":"2:3"}`,
+		`{"out":"/caller/take","background":true,"max_mb":3841}`,
+		`{"out":"/caller/take","background":true,"max_mb":0}`,
+		`{"out":"/caller/take","stop":true,"seconds":2}`,
+	} {
+		if _, err := decode([]byte(raw)); err == nil {
+			t.Errorf("accepted unsupported deferred record %s", raw)
+		}
+	}
+
+	for _, flag := range []string{"--background", "--stop", "--status"} {
+		parsed, err := argparse.Parse(cat, []string{"record", flag, "/caller/take"}, argparse.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := schema.EncodeArgs(parsed.Verb, parsed.Args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, decodeErr := decode(raw); decodeErr != nil {
+			t.Errorf("real argv for %s rejected: %v", flag, decodeErr)
+		}
+	}
+}
