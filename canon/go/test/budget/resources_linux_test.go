@@ -30,6 +30,9 @@ type baseline struct {
 }
 
 func TestDispatchResources(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("known-root-env: nested offline builds need the service user's Go module cache")
+	}
 	dir := t.TempDir()
 	build(t, dir, "frostline/cmd/frostline-budget-fakecore")
 	build(t, dir, "frostline/test/budget/callone")

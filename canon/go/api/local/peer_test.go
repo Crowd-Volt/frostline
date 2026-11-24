@@ -136,6 +136,9 @@ func TestPeerCredentialsOfALiveNativeProcess(t *testing.T) {
 }
 
 func TestServiceUIDWithNoNewPrivsIsRefused(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("known-root-env: fixture needs a non-root peer to exercise the service UID policy")
+	}
 	p, _ := peerOf(t, "nnp")
 	if !p.NoNewPrivs {
 		t.Fatalf("NoNewPrivs not seen: %+v", p)
@@ -268,6 +271,9 @@ func (noAccounts) Name(uint32) (string, error)       { return "", errors.New("no
 func (noAccounts) GroupIDs(uint32) ([]uint32, error) { return nil, errors.New("no such user") }
 
 func TestAThreadWithNoNewPrivsIsRefused(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("known-root-env: fixture needs a non-root peer to exercise the service UID policy")
+	}
 	p, _ := peerOf(t, "thread-nnp")
 	if !p.NoNewPrivs {
 		t.Fatalf("a sandboxed thread was not seen: %+v", p)
@@ -278,6 +284,9 @@ func TestAThreadWithNoNewPrivsIsRefused(t *testing.T) {
 }
 
 func TestServiceUIDInAnotherMountNamespaceIsRefused(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("known-root-env: fixture needs a non-root peer to exercise the service UID policy")
+	}
 	if err := exec.CommandContext(t.Context(), "unshare", "-Urm", "true").Run(); err != nil {
 		t.Skipf("no unprivileged user namespaces here: %v", err)
 	}
