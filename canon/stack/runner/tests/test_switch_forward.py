@@ -78,6 +78,62 @@ def runner_defs(src, *names):
     return ns
 
 
+class DarlingserverSwitches(unittest.TestCase):
+    """B10 (input under load): darlingserver's switches with their defaults. DARLING_TIMER_CANCEL_REARM is on unless the caller
+    turns it off: D254's no-re-arm cancel left timed waits (the touch injector's step sleep) without a wakeup under load."""
+
+    def setUp(self):
+        if not RUNNER.is_file():
+            self.skipTest(RUNNER_PY + ' is outside this buildkit-only copy')
+        self.src = RUNNER.read_text(errors='replace')
+        self.ns = runner_defs(self.src, 'DARLINGSERVER_SWITCHES', 'project_darlingserver_switches', 'fl_switch')
+
+    def project(self, values=None, argv=None):
+        env, record = {}, {}
+        if argv is None:
+            get = lambda n, d='': (values or {}).get(n, d)   # noqa: E731
+            self.ns['project_darlingserver_switches'](get, env, record)
+        else:   # the real fl_switch, reading --child-env FROSTLINE_CHILD_ENV_<NAME>=V from argv
+            import os
+            import sys
+            saved, sys.argv = sys.argv, ['run.py'] + argv
+            self.ns['os'], self.ns['sys'] = os, sys
+            try:
+                self.ns['project_darlingserver_switches'](self.ns['fl_switch'], env, record)
+            finally:
+                sys.argv = saved
+        return env, record
+
+    def test_cancel_rearm_is_on_by_default(self):
+        env, record = self.project()
+        self.assertEqual(env, {'DARLING_TIMER_CANCEL_REARM': '1'})
+        self.assertEqual(record['darlingserver_switches'], {'DARLING_TIMER_CANCEL_REARM': '1'})
+
+    def test_a_caller_can_turn_it_off_on_both_routes(self):
+        self.assertEqual(self.project({'DARLING_TIMER_CANCEL_REARM': '0'})[0]['DARLING_TIMER_CANCEL_REARM'], '0')
+        env, _ = self.project(argv=['--child-env', 'FROSTLINE_CHILD_ENV_DARLING_TIMER_CANCEL_REARM=0'])
+        self.assertEqual(env['DARLING_TIMER_CANCEL_REARM'], '0')
+        self.assertNotIn('FROSTLINE_CHILD_ENV_DARLING_TIMER_CANCEL_REARM', env)
+
+    def test_switches_without_a_default_stay_unset(self):
+        env, _ = self.project({'DARLING_EXPORT_STALE_RETIRE': '0'})
+        self.assertEqual(env, {'DARLING_EXPORT_STALE_RETIRE': '0', 'DARLING_TIMER_CANCEL_REARM': '1'})
+        self.assertNotIn('DARLINGSERVER_MEMORY_ENTRY_DEFAULT_SHARE', env)
+
+    def test_every_name_is_forwarded_and_the_runner_projects_into_its_own_environment(self):
+        names = launch.runner_switches(RUNNER)
+        for name, _default in self.ns['DARLINGSERVER_SWITCHES']:
+            self.assertIn(name, names, name + ': launch.py would not forward the plain name')
+        # darlingserver inherits the runner's environment (h.Server), so the projection targets os.environ
+        self.assertIn('project_darlingserver_switches(fl_switch, os.environ, record)', self.src)
+
+    def test_darlingserver_reads_only_one_as_on(self):
+        # dtape_timer_init: e && e[0] == '1' && !e[1]. The default must be exactly that spelling.
+        patch = (HERE.parents[3] / 'canon/darling/series/0235-D254-timer-cancel-never-rearms.patch').read_text()
+        self.assertIn('dtape_timer_cancel_rearm = e && e[0] == \'1\' && !e[1];', patch)
+        self.assertIn(('DARLING_TIMER_CANCEL_REARM', '1'), self.ns['DARLINGSERVER_SWITCHES'])
+
+
 class RollbackSwitches(unittest.TestCase):
     def setUp(self):
         if not RUNNER.is_file():
