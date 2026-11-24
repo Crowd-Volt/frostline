@@ -16,6 +16,7 @@ sys.path.insert(0, sys.argv.pop(1) if False else %r)
 import frostline_core as core
 ns = core.parser().parse_args(core.ARGV)
 print(json.dumps({"device": core._DEV_ARG, "run_owner_only": bool(core.RUN_OWNER_ONLY),
+                  "solo": bool(core.SOLO), "gflags": dict(core.GFLAGS),
                   "args": {k: v for k, v in vars(ns).items() if isinstance(v, (str, int, float, bool, type(None), list))}}))
 '''
 
