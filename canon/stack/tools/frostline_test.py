@@ -13,10 +13,11 @@ xct_agg.py). The launch itself is an ordinary frostline session: launch.py --xct
                                  started with no result line = crashed)
   junit(summary)              -> JUnit XML text
 """
-import hashlib, json, os, plistlib, re, shutil, stat, subprocess, time
-from collections.abc import Callable, Mapping
+import errno, hashlib, json, os, plistlib, re, shutil, stat, subprocess, time
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
+from xml.parsers.expat import ExpatError
 from xml.sax.saxutils import escape, quoteattr
 
 import sys   # noqa: E402
@@ -139,23 +140,122 @@ def _copy(src, dst):
             p.unlink()
 
 
-def _targets(plist):
+def _target(target: dict[str, Any]) -> dict[str, Any]:
+    for key in ('BlueprintName', 'TestBundlePath'):
+        if not isinstance(target.get(key), str) or not target[key]:
+            raise TestProductError(f'{key} must be a nonempty string')
+    for key in ('TestHostPath', 'UITargetAppPath', 'TestHostBundleIdentifier'):
+        if key in target and not isinstance(target[key], str):
+            raise TestProductError(f'{key} must be a string')
+    for key in ('OnlyTestIdentifiers', 'SkipTestIdentifiers', 'CommandLineArguments'):
+        if key in target and (not isinstance(target[key], list)
+                              or not all(isinstance(value, str) for value in target[key])):
+            raise TestProductError(f'{key} must be a list of strings')
+    return target
+
+
+def _targets(plist: dict[str, Any]) -> Iterator[dict[str, Any]]:
     if 'TestConfigurations' in plist:    # FormatVersion 2
-        for tc in plist['TestConfigurations']:
-            for t in tc.get('TestTargets', []):
-                yield t
+        configs = plist['TestConfigurations']
+        if not isinstance(configs, list):
+            raise TestProductError('TestConfigurations must be a list')
+        for config in configs:
+            if not isinstance(config, dict) or not isinstance(config.get('TestTargets', []), list):
+                raise TestProductError('invalid test configuration')
+            for target in config.get('TestTargets', []):
+                if not isinstance(target, dict):
+                    raise TestProductError('invalid test target')
+                yield _target(target)
     else:                                # FormatVersion 1: one dict per target
-        for k, t in plist.items():
-            if isinstance(t, dict) and 'TestBundlePath' in t:
-                yield dict(t, BlueprintName=t.get('BlueprintName', k))
+        for key, target in plist.items():
+            if isinstance(target, dict) and 'TestBundlePath' in target:
+                yield _target(dict(target, BlueprintName=target.get('BlueprintName', key)))
 
 
-def _resolve(root, path):
-    """__TESTROOT__/<rel> under the .xctestrun's directory; a flattened copy (bundle next to the .xctestrun) also works."""
+# Bounds apply before parsers allocate from bundle-controlled metadata.
+MAX_TEST_PLIST = 1 << 20
+MAX_TEST_BINARY = 128 << 20
+
+
+class TestProductError(ValueError):
+    """Malformed or unsafe metadata from an XCTest products directory."""
+
+
+def _open_product(root: Path, path: Path, flags: int) -> int:
+    from frostline_users import _openat2
+
+    try:
+        rel = path.relative_to(root)
+    except ValueError as error:
+        raise TestProductError('test product leaves its root') from error
+    if '..' in rel.parts or '..' in root.parts or '\0' in str(rel) or '\0' in str(root):
+        raise TestProductError('invalid test product path')
+    ceiling = os.open('/', os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        anchor = _openat2(ceiling, str(root.relative_to('/')), os.O_PATH | os.O_DIRECTORY)
+        if anchor is None:
+            raise TestProductError('test product lookup requires openat2')
+        try:
+            fd = _openat2(anchor, str(rel), flags)
+            if fd is None:
+                raise TestProductError('test product lookup requires openat2')
+            return fd
+        finally:
+            os.close(anchor)
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.EXDEV, errno.ENOTDIR):
+            raise TestProductError('test product lookup crossed a link or left its root') from error
+        raise
+    finally:
+        os.close(ceiling)
+
+
+def _read_product(root: Path, path: Path, limit: int) -> bytes:
+    with os.fdopen(_open_product(root, path, os.O_RDONLY | os.O_NONBLOCK), 'rb') as src:
+        info = os.fstat(src.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise TestProductError('test product must be a regular file')
+        if info.st_size > limit:
+            raise TestProductError('test product exceeds its size limit')
+        data = src.read(limit + 1)
+    if len(data) > limit:
+        raise TestProductError('test product exceeds its size limit')
+    return data
+
+
+def _decode_product_plist(data: bytes) -> dict[str, Any]:
+    try:
+        value = plistlib.loads(data)
+    except (ValueError, TypeError, IndexError, AttributeError, _st.error, RecursionError, ExpatError) as error:
+        raise TestProductError('malformed test product plist') from error
+    if not isinstance(value, dict):
+        raise TestProductError('test product plist must be a dictionary')
+    return value
+
+
+def _product_plist(root: Path, path: Path) -> dict[str, Any]:
+    return _decode_product_plist(_read_product(root, path, MAX_TEST_PLIST))
+
+
+def _product_exists(root: Path, path: Path) -> bool:
+    try:
+        os.close(_open_product(root, path, os.O_PATH))
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _resolve(root: Path, path: str) -> tuple[Path, str]:
+    """Resolve an Xcode products path, including the flattened layout."""
     rel = path.split('__TESTROOT__/', 1)[1] if '__TESTROOT__/' in path else path
-    parent = str(Path(rel).parent) if str(Path(rel).parent) != '.' else ''   # the .xctestrun's own config dir (substitutions)
-    for cand in (root / rel, root / Path(rel).name):
-        if cand.exists():
+    if not rel:
+        raise FileNotFoundError('no test product path supplied')
+    relative = Path(rel)
+    if relative.is_absolute() or '..' in relative.parts or relative == Path('.'):
+        raise TestProductError('invalid test product path')
+    parent = '' if relative.parent == Path('.') else str(relative.parent)
+    for cand in (root / relative, root / relative.name):
+        if _product_exists(root, cand):
             return cand, parent
     raise FileNotFoundError('%s: not under %s' % (path, root))
 
@@ -167,50 +267,90 @@ def _resolve(root, path):
 # ObjC metadata and is not listed.
 import struct as _st
 
-def _macho_slice(data):
-    magic = _st.unpack_from('>I', data, 0)[0]
-    if magic in (0xcafebabe, 0xcafebabf):   # fat: the arm64 slice
-        n = _st.unpack_from('>I', data, 4)[0]; wide = magic == 0xcafebabf
-        for i in range(n):
-            if wide:
-                cpu, _sub, off, size = _st.unpack_from('>iiQQ', data, 8 + i * 32)[:4]
-            else:
-                cpu, _sub, off, size = _st.unpack_from('>iiII', data, 8 + i * 20)[:4]
+MAX_MACHO_COMMANDS = 4096
+MAX_MACHO_ENTRIES = 200_000
+MAX_MACHO_SYMBOL_BYTES = 4096
+
+
+def _macho_string(data: bytes, start: int, end: int) -> str:
+    if start >= end:
+        raise TestProductError('Mach-O string starts outside its table')
+    terminator = data.find(b'\0', start, min(end, start + MAX_MACHO_SYMBOL_BYTES))
+    if terminator < 0:
+        raise TestProductError('unterminated or oversized Mach-O string')
+    return data[start:terminator].decode('utf-8', 'replace')
+
+
+def _macho_slice(data: bytes) -> bytes:
+    if len(data) < 32:
+        raise TestProductError('not a 64-bit Mach-O')
+    magic = _st.unpack_from('>I', data)[0]
+    if magic in (0xcafebabe, 0xcafebabf):
+        count = _st.unpack_from('>I', data, 4)[0]
+        layout, stride = ('>iiQQ', 32) if magic == 0xcafebabf else ('>iiII', 20)
+        table_end = 8 + count * stride
+        if count > 64 or table_end > len(data):
+            raise TestProductError('invalid Mach-O architecture table')
+        for i in range(count):
+            cpu, _sub, offset, size = _st.unpack_from(layout, data, 8 + i * stride)
             if cpu == 0x0100000c:
-                return data[off:off + size]
-        raise ValueError('no arm64 slice')
-    if _st.unpack_from('<I', data, 0)[0] != 0xfeedfacf:
-        raise ValueError('not a 64-bit Mach-O')
+                if offset < table_end or size < 32 or offset + size > len(data):
+                    raise TestProductError('invalid Mach-O architecture slice')
+                data = data[offset:offset + size]
+                break
+        else:
+            raise TestProductError('no arm64 slice')
+    if _st.unpack_from('<I', data)[0] != 0xfeedfacf:
+        raise TestProductError('not a 64-bit Mach-O')
     return data
 
 
 class _MachO:
     def __init__(self, data):
         d = self.d = _macho_slice(data)
-        ncmds = _st.unpack_from('<I', d, 16)[0]; off = 32
+        ncmds, command_bytes = _st.unpack_from('<II', d, 16)
+        off, end = 32, 32 + command_bytes
+        if ncmds > MAX_MACHO_COMMANDS or ncmds * 8 > command_bytes or end > len(d):
+            raise TestProductError('invalid Mach-O load command table')
         self.segs, self.sects, self.base = [], {}, None
         chained = dyinfo = None
         for _ in range(ncmds):
+            if off + 8 > end:
+                raise TestProductError('truncated Mach-O load command')
             cmd, size = _st.unpack_from('<II', d, off)
+            if size < 8 or off + size > end:
+                raise TestProductError('invalid Mach-O load command size')
             if cmd == 0x19:   # LC_SEGMENT_64
-                name = d[off + 8:off + 24].split(b'\0')[0].decode()
+                if size < 72:
+                    raise TestProductError('truncated Mach-O segment')
+                name = d[off + 8:off + 24].split(b'\0')[0].decode('ascii', 'replace')
                 vm, vms, fo, fs = _st.unpack_from('<QQQQ', d, off + 24)
                 nsect = _st.unpack_from('<I', d, off + 64)[0]
+                if nsect > (size - 72) // 80 or fo + fs > len(d):
+                    raise TestProductError('invalid Mach-O segment bounds')
                 self.segs.append((vm, vms, fo, fs, name))
                 if fo == 0 and fs and self.base is None:
                     self.base = vm
                 for k in range(nsect):
                     so = off + 72 + k * 80
-                    sn = d[so:so + 16].split(b'\0')[0].decode(); gn = d[so + 16:so + 32].split(b'\0')[0].decode()
+                    sn = d[so:so + 16].split(b'\0')[0].decode('ascii', 'replace'); gn = d[so + 16:so + 32].split(b'\0')[0].decode('ascii', 'replace')
                     addr, ssize = _st.unpack_from('<QQ', d, so + 32); sofs = _st.unpack_from('<I', d, so + 48)[0]
                     self.sects.setdefault(sn, []).append((gn, addr, ssize, sofs))
             elif cmd == 0x80000034:   # LC_DYLD_CHAINED_FIXUPS
+                if size < 16:
+                    raise TestProductError('truncated Mach-O fixup command')
                 chained = _st.unpack_from('<II', d, off + 8)
             elif cmd in (0x22, 0x80000022):   # LC_DYLD_INFO(_ONLY)
+                if size < 48:
+                    raise TestProductError('truncated Mach-O bind command')
                 dyinfo = _st.unpack_from('<IIIIIIIIII', d, off + 8)
             off += size
+        if off != end:
+            raise TestProductError('invalid Mach-O load command table size')
         self.base = self.base or 0
         self.fmt, self.imports, self.binds = None, [], {}
+        self.strings: dict[int, str] = {}
+        self.string_bytes_left = 8 * MAX_TEST_PLIST
         if chained:
             self._chained(*chained)
         elif dyinfo:
@@ -220,7 +360,7 @@ class _MachO:
 
     def fileoff(self, vm):
         for a, sz, fo, fs, _n in self.segs:
-            if a <= vm < a + min(sz, fs or sz):
+            if a <= vm < a + min(sz, fs):
                 return fo + (vm - a)
         return None
 
@@ -232,36 +372,64 @@ class _MachO:
         o = self.fileoff(vm)
         if o is None:
             return None
-        e = self.d.find(b'\0', o)
-        return self.d[o:e].decode('utf-8', 'replace')
+        if o not in self.strings:
+            value = _macho_string(self.d, o, len(self.d))
+            self.string_bytes_left -= len(value) + 1
+            if self.string_bytes_left < 0:
+                raise TestProductError('Mach-O strings exceed their budget')
+            self.strings[o] = value
+        return self.strings[o]
 
-    def _chained(self, doff, dsize):
+    def _chained(self, doff: int, dsize: int) -> None:
         d = self.d
-        _ver, starts, imports, symbols, count, ifmt, _sfmt = _st.unpack_from('<IIIIIII', d, doff)
+        end = doff + dsize
+        if dsize < 28 or end > len(d):
+            raise TestProductError('invalid Mach-O fixup bounds')
+        version, starts, imports, symbols, count, ifmt, sfmt = _st.unpack_from('<IIIIIII', d, doff)
+        stride = {1: 4, 2: 8, 3: 16}.get(ifmt, 0)
+        if (version or sfmt or not stride or count > MAX_MACHO_ENTRIES or
+                starts < 28 or starts + 4 > dsize or imports < 28 or imports + count * stride > symbols or symbols > dsize):
+            raise TestProductError('invalid Mach-O fixup table')
         segc = _st.unpack_from('<I', d, doff + starts)[0]
+        if segc > len(self.segs) or starts + 4 + 4 * segc > dsize:
+            raise TestProductError('invalid Mach-O fixup segment table')
         for i in range(segc):
             so = _st.unpack_from('<I', d, doff + starts + 4 + 4 * i)[0]
             if so:
+                if starts + so + 8 > dsize:
+                    raise TestProductError('invalid Mach-O fixup segment')
                 self.fmt = _st.unpack_from('<H', d, doff + starts + so + 6)[0]; break
+        names: dict[int, str] = {}
+        total = 0
         for i in range(count):
-            if ifmt == 1:
-                v = _st.unpack_from('<I', d, doff + imports + 4 * i)[0]; noff = v >> 9
-            elif ifmt == 2:
-                v = _st.unpack_from('<I', d, doff + imports + 8 * i)[0]; noff = v >> 9
+            if ifmt == 3:
+                v = _st.unpack_from('<Q', d, doff + imports + stride * i)[0]; noff = v >> 32
             else:
-                v = _st.unpack_from('<Q', d, doff + imports + 16 * i)[0]; noff = v >> 32
-            e = d.find(b'\0', doff + symbols + noff)
-            self.imports.append(d[doff + symbols + noff:e].decode('utf-8', 'replace'))
+                v = _st.unpack_from('<I', d, doff + imports + stride * i)[0]; noff = v >> 9
+            name = names.get(noff)
+            if name is None:
+                name = _macho_string(d, doff + symbols + noff, end)
+                total += len(name)
+                if total > MAX_TEST_PLIST * 8:
+                    raise TestProductError('Mach-O import names exceed their budget')
+                names[noff] = name
+            self.imports.append(name)
 
     def _binds(self, boff, bsize):
         d, i, end = self.d, boff, boff + bsize
-        sym, seg_addr, ptr = None, 0, 0
+        if end > len(d) or bsize > 8 * MAX_TEST_PLIST:
+            raise TestProductError('invalid Mach-O bind table size')
+        sym, ptr = None, 0
         def uleb(i):
-            r = sh = 0
-            while True:
-                b = d[i]; i += 1; r |= (b & 0x7f) << sh; sh += 7
-                if not b & 0x80:
+            r = 0
+            for sh in range(0, 64, 7):
+                if i >= end:
+                    break
+                b = d[i]; i += 1; r |= (b & 0x7f) << sh
+                if not b & 0x80 and r.bit_length() <= 64:
                     return r, i
+            raise TestProductError('invalid Mach-O bind integer')
+        remaining = MAX_MACHO_ENTRIES - len(self.binds)
         while i < end:
             b = d[i]; i += 1; op, imm = b & 0xf0, b & 0x0f
             if op == 0x00:
@@ -271,7 +439,11 @@ class _MachO:
             if op == 0x20:
                 _, i = uleb(i)
             elif op == 0x40:
-                e = d.find(b'\0', i); sym = d[i:e].decode('utf-8', 'replace'); i = e + 1
+                sym = _macho_string(d, i, end)
+                self.string_bytes_left -= len(sym) + 1
+                if self.string_bytes_left < 0:
+                    raise TestProductError('Mach-O bind names exceed their budget')
+                i = d.index(b'\0', i, min(end, i + MAX_MACHO_SYMBOL_BYTES)) + 1
             elif op == 0x60:
                 _, i = uleb(i)
             elif op == 0x70:
@@ -279,13 +451,25 @@ class _MachO:
             elif op == 0x80:
                 off, i = uleb(i); ptr = (ptr + off) & 0xffffffffffffffff
             elif op == 0x90:
+                remaining -= 1
+                if remaining < 0:
+                    raise TestProductError('Mach-O binds exceed their budget')
                 self.binds[ptr] = sym; ptr += 8
             elif op == 0xa0:
+                remaining -= 1
+                if remaining < 0:
+                    raise TestProductError('Mach-O binds exceed their budget')
                 self.binds[ptr] = sym; off, i = uleb(i); ptr += 8 + off
             elif op == 0xb0:
+                remaining -= 1
+                if remaining < 0:
+                    raise TestProductError('Mach-O binds exceed their budget')
                 self.binds[ptr] = sym; ptr += 8 + imm * 8
             elif op == 0xc0:
                 cnt, i = uleb(i); skip, i = uleb(i)
+                remaining -= cnt
+                if remaining < 0:
+                    raise TestProductError('Mach-O binds exceed their budget')
                 for _ in range(cnt):
                     self.binds[ptr] = sym; ptr += 8 + skip
             else:
@@ -309,8 +493,11 @@ class _MachO:
         return (v or None), None
 
     def section(self, name):
-        for gn, addr, size, _o in self.sects.get(name, []):
+        for gn, addr, size, offset in self.sects.get(name, []):
             if gn.startswith('__DATA'):
+                if (size % 8 or size // 8 > MAX_MACHO_ENTRIES or offset + size > len(self.d)
+                        or (size and (self.fileoff(addr) != offset or self.fileoff(addr + size - 1) != offset + size - 1))):
+                    raise TestProductError('invalid Mach-O Objective-C section bounds')
                 return addr, size
         return None, 0
 
@@ -325,7 +512,7 @@ def _swift_class_name(n):
     return m2.group(2)[:int(m2.group(1))] if m2 else n
 
 
-def bundle_tests(binary):
+def bundle_tests(root: Path, binary: Path) -> dict[str, list[str]]:
     """{class name: [test names]} for every XCTestCase subclass in a test bundle's Mach-O binary (C155).
 
     lab 4 L4-0185: a Swift test method declared in an extension is compiled into an Objective-C category
@@ -333,25 +520,35 @@ def bundle_tests(binary):
     __objc_classlist, so `frostline test --list` used to miss them (MEASURED: SimplenoteTests 149 of 166 —
     AccountVerificationControllerTests and StringSimplenoteTests extensions). Read both lists: a category
     whose cls is one of the listed classes contributes its instance-method selectors."""
-    mo = _MachO(Path(binary).read_bytes())
+    return _test_binary(_read_product(root, binary, MAX_TEST_BINARY))[0]
+
+
+def _bundle_tests(mo: _MachO) -> dict[str, list[str]]:
     addr, size = mo.section('__objc_classlist')
     classes = {}
 
+    methods_left = MAX_MACHO_ENTRIES
     def methods(meth_p):
-        """selector names of the method_list_t at meth_p (relative or absolute selector pointers; the same layout as a
-        class's baseMethods, shared by category_t.instanceMethods)."""
+        nonlocal methods_left
         names = []
         if not meth_p:
             return names
         o = mo.fileoff(meth_p)
         if o is None:
             return names
+        if o + 8 > len(mo.d):
+            raise TestProductError('truncated Mach-O Objective-C method list')
         ent, cnt = _st.unpack_from('<II', mo.d, o)
         rel, esz = bool(ent & 0x80000000), ent & 0xfffc
+        methods_left -= cnt
+        end = o + 8 + esz * cnt
+        if (methods_left < 0 or esz < (12 if rel else 24) or end > len(mo.d)
+                or mo.fileoff(meth_p + end - o - 1) != end - 1):
+            raise TestProductError('invalid Mach-O Objective-C method list')
         for k in range(cnt):
             e = meth_p + 8 + k * esz
             if rel:
-                roff = _st.unpack_from('<i', mo.d, mo.fileoff(e))[0]
+                roff = _st.unpack_from('<i', mo.d, o + 8 + k * esz)[0]
                 sel_p, _ = mo.ptr(e + roff)
                 names.append(mo.cstr(sel_p) if sel_p else None)
             else:
@@ -371,7 +568,7 @@ def bundle_tests(binary):
         name_p, _ = mo.ptr(ro + 24)
         meth_p, _ = mo.ptr(ro + 32)
         classes[cls] = {'name': _swift_class_name(mo.cstr(name_p) if name_p else None), 'super': sup_local, 'super_ext': sup_ext,
-                        'methods': [x for x in methods(meth_p) if x]}
+                        'methods': {x for x in methods(meth_p) if x}}
     cat_addr, cat_size = mo.section('__objc_catlist')
     for i in range(0, cat_size if cat_addr else 0, 8):
         cat, _ = mo.ptr(cat_addr + i)
@@ -381,10 +578,7 @@ def bundle_tests(binary):
         if not cls or cls not in classes:
             continue                    # a category on a class outside this image, or a non-listed class
         meth_p, _ = mo.ptr(cat + 16)    # category_t.instanceMethods (test methods are instance methods)
-        sel_names = classes[cls]['methods']
-        for sel in methods(meth_p):
-            if sel and sel not in sel_names:
-                sel_names.append(sel)
+        classes[cls]['methods'].update(sel for sel in methods(meth_p) if sel)
     def test_name(sel):
         if not sel.startswith('test'):
             return None
@@ -394,67 +588,101 @@ def bundle_tests(binary):
             if sel.endswith(suffix) and sel.count(':') == 1:
                 return sel[:-len(suffix)]
         return None
+    inherited_left = 8 * MAX_MACHO_ENTRIES
     def chain(c):
+        nonlocal inherited_left
         seen, out = set(), []
         while c in classes and c not in seen:
+            inherited_left -= 1
+            if inherited_left < 0:
+                raise TestProductError('Mach-O class hierarchy exceeds its budget')
             seen.add(c); out.append(c); nxt = classes[c]['super']
             if nxt in classes:
                 c = nxt
             else:
                 return out, classes[c]['super_ext'] or ''
         return out, ''
-    result = {}
+    result: dict[str, list[str]] = {}
     for c, info in classes.items():
         line, ext = chain(c)
-        if not ext.endswith('OBJC_CLASS_$_XCTestCase') or not info['name']:
+        name = info['name']
+        if not ext.endswith('OBJC_CLASS_$_XCTestCase') or not isinstance(name, str) or not name:
             continue
-        tests = []
+        tests: set[str] = set()
         for a in line:   # inherited test methods run in the subclass too
-            for sel in classes[a]['methods']:
+            methods_here = classes[a]['methods']
+            inherited_left -= len(methods_here)
+            if inherited_left < 0:
+                raise TestProductError('Mach-O inherited methods exceed their budget')
+            for sel in methods_here:
                 t = test_name(sel)
-                if t and t not in tests:
-                    tests.append(t)
+                if t:
+                    tests.add(t)
         if tests:
-            result[info['name']] = sorted(tests)
+            result[name] = sorted(tests)
     return result
+
+
+def _test_binary(data: bytes) -> tuple[dict[str, list[str]], bool]:
+    try:
+        binary = _MachO(data)
+        return _bundle_tests(binary), '__swift5_tests' in binary.sects
+    except TestProductError:
+        raise
+    except (ValueError, IndexError, TypeError, _st.error) as error:
+        raise TestProductError('malformed test executable') from error
 
 
 def list_tests(xctestrun, target=None):
     """C155: `frostline test --list`: every test identifier (Class/method) of one target of an .xctestrun, and the subset its
     OnlyTestIdentifiers/SkipTestIdentifiers select (an identifier is Class or Class/method, as in the .xctestrun)."""
-    xctestrun = Path(xctestrun).resolve(); root = xctestrun.parent
-    ts = list(_targets(plistlib.loads(xctestrun.read_bytes())))
+    xctestrun = Path(xctestrun).absolute(); root = xctestrun.parent
+    targets_in_file = list(_targets(_product_plist(root, xctestrun)))
+    ts = targets_in_file
     if target:
         ts = [t for t in ts if t['BlueprintName'] == target]
     configurations = len(ts)
     if len(ts) > 1 and len({(t['BlueprintName'], t['TestBundlePath']) for t in ts}) == 1:
         ts = ts[:1]   # one target repeated by test-plan configurations (same bundle): the first one's selection
     if len(ts) != 1:
-        raise ValueError('choose one target with --target: %s' % ', '.join(sorted({t['BlueprintName'] for t in _targets(plistlib.loads(xctestrun.read_bytes()))})))
+        raise TestProductError('choose one target with --target: %s' % ', '.join(sorted({t['BlueprintName'] for t in targets_in_file})))
     t = ts[0]
     raw = t['TestBundlePath']
     if raw.startswith('__TESTHOST__/'):   # inside the host app (Xcode's layout), or flattened next to the .xctestrun
         try:
             host, _ = _resolve(root, t.get('TestHostPath', ''))
-            cand = host / raw.split('__TESTHOST__/', 1)[1]
-            bundle = cand if cand.exists() else _resolve(root, raw.rsplit('/', 1)[1])[0]
+            relative = Path(raw.split('__TESTHOST__/', 1)[1])
+            if relative.is_absolute() or '..' in relative.parts:
+                raise TestProductError('invalid test bundle path')
+            cand = host / relative
+            bundle = cand if _product_exists(root, cand) else _resolve(root, raw.rsplit('/', 1)[1])[0]
         except FileNotFoundError:
             bundle = _resolve(root, raw.rsplit('/', 1)[1])[0]
     else:
         bundle, _cfg = _resolve(root, raw)
-    info = plistlib.loads((bundle / 'Info.plist').read_bytes()) if (bundle / 'Info.plist').exists() else {}
-    exe = bundle / (info.get('CFBundleExecutable') or bundle.stem)
-    found = bundle_tests(exe)
     try:
-        swift_testing = '__swift5_tests' in _MachO(exe.read_bytes()).sects
-    except ValueError:
-        swift_testing = False
-    ids = ['%s/%s' % (c, m) for c in sorted(found) for m in found[c]]
+        info = _product_plist(root, bundle / 'Info.plist')
+    except FileNotFoundError:
+        info = {}
+    leaf = info.get('CFBundleExecutable', bundle.stem)
+    if not isinstance(leaf, str) or not leaf or leaf in ('.', '..') or '/' in leaf:
+        raise TestProductError('invalid test executable name')
+    exe = bundle / leaf
+    found, swift_testing = _test_binary(_read_product(root, exe, MAX_TEST_BINARY))
+    ids = []
+    remaining = 8 * MAX_TEST_PLIST
+    for c in sorted(found):
+        for method in found[c]:
+            remaining -= len(c) + len(method) + 1
+            if remaining < 0:
+                raise TestProductError('Mach-O test identifiers exceed their budget')
+            ids.append('%s/%s' % (c, method))
     only, skip = list(t.get('OnlyTestIdentifiers') or []), list(t.get('SkipTestIdentifiers') or [])
-    def hit(i, sel):
-        return any(i == x or i.split('/', 1)[0] == x for x in sel)
-    chosen = [i for i in ids if (not only or hit(i, only)) and not hit(i, skip)]
-    unknown = [x for x in only if not any(i == x or i.split('/', 1)[0] == x for i in ids)]
+    only_set, skip_set = set(only), set(skip)
+    chosen = [i for i in ids if (not only_set or i in only_set or i.split('/', 1)[0] in only_set)
+              and i not in skip_set and i.split('/', 1)[0] not in skip_set]
+    known = set(ids) | set(found)
+    unknown = [x for x in only if x not in known]
     return {'target': t['BlueprintName'], 'ui': bool(t.get('IsUITestBundle')), 'bundle': str(bundle), 'count': len(ids),
             'classes': {c: len(found[c]) for c in sorted(found)}, 'tests': ids, 'selected_count': len(chosen), 'selected': chosen,
             'only_identifiers_unmatched': unknown, 'configurations': configurations,
@@ -471,15 +699,27 @@ def _hosted(t):
 
 
 def targets(xctestrun):
-    p = plistlib.loads(Path(xctestrun).read_bytes())
+    path = Path(xctestrun).absolute()
+    p = _product_plist(path.parent, path)
     return [{'name': t['BlueprintName'], 'hosted': _hosted(t),
              'bundle': t['TestBundlePath'].rsplit('/', 1)[1]} for t in _targets(p)]
 
 
+def _app_test_fields(info: dict[str, Any]) -> tuple[str, str]:
+    executable, identifier = info.get('CFBundleExecutable'), info.get('CFBundleIdentifier')
+    if not isinstance(executable, str) or not executable or executable in ('.', '..') or '/' in executable:
+        raise TestProductError('invalid test executable name')
+    if not isinstance(identifier, str) or not identifier:
+        raise TestProductError('invalid test bundle identifier')
+    return executable, identifier
+
+
 def prepare(xctestrun, target=None, platform=None):
     """One target of an .xctestrun -> (input dir, receipt sha256, config path, config)."""
-    xctestrun = Path(xctestrun).resolve(); root = xctestrun.parent
-    p = plistlib.loads(Path(xctestrun).read_bytes())
+    xctestrun = Path(xctestrun).absolute(); root = xctestrun.parent
+    data = _read_product(root, xctestrun, MAX_TEST_PLIST)
+    run_digest = hashlib.sha256(data).hexdigest()
+    p = _decode_product_plist(data)
     ts = list(_targets(p))
     if target:
         ts = [t for t in ts if t['BlueprintName'] == target]
@@ -487,7 +727,7 @@ def prepare(xctestrun, target=None, platform=None):
         raise ValueError('choose one target with --target: %s' % ', '.join(t['BlueprintName'] for t in _targets(p)))
     t = ts[0]; name = t['BlueprintName']; hosted = _hosted(t)
     bundle_leaf = t['TestBundlePath'].rsplit('/', 1)[1]
-    key = hashlib.sha256(('%s|%s|%s' % (sha(xctestrun), name, xctestrun)).encode()).hexdigest()[:12]
+    key = hashlib.sha256(('%s|%s|%s' % (run_digest, name, xctestrun)).encode()).hexdigest()[:12]
     d = APPS_ROOT / ('xct-%s-%s' % (re.sub(r'[^0-9A-Za-z.-]', '_', name), key))
     if d.exists():
         shutil.rmtree(d)
@@ -506,10 +746,10 @@ def prepare(xctestrun, target=None, platform=None):
             cfgdir = str(Path(t['TestHostPath'].replace('__TESTROOT__/', '')).parent)
             assembled = True
         app_name = host.name
-        info = plistlib.loads((host / 'Info.plist').read_bytes())
+        info = _product_plist(host if assembled else root, host / 'Info.plist')
         if assembled:
             info.update(CFBundleExecutable='XCTRunner', CFBundleName=name, CFBundleDisplayName=name)
-        executable, bundle_id = info['CFBundleExecutable'], info['CFBundleIdentifier']
+        executable, bundle_id = _app_test_fields(info)
         _copy(host, d / 'expanded' / app_name)
         if assembled:
             dst = d / 'expanded' / app_name
@@ -553,13 +793,14 @@ def prepare(xctestrun, target=None, platform=None):
     ui_target = None
     if hosted and t.get('IsUITestBundle') and t.get('UITargetAppPath'):
         tgt, _ = _resolve(root, t['UITargetAppPath'])
-        tinfo = plistlib.loads((tgt / 'Info.plist').read_bytes())
+        tinfo = _product_plist(root, tgt / 'Info.plist')
         (d / 'target').mkdir()
         _copy(tgt, d / 'target' / tgt.name)
-        ui_target = {'app_name': tgt.name, 'bundle_id': tinfo['CFBundleIdentifier'], 'executable': tinfo['CFBundleExecutable'],
+        target_executable, target_id = _app_test_fields(tinfo)
+        ui_target = {'app_name': tgt.name, 'bundle_id': target_id, 'executable': target_executable,
                      'path': str(d / 'target' / tgt.name), 'entries': _entries(d / 'target' / tgt.name)}
     receipt = {'kind': 'frostline-xctest-host-input', 'app_name': app_name, 'executable': executable, 'bundle_id': bundle_id,
-               'xctestrun': str(xctestrun), 'xctestrun_sha256': sha(xctestrun), 'blueprint': name, 'hosted': hosted,
+               'xctestrun': str(xctestrun), 'xctestrun_sha256': run_digest, 'blueprint': name, 'hosted': hosted,
                'entries': _entries(d / 'expanded' / app_name)}
     if ui_target:
         receipt['ui_target'] = ui_target
@@ -584,6 +825,7 @@ def prepare(xctestrun, target=None, platform=None):
                 if path not in paths:
                     paths.append(path)
             env[key] = ':'.join(paths)
+    cfg: dict[str, Any]
     if hosted:
         env['XCTestBundlePath'] = '@APP@/PlugIns/' + bundle_leaf
         if ui_target:   # lab 2 C101: the Darwin path of the copied target (host paths are seen under /Volumes/SystemRoot)

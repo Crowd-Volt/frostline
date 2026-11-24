@@ -130,6 +130,57 @@ def _macho():
 raw = _macho()
 tmp = Path(scratch_dir()) / 'MyTests'
 tmp.write_bytes(raw)
-found = ft.bundle_tests(tmp)
+found = ft.bundle_tests(tmp.parent, tmp)
 assert found == {'MyTests': ['testAnotherExtension', 'testExtension', 'testInline']}, found
 print('ok: category-declared test methods are listed, non-test and external-category methods are not (%d bytes)' % len(raw))
+
+
+def assert_malformed(data: bytes) -> None:
+    try:
+        ft._test_binary(data)
+    except ft.TestProductError:
+        return
+    raise AssertionError('malformed Mach-O was accepted')
+
+
+def test_binary_with_commands(*commands: bytes) -> bytes:
+    table = b''.join(commands)
+    return struct.pack('<IIIIIIII', 0xfeedfacf, 0x0100000c, 0, 8, len(commands), len(table), 0, 0) + table
+
+
+assert_malformed(test_binary_with_commands(struct.pack('<II', 0, 0)))
+assert_malformed(struct.pack('>II', 0xcafebabe, 65) + bytes(32))
+for bind in (b'\x40unterminated', b'\xc0\xff\xff\x7f\x00'):
+    command = struct.pack('<IIIIIIIIIIII', 0x22, 48, 0, 0, 80, len(bind), 0, 0, 0, 0, 0, 0)
+    assert_malformed(test_binary_with_commands(command) + bind)
+bad_section = bytearray(raw)
+struct.pack_into('<Q', bad_section, 32 + 72 + 40, 0xfffffffffffff000)
+assert_malformed(bytes(bad_section))
+
+
+fixup = struct.pack('<IIIIIII', 0, 28, 32, 40, 100, 1, 0) + bytes(12)
+fixup_command = struct.pack('<IIII', 0x80000034, 16, 48, len(fixup))
+assert_malformed(test_binary_with_commands(fixup_command) + fixup)
+bad_method = bytearray(raw)
+# The valid fixture has an absolute method list with a single selector.
+entry_offset = bad_method.index(struct.pack('<II', 24, 1), 320)
+struct.pack_into('<I', bad_method, entry_offset, 0)
+assert_malformed(bytes(bad_method))
+
+
+def fuzz_macho(seed: bytes) -> None:
+    """Exercise the parser and Objective-C walker with reproducible mutations."""
+    import random
+
+    rng = random.Random(1437)
+    for _ in range(2000):
+        sample = bytearray(seed[:rng.randrange(len(seed) + 1)])
+        for _ in range(min(len(sample), rng.randrange(1, 10))):
+            sample[rng.randrange(len(sample))] = rng.randrange(256)
+        try:
+            ft._test_binary(bytes(sample))
+        except ft.TestProductError:
+            continue
+
+
+fuzz_macho(raw)

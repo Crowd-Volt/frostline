@@ -1371,8 +1371,8 @@ def _cmd_test(
                 "iPhoneSimulator.platform or that platform's Developer folder also work)",
             )
     assert a.target is not None
-    src = Path(a.target).resolve()
-    xr = Path(a.xctestrun).resolve() if a.xctestrun else None
+    src = Path(a.target).absolute()
+    xr = Path(a.xctestrun).absolute() if a.xctestrun else None
     for want in [
         x for x in (src, xr) if x is not None
     ]:  # canon4.17: the CLI runs as the service user (installed kit)
@@ -1416,9 +1416,7 @@ def _cmd_test(
     ):  # lab 2 C155: static listing, no device and no Apple files needed
         try:
             return dict(ok=True, cmd="test", **ft.list_tests(xr, a.target_name))
-        except (
-            Exception
-        ) as e:  # a malformed or foreign bundle: a usage error, never a traceback
+        except (ft.TestProductError, OSError, KeyError, TypeError) as e:
             raise host.Fail("usage", f"cannot list the tests: {e}") from e
     try:
         recipe = json.loads((host.CANON / "core.json").read_text())
@@ -1427,7 +1425,7 @@ def _cmd_test(
             Path(pick.replace("${STATE}", str(host.R))) / "resources" if pick else None
         )
         d, cfg = ft.prepare(xr, a.target_name, platform=platform)
-    except (ValueError, FileNotFoundError, KeyError) as e:
+    except (ValueError, OSError, KeyError, TypeError) as e:
         raise host.Fail("usage", str(e)) from e
     receipt = json.loads((d / "receipt.json").read_text())
     dev = (

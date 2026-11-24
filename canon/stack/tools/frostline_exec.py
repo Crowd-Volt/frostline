@@ -1441,7 +1441,6 @@ def test_main(argv, fl):
     """frostline test --headless TARGET: a logic-test bundle (no host app) run by Xcode's xctest agent through exec on the
     up device. TARGET = the products directory, its .xctestrun or the .xctest. Hosted and UI test bundles need the app:
     plain `frostline test`. Exit 0 = every test passed; 1 = a failure or crash; 124/125/126/127 as exec."""
-    import plistlib
     import tempfile
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import frostline_test as FT
@@ -1499,8 +1498,8 @@ def test_main(argv, fl):
     except (OSError, ValueError) as e:   # L4-0251: a snapshot that cannot be made refuses the run
         say('input snapshot failed: %s' % e)
         return EXIT_EXEC
-    src = Path(a.target).expanduser().resolve()
-    xr = Path(a.xctestrun).resolve() if a.xctestrun else (src if src.suffix == '.xctestrun' else None)
+    src = Path(a.target).expanduser().absolute()
+    xr = Path(a.xctestrun).absolute() if a.xctestrun else (src if src.suffix == '.xctestrun' else None)
     if xr is None and src.is_dir() and src.suffix != '.xctest':
         found = sorted(p for p in src.glob('*.xctestrun') if not p.name.startswith('._'))
         if len(found) != 1:
@@ -1509,8 +1508,11 @@ def test_main(argv, fl):
         xr = found[0]
     env, args = {}, []
     if xr:
-        with open(xr, 'rb') as xf:
-            ts = list(FT._targets(plistlib.load(xf)))
+        try:
+            ts = list(FT._targets(FT._product_plist(xr.parent, xr)))
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            say(f'cannot read test products: {error}')
+            return EXIT_EXEC
         if a.target_name:
             ts = [t for t in ts if t['BlueprintName'] == a.target_name]
         logic = [t for t in ts if not t.get('IsAppHostedTestBundle') and not t.get('IsXCTRunnerHostedTestBundle') and not t.get('UITargetAppPath')]
@@ -1519,7 +1521,11 @@ def test_main(argv, fl):
                 % ', '.join(t['BlueprintName'] for t in logic) or '-')
             return EXIT_EXEC
         t = logic[0]
-        bundle, _ = FT._resolve(xr.parent, t['TestBundlePath'])
+        try:
+            bundle, _ = FT._resolve(xr.parent, t['TestBundlePath'])
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            say(f'cannot locate test bundle: {error}')
+            return EXIT_EXEC
         root = bundle.parent
         env.update(FT.test_plan_env(t))
         args += list(t.get('CommandLineArguments', []))

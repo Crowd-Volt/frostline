@@ -10,8 +10,10 @@
 Measured on lab 2 (t56) against real products: Wikipedia's WikipediaUITests lists 84 tests in 6 classes (the source has 84
 `func test` in the same 6 files), the Xcode-built and the Linux-built counter fixtures list FixtureUITests/testTapIncrements."""
 from _scratch import scratch_dir
-import plistlib, sys, tempfile, types
+import os, plistlib, sys, tempfile, types
+from collections.abc import Callable
 from pathlib import Path
+from unittest.mock import patch
 sys.modules.setdefault('frostline_config', types.SimpleNamespace(resolve=lambda: types.SimpleNamespace(apps=Path(tempfile.gettempdir()))))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import frostline_test as ft   # noqa: E402
@@ -33,14 +35,89 @@ try:
     raise SystemExit('a non-Mach-O bundle was accepted')
 except ValueError:
     pass
-real = ft.bundle_tests
-ft.bundle_tests = lambda exe: {'A': ['testOne', 'testSkip'], 'B': ['testOne', 'testTwo'], 'C': ['testThree']}
-try:
+with (
+    patch.object(ft, '_MachO', return_value=types.SimpleNamespace(sects={})),
+    patch.object(ft, '_bundle_tests', return_value={'A': ['testOne', 'testSkip'], 'B': ['testOne', 'testTwo'], 'C': ['testThree']}),
+):
     r = ft.list_tests(root / 'r.xctestrun')
-finally:
-    ft.bundle_tests = real
 assert r['count'] == 5 and r['classes'] == {'A': 2, 'B': 2, 'C': 1}, r
 assert r['selected'] == ['A/testOne', 'B/testTwo'], r['selected']
 assert r['only_identifiers_unmatched'] == ['Gone/testX'], r
 assert r['ui'] is True and r['bundle'].endswith('S.xctest'), r
 print('ok: listing names, selection and bundle resolution')
+
+def refuses(call: Callable[[], object], errors: type[Exception]) -> None:
+    try:
+        call()
+    except errors:
+        return
+    raise AssertionError('unsafe test product accepted')
+
+
+xr = root / 'r.xctestrun'
+payload = xr.read_bytes()
+xr.write_bytes(payload + b' ' * ft.MAX_TEST_PLIST)
+with patch.object(plistlib, 'loads', side_effect=AssertionError('oversized plist reached parser')):
+    refuses(lambda: ft.list_tests(xr), ft.TestProductError)
+xr.write_bytes(payload)
+refuses(lambda: ft._resolve(root, '/etc/passwd'), ft.TestProductError)
+refuses(lambda: ft._resolve(root, '__TESTROOT__/../outside'), ft.TestProductError)
+refuses(lambda: ft._read_product(root, root / 'S.xctest/../r.xctestrun', ft.MAX_TEST_PLIST),
+        ft.TestProductError)
+leaf = root / 'S.xctest/S'
+leaf.unlink()
+leaf.symlink_to(xr)
+refuses(lambda: ft.list_tests(xr), ft.TestProductError)
+leaf.unlink()
+os.mkfifo(leaf)
+refuses(lambda: ft._read_product(root, leaf, ft.MAX_TEST_BINARY), ft.TestProductError)
+leaf.unlink()
+(root / 'alias.xctest').symlink_to(root / 'S.xctest', target_is_directory=True)
+refuses(lambda: ft._read_product(root, root / 'alias.xctest/Info.plist', ft.MAX_TEST_PLIST),
+        ft.TestProductError)
+refuses(lambda: ft._resolve(root, 'alias.xctest'), ft.TestProductError)
+refuses(lambda: ft._read_product(root / 'alias.xctest', root / 'alias.xctest/Info.plist', ft.MAX_TEST_PLIST),
+        ft.TestProductError)
+with leaf.open('wb') as oversized:
+    oversized.truncate(ft.MAX_TEST_BINARY + 1)
+with patch.object(ft, '_MachO', side_effect=AssertionError('oversized executable reached parser')):
+    refuses(lambda: ft.list_tests(xr), ft.TestProductError)
+leaf.write_bytes(b'fixture')
+with patch.object(ft.os, 'fstat', return_value=types.SimpleNamespace(st_mode=0o100600, st_size=1)):
+    refuses(lambda: ft._read_product(root, leaf, 1), ft.TestProductError)
+info = root / 'S.xctest/Info.plist'
+info.write_bytes(plistlib.dumps({'CFBundleExecutable': 'sub/S'}))
+(leaf.parent / 'sub').mkdir()
+(leaf.parent / 'sub/S').write_bytes(b'fixture')
+with patch.object(ft, '_MachO', side_effect=AssertionError('non-leaf executable reached parser')):
+    refuses(lambda: ft.list_tests(xr), ft.TestProductError)
+info.write_bytes(plistlib.dumps({'CFBundleExecutable': 'S'}) + b' ' * ft.MAX_TEST_PLIST)
+with (
+    patch.object(ft, 'MAX_TEST_PLIST', len(payload)),
+    patch.object(ft, '_MachO', side_effect=AssertionError('oversized Info.plist passed the metadata limit')),
+):
+    refuses(lambda: ft.list_tests(xr), ft.TestProductError)
+outside = Path(scratch_dir()) / 'outside.app'
+outside.mkdir()
+(outside / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': 'outside',
+                                                    'CFBundleIdentifier': 'test.fixture'}))
+xr.write_bytes(plistlib.dumps({'S': dict(t, TestHostPath=str(outside))}))
+with patch.object(ft, 'APPS_ROOT', Path(scratch_dir())):
+    refuses(lambda: ft.prepare(xr), ft.TestProductError)
+
+
+for malformed in (
+    b'<?xml version="1.0"?><plist><broken',
+    b'<?xml version="1.0"?><plist><string>\xff</string></plist>',
+    b'<?xml version="1.0"?><plist><date>not-a-date</date></plist>',
+):
+    xr.write_bytes(malformed)
+    refuses(lambda: ft.list_tests(xr), ft.TestProductError)
+
+xr.write_bytes(plistlib.dumps({'S': t, 'T': dict(t, BlueprintName='T')}))
+try:
+    ft.list_tests(xr)
+except ft.TestProductError as error:
+    assert str(error) == 'choose one target with --target: S, T', str(error)
+else:
+    raise AssertionError('multiple targets accepted without selection')
