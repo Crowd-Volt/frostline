@@ -140,6 +140,23 @@ STATUS_BAR_PX = 54   # points; screenshots are 402x874
 ADDED = {}   # canon4.16: installed-block apps added this run (name -> add result); L4-0136: every app, before the run
 
 
+def board_devices(count):
+    if ENV.get('FROSTLINE_BOARD_MEMBER') != '1':
+        return ['d%d' % (i + 1) for i in range(count)]
+    tools = Path(ENV['FROSTLINE_HOME']) / 'stack/tools'
+    names = subprocess.check_output([
+        sys.executable, '-I', '-B', '-c',
+        'import json, os, pwd, sys; sys.path.insert(0, sys.argv[1]); '
+        'from frostline_users import own_devices; '
+        'print(json.dumps(own_devices(pwd.getpwuid(os.getuid()).pw_name)))',
+        str(tools),
+    ], text=True, timeout=10)
+    devices = json.loads(names)
+    if len(devices) < count:
+        raise ValueError('the board account does not have enough named devices')
+    return devices[:count]
+
+
 def add_all(registry, how):
     """lab 4 L4-0136: `frostline add PATH --name NAME --no-warm` for every app with a build, one at a time before any launch, so
     each attempt launches the added copy by name (`up NAME`) and replays its first-touch order record. Before, the scoreboard
@@ -150,13 +167,13 @@ def add_all(registry, how):
     if how != 'name':
         return {'mode': 'path'}
     t0, rows = time.time(), {}
-    dev = 'd1'
+    dev = TRUST_DEVICES[0] if TRUST_DEVICES else 'd1'
     for app in registry:
         inst = app.get('installed') if not app.get('app') else None
         src = app.get('app') or (inst or {}).get('app')
         if not src or app.get('app_missing') or app['name'] in ADDED:
             continue
-        r = fl(dev, ['add', src, '--name', app['name'], '--no-warm'] + list((inst or {}).get('args', [])), 900)
+        r = fl(dev, ['add', src, '--name', app['name'], '--no-warm'], 900)   # #1334: launch options go to up (or rn up), never add
         ADDED[app['name']] = r
         rows[app['name']] = ('kept' if r.get('unchanged') else 'copied') if r.get('ok') else 'failed: %s' % (r.get('message') or r.get('error') or '')[:120]
     return {'mode': 'name', 'add_s': round(time.time() - t0, 1), 'added': rows,
@@ -192,6 +209,69 @@ def fl(dev, args, timeout, stdin=None):
         out = {'ok': False, 'error': 'call-timeout'}
     out['_s'] = round(time.time() - t, 2)
     return out
+
+
+
+RN_FRONTS = {}   # device -> the attached `frostline rn up` front (#1334): it lives as long as the device session
+
+
+def rn_up_argv(dev, name, port, launch, up_args):
+    """`frostline rn up NAME --port P --minutes M` with the board's other `up` options as --up-option=--flag[=value]"""
+    out, words, i = [], list(map(str, up_args[1:])), 0
+    while i < len(words):
+        flag = words[i]
+        if flag == '--minutes':
+            i += 2
+            continue
+        if flag.startswith('--app-arg='):
+            out.append(flag)
+            i += 1
+            continue
+        if i + 1 < len(words) and not words[i + 1].startswith('--'):
+            out.append('--up-option=%s=%s' % (flag, words[i + 1]))
+            i += 2
+        else:
+            out.append('--up-option=' + flag)
+            i += 1
+    extension = Path(ENV.get('FROSTLINE_HOME', '/opt/frostline')) / 'libexec/frostline/frostline-rn'
+    device = [] if CLI['single'] else ['--device', dev]
+    return [str(extension), *device, 'up', name, '--port', str(port), '--minutes', str(int(launch['minutes']))] + out
+
+
+def rn_up(dev, name, port, launch, up_args, timeout, stderr_path):
+    """start the attached front and answer like fl(): its first stdout line is the launch reply"""
+    t = time.time()
+    rn_reap(dev)
+    try:
+        with stderr_path.open('w') as errors:
+            p = subprocess.Popen(rn_up_argv(dev, name, port, launch, up_args), stdout=subprocess.PIPE, stderr=errors,
+                                 stdin=subprocess.DEVNULL, text=True, env=dict(ENV, FROSTLINE_BIN=CLI['path']))
+    except OSError as e:
+        return {'ok': False, 'error': 'rn-front', 'message': str(e), '_s': 0.0}
+    RN_FRONTS[dev] = p
+    line = []
+    reader = threading.Thread(target=lambda: line.append(p.stdout.readline()), daemon=True)
+    reader.start()
+    reader.join(max(5, timeout))
+    try:
+        out = json.loads(line[0]) if line and line[0].strip() else {'ok': False, 'error': 'rn-front', 'message': 'no launch reply'}
+    except ValueError:
+        out = {'ok': False, 'error': 'no-json', 'raw': line[0][-300:]}
+    out['_s'] = round(time.time() - t, 2)
+    return out
+
+
+def rn_reap(dev):
+    p = RN_FRONTS.pop(dev, None)
+    if p is None:
+        return
+    try:
+        p.wait(timeout=30)   # `down` ends the session, and the front with it
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+    finally:
+        p.stdout.close()
 
 
 def session(dev):
@@ -645,23 +725,28 @@ def service_logs(run, proc):
     return [Path(m[-1].decode(errors='replace'))] if m else []
 
 
-def focus_events(paths, pid):
-    """lab 2 C89: the WebKit bridge's field-focus lines of pid, oldest first: [(focused, type, secure)]. Role and page-given
-    name only; the bridge never logs a field's value."""
-    out = []
-    for p in paths:
-        for m in FOCUS_RE.finditer(read_log(p)):
-            if m.group(1).decode() == str(pid):
-                out.append((m.group(2) == b'1', (m.group(3) or b'').decode(), m.group(4) == b'1'))
-    return out
+def member_logs(dev, source, pattern=None):
+    args = ['logs', *source, '--tail', '2000']
+    if pattern:
+        args += ['--grep', pattern]
+    reply = fl(dev, args, 20)
+    return '\n'.join(reply.get('lines') or []).encode() if reply.get('ok') else b''
 
 
-def wait_focus(paths, pid, n0, want, timeout):
+def focus_events(log, pid):
+    """Return field-focus events without reading or exposing field values."""
+    return [
+        (m.group(2) == b'1', (m.group(3) or b'').decode(), m.group(4) == b'1')
+        for m in FOCUS_RE.finditer(log) if m.group(1).decode() == str(pid)
+    ]
+
+
+def wait_focus(read_service, pid, n0, want, timeout):
     """lab 2 C89: a new focus event of pid after the first n0, naming a field of type `want` (any field when want is empty or
     'any'; 'secure' = a password field). Returns (event, count) or (None, count)."""
     end, ev = time.time() + timeout, []
     while time.time() < end:
-        ev = focus_events(paths, pid)
+        ev = focus_events(read_service(), pid)
         for focused, typ, secure in ev[n0:]:
             if focused and (want in ('', 'any') or typ == want or (want == 'secure' and secure)):
                 return {'type': typ, 'secure': secure}, len(ev)
@@ -680,16 +765,30 @@ def hosted_tap(dev, st, remaining):
     else:
         x, y = [float(c) for c in st['tap_hosted']]
     proc = st.get('process', 'safariviewservice')
-    run = own_app_run(session(dev).get('run')) if not CLI['single'] else newest_app_run(time.time() - 3600)
-    if not run:
-        return {'ok': False, 'error': 'no app run to read the hit test from'}
-    log = Path(run) / 'stderr.log'
+    if ENV.get('FROSTLINE_BOARD_MEMBER') == '1':
+        def read_native():
+            return member_logs(dev, ['--native', '--all'], r'daemon-spawn tag=vs_|iohid-hit')
+
+        def read_service():
+            return member_logs(dev, ['--service', 'vs_' + proc], r'frostline-wkbridge|frostline-webkit-focus')
+    else:
+        run = own_app_run(session(dev).get('run')) if not CLI['single'] else newest_app_run(time.time() - 3600)
+        if not run:
+            return {'ok': False, 'error': 'no app run to read the hit test from'}
+        log = Path(run) / 'stderr.log'
+
+        def read_native():
+            return read_log(log)
+
+        def read_service():
+            return b'\n'.join(read_log(p) for p in service_logs(run, proc))
+
     spawn = re.compile(rb'daemon-spawn tag=vs_%s pid=(\d+)' % re.escape(proc.encode()))
     hit = re.compile(rb'iohid-hit x=%.1f y=%.1f rc=-?\d+ context=\d+ pid=(-?\d+)' % (x, y))
     t_end = time.time() + min(remaining, float(st.get('wait', 20)))
     pids = []
     while not pids and time.time() < t_end:   # the sheet's service may still be starting
-        pids = spawn.findall(read_log(log))
+        pids = spawn.findall(read_native())
         if not pids:
             time.sleep(0.5)
     if not pids:
@@ -709,10 +808,9 @@ def hosted_tap(dev, st, remaining):
     # coordinates: the software keyboard and the page's own scrolling move fields under fixed points). Steps that type
     # (type_secret) check focus by default; "focus": false, a plain tap, or a service without focus events (an older kit)
     # keeps the hit-test check alone.
-    svc_logs = service_logs(run, proc)
     want = st.get('focus', 'any' if st.get('type_secret') else False)   # a plain tap (a button: Allow) needs no field focus
     # the bridge's own pid for the service (its Darling getpid(); the newest service instance in that log)
-    ons = [m for p in svc_logs for m in re.findall(rb'frostline-wkbridge pid=(\d+) ui focus events on', read_log(p))]
+    ons = re.findall(rb'frostline-wkbridge pid=(\d+) ui focus events on', read_service())
     fpid = ons[-1].decode() if ons else None
     use_focus = want is not False and fpid is not None
     if want is False:
@@ -720,8 +818,8 @@ def hosted_tap(dev, st, remaining):
     got, tries, focus, t = None, 0, None, {}
     while tries < int(st.get('tries', 3)) and time.time() < t_end + 10:
         tries += 1
-        n0 = len(hit.findall(read_log(log)))
-        f0 = len(focus_events(svc_logs, fpid)) if use_focus else 0
+        n0 = len(hit.findall(read_native()))
+        f0 = len(focus_events(read_service(), fpid)) if use_focus else 0
         if st.get('via') == 'tab':
             if tries > 1:
                 break   # Tab is not retried: a second Tab would move past the field
@@ -732,14 +830,14 @@ def hosted_tap(dev, st, remaining):
             got = None
             for _ in range(20):
                 time.sleep(0.25)
-                h = hit.findall(read_log(log))
+                h = hit.findall(read_native())
                 if len(h) > n0:
                     got = h[-1].decode()
                     break
         if got == pids[-1].decode():
             if not use_focus:
                 break
-            focus, _ = wait_focus(svc_logs, fpid, f0, want, float(st.get('focus_wait', 3)))
+            focus, _ = wait_focus(read_service, fpid, f0, want, float(st.get('focus_wait', 3)))
             if focus:
                 break
             continue   # landed in the service but no field took focus: tap again
@@ -1368,6 +1466,7 @@ def attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label):
     try:
         return _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket, cold)
     finally:
+        rn_reap(dev)
         ticket.release('attempt ended')
 
 
@@ -1415,6 +1514,7 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
     if v:
         args += ['--variant', v]
     inst = app.get('installed') if CLI['mode'] == 'installed' and not app.get('app') else None
+    rn_port = inst.get('rn_port') if inst else None
     if app['name'] in ADDED and ADDED[app['name']].get('ok') and app.get('app'):   # L4-0136: the added copy, by name
         args += [app['name']]
         row['launch_by'] = 'name'
@@ -1426,7 +1526,8 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
             row.update(launch='launch-failed', launch_error='add failed: %s' % (ADDED[app['name']].get('message') or '')[:200],
                        usable=False, core='not-run', usable_detail={'why': 'add failed'})
             return row
-        args += [app['name'], *inst.get('args', [])]
+        if not rn_port:
+            args += [app['name'], *inst.get('args', [])]
     elif app.get('app'):
         args += ['--app', app['app']]
         row['launch_by'] = 'path' + (' (add failed)' if app['name'] in ADDED else '')
@@ -1463,11 +1564,17 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
         row.update(launch='launch-failed', launch_error='no fixture value for %s' % sorted(k for k, v in refs.items() if v is None),
                    usable=False, core='not-run', usable_detail={'why': 'fixture secret missing'})
         return row
-    up = fl(dev, args + (['--secrets', '-'] if refs else []), launch['timeout_s'] + 60, **({'stdin': json.dumps(refs)} if refs else {}))
+    if rn_port and refs:
+        raise ValueError('RN board flows do not support secret launch arguments')
+    if rn_port:   # #1334: a React Native dev client launches through the rn extension against the packager
+        up = rn_up(dev, app['name'], rn_port, launch, args, launch['timeout_s'] + 60, adir / 'rn-front.stderr.log')
+        row['launch_by'] = 'rn up --port %d' % rn_port
+    else:
+        up = fl(dev, args + (['--secrets', '-'] if refs else []), launch['timeout_s'] + 60, **({'stdin': json.dumps(refs)} if refs else {}))
     if GATE.on:
         row['cold_released_by'] = ticket.released_by or 'up returned'
     ticket.release()
-    sess = session(dev)
+    sess = fl(dev, ['status'], 20) if ENV.get('FROSTLINE_BOARD_MEMBER') == '1' else session(dev)
     row.update(up_s=up.get('_s'), first_ui_s=(up.get('boot') or {}).get('first_ui'), cpus=(up.get('cpu_budget') or {}).get('cpus'),
                run=up.get('run'), app_run=own_app_run(up.get('run')) or (newest_app_run(t0) if CLI['single'] else None),
                recipe=(sess.get('recipe_sha256') or '')[:16] or None, variant=sess.get('variant'))
@@ -1497,6 +1604,7 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
     else:
         dticket = None
     d = fl(dev, ['down', '--timeout', 120], 180)
+    rn_reap(dev)
     if dticket:
         dticket.release()
     row['down_ok'] = bool(d.get('ok'))
@@ -1568,7 +1676,13 @@ def flow_body(dev, flow, adir, row, deadline):
 def flow_end(row, t0):
     """lab 4 L4-0151: the native faults and end-of-flow verdicts (shared by attempts and `--flow --live`)"""
     row['app_run'] = row.get('app_run') or own_app_run(row.get('run')) or (newest_app_run(t0) if CLI['single'] else None)
-    log = app_logs(row.get('app_run'))
+    if ENV.get('FROSTLINE_BOARD_MEMBER') == '1':
+        pattern = '|'.join(['darling: native-fault tid=', 'darling: exit-trace status=',
+                            *(rx.pattern.decode() for rx, _ in SIGS)])
+        log = member_logs(row['device'], ['--native', '--all'], pattern)
+        log += b'\n' + member_logs(row['device'], ['--app-stdout'], pattern)
+    else:
+        log = app_logs(row.get('app_run'))
     row['faults'] = faults(log)
     if row['faults']:   # a fault in an app that then exited is the app's own crash; anything else is flagged for review
         row['faults_attribution'] = 'app-crash' if row['launch'] != 'ui' or not row.get('alive_at_end') else 'unexplained'
@@ -2276,7 +2390,7 @@ def _run_all(a, here, out_dir, run_list, flows, variant, fixtures, fixture_log):
                 if r.get('launch') in ('ui', 'no-ui'):
                     break
 
-    th = [threading.Thread(target=worker, args=('d%d' % (i + 1),)) for i in range(a.devices)]
+    th = [threading.Thread(target=worker, args=(device,)) for device in a.device_names]
     try:
         for t in th:
             t.start()
@@ -2295,8 +2409,8 @@ def _run_all(a, here, out_dir, run_list, flows, variant, fixtures, fixture_log):
             q2 = queue.Queue()
             for x in again:
                 q2.put(x)
-            th2 = [threading.Thread(target=worker, args=('d%d' % (i + 1), q2, out_dir / '_retry' / str(n + 1), 100 * (n + 1), retry_rows))
-                   for i in range(min(a.devices, len(again)))]
+            th2 = [threading.Thread(target=worker, args=(device, q2, out_dir / '_retry' / str(n + 1), 100 * (n + 1), retry_rows))
+                   for device in a.device_names[:len(again)]]
             for t in th2:
                 t.start()
                 time.sleep(0.5)
@@ -2587,6 +2701,7 @@ def main():
         a.devices = 1
         if a.out == str(here / 'results'):
             a.out = str(here / 'results' / 'flows')
+    a.device_names = board_devices(a.devices) if not a.cli or a.cli_device else ['d1']
     global AUTO_ALLOW_ALERTS
     AUTO_ALLOW_ALERTS = bool(a.auto_allow_alerts)
     variants = buildvariant.parse(a.build_variant)
@@ -2601,7 +2716,7 @@ def main():
                 LAUNCHER = kl
         if not a.cli_device:
             a.devices = 1
-        TRUST_DEVICES[:] = [a.device] if a.flow and a.device else ['d%d' % (i + 1) for i in range(a.devices)] if a.cli_device else [None]
+        TRUST_DEVICES[:] = [a.device] if a.flow and a.device else a.device_names if a.cli_device else [None]
         try:
             st = json.loads(subprocess.run([a.cli, 'status'], capture_output=True, text=True, timeout=60, env=ENV).stdout)
             CLI.update(state=(st.get('config') or {}).get('state'), mode=(st.get('config') or {}).get('mode'))
