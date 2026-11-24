@@ -323,7 +323,7 @@ class AppTarInfo(tarfile.TarInfo):
     _proc_gnusparse_00 = _proc_gnusparse_01 = _proc_gnusparse_10 = _reject_sparse
 
 
-def unpack_source(src, work, shown=None):
+def unpack_source(src, work, shown=None, *, reserve=None):
     """A .app directory, or a .tar/.tar.gz/.tgz/.zip holding one .app (macOS AppleDouble ._* files are dropped).
     Returns the .app directory inside work."""
     src = Path(src)
@@ -357,6 +357,8 @@ def unpack_source(src, work, shown=None):
                     size += entry.file_size
                     check_archive_entry(entry.filename, index, size)
                     if not Path(entry.filename).name.startswith('._') and '__MACOSX' not in Path(entry.filename).parts:
+                        if reserve is not None:
+                            reserve(entry.file_size)
                         z.extract(entry, work)
     else:
         try:
@@ -373,6 +375,8 @@ def unpack_source(src, work, shown=None):
                 if entry.sparse:
                     raise AddError('Sparse entries are not supported in app archives')
                 if not entry.isdev() and not entry.isfifo() and not Path(entry.name).name.startswith('._') and Path(entry.name).name != '.DS_Store':
+                    if reserve is not None and entry.isfile():
+                        reserve(entry.size)
                     t.extract(entry, work, filter='data')
     found = [p for p in work.rglob('*.app') if p.is_dir() and (p / 'Info.plist').is_file() and '.app' not in str(p.parent)]
     if not found:

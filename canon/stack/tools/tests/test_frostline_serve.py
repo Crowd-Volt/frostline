@@ -3,6 +3,7 @@ a loopback socket with a fake `frostline`/`flb` on PATH that logs the argv it go
 The review's exploit inputs are the test inputs; each test fails on the serve before the fix (head 9d9aa591).
 Run: python3 -m unittest discover -s canon/stack/tools/tests -p test_frostline_serve.py"""
 from typing import Any
+import base64
 from _scratch import scratch_dir
 import gzip
 import hashlib
@@ -21,6 +22,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -433,6 +435,79 @@ class H2Areas(unittest.TestCase):
     def test_spool_is_not_the_clients_folder(self):
         src = (TOOLS / 'frostline_serve.py').read_text()
         self.assertNotIn("'.frostline-remote'", src.split("SPOOL = ")[1].split('\n')[0])
+
+
+class AppBuildCache(unittest.TestCase):
+    def test_verified_cached_build_can_be_installed_by_another_token_in_the_account(self) -> None:
+        data = b'an app archive'
+        digest = hashlib.sha256(data).hexdigest()
+        path = f'/v1/builds/{digest}'
+        with Box() as box:
+            uploader = box.token('uploader', ['install'])
+            installer = box.token('installer', ['install'])
+            driver = box.token('driver', ['drive'])
+            self.assertEqual(box.req('GET', path, installer)[0], 404)
+            self.assertEqual(box.req('PUT', path, uploader, b'tampered')[0], 422)
+            self.assertEqual(box.req('PUT', path, uploader, data)[0], 200)
+            self.assertEqual(box.req('GET', path, driver)[0], 403)
+            status, lookup, _ = box.req('GET', path, installer)
+            self.assertEqual((status, lookup['sha256']), (200, digest))
+            status, install, _ = box.req('POST', path, installer, {
+                'device': None, 'options': ['--name', 'Demo', '--no-warm'],
+                'format': 'zip', 'ref': 'main', 'commit': 'a' * 40,
+            })
+            self.assertEqual((status, install['rc'], install['build']['ref']), (200, 0, 'main'))
+            self.assertEqual(box.argvs()[-1][1], 'add')
+            self.assertTrue(box.argvs()[-1][2].endswith('/build.zip'))
+            status, listed, _ = box.req('GET', '/v1/builds', driver)
+            self.assertEqual((status, listed['builds'][0]['sha256']), (200, digest))
+            self.assertEqual(listed['builds'][0]['commit'], 'a' * 40)
+            status, install, _ = box.req('POST', path, installer, {'format': 'zip', 'options': ['--name', 'Demo', '--no-warm']})
+            self.assertEqual((status, install['build']['ref'], install['build']['commit']), (200, 'main', 'a' * 40))
+            blob = S.build_dir() / digest
+            self.assertEqual(blob.with_suffix('.json').stat().st_mode & 0o777, 0o600)
+            self.assertEqual(blob.stat().st_mode & 0o777, 0o400)
+
+
+    def test_recently_read_build_survives_size_eviction(self) -> None:
+        with Box() as box, mock.patch.object(S, 'BUILD_CACHE_BYTES', 8):
+            token = box.token('installer', ['install'])
+            builds = [(f'/v1/builds/{hashlib.sha256(body).hexdigest()}', body) for body in (b'aaaa', b'bbbb', b'cccc')]
+            first, second, third = [path for path, _ in builds]
+            for path, body in builds[:2]:
+                self.assertEqual(box.req('PUT', path, token, body)[0], 200)
+            self.assertEqual(box.req('GET', first, token)[0], 200)
+            self.assertEqual(box.req('PUT', third, token, builds[2][1])[0], 200)
+            self.assertEqual(box.req('GET', second, token)[0], 404)
+            self.assertEqual(box.req('GET', first, token)[0], 200)
+
+    def test_scoped_check_accepts_content_on_stdin_for_the_token_device(self) -> None:
+        with Box() as box:
+            token = box.token('driver', ['drive'], ['d1'])
+            script = base64.b64encode(b'await d.look()').decode()
+            status, result, _ = box.cli(token, ['run', '-', '--lang', 'ts', '--source=login.ts'], stdin_b64=script)
+            self.assertEqual((status, result['rc']), (200, 0))
+            self.assertEqual(box.argvs()[-1][:5], ['frostline', '--device', 'd1', 'run', '-'])
+            self.assertEqual(box.cli(token, ['run', '-', '/etc/passwd'], stdin_b64=script)[0], 403)
+
+    def test_compare_materializes_previously_uploaded_builds(self) -> None:
+        with Box() as box, mock.patch.object(S, 'AREA_QUOTA', 200_000):
+            admin = box.token('compare', ['admin'])
+            builds = {}
+            for role in ('base-app', 'head-app'):
+                data = io.BytesIO()
+                with zipfile.ZipFile(data, 'w') as archive:
+                    archive.writestr(f'{role}.app/Info.plist', 'bundle')
+                    archive.writestr(f'{role}.app/payload', b'x' * 60_000)
+                digest = hashlib.sha256(data.getvalue()).hexdigest()
+                self.assertEqual(box.req('PUT', f'/v1/builds/{digest}', admin, data.getvalue())[0], 200)
+                builds[role] = digest
+            status, result, _ = box.cli(admin, ['compare', '--recipe', 'login'], cached_apps=builds)
+            self.assertEqual(status, 200, result)
+            self.assertEqual((status, result['rc']), (200, 0))
+            argv = box.argvs()[-1]
+            self.assertTrue(argv[argv.index('--base-app') + 1].endswith('/base-app.app'))
+            self.assertTrue(argv[argv.index('--head-app') + 1].endswith('/head-app.app'))
 
 
 class H4Framing(unittest.TestCase):
