@@ -119,9 +119,6 @@ class Guard(unittest.TestCase):
             self.dev.change()
             self.assertTrue(e.check()["met"])
 
-    def test_relaunch_ready_frame_wait(self) -> None:
-        self.assertEqual(F.ready_frame_wait(self.s), "timeout")
-
     def test_tree_wait_count_is_the_activity_count(self) -> None:
         self.dev.change()
         self.assertEqual(F.present_count(self.s), 1)

@@ -46,12 +46,13 @@ class DeferredReady(unittest.TestCase):
             mock.patch.object(core.time, "time", side_effect=lambda: self.now)
         )
         self.enterContext(
-            mock.patch.object(core, "frame_bytes", side_effect=lambda _: self.frame)
+            mock.patch.object(
+                core, "frame_bytes", side_effect=lambda _, **kwargs: self.frame
+            )
         )
         self.enterContext(
             mock.patch.object(core, "content_sha", side_effect=lambda raw, **_: raw)
         )
-        self.enterContext(mock.patch.object(core, "ready_frame_wait", return_value={}))
         self.enterContext(mock.patch.object(core, "context_id", return_value=None))
         self.watch = core.ReadyWatch({"frames": str(root)}, grace=1)
         self.watch.path = self.log

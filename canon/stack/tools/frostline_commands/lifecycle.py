@@ -1158,7 +1158,9 @@ def _relaunch_app_only(
         old_done = json.loads((fr / "app-only.done").read_text()).get("cycle")
     except (OSError, ValueError):
         pass
-    watch = host.ReadyWatch(s, grace=30.0, from_end=True)
+    watch = host.ReadyWatch(
+        s, grace=30.0, from_end=True, previous_context=host.context_id(fr)
+    )
     watch._find()  # the milestone offset before the new app writes any
     cfd, ctl = host.control_dir(
         app_run

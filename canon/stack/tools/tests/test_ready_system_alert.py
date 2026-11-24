@@ -36,7 +36,7 @@ class Watch(unittest.TestCase):
         self.me, self.real_sleep = threading.get_ident(), time.sleep
         self.frame = bytes([1, 2, 3, 255]) * (F.SCREEN_W * F.SCREEN_H // 2) + bytes([9, 9, 9, 255]) * (F.SCREEN_W * F.SCREEN_H // 2)
         self.p = [mock.patch.object(F.time, 'time', lambda: self.now[0]), mock.patch.object(F.time, 'sleep', self.sleep),
-                  mock.patch.object(F, 'frame_bytes', lambda s: self.frame), mock.patch.object(F, 'context_id', lambda p: 7),
+                  mock.patch.object(F, 'frame_bytes', lambda s, **kwargs: self.frame), mock.patch.object(F, 'context_id', lambda p: 7),
                   mock.patch.object(F, 'frames', lambda s: self.run), mock.patch.object(F, 'boot_breakdown', lambda s, x: {})]
         for p in self.p:
             p.start()

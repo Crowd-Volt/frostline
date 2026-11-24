@@ -1,4 +1,4 @@
-"""ReadyWatch waits for the screen to change when the ready commit cannot be identified (r7: the activity count, never pixels)."""
+"""ReadyWatch requests the current screen after the ready marker."""
 import os
 import sys
 import unittest
@@ -16,34 +16,35 @@ sys.argv = ['frostline']
 import frostline_core as F  # noqa: E402
 
 
-class Clock:
-    def __init__(self):
-        self.t = 0.0
-
-    def sleep(self, d):
-        self.t += d
-
-
-
 class Wait(unittest.TestCase):
-    def test_render_in_flight_at_marker_cannot_release_ready(self):
-        c = Clock()
-        with mock.patch.object(F, 'display_present_ns', return_value=(1300, 1200), create=True), \
-                mock.patch.object(F, 'present_count', side_effect=lambda s, **k: 5 if c.t < 0.4 else 6), \
-                mock.patch.object(F, 'frame_bytes', return_value=None), \
-                mock.patch.object(F.time, 'sleep', c.sleep), \
-                mock.patch.object(F.ReadyWatch, '_find', return_value=True), \
-                mock.patch.object(F, '_milestone_lines', return_value=(b'frostline-milestone name=ui-ready mono_us=1', 1)):
-            w = F.ReadyWatch({})
-            w.poll()
-        self.assertEqual(w.frame_wait, 'changed')   # the activity count moved at 0.4 s; no frame was compared
-        self.assertGreaterEqual(c.t, 0.4)
+    def test_ready_accepts_a_fresh_frame_without_another_activity_update(self):
+        watcher = F.ReadyWatch({})
+        with mock.patch.object(F, 'frame_bytes', return_value=b'unchanged pixels') as frame, \
+                mock.patch.object(F, 'present_count', side_effect=AssertionError('waited for more damage')):
+            watcher._mark_ready(b'root=Fixture', 1)
+        frame.assert_called_once_with({}, timeout=1.0)
+        self.assertEqual(watcher.by, 'ui-ready')
+        self.assertEqual(watcher.frame_wait, 'served')
 
-    def test_unchanged_screen_keeps_the_full_wait(self):
-        c = Clock()
-        with mock.patch.object(F, 'screen_activity', return_value=None), mock.patch.object(F.time, 'sleep', c.sleep):
-            self.assertEqual(F.ready_frame_wait({}), 'timeout')
-        self.assertAlmostEqual(c.t, 1.0)
+    def test_unanswered_frame_request_keeps_the_ready_milestone(self):
+        watcher = F.ReadyWatch({})
+        with mock.patch.object(F, 'frame_bytes', return_value=None):
+            watcher._mark_ready(b'root=Fixture', 1)
+        self.assertEqual(watcher.by, 'ui-ready')
+        self.assertEqual(watcher.frame_wait, 'timeout')
+        self.assertIsNone(watcher.sha)
+
+    def test_first_ui_skips_pixels_from_the_retiring_scene(self):
+        watcher = F.ReadyWatch({}, previous_context=7)
+        with mock.patch.object(F, 'frames', return_value=Path('/unused')), \
+                mock.patch.object(F, 'context_id', side_effect=[7, None, 8]), \
+                mock.patch.object(F, 'screen_size', return_value=(1, F.STATUS_ROWS + 2)), \
+                mock.patch.object(F, 'frame_bytes', return_value=bytes(4 * (F.STATUS_ROWS + 1)) + bytes([1, 2, 3, 4])) as frame:
+            self.assertIsNone(watcher.poll_first())
+            self.assertIsNone(watcher.poll_first())
+            frame.assert_not_called()
+            self.assertIsNotNone(watcher.poll_first())
+        frame.assert_called_once_with({})
 
 
 if __name__ == '__main__':

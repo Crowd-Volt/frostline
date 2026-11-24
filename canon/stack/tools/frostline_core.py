@@ -851,14 +851,14 @@ def settle_pixels_on() -> bool:
     return os.environ.get('FROSTLINE_SETTLE_PIXELS', '1') != '0'
 
 
-def frame_bytes(s):
+def frame_bytes(s, *, timeout=None):
     """the current screen's pixels. active-density r7: DisplayHost draws nothing while no one consumes pixels, so this asks for
     one fresh frame of the current tree (frostline_demand.fresh_frame) before reading. Signal-only waits must not call it:
     they read screen_activity() (tests/test_render_demand_guard.py)."""
     w, h = screen_size(s)
     fb = w * h * 4
     try:
-        DEMAND.require_fresh(frames(s), _FRAME_WAIT_S)   # a request DisplayHost did not answer is "no frame", never the old pixels
+        DEMAND.require_fresh(frames(s), _FRAME_WAIT_S if timeout is None else timeout)   # a request DisplayHost did not answer is "no frame", never the old pixels
         with open(frames(s) / 'display.rgba', 'rb') as f:
             raw = f.read(fb + 1)
         return raw if len(raw) == fb else None
@@ -1018,17 +1018,6 @@ def wait_home(s, timeout, poll=0.5, settle=3, tabbar_grace=120.0):
     return None, None
 
 
-def ready_frame_wait(s):
-    """Wait for the screen to change after the app's ready commit, with the original one-second readiness budget.
-    r7: the activity signal (a prepared CA update that damaged the screen, drawn or not), never a frame."""
-    start = present_count(s)
-    for _ in range(50):
-        time.sleep(0.02)
-        if present_count(s) != start:
-            return 'changed'
-    return 'timeout'
-
-
 def home_tree(s, timeout=3.0):
     """home with data, from the observer tree: the app fixture's criterion (the lab's fixture app: its harness's home_ready)."""
     f = fixture(s)
@@ -1055,7 +1044,7 @@ def _milestone_lines(path, offset):
 class ReadyWatch:
     """canon4.11 H13 (causal readiness, audit rank 13): a generic app is ready when it says so: the observer's ui-ready
     milestone (P115: active, a foreground-active scene's visible key window with its root view loaded and laid out, the main
-    run loop idle after Core Animation's commit), then the next presented frame. The app's stderr is read from `offset`
+    run loop idle after Core Animation's commit), then a fresh screen request. The app's stderr is read from `offset`
     (a relaunch starts at the current end). No marker within `grace` s: frame-stable fallback, with the reason recorded.
     canon4.21 (goal 2, settle): an app that is drawn but never reports ui-ready (MEASURED canon4.20 VMs: iSH 3 of 8 `up`s,
     milestones up to main-runloop at 8.2 s, then 120 s; lab route: Kickstarter's onboarding, up 80-98 s with first UI at 10-15 s)
@@ -1076,14 +1065,9 @@ class ReadyWatch:
     EARLY_S = float(os.environ.get('FROSTLINE_READY_EARLY_S', '10'))
     QUIET_S = float(os.environ.get('FROSTLINE_READY_QUIET_S', '2'))
     CAP_S = float(os.environ.get('FROSTLINE_READY_CAP_S', '25'))
-    # canon4.23 (first app <= 15 s): while poll() only reads new stderr lines for the ui-ready marker (before the settle and
-    # grace phases sample frames), the supervisor polls every POLL_FAST_S instead of 0.25 s, and the next presented frame
-    # after the marker is looked for every 20 ms (still at most 1 s). The criterion is unchanged: the app's own ui-ready, then
-    # the next frame; the settle/settle-cap/frame-stable phases keep their 0.25 s sampling (frame-stable counts 3 samples).
-    # MEASURED c422 r1b VMs: ui-ready -> `up` returned 0.63-0.87 s on the first app. FROSTLINE_READY_POLL_FAST_S=0.25: as before.
     POLL_FAST_S = float(os.environ.get('FROSTLINE_READY_POLL_FAST_S', '0.05'))
 
-    def __init__(self, s, grace=60.0, from_end=False, settle=True):
+    def __init__(self, s, grace=60.0, from_end=False, settle=True, previous_context=None):
         self.s, self.grace, self.t0 = s, grace, time.time()
         app = s.get('app') or {}
         # canon4.21: deferred content known from the bundle up front; the deferred-content milestone also flips it (below)
@@ -1097,15 +1081,17 @@ class ReadyWatch:
         self.anchor = None   # lab 4 L4-0095: body of the streak's first frame
         self.first_ui = None   # canon4.11 (lab 4 L4-0043): first nonblank frame with a scene context
         self.alert = None   # lab 5 r9: (time, title) of a system alert shown before the app reported ui-ready
-        self.frame_wait = None   # flow-speed r1: how the marker's frame was met (ready_frame_wait)
+        self.frame_wait = None
+        self.previous_context = previous_context
         self.hold_config = None
         self.hold_started = self.hold_sampled = self.hold_changed_at = 0.0
         self.hold_first = self.hold_last = self.hold_detail = None
 
     def _mark_ready(self, detail, now) -> None:
         self.marker, self.detail = now, detail.decode(errors='replace')[:300]
-        self.frame_wait = ready_frame_wait(self.s)
-        raw = frame_bytes(self.s)
+        # An acknowledged request includes an unchanged screen when the committed tree is already drawn.
+        raw = frame_bytes(self.s, timeout=1.0)
+        self.frame_wait = 'served' if raw else 'timeout'
         self.tree, self.sha, self.by = time.time(), hashlib.sha256(raw).hexdigest() if raw else None, 'ui-ready'
 
     def hold_deadline(self):
@@ -1161,14 +1147,18 @@ class ReadyWatch:
                     self.offset = self.path.stat().st_size
         return self.path
 
+    def _screen_context(self):
+        context = context_id(frames(self.s))
+        return context if context != self.previous_context else None
+
     def poll_first(self):
-        """lab 4 L4-0140 (relaunch --until first-ui): only the first-UI check (poll() can spend up to 1 s on ui-ready's next frame)"""
-        if self.first_ui is None:
-            now, raw = time.time(), frame_bytes(self.s)
+        """Check first UI without waiting for the app's ready milestone."""
+        if self.first_ui is None and self._screen_context() is not None:
+            raw = frame_bytes(self.s)
             sw = screen_size(self.s, raw=raw)[0] if raw else SCREEN_W
             body = raw[STATUS_ROWS * sw * 4:] if raw else b''
-            if body and body != body[:4] * (len(body) // 4) and context_id(frames(self.s)) is not None:
-                self.first_ui = now
+            if body and body != body[:4] * (len(body) // 4):
+                self.first_ui = time.time()
         return self.first_ui
 
     def poll(self):
@@ -1200,12 +1190,13 @@ class ReadyWatch:
             self.poll_first()
             return
         early = self.settle and not self.deferred and self.tree is None and self.pixel is None and now - self.t0 > min(self.EARLY_S, self.grace)
-        raw = frame_bytes(self.s) if (self.first_ui is None or early or (self.tree is None and now - self.t0 > self.grace)) else None
+        wants_frame = self.first_ui is None or early or (self.tree is None and now - self.t0 > self.grace)
+        raw = frame_bytes(self.s) if wants_frame and self._screen_context() is not None else None
         sw = screen_size(self.s, raw=raw)[0] if raw else SCREEN_W
         body = raw[STATUS_ROWS * sw * 4:] if raw else b''
-        content = bool(body) and body != body[:4] * (len(body) // 4) and context_id(frames(self.s)) is not None   # L4-0043
+        content = bool(body) and body != body[:4] * (len(body) // 4)
         if content and self.first_ui is None:
-            self.first_ui = now
+            self.first_ui = time.time()
         if self.alert and self.tree is None and self.pixel is None and self.first_ui is not None and now - self.alert[0] >= self.ALERT_S:
             raw = raw or frame_bytes(self.s)
             self.pixel, self.sha, self.by = now, hashlib.sha256(raw).hexdigest() if raw else None, 'system-alert'
