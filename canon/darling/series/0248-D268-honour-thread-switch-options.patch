@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lucannez64 <58551020+lucannez64@users.noreply.github.com>
+Date: Sat, 17 Oct 2026 00:25:34 +0200
+Subject: [PATCH] fix(mach): honour thread_switch options (D268)
+
+From darlinghq/darling-xnu@1df1d60e7b8aaba6cfce44462bb7ab41f5ecce1e
+From darlinghq/darling-xnu@a9cd5b954b498cdcff57728dc777364cc561bc89
+From x86sim/darling-xnu@85b2893d52aab4ce5f216083874a0ac6117f4ee5
+From x86sim/darling-xnu@126b4efb962c614242e756e6eb22b9130adc31f3
+
+Use sched_yield for the yield and depress options. Sleep for the
+timeout on wait options, including microseconds for dispatch
+contention. Reject unknown options.
+
+Frostline adaptation: guard each fallback constant separately for the
+Mach headers used by the incremental ARM64 build.
+
+MEASURED: The host trap probe fails on the unconditional 1 ms sleep
+and passes twice with these option and duration conversions.
+
+Co-authored-by: Andras Laszlo <laszlo2002andras@gmail.com>
+Co-Authored-By: GPT-6.2 Sol <noreply@openai.com>
+---
+ .../src/xnu_syscall/mach/impl/mach_traps.c    | 48 ++++++++++++++++---
+ 1 file changed, 42 insertions(+), 6 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index b4a9bae..35357d6 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -1,6 +1,7 @@
+ #define ioctl __real_ioctl
+ #include "../../../common/frostline_diag.h" /* Frostline D239 */
+ #include <mach/mach_traps.h>
++#include <mach/thread_switch.h>
+ #include <mach/mach_port.h>
+ #include <mach/vm_statistics.h>
+ #include <mach/kern_return.h>
+@@ -1443,17 +1444,52 @@ boolean_t swtch_impl(void)
+ }
+ 
+ extern int __linux_nanosleep(struct timespec* tv, struct timespec* rem);
++// The incremental build can use an older Mach header.
++#ifndef SWITCH_OPTION_DISPATCH_CONTENTION
++#define SWITCH_OPTION_DISPATCH_CONTENTION 3
++#endif
++#ifndef SWITCH_OPTION_OSLOCK_DEPRESS
++#define SWITCH_OPTION_OSLOCK_DEPRESS 4
++#endif
++#ifndef SWITCH_OPTION_OSLOCK_WAIT
++#define SWITCH_OPTION_OSLOCK_WAIT 5
++#endif
+ kern_return_t syscall_thread_switch_impl(
+ 				mach_port_name_t thread_name,
+ 				int option,
+ 				mach_msg_timeout_t option_time)
+ {
+-	struct timespec tv = {
+-		.tv_sec = 0,
+-		.tv_nsec = 1000000
+-	};
+-	// Sleep for 1ms
+-	__linux_nanosleep(&tv, &tv);
++	unsigned long long ns;
++
++	// As in XNU's thread_switch(): the wait options block for option_time
++	// (milliseconds, microseconds for DISPATCH_CONTENTION); the others only
++	// give up the CPU.
++	switch (option) {
++	case SWITCH_OPTION_NONE:
++	case SWITCH_OPTION_DEPRESS:
++	case SWITCH_OPTION_OSLOCK_DEPRESS:
++		ns = 0;
++		break;
++	case SWITCH_OPTION_WAIT:
++	case SWITCH_OPTION_OSLOCK_WAIT:
++		ns = option_time * 1000000ULL;
++		break;
++	case SWITCH_OPTION_DISPATCH_CONTENTION:
++		ns = option_time * 1000ULL;
++		break;
++	default:
++		return KERN_INVALID_ARGUMENT;
++	}
++
++	if (ns == 0) {
++		__linux_sched_yield();
++	} else {
++		struct timespec tv = {
++			.tv_sec = ns / 1000000000ULL,
++			.tv_nsec = ns % 1000000000ULL
++		};
++		__linux_nanosleep(&tv, &tv);
++	}
+ 
+ 	// TODO: we could implement this with yield_to() in LKM
+ 	return KERN_SUCCESS;

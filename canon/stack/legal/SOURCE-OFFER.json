@@ -21,6 +21,42 @@
    "repository": "x86sim/darling-xnu",
    "commit": "01dd7f3ad2fca97647281ab353535874397eb041",
    "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D268",
+   "repository": "darlinghq/darling-xnu",
+   "commit": "1df1d60e7b8aaba6cfce44462bb7ab41f5ecce1e",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D268",
+   "repository": "darlinghq/darling-xnu",
+   "commit": "a9cd5b954b498cdcff57728dc777364cc561bc89",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D268",
+   "repository": "x86sim/darling-xnu",
+   "commit": "85b2893d52aab4ce5f216083874a0ac6117f4ee5",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D268",
+   "repository": "x86sim/darling-xnu",
+   "commit": "126b4efb962c614242e756e6eb22b9130adc31f3",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D269",
+   "repository": "x86sim/darling-libkqueue",
+   "commit": "3c29e456e8fe816a5d44a250f1bac5943b3ff0e2",
+   "licence": "ISC"
+  },
+  {
+   "patch": "D270",
+   "repository": "x86sim/darling-xnu",
+   "commit": "8a27b13f95fc7f56443a97c6c67fcc92728ee190",
+   "licence": "GPL-3.0"
   }
  ]
 }

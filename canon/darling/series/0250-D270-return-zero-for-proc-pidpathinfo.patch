@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: designgears <bobby@designgears.com>
+Date: Wed, 28 Oct 2026 13:49:09 -0600
+Subject: [PATCH] fix(proc): return zero for successful PROC_PIDPATHINFO (D270)
+
+From x86sim/darling-xnu@8a27b13f95fc7f56443a97c6c67fcc92728ee190
+
+Return zero after copying the path to follow the raw XNU syscall ABI.
+The proc_pidpath wrapper computes the path length itself.
+
+Frostline adaptation: the code-signature and entitlement readers took the raw
+result as a length. Check the copied path with a bounded scan so both
+readers still find the executable.
+Co-Authored-By: GPT-6.2 Sol <noreply@openai.com>
+---
+ .../src/xnu_syscall/bsd/impl/misc/csops.c     | 20 +++++++++++++------
+ .../src/xnu_syscall/bsd/impl/misc/proc_info.c |  3 ++-
+ 2 files changed, 16 insertions(+), 7 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c
+index 10e34c0..aac8294 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c
+@@ -59,12 +59,21 @@ static long cs_identity_of_pid(int pid, char *out, unsigned long outsize) {
+ 	return ret;
+ }
+ 
++// PROC_PIDPATHINFO returns zero on success. Check the copied path and its bound.
++static long cs_executable_path(int pid, char *path, int32_t capacity) {
++	long status = sys_proc_info(2 /*PROC_INFO_CALL_PIDINFO*/, pid, 11 /*PROC_PIDPATHINFO*/, 0, path, capacity);
++	if (status < 0)
++		return status;
++	int32_t length = 0;
++	while (length < capacity && path[length] != '\0')
++		++length;
++	return length > 0 && length < capacity ? length : -ESRCH;
++}
++
+ static long cs_open_slot(int pid, uint32_t slot, uint32_t magic, int *fd_out, long long *blob_off, uint32_t *blob_len) {
+ 	char path[1024];
+ 	if (pid <= 0) pid = (int)sys_getpid();
+-	long n = sys_proc_info(2 /*PROC_INFO_CALL_PIDINFO*/, pid, 11 /*PROC_PIDPATHINFO*/, 0, path, sizeof(path) - 1);
+-	if (n <= 0 || n >= (long)sizeof(path)) return -ESRCH;
+-	path[n] = 0;
++	if (cs_executable_path(pid, path, sizeof(path) - 1) < 0) return -ESRCH;
+ 	// the registered executable path can be a resource-view link that climbs out of the vchroot, which the guest clamps (MEASURED:
+ 	// /runtime-resources/usr/libexec/sharingd -> ENOENT). Expand it to the host path without following the last component and let
+ 	// Linux follow that link on the host; the guest open is the fallback.
+@@ -310,9 +319,8 @@ static int cs_bundle_id_ok(const char *s) {
+ static long cs_default_entitlements(int pid, char *out, unsigned long outsize) {
+ 	char path[1024];
+ 	if (pid <= 0) pid = (int)sys_getpid();
+-	long n = sys_proc_info(2 /*PROC_INFO_CALL_PIDINFO*/, pid, 11 /*PROC_PIDPATHINFO*/, 0, path, sizeof(path) - 16);
+-	if (n <= 0 || n >= (long)sizeof(path) - 16) return -ESRCH;
+-	path[n] = 0;
++	long n = cs_executable_path(pid, path, sizeof(path) - 16);
++	if (n < 0) return -ESRCH;
+ 	long slash = -1; for (long i = 0; i < n; i++) if (path[i] == '/') slash = i;
+ 	if (slash < 5) return -ENOENT;
+ 	int app = (slash >= 4 && path[slash - 4] == '.' && path[slash - 3] == 'a' && path[slash - 2] == 'p' && path[slash - 1] == 'p')
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+index 59bef9c..dbe1e02 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+@@ -713,7 +713,8 @@ static long _proc_pidinfo_pathinfo(int32_t pid, void* buffer, int32_t bufsize)
+ 		return rv;
+ 
+ 	strncpy(buffer, args.path, bufsize);
+-	return strlen(args.path);
++	// x86Sim (ported): the raw syscall returns 0. libproc computes the path length.
++	return 0;
+ }
+ 
+ static long _proc_pidinfo_taskinfo(int32_t pid, void* buffer, int32_t bufsize)

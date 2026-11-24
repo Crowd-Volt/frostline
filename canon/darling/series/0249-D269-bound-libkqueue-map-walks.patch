@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: designgears <bobby@designgears.com>
+Date: Tue, 10 Nov 2026 07:34:12 -0700
+Subject: [PATCH] perf(libkqueue): bound map walks by the high-water mark
+ (D269)
+
+From x86sim/darling-libkqueue@3c29e456e8fe816a5d44a250f1bac5943b3ff0e2
+
+Raise the scan bound before publishing a nonempty slot, so close and
+socket hooks can skip unused capacity. Keep the bound monotonic across
+deletions.
+
+Frostline adaptation: use an exclusive capacity check for slot access
+and raise the bound in map_insert only for a non-NULL value.
+
+MEASURED: The host probe faults on the unused tail without the change
+and passes twice with it. Insertion, replacement and deletion
+preserve the callback order.
+Co-Authored-By: GPT-6.2 Sol <noreply@openai.com>
+---
+ src/external/libkqueue/src/common/map.c | 30 ++++++++++++++++++++-----
+ 1 file changed, 24 insertions(+), 6 deletions(-)
+
+diff --git a/src/external/libkqueue/src/common/map.c b/src/external/libkqueue/src/common/map.c
+index cc254dd..e075d04 100644
+--- a/src/external/libkqueue/src/common/map.c
++++ b/src/external/libkqueue/src/common/map.c
+@@ -19,8 +19,19 @@
+ struct map {
+     size_t len;
+     void **data;
++    /* x86Sim (ported): one past the highest slot published by either store path. */
++    size_t hi;
+ };
+ 
++static void
++map_raise_hi(struct map *m, int idx)
++{
++    size_t want = (size_t)idx + 1;
++    size_t cur = __atomic_load_n(&m->hi, __ATOMIC_RELAXED);
++    while (cur < want && !__atomic_compare_exchange_n(&m->hi, &cur, want, 1, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
++        ;
++}
++
+ struct map *
+ map_new(size_t len)
+ {
+@@ -54,9 +65,11 @@ map_new(size_t len)
+ int
+ map_insert(struct map *m, int idx, void *ptr)
+ {
+-    if (slowpath(idx < 0 || idx > (int)m->len))
++    if (slowpath(idx < 0 || (size_t)idx >= m->len))
+            return (-1);
+ 
++    if (ptr)
++        map_raise_hi(m, idx);
+     if (atomic_ptr_cas(&(m->data[idx]), 0, ptr) == NULL) {
+         dbg_printf("inserted %p in location %d", ptr, idx);
+         return (0);
+@@ -71,7 +84,7 @@ map_insert(struct map *m, int idx, void *ptr)
+ int
+ map_remove(struct map *m, int idx, void *ptr)
+ {
+-    if (slowpath(idx < 0 || idx > (int)m->len))
++    if (slowpath(idx < 0 || (size_t)idx >= m->len))
+            return (-1);
+ 
+     if (atomic_ptr_cas(&(m->data[idx]), ptr, 0) == NULL) {
+@@ -88,9 +101,11 @@ map_replace(struct map *m, int idx, void *oldp, void *newp)
+ {
+     void *tmp;
+ 
+-    if (slowpath(idx < 0 || idx > (int)m->len))
++    if (slowpath(idx < 0 || (size_t)idx >= m->len))
+            return (-1);
+ 
++    if (newp)
++        map_raise_hi(m, idx);
+     tmp = atomic_ptr_cas(&(m->data[idx]), oldp, newp);
+     if (tmp == oldp) {
+         dbg_printf("replaced value %p in location %d with value %p",
+@@ -106,7 +121,7 @@ map_replace(struct map *m, int idx, void *oldp, void *newp)
+ void *
+ map_lookup(struct map *m, int idx)
+ {
+-    if (slowpath(idx < 0 || idx > (int)m->len))
++    if (slowpath(idx < 0 || (size_t)idx >= m->len))
+         return (NULL);
+ 
+     return m->data[idx];
+@@ -116,7 +131,10 @@ void
+ map_foreach(struct map *m, void(*cb)(int, void*, void*), void* private)
+ {
+     int i;
+-    for (i = 0; i < (int)m->len; i++) {
++    size_t n = __atomic_load_n(&m->hi, __ATOMIC_SEQ_CST);
++    if (n > m->len)
++        n = m->len;
++    for (i = 0; i < (int)n; i++) {
+         if (m->data[i])
+             cb(i, m->data[i], private);
+     }
+@@ -128,7 +146,7 @@ map_delete(struct map *m, int idx)
+     void *oval;
+     void *nval;
+ 
+-    if (slowpath(idx < 0 || idx > (int)m->len))
++    if (slowpath(idx < 0 || (size_t)idx >= m->len))
+            return ((void *)-1);
+ 
+     /* Hopefully we aren't racing with another thread, but you never know.. */
