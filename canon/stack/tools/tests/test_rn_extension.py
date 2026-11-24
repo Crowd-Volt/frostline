@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+import plistlib
 import runpy
 import socket
 import subprocess
@@ -16,6 +17,165 @@ RN = Path(__file__).resolve().parents[3] / "extensions/rn/frostline-rn"
 
 
 class RNExtension(unittest.TestCase):
+    def test_fingerprint_tracks_native_inputs_and_not_javascript(self) -> None:
+        rn = runpy.run_path(str(RN))
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            ios = root / "ios"
+            ios.mkdir()
+            pods = ios / "Podfile.lock"
+            pods.write_text("A 1.0")
+            native = root / "node_modules/native-package"
+            native.mkdir(parents=True)
+            (native / "Native.podspec").touch()
+            pkg = native / "package.json"
+            pkg.write_text('{"name":"native-package","version":"1.0"}')
+            config = root / "app.json"
+            config.write_text(
+                '{"expo":{"ios":{"bundleIdentifier":"example.app"},"extra":{"label":"Old"}}}'
+            )
+            original = rn["native_fingerprint"](root, ["Xcode 26", "26.5"])
+            (root / "index.js").write_text("new JavaScript")
+            config.write_text(
+                '{"expo":{"ios":{"bundleIdentifier":"example.app"},"extra":{"label":"New"}}}'
+            )
+            self.assertEqual(
+                rn["native_fingerprint"](root, ["Xcode 26", "26.5"]), original
+            )
+            self.assertNotEqual(
+                rn["native_fingerprint"](root, ["Xcode 26", "26.6"]), original
+            )
+            pkg.write_text('{"name":"native-package","version":"2.0"}')
+            self.assertNotEqual(
+                rn["native_fingerprint"](root, ["Xcode 26", "26.5"]), original
+            )
+            pkg.write_text('{"name":"native-package","version":"1.0"}')
+            pods.write_text("A 2.0")
+            self.assertNotEqual(
+                rn["native_fingerprint"](root, ["Xcode 26", "26.5"]), original
+            )
+
+    def test_splice_checks_assets_relative_to_the_app_root(self) -> None:
+        splice = runpy.run_path(str(RN))["splice_layout"]
+        with tempfile.TemporaryDirectory() as scratch:
+            shell = Path(scratch, "Shell.app")
+            export = Path(scratch, "export")
+            relative = Path("assets/assets/merch")
+            (shell / relative).mkdir(parents=True)
+            (shell / relative / "existing.png").touch()
+            (export / relative).mkdir(parents=True)
+            (export / relative / "new.png").touch()
+            self.assertEqual(
+                splice(shell, export, Path("assets")), [relative / "new.png"]
+            )
+            (export / "assets" / relative).mkdir(parents=True)
+            (export / "assets" / relative / "wrong.png").touch()
+            with self.assertRaisesRegex(ValueError, "has no matching directory"):
+                splice(shell, export, Path("assets"))
+
+    def test_push_uses_paths_and_only_caches_after_success(self) -> None:
+        rn = runpy.run_path(str(RN))
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            shell = root / "Demo.app"
+            shell.mkdir()
+            (shell / "Info.plist").write_bytes(
+                plistlib.dumps(
+                    dict(
+                        DTXcode="2620",
+                        DTXcodeBuild="x",
+                        DTSDKName="sim",
+                        DTSDKBuild="y",
+                    )
+                )
+            )
+            header = bytes.fromhex("c61fbc03c103191f60000000")
+            (shell / "main.jsbundle").write_bytes(header + b"original")
+            (shell / "native").write_bytes(bytes.fromhex("cffaedfe") + b"data")
+            cache = root / "cache"
+            options = argparse.Namespace(
+                project=root,
+                shell=shell,
+                cache_dir=cache,
+                bundle_path=Path("main.jsbundle"),
+                assets_path=Path("assets"),
+                exporter="expo",
+                entry_file=None,
+                native_input=[],
+                hermesc=Path("relative-hermesc"),
+                name="Demo",
+                shared=False,
+                stage_only=False,
+            )
+            results = iter((1, 0, 0))
+            calls = []
+
+            def run(
+                args: list[str], **kwargs: object
+            ) -> subprocess.CompletedProcess[bytes]:
+                if args[0] == "npx":
+                    Path(args[args.index("--bundle-output") + 1]).write_bytes(b"edited")
+                    return subprocess.CompletedProcess(args, 0)
+                if args[0] == str(Path("relative-hermesc").resolve()):
+                    Path(args[args.index("-out") + 1]).write_bytes(header + b"edited")
+                    return subprocess.CompletedProcess(args, 0)
+                calls.append(args)
+                app = Path(args[2])
+                self.assertEqual(
+                    (app / "main.jsbundle").read_bytes(), header + b"edited"
+                )
+                self.assertTrue((app / "native").stat().st_mode & 0o100)
+                return subprocess.CompletedProcess(args, next(results))
+
+            with (
+                mock.patch.dict(
+                    rn["push"].__globals__,
+                    {"native_fingerprint": lambda *args: "native"},
+                ),
+                mock.patch.object(subprocess, "run", side_effect=run),
+            ):
+                self.assertEqual(rn["push"](["frostline"], options), 1)
+                self.assertFalse(cache.exists())
+                self.assertEqual(rn["push"](["frostline"], options), 0)
+                self.assertEqual(len(list(cache.glob("*/*.app"))), 1)
+                options.stage_only = True
+                self.assertEqual(rn["push"](["frostline"], options), 0)
+            self.assertEqual([args[1] for args in calls], ["push", "push", "add"])
+
+    def test_splice_resolves_symlinked_shell_prefix(self) -> None:
+        splice = runpy.run_path(str(RN))["splice_layout"]
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            shell = root / "private" / "Demo.app"
+            assets = root / "export"
+            for directory in (shell / "assets", assets / "assets"):
+                directory.mkdir(parents=True)
+                (directory / "file.png").touch()
+            (root / "var").symlink_to(root / "private")
+            self.assertEqual(
+                splice(root / "var" / "Demo.app", assets, Path("assets")),
+                [Path("assets/file.png")],
+            )
+
+    def test_native_package_scan_ignores_malformed_and_ancestor_packages(self) -> None:
+        rn = runpy.run_path(str(RN))
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            project = root / "repo"
+            (project / ".git").mkdir(parents=True)
+            for path, data in (
+                (project / "node_modules/local", {"name": "local", "version": "1"}),
+                (project / "node_modules/missing", {"name": "missing"}),
+                (
+                    root / "node_modules/unrelated",
+                    {"name": "unrelated", "version": "1"},
+                ),
+            ):
+                path.mkdir(parents=True)
+                (path / "module.podspec").touch()
+                (path / "package.json").write_text(json.dumps(data))
+            self.assertEqual(rn["native_package_versions"](project), [("local", "1")])
+
     def test_device_cannot_use_control_paths_including_websocket_upgrade(self) -> None:
         front = runpy.run_path(str(RN))
         for verb in ("app", "ready", "upstream", "reload"):

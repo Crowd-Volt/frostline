@@ -74,7 +74,7 @@ VERBS = {
         },
     ),
     # (review 2 N7: --secrets/--secret-env/--secret-arg set any environment variable of the app, DYLD_* included: admin only)
-    "down": ("drive", [], dict(_DRIVE_WAIT)),
+    "down": ("drive", [], dict(_DRIVE_WAIT, **{"--session": "W"})),
     "relaunch": (
         "drive",
         [],
@@ -83,7 +83,7 @@ VERBS = {
             "--clear-state": "F",
             "--keychain": "F",
             "--keep-keychain": "F",
-            "--app": "PI",
+            "--app": "A",
             "--until": "W",
             "--app-only": "F",
         },
@@ -276,6 +276,7 @@ VERBS = {
             "--name": "W",
             "--no-warm": "F",
             "--replace": "F",
+            "--resources-only": "F",
         },
     ),
     "remove": ("install", ["A"], {}),

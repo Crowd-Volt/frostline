@@ -3,10 +3,12 @@ refuses a folder that is a link, not private, or missing."""
 
 import json
 import os
+import plistlib
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from _scratch import scratch_dir
@@ -41,6 +43,20 @@ class RelaunchControlDir(unittest.TestCase):
         self.assertEqual(json.loads((ctl / 'frostline-relaunch-2.req').read_text()), {'generation': 2})
         self.assertEqual(list(self.app_run.iterdir()), [])
         self.assertEqual(sorted(p.name for p in ctl.iterdir()), ['frostline-relaunch-2.req'])
+
+    def test_app_only_relaunch_accepts_registered_alias(self) -> None:
+        info = plistlib.dumps({"CFBundleIdentifier": "example.app", "CFBundleExecutable": "Demo"})
+        (self.r / "app-only.ready").write_text("{}")
+        old = self.r / "expanded/Demo.app"
+        new = self.r / "Registry.app"
+        for folder in (old, new):
+            folder.mkdir(parents=True)
+            (folder / "Info.plist").write_bytes(info)
+        session = {"app": {"dir": str(self.r), "app_name": old.name}}
+        with mock.patch.object(F, "_device_host", return_value=True), mock.patch.object(
+            F, "_resolve_caller_app", return_value=str(new)
+        ), mock.patch.object(F, "entitlements_digest", return_value="same"):
+            self.assertIsNone(F._app_only_refusal(session, SimpleNamespace(app="alias"), self.r))
 
     def test_refusals(self):
         with self.assertRaises(F.Fail):   # missing (a runner from before this change)

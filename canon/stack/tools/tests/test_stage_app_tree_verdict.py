@@ -6,6 +6,7 @@ full check ran); any change to the app goes back to the full check."""
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -15,7 +16,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 Record = dict[str, Any]
@@ -91,6 +92,9 @@ def load(apps: Path, helper: Helper) -> Record:
         "hashlib": hashlib,
         "Path": Path,
         "Fail": Fail,
+        "contextlib": contextlib,
+        "H": SimpleNamespace(is_registry_path=lambda _cfg, _path: False),
+        "CFG": None,
         "APPS": apps,
         "_verdict_helper": lambda: helper,
     }

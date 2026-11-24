@@ -114,6 +114,7 @@ class LaunchUnit(B.Base):
         self.page.unmapped = unmapped
         dh = B.FakeDisplayHost(self.frames, self.path)
         dh.start()
+        self.addCleanup(dh.join, 5)
         self.addCleanup(setattr, dh, 'stop', True)
         (self.ctl_dir / 'frostline-time-scale-k.req').write_text(json.dumps({'id': 'k', 'frame_step': {'interactive': True, 'quiet_ms': 2}}))
         saved = B.NS['FrameStep']
@@ -125,7 +126,9 @@ class LaunchUnit(B.Base):
         refused = self.ctl_dir / 'frostline-time-scale-k.json'
         self.assertFalse(refused.exists(), refused.read_text() if refused.exists() else '')   # B9: refused, not-mapped
         self.assertIsNotNone(self.page.take)
-        self.addCleanup(self.page.take.cancel, 'test end')
+        take = self.page.take
+        self.addCleanup(take.join, 5)
+        self.addCleanup(take.cancel, 'test end')
         status = self.ctl_dir / 'frostline-frame-step-k.status'
         end = time.monotonic() + 20
         while time.monotonic() < end and json.loads((status.read_text() if status.exists() else '') or '{}').get('state') != 'frozen':

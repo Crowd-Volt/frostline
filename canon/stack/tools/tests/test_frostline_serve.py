@@ -2,10 +2,7 @@
 a loopback socket with a fake `frostline`/`flb` on PATH that logs the argv it got (and, for `frostline mcp`, every MCP message).
 The review's exploit inputs are the test inputs; each test fails on the serve before the fix (head 9d9aa591).
 Run: python3 -m unittest discover -s canon/stack/tools/tests -p test_frostline_serve.py"""
-from types import ModuleType
-from typing import Any
 import base64
-from _scratch import scratch_dir
 import gzip
 import hashlib
 import http.client
@@ -24,9 +21,12 @@ import tempfile
 import threading
 import time
 import unittest
-import zipfile
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 from unittest import mock
+
+from _scratch import scratch_dir
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
@@ -296,7 +296,7 @@ INSTALL_VERBS = ['add', 'remove', 'push-file', 'data']
 # #695-#714, lab 5 #685 #703) are skipped while missing here; FROSTLINE_SERVE_TEST_TREE=<a checkout with them> checks them all.
 TREE = os.environ.get('FROSTLINE_SERVE_TEST_TREE')
 AHEAD_VERBS = {'ps', 'look', 'stats', 'wait', 'expect', 'run', 'appearance'}
-from frostline_serve_policy import EXPECT_ACTIONS, SETTLE_ACTIONS, _EXPECT_OPTS  # noqa: E402 - fixture loads the tools directory
+from frostline_serve_policy import _EXPECT_OPTS, EXPECT_ACTIONS, SETTLE_ACTIONS  # noqa: E402 - fixture loads the tools directory
 
 AHEAD_OPTS = {('logs', o) for o in ('--run', '--service', '--launcher', '--all')} | {('swipe', '--curve'), ('swipe', '--no-kick'),
               ('wait-stable', '--whole'), ('up', '--framestats'), ('ui-tree', '--text')} | \
@@ -443,49 +443,108 @@ class H2Areas(unittest.TestCase):
         self.assertNotIn("'.frostline-remote'", src.split("SPOOL = ")[1].split('\n')[0])
 
 
-class AppBuildCache(unittest.TestCase):
-    def test_verified_cached_build_can_be_installed_by_another_token_in_the_account(self) -> None:
-        data = b'an app archive'
-        digest = hashlib.sha256(data).hexdigest()
-        path = f'/v1/builds/{digest}'
+class AppDeltaRoutes(unittest.TestCase):
+    def test_delta_assembles_verified_files_and_keeps_tokens_separate(self) -> None:
+        endpoint = '/v1/app-delta'
+        blob = b'file contents'
+        digest = hashlib.sha256(blob).hexdigest()
+        rows = {'binary': [digest, len(blob), 0o755], 'folder/resource': [digest, len(blob), 0o644]}
+
+        def payload(sent: list[str], contents: bytes) -> bytes:
+            return json.dumps({'name': 'Demo.app', 'files': rows, 'sent': sent}).encode() + b'\n' + contents
+
         with Box() as box:
-            uploader = box.token('uploader', ['install'])
             installer = box.token('installer', ['install'])
+            other = box.token('other', ['install'])
             driver = box.token('driver', ['drive'])
-            self.assertEqual(box.req('GET', path, installer)[0], 404)
-            self.assertEqual(box.req('PUT', path, uploader, b'tampered')[0], 422)
-            self.assertEqual(box.req('PUT', path, uploader, data)[0], 200)
-            self.assertEqual(box.req('GET', path, driver)[0], 403)
-            status, lookup, _ = box.req('GET', path, installer)
-            self.assertEqual((status, lookup['sha256']), (200, digest))
-            status, install, _ = box.req('POST', path, installer, {
-                'device': None, 'options': ['--name', 'Demo', '--no-warm'],
-                'format': 'zip', 'ref': 'main', 'commit': 'a' * 40,
-            })
-            self.assertEqual((status, install['rc'], install['build']['ref']), (200, 0, 'main'))
-            self.assertEqual(box.argvs()[-1][1], 'add')
-            self.assertTrue(box.argvs()[-1][2].endswith('/build.zip'))
-            status, listed, _ = box.req('GET', '/v1/builds', driver)
-            self.assertEqual((status, listed['builds'][0]['sha256']), (200, digest))
-            self.assertEqual(listed['builds'][0]['commit'], 'a' * 40)
-            status, install, _ = box.req('POST', path, installer, {'format': 'zip', 'options': ['--name', 'Demo', '--no-warm']})
-            self.assertEqual((status, install['build']['ref'], install['build']['commit']), (200, 'main', 'a' * 40))
-            blob = S.build_dir() / digest
-            self.assertEqual(blob.with_suffix('.json').stat().st_mode & 0o777, 0o600)
-            self.assertEqual(blob.stat().st_mode & 0o777, 0o400)
+            self.assertEqual(box.req('POST', endpoint, driver, rows)[0], 403)
+            self.assertEqual(box.req('POST', endpoint, installer, rows)[1]['missing'], [digest])
+            self.assertEqual(box.req('PUT', endpoint, installer, payload([], b''))[0], 409)
+            self.assertEqual(box.req('PUT', endpoint, installer, payload([digest], b'x' * len(blob)))[0], 400)
+            status, result, _ = box.req('PUT', endpoint, installer, payload([digest], blob))
+            self.assertEqual(status, 200)
+            with tarfile.open(result['path']) as archive:
+                resource = archive.extractfile('Demo.app/folder/resource')
+                assert resource is not None
+                with resource:
+                    self.assertEqual(resource.read(), blob)
+                self.assertEqual(archive.getmember('Demo.app/binary').mode, 0o755)
+            self.assertEqual(box.req('POST', endpoint, installer, rows)[1]['missing'], [])
+            self.assertEqual(box.req('POST', endpoint, other, rows)[1]['missing'], [digest])
+            self.assertEqual(box.req('PUT', endpoint, installer, payload([], b''))[0], 200)
 
-
-    def test_recently_read_build_survives_size_eviction(self) -> None:
-        with Box() as box, mock.patch.object(S, 'BUILD_CACHE_BYTES', 8):
+    def test_old_archive_cache_routes_are_gone(self) -> None:
+        with Box() as box:
             token = box.token('installer', ['install'])
-            builds = [(f'/v1/builds/{hashlib.sha256(body).hexdigest()}', body) for body in (b'aaaa', b'bbbb', b'cccc')]
-            first, second, third = [path for path, _ in builds]
-            for path, body in builds[:2]:
-                self.assertEqual(box.req('PUT', path, token, body)[0], 200)
-            self.assertEqual(box.req('GET', first, token)[0], 200)
-            self.assertEqual(box.req('PUT', third, token, builds[2][1])[0], 200)
-            self.assertEqual(box.req('GET', second, token)[0], 404)
-            self.assertEqual(box.req('GET', first, token)[0], 200)
+            self.assertEqual(box.req('GET', '/v1/builds', token)[0], 404)
+            self.assertEqual(box.req('PUT', '/v1/builds/' + 'a' * 64, token, b'content')[0], 404)
+
+    def test_delta_deletes_staging_archive_when_response_disconnects(self) -> None:
+        from frostline_app_blobs import BlobStore
+
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(S, 'area', return_value=Path(temp)):
+            handler = object.__new__(S.H)
+            handler.rfile = io.BytesIO()
+            archive = Path(temp) / 'up' / 'request' / 'delta.tar'
+            archive.parent.mkdir(parents=True)
+            digest = hashlib.sha256(b'file').hexdigest()
+            header = json.dumps({'name': 'Demo.app', 'files': {'file': [digest, 4, 0o644]}, 'sent': [digest]}).encode() + b'\n'
+            archive.write_bytes(header + b'file')
+            with mock.patch.object(handler, 'receive_upload', return_value=archive), mock.patch.object(
+                handler, 'send_json', side_effect=BrokenPipeError
+            ), mock.patch.object(S, 'room'), mock.patch.object(S, '_maybe_sweep_uploads'):
+                with self.assertRaises(BrokenPipeError):
+                    handler.app_delta({'name': 'token', 'scopes': ['admin']}, 'PUT', archive.stat().st_size)
+            self.assertFalse(archive.parent.exists())
+            store = BlobStore(Path(temp) / '.app-blobs')
+            self.assertEqual(store.missing({digest: 4}), [])
+
+    def test_concurrent_push_is_busy_and_cannot_install_before_lock(self) -> None:
+        first_entered, release = threading.Event(), threading.Event()
+        with Box() as box:
+            token = box.token('push', ['admin'])
+            folder = S.SPOOL / 'push' / 'up' / 'app'
+            folder.mkdir(parents=True)
+            source = folder / 'assembled.tar'
+            source.touch()
+            body = {'name': 'Demo', 'source': str(source), 'device': 'd1'}
+
+            def update(_self: object, rec: dict[str, Any], device: str, path: str, name: str) -> tuple[int, bytes, bytes]:
+                first_entered.set()
+                release.wait(5)
+                return 0, b'{}', b''
+
+            with mock.patch.object(S.H, 'install_and_restart', autospec=True, side_effect=update) as run:
+                thread = threading.Thread(target=box.req, args=('POST', '/v1/app-push', token, body))
+                thread.start()
+                try:
+                    self.assertTrue(first_entered.wait(4))
+                    status, result, _ = box.req('POST', '/v1/app-push', token, body)
+                    self.assertEqual((status, result['error']), (409, 'busy'))
+                    self.assertEqual(run.call_count, 1)
+                finally:
+                    release.set()
+                    thread.join(5)
+
+    def test_delta_bounds_and_hides_its_blob_cache(self) -> None:
+        digest = hashlib.sha256(b'content').hexdigest()
+        rows = {'file': [digest, 7, 0o644]}
+        header = json.dumps({'name': 'Demo.app', 'files': rows, 'sent': [digest]}).encode() + b'\n'
+        with Box() as box:
+            token = box.token('installer', ['install'])
+            with mock.patch.object(S, 'MAX_JSON', 10):
+                self.assertEqual(box.req('POST', '/v1/app-delta', token, rows)[0], 413)
+            with mock.patch.object(S, 'MAX_UPLOAD', 10):
+                self.assertEqual(box.req('PUT', '/v1/app-delta', token, header + b'content')[0], 413)
+            with mock.patch.object(S, 'AREA_QUOTA', 8192):
+                self.assertEqual(box.req('PUT', '/v1/app-delta', token, header + b'content')[0], 507)
+            with mock.patch.object(S, 'MIN_FREE', 1 << 60):
+                self.assertEqual(box.req('PUT', '/v1/app-delta', token, header + b'content')[0], 507)
+            self.assertEqual(box.req('PUT', '/v1/app-delta', token, header + b'content')[0], 200)
+            asset = str(S.SPOOL / 'installer' / '.app-blobs' / digest)
+            for method in ('GET', 'DELETE'):
+                self.assertEqual(box.req(method, '/v1/files?path=' + asset, token)[0], 403)
+            self.assertEqual(box.cli(token, ['add', asset, '--name', 'Demo'])[0], 403)
 
     def test_b11_rejects_box_source_and_backend_with_exact_guidance(self) -> None:
         with Box() as box:
@@ -507,20 +566,20 @@ class AppBuildCache(unittest.TestCase):
             self.assertEqual(box.cli(token, ['run', '-', '/etc/passwd'], stdin_b64=script)[0], 403)
 
     def test_compare_materializes_previously_uploaded_builds(self) -> None:
-        with Box() as box, mock.patch.object(S, 'AREA_QUOTA', 200_000):
+        with Box() as box:
             admin = box.token('compare', ['admin'])
             builds = {}
-            for role in ('base-app', 'head-app'):
-                data = io.BytesIO()
-                with zipfile.ZipFile(data, 'w') as archive:
-                    archive.writestr(f'{role}.app/Info.plist', 'bundle')
-                    archive.writestr(f'{role}.app/payload', b'x' * 60_000)
-                digest = hashlib.sha256(data.getvalue()).hexdigest()
-                self.assertEqual(box.req('PUT', f'/v1/builds/{digest}', admin, data.getvalue())[0], 200)
-                builds[role] = digest
-            status, result, _ = box.cli(admin, ['compare', '--flow', 'login.yaml'], cached_apps=builds)
-            self.assertEqual(status, 200, result)
-            self.assertEqual((status, result['rc']), (200, 0))
+            digest = hashlib.sha256(b'bundle').hexdigest()
+            manifest = {'Info.plist': [digest, 6, 0o644]}
+            for index, role in enumerate(('base-app', 'head-app')):
+                sent = [digest] if not index else []
+                content = b'bundle' if sent else b''
+                header = json.dumps({'name': role + '.app', 'files': manifest, 'sent': sent}).encode() + b'\n'
+                status, response, _ = box.req('PUT', '/v1/app-delta', admin, header + content)
+                self.assertEqual(status, 200, response)
+                builds[role] = response['path']
+            status, result, _ = box.cli(admin, ['compare', '--flow', 'login.yaml'], staged_apps=builds)
+            self.assertEqual((status, result['rc']), (200, 0), result)
             argv = box.argvs()[-1]
             self.assertTrue(argv[argv.index('--base-app') + 1].endswith('/base-app.app'))
             self.assertTrue(argv[argv.index('--head-app') + 1].endswith('/head-app.app'))

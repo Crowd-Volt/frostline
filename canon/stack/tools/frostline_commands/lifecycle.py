@@ -160,6 +160,7 @@ def add(a: AddArgs | argparse.Namespace, host: Host) -> Result:
                 else None,
                 check=_check if owner else None,
                 added_by=owner if shared else None,
+                resources_only=getattr(a, "resources_only", False),
             )
     except host.H.AddError as e:
         raise host.Fail("usage", e.what, why=e.why, next=e.nxt) from e
@@ -331,62 +332,63 @@ def add(a: AddArgs | argparse.Namespace, host: Host) -> Result:
 def remove(a: RemoveArgs | argparse.Namespace, host: Host) -> Result:
     """lab 4 L4-0224: remove an added app: the copy under STATE/apps and its sidecar records (launch settings, source
     signature, owner). Refused while a live session runs it, and for another caller's app (unless an admin with --force)."""
-    hit = host._resolve_caller_app(a, a.target)
-    if not hit or not host._is_added_app(hit):
-        raise host.Fail(
-            "not-found",
-            f"no added app called {a.target!r}",
-            apps=[x["name"] for x in host.H.list_apps(host.CFG)],
-            next="frostline apps",
-        )
-    p = Path(hit)
-    refused = host.USERS.app_check(
-        host.H.apps_dir(host.CFG),
-        p,
-        host.CALLER if host.MULTI else None,
-        getattr(a, "owner_force", False),
-        "remove",
-    )
-    if refused:
-        raise host.Fail("permission", refused[0], next=refused[1])
-    for _sp, x in host.live_sessions():
-        if (
-            Path((x.get("app") or {}).get("source") or "/nonexistent").resolve()
-            == p.resolve()
-        ):
+    with host.H.app_install_lock(host.CFG):
+        hit = host._resolve_caller_app(a, a.target)
+        if not hit or not host._is_added_app(hit):
             raise host.Fail(
-                "busy",
-                "{} is running on {}; stop it first".format(
-                    p.stem, x.get("device") or "the solo session"
-                ),
-                next="frostline down"
-                + (" --device {}".format(x["device"]) if x.get("device") else ""),
+                "not-found",
+                f"no added app called {a.target!r}",
+                apps=[x["name"] for x in host.H.list_apps(host.CFG)],
+                next="frostline apps",
             )
-    name = next(
-        (
-            x["name"]
-            for x in host.H.list_apps(host.CFG)
-            if Path(x["path"]).resolve() == p.resolve()
-        ),
-        p.stem,
-    )
-    old = p.with_name(f".removed-{p.name!s}-{int(os.getpid()):d}")
-    os.rename(p, old)
-    shutil.rmtree(old, ignore_errors=True)
-    for suffix in (".launch.json", ".source.json", ".added.json"):
-        p.with_name(p.stem + suffix).unlink(missing_ok=True)
-    try:
-        p.parent.rmdir() if p.parent != host.H.apps_dir(
-            host.CFG
-        ) else None  # an emptied apps/<caller>/
-    except OSError:
-        pass
-    return {
-        "ok": True,
-        "removed": name,
-        "path": str(p),
-        "note": f"its saved data stays on each device (frostline data clear {name})",
-    }
+        p = Path(hit)
+        refused = host.USERS.app_check(
+            host.H.apps_dir(host.CFG),
+            p,
+            host.CALLER if host.MULTI else None,
+            getattr(a, "owner_force", False),
+            "remove",
+        )
+        if refused:
+            raise host.Fail("permission", refused[0], next=refused[1])
+        for _sp, x in host.live_sessions():
+            if (
+                Path((x.get("app") or {}).get("source") or "/nonexistent").resolve()
+                == p.resolve()
+            ):
+                raise host.Fail(
+                    "busy",
+                    "{} is running on {}; stop it first".format(
+                        p.stem, x.get("device") or "the solo session"
+                    ),
+                    next="frostline down"
+                    + (" --device {}".format(x["device"]) if x.get("device") else ""),
+                )
+        name = next(
+            (
+                x["name"]
+                for x in host.H.list_apps(host.CFG)
+                if Path(x["path"]).resolve() == p.resolve()
+            ),
+            p.stem,
+        )
+        old = p.with_name(f".removed-{p.name!s}-{int(os.getpid()):d}")
+        os.rename(p, old)
+        shutil.rmtree(old, ignore_errors=True)
+        for suffix in (".launch.json", ".source.json", ".added.json"):
+            p.with_name(p.stem + suffix).unlink(missing_ok=True)
+        try:
+            p.parent.rmdir() if p.parent != host.H.apps_dir(
+                host.CFG
+            ) else None  # an emptied apps/<caller>/
+        except OSError:
+            pass
+        return {
+            "ok": True,
+            "removed": name,
+            "path": str(p),
+            "note": f"its saved data stays on each device (frostline data clear {name})",
+        }
 
 
 def data(a: DataArgs | argparse.Namespace, host: Host) -> Result:

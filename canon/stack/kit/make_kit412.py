@@ -146,7 +146,7 @@ subprocess.run(['tar', 'xf', '-', '-C', str(STAGE / 'frostline')], input=arch, c
 put('frostline/PROVIDER-HEAD', text=head + '\n')
 
 # 2. stack: tools, runner entry points, setup inputs, xct helper, rnskia headers
-TOOLS = ['frostline.py', 'frostline_core.py', 'frostline_parser.py', 'frostline_shutdown.py', 'frostline_mcp.py', 'frostline_do.py', 'frostline_serve.py', 'frostline_serve_policy.py', 'frostline_test.py', 'frostline_setup.py', 'frostline_doctor.py', 'killrun.py',
+TOOLS = ['frostline_app_blobs.py', 'frostline.py', 'frostline_core.py', 'frostline_parser.py', 'frostline_shutdown.py', 'frostline_mcp.py', 'frostline_do.py', 'frostline_serve.py', 'frostline_serve_policy.py', 'frostline_test.py', 'frostline_setup.py', 'frostline_doctor.py', 'killrun.py',
          'stallsnap.py', 'sigtrace.sh', 'sample.sh', 'monitor.py', 'make_additions_xct49.py', 'trust_roots.py',
          'frostline_config.py', 'frostline_gc.py', 'frostline_stats.py', 'frostline_rate.py', 'frostline_rate_page.py', 'frostline_look.py', 'frostline_tapjudge.py', 'frostline_ps.py', 'frostline_wait.py', 'frostline_forward.py', 'frostline_forward_lease.py', 'frostline_fwdnames.py', 'frostline_bench.py', 'frostline_dispatch_probe.py', 'frostline_runs.py', 'frostline_errors.py', 'frostline_guard.py', 'frostline_cliux.py', 'verdict_store.py', 'readahead.py', 'dnssd_reuse.py', 'frostline_mount.py', 'frostline_netlock.py', 'frostline_net.py', 'frostline_ui.py', 'frostline_stream.py', 'frostline_apfs.py', 'frostline_extract.py', 'frostline_human.py', 'frostline_hostcheck.py', 'frostline_client.py', 'frostline_client_main.py', 'frostline_pyc.py', 'frostline_ext.py', 'nsprune.py', 'kit_native_prebuilt.py', 'frostline_ocr.py', 'frostline_exec.py', 'appdata.py', 'frostline_appstage.py', 'frostline_cow.py', 'frostline_record.py', 'frostline_audio.py', 'frostline_framelogs.py', 'frostline_report.py', 'frostline_update.py', 'frostline_views.py', 'frostline_skill.py', 'frostline_project.py', 'frostline_recipes.py', 'frostline_net_probe.py', 'frostline_open_url.py', 'frostline_compare.py', 'frostline_compare_images.py', 'frostline_session.py', 'frostline_lookdiff.py', 'frostline_surprise.py',
          'frostline_users.py', 'frostline_overlay.py', 'frostline_motion.py', 'frostline_maestro.py', 'frostline_flow_shards.py', 'frostline_type_secret.py', 'frostline_type_ack.py', 'frostline_watch.py', 'frostline_agent_device.py',
@@ -267,7 +267,11 @@ if _missing:
 # lab 4 (4.37.7+): the laptop client (canon/remote/frostline), handed out by `frostline client --script`
 if not (S.parent / 'remote/frostline').is_file():
     raise SystemExit('make_kit: canon/remote/frostline (the laptop client) is missing')
-put('stack/remote/frostline', S.parent / 'remote/frostline', mode=0o755)
+# Embed the shared inventory so the installed laptop CLI remains one stdlib-only file.
+client = (S.parent / 'remote/frostline').read_text()
+inventory = (S / 'tools/frostline_appstage.py').read_text().split('\ndef stage_app(', 1)[0]
+inventory = inventory[inventory.index('import hashlib'):]
+put('stack/remote/frostline', text=client.replace('# APP_INVENTORY', inventory, 1), mode=0o755)
 put('stack/runner/launch.py', S / 'runner/launch.py')
 put('stack/runner/run.sh', S / 'runner/run.sh', mode=0o755)
 runner_entries = put_runner_entrypoints()

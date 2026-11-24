@@ -99,7 +99,6 @@ jobs:
           find "$app" -type f -size +4k -exec sh -c 'for f; do
             case "$(head -c 4 "$f" | od -An -tx1 | tr -d " \n")" in cffaedfe|cafebabe) chmod 755 "$f";; esac
           done' sh {} +
-          # app-specific: if the pull request only changes JavaScript, bundle it into $app here (the app's own tooling)
           frostline add "$app" --shared
 
       - name: Wait for the fixtures

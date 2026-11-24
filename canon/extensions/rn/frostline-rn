@@ -10,14 +10,17 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import plistlib
 import queue
 import re
+import shutil
 import signal
 import socket
 import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import zlib
@@ -1830,7 +1833,7 @@ def adapter(cli: list[str], directory: Path) -> dict:
         os.dup2(null, 2)
         try:
             code = launch(cli, options, directory)
-        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(json.dumps({'ok': False, 'error': 'rn', 'message': str(error)}), flush=True)
             code = 1
         except BaseException:   # noqa: BLE001 - the forked session never returns into the adapter
@@ -1946,6 +1949,271 @@ def launch(cli: list[str], options: argparse.Namespace, directory: Path) -> int:
                 socket_path.unlink(missing_ok=True)
 
 
+def native_package_versions(project):
+    """Find installed iOS packages, including nested and pnpm dependencies."""
+    found, visited = set(), set()
+
+    def packages(folder):
+        if not folder.is_dir() or folder.resolve() in visited:
+            return
+        visited.add(folder.resolve())
+        for child in sorted(folder.iterdir()):
+            if child.name == '.pnpm':
+                for package_store in child.iterdir():
+                    packages(package_store / 'node_modules')
+                continue
+            if child.name.startswith('.'):
+                continue
+            candidates = child.iterdir() if child.name.startswith('@') and child.is_dir() else (child,)
+            for package in candidates:
+                spec = package / 'package.json'
+                if not spec.is_file():
+                    continue
+                resolved = package.resolve()
+                if (package / 'ios').is_dir() or (package / 'expo-module.config.json').is_file() or any(package.glob('*.podspec*')):
+                    metadata = json.loads(spec.read_text())
+                    if isinstance(metadata, dict):
+                        name, version = metadata.get('name'), metadata.get('version')
+                        if isinstance(name, str) and isinstance(version, str):
+                            found.add((name, version))
+                packages(resolved / 'node_modules')
+
+    workspace = project
+    for parent in (project, *project.parents):
+        package = parent / 'package.json'
+        if (parent / '.git').exists() or (package.is_file() and json.loads(package.read_text()).get('workspaces')):
+            workspace = parent
+            break
+    for directory in (project, *project.parents):
+        packages(directory / 'node_modules')
+        if directory == workspace:
+            break
+    if not visited:
+        raise ValueError('install project dependencies before fingerprinting')
+    return sorted(found)
+
+
+def native_fingerprint(project, toolchain, extra_inputs=()):
+    native = {}
+    ios = project / 'ios'
+    if ios.is_dir():
+        for folder, children, files in os.walk(ios):
+            children[:] = [name for name in children if name not in {'Pods', 'build', 'DerivedData', 'xcuserdata'}]
+            for name in files:
+                if name not in {'.DS_Store', '.xcode.env.local'}:
+                    path = Path(folder) / name
+                    native[path.relative_to(project).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    for name in ('app.config.js', 'app.config.ts', 'app.config.mjs', 'react-native.config.js', 'Podfile.lock', 'eas.json', *extra_inputs):
+        path = project / name
+        if path.is_file():
+            native[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        elif name in extra_inputs:
+            raise ValueError(f'native input does not exist: {name}')
+    config = project / 'app.json'
+    if config.is_file():
+        raw = json.loads(config.read_text())
+        expo = raw.get('expo')
+        if isinstance(expo, dict):
+            # Plugins may consume custom fields. Keep their full config when present.
+            native['app.json'] = expo if expo.get('plugins') else {key: value for key, value in expo.items() if key not in {'extra', 'description'}}
+        else:
+            native['app.json'] = {key: value for key, value in raw.items() if key != 'displayName'} if not ios.is_dir() else raw
+    if not native:
+        raise ValueError('no ios sources or prebuild config found')
+    receipt = {'version': 1, 'native': native, 'packages': native_package_versions(project), 'toolchain': toolchain}
+    return hashlib.sha256(json.dumps(receipt, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def splice_layout(shell, assets, asset_path):
+    """Validate the export as a tree relative to the release shell root."""
+    shell = shell.resolve()
+    exported = sorted(assets.rglob('*'))
+    if not exported:
+        return []
+    target = shell / asset_path
+    if not target.is_dir() or target.is_symlink() or not target.resolve().is_relative_to(shell):
+        raise ValueError(f'shell has no embedded asset directory at {asset_path}')
+    branches = {path.parent.relative_to(shell) for path in target.rglob('*') if path.is_file() and not path.is_symlink()}
+    if not branches:
+        raise ValueError(f'shell has no embedded asset files at {asset_path}')
+    files = []
+    for path in exported:
+        relative = path.relative_to(assets)
+        if path.is_symlink():
+            raise ValueError(f'export contains a link at {relative}')
+        if path.is_dir():
+            continue
+        if not path.is_file() or relative.parent not in branches:
+            raise ValueError(f'export asset {relative} has no matching directory in the shell; use the shell root as assets-dest')
+        dest = shell / relative
+        if dest.is_symlink() or not dest.resolve().is_relative_to(target.resolve()) or (dest.exists() and not dest.is_file()):
+            raise ValueError(f'export asset would overwrite an incompatible shell entry at {relative}')
+        files.append(relative)
+    return files
+
+
+def push(cli, options):
+    project = options.project.resolve()
+    if options.shared and not options.stage_only:
+        raise ValueError('--shared requires --stage-only')
+    for path in (options.bundle_path, options.assets_path):
+        if path.is_absolute() or '..' in path.parts or not path.parts:
+            raise ValueError('bundle and asset paths must be relative to the shell')
+    if options.shell:
+        with (options.shell.expanduser() / 'Info.plist').open('rb') as stream:
+            info = plistlib.load(stream)
+        toolchain = [info.get(key) for key in ('DTXcode', 'DTXcodeBuild', 'DTSDKName', 'DTSDKBuild')]
+        if not all(toolchain):
+            raise ValueError('the supplied shell must record its Xcode and simulator SDK versions in Info.plist')
+    elif sys.platform == 'darwin':
+        xcode = subprocess.check_output(['xcodebuild', '-version'], text=True, timeout=30).splitlines()
+        version = xcode[0].removeprefix('Xcode ').split('.')
+        version.extend(['0'] * (3 - len(version)))
+        sdk = ['xcrun', '--sdk', 'iphonesimulator']
+        toolchain = [f'{int(version[0]):02d}{int(version[1])}{int(version[2])}', xcode[1].removeprefix('Build version '),
+                     'iphonesimulator' + subprocess.check_output([*sdk, '--show-sdk-version'], text=True, timeout=30).strip(),
+                     subprocess.check_output([*sdk, '--show-sdk-build-version'], text=True, timeout=30).strip()]
+    else:
+        raise ValueError('pass --shell from the existing native build cache to read its Xcode and SDK versions')
+    fingerprint = native_fingerprint(project, toolchain, options.native_input)
+    layout = {'bundle': options.bundle_path.as_posix(), 'assets': options.assets_path.as_posix(), 'exporter': options.exporter,
+              'entry': options.entry_file}
+    key = hashlib.sha256(json.dumps([str(project), options.name, fingerprint, layout], sort_keys=True).encode()).hexdigest()
+    cache = options.cache_dir.expanduser().resolve() / key
+    print(f'Native fingerprint {fingerprint}', file=sys.stderr, flush=True)
+    if options.shell:
+        shell = options.shell.expanduser().resolve()
+        if shell.suffix != '.app' or not (shell / 'Info.plist').is_file():
+            raise ValueError('provide a locally built simulator .app as the shell')
+    else:
+        shells = list(cache.glob('*.app'))
+        if len(shells) != 1:
+            raise ValueError('native changed → full build needed; build and add the simulator .app, then pass --shell APP')
+        shell = shells[0]
+    hermesc = options.hermesc.expanduser().resolve() if options.hermesc else None
+    target = shell / options.bundle_path
+    if not target.is_file() or target.is_symlink() or not target.resolve().is_relative_to(shell):
+        raise ValueError(f'cached shell has no embedded bundle at {options.bundle_path}')
+    with tempfile.TemporaryDirectory(prefix='frostline-rn-') as work:
+        root = Path(work)
+        exported = root / 'export'
+        exported.mkdir()
+        bundle = root / 'bundle'
+        command = ['npx', '--no-install', 'expo', 'export:embed'] if options.exporter == 'expo' else [
+            'npx', '--no-install', 'react-native', 'bundle']
+        entry = options.entry_file or ('index.js' if options.exporter == 'react-native' else None)
+        if entry:
+            command.extend(('--entry-file', entry))
+        subprocess.run([*command, '--platform', 'ios', '--dev', 'false', '--minify', 'true',
+                        '--bundle-output', str(bundle), '--assets-dest', str(exported)],
+                       cwd=project, env={**os.environ, 'NODE_ENV': 'production'}, check=True)
+        if not bundle.is_file() or not bundle.stat().st_size:
+            raise ValueError('the exporter produced no bundle')
+        assets = splice_layout(shell, exported, options.assets_path)
+        app = root / shell.name
+        shutil.copytree(shell, app, symlinks=True)
+        restore_macho_modes(app)
+        protected = protected_shell_files(app)
+        compiled = embed_bundle(bundle, target, hermesc, project)
+        shutil.copyfile(compiled, app / options.bundle_path)
+        if assets:
+            shutil.rmtree(app / options.assets_path)
+            shutil.copytree(exported / options.assets_path, app / options.assets_path)
+        if options.exporter == 'expo' and (app / 'EXConstants.bundle').is_dir():
+            update_expo_constants(project, app / 'EXConstants.bundle')
+        if protected_shell_files(app) != protected:
+            raise ValueError('native files changed → build and add')
+        size = compiled.stat().st_size + sum((exported / path).stat().st_size for path in assets)
+        print(f'native unchanged → JS-only ({1 + len(assets)} files, {size / 1024:.1f} KB)', file=sys.stderr, flush=True)
+        args = ['add', str(app), '--name', options.name, '--no-warm'] if options.stage_only else ['push', str(app), '--name', options.name]
+        if options.shared:
+            args.append('--shared')
+        result = subprocess.run([*cli, *args]).returncode
+        if result == 0 and options.shell and not cache.is_dir():
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix='.new-', dir=cache.parent) as work:
+                staged = Path(work) / 'entry'
+                shutil.copytree(shell, staged / shell.name, symlinks=True)
+                try:
+                    staged.rename(cache)
+                except OSError:
+                    if not cache.is_dir():
+                        raise
+        return result
+
+
+MACHO_MAGICS = {bytes.fromhex(magic) for magic in (
+    'feedface', 'cefaedfe', 'feedfacf', 'cffaedfe', 'cafebabe', 'bebafeca', 'cafebabf', 'bfbafeca',
+)}
+
+
+def protected_shell_files(app):
+    protected = {}
+    for path in app.rglob('*'):
+        relative = path.relative_to(app)
+        metadata = any(part.casefold() == '_codesignature' for part in relative.parts) or path.name.casefold() in {'info.plist', 'embedded.mobileprovision'}
+        if path.is_symlink():
+            protected[relative] = os.readlink(path)
+        elif path.is_dir():
+            if metadata:
+                protected[relative] = None
+        elif path.is_file():
+            with path.open('rb') as source:
+                prefix = source.read(4)
+                if metadata or prefix in MACHO_MAGICS:
+                    checksum = hashlib.sha256(prefix)
+                    while block := source.read(1 << 20):
+                        checksum.update(block)
+                    protected[relative] = (checksum.hexdigest(), path.stat().st_mode & 0o111)
+    return protected
+
+
+def restore_macho_modes(app):
+    # Some CI artifact ZIPs strip executable modes. Keep signed Mach-O bytes intact.
+    for path in app.rglob('*'):
+        if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o111:
+            continue
+        with path.open('rb') as source:
+            magic = source.read(4)
+        if magic in MACHO_MAGICS:
+            path.chmod(0o755)
+
+
+def embed_bundle(bundle, previous, hermesc, project):
+    magic = bytes.fromhex('c61fbc03c103191f')
+    with previous.open('rb') as source:
+        expected = source.read(12)
+    if not expected.startswith(magic):
+        return bundle
+    with bundle.open('rb') as source:
+        actual = source.read(12)
+    if not actual.startswith(magic):
+        if not hermesc:
+            candidates = sorted((project / 'node_modules/react-native/sdks/hermesc').glob('*/hermesc'))
+            hermesc = next((path for path in candidates if path.parent.name == ('osx-bin' if sys.platform == 'darwin' else 'linux64-bin')), None)
+        if not hermesc:
+            raise ValueError('this shell embeds Hermes bytecode; pass the matching compiler with --hermesc')
+        compiled = bundle.with_suffix('.hbc')
+        subprocess.run([str(hermesc), '-emit-binary', '-O', '-out', str(compiled), str(bundle)], cwd=project, check=True)
+        bundle = compiled
+        with bundle.open('rb') as source:
+            actual = source.read(12)
+    if actual != expected:
+        raise ValueError('exported Hermes bytecode version does not match the shell')
+    return bundle
+
+
+def update_expo_constants(project, destination):
+    if destination.is_symlink():
+        raise ValueError('Expo constants bundle must be a physical directory')
+    script = subprocess.check_output([
+        'node', '-p', "require('path').join(require('path').dirname(require.resolve('expo-constants/package.json')), 'scripts/build/getAppConfig.js')",
+    ], cwd=project, text=True).strip()
+    subprocess.run(['node', script, str(project), str(destination)], cwd=project,
+                   env={**os.environ, 'NODE_ENV': 'production'}, check=True)
+
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog='frostline rn')
     parser.add_argument('--device', default=os.environ.get('FROSTLINE_DEVICE'))
@@ -1958,6 +2226,19 @@ def main() -> int:
     up.add_argument('--wait-for', metavar='LABEL')
     up.add_argument('--app-arg', action='append', default=[])
     up.add_argument('--up-option', action='append', default=[], help='a plain `frostline up` option, passed through')
+    incremental = sub.add_parser('push', help='export JavaScript locally and update a simulator release shell')
+    incremental.add_argument('name', help='registered app name')
+    incremental.add_argument('--project', type=Path, default=Path.cwd())
+    incremental.add_argument('--shell', type=Path, help='simulator release app built from the current native inputs')
+    incremental.add_argument('--cache-dir', type=Path, default=Path.home() / '.cache/frostline/rn-shells')
+    incremental.add_argument('--exporter', choices=('expo', 'react-native'), default='expo')
+    incremental.add_argument('--entry-file')
+    incremental.add_argument('--hermesc', type=Path, help='compiler matching the shell Hermes bytecode')
+    incremental.add_argument('--stage-only', action='store_true', help='install for a later CI suite launch')
+    incremental.add_argument('--shared', action='store_true', help='register a shared app with --stage-only')
+    incremental.add_argument('--bundle-path', type=Path, default=Path('main.jsbundle'))
+    incremental.add_argument('--assets-path', type=Path, default=Path('assets'))
+    incremental.add_argument('--native-input', action='append', default=[], metavar='FILE')
     sub.add_parser('status')
     reload = sub.add_parser('reload')
     reload.add_argument('--expect', metavar='LABEL', help='prove the reload: a fresh bundle, then this label on screen')
@@ -1969,6 +2250,8 @@ def main() -> int:
     if options.device:
         cli.extend(('--device', options.device))
     try:
+        if options.verb == 'push':
+            return push(cli, options)
         if options.verb == 'up':
             if not ipaddress.IPv4Address(options.host).is_loopback:
                 raise ValueError('the packager host must be an IPv4 loopback address')
@@ -1984,7 +2267,7 @@ def main() -> int:
             result = control(directory, options.verb)
         print(json.dumps(result), flush=True)
         return 0 if result.get('ok') else 1
-    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(json.dumps({'ok': False, 'error': 'rn', 'message': str(error)}), flush=True)
         return 1
 

@@ -15,6 +15,8 @@ import stat
 import sys
 import time
 from collections import deque
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -667,7 +669,28 @@ def added_unchanged(cfg, name, sig):
     return info
 
 
-def add_app(cfg, src, name=None, replace=True, shown=None, sig=None, name_fn=None, check=None, added_by=None):
+def is_registry_path(cfg: Config | SimpleNamespace, path: str | Path) -> bool:
+    return Path(path).resolve().is_relative_to(apps_dir(cfg).resolve())
+
+
+@contextmanager
+def app_install_lock(cfg: Config | SimpleNamespace, *, shared: bool = False) -> Generator[None]:
+    import fcntl
+
+    directory = apps_dir(cfg)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(directory / '.app-install.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise OSError('invalid app install lock')
+        fcntl.flock(fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def add_app(cfg, src, name=None, replace=True, shown=None, sig=None, name_fn=None, check=None, added_by=None, *, resources_only: bool = False):
     """Copy a simulator build into STATE/apps (readable by the service user), checked. Returns the app info.
     lab 4 L4-0224: name_fn maps the name to the one it is filed under (owner/name), check(dest) raises AddError when the caller
     may not replace an existing app there, added_by is recorded beside a shared app (its owner)."""
@@ -691,34 +714,46 @@ def add_app(cfg, src, name=None, replace=True, shown=None, sig=None, name_fn=Non
         check_signatures(app)
         dest = apps_dir(cfg) / ((name_fn or (lambda n: n))(alias) + '.app')
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists() and check:
-            check(dest)
-        if dest.exists():
-            if not replace:
-                raise AddError('%s is already added.' % dest.stem, None, 'frostline add --replace %s' % src)
-            old = dest.with_name('.old-%s-%d' % (dest.name, os.getpid()))
-            os.rename(dest, old)
-            shutil.rmtree(old, ignore_errors=True)
-        os.rename(app, dest)
-        src_rec = dest.with_name(dest.stem + '.source.json')   # lab 4 L4-0136: what `add` copied, so an unchanged build is kept
-        if sig:
-            tmp = src_rec.with_name(src_rec.name + '.%d' % os.getpid())
-            tmp.write_text(json.dumps({'sig': sig, 'copy': _digest(_tree_rows(dest)), 'at': round(time.time())}, sort_keys=True) + '\n')
-            os.replace(tmp, src_rec)
-        else:
-            src_rec.unlink(missing_ok=True)
-        by_rec = dest.with_name(dest.stem + '.added.json')   # lab 4 L4-0224: who added a shared app
-        if added_by and dest.parent == apps_dir(cfg):
-            by_rec.write_text(json.dumps({'by': added_by}) + '\n')
-        elif dest.parent == apps_dir(cfg):
-            by_rec.unlink(missing_ok=True)
-        info = app_info(dest)
-        if dest.parent != apps_dir(cfg):
-            info['name'], info['owner'] = '%s/%s' % (dest.parent.name, dest.stem), dest.parent.name
-        info['bytes'] = sum(p.stat().st_size for p in dest.rglob('*') if p.is_file() and not p.is_symlink())
-        if settings := launch_settings(dest, cfg):
-            info['launch'] = settings
-        return info
+        with app_install_lock(cfg):
+            if dest.exists() and check:
+                check(dest)
+            if resources_only:
+                from frostline_app_blobs import native_changed
+
+                if native_changed(dest, app):
+                    raise AddError('native files changed → build and add', nxt='frostline add PATH')
+            if dest.exists():
+                if not replace:
+                    raise AddError('%s is already added.' % dest.stem, None, 'frostline add --replace %s' % src)
+                old = dest.with_name('.old-%s-%d' % (dest.name, os.getpid()))
+                os.rename(dest, old)
+                try:
+                    os.rename(app, dest)
+                except OSError:
+                    os.rename(old, dest)
+                    raise
+                shutil.rmtree(old, ignore_errors=True)
+            else:
+                os.rename(app, dest)
+            src_rec = dest.with_name(dest.stem + '.source.json')   # lab 4 L4-0136: what `add` copied, so an unchanged build is kept
+            if sig:
+                tmp = src_rec.with_name(src_rec.name + '.%d' % os.getpid())
+                tmp.write_text(json.dumps({'sig': sig, 'copy': _digest(_tree_rows(dest)), 'at': round(time.time())}, sort_keys=True) + '\n')
+                os.replace(tmp, src_rec)
+            else:
+                src_rec.unlink(missing_ok=True)
+            by_rec = dest.with_name(dest.stem + '.added.json')   # lab 4 L4-0224: who added a shared app
+            if added_by and dest.parent == apps_dir(cfg):
+                by_rec.write_text(json.dumps({'by': added_by}) + '\n')
+            elif dest.parent == apps_dir(cfg):
+                by_rec.unlink(missing_ok=True)
+            info = app_info(dest)
+            if dest.parent != apps_dir(cfg):
+                info['name'], info['owner'] = '%s/%s' % (dest.parent.name, dest.stem), dest.parent.name
+            info['bytes'] = sum(p.stat().st_size for p in dest.rglob('*') if p.is_file() and not p.is_symlink())
+            if settings := launch_settings(dest, cfg):
+                info['launch'] = settings
+            return info
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

@@ -1950,9 +1950,10 @@ def unreadable_why(path):
 def stage_app(path, *, staging: Path | None = None):
     from frostline_appstage import stage_app as stage
 
-    if staging is not None:
-        return stage(path, staging, None, lambda path: rmtree_staged(path, private=True), Fail)
-    return stage(path, APPS, _verdict_helper(), rmtree_staged, Fail)
+    with H.app_install_lock(CFG, shared=True) if H.is_registry_path(CFG, path) else contextlib.nullcontext():
+        if staging is not None:
+            return stage(path, staging, None, lambda path: rmtree_staged(path, private=True), Fail)
+        return stage(path, APPS, _verdict_helper(), rmtree_staged, Fail)
 
 
 def rmtree_staged(path, *, private: bool = False):
@@ -2026,7 +2027,12 @@ class _LiveIds:
             pass
 
 
-def stage_live(path):
+def stage_live(path: str | Path):
+    with H.app_install_lock(CFG, shared=True) if H.is_registry_path(CFG, path) else contextlib.nullcontext():
+        return _stage_live(path)
+
+
+def _stage_live(path):
     """lab 4 L4-0140: stage a .app into its live slot. Same receipt contract as stage_app (every entry with its sha256), but an
     entry whose path, sha256 and mode equal the slot's current one is hard-linked from it, so an executable-only edit copies one
     file. The new tree is built beside the slot and swapped in by two renames; the slot's previous tree is then unlinked (a
@@ -12035,7 +12041,7 @@ def _relaunch_stage(s, a):
         raise Fail('usage', 'relaunch --app needs the device host, and this session runs without it (its darlingserver and device '
                    'jobs restart each generation); start it with `frostline up APP --dev` (or --variant device / services)',
                    variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % a.app)
-    a.app = _checked_member_app_path(a, a.app)
+    a.app = _resolve_caller_app(a, a.app) or _checked_member_app_path(a, a.app)
     if not (Path(a.app) / 'Info.plist').is_file():
         why = unreadable_why(a.app)   # lab 3 v50 (hand-ported onto lab 4 L4-0140's _relaunch_stage)
         if why:
@@ -12160,7 +12166,8 @@ def _app_only_refusal(s, a, fr):
     cur = s.get('app') or {}
     if not cur.get('dir') or not cur.get('app_name'):
         return 'the session does not name its staged app (start it with `frostline up APP --dev`)'
-    old, new = Path(cur['dir']) / 'expanded' / cur['app_name'], Path(a.app)
+    old = Path(cur['dir']) / 'expanded' / cur['app_name']
+    new = Path(_resolve_caller_app(a, a.app) or a.app)
     try:
         oi, ni = plistlib.loads((old / 'Info.plist').read_bytes()), plistlib.loads((new / 'Info.plist').read_bytes())
     except (OSError, ValueError) as e:

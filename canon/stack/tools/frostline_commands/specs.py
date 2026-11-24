@@ -2823,6 +2823,9 @@ class AddArgs:
     replace: bool = flag(
         True, "--replace", visibility=Visibility.HIDDEN, action="store_true"
     )
+    resources_only: bool = flag(
+        False, "--resources-only", visibility=Visibility.HIDDEN, action="store_true"
+    )
     force: bool = flag(
         False,
         "--force",

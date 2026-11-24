@@ -35,10 +35,8 @@ Routes (Bearer token on all but a bare /v1/health; one request per connection):
   GET  /v1/health                 {ok, service}; with a token also version, release, format, spool (the token's area), user
   POST /v1/cli                    {argv: [verb, ...], device?, timeout?, stdin_b64?} -> {rc, stdout_b64, stderr}
   POST /v1/upload?name=FILE       raw body -> {path}  (in the token's area; 2 GiB max)
-  GET  /v1/builds                account cache metadata visible to device and install tokens
-  GET  /v1/builds/SHA256         test whether an app archive is cached (install)
-  PUT  /v1/builds/SHA256         upload and verify an immutable app archive (install)
-  POST /v1/builds/SHA256         install a verified cached archive, with optional ref and commit metadata
+  POST /v1/app-delta             negotiate missing app file digests (install)
+  PUT  /v1/app-delta             verify missing blobs and prepare a bundle for add (install)
   GET  /v1/files?path=P           a file (bytes) or a folder (tar, regular files only) in the token's area
   POST /v1/flows?tree=NAME&base=H (drive) a plain tar of changed YAML files + .frostline-manifest.json -> {tree, written, ...}
   GET  /v1/devices/DEV/screenshot.png   one device's screen as a PNG (runs `screenshot -` like /v1/cli; pinned tokens too)
@@ -48,22 +46,52 @@ Loopback unless --listen names another address AND --i-understand-public is give
 or a reverse proxy with TLS). Tokens are kept as sha256 only (mode 600); every request is one audit line (0600; token name, verb,
 device, status, ms; never typed text or file contents).
 """
-import argparse, base64, errno, fcntl, hashlib, hmac, json, math, os, re, secrets, select, shutil, socket, stat, subprocess, sys, \
-    tarfile, tempfile, threading, time
-from collections.abc import Generator
+import argparse
+import base64
+import errno
+import fcntl
+import hashlib
+import hmac
+import json
+import math
+import os
+import re
+import secrets
+import select
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from socketserver import ThreadingUnixStreamServer
 from pathlib import Path
+from socketserver import ThreadingUnixStreamServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import frostline_artifacts as ART
-from frostline_cliux import BUILD_LOCALLY, removed_box_command
 import frostline_users as USERS
-from frostline_serve_policy import (APPNAME, DEVICE, GLOBAL_FLAGS, MCP_AUTH_ENV, RUNNAME, SCOPES, WAIT_CONDS, WORD,
-                                    Refused, device_for, is_admin, require_verb_scope, scopes_of)
-
+from frostline_cliux import BUILD_LOCALLY, removed_box_command
+from frostline_serve_policy import (
+    APPNAME,
+    DEVICE,
+    GLOBAL_FLAGS,
+    MCP_AUTH_ENV,
+    RUNNAME,
+    SCOPES,
+    WAIT_CONDS,
+    WORD,
+    Refused,
+    device_for,
+    is_admin,
+    require_verb_scope,
+    scopes_of,
+)
 from frostline_serve_policy import VERBS as VERBS
 
 MEMBER_WRAPPER = '/usr/local/bin/frostline'
@@ -79,11 +107,6 @@ AUDIT = CONF / 'audit.jsonl'
 SPOOL = Path(os.environ.get('FROSTLINE_SERVE_SPOOL') or Path.home() / '.local' / 'share' / 'frostline-serve' / 'spool')
 MAX_UPLOAD = 2 << 30
 MAX_JSON = 8 << 20
-BUILD_CACHE_BYTES = int(os.environ.get('FROSTLINE_SERVE_BUILD_CACHE_GB', '5')) << 30
-BUILD_HASH = re.compile(r'[a-f0-9]{64}')
-BUILD_ROUTE = re.compile(r'/v1/builds/(' + BUILD_HASH.pattern + ')')
-BUILD_CACHE_ENTRIES = 512
-BUILD_FORMATS = {'zip': '.zip', 'tar.gz': '.tar.gz', 'tgz': '.tgz', 'tar': '.tar'}
 AREA_QUOTA = int(os.environ.get('FROSTLINE_SERVE_SPOOL_GB', '20')) << 30   # per token: uploads, trees and outputs together
 UPLOAD_TTL_S = float(os.environ.get('FROSTLINE_SERVE_UPLOAD_TTL_S', '3600'))   # abandoned uploads swept after 1 h with no live session
 _LAST_SWEEP = [0.0]
@@ -221,52 +244,12 @@ def area(rec):
     return d
 
 
-def build_dir() -> Path:
-    directory = SPOOL / f'.builds-{os.getuid()}'
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if directory.is_symlink() or directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077:
-        raise Refused(507, 'space', 'the account build cache needs a private directory')
-    return directory
-
-
-@contextmanager
-def locked_build_cache() -> Generator[None]:
-    directory = build_dir()
-    fd = os.open(directory / '.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(fd)
-
-
-def build_blobs() -> list[Path]:
-    return [path for path in build_dir().iterdir() if BUILD_HASH.fullmatch(path.name) and path.is_file() and not path.is_symlink()]
-
-
-def build_info(blob: Path) -> dict[str, Any]:
-    try:
-        meta = json.loads(blob.with_suffix('.json').read_text())
-    except (OSError, ValueError):
-        meta = {}
-    return {'sha256': blob.name, 'bytes': blob.stat().st_size, 'ref': meta.get('ref'), 'commit': meta.get('commit')}
-
-
-def pin_build(digest: str, archive: Path) -> None:
-    blob = build_dir() / digest
-    with locked_build_cache():
-        if not blob.is_file() or blob.is_symlink():
-            raise Refused(404, 'build-missing', 'the account cache does not have this build')
-        os.link(blob, archive)
-        os.utime(blob, None)
-    with archive.open('rb') as data:
-        if hashlib.file_digest(data, 'sha256').hexdigest() != digest:
-            raise Refused(422, 'build-hash', 'the cached archive does not match its SHA-256')
-
-
 def inside(path, root):
     p, r = os.path.realpath(path), os.path.realpath(root)
     return p == r or p.startswith(r + '/')
+
+
+PRIVATE_SPOOL_NAMES = ART.PRIVATE_NAMES | {'.app-blobs'}
 
 
 def check_path(v, rec):
@@ -274,7 +257,7 @@ def check_path(v, rec):
     if not isinstance(v, str) or not v or '\0' in v or len(v) > 4096 or v.startswith('~'):
         raise Refused(403, 'path', 'a path in your area (no ~)')
     p = os.path.normpath(v if v.startswith('/') else os.path.join(area(rec), v))
-    if ART.PRIVATE_NAMES.intersection(Path(p).parts) or ART.PRIVATE_NAMES.intersection(Path(os.path.realpath(p)).parts):
+    if PRIVATE_SPOOL_NAMES.intersection(Path(p).parts) or PRIVATE_SPOOL_NAMES.intersection(Path(os.path.realpath(p)).parts):
         raise Refused(403, 'path', 'read retained files with frostline artifacts')
     if inside(p, area(rec)):
         return p
@@ -1439,7 +1422,7 @@ class H(BaseHTTPRequestHandler):
     # -- routes
     def dispatch(self, method):
         u = urlsplit(self.path)
-        upload = u.path in ('/v1/upload', '/v1/flows') or (method == 'PUT' and BUILD_ROUTE.fullmatch(u.path))
+        upload = (method == 'PUT' and u.path == '/v1/app-delta') or u.path in ('/v1/upload', '/v1/flows')
         n = self.body_length(MAX_UPLOAD if upload else MAX_JSON)
         if method in ('GET', 'DELETE') and n:
             raise Refused(400, 'usage', 'no body on %s' % method)
@@ -1489,10 +1472,6 @@ class H(BaseHTTPRequestHandler):
             return self.trust_root(rec, method, parse_qs(u.query, keep_blank_values=True), n)
         if u.path == '/v1/forward' and method == 'POST':
             return self.forward_stream(rec, parse_qs(u.query), n)
-        if u.path == '/v1/builds' and method == 'GET':
-            return self.list_builds(rec)
-        if match := BUILD_ROUTE.fullmatch(u.path):
-            return self.build(method, match[1], rec, n)
         if SCREENSHOT_ROUTE.fullmatch(u.path):
             return self.screenshot_route(rec, method, SCREENSHOT_ROUTE.fullmatch(u.path).group(1))
         if u.path == '/mcp':
@@ -1507,6 +1486,10 @@ class H(BaseHTTPRequestHandler):
             return self.files(rec, (parse_qs(u.query).get('path') or [''])[0])
         if u.path == '/v1/files' and method == 'DELETE':
             return self.delete_upload(rec, (parse_qs(u.query).get('path') or [''])[0])
+        if u.path == '/v1/app-push' and method == 'POST':
+            return self.app_push(rec, n)
+        if u.path == '/v1/app-delta' and method in ('POST', 'PUT'):
+            return self.app_delta(rec, method, n)
         if u.path == '/v1/upload' and method == 'POST':
             return self.upload(rec, (parse_qs(u.query).get('name') or [''])[0], n)
         if u.path == '/v1/sync' and method == 'POST':
@@ -1662,97 +1645,6 @@ class H(BaseHTTPRequestHandler):
                     channels.discard(child)
                     resources['socks'].discard(self.connection)
 
-    def list_builds(self, rec: dict[str, Any]) -> None:
-        self._verb = 'builds'
-        require_verb_scope(rec, 'apps')
-        with locked_build_cache():
-            builds = [build_info(blob) for blob in build_blobs()]
-        return self.send_json(200, {'ok': True, 'builds': builds})
-
-    def build(self, method: str, digest: str, rec: dict[str, Any], n: int) -> None:
-        self._verb = 'build'
-        require_verb_scope(rec, 'add')
-        blob = build_dir() / digest
-        if method == 'PUT':
-            self.cache_build(rec, blob, n)
-            return self.send_json(200, {'ok': True, 'sha256': digest})
-        if method == 'GET':
-            with locked_build_cache():
-                if not blob.is_file() or blob.is_symlink():
-                    raise Refused(404, 'build-missing', 'the account cache does not have this build')
-                os.utime(blob, None)
-                info = build_info(blob)
-            return self.send_json(200, {'ok': True, **info})
-        if method != 'POST':
-            raise Refused(405, 'usage', 'use GET, PUT or POST for a build')
-        try:
-            req = json.loads(self.rfile.read(n))
-        except ValueError:
-            raise Refused(400, 'usage', 'a JSON object is required') from None
-        if not isinstance(req, dict) or req.get('format') not in tuple(BUILD_FORMATS) or not isinstance(req.get('options'), list):
-            raise Refused(400, 'usage', 'a build format and add options are required')
-        ref, commit = req.get('ref'), req.get('commit')
-        if ref is not None and (not isinstance(ref, str) or len(ref) > 256 or not ref.isprintable()):
-            raise Refused(400, 'usage', 'ref must be printable text up to 256 characters')
-        if commit is not None and (not isinstance(commit, str) or not re.fullmatch(r'[a-fA-F0-9]{40}(?:[a-fA-F0-9]{24})?', commit)):
-            raise Refused(400, 'usage', 'commit must be a full Git commit hash')
-        with tempfile.TemporaryDirectory(prefix='build-', dir=area(rec)) as scratch:
-            archive = Path(scratch) / ('build' + BUILD_FORMATS[req['format']])
-            pin_build(digest, archive)
-            rc, out, err, ms, _ = self.cli_call(rec, {
-                'argv': ['add', str(archive), *req['options']], 'device': req.get('device'),
-            })
-            build = {'sha256': digest, 'bytes': archive.stat().st_size, 'ref': ref, 'commit': commit}
-            with locked_build_cache():
-                if rc == 0 and blob.is_file():
-                    build = build_info(blob)
-                    if ref is not None or commit is not None:
-                        build.update({key: value for key, value in (('ref', ref), ('commit', commit)) if value is not None})
-                        with tempfile.NamedTemporaryFile(mode='w', dir=blob.parent, prefix='.metadata-', delete=False) as temp:
-                            sidecar = Path(temp.name)
-                            try:
-                                json.dump({'ref': build['ref'], 'commit': build['commit']}, temp)
-                                temp.close()
-                                os.replace(sidecar, blob.with_suffix('.json'))
-                            finally:
-                                sidecar.unlink(missing_ok=True)
-        return self.send_json(200, {'ok': rc == 0, 'rc': rc, 'stdout_b64': base64.b64encode(out).decode(),
-                                    'stderr': err.decode(errors='replace')[-20000:], 'ms': ms, 'build': build})
-
-    def cache_build(self, rec: dict[str, Any], blob: Path, n: int) -> None:
-        if not 0 < n <= BUILD_CACHE_BYTES:
-            raise Refused(507, 'space', 'the archive is larger than the build cache')
-        deadline = time.monotonic() + UPLOAD_BASE_S + n / UPLOAD_RATE
-        sha = hashlib.sha256()
-        with room(rec, n), tempfile.NamedTemporaryFile(dir=blob.parent, prefix='.upload-') as tmp:
-            left = n
-            while left:
-                if time.monotonic() > deadline:
-                    raise Refused(408, 'timeout', 'the upload was too slow')
-                data = self.rfile.read1(min(left, 1 << 20))
-                if not data:
-                    raise Refused(400, 'usage', 'the body ended early')
-                sha.update(data)
-                tmp.write(data)
-                left -= len(data)
-            if sha.hexdigest() != blob.name:
-                raise Refused(422, 'build-hash', 'the upload does not match its SHA-256')
-            tmp.flush()
-            with locked_build_cache():
-                blobs = sorted((old for old in build_blobs() if old != blob), key=lambda old: old.stat().st_mtime_ns)
-                used = sum(old.stat().st_size for old in blobs)
-                count = len(blobs)
-                for old in blobs:
-                    if used + n <= BUILD_CACHE_BYTES and count < BUILD_CACHE_ENTRIES:
-                        break
-                    count -= 1
-                    used -= old.stat().st_size
-                    old.unlink()
-                    old.with_suffix('.json').unlink(missing_ok=True)
-                blob.unlink(missing_ok=True)
-                os.fchmod(tmp.fileno(), 0o400)
-                os.link(tmp.name, blob)
-
     def delete_upload(self, rec, p):
         """Delete one regular file the token uploaded under SPOOL/<token>/up/, without following symlinks."""
         self._verb = 'files-delete'
@@ -1862,7 +1754,7 @@ class H(BaseHTTPRequestHandler):
             if depth > 32:
                 return
             for e in sorted(os.listdir(dfd)):
-                if e in ART.PRIVATE_NAMES:
+                if e in PRIVATE_SPOOL_NAMES:
                     continue
                 try:
                     st = os.stat(e, dir_fd=dfd, follow_symlinks=False)
@@ -1893,13 +1785,17 @@ class H(BaseHTTPRequestHandler):
         finally:
             os.close(top_fd)
 
-    def upload(self, rec, name, n):
+    def upload(self, rec: dict[str, Any], name: str, n: int) -> None:
         self._verb = 'upload'
         _maybe_sweep_uploads()
         if not NAME.fullmatch(name):
             raise Refused(400, 'usage', 'name=FILE (a plain name)')
         if not ({'install', 'admin'} & scopes_of(rec)):
             raise Refused(403, 'scope', 'uploads need install or admin')
+        path = self.receive_upload(rec, name, n)
+        self.send_json(200, {'ok': True, 'path': str(path), 'bytes': n})
+
+    def receive_upload(self, rec: dict[str, Any], name: str, n: int) -> Path:
         # review 3 T3: the quota is reserved as the bytes arrive (a declared 2 GiB trickled at one byte per 27 s held it all),
         # and the body has a deadline (60 s + 256 KiB/s)
         deadline = time.time() + UPLOAD_BASE_S + n / UPLOAD_RATE
@@ -1928,7 +1824,136 @@ class H(BaseHTTPRequestHandler):
         except BaseException:
             shutil.rmtree(d, ignore_errors=True)
             raise
-        return self.send_json(200, {'ok': True, 'path': str(d / name), 'bytes': n})
+        return d / name
+
+    def app_push(self, rec: dict[str, Any], length: int) -> None:
+        """Install and restart in one device-scoped transaction."""
+        require_verb_scope(rec, 'add')
+        require_verb_scope(rec, 'relaunch')
+        self._verb = 'app-push'
+        try:
+            spec = json.loads(self.rfile.read(length))
+        except ValueError as error:
+            raise Refused(400, 'usage', 'app push takes a JSON object') from error
+        if not isinstance(spec, dict) or not isinstance(spec.get('name'), str) or USERS.app_name_error(spec['name']):
+            raise Refused(400, 'usage', 'app push needs an app name')
+        device = device_for(rec, spec.get('device'))
+        source = check_path(spec.get('source'), rec)
+        path = Path(source)
+        if path.name != 'assembled.tar' or path.parent.parent != area(rec) / 'up':
+            raise Refused(400, 'usage', 'push requires an app delta staging path')
+        CONF.mkdir(parents=True, mode=0o700, exist_ok=True)
+        lock_path = CONF / ('.push-' + hashlib.sha256((device or '').encode()).hexdigest()[:16])
+        fd = os.open(lock_path, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Refused(507, 'space', 'device push lock is unavailable')
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise Refused(409, 'busy', 'another app push is running on this device') from error
+            rc, out, err = self.install_and_restart(rec, device, source, spec['name'])
+        finally:
+            os.close(fd)
+        self.send_json(200, {'ok': rc == 0, 'rc': rc, 'stdout_b64': base64.b64encode(out).decode(),
+                             'stderr': err.decode(errors='replace')[-20000:]})
+
+    def install_and_restart(self, rec: dict[str, Any], device: str | None, source: str, name: str) -> tuple[int, bytes, bytes]:
+        def run(*args: str) -> tuple[int, bytes, bytes]:
+            rc, out, err, _, _ = self.cli_call(rec, {'argv': [*args, '--json'], 'device': device})
+            return rc, out, err
+
+        def details(result: tuple[int, bytes, bytes]) -> dict[str, Any]:
+            try:
+                data = json.loads(result[1].splitlines()[-1])
+                return data if isinstance(data, dict) else {}
+            except (IndexError, ValueError):
+                return {}
+
+        previous = details(run('status'))
+        installed = run('add', source, '--name', name, '--no-warm', '--replace', '--resources-only')
+        if installed[0]:
+            return installed
+        result = run('relaunch', '--app', name)
+        if not result[0]:
+            return result
+        failure = details(result)
+        if failure.get('needs') == 'down + up' and isinstance(previous.get('session'), str):
+            stopped = run('down', '--session', previous['session'])
+            if stopped[0]:
+                return stopped
+        elif failure.get('error') != 'no-session':
+            return result
+        return run('up', name, '--dev')
+
+    def app_delta(self, rec: dict[str, Any], method: str, length: int) -> None:
+        from frostline_app_blobs import (
+            BlobMiss,
+            BlobStore,
+            manifest_files,
+            write_archive,
+        )
+
+        self._verb = 'app-delta'
+        if not ({'install', 'admin'} & scopes_of(rec)):
+            raise Refused(403, 'scope', 'app deltas need install or admin')
+        _maybe_sweep_uploads()
+        store = BlobStore(area(rec) / '.app-blobs')
+        incoming = output = None
+        complete = False
+        try:
+            if method == 'POST':
+                blobs = manifest_files(json.loads(self.rfile.read(length)))
+                with store.locked():
+                    missing = store.missing(blobs)
+                self.send_json(200, {'missing': missing})
+                return
+
+            incoming = self.receive_upload(rec, 'delta.tar', length)
+            with incoming.open('rb') as source:
+                header = source.readline(MAX_JSON + 1)
+                if len(header) > MAX_JSON or not header.endswith(b'\n'):
+                    raise ValueError('app delta must start with a bounded manifest')
+                spec = json.loads(header)
+                if not isinstance(spec, dict):
+                    raise ValueError('app delta manifest must be an object')
+                name = spec.get('name')
+                if (not isinstance(name, str) or not name.endswith('.app') or '/' in name or '\\' in name
+                        or name.startswith('.') or len(os.fsencode(name)) > 255 or any(ord(c) < 32 or ord(c) == 127 for c in name)):
+                    raise ValueError('app delta needs a plain .app name')
+                rows = spec.get('files')
+                blobs = manifest_files(rows)
+                sent = spec.get('sent')
+                if not isinstance(sent, list) or any(not isinstance(key, str) or key not in blobs for key in sent):
+                    raise ValueError('unexpected blob in app delta')
+                if len(set(sent)) != len(sent) or sum(blobs[key] for key in sent) != length - len(header):
+                    raise ValueError('app delta size does not match its manifest')
+                output = incoming.with_name('assembled.tar')
+                expanded = sum((row[1] if len(row) == 3 else 0) + 12288 for row in rows.values()) + (32 << 10)
+                with store.locked(), room(rec, expanded + sum(blobs[key] + INODE_COST for key in sent), floor=True):
+                    absent = set(store.missing(blobs, touch=True))
+                    if absent.difference(sent):
+                        raise Refused(409, 'app-delta-miss', 'the app cache changed during upload')
+                    store.put_batch(blobs, sent, source)
+                    if store.missing(blobs):
+                        raise Refused(409, 'app-delta-miss', 'the app cache changed during upload')
+                    write_archive(store, output, name, rows)
+            self.send_json(200, {'path': str(output)})
+            complete = True
+        except BlobMiss as error:
+            raise Refused(409, 'app-delta-miss', str(error)) from error
+        except (ValueError, tarfile.TarError, UnicodeError) as error:
+            raise Refused(400, 'app-delta', str(error)) from error
+        finally:
+            if incoming:
+                incoming.unlink(missing_ok=True)
+                if not complete:
+                    if output:
+                        output.unlink(missing_ok=True)
+                    try:
+                        incoming.parent.rmdir()
+                    except OSError:
+                        pass
 
     def sync(self, rec, tree, base, n):
         self._verb = 'flows'
@@ -1958,22 +1983,10 @@ class H(BaseHTTPRequestHandler):
         if isinstance(req, dict) and isinstance(req.get('argv'), list) and [str(x) for x in req['argv']][:1] == ['artifacts']:
             self._verb = 'artifacts'
             return self.artifacts_cli(rec, [str(x) for x in req['argv']])
-        if isinstance(req, dict) and 'cached_apps' in req:
+        if isinstance(req, dict) and 'staged_apps' in req:
             rc, out, err, ms, argv = self.compare_builds(rec, req)
         else:
             rc, out, err, ms, argv = self.cli_call(rec, req)
-        if rc == 0 and argv[:1] == ['apps']:
-            with locked_build_cache():
-                builds = [build_info(blob) for blob in build_blobs()]
-            lines = out.rstrip(b'\n').split(b'\n')
-            try:
-                answer = json.loads(lines[-1])
-                answer['cached_builds'] = builds
-                lines[-1] = json.dumps(answer).encode()
-                out = b'\n'.join(lines) + b'\n'
-            except (ValueError, TypeError):
-                for build in builds:
-                    out += ('Cached ' + build['sha256'] + ''.join(f' {build[key]}' for key in ('ref', 'commit') if build.get(key)) + '\n').encode()
         return self.send_json(200, {'ok': rc == 0, 'rc': rc, 'stdout_b64': base64.b64encode(out).decode(),
                                     'stderr': err.decode(errors='replace')[-20000:], 'ms': ms})
 
@@ -1982,25 +1995,25 @@ class H(BaseHTTPRequestHandler):
         require_verb_scope(rec, 'compare')
         from frostline_human import AddError, unpack_source
 
-        builds, argv = req['cached_apps'], req.get('argv')
+        builds, argv = req['staged_apps'], req.get('argv')
         if (not isinstance(argv, list) or argv[:1] != ['compare'] or not isinstance(builds, dict)
                 or set(builds) != {'base-app', 'head-app'}
-                or any(not isinstance(value, str) or not BUILD_HASH.fullmatch(value) for value in builds.values())):
-            raise Refused(400, 'usage', 'compare takes the SHA-256 hashes for base-app and head-app')
+                or any(not isinstance(value, str) for value in builds.values())):
+            raise Refused(400, 'usage', 'compare takes the staged archives for base-app and head-app')
         if any(str(arg).partition('=')[0] in ('--base-app', '--head-app', '--base', '--head') for arg in argv[1:]):
-            raise Refused(400, 'usage', 'choose cached builds or compare path arguments')
+            raise Refused(400, 'usage', 'choose staged builds or compare path arguments')
         device_for(rec, req.get('device'))
         with tempfile.TemporaryDirectory(prefix='compare-', dir=area(rec)) as scratch:
             root = Path(scratch)
             with room(rec, 0, upfront=False) as quota:
-                for role, digest in builds.items():
+                for role, value in builds.items():
                     dest = root / role
                     dest.mkdir()
-                    archive = root / (role + '.archive')
-                    pin_build(digest, archive)
+                    archive = Path(check_path(value, rec))
+                    if archive.name != 'assembled.tar' or archive.parent.parent != area(rec) / 'up':
+                        raise Refused(400, 'usage', 'compare requires app delta staging paths')
                     try:
                         app = unpack_source(archive, dest, reserve=quota.more)
-                        archive.unlink()
                     except AddError as error:
                         raise Refused(422, 'build-format', str(error)) from error
                     argv = [*argv, '--' + role, str(app)]
@@ -2481,6 +2494,7 @@ def agent_listener(path):
 
 def serve_agent_device():
     import signal
+
     import frostline_agent_device as AD
 
     member = agent_device_member()

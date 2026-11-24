@@ -117,6 +117,21 @@
         "const": true
       },
       {
+        "name": "resources_only",
+        "flags": [
+          "--resources-only"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": true
+      },
+      {
         "name": "force",
         "flags": [
           "--force"
@@ -213,7 +228,8 @@
           6,
           7,
           8,
-          9
+          9,
+          10
         ]
       }
     ],

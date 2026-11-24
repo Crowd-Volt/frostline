@@ -15,6 +15,7 @@ import time
 import types
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from _scratch import scratch_dir
@@ -173,6 +174,34 @@ class Signature(unittest.TestCase):
                 H.add_app(cfg, self.d / 'src')
             self.assertEqual(chk.call_count, 1)
             self.assertEqual((good / 'X.app' / 'marker').read_text(), 'the copy that works')
+
+    def test_resource_only_install_refuses_native_replacement(self) -> None:
+        cfg = argparse.Namespace(state=self.d / 'state')
+        installed = self.d / 'apps'
+        current = installed / 'Demo.app'
+        current.mkdir(parents=True)
+        (current / 'native').write_bytes(bytes.fromhex('cffaedfe') + b'old')
+        source = self.d / 'Demo.app'
+        source.mkdir()
+        (source / 'native').write_bytes(bytes.fromhex('cffaedfe') + b'new')
+        with mock.patch.object(H, 'apps_dir', return_value=installed), mock.patch.object(H, 'check_build'), mock.patch.object(H, 'check_signatures'):
+            (source / 'Info.plist').write_bytes(b'plist')
+            with self.assertRaisesRegex(H.AddError, 'native files changed'):
+                H.add_app(cfg, source, resources_only=True)
+        self.assertEqual((current / 'native').read_bytes(), bytes.fromhex('cffaedfe') + b'old')
+
+    def test_install_lock_rejects_symlinks_in_private_registry(self) -> None:
+        cfg = SimpleNamespace(state=self.d / 'state')
+        installed = self.d / 'apps'
+        installed.mkdir()
+        path = installed / '.app-install.lock'
+        target = self.d / 'target'
+        target.touch()
+        path.symlink_to(target)
+        with mock.patch.object(H, 'apps_dir', return_value=installed), self.assertRaises(OSError):
+            with H.app_install_lock(cfg):
+                self.fail('symlink was used as a lock')
+
 
 
 class GcBox(unittest.TestCase):
