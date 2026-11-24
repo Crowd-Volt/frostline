@@ -4,6 +4,7 @@
   T2 `push-file` of a path that does not exist: one JSON object whenever stdout is not a terminal.
   T3 `ocr --text TEXT` with TEXT not on screen: class not-found, with what the OCR did read.
 Run: python3 -m unittest canon/stack/tools/tests/test_r25_typed_errors.py"""
+import argparse
 import contextlib
 import importlib.util
 import io
@@ -71,6 +72,22 @@ class Screenshot(unittest.TestCase):
             row = json.loads(out.strip().splitlines()[-1])
             self.assertEqual((code, row['ok'], row['error'], row['next'], row['cmd']), (rc, False, cls, 'frostline help screenshot', 'screenshot'))
             self.assertIsNone(row['path'])
+
+    def test_directory_destination_fails_before_the_client_requests_a_frame(self) -> None:
+        with tempfile.TemporaryDirectory() as dest, mock.patch.object(FCL, 'fetch_png') as capture:
+            code, out, _ = run_client(['screenshot', dest, '--json'])
+        capture.assert_not_called()
+        result = json.loads(out)
+        self.assertEqual((code, result['error']), (2, 'usage'))
+        self.assertIn('directory', result['message'])
+        self.assertIn('screenshot PATH', result['next'])
+
+    def test_directory_destination_fails_before_the_direct_cli_opens_a_session(self) -> None:
+        with tempfile.TemporaryDirectory() as dest, mock.patch.object(F, 'live_session') as session:
+            with self.assertRaises(F.Fail) as rejected:
+                F.cmd_screenshot(argparse.Namespace(path=dest))
+        self.assertEqual(rejected.exception.kind, 'usage')
+        session.assert_not_called()
 
     def test_success_is_unchanged(self):
         with mock.patch.object(FCL, 'fetch_png', return_value=('/tmp/x.png', None)):

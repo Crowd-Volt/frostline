@@ -3807,7 +3807,14 @@ def main():
         dest = Path(shot_path).expanduser() if shot_path not in (None, '-') else local_png('frostline')
         if shot_path == '-':
             os.execve(SUDO, sudo_argv(passthrough, interactive), env_for(True))
-        path, err = fetch_png(interactive, dest, extra=shot_extra)
+        import frostline_errors as ERR
+
+        refusal = ERR.screenshot_destination(dest, create_parents=False)
+        if refusal:
+            error, message, next_step = refusal
+            path, err = None, {'error': error, 'message': message, 'next': next_step, 'exit': 2}
+        else:
+            path, err = fetch_png(interactive, dest, extra=shot_extra)
         if path:
             if json_out:
                 print(json.dumps({'ok': True, 'cmd': 'screenshot', 'path': path, 'message': None}))

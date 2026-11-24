@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+import frostline_errors as ERR
 import frostline_human as H
 import frostline_ui as U
 import frostline_users as USERS
@@ -50,6 +51,21 @@ def screenshot(
     *,
     on_frame: Callable[[bytes, int, int], None] | None = None,
 ) -> Result | None:
+    scale = getattr(a, "scale", None)
+    if scale is not None and scale not in (1, 2, 3):
+        raise host.Fail(
+            "usage",
+            f"invalid screenshot scale {scale!r}; use 1, 2 or 3",
+            next="frostline screenshot PATH --native --scale 3",
+        )
+    if a.path == "-":
+        host.check_read_sources()
+    elif a.path:
+        refusal = ERR.screenshot_destination(Path(a.path), create_parents=True)
+        if refusal:
+            error, message, next_step = refusal
+            raise host.Fail(error, message, next=next_step)
+
     encode = host.png_bytes
     if getattr(a, "alpha", False):
         from frostline_record import png
@@ -93,7 +109,6 @@ def screenshot(
         if o != 1:
             out["orientation"] = o
         if a.path == "-":
-            host.check_read_sources()
             sys.stdout.buffer.write(image)
             sys.stdout.flush()
             out["path"] = "-"
@@ -142,7 +157,6 @@ def screenshot(
     if o != 1:
         out["orientation"] = o
     if a.path == "-":
-        host.check_read_sources()
         sys.stdout.buffer.write(image)
         sys.stdout.flush()
         out["path"] = "-"
@@ -206,6 +220,7 @@ SCREENSHOT = Command(
                 "frostline_commands/observation.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
+                "frostline_errors.py",
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
