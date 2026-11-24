@@ -17227,7 +17227,7 @@ def main(*, session_limit=None):
         sys.exit(frostline_bench.main(argv[1:], [sys.executable, '-B', str(Path(CLI_FILE).resolve())], json_out=not HUMAN))
     if argv[:1] == ['client'] and not CU.help_requested(argv[1:]):   # lab 4: the laptop client, handed out by the box (frostline_laptop.py)
         import frostline_laptop
-        sys.exit(frostline_laptop.run(argv[1:], json_out=not HUMAN))
+        sys.exit(frostline_laptop.run(argv[1:], json_out=not HUMAN, release=kit_version().get('release')))
     if argv[:1] == ['skill']:   # the agent cheat sheet shipped in the kit (docs/agent/SKILL.md)
         import frostline_skill
         sys.exit(frostline_skill.run(argv[1:], json_out=not HUMAN))
@@ -17270,6 +17270,10 @@ def main(*, session_limit=None):
             sys.exit(0)
         known = set(CU.public_verbs(parser())) | set(CU.EXTRA_VERBS)
         if topic and CU.ALIASES.get(topic, topic) not in known:
+            from frostline_ext import shipped_extensions
+            if row := next((row for row in shipped_extensions() if row['name'] == topic), None):
+                print(json.dumps({'ok': True, 'cmd': 'help', 'extensions': [row]}) if not HUMAN else row['description'] + '\n' + row['example'])
+                sys.exit(0)
             msg, nxt = CU.suggest_verb(parser(), topic)
             emit({'ok': False, 'cmd': 'help', 'error': 'usage', 'message': msg, 'next': nxt})
             sys.exit(EXIT['usage'])

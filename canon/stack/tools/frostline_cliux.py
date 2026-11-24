@@ -253,6 +253,11 @@ def suggest_flags(p, verb, unknown):
 def usage_extra(p, argv, message):
     """extra fields for a usage error: {'did_you_mean': [...], 'next': '...', 'message': better text}. Never raises."""
     try:
+        import frostline_ext as EXT
+
+        if moved := EXT.replacement(argv):
+            old, new = moved
+            return {'message': f'{old} moved. Use {new}.', 'next': new}
         verb = next((x for x in argv if not x.startswith('-')), None)
         if 'invalid choice' in message and message.startswith('argument cmd:'):
             word = message.split("'")[1] if "'" in message else verb
@@ -558,6 +563,8 @@ The tools mirror the CLI verbs (up, tap, screenshot, ui_tree, ...); the `help` t
 
 def help_all(p):
     """every public verb with one line (frostline help --all): the short `frostline help` lists only the common ones"""
+    import frostline_ext as EXT
+
     sub = _sub(p)
     summaries = {ca.dest: ca.help for ca in (sub._choices_actions if sub is not None else [])}
     rows = []
@@ -570,7 +577,7 @@ def help_all(p):
     lines = ['frostline: every verb (%d). `frostline VERB --help` has options and examples; `frostline help --json` is the same for agents.' % len(rows), '']
     lines += ['  %s  %s' % (n.ljust(w), s[:150]) for n, s in rows]
     lines += ['', 'also: --device NAME anywhere on the line picks the device; --json prints one JSON object.']
-    return lines
+    return lines + EXT.extension_help()
 
 
 GLOBAL_FLAGS = [
@@ -657,6 +664,8 @@ def _verb(name, sp, summary):
 def help_json(p, exit_codes=None, version=None, only=None, limit=None):
     """the whole CLI surface as one object: verbs with their options (type, default, choices, unit), examples, global flags,
     units, exit codes and aliases. `only` = one verb."""
+    import frostline_ext as EXT
+
     sub = _sub(p)
     summaries = {ca.dest: ca.help for ca in (sub._choices_actions if sub is not None else [])}
     verbs = [_verb(n, sp, summaries.get(n)) for n, sp in public_verbs(p).items()]
@@ -671,6 +680,9 @@ def help_json(p, exit_codes=None, version=None, only=None, limit=None):
     out = {'ok': True, 'cmd': 'help', 'verbs': verbs, 'global_flags': GLOBAL_FLAGS, 'units': UNITS,
            'aliases': dict(ALIASES), 'output': 'every verb prints one JSON object on stdout when piped or with --json; '
            'ok=false carries error, message and next (the command to run next)'}
+    extensions = [row for row in EXT.shipped_extensions() if not only or row['name'] == only]
+    if extensions:
+        out['extensions'] = extensions
     if exit_codes:
         out['exit_codes'] = {k: v for k, v in sorted(exit_codes.items(), key=lambda kv: kv[1])}
     if version:

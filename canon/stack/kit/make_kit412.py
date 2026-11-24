@@ -247,6 +247,7 @@ for t in TOOLS:
 put('libexec/frostline/frostline-matrix', S / 'tools/frostline_matrix.py', mode=0o755)
 put('libexec/frostline/frostline-rn', S.parent / 'extensions/rn/frostline-rn', mode=0o755)
 put('libexec/frostline/frostline-reload-rn', S.parent / 'extensions/rn/frostline-reload-rn', mode=0o755)
+put('libexec/frostline/rn.extension.json', S.parent / 'extensions/rn/extension.json')
 put('libexec/frostline/rn/markers.json', S.parent / 'extensions/rn/markers.json')
 put('libexec/frostline/rn/observer/js_console.m', S.parent / 'extensions/rn/observer/js_console.m')
 put('libexec/frostline/workflows.py', S / 'extensions/workflows.py')

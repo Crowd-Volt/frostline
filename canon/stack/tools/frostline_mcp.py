@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import frostline_artifacts as ART
@@ -176,7 +177,10 @@ def run_input(args):
     return argv, data
 
 
-search = CODE.search
+def search(args: object) -> dict[str, Any]:
+    from frostline_ext import shipped_extensions
+
+    return CODE.search(args, extensions=shipped_extensions())
 
 
 def resolve_file(args, files):

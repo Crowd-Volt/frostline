@@ -2929,7 +2929,7 @@ def dispatch_extension(raw, env_dev, session):
         return
     path, fd = resolved
     try:
-        device = device if device is not None else env_dev
+        device = device or env_dev or read_default_device()
         if problem := USERS.device_name_error(device):
             sys.exit(_out_fail(verb, json_out, problem, 'frostline help', error='usage'))
         try:

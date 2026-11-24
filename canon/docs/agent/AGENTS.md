@@ -20,6 +20,8 @@ frostline record /tmp/take --seconds 5 --video --min-frames 1   # a clip as evid
 frostline down --all --wait               # end: every device of yours, and proof that nothing is left
 ```
 
+For a React Native or Expo development build, run `frostline rn up MyApp --port 8081 --wait-for Home` on the machine running Metro. Use your own ready label.
+
 ## Rules
 
 - Piped output is one JSON object. Check `ok`; when an error has `next`, run it.

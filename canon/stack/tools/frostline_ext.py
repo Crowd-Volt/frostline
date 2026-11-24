@@ -9,12 +9,15 @@ Extension contract notes:
   as `$0` (requiring usable `/dev/fd` / procfs) and must not locate support files via `$0`.
 """
 
+from collections.abc import Iterator
 import errno
+import json
 import os
 from pathlib import Path
 import re
 import stat
 import sys
+from typing import TypedDict
 
 # Keep in sync with frostline.py's top-level parser. Early verbs, aliases and the
 # separate serve entry point are reserved by the client too.
@@ -27,8 +30,63 @@ PARSER_VERBS = frozenset("""
     trust type ui-tree up use wait wait-for wait-home wait-stable watch
 """.split())
 SHIPPED_WORKFLOWS = frozenset(("compare", "explore", "session", "use"))
-RESTRICTED_SHIPPED_VERBS = SHIPPED_WORKFLOWS
 NAME = re.compile(r'[a-z][a-z0-9-]{0,31}')
+
+
+class Extension(TypedDict):
+    name: str
+    description: str
+    example: str
+    replaces: dict[str, str]
+
+
+def extension_dir(prefix: str | Path | None = None) -> Path:
+    kit = Path(prefix) if prefix is not None else Path(__file__).resolve().parents[2]
+    return kit / 'libexec' / 'frostline'
+
+
+def shipped_extensions(prefix: str | Path | None = None) -> Iterator[Extension]:
+    """Describe the kit's top-level extension executables without executing them."""
+    root = extension_dir(prefix)
+    for path in sorted(root.glob('frostline-*')):
+        name = path.name.removeprefix('frostline-')
+        if not NAME.fullmatch(name) or not _shipped(path):
+            continue
+        manifest = root / (name + '.extension.json')
+        try:
+            row = json.loads(manifest.read_text())
+        except (OSError, ValueError):
+            row = {}
+        if not isinstance(row, dict):
+            row = {}
+        yield {
+            'name': name,
+            'description': row.get('description') or 'Shipped Frostline extension',
+            'example': row.get('example') or f'frostline {name} --help',
+            'replaces': row.get('replaces', {}),
+        }
+
+
+def extension_help() -> list[str]:
+    rows = list(shipped_extensions())
+    return ['', 'Installed extensions', *[
+        f'  {row["name"]:<25} {row["description"]}' for row in rows
+    ]] if rows else []
+
+
+def replacement(argv: list[str]) -> tuple[str, str] | None:
+    if not argv:
+        return None
+    command = argv[0]
+    words = argv[1:]
+    if '--' in words:
+        words = words[:words.index('--')]
+    for row in shipped_extensions():
+        for old, new in row['replaces'].items():
+            verb, _, flag = old.partition(' ')
+            if verb == command and (not flag or any(word.partition('=')[0] == flag for word in words)):
+                return old, new
+    return None
 
 
 def command(argv):
@@ -197,10 +255,10 @@ def resolve_shipped_adapter(kind: str, prefix: Path) -> tuple[Path, int] | None:
 
 def resolve_open(name, prefix, search_path, *, restricted, shipped_only: bool = False):
     """Resolve an extension and return (path, pinned_fd) bound to the exact validated file object."""
-    if not NAME.fullmatch(name) or (restricted and name not in RESTRICTED_SHIPPED_VERBS):
+    if not NAME.fullmatch(name):
         return None
     filename = 'frostline-' + name
-    shipped = Path(prefix) / 'libexec' / 'frostline' / filename
+    shipped = extension_dir(prefix) / filename
     if (fd := _open_pinned_file(shipped, shipped=True)) is not None:
         return shipped, fd
     if restricted or shipped_only:

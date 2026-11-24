@@ -323,12 +323,9 @@ Newer tools again on the 4.37.8 runtime: the core, the prebuilt files, the launc
   **This changes what a native take leaves behind: a video, not one PNG file per frame.** Pass `--quality full` for the
   PNG frames. Takes that need the frames choose it themselves (`--strip`, `--slowmo`, `--trim-idle`, `--video-format`,
   and `frostline capture`).
-- **An Expo dev-client app started with `--metro` or `--metro-url` loads its JavaScript from a current Metro again.**
-  The kit's Metro front made every request to the dev server take 6 seconds (it waited for Metro to close the
-  connection) and passed a rewritten manifest on with broken framing, so the dev launcher stayed on its home screen
-  ("No development servers found") while `up` reported `ok`. This was already so in 4.37.8.2 and 4.37.7.2. If a launch
-  still stops on the launcher's home screen: tap "Enter URL manually", type the address of your Metro (for example
-  `http://127.0.0.1:8081`) and tap Connect.
+- **Expo and React Native development builds use the shipped extension.** Start Metro on the same machine as
+  the Frostline command, then run `frostline rn up MyApp --port 8081 --wait-for Home`. Use a label from your app's
+  first usable screen. Keep the command running while you drive the device.
 - **`do` accepts the step shapes agents write**: `{"tap_label": "General"}` and `"tap-label General"` beside
   `{"tool": ..., "arguments": ...}`; a step it does not know answers with a valid one to copy. Maestro steps you have in
   hand go to `do` as they are; `cli` with `flow -` says so, and a flow file that is not there says "no such file".

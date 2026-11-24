@@ -4,7 +4,7 @@
 The box ships the client (stack/remote/frostline, python3 stdlib only) and hands it out:
 
   frostline client                 the one command to run on your laptop, for this box and your account
-  frostline client --script        a POSIX sh installer with the client inside (sha256 checked), meant for
+  frostline client --script        a sha256-checked POSIX installer for the client and shipped extensions, meant for
                                    `ssh YOU@BOX frostline client --script | sh -s ssh://YOU@BOX`
   frostline client --file          the client itself, on stdout
 
@@ -40,6 +40,33 @@ def client_version(data):
     return m.group(1).decode() if m else '?'
 
 
+def installer_payload(root: str | Path | None, client: bytes, release: str | None) -> bytes:
+    root = Path(root) if root is not None else kit_root()
+    inventory = root / 'stack/KIT-FILES.json'
+    extension_files = {}
+    if inventory.is_file():
+        files = json.loads(inventory.read_text())['files']
+        for rel, digest in files.items():
+            path = Path(rel)
+            if not path.is_relative_to('libexec/frostline'):
+                continue
+            if '..' in path.parts or (root / path).is_symlink():
+                raise ValueError(f'invalid shipped extension path: {rel}')
+            data = (root / path).read_bytes()
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError(f'shipped extension does not match kit: {rel}')
+            extension_files[str(path.relative_to('libexec/frostline'))] = {
+                'data': base64.b64encode(data).decode(),
+                'sha256': digest,
+                'executable': os.access(root / path, os.X_OK),
+            }
+    return json.dumps({
+        'release': release,
+        'client': base64.b64encode(client).decode(),
+        'extensions': extension_files,
+    }, sort_keys=True).encode()
+
+
 def target():
     """USER@HOST as the laptop reaches this box (the same rule as the MCP line)"""
     import frostline_human as H
@@ -53,24 +80,64 @@ def context_name(host):
 
 
 SCRIPT = r'''#!/bin/sh
-# Frostline laptop client %(version)s, handed out by %(release)s. Installs one file; needs python3 and ssh.
+# Frostline laptop client %(version)s and shipped extensions.
 set -eu
 TARGET="${1:-}"
 DEST="${FROSTLINE_BIN:-$HOME/.local/bin}"
 command -v python3 >/dev/null 2>&1 || { echo "frostline client: python3 is missing (macOS: xcode-select --install)" >&2; exit 1; }
 mkdir -p "$DEST"
-TMP="$DEST/.frostline.$$"
-trap 'rm -f "$TMP" "$TMP.b64"' EXIT
-cat > "$TMP.b64" <<'FROSTLINE_CLIENT_B64'
+TMP="$(mktemp "$DEST/.frostline.XXXXXX")"
+trap 'rm -f "$TMP"' EXIT
+cat > "$TMP" <<'FROSTLINE_CLIENT_B64'
 %(b64)s
 FROSTLINE_CLIENT_B64
-python3 -c 'import base64, hashlib, sys
-d = base64.b64decode(open(sys.argv[1], "rb").read())
-if hashlib.sha256(d).hexdigest() != sys.argv[2]:
-    sys.exit("frostline client: sha256 mismatch, nothing installed")
-open(sys.argv[3], "wb").write(d)' "$TMP.b64" %(sha)s "$TMP"
-chmod 755 "$TMP"
-mv "$TMP" "$DEST/frostline"
+python3 - "$TMP" %(payload_sha)s %(sha)s "$DEST" <<'FROSTLINE_INSTALL'
+import base64
+import hashlib
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+def checked(data, digest):
+    if hashlib.sha256(data).hexdigest() != digest:
+        sys.exit("frostline client: sha256 mismatch, nothing installed")
+    return data
+
+def publish(path, data, mode):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, pending = tempfile.mkstemp(prefix=".frostline-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as output:
+            output.write(data)
+            os.fchmod(output.fileno(), mode)
+        os.replace(pending, path)
+    finally:
+        Path(pending).unlink(missing_ok=True)
+
+payload = json.loads(checked(base64.b64decode(Path(sys.argv[1]).read_bytes()), sys.argv[2]))
+client = checked(base64.b64decode(payload["client"]), sys.argv[3])
+root = Path.home() / ".local/libexec/frostline"
+files = {}
+for name, entry in payload["extensions"].items():
+    path = Path(name)
+    if not path.parts or path.is_absolute() or ".." in path.parts:
+        sys.exit("frostline client: invalid extension path")
+    files[path] = (checked(base64.b64decode(entry["data"]), entry["sha256"]), entry)
+for path, (data, entry) in files.items():
+    publish(root / path, data, 0o755 if entry["executable"] else 0o644)
+inventory = {
+    "release": payload["release"],
+    "extensions": {
+        path.name.removeprefix("frostline-"): entry["sha256"]
+        for path, (_, entry) in files.items()
+        if len(path.parts) == 1 and path.name.startswith("frostline-") and entry["executable"]
+    },
+}
+publish(root / ".release.json", json.dumps(inventory, sort_keys=True).encode(), 0o644)
+publish(Path(sys.argv[4]) / "frostline", client, 0o755)
+FROSTLINE_INSTALL
 echo "installed $DEST/frostline (client %(version)s, sha256 %(sha12)s)"
 case ":$PATH:" in
   *":$DEST:"*) ;;
@@ -101,8 +168,14 @@ def run(argv, root=None, json_out=True, release=None):
         sys.stdout.buffer.write(data)
         return 0
     if '--script' in argv:
-        b64 = base64.b64encode(data).decode()
-        sys.stdout.write(SCRIPT % {'version': ver, 'release': release or 'this box', 'b64': '\n'.join(b64[i:i + 76] for i in range(0, len(b64), 76)),
+        try:
+            payload = installer_payload(root, data, release)
+        except (OSError, ValueError, KeyError) as error:
+            return _emit({'ok': False, 'cmd': 'client', 'error': 'verify',
+                          'message': str(error), 'next': 'check the installed kit'}, json_out, 1)
+        b64 = base64.b64encode(payload).decode()
+        sys.stdout.write(SCRIPT % {'version': ver, 'b64': '\n'.join(b64[i:i + 76] for i in range(0, len(b64), 76)),
+                                   'payload_sha': hashlib.sha256(payload).hexdigest(),
                                    'sha': sha, 'sha12': sha[:12], 'name': name, 'mcp_install': mcp_install})
         return 0
     return _emit({'ok': True, 'cmd': 'client', 'version': ver, 'sha256': sha, 'bytes': len(data), 'context': name,

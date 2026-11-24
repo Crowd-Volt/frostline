@@ -47,7 +47,9 @@ Use `frostline up APP --from DEVICE` to seed an empty app-data store from anothe
 
 ## Network
 
-Start backends and Metro on your machine or CI runner. With your device context selected, run the client’s `forward allow localhost:8081` once, then `frostline forward 8081`. Substitute your service’s port. Use `frostline forward address` for the device-visible address.
+For React Native and Expo development builds, run `frostline rn up MyApp --port 8081 --wait-for Home` on the Metro machine. Use your app's ready label and leave the command running.
+
+Start backends on your machine or CI runner. With your device context selected, run the client’s `forward allow localhost:8081` once, then `frostline forward 8081`. Substitute your service’s port. Use `frostline forward address` for the device-visible address.
 Check an observed URL from the device with `frostline net probe URL` or `d.net.probe`. Run builds locally or on a build service, then upload the app with `frostline add PATH`.
 Network tape record and replay are unavailable on current kits.
 

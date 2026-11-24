@@ -2224,7 +2224,7 @@ def update_expo_constants(project, destination):
 
 
 
-def main() -> int:
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog='frostline rn')
     parser.add_argument('--device', default=os.environ.get('FROSTLINE_DEVICE'))
     sub = parser.add_subparsers(dest='verb', required=True)
@@ -2255,7 +2255,7 @@ def main() -> int:
     reload.add_argument('--settle', type=float, default=None, metavar='S',
                         help='seconds kept after the previous reload (default %g)' % RELOAD_SETTLE_S)
     sub.add_parser('adapter', help='the project adapter (frostline dev): one JSON request on stdin')
-    options = parser.parse_args()
+    options = parser.parse_args(argv)
     cli = [os.environ.get('FROSTLINE_BIN') or '/usr/local/bin/frostline']
     if options.device:
         cli.extend(('--device', options.device))

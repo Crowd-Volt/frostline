@@ -1,5 +1,6 @@
 """Installed extension discovery and its caller and route boundaries."""
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -135,11 +136,9 @@ class ExtensionDispatch(unittest.TestCase):
 
         with mock.patch.object(EXT, '_fstat', root_protected):
             self.assertEqual(self.resolve(), shipped)
+            self.assertEqual(self.resolve(restricted=True), shipped)
+            shipped.chmod(0o775)
             self.assertIsNone(self.resolve(restricted=True))
-            with mock.patch.object(EXT, 'RESTRICTED_SHIPPED_VERBS', {'custom'}):
-                self.assertEqual(self.resolve(restricted=True), shipped)
-                shipped.chmod(0o775)
-                self.assertIsNone(self.resolve(restricted=True))
             self.assertIsNone(self.resolve())
             shipped.chmod(0o755)
             for parent in (self.prefix, shipped.parent.parent, shipped.parent):
@@ -151,13 +150,39 @@ class ExtensionDispatch(unittest.TestCase):
             shipped.symlink_to(local)
             self.assertIsNone(self.resolve())
 
-    def test_empty_restricted_allowlist_skips_shipped_and_path(self):
+    def test_member_without_a_shipped_extension_never_resolves_path(self):
         self.executable(self.bin)
-        with mock.patch.object(EXT, '_open_pinned_file', side_effect=lambda *a, **kw: os.open(os.devnull, os.O_RDONLY)) as shipped:
+        with mock.patch.object(EXT, '_open_pinned_file', return_value=None) as shipped:
             self.assertIsNone(self.resolve(restricted=True))
-            shipped.assert_not_called()
-        with mock.patch.object(EXT, 'RESTRICTED_SHIPPED_VERBS', {'custom'}):
-            self.assertIsNone(self.resolve(restricted=True))
+            shipped.assert_called_once_with(self.prefix / 'libexec/frostline/frostline-custom', shipped=True)
+
+    def test_metadata_surfaces_shell_commands_and_moved_flags(self) -> None:
+        from frostline_code_mode import search
+        from frostline_human import help_lines
+
+        shipped = self.executable(self.prefix / 'libexec/frostline')
+        (shipped.parent / 'custom.extension.json').write_text(json.dumps({
+            'description': 'Launch with a local packager',
+            'example': 'frostline custom up MyApp --port 8081',
+            'replaces': {
+                'up --old-flag': 'frostline custom up APP --port PORT',
+                'old-verb': 'frostline custom up APP',
+            },
+        }))
+        ui = SimpleNamespace(c=lambda _style, line: line)
+        with mock.patch.object(EXT, 'extension_dir', return_value=shipped.parent), \
+                mock.patch.object(EXT, '_shipped', return_value=True):
+            self.assertIn('Installed extensions', help_lines(ui))
+            self.assertIn('Launch with a local packager', '\n'.join(help_lines(ui)))
+            self.assertEqual(CU.help_json(argparse.ArgumentParser())['extensions'][0]['name'], 'custom')
+            usage = CU.usage_extra(None, ['up', 'MyApp', '--old-flag=8081'],
+                                   'unrecognized arguments: --old-flag=8081')
+            self.assertEqual(usage['next'], 'frostline custom up APP --port PORT')
+            self.assertEqual(EXT.replacement(['old-verb', 'MyApp']), ('old-verb', 'frostline custom up APP'))
+            self.assertIsNone(EXT.replacement(['up', 'MyApp', '--', '--old-flag']))
+            item = search('packager', extensions=EXT.shipped_extensions())['items'][0]
+            self.assertEqual(item['path'], 'frostline custom')
+            self.assertEqual(item['signature'], 'frostline custom up MyApp --port 8081')
 
     def test_reserved_verbs_and_help_do_not_resolve_extensions(self):
         with mock.patch.object(EXT, 'resolve_open') as resolve_open:
@@ -214,7 +239,6 @@ print(json.dumps(sorted({name for a in p._actions if isinstance(a, argparse._Sub
                     mock.patch.object(C, 'team_member', return_value=False), \
                     mock.patch.object(os, 'getuid', return_value=2000), \
                     mock.patch.object(os, 'geteuid', return_value=2000), \
-                    mock.patch.object(EXT, 'RESTRICTED_SHIPPED_VERBS', {'custom'}), \
                     mock.patch.object(EXT, 'resolve_open', return_value=None) as resolve, \
                     mock.patch.object(C, 'read_default_device', return_value=None), \
                     mock.patch.object(C, '_out_fail', return_value=2), \
@@ -517,9 +541,10 @@ exit 1
     def test_mutation_checks(self):
         source = Path(EXT.__file__).read_text()
         mutations = (
-            ('not NAME.fullmatch(name) or ', '', self.test_name_grammar),
+            ('if not NAME.fullmatch(name):\n        return None\n    filename',
+             'if False:\n        return None\n    filename', self.test_name_grammar),
             ('if found := _caller_open(candidate, cwd):', 'if found := (candidate, os.open(candidate, os.O_RDONLY)):', self.test_caller_symlinks_check_resolved_target),
-            (' or (restricted and name not in RESTRICTED_SHIPPED_VERBS)', '', self.test_empty_restricted_allowlist_skips_shipped_and_path),
+            ('if restricted or shipped_only:', 'if shipped_only:', self.test_member_without_a_shipped_extension_never_resolves_path),
         )
         for old, new, check in mutations:
             with self.subTest(check=check.__name__):

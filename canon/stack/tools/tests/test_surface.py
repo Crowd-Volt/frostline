@@ -123,9 +123,9 @@ class McpTools(unittest.TestCase):
 class ShippedDocs(unittest.TestCase):
     DOCS = [(DC.AGENT_DOCS, n) for n in DC.AGENT_NAMES] + [(DC.KIT_DOCS, n) for n in DC.DOCS]
 
-    def test_agent_docs_parse(self):
-        rows = DC.run(DC.AGENT_DOCS, DC.AGENT_NAMES)
-        self.assertEqual({r['doc'] for r in rows}, set(DC.AGENT_NAMES))
+    def test_shipped_docs_parse(self):
+        rows = DC.run(DC.AGENT_DOCS, DC.AGENT_NAMES) + DC.run()
+        self.assertTrue(set(DC.AGENT_NAMES) <= {r['doc'] for r in rows})
         self.assertEqual([(r['doc'], r['line'], r['command'], r['why']) for r in rows if not r['ok']], [])
 
     def test_no_internal_words(self):
@@ -158,10 +158,10 @@ class ShippedDocs(unittest.TestCase):
 
     def test_the_check_catches_a_later_verb_and_an_internal_word(self):
         d = Path(scratch_dir(self.addCleanup))
-        (d / 'SKILL.md').write_text('```sh\nfrostline nosuchverb --for ready\nfrostline up MyApp; frostline down --nosuchflag\n```\n'
+        (d / 'SKILL.md').write_text('```sh\nfrostline nosuchverb --for ready\nfrostline up MyApp; frostline down --nosuchflag\nfrostline rn up MyApp --nosuchflag\n```\n'
                                     'Fixed in lab 2 (C170) on canon4.36; see `canon 4.37.5` and install-canon4.37.5.sh.\n')
         rows = DC.run(d, ('SKILL.md',))
-        self.assertEqual([r['command'] for r in rows if not r['ok']], ['frostline nosuchverb --for ready', 'frostline down --nosuchflag'])
+        self.assertEqual([r['command'] for r in rows if not r['ok']], ['frostline nosuchverb --for ready', 'frostline down --nosuchflag', 'frostline rn up MyApp --nosuchflag'])
         self.assertEqual([w for _, w in DC.internal_words((d / 'SKILL.md').read_text())], ['lab 2', 'C170', 'canon'])
 
 

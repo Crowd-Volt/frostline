@@ -7,13 +7,13 @@ own, no install, no LaunchServices registration. stdin, stdout, stderr and the e
 runtime's generic way to run a command-line tool inside iOS 26.5 23F77 (a storyboard compiler, a Core Data model
 compiler, an XCTest logic-test run), and nothing in it is specific to any one tool.
 
+```sh
+frostline exec --device tools1 --map ./work:/work --timeout 60 -- /work/tool
+frostline exec --check --device tools1 --json
+frostline test --headless Tests --only Example/testLaunch --junit test.xml --timeout 60 --up Settings --json
 ```
-frostline exec [--device D] [--map HOST[:/GUEST]]... [--env K=V]... [--timeout S] [--cwd GUEST] [--up [APP]]
-               [--json] [--report FILE] [--diag FILE] [--tls-guard] [--no-subst] [--umask OCTAL] -- PROGRAM [ARGS...]
-frostline exec --check [--device D] [--json]          0 = a device is up and ready for exec; 125 = not (one line why)
 
-frostline test --headless TARGET [--target NAME] [--only Class[/method]]... [--junit FILE] [--timeout S] [--up [APP]] [--json]
-```
+See `frostline exec --help` for the full options. The check exits 0 when the device is ready for exec, or 125 with a reason.
 
 ## Contract
 
@@ -28,7 +28,7 @@ frostline test --headless TARGET [--target NAME] [--only Class[/method]]... [--j
 | **cleanup** | (v50) the last exec using a map removes its link and its lock file; a link left by an exec that was killed (SIGKILL, no cleanup) is removed by the next exec that takes maps on that device (`swept` in its summary). |
 | **writes** | Landlock (the launch's own write boundary, `arm-cpu-query/source_guard.py`): the tool may write the mapped directories, the device prefix (its tmp, home and caches) and `STATE/tmp`, nothing else. NoNewPrivs. The tool runs as the user the CLI runs as: on the lab route that is you; on an installed kit it is the service user, and the `frostline` command stages your maps so the files you get back are yours (see "Installed kit"). |
 | **--check** | (v50) exit 0 when a device is up, ready and has a launch record exec can use; 125 with one line otherwise. It runs nothing in the runtime (the runtime has no `/usr/bin/true`, so a tool probe gave 127). |
-| **errors** | (v50) every failure of exec itself is exit 125 and one `frostline exec: ...` line, never a Python traceback: a map or PROGRAM the CLI's user cannot read says so and names the directory it cannot enter. |
+| **errors** | (v50) every failure of exec itself is exit 125 and one the exec error prefix line, never a Python traceback: a map or PROGRAM the CLI's user cannot read says so and names the directory it cannot enter. |
 | **argv[0]** | the host form `/Volumes/SystemRoot/<host path>` (mldr opens a host path). Tools that locate resources from their own path work with it. |
 | **child programs** | (v52, L3-0296) the tool may `execv`/`execve` another Darwin program: a mapped guest path, a runtime path, a host path. **M**: `execv` of a Mach-O in a mapped directory runs it with its argv and exit status (it gave ENOENT before: the server's mldr path, `LIBEXEC_PATH/usr/libexec/darling/mldr`, exists only inside the device's mount namespace; libsystem_kernel now re-executes the process's own mldr with its launch keys). (v53, L3-0300 + L3-0302) **`fork` and `posix_spawn` work too.** **M**: a fork child runs and exits with its own status, fork + `execv` runs the mapped program with its argv and exit status, `posix_spawn` runs it; 16 parallel exec jobs (8 plain, 4 `posix_spawn`, 4 fork + `execv`) all pass with no leftover processes. Three causes, all Darling's: Yama does not carry mldr's `PR_SET_PTRACER_ANY` over a fork, and an exec'd tool runs in the caller's namespaces, so darlingserver could not read the child's memory (`process_vm_readv` EPERM); the child's first MIG call (`mach_init`'s bootstrap-port query) used the parent's reply port name, absent from its new IPC space (`MACH_SEND_INVALID_REPLY`, exit 133); `posix_spawn` called Darling-only libSystem hooks out of the simulator libSystem's differently laid out `_libkernel_functions` (SIGBUS, 138). |
 | **services** | the tool inherits the device's bootstrap port (darlingserver port donor, L3-0272: the device's DisplayHost), so it can look up what an app on that device can: the display server (QuartzCore), cfprefsd-style direct prefs, the bootstrap registry's daemons. |
@@ -45,10 +45,10 @@ For tools that need a device kept up for hours (the build stream's storyboard an
 `frostline up --exec-host`:
 
 ```
-frostline [--device tools1] up --exec-host [--idle 30m] [APP]     # Settings unless APP is named
-frostline [--device tools1] exec -- /work/bin/tool ...            # as many calls as you like
-frostline [--device tools1] status --json                         # exec_host: {idle_s, busy, idle_left_s}
-frostline [--device tools1] down                                  # or let it end by itself
+frostline --device tools1 up --exec-host --idle 30m Settings     # Settings unless APP is named
+frostline --device tools1 exec -- /work/bin/tool ...            # as many calls as you like
+frostline --device tools1 status --json                         # exec_host: {idle_s, busy, idle_left_s}
+frostline --device tools1 down                                  # or let it end by itself
 ```
 
 - **No session bound.** The device has a 24 h cap instead of the 10/23/60-minute bound (`--minutes` is ignored), so it no

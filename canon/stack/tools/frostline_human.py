@@ -1362,6 +1362,8 @@ HELP = [
 
 
 def help_lines(ui):
+    import frostline_ext as EXT
+
     lines = ['%s  %s' % (ui.c('1', 'frostline'), _dim(ui, 'run iOS simulator apps on Linux; drive them from a shell or an agent')), '']
     for title, rows in HELP:
         lines.append(ui.c('1', title))
@@ -1371,7 +1373,7 @@ def help_lines(ui):
         lines.append('')
     lines += [_dim(ui, 'Every command takes --help with examples. All commands: frostline help --all (agents: frostline help --json).'),
               _dim(ui, 'Output is JSON when piped, or with --json.')]
-    return lines
+    return lines + EXT.extension_help()
 
 
 # ---------------------------------------------------------------------------------------------------- one flow format

@@ -20,6 +20,7 @@ import io
 import json
 import os
 import re
+import runpy
 import shlex
 import sys
 import tempfile
@@ -30,6 +31,7 @@ TOOLS = STACK / 'tools'
 KIT_DOCS = STACK / 'kit/docs'
 CANON_DOCS = STACK.parent / 'docs'
 DOCS = ('ALPHA-QUICKSTART.md', 'ALPHA-UPDATE.md', 'ALPHA-KNOWN-ISSUES.md')
+COMMAND_DOCS = tuple(path.name for path in sorted(KIT_DOCS.glob('*.md')))
 AGENT_DOCS = CANON_DOCS / 'agent'           # the kit ships these two as docs/agent/ (frostline skill prints the path)
 AGENT_NAMES = ('SKILL.md', 'AGENTS.md')
 
@@ -135,6 +137,8 @@ class CLI:
         finally:
             sys.argv = argv0
         self.parser = self.fl.parser()
+        self.extensions = {path.parent.name: path.parent / ('frostline-' + path.parent.name)
+                           for path in STACK.parent.glob('extensions/*/extension.json')}
 
     def _guarded(self, fn):
         """run FN with every ArgumentParser raising Refused on an error and Parsed after a successful parse"""
@@ -166,13 +170,16 @@ class CLI:
         if not toks or toks[0] in ('--version', 'version', '--help', '-h', '--help-all'):
             return None
         cmd = toks[0]
+        if cmd in self.extensions:
+            main = runpy.run_path(str(self.extensions[cmd]))['main']
+            return self._guarded(lambda: main(toks[1:]))
         if set(toks[1:]) & {'--help', '-h', '--help-all'}:   # help after any verb, anywhere on the line
             toks = [cmd]
             return None if cmd in set(self.parser._subparsers._group_actions[0].choices) | {'setup', 'update', 'exec', 'view', 'mcp', 'skill', 'client'} \
                 else 'no such verb: %s' % cmd
         if cmd == 'help':   # answered before the parser: a verb (or alias), time, --all, --json
             import frostline_cliux as CU
-            known = set(CU.public_verbs(self.parser)) | set(CU.EXTRA_VERBS) | set(CU.ALIASES) | {'time', 'first-hour', 'loop', '--all', '--json'}
+            known = set(CU.public_verbs(self.parser)) | set(CU.EXTRA_VERBS) | set(CU.ALIASES) | set(self.extensions) | {'time', 'first-hour', 'loop', '--all', '--json'}
             bad = [t for t in toks[1:] if t not in known and not t.isupper()]   # VERB is a placeholder
             return 'help does not know %s' % ' '.join(bad) if bad else None
         if cmd == 'setup':
@@ -227,7 +234,7 @@ def docs_in_sync():
 _CLI = []
 
 
-def run(docs_dir=KIT_DOCS, names=DOCS):
+def run(docs_dir=KIT_DOCS, names=COMMAND_DOCS):
     if not _CLI:
         _CLI.append(CLI())   # the parsers are loaded once per process
     cli = _CLI[0]
