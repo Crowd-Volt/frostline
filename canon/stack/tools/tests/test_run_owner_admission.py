@@ -61,6 +61,22 @@ class OnePolicyDecision(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())['error'], 'permission')
         run.assert_not_called()
 
+    def test_static_scope_warns_without_preventing_startup(self) -> None:
+        token = {'scopes': ['read'], 'devices': ['phone']}
+        for call in ('state.save', 'device.rotate', 'device.appearance', 'net.probe'):
+            with self.subTest(call=call), mock.patch.object(RUN.os, 'access', return_value=True), \
+                    mock.patch.object(RUN, 'acquire_run_locks', return_value=(None, ('device', None))) as locks:
+                result = RUN.run_script(
+                    'console.log("d.tap({})"); /* d.down() */ d.' + call + '({});',
+                    mock.Mock(), device='phone', journal=False,
+                    policy=(True, 'enabled', 'explicit-on'), token_policy=token,
+                )
+            self.assertEqual(result['error'], 'busy')
+            self.assertEqual(result['preflight']['kind'], 'scope')
+            self.assertEqual(result['preflight']['call'], 'd.' + call)
+            self.assertIn('permission', result['preflight']['message'])
+            locks.assert_called_once()
+
     def test_run_script_uses_the_callers_decision(self):
         cli = mock.Mock()
         with mock.patch.object(RUN, 'policy_status', return_value=(True, 'on', 'explicit-on')):

@@ -2061,6 +2061,52 @@ def worker_argv(run_id, fd, wall_ms, cpu_s, out_cap):
     return argv + ['--', '/goru', 'run', str(wall_ms), str(cpu_s), str(out_cap), *GUEST_OPS]
 
 
+_SCRIPT_TOKEN = re.compile(
+    r"""(?P<skip>\s+|//[^\n]*|/\*[\s\S]*?\*/)|"""
+    r"""(?P<literal>"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')|"""
+    r"""(?P<word>[\w$]+)|(?P<punct>[^\s])"""
+)
+_STATIC_DEVICE_CALL = re.compile(r'(?<![.#] )\bd \. ([\w$]+)(?:\s+\.\s+([\w$]+))?\s+\(')
+_STATIC_CLI_VERBS = {
+    'gesture': 'swipe', 'wait': 'wait-for', 'net.probe': 'net',
+}
+
+
+def static_scope_refusal(script: str, rec: dict[str, Any] | None, device: str | None) -> tuple[str, str] | None:
+    """Preflight ordinary dotted calls. The broker still authorizes every dispatch."""
+    if rec is None or AUTH.is_admin(rec):
+        return None
+    tokens = []
+    for token in _SCRIPT_TOKEN.finditer(script):
+        if token.lastgroup == 'skip':
+            continue
+        value = token[0]
+        if value in ('/', '`', '\\', '"', "'"):
+            # Regexp, template and escaped identifier parsing belongs to the guest.
+            return None
+        tokens.append('@' if token.lastgroup == 'literal' else value)
+    if any(word == 'd' and tokens[i + 1:i + 2] != ['.']
+           for i, word in enumerate(tokens)):
+        # A local binding or a value reference can change what d means.
+        return None
+    for call in _STATIC_DEVICE_CALL.finditer(' '.join(tokens)):
+        path = '.'.join(part for part in call.groups() if part is not None)
+        spec = CODE.methods().get(path)
+        if spec is None:
+            continue
+        try:
+            if route := spec.get('route'):
+                VERBS.checked_route(route, rec, device)
+            elif spec.get('custom') not in ('artifacts', 'net_unavailable'):
+                cli = spec.get('cli_verbs') or ()
+                verb = _STATIC_CLI_VERBS.get(path) or (cli[0].split()[0] if cli else None)
+                if verb:
+                    AUTH.authorize_code_call(rec, device, [verb])
+        except AUTH.Refused as refusal:
+            return 'd.' + path, refusal.message
+    return None
+
+
 def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAULT_TIMEOUT_S,
                out_tokens=DEFAULT_OUT_TOKENS, max_calls=MAX_CALLS, cpu_s=RLIMIT_CPU_S,
                policy_file=RUN_POLICY_FILE, journal=True, wait=0.0, devices_up=1, on_start=None,
@@ -2092,13 +2138,18 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
         return {'ok': False, 'cmd': 'run', 'error': 'usage',
                 'message': 'out_tokens must be between %d and %d' % (MIN_OUT_TOKENS, MAX_OUT_TOKENS)}
 
+    preflight = {}
+
     def failure(error, message, **details):
-        return cap_result(dict(ok=False, cmd='run', error=error, message=message, **details), out_cap)
+        return cap_result(dict(ok=False, cmd='run', error=error, message=message, **preflight, **details), out_cap)
 
     # POLICY is the caller's one decision when it verified the device under it (goru review finding 4); never re-read then
     allowed, reason, _ = policy if policy is not None else policy_status(multi_user, policy_file)
     if not allowed:
         return failure('disabled', reason)
+    if refused := static_scope_refusal(script, token_policy, device):
+        call, message = refused
+        preflight['preflight'] = {'kind': 'scope', 'call': call, 'message': message}
     # Verify both the launcher and the pinned worker before starting a guest.
     goru_bin = goru_bin or os.path.join(os.path.dirname(os.path.realpath(__file__)), 'frostline-goru')
     if type(cpu_s) is not int or not 1 <= cpu_s <= 600:
@@ -2140,7 +2191,8 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
         deadline = t0 + timeout
         check = scope_probe(timeout=max(0.01, min(10, deadline - time.monotonic())))
         if not check['ok']:
-            return failure('sandbox-unavailable', check['error'])
+            return failure('sandbox-unavailable', check['error'], phase='systemd-user-scope',
+                           next='run from a login with an active systemd user manager and delegated cgroup controllers')
         broker = Broker(exec_cli, run_id=run_id, device=device, max_calls=max_calls, journal=journal,
                         cleanup_cli=cleanup_cli, deadline=deadline, capture_images=capture_images, token_policy=token_policy,
                         session_cli=session_cli)
@@ -2288,6 +2340,7 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
             'calls': broker.calls,
             'trace': list(broker.trace),
             'wall_ms': wall_ms,
+            **preflight,
         }
         if service_session is not None and service_session.reason:
             result['session'] = f'fallback ({service_session.reason})'

@@ -1078,7 +1078,7 @@ class ReadyWatch:
         self.hold_started = self.hold_sampled = self.hold_changed_at = 0.0
         self.hold_first = self.hold_last = self.hold_detail = None
 
-    def _mark_ready(self, detail, now):
+    def _mark_ready(self, detail, now) -> None:
         self.marker, self.detail = now, detail.decode(errors='replace')[:300]
         self.frame_wait = ready_frame_wait(self.s)
         raw = frame_bytes(self.s)
@@ -1093,7 +1093,7 @@ class ReadyWatch:
         raw = frame_bytes(self.s)
         return content_sha(raw, w=screen_size(self.s, raw=raw)[0]) if raw else None
 
-    def _poll_hold(self, data, now):
+    def _poll_hold(self, data, now) -> None:
         config = self.hold_config
         if self.hold_detail is None or config is None:
             return
