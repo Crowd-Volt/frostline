@@ -10703,8 +10703,6 @@ class Expect:
         for g in self.gone:
             if match(nodes, g, self.contains):
                 out.append('gone %r' % g)
-        if self.navigated and not nav_changed(self.base_nodes, nodes, self.ignore_motion, min_label_changes=2):
-            out.append('another screen (navigated)')
         return out
 
     def check(self):
@@ -10712,14 +10710,16 @@ class Expect:
         t0 = time.time()
         deadline = t0 + self.timeout * self.n
         need_tree = bool(self.visible or self.gone or self.navigated)
-        changed, nodes, unmet, reads, seen = not self.change, [], [], 0, {}
+        changed, nodes, unmet, seen = not self.change, [], [], {}
+        baseline = self.base_nodes
         while True:
             if not changed:
                 changed = content_sha(frame_bytes(self.s)) != self.base_sha
             unmet = []
             if need_tree:
                 nodes = get_tree(self.s).get('nodes', [])
-                reads += 1
+                if baseline is None:
+                    baseline = nodes
                 unmet = self._unmet(nodes)
             if self.pixels:
                 raw = frame_bytes(self.s)
@@ -10727,7 +10727,11 @@ class Expect:
                     holds, seen[p['text']] = pixel_look(raw, p, size=self.size)
                     if not holds:
                         unmet.append('pixel %s (%s)' % (p['text'], seen[p['text']]))
-            if changed and not unmet:
+            if not changed:
+                unmet.append('the screen changes')
+            if self.navigated and not nav_changed(self.base_nodes, nodes, self.ignore_motion, min_label_changes=2):
+                unmet.append('another screen (navigated)')
+            if not unmet:
                 return dict({'met': self.wanted(), 'step': self.step, 'waited_app_ms': round((time.time() - t0) * 1000 / self.n),
                              'waited_wall_ms': round((time.time() - t0) * 1000)}, **({'pixels': seen} if seen else {}),
                             **({'note': 'the screen was already changing before the action, so "the screen changes" proves '
@@ -10735,15 +10739,43 @@ class Expect:
             if time.time() >= deadline:
                 break
             time.sleep(0.3 if need_tree else 0.05)
-        unmet = unmet + ([] if changed else ['the screen changes'])
-        ev = self._evidence(nodes if need_tree else None)
+        import frostline_look as LK
+
+        def public_nodes(tree: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            rows = LK.screen_nodes(tree, limit=40, w=self.size[0], h=self.size[1])['labels']
+            return [dict(vis=True, label=row['label'], f=row.get('frame')) for row in rows]
+
+        if not need_tree:
+            try:
+                nodes = get_tree(self.s).get('nodes', [])
+            except (OSError, Fail, KeyError):
+                nodes = []
+        ev = self._evidence(nodes)
+        public = public_nodes(nodes)
+        diff = tree_diff(public_nodes(baseline), public) if baseline is not None else None
+        screen = {
+            'labels': [row['label'] for row in public],
+            'diff': {key: [node['label'] for node in diff[key]][:40]
+                     for key in ('added', 'removed', 'changed')} if diff is not None else None,
+        }
         raise Fail('expectation', 'step %r: expected %s within %g s of app time; not met: %s' % (
             self.step, ' and '.join(self.wanted()), self.timeout, ', '.join(unmet)),
-            step=self.step, expected=self.wanted(), unmet=unmet, waited_app_ms=round(self.timeout * 1000),
+            step=self.step, expected=self.wanted(), unmet=unmet, first_unmet=unmet[0][:120], screen=screen,
+            waited_app_ms=round(self.timeout * 1000),
             waited_wall_ms=round((time.time() - t0) * 1000), time_scale=self.n, **ev)
 
     def _evidence(self, nodes):
         out = {}
+        if nodes is None:
+            try:
+                nodes = get_tree(self.s).get('nodes', [])
+            except (OSError, Fail, KeyError):
+                nodes = []
+        import frostline_look as LK
+
+        width, height = screen_size(self.s)
+        out['visible'] = [row['label'] for row in LK.screen_nodes(
+            nodes, limit=40, w=width, h=height)['labels']]
         try:
             raw = frame_bytes(self.s)
             if raw:
@@ -10762,9 +10794,6 @@ class Expect:
                 if raw:
                     (d / (stem + '.png')).write_bytes(png)
                     out['screenshot'] = str(d / (stem + '.png'))
-            if nodes is None:
-                nodes = get_tree(self.s).get('nodes', [])
-            out['visible'] = [x['label'] for x in compact(nodes)][:40]
             if not RUN_OWNER_ONLY:
                 (d / (stem + '.tree.json')).write_text(json.dumps(nodes))
                 out['tree'] = str(d / (stem + '.tree.json'))

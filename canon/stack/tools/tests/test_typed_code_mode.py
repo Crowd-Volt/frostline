@@ -282,6 +282,26 @@ class TypedBroker(unittest.TestCase):
             )
         self.cli.assert_not_called()
 
+    def test_expect_keeps_the_requested_screen_diagnostics(self) -> None:
+        screen = {
+            "labels": ["Home"],
+            "diff": {"added": [], "removed": [], "changed": []},
+        }
+        self.cli.return_value = {
+            "ok": False,
+            "error": "expectation",
+            "first_unmet": "visible 'Done'",
+            "screen": screen,
+            "tree": "/private/screen.json",
+        }
+        broker = self.broker("drive")
+        result = self.call(broker, "expect", visible="Done")
+        self.assertEqual(result["first_unmet"], "visible 'Done'")
+        self.assertEqual(result["screen"], screen)
+        self.assertNotIn("tree", result)
+        assert broker.first_failure is not None
+        self.assertEqual(broker.first_failure["screen"], screen)
+
     def test_tap_type_gestures_and_validation(self) -> None:
         broker = self.broker("drive")
         self.assertTrue(

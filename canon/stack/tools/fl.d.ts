@@ -50,6 +50,8 @@ interface FrostlineTeardown extends FrostlineLifecycle { teardown: "complete" | 
 interface FrostlineTeardownFailure extends FrostlineFailure { teardown: "partial" | "unverified"; remaining_resources: FrostlineTeardownResource[] }
 interface FrostlineLifecycle extends FrostlineResult { state?: string; session?: string; device?: string; ready_by?: string; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number }
 interface FrostlineAction extends FrostlineResult { label?: string; x?: number; y?: number; settled?: boolean; effect?: { screen_changed?: boolean } }
+interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }
+interface FrostlineExpectationError extends Error { code: "expectation"; first_unmet?: string; screen?: FrostlineExpectationScreen }
 interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number }
 interface FrostlineFrame extends FrostlineResult { frozen?: boolean | "unknown"; available?: boolean; index?: number; frame?: number; changed?: boolean; presented?: number; expected?: number; artifact?: FrostlineArtifact }
 interface FrostlineMotion extends FrostlineResult { on?: boolean; time_scale?: number; frames?: number; layers?: number; moves?: FrostlineMotionMove[]; samples?: number; timeline?: { t: number; [field: string]: number | null }[]; hitch_count?: number; hitches?: { t_s: number; gap_ms: number; missed: number }[]; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
@@ -97,7 +99,7 @@ interface FrostlineDevice {
   wait(options: { label: string; gone?: boolean; contains?: boolean; timeout?: number } | { still: true; ms?: number; orAfter?: number; timeout?: number }): FrostlineWait | FrostlineScopeFailure;
   wait(label: string, options?: { gone?: boolean; contains?: boolean; timeout?: number }): FrostlineWait | FrostlineScopeFailure;
   wait(options: { still: true; ms?: number; or_after?: number; timeout?: number }): FrostlineWait | FrostlineScopeFailure;
-  /** Assert visibility, disappearance, change or navigation. */
+  /** Assert visibility, disappearance, change or navigation. An unmet assertion throws FrostlineExpectationError with first_unmet and the last visible screen labels. */
   expect(options: { visible?: string | string[]; gone?: string | string[]; change?: boolean; navigated?: boolean; contains?: boolean; timeout?: number }): FrostlineAction | FrostlineScopeFailure;
   /** Read a bounded, redacted window of device logs. */
   logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean }): FrostlineLogs | FrostlineScopeFailure;

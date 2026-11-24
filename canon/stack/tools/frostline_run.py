@@ -1193,8 +1193,13 @@ class Broker:
             error = reply.get('error')
             if not isinstance(error, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,39}', error):
                 error = 'device-error'
-            rejected = self._reject(name, seq, started, '%s failed (%s)' % (name, error), error=error, terminal=False)
-            return rejected | kept | {key: reply[key] for key in ('image_reason', 'image_attached', 'image_error') if key in reply}
+            details = {key: reply[key] for key in ('image_reason', 'image_attached', 'image_error') if key in reply}
+            failed_expectation = name == 'expect' and error == 'expectation'
+            if failed_expectation:
+                details.update(project({key: reply[key] for key in ('first_unmet', 'screen') if key in reply}))
+            rejected = self._reject(name, seq, started, '%s failed (%s)' % (name, error), error=error,
+                                    terminal=failed_expectation, extra=details)
+            return rejected | kept
         entry = {'verb': name, 'target': '', 'ms': round((time.monotonic() - started) * 1000.0, 1), 'settled': None, 'ok': True}
         if argv[0] in AUTH.EXPECT_ACTIONS:
             self.after_action = 'unchanged' if (reply.get('effect') or {}).get('screen_changed') is False else True
@@ -1486,6 +1491,8 @@ class Broker:
             if op == 'down' and 'teardown' in res:
                 self.first_failure.update(teardown=res['teardown'], remaining_resources=res['remaining_resources'])
             self.first_failure.update({key: res[key] for key in ('image_reason', 'image_attached', 'image_error') if key in res})
+            if res.get('error') == 'expectation':
+                self.first_failure.update(VERBS.project({key: res[key] for key in ('first_unmet', 'screen') if key in res}))
         return res
 
 
@@ -1653,6 +1660,10 @@ function invoke(path, args) {
         !(path === "look" && reply.error === "budget")) {
         const error = new Error(reply.message || reply.error || "call failed");
         error.code = reply.error;
+        if (reply.error === "expectation") {
+            error.first_unmet = reply.first_unmet;
+            error.screen = reply.screen;
+        }
         throw error;
     }
     return settled(reply);
@@ -1894,6 +1905,10 @@ def cap_result(result, cap):
         result['trace'].pop(0)
         omitted += 1
         result['trace_omitted'] = omitted
+    if result_size(result) > cap:
+        result.pop('screen', None)
+    if result_size(result) > cap:
+        result.pop('first_unmet', None)
     if result_size(result) > cap:
         result.pop('failed_call', None)
     if result_size(result) > cap and 'remaining_resources' in result:
@@ -2386,7 +2401,7 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
             if broker.first_failure:
                 result['failed_call'] = broker.first_failure['call']
                 result.update({key: broker.first_failure[key] for key in ('image_reason', 'image_attached', 'image_error',
-                                                                          'argument', 'accepted', 'did_you_mean')
+                                                                          'argument', 'accepted', 'did_you_mean', 'first_unmet', 'screen')
                                if key in broker.first_failure})
                 if broker.first_failure.get('rows') is not None:
                     result['rows'] = broker.first_failure['rows']

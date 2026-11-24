@@ -89,6 +89,36 @@ class Expectations(unittest.TestCase):
         self.assertIn('search', Path(f.extra['screenshot']).name)
         self.assertIn('expectation', fl.NEXT_BY_KIND)
 
+    def test_failure_names_first_unmet_and_summarizes_last_tree(self) -> None:
+        d = self.device()
+        d.events.append((d.t + 1, ['Home', 'Loading'], b'B'))
+        with self.assertRaises(fl.Fail) as failure:
+            fl.Expect({'run': d.run}, visible=['Done', 'Continue'], timeout=2).arm().check()
+        result = failure.exception.extra
+        self.assertEqual(result['first_unmet'], "visible 'Done'")
+        self.assertEqual(result['screen']['labels'], ['Home', 'Loading'])
+        self.assertEqual(result['screen']['diff'], {
+            'added': ['Loading'], 'removed': ['Search'], 'changed': [],
+        })
+
+    def test_failure_screen_uses_bounded_public_look_labels(self) -> None:
+        d = self.device()
+        screen = [
+            dict(node(0, "secret value"), secure=True),
+            dict(node(1, "offscreen text"), c=[5000, 5000]),
+            node(2, "X" * 250),
+            *(node(i, f"Label {i}") for i in range(3, 60)),
+        ]
+        with mock.patch.object(fl, 'get_tree', return_value={'nodes': screen}):
+            with self.assertRaises(fl.Fail) as failure:
+                fl.Expect({'run': d.run}, visible=['Done'], timeout=0).arm().check()
+        result = failure.exception.extra['screen']
+        self.assertIn('<secure field>', result['labels'])
+        self.assertIn('X' * 120, result['labels'])
+        self.assertNotIn('secret value', str(result))
+        self.assertNotIn('offscreen text', str(result))
+        self.assertEqual(len(result['labels']), 40)
+
     def test_change_is_measured_from_before_the_action(self):
         d = self.device()
         e = fl.Expect({'run': d.run}, change=True, timeout=2, step='tap').arm()

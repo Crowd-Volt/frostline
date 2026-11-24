@@ -27,7 +27,7 @@ hits found matches label x y c confidence text language logs lines cursor source
 run runs disk reclaimable planned before after limits down detail checks next ports forwards address host port
 url loopback registered build added removed targets report archive diagnostic pass failed tests passed skipped
 available result docs verbs examples content plan warnings anomalies truncated
-changed_vs_last gen refs partial frozen frame index expected presented snapshots snapshot quota action posture
+changed_vs_last gen refs partial frozen frame index expected first_unmet presented snapshots snapshot quota action posture
 applied shift served misses moves values samples stutters missed missed_frames layers samples_total target_fps
 limits report steps summary analysis proof saved renamed replaced files bytes
 on t_start time_scale timeline t hitch_count hitches t_s gap_ms span_s period_ms app_fps missed_total element
