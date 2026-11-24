@@ -9530,14 +9530,96 @@ def _formatted_echo(before, after, prefix, text, field=None):
     return hits[0] if len(hits) == 1 else None
 
 
+def _echo_caret(s, field, value, *, settle=False):
+    """Read offsets from a native observer that advertises the text-free caret verb."""
+    if not s.get('frames') or _hosted_pid(field) is not None or getattr(value, 'web', False):
+        return None
+    length = len(value.encode('utf-16-le')) // 2
+
+    def read():
+        caret = text_cmd(s, 'caret', forget=True)
+        if caret.get('status') != 'ok' or caret.get('length') != length:
+            return None
+        offset = caret.get('caret')
+        if not isinstance(offset, int) or not 0 <= offset <= length:
+            return None
+        return offset, caret.get('selected'), caret.get('multiline'), caret.get('rtl')
+
+    try:
+        # An older observer can answer an unsupported verb with the field's text.
+        if 'caret' not in (get_tree(s, False, 'noax', forget=True).get('caps') or ()):
+            return None
+        return TS.settled(read, still=0.2, cap=1.0) if settle else read()
+    except (Fail, OSError):
+        return None
+
+
+def _echo_append_caret(s, field, value):
+    """Before another append, repair a collapsed caret that drifted into confirmed text."""
+    caret = _echo_caret(s, field, value, settle=True)
+    if caret is None:
+        return True
+    offset, selected, multiline, rtl = caret
+    if selected != 0 or multiline or rtl or offset == len(value.encode('utf-16-le')) // 2:
+        return True
+    try:
+        reply = text_cmd(s, 'caret', 'end', forget=True)
+    except (Fail, OSError):
+        return False
+    return reply.get('status') == 'ok' and reply.get('moved') is True
+
+
+def _expanded_echo(s, field, previous, value, base, prefix, expanded):
+    """Confirm a new key in a plain field with an app-supplied suffix.
+
+    A completion can leave the insertion point before the suffix or at the end.
+    Check the accumulated literal prefix for the former and the previous echo plus
+    the new key for the latter. For a mid-field insertion, confirm the new key at
+    the observer's insertion point and preserve the preceding text. A run of the
+    current key alone is ambiguous with multiple deliveries.
+    """
+    if value == previous or _secure(value) or _secure(previous):
+        return False
+    key = prefix[-1]
+    for expected in (base + prefix, prefix):
+        if value.startswith(expected) and not previous.startswith(expected):
+            suffix = value[len(expected):]
+            if suffix and any(c != key for c in suffix):
+                return True
+    expected = previous + key
+    if expanded and value.startswith(expected):
+        return value == expected or any(c != key for c in value[len(expected):])
+    if len(value) <= len(previous) + (0 if expanded else 1):
+        return False
+    # The key must be the first difference from the last echo. A value that differs
+    # only by repeated copies of this key is not evidence of app completion.
+    start = next((j for j, (old, new) in enumerate(zip(previous, value, strict=False)) if old != new),
+                 min(len(previous), len(value)))
+    if start == len(value) or value[start] != key or all(c == key for c in value[start:]):
+        return False
+    caret = _echo_caret(s, field, value)
+    return caret is not None and caret[0] == len(value[:start + 1].encode('utf-16-le')) // 2
+
+
+
 def type_echo(s, text, keys, before):
     """L4-0163: one outstanding character under concurrent device load. Never replay uncertain input.
     Secure values are compared only by length in memory; no value, key usage or prefix is returned.
+    A completion stays in the field. Each later key goes once to the app's current
+    selection or caret. If the entire input is already visible, there are no more
+    keys to send. An unchanged value never acknowledges a subsequent key. For a
+    literal append, let the native caret settle and restore it if the app moved
+    it into the confirmed prefix without selecting anything.
     """
     field = None
-    formatted = False
+    formatted = expanded = False
+    previous = None
     started = time.monotonic()
     for offset, key in enumerate(keys, 1):
+        if previous and not (formatted or expanded or _secure(previous)):
+            if not _echo_append_caret(s, field, previous):
+                return {'ok': False, 'error': 'verify', 'check': 'echo: caret could not be restored; input not replayed',
+                        'confirmed_chars': offset - 1}
         n, result = send_plan(s, plan_text_keys([key]), retry=False, sensitive=True)
         if result.get('status') != 'done':
             return {'ok': False, 'error': 'verify', 'check': 'echo: injector did not finish; input not replayed',
@@ -9548,17 +9630,26 @@ def type_echo(s, text, keys, before):
             if after is None:
                 return {'ok': False, 'error': 'verify', 'check': 'echo: field unavailable; input not replayed',
                         'confirmed_chars': offset - 1}
-            # A confirmed formatted echo identifies the field for the rest of this input.
-            candidates = ({field: after[field]} if field in after else {}) if formatted else after
+            # Once a formatter, completion or secure echo identifies the field, keep using it.
+            pinned = formatted or expanded or _secure(previous or '')
+            candidates = ({field: after[field]} if field in after else {}) if pinned else after
+            if expanded and candidates.get(field) == previous:
+                candidates = {}
             i, status = _arrived(before, candidates, text[:offset])
-            if status != 'ok' and not (i is not None and _secure(after.get(i))):
+            if status != 'ok' and not expanded and not (i is not None and _secure(after.get(i))):
                 # flow-speed r1: a formatting field ("(2" for "2") echoes the typed letters and digits
                 j = _formatted_echo(before, after, text[:offset], text, field)
                 if j is not None:
                     i, status = j, 'ok'
                     formatted = True
+            if status != 'ok' and i is not None and not formatted and (field is None or field == i):
+                base = before.get(i, '')
+                prior = base if previous is None else previous
+                if _expanded_echo(s, i, prior, after[i], base, text[:offset], expanded):
+                    status = 'ok'
+                    expanded = True
             if status == 'ok':
-                field = i
+                field, previous = i, after[i]
                 break
             if time.monotonic() >= end:
                 if offset == 1 and i is None:
@@ -9569,6 +9660,8 @@ def type_echo(s, text, keys, before):
                             'echo_casefold_matches': sum(v.casefold() == text[:offset].casefold() for v in after.values()),
                             'echo_secure_lengths': sorted(len(v) for v in after.values() if _secure(v))} if TYPE_TRACE else {})}
             time.sleep(0.02)
+        if expanded and previous in (text, before.get(field, '') + text):
+            break
     return {'ok': True, 'check': 'ok', 'pacing': 'echo', 'confirmed_chars': len(keys),
             'settle_s': [round(time.monotonic() - started, 3)]}
 

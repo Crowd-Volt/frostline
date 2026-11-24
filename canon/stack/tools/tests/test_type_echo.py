@@ -18,6 +18,101 @@ class Echo(unittest.TestCase):
         self.assertEqual(r['confirmed_chars'], 2)
         self.assertTrue(all(c.kwargs == {'retry': False, 'sensitive': True} for c in send.call_args_list))
 
+    def test_completion_can_replace_its_suffix_as_typing_continues(self) -> None:
+        field = ('a', 1)
+        values = [{field: 'a'}, {field: 'ab.example'}, {field: 'abc.example'}]
+        keys = F.hid_keys('abc')
+        with patch.object(F, 'send_plan', return_value=(1, {'status': 'done'})) as send, \
+             patch.object(F, 'field_values', side_effect=values), \
+             patch.object(F, 'plan_text_keys', side_effect=list):
+            result = F.type_echo({}, 'abc', keys, {})
+        self.assertTrue(result['ok'])
+        self.assertEqual([call.args[1] for call in send.call_args_list], [[key] for key in keys])
+
+    def test_completion_can_leave_the_caret_at_the_end(self) -> None:
+        field = ('a', 1)
+        values = [{field: 'a.example'}, {field: 'a.exampleb'}, {field: 'a.examplebc'}]
+        with patch.object(F, 'send_plan', return_value=(1, {'status': 'done'})) as send, \
+             patch.object(F, 'field_values', side_effect=values):
+            result = F.type_echo({}, 'abc', F.hid_keys('abc'), {})
+        self.assertTrue(result['ok'])
+        self.assertEqual(send.call_count, 3)
+
+    def test_an_unchanged_completion_cannot_confirm_the_next_key(self) -> None:
+        field = ('a', 1)
+        with patch.object(F, 'send_plan', return_value=(1, {'status': 'done'})) as send, \
+             patch.object(F, 'field_values', return_value={field: 'abc.example'}), \
+             patch.object(F.time, 'sleep'), patch.object(F.time, 'monotonic', side_effect=range(40)):
+            result = F.type_echo({}, 'ab', F.hid_keys('ab'), {})
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['confirmed_chars'], 1)
+        self.assertEqual(send.call_count, 2)
+
+    def test_repeated_key_echo_does_not_count_as_completion(self) -> None:
+        field = ('a', 1)
+        with patch.object(F, 'send_plan', return_value=(1, {'status': 'done'})) as send, \
+             patch.object(F, 'field_values', return_value={field: 'aa'}), \
+             patch.object(F.time, 'sleep'), patch.object(F.time, 'monotonic', side_effect=range(40)):
+            result = F.type_echo({}, 'a', F.hid_keys('a'), {})
+        self.assertFalse(result['ok'])
+        send.assert_called_once()
+
+    def test_full_completion_does_not_send_the_completed_keys(self) -> None:
+        field = ('a', 1)
+        with patch.object(F, 'send_plan', return_value=(1, {'status': 'done'})) as send, \
+             patch.object(F, 'field_values', return_value={field: 'abc'}):
+            result = F.type_echo({}, 'abc', F.hid_keys('abc'), {})
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['confirmed_chars'], 3)
+        send.assert_called_once()
+
+    def test_mid_field_expansion_matches_the_observed_utf16_caret(self) -> None:
+        field = ('a', 1)
+        before = {field: '😀tail'}
+        values = [{field: '😀a.newtail'}, {field: '😀ab.newtail'}]
+        carets = [{'status': 'ok', 'length': 11, 'caret': 3},
+                  {'status': 'ok', 'length': 12, 'caret': 4}]
+        with patch.object(F, 'send_plan', return_value=(1, {'status': 'done'})) as send, \
+             patch.object(F, 'field_values', side_effect=values), \
+             patch.object(F, 'get_tree', return_value={'caps': ['caret']}), \
+             patch.object(F, 'text_cmd', side_effect=carets):
+            result = F.type_echo({'frames': '/test'}, 'ab', F.hid_keys('ab'), before)
+        self.assertTrue(result['ok'])
+        self.assertEqual(send.call_count, 2)
+
+    def test_restore_a_drifted_caret_before_sending_the_next_key(self) -> None:
+        field = ('a', 1)
+        events = []
+
+        def send(*args: object, **kwargs: object) -> tuple[int, dict]:
+            events.append('key')
+            return 1, {'status': 'done'}
+
+        def observe(_session: dict, verb: str, argument: str = '', **kwargs: object) -> dict:
+            self.assertEqual(verb, 'caret')
+            events.append(argument or 'read')
+            if argument == 'end':
+                return {'status': 'ok', 'moved': True}
+            return {'status': 'ok', 'length': 1, 'caret': 0, 'selected': 0}
+
+        with patch.object(F, 'send_plan', side_effect=send), \
+             patch.object(F, 'field_values', side_effect=[{field: 'a'}, {field: 'ab'}]), \
+             patch.object(F, 'get_tree', return_value={'caps': ['caret']}), \
+             patch.object(F.TS, 'settled', side_effect=lambda read, **kwargs: read()), \
+             patch.object(F, 'text_cmd', side_effect=observe):
+            result = F.type_echo({'frames': '/test'}, 'ab', F.hid_keys('ab'), {})
+        self.assertTrue(result['ok'])
+        self.assertEqual(events, ['key', 'read', 'end', 'key'])
+
+    def test_extra_secure_bullets_are_not_expansion(self) -> None:
+        field = ('a', 1)
+        with patch.object(F, 'send_plan', return_value=(1, {'status': 'done'})) as send, \
+             patch.object(F, 'field_values', return_value={field: '••'}), \
+             patch.object(F.time, 'sleep'), patch.object(F.time, 'monotonic', side_effect=range(40)):
+            result = F.type_echo({}, 'a', F.hid_keys('a'), {field: 'Password'})
+        self.assertFalse(result['ok'])
+        send.assert_called_once()
+
     def test_native_tree_can_reindex_after_edit(self):
         values = [{('a', 10): 'A'}, {('a', 11): 'Ab'}]
         with patch.object(F, 'send_plan', return_value=(1, {'status': 'done'})), \
