@@ -83,11 +83,40 @@ func allowedImport(dir, path string, stdlib bool) bool {
 		return stdlib || within(path, "frostline/domain") ||
 			(within(dir, "ports/fake") && path == "frostline/ports")
 	case within(dir, "adapters"):
-		return !within(path, "frostline/service") && !within(path, "frostline/api")
+		return !within(path, "frostline/service") && !within(path, "frostline/api") &&
+			(!handlesGuestInput(dir) || !filesystemImport(path))
 	case within(path, "frostline/adapters"):
 		return within(dir, "cmd")
 	default:
 		return true
+	}
+}
+
+// Guest-facing adapters may consume only snapshots issued by adapters/guest.
+// Other adapters still need host filesystem access, for example SQLite.
+func handlesGuestInput(dir string) bool {
+	return within(dir, "adapters/frames") || within(dir, "adapters/ax") ||
+		within(dir, "adapters/ctrl") || within(dir, "adapters/hid")
+}
+
+func filesystemImport(path string) bool {
+	return within(path, "os") || within(path, "syscall") || within(path, "io/fs") ||
+		within(path, "path/filepath") || within(path, "golang.org/x/sys")
+}
+
+func TestGuestInputAdaptersHaveNoDirectFilesystemAccess(t *testing.T) {
+	for _, dir := range []string{"adapters/frames", "adapters/ax", "adapters/ctrl", "adapters/hid"} {
+		for _, path := range []string{"os", "syscall", "io/fs", "path/filepath", "golang.org/x/sys/unix"} {
+			if allowedImport(dir, path, true) {
+				t.Errorf("%s can access guest files through %s", dir, path)
+			}
+		}
+		if !allowedImport(dir, "frostline/adapters/guest", false) {
+			t.Errorf("%s cannot use the guest snapshot reader", dir)
+		}
+	}
+	if allowedImport("ports", "frostline/adapters/guest", false) {
+		t.Fatal("a port can accept a raw guest snapshot")
 	}
 }
 
