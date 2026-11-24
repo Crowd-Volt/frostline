@@ -60,6 +60,7 @@ interface FrostlineFrame extends FrostlineResult { frozen?: boolean | "unknown";
 interface FrostlineMotion extends FrostlineResult { on?: boolean; time_scale?: number; frames?: number; layers?: number; moves?: FrostlineMotionMove[]; samples?: number; timeline?: { t: number; [field: string]: number | boolean | null }[]; hitch_count?: number; hitches?: { t_s: number; gap_ms: number; missed: number }[]; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
 interface FrostlineMotionCapture extends FrostlineMotion { capture: string }
 interface FrostlineProbe extends FrostlineResult { origin: string; http_status: number; dns: FrostlineProbePhase | null; tcp: FrostlineProbePhase | null; tls: FrostlineProbePhase | null }
+interface FrostlineForwardStatus extends FrostlineResult { forwards?: { id: string; name?: string; port: number; reach: string; target_health?: string; localhost_mapped?: boolean }[]; ended?: { id: string; why?: string; ended_at?: number }[] }
 interface FrostlineTape extends FrostlineResult { mode: "record" | "replay" | "off"; entries?: number; served?: number; misses?: number }
 interface FrostlineState extends FrostlineResult { snapshot?: string; snapshots?: { name: string; bundle_id?: string; bytes: number }[]; count?: number; bytes?: number; device?: string; removed?: string }
 interface FrostlineEnvironment extends FrostlineResult { device?: string; interface?: string | number; appearance?: Appearance; posture?: "closed" | "half" | "open"; applied_scenes?: number }
@@ -112,6 +113,7 @@ interface FrostlineDevice {
   readonly frame: FrostlineFrameNamespace;
   readonly motion: FrostlineMotionNamespace;
   readonly net: FrostlineNetNamespace;
+  readonly forward: FrostlineForwardNamespace;
   readonly state: FrostlineStateNamespace;
   readonly device: FrostlineDeviceNamespace;
   readonly test: FrostlineTestNamespace;
@@ -167,6 +169,11 @@ interface FrostlineNetNamespace {
   probe(options: { url: string; timeout?: number }): FrostlineProbe | FrostlineFailure;
 }
 
+interface FrostlineForwardNamespace {
+  /** Read the selected device's forwarding health. */
+  status(): FrostlineForwardStatus | FrostlineFailure;
+}
+
 interface FrostlineStateNamespace {
   /** Save a stopped app’s data as a named snapshot. */
   save(options: { name: string; app: string; limitMiB?: number; replace?: boolean }): FrostlineState | FrostlineFailure;
@@ -205,7 +212,7 @@ interface FrostlineTestNamespace {
   artifacts(options?: { cursor?: string; limit?: number } | { id: string; range?: { offset?: number; length?: number } }): FrostlineArtifactPage | FrostlineArtifactChunk | FrostlineFailure;
 }
 
-type FrostlineNamespace = "frame" | "motion" | "net" | "state" | "device" | "test";
+type FrostlineNamespace = "frame" | "motion" | "net" | "forward" | "state" | "device" | "test";
 interface FrostlineSearchOptions { query?: string; namespace?: FrostlineNamespace; limit?: number; offset?: number }
 interface FrostlineSearchItem { path: string; description: string; signature: string; group?: "advanced" }
 interface FrostlineSearchPage { items: FrostlineSearchItem[]; remaining: number; next: number | null }

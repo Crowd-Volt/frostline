@@ -218,12 +218,13 @@ class Pipe:
 
 
 # ------------------------------------------------------------------------------------------- who is the peer (kernel)
-def peer_socket(conn, lport=None):
+def peer_socket(conn, lport=None, destination: str | None = None):
     """{'uid', 'inode', 'cgroup_id'} of the socket at the other end of an accepted loopback TCP connection, from the
     kernel (sock_diag, exact 4-tuple; needs no privilege), or None when the kernel does not answer. cgroup_id is the id
     of the cgroup the peer socket was created in (INET_DIAG_CGROUP_ID): the inode number of its /sys/fs/cgroup folder."""
     try:
         lhost, here = conn.getsockname()[:2]
+        lhost = destination or lhost
         lport = lport or here      # a redirected low port: the peer's own socket names the port it asked for
         rhost, rport = conn.getpeername()[:2]
         nl = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW | socket.SOCK_CLOEXEC, 4)   # NETLINK_SOCK_DIAG
@@ -336,7 +337,7 @@ def device_address(state_root, device, salt=0):
     return '127.%d.%d.%d' % (100 + h[0] % 100, h[1], 1 + h[2] % 254)
 
 
-def listing(fdir, *, sweep=True, stopped=None):
+def listing(fdir, *, sweep=True, stopped=None, session: str | None = None):
     """the live forwards recorded in a device's forward folder (dead agents' files are removed). `stopped`, when given,
     collects the forwards that ended without being removed (review 10: `status` says the forward ended and why)."""
     out = []
@@ -353,7 +354,8 @@ def listing(fdir, *, sweep=True, stopped=None):
             try:
                 with open(p) as f:
                     d = json.loads(f.read())
-                old = time.time() - float(d['ended_at']) > ENDED_KEEP_S
+                old = (time.time() - float(d['ended_at']) > ENDED_KEEP_S
+                       and (not session or d.get('session') != session))
             except (OSError, ValueError, KeyError, TypeError):
                 d, old = None, True
             if old:
@@ -363,7 +365,7 @@ def listing(fdir, *, sweep=True, stopped=None):
                     except OSError:
                         pass
             elif stopped is not None and isinstance(d, dict):
-                stopped.append({k: d.get(k) for k in ('id', 'reach', 'name', 'why', 'ended_at')})
+                stopped.append({k: d.get(k) for k in ('id', 'reach', 'name', 'why', 'ended_at', 'session')})
             continue
         try:
             with open(p) as f:
@@ -382,7 +384,8 @@ def listing(fdir, *, sweep=True, stopped=None):
                 stopped.append(dict(id=d['id'], reach=d['reach'], name=d.get('name'), why='the forward agent exited', ended_at=None))
             continue
         out.append({k: d.get(k) for k in ('id', 'address', 'port', 'name', 'name_mapped', 'name_why', 'reach', 'session', 'since', 'connections',
-                                           'open', 'refused', 'limited', 'bytes_to_device', 'bytes_from_device', 'pid')})
+                                           'open', 'refused', 'limited', 'bytes_to_device', 'bytes_from_device', 'pid',
+                                           'localhost_mapped', 'localhost_why', 'target_health', 'target_checked_at')})
     return out
 
 
@@ -408,7 +411,12 @@ def mark_ended(fdir, fid, why):
             return 'alive'
     except (TypeError, ValueError):
         pass
-    rec = {'id': fid, 'reach': d.get('reach'), 'name': d.get('name'), 'why': str(why)[:300], 'ended_at': round(time.time(), 1)}
+    return record_ended(fdir, fid, d, why)
+
+
+def record_ended(fdir: str | os.PathLike[str], fid: str, row: dict, why: str) -> str | None:
+    rec = {'id': fid, 'reach': row.get('reach'), 'name': row.get('name'), 'session': row.get('session'),
+           'why': str(why)[:300], 'ended_at': round(time.time(), 1)}
     tmp = os.path.join(str(fdir), '.%s.ended.tmp' % fid)
     try:
         with open(tmp, 'w') as f:
@@ -417,10 +425,20 @@ def mark_ended(fdir, fid, why):
     except OSError:
         return 'unwritable'
     try:
-        os.unlink(p)
+        os.unlink(os.path.join(str(fdir), fid + '.json'))
     except OSError:
         pass
     return None
+
+
+def failure_indicators(fdir: str | os.PathLike[str], session: str | None = None) -> list[str]:
+    ended: list[dict] = []
+    active = listing(fdir, stopped=ended, session=session, sweep=False)
+    active_ids = {row['id'] for row in active}
+    rows = [row for row in active if row.get('target_health') == 'unreachable']
+    rows.extend(row for row in ended if row['id'] not in active_ids)
+    return sorted({f"forward-down: {row.get('name') or row['id']}" for row in rows
+                   if not session or row.get('session') == session})
 
 
 def _pid_start(pid):
@@ -453,6 +471,7 @@ class Agent:
         self.mux = Mux(rfile, wfile)
         self.pipes, self.pending, self.lock = {}, {}, threading.Lock()
         self.next_id = 1
+        self.state_lock = threading.Lock()
         self.stats = {'connections': 0, 'refused': 0, 'limited': 0, 'bytes_to_device': 0, 'bytes_from_device': 0}
         self.session = None      # the live session admitted now: {'id', 'unit', 'cgroup', 'cgroup_id'}
         self.granted_session = None
@@ -466,6 +485,11 @@ class Agent:
         self.hook = None         # the device DNS hook when this agent holds it (frostline_fwdnames.NameHook)
         self.hook_prefix = None
         self.name_state = None   # (mapped, why) as last told to the laptop
+        self.local_control = None
+        self.localhost_mapped = False
+        self.localhost_why = None
+        self.target_health = 'unknown'
+        self.target_checked_at = None
         self.redirected = False  # port below 1024: an nft rule sends ADDR:PORT to our listener on a high port (review 9 N3)
         self.note = None
         self.hook_limits = 0
@@ -482,16 +506,21 @@ class Agent:
             self.listener = socket.socket(fileno=listener_fd)
             self.address, target = self.listener.getsockname()
             self.redirected = port != target
-            with socket.socket(fileno=control_fd) as control:
+            control = socket.socket(fileno=control_fd)
+            try:
                 control.settimeout(25)
-                try:
-                    control.sendall(b'R')
-                    with control.makefile('r') as reply:
-                        answer = json.loads(reply.readline(2048))
-                except (OSError, ValueError):
-                    return ('forward-firewall', 'the forward supervisor did not confirm the lease', 'frostline forward ls')
-            if answer:
-                return (answer['kind'], answer['message'], 'frostline forward ls')
+                control.sendall(b'R')
+                with control.makefile('r') as reply:
+                    answer = json.loads(reply.readline(2048))
+                if answer:
+                    return (answer['kind'], answer['message'], 'frostline forward ls')
+                if self.spec.get('localhost'):
+                    self.local_control = control
+            except (OSError, ValueError):
+                return ('forward-firewall', 'the forward supervisor did not confirm the lease', 'frostline forward ls')
+            finally:
+                if self.local_control is None:
+                    control.close()
             uid = listener_holder(self.address, port)   # review 9 I3: nothing of theirs gets the device's connections
             if uid is not None:
                 self.note = ('port %d at %s is also bound by a process of %s (uid %d): your device\'s connections to it go to '
@@ -547,6 +576,29 @@ class Agent:
                 self.event({'event': 'session', 'session': self.granted_session})
                 self.write_state()
 
+    def localhost_tick(self) -> None:
+        control = self.local_control
+        unit = (self.session or {}).get('unit')
+        if control is None or not unit or not (self.session or {}).get('cgroup_id'):
+            return
+        retry = False
+        try:
+            control.sendall(unit.encode() + b'\n')
+            with control.makefile('r') as reply:
+                answer = json.loads(reply.readline(2048))
+            self.localhost_mapped = not answer
+            self.localhost_why = answer.get('message')
+            retry = answer.get('kind') == 'forward-cgroup-pending'
+        except (OSError, ValueError):
+            self.localhost_why = 'the box supervisor did not attach localhost'
+        finally:
+            if not retry:
+                self.local_control = None
+                control.close()
+        if self.hello_sent and not retry:
+            self.event({'event': 'localhost', 'mapped': self.localhost_mapped, 'why': self.localhost_why})
+            self.write_state()
+
     # ---- the name (lab 5 r17): this device, and only it, resolves spec['name'] to its forward address
     def names(self):
         return {str(f['name']).rstrip('.').lower(): f['address'] for f in listing(self.fdir) if f.get('name') and f.get('address')}
@@ -587,33 +639,37 @@ class Agent:
             self.stop.set()
 
     def write_state(self):
-        live = list(self.pipes.values())
-        d = dict(self.stats, id=self.spec['id'], address=self.address, port=int(self.spec['port']), name=self.spec.get('name'),
-                 reach='%s:%d' % (self.address, int(self.spec['port'])), session=(self.session or {}).get('id'),
-                 since=self.since, pid=os.getpid(), pid_start=_pid_start(os.getpid()), open=len(self.pipes))
-        if self.spec.get('name'):
-            d['name_mapped'] = bool(self.name_state and self.name_state[0])
-            d['name_why'] = self.name_state[1] if self.name_state else None
-            if self.hook is not None:
-                d['names_answered'] = self.hook.stats['answered']
-                d['names_limited'] = dict(self.hook.limits)
-                if self.hook.stats['limited'] != self.hook_limits and self.hello_sent:   # review 9 N4: the limit-hit line
-                    self.hook_limits = self.hook.stats['limited']
-                    self.event({'event': 'limit', 'what': 'name lookups', 'counts': dict(self.hook.limits)})
-        if self.redirected:
-            d['redirected'] = True
-            d['listen_port'] = self.listener.getsockname()[1]
-        d['bytes_to_device'] += sum(p.bytes_in for p in live)
-        d['bytes_from_device'] += sum(p.bytes_out for p in live)
-        try:
-            self.fdir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            tmp = self.fdir / ('.%s.tmp' % self.spec['id'])
-            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(fd, 'w') as f:
-                f.write(json.dumps(d))
-            os.replace(str(tmp), str(self.fdir / ('%s.json' % self.spec['id'])))
-        except OSError:
-            pass
+        with self.state_lock:
+            live = list(self.pipes.values())
+            d = dict(self.stats, id=self.spec['id'], address=self.address, port=int(self.spec['port']), name=self.spec.get('name'),
+                     reach='%s:%d' % (self.address, int(self.spec['port'])), session=(self.session or {}).get('id'),
+                     since=self.since, pid=os.getpid(), pid_start=_pid_start(os.getpid()), open=len(self.pipes))
+            if self.spec.get('name'):
+                d['name_mapped'] = bool(self.name_state and self.name_state[0])
+                d['name_why'] = self.name_state[1] if self.name_state else None
+                if self.hook is not None:
+                    d['names_answered'] = self.hook.stats['answered']
+                    d['names_limited'] = dict(self.hook.limits)
+                    if self.hook.stats['limited'] != self.hook_limits and self.hello_sent:   # review 9 N4: the limit-hit line
+                        self.hook_limits = self.hook.stats['limited']
+                        self.event({'event': 'limit', 'what': 'name lookups', 'counts': dict(self.hook.limits)})
+            if self.spec.get('localhost'):
+                d.update(localhost_mapped=self.localhost_mapped, localhost_why=self.localhost_why)
+            d.update(target_health=self.target_health, target_checked_at=self.target_checked_at)
+            if self.redirected:
+                d['redirected'] = True
+                d['listen_port'] = self.listener.getsockname()[1]
+            d['bytes_to_device'] += sum(p.bytes_in for p in live)
+            d['bytes_from_device'] += sum(p.bytes_out for p in live)
+            try:
+                self.fdir.mkdir(parents=True, exist_ok=True, mode=0o700)
+                tmp = self.fdir / ('.%s.tmp' % self.spec['id'])
+                fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, 'w') as f:
+                    f.write(json.dumps(d))
+                os.replace(str(tmp), str(self.fdir / ('%s.json' % self.spec['id'])))
+            except OSError:
+                pass
 
     # ---- one connection from the box side
     def admit(self, conn):
@@ -621,7 +677,15 @@ class Agent:
         s = self.session
         if not s or not s.get('cgroup_id'):
             return 'no-device', None
-        peer = peer_socket(conn, int(self.spec['port']) if self.redirected else None)
+        destination = None
+        if self.localhost_mapped:
+            try:
+                original = conn.getsockopt(socket.SOL_IP, 80, 16)  # Linux SO_ORIGINAL_DST
+                destination = socket.inet_ntoa(original[4:8])
+            except OSError:
+                pass
+        peer = (peer_socket(conn, int(self.spec['port']), destination) if destination
+                else peer_socket(conn, int(self.spec['port']) if self.redirected else None))
         if not peer or not peer.get('cgroup_id'):
             return 'unknown-peer', peer
         if peer['uid'] != os.getuid():
@@ -696,11 +760,17 @@ class Agent:
                     if conn is not None:
                         p = self.pipes[cid] = Pipe(self.mux, cid, conn, self.pipe_done, self.budget)
                 if conn is not None:
+                    self.target_health = 'reachable'
+                    self.target_checked_at = time.time()
+                    self.write_state()
                     p.start()
             elif typ == FAIL:
                 with self.lock:
                     conn = self.pending.pop(cid, None)
                 if conn is not None:
+                    self.target_health = 'unreachable'
+                    self.target_checked_at = time.time()
+                    self.write_state()
                     try:
                         conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
                         conn.close()
@@ -731,12 +801,14 @@ class Agent:
         if bad:
             self.mux.send(BYE, 0, {'ok': False, 'error': bad[0], 'message': bad[1], 'next': bad[2]})
             return 1
+        self.localhost_tick()
         self.write_state()       # the name map is read from the state files, so ours exists before the hook goes in
         self.names_tick()
         self.write_state()
         self.mux.send(HELLO, 0, {'v': PROTO, 'ok': True, 'id': self.spec['id'], 'address': self.address, 'port': int(self.spec['port']),
                                  'name': self.spec.get('name'), 'name_mapped': bool(self.name_state and self.name_state[0]),
                                  'name_why': self.name_state[1] if self.name_state else None, 'device': self.device,
+                                 'localhost_mapped': self.localhost_mapped, 'localhost_why': self.localhost_why,
                                  'session': (self.session or {}).get('id'), 'armed': not self.session, 'note': self.note})
         self.hello_sent = True
         threading.Thread(target=self.reader, daemon=True).start()
@@ -750,6 +822,7 @@ class Agent:
                     except OSError:
                         continue
                     self.refresh_session()   # the device may have come up since the last look
+                    self.localhost_tick()
                     if self.stop.is_set():
                         conn.close()
                         break
@@ -759,6 +832,7 @@ class Agent:
                         self.stop.set()
                 else:
                     self.refresh_session()
+                self.localhost_tick()
                 self.names_tick()
                 now = time.time()
                 if now - self.mux.last_rx > IDLE_S:
@@ -768,6 +842,8 @@ class Agent:
                     self.write_state()
                     last_state = now
         finally:
+            if self.local_control is not None:
+                self.local_control.close()
             if self.hook is not None:
                 # review 9 N6: while another named forward of this device lives, the hook is left for it to take over
                 # (lookups fail for at most one tick); the daemon never answers a mapped name in between
@@ -784,10 +860,16 @@ class Agent:
                     c.close()
                 except OSError:
                     pass
-            try:
-                os.unlink(str(self.fdir / ('%s.json' % self.spec['id'])))
-            except OSError:
-                pass
+            if self.why in ('client-gone', 'client-silent'):
+                record_ended(self.fdir, self.spec['id'], {
+                    'name': self.spec.get('name'), 'reach': f'{self.address}:{self.spec["port"]}',
+                    'session': self.granted_session,
+                }, self.why)
+            else:
+                try:
+                    os.unlink(str(self.fdir / ('%s.json' % self.spec['id'])))
+                except OSError:
+                    pass
             try:
                 self.mux.send(BYE, 0, dict(self.stats, ok=True, reason=self.why or 'stopped'))
             except (OSError, ValueError):

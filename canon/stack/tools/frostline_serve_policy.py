@@ -430,7 +430,10 @@ def authorize_code_call(
     # The manifest separately permits quota-reserved foreground recording.
     if verb == "record":
         raise Refused(403, "scope", "record requires admin permission")
-    require_verb_scope(rec, verb)
+    if argv == ["forward", "ls"]:
+        require_verb_scope(rec, "status")
+    else:
+        require_verb_scope(rec, verb)
     if "--" in argv and any(
         value.startswith("--") for value in argv[argv.index("--") + 1 :]
     ):

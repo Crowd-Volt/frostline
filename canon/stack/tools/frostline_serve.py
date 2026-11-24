@@ -49,7 +49,7 @@ Loopback unless --listen names another address AND --i-understand-public is give
 or a reverse proxy with TLS). Tokens are kept as sha256 only (mode 600); every request is one audit line (0600; token name, verb,
 device, status, ms; never typed text or file contents).
 """
-import argparse, base64, errno, fcntl, hashlib, hmac, json, math, os, re, secrets, shutil, socket, stat, subprocess, sys, \
+import argparse, base64, errno, fcntl, hashlib, hmac, json, math, os, re, secrets, select, shutil, socket, stat, subprocess, sys, \
     tarfile, tempfile, threading, time
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -564,17 +564,22 @@ def revoker(endpoint=None):
             for k in [k for k, s in MCP_SESSIONS.items() if s.token_hash not in live or time.time() - s.last > McpSession.IDLE_S
                       or s.p.poll() is not None]:
                 MCP_SESSIONS.pop(k).close()
-        with RES_LOCK:
-            dead = [th for th in RES if th not in live]
-            for th in dead:
-                r = RES.pop(th)
-                for p in r['children']:
-                    kill_group(p)
-                for s in r['socks']:
-                    try:
-                        s.shutdown(socket.SHUT_RDWR)
-                    except OSError:
-                        pass
+        revoke_resources(live)
+
+
+def revoke_resources(live: set[str]) -> None:
+    with RES_LOCK:
+        dead = [RES.pop(th) for th in list(RES) if th not in live]
+        snapshots = [(tuple(row['socks']), tuple(row['children'])) for row in dead]
+    for sockets, children in snapshots:
+        for connection in sockets:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        for child in children:
+            kill_group(child)
+
 
 
 BUILT = {}   # token hash -> realpaths of app bundles its flb calls built (admin tokens only build; kept for relaunch --app)
@@ -1049,11 +1054,17 @@ def terminate_group(p):
     try:
         os.killpg(p.pid, signal.SIGTERM)
         p.wait(timeout=3)
+    except PermissionError:
+        # A sudo monitor cannot be signalled by Serve. Its stdin owner must send EOF.
+        pass
     except subprocess.TimeoutExpired:
         kill_group(p)
-        p.wait()
     except ProcessLookupError:
-        p.wait()
+        pass
+    try:
+        p.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def kill_group(p):
@@ -1371,8 +1382,9 @@ class H(BaseHTTPRequestHandler):
     def send_response(self, code, message=None):
         self._status = code
         super().send_response(code, message)
-        self.send_header('Connection', 'close')
-        self.close_connection = True
+        if code != 101:
+            self.send_header('Connection', 'close')
+            self.close_connection = True
 
     def send_json(self, code, obj):
         b = json.dumps(obj).encode()
@@ -1485,6 +1497,10 @@ class H(BaseHTTPRequestHandler):
         return Slot()
 
     def route(self, method, u, rec, n):
+        if u.path == '/v1/trust/root' and method in ('GET', 'POST', 'DELETE'):
+            return self.trust_root(rec, method, parse_qs(u.query, keep_blank_values=True), n)
+        if u.path == '/v1/forward' and method == 'POST':
+            return self.forward_stream(rec, parse_qs(u.query), n)
         if u.path == '/v1/builds' and method == 'GET':
             return self.list_builds(rec)
         if match := BUILD_ROUTE.fullmatch(u.path):
@@ -1511,6 +1527,150 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/v1/cli' and method == 'POST':
             return self.cli(rec, n)
         raise Refused(404, 'no-route', 'no such route')
+
+    def trust_root(self, rec: dict[str, Any], method: str, query: dict[str, list[str]], length: int) -> None:
+        self._verb = 'trust'
+        require_verb_scope(rec, 'status')
+        allowed = {'device', 'sha256'} if method == 'DELETE' else {'device'}
+        if set(query) - allowed or any(len(values) != 1 for values in query.values()):
+            raise Refused(400, 'usage', 'trust takes device and, for remove-root, a SHA-256 prefix')
+        device = device_for(rec, query.get('device', [None])[0])
+        self._dev = device
+        if not device:
+            raise Refused(400, 'usage', 'select a device before managing its roots')
+        command = ['frostline', '--device', device, 'trust']
+        if method == 'POST':
+            if not 0 < length <= 65536:
+                raise Refused(400, 'usage', 'a PEM or DER root certificate up to 64 KiB is required')
+            with room(rec, length), tempfile.TemporaryDirectory(prefix='root-', dir=area(rec)) as scratch:
+                body = self.rfile.read(length)
+                if len(body) != length:
+                    raise Refused(400, 'usage', 'the certificate body ended early')
+                path = Path(scratch) / 'root.cer'
+                path.write_bytes(body)
+                rc, out, err = run_cli(rec, [*command, 'add-root', str(path), '--json'], None, 30, area(rec))
+        else:
+            if length:
+                raise Refused(400, 'usage', 'trust list and remove-root take no body')
+            args = ['list']
+            if method == 'DELETE':
+                sha = query.get('sha256', [''])[0]
+                if not re.fullmatch(r'[a-fA-F0-9]{8,64}', sha):
+                    raise Refused(400, 'usage', 'give a SHA-256 prefix of at least 8 hex digits')
+                args = ['remove-root', sha]
+            rc, out, err = run_cli(rec, [*command, *args, '--json'], None, 30, area(rec))
+        return self.send_json(200, {'ok': rc == 0, 'rc': rc, 'stdout_b64': base64.b64encode(out).decode(),
+                                    'stderr': err.decode(errors='replace')[-2000:]})
+
+    def forward_stream(self, rec: dict[str, Any], query: dict[str, list[str]], n: int) -> None:
+        """Upgrade a scoped device connection to the existing forward frame protocol."""
+        self._verb = 'forward'
+        from frostline_forward import BYE, HDR, check_spec
+
+        require_verb_scope(rec, 'status')
+        if (n or self.headers.get('Upgrade', '').lower() != 'frostline-forward'
+                or 'upgrade' not in [part.strip() for part in self.headers.get('Connection', '').lower().split(',')]):
+            raise Refused(400, 'usage', 'request the frostline-forward upgrade with no body')
+        if set(query) - {'id', 'port', 'name', 'device'} or any(len(values) != 1 for values in query.values()):
+            raise Refused(400, 'usage', 'forward takes id, port, name and device')
+        spec = {key: values[0] for key, values in query.items()}
+        device = device_for(rec, spec.pop('device', None))
+        self._dev = device
+        if error := check_spec(spec):
+            raise Refused(400, *error)
+        argv = ['frostline', *(['--device', device] if device else []), 'forward', 'agent',
+                '--id', spec['id'], '--port', spec['port']]
+        if name := spec.get('name'):
+            argv.extend(['--name', name])
+        if os.environ.get('FROSTLINE_SERVE_FORWARD_LOCALHOST') == '1':
+            argv.append('--localhost')
+        with RES_LOCK:
+            resources = RES.setdefault(rec['hash'], {'children': set(), 'socks': set()})
+            channels = resources.setdefault('forwards', set())
+            if len(channels) >= MAX_PER_TOKEN - 2:
+                raise Refused(429, 'busy', 'too many open forward streams for this token')
+            child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     start_new_session=True, cwd=area(rec))
+            channels.add(child)
+            resources['socks'].add(self.connection)
+        inbound_pipe, outbound_pipe, error_pipe = child.stdin, child.stdout, child.stderr
+        assert inbound_pipe is not None and outbound_pipe is not None and error_pipe is not None
+        self.close_connection = True
+        stopped = threading.Event()
+        errors = bytearray()
+
+        def receive() -> None:
+            try:
+                fd = inbound_pipe.fileno()
+                os.set_blocking(fd, False)
+                while not stopped.is_set() and (data := self.rfile.read1(65536)):
+                    pending = memoryview(data)
+                    while pending and not stopped.is_set():
+                        if select.select([], [fd], [], 0.5)[1]:
+                            try:
+                                pending = pending[os.write(fd, pending):]
+                            except BlockingIOError:
+                                continue
+            except (OSError, ValueError):
+                pass
+            finally:
+                inbound_pipe.close()
+
+        def drain_errors() -> None:
+            while data := os.read(error_pipe.fileno(), 4096):
+                errors.extend(data)
+                del errors[:-8192]
+
+        inbound = threading.Thread(target=receive, daemon=True)
+        err_reader = threading.Thread(target=drain_errors, daemon=True)
+        try:
+            self.connection.settimeout(90)
+            self.send_response(101)
+            self.send_header('Connection', 'Upgrade')
+            self.send_header('Upgrade', 'frostline-forward')
+            self.end_headers()
+            inbound.start()
+            err_reader.start()
+            sent = False
+            while data := os.read(outbound_pipe.fileno(), 65536):
+                self.wfile.write(data)
+                sent = True
+            if not sent:
+                err_reader.join(timeout=1)
+                lines = errors.decode(errors='replace').splitlines()
+                message = next((line for line in reversed(lines) if line.startswith('{')), '')
+                try:
+                    error = json.loads(message)
+                except ValueError:
+                    error = {'ok': False, 'error': 'forward-start', 'message': 'the device forward helper did not start'}
+                encoded = json.dumps(error).encode()
+                self.wfile.write(HDR.pack(BYE, 0, len(encoded)) + encoded)
+        except (OSError, ValueError):
+            return
+        finally:
+            try:
+                self.close_connection = True
+                stopped.set()
+                try:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                if inbound.ident is not None:
+                    inbound.join(timeout=1)
+                # EOF makes the service-side supervisor stop its agent and remove the lease.
+                inbound_pipe.close()
+                try:
+                    child.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    terminate_group(child)
+                if err_reader.ident is not None:
+                    err_reader.join(timeout=1)
+                outbound_pipe.close()
+                error_pipe.close()
+            finally:
+                with RES_LOCK:
+                    channels.discard(child)
+                    resources['socks'].discard(self.connection)
 
     def list_builds(self, rec: dict[str, Any]) -> None:
         self._verb = 'builds'
@@ -1883,7 +2043,10 @@ class H(BaseHTTPRequestHandler):
         if argv and argv[0] == 'flb' and not is_admin(rec):
             raise Refused(403, 'scope', 'flb is admin: a build runs the project\'s code as this account')
         stdin_run = argv[:2] == ['run', '-']
-        argv = checked_stdin_run(rec, argv) if stdin_run and not is_admin(rec) else checked_argv(rec, argv, BUILT.get(rec['hash'], ()))
+        if argv in (['forward', 'ls', '--json'], ['forward', 'address', '--json']):
+            require_verb_scope(rec, 'status')
+        else:
+            argv = checked_stdin_run(rec, argv) if stdin_run and not is_admin(rec) else checked_argv(rec, argv, BUILT.get(rec['hash'], ()))
         want = list_limit(rec, argv)
         argv, _ = own_runs(rec, device, argv, area(rec))   # runs of the call's own device only (refused before anything runs)
         reserve = output_reserve(rec, argv)   # (may add --max-mb to a record)

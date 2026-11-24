@@ -3,6 +3,7 @@ only name a forward, a monorepo sync sends the app and the workspace packages it
 frames (the kit's frostline_forward.py against this client)."""
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -55,12 +56,6 @@ class Allowlist(unittest.TestCase):
             with self.assertRaises(R.Fail, msg=bad):
                 R.forward_cmd(R.LocalTransport(), self.ctx, bad, 'me')
 
-    def test_https_context_says_what_is_missing(self):
-        R.forward_cmd(None, self.ctx, ['allow', 'localhost:8081'], 'me')
-        with self.assertRaises(R.Fail) as e:
-            R.forward_cmd(R.HttpTransport('https://box.example', 't'), self.ctx, ['8081'], 'me')
-        self.assertEqual(e.exception.error, 'unsupported')
-        self.assertIn('/v1/forward', e.exception.message)
 
 
 class Frames(unittest.TestCase):
@@ -73,6 +68,38 @@ class Frames(unittest.TestCase):
         r, w = os.pipe()
         F.Mux(None, os.fdopen(w, 'wb', 0)).send(F.OPEN, 7, {'id': '8081'})
         self.assertEqual(R.FMux(os.fdopen(r, 'rb', 0), None).recv(), (R.F_OPEN, 7, b'{"id": "8081"}'))
+
+
+class HttpReconnect(unittest.TestCase):
+    def test_reconnects_an_http_stream_after_eof(self) -> None:
+        ctx = {'name': 'box'}
+        target = R.HttpTransport('https://box.example', 'token')
+        hello = json.dumps({'address': '127.150.1.2', 'session': 'device-session'}).encode()
+        ready = R.F_HDR.pack(R.F_HELLO, 0, len(hello)) + hello
+        bye = b'{"reason":"down"}'
+        stopped = R.F_HDR.pack(R.F_BYE, 0, len(bye)) + bye
+
+        def stream(data: bytes) -> mock.Mock:
+            return mock.Mock(stdin=io.BytesIO(), stdout=io.BytesIO(data), stderr=io.BytesIO())
+
+        with tempfile.TemporaryDirectory() as scratch, mock.patch.object(R, 'HOME', Path(scratch)), \
+                mock.patch.object(target, 'stream', side_effect=[stream(ready), stream(ready + stopped)]) as open_stream, \
+                mock.patch('signal.signal'), mock.patch.object(R, 'FWD_RECONNECT_STEPS', (0,)):
+            spec = {'id': '8081', 'port': 8081, 'to': 'localhost:8081'}
+            self.assertEqual(R.fwd_daemon(target, ctx, 'd1', spec), 0)
+            self.assertEqual(open_stream.call_count, 2)
+            self.assertEqual(R.fwd_recent(ctx, 'd1')[0]['reconnects'], 1)
+
+    def test_status_keeps_box_errors_and_ended_reasons(self) -> None:
+        ctx = {'name': 'box'}
+        target = mock.Mock()
+        with mock.patch.object(R, 'fwd_list', return_value=[]), mock.patch.object(R, 'fwd_recent', return_value=[]):
+            target.run.return_value = mock.Mock(returncode=0, stdout=b'{"ok":true,"forwards":[],"ended":[{"id":"8081"}]}')
+            self.assertEqual(R.forward_cmd(target, ctx, ['status'], 'd1')['ended_on_box'], [{'id': '8081'}])
+            target.run.side_effect = R.Fail('scope', 'device unavailable')
+            reply = R.forward_cmd(target, ctx, ['status'], 'd1')
+            self.assertFalse(reply['ok'])
+            self.assertEqual(reply['box_error']['error'], 'scope')
 
 
 class Scope(unittest.TestCase):

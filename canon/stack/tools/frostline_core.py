@@ -6728,7 +6728,7 @@ def cmd_forward(a):
     import frostline_forward as FWD
     if a.action == 'ls':
         ended = []
-        out = {'ok': True, 'device': DEVICE, 'forwards': FWD.listing(_forward_dir(), stopped=ended),
+        out = {'ok': True, 'device': DEVICE, 'forwards': FWD.listing(_forward_dir(), stopped=ended, session=(_forward_session() or {}).get('id')),
                'next': FWD.client_hint('forwards are added by the client on the machine that holds the target', DEVICE)}
         if ended:
             out['ended'] = ended
@@ -6766,6 +6766,7 @@ def cmd_forward(a):
                        next='ask the box admin: frostline update   (then repeat; on a single-user box forward works today)')
         me, devdir = CALLER, SESSION.parent
         owner_ok = lambda: USERS.read_owner(devdir) == me   # noqa: E731  (review 8 H1: asked again for every new session)
+    localhost = getattr(a, 'localhost', False)
     lease = os.environ.pop('FROSTLINE_FORWARD_FDS', '').split()
     if INSTALLED and len(lease) != 2:
         if not USERS.multi_user() and CALLER is None:
@@ -6773,11 +6774,11 @@ def cmd_forward(a):
             device = ['--device', DEVICE] if DEVICE else []
             name = ['--name', a.name] if a.name else []
             os.execv('/usr/bin/sudo', ['sudo', '-n', '/usr/bin/python3', '-I', '-B', helper,
-                                      'forward-run', *device, '--id', a.id, '--port', str(a.port), *name])
+                                      'forward-run', *device, '--id', a.id, '--port', str(a.port), *name, *(['--localhost'] if localhost else [])])
         raise Fail('permission', 'an installed forward needs the privileged listener supervisor',
                    next='start the forward from your laptop via the installed frostline command')
     sys.stdout.flush()
-    rc = FWD.agent({'id': a.id, 'port': a.port, 'name': a.name}, _forward_session, _forward_dir(), str(AGENT_ROOT), DEVICE,
+    rc = FWD.agent({'id': a.id, 'port': a.port, 'name': a.name, 'localhost': localhost}, _forward_session, _forward_dir(), str(AGENT_ROOT), DEVICE,
                    owner_ok=owner_ok, lease=tuple(map(int, lease)) if lease else None)
     sys.stdout.flush()
     os._exit(rc)
@@ -11232,6 +11233,9 @@ class Expect:
             'diff': {key: [node['label'] for node in diff[key]][:40]
                      for key in ('added', 'removed', 'changed')} if diff is not None else None,
         }
+        if indicators := forward_failure_indicators(self.s.get('id')):
+            ev['forward_down'] = indicators
+            unmet.extend(indicators)
         raise Fail('expectation', 'step %r: expected %s within %g s of app time; not met: %s' % (
             self.step, ' and '.join(self.wanted()), self.timeout, ', '.join(unmet)),
             step=self.step, expected=self.wanted(), unmet=unmet, first_unmet=unmet[0][:120], screen=screen,
@@ -12278,9 +12282,18 @@ def _doctor_bundle(a):
     return res
 
 
+def forward_failure_indicators(session: str | None = None) -> list[str]:
+    import frostline_forward as FWD
+
+    return FWD.failure_indicators(_forward_dir(), session)
+
+
 def autopsy(a: argparse.Namespace) -> dict:
     import frostline_autopsy as AU
-    return AU.cli(a, SESSION, RUNS, R, CFG, DEVICE, CALLER if MULTI and not GATED and not USERS.is_admin(CALLER) else None, Fail)
+    result = AU.cli(a, SESSION, RUNS, R, CFG, DEVICE, CALLER if MULTI and not GATED and not USERS.is_admin(CALLER) else None, Fail)
+    if not getattr(a, 'run', None) and (indicators := forward_failure_indicators((read_session() or {}).get('id'))):
+        result['forward_down'] = indicators
+    return result
 
 
 # ------------------------------------------------------------------------------------------------ Maestro-compatible flows
@@ -14675,6 +14688,9 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
         out_dir.mkdir(parents=True, exist_ok=True)
     failure = {}
     if failed:
+        if indicators := forward_failure_indicators((read_session() or {}).get('id')):
+            failed['error'] += ' (' + ', '.join(indicators) + ')'
+            failure['forward_down'] = indicators
         # DOGFOOD-1 #23: what was on screen when the step failed (the labels `find` would list) and a picture the caller can
         # open: in --output when given, else also copied where the installed client asked (--failure-copy: its own stage)
         s1 = None

@@ -30,6 +30,7 @@ class TypedDiscovery(unittest.TestCase):
                 "d.frame (4)",
                 "d.motion (5)",
                 "d.net (1)",
+                "d.forward (1)",
                 "d.state (5)",
                 "d.device (6)",
                 "d.test (3)",
@@ -114,6 +115,16 @@ class TypedBroker(unittest.TestCase):
         return broker.handle(
             {"op": "device", "args": {"path": path, "options": options}}
         )
+
+    def test_forward_status_reads_the_selected_device_only(self) -> None:
+        self.cli.return_value = {"ok": True, "forwards": [{"id": "8081"}]}
+        reply = self.call(self.broker("drive"), "forward.status")
+        self.assertEqual(reply["forwards"], [{"id": "8081"}])
+        self.assertIn("forward", self.cli.call_args.args[0])
+        self.assertIn("ls", self.cli.call_args.args[0])
+        self.cli.reset_mock()
+        self.assertFalse(self.call(self.broker("install"), "forward.status")["ok"])
+        self.cli.assert_not_called()
 
     def test_down_reports_partial_cleanup_through_the_broker(self) -> None:
         self.cli.return_value = {

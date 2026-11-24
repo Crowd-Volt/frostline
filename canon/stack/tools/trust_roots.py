@@ -21,10 +21,11 @@ MissingIntermediate` until both were right):
   found; uid 0 was. A row for this process's uid is written too, for a runtime that reports the real uid.
 - tset: an empty trust-settings array (an unconstrained root); sha256: of the certificate; data: the certificate (DER).
 """
-import base64, hashlib, os, plistlib, re, sqlite3, tempfile
+import base64, fcntl, hashlib, os, plistlib, re, sqlite3, tempfile
 from pathlib import Path
 
 STORE_REL = 'private/var/protected/trustd/private/TrustStore.sqlite3'   # under the device home (/Users/runner)
+MAX_DEVICE_ROOTS = 32
 STRING_TAGS = {0x0c, 0x13, 0x14, 0x16, 0x1c, 0x1e}   # UTF8, Printable, T61, IA5, Universal, BMP
 
 
@@ -193,13 +194,18 @@ def add(roots_dir, data):
     d.mkdir(parents=True, exist_ok=True)
     os.chmod(d, 0o700)
     p = d / (info['sha256'] + '.der')
-    with tempfile.NamedTemporaryFile(dir=d, delete=False) as tmp:
-        try:
-            tmp.write(der)
-            tmp.close()
-            os.replace(tmp.name, p)
-        finally:
-            Path(tmp.name).unlink(missing_ok=True)
+    fd = os.open(d / '.roots.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'rb') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not p.exists() and sum(1 for _ in d.glob('*.der')) >= MAX_DEVICE_ROOTS:
+            raise ValueError(f'the device already has {MAX_DEVICE_ROOTS} development roots; remove one first')
+        with tempfile.NamedTemporaryFile(dir=d, delete=False) as tmp:
+            try:
+                tmp.write(der)
+                tmp.close()
+                os.replace(tmp.name, p)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
     return dict(info, path=str(p))
 
 

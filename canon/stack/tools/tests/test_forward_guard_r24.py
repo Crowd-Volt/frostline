@@ -77,6 +77,9 @@ class GuardInspect(unittest.TestCase):
                     raise FL.Refused('forward-firewall', 'nft: No such file or directory')
                 return self.rows
 
+            def ipv6_table_present(self) -> bool:
+                return False
+
             def table_names(self):
                 return [] if self.dropped else [FL.TABLE]
 

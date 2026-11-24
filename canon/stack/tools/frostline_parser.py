@@ -246,6 +246,7 @@ def build_parser(
     fwp.add_argument("--port", type=int, help=argparse.SUPPRESS)
     fwp.add_argument("--name", help=argparse.SUPPRESS)
     fwp.add_argument("--why", help=argparse.SUPPRESS)
+    fwp.add_argument("--localhost", action="store_true", help=argparse.SUPPRESS)
     register(sub, observation.STATS)
     register(sub, FLOWS.DO_COMMAND)
     URL.add_parser(sub, legacy_examples)

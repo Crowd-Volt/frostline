@@ -25,6 +25,7 @@ appearance applied_scenes settled changed effect effect_observed steps results s
 labels labels_total rows rows_total nodes tree screen diff baseline verdict blank_pct dominant_colour
 hits found matches label x y c confidence text language logs lines cursor source size bytes status
 run runs disk reclaimable planned before after limits down detail checks next ports forwards address host port
+forward_down id reach target_health target_checked_at localhost_mapped localhost_why ended ended_at
 url loopback registered build added removed targets report archive diagnostic pass failed tests passed skipped
 available result docs verbs examples content plan warnings anomalies truncated
 changed_vs_last gen refs partial frozen frame index expected first_unmet presented snapshots snapshot quota action posture

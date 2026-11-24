@@ -2,6 +2,7 @@
 a loopback socket with a fake `frostline`/`flb` on PATH that logs the argv it got (and, for `frostline mcp`, every MCP message).
 The review's exploit inputs are the test inputs; each test fails on the serve before the fix (head 9d9aa591).
 Run: python3 -m unittest discover -s canon/stack/tools/tests -p test_frostline_serve.py"""
+from types import ModuleType
 from typing import Any
 import base64
 from _scratch import scratch_dir
@@ -13,6 +14,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import socket
 import stat
 import subprocess
@@ -62,6 +64,11 @@ if 'mcp' in argv:
             name = (m.get('params') or {}).get('name')
             text = PS if name == 'ps' else runlist() if name == 'run_list' else 'ran'
             print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': {'content': [{'type': 'text', 'text': text}]}}), flush=True)
+    sys.exit(0)
+if 'forward' in argv and 'agent' in argv:
+    while data := sys.stdin.buffer.read1(65536):
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
     sys.exit(0)
 if 'bigout' in argv:
     print('x' * 5000); sys.exit(0)
@@ -508,6 +515,143 @@ class AppBuildCache(unittest.TestCase):
             argv = box.argvs()[-1]
             self.assertTrue(argv[argv.index('--base-app') + 1].endswith('/base-app.app'))
             self.assertTrue(argv[argv.index('--head-app') + 1].endswith('/head-app.app'))
+
+
+class ForwardStream(unittest.TestCase):
+    def test_upgrade_uses_token_device_and_carries_frames(self) -> None:
+        with Box() as box:
+            driver = box.token('driver', ['drive'], ['d1'])
+            install = box.token('installer', ['install'], ['d1'])
+            path = '/v1/forward?id=8081&port=8081'
+            headers = {'Connection': 'Upgrade', 'Upgrade': 'frostline-forward'}
+            self.assertEqual(box.req('POST', path, install, headers=headers)[0], 403)
+            self.assertEqual(box.req('POST', path + '&device=d2', driver, headers=headers)[0], 403)
+            with socket.create_connection(('127.0.0.1', box.port), timeout=5) as peer:
+                peer.sendall((f'POST {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {driver}\r\n'
+                              'Content-Length: 0\r\nConnection: Upgrade\r\nUpgrade: frostline-forward\r\n\r\n').encode())
+                with peer.makefile('rb') as reader:
+                    self.assertIn(b'101', reader.readline())
+                    response = http.client.parse_headers(reader)
+                    self.assertEqual(response.get_all('Connection'), ['Upgrade'])
+                    self.assertEqual(response['Upgrade'], 'frostline-forward')
+                    peer.sendall(b'hello')
+                    self.assertEqual(reader.read(5), b'hello')
+            self.assertEqual(box.argvs()[-1], ['frostline', '--device', 'd1', 'forward', 'agent', '--id', '8081', '--port', '8081'])
+
+    def client(self) -> ModuleType:
+        client_path = TOOLS.parents[1] / 'remote' / 'frostline'
+        loader = importlib.machinery.SourceFileLoader('test_forward_client', str(client_path))
+        client_spec = importlib.util.spec_from_loader(loader.name, loader)
+        assert client_spec is not None
+        client = importlib.util.module_from_spec(client_spec)
+        loader.exec_module(client)
+        return client
+
+    def test_revocation_closes_the_upgraded_socket_without_signalling_sudo(self) -> None:
+        client = self.client()
+        with Box() as box:
+            token = box.token('driver', ['drive'], ['d1'])
+            url = f'http://127.0.0.1:{box.port}'
+            stream = client.HttpTransport(url, token).stream(['forward', 'agent', '--id', '8081', '--port', '8081'])
+            try:
+                stream.stdin.write(b'forward frames')
+                stream.stdin.flush()
+                self.assertEqual(stream.stdout.read(14), b'forward frames')
+                digest = hashlib.sha256(token.encode()).hexdigest()
+                resources = S.RES[digest]
+                self.assertEqual(len(resources['socks']), 1)
+                self.assertEqual(len(resources['forwards']), 1)
+                S._save({})
+                with mock.patch.object(S, 'kill_group', side_effect=PermissionError) as signal_group:
+                    S.revoke_resources(S.valid_hashes())
+                    self.assertEqual(stream.stdout.read(1), b'')
+                    signal_group.assert_not_called()
+                deadline = time.monotonic() + 3
+                while resources['forwards'] and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertEqual(resources['forwards'], set())
+            finally:
+                stream.kill()
+            self.assertEqual(box.cli(token, ['status'])[0], 401)
+
+    @unittest.skipUnless(shutil.which('nginx') and shutil.which('openssl'), 'requires nginx and openssl')
+    def test_https_upgrade_through_nginx(self) -> None:
+        client = self.client()
+        with Box() as box, tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cert, key = root / 'cert.pem', root / 'key.pem'
+            subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                            '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',
+                            '-keyout', str(key), '-out', str(cert)], check=True, capture_output=True)
+            with socket.socket() as probe:
+                probe.bind(('127.0.0.1', 0))
+                port = probe.getsockname()[1]
+            conf = root / 'nginx.conf'
+            conf.write_text(f'''
+pid {root}/nginx.pid;
+error_log stderr;
+events {{}}
+http {{
+    access_log off;
+    client_body_temp_path {root}/body;
+    proxy_temp_path {root}/proxy;
+    fastcgi_temp_path {root}/fastcgi;
+    uwsgi_temp_path {root}/uwsgi;
+    scgi_temp_path {root}/scgi;
+    server {{
+        listen 127.0.0.1:{port} ssl;
+        ssl_certificate {cert};
+        ssl_certificate_key {key};
+        location / {{
+            proxy_pass http://127.0.0.1:{box.port};
+            proxy_http_version 1.1;
+            proxy_set_header Connection "Upgrade";
+            proxy_set_header Upgrade $http_upgrade;
+        }}
+    }}
+}}
+''')
+            token = box.token('driver', ['drive'], ['d1'])
+            with subprocess.Popen(['nginx', '-p', directory, '-c', str(conf), '-g', 'daemon off;'],
+                                  stderr=subprocess.PIPE) as nginx:
+                try:
+                    deadline = time.monotonic() + 5
+                    while True:
+                        try:
+                            with socket.create_connection(('127.0.0.1', port), timeout=0.25):
+                                break
+                        except OSError:
+                            if nginx.poll() is not None:
+                                self.fail((nginx.stderr.read() if nginx.stderr else b'').decode())
+                            if time.monotonic() >= deadline:
+                                raise
+                            time.sleep(0.05)
+                    with mock.patch.dict(os.environ, {'SSL_CERT_FILE': str(cert)}):
+                        transport = client.HttpTransport(f'https://127.0.0.1:{port}', token)
+                        stream = transport.stream(['forward', 'agent', '--id', '8081', '--port', '8081'])
+                    try:
+                        stream.stdin.write(b'forward frames')
+                        stream.stdin.flush()
+                        self.assertEqual(stream.stdout.read(14), b'forward frames')
+                    finally:
+                        stream.kill()
+                finally:
+                    nginx.terminate()
+                    nginx.wait(timeout=5)
+
+    def test_drive_manages_only_its_device_roots(self) -> None:
+        with Box() as box:
+            token = box.token('driver', ['drive'], ['d1'])
+            installer = box.token('installer', ['install'], ['d1'])
+            path = '/v1/trust/root'
+            self.assertEqual(box.req('GET', path + '?device=d2', token)[0], 403)
+            self.assertEqual(box.req('GET', path, installer)[0], 403)
+            self.assertEqual(box.req('DELETE', path + '?sha256=bad', token)[0], 400)
+            self.assertEqual(box.req('POST', path, token, b'x' * 65537)[0], 400)
+            self.assertEqual(box.req('GET', path, token)[0], 200)
+            self.assertEqual(box.req('POST', path, token, b'certificate')[0], 200)
+            self.assertEqual(box.req('DELETE', path + '?sha256=deadbeef', token)[0], 200)
+            self.assertEqual([args[4] for args in box.argvs()], ['list', 'add-root', 'remove-root'])
 
 
 class H4Framing(unittest.TestCase):

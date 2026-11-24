@@ -96,6 +96,14 @@ class Expectations(unittest.TestCase):
         self.assertIn('search', Path(f.extra['screenshot']).name)
         self.assertIn('expectation', fl.NEXT_BY_KIND)
 
+    def test_failure_includes_named_forward_down(self) -> None:
+        d = self.device()
+        with mock.patch.object(fl, 'forward_failure_indicators', return_value=['forward-down: metro.test']), \
+                self.assertRaises(fl.Fail) as failure:
+            fl.Expect({'run': d.run, 'id': 's1'}, visible=['Done'], timeout=2).arm().check()
+        self.assertEqual(failure.exception.extra['forward_down'], ['forward-down: metro.test'])
+        self.assertIn('forward-down: metro.test', failure.exception.message)
+
     def test_failure_names_first_unmet_and_summarizes_last_tree(self) -> None:
         d = self.device()
         d.events.append((d.t + 1, ['Home', 'Loading'], b'B'))

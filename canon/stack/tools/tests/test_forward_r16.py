@@ -37,7 +37,7 @@ def own_cgroup():
 
 class Harness:
     """an Agent whose "laptop" is this test: frames over two pipes"""
-    def __init__(self, session, port=0):
+    def __init__(self, session, port=0, device: str = 'dev-a'):
         self.dir = _tmpdir()
         a_r, t_w = os.pipe()
         t_r, a_w = os.pipe()
@@ -47,7 +47,7 @@ class Harness:
         s.bind(('127.0.0.1', 0))
         self.port = port or s.getsockname()[1]
         s.close()
-        self.agent = F.Agent({'id': 't1', 'port': self.port, 'name': None}, lambda: self.session, self.dir, self.dir, 'dev-a',
+        self.agent = F.Agent({'id': 't1', 'port': self.port, 'name': None}, lambda: self.session, self.dir, self.dir, device,
                              os.fdopen(a_r, 'rb', 0), os.fdopen(a_w, 'wb', 0))
         self.rc = None
         self.th = threading.Thread(target=self._run, daemon=True)
@@ -123,6 +123,27 @@ class Admission(unittest.TestCase):
         h.mux.send(F.BYE, 0, b'{}')
         h.th.join(5)
         self.assertEqual(h.agent.stats['connections'], 0)
+
+    def test_two_devices_share_a_port_without_accepting_the_other_cgroup(self) -> None:
+        first = Harness({'id': 's1', 'unit': 'mine'})
+        second = Harness({'id': 's2', 'unit': 'other'}, first.port, device='dev-b')
+        self.assertNotEqual(first.hello[1]['address'], second.hello[1]['address'])
+        try:
+            try:
+                conn = socket.create_connection((second.hello[1]['address'], first.port), timeout=5)
+            except ConnectionResetError:
+                conn = None
+            _, event = second.expect(F.EVENT)
+            self.assertEqual((event['event'], event['why']), ('refused', 'other-cgroup'))
+            self.assertEqual(second.agent.stats['connections'], 0)
+            if conn is not None:
+                conn.close()
+            with socket.create_connection((first.hello[1]['address'], first.port), timeout=5):
+                first.expect(F.OPEN)
+        finally:
+            for harness in (first, second):
+                harness.mux.send(F.BYE, 0, b'{}')
+                harness.th.join(5)
 
     def test_nothing_is_admitted_before_a_device_is_up(self):
         h = Harness(None)

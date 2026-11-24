@@ -49,6 +49,7 @@ import re
 import signal
 import select
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -85,6 +86,7 @@ def request(uid, argv, svc, team, *, state: Path | None = None):
     parser.add_argument('--id', required=True)
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--name')
+    parser.add_argument('--localhost', action='store_true')
     args = parser.parse_args(argv)
     bad = FWD.check_spec(vars(args))
     if bad:
@@ -272,11 +274,68 @@ class Firewall:
         finally:
             os.close(fd)
 
-    def present(self, tag):
+    def ipv6_table_present(self) -> bool:
+        return any(row.get('table', {}).get('family') == 'ip6' and row['table']['name'] == TABLE
+                   for row in self._listing(['-j', 'list', 'tables']))
+
+    def ipv6_localhost_guards(self) -> list[tuple[int, str]]:
+        if not self.ipv6_table_present():
+            return []
+        rows = self._listing(['-a', '-j', 'list', 'table', 'ip6', TABLE])
+        return [(int(row['rule']['handle']), row['rule'].get('comment', ''))
+                for row in rows if 'rule' in row and row['rule']['chain'] == 'fwd_out']
+
+    def attach_localhost(self, tag: str, cgroup: str, cgroup_id: int, addr: str, port: int, high: int) -> str:
+        selector = f'socket cgroupv2 level {len(cgroup.split("/"))} "{cgroup}"'
+        guard = f'fwd-local:{cgroup_id}:{port}:{cgroup}'
+        fd = self._locked()
+        try:
+            rules = self.rules()
+            if not any(chain == 'fwd_nat' and comment == tag for chain, _handle, comment in rules):
+                raise Refused('forward-firewall', 'the forwarding lease ended before localhost could be attached')
+            guard_rows = [(handle, comment) for chain, handle, comment in rules if chain == 'fwd_out']
+            stale = []
+            for handle, comment in guard_rows:
+                if comment.startswith('fwd-local:'):
+                    _, old_id, _port, old_cgroup = comment.split(':', 3)
+                    if FWD.cgroup_id('/sys/fs/cgroup/' + old_cgroup) != int(old_id):
+                        stale.append(f'delete rule ip {TABLE} fwd_out handle {handle}\n')
+            script = ''.join(stale)
+            if not guard_rows:
+                script += f'add chain ip {TABLE} fwd_out {{ type filter hook output priority 0; policy accept; }}\n'
+            if not any(comment == guard for _handle, comment in guard_rows):
+                script += (f'add rule ip {TABLE} fwd_out {selector} ip daddr 127.0.0.1 tcp dport {port} '
+                           f'reject with tcp reset comment "{guard}"\n')
+            script += (f'add rule ip {TABLE} fwd_nat {selector} ip daddr 127.0.0.1 tcp dport {port} '
+                       f'dnat to {addr}:{high} comment "{tag}"\n')
+            v6 = self.ipv6_localhost_guards()
+            if not v6:
+                script += f'add table ip6 {TABLE}\n'
+                script += f'add chain ip6 {TABLE} fwd_out {{ type filter hook output priority 0; policy accept; }}\n'
+            for handle, comment in v6:
+                if comment.startswith('fwd-local:'):
+                    _, old_id, _port, old_cgroup = comment.split(':', 3)
+                    if FWD.cgroup_id('/sys/fs/cgroup/' + old_cgroup) != int(old_id):
+                        script += f'delete rule ip6 {TABLE} fwd_out handle {handle}\n'
+            if not any(comment == guard for _handle, comment in v6):
+                script += (f'add rule ip6 {TABLE} fwd_out {selector} ip6 daddr ::1 tcp dport {port} '
+                           f'reject with tcp reset comment "{guard}"\n')
+            self.run(['-f', '-'], script)
+            return guard
+        finally:
+            os.close(fd)
+
+    def present(self, tag, localhost: str | None = None):
         """True when this forward's rule is in the kernel"""
         fd = self._locked()
         try:
-            return [c for c, _h, comment in self.rules() if comment == tag] == ['fwd_nat']
+            rules = self.rules()
+            if [c for c, _h, comment in rules if comment == tag] != ['fwd_nat'] * (2 if localhost else 1):
+                return False
+            return not localhost or (
+                any(chain == 'fwd_out' and comment == localhost for chain, _h, comment in rules)
+                and any(comment == localhost for _h, comment in self.ipv6_localhost_guards())
+            )
         except Refused:
             return False
         finally:
@@ -379,9 +438,10 @@ def guard_uninstall_units(units=None, unit_dir=None, runner=None):
     try:
         try:
             rows, present = fw.table_inspectable_or_absent()
+            present_v6 = fw.ipv6_table_present()
         except (Refused, OSError) as exc:
             return stop_it('the guard table cannot be inspected: %s' % str(exc)[:200])
-        out['table'] = present
+        out['table'] = present or present_v6
         out['fwd_rules'] = sum(1 for _c, _h, x in rows if x.startswith('fwd:'))
         if out['fwd_rules']:
             return stop_it('table ip %s still carries %d live forward rule(s)' % (TABLE, out['fwd_rules']))
@@ -406,12 +466,14 @@ def guard_uninstall_units(units=None, unit_dir=None, runner=None):
         if rc != 0:
             return stop_it('systemctl daemon-reload failed (rc=%d); the guard table was not touched' % rc)
         # 4. the table (we hold the lock: no activation can have added a rule meanwhile)
-        if out['table']:
-            try:
+        try:
+            if present_v6:
+                fw.run(['delete', 'table', 'ip6', TABLE])
+            if present:
                 fw.run(['delete', 'table', 'ip', TABLE])
-                out['table_removed'] = True
-            except (Refused, OSError) as exc:
-                return stop_it('the guard table could not be dropped: %s' % str(exc)[:200])
+            out['table_removed'] = present or present_v6
+        except (Refused, OSError) as exc:
+            return stop_it('the guard table could not be dropped: %s' % str(exc)[:200])
         # 5. verify the final state: no unit file, nothing still active or enabled, and the table confirmed absent.
         # The FULL accepted set (rc, text), MEASURED on systemd 255.4 (Ubuntu 24.04; 255.4-1ubuntu8.18):
         #   is-active:  (3, 'inactive')  - the unit is known and inactive
@@ -450,10 +512,11 @@ def guard_uninstall_units(units=None, unit_dir=None, runner=None):
                 out['errors'].append('%s: %s' % (name, exc))
         try:
             _rows, present = fw.table_inspectable_or_absent()
+            present_v6 = fw.ipv6_table_present()
         except (Refused, OSError) as exc:
             out['errors'].append('the guard table could not be read back: %s' % str(exc)[:200])
         else:
-            if present:
+            if present or present_v6:
                 out['errors'].append('the guard table is still present after the drop')
         out['ok'] = not out['errors']
         return out
@@ -474,15 +537,17 @@ def guard_inspect(remove=False):
         out = {'table': False, 'fwd_rules': 0, 'removed': False}
         try:
             rows, present = fw.table_inspectable_or_absent()
+            present_v6 = fw.ipv6_table_present()
         except (Refused, OSError) as exc:
             out['error'] = str(exc)[:200]
             return out
-        if not present:
-            return out          # a successful listing without the guard table: nothing to remove
-        out['table'] = True
+        out['table'] = present or present_v6
         out['fwd_rules'] = sum(1 for _c, _h, x in rows if x.startswith('fwd:'))
-        if remove and out['fwd_rules'] == 0:
-            fw.run(['delete', 'table', 'ip', TABLE])
+        if remove and out['table'] and out['fwd_rules'] == 0:
+            if present_v6:
+                fw.run(['delete', 'table', 'ip6', TABLE])
+            if present:
+                fw.run(['delete', 'table', 'ip', TABLE])
             out['removed'] = True
         return out
     finally:
@@ -565,6 +630,70 @@ def _pdeathsig():
         pass
 
 
+def read_state_receipt(state: Path, path: Path) -> str:
+    parts = path.relative_to(state).parts
+    if not parts or '..' in parts:
+        raise ValueError('receipt must stay under the state directory')
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    parent = os.open(state, flags | os.O_DIRECTORY)
+    try:
+        for part in parts[:-1]:
+            child = os.open(part, flags | os.O_DIRECTORY, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        fd = os.open(parts[-1], flags | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, 'r', encoding='utf-8', errors='replace') as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise ValueError('receipt must be a regular file')
+            return source.read(1 << 20)
+    finally:
+        os.close(parent)
+
+
+def check_localhost_unit(state: Path, device: str | None, caller: str, unit: str, svc_uid: int) -> None:
+    """Match the unit to the device launch receipt and a live controller for this boot."""
+    if not re.fullmatch(r'ios-linux-app-[A-Za-z0-9_.@\-]+\.service', unit):
+        raise Refused('usage', 'localhost requires the device app unit')
+    root = state / 'frostline-agent'
+    device_dir = root / 'devices' / device if device else root
+    try:
+        session = json.loads(read_state_receipt(state, device_dir / 'session.json'))
+        run = Path(session['run'])
+        if session.get('device') != device or session.get('state') in ('failed', 'ended') or run.parent != state / 'runs':
+            raise Refused('permission', 'localhost requires the active run for the selected device')
+        if USERS.multi_user() and json.loads(read_state_receipt(state, run / 'owner.json')).get('owner') != caller:
+            raise Refused('permission', 'localhost requires a device run owned by this account')
+        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        pid, sid = session.get('supervisor_pid'), session.get('id')
+        if session.get('boot_id') != boot or not isinstance(sid, str) or type(pid) is not int or pid <= 0:
+            raise Refused('forward-cgroup-pending', 'the device supervisor is not ready on this boot')
+        process = Path(f'/proc/{pid}')
+        birth = FWD._pid_start(pid)
+        with os.fdopen(os.pidfd_open(pid), 'rb') as supervisor:
+            argv = (process / 'cmdline').read_bytes().split(b'\x00')
+            if (not birth or process.stat().st_uid != svc_uid or not any(arg.endswith(b'/frostline.py') for arg in argv)
+                    or b'_supervise' not in argv or sid.encode() not in argv):
+                raise Refused('forward-cgroup-pending', 'the device supervisor is not ready')
+            recorded = None
+            for line in read_state_receipt(state, run / 'run' / 'launch.stdout').splitlines():
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get('installed') is True and isinstance(row.get('controller'), str):
+                    recorded = row.get('unit')
+                    break
+            if select.select([supervisor], [], [], 0)[0] or FWD._pid_start(pid) != birth:
+                raise Refused('forward-cgroup-pending', 'the device supervisor ended during verification')
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise Refused('forward-cgroup-pending', 'the device launch receipt is not ready') from exc
+    if not isinstance(recorded, str):
+        raise Refused('forward-cgroup-pending', 'the device app unit is not ready')
+    expected = recorded if recorded.endswith('.service') else recorded + '.service'
+    if unit != expected:
+        raise Refused('permission', 'localhost requires the selected device app unit')
+
+
 def supervise(state, svc, caller, args, uid, fw=None, launch=None, note=None):
     """run one forward's agent as the service user and outlive it. `launch(fds_env, pass_fds)` and `note(why)` are
     replaced by tests (a stand-in agent; a recorder)."""
@@ -593,9 +722,10 @@ def supervise(state, svc, caller, args, uid, fw=None, launch=None, note=None):
            'XDG_RUNTIME_DIR': '/run/user/%d' % svc.pw_uid, 'OS_ACTIVITY_MODE': 'disable'}
     as_svc = dict(cwd='/', user=svc.pw_uid, group=svc.pw_gid, extra_groups=os.getgrouplist(svc.pw_name, svc.pw_gid))
     name = ['--name', args.name] if args.name else []
+    localhost = bool(getattr(args, 'localhost', False))
 
     def default_launch(fds_env, pass_fds):
-        return subprocess.Popen([sys.executable, '-B', str(cli), *device, 'forward', 'agent', '--id', args.id, '--port', str(args.port), *name],
+        return subprocess.Popen([sys.executable, '-B', str(cli), *device, 'forward', 'agent', '--id', args.id, '--port', str(args.port), *name, *(['--localhost'] if localhost else [])],
                                 env=dict(env, **fds_env), pass_fds=pass_fds, start_new_session=True, preexec_fn=_pdeathsig, **as_svc)
 
     def default_note(text):
@@ -636,7 +766,52 @@ def supervise(state, svc, caller, args, uid, fw=None, launch=None, note=None):
                 parent.sendall(json.dumps(answer).encode() + b'\n')
             except OSError:
                 pass
-        parent.close()
+        local_attached = None
+        local_input = parent.makefile('rb') if localhost and tag else None
+        if local_input is None:
+            parent.close()
+        try:
+            while local_input is not None and agent.poll() is None and not local_attached:
+                ready, _, _ = select.select([parent], [], [], CHECK_S)
+                if not ready:
+                    try:
+                        fw.guard_up()
+                    except (Refused, OSError) as exc:
+                        print(f'frostline forward: could not re-assert the device guard: {exc}', file=sys.stderr)
+                    if not fw.present(tag):
+                        why = "the box firewall dropped the forward's rules"
+                        stop_agent()
+                        break
+                    continue
+                raw = local_input.readline(256)
+                if not raw:
+                    break
+                unit = raw.decode(errors='replace').strip()
+                if not unit.endswith('.service'):
+                    unit += '.service'
+                try:
+                    from frostline_netlock import Refused as CgroupRefused
+                    from frostline_netlock import check_cgroup
+
+                    check_localhost_unit(state, args.device, caller, unit, svc.pw_uid)
+                    cgroup = FWD.unit_cgroup(unit, svc.pw_uid)
+                    if cgroup is None:
+                        raise Refused('forward-cgroup-pending', 'the device cgroup is not ready')
+                    rel, _level = check_cgroup(cgroup.removeprefix('/sys/fs/cgroup'), svc.pw_uid)
+                    group_id = FWD.cgroup_id(cgroup)
+                    if group_id is None:
+                        raise Refused('forward-cgroup-pending', 'the device cgroup has exited')
+                    if tag is None:
+                        raise Refused('forward-firewall', 'the forwarding lease is no longer active')
+                    local_attached = fw.attach_localhost(tag, rel, group_id, addr, args.port, high)
+                    answer = {}
+                except (Refused, CgroupRefused, OSError) as exc:
+                    answer = {'kind': getattr(exc, 'kind', 'forward-firewall'), 'message': str(exc)}
+                parent.sendall(json.dumps(answer).encode() + b'\n')
+        finally:
+            if local_input is not None:
+                local_input.close()
+                parent.close()
         while True:
             try:
                 rc = agent.wait(timeout=CHECK_S)
@@ -647,7 +822,7 @@ def supervise(state, svc, caller, args, uid, fw=None, launch=None, note=None):
                         fw.guard_up()
                     except (Refused, OSError) as exc:
                         print('frostline forward: could not re-assert the device guard: %s' % exc, file=sys.stderr)
-                    if not fw.present(tag):     # review 10 R8: somebody flushed the rules; the forward ends visibly
+                    if not (fw.present(tag, localhost=local_attached) if local_attached else fw.present(tag)):     # review 10 R8: somebody flushed the rules; the forward ends visibly
                         why = 'the box firewall dropped the forward\'s rules (an nftables reload?)'
                         stop_agent()
         return rc

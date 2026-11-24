@@ -130,7 +130,7 @@ def search(args: object) -> dict[str, Any]:
     if "namespace" in args and (
         not isinstance(namespace, str) or namespace not in surface()["namespaces"]
     ):
-        raise ValueError("namespace must be frame, motion, net, state, device or test")
+        raise ValueError("namespace must be " + ", ".join(surface()["namespaces"]))
     limit, offset = args.get("limit", DEFAULT_LIMIT), args.get("offset", 0)
     if type(limit) is not int or not 1 <= limit <= MAX_LIMIT:
         raise ValueError(f"limit must be an integer from 1 to {MAX_LIMIT}")

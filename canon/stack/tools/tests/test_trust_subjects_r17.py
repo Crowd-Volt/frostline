@@ -37,6 +37,18 @@ class NormalizedSubject(unittest.TestCase):
 
 @unittest.skipUnless(os.path.exists(CASES), 'tests/trust_subjects/cases.json is not in this copy')
 class Filed(unittest.TestCase):
+    def test_per_device_root_cap_allows_replacing_an_existing_root(self) -> None:
+        rows = json.loads(Path(CASES).read_text())
+        first, next_root = (base64.b64decode(row['der']) for row in rows[:2])
+        with tempfile.TemporaryDirectory() as directory:
+            roots = Path(directory)
+            existing = TR.add(roots, first)
+            for i in range(TR.MAX_DEVICE_ROOTS - 1):
+                (roots / f'{i}.der').write_bytes(first)
+            self.assertEqual(TR.add(roots, first)['sha256'], existing['sha256'])
+            with self.assertRaisesRegex(ValueError, f'already has {TR.MAX_DEVICE_ROOTS}'):
+                TR.add(roots, next_root)
+
     def test_seeded_store_is_filed_and_an_old_kit_row_is_stale(self):
         import sqlite3
         import tempfile

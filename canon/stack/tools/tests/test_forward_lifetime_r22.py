@@ -6,9 +6,11 @@ the device's port and on the freed listener port, and a new forward afterwards."
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 
 _TEMP_DIRS = []
 def _tmpdir(prefix='tmp'):
@@ -46,6 +48,9 @@ class Recorded(FL.Firewall):
     def rules(self):
         return list(self.table)
 
+    def ipv6_localhost_guards(self) -> list[tuple[int, str]]:
+        return []
+
     def run(self, args, script=None):
         self.scripts.append(script)
         return ''
@@ -66,6 +71,73 @@ class Rules(unittest.TestCase):
             # review 13 T1b/T2: no per-address set and no per-forward accept rule; the range guard admits the mark
             self.assertNotIn('reserved', fw.scripts[0])
             self.assertNotIn('fwd_guard', fw.scripts[0])
+
+    def test_localhost_rule_matches_only_device_cgroup(self) -> None:
+        lease = tag(1001, '127.150.7.9', 8081, 40777)
+        firewall = Recorded([('fwd_nat', 3, lease)])
+        device = 'user.slice/user-999.slice/user@999.service/app.slice/ios-linux-app-test.service'
+        firewall.attach_localhost(lease, device, 54321, '127.150.7.9', 8081, 40777)
+        script = firewall.scripts[-1]
+        self.assertIn(f'socket cgroupv2 level 5 "{device}" ip daddr 127.0.0.1 tcp dport 8081 dnat to 127.150.7.9:40777', script)
+        self.assertIn(f'socket cgroupv2 level 5 "{device}" ip daddr 127.0.0.1 tcp dport 8081 reject with tcp reset', script)
+        self.assertIn('comment "fwd-local:54321:8081:', script)
+        self.assertIn(f'socket cgroupv2 level 5 "{device}" ip6 daddr ::1 tcp dport 8081 reject with tcp reset', script)
+        self.assertEqual(script.count('ip6 daddr ::1'), 1)
+
+    def test_localhost_refuses_other_device_unit_and_account(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, subprocess.Popen(
+            [sys.executable, '-c', 'import time; time.sleep(30)', '/kit/frostline.py', '_supervise', 'session-d1']
+        ) as supervisor:
+            try:
+                state = Path(directory)
+                run = state / 'runs' / 'session-d1'
+                (run / 'run').mkdir(parents=True)
+                (run / 'run' / 'launch.stdout').write_text(
+                    '{"unit": "ios-linux-app-forged"}\n'
+                    '{"controller": "ctl", "installed": true, "unit": "ios-linux-app-d1"}\n'
+                )
+                owner = run / 'owner.json'
+                owner.write_text('{"owner": "alice"}')
+                device = state / 'frostline-agent' / 'devices' / 'd1'
+                device.mkdir(parents=True)
+                boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+                active = {'device': 'd1', 'state': 'ready', 'run': str(run), 'boot_id': boot,
+                          'id': 'session-d1', 'supervisor_pid': supervisor.pid}
+                receipt = device / 'session.json'
+                receipt.write_text(json.dumps(active))
+                with mock.patch.object(FL.USERS, 'multi_user', return_value=True):
+                    FL.check_localhost_unit(state, 'd1', 'alice', 'ios-linux-app-d1.service', os.getuid())
+                    for other in ('ios-linux-app-d2.service', 'ios-linux-app-forged.service'):
+                        with self.assertRaisesRegex(FL.Refused, 'selected device app unit'):
+                            FL.check_localhost_unit(state, 'd1', 'alice', other, os.getuid())
+                    with self.assertRaisesRegex(FL.Refused, 'owned by this account'):
+                        FL.check_localhost_unit(state, 'd1', 'bob', 'ios-linux-app-d1.service', os.getuid())
+                    receipt.write_text(json.dumps(dict(active, boot_id='old')))
+                    with self.assertRaisesRegex(FL.Refused, 'not ready on this boot'):
+                        FL.check_localhost_unit(state, 'd1', 'alice', 'ios-linux-app-d1.service', os.getuid())
+                    receipt.write_text(json.dumps(active))
+                    moved = owner.rename(run / 'copied-owner.json')
+                    owner.symlink_to(moved)
+                    with self.assertRaises(FL.Refused):
+                        FL.check_localhost_unit(state, 'd1', 'alice', 'ios-linux-app-d1.service', os.getuid())
+            finally:
+                supervisor.terminate()
+
+    def test_localhost_tick_retries_a_pending_cgroup(self) -> None:
+        agent = F.Agent.__new__(F.Agent)
+        agent.session = {'unit': 'ios-linux-app-d1', 'cgroup_id': 11}
+        agent.hello_sent = False
+        control, peer = socket.socketpair()
+        with control, peer:
+            agent.local_control = control
+            peer.sendall(b'{"kind":"forward-cgroup-pending"}\n')
+            agent.localhost_tick()
+            self.assertIs(agent.local_control, control)
+            self.assertFalse(agent.localhost_mapped)
+            peer.sendall(b'{}\n')
+            agent.localhost_tick()
+            self.assertIsNone(agent.local_control)
+            self.assertTrue(agent.localhost_mapped)
 
     def test_r3_a_live_rule_is_never_replaced(self):
         live = tag(1001, '127.150.7.9', 443, 40001)
@@ -144,6 +216,14 @@ class Ended(unittest.TestCase):
         self.assertEqual(stopped[0]['why'], 'the forward agent was killed (SIGKILL)')
         self.assertEqual(stopped[0]['reach'], '127.150.7.9:443')
         self.assertFalse(Path(d, 'f1.json').exists())
+
+    def test_terminal_forward_remains_visible_to_the_same_session(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(F.time, 'time', return_value=100):
+                F.record_ended(directory, '8081', {'name': 'metro.test', 'session': 's1'}, 'client-gone')
+            with mock.patch.object(F.time, 'time', return_value=100 + F.ENDED_KEEP_S + 60):
+                self.assertEqual(F.failure_indicators(directory, 's1'), ['forward-down: metro.test'])
+                self.assertEqual(F.failure_indicators(directory, 's2'), [])
 
     def test_mark_ended_refused_while_the_agent_lives(self):
         d = _tmpdir()

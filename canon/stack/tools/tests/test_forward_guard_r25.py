@@ -102,6 +102,9 @@ class HardStops(unittest.TestCase):
                     raise FL.Refused('forward-firewall', rules_raise)
                 return self.rows
 
+            def ipv6_table_present(self) -> bool:
+                return False
+
             def table_names(self):
                 if self.dropped:
                     return []
@@ -331,6 +334,14 @@ class HardStops(unittest.TestCase):
         self.assertTrue(out['table_removed'])
         self.assertEqual(fw.scripts, [['delete', 'table', 'ip', FL.TABLE]])
         self.assertFalse((Path(d) / 'a.service').exists())
+
+    def test_guard_inspect_removes_an_ipv6_only_table(self) -> None:
+        firewall = self.fake(rows=[], rules_raise='IPv4 table absent', names=[])
+        with mock.patch.object(FL, 'Firewall', return_value=firewall), \
+                mock.patch.object(firewall, 'ipv6_table_present', return_value=True):
+            result = FL.guard_inspect(remove=True)
+        self.assertTrue(result['removed'])
+        self.assertEqual(firewall.scripts, [['delete', 'table', 'ip6', FL.TABLE]])
 
     def test_guard_inspect_reads_absence_from_the_listing_too(self):
         fw = self.fake(rules_raise='nft: No such file or directory', names=[])

@@ -326,7 +326,7 @@ ARG_KEYS = {
     'locate': 'query', 'recipe': 'name env', 'svc': 'action name tail',
     'take': 'action seconds video dir',
     'open_url': 'url wait', 'logs': 'source tail grep since_last',
-    'net_probe': 'url timeout', 'autopsy': '',
+    'net_probe': 'url timeout', 'autopsy': '', 'forward_status': '',
     'up': 'app minutes appearance', 'down': '', 'relaunch': '',
     'devices': '', 'snapshot': 'timeout', 'rotate': 'orientation',
     'appearance': 'style', 'inspect': '',
@@ -812,6 +812,9 @@ class Broker:
             if 'timeout' in args:
                 _num(args['timeout'], 'timeout', 0.1, 12)
             return ['net', 'probe', url], '', 'read'
+
+        if op == 'forward_status':
+            return ['forward', 'ls'], '', 'read'
 
         if op == 'autopsy':
             return ['autopsy'], '', 'read'
