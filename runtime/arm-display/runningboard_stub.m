@@ -487,7 +487,8 @@ static void rb_vs_lookup_answer(pid_t pid, const char *why) {
 #define RB_EXT_WAIT_S 12
 extern long linux_display_job_spawn_extension(const char *, const char *, const char *, const char *, const char *, int *) __attribute__((weak));
 static NSMutableArray *rb_ext_pending;   /* {peer, event, pid, endpoints (launch id -> name), bid, requester} */
-static NSMutableDictionary<NSString *, NSString *> *rb_ext_index;   /* bundle id -> extension bundle path (DisplayHost view) */
+/* Immutable after publication on rb_queue. Prewarm scans against its own snapshot. */
+static NSDictionary<NSString *, NSString *> *rb_ext_index;
 static unsigned long long rb_ext_mono_us(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (unsigned long long)ts.tv_sec * 1000000ULL + (unsigned long long)ts.tv_nsec / 1000ULL; }
 static NSString *rb_ext_guest_path(NSString *p) {   /* a simulator path as DisplayHost reaches it, or nil */
     if (!p.length) return nil;
@@ -506,37 +507,38 @@ static void rb_ext_index_dir(NSString *dir, NSMutableDictionary *into) {
         if (bid.length && !into[bid]) into[bid] = b;
     }
 }
-static NSString *rb_ext_find(NSString *bid, pid_t host) {   /* the extension bundle of bid: the host app's first, then the runtime's */
+/* Prefer the host app's extensions. The caller owns its runtime-index reference. */
+static NSString *rb_ext_find(NSString *bid, NSString *hostBundle, NSDictionary<NSString *, NSString *> *__strong *runtimeIndex) {
     if (!bid.length) return nil;
-    FrostlineRBBundleSource *hs = host > 0 ? rb_bundle_sources[@(host)] : nil;
-    if (hs.bundlePath.length) {
+    if (hostBundle.length) {
         NSMutableDictionary *app = [NSMutableDictionary dictionary];
-        rb_ext_index_dir([hs.bundlePath stringByAppendingPathComponent:@"PlugIns"], app);
-        rb_ext_index_dir([hs.bundlePath stringByAppendingPathComponent:@"Extensions"], app);
+        rb_ext_index_dir([hostBundle stringByAppendingPathComponent:@"PlugIns"], app);
+        rb_ext_index_dir([hostBundle stringByAppendingPathComponent:@"Extensions"], app);
         if (app[bid]) return app[bid];
     }
-    if (!rb_ext_index) {
+    if (!*runtimeIndex) {
         unsigned long long t0 = rb_ext_mono_us();
-        rb_ext_index = [NSMutableDictionary dictionary];
+        NSMutableDictionary *index = [NSMutableDictionary dictionary];
         const char *sr = getenv("SIMULATOR_ROOT");
         NSFileManager *fm = [NSFileManager defaultManager];
         for (NSString *root in sr ? @[@(sr), [@(sr) stringByAppendingString:@"/System/Cryptexes/OS"]] : @[]) {
-            rb_ext_index_dir([root stringByAppendingString:@"/System/Library/ExtensionKit/Extensions"], rb_ext_index);
+            rb_ext_index_dir([root stringByAppendingString:@"/System/Library/ExtensionKit/Extensions"], index);
             for (NSString *fw in @[@"/System/Library/Frameworks", @"/System/Library/PrivateFrameworks"]) {
                 NSString *d = [root stringByAppendingString:fw];
                 for (NSString *n in [fm contentsOfDirectoryAtPath:d error:nil])
-                    if ([n.pathExtension isEqualToString:@"framework"]) rb_ext_index_dir([[d stringByAppendingPathComponent:n] stringByAppendingPathComponent:@"PlugIns"], rb_ext_index);
+                    if ([n.pathExtension isEqualToString:@"framework"]) rb_ext_index_dir([[d stringByAppendingPathComponent:n] stringByAppendingPathComponent:@"PlugIns"], index);
             }
             NSString *apps = [root stringByAppendingString:@"/Applications"];
             for (NSString *n in [fm contentsOfDirectoryAtPath:apps error:nil]) {
                 if (![n.pathExtension isEqualToString:@"app"]) continue;
-                rb_ext_index_dir([[apps stringByAppendingPathComponent:n] stringByAppendingPathComponent:@"PlugIns"], rb_ext_index);
-                rb_ext_index_dir([[apps stringByAppendingPathComponent:n] stringByAppendingPathComponent:@"Extensions"], rb_ext_index);
+                rb_ext_index_dir([[apps stringByAppendingPathComponent:n] stringByAppendingPathComponent:@"PlugIns"], index);
+                rb_ext_index_dir([[apps stringByAppendingPathComponent:n] stringByAppendingPathComponent:@"Extensions"], index);
             }
         }
-        RB_LOG("extension-index entries=%lu ms=%llu\n", (unsigned long)rb_ext_index.count, (rb_ext_mono_us() - t0) / 1000ULL);
+        *runtimeIndex = [index copy];
+        RB_LOG("extension-index entries=%lu ms=%llu\n", (unsigned long)index.count, (rb_ext_mono_us() - t0) / 1000ULL);
     }
-    return rb_ext_index[bid];
+    return (*runtimeIndex)[bid];
 }
 /* launch id -> RBSMachEndpoint (a send right to the reserved name). lab 2 C112: nonLaunching is NO for an extension launch's
  * managed endpoints (BoardServices copies it into the host's endpoint: +[BSServiceConnectionEndpoint
@@ -621,24 +623,48 @@ static NSString *rb_ext_tag(NSString *exeGuest) {
 static void rb_ext_prewarm(pid_t host) {
     const char *list = getenv("LINUX_DISPLAY_EXTENSION_PREWARM"), *on = getenv("LINUX_DISPLAY_EXTENSION_LAUNCH");
     if (!list || !*list || !strcmp(list, "0") || !on || (strcmp(on, "1") && strcmp(on, "ek") && strcmp(on, "all")) || !linux_display_job_spawn_extension) return;
-    for (NSString *bid in [@(list) componentsSeparatedByString:@","]) {
-        if (!bid.length) continue;
-        NSString *bundle = rb_ext_find(bid, host);
-        NSDictionary *info = bundle ? [NSDictionary dictionaryWithContentsOfFile:[bundle stringByAppendingPathComponent:@"Info.plist"]] : nil;
-        NSString *en = [info[@"CFBundleExecutable"] isKindOfClass:[NSString class]] ? info[@"CFBundleExecutable"] : nil;
-        NSString *exeGuest = en.length ? [bundle stringByAppendingPathComponent:en] : nil;
-        if (![exeGuest hasPrefix:@"/Volumes/SystemRoot/"]) { RB_LOG("extension-prewarm-unresolved bundle=%s\n", bid.UTF8String); continue; }
-        NSString *names = [@[bid, [bid stringByAppendingString:@".viewservice"]] componentsJoinedByString:@","];
-        int reused = 0;
-        long jp = linux_display_job_spawn_extension(rb_ext_tag(exeGuest).UTF8String, [exeGuest substringFromIndex:19].UTF8String, names.UTF8String, bid.UTF8String, "", &reused);
-        RB_LOG("extension-prewarm-spawn bundle=%s host=%d pid=%ld reused=%d\n", bid.UTF8String, host, jp, reused);
-        if (jp <= 0 || reused) continue;
-        if (!rb_ext_prewarmed) rb_ext_prewarmed = [NSMutableSet set];
-        [rb_ext_prewarmed addObject:@((pid_t)jp)];
-        rb_ext_record_attrs(jp, bundle, bid, host);
-        if (!rb_ext_viewservice) rb_ext_viewservice = [NSMutableDictionary dictionary];
-        rb_ext_viewservice[@((pid_t)jp)] = [bid stringByAppendingString:@".viewservice"];
-    }
+    FrostlineRBBundleSource *source = rb_bundle_sources[@(host)];
+    NSString *hostBundle = source.bundlePath;
+    NSArray<NSString *> *ids = [@(list) componentsSeparatedByString:@","];
+    NSDictionary *cachedIndex = rb_ext_index;
+    /* Cold bundle enumeration can take seconds. Keep it off the queue that answers
+     * synchronous state requests, and return to that queue for all launch mutations. */
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            NSDictionary<NSString *, NSString *> *index = cachedIndex;
+            NSMutableArray<NSArray<NSString *> *> *resolved = [NSMutableArray array];
+            for (NSString *bid in ids) {
+                if (!bid.length) continue;
+                NSString *bundle = rb_ext_find(bid, hostBundle, &index);
+                NSDictionary *info = bundle ? [NSDictionary dictionaryWithContentsOfFile:[bundle stringByAppendingPathComponent:@"Info.plist"]] : nil;
+                NSString *en = [info[@"CFBundleExecutable"] isKindOfClass:[NSString class]] ? info[@"CFBundleExecutable"] : nil;
+                NSString *exeGuest = en.length ? [bundle stringByAppendingPathComponent:en] : nil;
+                if (![exeGuest hasPrefix:@"/Volumes/SystemRoot/"]) {
+                    RB_LOG("extension-prewarm-unresolved bundle=%s\n", bid.UTF8String);
+                    continue;
+                }
+                [resolved addObject:@[bid, bundle, exeGuest]];
+            }
+            dispatch_async(rb_queue, ^{
+                if (!rb_ext_index) rb_ext_index = index;
+                for (NSArray<NSString *> *extension in resolved) {
+                    NSString *bid = extension[0];
+                    NSString *bundle = extension[1];
+                    NSString *exeGuest = extension[2];
+                    NSString *names = [@[bid, [bid stringByAppendingString:@".viewservice"]] componentsJoinedByString:@","];
+                    int reused = 0;
+                    long jp = linux_display_job_spawn_extension(rb_ext_tag(exeGuest).UTF8String, [exeGuest substringFromIndex:19].UTF8String, names.UTF8String, bid.UTF8String, "", &reused);
+                    RB_LOG("extension-prewarm-spawn bundle=%s host=%d pid=%ld reused=%d\n", bid.UTF8String, host, jp, reused);
+                    if (jp <= 0 || reused) continue;
+                    if (!rb_ext_prewarmed) rb_ext_prewarmed = [NSMutableSet set];
+                    [rb_ext_prewarmed addObject:@((pid_t)jp)];
+                    rb_ext_record_attrs(jp, bundle, bid, host);
+                    if (!rb_ext_viewservice) rb_ext_viewservice = [NSMutableDictionary dictionary];
+                    rb_ext_viewservice[@((pid_t)jp)] = [bid stringByAppendingString:@".viewservice"];
+                }
+            });
+        }
+    });
 }
 /* lab 2 C101: rb_ext_prewarm once the app's first UI is up (polled every 100 ms, 60 s at most), then after ms */
 static void rb_ext_prewarm_after_ui(pid_t host, long ms, int waited) {
@@ -711,7 +737,10 @@ static BOOL rb_ext_launch(xpc_connection_t peer, xpc_object_t event, id req, pid
          * recorded bundle, not a fresh index of the runtime (MEASURED t41 x2: 287 ms on the picker's critical path) */
         for (NSNumber *k in rb_ext_sources) { FrostlineRBBundleSource *src = rb_ext_sources[k];
             if ([src.bundleIdentifier isEqual:bid] && src.bundlePath.length) { bundle = src.bundlePath; break; } }
-        if (!bundle) bundle = rb_ext_find(bid, host);
+        if (!bundle) {
+            FrostlineRBBundleSource *source = host > 0 ? rb_bundle_sources[@(host)] : nil;
+            bundle = rb_ext_find(bid, source.bundlePath, &rb_ext_index);
+        }
         NSDictionary *info = bundle ? [NSDictionary dictionaryWithContentsOfFile:[bundle stringByAppendingPathComponent:@"Info.plist"]] : nil;
         NSString *en = [info[@"CFBundleExecutable"] isKindOfClass:[NSString class]] ? info[@"CFBundleExecutable"] : nil;
         if (en.length) exeGuest = [bundle stringByAppendingPathComponent:en];
