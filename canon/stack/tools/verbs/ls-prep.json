@@ -65,7 +65,7 @@
         "help": "an app name from frostline apps, or an .app directory",
         "metavar": null,
         "const": null,
-        "io_kind": "in-dir"
+        "io_kind": "app-or-path"
       },
       {
         "name": "hard_timeout",

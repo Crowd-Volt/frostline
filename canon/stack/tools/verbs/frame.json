@@ -129,7 +129,7 @@
         "help": "with step: copy each frame to DIR/NNNNNN.png",
         "metavar": "DIR",
         "const": null,
-        "io_kind": "out-file"
+        "io_kind": "out-dir"
       },
       {
         "name": "no_save",

@@ -82,7 +82,7 @@
         "help": "the added app name (frostline apps)",
         "metavar": null,
         "const": null,
-        "io_kind": "in-dir"
+        "io_kind": "app-or-path"
       },
       {
         "name": "flow",

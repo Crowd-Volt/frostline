@@ -254,7 +254,7 @@
         },
         {
           "name": "look",
-          "help": "read labels, roles, frames and the screen verdict. Request an image, detail crop, or change region",
+          "help": "read labels, roles, frames and the screen verdict. Request an image or detail crop",
           "metavar": "look"
         },
         {
@@ -413,6 +413,59 @@
     }
   ],
   "mutex": [],
+  "verb_hints": {
+    "tap-text": "frostline tap --text TEXT   (a ui-tree label first, else OCR)",
+    "location": "there is no location verb: the location is set at launch: frostline up NAME --location LAT,LON   (frostline up --help)",
+    "launch": "frostline up NAME",
+    "start": "frostline up NAME",
+    "open": "frostline up NAME",
+    "boot": "frostline up NAME",
+    "install": "frostline add PATH.app",
+    "uninstall": "frostline remove NAME",
+    "kill": "frostline down",
+    "shutdown": "frostline down",
+    "quit": "frostline down",
+    "shot": "frostline screenshot [PATH]",
+    "snap": "frostline screenshot [PATH]",
+    "press": "frostline key NAME   (or: frostline tap X Y)",
+    "click": "frostline tap X Y   (or: frostline tap-label TEXT)",
+    "scroll": "frostline swipe X1 Y1 X2 Y2 [MS]",
+    "input": "frostline type TEXT",
+    "text": "frostline type TEXT",
+    "info": "frostline status",
+    "state": "frostline status",
+    "sessions": "frostline devices",
+    "reload": "frostline relaunch",
+    "restart": "frostline relaunch",
+    "upgrade": "frostline update",
+    "check": "frostline doctor",
+    "diagnose": "frostline doctor"
+  },
+  "flag_hints": {
+    "tap --ms": "frostline tap X Y --hold MS   (press length; app time)",
+    "swipe --ms": "frostline swipe X1 Y1 X2 Y2 MS   (or --duration MS; app time)",
+    "wait-stable --ms": "frostline wait-stable MS   (MS is positional)",
+    "* --ms": "durations are positional MS or a named option: see frostline %(verb)s --help",
+    "* --focus": "there is no --focus: tap the field, then type: frostline tap-label LABEL && frostline type TEXT",
+    "screenshot --out": "frostline screenshot PATH   (the path is positional; - = PNG on stdout)",
+    "screenshot --output": "frostline screenshot PATH   (the path is positional; - = PNG on stdout)",
+    "record --out": "frostline record DIR --seconds N   (the folder is positional)",
+    "record --output": "frostline record DIR --seconds N   (the folder is positional)",
+    "motion --out": "frostline motion stop DIR   (the folder is positional)",
+    "flow --out": "frostline flow FILE --output DIR",
+    "* --session": "sessions are named by device: frostline --device NAME %(verb)s ...   (frostline devices lists them)",
+    "* --text": "frostline tap --text TEXT   (or: frostline tap-label TEXT; frostline type TEXT types)",
+    "status --clear-state": "--clear-state belongs to up, relaunch and test: frostline relaunch --clear-state",
+    "down --clear-state": "--clear-state belongs to up, relaunch and test: frostline data clear NAME erases saved data"
+  },
+  "extra_verbs": [
+    "setup",
+    "update",
+    "mcp",
+    "skill",
+    "client",
+    "version"
+  ],
   "uncatalogued": {
     "exec": {
       "prog": "frostline exec",
@@ -453,7 +506,7 @@
           "help": "show host directory HOST at /GUEST; without :/GUEST exec picks a unique name (/fl-<hash>)",
           "metavar": "HOST[:/GUEST]",
           "const": null,
-          "io_kind": "in-dir"
+          "io_kind": "rw-dir"
         },
         {
           "name": "same_path",
@@ -545,7 +598,7 @@
           "help": "no device up: start one with this app first (default Settings) and leave it up",
           "metavar": "APP",
           "const": "settings",
-          "io_kind": "in-dir"
+          "io_kind": "app-or-path"
         },
         {
           "name": "json",

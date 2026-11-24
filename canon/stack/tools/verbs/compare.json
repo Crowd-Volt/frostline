@@ -72,7 +72,7 @@
         "help": "base simulator .app bundle",
         "metavar": "PATH.app",
         "const": null,
-        "io_kind": "in-dir"
+        "io_kind": "app-or-path"
       },
       {
         "name": "head_app",
@@ -88,7 +88,7 @@
         "help": "head simulator .app bundle",
         "metavar": "PATH.app",
         "const": null,
-        "io_kind": "in-dir"
+        "io_kind": "app-or-path"
       },
       {
         "name": "max_stage_mb",

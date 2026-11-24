@@ -106,21 +106,6 @@
         "const": true
       },
       {
-        "name": "purge",
-        "flags": [
-          "--purge"
-        ],
-        "action": "storetrue",
-        "type": "str",
-        "choices": null,
-        "nargs": 0,
-        "default": false,
-        "required": false,
-        "help": "also delete the kept dev source checkout (a plain down keeps it when it fits the keep cap and the filesystem has 50 GiB free; the next dev can reuse prepare)",
-        "metavar": null,
-        "const": true
-      },
-      {
         "name": "wait",
         "flags": [
           "--wait"
@@ -230,8 +215,7 @@
           6,
           7,
           8,
-          9,
-          10
+          9
         ]
       }
     ],

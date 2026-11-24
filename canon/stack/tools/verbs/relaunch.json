@@ -190,7 +190,7 @@
         "help": "run this .app build instead (restaged and verified; needs a session with the device host: up --dev). The device jobs and LaunchServices stay up",
         "metavar": null,
         "const": null,
-        "io_kind": "in-dir"
+        "io_kind": "app-or-path"
       },
       {
         "name": "until",

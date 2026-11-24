@@ -34,7 +34,7 @@
   "grammar": {
     "prog": "frostline look",
     "description": null,
-    "epilog": "examples:\n  frostline look --json\n  frostline look --image --json\n  frostline look --zoom \"Continue\" --json\n  frostline look --diff --json\n  frostline screenshot evidence.png --native",
+    "epilog": "examples:\n  frostline look --json\n  frostline look --image --json\n  frostline look --zoom \"Continue\" --json\n  frostline screenshot evidence.png --native",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
@@ -115,51 +115,6 @@
         "help": "show every visible label in the tree",
         "metavar": null,
         "const": true
-      },
-      {
-        "name": "diff",
-        "flags": [
-          "--diff"
-        ],
-        "action": "store",
-        "type": "str",
-        "choices": null,
-        "nargs": "?",
-        "default": null,
-        "required": false,
-        "help": "return the changed region since your last look, or compare with a named baseline through the installed command",
-        "metavar": "last|baseline:NAME",
-        "const": "last"
-      },
-      {
-        "name": "mask",
-        "flags": [
-          "--mask"
-        ],
-        "action": "append",
-        "type": "str",
-        "choices": null,
-        "nargs": null,
-        "default": null,
-        "required": false,
-        "help": "with --diff: leave a part of the screen out of the comparison: status-bar, home-indicator, or a rectangle x,y,w,h in points (repeatable). Nothing is masked unless you ask: the whole frame is compared",
-        "metavar": "NAME|x,y,w,h",
-        "const": null
-      },
-      {
-        "name": "save_baseline",
-        "flags": [
-          "--save-baseline"
-        ],
-        "action": "store",
-        "type": "str",
-        "choices": null,
-        "nargs": null,
-        "default": null,
-        "required": false,
-        "help": "keep this look (a 1x picture and its labels) as .frostline/baselines/NAME.png and .json in the project (read it before you commit it: a look can show account data)",
-        "metavar": "NAME",
-        "const": null
       },
       {
         "name": "only",
@@ -278,10 +233,7 @@
           7,
           8,
           9,
-          10,
-          11,
-          12,
-          13
+          10
         ]
       }
     ],

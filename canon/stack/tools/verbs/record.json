@@ -73,7 +73,7 @@
         "help": "output directory (frames/, frames.json, timestamps.txt, frames.ffconcat, summary.json)",
         "metavar": null,
         "const": null,
-        "io_kind": "out-dir"
+        "io_kind": "deferred-out-dir"
       },
       {
         "name": "seconds",

@@ -3,7 +3,6 @@
 import argparse
 import json
 import os
-import re
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -23,30 +22,31 @@ IO_KINDS = {
     "autopsy": {"run": "in-dir"},
     "bench": {"budgets": "in-file"},
     "audio": {"out": "out-file", "mux": "in-dir"},
-    "capture": {"out": "out-dir", "app": "in-dir", "flow": "in-file"},
+    "capture": {"out": "out-dir", "app": "app-or-path", "flow": "in-file"},
     "compare": {
-        "base_app": "in-dir",
-        "head_app": "in-dir",
+        "base_app": "app-or-path",
+        "head_app": "app-or-path",
         "flow": "in-file",
         "out": "out-dir",
     },
-    "data": {"target": "in-dir"},
+    "data": {"target": "app-or-path"},
     "doctor": {"out": "out-dir", "redact": "in-file"},
     "explore": {"out": "out-dir", "sign_in_flow": "in-file", "sign_in_env": "env-file"},
     "flow": {
         "file": "in-file",
         "output": "out-dir",
-        "app": "in-dir",
+        "app": "app-or-path",
         "env_file": "env-file",
+        "secrets": "env-file",
     },
-    "frame": {"out": "out-file"},
-    "ls-prep": {"app": "in-dir"},
+    "frame": {"out": "out-dir"},
+    "ls-prep": {"app": "app-or-path"},
     "motion": {"dir": "in-dir"},
     "multitouch": {"path": "in-file"},
     "prewarm": {"app": "in-dir", "shot": "out-file"},
-    "push-file": {"app": "in-dir", "source": "in-file"},
-    "record": {"out": "out-dir"},
-    "relaunch": {"app": "in-dir"},
+    "push-file": {"app": "app-or-path", "source": "in-file"},
+    "record": {"out": "deferred-out-dir"},
+    "relaunch": {"app": "app-or-path"},
     "report": {
         "run": "in-dir",
         "out": "out-dir",
@@ -58,7 +58,7 @@ IO_KINDS = {
     "snapshot": {"out": "out-dir"},
     "strip": {"recording": "in-dir", "out": "out-dir"},
     "test": {
-        "target": "in-dir",
+        "target": "test-bundle",
         "xctestrun": "in-file",
         "junit": "out-file",
         "same_path": "in-dir",
@@ -66,14 +66,14 @@ IO_KINDS = {
     },
     "take": {"out": "out-dir", "flow": "in-file"},
     "trust": {"target": "in-file"},
-    "up": {"target": "in-dir", "app": "in-dir"},
+    "up": {"target": "app-or-path", "app": "app-or-path", "secrets": "env-file"},
     "exec": {
-        "map": "in-dir",
+        "map": "rw-dir",
         "same_path": "in-dir",
         "program": "in-file",
         "report": "out-file",
         "diag": "out-file",
-        "up": "in-dir",
+        "up": "app-or-path",
         "cleanup": "in-dir",
     },
     "setup": {
@@ -83,7 +83,7 @@ IO_KINDS = {
     },
     "skill": {"dir": "out-dir"},
     "test --headless": {
-        "target": "in-dir",
+        "target": "test-bundle",
         "xctestrun": "in-file",
         "junit": "out-file",
         "same_path": "in-dir",
@@ -218,6 +218,7 @@ def separate_parsers() -> Iterator[tuple[str, argparse.ArgumentParser]]:
 def collect() -> dict[str, Any]:
     os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
     os.environ.setdefault("FROSTLINE_STATE", "/tmp")
+    import frostline_cliux
     import frostline_core
 
     old_advanced = frostline_core.ADVANCED
@@ -229,6 +230,13 @@ def collect() -> dict[str, Any]:
     finally:
         frostline_core.ADVANCED = old_advanced
     specs = parser_specs(normal, advanced)
+    root = specs["frostline"]
+    root["verb_hints"] = frostline_cliux.VERB_HINTS
+    root["flag_hints"] = {
+        f"{verb} {flag}": hint
+        for (verb, flag), hint in frostline_cliux.FLAG_HINTS.items()
+    }
+    root["extra_verbs"] = list(frostline_cliux.EXTRA_VERBS)
     for name, parser in separate_parsers():
         specs.update(parser_specs(parser, parser, name))
     for name, kinds in IO_KINDS.items():
@@ -272,9 +280,6 @@ def render_files(
                 else None,
             },
         )
-    install = TOOLS.parent / "kit/install.sh"
-    keep = re.findall(r'env_keep \+= \\"([^"\\]+)\\"', install.read_text())
-    yield "env_keep.json", [name for group in keep for name in group.split()]
 
 
 def main() -> None:

@@ -85,7 +85,7 @@
         "help": null,
         "metavar": null,
         "const": null,
-        "io_kind": "in-dir"
+        "io_kind": "test-bundle"
       },
       {
         "name": "xctestrun",

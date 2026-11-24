@@ -38,7 +38,18 @@ class VerbGrammar(unittest.TestCase):
             for argument in (grammar or {}).get("arguments", []):
                 if kind := argument.get("io_kind"):
                     self.assertIn(
-                        kind, {"in-file", "in-dir", "out-file", "out-dir", "env-file"}
+                        kind,
+                        {
+                            "in-file",
+                            "in-dir",
+                            "out-file",
+                            "out-dir",
+                            "env-file",
+                            "rw-dir",
+                            "app-or-path",
+                            "test-bundle",
+                            "deferred-out-dir",
+                        },
                     )
         allowlist = json.loads((VERBS / "env_keep.json").read_text())
         self.assertEqual(len(allowlist), len(set(allowlist)))

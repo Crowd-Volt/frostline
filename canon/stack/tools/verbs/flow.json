@@ -175,7 +175,7 @@
         "help": "added app name or authorized .app path; YAML cold launch requires this unless a lab default is configured (appId asserts identity)",
         "metavar": null,
         "const": null,
-        "io_kind": "in-dir"
+        "io_kind": "app-or-path"
       },
       {
         "name": "live",
@@ -220,7 +220,8 @@
         "required": false,
         "help": ".json: JSON {\"FIXTURE.KEY\": value} for the flow's secret steps (\"-\" = stdin); never printed",
         "metavar": null,
-        "const": null
+        "const": null,
+        "io_kind": "env-file"
       },
       {
         "name": "no_fixtures",

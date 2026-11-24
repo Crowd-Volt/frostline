@@ -85,7 +85,7 @@
         "help": "clear: the app (added name, bundle id or .app path)",
         "metavar": null,
         "const": null,
-        "io_kind": "in-dir"
+        "io_kind": "app-or-path"
       },
       {
         "name": "all",
