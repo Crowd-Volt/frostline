@@ -11297,8 +11297,6 @@ BACK_FIRST_S = 3.0             # time for the step's own change to show before t
 # samples pixels every BACK_SAMPLE_S and reads the tree as soon as the screen changed since the last read (else every
 # BACK_TREE_EVERY_S). After navigation, wait for 400 ms of matching valid frames. A repaint can pause between transition phases.
 # Success requires the tree's navigation evidence (nav_changed).
-# FROSTLINE_BACK_FAST=0: the old loop (0.2 s sleeps, 0.4 s quiet).
-BACK_FAST = os.environ.get('FROSTLINE_BACK_FAST', '1') != '0'
 BACK_SAMPLE_S, BACK_TREE_EVERY_S, BACK_QUIET_S = 0.03, 0.5, 0.4
 
 
@@ -12792,7 +12790,6 @@ def _blink_box(mask, bounds):
 #    never before quiet_floor. r2: the floor is the end of the HID input of the PREVIOUS STEP of this flow, only when that step
 #    was a tap whose own settle then watched every frame and settled, in the same app generation (state['_settle_floor']); any other step in between (observer inputText,
 #    a relaunch, an assertion) clears it, and without it the wait samples fresh as before.
-# FROSTLINE_FLOW_FAST_SETTLE=0: off (the old settle).
 
 
 def _ui_generation(s):
@@ -12838,8 +12835,6 @@ def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False, clock=Non
     row_bytes = sw * 4
     mask, masked, prev_raw = None, 0, None
     seeded = None
-    if os.environ.get('FROSTLINE_FLOW_FAST_SETTLE', '1') == '0':
-        quiet_floor = None
     while clock.monotonic() < deadline:
         begin = clock.monotonic()
         wall_begin = clock.time() if trace else None

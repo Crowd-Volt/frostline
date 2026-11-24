@@ -350,7 +350,13 @@ for _d in sorted(STAGE.glob('docs/**/*.md')):
 # canon4.37.7: `nonetstate` (drops the configd_sim demand job and run.py's network-state step: a subset of the default
 # entries). MEASURED on installed 4.37.7 build 1 aa2c50c41e10, main lab: `up settings --variant nonetstate` ready in 16.8 s,
 # no network-state step in its run record (the default launch has the compile and the link step).
-_DOC_VARIANTS_ON_DEFAULT = {'noindiummetal', 'nopwkbd', 'notccprompt', 'nonetstate', 'pwkbd', 'lean'}
+# canon4.37.17 (B9): main after 4.37.16 documents `--variant device+dhcache` and `ksm` / `noksm` (ALPHA-KNOWN-ISSUES, #1183) and
+# `--variant indiummetal` (DEV-OVERLAY.md). They change run.py flags or the launch worker only, no compile or link step.
+# MEASURED on installed 4.37.16 d67146c8151b, lab 4, 2026-11-23: `up settings --variant device+dhcache` ready 45.5 s,
+# `--variant indiummetal` ready 12.5 s (indiummetal is also on by itself for every Metal app on the board). ksm / noksm only
+# set or clear the KSM prctl mark (ksm_plan); measured on the installed 4.37.17 kit before its seal.
+_DOC_VARIANTS_ON_DEFAULT = {'noindiummetal', 'nopwkbd', 'notccprompt', 'nonetstate', 'pwkbd', 'lean',
+                            'device', 'dhcache', 'ksm', 'noksm', 'indiummetal'}
 for _d in sorted(STAGE.glob('docs/**/*.md')):
     for _tok in re.findall(r'--variant[ =]([a-z0-9.]+(?:\+[a-z0-9.]+)*)', _d.read_text()):
         for _t in _tok.split('+'):

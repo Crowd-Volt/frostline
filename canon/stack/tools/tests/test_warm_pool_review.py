@@ -50,6 +50,11 @@ Fail = T.Fail
 def box_ns(
     test: unittest.TestCase, box: T.Box, _real_claim: bool = False, **over: object
 ) -> Record:
+    if (
+        "FROSTLINE_WARM_POOL" not in os.environ
+    ):  # B9: the pool is opt-in; these reviews run with an admin's "1"
+        os.environ["FROSTLINE_WARM_POOL"] = "1"
+        test.addCleanup(os.environ.pop, "FROSTLINE_WARM_POOL", None)
     base: Record = dict(
         _boot_id=lambda: "boot-1",
         APPS=box.root / "apps",
@@ -750,7 +755,9 @@ class P2Config(unittest.TestCase):
         return ns["warm_pool_config"]()
 
     def test_absent_is_the_default(self) -> None:
-        self.assertEqual(self.read()["size"], 1)
+        self.assertEqual(
+            self.read()["size"], 0
+        )  # B9 ruling: off unless an admin turns it on
 
     def test_off(self) -> None:
         c = self.read("0")
@@ -787,6 +794,7 @@ class P2Config(unittest.TestCase):
             ),
         )
         ns["WARM_POOL_FILE"] = f
+        os.environ.pop("FROSTLINE_WARM_POOL", None)  # the file is the policy here
         s = {"id": "s1", "app": {"source": str(box.app)}, "ready_at": 1, "ui": True}
         out = ns["_pool_request_refill"](s, {"ok": True}, ns["_pool_epoch"]())
         self.assertEqual(spawned, [])

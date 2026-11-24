@@ -850,7 +850,6 @@ class SudoersEmission(unittest.TestCase):
     # r27 read fix: EVERY non-comment, non-blank emitted line is compared, not only the NOPASSWD ones - a Defaults line
     # or a grant emitted without the NOPASSWD tag (invisible to a NOPASSWD-filtered comparison) fails now.
     DEFAULTS = ['Defaults>frostline env_keep += "FROSTLINE_OUTPUT FROSTLINE_CALLER NO_COLOR COLUMNS"',
-                'Defaults>frostline env_keep += "FROSTLINE_TRACE_ABORT_ON_REFUSAL"',
                 'Defaults>frostline env_keep += "FROSTLINE_UITEST_* FROSTLINE_UITARGET_* FROSTLINE_CHILD_ENV_*"',
                 'Defaults>frostline env_keep += "FROSTLINE_DEVICE FROSTLINE_DEVICE_SLOTS FROSTLINE_EXEC_SLOTS"',
                 'Defaults>frostline env_keep += "FROSTLINE_BOOTSTRAP_EVIDENCE_DIR"',

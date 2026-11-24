@@ -85,11 +85,6 @@ class Settle(unittest.TestCase):
         self.assertTrue(ok)
         self.assertGreaterEqual(t, 1.0)
 
-    def test_kill_switch(self):
-        with patch.dict(os.environ, {'FROSTLINE_FLOW_FAST_SETTLE': '0'}):
-            ok, t, _ = self.settle(lambda t: (A, 99.4), ms=1000, quiet_floor=99.2)
-            self.assertGreaterEqual(t, 1.0)
-
 
 class Floor(unittest.TestCase):
     """review of #1199 P1: the waitForAnimationToEnd floor is the previous step's settled HID tap in this app generation only"""
@@ -106,7 +101,7 @@ class Floor(unittest.TestCase):
         return got.get('quiet_floor')
 
     def test_tap_capture_gap_cannot_seed_the_next_wait(self):
-        def run(fast):
+        def run():
             clock = Clock()
             state = {'session': {'frames': 'f'}}
 
@@ -120,8 +115,7 @@ class Floor(unittest.TestCase):
             def sample_settle(s, *args, **kwargs):
                 return settle(s, *args, clock=clock, frame=capture, **kwargs)
 
-            with patch.dict(os.environ, {'FROSTLINE_FLOW_FAST_SETTLE': fast}), \
-                    patch.object(F, 'flow_settle', sample_settle), patch.object(F, 'time', clock), \
+            with patch.object(F, 'flow_settle', sample_settle), patch.object(F, 'time', clock), \
                     patch.object(F, '_ui_generation', return_value=('f', '1')), \
                     patch.object(F, 'session_time_scale', return_value=1), \
                     patch.object(F, 'send_plan'):
@@ -131,9 +125,7 @@ class Floor(unittest.TestCase):
             self.assertTrue(wait['settled'])
             return clock.t
 
-        legacy = run('0')
-        self.assertGreaterEqual(legacy, 102.35)
-        self.assertEqual(run('1'), legacy)
+        self.assertGreaterEqual(run(), 102.35)   # the gap does not seed: the wait takes as long as a fresh sample
 
     def test_no_previous_tap_samples_fresh(self):
         self.assertIsNone(self.wait({}))

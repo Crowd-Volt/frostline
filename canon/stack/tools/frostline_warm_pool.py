@@ -776,9 +776,9 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
 # or another member. Each standby's supervisor stays its owner (lifecycle ruling): it expires it when idle or under memory
 # pressure; the pool manager only boots standbys through `up --standby` and stops them through the standby stop path.
 WARM_POOL_DEFAULT = (
-    1,
+    0,
     10.0,
-)  # standbys per host, idle minutes of an unclaimed pool standby
+)  # standbys per host (B9 ruling: off unless /etc/frostline/warm-pool or FROSTLINE_WARM_POOL turns it on), idle minutes of an unclaimed pool standby
 WARM_POOL_CLAIM_MINUTES = 60  # the longest --minutes a claim serves: a pool standby boots for its idle time plus this
 STANDBY_COST_GB = 1.1  # lab 3 v197 MEASURED: one idle standby's PSS with its runner and supervisor (FROM-lab3-v197.md)
 POOL_PSI_REFILL = 1.0  # PSI memory "some avg10" (%) from which no refill starts

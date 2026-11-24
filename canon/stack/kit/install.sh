@@ -666,7 +666,6 @@ finally:
   printf '%s\n' "$SVC_USER ALL=(root) NOPASSWD: $svc_rule"
   printf '%s\n' "# The frostline command keeps these when it hands a command to the service user:"
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_OUTPUT FROSTLINE_CALLER NO_COLOR COLUMNS\""
-  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_TRACE_ABORT_ON_REFUSAL\""   # active density r2: its off switch, from any account
   # canon4.33: and the UI-test overrides and app-child variables (sudoers env_keep '*' wildcards; MEASURED build stream: without
   # them `frostline test` from the admin's client lost FROSTLINE_UITEST_* and FROSTLINE_CHILD_ENV_* on the way to the service user)
   # w3-fixes r6: and FROSTLINE_UITARGET_*, the off switches of the modules a UI test's app under test gets (UITARGET_SHARE_SHEET,

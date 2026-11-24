@@ -38,7 +38,7 @@ def execute(a: argparse.Namespace, host: Host) -> Result:
         stop = getattr(
             a, "_trace_stop_unrecorded", None
         )  # active density r2: a tracer this refused up started (see below)
-        if stop and os.environ.get("FROSTLINE_TRACE_ABORT_ON_REFUSAL", "1") != "0":
+        if stop:
             try:
                 open(
                     stop + ".abort", "a"
@@ -385,7 +385,6 @@ def reserve_launch(
     # active density r2: cmd_up aborts it if this up fails before the supervisor has been started (the review of #1180: not merely
     # before the session dict holds the path; staging, the capacity check, the supervisor log and the spawn still run after that).
     # MEASURED (r1, 4.37.11): `up --device b1` on a running b1 left the tracer at 100% of a core until its 240 s deadline.
-    # FROSTLINE_TRACE_ABORT_ON_REFUSAL=0: as before.
     a._trace_stop_unrecorded = trace_stop
     s = host.read_session()
     if s and s.get("state") not in ("ended", "failed") and host.supervisor_alive(s):

@@ -1,12 +1,12 @@
 {
  "what": "the complete corresponding source of this kit's Darling binaries (core/artifacts: darlingserver, mldr, dyld, libsystem_kernel.dylib, libsystem_kernel_firstpass.dylib, libsystem_platform.dylib, libsystem_pthread.dylib) and the scripts that build them",
- "tarball": "frostline-darling-source-canon4.37.9.tar.xz",
- "sha256": "707fc00fd57bddd8d03809620c1859db3a59e171d352a0a9f4180c634372182e",
- "bytes": 16745132,
+ "tarball": "frostline-darling-source-canon4.37.17.tar.xz",
+ "sha256": "0d48018ad070d69936c71771199862f5c7ee0a790991ad405d007cae30675162",
+ "bytes": 16821532,
  "darling_base": "63a2cef292ed0e6e7d493a3bb5f5a9173a00bc45",
- "darling_head": "7b1d25adb16190ddfcd4b9c96e43caa0f2abc10f",
+ "darling_head": "6f1b7d82e7117509336370ee022ea27bc6abfe86",
  "upstream": "kkHAIKE/darling b91f0948c47a2020245b501b87b8954c7fd2e643 (darlinghq/darling PR #1753)",
- "series": "D01-D244, D247 and D248 as shipped (227 patches; D165, D178, D182, D192, D204-D209, D219-D221, D232, D237, D245, D246 unused; D177 replaced by D186)",
+ "series": "D01-D251 and D253-D264 as shipped (243 patches; D165, D178, D182, D192, D204-D209, D219-D221, D232, D237, D245, D252 unused; D177 replaced by D186)",
  "licences": "GPL-3.0; APSL-2.0 (xnu, libpthread, dyld, libplatform, duct-tape/xnu); ISC-style (libkqueue)",
  "where": "TODO(founder): where this tarball is offered. Until then, ask whoever gave you this kit for it."
 }

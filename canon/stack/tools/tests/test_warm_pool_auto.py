@@ -632,6 +632,16 @@ class PoolUp(unittest.TestCase):
 
 class Refill(unittest.TestCase):
     def setUp(self) -> None:
+        # B9: the pool is opt-in (default size 0); these tests run with an admin's "1"
+        before = os.environ.get("FROSTLINE_WARM_POOL")
+        os.environ["FROSTLINE_WARM_POOL"] = "1"
+        self.addCleanup(
+            lambda: (
+                os.environ.pop("FROSTLINE_WARM_POOL", None)
+                if before is None
+                else os.environ.__setitem__("FROSTLINE_WARM_POOL", before)
+            )
+        )
         self.box = Box(self)
         self.ns = self.box.ns()
         self.session: Record = {
@@ -709,7 +719,13 @@ class Refill(unittest.TestCase):
 
     def test_config(self) -> None:
         cfg = self.ns["warm_pool_config"]
+        os.environ.pop("FROSTLINE_WARM_POOL", None)
+        self.assertEqual(
+            (cfg()["size"], cfg()["idle_min"], cfg()["from"]), (0, 10.0, "default")
+        )
+        os.environ["FROSTLINE_WARM_POOL"] = "1"
         self.assertEqual((cfg()["size"], cfg()["idle_min"]), (1, 10.0))
+        del os.environ["FROSTLINE_WARM_POOL"]
         for raw, want in (
             ("3 5", (3, 5.0)),
             ("2", (2, 10.0)),

@@ -39,7 +39,7 @@ class Clock:
         self.t += d
 
 
-def run(frames_at, tree_at, fast=True):
+def run(frames_at, tree_at):
     """frames_at(dt) -> frame index, tree_at(dt) -> nodes: what the device shows dt seconds after the tap"""
     c = Clock()
     t_tap = []
@@ -60,8 +60,7 @@ def run(frames_at, tree_at, fast=True):
     with mock.patch.object(F, 'live_session', lambda: {'id': 't'}), mock.patch.object(F, 'get_tree', get_tree), \
             mock.patch.object(F, 'frame_bytes', frame_bytes), mock.patch.object(F, 'send_plan', send_plan), \
             mock.patch.object(F, 'plan_tap', lambda x, y: b''), mock.patch.object(F, 'fixture', lambda: None), \
-            mock.patch.object(F.time, 'time', c.time), mock.patch.object(F.time, 'sleep', c.sleep), \
-            mock.patch.object(F, 'BACK_FAST', fast):
+            mock.patch.object(F.time, 'time', c.time), mock.patch.object(F.time, 'sleep', c.sleep):
         return F.cmd_back(argparse.Namespace(timeout=5))
 
 
@@ -72,10 +71,8 @@ def pop(dt):   # highlight at +0.03, animation +0.05..+0.40 (a new frame every 1
 class Fast(unittest.TestCase):
     def test_pop_is_faster_and_still_navigated(self):
         tree = lambda dt: GENERAL if dt >= 0.2 else ABOUT
-        new, old = run(pop, tree), run(pop, tree, fast=False)
+        new = run(pop, tree)   # the old 0.2 s loop (FROSTLINE_BACK_FAST=0) expired in 4.37.17
         self.assertTrue(new['navigated'])
-        self.assertTrue(old['navigated'])
-        self.assertLess(new['back_s'], old['back_s'] - 0.1)
         self.assertGreaterEqual(new['settled_s'], 0.40 + F.BACK_QUIET_S)   # never before the animation ended + quiet
 
     def test_ends_only_after_the_animation_and_quiet(self):
@@ -106,7 +103,6 @@ class Fast(unittest.TestCase):
 
     def test_late_tree_change_is_checked_after_nudging(self):
         tree = lambda dt: GENERAL if dt >= 8.0 else ABOUT
-        self.assertTrue(run(lambda dt: 0, tree, fast=False)['navigated'])
         result = run(lambda dt: 0, tree)
         self.assertTrue(result['navigated'])
         self.assertIn('+nudge', result['how'])
@@ -117,10 +113,6 @@ class Fast(unittest.TestCase):
             with mock.patch.object(F, 'BACK_FIRST_S', 0.5):
                 run(lambda dt: 0 if dt < 0.05 else 200, lambda dt: ABOUT)
         self.assertEqual(e.exception.kind, 'not-navigated')
-
-    def test_kill_switch_is_the_old_loop(self):
-        tree = lambda dt: GENERAL if dt >= 0.2 else ABOUT
-        self.assertGreaterEqual(run(pop, tree, fast=False)['settled_s'], 0.40 + 0.4)
 
 
 if __name__ == '__main__':

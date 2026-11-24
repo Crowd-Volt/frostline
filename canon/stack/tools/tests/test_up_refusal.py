@@ -23,10 +23,9 @@ class UpRefusal(unittest.TestCase):
 
     def test_refused_up_aborts_the_first_touch_tracer_it_started(self):
         # active density r2: a busy refusal after readahead_start (r1: `up --device b1` on a running b1) must not leave the
-        # tracer polling to its 240 s deadline; FROSTLINE_TRACE_ABORT_ON_REFUSAL=0 keeps the 4.37.11 behaviour
-        for switch in ('1', '0'):
-            with self.subTest(switch=switch), tempfile.TemporaryDirectory() as td, \
-                    patch.dict(os.environ, {'FROSTLINE_TRACE_ABORT_ON_REFUSAL': switch}):
+        # tracer polling to its 240 s deadline (the off switch expired in 4.37.17)
+        for switch in ('1',):
+            with self.subTest(switch=switch), tempfile.TemporaryDirectory() as td:
                 stop = Path(td) / '.trace-1.stop'
                 args = F.parser().parse_args(['up', 'Inert'])
                 busy = F.Fail('busy', 'b1 is already running')
@@ -38,7 +37,7 @@ class UpRefusal(unittest.TestCase):
                     with self.assertRaises(F.Fail) as caught:
                         up_effects.execute(args, F.CommandHost(vars(F)))
                 self.assertIs(caught.exception, busy)
-                self.assertEqual(Path(str(stop) + '.abort').exists(), switch == '1')
+                self.assertTrue(Path(str(stop) + '.abort').exists())
                 self.assertFalse(stop.exists())
 
     def test_original_refusals_and_evidence(self):

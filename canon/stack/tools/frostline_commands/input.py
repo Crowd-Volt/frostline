@@ -1688,13 +1688,6 @@ def back(a: BackArgs | argparse.Namespace, host: Host) -> Result:
     def wait_change(limit: float) -> tuple[str | None, float]:
         deadline = time.time() + limit
         last: tuple[str | None, float] = (None, 0.0)
-        if not host.BACK_FAST:
-            while time.time() < deadline:
-                last = changed()
-                if last[0]:
-                    return last
-                time.sleep(0.2)
-            return last
         read_sha, read_at = None, 0.0
         while time.time() < deadline:
             raw = host.frame_bytes(s)
@@ -1735,7 +1728,7 @@ def back(a: BackArgs | argparse.Namespace, host: Host) -> Result:
     }
     if by:  # let the transition finish so the next command sees the destination, not the animation
         deadline, last, since = time.time() + 3.0, None, time.time()
-        step = host.BACK_SAMPLE_S if host.BACK_FAST else 0.05
+        step = host.BACK_SAMPLE_S
         while time.time() < deadline:
             cur = host.content_sha(host.frame_bytes(s))
             if cur is None or cur != last:
