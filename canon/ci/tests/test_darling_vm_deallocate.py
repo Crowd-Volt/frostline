@@ -1,4 +1,4 @@
-"""Exercise the shipped self-deallocation trap with Linux memfd mappings."""
+"""Exercise the shipped Mach deallocation paths with Linux memfd mappings."""
 from pathlib import Path
 import os
 import re
@@ -9,12 +9,14 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
-PATCH = ROOT / 'canon/darling/series/0245-D265-round-self-vm-deallocate-to-host-pages.patch'
+SERIES = ROOT / 'canon/darling/series'
+TRAP_PATCH = SERIES / '0245-D265-round-self-vm-deallocate-to-host-pages.patch'
+SERVER_PATCH = SERIES / '0246-D266-round-server-vm-deallocate-to-host-pages.patch'
 CC = shutil.which('cc')
 DEVICE = os.environ.get('FROSTLINE_MEMORY_TEST_DEVICE')
 CGROUP = os.environ.get('FROSTLINE_MEMORY_TEST_CGROUP')
 
-PREAMBLE = r"""
+COMMON_PREAMBLE = r"""
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdint.h>
@@ -22,6 +24,11 @@ PREAMBLE = r"""
 #include <sys/mman.h>
 #include <unistd.h>
 
+enum { KERN_SUCCESS = 0, KERN_FAILURE = 5, KERN_INVALID_ARGUMENT = 4 };
+
+"""
+
+TRAP_PREAMBLE = COMMON_PREAMBLE + r"""
 /* Select the ARM64 trap in a native Linux harness. */
 #ifndef __aarch64__
 #define __arm64__ 1
@@ -31,7 +38,6 @@ typedef unsigned mach_port_name_t;
 typedef uint64_t mach_vm_address_t;
 typedef uint64_t mach_vm_size_t;
 typedef uint64_t mach_vm_offset_t;
-enum { KERN_SUCCESS, KERN_FAILURE, KERN_INVALID_ARGUMENT };
 static mach_port_name_t mach_task_self(void) { return 1; }
 static int dserver_rpc_mach_vm_deallocate(mach_port_name_t target,
                                          mach_vm_address_t address,
@@ -43,18 +49,23 @@ static int dserver_rpc_mach_vm_deallocate(mach_port_name_t target,
 }
 #define __simple_printf(...) ((void)0)
 #define __simple_abort() abort()
+#define deallocate(address, size) _kernelrpc_mach_vm_deallocate_trap_impl(mach_task_self(), address, size)
+"""
+
+SERVER_PREAMBLE = COMMON_PREAMBLE + r"""
+typedef int kern_return_t;
+typedef void *vm_map_t;
+typedef uintptr_t vm_offset_t;
+typedef uintptr_t vm_size_t;
+#define deallocate(address, size) vm_deallocate(NULL, address, size)
 """
 
 HARNESS = r"""
 int main(void) {
-    const size_t page = 4096;
+    const size_t page = sysconf(_SC_PAGESIZE);
     const size_t bytes = 1412376;
-    const size_t offsets[] = {0, 512, 1024, 2048, 2560, 3072, 3584};
-    const mach_port_name_t self = mach_task_self();
+    const size_t offsets[] = {page / 8, page / 4, page / 2, 5 * page / 8, 3 * page / 4, 7 * page / 8, 0};
     unsigned char residency;
-    if (_kernelrpc_mach_vm_deallocate_trap_impl(self, 0, 0) != KERN_SUCCESS ||
-        _kernelrpc_mach_vm_deallocate_trap_impl(self, UINT64_MAX, 2) != KERN_INVALID_ARGUMENT)
-        return 1;
     for (size_t iteration = 0; iteration < 200; iteration++) {
         size_t offset = offsets[iteration % (sizeof(offsets) / sizeof(offsets[0]))];
         size_t length = (offset + bytes + page - 1) & ~(page - 1);
@@ -71,7 +82,7 @@ int main(void) {
             return 4;
         for (size_t index = 0; index < length; index += page)
             mapped[index] = 1;
-        if (_kernelrpc_mach_vm_deallocate_trap_impl(self, (uintptr_t)mapped + offset, bytes) != KERN_SUCCESS)
+        if (deallocate((uintptr_t)mapped + offset, bytes) != KERN_SUCCESS)
             return 5;
         for (size_t index = 0; index < length; index += page) {
             if (mincore(mapped + index, page, &residency) != -1 || errno != ENOMEM)
@@ -83,13 +94,18 @@ int main(void) {
         if (munmap(reserved, length + 2 * page) != 0)
             return 8;
     }
+    if (deallocate(0, 0) != KERN_SUCCESS ||
+        deallocate(UINTPTR_MAX, 2) != KERN_INVALID_ARGUMENT)
+        return 1;
+    if (deallocate(UINTPTR_MAX - page + 1, page - 1) != KERN_FAILURE)
+        return 9;
     return 0;
 }
 """
 
 
-def trap_from_patch(after):
-    first_hunk = re.split(r'^@@ .* @@.*$', PATCH.read_text(), flags=re.M)[1]
+def function_from_patch(patch, after):
+    first_hunk = re.split(r'^@@ .* @@.*$', patch.read_text(), flags=re.M)[1]
     prefixes = (' ', '+') if after else (' ', '-')
     return '\n'.join(line[1:] for line in first_hunk.splitlines() if line.startswith(prefixes))
 
@@ -99,14 +115,20 @@ class MachDeallocateTests(unittest.TestCase):
     def test_unaligned_ool_deallocation_releases_all_pages(self):
         if os.sysconf('SC_PAGE_SIZE') != 4096:
             self.skipTest('the ARM64 kit uses 4 KiB host pages')
+        self.check_deallocation(TRAP_PATCH, TRAP_PREAMBLE, before_result=5)
+
+    def test_server_deallocation_releases_all_pages_and_returns_mach_status(self):
+        self.check_deallocation(SERVER_PATCH, SERVER_PREAMBLE, before_result=6)
+
+    def check_deallocation(self, patch, preamble, before_result):
         with tempfile.TemporaryDirectory() as temp:
             source = Path(temp) / 'deallocate.c'
             binary = Path(temp) / 'deallocate'
-            for after, expected in ((False, 5), (True, 0)):
+            for after, expected in ((False, before_result), (True, 0)):
                 with self.subTest(after=after):
-                    source.write_text(PREAMBLE + trap_from_patch(after) + HARNESS)
+                    source.write_text(preamble + function_from_patch(patch, after) + HARNESS)
                     subprocess.run(
-                        [CC, '-std=c11', '-Wall', '-Wextra', '-Werror', str(source), '-o', str(binary)],
+                        [CC, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', str(source), '-o', str(binary)],
                         check=True, capture_output=True, text=True, timeout=15,
                     )
                     result = subprocess.run([str(binary)], check=False, timeout=15)

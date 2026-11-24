@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Tue, 24 Nov 2026 14:27:46 +0000
+Subject: [PATCH] fix(darling): release unaligned darlingserver mappings (D266)
+
+Kernel-map copyouts can return a pointer inside a host page. Align the
+start before munmap and include its offset in the length Linux rounds up.
+Translate munmap's result to a Mach return code.
+---
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -778,4 +778,20 @@
+ 
+ kern_return_t vm_deallocate(vm_map_t map, vm_offset_t start, vm_size_t size) {
+-	return munmap((void*)start, size) == 0;
++	(void)map;
++	if (start + size < start) {
++		return KERN_INVALID_ARGUMENT;
++	}
++	if (size == 0) {
++		return KERN_SUCCESS;
++	}
++
++	long page_size = sysconf(_SC_PAGESIZE);
++	if (page_size <= 0) {
++		return KERN_FAILURE;
++	}
++
++	// Linux rounds the length up but requires a page-aligned start.
++	vm_size_t offset = start % (vm_size_t)page_size;
++	return munmap((void*)(start - offset), size + offset) == 0
++		? KERN_SUCCESS : KERN_FAILURE;
+ };
