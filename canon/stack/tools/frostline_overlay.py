@@ -235,7 +235,6 @@ def session_options(args: object) -> None:
 def worker_environment(expected: Mapping[str, str]) -> dict[str, str]:
     return {
         EXPECTED_ENV: json.dumps(expected, sort_keys=True),
-        "FROSTLINE_GO_WORKER": "0",
     }
 
 

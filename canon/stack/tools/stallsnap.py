@@ -298,9 +298,6 @@ def _resumed(rec):
 
 RESUME = None
 if __name__ == '__main__':
-    if '--no-go-worker' in sys.argv:   # r4: FROSTLINE_GO_WORKER=0 of the caller (sudo does not pass the environment to root)
-        sys.argv.remove('--no-go-worker')
-        os.environ['FROSTLINE_GO_WORKER'] = '0'
     RESUME = _resume_record()
     if RESUME is None:
         PREFIX, RUN, PFD, RFD, DEADLINE, RUNSH = _args(sys.argv[1:])

@@ -370,29 +370,26 @@ for root in roots:
         binary.chmod(0o700)
         binary.with_suffix(".sha256").write_text(sha(binary.read_bytes()))
 
-        with patch.dict(os.environ, {"FROSTLINE_GO_WORKER": "1"}):
-            valid = self.run_worker("go-enabled-overlay", self.source, resident=binary)
-            self.assertEqual(valid["actual_native_exit"], 9)
-            self.assertIn(
-                "snapshot verified",
-                (self.private / "go-enabled-overlay/app.stdout").read_text(),
-            )
+        valid = self.run_worker("go-enabled-overlay", self.source, resident=binary)
+        self.assertEqual(valid["actual_native_exit"], 9)
+        self.assertIn(
+            "snapshot verified",
+            (self.private / "go-enabled-overlay/app.stdout").read_text(),
+        )
 
-            self.manifest.write_text("{")
-            invalid = self.run_worker("malformed-overlay", self.source, resident=binary)
-            self.assertEqual(invalid["actual_native_exit"], 2)
-            self.assertIn(
-                "invalid overlay manifest",
-                (self.private / "malformed-overlay/app.stderr").read_text(),
-            )
-            self.assertEqual(
-                (self.private / "malformed-overlay/app.stdout").read_bytes(), b""
-            )
-            self.assertNotIn("worker", invalid)
+        self.manifest.write_text("{")
+        invalid = self.run_worker("malformed-overlay", self.source, resident=binary)
+        self.assertEqual(invalid["actual_native_exit"], 2)
+        self.assertIn(
+            "invalid overlay manifest",
+            (self.private / "malformed-overlay/app.stderr").read_text(),
+        )
+        self.assertEqual(
+            (self.private / "malformed-overlay/app.stdout").read_bytes(), b""
+        )
+        self.assertNotIn("worker", invalid)
 
-            self.assertEqual(
-                self.run_worker("stock-go", resident=binary), {"worker": "go"}
-            )
+        self.assertEqual(self.run_worker("stock-go", resident=binary), {"worker": "go"})
 
     def test_lost_worker_cleanup_preserves_a_concurrent_snapshot(self) -> None:
         self.prepare()
@@ -1188,9 +1185,7 @@ class CacheAndProvenance(unittest.TestCase):
 
     def test_worker_override_and_complete_applied_receipt(self) -> None:
         desired = {"display_host": "a" * 64, "ui_observer": "b" * 64}
-        env = {"FROSTLINE_GO_WORKER": "1"}
-        env.update(overlay.worker_environment(desired))
-        self.assertEqual(env["FROSTLINE_GO_WORKER"], "0")
+        env = overlay.worker_environment(desired)
         self.assertEqual(json.loads(env[overlay.EXPECTED_ENV]), desired)
         for receipt in (
             None,
@@ -1206,10 +1201,7 @@ class CacheAndProvenance(unittest.TestCase):
 
     def test_b8_installed_worker_selection_stays_python_for_overlay(self) -> None:
         launch = module("overlay_b8_launch", LAUNCH)
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            patch.dict(os.environ, {"FROSTLINE_GO_WORKER": "1"}),
-        ):
+        with tempfile.TemporaryDirectory() as tmp:
             kit = Path(tmp)
             binary = kit / "stack/tools/frostline-resident"
             binary.parent.mkdir(parents=True)

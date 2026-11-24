@@ -105,22 +105,10 @@ class VerifiedBinary(unittest.TestCase):
             with self.assertRaisesRegex(OSError, 'digest'):
                 FR.verified_fd(b)
 
-    def test_switch_off_does_not_park(self):
-        old = os.environ.get('FROSTLINE_GO_WORKER')
-        os.environ['FROSTLINE_GO_WORKER'] = '0'
-        try:
-            self.assertEqual(FR.park('supervise', {}, [sys.executable]), 'FROSTLINE_GO_WORKER=0')
-        finally:
-            if old is None:
-                del os.environ['FROSTLINE_GO_WORKER']
-            else:
-                os.environ['FROSTLINE_GO_WORKER'] = old
-
-    def test_kit_ships_worker_and_switch(self):
+    def test_kit_ships_pinned_worker(self):
         mk = (STACK / 'kit/make_kit412.py').read_text()
         self.assertIn("'frostline_resident.py', 'frostline-resident'", mk)
         self.assertIn("put('stack/tools/frostline-resident.sha256', pin)", mk)
-        self.assertIn('env_keep += \\"FROSTLINE_GO_WORKER\\"', (STACK / 'kit/install.sh').read_text())
         pin = (WORKER_SRC / 'linux-arm64.sha256').read_text().split()[0]
         self.assertRegex(pin, r'^[0-9a-f]{64}$')
         self.assertEqual((WORKER_SRC / 'go.mod').read_text().count('require'), 0, 'standard library only')
@@ -152,12 +140,6 @@ class LaunchWorker(unittest.TestCase):
             b.write_bytes(b'binary')
             self.assertEqual(launch.resident_worker_path(plan, home), str(b))
             self.assertIsNone(launch.resident_worker_path(dict(plan, flmsl={'msl_dir': '/x'}), home))   # the MSL service is Python
-            os.environ['FROSTLINE_GO_WORKER'] = '0'
-            try:
-                self.assertIsNone(launch.resident_worker_path(plan, home))
-            finally:
-                del os.environ['FROSTLINE_GO_WORKER']
-
     def test_worker_py_checks_and_execs_the_same_descriptor(self):
         # #1184 review 2: the pin check and the exec happen in the unit's own bootstrap; every failure keeps the Python worker
         binary = worker_binary()
@@ -172,7 +154,7 @@ class LaunchWorker(unittest.TestCase):
             b.chmod(0o755)
             pin = Path(str(binary) + '.sha256').read_text().strip()
 
-            def run(pin_bytes, switch=None):
+            def run(pin_bytes):
                 if pin_bytes is None:
                     Path(str(b) + '.sha256').unlink(missing_ok=True)
                 else:
@@ -183,8 +165,6 @@ class LaunchWorker(unittest.TestCase):
                 (run_dir / 'launch.json').write_text(json.dumps(plan))
                 (run_dir / 'worker.py').write_text(src)
                 env = {'PATH': '/usr/bin:/bin'}
-                if switch is not None:
-                    env['FROSTLINE_GO_WORKER'] = switch
                 p = subprocess.run([sys.executable, '-B', '-I', str(run_dir / 'worker.py')], cwd=run_dir, capture_output=True,
                                    text=True, timeout=60, env=env)
                 self.assertEqual(p.returncode, 0, p.stderr)
@@ -197,10 +177,6 @@ class LaunchWorker(unittest.TestCase):
                 exe, err = run(bad)
                 self.assertFalse(exe.endswith(FR.NAME), (bad, exe))
                 self.assertIn('launch worker stays Python', err)
-            exe, err = run((pin + '\n').encode(), switch='0')
-            self.assertFalse(exe.endswith(FR.NAME))
-            self.assertNotIn('fallback', err)
-
     def test_worker_py_applies_ksm_before_the_go_exec(self) -> None:
         if not Path('/proc/self/ksm_stat').exists() or tuple(map(int, os.uname().release.split('.')[:2])) < (6, 10):
             self.skipTest('kernel without KSM exec inheritance')
@@ -394,7 +370,6 @@ class ParkedSupervisor(unittest.TestCase):
 
     def start(self, **env):
         e = dict(os.environ, T_DIR=str(self.t), T_TOOLS=str(TOOLS), T_BINDIR=str(self.binary.parent), T_BIN=str(self.binary), **env)
-        e.pop('FROSTLINE_GO_WORKER', None)
         with open(self.t / 'stderr.log', 'ab') as err:
             p = subprocess.Popen([sys.executable, '-B', str(self.script), 'sid1'], env=e, stdout=subprocess.DEVNULL, stderr=err)
         self.procs.append(p)
@@ -614,7 +589,6 @@ class ParkedDnssd(unittest.TestCase):
             script = Path(t) / 'serve.py'
             script.write_text(FAKE_SERVE)
             env = dict(os.environ, T_DIR=t, T_TOOLS=str(TOOLS), T_BINDIR=str(binary.parent), T_CHILD=child, T_BOUND=str(bound))
-            env.pop('FROSTLINE_GO_WORKER', None)
             if refuse:
                 env['T_REFUSE'] = '1'
             p = subprocess.Popen([sys.executable, '-B', str(script), 'BUILD_OUT_TOKEN'], env=env, stdout=subprocess.PIPE, text=True)
@@ -728,7 +702,6 @@ class ParkedRunner(unittest.TestCase):
             script = Path(t) / 'run.py'
             script.write_text(FAKE_RUNNER)
             env = dict(os.environ, T_DIR=t, T_TOOLS=str(TOOLS), T_BINDIR=str(binary.parent), **(env_extra or {}))
-            env.pop('FROSTLINE_GO_WORKER', None)
             p = subprocess.Popen([sys.executable, '-B', str(script), 'RUNNER_TOKEN'], env=env, stdout=subprocess.PIPE, text=True)
             if parks:
                 self.assertTrue(wait_for(lambda: os.readlink('/proc/%d/exe' % p.pid).endswith(FR.NAME) if p.poll() is None else True, 10))

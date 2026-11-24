@@ -1,6 +1,6 @@
 """go-device-worker r4 (DESIGN 9.3): stallsnap.py parks its 1 s wait in the Go worker and takes the same snapshots.
 
-Each case runs the helper as this (unprivileged) user on a fake state root, twice: FROSTLINE_GO_WORKER=0 (all Python) and
+Each case runs the helper as this (unprivileged) user on a fake state root, twice: without a worker binary and
 with the worker built for this host (skipped without `go`). The root path (sudo, the effective ids dropped in the worker,
 the root-owned binary check) is proven live on a lab VM. Run: python3 -m unittest canon/stack/tools/tests/test_stallsnap_park.py"""
 import json
@@ -59,14 +59,12 @@ class Helper:
         if setup:
             setup(self)
         self.runsh = subprocess.Popen(['sleep', '120'])
-        e = dict(os.environ, SUDO_UID=str(os.getuid()), SUDO_GID=str(os.getgid()), FROSTLINE_STALLSNAP_TEST_STATE=str(self.state),
-                 FROSTLINE_GO_WORKER='1' if go else '0')
+        e = dict(os.environ, SUDO_UID=str(os.getuid()), SUDO_GID=str(os.getgid()), FROSTLINE_STALLSNAP_TEST_STATE=str(self.state))
         if go:
             e['FROSTLINE_RESIDENT_DIR'] = str(go.parent)
         e.update(env or {})
         self.log = open(self.state / 'stallsnap.log', 'wb')
-        flag = ['--no-go-worker'] if (env or {}).get('T_FLAG') else []
-        self.p = subprocess.Popen([sys.executable, '-B', str(TOOLS / 'stallsnap.py'), *flag, str(self.prefix), str(self.run),
+        self.p = subprocess.Popen([sys.executable, '-B', str(TOOLS / 'stallsnap.py'), str(self.prefix), str(self.run),
                                    str(deadline), str(self.runsh.pid)], env=e, stdout=self.log, stderr=subprocess.STDOUT)
 
     def snaps(self):
@@ -132,7 +130,7 @@ class ParkedStallsnap(unittest.TestCase):
                         self.assertTrue(wait_for(h.parked))
                         self.assertNotIn('resumed', h.text())
                     else:
-                        self.assertIn('stays in Python: FROSTLINE_GO_WORKER=0', h.text())
+                        self.assertIn('stays in Python:', h.text())
                     h.runsh.kill()
                     h.runsh.wait()
                     t = time.monotonic()
@@ -242,19 +240,6 @@ class ParkedStallsnap(unittest.TestCase):
                 finally:
                     h.close()
 
-    def test_switch_reaches_the_root_helper_as_an_argument(self):
-        """sudo passes no environment to a root helper: the supervisor adds --no-go-worker for FROSTLINE_GO_WORKER=0"""
-        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as td:
-            h = Helper(td, worker_binary(), env={'T_FLAG': '1'})
-            try:
-                self.assertTrue(wait_for(lambda: 'stays in Python: FROSTLINE_GO_WORKER=0' in h.text()), h.text())
-                self.assertEqual(comm(h.p.pid), 'python3')
-            finally:
-                h.close()
-        src = (TOOLS / 'frostline_core.py').read_text()
-        self.assertIn("no_go = ['--no-go-worker'] if os.environ.get('FROSTLINE_GO_WORKER', '1') == '0' else []", src)
-        self.assertIn("str(CANON / 'tools/stallsnap.py'), *no_go, prefix", src)
-
     def test_root_needs_a_root_owned_binary(self):
         go = worker_binary()
         with self.assertRaises(OSError) as c:
@@ -270,7 +255,7 @@ class ParkedStallsnap(unittest.TestCase):
             run = state / 'runs/agent-1'
             run.mkdir(parents=True)
             env = dict(os.environ, SUDO_UID=str(os.getuid()), SUDO_GID=str(os.getgid()),
-                       FROSTLINE_STALLSNAP_TEST_STATE=str(state), FROSTLINE_GO_WORKER='0')
+                       FROSTLINE_STALLSNAP_TEST_STATE=str(state))
             base_st = {'auto': 0, 'req': 0, 'n': 0, 'seen_first_ui_check': False, 'seen_relaunch': [],
                        'deadline': time.time() + 10, 'next_tick_mono': time.monotonic(),
                        'prefix': '/forged/prefix', 'run': str(run), 'pfd': 1, 'rfd': 2, 'runsh_fd': 1,

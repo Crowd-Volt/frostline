@@ -60,10 +60,10 @@ class LoopText(unittest.TestCase):
             self.assertEqual(form['tool'], 'execute')
             self.assertEqual(M.run_input(form['arguments'])[0][:2], ['run', '-'])
 
-    def test_the_example_recipe_is_a_flow_the_cli_accepts(self):
+    def test_the_example_flow_is_a_flow_the_cli_accepts(self):
         d = scratch_dir(prefix='fl-loop-ex-')
         path = Path(d) / 'open-dev.yaml'
-        path.write_text('\n'.join(CU.LOOP_RECIPE) + '\n')
+        path.write_text('\n'.join(CU.LOOP_FLOW) + '\n')
         p = subprocess.run([sys.executable, '-B', str(TOOLS_DIR / 'frostline.py'), 'flow', str(path), '--dry-run', '--app-id', 'com.example.MyApp', '--json'],
                            capture_output=True, text=True, timeout=60,
                            env=dict(os.environ, FROSTLINE_HOME=str(TOOLS_DIR.parent), FROSTLINE_STATE=d))
@@ -77,10 +77,12 @@ class LoopText(unittest.TestCase):
                            capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr[-300:])
         o = json.loads(p.stdout)
+        self.assertEqual(o['flow_example'], CU.LOOP_FLOW)
         self.assertEqual((o['ok'], o['topic'], len(o['steps']), len(o['one_call_forms'])), (True, 'loop', len(CU.LOOP), len(CU.LOOP_FORMS)))
         text = subprocess.run([sys.executable, '-B', str(TOOLS_DIR / 'frostline.py'), 'help', 'loop'], capture_output=True, text=True,
                               env=dict(env, FROSTLINE_OUTPUT='human'), timeout=60)
         self.assertEqual(text.returncode, 0, text.stderr[-300:])
+        self.assertIn('frostline flow open-dev.yaml -e DEV_URL=', text.stdout)
         for st in CU.LOOP:
             self.assertIn(st['cli'], text.stdout)
         for form in CU.LOOP_FORMS:

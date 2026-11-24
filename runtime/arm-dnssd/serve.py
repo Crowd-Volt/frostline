@@ -353,7 +353,7 @@ def _finish(args, record, child, before, binary, build, socket_path, pid_path):
 def _resident():
     """go-device-worker: the kit's park helper (stack/tools/frostline_resident.py), or None."""
     home = os.environ.get('FROSTLINE_HOME')
-    if not home or os.environ.get('FROSTLINE_GO_WORKER', '1') == '0':
+    if not home or os.environ.get('FROSTLINE_DEV_OVERLAY_EXPECTED'):
         return None
     import importlib.util
     spec = importlib.util.spec_from_file_location('frostline_resident', os.path.join(home, 'stack/tools/frostline_resident.py'))

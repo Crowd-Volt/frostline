@@ -444,7 +444,7 @@ LOOP_FORMS = [{'name': 'say: tap a field, type, send',
   'instead_of': 'up, tap-label, wait-for, tap, wait-for and a shell script',
   'tool': 'execute',
   'arguments': {'script': 'd.up({app: "MyApp"}); console.log(d.status());'}}]
-LOOP_RECIPE = [
+LOOP_FLOW = [
     '# open the dev bundle and hide the dev overlay',
     'appId: com.example.MyApp',
     '---',
@@ -456,24 +456,24 @@ LOOP_RECIPE = [
     '- assertVisible: "Home"',
 ]
 LOOP_RULES = [
-    'A recipe lives in the app repository, `.frostline/recipes/NAME.yaml`, so the next agent has it: it is reviewed like code. '
-    'Scratch recipes of your own go in `~/.frostline/recipes/`.',
-    'Every recipe ends with an assert of the screen it reaches. A recipe that passes on the wrong screen is worse than none.',
-    'Never put a password, token or key in a recipe or on a command line: use ${NAME} with --env-file (mode 600).',
+    'Keep shared flows in your app repository and review them like code.',
+    'End each flow with an assertion about the screen it reaches.',
+    'Put passwords, tokens and keys in a mode-600 --env-file and reference them with ${NAME}.',
 ]
 
 
 def loop(version=None):
     """the loop as one object (frostline help loop --json)"""
     return {'ok': True, 'cmd': 'help', 'topic': 'loop', 'version': version, 'steps': [dict(step=i + 1, **st) for i, st in enumerate(LOOP)],
-            'one_call_forms': [dict(f) for f in LOOP_FORMS], 'recipe_example': list(LOOP_RECIPE), 'recipe_notes': list(LOOP_RECIPE_NOTES), 'rules': list(LOOP_RULES),
+            'one_call_forms': [dict(f) for f in LOOP_FORMS], 'flow_example': list(LOOP_FLOW), 'flow_notes': list(LOOP_FLOW_NOTES), 'rules': list(LOOP_RULES),
             'more': 'frostline help first-hour   (the first hour)   frostline help --json   (every verb, option and example)'}
 
 
-LOOP_RECIPE_NOTES = ['appId is the bundle id of the app that is up; the first comment line is what up and status show next to the name',
-                     '${DEV_URL} is a value: frostline recipe open-dev -e DEV_URL=... (secrets: --env-file FILE, mode 600)',
-                     'wait on a condition (extendedWaitUntil), never a sleep; end on an assertVisible of the screen you reach (a recipe with no check passes on any screen)',
-                     'a ${NAME} you do not pass with -e is read from your environment: read a recipe from a clone before you run it']
+LOOP_FLOW_NOTES = [
+    'appId is the bundle id of the app on the device.',
+    'Pass ${DEV_URL} with frostline flow open-dev.yaml -e DEV_URL=... for nonsecret values.',
+    'Wait for a condition with extendedWaitUntil and finish with assertVisible.',
+]
 
 
 def loop_lines():
@@ -483,8 +483,8 @@ def loop_lines():
     out += ['', 'Common sequences and their one-call forms:']
     for f in LOOP_FORMS:
         out += ['', '  %s' % f['name'], '    (instead of %s)' % f['instead_of']] + ['    ' + l for l in f['cli'].splitlines()]
-    out += ['', 'A recipe file (.frostline/recipes/open-dev.yaml):'] + ['    ' + l for l in LOOP_RECIPE]
-    out += ['  (%s)' % n for n in LOOP_RECIPE_NOTES]
+    out += ['', 'A Maestro flow file (open-dev.yaml):'] + ['    ' + l for l in LOOP_FLOW]
+    out += ['  (%s)' % n for n in LOOP_FLOW_NOTES]
     out += [''] + ['  - ' + r for r in LOOP_RULES]
     return out + ['', 'First hour: frostline help first-hour    Every verb: frostline help --json']
 

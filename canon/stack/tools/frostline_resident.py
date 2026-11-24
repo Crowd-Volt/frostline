@@ -4,7 +4,7 @@ The Python process does its work up to the point where it would only wait, then 
 PID with a sealed handoff record (a memfd that only this PID holds). The PID, its parent and children, its fds (the device's
 LAUNCH.lock), cgroup, affinity and namespace are kernel state the exec keeps, so every reader of the PID (session.json,
 `ps`, `down`, killrun, systemd) sees no change. The Go worker execs back into the same Python entry point with a resume
-record for the end of life. FROSTLINE_GO_WORKER=0 turns parking off (the Python process stays resident as before).
+record for the end of life.
 
 Design: a private note (go-device-worker lane, 2026-11-21).
 """
@@ -20,10 +20,6 @@ MEMFD_NAME = 'frostline-handoff'
 SEALS = 0x1 | 0x2 | 0x4 | 0x8   # F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE
 MAX_RECORD = 1 << 20
 F_ADD_SEALS, F_GET_SEALS = 1033, 1034
-
-
-def enabled(env=None):
-    return (env if env is not None else os.environ).get('FROSTLINE_GO_WORKER', '1') != '0'
 
 
 def binary(tools_dir=None):
@@ -154,8 +150,6 @@ def park(personality, record, resume_argv, extra_argv=(), tools_dir=None, log=No
     pending at exec or arriving in early Go startup can still kill the worker without cleanup, and a signal arriving on
     another Go thread during a Go->Python switch can be dropped). `frostline down` is the guaranteed cleanup path. The
     Python side unblocks signals held by the worker on resume with unhold()."""
-    if not enabled():
-        return 'FROSTLINE_GO_WORKER=0'
     path = binary(tools_dir)
     try:
         exe = verified_fd(path, root_owned=root_owned)

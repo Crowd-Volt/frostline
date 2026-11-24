@@ -701,8 +701,6 @@ finally:
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_IOHID_INJECTOR FROSTLINE_OCR_FETCH FROSTLINE_PREWARM_KBD FROSTLINE_PLAN_NATIVE FROSTLINE_TAP_SHADOW\""
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_MONITOR_MIN_PERIOD_S\""   # active density r2: its off switch, from any account
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_ADAPTIVE_RATE\""   # active density r3: the adaptive frame rate's switch (FROSTLINE_ADAPTIVE_RATE=1), from any account
-  # go-device-worker: the rollback switch for the resident Go worker (FROSTLINE_GO_WORKER=0 keeps the Python residents)
-  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_GO_WORKER\""
   # Forward setup enters the privileged supervisor directly so sudo still knows the member's uid.
   forward_rule="/usr/bin/python3 -I -B $PREFIX/stack/tools/frostline_mount.py forward-run *"
   # review 13 I1: on a team box a forward must come from the member's own account (request() refuses the service uid

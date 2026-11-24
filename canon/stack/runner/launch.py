@@ -1775,11 +1775,9 @@ def cgroup_stop_post_property(tool_path, out_path):
 
 
 def resident_worker_path(plan, home=None):
-    """go-device-worker: the kit's Go launch worker that worker.py execs into (no resident Python), or None (FROSTLINE_GO_WORKER=0,
-    an MSL service plan, which is Python, or no binary). #1184 review 2: the pin check and the exec of the checked descriptor
+    """go-device-worker: the kit's Go launch worker that worker.py execs into (no resident Python), or None for an overlay, an MSL service plan, or a missing binary. #1184 review 2: the pin check and the exec of the checked descriptor
     happen together inside the unit (worker.py's bootstrap), which stays the Python worker on any failure."""
-    if ('dev_overlay_source' in plan or 'dev_overlay_expected' in plan or plan.get('flmsl')
-            or os.environ.get('FROSTLINE_GO_WORKER', '1') == '0'):
+    if 'dev_overlay_source' in plan or 'dev_overlay_expected' in plan or plan.get('flmsl'):
         return None
     binary = Path(home or FL_HOME) / 'stack/tools/frostline-resident'
     return str(binary) if binary.is_file() else None
@@ -1867,12 +1865,9 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
         plan['dev_overlay_source'] = str(overlay_source)
         plan['dev_overlay_expected'] = json.loads(os.environ['FROSTLINE_DEV_OVERLAY_EXPECTED'])
         env['FROSTLINE_DEV_OVERLAY_EXPECTED'] = json.dumps(plan['dev_overlay_expected'], sort_keys=True)
-        env['FROSTLINE_GO_WORKER'] = '0'
         worker_args = [str(FL_HOME)]
     if FLMSL:
         plan['flmsl'] = FLMSL   # lab 3 v46 L3-0268: the worker starts and stops the MSL compile service
-    if overlay_source is None and os.environ.get('FROSTLINE_GO_WORKER') is not None:   # go-device-worker: the runner and serve.py read the switch too
-        env['FROSTLINE_GO_WORKER'] = os.environ['FROSTLINE_GO_WORKER']
     if resident_worker_path(plan):
         plan['resident_worker'] = resident_worker_path(plan)
     (ctl / 'launch.json').write_text(json.dumps(plan, indent=2) + '\n')
@@ -1996,8 +1991,7 @@ def _go_worker():
     through the very descriptor that is executed (a file swapped after the check is never run). Returns why not; this
     Python worker then runs as before."""
     path = plan.get('resident_worker')
-    if (not path or 'dev_overlay_source' in plan or 'dev_overlay_expected' in plan or plan.get('flmsl')
-            or os.environ.get('FROSTLINE_GO_WORKER', '1') == '0'):
+    if not path or 'dev_overlay_source' in plan or 'dev_overlay_expected' in plan or plan.get('flmsl'):
         return None
     try:
         import hashlib

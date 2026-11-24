@@ -62,13 +62,12 @@ class ParkState(unittest.TestCase):
         active = {'kept_server': object(), 'device': object()}
         app = {'args': SimpleNamespace(relaunch_requests=True)}
         no_relaunch = {'args': SimpleNamespace(relaunch_requests=False)}
-        with patch.dict(os.environ, {'FROSTLINE_GO_WORKER': '1'}):
-            self.assertIn('add device to --variant', mod.runner_park_ready(app, {}))
-            self.assertIn('omit norelaunch', mod.runner_park_ready(no_relaunch, active))
-            self.assertIn('XCTest', mod.runner_park_ready(dict(app, xct=True), active))
-            with patch.object(mod, '_park_threads_idle', return_value=None) as threads_idle:
-                self.assertIsNone(mod.runner_park_ready(app, active, grace=True))
-                threads_idle.assert_called_once_with(app)
+        self.assertIn('add device to --variant', mod.runner_park_ready(app, {}))
+        self.assertIn('omit norelaunch', mod.runner_park_ready(no_relaunch, active))
+        self.assertIn('XCTest', mod.runner_park_ready(dict(app, xct=True), active))
+        with patch.object(mod, '_park_threads_idle', return_value=None) as threads_idle:
+            self.assertIsNone(mod.runner_park_ready(app, active, grace=True))
+            threads_idle.assert_called_once_with(app)
 
     def setUp(self):
         from unittest import mock
@@ -174,7 +173,6 @@ class ParkState(unittest.TestCase):
         with mock.patch.object(m, 'record_writer', return_value=(None, None, None, lambda: None)), \
                 mock.patch.object(m, '_generations', lambda S: seen.update(ready=m.runner_park_ready(S, {}))), \
                 mock.patch.object(m, '_runner_end', lambda S: None), \
-                mock.patch.dict(os.environ, {'FROSTLINE_GO_WORKER': '1'}), \
                 mock.patch.dict(m.RUNNER_PARK, {'latched': None}):
             m.runner_resume_main({'S': S, 'verdicts': None}, {'event': 'stay', 'why': 'panic: test'})
         self.assertEqual(seen['ready'], 'go worker failed: panic: test')

@@ -4816,9 +4816,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     # canon4.7 H09: stall snapshots (first plan/text timeout, no first UI at +90 s, relaunch without app, on request)
     # and the optional signal trace. Both are bounded by the session length and exit with run.sh.
     bound = str(s['app_seconds'] + 300)
-    # go-device-worker r4: the kill switch as an argument (sudo keeps no environment for its root helpers)
-    no_go = ['--no-go-worker'] if os.environ.get('FROSTLINE_GO_WORKER', '1') == '0' else []
-    subprocess.Popen(['sudo', '-n', 'python3', '-B', str(CANON / 'tools/stallsnap.py'), *no_go, prefix, str(run), bound, str(proc.pid),
+    subprocess.Popen(['sudo', '-n', 'python3', '-B', str(CANON / 'tools/stallsnap.py'), prefix, str(run), bound, str(proc.pid),
                       env.get('APP_MATCH', 'DemoAppDev.app/DemoAppDev')],
                      stdout=open(run / 'stallsnap.log', 'ab'), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                      start_new_session=True)
@@ -5493,8 +5491,6 @@ def _park_supervisor(s, proc, stop_file, run, psave, owned):
     standby = s.get('standby') or {}
     if standby and not standby.get('claimed_at'):
         return 'unclaimed standby stays with its Python supervisor'
-    if not FR.enabled():
-        return 'FROSTLINE_GO_WORKER=0'
     if not isinstance(getattr(proc, 'pid', None), int):
         return 'no run.sh PID'
     fl = _FRAME_LOGS

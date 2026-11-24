@@ -424,7 +424,7 @@ def drain_stderr():
 # go-device-worker r4 (DESIGN 9.2): once the first UI frame is seen and this launch's own stderr is open, the loop below
 # goes on in the kit's Go worker (frostline-resident monitor, exec in place: same PID, same argv after its own, the
 # timeline and stderr descriptors kept). It writes the same rows; the end, SIGTERM and any failure come back here with the
-# whole state. FROSTLINE_GO_WORKER=0, frame files, an app fixture or a missing worker: this loop stays in Python.
+# whole state. Frame files, an app fixture or a missing worker: this loop stays in Python.
 _PARK = {'refused': None}
 _STATE_KEYS = ('seen', 'cpu_last', 'unique_frames', 'frame_last', 'markers_seen', 'eval_at', 'ui_first', 'ui_first_hash',
                'first_frame', 'stderr_offset', 'diag_total', 'reply_total', 'last_cpu', 'last_scan', 'last_full_frame',

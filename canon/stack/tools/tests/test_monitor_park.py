@@ -1,7 +1,7 @@
 """go-device-worker r4 (DESIGN 9.2): monitor.py parks in the Go worker after the first UI frame and writes the same timeline.
 
 Each case drives the same fake launch (prefix frames, the launch's own stderr.log, a tracked process) through monitor.py
-twice: FROSTLINE_GO_WORKER=0 (all Python) and with the worker built for this host (skipped without `go`), and compares the
+twice: without a worker binary and with the worker built for this host (skipped without `go`), and compares the
 rows. Run: python3 -m unittest canon/stack/tools/tests/test_monitor_park.py"""
 from _scratch import scratch_dir
 import hashlib
@@ -66,8 +66,7 @@ class Launch:
         self.seq = 1
         self.present()
         self.set_frame(frame(b'\x11\x22\x33\xff'))
-        env = dict(os.environ, FROSTLINE_STATE=str(d), FROSTLINE_DEVICE='d1', FROSTLINE_UI_MARKER='ms:did-finish-launching',
-                   FROSTLINE_GO_WORKER='1' if go else '0')
+        env = dict(os.environ, FROSTLINE_STATE=str(d), FROSTLINE_DEVICE='d1', FROSTLINE_UI_MARKER='ms:did-finish-launching')
         env.pop('FROSTLINE_MONITOR_FRAMES', None)
         env.pop('FROSTLINE_FIXTURE', None)
         if go:
@@ -266,16 +265,15 @@ class ParkedMonitor(unittest.TestCase):
                 finally:
                     L.close()
 
-    def test_frame_files_or_switch_off_do_not_park(self):
-        for env in ({'FROSTLINE_MONITOR_FRAMES': 'png'}, {'FROSTLINE_GO_WORKER': '0'}):
-            with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as td:
-                L = Launch(Path(td), 60, worker_binary(), env)
-                try:
-                    self.assertTrue(L.first_ui())
-                    time.sleep(0.6)
-                    self.assertEqual(comm(L.p.pid), 'python3')
-                finally:
-                    L.close()
+    def test_frame_files_do_not_park(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as td:
+            L = Launch(Path(td), 60, worker_binary(), {'FROSTLINE_MONITOR_FRAMES': 'png'})
+            try:
+                self.assertTrue(L.first_ui())
+                time.sleep(0.6)
+                self.assertEqual(comm(L.p.pid), 'python3')
+            finally:
+                L.close()
 
 
 if __name__ == '__main__':
