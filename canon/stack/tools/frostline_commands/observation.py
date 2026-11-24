@@ -536,7 +536,10 @@ class UiTreeArgs:
 def ui_tree(a: UiTreeArgs | argparse.Namespace, host: Host) -> Result:
     s = host.live_session()
     r = host.get_tree(
-        s, a.all, " hit" if getattr(a, "hit", False) else ""
+        s,
+        a.all,
+        " hit" if getattr(a, "hit", False) else "",
+        deadline=host.time.monotonic() + host.text_cmd_timeout(),
     )  # lab 2 t115: --hit = the hit pass on every node
     nodes = r.get("nodes", [])
     if getattr(

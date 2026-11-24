@@ -90,7 +90,7 @@ class Dev:
         a = argparse.Namespace(**dict(dict(label='Development Build', contains=False, gone=True, timeout=180.0, fail_if=None,
                                            ignore_alerts=False), **kw))
         with mock.patch.object(fl, 'live_session', return_value={}), mock.patch.object(fl, 'session_time_scale', return_value=1), \
-                mock.patch.object(fl, 'TreeWait', make), mock.patch.object(fl.time, 'time', self.clock), \
+                mock.patch.object(fl, 'TreeWait', make), mock.patch.object(fl.time, 'time', self.clock), mock.patch.object(fl.time, 'monotonic', self.clock), \
                 mock.patch.object(fl, 'get_tree', self.full), mock.patch.object(fl, 'frame_bytes', self.frame), mock.patch.object(fl, 'scene_orientation', return_value=1):
             return fl.cmd_wait_for(a)
 

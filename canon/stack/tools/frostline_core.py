@@ -74,6 +74,7 @@ from types import SimpleNamespace
 # installed kit (env, /etc/frostline/home or the kit this file is in), FROSTLINE_STATE = writable state; else the main lab.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from functools import partial as _warm_partial
+from collections.abc import Generator
 from typing import Any, TYPE_CHECKING
 import frostline_warm_pool as WP
 import frostline_frame as FRAME   # noqa: E402
@@ -1826,6 +1827,8 @@ def text_cmd(s, verb, argument='', timeout=None, forget=False, *, pinned_frames=
         _raise_if_app_exited(s)
     fr = frames(s) if pinned_frames is None else pinned_frames
     with Flock(STATE / 'text.lock', deadline, cancelled):
+        if deadline is not None and time.monotonic() >= deadline:
+            raise Fail('timeout', 'the deadline elapsed before the observer command was sent')
         n = counter_get(s, 'text')
         n = _probe_free(fr, ('frostline-text-cmd-%d.txt', 'frostline-text-cmd-%d.taken', 'frostline-text-result-%d.json'), n,
                         pinned_frames is not None)
@@ -1845,12 +1848,15 @@ def text_cmd(s, verb, argument='', timeout=None, forget=False, *, pinned_frames=
                     Path(tmp.name).unlink(missing_ok=True)
         counter_set(s, 'text', n + 1)
     result = fr / ('frostline-text-result-%d.json' % n)
-    wait_until = time.time() + timeout
-    while time.time() < wait_until:
+    clock = time.monotonic if deadline is not None else time.time
+    wait_until = clock() + timeout
+    if deadline is not None:
+        wait_until = min(wait_until, deadline)
+    while clock() < wait_until:
         try:
             out = _control_receipt(result, 4 * 1024 * 1024) if pinned_frames else json.loads(result.read_text())
         except (OSError, ValueError):
-            time.sleep(0.005)
+            time.sleep(min(0.005, max(0, wait_until - clock())))
             if pinned_frames is not None:
                 _control_stopping(cancelled)
                 if deadline is not None and time.monotonic() >= deadline:
@@ -5013,7 +5019,7 @@ def _control_socket_enabled():
     return INSTALLED and os.environ.get('FROSTLINE_CTRL_SOCKET') != '0' and not USERS.multi_user()
 
 
-def _control_socket_call(s, method, **params):
+def _control_socket_call(s, method, *, call_deadline: float | None = None, **params):
     pid = s.get('supervisor_pid')
     if not _control_socket_enabled() or type(pid) is not int or pid <= 0 or s.get('state') != 'ready':
         return None
@@ -5021,8 +5027,10 @@ def _control_socket_call(s, method, **params):
     if not CTRL.native_process(os.getpid()):
         return None
     try:
-        with CTRL.Client(STATE, _control_session_key(s, pid), pid) as client:
-            return client.call(method, **params)
+        connect = {} if call_deadline is None else {'timeout': min(0.5, _remaining_tree_time(call_deadline))}
+        with CTRL.Client(STATE, _control_session_key(s, pid), pid, **connect) as client:
+            timeout = {} if call_deadline is None else {'timeout': _remaining_tree_time(call_deadline)}
+            return client.call(method, **timeout, **params)
     except CTRL.Unavailable:
         return None
     except CTRL.RemoteError as exc:
@@ -5030,6 +5038,8 @@ def _control_socket_call(s, method, **params):
             return None
         raise Fail(exc.code, str(exc), **exc.data) from exc
     except (OSError, EOFError, CTRL.ProtocolError) as exc:
+        if call_deadline is not None and isinstance(exc, TimeoutError):
+            raise
         raise Fail('internal', 'device control socket interrupted', reason=str(exc),
                    next='frostline status   (check the device before repeating the command)') from exc
 
@@ -8426,18 +8436,19 @@ class WaitWatch:
         return rows[:20]
 
 
-def wait_alerts(s, nodes):
+def wait_alerts(s, nodes, *, deadline: float | None = None):
     """the alerts on screen for a wait's answer: from one read of every view (an alert's title is a plain label; its container
     is not in the labelled tree), else from the labelled tree"""
     try:
-        return screen_alerts(get_tree(s, True).get('nodes', []))
+        kwargs = {'deadline': deadline} if deadline is not None else {}
+        return screen_alerts(get_tree(s, True, **kwargs).get('nodes', []))
     except Exception:   # noqa: BLE001 - the observer did not answer: the labelled tree the wait already holds
         return screen_alerts(nodes)
 
 
-def wait_alert_extra(s, nodes, watch):
+def wait_alert_extra(s, nodes, watch, *, deadline: float | None = None):
     """(alerts, appeared, sentence, next) for a wait that ends unmet; sentence and next are None when nothing explains it"""
-    alerts, appeared = wait_alerts(s, nodes), watch.appeared(nodes)
+    alerts, appeared = wait_alerts(s, nodes, deadline=deadline), watch.appeared(nodes)
     errors = [r['label'] for r in appeared if ALERT_WORDS.search(r['label'])]
     if alerts:
         btn = alerts[-1]['buttons'][0] if alerts[-1]['buttons'] else None
@@ -9803,11 +9814,13 @@ def system_alert(s):
 HOSTED_TREE_TIMEOUT_S = 4.0
 
 
-def hosted_cmd(s, pid, verb, argument='', timeout=HOSTED_TREE_TIMEOUT_S):
+def hosted_cmd(s, pid, verb, argument='', timeout=HOSTED_TREE_TIMEOUT_S, *, deadline: float | None = None):
     """lab 2 C96: one text-channel command to hosted process <pid> (FrostlineHostedTree.dylib in a view-service job), or None"""
     fr = frames(s)
     base = 'frostline-hosted-%d-text' % pid
-    with Flock(STATE / 'text.lock'):
+    with Flock(STATE / 'text.lock', deadline):
+        if deadline is not None:
+            _remaining_tree_time(deadline)
         n = 1
         while any((fr / ('%s-%s-%d%s' % (base, k, n, x))).exists() for k, x in (('cmd', '.txt'), ('cmd', '.taken'), ('result', '.json'))):
             n += 1
@@ -9815,18 +9828,21 @@ def hosted_cmd(s, pid, verb, argument='', timeout=HOSTED_TREE_TIMEOUT_S):
         tmp.write_text(verb + '\n' + str(argument))
         os.rename(tmp, fr / ('%s-cmd-%d.txt' % (base, n)))
     result = fr / ('%s-result-%d.json' % (base, n))
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    clock = time.monotonic if deadline is not None else time.time
+    until = clock() + timeout
+    if deadline is not None:
+        until = min(until, deadline)
+    while clock() < until:
         try:
             return json.loads(result.read_text())
         except (OSError, ValueError):
-            time.sleep(0.01)
+            time.sleep(min(0.01, max(0, until - clock())))
     # left in place: the process claims its commands strictly in order, so removing an unclaimed one would stall its channel
     # for good (it answers this one late, to nobody)
     return None
 
 
-def hosted_trees(s, all_nodes=False, extra='', only_pid=None):
+def hosted_trees(s, all_nodes=False, extra='', only_pid=None, *, deadline: float | None = None):
     """lab 2 C96 (W4-16): the trees of the hosted view-service processes that show something now. A sheet a view service draws
     above the app (iOS's "Save Password?" from SafariViewService, share sheets, hosted pickers, view-service alerts, extensions
     DisplayHost launched) is that process's window, not the app's, so it was missing from ui-tree and tap-label could not answer
@@ -9854,12 +9870,16 @@ def hosted_trees(s, all_nodes=False, extra='', only_pid=None):
         jobs.append((pid, proc))
     # lab 2 C99: every hosted process is asked at once (the read costs the slowest one, not the sum of all)
     arg = ('all' if all_nodes else '') + extra
+    def read(job: tuple[int, str]) -> dict[str, Any] | None:
+        kwargs = {'deadline': deadline} if deadline is not None else {}
+        return hosted_cmd(s, job[0], 'tree', arg, **kwargs)
+
     if len(jobs) > 1:
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=min(8, len(jobs))) as ex:
-            answers = list(ex.map(lambda j: hosted_cmd(s, j[0], 'tree', arg), jobs))
+            answers = list(ex.map(read, jobs))
     else:
-        answers = [hosted_cmd(s, j[0], 'tree', arg) for j in jobs]
+        answers = [read(job) for job in jobs]
     out = []
     for (pid, proc), r in zip(jobs, answers):
         if r and r.get('status') == 'ok' and r.get('nodes'):
@@ -9867,7 +9887,7 @@ def hosted_trees(s, all_nodes=False, extra='', only_pid=None):
     return out
 
 
-def hosted_occlusion(s, r):
+def hosted_occlusion(s, r, *, deadline: float | None = None):
     """lab 2 t61 C169: a hosted node the app covers is not visible. A view service draws through a remote view in the app's own
     hierarchy, and the app can put its own content above it (MEASURED t61 ShapeScript: the app's menu alert over the hosted document
     browser; the browser's "Search" and "Create Document" were listed visible and topmost, so tap-label would tap the alert's backdrop).
@@ -9883,7 +9903,8 @@ def hosted_occlusion(s, r):
     o = scene_orientation(s)
     # the app hit-tests in display points; hosted centres are display points too (C96), before nodes_to_interface (C119)
     try:
-        a = text_cmd(s, 'hitremote', ';'.join('%g,%g' % p for p in pts), timeout=4.0)
+        kwargs = {'deadline': deadline} if deadline is not None else {}
+        a = text_cmd(s, 'hitremote', ';'.join('%g,%g' % p for p in pts), timeout=4.0, **kwargs)
     except Exception as e:   # never fails a tree read
         r['hosted_occlusion'] = {'error': repr(e)[:120]}
         return
@@ -9903,7 +9924,7 @@ def hosted_occlusion(s, r):
     r['hosted_occlusion'] = {'checked': len(hn), 'occluded': hidden, 'remote_views': a.get('remote_views'), 'orientation': o}
 
 
-def place_hosted(s, r, trees):
+def place_hosted(s, r, trees, *, deadline: float | None = None):
     """lab 2 t116: a remote view controller's window (a custom keyboard extension's _UIHostedWindow) is the size of the app's
     _UIRemoteView and starts at (0,0) in its own process, so its hosted tree lists nodes relative to that window (MEASURED t116,
     Scribe: key "H" listed at y=127, drawn at y=658). The app answers where each remote layer host sits (verb remotehosts: context
@@ -9919,7 +9940,8 @@ def place_hosted(s, r, trees):
     if not small:
         return
     try:
-        a = text_cmd(s, 'remotehosts', '', timeout=4.0)
+        kwargs = {'deadline': deadline} if deadline is not None else {}
+        a = text_cmd(s, 'remotehosts', '', timeout=4.0, **kwargs)
     except Exception as e:   # never fails a tree read
         r['hosted_placed'] = {'error': repr(e)[:120]}
         return
@@ -9966,17 +9988,51 @@ def hit_annotate(s, nodes, cands):
             n.update({k: h[k] for k in ('hit', 'hit_by', 'hit_by_cls') if k in h})
 
 
-def get_tree(s, all_nodes=False, extra='', forget=False):
+def _remaining_tree_time(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError('tree capture deadline expired')
+    return remaining
+
+
+@contextlib.contextmanager
+def _tree_phase(phase: str, deadline: float | None) -> Generator[None, None, None]:
+    try:
+        if deadline is not None:
+            _remaining_tree_time(deadline)
+        yield
+        if deadline is not None:
+            _remaining_tree_time(deadline)
+    except TimeoutError as error:
+        raise Fail('timeout', 'tree capture timed out during ' + phase, phase=phase) from error
+    except Fail as error:
+        if error.kind == 'busy' and deadline is not None and time.monotonic() >= deadline:
+            raise Fail('timeout', 'tree capture timed out waiting for the observer lock',
+                       phase='observer-lock') from error
+        if error.kind == 'timeout':
+            picked_up = error.extra.get('taken')
+            stalled = ('observer-main-thread' if picked_up else 'observer-pickup') if picked_up is not None else phase
+            error.extra.setdefault('phase', stalled)
+        raise
+
+
+def get_tree(s, all_nodes=False, extra='', forget=False, *, deadline: float | None = None):
+    kwargs = {'deadline': deadline} if deadline is not None else {}
     r = None
     if not forget and extra in ('', ' hit'):
-        r = _control_socket_call(s, 'tree', all_nodes=bool(all_nodes), hit=bool(extra))
+        with _tree_phase('control-socket', deadline):
+            control = {'call_deadline': deadline} if deadline is not None else {}
+            r = _control_socket_call(s, 'tree', all_nodes=bool(all_nodes), hit=bool(extra), **control)
     if r is None:
-        r = text_cmd(s, 'tree', ('all' if all_nodes else '') + extra, forget=forget)
+        with _tree_phase('app-observer', deadline):
+            timeout = {'timeout': _remaining_tree_time(deadline)} if deadline is not None else {}
+            r = text_cmd(s, 'tree', ('all' if all_nodes else '') + extra, forget=forget, **timeout, **kwargs)
     if r.get('status') != 'ok':
         raise Fail('device-failed', 'observer tree failed: the observer answered %s' % r.get('status'), next='frostline status   (is the app still up?), then repeat', observer=r)
     name_tabs(r.get('nodes', []), s)   # the fixture's synthetic tab-slot names (none for generic apps)
     # lab 2 C96 (W4-16): hosted sheets above the app, as nodes after the app's (topmost), each with its process and pid
-    trees = hosted_trees(s, all_nodes, extra)
+    with _tree_phase('hosted-observer', deadline):
+        trees = hosted_trees(s, all_nodes, extra, **kwargs)
     for h in trees:
         nodes = r.setdefault('nodes', [])
         base = len(nodes)
@@ -9989,8 +10045,10 @@ def get_tree(s, all_nodes=False, extra='', forget=False):
             nodes.append(m)
         r.setdefault('hosted', []).append({'process': h['process'], 'pid': h['pid'], 'nodes': len(h['nodes']), 'run_ms': h.get('run_ms')})
     if r.get('hosted'):
-        place_hosted(s, r, trees)   # lab 2 t116: before the occlusion check, which hit-tests display points
-        hosted_occlusion(s, r)   # lab 2 t61 C169
+        with _tree_phase('hosted-placement', deadline):
+            place_hosted(s, r, trees, **kwargs)
+        with _tree_phase('hosted-occlusion', deadline):
+            hosted_occlusion(s, r, **kwargs)
     # canon4.20: a system alert is modal and drawn by DisplayHost, outside the app's tree, so an agent could not see or answer it
     # (MEASURED r3 scoreboard: with C72's LaunchServices on the default route NetNewsWire, Bluesky and Kickstarter ask for
     # notifications; the prompt covered the app and every flow step tapped beneath it). Its title, message and buttons are added
@@ -12372,7 +12430,9 @@ class TreeWait:
 
     def __init__(self, s, period=0.25, read=None, count=None, clock=None, sleep=None):
         self.s, self.period = s, period
-        self._read = read or (lambda: get_tree(s))
+        self.capture_deadline = None
+        self._read = read or (lambda: get_tree(s, deadline=self.capture_deadline)
+                              if self.capture_deadline is not None else get_tree(s))
         self._count = count or (lambda: present_count(s))
         # canon4.37.5: looked up at call time, not bound when the class is defined, so a caller (or a test) that replaces
         # time.sleep is obeyed (#684's wait-for test ran forever on #681's loop: a fake clock, a real sleep)
@@ -12417,16 +12477,21 @@ class TreeWait:
         """the newest tree for a final answer: one more read if the last check reused an older one"""
         return self.tree if self.fresh else self.read(True)
 
-    def pause(self):
+    def pause(self, remaining=None):
+        check = TREE_WAIT_CHECK_S if remaining is None else min(TREE_WAIT_CHECK_S, max(0, remaining))
         if self.on and self.seen is not None:
-            if self._subscribe and self._clock() - self.at >= self._gap():
-                result = _control_socket_call(self.s, 'present_wait', after=self.seen,
-                                              timeout_ms=round(TREE_WAIT_CHECK_S * 1000))
+            if self._subscribe and self._clock() - self.at >= self._gap() and check >= 0.001:
+                call = {'call_deadline': self.capture_deadline} if self.capture_deadline is not None else {}
+                try:
+                    result = _control_socket_call(self.s, 'present_wait', after=self.seen,
+                                                  timeout_ms=round(check * 1000), **call)
+                except TimeoutError:
+                    return
                 if result is not None:
                     return
-            self._sleep(TREE_WAIT_CHECK_S)
+            self._sleep(check)
         else:
-            self._sleep(self.period)
+            self._sleep(self.period if remaining is None else min(self.period, max(0, remaining)))
 
     def stats(self):
         return {'polls': self.reads, 'checks': self.checks}

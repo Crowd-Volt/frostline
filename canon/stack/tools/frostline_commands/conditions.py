@@ -369,7 +369,8 @@ def wait_for(a: WaitForArgs | argparse.Namespace, host: Host) -> Result:
     s = host.live_session()
     n = host.session_time_scale(s)
     timeout = host.dur(a.timeout, "--timeout", "s", n=n)
-    deadline = host.time.time() + timeout * n
+    t0 = host.time.monotonic()
+    deadline = t0 + timeout * n
     evidence = typed_evidence = None
     if getattr(a, "new", False):
         if getattr(a, "include_typed", False):
@@ -393,12 +394,12 @@ def wait_for(a: WaitForArgs | argparse.Namespace, host: Host) -> Result:
     tw = host.TreeWait(
         s, 0.25
     )  # lab 5 r5: the tree is read only when the display presented since the last read
+    tw.capture_deadline = deadline
     watch = host.WaitWatch(getattr(a, "fail_if", None))
     stop_on_alert = not getattr(a, "ignore_alerts", False)
     still_limit = host.dur(
         getattr(a, "still_for", WAIT_STILL_S), "--still-for", "s", n=n
     )
-    t0 = host.time.time()
     appear = getattr(a, "appear_within", None)
     if appear is not None and not a.gone:
         raise host.Fail("usage", "--appear-within is for a --gone wait")
@@ -408,15 +409,20 @@ def wait_for(a: WaitForArgs | argparse.Namespace, host: Host) -> Result:
         else None
     )
     seen = False
+    tree = None
     missing = (
         "no new visible node labelled"
         if evidence is not None
         else "no visible node labelled"
     )
     while True:
-        nodes = (tw.last() if host.time.time() >= deadline else tw.read()).get(
-            "nodes", []
-        )  # at the deadline: never an older tree
+        if host.time.monotonic() < deadline:
+            try:
+                tree = tw.read()
+            except host.Fail as error:
+                if error.kind != "timeout" or host.time.monotonic() < deadline:
+                    raise
+        nodes = (tree or {}).get("nodes", [])
         polls = tw.reads
         hits = host.match(
             host.fresh_nodes(nodes, evidence) if evidence is not None else nodes,
@@ -439,7 +445,7 @@ def wait_for(a: WaitForArgs | argparse.Namespace, host: Host) -> Result:
             hits = kept
         failed = watch.see(nodes)
         seen = seen or bool(hits)
-        waited = round((host.time.time() - t0) / n, 1)
+        waited = round((host.time.monotonic() - t0) / n, 1)
         want = ("%r to go" if a.gone else "%r") % a.label
         visible = [x["label"] for x in host.compact(nodes)][:40]
         hint = watch.alert_hint(nodes) if stop_on_alert else ()
@@ -449,7 +455,9 @@ def wait_for(a: WaitForArgs | argparse.Namespace, host: Host) -> Result:
             (name for _, name in hint if host.WAIT_FAILURE_PREFIXES.search(name)), None
         )
         if failed or builtin or (hint and hint != watch.checked_alert):
-            alerts, appeared, line, nxt = host.wait_alert_extra(s, nodes, watch)
+            alerts, appeared, line, nxt = host.wait_alert_extra(
+                s, nodes, watch, deadline=deadline
+            )
             watch.checked_alert = hint
             if failed or builtin or alerts:
                 blocker = failed[1] if failed else builtin
@@ -505,7 +513,7 @@ def wait_for(a: WaitForArgs | argparse.Namespace, host: Host) -> Result:
             ):
                 answer["typed_echo"] = "field evidence was unavailable"
             return answer
-        if a.gone and not hits and (seen or appear_by is None):
+        if tree is not None and a.gone and not hits and (seen or appear_by is None):
             answer = {
                 "ok": True,
                 "label": a.label,
@@ -523,7 +531,7 @@ def wait_for(a: WaitForArgs | argparse.Namespace, host: Host) -> Result:
             a.gone
             and not seen
             and appear_by is not None
-            and host.time.time() >= appear_by
+            and host.time.monotonic() >= appear_by
         ):
             raise host.Fail(
                 "timeout",
@@ -534,8 +542,10 @@ def wait_for(a: WaitForArgs | argparse.Namespace, host: Host) -> Result:
                 visible=[x["label"] for x in host.compact(nodes)][:40],
                 next="frostline look",
             )
-        if host.time.time() >= deadline:
-            alerts, appeared, line, nxt = host.wait_alert_extra(s, nodes, watch)
+        if host.time.monotonic() >= deadline:
+            alerts, appeared, line, nxt = host.wait_alert_extra(
+                s, nodes, watch, deadline=deadline
+            )
             more = (
                 {"alerts": alerts, "appeared": appeared} if (alerts or appeared) else {}
             )
@@ -627,7 +637,8 @@ def wait_for(a: WaitForArgs | argparse.Namespace, host: Host) -> Result:
                     visible=visible,
                     **hints,
                 )
-        tw.pause()
+        poll_until = appear_by if appear_by is not None and not seen else deadline
+        tw.pause(poll_until - host.time.monotonic())
 
 
 WAIT_FOR = Command(

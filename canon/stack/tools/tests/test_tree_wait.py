@@ -6,6 +6,7 @@ import importlib.util
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -160,12 +161,42 @@ class WaitFor(unittest.TestCase):
             return real(s, period, read=sim.tree, count=lambda: sim.count, clock=sim.clock, sleep=sim.sleep)
         a = argparse.Namespace(label='Done', contains=False, gone=False, timeout=3.0)
         with mock.patch.object(fl, 'live_session', return_value={}), mock.patch.object(fl, 'session_time_scale', return_value=1), \
-                mock.patch.object(fl, 'TreeWait', make), mock.patch.object(fl.time, 'time', sim.clock):
+                mock.patch.object(fl, 'TreeWait', make), mock.patch.object(fl.time, 'monotonic', sim.clock):
             with self.assertRaises(fl.Fail) as e:
                 fl.cmd_wait_for(a)
         self.assertEqual(e.exception.kind, 'timeout')
         self.assertLessEqual(sim.reads, 4)   # first, one forced, one at the deadline (12 before)
         self.assertGreater(e.exception.extra['checks'], 25)
+
+    def test_stalled_observer_cannot_outlast_the_wait_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            s = {'id': 'wait', 'frames': root}
+            args = fl.parser().parse_args(['wait-for', 'Done', '--timeout', 'wall:0.04s'])
+            with mock.patch.object(fl, 'live_session', return_value=s), \
+                    mock.patch.object(fl, 'STATE', Path(root)), \
+                    mock.patch.object(fl, 'app_pid', return_value=123), \
+                    mock.patch.object(fl, 'stall_request'), \
+                    mock.patch.object(fl, 'text_cmd_timeout', return_value=0.4):
+                start = time.monotonic()
+                with self.assertRaises(fl.Fail) as failure:
+                    fl.cmd_wait_for(args)
+            self.assertEqual(failure.exception.kind, 'timeout')
+            self.assertLess(time.monotonic() - start, 0.3)
+            self.assertEqual(failure.exception.extra['visible'], [])
+            self.assertNotIn('phase', failure.exception.extra)
+
+    def test_ui_tree_names_a_stalled_observer_phase(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            s = {'id': 'tree', 'frames': root}
+            with mock.patch.object(fl, 'live_session', return_value=s), \
+                    mock.patch.object(fl, 'STATE', Path(root)), \
+                    mock.patch.object(fl, 'app_pid', return_value=123), \
+                    mock.patch.object(fl, 'text_cmd_timeout', return_value=0.04), \
+                    mock.patch.object(fl, 'stall_request'):
+                with self.assertRaises(fl.Fail) as failure:
+                    fl.cmd_ui_tree(fl.parser().parse_args(['ui-tree']))
+            self.assertEqual(failure.exception.kind, 'timeout')
+            self.assertEqual(failure.exception.extra['phase'], 'observer-pickup')
 
     def test_wait_for_finds_a_label_that_appears(self):
         sim = Sim()
@@ -176,7 +207,7 @@ class WaitFor(unittest.TestCase):
             return real(s, period, read=sim.tree, count=lambda: sim.count, clock=sim.clock, sleep=sim.sleep)
         a = argparse.Namespace(label='Done', contains=False, gone=False, timeout=5.0)
         with mock.patch.object(fl, 'live_session', return_value={}), mock.patch.object(fl, 'session_time_scale', return_value=1), \
-                mock.patch.object(fl, 'TreeWait', make), mock.patch.object(fl.time, 'time', sim.clock), \
+                mock.patch.object(fl, 'TreeWait', make), mock.patch.object(fl.time, 'monotonic', sim.clock), \
                 mock.patch.object(fl, 'scene_orientation', return_value=1):
             r = fl.cmd_wait_for(a)
         self.assertTrue(r['ok'])
@@ -248,7 +279,7 @@ class TypedEcho(unittest.TestCase):
 
         args = dict(label='mango', contains=False, gone=False, timeout=0.3)
         with mock.patch.object(fl, 'live_session', return_value={}), mock.patch.object(fl, 'session_time_scale', return_value=1), \
-                mock.patch.object(fl, 'TreeWait', make), mock.patch.object(fl.time, 'time', sim.clock), \
+                mock.patch.object(fl, 'TreeWait', make), mock.patch.object(fl.time, 'monotonic', sim.clock), \
                 mock.patch.object(fl, 'scene_orientation', return_value=1), \
                 mock.patch.object(fl, 'read_action_evidence', return_value=self.evidence), \
                 mock.patch.object(fl, 'wait_alerts', return_value=[]):

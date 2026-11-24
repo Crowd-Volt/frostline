@@ -115,6 +115,7 @@ class Commands(unittest.TestCase):
         clock = [1000.0]   # present_count: with PR #681 the loop goes through TreeWait; without it, get_tree
         class FakeTime:   # frostline's own `time` name only: patching the time module's functions let any other thread's sleep move this clock
             time = staticmethod(lambda: clock[0])
+            monotonic = time
             sleep = staticmethod(lambda d: clock.__setitem__(0, clock[0] + d))
             def __getattr__(self, name):
                 return getattr(time, name)
