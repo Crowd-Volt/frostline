@@ -1,0 +1,126 @@
+package service
+
+import (
+	"errors"
+	"maps"
+	"slices"
+	"testing"
+
+	"frostline/cli/argparse"
+)
+
+// Go round trips do not qualify a command for dispatch. A Python oracle and
+// an authorization audit are required before setting an audit flag.
+func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
+	cat := catalog(t)
+	// Grammars that need a positional, a required option, or a subcommand.
+	custom := map[string][]string{
+		"add":        {"/demo.app"},
+		"appearance": {"dark"},
+		"artifacts":  {"list", "--cursor=--device=foreign"},
+		"capture":    {"--app", "demo", "--flow", "/flow", "/out"},
+		"data":       {"list"},
+		"devices":    {"--", "types"},
+		"do":         {"-"},
+		"double-tap": {"-1", "2"},
+		"explore":    {"demo"},
+		"find":       {"Continue"},
+		"flow":       {"/flow"},
+		"forward":    {"ls"},
+		"frame":      {"status"},
+		"hold":       {"1", "2"},
+		"locate":     {"Continue"},
+		"motion":     {"list"},
+		"multitouch": {"--surprise-key=--", "/gesture"},
+		"net":        {"probe", "https://example.com/", "--contains=--"},
+		"open-url":   {"https://example.com/"},
+		"pinch":      {"1.5"},
+		"posture":    {"portrait"},
+		"push-file":  {"demo", "/source"},
+		"record":     {"/out"},
+		"remove":     {"demo"},
+		"rotate":     {"left"},
+		"screenshot": {"-"},
+		"snapshot":   {"list"},
+		"strip":      {"/recording"},
+		"take":       {"/out"},
+		"tap-label":  {"Continue"},
+		"test":       {"/suite.xctestrun"},
+		"trust":      {"list"},
+		"wait":       {"--for", "ready"},
+		"wait-for":   {"Continue"},
+		"watch":      {"--during", "steps.json", "--element", "Card"},
+	}
+	registered := SchemaDecoders(cat)
+	count := 0
+	for name, route := range publicLegacyRoutes(cat) {
+		count++
+		t.Run(name, func(t *testing.T) {
+			if route.audited != (registered[name] != nil) {
+				t.Fatalf("audit state does not match dispatch registration")
+			}
+			if cat.Parser(name) == nil {
+				args, err := route.decoder([]byte("{}"))
+				if err != nil || args == nil || len(args.Argv()) != 0 {
+					t.Fatalf("invalid empty invocation: %v", err)
+				}
+				return
+			}
+			parsed, err := argparse.Parse(cat, append([]string{name}, custom[name]...), argparse.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			args, err := route.decoder(mustArgs(t, parsed.Args))
+			if name == "do" {
+				if !errors.Is(err, ErrUnencodable) {
+					t.Fatalf("unbound stdin positional should be refused: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := argparse.Parse(cat, append([]string{name}, args.Argv()...), argparse.Options{})
+			if err != nil {
+				t.Fatalf("canonical argv %q: %v", args.Argv(), err)
+			}
+			if parsed.Verb != again.Verb || !sameArgs(parsed.Args, again.Args) {
+				t.Fatalf("canonical argv %q changed %s to %s", args.Argv(), show(parsed.Args), show(again.Args))
+			}
+		})
+		delete(custom, name)
+	}
+	if count != 72 || len(custom) != 0 {
+		t.Fatalf("%d public routes, orphan fixtures: %v", count, custom)
+	}
+}
+
+func TestLegacySubcommandEncodingRefusesUnknownSelectorsAndFields(t *testing.T) {
+	route, ok := publicLegacyRoutes(catalog(t))["artifacts"]
+	if !ok {
+		t.Fatal("artifacts missing from the public legacy catalog")
+	}
+	for _, raw := range []string{
+		`{"action":"list --device=foreign","cursor":"sample"}`,
+		`{"action":"list","dest":"/caller-output"}`,
+		`{"action":["list"],"cursor":"sample"}`,
+	} {
+		if _, err := route.decoder([]byte(raw)); err == nil {
+			t.Errorf("unexpected successful encode for %s", raw)
+		}
+	}
+}
+
+func TestExactAuditedLegacySet(t *testing.T) {
+	want := []string{"back", "devices", "down", "key", "look", "multitouch", "screenshot",
+		"swipe", "tap", "tap-label", "type", "up", "wait", "wait-for", "wait-stable"}
+	got := slices.Sorted(maps.Keys(SchemaDecoders(catalog(t))))
+	if !slices.Equal(got, want) {
+		t.Fatalf("audited dispatch set %v, want %v", got, want)
+	}
+	for _, name := range []string{"forward", "run", "mcp", "setup", "exec", "serve"} {
+		if !legacyNever(name) {
+			t.Errorf("%s must never be registered for legacy dispatch", name)
+		}
+	}
+}

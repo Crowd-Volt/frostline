@@ -40,16 +40,52 @@ func legacyVerified(name string) bool {
 	}
 }
 
-// SchemaDecoders builds the dispatch table from public legacy rows in the generated catalog.
-// Require argv coverage before exposing a row to the socket.
-func SchemaDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
-	out := map[string]ArgsDecoder{}
-	for name, v := range cat.Verbs {
-		if v.Impl != string(ImplLegacy) || strings.HasPrefix(name, "_") || !legacyVerified(name) {
+// legacyRoute records whether a public legacy command has passed dispatch review.
+type legacyRoute struct {
+	decoder ArgsDecoder
+	audited bool
+}
+
+// publicLegacyRoutes derives candidates from the catalog. An unaudited candidate
+// has an encoder for parity checks, but cannot be registered with the server.
+func publicLegacyRoutes(cat *schema.Catalog) map[string]legacyRoute {
+	routes := make(map[string]legacyRoute)
+	for name, verb := range cat.Verbs {
+		if verb.Impl != string(ImplLegacy) || strings.HasPrefix(name, "_") || strings.Contains(name, " ") {
 			continue
 		}
-		if d := SchemaDecoder(cat, name); d != nil {
-			out[name] = d
+		var manifest struct {
+			Guard Guard `json:"guard"`
+		}
+		if err := json.Unmarshal(verb.Manifest, &manifest); err != nil {
+			continue
+		}
+		if manifest.Guard.SharedBox != "member" && manifest.Guard.SharedBox != "member inspection only" {
+			continue
+		}
+		decode := SchemaDecoder(cat, name)
+		if decode != nil {
+			routes[name] = legacyRoute{decoder: decode, audited: legacyVerified(name) && !legacyNever(name)}
+		}
+	}
+	return routes
+}
+
+func legacyNever(name string) bool {
+	switch name {
+	case "forward", "run", "mcp", "setup", "exec", "serve":
+		return true
+	default:
+		return false
+	}
+}
+
+// SchemaDecoders registers the audited public legacy routes.
+func SchemaDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
+	out := map[string]ArgsDecoder{}
+	for name, route := range publicLegacyRoutes(cat) {
+		if route.audited {
+			out[name] = route.decoder
 		}
 	}
 	return out
@@ -74,12 +110,16 @@ type schemaArgs struct {
 }
 
 func decodeSchema(cat *schema.Catalog, verb string, raw json.RawMessage) (Args, error) {
-	if _, err := schema.DecodeArgs(verb, raw); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrArgs, err)
-	}
 	var fields schema.RawArgs
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrArgs, err)
+	}
+	path, err := schemaPath(cat, verb, fields)
+	if err != nil {
+		return nil, err
+	}
+	if _, decodeErr := schema.DecodeArgs(path, raw); decodeErr != nil {
+		return nil, fmt.Errorf("%w: %w", ErrArgs, decodeErr)
 	}
 	argv, err := CanonicalArgv(cat, verb, fields)
 	if err != nil {
@@ -99,6 +139,46 @@ func FileArgument(args Args, field string) string {
 		return ""
 	}
 	return value
+}
+
+// schemaPath selects the generated type for the chosen subcommand. Child
+// types carry the parent fields as well as the child's arguments.
+func schemaPath(cat *schema.Catalog, verb string, fields schema.RawArgs) (string, error) {
+	path := verb
+	for {
+		g := cat.Parser(path)
+		if g == nil {
+			return "", fmt.Errorf("%w: unknown command %q", ErrArgs, path)
+		}
+		child, err := subcommand(g, fields)
+		if err != nil {
+			return "", err
+		}
+		if child == "" {
+			return path, nil
+		}
+		path += " " + child
+	}
+}
+
+func subcommand(g *schema.Grammar, fields schema.RawArgs) (string, error) {
+	for _, argument := range g.Arguments {
+		value := fields[argument.Name]
+		if argument.Action != "subparsers" || len(value) == 0 || isNull(value) {
+			continue
+		}
+		for _, choice := range argument.Choices {
+			if sameJSON(choice, value) {
+				var child string
+				if err := json.Unmarshal(choice, &child); err != nil {
+					return "", fmt.Errorf("%w: %w", ErrArgs, err)
+				}
+				return child, nil
+			}
+		}
+		return "", fmt.Errorf("%w: invalid subcommand for %s", ErrArgs, argument.Name)
+	}
+	return "", nil
 }
 
 func (a schemaArgs) Argv() []string { return a.argv }

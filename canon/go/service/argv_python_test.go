@@ -37,10 +37,23 @@ func TestTheLegacyCLIReadsTheCanonicalArgvAsTheCallMeansIt(t *testing.T) {
 		{argv: []string{"tap", "--text=-x"}, wantKey: "text", want: "-x"},
 		{argv: []string{"tap", "@e2~s1"}, device: "d1", owner: true, wantKey: "x", want: "@e2~s1"},
 		{argv: []string{"tap", "--", "-5", "7"}, device: "d1", wantKey: "y", want: 7.0},
+		{argv: []string{"back", "--deadline=2.5"}, wantKey: "deadline", want: 2.5},
+		{argv: []string{"down", "--deadline=2.5"}, wantKey: "deadline", want: 2.5},
+		{argv: []string{"key", "--deadline=2.5"}, wantKey: "hard_timeout", want: 2.5},
+		{argv: []string{"look", "--deadline=2.5"}, wantKey: "hard_timeout", want: 2.5},
+		{argv: []string{"swipe", "--deadline=2.5"}, wantKey: "hard_timeout", want: 2.5},
+		{argv: []string{"tap-label", "Continue", "--deadline=2.5"}, wantKey: "hard_timeout", want: 2.5},
+		{argv: []string{"type", "--deadline=2.5"}, wantKey: "hard_timeout", want: 2.5},
+		{argv: []string{"up", "--deadline=2.5"}, wantKey: "deadline", want: 2.5},
+		{argv: []string{"wait", "--for", "ready", "--deadline=2.5"}, wantKey: "deadline", want: 2.5},
+		{argv: []string{"wait-for", "Continue", "--deadline=2.5"}, wantKey: "deadline", want: 2.5},
+		{argv: []string{"wait-stable", "--deadline=2.5"}, wantKey: "deadline", want: 2.5},
 	}
+	reviewed := map[string]bool{}
 	var lines bytes.Buffer
 	expect := make([]map[string]any, 0, len(cases))
 	for _, c := range cases {
+		reviewed[c.argv[0]] = true
 		parsed, err := argparse.Parse(cat, c.argv, argparse.Options{})
 		if err != nil {
 			t.Fatalf("%q: %v", c.argv, err)
@@ -60,6 +73,11 @@ func TestTheLegacyCLIReadsTheCanonicalArgvAsTheCallMeansIt(t *testing.T) {
 		b, _ := json.Marshal(full) //nolint:errchkjson // strings
 		lines.Write(append(b, '\n'))
 		expect = append(expect, map[string]any{"device": c.device, "owner": c.owner, "key": c.wantKey, "want": c.want, "argv": full})
+	}
+	for name := range SchemaDecoders(cat) {
+		if !reviewed[name] {
+			t.Errorf("audited route %s has no Python argv oracle case", name)
+		}
 	}
 	cmd := exec.CommandContext(t.Context(), "python3", "-B", "testdata/legacy_argv_oracle.py")
 	cmd.Stdin = &lines
