@@ -15,6 +15,13 @@ B11 removes the box's service runner, project checkout and backend injection. Us
 hooks, and upload a built app for each side of a comparison. Older release notes below describe the commands available
 in those releases.
 
+## WebGL in web views
+
+`WKWebView` content cannot use WebGL: `canvas.getContext('webgl')` and `'webgl2'` return `null` ("Could not create a WebGL
+context."), so three.js scenes, model viewers and other WebGL pages inside an app (including React Native WebViews) stay
+blank. The rest of the page draws, and WebAssembly, Workers and AVIF/WebP images work (measured on 4.37.17). Native
+Metal, SceneKit and SpriteKit drawing are not affected.
+
 ## Idle runner memory
 
 The installed runner can park in the Go worker on an ordinary DeviceHost app session. Add `device` to `--variant`,
