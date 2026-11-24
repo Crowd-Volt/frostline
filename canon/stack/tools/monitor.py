@@ -312,6 +312,8 @@ reason = 'bound'
 SCAN_S, IDLE_SCAN_S, FULL_FRAME_S, PRESENT_FALLBACK_S, CPU_IDLE_S, CPU_FAST_S, ACTIVE_S, IDLE_SLEEP_S = (
     1.0, 5.0, 1.0, 2.0, 5.0, 60.0, 5.0, 1.0)
 PRESENT = PREFIX / 'frames/display.present'
+FRESH_EVERY_S = 0.5   # active-density r7: before the first UI frame, at most this often one render of the current tree is asked for
+last_fresh = 0.0
 # active density r2: after the first UI frame, one loop pass per LOOP_MIN_S at most. Every write to the run's stderr.log wakes
 # the watch (IN_MODIFY), and DisplayHost and the app write many short lines while a device animates: MEASURED (lab-parity2,
 # 4.37.11 + #1169/#1170, strace -c of a device's monitor over 4 Server List/Close tap pairs, 14 s): 2,198 polls, 12,428 reads,
@@ -560,6 +562,16 @@ while not (RESUME is not None and RESUME.get('event') == 'end') and time.time() 
         frame_key = key
         _rgba_sig = cur_rgba_sig
         last_full_frame = now
+        if ui_first is None and now - last_fresh >= FRESH_EVERY_S:
+            # active-density r7: DisplayHost draws no frame while nobody consumes pixels, and the first UI frame may come after a
+            # splash it already drew (up --no-wait has no ReadyWatch asking for frames). Until that frame is found, ask for the
+            # current tree twice a second; once found the monitor reads what other consumers make DisplayHost draw.
+            last_fresh = now
+            try:
+                import frostline_demand as _DM
+                _DM.fresh_frame(fp.parent, timeout=0.5)
+            except (ImportError, OSError):
+                pass
         try:
             raw = fp.read_bytes()
         except OSError:

@@ -79,8 +79,12 @@ class Dev:
     def full(self, s, all_nodes=False, **k):
         return {'status': 'ok', 'nodes': [dict(n) for n in self.screen()[1]]}
 
+    def activity(self, s: object) -> dict[str, object] | None:
+        """r7: the activity record (the screen-changed signal); the count advances when the screen changes"""
+        return {'count': self.count, 'ns': 0, 'box': (0, 200, 402, 400), 'served': 0, 'rasterized': 0}
+
     def frame(self, s):
-        return b"stable frame".rjust(fl.STATUS_ROWS * fl.ROW + 20)
+        raise AssertionError('wait-for read pixels')
 
     def run(self, **kw):
         real = fl.TreeWait
@@ -91,7 +95,8 @@ class Dev:
                                            ignore_alerts=False), **kw))
         with mock.patch.object(fl, 'live_session', return_value={}), mock.patch.object(fl, 'session_time_scale', return_value=1), \
                 mock.patch.object(fl, 'TreeWait', make), mock.patch.object(fl.time, 'time', self.clock), mock.patch.object(fl.time, 'monotonic', self.clock), \
-                mock.patch.object(fl, 'get_tree', self.full), mock.patch.object(fl, 'frame_bytes', self.frame), mock.patch.object(fl, 'scene_orientation', return_value=1):
+                mock.patch.object(fl, 'get_tree', self.full), mock.patch.object(fl, 'frame_bytes', self.frame), mock.patch.object(fl, 'screen_activity', self.activity), \
+                mock.patch.object(fl, 'scene_orientation', return_value=1):
             return fl.cmd_wait_for(a)
 
 
@@ -253,12 +258,13 @@ class TraceRow12(unittest.TestCase):
         self.assertEqual(err.exception.extra['failed_on'], "Couldn't load your feed")
         self.assertEqual(err.exception.extra['polls'], 1)
 
-    def test_pixel_motion_and_explicit_opt_out_allow_late_arrival(self):
+    def test_screen_motion_and_explicit_opt_out_allow_late_arrival(self) -> None:
         for moving in (False, True):
             with self.subTest(moving=moving):
                 dev = Dev(launcher(), launcher(sheet=('DJ', 'Try again later')), at=20)
-                if moving:
-                    dev.frame = lambda s: bytes(fl.STATUS_ROWS * fl.ROW) + str(dev.t).encode()
+                if moving:   # r7: the activity count keeps advancing (the screen keeps changing)
+                    dev.activity = lambda s: {'count': int(dev.t * 1000), 'ns': 0, 'box': (0, 200, 402, 400),
+                                              'served': 0, 'rasterized': 0}
                 args = {} if moving else {'still_for': 0}
                 self.assertEqual(dev.run(label='DJ', timeout=25, gone=False, **args)['node']['label'], 'DJ')
 

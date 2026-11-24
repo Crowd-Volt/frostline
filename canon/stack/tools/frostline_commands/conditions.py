@@ -599,7 +599,7 @@ def wait_for(a: WaitForArgs | argparse.Namespace, host: Host) -> Result:
                 **hints,
             )
         if not a.gone and still_limit and tw.fresh:
-            still_s = watch.still_for(nodes, host.frame_bytes(s)) / n
+            still_s = watch.still_for(nodes, host.present_count(s)) / n
             if still_s >= still_limit:
                 if echo_only:
                     line, nxt = host.typed_wait_failure(a.label, a.contains)
@@ -794,6 +794,8 @@ def wait_stable(a: WaitStableArgs | argparse.Namespace, host: Host) -> Result:
     )
     limit = timeout if or_after is None else or_after
     whole = getattr(a, "whole", False)
+    # active-density r7: the wait reads pixels (what the eye sees, a spinner included): one requested frame per poll, at most
+    # SETTLE_PIXEL_HZ a second, nothing drawn once it ends; without an answered frame it is the signal-only wait
     w = host.watch_screen(
         s,
         ms / 1000.0,
@@ -803,6 +805,7 @@ def wait_stable(a: WaitStableArgs | argparse.Namespace, host: Host) -> Result:
         loop_share=share,
         early_regions=not whole and getattr(a, "allow_moving", None) is None,
         full_frame=whole and watch is None,
+        pixels=True,
     )
     host._raise_if_app_exited(s)
     if observed_pid is not None and host.app_pid(s) is None:
@@ -822,7 +825,7 @@ def wait_stable(a: WaitStableArgs | argparse.Namespace, host: Host) -> Result:
             "stable_ms": round(stable_ms * n),
             "changes": w["changes"],
             "waited_ms": w["app_ms"],
-            "sha256": host.content_sha(host.frame_bytes(s)),
+            "activity": host.present_count(s),
         }
         if n > 1:
             out.update(stable_app_ms=round(stable_ms), waited_wall_ms=w["wall_ms"])

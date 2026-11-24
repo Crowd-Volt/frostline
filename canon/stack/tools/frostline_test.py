@@ -653,10 +653,36 @@ def _proc_start(pid):
     return None if rest[0] in ('Z', 'X', 'x') else rest[19]
 
 
-def watch(app_run, alive, bound, test_hang=150, stall=240, log=None, *, launch_failed=None):
-    """Watch until the suite ends or its launch, process, or deadline stops it."""
+CASES_DONE_GRACE_S = 30.0   # every selected case has its result and nothing else was logged this long: the suite is over
+
+
+def _selected_cases(expect: list[str] | None) -> set[tuple[str, str]] | None:
+    """{(class, method)} of an explicit selection of XCTest cases (Class/method), or None when it names more than that"""
+    out = set()
+    for item in expect or ():
+        cls, sep, method = str(item).rpartition('/')
+        if not sep or not cls or not method:
+            return None
+        out.add((cls.rsplit('.', 1)[-1], method))
+    return out or None
+
+
+def cases_done(txt: str, wanted: set[tuple[str, str]] | None) -> bool:
+    """every case of `wanted` has a passed/failed/skipped line, and none is open (REVIEW r8: a UI test passed and its
+    screenshot was captured, but no `Test Suite 'All tests' passed` line came, so the run waited out its bound)"""
+    if not wanted or ST_START.search(txt):
+        return False
+    done = {(c.rsplit('.', 1)[-1], m) for c, m, state, _ in CASE.findall(txt) if state != 'started'}
+    return wanted <= done
+
+
+def watch(app_run, alive, bound, test_hang=150, stall=240, log=None, *, launch_failed=None, expect: list[str] | None = None):
+    """Watch until the suite ends or its launch, process, or deadline stops it. expect: the explicit selection (Class/method)
+    when there is one; once every one of those has its result and CASES_DONE_GRACE_S has passed with no other test line, the
+    suite is over even when XCTest never printed its closing line."""
     app_run = Path(app_run); last, last_t, launched = None, time.time(), None
     child, child_start, gone = None, None, None
+    wanted, done_at = _selected_cases(expect), None
     while time.time() < bound:
         txt = logs(app_run)
         if launched is None and 'launched actual-child' in txt:
@@ -673,6 +699,15 @@ def watch(app_run, alive, bound, test_hang=150, stall=240, log=None, *, launch_f
             txt = logs(app_run)
             if not st_incomplete(txt):
                 (app_run / 'xct-stop').touch(); return 'suite'
+        if wanted and cases_done(txt, wanted):
+            done_at = done_at or time.time()
+            if time.time() - done_at >= CASES_DONE_GRACE_S:
+                if log:
+                    log(f'every selected case has its result and no suite line came in {CASES_DONE_GRACE_S:.0f}s: suite over')
+                (app_run / 'xct-stop').touch()
+                return 'suite'
+        else:
+            done_at = None
         # lab 3 0233: the test process (DisplayHost's actual child: the xctest agent or the test host app) is a host process.
         # When it dies before its suite ends (a crash, an XCTest precondition trap) the session stays up, so this loop used to
         # wait the whole --test-hang (150 s) and report test-hang. End the iteration 3 s after the process is gone (its last

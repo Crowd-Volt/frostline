@@ -1458,7 +1458,9 @@ def tap_label(a: TapLabelArgs | argparse.Namespace, host: Host) -> Result:
             watch=target_tiles or None,
         )
         settle.update(waited_ms=w["wall_ms"], stable=w["settled"])
-        target_animating = not w["settled"] and bool(w["moving"]["tiles"])
+        target_animating = not w["settled"] and bool(
+            w["moving"].get("box") or w["moving"]["tiles"]
+        )
         refreshed, tree = host.find_nodes(
             s, argparse.Namespace(**dict(vars(a), wait=0, drawn=False))
         )
@@ -1650,7 +1652,8 @@ def back(a: BackArgs | argparse.Namespace, host: Host) -> Result:
     nodes = host.get_tree(s).get("nodes", [])
     hits, kind = host.back_nodes(nodes)
     before_nodes = nodes
-    before_raw = host.frame_bytes(s)
+    # active-density r7: the activity signal (prepared CA updates that damaged the screen), never a frame
+    before_count = host.present_count(s)
     seen_px = [0.0]
     t0 = time.time()
     if hits:
@@ -1680,8 +1683,18 @@ def back(a: BackArgs | argparse.Namespace, host: Host) -> Result:
 
     sz = host.screen_size(s)
 
+    def damage_share() -> float:
+        """the share of the screen below the status rows the last damage covered, 0 when nothing changed since the input"""
+        act = host.screen_activity(s)
+        if not act or act["count"] == before_count:
+            return 0.0
+        x, y, w, h = act["box"]
+        y0 = max(y, host.STATUS_ROWS)
+        rows = max(0, y + h - y0)
+        return (w * rows) / float(sz[0] * max(1, sz[1] - host.STATUS_ROWS))
+
     def changed() -> tuple[str | None, float]:
-        px = host.body_change(before_raw, host.frame_bytes(s), size=sz)
+        px = damage_share()
         seen_px[0] = max(seen_px[0], px)
         return host.nav_changed(before_nodes, host.get_tree(s).get("nodes", [])), px
 
@@ -1690,10 +1703,9 @@ def back(a: BackArgs | argparse.Namespace, host: Host) -> Result:
         last: tuple[str | None, float] = (None, 0.0)
         read_sha, read_at = None, 0.0
         while time.time() < deadline:
-            raw = host.frame_bytes(s)
-            sha = host.content_sha(raw)
+            sha = host.present_count(s)
             if sha != read_sha or time.time() - read_at >= host.BACK_TREE_EVERY_S:
-                px = host.body_change(before_raw, raw)
+                px = damage_share()
                 seen_px[0] = max(seen_px[0], px)
                 read_sha, read_at = sha, time.time()
                 last = (
@@ -1730,7 +1742,7 @@ def back(a: BackArgs | argparse.Namespace, host: Host) -> Result:
         deadline, last, since = time.time() + 3.0, None, time.time()
         step = host.BACK_SAMPLE_S
         while time.time() < deadline:
-            cur = host.content_sha(host.frame_bytes(s))
+            cur = host.present_count(s)
             if cur is None or cur != last:
                 last, since = cur, time.time()
             elif time.time() - since >= host.BACK_QUIET_S:

@@ -210,7 +210,8 @@ class LookSuccessAndRoot(Base):
         for role in ('owner', 'unshared'):
             with self.subTest(role=role):
                 actor, allowed = self.role(role)
-                rc, res, text = run_cli(['--device', 'flalice', 'look'], self.state, actor)
+                rc, res, text = run_cli(['--device', 'flalice', 'look'], self.state, actor,
+                                        extra_env={'FROSTLINE_DEMAND': '0'})   # a frame and no DisplayHost: no request for a fresh one
                 if allowed:
                     self.assertNotEqual(res.get('error'), 'permission', text[-300:])
                     self.assertIn('content_sha256', text, 'a look that passes the gate returns the screen, not only a missing refusal')

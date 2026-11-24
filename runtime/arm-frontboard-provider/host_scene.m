@@ -2521,7 +2521,7 @@ enum { CV_FRAMES_WATCH_FAST_MS = 100, CV_FRAMES_WATCH_RECHECK_MS = 5000 };
 static void (*cvFramesFileWake)(void);
 static int CVFramesWatchMatch(const char *name, void *unused) {
     (void)unused;
-    if ((!strcmp(name,"frostline-native-shot.req") || !strcmp(name,"frostline-native-record")) && cvFramesFileWake) cvFramesFileWake();
+    if ((!strcmp(name,"frostline-native-shot.req") || !strcmp(name,"frostline-native-record") || !strcmp(name,"display.demand")) && cvFramesFileWake) cvFramesFileWake();
     else if (!strcmp(name,"device-orientation")) CVSceneFileKick(&cvSceneKickOrientation);   /* lab 3 v172/v176: scene followers */
     else if (!strcmp(name,"appearance")) CVSceneFileKick(&cvSceneKickAppearance);
     else if (!strcmp(name,"scene-regions")) CVSceneFileKick(&cvSceneKickRegions);

@@ -49,12 +49,12 @@ class Settling(Protocol):
     """what the rejudge reads of frostline.Settle"""
 
     @property
-    def base(self) -> list | None: ...
+    def base(self) -> list | int | None: ...
 
     @property
     def sig(self) -> object: ...
 
-    def tiles(self) -> list | None: ...
+    def tiles(self) -> list | int | None: ...
 
     def tree(self) -> tuple: ...
 
@@ -77,12 +77,15 @@ def rejudge_after_animation(
         )
         return False
     after = fin.tiles()
-    base = fin.base or []
-    screen = after is not None and any(
-        a != b
-        for i, (a, b) in enumerate(zip(base, after, strict=False))
-        if i not in ignore
-    )
+    base = fin.base
+    if isinstance(base, list) and isinstance(after, list):
+        screen = any(
+            a != b
+            for i, (a, b) in enumerate(zip(base, after, strict=False))
+            if i not in ignore
+        )
+    else:  # an activity count (no pixels: FROSTLINE_SETTLE_PIXELS=0, or a frame that was not answered): the watch's own verdict
+        screen = bool(w.get("changed"))
     tree = None
     if fin.sig is not None:
         try:

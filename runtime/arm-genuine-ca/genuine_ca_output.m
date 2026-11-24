@@ -258,9 +258,138 @@ DH_CACHE_TEXT("damage.show-object", "/System/Library/Frameworks/QuartzCore.frame
 DH_CACHE_TEXT("damage.x-stream-get", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0xa5f84, 0xa5f84, 4);
 DH_CACHE_ISLAND("damage.post-render", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239c08, 16, 0x239c08);   /* cvdmg_island */
 DH_CACHE_ISLAND("damage.union", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239a5c, 16, 0x239a5c);   /* cvdmg_hook */
-static int cvdmg_island(const void *base,uint32_t siteOff,uint32_t targetOff,void *fn) {   /* bl at site -> fn (via an island) */
+/* active-density r7: render on demand, the default. QuartzCore prepares and destroys
+ * every update on the normal pacing path; only the software raster is skipped while nothing consumes pixels. The host asks
+ * for pixels through the demand page, FRAMES/display.demand (4 KiB, created by the runner before this process starts, written
+ * by host readers under flock, read here with pread on a descriptor opened O_NONBLOCK|O_NOFOLLOW and checked regular: the
+ * directory is guest-writable, so the file is never mapped (a truncate would raise SIGBUS in the compositor) and a FIFO in
+ * its place is refused, never waited on. The path is re-checked every FLDEMAND_RECHECK_NS (and by every pending check, which a
+ * host poke wakes): a page unlinked, replaced or truncated by a guest is dropped and the host recreates it, and while none is
+ * readable every tick renders and a pending check says "render", never "sleep until the rest beat"):
+ *   u32 magic 'FLDM', u32 version 1, u64 want (one-shot requests: a reader adds 1), u64 beat (lease holders add 1 at least
+ *   every 500 ms), u64 check (fldemand_check of the words before it: a torn or foreign record is ignored).
+ * Render while want differs from the last one served, or while the beat moved within FLDEMAND_LEASE_NS of this process's
+ * clock (a beat of 0 is a lease released: the clock is cleared, nothing is drawn for it). Without the page (an older runner) every tick renders, as before. State is private to the serial compositor lane;
+ * the commit probe only peeks (fldemand_pending). Requests are answered in both modes: a launch that draws every tick
+ * (animation clock off, non-damage pacing, a refused pin) reads the page too and marks each request served once the frame
+ * that follows it is in the framebuffer, so a host reader always asks and believes only that answer (FRAMES is guest-writable:
+ * no flag there may switch a request off). Pure C, no ObjC: the canon test compiles exactly this region. */
+/* fldemand-page-begin */
+#define FLDEMAND_MAGIC 0x4d444c46u   /* 'FLDM' */
+#define FLDEMAND_LEASE_NS 2000000000ull
+#define FLDEMAND_RECHECK_NS 250000000ull
+struct fldemandpage {uint32_t magic,version;uint64_t want,beat,check;};
+struct fldemandstate {uint64_t want,beat,beatNS,served,seen;int have;};
+static uint64_t fldemand_check(uint64_t w0,uint64_t want,uint64_t beat) {
+    uint64_t h=0xcbf29ce484222325ull,w[3]={w0,want,beat};
+    for(int i=0;i<3;i++){h^=w[i];h*=0x9e3779b97f4a7c15ull;h^=h>>29;}
+    return h;
+}
+/* the page's first 32 bytes through pread: *buf and buf, or NULL (no descriptor, a short read after a truncate, an error) */
+static const struct fldemandpage *fldemand_load(int fd,struct fldemandpage *buf) {
+    if(fd<0)return NULL;
+    return pread(fd,buf,sizeof *buf,0)==(ssize_t)sizeof *buf ? buf : NULL;
+}
+/* the page's descriptor and what it was opened as: re-checked against the path at most once a second. A page that a guest
+ * unlinked, replaced, truncated below one record, or swapped for a FIFO, a directory or a link is dropped (-1: every tick renders;
+ * the host recreates the page) and never waited on or mapped. Returns the descriptor or -1. */
+struct fldemandsrc {int fd; dev_t dev; ino_t ino; uint64_t nextCheckNS;};
+static int fldemand_open(struct fldemandsrc *src,const char *path,uint64_t now) {
+    if(now<src->nextCheckNS)return src->fd;
+    src->nextCheckNS=now+FLDEMAND_RECHECK_NS;
+    struct stat ls;int have=!lstat(path,&ls) && S_ISREG(ls.st_mode) && ls.st_size>=(off_t)sizeof(struct fldemandpage);
+    if(src->fd>=0 && !(have && ls.st_dev==src->dev && ls.st_ino==src->ino)){
+        close(src->fd);src->fd=-1;fprintf(stderr,"frostline-render-demand page dropped have=%d\n",have);}
+    if(src->fd<0 && have){
+        int fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY);if(fd<0)return -1;
+        struct stat st;if(fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<(off_t)sizeof(struct fldemandpage)){close(fd);return -1;}
+        src->fd=fd;src->dev=st.st_dev;src->ino=st.st_ino;fprintf(stderr,"frostline-render-demand page opened\n");}
+    return src->fd;
+}
+/* 1 and *out = one coherent record of the page, else 0 */
+static int fldemand_snapshot(const struct fldemandpage *pg,struct fldemandpage *out) {
+    uint64_t w[4];const uint64_t *p=(const uint64_t *)pg;
+    for(int i=0;i<4;i++)w[i]=__atomic_load_n(p+i,__ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if((uint32_t)w[0]!=FLDEMAND_MAGIC || (uint32_t)(w[0]>>32)!=1 || w[3]!=fldemand_check(w[0],w[1],w[2]))return 0;
+    out->magic=(uint32_t)w[0];out->version=1;out->want=w[1];out->beat=w[2];out->check=w[3];return 1;
+}
+/* the compositor lane, once per render: 1 = pixels wanted (render), 0 = nobody consumes pixels (skip the raster).
+ * st->seen = the request this render serves (fldemand_served after the frame is in the framebuffer). */
+static int fldemand_decide(struct fldemandstate *st,const struct fldemandpage *pg,uint64_t now) {
+    struct fldemandpage s;
+    if(!pg)return 1;
+    if(fldemand_snapshot(pg,&s)){
+        if(!st->have || s.beat!=st->beat){st->beat=s.beat;st->beatNS=s.beat?now:0;}   /* beat 0: the last holder let go, stop now */
+        st->want=s.want;st->have=1;
+    }
+    if(!st->have)return 1;   /* nothing coherent read yet: render (never answer a reader with old pixels) */
+    st->seen=st->want;
+    if(st->want!=st->served)return 1;
+    return st->beatNS && now-st->beatNS<FLDEMAND_LEASE_NS;
+}
+static void fldemand_served(struct fldemandstate *st) {st->served=st->seen;}
+/* any thread: 1 when a render is owed (a request not yet served, or a beat this lane has not seen) */
+static int fldemand_pending(const struct fldemandstate *st,const struct fldemandpage *pg) {
+    struct fldemandpage s;
+    if(!pg || !fldemand_snapshot(pg,&s))return 0;
+    return s.want!=__atomic_load_n(&st->served,__ATOMIC_RELAXED) || s.beat!=__atomic_load_n(&st->beat,__ATOMIC_RELAXED);
+}
+/* the compositor lane, once per render: 1 = skip the raster. Always reads the request (st->seen), installed or not, so a
+ * launch that draws every tick can still answer it */
+static int fldemand_skip(int installed,struct fldemandstate *st,const struct fldemandpage *pg,uint64_t now) {
+    int wanted=fldemand_decide(st,pg,now);
+    return installed && !wanted;
+}
+/* any thread, after a poke or a commit: 1 when a render is owed. The page is looked for again first (a replaced or unlinked
+ * page is a new descriptor or none), and nothing readable is a render: never sleep until the rest beat on a dropped page */
+static int fldemand_owed(const struct fldemandstate *st,struct fldemandsrc *src,const char *path,uint64_t now) {
+    struct fldemandpage buf;
+    const struct fldemandpage *pg=fldemand_load(fldemand_open(src,path,now),&buf);
+    return pg ? fldemand_pending(st,pg) : 1;
+}
+/* pacingWantsFrame's question in both modes. Demand mode: fldemand_owed (nothing readable is a render). A launch that draws every
+ * tick (a refused pin, the animation clock off) answers requests too, so a request must wake it, but with no readable page there is
+ * nothing to wake for (an older runner: never spin). */
+static int fldemand_owed_mode(int installed,const struct fldemandstate *st,struct fldemandsrc *src,const char *path,uint64_t now) {
+    if(installed)return fldemand_owed(st,src,path,now);
+    struct fldemandpage buf;
+    const struct fldemandpage *pg=fldemand_load(fldemand_open(src,path,now),&buf);
+    return pg ? fldemand_pending(st,pg) : 0;
+}
+/* fldemand-page-end */
+static uint64_t nowNS(void);
+static struct {
+    int installed, suppressed, armed, skipped, refresh;
+    struct fldemandsrc src; struct fldemandpage buf; struct fldemandstate st;
+} cvDemand={.src={.fd=-1}};
+static int cvDemandPage(uint64_t now) {return fldemand_open(&cvDemand.src,"/frames/display.demand",now);}
+/* the compositor lane: 1 = skip this tick's raster */
+static int cvDemandSuppressed(void) {
+    uint64_t now=nowNS();
+    return fldemand_skip(cvDemand.installed,&cvDemand.st,fldemand_load(cvDemandPage(now),&cvDemand.buf),now);
+}
+static int cvDemandPending(void) {
+    return fldemand_owed_mode(cvDemand.installed,&cvDemand.st,&cvDemand.src,"/frames/display.demand",nowNS());
+}
+static int cvDemandOwed(void) {return cvDemand.st.seen!=cvDemand.st.served;}   /* a request this render answers */
+
+static int cvDemandRaster(void *server, void *update, void *surface, void *arg,
+                          uint32_t flags, uint32_t options) {
+    if(cvDemand.armed) {
+        cvDemand.skipped=1;
+        return 1;  /* let QuartzCore finish and destroy its prepared update */
+    }
+    typedef int (*Raster)(void *,void *,void *,void *,uint32_t,uint32_t);
+    Raster *vtable=*(Raster **)server;
+    return vtable[0x1e0/sizeof(Raster)](server,update,surface,arg,flags,options);
+}
+
+DH_CACHE_TEXT("demand.raster-slot", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239aa8, 0x239aa8, 4);
+DH_CACHE_TEXT("demand.raster-call", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239ac0, 0x239ac0, 4);
+DH_CACHE_ISLAND("demand.raster", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239ac0, 16, 0x239ac0);
+static int cvdmg_island(const void *base,uint32_t siteOff,uint32_t expected,void *fn) {   /* bl at site -> fn (via an island) */
     uint32_t *site=(void *)((uintptr_t)base+siteOff);
-    uint32_t expected=0x94000000u|((uint32_t)(((int64_t)targetOff-(int64_t)siteOff)>>2)&0x3ffffffu);
     if(*site!=expected)return EPROTO;
     size_t page=getpagesize();char why[120];
     uint32_t words[4]={0x58000050u,0xd61f0200u,0,0};memcpy(words+2,&fn,8);
@@ -274,6 +403,15 @@ static int cvdmg_island(const void *base,uint32_t siteOff,uint32_t targetOff,voi
     sys_icache_invalidate(site,4);
     return mprotect((void *)sp,page,PROT_READ|PROT_EXEC)?errno:0;
 }
+static void cvDemandInstall(const void *base) {
+    const unsigned char *image=base;
+    int error=*(const uint32_t *)(image+0x239aa8)==0xf940f129u ?
+        cvdmg_island(base,0x239ac0,0xd63f0120u,(void *)cvDemandRaster) : EPROTO;
+    cvDemand.installed=!error;   /* a refused hook renders every tick, as before */
+    fprintf(stderr,"frostline-render-demand install=%d\n",error);
+    if(cvDemand.installed)(void)cvDemandPage(nowNS());   /* the page is open before the first render, not at the second */
+}
+
 static int cvdmg_hook(const void *base) {
     uint32_t *site=(void *)((uintptr_t)base+0x239a5c);
     uint32_t expected=0x94000000u|((uint32_t)((0x219084-0x239a5c)>>2)&0x3ffffffu);
@@ -301,7 +439,7 @@ static int cvclk_install(const void *base,void *image) {   /* L4-0094: after cvd
     if(!cvclk.nextTime || (uintptr_t)cvclk.nextTime!=(uintptr_t)base+0xeff58)return EPROTO;
     *(void **)&cvclk.mediaTime=dlsym(RTLD_DEFAULT,"CACurrentMediaTime");if(!cvclk.mediaTime)return EPROTO;
     if(!(cvdmg.mode>=2 && cvdmg.animShape)){   /* damage history did not install the post-render island: install it here */
-        cvdmg.dtor=(void *)((uintptr_t)base+0xe8e00);int h=cvdmg_island(base,0x239c08,0xe8e00,(void *)cvdmg_post);if(h)return h;}
+        cvdmg.dtor=(void *)((uintptr_t)base+0xe8e00);int h=cvdmg_island(base,0x239c08,0x97fabc7eu,(void *)cvdmg_post);if(h)return h;}
     /* the two settle ticks after every changed frame existed only to catch commit-free animation steps; the clock now
      * schedules those exactly (MEASURED: a spinner stepping every 50 ms rendered 59 times/s with them, 20 without).
      * FROSTLINE_ANIM_CLOCK=settle keeps them as well (A/B) */
@@ -332,7 +470,7 @@ static int cvdmg_install(const void *base,void *image) {
     e=getenv("FROSTLINE_DAMAGE_ANIM");cvdmg.animShape=!(e && !strcmp(e,"full"));   /* L4-0089: shape by default */
     e=getenv("FROSTLINE_DAMAGE_TIMELOCK");cvdmg.timeLock=!(e && *e=='0');
     if(mode>=2){int h=cvdmg_hook(base);if(h)return h;
-        if(cvdmg.animShape){cvdmg.dtor=(void *)((uintptr_t)base+0xe8e00);h=cvdmg_island(base,0x239c08,0xe8e00,(void *)cvdmg_post);if(h)cvdmg.animShape=0;}}
+        if(cvdmg.animShape){cvdmg.dtor=(void *)((uintptr_t)base+0xe8e00);h=cvdmg_island(base,0x239c08,0x97fabc7eu,(void *)cvdmg_post);if(h)cvdmg.animShape=0;}}
     cvdmg.mode=mode;fprintf(stderr,"frostline-damage installed mode=%s pad=%d flip=%d verify_every=%d prev=%d anim=%s timelock=%d\n",v,cvdmg.pad,cvdmg.flip,cvdmg.every,cvdmg.prevMode,
         cvdmg.animShape?"shape":"full",cvdmg.timeLock);return 0;
 }
@@ -586,6 +724,49 @@ static void cvpres_composed(uint32_t w,uint32_t h,uint64_t ns) {
     c->version=1;c->count++;c->ns=ns;c->magic=0x4f434c46u;
     atomic_store_explicit(&c->seq,seq+2,memory_order_release);
 }
+/* active-density r7: the activity record at display.present + 192, the host's "screen changed" signal, published whether or
+ * not the tick rasterized (render on demand). Independent seqlock like + 64: u32 magic 'FLAC', u32 version 1, u64 seq,
+ * u64 count (prepared CA updates whose damage was not empty; unknown damage counts as the whole screen), u64 ns (this
+ * process's CLOCK_MONOTONIC of the last one), i32 box[4] (its damage, x y w h, display pixels), u64 served (the last pixel
+ * request of the demand page answered: the framebuffer holds the current tree), u32 rasterized (1 = the last tick drew),
+ * u32 flags (bit 0: this process runs demand mode; informational: FRAMES is guest-writable, so no host reader acts on it). Signal-only host waits (settle, tap-ready, expect, wait-stable, tree waits) read this, never display.rgba. */
+struct cvact {uint32_t magic,version;_Atomic uint64_t seq;uint64_t count,ns;int32_t box[4];uint64_t served;uint32_t rasterized,reserved;};
+static void cvact_publish(uint32_t w,uint32_t h,const int32_t *box,uint64_t ns,int rasterized,uint64_t served) {
+    struct cvpres *p=cvpres_get(w,h);if(!p)return;
+    struct cvact *a=(void *)((char *)p+192);
+    uint64_t seq=atomic_load_explicit(&a->seq,memory_order_relaxed);
+    atomic_store_explicit(&a->seq,seq+1,memory_order_release);
+    atomic_thread_fence(memory_order_seq_cst);
+    a->version=1;
+    if(box){a->count++;a->ns=ns;memcpy(a->box,box,sizeof(a->box));}
+    if(rasterized>=0)a->rasterized=(uint32_t)rasterized;
+    a->served=served;a->reserved=cvDemand.installed?1u:0u;a->magic=0x43414c46u;   /* flags bit 0: demand mode (informational; no host reader acts on a guest-writable bit) */
+    atomic_store_explicit(&a->seq,seq+2,memory_order_release);
+}
+/* r10: how each request was answered, at display.present + 256 (independent seqlock like + 192): u32 magic 'FLDS', u32 version 1,
+ * u64 seq, u64 rendered (answered by a raster), u64 unchanged (answered without one: "served unchanged"), u64 requests. */
+struct cvdstat {uint32_t magic,version;_Atomic uint64_t seq;uint64_t rendered,unchanged,requests;};
+static uint64_t cvDStatRendered,cvDStatUnchanged,cvDStatRequests;
+static void cvdemand_answered(uint32_t w,uint32_t h,int rendered) {
+    if(!cvDemandOwed())return;
+    cvDStatRequests++;if(rendered)cvDStatRendered++;else cvDStatUnchanged++;
+    struct cvpres *p=cvpres_get(w,h);if(!p)return;
+    struct cvdstat *a=(void *)((char *)p+256);
+    uint64_t seq=atomic_load_explicit(&a->seq,memory_order_relaxed);
+    atomic_store_explicit(&a->seq,seq+1,memory_order_release);
+    atomic_thread_fence(memory_order_seq_cst);
+    a->version=1;a->rendered=cvDStatRendered;a->unchanged=cvDStatUnchanged;a->requests=cvDStatRequests;a->magic=0x53444c46u;
+    atomic_store_explicit(&a->seq,seq+2,memory_order_release);
+}
+/* r7 lab (MEASURED parity2, Bark home and sheet, render on demand): QuartzCore re-reports the same no-op damage box on every
+ * 1 s heartbeat with no commit (lab 3 v175's "heartbeat re-renders the same no-op damage box"). A drawn heartbeat proves
+ * it equal and the rest beat stretches to 5 s; an undrawn one proved nothing, so the box advanced the activity count once a
+ * second and every signal-only wait saw a moving screen (wait-stable timed out on a still sheet). The pacing tick sets this
+ * when only the heartbeat or a pixel request drove it (no seed damage, input window, boost, settle, glass, rest break,
+ * animation clock, carried box, native shot or frame step); the render consumes it: such a tick's box is not activity unless
+ * QuartzCore reports a running animation (whole frame). Same trade as the rest beat: a pixel change with none of those signals
+ * is not reported, and a pixel reader still gets the current tree drawn on demand. */
+static int cvActNoSignal;
 /* flrate-page-begin
  * The supervisor's adaptive-rate heartbeat page, /frames/display.rate (canon/stack/tools/frostline_rate_page.py has the contract):
  * u32 magic 'FLRT', u32 version 1, u32 cap_hz, u32 reason, u64 seq, u64 changed_ns, u64 beat_ns, u64 check. The writer is Python, whose
@@ -1319,6 +1500,7 @@ static int cvNativeRecording(void) {
     (void)cvia_install(_base);   /* lab 2 t146: same policy */
     {int de=cvdmg_install(_base,_image);if(de){cvdmg.mode=0;fprintf(stderr,"frostline-damage refused: %d (full renders)\n",de);}}   /* L4-0081 */
     {int ce=cvclk_install(_base,_image);if(ce){cvclk.on=0;fprintf(stderr,"frostline-animclock refused: %d (1 s fallback)\n",ce);}}   /* L4-0094 */
+    if(cvclk.on)cvDemandInstall(_base);
     if(_api.isRunning() || [(id)ws serverIfRunning])return fail(error,EBUSY,@"Existing CA owner refused.");
     if(!_api.start() || !_api.isRunning())return fail(error,EIO,@"Genuine receiver did not start.");
     _port=_api.serverPort(NULL);mach_port_type_t type=0;
@@ -1948,6 +2130,11 @@ static BOOL cvAboveOverlay(double level) {
     if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after synchronize; no render/copy.");return nil;}
     syncNS=nowNS();renderStartNS=syncNS;
     if(cvNativeWanted && cvNativeRequested()){[self renderNativeShot:root];if(cvdmg.fallback<1)cvdmg.fallback=1;}   /* lab 3 v126 */
+    int demandQuiet=cvDemandSuppressed();   /* every tick, the first included: it opens the page and reads the requests this frame will answer */
+    BOOL suppress=_previous && !cvstep_rendering() && !cvNativeRequested() && !cvNativeRecording() && demandQuiet;
+    int noSignal=cvActNoSignal;cvActNoSignal=0;   /* r7: this tick only the heartbeat or a pixel request drove (pacingWantsFrame) */
+    if(cvDemand.installed && !suppress && cvDemand.suppressed)cvDemand.refresh=1;
+    cvDemand.suppressed=suppress;
     int32_t dmgBox[4]={0};uint32_t dmgSeed=0;int dmgOk=0;
     if(cvdmg.mode && _pcReady){void *c=_pcById(_context.contextId);dmgOk=cvdmg_collect(c,_width,_height,dmgBox,&dmgSeed);if(c)_pcRelease(c);}
     cvdmg.tw=(int32_t)_width;cvdmg.th=(int32_t)_height;
@@ -1967,6 +2154,9 @@ static BOOL cvAboveOverlay(double level) {
         cvdmg.glassAnim=0;
         for(int i=0;i<nglass;i++)if(glass[i*5+4]){cvdmg.glassAnim=1;if(dmgOk){int32_t g[4]={glass[i*5],glass[i*5+1],glass[i*5+2],glass[i*5+3]};
             cvdmg_rect_union(dmgBox,g);cvdmg_rect_clamp(dmgBox,0,(int32_t)_width,(int32_t)_height);}}}
+    /* active-density r7: the screen-changed signal, rendered or not (the anim clock's forced row below is not a change) */
+    if((!dmgOk || (dmgBox[2]>0 && dmgBox[3]>0)) && !(noSignal && dmgOk && !cvdmg.lastAnim)){int32_t full[4]={0,0,(int32_t)_width,(int32_t)_height};
+        cvact_publish((uint32_t)_width,(uint32_t)_height,dmgOk?dmgBox:full,nowNS(),suppress?0:1,cvDemand.st.served);}
     /* L4-0094: the pacing clock woke for an animation with nothing else damaged: one row, so the snapshot update prepares
      * and its final shape (the animated layers) is kept */
     if(dmgOk && cvclk.due && (dmgBox[2]<=0 || dmgBox[3]<=0)){dmgBox[0]=0;dmgBox[1]=0;dmgBox[2]=(int32_t)_width;dmgBox[3]=1;cvclk.forced++;}
@@ -1977,7 +2167,7 @@ static BOOL cvAboveOverlay(double level) {
      * for that long after a clipped frame was presented, one frame is rendered in full. Clips that start at row 0 (the
      * island) made clipped renders exact, so this is off by default. */
     int settle=cvdmg.settleFull;cvdmg.settleFull=0;if(settle)cvdmg.settles++;
-    int clip=cvdmg.mode>=2 && dmgOk && _previous && _previous.length==(NSUInteger)_width*_height*4 && cvdmg.fallback<=0 && !settle;
+    int clip=cvdmg.mode>=2 && dmgOk && _previous && _previous.length==(NSUInteger)_width*_height*4 && cvdmg.fallback<=0 && !settle && !suppress && !cvDemand.refresh;
     _pcFullRender=!clip;   /* review 11-22: this render composes in full (a pending glass redraw ends when it composes) */
     if(cvdmg.fallback>0)cvdmg.fallback--;
     int32_t clipBox[4]={0};
@@ -1990,14 +2180,15 @@ static BOOL cvAboveOverlay(double level) {
         if(cvstep_rendering())cvStepEmpty=1;   /* lab 3 v180: a frame step that is exactly the previous frame */
         cvdmg.prev=dmgSeed;cvdmg.skipped++;cvdmg.frames++;
         _pcRestEqual=YES;   /* lab 3 v175: QuartzCore's own damage since the presented frame is empty */
+        if(!cvDemand.refresh){cvdemand_answered((uint32_t)_width,(uint32_t)_height,0);fldemand_served(&cvDemand.st);cvact_publish((uint32_t)_width,(uint32_t)_height,NULL,0,-1,cvDemand.st.served);}
         _currentReadbackPending=_currentCalling && _currentMode;
         [self recordFirstNativeFrame:root];fail(error,EAGAIN,@"Damage empty; framebuffer untouched.");return nil;}
     int memoHit=-1;   /* L4-0089: the memo entry of this damage box */
     if(clip && clipBox[2]>0)for(int i=0;i<CVDMG_MEMO;i++)if(cvdmg.memoCounts[i] && !memcmp(clipBox,cvdmg.memoBoxes[i],sizeof(clipBox))){memoHit=i;break;}
-    if(memoHit>=0 && cvdmg.memoCounts[memoHit]>=4 && !cvclk.due && !cvstep_rendering() &&   /* L4-0094: a due animation (v180: a frame step) is never held */
+    if(memoHit>=0 && cvdmg.memoCounts[memoHit]>=4 && !cvclk.due && !cvstep_rendering() && !cvDemandOwed() &&   /* L4-0094: a due animation (v180: a frame step) is never held; r7 review: nor is a tick that owes a pixel request an answer (the held damage would sit in carry while the reader was told "served") */
        nowNS()-cvdmg.memoNS[memoHit]<4*(cvPace.periodNS?cvPace.periodNS:16667000ull)){   /* L4-0085: the no-op box again, held */
         cvdmg.memoRenderNS=cvdmg.memoNS[memoHit];
-        cvdmg_rect_union(cvdmg.carry,dmgBox);cvdmg.prev=dmgSeed;cvdmg.memoSkips++;cvdmg.frames++;
+        cvdmg_rect_union(cvdmg.carry,dmgBox);cvdmg.prev=dmgSeed;cvdmg.memoSkips++;cvdmg.frames++;   /* never answers a request: the damage is held, not drawn */
         _currentReadbackPending=_currentCalling && _currentMode;
         [self recordFirstNativeFrame:root];fail(error,EAGAIN,@"Damage is the no-op box; held.");return nil;}
     /* glass and blur elements sample the backdrop under and around them: a clip that touches an element's sample area covers
@@ -2020,13 +2211,15 @@ static BOOL cvAboveOverlay(double level) {
         int32_t rb[4];memcpy(rb,clipBox,sizeof(rb));cvdmg_rect_clamp(rb,2,(int32_t)_width,(int32_t)_height);
         memcpy(cvdmg.box,rb,sizeof(rb));atomic_store(&cvdmg.force,0);} else {cvdmg.preValid=0;atomic_store(&cvdmg.force,1);}
     dmgRendered=cvdmg.mode>=2;
-    if(cvdmg.glassBegin){int32_t full[4]={0,0,(int32_t)_width,(int32_t)_height};cvdmg.glassBegin(clip?cvdmg.box:full,(int32_t)_width,(int32_t)_height);}
+    if(cvdmg.glassBegin && !suppress){int32_t full[4]={0,0,(int32_t)_width,(int32_t)_height};cvdmg.glassBegin(clip?cvdmg.box:full,(int32_t)_width,(int32_t)_height);}
     NSString *displayName=_display.name;
     /* lab 3 L3-0315 test hook (default off): FROSTLINE_TEST_FAIL_FIRST_RENDERS=N reports the first N renders before the first
      * copy as failed, the v57 stall's first-frame-attempt errno 5, to exercise the retry (and the kill switch) on demand. */
     static long testFailFirst=-1;
     if(testFailFirst<0){const char *v=getenv("FROSTLINE_TEST_FAIL_FIRST_RENDERS");if(!v)v=getenv("FROSTLINE_CHILD_ENV_FROSTLINE_TEST_FAIL_FIRST_RENDERS");testFailFirst=v?strtol(v,NULL,10):0;if(testFailFirst<0)testFailFirst=0;}
     BOOL testFail=!_previous && testFailFirst>0 && testFailFirst--;
+    cvDemand.armed=suppress && !testFail;
+    cvDemand.skipped=0;
     if(testFail || ![displayName isEqual:_geometry[@"name"]] || [(id)_context layer]!=root ||
         !_renderDisplayLayer(_port,(__bridge CFStringRef)displayName,_context.contextId,root,_buffer,
             0,0,&CATransform3DIdentity,0.0,0)) {
@@ -2043,11 +2236,25 @@ static BOOL cvAboveOverlay(double level) {
             static unsigned retried;if(retried++<16)fprintf(stderr,"frostline-first-render-retry n=%u context=%u\n",retried,(unsigned)_context.contextId);
             fail(error,EAGAIN,@"Genuine synchronous named-display render failed before the first copy; retried.");return nil;}
         fail(error,EIO,@"Genuine synchronous named-display render failed.");return nil;}
+    cvDemand.armed=0;
+    if(cvDemand.skipped) {
+        dmgSettled=1;
+        cvDemand.refresh=1;
+        if(dmgOk)cvdmg.prev=dmgSeed;   /* r7: per-tick damage for the activity record; the next drawn frame is full (refresh) */
+        if(noSignal && dmgOk && !cvdmg.lastAnim)_pcRestEqual=YES;   /* r7: the heartbeat's no-op box; the rest beat stretches as when drawn */
+        /* r7 lab (parity2, Bark: glass_redraws 9/62, one prepared update a second for good): a pending glass redraw ends only
+         * with a full render, and an undrawn tick never is one, so it came back every second as activity. The next drawn frame
+         * is full (refresh), which is the redraw it asked for. */
+        cvGlassRedrawDone(_pcFullRender);_pcFullRender=NO;
+        _currentReadbackPending=_currentCalling && _currentMode;
+        fail(error,EAGAIN,@"Unobserved compositor update prepared without rasterization.");
+        return nil;
+    }
     renderEndNS=nowNS();
     timingClip=clip;
     if(clip)memcpy(timingBox,cvdmg.box,sizeof(timingBox));
     else {timingBox[2]=(int32_t)_width;timingBox[3]=(int32_t)_height;}
-    cvpres_composed((uint32_t)_width,(uint32_t)_height,renderEndNS);
+    if(!cvDemand.installed)cvpres_composed((uint32_t)_width,(uint32_t)_height,renderEndNS);
     if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after render; no copy.");return nil;}
     NSData *actual=[self packed:error];if(!actual)return nil;packedNS=nowNS();
     int32_t keepBox[4];memcpy(keepBox,clipBox,sizeof(keepBox));
@@ -2200,6 +2407,12 @@ static BOOL cvAboveOverlay(double level) {
         _firstHostedReadbackPending=_firstHostedAttempted && root==_firstHostedRoot && !_previous;
         _nextHostedReadbackPending=_nextHostedCalling && root==_firstHostedRoot && _previous!=nil;
         _currentReadbackPending=_currentCalling && _currentMode;
+        if(nonzero && _previous && !changed) {
+            cvDemand.refresh=0;
+            cvdemand_answered((uint32_t)_width,(uint32_t)_height,1);
+            fldemand_served(&cvDemand.st);cvact_publish((uint32_t)_width,(uint32_t)_height,NULL,0,1,cvDemand.st.served);
+            if(cvDemand.installed)cvpres_composed((uint32_t)_width,(uint32_t)_height,nowNS());
+        }
         if(nonzero && _previous)[self recordFirstNativeFrame:root];   /* lab 3 v177: unchanged = the presented screen */
         fail(error,nonzero?EAGAIN:ENODATA,@"No changed actual nonblank readback; framebuffer untouched.");return nil;}
     if(!_rgbaScratch || _rgbaScratch.length!=actual.length)_rgbaScratch=[NSMutableData dataWithLength:actual.length];
@@ -2224,6 +2437,12 @@ static BOOL cvAboveOverlay(double level) {
         return nowNS()>=deadline?ETIMEDOUT:0;
     });
     if(e || calls!=1){fail(error,e?:EPROTO,@"Owner lease gate/copy failed; stop this run, no frame credit.");return nil;}
+    {
+        cvDemand.refresh=0;
+        cvdemand_answered((uint32_t)_width,(uint32_t)_height,1);
+        fldemand_served(&cvDemand.st);cvact_publish((uint32_t)_width,(uint32_t)_height,NULL,0,1,cvDemand.st.served);
+        if(cvDemand.installed)cvpres_composed((uint32_t)_width,(uint32_t)_height,nowNS());
+    }
     /* L4-0071: the baseline copy reuses one owned buffer (was a fresh 1.4 MB allocation, page faults included, per frame) */
     if(!_previousStore || _previousStore.length!=actual.length)_previousStore=[NSMutableData dataWithLength:actual.length];
     cvsw_memcpy(_previousStore.mutableBytes,actual.bytes,actual.length);
@@ -2249,6 +2468,7 @@ static BOOL cvAboveOverlay(double level) {
         @"generation":@(_generation),@"presentation_passed":@NO,@"foreign_attachment_supported":@NO};
     return result;
     } @finally {
+        cvDemand.armed=0;
         [self pacingRendered:frameStartNS copied:result!=nil];
         if(dmgRendered && !result && !dmgSettled)cvdmg.fallback=cvdmg.fallback>1?cvdmg.fallback:1;   /* L4-0085 */
         static unsigned frameTimingCount;
@@ -2474,6 +2694,10 @@ static void *cvCommitProbe(void *unused){
                 (unsigned long long)now,m,cvclk.next,(m-cvclk.next)*1e3);}
             want=YES;cvclk.due=1;}}
     if(cvstep_rendering())want=YES;   /* lab 3 v180: a requested frame step always renders (after every hold rule) */
+    if(cvDemandPending())want=YES;   /* r7: a pixel request or lease beat the compositor has not answered */
+    cvActNoSignal=mode==2 && want && !damage && !broke && !glassRedraw && _pcSettle<=0 && now>=cvInputUntilNS &&
+        !(cvBoostUntilNS && now<cvBoostUntilNS) && !cvclk.due && !cvstep_rendering() && !cvNativeRequested() && !cvNRecOn &&
+        !(cvdmg.mode>=2 && (cvdmg.carry[2]>0 || cvdmg.glassAnim));
     _pcPendingHash=h;
     if(mode==2) {
         if(!cvPace.periodNS){const char *us=getenv("FROSTLINE_HOSTED_FRAME_PERIOD_US");long u=us?strtol(us,NULL,10):16667;

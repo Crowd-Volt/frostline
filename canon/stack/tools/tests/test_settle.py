@@ -6,7 +6,10 @@ import os
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 from unittest import mock
 
 from _scratch import scratch_dir
@@ -18,6 +21,7 @@ os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-settle-'))
 sys.argv = ['frostline']
 import frostline_core as F  # noqa: E402
+from _activity import CONTENT, Box, Timeline, record  # noqa: E402
 
 NT = F.TILE_COLS * F.TILE_ROWS
 
@@ -171,104 +175,69 @@ class VerifiedSettle(unittest.TestCase):
         self.assertFalse(report['settled'])
         self.assertEqual((watch.call_count, tree.call_count), (1, 1))
 
-    def test_pending_animation_defers_but_never_proves_quiet(self):
+    # r7: watch_screen reads the activity record (prepared CA updates that damaged the screen), never pixels.
+    def watch(self, at: Callable[[float], tuple[object, Box]], pending: Callable[[float], bool], limit: float,
+              quiet: float = 0.25, **kw: object) -> dict[str, Any]:
+        """at(t) -> (state, box): the screen at app time t (a new state is one update over box); pending(t) -> bool"""
         elapsed = [0.0]
+        clock = SimpleNamespace(t=0.0)
+        screen = Timeline(clock, lambda t: (*at(t)[:1], None, at(t)[1]))
 
         def advance(dt):
-            elapsed[0] += dt
+            elapsed[0] = clock.t = round(elapsed[0] + dt, 6)
 
+        def read(s: object) -> dict[str, Any] | None:
+            return screen.read()
         with mock.patch.object(F.time, 'monotonic', side_effect=lambda: elapsed[0]), \
                 mock.patch.object(F.time, 'sleep', side_effect=advance), \
-                mock.patch.object(F, 'frame_bytes', return_value=b'a'), \
-                mock.patch.object(F, 'tile_hashes', return_value=tiles()), \
-                mock.patch.object(F, 'animation_pending', side_effect=lambda s: elapsed[0] < 0.35):
-            report = F.watch_screen({}, 0.25, 1.0, verify=True, poll=0.05)
+                mock.patch.object(F, 'screen_activity', side_effect=read), \
+                mock.patch.object(F, 'session_time_scale', return_value=1), \
+                mock.patch.object(F, 'frame_bytes', side_effect=AssertionError('the settle read pixels')), \
+                mock.patch.object(F, 'animation_pending', side_effect=lambda s: pending(elapsed[0])):
+            return cast(Callable[..., dict[str, Any]], F.watch_screen)({}, quiet, limit, verify=True, poll=0.05, **kw)
+
+    def test_pending_animation_defers_but_never_proves_quiet(self) -> None:
+        report = self.watch(lambda t: ('still', CONTENT), lambda t: t < 0.35, 1.0)
         self.assertTrue(report['settled'])
         self.assertGreaterEqual(report['wall_ms'], 550)
 
     def test_continuous_animation_pending_still_settles_with_verify(self):
-        # 1-tile repeating spinner/caret keeps animation-pending=1 forever: must settle via loop detection, not hit limit.
-        elapsed = [0.0]
-
-        def advance(dt):
-            elapsed[0] += dt
-
-        with mock.patch.object(F.time, 'monotonic', side_effect=lambda: elapsed[0]), \
-                mock.patch.object(F.time, 'sleep', side_effect=advance), \
-                mock.patch.object(F, 'frame_bytes', return_value=b'a'), \
-                mock.patch.object(F, 'tile_hashes', side_effect=lambda raw, **kw: tiles(t10=int(elapsed[0] * 20) % 2)), \
-                mock.patch.object(F, 'animation_pending', return_value=True):
-            report = F.watch_screen({}, 0.25, 2.0, base=tiles(), verify=True, poll=0.05)
+        # a repeating spinner keeps animation-pending=1 forever: it settles through the loop rule once the loop has kept
+        # coming back for LOOP_PENDING_S, not at the limit
+        spinner = (180, 400, 40, 40)
+        report = self.watch(lambda t: (int(t * 20) % 2, spinner), lambda t: True, 4.0)
         self.assertTrue(report['settled'])
-        self.assertIsNotNone(report['animating'])
-        self.assertIsNotNone(report['loop_ms'])
-        self.assertLess(report['app_ms'], 1800)
+        self.assertEqual(report['animating'], list(spinner))
+        self.assertFalse(report['changed'])
+        self.assertLess(report['app_ms'], 3800)
 
     def test_non_repeating_pending_oneshot_transitions_do_not_settle_early(self):
-        elapsed = [0.0]
-
-        def advance(dt):
-            elapsed[0] += dt
-
-        # 1. One-shot moving 0..800 ms, pausing 250 ms (held keyframe), pending until 1500 ms: must NOT settle at 1050 ms.
-        elapsed[0] = 0.0
-
-        def frames_pause(raw, **kw):
-            t = elapsed[0]
-            return tiles(t3=int(min(t, 0.8) * 100) if t < 1.2 else int(t * 100)) if t < 1.5 else tiles(t3=150)
-
-        with mock.patch.object(F.time, 'monotonic', side_effect=lambda: elapsed[0]), \
-                mock.patch.object(F.time, 'sleep', side_effect=advance), \
-                mock.patch.object(F, 'frame_bytes', return_value=b'a'), \
-                mock.patch.object(F, 'tile_hashes', side_effect=frames_pause), \
-                mock.patch.object(F, 'animation_pending', side_effect=lambda s: elapsed[0] < 1.5):
-            r1 = F.watch_screen({}, 0.25, 2.5, base=tiles(), verify=True, poll=0.05)
+        # 1. One-shot moving 0..800 ms, pausing (held keyframe), moving again 1.2..1.5 s, pending until 1500 ms.
+        def pause(t: float) -> tuple[object, Box]:
+            x = int(min(t, 0.8) * 100) if t < 1.2 else int(min(t, 1.5) * 100)
+            return (x, (20 + x, 300, 60, 60))
+        r1 = self.watch(pause, lambda t: t < 1.5, 2.5)
         self.assertTrue(r1['settled'])
         self.assertGreaterEqual(r1['app_ms'], 1700)
 
         # 2. Delayed one-shot (>1 s delay before moving at 1200..1400 ms): must NOT settle at 1000 ms.
-        elapsed[0] = 0.0
-
-        def frames_delayed(raw, **kw):
-            t = elapsed[0]
-            if t < 1.2:
-                return tiles()
-            return tiles(t5=int(min(t, 1.4) * 100))
-
-        with mock.patch.object(F.time, 'monotonic', side_effect=lambda: elapsed[0]), \
-                mock.patch.object(F.time, 'sleep', side_effect=advance), \
-                mock.patch.object(F, 'frame_bytes', return_value=b'a'), \
-                mock.patch.object(F, 'tile_hashes', side_effect=frames_delayed), \
-                mock.patch.object(F, 'animation_pending', side_effect=lambda s: elapsed[0] < 1.4):
-            r2 = F.watch_screen({}, 0.25, 2.5, base=tiles(), verify=True, poll=0.05)
+        def delayed(t: float) -> tuple[object, Box]:
+            return ('still', CONTENT) if t < 1.2 else (int(min(t, 1.4) * 100), (0, 300, 402, 200))
+        r2 = self.watch(delayed, lambda t: t < 1.4, 2.5)
         self.assertTrue(r2['settled'])
         self.assertTrue(r2['changed'])
         self.assertGreaterEqual(r2['app_ms'], 1600)
 
-        # 3. Non-repeating <=12% one-shot (0..1500 ms, unique frames, loop_ms=None): must NOT settle at 1000 ms.
-        elapsed[0] = 0.0
-
-        def frames_small_oneshot(raw, **kw):
-            t = elapsed[0]
-            return tiles(t10=int(min(t, 1.5) * 100))
-
-        with mock.patch.object(F.time, 'monotonic', side_effect=lambda: elapsed[0]), \
-                mock.patch.object(F.time, 'sleep', side_effect=advance), \
-                mock.patch.object(F, 'frame_bytes', return_value=b'a'), \
-                mock.patch.object(F, 'tile_hashes', side_effect=frames_small_oneshot), \
-                mock.patch.object(F, 'animation_pending', side_effect=lambda s: elapsed[0] < 1.5):
-            r3 = F.watch_screen({}, 0.25, 2.5, base=tiles(), verify=True, poll=0.05)
+        # 3. A one-shot in one small layer (the same damage box every update, 0..1500 ms): it looks like a spinner to the
+        # damage signal, so it must not let animation-pending through before LOOP_PENDING_S.
+        def small(t: float) -> tuple[object, Box]:
+            return (int(min(t, 1.5) * 100), (180, 400, 40, 40))
+        r3 = self.watch(small, lambda t: t < 1.5, 2.5)
         self.assertTrue(r3['settled'])
         self.assertGreaterEqual(r3['app_ms'], 1700)
 
-        # And if the budget expires while the non-repeating small one-shot is still pending, it returns settled=False.
-        elapsed[0] = 0.0
-        with mock.patch.object(F.time, 'monotonic', side_effect=lambda: elapsed[0]), \
-                mock.patch.object(F.time, 'sleep', side_effect=advance), \
-                mock.patch.object(F, 'frame_bytes', return_value=b'a'), \
-                mock.patch.object(F, 'tile_hashes', side_effect=frames_small_oneshot), \
-                mock.patch.object(F, 'animation_pending', return_value=True):
-            r4 = F.watch_screen({}, 0.25, 1.4, base=tiles(), verify=True, poll=0.05)
+        # And if the budget expires while it is still pending, it returns settled=False.
+        r4 = self.watch(small, lambda t: True, 1.4)
         self.assertFalse(r4['settled'])
 
 
@@ -311,9 +280,10 @@ class Effect(unittest.TestCase):
     def settle(self, cmd, out, watch, after_nodes=None, raw=None, **args):
         a = argparse.Namespace(cmd=cmd, no_wait=False, settle_timeout=None, strict=args.pop('strict', False), **args)
         trees = [{'nodes': self.NODES}, {'nodes': after_nodes if after_nodes is not None else self.NODES}]
+        act = record(1) if raw is not None else None   # r7: the activity record (raw: a record exists), never pixels
         with mock.patch.object(F, 'live_session', return_value={'id': 's', 'run': '/runs/s'}), mock.patch.object(F, 'session_time_scale', return_value=1), \
                 mock.patch.object(F, 'scene_orientation', return_value=1), mock.patch.object(F, 'get_tree', side_effect=trees), \
-                mock.patch.object(F, 'frame_bytes', return_value=raw), mock.patch.object(F, 'watch_screen', return_value=watch):
+                mock.patch.object(F, 'screen_activity', return_value=act), mock.patch.object(F, 'watch_screen', return_value=watch):
             st = F.Settle.from_args(a)
             return st.finish(out)
 
@@ -324,10 +294,10 @@ class Effect(unittest.TestCase):
                                          'target': 'Sell'})
         self.assertEqual((out['settled'], out['settle_ms']), (True, 640))
 
-    def test_tree_change_with_identical_pixels_warns_without_failing_strict(self):
+    def test_tree_change_without_a_screen_change_warns_without_failing_strict(self) -> None:
         watch = {'settled': True, 'changed': False, 'changes': 0, 'app_ms': 700, 'wall_ms': 700, 'animating': None}
         result = self.settle('swipe', {'ok': True, 'injector': 'done'}, watch, after_nodes=self.NODES[:2],
-                             raw=bytes(F.FB_BYTES), strict=True)
+                             raw=True, strict=True)
         self.assertEqual(result['injector'], 'done')
         effect = result['effect']
         self.assertFalse(effect['screen_changed'])
@@ -335,8 +305,8 @@ class Effect(unittest.TestCase):
         self.assertTrue(effect['screen_may_be_stale'])
         self.assertEqual(effect['check'], "frostline logs --run s --native --grep 'frostline-host-request throttled'")
         self.assertIn(effect['note'], '\n'.join(F.H.render(F.UIO, 'swipe', result)))
-        missing_pixels = self.settle('swipe', {'ok': True}, watch, after_nodes=self.NODES[:2])
-        self.assertNotIn('screen_may_be_stale', missing_pixels['effect'])
+        no_record = self.settle('swipe', {'ok': True}, watch, after_nodes=self.NODES[:2])
+        self.assertNotIn('screen_may_be_stale', no_record['effect'])
 
     def test_tap_on_a_covered_button_says_so_and_strict_fails(self):
         w = {'settled': True, 'changed': False, 'changes': 0, 'app_ms': 700, 'wall_ms': 700, 'animating': None}
@@ -354,17 +324,28 @@ class Effect(unittest.TestCase):
         self.assertIn('long press', out['effect']['note'])
 
     def test_dj_tap_is_not_navigation_when_only_the_banner_moves(self):
-        # Masked DJ seq 776: a true pixel change in the moving banner, while the same feed stays visible.
-        banner = [335, 100, 67, 64]
-        base = bytes(F.FB_BYTES)
-        frame = bytearray(base)
-        frame[100 * F.ROW + 4 * 336] = 255
-        w = {'settled': True, 'changed': True, 'changes': 4, 'app_ms': 1010, 'wall_ms': 1010, 'animating': banner}
-        with mock.patch.object(F, 'frame_bytes', side_effect=[base, bytes(frame), bytes(frame)]), \
+        # Masked DJ seq 776: the banner keeps animating (its layer is damaged every update), while the same feed stays visible.
+        # r7: the real watch over the activity record proves the banner a loop, takes its early rounds back from "changed",
+        # and the tap on it reads as an animating target, not a screen change or a navigation.
+        banner = (335, 100, 67, 64)
+        elapsed = [0.0]
+
+        def advance(dt: float) -> None:
+            elapsed[0] = round(elapsed[0] + dt, 6)
+        reads = {'n': 0}
+
+        def read(s: object) -> dict[str, Any]:
+            reads['n'] += 1
+            return record(reads['n'], 0, banner)
+        with mock.patch.object(F.time, 'monotonic', side_effect=lambda: elapsed[0]), \
+                mock.patch.object(F.time, 'sleep', side_effect=advance), \
+                mock.patch.object(F, 'screen_activity', side_effect=read), \
+                mock.patch.dict(os.environ, {'FROSTLINE_SETTLE_PIXELS': '0'}), \
+                mock.patch.object(F, 'frame_bytes', side_effect=AssertionError('the settle read pixels')), \
                 mock.patch.object(F, 'session_time_scale', return_value=1):
             a = argparse.Namespace(cmd='tap-label', strict=False)
-            with mock.patch.object(F, 'watch_screen', return_value=w), mock.patch.object(
-                    F, 'get_tree', return_value={'nodes': self.NODES}), mock.patch.object(F, 'scene_orientation', return_value=1):
+            with mock.patch.object(F, 'get_tree', return_value={'nodes': self.NODES}), \
+                    mock.patch.object(F, 'scene_orientation', return_value=1):
                 out = F.Settle({}, a).arm().finish({'ok': True, 'tap': [352, 120]})
         self.assertFalse(out['effect']['screen_changed'])
         self.assertFalse(out['effect']['navigated'])

@@ -17,6 +17,12 @@
     "digest": "e5631143cf60f75e8cffd4450d1f91fb6db8dbaca3cfbe58b692473ab94dc0bb"
    }
   },
+  "canon/stack/harness/drive.py": {
+   "offset": {
+    "count": 2,
+    "digest": "78e1ac5d74ce2b9c23d14f4dd25722054406aac624cf579813b1be9fd00719f7"
+   }
+  },
   "canon/stack/kit/build.sh": {
    "version": {
     "count": 1,
@@ -37,12 +43,6 @@
    "version": {
     "count": 6,
     "digest": "84f5d96be3bf0368ec595ae0c390f1766078037a4b4adeb6d9d86cf9126c3ab7"
-   }
-  },
-  "canon/stack/harness/drive.py": {
-   "offset": {
-    "count": 2,
-    "digest": "78e1ac5d74ce2b9c23d14f4dd25722054406aac624cf579813b1be9fd00719f7"
    }
   },
   "canon/stack/runner/launch.py": {
@@ -141,12 +141,18 @@
   },
   "canon/stack/tools/frostline_core.py": {
    "offset": {
-    "count": 14,
-    "digest": "ac3aee3c4032f31f34c01365e669f1e98b0d879793d683195a0365dd8561b694"
+    "count": 12,
+    "digest": "eceb5f80f81a6405c6e9c908c278e63ee1d6235e1af510d070601f8bbd811bef"
    },
    "version": {
     "count": 1,
     "digest": "83a14616e9fa6b8969ed5242c18d40d0c408b73e1d9025282e5bf0bf9f9eed36"
+   }
+  },
+  "canon/stack/tools/frostline_demand.py": {
+   "offset": {
+    "count": 5,
+    "digest": "578f9abcf3e8c224c48ea5d01fe989601bd7e936bed5f2765fffebbac9efabda"
    }
   },
   "canon/stack/tools/frostline_doctor.py": {
@@ -543,8 +549,8 @@
   },
   "runtime/arm-genuine-ca/genuine_ca_output.m": {
    "offset": {
-    "count": 85,
-    "digest": "7427e0e356bf154e2b287b5fdde88ff0a7f3bff8d990849f1deef299dc9d2469"
+    "count": 94,
+    "digest": "a6b128b03b38968530578c3840044e2e542d8c6174490c2b6d91b4a54901b635"
    },
    "version": {
     "count": 5,
@@ -1163,8 +1169,8 @@
   },
   "runtime/demoapp-launch/run.py": {
    "offset": {
-    "count": 30,
-    "digest": "796de725229300d86127f8a07ffcb85445511b21354f797c2a990a28f83cccde"
+    "count": 33,
+    "digest": "aaf3e456a7714ac44414ba7cd20e85551b0b74bee5848d459052d6033021e983"
    },
    "version": {
     "count": 34,

@@ -88,28 +88,31 @@ class Watch(unittest.TestCase):
         self.assertEqual(w.loop_ms(), 400)
 
     def test_whole_frame_hold_restarts_after_status_bar_change_and_missing_frame(self):
+        # r7: the activity record; --full-frame counts the status rows, and no record never counts toward the hold
         clock = [0.0]
-        base = bytes(F.FB_BYTES)
-        changed = bytes([1]) + base[1:]
 
-        def frame(_session):
+        def activity(_session):
             if clock[0] < 0.2:
-                return base
+                return {'count': 1, 'ns': 0, 'box': (0, 0, 402, 874), 'served': 0, 'rasterized': 0}
             if clock[0] < 0.4:
-                return changed
+                return {'count': 2, 'ns': 0, 'box': (300, 10, 60, 30), 'served': 0, 'rasterized': 0}   # the status bar
             if clock[0] < 0.55:
                 return None
-            return changed
+            return {'count': 2, 'ns': 0, 'box': (300, 10, 60, 30), 'served': 0, 'rasterized': 0}
 
         def sleep(seconds):
             clock[0] += seconds
 
         fake_time = SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)
-        with mock.patch.object(F, 'time', fake_time), mock.patch.object(F, 'frame_bytes', side_effect=frame):
+        with mock.patch.object(F, 'time', fake_time), mock.patch.object(F, 'screen_activity', side_effect=activity), \
+                mock.patch.object(F, 'session_time_scale', return_value=1), mock.patch.object(F, 'screen_size', return_value=(402, 874)), \
+                mock.patch.object(F, 'frame_bytes', side_effect=AssertionError('wait-stable read pixels')):
             out = F.watch_screen({}, 0.5, 2, loops=False, full_frame=True)
         self.assertTrue(out['settled'])
         self.assertEqual(out['changes'], 1)
         self.assertGreaterEqual(out['wall_ms'], 1050)
+        base = bytes(F.FB_BYTES)
+        changed = bytes([1]) + base[1:]
         self.assertEqual(F.tile_hashes(base), F.tile_hashes(changed))
         self.assertNotEqual(F.tile_hashes(base, full_frame=True), F.tile_hashes(changed, full_frame=True))
 

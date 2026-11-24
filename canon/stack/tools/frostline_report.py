@@ -787,7 +787,18 @@ def collect_live_frame(session, shots_dir):
     if st == 'ready' and not stuck:
         return 0   # a healthy ready session already saved its screenshots
     label = ('%s-no-first-ui' % st) if stuck else st
-    src = Path((session or {}).get('frames') or '') / 'display.rgba'
+    frames = Path((session or {}).get('frames') or '')
+    src = frames / 'display.rgba'
+    # active-density r7: DisplayHost draws no frame while nobody consumes pixels, so a launch that drew a splash and then stuck
+    # would hand over that first frame. Ask for the current tree; a request DisplayHost did not answer (it is wedged or gone)
+    # still gives the last frame it drew, named as such.
+    try:
+        import frostline_demand as DEMAND
+        served = DEMAND.fresh_frame(frames)['served']
+    except (ImportError, OSError):
+        served = False
+    if not served:
+        label += '-stale'
     try:
         raw = src.read_bytes()
     except OSError:

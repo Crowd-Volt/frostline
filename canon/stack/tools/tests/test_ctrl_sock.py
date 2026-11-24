@@ -20,6 +20,7 @@ from unittest import mock
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 import frostline_ctrl_sock as CTRL  # noqa: E402
+from _activity import present_bytes  # noqa: E402
 
 
 class ControlSocket(unittest.TestCase):
@@ -471,7 +472,7 @@ class CliBridge(unittest.TestCase):
     def test_present_wait_samples_the_bound_frames_directory(self):
         count = 11
         present = self.frames / 'display.present'
-        present.write_bytes(self.cli._FLOW_PRESENT.pack(0x52504c46, 1, 2, count, 0, 0, 0, 0, 0, 0, 0))
+        present.write_bytes(present_bytes(count=count))   # r7: present_wait samples the activity count (+192)
         with self.cli._control_server(self.session):
             self.assertEqual(self.cli._control_socket_call(self.session, 'present_wait', after=10, timeout_ms=100),
                              {'count': count})
@@ -562,7 +563,7 @@ class CliBridge(unittest.TestCase):
 
     def test_present_samples_follow_the_pinned_generation_only(self):
         present = self.frames / 'display.present'
-        present.write_bytes(self.cli._FLOW_PRESENT.pack(0x52504c46, 1, 2, 11, 0, 0, 0, 0, 0, 0, 0))
+        present.write_bytes(present_bytes(count=11))   # r7: the activity count (+192)
         with self.cli._control_server(self.session):
             self.assertEqual(self.cli._control_socket_call(self.session, 'present_wait', after=10, timeout_ms=100), {'count': 11})
             os.rename(self.frames, self.top / 'frames.g1')       # the archive keeps its old count; nothing new is published yet

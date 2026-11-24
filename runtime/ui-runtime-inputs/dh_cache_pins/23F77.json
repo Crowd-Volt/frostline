@@ -365,6 +365,28 @@
     }
    ],
    "source": "arm-genuine-ca/sw_ignore_alpha.h"
+  },
+  {
+   "id": "demand.raster-slot",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x239aa8",
+   "bytes": "29f140f9",
+   "words": [
+    "f940f129"
+   ],
+   "source": "arm-genuine-ca/genuine_ca_output.m"
+  },
+  {
+   "id": "demand.raster-call",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x239ac0",
+   "bytes": "20013fd6",
+   "words": [
+    "d63f0120"
+   ],
+   "source": "arm-genuine-ca/genuine_ca_output.m"
   }
  ],
  "code": [
@@ -457,14 +479,16 @@
     "0x1057fc",
     "0x10d0c0",
     "0x10d2a8",
-    "0xe7ed8"
+    "0xe7ed8",
+    "0x239ac0"
    ],
    "sizes": [
     16,
     16,
     16,
     32,
-    48
+    48,
+    16
    ],
    "hosts": [
     "QuartzCore"
@@ -474,7 +498,8 @@
     "genuine_ca_output.m cvdmg_hook",
     "sw_raster_pool.h",
     "sw_sdf_memo.h",
-    "sw_hidden_skip.h"
+    "sw_hidden_skip.h",
+    "genuine_ca_output.m cvDemandInstall"
    ]
   },
   {

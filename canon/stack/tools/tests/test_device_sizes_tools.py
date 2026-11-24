@@ -144,6 +144,12 @@ class DeviceProfilesCatalog(unittest.TestCase):
 
 
 class DynamicFrameAndReadiness(unittest.TestCase):
+    def setUp(self) -> None:
+        # frames folders with a frame and no DisplayHost: the request for a fresh frame is not under test here
+        env = mock.patch.dict(os.environ, {'FROSTLINE_DEMAND': '0'})
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_frame_bytes_accepts_every_profile_size_and_rejects_mismatch(self):
         with tempfile.TemporaryDirectory() as td:
             for pid, (w, h) in FIVE.items():
@@ -343,6 +349,11 @@ class CliAndStatusContracts(unittest.TestCase):
 
 
 class CrossToolContracts(unittest.TestCase):
+    def setUp(self) -> None:
+        env = mock.patch.dict(os.environ, {'FROSTLINE_DEMAND': '0'})
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_report_collect_live_frame_accepts_393x852(self):
         with tempfile.TemporaryDirectory() as td:
             fr = Path(td) / 'frames'

@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from test_flow_maestro import F
+from _activity import Sequence
 
 
 def btn(label='Text me a code'):
@@ -10,12 +11,11 @@ def btn(label='Text me a code'):
 
 
 def frame(*boxes):
-    raw = bytearray(F.FB_BYTES)
-    for x0, y0, x1, y1 in boxes:
-        for y in range(y0, y1):
-            for x in range(x0, x1):
-                raw[(y*402+x)*4] = 255
-    return bytes(raw)
+    """r7: the screen as the activity record sees it: a state per frame; a box drawn is one update damaging that box"""
+    if not boxes:
+        return 'still'
+    x0, y0, x1, y1 = boxes[-1]
+    return (('frame', *boxes), (x0, y0, x1 - x0, y1 - y0))
 
 
 class TapRetry(unittest.TestCase):
@@ -24,7 +24,9 @@ class TapRetry(unittest.TestCase):
         frames, trees = list(frames), list(trees)
         with patch.object(F, 'flow_find', side_effect=lambda s, sel, t: (btn(), trees[0])), \
              patch.object(F, 'get_tree', side_effect=lambda s: {'nodes': trees[-1]}), \
-             patch.object(F, 'flow_frame', side_effect=lambda s: (frames.pop(0) if len(frames) > 1 else frames[0], {})), \
+             patch.object(F, 'screen_activity', side_effect=Sequence(frames).read), \
+             patch.object(F, 'screen_size', return_value=(402, 874)), \
+             patch.object(F, 'flow_frame', side_effect=AssertionError('the tap retry read pixels')), \
              patch.object(F, 'send_plan', side_effect=lambda s, plan, **k: taps.append(plan)), \
              patch.object(F, 'flow_settle', return_value=True), patch.object(F, 'plan_tap', side_effect=lambda x, y, **k: (x, y)), \
              patch.object(F, '_ready_to_tap', return_value={'waited': False}):

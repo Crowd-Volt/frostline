@@ -1,6 +1,7 @@
 """CLI declarations and effects for lifecycle."""
 
 import argparse
+import contextlib
 import fcntl
 import json
 import math
@@ -1967,6 +1968,35 @@ class TestArgs:
     )
 
 
+class TestPixels:
+    """active-density r7: XCTest UI tests take screenshots and compare pixels inside the device (testmanagerd reads
+    /frames/display.rgba), so DisplayHost must draw every frame while this iteration's own device runs. The lease is taken by
+    poll() on THIS iteration's own session, as soon as that session has its frames (a no_wait `up` writes the session as
+    `booting` without them; the supervisor adds `frames` when the runner has made the prefix): a session another command left
+    up, or none, is not the test's. The lease does not wait for the first frame. close() before the device goes down."""
+
+    __test__ = False
+
+    def __init__(self, host: Host, cfg: dict, iname: str) -> None:
+        self.host, self.iname = host, iname
+        self.wanted = bool(cfg.get("ui_target"))
+        self.stack = contextlib.ExitStack()
+        self.held = False
+
+    def poll(self) -> bool:
+        if self.held or not self.wanted:
+            return self.held
+        own = self.host.read_session() or {}
+        if own.get("id") == self.iname and own.get("frames"):
+            self.stack.enter_context(self.host.pixel_lease(own, fresh=False))
+            self.held = True
+        return self.held
+
+    def close(self) -> None:
+        self.stack.close()
+        self.held = False
+
+
 def run_test(a: TestArgs | argparse.Namespace, host: Host) -> Result:
     import frostline_test as ft
 
@@ -2212,68 +2242,80 @@ def _cmd_test(
                 and host.supervisor_alive(s2)
             )
 
-        same_ctx = None
-        app_run = None
-        while (
-            host.time.time() < t0 + 240 * max(1, getattr(a, "time_scale", 1) or 1)
-            and alive(iname)
-            and app_run is None
-            and not host._test_launch_blocked(host.read_session() or {}, iname, None)
-        ):
-            # lab 4 L4-0100: a device takes its own run (the newest run may be another device's); solo unchanged
-            app_run = (
-                host.own_app_run(host.read_session() or {})
-                if host.DEVICE
-                else (
-                    host.own_app_run(host.read_session() or {})
-                    or host._app_run_since(t0)
-                )
-            )  # canon4.18
-            host.time.sleep(1)
-        blocked = None
+        pixels = TestPixels(
+            host, cfg, iname
+        )  # active-density r7: UI tests read the device's pixels
 
-        def launch_failed(iname: str, app_run: Path | None) -> bool:
-            nonlocal blocked
-            blocked = host._test_launch_blocked(
-                host.read_session() or {}, iname, app_run
-            )
-            return blocked is not None
-
-        if not app_run:
-            launch_failed(iname, app_run)
-        if same and app_run:
-            # the links go into the device prefix once the runtime has started (its stderr.log is open): the runtime first checks
-            # that the prefix is fresh and empty (MEASURED: links made before that refused the launch, "DNS-SD prefix is not the
-            # fresh empty owned short namespace"); the host app starts seconds later
+        try:
+            same_ctx = None
+            app_run = None
             while (
-                host.time.time() < t0 + 240
+                host.time.time() < t0 + 240 * max(1, getattr(a, "time_scale", 1) or 1)
                 and alive(iname)
-                and not (Path(app_run) / "stderr.log").exists()
-                and not launch_failed(iname, app_run)
+                and app_run is None
+                and not host._test_launch_blocked(
+                    host.read_session() or {}, iname, None
+                )
             ):
-                host.time.sleep(0.1)
-            pfx = (host.read_session() or {}).get("prefix")
-            if pfx and not blocked and alive(iname):
-                try:
-                    same_ctx = FX.SamePaths(pfx, same).__enter__()
-                    note(f"same-path links in {pfx}")
-                except FX.ExecError as e:
-                    note(f"same-path: {e}")
-        bound = t0 + a.minutes * 60 - 30
-        tsn = max(
-            1, getattr(a, "time_scale", 1) or 1
-        )  # lab 3 v61 L3-0331: the bounds are app seconds
-        stop = "no-runner"
-        if app_run and not blocked:
-            stop = ft.watch(
-                app_run,
-                alive,
-                bound,
-                a.test_hang * tsn,
-                a.stall * tsn if a.stall else a.stall,
-                note,
-                launch_failed=launch_failed,
-            )
+                # lab 4 L4-0100: a device takes its own run (the newest run may be another device's); solo unchanged
+                app_run = (
+                    host.own_app_run(host.read_session() or {})
+                    if host.DEVICE
+                    else (
+                        host.own_app_run(host.read_session() or {})
+                        or host._app_run_since(t0)
+                    )
+                )  # canon4.18
+                pixels.poll()
+                host.time.sleep(1)
+            pixels.poll()
+            blocked = None
+
+            def launch_failed(iname: str, app_run: Path | None) -> bool:
+                nonlocal blocked
+                blocked = host._test_launch_blocked(
+                    host.read_session() or {}, iname, app_run
+                )
+                return blocked is not None
+
+            if not app_run:
+                launch_failed(iname, app_run)
+            if same and app_run:
+                # the links go into the device prefix once the runtime has started (its stderr.log is open): the runtime first checks
+                # that the prefix is fresh and empty (MEASURED: links made before that refused the launch, "DNS-SD prefix is not the
+                # fresh empty owned short namespace"); the host app starts seconds later
+                while (
+                    host.time.time() < t0 + 240
+                    and alive(iname)
+                    and not (Path(app_run) / "stderr.log").exists()
+                    and not launch_failed(iname, app_run)
+                ):
+                    host.time.sleep(0.1)
+                pfx = (host.read_session() or {}).get("prefix")
+                if pfx and not blocked and alive(iname):
+                    try:
+                        same_ctx = FX.SamePaths(pfx, same).__enter__()
+                        note(f"same-path links in {pfx}")
+                    except FX.ExecError as e:
+                        note(f"same-path: {e}")
+            bound = t0 + a.minutes * 60 - 30
+            tsn = max(
+                1, getattr(a, "time_scale", 1) or 1
+            )  # lab 3 v61 L3-0331: the bounds are app seconds
+            stop = "no-runner"
+            if app_run and not blocked:
+                stop = ft.watch(
+                    app_run,
+                    alive,
+                    bound,
+                    a.test_hang * tsn,
+                    a.stall * tsn if a.stall else a.stall,
+                    note,
+                    launch_failed=launch_failed,
+                    expect=chunk or cfg.get("only_identifiers"),
+                )
+        finally:
+            pixels.close()
         note(f"iteration {iname} stop={stop} app_run={app_run}")
         try:
             host.cmd_down(argparse.Namespace(timeout=300))

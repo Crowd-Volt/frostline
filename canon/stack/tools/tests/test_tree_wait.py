@@ -139,15 +139,17 @@ class TreeWaitRule(unittest.TestCase):
 
 
 class PresentCount(unittest.TestCase):
-    def header(self, seq=2, count=41, magic=0x52504c46, version=1):
-        return fl._FLOW_PRESENT.pack(magic, version, seq, count, 123456789, 0.0, 0.0, 402, 874, 1, 0)
+    """r7: present_count is the ACTIVITY count (display.present + 192: prepared CA updates that damaged the screen, drawn or
+    not); render on demand draws no frame for an unobserved screen, so the present count would stand still"""
 
     def test_reads_the_count_and_refuses_torn_or_foreign_records(self):
+        from _activity import present_bytes
         with tempfile.TemporaryDirectory() as d:
             s = {'frames': d}
             self.assertIsNone(fl.present_count(s))
-            for data, want in ((self.header(), 41), (self.header(seq=3), None), (self.header(magic=1), None),
-                               (self.header(count=0), None), (b'short', None)):
+            for data, want in ((present_bytes(count=41), 41), (present_bytes(count=41, seq=3), None),
+                               (present_bytes(count=41, magic=1), None), (present_bytes(count=41, version=2), None),
+                               (present_bytes(present_count=9, activity=False), None), (b'short', None)):
                 (Path(d) / 'display.present').write_bytes(data)
                 self.assertEqual(fl.present_count(s), want)
 

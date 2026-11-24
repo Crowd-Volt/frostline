@@ -75,7 +75,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from functools import partial as _warm_partial
 from collections.abc import Generator
-from typing import Any, TYPE_CHECKING
+from typing import Any, TYPE_CHECKING, Protocol
 import frostline_warm_pool as WP
 import frostline_frame as FRAME   # noqa: E402
 import frostline_type_secret as TS   # cv-ci r2: flow secrets into controlled fields
@@ -234,6 +234,7 @@ if _DEV_ARG:
     if _DEV_ARG != 'auto':
         set_device(_DEV_ARG)
 import frostline_devices as DEV   # noqa: E402  (device-sizes step 1: profiles and per-run screen size)
+import frostline_demand as DEMAND   # noqa: E402  (active-density r7: render on demand, activity signal)
 SCREEN_W, SCREEN_H = 402, 874
 ROW = SCREEN_W * 4
 FB_BYTES = ROW * SCREEN_H
@@ -832,10 +833,50 @@ def session_device_type(s=None):
     return {k: info[k] for k in ('id', 'name', 'points', 'scale', 'profile_sha256')}
 
 
+_FRAME_WAIT_S = None   # how long the next frame_bytes may wait for DisplayHost's answer (None: frostline_demand.FRESH_TIMEOUT_S)
+
+
+def _answers_before(s: "LegacySession") -> dict[str, int] | None:
+    try:
+        return DEMAND.stats(frames(s))
+    except (KeyError, TypeError, OSError):
+        return None
+
+
+def _answers_since(s: "LegacySession", before: dict[str, int] | None) -> dict[str, int]:
+    """how many of this settle's frame requests DisplayHost answered with a raster and how many it served unchanged (the tree was
+    the one already in display.rgba and nothing could have changed it); empty without the record (an older DisplayHost)"""
+    after = _answers_before(s) if before is not None else None
+    if before is None or after is None:
+        return {}
+    return {'frames_rendered': max(0, after['rendered'] - before['rendered']),
+            'frames_served_unchanged': max(0, after['unchanged'] - before['unchanged'])}
+
+
+def settle_frame(s: "LegacySession") -> bytes | None:
+    """frame_bytes for a settle: one requested frame, waiting at most SETTLE_FRAME_TIMEOUT_S for it"""
+    global _FRAME_WAIT_S
+    _FRAME_WAIT_S = SETTLE_FRAME_TIMEOUT_S
+    try:
+        return frame_bytes(s)
+    finally:
+        _FRAME_WAIT_S = None
+
+
+def settle_pixels_on() -> bool:
+    """whether a tap's settle reads pixels (one frame requested per poll, at most SETTLE_PIXEL_HZ a second); FROSTLINE_SETTLE_PIXELS=0
+    keeps every settle on the signal-only activity record"""
+    return os.environ.get('FROSTLINE_SETTLE_PIXELS', '1') != '0'
+
+
 def frame_bytes(s):
+    """the current screen's pixels. active-density r7: DisplayHost draws nothing while no one consumes pixels, so this asks for
+    one fresh frame of the current tree (frostline_demand.fresh_frame) before reading. Signal-only waits must not call it:
+    they read screen_activity() (tests/test_render_demand_guard.py)."""
     w, h = screen_size(s)
     fb = w * h * 4
     try:
+        DEMAND.require_fresh(frames(s), _FRAME_WAIT_S)   # a request DisplayHost did not answer is "no frame", never the old pixels
         with open(frames(s) / 'display.rgba', 'rb') as f:
             raw = f.read(fb + 1)
         return raw if len(raw) == fb else None
@@ -996,16 +1037,12 @@ def wait_home(s, timeout, poll=0.5, settle=3, tabbar_grace=120.0):
 
 
 def ready_frame_wait(s):
-    """Wait for a pixel change, with the original one-second readiness budget."""
-    # DisplayHost timestamps the end of a render and its framebuffer copy.
-    # A render spanning the marker may still contain the scene from before the app's ready commit.
-    raw = frame_bytes(s)
-    width = screen_size(s, raw=raw)[0] if raw else SCREEN_W
-    start = content_sha(raw, w=width)
+    """Wait for the screen to change after the app's ready commit, with the original one-second readiness budget.
+    r7: the activity signal (a prepared CA update that damaged the screen, drawn or not), never a frame."""
+    start = present_count(s)
     for _ in range(50):
         time.sleep(0.02)
-        raw = frame_bytes(s)
-        if content_sha(raw, w=screen_size(s, raw=raw)[0] if raw else width) != start:
+        if present_count(s) != start:
             return 'changed'
     return 'timeout'
 
@@ -4452,6 +4489,9 @@ def _test_device():
 
 
 def cmd_test(a):
+    # XCTest UI tests take screenshots and compare pixels inside the device: run_test holds a pixel lease on each test
+    # session's own frames once that session is launched (the lease cannot be taken here: no test device exists yet, and
+    # another live device's session is not the test's)
     return LIFECYCLE.run_test(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
@@ -7631,8 +7671,19 @@ def _record_rate_end(s, hold):
     return fr
 
 
+def pixel_lease(s, fresh=True, fresh_timeout=None):
+    """active-density r7: DisplayHost draws every frame while this is held (record, UI tests, a tap's settle); a no-op
+    without a session. fresh=False: do not wait for the first frame (a lease taken while the device is still launching).
+    fresh_timeout: how long that first frame may take (a settle must not wait out the 3 s of a pixel read)"""
+    try:
+        fr = frames(s) if s else None
+    except (KeyError, TypeError, OSError):
+        fr = None
+    return DEMAND.Lease(fr, fresh=fresh, fresh_timeout=fresh_timeout) if fr is not None else contextlib.nullcontext()
+
+
 def cmd_record(a, *, session=None, redact=lambda value: value):
-    return CAPTURE.record(a, CommandHost(globals(), entry_file=CLI_FILE), session=session, redact=redact)
+    return CAPTURE.record(a, CommandHost(globals(), entry_file=CLI_FILE), session=session, redact=redact)   # holds its own pixel lease
 
 
 # ------------------------------------------------------------------------------------------- capture (lab 5 r6, plan part D)
@@ -8421,11 +8472,12 @@ class WaitWatch:
         return tuple((n.get('cls'), str(node_name(n) or '')) for n in nodes if n.get('vis')
                      and (ALERT_CLS.search(str(n.get('cls') or '')) or ALERT_WORDS.search(str(node_name(n) or ''))))
 
-    def still_for(self, nodes, frame):
+    def still_for(self, nodes, screen):
+        """seconds the labels and the screen stood still. screen: the activity count (r7: a signal, never a frame)"""
         now = self._clock()
         labels = tuple((node_name(node), node.get('f')) for node in nodes if node.get('vis') and node_name(node))
-        signature = (content_sha(frame), labels)
-        if not frame or signature != self.still_signature:
+        signature = (screen, labels)
+        if screen is None or signature != self.still_signature:
             self.still_signature, self.still_since = signature, now
         return now - self.still_since
 
@@ -9764,8 +9816,8 @@ def _moving_report(s, w, watch=None):
     sw, sh = sz
     mv = w.get('moving') or {'tiles': [], 'pct': 0.0}
     out = {'moving_pct': mv['pct'], 'still_region': []}   # always present: an animating screen with no moving tile named raised KeyError('still_region') (eval run 1, S4)
-    if mv['tiles']:
-        out['animating'] = rect = w.get('animating') or _tiles_rect(mv['tiles'], size=sz)
+    if mv['tiles'] or mv.get('box'):
+        out['animating'] = rect = w.get('animating') or mv.get('box') or _tiles_rect(mv['tiles'], size=sz)
         out['still_region'] = still_rectangles(rect, watch, size=sz) if w.get('settled') or w.get('regional') else []
         target = (read_action_evidence(s) or {}).get('target')
         out['covers_last_target'] = point_in_rect(target, rect) if target is not None else None
@@ -10319,6 +10371,8 @@ TILE_COLS, TILE_ROWS = 6, 12
 SETTLE_QUIET_S = 0.25      # nothing moved this long = still
 SETTLE_NO_CHANGE_S = 0.7   # nothing changed this long after the action = it had no visible effect
 SETTLE_MAX_S = 5.0         # give up waiting for still (settled: false); --settle-timeout
+SETTLE_PIXEL_HZ = 15       # r7: a pixel settle asks DisplayHost for at most this many frames a second (the 0.25 s quiet window sees >= 3)
+SETTLE_FRAME_TIMEOUT_S = 0.5   # r7: one requested frame may take this long; 4 misses in a row and the settle falls back to the activity signal
 REGIONAL_SHARE = 0.5      # an unproven loop must stay in one rectangle no larger than half the content
 LOOP_HOLD_S = 1.0          # ... and must have been the only thing moving this long
 SETTLE_ACTIONS = ('tap', 'double-tap', 'swipe', 'hold', 'key', 'type', 'tap-label', 'back')
@@ -10501,23 +10555,59 @@ def tiles_in(rect, start_row=STATUS_ROWS, size=None):
     return out
 
 
+LOOP_PENDING_S = 2.0   # r7 --verify: a loop must have repeated this long before it lets animation-pending through
+
+
 def watch_screen(s, quiet_s, limit_s, base=None, no_change_s=None, loops=True, poll=0.05, watch=None,
-                 loop_share=LOOP_SHARE, early_regions=False, full_frame=False, verify=False, clock_rect=None,
+                 loop_share=LOOP_SHARE, early_regions=False, full_frame=False, verify=False, clock_rect=None, pixels=False,
                  shadow: "LegacyTapShadow | None" = None,
                  read_frame: "collections.abc.Callable[[LegacySession], bytes | None] | None" = None,
                  read_time: "collections.abc.Callable[[], float] | None" = None,
                  wait: "collections.abc.Callable[[float], None] | None" = None,
                  read_monotonic_ns: "collections.abc.Callable[[], int] | None" = None):
-    """block until the screen is still (see ScreenWatch). quiet_s / limit_s / no_change_s are app seconds. With
-    no_change_s: return early when nothing at all changed in that time (an action with no visible effect). When it does
-    not settle the result says what kept moving (`moving`: tiles and share, `loop_ms`)."""
+    """block until the screen is still. quiet_s / limit_s / no_change_s are app seconds. With no_change_s: return early when
+    nothing at all changed in that time (an action with no visible effect). When it does not settle the result says what
+    kept changing (`moving`: tiles and share or the last damaged box).
+
+    active-density r7: with pixels=True (a tap's settle, wait-stable) the wait is the pixel-change watch (ScreenWatch over tile
+    hashes of display.rgba), as before render on demand: it sees what the eye sees, a spinner included. It asks DisplayHost for
+    one frame per poll, at most SETTLE_PIXEL_HZ a second, so nothing is drawn before the wait, between its polls or after it
+    ends. When no frame can be had (or FROSTLINE_SETTLE_PIXELS=0, or pixels=False) it is the signal-only wait on the activity
+    record (_watch_screen_activity). A tap shadow (`shadow`) or an injected frame reader measures the pixel watch, so either takes that route. `base` is
+    what the caller read before it acted: a list of tile hashes for the pixel watch, an activity count for the signal watch
+    (the other kind is ignored)."""
+    if (pixels or shadow is not None or read_frame is not None) and settle_pixels_on() and (base is None or isinstance(base, list)):
+        got = _watch_screen_pixels(s, quiet_s, limit_s, base if isinstance(base, list) else None, no_change_s, loops, poll, watch, loop_share, early_regions,
+                                   full_frame, verify, clock_rect, shadow, read_frame, read_time, wait, read_monotonic_ns)
+        if got is not None:
+            return got
+    return _watch_screen_activity(s, quiet_s, limit_s, base, no_change_s, loops, poll, watch, loop_share, early_regions,
+                                  full_frame, verify, clock_rect)
+
+
+def _watch_screen_pixels(s: dict[str, Any], quiet_s: float, limit_s: float, base: list[int] | None,
+                         no_change_s: float | None, loops: bool, poll: float, watch: set[int] | None, loop_share: float,
+                         early_regions: bool, full_frame: bool, verify: bool, clock_rect: tuple[int, int, int, int] | None,
+                         shadow: "LegacyTapShadow | None" = None,
+                         read_frame: "collections.abc.Callable[[LegacySession], bytes | None] | None" = None,
+                         read_time: "collections.abc.Callable[[], float] | None" = None,
+                         wait: "collections.abc.Callable[[float], None] | None" = None,
+                         read_monotonic_ns: "collections.abc.Callable[[], int] | None" = None) -> dict[str, Any] | None:
+    """the pixel-change watch (what watch_screen was before render on demand). None when the first frame cannot be read (the
+    caller falls back to the activity signal)"""
     n = session_time_scale(s)
     if verify:
         full_frame = True
     sz = screen_size(s)
-    w = ScreenWatch(base, quiet_s, loops, watch, loop_share, early_regions, 0 if full_frame else STATUS_ROWS, size=sz)
+    if read_frame is None and shadow is None and settle_frame(s) is None:
+        return None
+    reader = settle_frame if read_frame is None else read_frame
+    period = 1.0 / SETTLE_PIXEL_HZ
+    frames_read = misses = 0
+    answers = _answers_before(s)
+    w = ScreenWatch(base, quiet_s, loops, watch, loop_share, early_regions,
+                    0 if full_frame else STATUS_ROWS, size=sz)
     clock = read_time if read_time is not None else (time.monotonic if full_frame else time.time)
-    read_frame = frame_bytes if read_frame is None else read_frame
     wait = time.sleep if wait is None else wait
     started = 0
     if shadow is not None:
@@ -10538,8 +10628,16 @@ def watch_screen(s, quiet_s, limit_s, base=None, no_change_s=None, loops=True, p
         shadow.capture(previous, moved, tiles, bounds)
 
     while True:
+        began = time.monotonic()
         t = (clock() - t0) / n
-        raw = shadow.grab(read_frame, s) if shadow is not None else read_frame(s)
+        raw = shadow.grab(reader, s) if shadow is not None else reader(s)
+        if raw is None:
+            misses += 1
+            if misses >= 4 and shadow is None:   # DisplayHost does not answer: the signal-only wait takes over
+                return None
+        else:
+            misses = 0
+            frames_read += 1
         if full_frame and raw is None:
             # A gap cannot count toward a continuous hold.
             w.t0 = None
@@ -10561,14 +10659,13 @@ def watch_screen(s, quiet_s, limit_s, base=None, no_change_s=None, loops=True, p
             prev_changes = w.changes
             pending_since = t if pending_now else None
         # Only a proven repeating/looping animation (blinking caret, spinner with loop_ms) bypasses animation-pending=1.
-        # Non-repeating pending transitions (one-shots with pauses, delayed starts, or non-repeating small regions) stay
-        # unsettled until animation-pending clears for quiet_s or the wait budget runs out.
         repeating = bool(r is not None and r['animating'] and (r.get('loop_ms') or w.loop_ms()))
         anim_ok = (pending_at is None or t - pending_at >= quiet_s or repeating)
         if (r and (not verify or t < limit_s) and anim_ok
                 and (w.changed or no_change_s is None or t >= no_change_s)):
             result = {'settled': r['still'], 'changed': w.changed, 'changes': w.changes, 'app_ms': round(t * 1000),
-                      'wall_ms': round(t * 1000 * n), 'animating': r['animating']}
+                      'wall_ms': round(t * 1000 * n), 'animating': r['animating'], 'signal': 'pixels', 'frames': frames_read,
+                      **_answers_since(s, answers)}
             if r['animating']:
                 result.update(moving=r.get('moving') or w.moving(), loop_ms=r.get('loop_ms') or w.loop_ms())
                 if r.get('regional'):
@@ -10578,8 +10675,64 @@ def watch_screen(s, quiet_s, limit_s, base=None, no_change_s=None, loops=True, p
             moving = w.moving()
             rect = _tiles_rect(moving['tiles'], start_row=0, size=sz) if full_frame and moving['tiles'] else None
             return {'settled': False, 'changed': w.changed, 'changes': w.changes, 'app_ms': round(t * 1000),
-                    'wall_ms': round(t * 1000 * n), 'animating': rect, 'moving': moving, 'loop_ms': w.loop_ms()}
-        wait(min(poll, (limit_s - t) * n) if full_frame else poll)
+                    'wall_ms': round(t * 1000 * n), 'animating': rect, 'moving': moving, 'loop_ms': w.loop_ms(),
+                    'signal': 'pixels', 'frames': frames_read, **_answers_since(s, answers)}
+        wait(max(0.0, min(period - (time.monotonic() - began), (limit_s - t) * n)))
+
+
+def _watch_screen_activity(s: dict[str, Any], quiet_s: float, limit_s: float, base: list[int] | int | None = None,
+                           no_change_s: float | None = None, loops: bool = True, poll: float = 0.05,
+                           watch: set[int] | None = None, loop_share: float = LOOP_SHARE, early_regions: bool = False,
+                           full_frame: bool = False, verify: bool = False,
+                           clock_rect: tuple[int, int, int, int] | None = None) -> dict[str, Any]:
+    """the signal-only wait on the activity record (frostline_demand.ActivityWatch): prepared CA updates that damaged the
+    screen, drawn or not. It never reads pixels. A small box that keeps coming back (caret, spinner) is a loop and does not
+    hold the wait (loops=False: it does). base is the activity count read before the action (an advance since then is a
+    change). A running animation never settles: while QuartzCore reports one (frames/animation-pending), the wait holds until
+    it has been clear for quiet_s, a loop was proven from its updates, or the limit passes (settled False, `moving` and
+    `uncertain`): a spinner that makes no updates the host can see must not read as a still screen."""
+    n = session_time_scale(s)
+    sz = screen_size(s)
+    # base: the activity count the caller read before it acted (Settle.arm). An update that landed between that read and this
+    # watch's first read (a fast one-frame change while the input was still being delivered) is a change, not the baseline.
+    w = DEMAND.ActivityWatch(lambda: screen_activity(s), size=sz, status_rows=0 if full_frame else STATUS_ROWS,
+                             seed=base if isinstance(base, int) and not isinstance(base, bool) else None)
+    if watch is not None:   # wait-stable --region/--ignore: only damage that touches a watched tile counts
+        w.ignore = lambda box: not (tiles_in(list(box), size=sz) & set(watch))
+    if not loops:
+        w.loops_allowed = False
+    t0 = time.monotonic()
+    pending_at = None
+    while True:
+        now = time.monotonic()
+        t = (now - t0) / n
+        w.feed(now)
+        if animation_pending(s):
+            pending_at = t
+        quiet = w.quiet_s(now) / n
+        # animation-pending holds the wait until it has been clear for quiet_s. A loop proven from the updates (a caret, a
+        # spinner whose box keeps coming back) lets it through; under --verify only one that kept coming back for LOOP_PENDING_S.
+        # A one-shot in a small layer that ends sooner still waits for pending to clear, and a looping animation that makes no
+        # updates the host can see (REVIEW r8: a spinner settled in 0.7 s) never proves quiet: it holds to the limit.
+        anim_ok = (pending_at is None or t - pending_at >= quiet_s
+                   or (w.loop is not None and (not verify or w._blink or w.loop_age_s(now) / n >= LOOP_PENDING_S)))
+        if quiet >= quiet_s and anim_ok and (w.changed or no_change_s is None or t >= no_change_s):
+            result = {'settled': True, 'changed': w.changed, 'changes': w.changes, 'app_ms': round(t * 1000),
+                      'wall_ms': round(t * 1000 * n), 'animating': list(w.loop) if w.loop is not None else None,
+                      'signal': 'activity'}
+            if w.loop is not None:
+                result.update(moving={'tiles': [], 'pct': 0.0, 'box': list(w.loop)}, loop_ms=None)
+            return result
+        if t >= limit_s:
+            box = list(w.change_box) if w.change_box else (list(w.loop) if w.loop is not None else None)
+            pct = round(100.0 * box[2] * box[3] / float(sz[0] * sz[1]), 1) if box else 0.0
+            out = {'settled': False, 'changed': w.changed, 'changes': w.changes, 'app_ms': round(t * 1000),
+                   'wall_ms': round(t * 1000 * n), 'animating': box,
+                   'moving': {'tiles': [], 'pct': pct, 'box': box}, 'loop_ms': None, 'signal': 'activity'}
+            if pending_at is not None and t - pending_at < quiet_s:
+                out['uncertain'] = 'an animation is still running (animation-pending) and the screen sent no updates to prove it moved'
+            return out
+        time.sleep(max(0.0, min(poll, (limit_s - t) * n, max(0.005, (quiet_s - quiet) * n))))
 
 
 def action_target(out, orientation, size=None):
@@ -10611,10 +10764,26 @@ def _point_target(nodes, x, y):
 
 
 def animation_pending(s):
+    """whether QuartzCore reports a running animation (frames/animation-pending, written by DisplayHost). The folder is
+    guest-writable, so the file is opened without blocking or following a link, must be a regular file, and is read with a
+    bound: a FIFO, a link or anything else in its place is "pending unknown", which is never "no animation" (a settle does not
+    end early on it); a missing file is none"""
     try:
-        return (frames(s) / 'animation-pending').read_bytes() == b'1\n'
-    except OSError:
+        path = frames(s) / 'animation-pending'
+    except (KeyError, TypeError):
         return False
+    try:
+        fd = DEMAND._open_regular(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        return os.pread(fd, 8, 0) == b'1\n'
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
 
 
 def settle_clock(nodes):
@@ -10646,8 +10815,13 @@ class Settle:
         self.before_complete = self.after_complete = False
 
     def tiles(self):
-        raw = frame_bytes(self.s)
-        return tile_hashes(raw, full_frame=self.verify, clock_rect=self.clock_rect, size=screen_size(self.s))
+        """what the settle watch compares with: the screen's tile hashes when DisplayHost answers a frame request (the pixel watch,
+        as before render on demand); else the activity count (the signal-only watch, r7)"""
+        if settle_pixels_on():
+            raw = settle_frame(self.s)
+            if raw is not None:
+                return tile_hashes(raw, full_frame=self.verify, clock_rect=self.clock_rect, size=screen_size(self.s))
+        return present_count(self.s)
 
     def tree(self):
         orientation = scene_orientation(self.s)
@@ -10655,11 +10829,17 @@ class Settle:
         self.after_complete = not observed.get('truncated')
         return orientation, nodes_to_interface(orientation, observed.get('nodes', []), size=screen_size(self.s))
 
+    @staticmethod
+    def wanted(a: argparse.Namespace) -> bool:
+        """whether this verb waits for the screen to settle after its input (the caller then holds a pixel lease from before
+        the input until the settle ends: the settle reads pixels while DisplayHost draws every frame)"""
+        if getattr(a, 'no_wait', False) or os.environ.get('FROSTLINE_NO_WAIT') == '1':
+            return False
+        return a.cmd in SETTLE_ACTIONS or action_rows_requested(a)
+
     @classmethod
     def from_args(cls, a):
-        if getattr(a, 'no_wait', False) or os.environ.get('FROSTLINE_NO_WAIT') == '1':
-            return None
-        if a.cmd not in SETTLE_ACTIONS and not action_rows_requested(a):
+        if not cls.wanted(a):
             return None
         if a.cmd == 'tap' and getattr(a, 'text', None) is None and getattr(a, 'locate', None) is None and not isinstance(a.x, str) and (a.x is None or a.y is None):
             return None   # the verb's own usage error
@@ -10692,7 +10872,7 @@ class Settle:
 
         watch = watch_screen if shadow is None else _warm_partial(watch_screen, shadow=shadow)
         w = watch(self.s, SETTLE_QUIET_S, available(), base=self.base, no_change_s=SETTLE_NO_CHANGE_S,
-                  verify=True, clock_rect=self.clock_rect)
+                  verify=True, clock_rect=self.clock_rect, pixels=True)
         observed = None
         try:
             observed = self.tree()
@@ -10701,7 +10881,7 @@ class Settle:
             if w['settled'] and self.sig != _tree_signature(observed[1]):
                 remaining = available()
                 if remaining >= SETTLE_QUIET_S:
-                    repeat = watch(self.s, SETTLE_QUIET_S, remaining, base=self.tiles(), verify=True, clock_rect=self.clock_rect)
+                    repeat = watch(self.s, SETTLE_QUIET_S, remaining, base=self.tiles(), verify=True, clock_rect=self.clock_rect, pixels=True)
                     final = self.tree()
                     w.update(settled=bool(repeat['settled'] and available() and _tree_signature(observed[1]) == _tree_signature(final[1])),
                              changed=w['changed'] or repeat['changed'], animating=repeat['animating'])
@@ -10727,12 +10907,18 @@ class Settle:
             watch = watch_screen if watcher is None else watcher
             if shadow is not None:
                 watch = _warm_partial(watch, shadow=shadow)
-            w = watch(self.s, SETTLE_QUIET_S, self.limit, base=self.base, no_change_s=SETTLE_NO_CHANGE_S)
+            # an injected watcher or a tap shadow measures the pixel watch itself (a shadow forces that route)
+            if watcher is None and shadow is None:
+                w = watch(self.s, SETTLE_QUIET_S, self.limit, base=self.base, no_change_s=SETTLE_NO_CHANGE_S, pixels=True)
+            else:
+                w = watch(self.s, SETTLE_QUIET_S, self.limit, base=self.base, no_change_s=SETTLE_NO_CHANGE_S)
         moving = w['animating']
         screen_changed = w['changed']
-        if moving and self.base is not None:
+        # r7: with pixels (a lease): the tiles outside the moving region are compared, as before; without: changed = activity
+        # outside the status rows and any proven loop box (watch_screen)
+        if moving and isinstance(self.base, list):
             after_tiles = self.tiles()
-            if after_tiles is not None:
+            if isinstance(after_tiles, list):
                 ignored = tiles_in(moving, start_row=0 if self.verify else STATUS_ROWS, size=sz)
                 screen_changed = any(a != b for i, (a, b) in enumerate(zip(self.base, after_tiles)) if i not in ignored)
         motion = rect_to_interface(self.orientation, moving, size=sz)
@@ -10778,7 +10964,7 @@ class Settle:
                     effect.update(covered=False, target_hittable=True)
         if screen_changed is False and self.base is not None and w['settled'] and effect['tree_changed'] is True:
             run = Path(self.s.get('run') or 'last').name
-            effect.update(screen_may_be_stale=True, note='Screen may be stale. The tree changed while the pixels stayed the same.',
+            effect.update(screen_may_be_stale=True, note='Screen may be stale. The tree changed while the screen showed no change.',
                           check="frostline logs --run %s --native --grep 'frostline-host-request throttled'" % shlex.quote(run))
         none = not screen_changed and not effect['tree_changed']
         if none and effect.get('target_animating') and self.base is not None:
@@ -10787,7 +10973,8 @@ class Settle:
             none = TJ.rejudge_after_animation(
                 self, effect,
                 lambda limit: watch_screen(self.s, SETTLE_QUIET_S, limit, base=self.base, loops=False,
-                                           full_frame=self.verify, verify=self.verify, clock_rect=self.clock_rect),
+                                           full_frame=self.verify, verify=self.verify, clock_rect=self.clock_rect,
+                                           pixels=isinstance(self.base, list)),
                 _tree_signature, ignored)
         if none:
             if self.cmd == 'swipe':
@@ -10963,11 +11150,21 @@ class Expect:
 
     def arm(self):
         """before the action: what the screen is now"""
-        if self.change:   # two looks 50 ms apart: a screen that is already moving makes "it changed" prove nothing
-            first = content_sha(frame_bytes(self.s))
+        if self.change:   # two checks 50 ms apart: a screen that is already moving makes "it changed" prove nothing
+            # r7: the activity signal (a prepared CA update damaged the content), never a frame
+            seen = []
+
+            def read():
+                seen.append(screen_activity(self.s))
+                return seen[-1]
+            busy = DEMAND.ActivityWatch(read, size=self.size, status_rows=STATUS_ROWS)
+            busy.feed(time.monotonic())
             time.sleep(0.05)
-            self.base_sha = content_sha(frame_bytes(self.s))
-            self.busy = first != self.base_sha
+            self.busy = busy.feed(time.monotonic()).changed
+            # the base is the second check: "it changed" is measured from there (one read, not a third)
+            first = [seen[-1]]
+            self.base_sha = DEMAND.ActivityWatch(lambda: first.pop() if first else screen_activity(self.s), size=self.size,
+                                                 status_rows=STATUS_ROWS).feed(time.monotonic())
         if self.navigated:
             self.base_nodes = get_tree(self.s).get('nodes', [])
         return self
@@ -10990,8 +11187,8 @@ class Expect:
         changed, nodes, unmet, seen = not self.change, [], [], {}
         baseline = self.base_nodes
         while True:
-            if not changed:
-                changed = content_sha(frame_bytes(self.s)) != self.base_sha
+            if not changed and self.base_sha is not None:
+                changed = self.base_sha.feed(time.monotonic()).changed
             unmet = []
             if need_tree:
                 nodes = get_tree(self.s).get('nodes', [])
@@ -12630,16 +12827,19 @@ def shadow_app_epoch(s: "LegacySession") -> int | None:
 
 
 def present_count(s, *, pinned_frames=None):
-    """the display's present count (FRAMES/display.present), or None: no record, a torn read, another layout"""
+    """active-density r7: the display's ACTIVITY count (display.present + 192: prepared CA updates that damaged the screen,
+    drawn or not), or None: no record yet. Render on demand draws no frame for an unobserved screen, so the present count
+    would stand still while the tree changes; the activity count does not."""
     try:
-        fr = frames(s) if pinned_frames is None else pinned_frames
-        data, _ = _flow_read_file(fr / 'display.present', _FLOW_PRESENT.size, nofollow=bool(pinned_frames))
-        h = _FLOW_PRESENT.unpack(data)
-        if h[:2] != (0x52504c46, 1) or h[2] & 1 or not h[3]:
-            return None
-        return h[3]
+        a = screen_activity(s) if pinned_frames is None else DEMAND.activity(pinned_frames)
+        return None if a is None else a['count']
     except Exception:   # noqa: BLE001 - no record: every check reads the tree, as before
         return None
+
+
+def screen_activity(s):
+    """the activity record of s's display (frostline_demand.activity), or None"""
+    return DEMAND.activity(frames(s))
 
 
 class TreeWait:
@@ -12715,16 +12915,12 @@ class TreeWait:
 
 
 def _last_present_age(s):
-    """seconds since the display last presented a frame (its present record, CLOCK_MONOTONIC), or None if unknown"""
+    """seconds since the screen last changed (activity record, device CLOCK_MONOTONIC), or None if unknown"""
     try:
         if session_time_scale(s) != 1:
             return None   # device time runs at another rate: no cheap comparison
-        data, _ = _flow_read_file(frames(s) / 'display.present', _FLOW_PRESENT.size)
-        h = _FLOW_PRESENT.unpack(data)
-        if h[:2] != (0x52504c46, 1) or not h[4]:
-            return None
-        return (time.clock_gettime_ns(time.CLOCK_MONOTONIC) - h[4]) / 1e9
-    except Exception:   # noqa: BLE001 - no record: fall back to the pixel wait
+        return DEMAND.last_change_age_s(frames(s))
+    except Exception:   # noqa: BLE001 - no record: the settle below waits
         return None
 
 
@@ -12904,6 +13100,9 @@ def flow_frame(s):
     sw, sh = screen_size(s) if 'screen_size' in globals() else (SCREEN_W, SCREEN_H)
     fb = sw * sh * 4
     meta = {'quality': 'unavailable', 'source': None, 'producer_health': 'unknown', 'torn_attempts': 0}
+    fresh = DEMAND.fresh_frame(fr, _FRAME_WAIT_S)   # r7: a pixel reader; DisplayHost draws the current tree once before it is read
+    if not fresh['served']:   # the request went unanswered: whatever is in display.rgba may be an old tree
+        return None, dict(meta, quality='render-unanswered', render=fresh)
     for attempt in range(3):
         meta['attempts'] = attempt + 1
         try:
@@ -13024,11 +13223,134 @@ def _settle_after_flow_tap(s, state):
     evidence = {}
     if flow_settle(s, evidence=evidence):
         counts = evidence.get('counts')
-        if counts and not any(counts[kind] for kind in ('missing', 'torn', 'restart')):
+        if counts and not any(counts.get(kind) for kind in ('missing', 'torn', 'restart')):
             state['_settle_floor'] = (_ui_generation(s), sent)
 
 
-def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False, clock=None, frame=None, quiet_floor=None):
+class FlowClock(Protocol):
+    """what a flow settle needs of a clock: the time module, or a test's fake"""
+
+    def monotonic(self) -> float: ...
+
+    def sleep(self, seconds: float, /) -> object: ...
+
+    def time(self) -> float: ...
+
+
+_FLOW_FRAME_GIVE_UP = 2   # unanswered frame requests in a row (<= 0.5 s each) before a flow settle falls back to the activity record
+
+
+def _settle_flow_frame(s: "LegacySession") -> "tuple[bytes | None, dict[str, Any]]":
+    """flow_frame for a flow settle: one requested frame, waiting at most SETTLE_FRAME_TIMEOUT_S for it"""
+    global _FRAME_WAIT_S
+    _FRAME_WAIT_S = SETTLE_FRAME_TIMEOUT_S
+    try:
+        return flow_frame(s)
+    finally:
+        _FRAME_WAIT_S = None
+
+
+def flow_settle(s: "LegacySession", ms: int = 500, timeout: float = 3.0, *, evidence: "dict[str, Any] | None" = None,
+                trace: bool = False, clock: "FlowClock | None" = None,
+                frame: "collections.abc.Callable[[LegacySession], tuple[bytes | None, dict[str, Any]]] | None" = None,
+                read: "collections.abc.Callable[[], dict[str, Any] | None] | None" = None,
+                quiet_floor: "float | None" = None) -> bool:
+    """True once the screen was quiet for `ms`; a timeout is nonfatal (False).
+
+    active-density r7: the same mechanism as a tap's settle. The wait samples frames (one requested frame per poll, at most
+    SETTLE_PIXEL_HZ a second, so nothing is drawn before it, between polls or after it) and applies the caret/loop mask to them
+    (_flow_settle_pixels); a frame sampler the caller injects (`frame`) is used as it is. When DisplayHost does not answer
+    (_FLOW_FRAME_GIVE_UP in a row), or FROSTLINE_SETTLE_PIXELS=0, or a `read` of the activity record or a `clock` is injected, it is the
+    signal-only wait on the activity record (_flow_settle_activity), which also holds while QuartzCore reports an animation."""
+    real_clock = clock is None   # a clock the caller injects is a test's: its settle never samples frames of a real device
+    clock = time if clock is None else clock
+    if frame is not None:
+        return bool(_flow_settle_pixels(s, ms, timeout, evidence=evidence, trace=trace, clock=clock, frame=frame, quiet_floor=quiet_floor))
+    if read is None and real_clock and settle_pixels_on():
+        start = clock.monotonic()
+        got = _flow_settle_pixels(s, ms, timeout, evidence=evidence, trace=trace, clock=clock, frame=_settle_flow_frame,
+                                  quiet_floor=quiet_floor, poll_s=1.0 / SETTLE_PIXEL_HZ, give_up_after=_FLOW_FRAME_GIVE_UP)
+        if got is not None:
+            return got
+        timeout = max(0.0, timeout - (clock.monotonic() - start))
+        quiet_floor = None   # the pixel wait found no frame: the quiet that was seeded for it proves nothing here
+    return _flow_settle_activity(s, ms, timeout, evidence=evidence, trace=trace, clock=clock, read=read, quiet_floor=quiet_floor)
+
+
+def _flow_settle_activity(s: "LegacySession", ms: int = 500, timeout: float = 3.0, *, evidence: "dict[str, Any] | None" = None,
+                          trace: bool = False, clock: "FlowClock | None" = None,
+                          read: "collections.abc.Callable[[], dict[str, Any] | None] | None" = None,
+                          quiet_floor: "float | None" = None) -> bool:
+    """True once the screen did not change for `ms` (activity record: no prepared CA update damaged the content below the
+    status rows, a text caret's blink aside); a timeout is nonfatal (False).
+
+    active-density r7: a signal-only wait. It never reads pixels (DisplayHost draws none while nobody consumes them).
+    quiet_floor (time.monotonic instant): the quiet that already passed counts, from the later of quiet_floor and the
+    screen's last change. Evidence is filled in place (trace adds at most 128 records)."""
+    clock = time if clock is None else clock
+    read = read or (lambda: screen_activity(s))
+    start = clock.monotonic()
+    deadline = start + timeout
+    floor = None
+    if quiet_floor is not None and session_time_scale(s) == 1:
+        a = read()
+        last = (a['ns'] / 1e9) if a and a.get('ns') else None
+        floor = None if a is None else max(quiet_floor, last) if last is not None else quiet_floor
+        if floor is not None and floor > start:   # a seed is never in the future
+            floor = None
+    w = DEMAND.ActivityWatch(read, size=screen_size(s) if 'screen_size' in globals() else (SCREEN_W, SCREEN_H),
+                             status_rows=STATUS_ROWS, floor=floor)
+    w.spinners = False   # Maestro's waitForAnimationToEnd: only a caret blink is masked; a spinner is still an animation
+    records, best, settled, dropped = [], 0.0, False, 0
+    last_change = None
+    pending_at = None   # the last instant QuartzCore reported a running animation (frames/animation-pending)
+    while True:
+        changes = w.changes
+        w.feed(clock.monotonic())
+        now = clock.monotonic()   # a check that ends past the deadline proves nothing
+        if animation_pending(s):
+            pending_at = now
+        if w.changes != changes:
+            last_change = now - start
+        quiet = w.quiet_s(now)
+        best = max(best, quiet)
+        if trace:
+            if len(records) < 128:
+                records.append(dict(elapsed=round(now - start, 4), count=w.last, quiet_ms=round(quiet * 1000, 3),
+                                    changes=w.changes, loops=w.loops, missing=w.missing, restarts=w.restarts))
+            else:
+                dropped += 1
+        # a running animation that sent the host no updates is not a still screen (r8: a spinner read as settled in 0.7 s); only
+        # a loop proven from its updates (a caret's blink) lets the wait end while QuartzCore still reports one
+        running = pending_at is not None and w.loop is None and now - pending_at < ms / 1000.0
+        settled = quiet >= ms / 1000.0 and now <= deadline and not running
+        if settled or now >= deadline:
+            break
+        clock.sleep(max(0, min(.05, deadline - now, ms / 1000.0 - quiet)))
+    # a missing, torn or restarted record is a gap in the signal: never "quiet", and named as such
+    reason = ('quiet' if settled else 'capture-unavailable' if w.missing or w.restarts
+              else 'content-changed' if w.changes else 'animation-running' if pending_at is not None and w.loop is None else 'deadline')
+    if evidence is not None:
+        evidence.update(reason=reason, achieved_quiet_ms=round(best * 1000, 3), final_quiet_ms=round(quiet * 1000, 3),
+                        last_change_elapsed=last_change, elapsed=clock.monotonic() - start,
+                        counts=dict(checks=w.records, changes=w.changes, loops=w.loops, missing=w.missing,
+                                    restart=w.restarts), signal='activity',
+                        region=[0, STATUS_ROWS] + list(screen_size(s) if 'screen_size' in globals() else (SCREEN_W, SCREEN_H)),
+                        quiet_ms=ms, timeout_ms=timeout * 1000)
+        if floor is not None:
+            evidence['quiet_seeded_s'] = round(start - floor, 3)
+        if w.loop is not None:
+            evidence['masked'] = dict(bounds=list(w.loop), changes=w.loops,
+                                      why='thin blinking region (text caret)' if w._blink else 'small region that keeps repeating (spinner)')
+        if trace:
+            evidence['trace'] = dict(records=records, truncated=bool(dropped), dropped=dropped, max_records=128)
+    return settled
+
+
+def _flow_settle_pixels(s: "LegacySession", ms: int = 500, timeout: float = 3.0, *, evidence: "dict[str, Any] | None" = None,
+                        trace: bool = False, clock: "FlowClock | None" = None,
+                        frame: "collections.abc.Callable[[LegacySession], tuple[bytes | None, dict[str, Any]]] | None" = None,
+                        quiet_floor: "float | None" = None, poll_s: float = .05, give_up_after: "int | None" = None) -> "bool | None":
     """Return a bool for sampled raw-RGBA quiet; timeout remains nonfatal.
 
     Clock and sampler overrides are local to this call. The cache-build
@@ -13036,6 +13358,10 @@ def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False, clock=Non
     the detector's deadline from another thread.
     Optional evidence is filled in-place. Diagnostics retain no raw frames and
     cap at 128 records and 8 MiB serialized, including the final summary.
+
+    active-density r7: the default sampler requests one frame per poll (flow_frame asks DisplayHost), so the frames are the
+    current tree and nothing is drawn between polls. poll_s is the pause after a sample; give_up_after: that many unanswered
+    frames in a row return None (the caller falls back to the activity record) instead of waiting out the timeout.
     """
     clock = time if clock is None else clock
     sample = flow_frame if frame is None else frame
@@ -13054,6 +13380,7 @@ def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False, clock=Non
     row_bytes = sw * 4
     mask, masked, prev_raw = None, 0, None
     seeded = None
+    unanswered = 0
     while clock.monotonic() < deadline:
         begin = clock.monotonic()
         wall_begin = clock.time() if trace else None
@@ -13069,6 +13396,7 @@ def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False, clock=Non
         cur = None
         change = None
         if valid:
+            unanswered = 0
             counts['valid'] += 1
             source = (meta['source'], meta['count'], meta['present_ns'], meta['seq_before'])
             restarted = prior_source is not None and (source[0] != prior_source[0] or
@@ -13094,8 +13422,9 @@ def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False, clock=Non
                     if last is None and quiet_floor is not None and not counts['changes'] and seeded is None:
                         # flow-speed r1: the first frame of this settle has been on screen since its present (device clock =
                         # CLOCK_MONOTONIC at time scale 1), but the window never opens before quiet_floor
+                        present_ns = meta.get('present_ns')
                         try:
-                            shown = float(meta.get('present_ns')) / 1e9
+                            shown = float(present_ns) / 1e9 if present_ns is not None else None
                         except (TypeError, ValueError):
                             shown = None
                         if shown is not None and shown <= now:
@@ -13109,6 +13438,9 @@ def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False, clock=Non
             previous = raw if trace else None
             settled = quiet >= ms / 1000.0 and now <= deadline
         else:
+            unanswered = unanswered + 1 if meta.get('quality') in ('render-unanswered', 'metadata-unavailable', 'missing', 'unavailable') else 0
+            if give_up_after and unanswered >= give_up_after:
+                return None
             quiet_floor = None
             if meta['quality'] != 'torn' or not torn_attempts:
                 counts['torn' if meta['quality'] == 'torn' else 'missing'] += 1
@@ -13135,7 +13467,7 @@ def flow_settle(s, ms=500, timeout=3.0, *, evidence=None, trace=False, clock=Non
                 dropped += 1
         if settled:
             break
-        clock.sleep(max(0, min(.05, deadline - clock.monotonic())))
+        clock.sleep(max(0, min(poll_s, deadline - clock.monotonic())))
     reason = ('quiet' if settled else 'capture-unavailable' if counts['missing'] or counts['torn'] or counts['restart']
               else 'content-changed' if counts['changes'] else 'deadline')
     if evidence is not None:
@@ -13578,7 +13910,12 @@ def _flow_step(s, st, out_dir, state):
         focused = (state.get('strict') and not arg.get('optional')
                    and not arg.get('allowOccluded') and flow_field_already_focused(s, nd))
         retry = not focused and arg.get('retryTapIfNoChange', True) is not False
-        before = flow_frame(s)[0] if retry else None
+        before = None
+        if retry:   # r7: the activity signal, not a frame (a caret blink is masked, as the pixel compare did)
+            try:
+                before = DEMAND.ActivityWatch(lambda: screen_activity(s), size=screen_size(s)).feed(time.monotonic())
+            except Exception:   # noqa: BLE001 - no record to compare: no retry, as before
+                before = None
         send_plan(s, plan_tap(x, y))
         _settle_after_flow_tap(s, state)
         out = {'tap': [x, y], 'element': describe(nd)}
@@ -13591,11 +13928,17 @@ def _flow_step(s, st, out_dir, state):
         # lab 4 t85: Maestro's tapOn defaults retryTapIfNoChange to true: when the hierarchy is the same after the
         # tap settles, it taps once more. A button that becomes enabled a moment after its input is filled (a script-driven app
         # "Text me a code") ignores the first tap; Maestro's retry is what makes such flows pass on iOS. Our tree has
-        # less state than XCUITest's (no checked/enabled on plain views), so the screen's pixels must be unchanged too:
-        # a checkbox that only redraws is never tapped twice (a blinking caret does not count as a change).
-        if retry and before:
+        # less state than XCUITest's (no checked/enabled on plain views), so the screen must be unchanged too: no CA update
+        # damaged the content (r7: the activity record), so a checkbox that only redraws is never tapped twice (a blinking
+        # caret does not count as a change; no record counts as a change).
+        if before is not None and before.base is not None:
             after = get_tree(s).get('nodes', [])
-            if _screen_unchanged(before, flow_frame(s)[0]) and _tree_signature(after) == _tree_signature(nodes):
+            try:
+                before.feed(time.monotonic())
+            except Exception:   # noqa: BLE001 - a record that cannot be read is not "unchanged"
+                before.base = None
+            unchanged = before.base is not None and not before.changed and not before.restarts
+            if unchanged and _tree_signature(after) == _tree_signature(nodes):
                 again, _ = flow_find(s, arg, 0)
                 if again:
                     x, y = again['c']
@@ -13768,7 +14111,7 @@ def _flow_step(s, st, out_dir, state):
             evidence['trace']['step'] = state.pop('_pixel_trace_step', None)
         result = {'settled': ok, 'pixel_quiet': evidence}
         if not ok:
-            result['warning'] = 'sampled pixels did not meet the quiet criterion after %.1f s (%s; continuing)' % (timeout, evidence['reason'])
+            result['warning'] = 'the screen did not stay quiet for 1 s within %.1f s (%s; continuing)' % (timeout, evidence['reason'])
         return result
     if cmd == 'assertPixel':
         sz = screen_size(s)

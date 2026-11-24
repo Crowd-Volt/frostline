@@ -16,6 +16,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from _names import LEGACY_STATE_DIR
 
@@ -100,6 +101,12 @@ class Audit(unittest.TestCase):
 
 
 class LiveFrame(unittest.TestCase):
+    def setUp(self) -> None:
+        # these frames folders hold a frame and no DisplayHost: the report's request for a fresh one is not under test here
+        patcher = mock.patch.dict(os.environ, {'FROSTLINE_DEMAND': '0'})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_frame_to_png_is_a_valid_png(self):
         raw = bytes(FR.FRAME_W * FR.FRAME_H * 4)
         png = FR._frame_to_png(raw)

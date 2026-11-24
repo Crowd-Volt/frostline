@@ -3532,7 +3532,11 @@ def main():
         zoom = any(word.partition('=')[0] == '--zoom' for word in argv[1:])
         if sum(bool(v) for v in (image, zoom, opts.get('diff'))) > 1:
             sys.exit(_out_fail('look', json_out, 'choose one of --image, --zoom and --diff', 'frostline help look'))
-        p = subprocess.run(sudo_argv([*passthrough, '--perception-wire', '--remember-frame', '--json'], interactive),
+        # active-density r7: a text look reads the tree only (DisplayHost draws a frame on demand). The service is asked for pixels
+        # (--broker-frame) only for a look this client must compare or keep; --image and --zoom reach it in `passthrough`, and
+        # it reads pixels itself when the tree cannot describe the screen (not ready, sparse, a system alert)
+        wire = '--broker-frame' if (opts.get('diff') or opts.get('save_baseline')) else '--perception-wire'
+        p = subprocess.run(sudo_argv([*passthrough, wire, '--remember-frame', '--json'], interactive),
                            stdout=subprocess.PIPE, env=env_for(True))
         try:
             out = json.loads(p.stdout.decode(errors='replace').strip().splitlines()[-1])

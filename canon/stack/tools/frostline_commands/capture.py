@@ -736,7 +736,11 @@ def record(
     )  # lane active-density r3
     try:
         authorize()
-        summ = rec.run()
+        # active-density r7: a recording consumes every frame, so DisplayHost draws them while it runs. The lease is taken here,
+        # where every recording passes (foreground, the --background worker, a region crop, diffsmoke's record_start), and not in
+        # a wrapper only some callers use. --status, --stop and the --background parent returned above and take none.
+        with host.pixel_lease(s):
+            summ = rec.run()
         authorize()
         summ["frame_rate"] = host._record_rate_end(s, rate_hold)
         if crop:

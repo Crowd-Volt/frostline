@@ -19,30 +19,32 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-back-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
+from _activity import Sequence  # noqa: E402
 
 BACK = {'label': 'Back', 'vis': True, 'button': True, 'c': [30, 75], 'f': [10, 60, 40, 30]}
 TITLE_GENERAL = {'label': 'General', 'vis': True, 'statictext': True, 'c': [201, 75], 'f': [160, 64, 82, 22]}
 TITLE_ABOUT = dict(TITLE_GENERAL, label='About')
 ROWS = [{'label': x, 'vis': True, 'button': True, 'c': [201, 200 + 44 * i], 'f': [16, 178 + 44 * i, 370, 44]}
         for i, x in enumerate(('About', 'Fonts', 'Keyboard', 'Language & Region', 'Dictionary'))]
-FRAME_A, FRAME_B = b'\x00' * (402 * 874 * 4), b'\xff' * (402 * 874 * 4)
+# r7: `back` reads the activity record (prepared CA updates that damaged the screen), never pixels. A new state = one update.
+FRAME_A, FRAME_B = 'A', 'B'
+WHOLE_BODY = (0, 0, 402, 874)
 
 
 def run_back(trees, frames):
-    trees, frames = list(trees), list(frames)
-    state = {'t': trees[0], 'f': frames[0]}
+    trees = list(trees)
+    state = {'t': trees[0]}
+    screen = Sequence(frames, box=WHOLE_BODY)
 
     def get_tree(s):
         if trees:
             state['t'] = trees.pop(0)
         return {'nodes': state['t']}
 
-    def frame_bytes(s):
-        if frames:
-            state['f'] = frames.pop(0)
-        return state['f']
     with mock.patch.object(F, 'live_session', lambda: {'id': 't'}), mock.patch.object(F, 'get_tree', get_tree), \
-            mock.patch.object(F, 'frame_bytes', frame_bytes), mock.patch.object(F, 'send_plan', lambda s, p: (1, {'status': 'done'})), \
+            mock.patch.object(F, 'screen_activity', screen.read), \
+            mock.patch.object(F, 'frame_bytes', side_effect=AssertionError('back read pixels')), \
+            mock.patch.object(F, 'send_plan', lambda s, p: (1, {'status': 'done'})), \
             mock.patch.object(F, 'plan_tap', lambda x, y: b''), mock.patch.object(F, 'BACK_FIRST_S', 0.3), \
             mock.patch.object(F, 'fixture', lambda: None), mock.patch.object(F.time, 'sleep', lambda x: None):
         return F.cmd_back(argparse.Namespace(timeout=0.6))

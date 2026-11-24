@@ -1,5 +1,6 @@
-"""flow-speed r2: `back` samples pixels and reads the tree as soon as the screen changed (not tree + 0.2 s sleeps), and ends on
-BACK_QUIET_S of matching valid frames once the tree shows the navigation. Success still needs the tree's navigation evidence."""
+"""flow-speed r2: `back` watches the screen and reads the tree as soon as the screen changed (not tree + 0.2 s sleeps), and ends
+on BACK_QUIET_S without a change once the tree shows the navigation. Success still needs the tree's navigation evidence.
+active-density r7: the screen signal is the activity record (prepared CA updates that damaged the screen), never pixels."""
 import argparse
 import os
 import sys
@@ -17,15 +18,11 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-back-fast-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
+from _activity import record  # noqa: E402
 from test_back_navigation import BACK, ROWS, TITLE_ABOUT, TITLE_GENERAL  # noqa: E402
 
-N = 402 * 874 * 4
 ABOUT = [BACK, TITLE_ABOUT] + ROWS
 GENERAL = [dict(BACK, label='Settings'), TITLE_GENERAL] + ROWS[1:]
-
-
-def frame(k):
-    return bytes([k % 251]) * N
 
 
 class Clock:
@@ -49,16 +46,23 @@ def run(frames_at, tree_at):
         c.t += 0.25   # a tree read costs about 0.25 s on device (MEASURED r1)
         return {'nodes': tree_at(dt) if t_tap else ABOUT}
 
-    def frame_bytes(s):
+    screen = {'index': 0, 'count': 1}
+
+    def screen_activity(s):
         c.t += 0.003
         index = frames_at(c.t - t_tap[0]) if t_tap else 0
-        return None if index is None else frame(index)
+        if index is None:
+            return None
+        if index != screen['index']:   # a new screen state: one more prepared CA update over the content
+            screen.update(index=index, count=screen['count'] + 1)
+        return record(screen['count'], 0, (0, 0, 402, 874))
 
     def send_plan(s, p):
         t_tap.append(c.t)
         return 1, {'status': 'done'}
     with mock.patch.object(F, 'live_session', lambda: {'id': 't'}), mock.patch.object(F, 'get_tree', get_tree), \
-            mock.patch.object(F, 'frame_bytes', frame_bytes), mock.patch.object(F, 'send_plan', send_plan), \
+            mock.patch.object(F, 'screen_activity', screen_activity), mock.patch.object(F, 'send_plan', send_plan), \
+            mock.patch.object(F, 'frame_bytes', side_effect=AssertionError('back read pixels')), \
             mock.patch.object(F, 'plan_tap', lambda x, y: b''), mock.patch.object(F, 'fixture', lambda: None), \
             mock.patch.object(F.time, 'time', c.time), mock.patch.object(F.time, 'sleep', c.sleep):
         return F.cmd_back(argparse.Namespace(timeout=5))
@@ -80,7 +84,7 @@ class Fast(unittest.TestCase):
         r = run(slow, lambda dt: GENERAL if dt >= 0.1 else ABOUT)
         self.assertGreaterEqual(r['settled_s'], 1.2 + F.BACK_QUIET_S)
 
-    def test_tree_change_without_pixels_is_found(self):
+    def test_tree_change_without_a_screen_change_is_found(self):
         r = run(lambda dt: 0, lambda dt: GENERAL if dt >= 0.2 else ABOUT)
         self.assertTrue(r['navigated'])
         self.assertLess(r['back_s'], 1.2)
@@ -92,7 +96,7 @@ class Fast(unittest.TestCase):
         result = run(repaint, lambda dt: GENERAL if dt >= 0.2 else ABOUT)
         self.assertGreaterEqual(result['settled_s'], 1.35)
 
-    def test_missing_frames_do_not_count_as_quiet(self):
+    def test_missing_records_do_not_count_as_quiet(self):
         result = run(lambda dt: None if 0.4 <= dt < 1.1 else 0, lambda dt: GENERAL)
         self.assertGreaterEqual(result['settled_s'], 1.5)
 
@@ -108,7 +112,7 @@ class Fast(unittest.TestCase):
         self.assertIn('+nudge', result['how'])
         self.assertEqual(result['navigation_inputs'], 1)
 
-    def test_pixels_alone_still_fail(self):
+    def test_screen_change_alone_still_fails(self):
         with self.assertRaises(F.Fail) as e:
             with mock.patch.object(F, 'BACK_FIRST_S', 0.5):
                 run(lambda dt: 0 if dt < 0.05 else 200, lambda dt: ABOUT)

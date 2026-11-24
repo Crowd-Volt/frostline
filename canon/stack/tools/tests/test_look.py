@@ -176,19 +176,28 @@ class Cli(unittest.TestCase):
             self.assertIn('Cancel', lines[1])
             self.assertIn('Feedbin', lines[2])
 
+    def test_text_look_reads_no_pixels(self) -> None:
+        """r7: DisplayHost draws nothing while nobody consumes pixels; a text look on a described screen is the tree only"""
+        with mock.patch.object(F, 'frame_bytes', side_effect=AssertionError('a text look read pixels')):
+            o = self.look()
+        self.assertEqual((o['w'], o['h'], o['scale'], o['native']), (W, H, 1, False))
+        self.assertNotIn('sha256', o)
+        self.assertNotIn('blank_pct', o)
+        self.assertNotIn('image_b64', o)
+        self.assertEqual((o['labels_total'], o['labels'][2]['label'], o['verdict']), (4, 'Tapped 0', 'ok'))
+
     def test_first_look_then_unchanged_then_changed(self):
-        o = self.look()
+        o = self.look('--image')
         self.assertEqual((o['w'], o['h'], o['scale'], o['native']), (W, H, 1, False))
         self.assertNotIn('path', o)
-        self.assertNotIn('image_b64', o)
         self.assertEqual(len(o['sha256']), 64)
         self.assertIsNone(o['changed_vs_last'])
         self.assertTrue(90 < o['blank_pct'] < 99)
         self.assertEqual((o['labels_total'], o['labels'][2]['label'], o['verdict']), (4, 'Tapped 0', 'ok'))
-        o = self.look()
+        o = self.look('--image')
         self.assertEqual((o['changed_vs_last'], o['changed_share'], o['verdict']), (False, 0.0, 'unchanged'))
         self.raw = frame(boxes=[(0, 437, W, 874, (0, 0, 0))])
-        o = self.look()
+        o = self.look('--image')
         self.assertEqual(o['changed_vs_last'], True)
         self.assertTrue(0.4 < o['changed_share'] < 0.6)
 
@@ -247,6 +256,7 @@ class Cli(unittest.TestCase):
               mock.patch.dict(os.environ, {'XDG_STATE_HOME': self.tmp.name})):
             ordinary = installed()
             self.assertNotIn('image_b64', ordinary)
+            installed('--image')   # r7: a text look reads no pixels, so the --diff below compares with the last look that did
             self.raw = frame(boxes=[(100, 400, 300, 500, (0, 0, 255)), (19, 201, 20, 202, (1, 2, 3))])
             delta = installed('--diff')
             self.assertEqual(delta['diff']['bounds'], {'x': 19, 'y': 201, 'w': 1, 'h': 1})
@@ -279,7 +289,7 @@ class Cli(unittest.TestCase):
     def test_change_region_and_auto_eyes(self):
         import frostline_lookdiff as LD
 
-        self.look()
+        self.look('--image')   # r7: --diff compares with the last look that read pixels (a text look keeps none)
         still = self.look('--diff')
         self.assertEqual(still['diff']['sentence'], 'No visible change')
         self.assertNotIn('image_b64', still)
@@ -289,7 +299,8 @@ class Cli(unittest.TestCase):
         self.assertEqual((bounds['x'], bounds['y'], bounds['w'], bounds['h']), (20, 200, 4, 6))
         self.assertEqual(LD.decode_png(base64.b64decode(changed['image_b64']))[:2], (4, 6))
         (Path(self.s['run']) / 'last-action.json').write_text('{}')
-        self.assertEqual(self.look()['image_reason'], 'unchanged-after-action')
+        self.assertNotIn('image_reason', self.look())   # r7: a described screen after an action is the tree, not pixels
+        self.assertEqual(self.look('--diff')['diff']['sentence'], 'No visible change')
         with mock.patch.object(F, 'get_tree', return_value={'nodes': NODES, 'system_alert': {'title': 'Permission'}}):
             self.assertEqual(self.look()['image_reason'], 'system-alert')
         with mock.patch.object(F, 'get_tree', return_value={'nodes': NODES[:1]}):

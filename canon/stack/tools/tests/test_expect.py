@@ -27,13 +27,19 @@ def node(i, label):
 
 
 class Device:
-    """a fake screen: labels and pixels that change at a set (host) time"""
+    """a fake screen: labels and the screen (r7: its activity count, one more prepared update per new look) that change at
+    a set (host) time. Expectations never read pixels, except the failure screenshot."""
 
     def __init__(self, scale=1):
         self.t, self.scale = 1000.0, scale
         self.labels, self.pixels = ['Home', 'Search'], b'A'
         self.events = []   # (at host time, labels or None, pixels or None)
         self.run = scratch_dir(prefix='fl-expect-')
+
+    def activity(self) -> dict[str, object]:
+        if self.pixels != getattr(self, '_shown', None):
+            self._shown, self._count = self.pixels, getattr(self, '_count', 0) + 1
+        return {'count': self._count, 'ns': 0, 'box': (0, 200, 402, 400), 'served': 0, 'rasterized': 0}
 
     def tick(self, d):
         self.t += d
@@ -49,6 +55,7 @@ class Device:
                 mock.patch.object(fl, 'session_time_scale', return_value=self.scale),
                 mock.patch.object(fl.time, 'time', lambda: self.t), mock.patch.object(fl.time, 'sleep', self.tick),
                 mock.patch.object(fl, 'get_tree', side_effect=lambda s, *a, **k: {'nodes': [node(i, l) for i, l in enumerate(self.labels)]}),
+                mock.patch.object(fl, 'screen_activity', side_effect=lambda s: self.activity()),
                 mock.patch.object(fl, 'frame_bytes', side_effect=lambda s: self.pixels * 16),
                 mock.patch.object(fl, 'content_sha', side_effect=lambda raw: raw[:1]),
                 mock.patch.object(fl, 'png_bytes', side_effect=lambda raw, **k: b'PNG' + raw[:1]),
@@ -132,7 +139,11 @@ class Expectations(unittest.TestCase):
     def test_change_on_a_screen_that_was_already_moving_is_flagged(self):
         d = self.device()
         looks = iter([b'A', b'B', b'C', b'C'])
-        with mock.patch.object(fl, 'frame_bytes', side_effect=lambda s: next(looks) * 16):
+
+        def moving() -> dict[str, object]:
+            d.pixels = next(looks, d.pixels)
+            return d.activity()
+        with mock.patch.object(fl, 'screen_activity', side_effect=lambda s: moving()):
             r = fl.Expect({'run': d.run}, change=True, timeout=2, step='tap').arm().check()
         self.assertIn('already changing', r['note'])
 

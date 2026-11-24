@@ -1,4 +1,4 @@
-"""ReadyWatch waits for changed pixels when the ready commit cannot be identified."""
+"""ReadyWatch waits for the screen to change when the ready commit cannot be identified (r7: the activity count, never pixels)."""
 import os
 import sys
 import unittest
@@ -29,19 +29,19 @@ class Wait(unittest.TestCase):
     def test_render_in_flight_at_marker_cannot_release_ready(self):
         c = Clock()
         with mock.patch.object(F, 'display_present_ns', return_value=(1300, 1200), create=True), \
-                mock.patch.object(F, 'frame_bytes', side_effect=lambda s: b'old' if c.t < 0.4 else b'new'), \
-                mock.patch.object(F, 'content_sha', side_effect=lambda raw, w=None: raw), \
+                mock.patch.object(F, 'present_count', side_effect=lambda s, **k: 5 if c.t < 0.4 else 6), \
+                mock.patch.object(F, 'frame_bytes', return_value=None), \
                 mock.patch.object(F.time, 'sleep', c.sleep), \
                 mock.patch.object(F.ReadyWatch, '_find', return_value=True), \
                 mock.patch.object(F, '_milestone_lines', return_value=(b'frostline-milestone name=ui-ready mono_us=1', 1)):
             w = F.ReadyWatch({})
             w.poll()
-        self.assertEqual(w.frame_wait, 'changed')
+        self.assertEqual(w.frame_wait, 'changed')   # the activity count moved at 0.4 s; no frame was compared
         self.assertGreaterEqual(c.t, 0.4)
 
-    def test_unchanged_pixels_keep_the_full_wait(self):
+    def test_unchanged_screen_keeps_the_full_wait(self):
         c = Clock()
-        with mock.patch.object(F, 'frame_bytes', return_value=None), mock.patch.object(F.time, 'sleep', c.sleep):
+        with mock.patch.object(F, 'screen_activity', return_value=None), mock.patch.object(F.time, 'sleep', c.sleep):
             self.assertEqual(F.ready_frame_wait({}), 'timeout')
         self.assertAlmostEqual(c.t, 1.0)
 

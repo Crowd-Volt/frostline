@@ -63,14 +63,19 @@ print(json.dumps(ns['shutdown_resources']({'prefix':str(state/'dn-12345678/p')})
                          (STACK / 'tools/frostline_shutdown.py').read_bytes())
 
     def test_packaged_pixel_quiet_dependency_closure(self):
+        # r7: the flow quiet wait reads the activity record through frostline_demand, which the kit must ship
         script = """import ast,sys,struct,os,time,hashlib,json
 from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+import frostline_demand as DEMAND
+assert Path(DEMAND.__file__).parent==Path(sys.argv[1]),DEMAND.__file__
 p=Path(sys.argv[1])/'frostline_core.py'
 tree=ast.parse(p.read_text())
-names={'_flow_read_file','flow_frame','_flow_change','flow_settle','content_sha'}
+names={'_flow_read_file','flow_frame','_flow_change','flow_settle','content_sha','screen_activity','animation_pending','_flow_settle_pixels','_flow_settle_activity','_settle_flow_frame','settle_pixels_on'}
 nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names]
-ns=dict(struct=struct,os=os,time=time,hashlib=hashlib,json=json,
+ns=dict(struct=struct,os=os,time=time,hashlib=hashlib,json=json,DEMAND=DEMAND,
         SCREEN_W=402,SCREEN_H=874,ROW=1608,STATUS_ROWS=100,FB_BYTES=402*874*4,
+        SETTLE_PIXEL_HZ=15,SETTLE_FRAME_TIMEOUT_S=.5,_FLOW_FRAME_GIVE_UP=2,_FRAME_WAIT_S=None,
         _FLOW_PRESENT=struct.Struct('<IIQQQddIIII'),frames=lambda s: Path(sys.argv[1])/'absent')
 exec(compile(ast.Module(body=nodes,type_ignores=[]),str(p),'exec'),ns)
 e={}
