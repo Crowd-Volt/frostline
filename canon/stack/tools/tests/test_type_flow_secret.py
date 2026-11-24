@@ -17,33 +17,20 @@ class FlowSecretCheck(unittest.TestCase):
     def test_only_a_react_native_field_is_checked(self) -> None:
         self.assertTrue(
             TS.flow_secret_check(
-                {"_field_cls": "RCTUITextField"},
-                F.CONTROLLED_PACE_ON,
-                F._controlled_field_class,
+                {"_field_cls": "RCTUITextField"}, F._controlled_field_class
             )
         )
         for cls in ("UITextField", None, ""):
             with self.subTest(cls=cls):
                 self.assertFalse(
-                    TS.flow_secret_check(
-                        {"_field_cls": cls},
-                        F.CONTROLLED_PACE_ON,
-                        F._controlled_field_class,
-                    )
+                    TS.flow_secret_check({"_field_cls": cls}, F._controlled_field_class)
                 )
         with mock.patch.object(TS, "FLOW_SECRET_CHECK", False):
             self.assertFalse(
                 TS.flow_secret_check(
-                    {"_field_cls": "RCTUITextField"},
-                    F.CONTROLLED_PACE_ON,
-                    F._controlled_field_class,
+                    {"_field_cls": "RCTUITextField"}, F._controlled_field_class
                 )
             )
-        self.assertFalse(
-            TS.flow_secret_check(
-                {"_field_cls": "RCTUITextField"}, False, F._controlled_field_class
-            )
-        )
 
     def run_checked_secret(
         self, sessions: int, paced: bool = True
@@ -96,7 +83,6 @@ class FlowSecretCheck(unittest.TestCase):
             mock.patch.object(
                 F, "live_sessions", lambda: [(str(n), {}) for n in range(sessions)]
             ),
-            mock.patch.object(F, "LEARNED_KEY_GAP_MS", {}),
         ):
             out = F._type_text(ns, secret_text=typed)
         query.assert_not_called()
@@ -109,20 +95,20 @@ class FlowSecretCheck(unittest.TestCase):
         self.assertNotIn(typed, repr(out))
         return out, sent
 
-    def test_concurrent_devices_type_the_paced_plan_and_check_it_not_the_echo(
-        self,
-    ) -> None:
-        # MEASURED at 4 devices: the per-key echo confirmed 4 of 10 against a stale prefilled value and gave up unretried
+    def test_concurrent_devices_type_acknowledged_keys_not_the_echo(self) -> None:
+        # MEASURED at 4 devices: the per-key echo confirmed 4 of 10 against a stale prefilled value and gave up unretried;
+        # hid-typing: one acknowledged key per plan, its field read from the tree
         out, sent = self.run_checked_secret(4)
         self.assertTrue(out["ok"], out)
-        self.assertNotEqual(out.get("pacing"), "echo")
-        self.assertEqual(len(sent), 1)
+        self.assertEqual(out.get("pacing"), "ack")
+        self.assertEqual(len(sent), 10)
         self.assertEqual(out["check"], "ok")
+        self.assertEqual(out["expected_chars"] if not out["ok"] else 10, 10)
 
-    def test_one_device_types_the_paced_plan_and_checks_it(self) -> None:
+    def test_one_device_types_acknowledged_keys(self) -> None:
         out, sent = self.run_checked_secret(1)
         self.assertTrue(out["ok"], out)
-        self.assertEqual(len(sent), 1)
+        self.assertEqual(len(sent), 10)
         self.assertEqual(out["check"], "ok")
 
     def test_a_plain_type_clears_the_forgetting(self) -> None:

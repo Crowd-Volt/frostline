@@ -1,11 +1,12 @@
 """Stack markers: class and notification names that the kit's shipped extensions contribute to core's generic heuristics.
 
-Core knows the heuristics (a text field whose script sets its value back types slower; an app that mounts its content after
-the native tree settles is ready when it says so; an in-app error overlay is an alert; some log prefixes are the app's own)
+Core knows the heuristics (a text field whose script sets its value back is typed one acknowledged key at a time; an app that
+mounts its content after the native tree settles is ready when it says so; an in-app error overlay is an alert; some log
+prefixes are the app's own)
 but no stack's names. A shipped extension names them in `libexec/frostline/<name>/markers.json` of the kit (source tree:
 `canon/extensions/<name>/markers.json`):
 
-    {"controlled_field_class_prefixes": ["Prefix"],          # responder classes typed at the controlled-field pace
+    {"controlled_field_class_prefixes": ["Prefix"],          # responder classes typed by acknowledged keys
      "alert_classes": ["OverlayView"],                         # tree classes that are an in-app alert
      "app_log_prefixes": ["Prefix"],                           # NSLog message prefixes that are the app's own
      "deferred_content": [{"classes": ["RootView"],            # an app that registers one of these classes ...

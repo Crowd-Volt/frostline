@@ -1,0 +1,524 @@
+"""hid-typing: acknowledged typing into a controlled field (frostline_type_ack), against an in-memory React Native field.
+
+The fake field models what lab 2 measured (2026-11-23): a hardware key is accepted by UIKit and inserted a moment later; the
+app's JavaScript writes the formatted value back after its own round trip, and only when its event count is still current
+(RCTTextInputComponentView); a key accepted but not yet inserted when that write lands is applied inside it and lost."""
+
+import random
+import sys
+import unittest
+from dataclasses import dataclass, field
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import frostline_type_ack as ACK  # noqa: E402
+
+PHONE = "2050123456"
+
+
+def fmt_phone(t: str) -> str:
+    d = "".join(c for c in t if c.isdigit())[:10]
+    if not d:
+        return ""
+    if len(d) < 4:
+        return "(" + d
+    if len(d) < 7:
+        return "(" + d[:3] + ") " + d[3:]
+    return "(" + d[:3] + ") " + d[3:6] + "-" + d[6:]
+
+
+@dataclass
+class FakeRNField:
+    """virtual clock; keys: (accepted_t, inserted_t, char or None for a backspace); JS writes: (t, count, text)"""
+
+    key_delay: tuple[float, float] = (0.03, 0.1)
+    js_delay: tuple[float, float] = (0.05, 0.3)
+    format: bool = True
+    seed: int = 0
+    text: str = ""
+    count: int = 0
+    now_t: float = 0.0
+    keys: list[tuple[float, float, str | None]] = field(default_factory=list)
+    writes: list[tuple[float, int, str]] = field(default_factory=list)
+    lost: int = 0
+    caret: int = 0  # insertion point
+    misplace_once: bool = False  # the first write that lands puts the caret after the first character (MEASURED "(02")
+    caret_ok: bool = True  # the observer can move the caret (single-line, left-to-right, a kit with the verb)
+    rng: random.Random = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.rng = random.Random(self.seed)
+
+    def _advance(self, t: float) -> None:
+        while True:
+            key = min(
+                (k for k in self.keys if k[1] <= t), key=lambda k: k[1], default=None
+            )
+            write = min(
+                (w for w in self.writes if w[0] <= t), key=lambda w: w[0], default=None
+            )
+            if write is not None and (key is None or write[0] <= key[1]):
+                self.writes.remove(write)
+                when, count, value = write
+                if count == self.count and value != self.text:
+                    # the write lands: a key UIKit accepted but has not inserted yet is applied inside it and lost
+                    for k in [k for k in self.keys if k[0] <= when < k[1]]:
+                        self.keys.remove(k)
+                        self.lost += 1
+                    # the caret keeps its distance from the end, as the text input component does
+                    self.caret = max(0, len(value) - (len(self.text) - self.caret))
+                    if self.misplace_once:
+                        self.caret, self.misplace_once = min(1, len(value)), False
+                    self.text = value
+                continue
+            if key is None:
+                break
+            self.keys.remove(key)
+            when, ch = key[1], key[2]
+            if ch is None:
+                if self.caret:
+                    self.text = self.text[: self.caret - 1] + self.text[self.caret :]
+                    self.caret -= 1
+            else:
+                self.text = self.text[: self.caret] + ch + self.text[self.caret :]
+                self.caret += 1
+            self.count += 1
+            out = fmt_phone(self.text) if self.format else self.text
+            self.writes.append(
+                (when + self.rng.uniform(*self.js_delay), self.count, out)
+            )
+        self.now_t = t
+
+    def press(self, ch: str | None) -> None:
+        self.keys.append(
+            (self.now_t, self.now_t + self.rng.uniform(*self.key_delay), ch)
+        )
+
+    def value(self) -> str:
+        self._advance(self.now_t)
+        return self.text
+
+    def wait(self, s: float) -> None:
+        self._advance(self.now_t + s)
+
+
+class Ports:
+    def __init__(self, f: FakeRNField, text: str, read_s: float = 0.008) -> None:
+        self.f, self.text, self.read_s, self.sent = f, text, read_s, []
+
+    def key(self, index: int) -> bool:
+        self.sent.append(self.text[index])
+        self.f.wait(0.03)  # the injector's plan
+        self.f.press(self.text[index])
+        return True
+
+    def backspace(self) -> bool:
+        self.sent.append(None)
+        self.f.wait(0.03)
+        self.f.press(None)
+        return True
+
+    def caret_end(self) -> bool:
+        self.f.value()
+        if self.f.caret_ok:
+            self.f.caret = len(self.f.text)
+        return self.f.caret_ok
+
+    def read(self) -> str | None:
+        self.f.wait(self.read_s)
+        return self.f.value()
+
+    def now(self) -> float:
+        return self.f.now_t
+
+    def sleep(self, seconds: float) -> None:
+        self.f.wait(seconds)
+
+
+def fixed_gap(f: FakeRNField, text: str, gap: float) -> str:
+    for ch in text:
+        f.press(ch)
+        f.wait(gap)
+    f.wait(2.0)
+    return f.value()
+
+
+class Progress(unittest.TestCase):
+    def test_plain_append(self) -> None:
+        self.assertEqual(ACK.progress("ab", "ab12", "123"), 2)
+        self.assertEqual(ACK.progress("", "", "123"), 0)
+        self.assertIsNone(ACK.progress("", "13", "123"))
+
+    def test_formatted_letters_and_digits(self) -> None:
+        self.assertEqual(ACK.progress("", "(2", PHONE), 1)
+        self.assertEqual(ACK.progress("", "(205) 012-3", PHONE), 7)
+        self.assertIsNone(ACK.progress("", "(250", PHONE))  # a lost 0
+        self.assertIsNone(
+            ACK.progress("", "(205) 012:3", PHONE)
+        )  # not a formatting character
+
+    def test_typed_punctuation_is_never_formatting(self) -> None:
+        self.assertIsNone(ACK.progress("", "a b", "a-b"))
+        self.assertEqual(ACK.progress("", "a-", "a-b"), 2)
+
+    def test_placeholder_shown_as_the_empty_value(self) -> None:
+        self.assertEqual(ACK.progress("Phone", "Phone", PHONE), 0)
+        self.assertEqual(ACK.progress("Phone", "(20", PHONE), 2)
+
+    def test_secure_counts_bullets(self) -> None:
+        dot = ACK.SECURE_DOT
+        self.assertEqual(ACK.progress("", dot * 3, "abcd"), 3)
+        self.assertEqual(ACK.progress("Password", dot * 2, "abcd"), 2)
+        self.assertIsNone(ACK.progress("", dot * 5, "abcd"))
+
+
+class Split(unittest.TestCase):
+    def test_wrong_characters_after_the_text_are_extra(self) -> None:
+        self.assertEqual(ACK.split("", "(22", PHONE), (1, 1))  # the 2 arrived twice
+        self.assertEqual(ACK.split("", "(205) 0", PHONE), (4, 0))
+        self.assertEqual(ACK.split("", "abx", "abc"), (2, 1))
+        self.assertEqual(ACK.split("", ACK.SECURE_DOT * 5, "abcd"), (4, 1))
+        self.assertIsNone(ACK.split("", "(205) 0:", PHONE))
+
+
+def settled(
+    st: ACK.State, t: float, value: str, shown: tuple[int, int] | None
+) -> tuple[ACK.State, ACK.Act]:
+    st, act = ACK.step(st, ACK.Read(t, value, shown))
+    return ACK.step(st, ACK.Read(t + st.still_s + 1e-3, value, shown))
+
+
+class Machine(unittest.TestCase):
+    def test_a_key_shown_and_still_moves_on(self) -> None:
+        st, act = ACK.start(2, 0.0)
+        self.assertIs(act, ACK.Act.KEY)
+        st, act = ACK.sent(st, 0.0, True)
+        st, act = ACK.step(st, ACK.Read(0.05, "1", (1, 0)))
+        self.assertIs(st.phase, ACK.Phase.AWAIT_STILL)
+        st, act = ACK.step(st, ACK.Read(0.05 + st.still_s, "1", (1, 0)))
+        self.assertEqual((st.k, act), (1, ACK.Act.KEY))
+
+    def test_a_reformat_after_the_echo_widens_the_window(self) -> None:
+        st, _ = ACK.sent(ACK.start(3, 0.0)[0], 0.0, True)
+        st, _ = ACK.step(st, ACK.Read(0.05, "2", (1, 0)))
+        st, _ = ACK.step(st, ACK.Read(0.45, "(2", (1, 0)))
+        self.assertGreaterEqual(st.still_s, 1.5 * 0.4)
+        self.assertIs(st.phase, ACK.Phase.AWAIT_STILL)
+
+    def test_a_key_written_over_is_sent_again(self) -> None:
+        st, _ = ACK.sent(ACK.start(3, 0.0)[0], 0.0, True)
+        st, act = settled(st, 0.05, "2", (1, 0))
+        self.assertEqual((act, st.k), (ACK.Act.KEY, 1))
+        st, _ = ACK.sent(st, 0.3, True)
+        st, _ = ACK.step(
+            st, ACK.Read(0.5, "(2", (1, 0))
+        )  # the late reformat; the 0 is gone inside it
+        self.assertGreaterEqual(st.still_s, 1.5 * (0.5 - 0.05))
+        st, act = ACK.step(st, ACK.Read(0.5 + st.still_s + 1e-3, "(2", (1, 0)))
+        self.assertEqual((act, st.k, st.total_repairs), (ACK.Act.KEY, 1, 1))
+
+    def test_a_blind_reader_never_resends(self) -> None:
+        st, _ = ACK.sent(ACK.start(3, 0.0)[0], 0.0, True)
+        st, act = ACK.step(st, ACK.Read(ACK.ECHO_FIRST_S + 0.1, "", (0, 0)))
+        self.assertEqual(
+            (act, st.phase, st.reason), (ACK.Act.STOP, ACK.Phase.FAILED, "unobserved")
+        )
+
+    def test_a_key_that_arrived_twice_is_deleted(self) -> None:
+        st, _ = ACK.sent(ACK.start(3, 0.0)[0], 0.0, True)
+        st, _ = settled(st, 0.05, "(2", (1, 0))
+        st, _ = ACK.sent(st, 1.0, True)
+        st, act = settled(st, 1.1, "(22", (1, 1))
+        self.assertIs(act, ACK.Act.BACKSPACE)
+
+    def test_decisions_that_gain_nothing_are_bounded(self) -> None:
+        st = ACK.State(n=3, base="(2", best=1, stuck=ACK.MAX_REPAIRS)
+        st, act = ACK.decide(st, (1, 0), 0.0)
+        self.assertEqual(
+            (act, st.phase, st.reason), (ACK.Act.STOP, ACK.Phase.FAILED, "lost")
+        )
+
+    def test_something_else_in_the_field_fails(self) -> None:
+        st, _ = ACK.sent(ACK.start(3, 0.0)[0], 0.0, True)
+        st, act = settled(st, 0.1, "xyz", None)
+        self.assertEqual((st.phase, st.reason), (ACK.Phase.FAILED, "changed"))
+
+    def test_done_only_when_the_whole_text_shows(self) -> None:
+        st = ACK.State(n=2, base="1", best=1)
+        st, act = ACK.decide(st, (2, 0), 0.0)
+        self.assertEqual((act, st.phase), (ACK.Act.STOP, ACK.Phase.DONE))
+
+
+class AgainstTheFakeField(unittest.TestCase):
+    def test_the_fake_field_loses_keys_at_a_fixed_gap(self) -> None:
+        # the model reproduces the measurement: a fixed 120 ms gap into a 100-300 ms round trip loses digits
+        lost = sum(
+            fixed_gap(FakeRNField(js_delay=(0.1, 0.3), seed=s), PHONE, 0.12)
+            != fmt_phone(PHONE)
+            for s in range(20)
+        )
+        self.assertGreater(lost, 5)
+
+    def test_acknowledged_typing_is_exact(self) -> None:
+        for seed in range(150):
+            rng = random.Random(seed)
+            js = (rng.uniform(0.0, 0.15), rng.uniform(0.15, 0.6))
+            key = (0.01, rng.uniform(0.02, 0.4))
+            f = FakeRNField(key_delay=key, js_delay=js, seed=seed)
+            ports = Ports(f, PHONE)
+            out = ACK.run(ports, "", PHONE)
+            with self.subTest(seed=seed, js=js, key=key, reason=out.state.reason):
+                f.wait(2.0)
+                self.assertTrue(out.ok)
+                self.assertEqual(f.value(), fmt_phone(PHONE))
+                self.assertEqual(ACK.compare_kind("", f.value(), PHONE), "formatted")
+
+    def test_never_ok_with_the_wrong_value(self) -> None:
+        # harsh: keys can sit in UIKit's queue longer than the app's round trip; any answer may fail, but an ok is exact
+        oks = 0
+        for seed in range(150):
+            rng = random.Random(1000 + seed)
+            f = FakeRNField(
+                key_delay=(0.01, rng.uniform(0.2, 1.2)),
+                js_delay=(0.0, rng.uniform(0.1, 1.0)),
+                seed=seed,
+            )
+            out = ACK.run(Ports(f, PHONE), "", PHONE, budget_s=60)
+            f.wait(3.0)
+            if out.ok:
+                oks += 1
+                self.assertEqual(f.value(), fmt_phone(PHONE), seed)
+            else:
+                self.assertIn(
+                    out.state.reason,
+                    {"lost", "extra", "changed", "deadline", "unobserved"},
+                )
+        self.assertGreater(oks, 100)
+
+    def test_plain_controlled_field(self) -> None:
+        f = FakeRNField(format=False, js_delay=(0.1, 0.4), seed=3)
+        out = ACK.run(Ports(f, "hello"), "", "hello")
+        self.assertTrue(out.ok)
+        self.assertEqual(ACK.compare_kind("", out.value or "", "hello"), "content")
+
+    def test_typing_after_a_prefilled_value(self) -> None:
+        f = FakeRNField(format=False, seed=4)
+        f.text, f.caret = "ab", 2
+        out = ACK.run(Ports(f, "cd"), "ab", "cd")
+        self.assertTrue(out.ok)
+        self.assertEqual(f.value(), "abcd")
+
+    def test_erase_empties_a_reformatting_field(self) -> None:
+        for seed in range(40):
+            f = FakeRNField(js_delay=(0.05, 0.4), seed=seed)
+            f.text = "(999) 888-7777"
+            f.caret = len(f.text)
+            er = ACK.erase(Ports(f, ""), 20)
+            f.wait(2.0)
+            with self.subTest(seed=seed):
+                self.assertEqual((er.reason, f.value()), ("", ""))
+
+    def test_erase_stops_at_count(self) -> None:
+        f = FakeRNField(format=False, seed=1)
+        f.text, f.caret = "abcdef", 6
+        er = ACK.erase(Ports(f, ""), 2)
+        self.assertEqual((er.deleted, f.value()), (2, "abcd"))
+
+
+class Caret(unittest.TestCase):
+    def test_a_caret_left_mid_text_is_put_back_through_the_observer(self) -> None:
+        for seed in range(30):
+            f = FakeRNField(js_delay=(0.05, 0.3), seed=seed, misplace_once=True)
+            out = ACK.run(Ports(f, PHONE), "", PHONE)
+            f.wait(3.0)
+            with self.subTest(seed=seed, reason=out.state.reason):
+                self.assertTrue(out.ok)
+                self.assertEqual(f.value(), fmt_phone(PHONE))
+
+    def test_no_blind_repair_where_the_caret_cannot_be_moved(self) -> None:
+        # multi-line, right-to-left, or a kit without the verb: the fill fails verify instead of guessing
+        failed = 0
+        for seed in range(30):
+            f = FakeRNField(
+                js_delay=(0.05, 0.3), seed=seed, misplace_once=True, caret_ok=False
+            )
+            ports = Ports(f, PHONE)
+            out = ACK.run(ports, "", PHONE)
+            if not out.ok:
+                failed += 1
+                self.assertIn(out.state.reason, {"caret", "extra", "lost"})
+            else:
+                f.wait(3.0)
+                self.assertEqual(f.value(), fmt_phone(PHONE))
+        self.assertGreater(failed, 0)
+
+    def test_a_suffix_after_the_text_is_not_repaired(self) -> None:
+        # "50%": a character the user did not type after the caret
+        st, _ = ACK.sent(ACK.start(2, 0.0)[0], 0.0, True)
+        st, act = settled(st, 0.1, "5%", ACK.split("", "5%", "50"))
+        self.assertEqual((act, st.reason), (ACK.Act.STOP, "changed"))
+
+
+CHAOS_VALUES = [
+    "",
+    "2",
+    "(2",
+    "(20",
+    "x",
+    "(02",
+    "(22",
+    "20501",
+    None,
+    ACK.SECURE_DOT * 3,
+    "2050123456",
+]
+
+
+class Chaos:
+    """a field that does anything: random values, unreadable reads, keys that land or not, a caret that moves or not"""
+
+    def __init__(self, rng: random.Random) -> None:
+        self.rng, self.t, self.last = rng, 0.0, ""
+
+    def key(self, index: int) -> bool:
+        self.t += 0.03
+        return self.rng.random() < 0.9
+
+    def backspace(self) -> bool:
+        self.t += 0.03
+        return True
+
+    def caret_end(self) -> bool:
+        return self.rng.random() < 0.5
+
+    def read(self) -> str | None:
+        self.t += self.rng.choice((0.001, 0.008, 0.2))
+        if self.rng.random() < 0.3:
+            self.last = self.rng.choice(CHAOS_VALUES)
+        return self.last
+
+    def now(self) -> float:
+        return self.t
+
+    def sleep(self, seconds: float) -> None:
+        self.t += seconds
+
+
+class Bounds(unittest.TestCase):
+    def test_backspace_echo_teaches_nothing(self) -> None:
+        st, _ = ACK.sent(ACK.start(3, 0.0)[0], 0.0, True, ACK.Act.KEY)
+        st, _ = settled(st, 0.05, "(2", (1, 0))
+        st, _ = ACK.sent(st, 0.4, True, ACK.Act.KEY)
+        st, act = settled(st, 0.5, "(22", (1, 1))
+        self.assertIs(act, ACK.Act.BACKSPACE)
+        still, seen = st.still_s, st.echo_seen_s
+        st, _ = ACK.sent(st, 2.0, True, ACK.Act.BACKSPACE)
+        st, _ = ACK.step(
+            st, ACK.Read(2.9, "(2", (1, 0))
+        )  # the backspace shows 0.9 s later
+        st, _ = ACK.step(st, ACK.Read(3.5, "(2", (1, 0)))
+        self.assertEqual((st.still_s, st.echo_seen_s), (still, seen))
+
+    def test_a_field_that_never_settles_fails_unstable(self) -> None:
+        st, _ = ACK.sent(ACK.start(3, 0.0)[0], 0.0, True)
+        t, n = 0.05, 0
+        while st.phase is not ACK.Phase.FAILED:
+            n += 1
+            st, _ = ACK.step(st, ACK.Read(t, "2" if n % 2 else "(2", (1, 0)))
+            t += 0.05
+        self.assertEqual(st.reason, "unstable")
+        self.assertLessEqual(t, 0.05 + ACK.UNSTABLE_S + 0.1)
+
+    def test_a_field_that_cannot_be_read_fails_fast(self) -> None:
+        st, _ = ACK.sent(ACK.start(3, 0.0)[0], 0.0, True)
+        st, _ = ACK.step(st, ACK.Read(0.1, None, None))
+        st, act = ACK.step(st, ACK.Read(0.1 + ACK.UNREADABLE_S, None, None))
+        self.assertEqual((act, st.reason), (ACK.Act.STOP, "unreadable"))
+
+    def test_echo_waits_are_capped(self) -> None:
+        st, _ = ACK.sent(ACK.start(3, 0.0)[0], 0.0, True)
+        st, _ = ACK.step(st, ACK.Read(4.0, "2", (1, 0)))  # a 4 s echo
+        self.assertLessEqual(st.echo_s, ACK.ECHO_MAX_S)
+
+    def test_any_field_behaviour_ends_within_the_budget(self) -> None:
+        for seed in range(300):
+            ports = Chaos(random.Random(seed))
+            out = ACK.run(ports, "", PHONE)
+            self.assertLessEqual(ports.t, ACK.budget(len(PHONE)) + 1.0, seed)
+            if out.ok:
+                self.assertEqual(ACK.split("", out.value or "", PHONE), (len(PHONE), 0))
+            ports = Chaos(random.Random(seed))
+            ACK.erase(ports, 20)
+            self.assertLessEqual(ports.t, ACK.budget(20) + 1.0 + ACK.UNREADABLE_S, seed)
+
+    def test_erase_of_a_field_that_keeps_changing_ends(self) -> None:
+        class Flicker:
+            t = 0.0
+            n = 0
+
+            def key(self, index: int) -> bool:
+                return True
+
+            def backspace(self) -> bool:
+                return True
+
+            def caret_end(self) -> bool:
+                return False
+
+            def read(self) -> str | None:
+                self.n += 1
+                return "abc" if self.n == 1 else "ab" + str(self.n % 7)
+
+            def now(self) -> float:
+                return self.t
+
+            def sleep(self, seconds: float) -> None:
+                self.t += seconds
+
+        ports = Flicker()
+        er = ACK.erase(ports, 3)
+        self.assertEqual(er.reason, "unstable")
+        self.assertLess(ports.t, ACK.UNSTABLE_S + ACK.ECHO_FIRST_S + 1)
+
+
+class Secure(unittest.TestCase):
+    def test_the_observer_report_reads_as_bullets(self) -> None:
+        self.assertEqual(ACK.masked("<secure: 3 chars>"), ACK.SECURE_DOT * 3)
+        self.assertEqual(ACK.masked("<secure: 0 chars>"), "")
+        self.assertEqual(ACK.masked("(205"), "(205")
+        self.assertEqual(
+            ACK.split("", ACK.masked("<secure: 2 chars>") or "", "pass"), (2, 0)
+        )
+
+    def test_a_secure_field_is_acknowledged_by_its_length(self) -> None:
+        f = FakeRNField(format=False, seed=2)
+
+        class Masked(Ports):
+            def read(self) -> str | None:
+                v = super().read()
+                return ACK.masked(f"<secure: {len(v or '')} chars>")
+
+        out = ACK.run(Masked(f, "hunter22"), "", "hunter22")
+        self.assertTrue(out.ok)
+        self.assertEqual(f.value(), "hunter22")
+        self.assertEqual(ACK.compare_kind("", out.value or "", "hunter22"), "length")
+
+
+class Messages(unittest.TestCase):
+    def test_a_secret_mismatch_names_lengths_only(self) -> None:
+        line = ACK.mismatch("", "(205) 012-34", PHONE, secret=True, shown=8)
+        self.assertNotIn("205", line)
+        self.assertIn("8 characters where 10", line)
+
+    def test_a_plain_mismatch_names_expected_and_got(self) -> None:
+        line = ACK.mismatch("", "(205) 012-34", PHONE, secret=False, shown=8)
+        self.assertIn(repr(PHONE), line)
+        self.assertIn(repr("(205) 012-34"), line)
+
+    def test_a_secure_field_never_shows_its_value(self) -> None:
+        line = ACK.mismatch("", ACK.SECURE_DOT * 3, "pass", secret=False, shown=3)
+        self.assertNotIn("pass", line.replace("passed", ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

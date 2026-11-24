@@ -1,22 +1,23 @@
 """cv-ci r2: typing a flow secret into a controlled text field, checked without revealing it.
 
-MEASURED flow-speed r2, DemoApp at 4 devices: the flow's ${PHONE} from its env file is a secret, typed into a controlled,
-formatted text field with no check: 9-10 of 14 characters arrived at 120 ms per key, buy, list and wallet-connect failed
-3/3; at 1 device they passed. A flow secret typed into a field whose last tapped class is a controlled text input gets type's
-own check: once the field's values settled, the paced plan (CONTROLLED_KEY_GAP_MS), a settled compare and slower retypes
-(frostline.secret_check). Not the per-key echo (type_echo): MEASURED at 4 devices it confirmed 4 of 10 characters against a stale
-prefilled value and gave up without a retype. Its reads are forgotten (FORGET_READS) and no value, prefix or key reaches the
-report: lengths and verdicts only. Other secrets keep the unchecked HID plan.
+MEASURED flow-speed r2, a script-driven app at 4 devices: the flow's ${PHONE} from its env file is a secret, typed into a controlled,
+formatted text field with no check: 9-10 of 14 characters arrived, buy, list and wallet-connect failed 3/3; at 1 device they
+passed. A flow secret typed into a field whose last tapped class is a controlled text input is typed by acknowledged keys
+(frostline_type_ack, hid-typing): its field is read from the tree, every read is forgotten (FORGET_READS), and no value,
+prefix or key reaches the report: lengths and verdicts only. Other secrets keep the unchecked HID plan (review 8: no reads).
 FROSTLINE_FLOW_SECRET_CHECK=0: off (the unchecked plan for every flow secret)."""
 
 import os
 import time
-from collections.abc import Callable, Hashable, Mapping
+from collections.abc import Callable, Mapping
 
 FLOW_SECRET_CHECK = os.environ.get("FROSTLINE_FLOW_SECRET_CHECK", "1") != "0"
 # While a secret is typed and checked (and until the next type), every field read is forgotten (its command and answer files
 # are removed once read), not only the keyed-hash reads: the check of a secret typed into a plain field reads that field's text.
 FORGET_READS = [False]
+# hid-typing: the node key of the field the last checked secret went into (a following eraseText erases that one); reset with
+# FORGET_READS at every type
+LAST_FIELD: list[object] = [None]
 
 
 def _subseq(a: str, b: str) -> bool:
@@ -30,16 +31,13 @@ def _alnum(v: object) -> str:
 
 def flow_secret_check(
     state: Mapping[str, object],
-    paced_on: bool,
     controlled_class: Callable[[object], bool],
 ) -> bool:
-    return FLOW_SECRET_CHECK and paced_on and controlled_class(state.get("_field_cls"))
+    return FLOW_SECRET_CHECK and controlled_class(state.get("_field_cls"))
 
 
-def settled(
-    read: Callable[[], Hashable], still: float = 0.3, cap: float = 2.0
-) -> Hashable:
-    """READ()'s value once it stopped changing (STILL s, at most CAP s). MEASURED (DemoApp at 4 devices): the flow selects a
+def settled[T](read: Callable[[], T], still: float = 0.3, cap: float = 2.0) -> T:
+    """READ()'s value once it stopped changing (STILL s, at most CAP s). MEASURED (a script-driven app at 4 devices): the flow selects a
     prefilled phone and erases it right before typing, and 137 ms later the field still read the old value; a check whose
     "before" is that stale value cannot tell what arrived."""
     end = time.monotonic() + cap
@@ -63,7 +61,7 @@ def formatted(
     gap: int,
     verdict: Callable[[str, str], str | None],
 ) -> dict[str, object] | None:
-    """MEASURED (DemoApp at 4 devices: "the field held 12 of 10 characters" for a phone field that formats "2025550101" as
+    """MEASURED (a script-driven app at 4 devices: "the field held 12 of 10 characters" for a phone field that formats "2025550101" as
     "(202) 555-0101"): a secret typed into a plain formatting field is judged by the formatting rule (#1200) as a non-secret is;
     only the verdict leaves this process. None: not a formatted match."""
     b0 = before or ""

@@ -79,6 +79,7 @@ from typing import Any, TYPE_CHECKING
 import frostline_warm_pool as WP
 import frostline_frame as FRAME   # noqa: E402
 import frostline_type_secret as TS   # cv-ci r2: flow secrets into controlled fields
+import frostline_type_ack as ACK   # hid-typing: acknowledged keys into controlled fields
 from frostline_type_secret import _alnum, _subseq
 from frostline_commands import tap as TAP_COMMAND, up_effects as UP_EFFECTS  # noqa: E402
 from frostline_parser import build_parser, public_text as public_text  # noqa: E402
@@ -8821,7 +8822,8 @@ def _classify_focused_field_secure(s, focus=None, info=None, query_if_missing=Tr
         cls = focus.get('responder') or focus.get('field_class')
         if cls and 'secure' in str(cls).lower():
             return True
-        if _secure(focus.get('after') or focus.get('field_text') or ''):
+        raw = focus.get('after') or focus.get('field_text') or ''
+        if _secure(raw) or ACK.masked(raw) != raw:   # bullets, or the observer's "<secure: N chars>"
             return True
         has_focus_proof = focus.get('status') == 'ok' and bool(focus.get('still_first_responder') or cls)
     else:
@@ -8857,6 +8859,7 @@ def _type_text(a, *, secret_text=None):
     field checks so raw command/query/before-after files are never created.
     """
     TS.FORGET_READS[0] = bool(a.secret)   # cv-ci r2: until the next type (a --submit reads the secret field too)
+    TS.LAST_FIELD[0] = None   # hid-typing: set again by a checked secret (ack_type)
     s = live_session()
     text = a.text
     if a.secret:
@@ -8878,11 +8881,9 @@ def _type_text(a, *, secret_text=None):
             if focus.get('status') != 'ok' or not focus.get('still_first_responder'):
                 raise Fail('no-effect', 'nothing was typed: no focused text input. Tap the field first',
                            next='frostline look')
-        elif CONTROLLED_PACE_ON and getattr(a, 'responder_hint', None):
-            # flow-speed r2 (MEASURED board1, DemoApp buy/list: the flow's ${PHONE} comes from flow.env, so it is typed as a
-            # secret, and a secret had no responder class: 10 digits at 40 ms in 0.41 s, the controlled-field pace never applied). A secret is
-            # typed without any query (review 8), so the flow passes the class of the text input it last tapped; it sets only
-            # the pace (a wrong hint types slower, never differently). Secret inputs are never learned from.
+        elif getattr(a, 'responder_hint', None):
+            # flow-speed r2: a secret is typed without any query (review 8), so the flow passes the class of the text input it
+            # last tapped (a flow's env-file value typed into a formatted field)
             focus = {'responder': str(a.responder_hint)}
         field_secure = True if a.secret else _classify_focused_field_secure(s, focus=focus)
         keys = hid_keys(text)
@@ -8891,17 +8892,28 @@ def _type_text(a, *, secret_text=None):
                 'a character' if a.secret else repr(''.join(c for c in text if hid_keys(c) is None))))
         # lab 4 L4-0138: every HID type checks the field (L4-0137 did it for --secret only); --no-check skips it
         check = getattr(a, 'check', True)
-        paced = check and getattr(a, 'paced_check', False)   # cv-ci r2: a flow secret into a controlled text field
-        before = (TS.settled(lambda: field_values(s)) if paced else field_values(s)) if check else None
-        if check and not paced and type_echo_enabled(before, a.secret):
+        cls = (focus or {}).get('responder') or (focus or {}).get('field_class')
+        if check and _controlled_field_class(cls) and (not a.secret or getattr(a, 'paced_check', False)):
+            # hid-typing: a field whose app sets its value back (a controlled text input of a script framework) gets one acknowledged key
+            # at a time (frostline_type_ack); a secret only when the flow checks it (cv-ci r2: forgotten tree reads, no query)
+            # fail closed: a field not proved plain (field_secure 'unknown') is handled like a secure one
+            out.update(ack_type(s, text, keys, secret=bool(a.secret), sensitive=field_secure is not False, focus=focus))
+            hidden = bool(out.pop('_hidden', True))
+            out['field_secure'] = True if hidden else field_secure
+            if hidden:   # not even the text the caller gave is echoed
+                out['text'] = '<secret: %d chars>' % len(text)
+            if a.verify and not a.secret:
+                out['field'] = out.get('got')
+                out['responder'] = cls
+            if a.secret:
+                out['verify'] = 'skipped: the field query logs the field contents'
+            return out
+        before = field_values(s) if check else None
+        if check and type_echo_enabled(before, a.secret):
             out.update(type_echo(s, text, keys, before))
             out['field_secure'] = True if out.get('compare') in ('hash', 'length') else field_secure
             return out
-        cls = (focus or {}).get('responder') or (focus or {}).get('field_class')
-        scope = _type_scope(s)
-        gap = first_key_gap(cls, scope=scope)   # flow-speed r1
-        if gap != 40:
-            out['key_gap_ms'] = gap
+        gap = 40
         n, r = send_plan(s, plan_text_keys(keys, gap_ms=gap), timeout=10 + (0.08 + gap / 1000.0) * len(text), sensitive=bool(a.secret))
         if a.secret:
             forget_files(frames(s), ['frostline-input-plan-%d.bin' % n, 'frostline-input-plan-%d.taken' % n])
@@ -8917,8 +8929,6 @@ def _type_text(a, *, secret_text=None):
                 out.update(plan=n, injector=r.get('status'), ok=r.get('status') == 'done', resent=True)
         if check and out['ok']:
             out.update(secret_check(s, text, keys, before, secret=a.secret))
-            if out.get('retype_gap_ms'):   # flow-speed r1: the next fill of this kind of field starts at the pace that worked
-                learn_key_gap(cls, scope, out['retype_gap_ms'], secret=bool(a.secret))
         if a.verify:
             time.sleep(0.15)
     else:
@@ -9079,55 +9089,264 @@ def _accented(v, text):
     return any(unicodedata.decomposition(c) and c not in text for c in v)
 
 
-# flow-speed r1: the first HID try's pace for a controlled text field. A controlled field (the app's script sets the value back
-# on every change, and a formatter reshapes it) drops keys that arrive faster than the app's script round trip: the value set
-# back overwrites keys the native field took meanwhile. MEASURED lab 5 r14 (T3 Code's search bars): 40 ms 0-1/10
-# words right, 80 ms 7-9/10, 120 ms 10/10; cv-ci r1: DemoApp's formatted phone field kept 3-5 of 10 digits at 40 ms. Maestro's
-# iOS driver types at 30 keys/s (33 ms) after a slower first key; on a Mac the app's script keeps up with that, here it does not. A
-# responder whose class has a CONTROLLED_FIELD_CLASS_PREFIXES prefix is typed at CONTROLLED_KEY_GAP_MS from the first key; any
-# other field keeps 40 ms. A controlled field that needed a retype raises the pace for the same responder class to the gap that
-# worked (learn_key_gap), so the next fill in the same flow does not lose keys first.
-# r2 (review of #1200): learning is fenced to one device session and app generation (_type_scope) and to controlled responder
-# classes only (never a secret input or an unknown responder), and every gap is capped at KEY_GAP_CAP_MS.
-# FROSTLINE_CONTROLLED_KEY_GAP_MS=40 (or less) is the rollback: the old 40 ms pace, no learning, and the old verification.
+# A controlled field: the app's script sets the value back on every change (a script framework's controlled text input), so a key that
+# arrives while that write is landing is lost. hid-typing (MEASURED lab 2, 2026-11-23): a fixed key gap cannot fit the script's
+# round trip, which grows with CPU contention; such a field is typed one acknowledged key at a time (frostline_type_ack).
 KEY_GAP_CAP_MS = 250
-try:
-    CONTROLLED_KEY_GAP_MS = min(KEY_GAP_CAP_MS, max(0, int(os.environ.get('FROSTLINE_CONTROLLED_KEY_GAP_MS', '120'))))
-except ValueError:
-    CONTROLLED_KEY_GAP_MS = 120
-CONTROLLED_PACE_ON = CONTROLLED_KEY_GAP_MS > 40
 CONTROLLED_FIELD_CLASS_PREFIXES = tuple(MK.load()['controlled_field_class_prefixes'])   # from the shipped extensions' markers
-LEARNED_KEY_GAP_MS = {}   # (scope, responder class) -> gap (ms) a retype needed
-
-
-def _type_scope(s):
-    """the device session and app generation a learned pace belongs to: frames directory and the app pid it names"""
-    try:
-        return str(s['frames']), (Path(s['frames']) / 'client-pid.txt').read_text().strip()
-    except (OSError, KeyError, TypeError):
-        return None
 
 
 def _controlled_field_class(cls):
     return bool(cls) and bool(CONTROLLED_FIELD_CLASS_PREFIXES) and str(cls).startswith(CONTROLLED_FIELD_CLASS_PREFIXES)
 
 
-def first_key_gap(cls, default=40, scope=None):
-    """ms between keys for the first try into a field of responder class CLS"""
-    if not CONTROLLED_PACE_ON or not _controlled_field_class(cls):
-        return default
-    gap = max(default, CONTROLLED_KEY_GAP_MS)
-    if scope is not None:
-        gap = max(gap, LEARNED_KEY_GAP_MS.get((scope, str(cls)), 0))
-    return min(gap, KEY_GAP_CAP_MS)
+def _input_values(s: dict, cls: str | None = None, caps: list | None = None, labels: dict | None = None) -> dict[tuple, str] | None:
+    """{node key: value} of the text inputs in the app's tree ('' for an empty one), only those of class CLS when one has it;
+    None when the tree cannot be read. Reads follow TS.FORGET_READS (a secret's are removed once read)."""
+    try:
+        tree = get_tree(s, False, 'noax' if TYPE_SETTLE else '', forget=TS.FORGET_READS[0])
+    except Fail:
+        return None
+    if caps is not None:
+        caps.extend(tree.get('caps') or ())   # what the observer can do (hid-typing: "caret")
+    nodes = tree.get('nodes', [])
+    fields = [n for n in nodes if not n.get('synthetic') and (n.get('field') or n.get('secure') or n.get('isSecure')
+                                                             or 'TextField' in str(n.get('cls')) or 'TextView' in str(n.get('cls')))]
+    if cls and any(n.get('cls') == cls for n in fields):
+        fields = [n for n in fields if n.get('cls') == cls]
+    if labels is not None:   # what identifies each input apart from its place in the tree
+        labels.update({_value_key(n): (n.get('cls'), n.get('label'), n.get('id')) for n in fields})
+    return {_value_key(n): _input_value(n) for n in fields}
 
 
-def learn_key_gap(cls, scope, gap, secret=False):
-    """remember the gap a retype needed for this controlled responder class in this session and generation (nothing else is learned)"""
-    if not CONTROLLED_PACE_ON or secret or scope is None or not _controlled_field_class(cls):
-        return
-    k = (scope, str(cls))
-    LEARNED_KEY_GAP_MS[k] = min(KEY_GAP_CAP_MS, max(LEARNED_KEY_GAP_MS.get(k, 0), int(gap)))
+def _input_value(n: dict) -> str:
+    """a text input's value in the tree: '' when the observer says it is empty ("empty", on every input node). An older
+    observer reports an empty field's placeholder as its value (MEASURED: the probe's empty "Phone" read "Phone"), and a field
+    holding that very text reads the same: such a value is returned as it is, and erase tells the two apart by a backspace"""
+    v = n.get('value')
+    if n.get('empty') is True or v is None:
+        return ''
+    return str(v)
+
+
+class _AckQuery:
+    """the focused responder's text, one observer query per read (never while a secret's reads are forgotten: review 8). A
+    secure input's report "<secure: N chars>" reads as N bullets, so it is judged by its length."""
+
+    def __init__(self, s: dict) -> None:
+        self.s, self.before, self.saw_secure = s, '', False
+
+    def read(self) -> str | None:
+        q = text_cmd(self.s, 'query', forget=True)
+        if q.get('status') != 'ok' or not q.get('still_first_responder'):
+            return None
+        raw = q.get('after', q.get('field_text'))
+        v = ACK.masked(None if raw is None else str(raw))
+        self.saw_secure = self.saw_secure or (raw is not None and v != str(raw))   # "<secure: N chars>", N = 0 too
+        return v
+
+    def start(self) -> str | None:
+        v = TS.settled(self.read)   # cv-ci r2: a flow erases a prefilled value right before typing; start from what settled
+        self.before = v or ''
+        return v
+
+    def measure(self, _before: str, value: str, text: str) -> tuple[int, int] | None:
+        return ACK.split(self.before, value, text)
+
+
+class _AckTree:
+    """a field read from the tree, every read forgotten while a secret is in play: the one text input of the tapped class,
+    else the one that changes first (typing: the one the first key shows up in)"""
+
+    def __init__(self, s: dict, text: str, cls: str | None) -> None:
+        self.s, self.text, self.cls = s, text, cls
+        self.base: dict[tuple, str] = {}
+        self.field: tuple | None = None
+        self.before, self.saw_secure, self.caret_ok, self.empty_known = '', False, False, False
+        self.labels: dict = {}   # node key -> (class, label, identifier), of the latest read
+        self.mark: tuple | None = None   # the tracked field's (class, label, identifier)
+
+    def bind(self, key: tuple, before: str) -> None:
+        self.field, self.before, self.mark = key, before, self.labels.get(key)
+
+    def label(self, key: tuple | None) -> str | None:
+        mark = self.labels.get(key) if key is not None else None
+        return None if mark is None or mark[1] is None else str(mark[1])
+
+    def _values(self) -> dict[tuple, str] | None:
+        caps: list = []
+        self.labels = {}
+        now = _input_values(self.s, self.cls, caps, self.labels)
+        self.caret_ok = self.caret_ok or 'caret' in caps
+        self.empty_known = self.empty_known or 'empty' in caps
+        if now is None:
+            return None
+        out = {i: ACK.masked(v) or '' for i, v in now.items()}
+        self.saw_secure = self.saw_secure or any(ACK.secure(v) for v in out.values())
+        return out
+
+    def start(self) -> str | None:
+        base = TS.settled(self._values)
+        if base is None:
+            return None
+        self.base = base
+        remembered = TS.LAST_FIELD[0]
+        key = remembered if isinstance(remembered, tuple) and remembered in base else next(iter(base)) if len(base) == 1 else None
+        if key is not None:   # the input the last secret went into, or the one input of the class
+            self.bind(key, base[key])
+        return self.before
+
+    def read(self) -> str | None:
+        now = self._values()
+        if now is None:
+            return None
+        if self.field is None:
+            hits = [i for i, v in now.items() if v != self.base.get(i)
+                    and (not self.text or (ACK.progress(self.base.get(i, ''), v, self.text) or 0) >= 1)]
+            if len(hits) != 1:
+                return self.before
+            self.bind(hits[0], self.base.get(hits[0], ''))
+        if self.labels.get(self.field) != self.mark:
+            # the tree changed shape (a banner mounted, a sheet went): find the field again by what it is, not where it was
+            same = [k for k, m in self.labels.items() if m == self.mark]
+            if len(same) != 1:
+                return None   # gone, or not one field like it: unreadable, never empty
+            self.field = same[0]
+        return now.get(self.field)
+
+    def measure(self, _before: str, value: str, text: str) -> tuple[int, int] | None:
+        if self.before and not self.empty_known and not value.startswith(self.before) and ACK.split('', value, text):
+            self.before = ''   # an older observer's "before" was the placeholder: judged from empty from now on
+        return ACK.split(self.before, value, text)
+
+    def placeholder(self, value: str) -> bool:
+        """may VALUE be the focused field's placeholder (an older observer, a value equal to the node's label)"""
+        label = self.label(self.field)
+        return not self.empty_known and label is not None and value == label
+
+
+class _AckPorts:
+    def __init__(self, s: dict, keys: list, reader: _AckQuery | _AckTree, sensitive: bool) -> None:
+        self.s, self.keys, self.reader, self.sensitive = s, keys, reader, sensitive
+        self.sent = 0
+        self.caret_verb = True
+
+    def _send(self, steps: list) -> bool:
+        n, r = send_plan(self.s, steps, timeout=10, retry=False, sensitive=self.sensitive)
+        if self.sensitive:
+            forget_files(frames(self.s), ['frostline-input-plan-%d.bin' % n, 'frostline-input-plan-%d.taken' % n])
+        self.sent += 1
+        return r.get('status') == 'done'
+
+    def key(self, index: int) -> bool:
+        return self._send(plan_text_keys([self.keys[index]]))
+
+    def backspace(self) -> bool:
+        return self._send(plan_keys([KEYS['backspace']]))
+
+    def caret_end(self) -> bool:
+        """the observer's caret verb (UITextInput selectedTextRange, never a key chord): only a single-line left-to-right
+        input is moved, and its reply carries offsets and flags, never text. A kit without the verb: False."""
+        if not self.caret_verb or (isinstance(self.reader, _AckTree) and not self.reader.caret_ok):
+            # a reader that never queries sends the verb only to an observer that said it has it: an older observer would
+            # answer an unknown verb with the field's text
+            return False
+        try:
+            r = text_cmd(self.s, 'caret', 'end', forget=True)
+        except (Fail, OSError):
+            return False
+        if r.get('status') == 'unknown-verb':
+            self.caret_verb = False
+        return r.get('status') == 'ok' and r.get('moved') is True
+
+    def read(self) -> str | None:
+        return self.reader.read()
+
+    def now(self) -> float:
+        return time.monotonic()
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+
+def ack_type(s: dict, text: str, keys: list, *, secret: bool, sensitive: bool = False, focus: dict | None = None) -> dict:
+    """hid-typing: TEXT into the focused controlled field, one acknowledged key at a time (frostline_type_ack). The result says
+    ok only when the field shows the whole text (exactly, or its letters and digits with formatting added); otherwise error
+    'verify' with what was typed and what the field shows. SECRET (a flow or --secret value) reads the tree with forgotten
+    reads and never queries; a secret or a secure field (SENSITIVE, or seen secure while typing) reports lengths and positions
+    only."""
+    cls = (focus or {}).get('responder') or (focus or {}).get('field_class')
+    reader = _AckTree(s, text, cls) if secret or TS.FORGET_READS[0] else _AckQuery(s)
+    before = reader.start()
+    if before is None:
+        return {'ok': False, 'error': 'verify', 'check': 'unverified: the field could not be read before typing',
+                '_hidden': secret or sensitive or reader.saw_secure}
+    ports = _AckPorts(s, keys, reader, secret or sensitive or reader.saw_secure)
+    t0 = time.monotonic()
+    res = ACK.run(ports, before, text, measure=reader.measure, trace=TYPE_TRACE)
+    st, value = res.state, res.value
+    hide = secret or sensitive or reader.saw_secure or ACK.secure(value or '') or ACK.secure(reader.before)
+    if isinstance(reader, _AckTree) and reader.field is not None:
+        TS.LAST_FIELD[0] = reader.field   # a following eraseText erases this field, not a guess
+    out = {'_hidden': hide, 'pacing': 'ack', 'keys_sent': ports.sent, 'repairs': st.total_repairs, 'still_ms': round(st.still_s * 1000),
+           'echo_ms': round(st.echo_seen_s * 1000), 'type_s': round(time.monotonic() - t0, 2)}
+    if TYPE_TRACE:   # diagnostic: [s, phase, characters shown, action], never a value
+        out['ack_trace'] = [list(r) for r in res.trace]
+    if res.ok:
+        out.update(ok=True, check='ok' if not st.total_repairs else 'ok after %d repair%s' % (st.total_repairs, 's' if st.total_repairs > 1 else ''),
+                   compare='length' if hide and ACK.secure(value or '') else ACK.compare_kind(reader.before, value or '', text))
+        if not hide:
+            out['got'] = value
+        return out
+    out.update(ok=False, error='verify', reason=st.reason,
+               check='mismatch: ' + ACK.mismatch(reader.before, value, text, secret=hide, shown=st.k))
+    if hide:
+        out.update(expected_chars=len(text), matched_chars=st.k)
+    else:
+        out.update(expected=reader.before + text, got=value, matched_chars=st.k)
+    return out
+
+
+def _ack_erase(s: dict, count: int, cls: str | None, sensitive: bool) -> dict:
+    """hid-typing: Maestro eraseText into a controlled field, one acknowledged backspace at a time. While a secret's reads are
+    forgotten the field is read from the tree (no query): the field the secret went into, the one input of its class, else the
+    one a first backspace shortens. A secret or a secure field reports lengths only. Never ok without the field read."""
+    tree = bool(TS.FORGET_READS[0])
+    reader = _AckTree(s, '', cls) if tree else _AckQuery(s)
+    if reader.start() is None:
+        raise StepFailed('eraseText: the field could not be read')
+    ports = _AckPorts(s, [], reader, sensitive or reader.saw_secure)
+    probed = 0
+    if isinstance(reader, _AckTree) and reader.field is None:
+        if not reader.base:   # no text input in the tree: nothing seen, so never a success
+            raise StepFailed('eraseText: no text input on the screen')
+        if reader.empty_known and not any(reader.base.values()):   # the observer says every input is empty
+            return {'erased': 0, 'pacing': 'ack', 'backspaces_sent': 0, 'field': '<0 characters>'}
+        ports.backspace()   # which of the inputs is focused: the one the backspace shortens
+        probed, end = 1, time.monotonic() + ACK.ECHO_FIRST_S
+        while reader.field is None and time.monotonic() < end:
+            time.sleep(0.05)
+            now = reader._values()
+            if now is None:
+                break
+            # shorter, or (an older observer) its last character went and its placeholder shows
+            hits = [i for i, v in now.items() if v != reader.base.get(i, '') and (
+                len(v) < len(reader.base.get(i, '')) or (not reader.empty_known and v == reader.label(i)))]
+            if len(hits) > 1:
+                break
+            if hits:
+                reader.bind(hits[0], now[hits[0]])
+        if reader.field is None:
+            raise StepFailed('eraseText: could not tell which of %d inputs has focus (one backspace sent)' % len(reader.base))
+    er = ACK.erase(ports, count - probed, placeholder=reader.placeholder if isinstance(reader, _AckTree) else None)
+    hide = sensitive or reader.saw_secure or ACK.secure(er.value or '')
+    if er.reason:   # any reason is a failure: success is only the field seen empty or every deletion seen
+        left = 'nothing readable' if er.value is None else ('%d characters' % len(er.value)) if hide else repr(er.value)
+        raise StepFailed('eraseText stopped after %d of %d characters (%s): the field shows %s' % (
+            er.deleted + probed, count, er.reason, left))
+    out = {'erased': er.deleted + probed, 'pacing': 'ack', 'backspaces_sent': er.sent + probed}
+    out['field'] = ('<%d characters>' % len(er.value or '')) if hide else er.value
+    return out
 
 
 # Only an observed formatting character enables the relaxed comparison.
@@ -9137,7 +9356,7 @@ FORMAT_CHARS = frozenset(' ()-+./')
 
 def _format_verdict(got, text):
     """Compare the alphanumeric content of an observed formatted value."""
-    if not CONTROLLED_PACE_ON or not text.isalnum() or not any(c in FORMAT_CHARS for c in got):
+    if not text.isalnum() or not any(c in FORMAT_CHARS for c in got):
         return None
     if any(not c.isalnum() and c not in FORMAT_CHARS for c in got):
         return None
@@ -9170,7 +9389,7 @@ def _key_loss(before, value, text):
         return True
     # flow-speed r1: a field that formats what it is given (a phone number "(205) 012-3456" for the typed "2050123456") adds
     # characters that were not typed. Before, that read as "doubled keys" (retyped twice and failed), and "(205) 01" as "the app
-    # changed the text" (answered ok while the field kept 3-5 of 10 digits, MEASURED cv-ci r1, DemoApp's phone field every run).
+    # changed the text" (answered ok while the field kept 3-5 of 10 digits, MEASURED cv-ci r1, a formatted phone field every run).
     verdict = _format_verdict(got, text)
     if verdict == 'same':
         return False
@@ -9271,7 +9490,7 @@ def type_unobserved(s, text, keys, before):
 
 def _formatted_echo(before, after, prefix, text, field=None):
     """Find one formatted field that echoes PREFIX after its starting content."""
-    if not CONTROLLED_PACE_ON or not text.isalnum() or any(_secure(v) and v != before.get(i) for i, v in after.items()):
+    if not text.isalnum() or any(_secure(v) and v != before.get(i) for i, v in after.items()):
         return None
     hits = []
     for i in (after if field is None else (field,)):
@@ -13180,6 +13399,11 @@ def _note_field_cls(out, state):
     return out
 
 
+# hid-typing: steps that cannot move focus or change the screen; every other step forgets the field a secret went into
+FOCUS_KEEPING_STEPS = frozenset(('inputText', 'eraseText', 'assertVisible', 'assertNotVisible', 'assertTrue', 'assertPixel',
+                                 'extendedWaitUntil', 'waitForAnimationToEnd', 'takeScreenshot', 'copyTextFrom'))
+
+
 def flow_step(s, st, out_dir, state):
     """one step; with `flow --strict` (lab 5 r7) an input step after which the screen's pixels are the same fails as
     no-effect instead of passing: the tap that landed on nothing stops the flow at its own row, not three steps later"""
@@ -13207,6 +13431,8 @@ def flow_step(s, st, out_dir, state):
 
 def _flow_step(s, st, out_dir, state):
     cmd, arg = st['cmd'], st['arg']
+    if cmd not in FOCUS_KEEPING_STEPS:
+        TS.LAST_FIELD[0] = None   # hid-typing: the field a secret went into is remembered only until focus or screen may move
     if cmd != 'waitForAnimationToEnd':   # flow-speed r2: a settle floor belongs to the step right before the wait only
         state.pop('_settle_floor', None)
     if state.get('launch_failed'):
@@ -13419,8 +13645,8 @@ def _flow_step(s, st, out_dir, state):
         text = str(a.get('text') if isinstance(arg, dict) else arg)
         sensitive = bool(MAE.secret_spans(text, state.get('_secrets', [])))
         args = argparse.Namespace(text=None if sensitive else text, via=None,
-                                  secret=sensitive, verify=not sensitive, check=not sensitive or TS.flow_secret_check(state, CONTROLLED_PACE_ON, _controlled_field_class),
-                                  paced_check=sensitive and TS.flow_secret_check(state, CONTROLLED_PACE_ON, _controlled_field_class),
+                                  secret=sensitive, verify=not sensitive, check=not sensitive or TS.flow_secret_check(state, _controlled_field_class),
+                                  paced_check=sensitive and TS.flow_secret_check(state, _controlled_field_class),
                                   responder_hint=state.get('_field_cls') if sensitive else None)   # flow-speed r2
         r = cmd_type(args, secret_text=text) if sensitive else cmd_type(args)
         if not r.get('ok'):
@@ -13428,7 +13654,22 @@ def _flow_step(s, st, out_dir, state):
         return {'via': r.get('via'), 'field': r.get('field'), 'warning': r.get('warning')}
     if cmd == 'eraseText':
         count = int(a.get('charactersToErase', 50) if isinstance(arg, dict) else arg)
-        send_plan(s, plan_keys([KEYS["backspace"]] * count, gap_ms=25), timeout=10 + 0.05 * count)
+        # hid-typing: right after a secret was typed (its reads are forgotten until the next type) the field may hold the secret,
+        # formatted or in part, where literal redaction cannot find it: no query, and lengths only
+        sensitive = TS.FORGET_READS[0]
+        if sensitive:
+            cls = state.get('_field_cls')
+        else:
+            focus = text_cmd(s, 'query', forget=True)
+            ok = focus.get('status') == 'ok' and focus.get('still_first_responder')
+            cls = focus.get('responder') if ok else None
+            raw = focus.get('after', focus.get('field_text'))
+            sensitive = ok and raw is not None and ACK.masked(str(raw)) != str(raw)   # a secure input's report
+        if _controlled_field_class(cls):   # one acknowledged backspace at a time (frostline_type_ack.erase)
+            return _ack_erase(s, count, cls, bool(sensitive))
+        send_plan(s, plan_keys([KEYS["backspace"]] * count, gap_ms=25), timeout=10 + 0.05 * count, sensitive=bool(sensitive))
+        if sensitive:
+            return {'erased': count}
         q = text_cmd(s, 'query')
         return {'erased': count, 'field': q.get('after', q.get('field_text'))}
     if cmd == 'pressKey':
