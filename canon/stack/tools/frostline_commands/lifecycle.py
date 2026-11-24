@@ -389,8 +389,7 @@ ADD = Command(
                 "frostline_users.py",
             ],
             "policy": ["add", "plan"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
+            "skill": True,
             "cli_only": "Use code mode for typed device operations.",
         }
     },

@@ -26,8 +26,8 @@ Examples: `frostline status`, `frostline tap 200 400`, `frostline up "Ice Cubes"
 
 ## The loop
 
-1. Bring up the project with `frostline dev` or launch an added build with `frostline up APP`.
-2. Reach the target screen with `frostline recipe NAME`. If `dev` already ran the default recipe, start there.
+1. Build on your machine or a build service. Select the box with the remote client’s `context use NAME`, upload with `frostline add PATH`, and launch with `frostline up APP`.
+2. Reach the target screen with `frostline flow PATH` using a flow from your checkout.
 3. Act and check in one call, for example `d.tap("Open", {expect: {visible: "Details"}})`.
 4. Inspect what changed with `d.look({diff: true})` or `frostline look --diff`. Repeat from the screen you now see.
 
@@ -49,7 +49,7 @@ Use `frostline up APP --from DEVICE` to seed an empty app-data store from anothe
 
 ## Network
 
-Run local backends with `frostline svc up` and tunnel laptop services with `frostline forward`.
+Start backends and Metro on your machine or CI runner. In an SSH context, run the client’s `forward allow localhost:8081` once, then `frostline forward 8081`. Substitute your service’s port. Use `frostline forward address` for the device-visible address.
 Check reachability from the device with `frostline net probe` or `d.net.probe`.
 Network tape record and replay are unavailable on current kits.
 

@@ -4,6 +4,18 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
+## Remote device workflows
+
+Build from your checkout or a build service, then select your remote context, then use `frostline add PATH` and
+`frostline up APP` on your machine. Start any backend or Metro process on your machine or CI runner. In an SSH
+context, authorize the target with the client’s `forward allow localhost:8081`, then run `frostline forward 8081`. Substitute the service port.
+`frostline forward address` shows the address the app uses. Use a named forward if the app expects a hostname.
+HTTPS contexts support device control and uploads today. Use an SSH context for forwarding during the transition.
+
+B10 deprecates `svc`, `job`, box-side `dev --repo/--ref` and `prepare:`, and `dev --backend` and project
+backend keys. The existing commands still work and emit warnings on stderr. Manage service lifecycles in your
+shell or CI job and configure the app's endpoint there.
+
 ## Idle runner memory
 
 The installed runner can park in the Go worker on an ordinary DeviceHost app session. Add `device` to `--variant`,

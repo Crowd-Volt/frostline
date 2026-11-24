@@ -2513,6 +2513,7 @@ def svc_as_caller(argv, json_out, interactive):
     import frostline_svc as S
     import frostline_users as USERS
     verb = argv[0]
+    print(f'frostline: {verb} is deprecated. Run the command on your machine and use frostline forward PORT for device access.', file=sys.stderr)
     try:
         S.refuse_service_account()   # root or the service account (read from the install's record) never starts a member's command
         sm = P.summary()

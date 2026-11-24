@@ -441,6 +441,8 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
         return 2, {'ok': False, 'cmd': 'dev', 'error': 'no-project', 'message': 'no .frostline folder here: dev reads .frostline/project.yaml',
                    'next': 'frostline project status'}
     root, settings = sm['project'], sm.get('settings') or {}
+    if say and settings.keys() & {'backend_env', 'backend_arg', 'backend_origin'}:
+        say('frostline: project backend keys are deprecated. Set the endpoint in your app and use frostline forward PORT.')
     problems = sm.get('settings_problems') or []
     app = app_name or settings.get('app')   # --app NAME: an app already added on this box
     if problems or not app:
@@ -555,6 +557,8 @@ def dev(sm, cli, *, build=False, build_timeout=1800, recipe=None, no_recipe=Fals
     project_file = root_path.joinpath(*P.PROJECT_FILE)
     if project_file.is_file() and not P.unsafe_project_file(root) and 'prepare:' in DS.project_text(project_file):
         entries = DS.prepare_entries(project_file)
+        if entries and say:
+            say('frostline: project prepare is deprecated on the box. Prepare and build on your machine, then use frostline add PATH.')
         receipt = read_state(root)
         saved = {} if prepare_reset else receipt.get('prepare', {})
         if prepare_reset and 'prepare' in receipt:   # the kept checkout's lockfile changed: no receipt matches, run again

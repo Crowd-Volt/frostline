@@ -10,7 +10,7 @@ import json
 import os
 import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -432,6 +432,37 @@ class Client(Base):
         rc, out = self.run_client(['dev', '--no-recipe', '--minutes', '30'])
         self.assertEqual((rc, json.loads(out)['ok']), (0, True))
         self.assertEqual(next(c for c in self.box.calls if c[0] == 'up')[-2:], ['--minutes', '30'])
+
+    def test_deprecated_dev_paths_warn_on_stderr(self) -> None:
+        self.project("""app: MyApp
+bundle: build/MyApp.app
+backend_env: API_URL
+backend_preflight: http://127.0.0.1:8080
+prepare:
+  - run: ["true"]
+""")
+        warning = io.StringIO()
+        with redirect_stderr(warning):
+            rc, out = self.run_client(['dev', '--dry-run', '--backend=http://127.0.0.1:8080'])
+        self.assertEqual((rc, json.loads(out)['ok']), (0, True))
+        for subject, replacement in (
+            ('dev --backend', 'frostline forward PORT'),
+            ('project backend keys', 'frostline forward PORT'),
+            ('project prepare', 'frostline add PATH'),
+        ):
+            with self.subTest(subject=subject):
+                lines = [line for line in warning.getvalue().splitlines() if f'{subject} is deprecated' in line or
+                         f'{subject} are deprecated' in line]
+                self.assertEqual(len(lines), 1)
+                self.assertIn(replacement, lines[0])
+
+    def test_source_ref_warning_names_local_build_and_upload(self) -> None:
+        warning = io.StringIO()
+        with redirect_stderr(warning):
+            rc, out = self.run_client(['dev', '--repo=unused-without-ref'])
+        self.assertEqual((rc, json.loads(out)['error']), (2, 'source'))
+        self.assertIn('dev --repo/--ref is deprecated', warning.getvalue())
+        self.assertIn('frostline add PATH', warning.getvalue())
 
     def test_launch_options_reach_up_and_appear_in_the_plan(self):
         self.project('app: MyApp\n')
