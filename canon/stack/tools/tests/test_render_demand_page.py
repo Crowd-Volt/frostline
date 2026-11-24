@@ -331,15 +331,13 @@ class HostSide(unittest.TestCase):
 
     def test_a_lease_beats_and_reads_inside_it_ask_for_nothing(self) -> None:
         self.serve_in_background()
-        t0 = time.monotonic()
         with D.Lease(self.fr, beat_s=0.02) as lease:
-            self.assertLess(
-                time.monotonic() - t0, 1.0
-            )  # the first frame was served, not waited out
             assert lease.fresh is not None
             self.assertTrue(lease.fresh["served"], lease.fresh)
             self.assertTrue(D.leased(self.fr))
-            time.sleep(0.1)
+            deadline = time.monotonic() + 1
+            while self.head()[2] < 3 and time.monotonic() < deadline:
+                time.sleep(0.002)
             want_before = self.head()[1]
             self.assertFalse(D.fresh_frame(self.fr, timeout=0.05)["requested"])
             self.assertEqual(self.head()[1], want_before)

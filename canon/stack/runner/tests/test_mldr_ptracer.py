@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from _names import RUNNER_PY
@@ -23,12 +24,28 @@ def ptracer_for():
     return ns['ptracer_for']
 
 
+def wait_for_server_exec(proc, server):
+    deadline = time.monotonic() + 5
+    exe = Path(f'/proc/{proc.pid}/exe')
+    while True:
+        try:
+            if exe.samefile(server):
+                return
+        except (FileNotFoundError, PermissionError):
+            pass
+        if proc.poll() is not None or time.monotonic() >= deadline:
+            raise AssertionError(f'process {proc.pid} never exposed executable {server}')
+        time.sleep(0.005)
+
+
 @unittest.skipUnless(sys.platform.startswith('linux'), 'reads /proc')
 class MldrPtracer(unittest.TestCase):
     def setUp(self):
-        self.proc = subprocess.Popen([shutil.which('sleep'), '30'])
+        server = shutil.which('sleep')
+        self.proc = subprocess.Popen([server, '30'])
         self.addCleanup(self.proc.wait)
         self.addCleanup(self.proc.kill)
+        wait_for_server_exec(self.proc, server)
 
     def test_the_server_binary_gives_pid_and_its_start_time(self):
         value = ptracer_for()(self.proc.pid, os.path.realpath(shutil.which('sleep')))

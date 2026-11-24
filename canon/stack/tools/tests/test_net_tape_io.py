@@ -140,8 +140,12 @@ class HookTransport(unittest.TestCase):
             device_cgroup="/elsewhere.slice",
         ).start()
         self.addCleanup(b.shutdown)
-        rc, _ = self.run_io(b.guest.path, {"op": "uncovered", "what": "x"})
-        self.assertEqual(rc, "refused")  # not this device: closed, typed
+        rc, out = self.run_io(b.guest.path, {"op": "uncovered", "what": "x"})
+        # The broker closes unauthorized connections before reading the request.
+        # The client can observe that close while sending or while waiting for a reply.
+        self.assertIn(rc, ("send", "refused"))
+        self.assertEqual(out, b"")
+        self.assertEqual(b.refused, {"peer-device": 1})
         silent = socket.socket(socket.AF_UNIX)
         silent.bind(os.path.join(self.w, "silent.sock"))
         silent.listen(1)
@@ -156,9 +160,10 @@ class HookTransport(unittest.TestCase):
 
         def serve() -> None:
             c, _ = big.accept()
-            c.recv(1 << 16)
-            c.sendall((1 << 20).to_bytes(4, "big") + b"x" * 10)
-            c.close()
+            with c:
+                # The request header and payload can arrive in separate reads.
+                N.recv_frame(c, 1 << 16, time.monotonic() + 5)
+                c.sendall((1 << 20).to_bytes(4, "big") + b"x" * 10)
 
         threading.Thread(target=serve, daemon=True).start()
         rc, _ = self.run_io(

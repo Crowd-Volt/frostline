@@ -97,9 +97,12 @@ class Rules(unittest.TestCase):
 
     def test_localhost_refuses_other_device_unit_and_account(self) -> None:
         with tempfile.TemporaryDirectory() as directory, subprocess.Popen(
-            [sys.executable, '-c', 'import time; time.sleep(30)', '/kit/frostline.py', '_supervise', 'session-d1']
+            [sys.executable, '-c', 'import time; print("ready", flush=True); time.sleep(30)',
+             '/kit/frostline.py', '_supervise', 'session-d1'], stdout=subprocess.PIPE
         ) as supervisor:
             try:
+                assert supervisor.stdout is not None
+                self.assertEqual(supervisor.stdout.readline(), b'ready\n')
                 state = Path(directory)
                 run = state / 'runs' / 'session-d1'
                 (run / 'run').mkdir(parents=True)

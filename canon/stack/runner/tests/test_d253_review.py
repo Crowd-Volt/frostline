@@ -50,6 +50,7 @@ class LoaderFindings(unittest.TestCase):
         p = subprocess.Popen([str(self.server), '30'])
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
+        M.wait_for_server_exec(p, self.server)
         return p
 
     def ident(self, p):

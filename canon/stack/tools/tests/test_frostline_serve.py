@@ -940,18 +940,32 @@ class ScreenshotRoute(unittest.TestCase):
     PNG = bytes.fromhex('89504e470d0a1a0a')
 
     def test_png_through_the_cli_path(self):
-        with Box() as b:
+        finished = threading.Event()
+        write_audit = S.audit
+
+        def audit(rec: dict[str, Any] | None, verb: str, device: str | None,
+                  rc: int | None, ms: float, phase: str | None = None) -> None:
+            write_audit(rec, verb, device, rc, ms, phase)
+            if verb == 'screenshot' and phase is None:
+                finished.set()
+
+        with Box() as b, mock.patch.object(S, 'audit', side_effect=audit):
             t = b.token('dr', ['drive'])
             st, body, h = b.req('GET', '/v1/devices/d1/screenshot.png', t)
             self.assertEqual(st, 200)
             self.assertEqual(h['Content-Type'], 'image/png')
             self.assertTrue(body.startswith(self.PNG))
             self.assertEqual(b.argvs()[-1], ['frostline', '--device', 'd1', 'screenshot', '-'])
+            # A client can finish reading the response before the handler writes its final audit record.
+            self.assertTrue(finished.wait(20), 'screenshot route audit did not finish')
+            finished.clear()
             same = b.cli(t, ['screenshot', '-'], 'd1')
             self.assertEqual(same[0], 200)
             self.assertEqual(b.argvs()[-1], ['frostline', '--device', 'd1', 'screenshot', '-'])
+            self.assertTrue(finished.wait(20), 'CLI route audit did not finish')
             lines = [x for x in b.audit() if x.get('verb') == 'screenshot' and x.get('phase') != 'start']
             self.assertEqual([x['device'] for x in lines], ['d1', 'd1'])
+
 
     def test_token_scope_and_device_pin_are_the_cli_paths(self):
         with Box() as b:

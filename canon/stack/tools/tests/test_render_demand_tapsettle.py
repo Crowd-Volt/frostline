@@ -13,6 +13,7 @@ import threading
 import time
 import unittest
 from collections.abc import Callable, Mapping
+from itertools import count
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -287,27 +288,35 @@ class ServedUnchanged(Base):
         p.start()
         self.addCleanup(p.stop)
 
-    def serve_unchanged(self, answer_as: str) -> threading.Event:
-        """a DisplayHost that answers every request and counts it as rendered or served unchanged"""
-        stop = threading.Event()
-        counts = {"rendered": 0, "unchanged": 0}
+    def settle_with_answers(self, answer_as: str) -> dict[str, Any]:
+        stats = D.stats(self.fr)
+        counts = {key: stats[key] if stats else 0 for key in ("rendered", "unchanged")}
+        fresh_frame = D.fresh_frame
 
-        def run() -> None:
-            seen = 0
-            while not stop.is_set():
-                want = self.dev.head()[1]
-                if want != seen:
-                    seen = want
-                    counts[answer_as] += 1
-                    self.dev.record(count=1, ns=1, served=want)
-                    self.dev.answers(**counts)
-                time.sleep(0.002)
+        def fresh(frames: D.PathLike, timeout: float | None = None) -> dict[str, Any]:
+            elapsed = 0.0
 
-        t = threading.Thread(target=run, daemon=True)
-        t.start()
-        self.addCleanup(t.join, 2)
-        self.addCleanup(stop.set)
-        return stop
+            def answer(delay: float) -> None:
+                nonlocal elapsed
+                elapsed += delay
+                counts[answer_as] += 1
+                self.dev.answers(**counts)
+                self.dev.record(count=1, ns=1, served=self.dev.head()[1])
+
+            return fresh_frame(frames, timeout, sleep=answer, clock=lambda: elapsed)
+
+        # Drive the real demand page and settle loop without depending on host scheduling.
+        samples = count(0.0, 0.125)
+        with mock.patch.object(D, "fresh_frame", side_effect=fresh):
+            return F.watch_screen(
+                self.s,
+                0.25,
+                1.0,
+                no_change_s=5.0,
+                pixels=True,
+                read_time=lambda: next(samples),
+                wait=lambda _: None,
+            )
 
     def test_the_stats_record_is_read(self) -> None:
         self.assertIsNone(D.stats(self.fr))
@@ -320,17 +329,13 @@ class ServedUnchanged(Base):
         self.dev.answers(
             rendered=100, unchanged=100
         )  # earlier traffic is not this settle's
-        self.serve_unchanged("unchanged")
-        r = F.watch_screen(
-            self.s, 0.25, 1.0, no_change_s=5.0, pixels=True
-        )  # a still screen
+        r = self.settle_with_answers("unchanged")
         self.assertEqual(r.get("signal"), "pixels", r)
         self.assertGreaterEqual(r["frames_served_unchanged"], 4, r)
         self.assertEqual(r["frames_rendered"], 0, r)
 
     def test_rendered_frames_are_counted_as_rendered(self) -> None:
-        self.serve_unchanged("rendered")
-        r = F.watch_screen(self.s, 0.25, 1.0, no_change_s=5.0, pixels=True)
+        r = self.settle_with_answers("rendered")
         self.assertGreaterEqual(r["frames_rendered"], 4, r)
         self.assertEqual(r["frames_served_unchanged"], 0, r)
 

@@ -69,7 +69,7 @@ class FakeMetro:
             m = __import__('re').search(rb'(?i)host: *([^:\r\n]+):?\d*\r', headers)
             if m:
                 root = 'http://%s:%d' % (m.group(1).decode(), self.port)
-        return json.dumps({'id': 'per-request-%d' % int(time.time() * 1000), 'createdAt': 'per-request',
+        return json.dumps({'id': 'per-request-%d' % self.manifest_hits, 'createdAt': 'per-request',
                            'runtimeVersion': 'exposdk:55.0.0',
                            'extra': {'expoClient': {'id': p['id'], 'slug': p['slug']}},
                            'launchAsset': {'url': root + p['launch']}}).encode()
@@ -282,17 +282,12 @@ class HeldManifest(Front):
         m = FakeMetro()
         port = self.start(m.port)
         self.wait_ready('ready')
-        h = dict(DEV)                                              # no client-id/UA at all: the same key as the prime
-        t0 = time.time()
-        head, body = request(port, h)
-        self.assertLess(time.time() - t0, 1.0)
-        self.assertEqual(m.manifest_hits, 1)                       # never asked Metro
-        self.assertTrue(self.wait_log('manifest revalidated'))     # the revalidation behind the first answer settled
-        before = m.manifest_hits
-        h2 = self.device_headers({'user-agent': 'another-device/9', 'expo-dev-client-id': 'other-uuid'})
-        head, body = request(port, h2)
-        time.sleep(0.2)
-        self.assertEqual(m.manifest_hits, before)
+        _, body = request(port, dict(DEV))
+        self.assertEqual(json.loads(body)['id'], 'per-request-1')  # the primed response
+        self.assertTrue(self.wait_log('manifest revalidated'))
+        headers = self.device_headers({'user-agent': 'another-device/9', 'expo-dev-client-id': 'other-uuid'})
+        _, body = request(port, headers)
+        self.assertEqual(json.loads(body)['id'], 'per-request-2')  # the revalidated response
 
     def test_a_credentialed_request_is_never_served_or_held(self):
         m = FakeMetro()

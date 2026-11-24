@@ -1172,7 +1172,6 @@ def ws_relay(conn, head, rest, first):
             up.close()
             return False
         up.settimeout(None)
-        conn.sendall(rhead + b'\r\n\r\n' + body)
     except (OSError, IndexError):
         up.close()
         return False
@@ -1182,13 +1181,20 @@ def ws_relay(conn, head, rest, first):
         STATS['ws_relayed'] += 1
         RELAYED['message'] += 1 if is_message else 0
     counter = [0, 0]
-    t = threading.Thread(target=relay, args=(conn, up, counter, 0), daemon=True)
-    t.start()
-    relay(up, conn, counter, 1)
-    t.join(5)
-    up.close()
-    with log_lock:
-        RELAYED['message'] -= 1 if is_message else 0
+    try:
+        # A client can request a reload as soon as it receives the upgrade.
+        try:
+            conn.sendall(rhead + b'\r\n\r\n' + body)
+        except OSError:
+            return False
+        t = threading.Thread(target=relay, args=(conn, up, counter, 0), daemon=True)
+        t.start()
+        relay(up, conn, counter, 1)
+        t.join(5)
+    finally:
+        up.close()
+        with log_lock:
+            RELAYED['message'] -= 1 if is_message else 0
     log('ws relayed %s up=%d down=%d' % (first.decode('latin-1')[:120], counter[0], counter[1]))
     return True
 
