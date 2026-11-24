@@ -116,19 +116,47 @@ def tap_point(args: TapArgs, host: Host) -> Result:
     host.point_check(width, height, (x, y))
     dx, dy = host.to_display(orientation, x, y, size=size)
     control = None
-    if (
+    control_eligible = (
         0 <= args.hold <= 10_000
         # frame-step: while a take holds the clock the plan is queued for its next step (send_plan), never the socket's 10 s wait
         and not host.FRAME.frame_step_hold(host._frame_cli(), session)
-    ):
+    )
+    shadow = host.tap_shadow
+    if shadow is not None:
+        shadow.call(
+            "plan",
+            lambda: shadow.plan(
+                session,
+                (x, y),
+                (dx, dy),
+                size,
+                orientation,
+                args.hold,
+                control_eligible,
+                host.session_time_scale(session),
+            ),
+        )
+    if control_eligible:
+        if shadow is not None:
+            shadow.call("sent", shadow.sent)
         control = host._control_socket_call(
             session, "tap", x=dx, y=dy, hold_ms=args.hold
         )
     if control is None:
+        if shadow is not None:
+            shadow.call("sent", shadow.sent)
         number, reply = host.send_plan(session, host.plan_tap(dx, dy, args.hold))
         state = reply.get("status")
     else:
         number, state = control["plan"], control["injector"]
+    if shadow is not None:
+        shadow.call(
+            "receipt",
+            shadow.receipt,
+            number,
+            state,
+            "mailbox" if control is None else "control",
+        )
     return dict(
         ok=state in ("done", "queued"),
         x=x,
@@ -230,10 +258,20 @@ COMMAND = Command[TapArgs, Host, Result](
             },
             "kit": [
                 "frostline.py",
+                "frostline_adapters/__init__.py",
+                "frostline_adapters/shadow_sink.py",
+                "frostline_adapters/tap_shadow.py",
                 "frostline_commands/host.py",
                 "frostline_commands/schema.py",
                 "frostline_commands/tap.py",
                 "frostline_core.py",
+                "frostline_domain/__init__.py",
+                "frostline_domain/budget.py",
+                "frostline_domain/lifecycle.py",
+                "frostline_domain/machine.py",
+                "frostline_domain/model.py",
+                "frostline_domain/settle.py",
+                "frostline_domain/tap.py",
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_look.py",

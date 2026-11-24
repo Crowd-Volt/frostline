@@ -12,6 +12,7 @@ from frostline_domain.machine import IllegalTransition
 from frostline_domain.model import (
     Budget,
     CommandError,
+    HostDurationNS,
     MonotonicNS,
     PixelDiff,
     QueuedReceipt,
@@ -207,7 +208,16 @@ class MatrixTest(unittest.TestCase):
         moving = observed(200, (PixelDiff(DAMAGE),))
         different = SessionKey(SESSION.device_id, SESSION.generation + 1)
         mismatch = settle.SessionChanged(RECEIPT.at, different, 2)
+        loop, _ = feed(
+            replace(STATE, loop=settle.LoopPolicy(0.12, HostDurationNS(20))),
+            observed(180, (PixelDiff(DAMAGE),)),
+        )
         cases = {
+            settle.Signal.LOCALIZED_LOOP: (
+                loop,
+                settle.Sample(moving.sample.at, moving),
+                settle.Settled(moving, DAMAGE),
+            ),
             settle.Signal.CONTINUE: (
                 STATE,
                 settle.Sample(RECEIPT.at),

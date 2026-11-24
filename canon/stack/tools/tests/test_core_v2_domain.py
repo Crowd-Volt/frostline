@@ -43,6 +43,7 @@ from frostline_domain.model import (
     Space,
     Stale,
     TapArgs,
+    TileDamage,
     WaitMode,
 )
 from frostline_domain.tap import plan_tap
@@ -347,9 +348,9 @@ class SettleTest(unittest.TestCase):
                     )
                     if changed:
                         state, _ = feed(state, observed(120, (PixelDiff(DAMAGE),)))
-                    state, _ = feed(state, observed(160, evidence))
-                    last = observed(200, evidence)
-                    _, decision = feed(state, last)
+                    state, decision = feed(state, observed(160, evidence))
+                    if isinstance(state, settle.Sampling):
+                        _, decision = feed(state, observed(200, evidence))
                     self.assertEqual(
                         isinstance(decision, settle.Settled), expectation in expected
                     )
@@ -384,6 +385,112 @@ class SettleTest(unittest.TestCase):
         assert isinstance(state, settle.Sampling)
         with self.assertRaises(InvalidValue):
             replace(state, quiet_since=MonotonicNS(170))
+
+    def test_first_still_sample_corroborates_quiet_at_last_moving_capture(self) -> None:
+        moved = observed(160, (PixelDiff(DAMAGE),))
+        state, _ = feed(STATE, moved)
+        for at, settled in ((183, False), (184, True), (185, True)):
+            with self.subTest(at=at):
+                _, result = feed(state, observed(at))
+                self.assertEqual(isinstance(result, settle.Settled), settled)
+
+    def test_torn_final_sample_preserves_recent_motion(self) -> None:
+        for move_at, recent in ((175, False), (176, True), (199, True)):
+            with self.subTest(move_at=move_at):
+                moving = observed(move_at, (PixelDiff(DAMAGE),))
+                state, _ = feed(STATE, moving)
+                torn = Missing(observed(200).sample)
+                _, result = settle.transition(
+                    state, settle.Sample(BUDGET.deadline, torn)
+                )
+                self.assertEqual(
+                    result,
+                    settle.MovingAtDeadline(moving)
+                    if recent
+                    else settle.EvidenceUnavailable(),
+                )
+
+    def test_small_persistent_loops_settle_while_migrating_motion_does_not(
+        self,
+    ) -> None:
+        rng = Random(840)
+        policy = settle.LoopPolicy(0.12, HostDurationNS(48))
+        for _ in range(96):
+            size = rng.randint(2, 28)
+            first = Rect(0, 0, size, size, Space.DISPLAY)
+            near = replace(first, x=rng.randrange(12), y=rng.randrange(10))
+            far = replace(first, x=GEOMETRY.width - size, y=GEOMETRY.height - size)
+            for other, should_settle in ((near, True), (far, False)):
+                state: settle.State = replace(STATE, loop=policy)
+                for sequence, at in enumerate((112, 124, 136, 148, 160, 172, 184, 200)):
+                    moved = observed(
+                        at, (PixelDiff(first if sequence % 2 == 0 else other),)
+                    )
+                    state, _ = feed(state, moved)
+                    if not isinstance(state, settle.Sampling):
+                        break
+                self.assertEqual(isinstance(state, settle.Settled), should_settle)
+                if isinstance(state, settle.Settled):
+                    self.assertIsNotNone(state.localized_motion)
+                else:
+                    self.assertIsInstance(state, settle.MovingAtDeadline)
+
+    def test_caret_blinks_survive_torn_reads_and_outside_motion_resets_hold(
+        self,
+    ) -> None:
+        ms = 1_000_000
+        windows = settle.Windows(
+            HostDurationNS(50 * ms), HostDurationNS(250 * ms), HostDurationNS(700 * ms)
+        )
+        state = replace(
+            STATE,
+            windows=windows,
+            budget=Budget(MonotonicNS(2500 * ms)),
+            loop=settle.LoopPolicy(0.12, HostDurationNS(1000 * ms)),
+        )
+        full = Rect(0, 0, GEOMETRY.width, GEOMETRY.height, Space.DISPLAY)
+        rng = Random(851)
+        for _ in range(64):
+            start = rng.randrange(100, 125)
+            initial, _ = feed(state, observed(start * ms, (PixelDiff(DAMAGE),)))
+            torn = Missing(observed((start + 250) * ms).sample)
+            initial, _ = settle.transition(initial, settle.Sample(torn.sample.at, torn))
+            moving = observed((start + 500) * ms, (PixelDiff(DAMAGE),))
+            earlier, _ = feed(initial, moving)
+            torn = Missing(observed((start + 750) * ms).sample)
+            earlier, _ = settle.transition(earlier, settle.Sample(torn.sample.at, torn))
+            at_hold = observed((start + 1000) * ms, (PixelDiff(DAMAGE),))
+            self.assertEqual(feed(earlier, at_hold)[1], settle.Settled(at_hold, DAMAGE))
+
+            outside, _ = feed(initial, observed((start + 450) * ms, (PixelDiff(full),)))
+            inside, _ = feed(outside, moving)
+            self.assertIsInstance(feed(inside, at_hold)[1], settle.ObserveAt)
+
+        inside, _ = feed(state, observed(100 * ms, (PixelDiff(DAMAGE),)))
+        inside, _ = feed(inside, observed(950 * ms, (PixelDiff(DAMAGE),)))
+        still = observed(1100 * ms)
+        self.assertEqual(feed(inside, still)[1], settle.Settled(still, DAMAGE))
+
+    def test_async_capture_clamps_localized_anchor_to_observation(self) -> None:
+        initial = replace(STATE, loop=settle.LoopPolicy(0.12, HostDurationNS(24)))
+        state, _ = settle.transition(initial, settle.Sample(MonotonicNS(150)))
+        captured = observed(140, (PixelDiff(DAMAGE),))
+        state, _ = settle.transition(state, settle.Sample(MonotonicNS(155), captured))
+        assert isinstance(state, settle.Sampling)
+        self.assertEqual(
+            state.localized,
+            settle.LocalizedMotion(DAMAGE, captured.sample.at, captured.sample.at),
+        )
+
+    def test_sparse_tiles_keep_localized_motion_even_with_wide_bounds(self) -> None:
+        policy = settle.LoopPolicy(0.12, HostDurationNS(24))
+        region = Rect(0, 0, 402, 874, Space.DISPLAY)
+        state: settle.State = replace(STATE, loop=policy)
+        for at in (112, 124, 136):
+            sparse = TileDamage(frozenset({0, 71}), 72)
+            sample = observed(at, (PixelDiff(region, sparse),))
+            state, _ = feed(state, sample)
+        self.assertEqual(state, settle.Settled(sample, region))
 
     def test_adversarial_sample_sequences_never_prove_settlement(self) -> None:
         rng = Random(832)

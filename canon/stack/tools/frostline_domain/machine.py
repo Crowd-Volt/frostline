@@ -1,6 +1,8 @@
 """Validate closed transition tables shared by the domain machines."""
 
+from collections.abc import Mapping
 from enum import Enum
+from types import MappingProxyType
 from typing import TypeVar
 
 StateTag = TypeVar("StateTag", bound=Enum)
@@ -26,3 +28,11 @@ def next_state(
     if isinstance(event, (Enum, type)):
         raise IllegalTransition(state, event)
     raise IllegalTransition(state, type(event))
+
+
+def index_transitions(
+    table: tuple[tuple[Enum, EventTag, StateTag], ...],
+) -> Mapping[tuple[Enum, EventTag], StateTag]:
+    return MappingProxyType(
+        {(source, event): target for source, event, target in table}
+    )

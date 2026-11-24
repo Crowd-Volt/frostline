@@ -214,7 +214,7 @@ class DeliveredReceipt(Receipt):
 ActionReceipt = QueuedReceipt | DeliveredReceipt
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Rect:
     x: int
     y: int
@@ -271,15 +271,34 @@ class AX:
         require(self.frame is None or self.target_present, "AX frame requires a target")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
+class TileDamage:
+    tiles: frozenset[int]
+    total: int
+
+    def __post_init__(self) -> None:
+        require(bool(self.tiles) and self.total > 0, "tile damage")
+        require(
+            min(self.tiles) >= 0 and max(self.tiles) < self.total, "tile damage bounds"
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class PixelDiff:
     changed: Rect | None
+    tile_damage: TileDamage | None = None
+
+    def __post_init__(self) -> None:
+        require(
+            self.tile_damage is None or self.changed is not None,
+            "tile damage needs bounds",
+        )
 
 
 Evidence = Activity | LayerHash | LayerHashUnavailable | AX | PixelDiff
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SampleIdentity:
     session_key: SessionKey
     app_epoch: int
@@ -290,7 +309,7 @@ class SampleIdentity:
         require(min(self.app_epoch, self.sequence, self.at) >= 0, "sample identity")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Presented:
     """A current observation of the presentation.
 
@@ -305,6 +324,8 @@ class Presented:
     def __post_init__(self) -> None:
         require(0 <= self.presented_at <= self.sample.at, "presentation timestamp")
         require(bool(self.evidence), "presentation evidence")
+        if len(self.evidence) == 1:
+            return
         require(
             len({type(item) for item in self.evidence}) == len(self.evidence),
             "duplicate evidence",
@@ -331,7 +352,7 @@ class Stale:
     sample: SampleIdentity
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Missing:
     sample: SampleIdentity
 

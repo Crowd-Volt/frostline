@@ -19,9 +19,11 @@ SOURCES = (TOOLS, "canon/ci/cli_quality.py", DIAGRAMS)
 TY_SEARCH = ("--extra-search-path", TOOLS)
 STRICT_SOURCES = (
     DOMAIN,
+    f"{TOOLS}/frostline_adapters",
     f"{TOOLS}/frostline_service",
     f"{TOOLS}/tests/test_core_v2_domain.py",
     f"{TOOLS}/tests/test_core_v2_machines.py",
+    f"{TOOLS}/tests/test_core_v2_shadow.py",
     DIAGRAMS,
 )
 UV = ("uv", "run", "--locked", "--python", "3.12", "--no-python-downloads")
@@ -94,6 +96,7 @@ def immutable_expression(node: ast.expr) -> bool:
             "auto",
             "frozenset",
             "MonotonicNS",
+            "index_transitions",
         } and all(
             immutable_expression(item)
             for item in (*node.args, *(keyword.value for keyword in node.keywords))
@@ -101,7 +104,17 @@ def immutable_expression(node: ast.expr) -> bool:
     return False
 
 
-PURE_IMPORTS = frozenset({"dataclasses", "enum", "frostline_domain", "math", "typing"})
+PURE_IMPORTS = frozenset(
+    {
+        "collections",
+        "dataclasses",
+        "enum",
+        "frostline_domain",
+        "math",
+        "types",
+        "typing",
+    }
+)
 
 
 def domain_violations(source: str) -> list[tuple[int, str]]:
