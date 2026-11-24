@@ -66,7 +66,7 @@ func (f *fixture) start(t *testing.T) { f.startScreen(t, 402, 874) }
 func (f *fixture) startScreen(t *testing.T, w, h float64) {
 	t.Helper()
 	dev, err := newCtrlDevice(map[string]any{"state": f.state, "socket_root": f.state, "key": f.key, "session_file": f.session, "sid": "test", "t_up": 1.5,
-		"frames": f.frames, "text_timeout_s": f.textWait, "screen_w": w, "screen_h": h})
+		"frames": f.frames, "text_timeout_s": f.textWait, "screen_w": w, "screen_h": h, "app_scale": 3.0})
 	if err != nil {
 		t.Fatal(err)
 	}

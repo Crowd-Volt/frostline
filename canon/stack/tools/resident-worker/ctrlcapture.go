@@ -6,10 +6,14 @@ package main
 // is guest-writable, so nothing there can switch the request off or vouch for older pixels.
 
 import (
+	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"math"
 	"syscall"
 	"time"
 	"unsafe"
@@ -409,10 +413,160 @@ func (d *ctrlDevice) capture(fr string, gen int, wait time.Duration, deadline ti
 		var mono syscall.Timespec
 		_, _, _ = syscall.Syscall(syscall.SYS_CLOCK_GETTIME, 1, uintptr(unsafe.Pointer(&mono)), 0) // CLOCK_MONOTONIC
 		return map[string]any{"width": w, "height": h, "format": "rgba8", "bytes": size,
-			"receipt": map[string]any{"kind": captureKind, "device": d.sid, "session": d.key, "epoch": d.log.epoch,
+			"receipt": map[string]any{"kind": captureKind, "lane": "presented", "scale": 0, "device": d.sid, "session": d.key, "epoch": d.log.epoch,
 				"generation": gen, "request": req, "served": served, "host_unix_ns": time.Now().UnixNano(),
 				"host_mono_ns": mono.Nano(), "sha256": hex.EncodeToString(sum[:])},
 			"fd": attachedFD{mfd}}, nil
 	}
 	return nil, cfail("internal", "unreachable", nil)
+}
+
+// nativeAnswerLimit bounds the native lane's guest-written .json answer.
+const nativeAnswerLimit = 4096
+
+// captureNative is frame.capture with native: one render by DisplayHost's native lane (genuine_ca_output.m
+// renderNativeShot) at scale (0: the app's), keyed to a host nonce: only frostline-native-shot-<nonce>.json/.bgra count.
+// The answer files are guest-written: the .json is strict and bounded, the .bgra the exact size it declares, within the
+// device's bounds. Every file of this request is removed afterwards.
+func (d *ctrlDevice) captureNative(fr string, gen, scale int, wait time.Duration, deadline time.Time, cancelled func() bool) (map[string]any, error) {
+	effective := scale
+	if effective == 0 {
+		effective = d.appScale // 0: the scale the app sees
+	}
+	var out map[string]any
+	// One native capture at a time per device (VERIFY-1436 F5): the request file is a single name DisplayHost polls, so a
+	// second request would replace the first, and a finishing call's cleanup could remove a newer one's request.
+	err := d.withLock("native.lock", deadline, cancelled, func() error {
+		nonce, err := d.newNonce()
+		if err != nil {
+			return err
+		}
+		js := fmt.Sprintf("frostline-native-shot-%d.json", nonce)
+		px := fmt.Sprintf("frostline-native-shot-%d.bgra", nonce)
+		req := []byte(fmt.Sprintf("%d %d\n", nonce, scale))
+		defer func() {
+			_ = syscall.Unlink(fr + "/" + js)
+			_ = syscall.Unlink(fr + "/" + px)
+			if b, err := readCapped(fr+"/frostline-native-shot.req", 64); err == nil && bytes.Equal(b, req) {
+				_ = syscall.Unlink(fr + "/frostline-native-shot.req") // still ours: nobody answered it
+			}
+		}()
+		if err := d.beforePublish(fr, deadline, cancelled); err != nil {
+			return err
+		}
+		if err := writeReplace(fr, "frostline-native-shot.req", req); err != nil {
+			return cfail("internal", "could not write the native capture request", nil)
+		}
+		until := time.Now().Add(wait)
+		if deadline.Before(until) {
+			until = deadline
+		}
+		var answer map[string]any
+		for {
+			a, err := receipt(fr+"/"+js, nativeAnswerLimit)
+			if err == nil {
+				answer = a
+				break
+			}
+			if !errors.Is(err, syscall.ENOENT) { // there, but malformed, linked, oversized or not a file (VERIFY-1436 F3)
+				return cfail("device-failed", "the native capture's answer is not a valid answer file",
+					map[string]any{"why": "native-answer"})
+			}
+			if cancelled() {
+				return cfail("no-session", "the device control server is stopping; no frame was taken", nil)
+			}
+			if !time.Now().Before(until) {
+				return cfail("timeout", "DisplayHost did not answer the native capture in time; no older frame is returned",
+					map[string]any{"request": nonce})
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if ok, _ := answer["ok"].(bool); !ok {
+			return cfail("device-failed", "the device could not render the native frame", map[string]any{"why": "native-error"})
+		}
+		w, okw := strictDim(answer["w"])
+		h, okh := strictDim(answer["h"])
+		pw, ph := int64(d.screenW)*int64(effective), int64(d.screenH)*int64(effective)
+		if !okw || !okh || !((w <= pw && h <= ph) || (w <= ph && h <= pw)) || w*h*4 > captureMaxBytes {
+			return cfail("device-failed", "the native frame's size is out of bounds", map[string]any{"why": "native-size"})
+		}
+		size := int(w * h * 4)
+		mfd, sum, err := copyFrame(fr, px, size)
+		if err != nil {
+			return err
+		}
+		if !d.stillLive(fr) { // the generation the answer belongs to is still the live one (F2/F4 bracket)
+			syscall.Close(mfd)
+			return unavailable("the device is switching generations")
+		}
+		var mono syscall.Timespec
+		_, _, _ = syscall.Syscall(syscall.SYS_CLOCK_GETTIME, 1, uintptr(unsafe.Pointer(&mono)), 0) // CLOCK_MONOTONIC
+		out = map[string]any{"width": int(w), "height": int(h), "format": "bgra8", "bytes": size,
+			"receipt": map[string]any{"kind": captureKind, "lane": "native", "scale": scale, "device": d.sid, "session": d.key,
+				"epoch": d.log.epoch, "generation": gen, "request": nonce, "served": nonce, "host_unix_ns": time.Now().UnixNano(),
+				"host_mono_ns": mono.Nano(), "sha256": hex.EncodeToString(sum[:])},
+			"fd": attachedFD{mfd}}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// strictDim is a native answer's dimension: a JSON number that is a whole number from 1 to 1<<20; anything else
+// (missing, null, a string, a bool, a fraction, a negative, a huge or non-finite value) is not one (VERIFY-1436 F1).
+func strictDim(v any) (int64, bool) {
+	f, ok := v.(float64)
+	if !ok || f != math.Trunc(f) || f < 1 || f > 1<<20 {
+		return 0, false
+	}
+	return int64(f), true
+}
+
+// nonceMax: native capture nonces are 53-bit (exact as a JSON number), never 0.
+const nonceMax = 1<<53 - 1
+
+// nonceRead is the nonce source (crypto/rand; tests replace it).
+var nonceRead = rand.Read
+
+// newNonce draws a native capture nonce never used before by this server (VERIFY-1436 F6): 53 random bits, tracked for
+// the server's epoch; a full record refuses with busy.
+func (d *ctrlDevice) newNonce() (int64, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.nonces == nil {
+		d.nonces = map[int64]struct{}{}
+	}
+	if len(d.nonces) >= ridMaxIDs {
+		return 0, cfail("busy", "this server has issued its maximum of native capture nonces", nil)
+	}
+	for range 16 {
+		var b [8]byte
+		if _, err := nonceRead(b[:]); err != nil {
+			return 0, cfail("internal", "no nonce for the native capture", nil)
+		}
+		n := int64(binary.LittleEndian.Uint64(b[:]) & nonceMax)
+		if _, used := d.nonces[n]; n == 0 || used {
+			continue
+		}
+		d.nonces[n] = struct{}{}
+		return n, nil
+	}
+	return 0, cfail("internal", "no fresh nonce for the native capture", nil)
+}
+
+// readCapped reads a regular file of at most limit bytes (no link, never blocking).
+func readCapped(path string, limit int) ([]byte, error) {
+	fd, err := openRegular(path, syscall.O_RDONLY)
+	if err != nil {
+		return nil, err
+	}
+	defer syscall.Close(fd)
+	buf := make([]byte, limit+1)
+	n, err := preadFull(fd, buf, 0) // EINTR and short reads retried (F4)
+	if err != nil || n > limit {
+		return nil, errors.New("unreadable or too large")
+	}
+	return buf[:n], nil
 }

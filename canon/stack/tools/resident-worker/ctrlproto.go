@@ -193,7 +193,17 @@ func parseRequest(body []byte) (*ctrlRequest, error) {
 		epoch, ok := isString(p["epoch"])
 		_, gen := isInt(p["generation"], 1, 1<<31-1)
 		_, to := isInt(p["timeout_ms"], 1, 5000)
-		valid = r.V >= 2 && keys(p, "epoch", "generation", "timeout_ms") && ok && validEpoch(epoch) && gen && to
+		want := []string{"epoch", "generation", "timeout_ms"}
+		native := true
+		if raw, has := p["native"]; has { // exactly {"scale": 0..3}
+			var n map[string]json.RawMessage
+			native = bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) && json.Unmarshal(raw, &n) == nil && keys(n, "scale")
+			if native {
+				_, native = isInt(n["scale"], 0, 3)
+			}
+			want = append(want, "native")
+		}
+		valid = r.V >= 2 && keys(p, want...) && ok && validEpoch(epoch) && gen && to && native
 	case "seen":
 		rid, ok := isString(p["rid"])
 		valid = r.V >= 2 && keys(p, "rid") && ok && validRID(rid)
@@ -225,8 +235,10 @@ func checkResult(method string, result map[string]any) error {
 		h, ok2 := result["height"].(int)
 		n, ok3 := result["bytes"].(int)
 		r, ok4 := result["receipt"].(map[string]any)
-		if len(result) != 5 || !ok1 || !ok2 || !ok3 || !ok4 || result["format"] != "rgba8" || w < 1 || h < 1 ||
-			n != w*h*4 || n > captureMaxBytes || len(r) != 10 || r["kind"] != captureKind {
+		format, lane := result["format"], r["lane"]
+		if len(result) != 5 || !ok1 || !ok2 || !ok3 || !ok4 || w < 1 || h < 1 || n != w*h*4 || n > captureMaxBytes ||
+			len(r) != 12 || r["kind"] != captureKind ||
+			!(format == "rgba8" && lane == "presented" || format == "bgra8" && lane == "native") {
 			return ctrlRefuse("invalid capture result")
 		}
 	case "seen", "tombstone":

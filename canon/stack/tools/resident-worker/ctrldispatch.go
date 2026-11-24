@@ -39,9 +39,11 @@ const (
 
 // ctrlDevice is one supervised session as the control server sees it (fields from the handoff record's "ctrl").
 type ctrlDevice struct {
-	state       string // STATE: locks and counters
-	key         string // the session key the server publishes (the capture receipt's "session")
-	socketRoot  string // the state root: its control-socket directory holds every device's endpoint (nsguard hides it)
+	state       string             // STATE: locks and counters
+	key         string             // the session key the server publishes (the capture receipt's "session")
+	appScale    int                // the scale the app sees (1..3): native capture's scale 0
+	nonces      map[int64]struct{} // native capture nonces issued by this server (its epoch)
+	socketRoot  string             // the state root: its control-socket directory holds every device's endpoint (nsguard hides it)
 	sessionFile string
 	sid         string
 	tUp         json.RawMessage
@@ -59,13 +61,13 @@ type ctrlDevice struct {
 }
 
 func newCtrlDevice(rec map[string]any) (*ctrlDevice, error) {
-	d := &ctrlDevice{state: rStr(rec, "state"), socketRoot: rStr(rec, "socket_root"), key: rStr(rec, "key"), sessionFile: rStr(rec, "session_file"), sid: rStr(rec, "sid"),
+	d := &ctrlDevice{state: rStr(rec, "state"), socketRoot: rStr(rec, "socket_root"), key: rStr(rec, "key"), appScale: int(rNum(rec, "app_scale")), sessionFile: rStr(rec, "session_file"), sid: rStr(rec, "sid"),
 		frames: rStr(rec, "frames"), textTimeout: time.Duration(rNum(rec, "text_timeout_s") * float64(time.Second)),
 		screenW: rNum(rec, "screen_w"), screenH: rNum(rec, "screen_h"), pinFd: -1, log: newRidLog()}
 	if t, ok := rec["t_up"]; ok {
 		d.tUp, _ = json.Marshal(t)
 	}
-	if d.state == "" || d.socketRoot == "" || d.key == "" || d.sessionFile == "" || d.sid == "" || d.frames == "" || d.textTimeout <= 0 || d.screenW <= 0 || d.screenH <= 0 {
+	if d.state == "" || d.socketRoot == "" || d.key == "" || d.appScale < 1 || d.appScale > 3 || d.sessionFile == "" || d.sid == "" || d.frames == "" || d.textTimeout <= 0 || d.screenW <= 0 || d.screenH <= 0 {
 		return nil, errors.New("control record incomplete")
 	}
 	d.startGen = generation(d.frames)
@@ -514,6 +516,12 @@ func (d *ctrlDevice) dispatch(method string, p map[string]json.RawMessage, deadl
 			return nil, staleGeneration(gen)
 		}
 		ms, _ := isInt(p["timeout_ms"], 1, 5000)
+		if raw, ok := p["native"]; ok {
+			var n map[string]json.RawMessage
+			_ = json.Unmarshal(raw, &n)
+			scale, _ := isInt(n["scale"], 0, 3)
+			return d.captureNative(fr, gen, int(scale), time.Duration(ms)*time.Millisecond, deadline, cancelled)
+		}
 		return d.capture(fr, gen, time.Duration(ms)*time.Millisecond, deadline, cancelled)
 	case "tombstone":
 		want, err := d.fence(p)

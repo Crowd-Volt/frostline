@@ -352,3 +352,53 @@ The reply frame carries exactly one descriptor, sent with `SCM_RIGHTS` on its fi
 It does **not** vouch for the pixels. DisplayHost runs with the device, and `display.rgba` is guest-writable, so the
 content is guest-produced evidence (`guest.Validated[...]` after the caller's format checks). The receipt is custody, not
 authenticity. A recovery or authorization decision never takes the pixels as authority.
+
+### `frame.capture` with `native`: DisplayHost's native render lane
+
+The params may add `"native": {"scale": S}`, with S being 0, 1, 2 or 3. 0 means the scale the app sees; this is legacy
+`native_frame(scale=0)`. It is the render lane behind `screenshot --native`, `--scale` and `look --zoom`. Without
+`native` the method is unchanged: the presented frame.
+
+**Freshness.** Freshness is keyed to a host nonce, never to filesystem state:
+1. One native capture runs at a time per device (a `native.lock` held from the request to the cleanup). DisplayHost
+   polls a single request name, so a second request would replace the first.
+2. The server draws a nonce N: 53 random bits (exact as a JSON number), never 0, and never one this server has issued
+   before in its epoch. At most 65,536 per epoch; beyond that, `busy`.
+3. It writes `frostline-native-shot.req` (`N S\n`) into the pinned frames directory, by a private temporary file and
+   rename.
+4. It waits for `frostline-native-shot-N.json`. Only the answer named for N counts; files for any other N are ignored.
+5. The `timeout_ms` param bounds the wait (up to 5000, within the call budget). Legacy waited up to 30 s; a native
+   render that needs longer fails here with `timeout`.
+
+**The answer.**
+- The `.json` is a guest file (CTRL-SPEC "Guest files"), at most 4 KiB, a strict JSON object.
+- Only its absence keeps the call waiting. If it is there but malformed, linked, oversized or not a regular file, the
+  call fails at once with `device-failed` `{"why": "native-answer"}`, never a timeout.
+- `ok` must be true. Otherwise the call is `device-failed` `{"why": "native-error"}`, and the answer's error text is
+  never echoed.
+- `w` and `h` must each be a JSON number that is a whole number from 1 upward. A missing value, null, a string, a bool,
+  a fraction or a negative never counts as one.
+- They must fit the **requested** scale: `w ≤ points_w × S` and `h ≤ points_h × S`, or the same with the sides swapped
+  for a rotated scene. S = 0 means the app's scale, which the host record carries as `app_scale`. `w × h × 4` must be at
+  most 64 MiB. Otherwise the call is `device-failed` `{"why": "native-size"}`.
+- `frostline-native-shot-N.bgra` follows the guest-file rules and must be exactly `w × h × 4` bytes.
+
+**Copy and cleanup.**
+- The `.bgra` is copied as-is into a sealed, rewound memfd. The format is `"bgra8"`; the host does no channel swap.
+- As for every copy, the file must not change while it is read: no byte past its size, and the same size, mtime, ctime,
+  owner and link count after.
+- The pinned directory must still be the live one after the copy. Otherwise the call is `unavailable`.
+- Under the lock, the request's `.req` (if it is still ours), `.json` and `.bgra` are removed afterwards, success or
+  not.
+
+**Reply.** As for the presented frame, except:
+- `format` is `"bgra8"`;
+- the receipt adds `"lane": "native"` and `"scale": S`;
+- `request` is the nonce N, and `served` is N.
+
+The presented lane's receipt gains `"lane": "presented"` and `"scale": 0`.
+
+**Errors.**
+- The epoch and generation fence and the work slot are as for the presented lane.
+- No answer within `timeout_ms`: `timeout`. Nothing older is ever returned.
+- A malformed answer, a wrong size, or a non-regular file: `device-failed`.

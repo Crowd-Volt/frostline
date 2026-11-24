@@ -5091,7 +5091,12 @@ def _control_record(s):
     which the exec keeps."""
     if not _control_socket_enabled() or os.environ.get('FROSTLINE_CTRL_SOCKET') != '1' or not s.get('frames'):
         return None
+    try:
+        app_scale = int(session_device_type(s).get('scale') or 3)   # native capture's scale 0: the scale the app sees
+    except (OSError, KeyError, ValueError, TypeError):
+        app_scale = 3
     return {'key': _control_session_key(s, os.getpid()), 'state': str(STATE), 'socket_root': str(R),
+            'app_scale': app_scale if app_scale in (1, 2, 3) else 3,
             'session_file': str(SESSION), 'sid': s['id'],
             't_up': s.get('t_up'), 'frames': str(s['frames']), 'text_timeout_s': float(text_cmd_timeout()),
             'screen_w': SCREEN_W, 'screen_h': SCREEN_H}

@@ -199,7 +199,8 @@ func TestCaptureReturnsAFreshSealedFrameWithItsReceipt(t *testing.T) {
 	}
 	defer syscall.Close(fd)
 	rc := res["receipt"].(map[string]any)
-	if res["bytes"] != float64(size) || res["format"] != "rgba8" || rc["kind"] != captureKind || rc["epoch"] != p["epoch"] ||
+	if res["bytes"] != float64(size) || res["format"] != "rgba8" || rc["kind"] != captureKind || rc["lane"] != "presented" ||
+		rc["scale"] != 0.0 || rc["epoch"] != p["epoch"] ||
 		rc["generation"] != p["generation"] || rc["device"] != "test" || rc["session"] != f.key {
 		t.Fatalf("%v", res)
 	}

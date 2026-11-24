@@ -1,0 +1,212 @@
+package main
+
+// VERIFY-1436 regression tests for the native lane: each fails when its fix is reverted.
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func okAnswer(w, h int) func(n, s int) (map[string]any, []byte, int) {
+	return func(n, s int) (map[string]any, []byte, int) {
+		return map[string]any{"ok": true, "w": w, "h": h}, bytes.Repeat([]byte{1, 2, 3, 255}, w*h), n
+	}
+}
+
+// F1: w and h are strict whole numbers within points x the REQUESTED scale; anything else is native-size.
+func TestNativeDimensionsAreStrictAndBoundByTheRequestedScale(t *testing.T) {
+	bad := map[string]map[string]any{
+		"missing w":  {"ok": true, "h": 874},
+		"zero":       {"ok": true, "w": 0, "h": 874},
+		"negative":   {"ok": true, "w": -1, "h": -1},
+		"fraction":   {"ok": true, "w": 402.5, "h": 874},
+		"string":     {"ok": true, "w": "402", "h": 874},
+		"bool":       {"ok": true, "w": true, "h": 874},
+		"null":       {"ok": true, "w": nil, "h": 874},
+		"huge":       {"ok": true, "w": 1e20, "h": 1},
+		"3x for a 1": {"ok": true, "w": 1206, "h": 2622}, // scale 1 requested: 402 x 874 is the bound
+	}
+	for name, js := range bad {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.start(t)
+			nh := startNativeHost(t, f.frames, func(n, s int) (map[string]any, []byte, int) {
+				return js, bytes.Repeat([]byte{1}, 1206*2622*4), n
+			})
+			r, fd := captureCall(t, f, 2, nativeParams(t, f, 1, 2000))
+			capErr(t, r, fd, "device-failed", "native-size")
+			noNativeFiles(t, f.frames, <-nh.seen)
+		})
+	}
+	// scale 0 is the app's scale (3 here): a 3x answer is in bounds
+	f := newFixture(t)
+	f.start(t)
+	startNativeHost(t, f.frames, okAnswer(1206, 2622))
+	r, fd := captureCall(t, f, 2, nativeParams(t, f, 0, 3000))
+	if fd < 0 {
+		t.Fatalf("scale 0 (the app's 3x) refused: %v", r)
+	}
+	syscall.Close(fd)
+}
+
+// F3: an answer file that is there but not a valid answer ends the call at once as device-failed, never a timeout.
+func TestABadNativeAnswerFileFailsFast(t *testing.T) {
+	cases := map[string]func(path string){
+		"duplicate keys": func(p string) { os.WriteFile(p, []byte(`{"ok":false,"ok":true,"w":402,"h":874}`), 0o600) },
+		"malformed":      func(p string) { os.WriteFile(p, []byte(`{"ok":true,`), 0o600) },
+		"oversized":      func(p string) { os.WriteFile(p, bytes.Repeat([]byte(" "), nativeAnswerLimit+1), 0o600) },
+		"symlink": func(p string) {
+			os.WriteFile(p+".target", []byte(`{"ok":true,"w":402,"h":874}`), 0o600)
+			os.Symlink(p+".target", p)
+		},
+		"fifo": func(p string) { syscall.Mkfifo(p, 0o600) },
+	}
+	for name, plant := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.start(t)
+			startNativeHost(t, f.frames, func(n, s int) (map[string]any, []byte, int) {
+				plant(filepath.Join(f.frames, fmt.Sprintf("frostline-native-shot-%d.json", n)))
+				return nil, nil, n
+			})
+			start := time.Now()
+			r, fd := captureCall(t, f, 2, nativeParams(t, f, 1, 3000))
+			capErr(t, r, fd, "device-failed", "native-answer")
+			if time.Since(start) > time.Second {
+				t.Fatalf("took %v: a bad answer must not wait for the timeout", time.Since(start))
+			}
+		})
+	}
+}
+
+// F4: a linked .bgra is refused; a relaunch during the native copy is unavailable.
+func TestNativeFramesFollowTheGuestReadRules(t *testing.T) {
+	for name, mk := range map[string]func(src, dst string){"symlink": func(s, d string) { os.Symlink(s, d) }, "hardlink": func(s, d string) { os.Link(s, d) }} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.start(t)
+			startNativeHost(t, f.frames, func(n, s int) (map[string]any, []byte, int) {
+				src := filepath.Join(f.frames, "elsewhere")
+				os.WriteFile(src, bytes.Repeat([]byte{1}, 402*874*4), 0o600)
+				mk(src, filepath.Join(f.frames, fmt.Sprintf("frostline-native-shot-%d.bgra", n)))
+				return map[string]any{"ok": true, "w": 402, "h": 874}, nil, n
+			})
+			r, fd := captureCall(t, f, 2, nativeParams(t, f, 1, 2000))
+			capErr(t, r, fd, "device-failed", "frame-file")
+		})
+	}
+	f := newFixture(t)
+	f.start(t)
+	startNativeHost(t, f.frames, okAnswer(402, 874))
+	defer func() { copyHook = nil }()
+	copyHook = func() { copyHook = nil; relaunch(t, f) }
+	r, fd := captureCall(t, f, 2, nativeParams(t, f, 1, 2000))
+	capErr(t, r, fd, "unavailable", "")
+}
+
+// F5: concurrent native captures on one device are serialized: both get their own answer.
+func TestConcurrentNativeCapturesAreSerialized(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	startNativeHost(t, f.frames, okAnswer(402, 874))
+	p := nativeParams(t, f, 1, 4000)
+	var wg sync.WaitGroup
+	results := make([]bool, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			g := &fixture{state: f.state, frames: f.frames, key: f.key}
+			b, _ := frame(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "frame.capture", "params": p, "v": 2}, ctrlMaxRequest)
+			g.conn = f.dial(t)
+			_ = b
+			r, fd := captureCall(t, g, 1, p)
+			if fd >= 0 {
+				syscall.Close(fd)
+				results[i] = true
+			} else {
+				t.Logf("capture %d: %v", i, r)
+			}
+		}()
+	}
+	wg.Wait()
+	if !results[0] || !results[1] {
+		t.Fatalf("concurrent native captures: %v", results)
+	}
+}
+
+// F6: nonces are 53-bit, never forced odd, and never repeat on one server.
+func TestNativeNoncesAre53BitAndUnique(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	seen := map[int64]bool{}
+	even := 0
+	for range 5000 {
+		n, err := f.dev.newNonce()
+		if err != nil || n <= 0 || n > nonceMax || seen[n] {
+			t.Fatalf("nonce %d (%v)", n, err)
+		}
+		seen[n] = true
+		if n%2 == 0 {
+			even++
+		}
+	}
+	if even == 0 {
+		t.Fatal("no even nonce in 5000: a bit is forced")
+	}
+	// a source that repeats is never allowed to repeat a nonce
+	defer func(old func([]byte) (int, error)) { nonceRead = old }(nonceRead)
+	calls := 0
+	nonceRead = func(b []byte) (int, error) {
+		calls++
+		v := uint64(7)
+		if calls > 3 {
+			v = uint64(8 + calls)
+		}
+		binary.LittleEndian.PutUint64(b, v)
+		return 8, nil
+	}
+	a, _ := f.dev.newNonce()
+	b, _ := f.dev.newNonce()
+	if a != 7 || b == 7 {
+		t.Fatalf("a repeated draw was issued twice: %d %d", a, b)
+	}
+}
+
+func TestNativeLaneIsFencedSealedAndLeakFree(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	startNativeHost(t, f.frames, okAnswer(402, 874))
+	p := nativeParams(t, f, 1, 2000)
+	q := map[string]any{"epoch": "0123456789abcdef0123456789abcdef", "generation": p["generation"], "timeout_ms": 500,
+		"native": map[string]any{"scale": 1}}
+	r, fd := captureCall(t, f, 2, q)
+	capErr(t, r, fd, "stale-epoch", "")
+	r, fd = captureCall(t, f, 3, p)
+	if fd < 0 {
+		t.Fatal(r)
+	}
+	if seals, _, e := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), fGetSeals, 0); e != 0 || seals&sealAll != sealAll {
+		t.Fatalf("native frame not sealed (%x)", seals)
+	}
+	syscall.Close(fd)
+	before := openFDs(t)
+	for i := range 10 {
+		if _, fd := captureCall(t, f, i+4, p); fd >= 0 {
+			syscall.Close(fd)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if after := openFDs(t); after > before+2 {
+		t.Fatalf("descriptors grew from %d to %d", before, after)
+	}
+	_ = json.Marshal
+}
