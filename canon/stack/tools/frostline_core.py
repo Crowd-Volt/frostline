@@ -6824,8 +6824,37 @@ def deliver_url(s: URL.Record, url: str) -> str:
     return URL.deliver(s, url, text_cmd, Fail)
 
 
+def _open_url_session(url: str) -> URL.Record:
+    s = live_session()
+    if not URL.web_url(url):
+        return s
+    safari = (s.get('app') or {}).get('bundle_id') == H.SAFARI_BUNDLE
+    if safari and 'webkit' in (s.get('variant') or '').split('+'):
+        return s
+    if not safari and URL.link_scheme(url) in registered_url_schemes(s):
+        return s
+    if H.resolve_registry_app(CFG, 'safari') is None:
+        raise Fail('unsupported', 'The installed iOS runtime does not provide Safari.', delivered=False)
+    browser_args = parser().parse_args(['up', 'safari', '--variant', 'webkit', '--no-recipe'])
+    sid = s['id']
+    from frostline_commands.specs import DownArgs
+
+    ended = cmd_down(DownArgs(session=sid, timeout=25, wait=True, no_refill=True))
+    if not ended.get('ok') or ended.get('not_current') or ended.get('superseded_by'):
+        raise Fail('busy', 'The foreground app changed while opening the URL.', delivered=False)
+    started = _launch_up(browser_args)
+    if not started.get('ok'):
+        raise Fail(started.get('error') or 'launch-failed',
+                   started.get('message') or 'Safari did not start.', delivered=False)
+    current = live_session()
+    if current.get('id') != started.get('session') or (current.get('app') or {}).get('bundle_id') != H.SAFARI_BUNDLE:
+        raise Fail('busy', 'The foreground app changed while opening the URL.', delivered=False)
+    return current
+
+
 def open_url(a: argparse.Namespace) -> URL.Record:
-    return URL.run(a, live_session, flow_frame, deliver_url, scene_orientation, interface_frame, png_bytes, Fail)
+    return URL.run(a, lambda: _open_url_session(a.url), flow_frame, deliver_url,
+                   scene_orientation, interface_frame, png_bytes, Fail)
 
 
 def cmd_look(a):

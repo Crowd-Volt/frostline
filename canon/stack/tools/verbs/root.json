@@ -249,7 +249,7 @@
         },
         {
           "name": "open-url",
-          "help": "deliver a registered URL to the running app and capture a fresh presentation",
+          "help": "open a URL on the selected device and capture a fresh presentation",
           "metavar": "open-url"
         },
         {

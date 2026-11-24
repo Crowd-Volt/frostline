@@ -521,7 +521,12 @@ int main(int argc, char **argv) {
 			if (!ok) {
 				NSMutableDictionary *d = [NSMutableDictionary dictionary];
 				d[@"ApplicationType"] = @"User"; d[@"CFBundleIdentifier"] = bid; d[@"Path"] = path;
-				d[@"IsContainerized"] = @NO; d[@"SignerIdentity"] = @"Apple Development"; d[@"CodeInfoIdentifier"] = bid;
+				// The first bundle is the launched app. The launcher has already mapped its private data home.
+				// Additional registrations (such as a UI-test target) do not own that home.
+				BOOL primary = i == 1;
+				d[@"IsContainerized"] = @(primary);
+				if (primary) d[@"Container"] = NSHomeDirectory();
+				d[@"SignerIdentity"] = @"Apple Development"; d[@"CodeInfoIdentifier"] = bid;
 				NSDictionary *plugins = ls_plugin_dicts(path, bid); if (plugins.count) d[@"_LSBundlePlugins"] = plugins;   // lab 2 C53
 				{ const char *from = "none"; NSString *exe = info[@"CFBundleExecutable"];   // lab 2 C83
 				  NSDictionary *ents = exe ? ls_app_entitlements([path stringByAppendingPathComponent:exe], &from) : nil;
@@ -551,7 +556,9 @@ int main(int argc, char **argv) {
 			  NSMutableString *ids = [NSMutableString string];
 			  for (id x in exts) [ids appendFormat:@"%@(%@ data=%@) ", [x valueForKey:@"bundleIdentifier"], [[x valueForKey:@"extensionPointRecord"] valueForKey:@"identifier"],
 			                      [x respondsToSelector:NSSelectorFromString(@"dataContainerURL")] ? [((id (*)(id, SEL))objc_msgSend)(x, NSSelectorFromString(@"dataContainerURL")) path] : @"?"];   // lab 2 t117: data container readback
-			  fprintf(stderr, "frostline-lsregister extensions app=%s n=%lu %s%s\n", bid.UTF8String, (unsigned long)exts.count, ids.UTF8String, re ? re.description.UTF8String : ""); }
+			  NSString *data = [[rec valueForKey:@"dataContainerURL"] path];
+			  fprintf(stderr, "frostline-lsregister extensions app=%s n=%lu data=%s %s%s\n", bid.UTF8String, (unsigned long)exts.count,
+			          data.UTF8String ?: "(null)", ids.UTF8String, re ? re.description.UTF8String : ""); }
 			LSApplicationProxy *px = [NSClassFromString(@"LSApplicationProxy") applicationProxyForIdentifier:bid];
 			{ SEL ev = NSSelectorFromString(@"entitlementValueForKey:ofClass:");   // lab 2 C83: what LaunchServices answers back
 			  id aps = [px respondsToSelector:ev] ? ((id (*)(id, SEL, id, Class))objc_msgSend)(px, ev, @"aps-environment", [NSString class]) : nil;

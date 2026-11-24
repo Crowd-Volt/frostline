@@ -43,6 +43,52 @@ class OpenURL(unittest.TestCase):
             },
         )
 
+    def test_web_url_switches_only_the_observed_foreground_session(self) -> None:
+        before = dict(self.session, id="settings")
+        browser = {
+            "id": "browser",
+            "app": {"bundle_id": F.H.SAFARI_BUNDLE},
+            "variant": "webkit",
+        }
+        with (
+            patch.object(F, "live_session", side_effect=[before, browser]),
+            patch.object(F.H, "resolve_registry_app", return_value="/Safari.app"),
+            patch.object(F, "cmd_down", return_value={"ok": True}) as stop,
+            patch.object(
+                F, "_launch_up", return_value={"ok": True, "session": "browser"}
+            ) as launch,
+        ):
+            self.assertIs(F._open_url_session("https://example.com"), browser)
+        self.assertEqual(stop.call_args.args[0].session, "settings")
+        self.assertEqual(launch.call_args.args[0].target, "safari")
+        self.assertEqual(launch.call_args.args[0].variant, "webkit")
+
+    def test_web_url_refuses_a_racing_foreground_switch(self) -> None:
+        before = dict(self.session, id="settings")
+        with (
+            patch.object(F, "live_session", return_value=before),
+            patch.object(F.H, "resolve_registry_app", return_value="/Safari.app"),
+            patch.object(F, "cmd_down", return_value={"ok": True, "not_current": True}),
+            patch.object(F, "_launch_up") as launch,
+            self.assertRaises(F.Fail) as error,
+        ):
+            F._open_url_session("https://example.com")
+        self.assertFalse(error.exception.extra["delivered"])
+        launch.assert_not_called()
+
+    def test_web_url_keeps_a_webkit_browser_running(self) -> None:
+        browser = {
+            "id": "browser",
+            "app": {"bundle_id": F.H.SAFARI_BUNDLE},
+            "variant": "webkit",
+        }
+        with (
+            patch.object(F, "live_session", return_value=browser),
+            patch.object(F, "cmd_down") as stop,
+        ):
+            self.assertIs(F._open_url_session("http://example.com"), browser)
+        stop.assert_not_called()
+
     def test_profile_accepts_repeated_static_fixture_routes(self) -> None:
         folder = self.root / ".frostline"
         folder.mkdir()
@@ -120,6 +166,27 @@ class OpenURL(unittest.TestCase):
         )
         encode.assert_not_called()
         self.assertFalse((self.root / "shots").exists())
+
+    def test_web_reload_can_keep_the_same_presentation(self) -> None:
+        browser = {
+            "id": "browser",
+            "app": {"bundle_id": F.H.SAFARI_BUNDLE},
+            "variant": "webkit",
+        }
+        frame = {"source": [1, 2], "count": 5, "present_ns": 123}
+        with (
+            patch.object(F, "live_session", return_value=browser),
+            patch.object(F, "deliver_url", return_value="https"),
+            patch.object(F, "flow_frame", return_value=(b"same", frame)),
+            patch.object(F, "scene_orientation", return_value=1),
+            patch.object(F, "interface_frame", return_value=(b"same", 1, 1)),
+        ):
+            result = F.open_url(
+                argparse.Namespace(url="https://example.com", inline_png=False)
+            )
+        self.assertTrue(result["delivered"])
+        self.assertEqual(result["frame"]["present_count"], 5)
+        self.assertEqual(result["frame"]["skipped"], 0)
 
     def test_reports_delivery_when_frame_is_unavailable(self) -> None:
         with (

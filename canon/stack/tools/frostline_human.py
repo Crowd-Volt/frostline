@@ -26,6 +26,8 @@ import frostline_users as USERS
 from frostline_config import Config
 
 SETTINGS_APP = 'Applications/Preferences.app'   # Apple's Settings, from the user's own runtime (frostline up settings)
+SAFARI_APP = 'Applications/MobileSafari.app'
+SAFARI_BUNDLE = 'com.apple.mobilesafari'
 
 
 # ---------------------------------------------------------------------------------------------------- output mode
@@ -233,10 +235,14 @@ def resolve_registry_app(cfg, name):
     """NAME among what the registry itself holds for this caller, never a path on disk: the runtime's Settings app, the caller's own apps,
     the shared ones, an exact OWNER/NAME. A result of this function is the registry's answer for the caller; any other path resolve_app
     returns came from the file system."""
-    if norm(name) in ('settings', 'preferences', 'iossettings'):
+    system_app = {
+        'settings': SETTINGS_APP, 'preferences': SETTINGS_APP, 'iossettings': SETTINGS_APP,
+        'safari': SAFARI_APP,
+    }.get(norm(name))
+    if system_app is not None:
         layer = runtime_layer(cfg)
-        if layer and (layer / 'RuntimeRoot' / SETTINGS_APP / 'Info.plist').is_file():
-            return str(layer / 'RuntimeRoot' / SETTINGS_APP)
+        if layer and (layer / 'RuntimeRoot' / system_app / 'Info.plist').is_file():
+            return str(layer / 'RuntimeRoot' / system_app)
         return None
     want = norm(name.removesuffix('.app'))
     apps = list_apps(cfg)

@@ -26,7 +26,7 @@
       "free"
     ],
     "skill": false,
-    "cli_only": "Deliver a registered URL with the device CLI.",
+    "cli_only": "Open a web URL or a registered app link with the device CLI.",
     "not_in_skill": "Deep links are in the agent interface reference."
   },
   "grammar": {

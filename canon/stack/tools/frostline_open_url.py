@@ -1,4 +1,4 @@
-"""Delivery and evidence for URLs registered by the selected app."""
+"""Deliver URLs to the selected app or its system browser."""
 
 import argparse
 import base64
@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 import frostline_project as P
 
@@ -27,6 +28,17 @@ def link_scheme(url: str) -> str | None:
     ):
         return scheme.lower()
     return None
+
+
+def web_url(url: str) -> bool:
+    if link_scheme(url) not in {"http", "https"}:
+        return False
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+        return bool(parsed.hostname) and (port is None or port > 0)
+    except ValueError:
+        return False
 
 
 def registered_url_schemes(s: Record) -> list[str]:
@@ -133,6 +145,7 @@ def run(
     _, before = flow_frame(s)
     previous_count = before.get("count", 0)
     scheme = deliver_url(s, a.url)
+    web = web_url(a.url)
     deadline = time.monotonic() + 4
     while time.monotonic() < deadline:
         raw, meta = flow_frame(s)
@@ -140,13 +153,14 @@ def run(
         if (
             raw is not None
             and meta.get("source") == before.get("source")
-            and count > previous_count
+            # Reloading the same page can leave the acknowledged display unchanged.
+            and (count > previous_count or (web and count == previous_count > 0))
         ):
             pixels, w, h = interface_frame(raw, scene_orientation(s))
             frame: Record = {
                 "present_count": count,
                 "present_ns": meta.get("present_ns"),
-                "skipped": count - previous_count - 1,
+                "skipped": max(0, count - previous_count - 1),
                 "w": w,
                 "h": h,
             }
@@ -173,7 +187,7 @@ def run(
 def add_parser(sub: argparse._SubParsersAction, ex: Callable[..., Record]) -> None:
     link = sub.add_parser(
         "open-url",
-        help="deliver a registered URL to the running app and capture a fresh presentation",
+        help="open a URL on the selected device and capture a fresh presentation",
         **ex("frostline open-url 'myapp://fixture/list'"),
     )
     link.add_argument("url")
