@@ -119,3 +119,40 @@ class SnapshotBounds(unittest.TestCase):
                     mock.patch.object(E, 'check', side_effect=check):
                 self.assertEqual(E.main([], fl), 0)
             users.snapshot_input.assert_called_once()
+
+
+class CoreArchive(unittest.TestCase):
+    def extract(self, data: bytes, destination: Path) -> None:
+        destination.mkdir()
+        with tempfile.TemporaryFile() as archive:
+            archive.write(data)
+            archive.seek(0)
+            U._extract_input_archive(archive.fileno(), destination, len(data), root_name=None, allow_links=True)
+
+    def test_relative_archive_links(self) -> None:
+        link = tarfile.TarInfo('link')
+        link.type, link.linkname = tarfile.SYMTYPE, 'member'
+        payload = header('member', 1) + b'x' + b'\0' * 511
+        with tempfile.TemporaryDirectory() as parent:
+            work = Path(parent) / 'private'
+            self.extract(payload + link.tobuf() + b'\0' * 1024, work)
+            self.assertEqual((work / 'link').read_bytes(), b'x')
+            self.assertEqual((work / 'member').stat().st_mode & 0o777, 0o600)
+
+    def test_escape_links_and_excess_depth_refused(self) -> None:
+        link = tarfile.TarInfo('link')
+        link.type, link.linkname = tarfile.SYMTYPE, '../outside'
+        hidden = tarfile.TarInfo('inside')
+        hidden.type, hidden.linkname = tarfile.SYMTYPE, 'link'
+        for body in (hidden.tobuf() + link.tobuf(), header('/'.join(['d'] * 33))):
+            with tempfile.TemporaryDirectory() as parent, self.assertRaises(ValueError):
+                self.extract(body + b'\0' * 1024, Path(parent) / 'private')
+
+
+    def test_link_graph_cannot_escape_after_substitution(self) -> None:
+        inner = tarfile.TarInfo('deep/inside')
+        inner.type, inner.linkname = tarfile.SYMTYPE, '..'
+        alias = tarfile.TarInfo('alias')
+        alias.type, alias.linkname = tarfile.SYMTYPE, 'deep/inside/../..'
+        with tempfile.TemporaryDirectory() as parent, self.assertRaisesRegex(ValueError, 'leaves the bundle'):
+            self.extract(inner.tobuf() + alias.tobuf() + b'\0' * 1024, Path(parent) / 'private')

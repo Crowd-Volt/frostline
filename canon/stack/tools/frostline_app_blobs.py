@@ -127,49 +127,80 @@ def wire_entries(
     return entries
 
 
-def manifest_files(rows: object) -> dict[str, int]:
-    """Validate a regular-file manifest and return its distinct blob sizes."""
-    if not isinstance(rows, dict) or not rows or len(rows) > MAX_FILES:
-        raise ValueError("invalid app manifest file count")
-    blobs = {}
-    prefixes: dict[str, str] = {}
-    links: dict[str, str] = {}
-    total = 0
-    for path, entry in rows.items():
+class BundlePaths:
+    """Check the same bundle namespace for archive and delta framing."""
+
+    def __init__(self, limit: int, depth: int) -> None:
+        self.limit = limit
+        self.depth = depth
+        self.prefixes: dict[str, str] = {}
+        self.entries: dict[str, bool] = {}
+        self.links: dict[str, str] = {}
+
+    def add(self, path: str, directory: bool, target: str | None = None) -> None:
         if (
-            not isinstance(path, str)
-            or len(os.fsencode(path)) > 4096
+            len(os.fsencode(path)) > 4096
             or "\\" in path
             or any(ord(c) < 32 or ord(c) == 127 for c in path)
         ):
             raise ValueError("invalid app manifest path")
         parts = path.split("/")
-        if len(parts) > 47 or any(
+        if len(parts) > self.depth or any(
             part in ("", ".", "..") or len(os.fsencode(part)) > 255 for part in parts
         ):
             raise ValueError("invalid app manifest path")
+        if path in self.entries:
+            raise ValueError("duplicate app manifest path")
         for end in range(1, len(parts) + 1):
             prefix = "/".join(parts[:end])
-            key = folded(prefix)
-            if prefixes.setdefault(key, prefix) != prefix:
+            if self.prefixes.setdefault(folded(prefix), prefix) != prefix:
                 raise ValueError("case-colliding app manifest paths")
-            if end < len(parts) and prefix in rows and rows[prefix] != ["directory"]:
+            if end < len(parts) and not self.entries.get(prefix, True):
                 raise ValueError("app manifest has a non-directory parent")
-        if entry == ["directory"]:
-            continue
-        if isinstance(entry, list) and len(entry) == 2 and entry[0] == "symlink":
-            target = entry[1]
+            if len(self.prefixes) > self.limit:
+                raise ValueError("app tree exceeds its entry limit")
+        self.entries[path] = directory
+        if target is not None:
             if (
-                not isinstance(target, str)
-                or not target
+                not target
                 or len(os.fsencode(target)) > 4096
                 or target.startswith("/")
                 or "\\" in target
+                or any(ord(c) < 32 or ord(c) == 127 for c in target)
             ):
                 raise ValueError("invalid app manifest symlink")
-            if any(ord(c) < 32 or ord(c) == 127 for c in target):
+            self.links[path] = target
+
+    def finish(self) -> None:
+        for path in self.prefixes.values():
+            parent, _, _ = path.rpartition("/")
+            if parent and not self.entries.get(parent, True):
+                raise ValueError("app manifest has a non-directory parent")
+        normalized = {folded(path): target for path, target in self.links.items()}
+        for path in self.links:
+            validate_link(path, self.links, fold_case=False)
+            validate_link(folded(path), normalized)
+
+
+def manifest_files(rows: object) -> dict[str, int]:
+    """Validate a regular-file manifest and return its distinct blob sizes."""
+    if not isinstance(rows, dict) or not rows or len(rows) > MAX_FILES:
+        raise ValueError("invalid app manifest file count")
+    blobs = {}
+    paths = BundlePaths(MAX_FILES, 32)
+    total = 0
+    for path, entry in rows.items():
+        if not isinstance(path, str):
+            raise ValueError("invalid app manifest path")
+        target = None
+        if isinstance(entry, list) and len(entry) == 2 and entry[0] == "symlink":
+            target = entry[1]
+            if not isinstance(target, str):
                 raise ValueError("invalid app manifest symlink")
-            links[folded(path)] = target
+        paths.add(path, entry == ["directory"], target)
+        if entry == ["directory"]:
+            continue
+        if target is not None:
             continue
         if not isinstance(entry, list) or len(entry) != 3:
             raise ValueError("invalid app manifest entry")
@@ -188,8 +219,7 @@ def manifest_files(rows: object) -> dict[str, int]:
         total += size
         if total > MAX_APP_BYTES:
             raise ValueError("app manifest exceeds the app size limit")
-    for path in links:
-        validate_link(path, links)
+    paths.finish()
     return blobs
 
 
@@ -197,7 +227,7 @@ def folded(path: str) -> str:
     return unicodedata.normalize("NFC", path).casefold()
 
 
-def validate_link(path: str, links: dict[str, str]) -> None:
+def validate_link(path: str, links: dict[str, str], *, fold_case: bool = True) -> None:
     pending = deque(path.split("/"))
     parts: list[str] = []
     hops = 0
@@ -210,7 +240,8 @@ def validate_link(path: str, links: dict[str, str]) -> None:
                 raise ValueError("app manifest symlink leaves the bundle")
             parts.pop()
             continue
-        target = links.get(folded("/".join([*parts, part])))
+        key = "/".join([*parts, part])
+        target = links.get(folded(key) if fold_case else key)
         if target is None:
             parts.append(part)
             continue

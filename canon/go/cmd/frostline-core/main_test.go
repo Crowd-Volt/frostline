@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -113,7 +114,7 @@ func newBoxWith(t *testing.T, team bool, drain time.Duration, native map[string]
 	reads := &countingPolicy{p: local.StaticPolicy(pol)}
 	srv := service.NewServer(&service.Config{Policies: reads, Accounts: local.SystemAccounts(), Verbs: verbs,
 		Decoders: decoders(native), Facts: hostfacts.Host{State: state, GroupFile: group, PasswdFile: passwd},
-		Legacy: legacyBridge{r: runner}, EnvKeep: keep, DrainCap: drain, Handlers: native})
+		Legacy: &legacyBridge{r: runner}, EnvKeep: keep, DrainCap: drain, Handlers: native})
 	sock := shortSocket(t)
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	must(t, err)
@@ -334,26 +335,40 @@ func TestMain(m *testing.M) {
 }
 
 func TestPerUIDConnectionCap(t *testing.T) {
-	b := newBox(t, false, time.Second)
-	var conns []*wire.Conn
-	for range service.MaxPerUID {
-		w := dial(t, b.sock) // each holds a slot while it has not sent its call
-		conns = append(conns, w)
-	}
-	// Wait until the service holds all eight (not a fixed time: under load the handlers start late).
 	uid, _, _ := me(t)
-	for end := time.Now().Add(10 * time.Second); b.srv.Slots(uid) < service.MaxPerUID; {
-		if time.Now().After(end) {
-			t.Fatalf("the service holds %d of %d slots", b.srv.Slots(uid), service.MaxPerUID)
-		}
-		time.Sleep(5 * time.Millisecond)
+	if uid == 0 {
+		t.Skip("root is exempt from the per-UID connection cap")
 	}
-	w := dial(t, b.sock)
-	r := collect(t, w)
-	if r.exit == nil || r.exit.Error.Code != wire.CodeBusy {
+	release := make(chan struct{})
+	defer close(release)
+	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
+		"look": func(ctx context.Context, _ *service.Call) service.Outcome {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return service.Outcome{}
+		},
+	})
+	for i := range service.MaxPerUID {
+		w := dial(t, b.sock)
+		must(t, w.Send(call("look", "d"+strconv.Itoa(i), `{}`, nil)))
+		frame, fds, err := w.Recv()
+		must(t, err)
+		for _, fd := range fds {
+			_ = fd.Close()
+		}
+		if _, ok := frame.(wire.Accepted); !ok {
+			t.Fatalf("connection %d was not accepted: %+v", i, frame)
+		}
+	}
+	if got := b.srv.Slots(uid); got != service.MaxPerUID {
+		t.Fatalf("service holds %d of %d slots", got, service.MaxPerUID)
+	}
+	r := collect(t, dial(t, b.sock))
+	if r.exit == nil || r.exit.Error == nil || r.exit.Error.Code != wire.CodeBusy {
 		t.Fatalf("%+v", r)
 	}
-	_ = conns
 }
 
 func TestDrainEndsCallsInFlight(t *testing.T) {

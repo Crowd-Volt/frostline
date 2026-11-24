@@ -2030,12 +2030,12 @@ def _stage_live(path):
     entry whose path, sha256 and mode equal the slot's current one is hard-linked from it, so an executable-only edit copies one
     file. The new tree is built beside the slot and swapped in by two renames; the slot's previous tree is then unlinked (a
     process still running from it keeps its open files). Returns (slot, receipt sha256, receipt, stats)."""
-    import plistlib, shutil, stat as st_
+    import shutil, stat as st_
     t0 = time.time()
     src = Path(path).resolve(strict=True)
     if not src.is_dir() or src.suffix != '.app':
         raise Fail('usage', '--app must name a .app directory: %s' % src)
-    info = plistlib.loads((src / 'Info.plist').read_bytes())
+    info = H.read_app_plist(src) or {}
     bid, exe = info.get('CFBundleIdentifier'), info.get('CFBundleExecutable')
     if not bid or not exe or not (src / exe).is_file():
         raise Fail('usage', 'Info.plist lacks CFBundleIdentifier/CFBundleExecutable or the executable is missing', bundle_id=bid, executable=exe)
@@ -16212,11 +16212,10 @@ def _app_bundle_id(a, target):
     hit = _resolve_caller_app(a, target)
     if not hit:
         raise Fail('usage', 'no added app %r' % target, next='frostline apps')
-    try:
-        import plistlib
-        return str(hit), plistlib.loads((Path(hit) / 'Info.plist').read_bytes())['CFBundleIdentifier']
-    except (OSError, KeyError, ValueError):
+    info = H.app_info(hit)
+    if not info or not info['bundle_id']:
         raise Fail('usage', 'cannot read the bundle id of %s' % hit)
+    return str(hit), info['bundle_id']
 
 
 def _safe_rel(rel):
@@ -16533,9 +16532,13 @@ def _member_io(a):
     a._member_app_snapshot = None   # provenance from this invocation, never parsed from argv
     # The core creates a private directory per call. The caller's path
     # survives only in messages. All dispatch and read gates still run.
-    bound_io = a.cmd == 'multitouch' or (a.cmd == 'screenshot' and a.path not in (None, '-'))
+    bound_io = a.cmd in ('add', 'multitouch') or (a.cmd == 'screenshot' and a.path not in (None, '-'))
     if bound_io and (core_io := os.environ.pop('FROSTLINE_CORE_IO_DIR', '')):
-        prefix, name = ('shot-', 'path.png') if a.cmd == 'screenshot' else ('gesture-', 'path.json')
+        prefix, name = {
+            'add': ('archive-', 'source.tar'),
+            'screenshot': ('shot-', 'path.png'),
+            'multitouch': ('gesture-', 'path.json'),
+        }[a.cmd]
         try:
             service = Path('/etc/frostline/user').read_text().strip()
             work = Path(core_io)
@@ -16549,6 +16552,20 @@ def _member_io(a):
         except (OSError, ValueError):
             _refuse(a.cmd, ('invalid private caller I/O directory', 'retry through the frostline command'))
         OUTS = USERS.Outputs(CALLER, AGENT_ROOT / 'outputs')
+        if a.cmd == 'add':
+            try:
+                requested = Path(a.source)
+                if not requested.is_absolute() or requested.suffix != '.app':
+                    raise ValueError('the directory source must be an absolute .app path')
+                tree = work / requested.name
+                tree.mkdir(mode=0o700)
+                USERS.extract_app_archive(work / name, tree, owner=os.getuid())
+            except (OSError, ValueError, RuntimeError):
+                _refuse(a.cmd, ('invalid app input archive', 'retry through the frostline command'))
+            OUTS.map[str(tree)] = a.source
+            a.source = str(tree)
+            a._core_app_work = work
+            return
         private = str(work / name)
         OUTS.map[private] = a.path
         a.path = private

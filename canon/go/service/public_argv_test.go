@@ -112,7 +112,7 @@ func TestLegacySubcommandEncodingRefusesUnknownSelectorsAndFields(t *testing.T) 
 }
 
 func TestExactAuditedLegacySet(t *testing.T) {
-	want := []string{"back", "devices", "down", "key", "look", "multitouch", "screenshot",
+	want := []string{"add", "back", "devices", "down", "key", "look", "multitouch", "screenshot",
 		"swipe", "tap", "tap-label", "type", "up", "wait", "wait-for", "wait-stable"}
 	got := slices.Sorted(maps.Keys(SchemaDecoders(catalog(t))))
 	if !slices.Equal(got, want) {

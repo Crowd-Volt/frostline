@@ -393,3 +393,37 @@ class Archives(unittest.TestCase):
             alias.symlink_to(physical, target_is_directory=True)
             with self.assertRaisesRegex(H.AddError, 'physical directory'):
                 H.check_bundle_links(alias)
+
+
+class PlistIngestionLimits(unittest.TestCase):
+    def test_app_metadata_rejects_large_and_untyped_plists(self) -> None:
+        import plistlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "Input.app"
+            bundle.mkdir()
+            plist = bundle / "Info.plist"
+            for value in (["array"], {"CFBundleExecutable": 42}, {"CFBundleSupportedPlatforms": [False]}):
+                plist.write_bytes(plistlib.dumps(value))
+                self.assertIsNone(H.app_info(bundle))
+            plist.write_bytes(plistlib.dumps({"CFBundleName": "a" * H.APP_PLIST_BYTES}))
+            self.assertGreater(plist.stat().st_size, H.APP_PLIST_BYTES)
+            with patch.object(plistlib, "loads", side_effect=AssertionError("parser reached for oversize plist")):
+                self.assertIsNone(H.app_info(bundle))
+
+    def test_delta_and_resident_reject_the_same_path_collision(self) -> None:
+        from frostline_app_blobs import manifest_files
+
+        entries = {"Info.plist": ["a" * 64, 0, 0o644], "info.plist": ["b" * 64, 0, 0o644]}
+        with self.assertRaisesRegex(ValueError, "case-colliding"):
+            manifest_files(entries)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app_archive = root / "assembled.tar"
+            with tarfile.open(app_archive, "w") as archive:
+                for name in entries:
+                    archive.addfile(tarfile.TarInfo(f"Input.app/{name}"))
+            stage = root / "stage"
+            stage.mkdir()
+            with self.assertRaisesRegex(H.AddError, "case-colliding"):
+                H.unpack_source(app_archive, stage)

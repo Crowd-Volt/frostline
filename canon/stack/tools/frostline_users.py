@@ -31,6 +31,7 @@ import json
 import os
 import pwd
 import re
+from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
@@ -605,6 +606,123 @@ def _may_read_walk(lex, p, pinned, can, refuse, user):
     return unchanged()
 
 
+def _extract_input_archive(fd: int, work: Path, size: int, *, root_name: str | None, allow_links: bool = False, reserve: Callable[[int], None] | None = None) -> None:
+    """Extract a pinned, size-bounded tar into an empty private directory."""
+    import tarfile
+
+    class BoundedReader:
+        def __init__(self, stream):
+            self.stream = stream
+        def read(self, size=-1):
+            if not 0 <= size <= 1 << 20:
+                raise ValueError('snapshot header read exceeds 1 MiB')
+            return self.stream.read(size)
+        def seek(self, offset, whence=0):
+            return self.stream.seek(offset, whence)
+        def tell(self):
+            return self.stream.tell()
+
+    class PlainInfo(tarfile.TarInfo):
+        def _proc_member(self, archive):
+            if self.type == tarfile.GNUTYPE_SPARSE:
+                raise ValueError('sparse snapshot entry')
+            if self.type == tarfile.XGLTYPE:
+                raise ValueError('global snapshot headers are not allowed')
+            if self.type in (tarfile.XHDTYPE, tarfile.SOLARIS_XHDTYPE,
+                             tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK):
+                entry_bytes = getattr(archive, '_entry_header_bytes', 0) + self.size
+                archive_bytes = getattr(archive, '_archive_header_bytes', 0) + self.size
+                headers = getattr(archive, '_entry_headers', 0) + 1
+                if not 0 <= self.size <= 64 << 10 or entry_bytes > 1 << 20 or archive_bytes > 16 << 20 or headers > 4:
+                    raise ValueError('snapshot extended-header budget exceeded')
+                archive._entry_header_bytes, archive._archive_header_bytes = entry_bytes, archive_bytes
+                archive._entry_headers = headers
+            return super()._proc_member(archive)
+        def _no_sparse(self, *args):
+            raise ValueError('sparse snapshot entry')
+        _proc_gnusparse_00 = _proc_gnusparse_01 = _proc_gnusparse_10 = _no_sparse
+
+    from frostline_app_blobs import BundlePaths
+
+    count = total = written = 0
+    paths = BundlePaths(INPUT_TREE_CAP, 32)
+    links: dict[tuple[str, ...], str] = {}
+    with os.fdopen(fd, 'rb', closefd=False) as stream, tarfile.open(
+            fileobj=BoundedReader(stream), mode='r:', tarinfo=PlainInfo) as archive:
+        while True:
+            entry = archive.next()
+            if entry is None:
+                break
+            archive.members.clear()
+            archive._entry_header_bytes = archive._entry_headers = 0
+            count += 1
+            total += entry.size
+            parts = entry.name.split('/')
+            link = allow_links and entry.issym()
+            if (entry.sparse is not None or entry.type == tarfile.GNUTYPE_SPARSE
+                    or entry.size < 0 or count > INPUT_TREE_CAP or total > size or len(parts) > 32 or (root_name is not None and parts[0] != root_name)
+                    or any(p in ('', '.', '..') for p in parts) or not (entry.isdir() or entry.isreg() or link)
+                    or ((link or entry.isdir()) and entry.size != 0)):
+                raise ValueError('unsafe or excessive snapshot entry')
+            paths.add(entry.name, entry.isdir(), entry.linkname if link else None)
+            dst = work.joinpath(*parts)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if link:
+                if not entry.linkname or Path(entry.linkname).is_absolute():
+                    raise ValueError('invalid snapshot link')
+                key = tuple(parts)
+                if key in links:
+                    raise ValueError('duplicate snapshot link')
+                links[key] = entry.linkname
+            elif entry.isdir():
+                dst.mkdir(exist_ok=True)
+            else:
+                if reserve is not None:
+                    reserve(entry.size)
+                out = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(out, 'wb') as target, archive.extractfile(entry) as inp:
+                    while True:
+                        block = inp.read(1 << 20)
+                        if not block:
+                            break
+                        written += len(block)
+                        if written > size:
+                            raise ValueError('snapshot output exceeds archive size')
+                        target.write(block)
+                os.chmod(dst, 0o700 if entry.mode & 0o111 else 0o600)
+        # tarfile treats an invalid later header as EOF. Require two zero blocks
+        # at the next header offset and only zero padding after them.
+        stream.seek(archive.offset)
+        if stream.read(1024) != b'\0' * 1024:
+            raise ValueError('snapshot has no clean end-of-archive')
+        while True:
+            padding = stream.read(1 << 20)
+            if not padding:
+                break
+            if padding.strip(b'\0'):
+                raise ValueError('snapshot has data after end-of-archive')
+
+    paths.finish()
+    for path, target in links.items():
+        work.joinpath(*path).symlink_to(target)
+
+
+def extract_app_archive(source: Path, work: Path, *, owner: int | None = None,
+                        reserve: Callable[[int], None] | None = None) -> None:
+    """Validate and expand uncompressed app tar framing into private staging."""
+    import stat
+
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= 4 << 30
+                or (owner is not None and info.st_uid != owner)):
+            raise ValueError('invalid app archive descriptor')
+        _extract_input_archive(fd, work, info.st_size, root_name=None, allow_links=True, reserve=reserve)
+    finally:
+        os.close(fd)
+
+
 def snapshot_input(user, path, scratch, cache=None):
     """Consume only member-produced archive bytes, never the mutable staged tree.
 
@@ -613,7 +731,6 @@ def snapshot_input(user, path, scratch, cache=None):
     """
     import shutil
     import stat
-    import tarfile
     import tempfile
     source = Path(os.path.abspath(str(path)))
     root = source
@@ -635,81 +752,7 @@ def snapshot_input(user, path, scratch, cache=None):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != user_uid(user) or st.st_size > 4 << 30:
             raise StageError(13, 'invalid member snapshot archive', str(path))
-        class BoundedReader:
-            def __init__(self, stream):
-                self.stream = stream
-            def read(self, size=-1):
-                if not 0 <= size <= 1 << 20:
-                    raise ValueError('snapshot header read exceeds 1 MiB')
-                return self.stream.read(size)
-            def seek(self, offset, whence=0):
-                return self.stream.seek(offset, whence)
-            def tell(self):
-                return self.stream.tell()
-
-        class PlainInfo(tarfile.TarInfo):
-            def _proc_member(self, archive):
-                if self.type == tarfile.GNUTYPE_SPARSE:
-                    raise ValueError('sparse snapshot entry')
-                if self.type == tarfile.XGLTYPE:
-                    raise ValueError('global snapshot headers are not allowed')
-                if self.type in (tarfile.XHDTYPE, tarfile.SOLARIS_XHDTYPE,
-                                 tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK):
-                    entry_bytes = getattr(archive, '_entry_header_bytes', 0) + self.size
-                    archive_bytes = getattr(archive, '_archive_header_bytes', 0) + self.size
-                    headers = getattr(archive, '_entry_headers', 0) + 1
-                    if self.size > 64 << 10 or entry_bytes > 1 << 20 or archive_bytes > 16 << 20 or headers > 4:
-                        raise ValueError('snapshot extended-header budget exceeded')
-                    archive._entry_header_bytes, archive._archive_header_bytes = entry_bytes, archive_bytes
-                    archive._entry_headers = headers
-                return super()._proc_member(archive)
-            def _no_sparse(self, *args):
-                raise ValueError('sparse snapshot entry')
-            _proc_gnusparse_00 = _proc_gnusparse_01 = _proc_gnusparse_10 = _no_sparse
-
-        count = total = written = 0
-        with os.fdopen(fd, 'rb', closefd=False) as stream, tarfile.open(
-                fileobj=BoundedReader(stream), mode='r:', tarinfo=PlainInfo) as archive:
-            while True:
-                entry = archive.next()
-                if entry is None:
-                    break
-                archive.members.clear()
-                archive._entry_header_bytes = archive._entry_headers = 0
-                count += 1
-                total += entry.size
-                parts = entry.name.split('/')
-                if (entry.sparse is not None or entry.type == tarfile.GNUTYPE_SPARSE
-                        or entry.size < 0 or count > INPUT_TREE_CAP or total > st.st_size or not parts or parts[0] != root.name
-                        or any(p in ('', '.', '..') for p in parts) or not (entry.isdir() or entry.isreg())):
-                    raise StageError(13, 'unsafe or excessive snapshot entry', str(path))
-                dst = work.joinpath(*parts)
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                if entry.isdir():
-                    dst.mkdir(exist_ok=True)
-                else:
-                    out = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                    with os.fdopen(out, 'wb') as target, archive.extractfile(entry) as inp:
-                        while True:
-                            block = inp.read(1 << 20)
-                            if not block:
-                                break
-                            written += len(block)
-                            if written > st.st_size:
-                                raise ValueError('snapshot output exceeds archive size')
-                            target.write(block)
-                    os.chmod(dst, 0o700 if entry.mode & 0o111 else 0o600)
-            # tarfile treats an invalid later header as EOF. Require two zero blocks
-            # at the next header offset and only zero padding after them.
-            stream.seek(archive.offset)
-            if stream.read(1024) != b'\0' * 1024:
-                raise ValueError('snapshot has no clean end-of-archive')
-            while True:
-                padding = stream.read(1 << 20)
-                if not padding:
-                    break
-                if padding.strip(b'\0'):
-                    raise ValueError('snapshot has data after end-of-archive')
+        _extract_input_archive(fd, work, st.st_size, root_name=root.name)
         result = work / root.name / source.relative_to(root)
         if not result.exists():
             raise StageError(13, 'snapshot does not contain input', str(path))

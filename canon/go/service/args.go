@@ -32,7 +32,7 @@ var ErrArgs = errors.New("invalid arguments")
 // legacyVerified limits dispatch to commands with legacy argv coverage.
 func legacyVerified(name string) bool {
 	switch name {
-	case "back", "devices", "down", "key", "look", "multitouch", "screenshot",
+	case "add", "back", "devices", "down", "key", "look", "multitouch", "screenshot",
 		"swipe", "tap", "tap-label", "type", "up", "wait", "wait-for", "wait-stable":
 		return true
 	default:

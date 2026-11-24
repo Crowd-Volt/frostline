@@ -139,16 +139,45 @@ def apps_dir(cfg):
     return cfg.state / 'apps'
 
 
-def app_info(path):
+APP_PLIST_BYTES = 1 << 20
+
+
+def read_app_plist(root: Path) -> dict | None:
     import plistlib
 
     try:
-        info = plistlib.loads((Path(path) / 'Info.plist').read_bytes())
-    except (OSError, ValueError, plistlib.InvalidFileException):
+        plist = bundle_path(root.resolve(), 'Info.plist')
+        fd = os.open(plist, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, 'rb') as stream:
+            st = os.fstat(stream.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_size > APP_PLIST_BYTES:
+                return None
+            raw = stream.read(APP_PLIST_BYTES + 1)
+        if len(raw) > APP_PLIST_BYTES:
+            return None
+        info = plistlib.loads(raw)
+    except (OSError, ValueError, OverflowError, RecursionError, plistlib.InvalidFileException):
         return None
-    return {'name': Path(path).stem, 'path': str(path), 'bundle_id': info.get('CFBundleIdentifier'),
-            'version': info.get('CFBundleShortVersionString'), 'display': info.get('CFBundleDisplayName') or info.get('CFBundleName') or Path(path).stem,
-            'platforms': info.get('CFBundleSupportedPlatforms'), 'executable': info.get('CFBundleExecutable')}
+    if not isinstance(info, dict):
+        return None
+    for field in ('CFBundleIdentifier', 'CFBundleShortVersionString', 'CFBundleDisplayName', 'CFBundleName', 'CFBundleExecutable'):
+        if field in info and not isinstance(info[field], str):
+            return None
+    platforms = info.get('CFBundleSupportedPlatforms')
+    if platforms is not None and (not isinstance(platforms, list) or not all(isinstance(value, str) for value in platforms)):
+        return None
+    return info
+
+
+def app_info(path):
+    root = Path(path)
+    info = read_app_plist(root)
+    if info is None:
+        return None
+    platforms = info.get('CFBundleSupportedPlatforms')
+    return {'name': root.stem, 'path': str(path), 'bundle_id': info.get('CFBundleIdentifier'),
+            'version': info.get('CFBundleShortVersionString'), 'display': info.get('CFBundleDisplayName') or info.get('CFBundleName') or root.stem,
+            'platforms': platforms, 'executable': info.get('CFBundleExecutable')}
 
 
 RECIPE_GATED: bool = False
@@ -338,6 +367,13 @@ def unpack_source(src, work, shown=None, *, reserve=None):
                         if reserve is not None:
                             reserve(entry.file_size)
                         z.extract(entry, work)
+    elif name == 'assembled.tar':
+        # App-delta emits this uncompressed framing. Its payload goes through
+        # the same confined staging extractor as a resident directory upload.
+        try:
+            USERS.extract_app_archive(src, work, reserve=reserve)
+        except (OSError, ValueError, RuntimeError) as e:
+            raise AddError('Cannot unpack the app archive: %s' % e) from e
     else:
         class AppTarInfo(tarfile.TarInfo):
             def _proc_member(self, archive):
@@ -690,7 +726,20 @@ def app_install_lock(cfg: Config | SimpleNamespace, *, shared: bool = False) -> 
         os.close(fd)
 
 
-def add_app(cfg, src, name=None, replace=True, shown=None, sig=None, name_fn=None, check=None, added_by=None, *, resources_only: bool = False):
+def exchange_app_staging(staged: Path, installed: Path) -> None:
+    """Atomically replace the installed app and leave the old one in call scratch."""
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    rename = libc.renameat2
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    if rename(-100, os.fsencode(staged), -100, os.fsencode(installed), 2) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(installed))
+
+
+def add_app(cfg, src, name=None, replace=True, shown=None, sig=None, name_fn=None, check=None, added_by=None, *, resources_only: bool = False, private_work: Path | None = None):
     """Copy a simulator build into STATE/apps (readable by the service user), checked. Returns the app info.
     lab 4 L4-0224: name_fn maps the name to the one it is filed under (owner/name), check(dest) raises AddError when the caller
     may not replace an existing app there, added_by is recorded beside a shared app (its owner)."""
@@ -700,11 +749,20 @@ def add_app(cfg, src, name=None, replace=True, shown=None, sig=None, name_fn=Non
     import zipfile
 
     # lab 4 L4-0233 (#438 second review N5): a fresh mkdtemp, never a pid name in the shared tmp
-    (cfg.state / 'tmp').mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix='add-', dir=str(cfg.state / 'tmp')))
+    if private_work is None:
+        (cfg.state / 'tmp').mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix='add-', dir=str(cfg.state / 'tmp')))
+    else:
+        work = private_work
     try:
         try:
-            app = unpack_source(src, work, shown)
+            if private_work is None:
+                app = unpack_source(src, work, shown)
+            else:
+                app = Path(src)
+                if app.parent != work or app.suffix != '.app':
+                    raise AddError('The private app bundle does not match its staging directory.')
+                check_bundle_links(app)
         except (tarfile.TarError, zipfile.BadZipFile) as e:
             raise AddError('Cannot unpack the app archive: %s' % e) from e
         alias = name if name is not None else app.stem
@@ -725,14 +783,17 @@ def add_app(cfg, src, name=None, replace=True, shown=None, sig=None, name_fn=Non
             if dest.exists():
                 if not replace:
                     raise AddError('%s is already added.' % dest.stem, None, 'frostline add --replace %s' % src)
-                old = dest.with_name('.old-%s-%d' % (dest.name, os.getpid()))
-                os.rename(dest, old)
-                try:
-                    os.rename(app, dest)
-                except OSError:
-                    os.rename(old, dest)
-                    raise
-                shutil.rmtree(old, ignore_errors=True)
+                if private_work is not None:
+                    exchange_app_staging(app, dest)
+                else:
+                    old = dest.with_name('.old-%s-%d' % (dest.name, os.getpid()))
+                    os.rename(dest, old)
+                    try:
+                        os.rename(app, dest)
+                    except OSError:
+                        os.rename(old, dest)
+                        raise
+                    shutil.rmtree(old, ignore_errors=True)
             else:
                 os.rename(app, dest)
             src_rec = dest.with_name(dest.stem + '.source.json')   # lab 4 L4-0136: what `add` copied, so an unchanged build is kept
@@ -755,7 +816,8 @@ def add_app(cfg, src, name=None, replace=True, shown=None, sig=None, name_fn=Non
                 info['launch'] = settings
             return info
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        if private_work is None:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------------------------------- renderers

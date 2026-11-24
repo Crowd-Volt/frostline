@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-import plistlib
 import re
 import shutil
 import stat
@@ -78,7 +77,9 @@ def stage_app(
     src = Path(path).resolve(strict=True)
     if not src.is_dir() or src.suffix != ".app":
         raise fail("usage", f"--app must name a .app directory: {src}")
-    info = plistlib.loads((src / "Info.plist").read_bytes())
+    from frostline_human import read_app_plist
+
+    info = read_app_plist(src) or {}
     bid, exe = info.get("CFBundleIdentifier"), info.get("CFBundleExecutable")
     if not bid or not exe or not (src / exe).is_file():
         raise fail(

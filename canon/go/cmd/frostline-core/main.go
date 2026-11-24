@@ -57,15 +57,41 @@ func switching(lock string) error {
 }
 
 // legacyBridge turns a service call into the adapter's request.
-type legacyBridge struct{ r *legacy.Runner }
+type legacyBridge struct {
+	r        *legacy.Runner
+	gestures gestureCopies
+	archives archiveBudget
+}
 
-func (b legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome {
-	iodir, err := b.privateIO(ctx, c)
+var errArchiveInput = errors.New("archive input missing or caller archive quota is busy")
+
+func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome {
+	var archiveLimit int64
+	clean := true
+	if c.Verb == "add" {
+		if c.InputFile == nil {
+			return artifactFailure(c, false, errArchiveInput)
+		}
+		st, err := c.InputFile.Stat()
+		if err != nil {
+			return artifactFailure(c, false, err)
+		}
+		archiveLimit = st.Size()
+		if err := b.archives.reserve(ctx, b.r.State, c.Principal.Account, c.Principal.UID, archiveLimit); err != nil {
+			return artifactFailure(c, false, err)
+		}
+		defer func() {
+			if clean {
+				b.archives.release(c.Principal.UID)
+			}
+		}()
+	}
+	iodir, err := b.privateIO(ctx, c, archiveLimit)
+	if iodir != "" {
+		defer func() { clean = os.RemoveAll(iodir) == nil }()
+	}
 	if err != nil {
 		return artifactFailure(c, false, err)
-	}
-	if iodir != "" {
-		defer func() { _ = os.RemoveAll(iodir) }()
 	}
 	argv := []string{}
 	if c.RunOwnerOnly {
@@ -182,7 +208,7 @@ func serve(args []string) error {
 	srv := service.NewServer(&service.Config{
 		Policies: policies, Accounts: local.SystemAccounts(), Verbs: verbs, Decoders: service.SchemaDecoders(&cat),
 		Facts:  hostfacts.Host{State: *state, GroupFile: "/etc/group", PasswdFile: "/etc/passwd"},
-		Legacy: legacyBridge{r: runner}, EnvKeep: keep, Log: log, Notify: notifier(),
+		Legacy: &legacyBridge{r: runner}, EnvKeep: keep, Log: log, Notify: notifier(),
 	})
 	l, err := local.SystemdListener()
 	if err != nil {

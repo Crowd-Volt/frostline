@@ -37,6 +37,10 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 		{"multitouch", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "path", Kind: wire.FDInDir}}, false},
 		{"multitouch", ImplLegacy, nil, nil, false},
 		{"multitouch", ImplGo, []*os.File{input}, []wire.FDSpec{slot}, false},
+		{"add", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, true},
+		{"add", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}, false},
+		{"add", ImplLegacy, []*os.File{pipe}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, false},
+		{"add", ImplLegacy, nil, nil, false},
 		{"devices", ImplLegacy, []*os.File{input}, []wire.FDSpec{slot}, false},
 	} {
 		err := checkLegacyInput(&Verb{Name: tc.verb, Impl: tc.impl}, tc.specs, tc.files)

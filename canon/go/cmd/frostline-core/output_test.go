@@ -77,7 +77,7 @@ func TestGestureUsesABoundedPrivateCopy(t *testing.T) {
 	source, err := os.Open(path) //nolint:gosec // test fixture
 	must(t, err)
 	defer func() { _ = source.Close() }()
-	must(t, stageGesture(t.Context(), work, source))
+	must(t, stageInput(t.Context(), filepath.Join(work, "path.json"), source, wire.FDInFile, maxGestureBytes))
 	must(t, os.WriteFile(path, []byte("changed"), 0o600))
 	body, err := os.ReadFile(filepath.Join(work, "path.json")) //nolint:gosec // test fixture
 	must(t, err)
@@ -85,7 +85,7 @@ func TestGestureUsesABoundedPrivateCopy(t *testing.T) {
 		t.Fatalf("private copy changed: %q", body)
 	}
 	must(t, os.Truncate(path, maxGestureBytes+1))
-	if err := stageGesture(t.Context(), t.TempDir(), source); err == nil || !strings.Contains(err.Error(), "size limit") {
+	if err := stageInput(t.Context(), filepath.Join(t.TempDir(), "path.json"), source, wire.FDInFile, maxGestureBytes); err == nil || !strings.Contains(err.Error(), "size limit") {
 		t.Fatalf("oversize gesture: %v", err)
 	}
 }
@@ -150,7 +150,7 @@ func TestGestureStagingRestrictsAndClosesTheInput(t *testing.T) {
 	writable, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // private test fixture
 	must(t, err)
 	defer func() { _ = writable.Close() }()
-	if stageErr := stageGesture(t.Context(), t.TempDir(), writable); stageErr == nil {
+	if stageErr := stageInput(t.Context(), filepath.Join(t.TempDir(), "path.json"), writable, wire.FDInFile, maxGestureBytes); stageErr == nil {
 		t.Fatal("writable file admitted")
 	}
 	input, err := os.Open(path) //nolint:gosec // private test fixture
@@ -158,7 +158,7 @@ func TestGestureStagingRestrictsAndClosesTheInput(t *testing.T) {
 	defer func() { _ = input.Close() }()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_ = stageGesture(ctx, t.TempDir(), input)
+	_ = stageInput(ctx, filepath.Join(t.TempDir(), "path.json"), input, wire.FDInFile, maxGestureBytes)
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		if _, statErr := input.Stat(); errors.Is(statErr, os.ErrClosed) {
@@ -167,4 +167,24 @@ func TestGestureStagingRestrictsAndClosesTheInput(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatal("cancelled input was not closed")
+}
+func TestArchiveQuotaRefusesASecondCallBeforeStaging(t *testing.T) {
+	state := t.TempDir()
+	path := filepath.Join(state, "snapshot.tar")
+	must(t, os.WriteFile(path, []byte("archive"), 0o600))
+	input, err := os.Open(path) //nolint:gosec // private test fixture
+	must(t, err)
+	defer func() { _ = input.Close() }()
+	bridge := &legacyBridge{r: &legacy.Runner{State: state, Wrapper: "/bin/true"}}
+	const uid uint32 = 1000
+	bridge.archives.active = map[uint32]archiveUsage{uid: {bytes: 1}}
+	var stderr strings.Builder
+	call := &service.Call{Verb: "add", Stderr: &stderr, Stdout: io.Discard, InputFile: input}
+	call.Principal.UID = uid
+	call.Args, err = service.SchemaDecoders(catalog())["add"]([]byte(`{"source":"/Demo.app"}`))
+	must(t, err)
+	out := bridge.Run(t.Context(), call)
+	if out.Started || out.Code != 125 || !strings.Contains(stderr.String(), "quota is busy") {
+		t.Fatalf("second archive call: %+v, stderr %q", out, stderr.String())
+	}
 }

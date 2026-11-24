@@ -17,11 +17,12 @@ import (
 const (
 	maxScreenshotBytes = 64 << 20
 	maxGestureBytes    = 16 << 20
+	maxArchiveBytes    = 4 << 30
 )
 
 var errScreenshotArtifact = errors.New("invalid private screenshot output")
 
-func (b legacyBridge) privateIO(ctx context.Context, c *service.Call) (string, error) {
+func (b *legacyBridge) privateIO(ctx context.Context, c *service.Call, archiveLimit int64) (string, error) {
 	var pattern string
 	switch c.Verb {
 	case "screenshot":
@@ -38,6 +39,11 @@ func (b legacyBridge) privateIO(ctx context.Context, c *service.Call) (string, e
 			return "", errors.New("gesture file is missing")
 		}
 		pattern = "gesture-"
+	case "add":
+		if c.InputFile == nil {
+			return "", errArchiveInput
+		}
+		pattern = "archive-"
 	default:
 		return "", nil
 	}
@@ -45,16 +51,22 @@ func (b legacyBridge) privateIO(ctx context.Context, c *service.Call) (string, e
 	if err != nil {
 		return "", err
 	}
-	if c.Verb == "multitouch" {
-		if err := prepareGesture(ctx, work, c.InputFile); err != nil {
-			_ = os.RemoveAll(work)
-			return "", err
-		}
+	var stageErr error
+	switch c.Verb {
+	case "multitouch":
+		stageErr = b.gestures.run(ctx, c.Principal.UID, c.InputFile, func(ctx context.Context, input *os.File) error {
+			return prepareGesture(ctx, work, input)
+		})
+	case "add":
+		stageErr = stageInput(ctx, filepath.Join(work, "source.tar"), c.InputFile, wire.FDInDir, archiveLimit)
+	}
+	if stageErr != nil {
+		return work, stageErr
 	}
 	return work, nil
 }
 
-func (b legacyBridge) privateDir(pattern string) (string, error) {
+func (b *legacyBridge) privateDir(pattern string) (string, error) {
 	root, err := privateRoot(b.r.State)
 	if err != nil {
 		return "", err
@@ -97,7 +109,7 @@ func sweepPrivateIO(state string) error {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasPrefix(name, "shot-") && !strings.HasPrefix(name, "gesture-") {
+		if !strings.HasPrefix(name, "shot-") && !strings.HasPrefix(name, "gesture-") && !strings.HasPrefix(name, "archive-") {
 			continue
 		}
 		if removeErr := os.RemoveAll(filepath.Join(root, name)); removeErr != nil {
@@ -108,7 +120,7 @@ func sweepPrivateIO(state string) error {
 }
 
 func prepareGesture(ctx context.Context, work string, input *os.File) error {
-	if err := stageGesture(ctx, work, input); err != nil {
+	if err := stageInput(ctx, filepath.Join(work, "path.json"), input, wire.FDInFile, maxGestureBytes); err != nil {
 		return err
 	}
 	body, err := os.ReadFile(filepath.Join(work, "path.json")) //nolint:gosec // core-owned quarantine
@@ -118,19 +130,19 @@ func prepareGesture(ctx context.Context, work string, input *os.File) error {
 	return validateGesture(body)
 }
 
-func stageGesture(ctx context.Context, work string, input *os.File) error {
+func stageInput(ctx context.Context, path string, input *os.File, kind wire.FDKind, limit int64) error {
 	stop := context.AfterFunc(ctx, func() { _ = input.Close() })
 	defer stop()
-	if err := wire.CheckFD(wire.FDInFile, input); err != nil {
+	if err := wire.CheckFD(kind, input); err != nil {
 		return err
 	}
-	target, err := os.OpenFile(filepath.Join(work, "path.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // fixed file below a private call directory
+	target, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // fixed file below a private call directory
 	if err != nil {
-		return fmt.Errorf("create private gesture file: %w", err)
+		return fmt.Errorf("create private input file: %w", err)
 	}
-	_, err = wire.Quarantine(cancelWriter{ctx: ctx, dst: target}, input, maxGestureBytes)
+	_, err = wire.Quarantine(cancelWriter{ctx: ctx, dst: target}, input, limit)
 	if copyErr := errors.Join(err, target.Close()); copyErr != nil {
-		return fmt.Errorf("quarantine gesture file: %w", copyErr)
+		return fmt.Errorf("quarantine input file: %w", copyErr)
 	}
 	return nil
 }

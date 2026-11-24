@@ -161,6 +161,7 @@ def add(a: AddArgs | argparse.Namespace, host: Host) -> Result:
                 check=_check if owner else None,
                 added_by=owner if shared else None,
                 resources_only=getattr(a, "resources_only", False),
+                private_work=getattr(a, "_core_app_work", None),
             )
     except host.H.AddError as e:
         raise host.Fail("usage", e.what, why=e.why, next=e.nxt) from e
@@ -427,16 +428,10 @@ def data(a: DataArgs | argparse.Namespace, host: Host) -> Result:
         bid = a.target
         hit = host._resolve_caller_app(a, a.target)
         if hit:
-            try:
-                import plistlib
-
-                bid = plistlib.loads((Path(hit) / "Info.plist").read_bytes())[
-                    "CFBundleIdentifier"
-                ]
-            except (OSError, KeyError, ValueError):
-                raise host.Fail(
-                    "usage", f"cannot read the bundle id of {hit}"
-                ) from None
+            info = host.H.app_info(hit)
+            if not info or not info["bundle_id"]:
+                raise host.Fail("usage", f"cannot read the bundle id of {hit}")
+            bid = info["bundle_id"]
         targets = [r for r in rows if r["device"] == dev and r["bundle_id"] == bid]
         if not targets:
             return {
