@@ -5,12 +5,14 @@ import os
 import sys
 from pathlib import Path
 import unittest
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
 
 import frostline_client as client
+import frostline_code_mode as code  # noqa: E402
 import frostline_mcp as mcp
 import frostline_run as run
 import generate_fl_types as generate
@@ -35,6 +37,21 @@ class RunTypes(unittest.TestCase):
         for unwanted in ('FrostlineVerbs', 'pos: [arg1', 'tap-label', 'ui-tree', 'd.' + 'verb', '_supervise'):
             self.assertNotIn(unwanted, run.typescript_declaration())
         self.assertEqual(run.typescript_declaration(), generate.render(manifest))
+
+    def test_network_tape_discovery_tracks_kit_capabilities(self) -> None:
+        with mock.patch.object(code, 'kit_capabilities', return_value=(), create=True):
+            self.assertNotIn('record(options:', run.typescript_declaration())
+            self.assertNotIn('d.net.record', code.execute_description())
+            self.assertEqual([x['path'] for x in code.search({'namespace': 'net'})['items']], ['d.net.probe'])
+        with mock.patch.object(code, 'kit_capabilities', return_value=('network-tape',), create=True):
+            self.assertIn('record(options:', run.typescript_declaration())
+            self.assertIn('d.net (4)', code.execute_description())
+            self.assertEqual(len(code.search({'namespace': 'net'})['items']), 4)
+
+    def test_advanced_methods_remain_in_their_namespaces(self) -> None:
+        docs = run.typescript_declaration()
+        self.assertIn('// Advanced\n  /** Check whether the frame', docs)
+        self.assertIn('// Advanced\n  /** Remove a named app-data snapshot', docs)
 
     def test_cli_and_mcp_return_the_same_declaration(self):
         with contextlib.redirect_stdout(io.StringIO()) as output:

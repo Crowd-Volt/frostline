@@ -107,7 +107,7 @@ def agent_file(path, contract=CHECK_FILES):
 
 
 TOOLS = (
-    ('execute', CODE.execute_description(),
+    ('execute', '',
      obj({'script': {'type': 'string', 'description': 'JavaScript or TypeScript source, up to 64 KiB'},
           'file': {'type': 'string', 'description': 'Instead of script: a check file on your machine (.ts, .js, or a .yaml Maestro '
                                                     'flow). Its text is sent, up to 64 KiB. Save checks this way so the file you ran is '
@@ -127,7 +127,8 @@ CORE_TOOLS = tuple(name for name, _, _ in TOOLS)
 
 
 def listed_tools():
-    return [{'name': name, 'description': description, 'inputSchema': schema} for name, description, schema in TOOLS]
+    return [{'name': name, 'description': CODE.execute_description() if name == 'execute' else description,
+             'inputSchema': schema} for name, description, schema in TOOLS]
 
 
 def dumps(value):

@@ -6,6 +6,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+import frostline_config as FC
+
 MANIFEST = Path(__file__).with_name("verbs.json")
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 50
@@ -18,6 +20,21 @@ def surface() -> dict[str, Any]:
 
 def methods() -> dict[str, Any]:
     return surface()["methods"]
+
+
+@functools.lru_cache(maxsize=1)
+def kit_capabilities() -> tuple[str, ...]:
+    return FC.core_capabilities()
+
+
+def documented_methods(
+    catalog: dict[str, Any], capabilities: tuple[str, ...]
+) -> dict[str, Any]:
+    return {
+        path: method
+        for path, method in catalog["methods"].items()
+        if "capability" not in method or method["capability"] in capabilities
+    }
 
 
 def typescript(shape: object) -> str:
@@ -49,28 +66,39 @@ def declaration(path: str, method: dict[str, Any], *, prefix: str = "d.") -> str
     return f"{prefix}{path}({params}): {method['reply']} | {method['failure']}"
 
 
-@functools.lru_cache(maxsize=1)
 def entries() -> tuple[dict[str, str], ...]:
+    return _entries(kit_capabilities())
+
+
+@functools.lru_cache(maxsize=2)
+def _entries(capabilities: tuple[str, ...]) -> tuple[dict[str, str], ...]:
     return tuple(
         {
             "path": f"d.{path}",
             "description": method["description"],
             "signature": declaration(path, method),
+            **({"group": method["group"]} if "group" in method else {}),
         }
-        for path, method in methods().items()
+        for path, method in documented_methods(surface(), capabilities).items()
     )
 
 
 def execute_description() -> str:
+    available = entries()
     lines = [
         "Run a contained JavaScript or TypeScript check. Device calls finish synchronously.",
         "Core device methods:",
-        *(entry["signature"] for entry in entries() if entry["path"].count(".") == 1),
+        *(entry["signature"] for entry in available if entry["path"].count(".") == 1),
         'Use search({namespace}) or search("query") in the script or call the MCP search tool:',
     ]
     for namespace, description in surface()["namespaces"].items():
-        count = sum(path.startswith(namespace + ".") for path in methods())
+        count = sum(entry["path"].startswith(f"d.{namespace}.") for entry in available)
         lines.append(f"d.{namespace} ({count}) · {description}")
+    advanced = [
+        entry["path"] for entry in available if entry.get("group") == "advanced"
+    ]
+    if advanced:
+        lines.append("Advanced device methods: " + ", ".join(advanced))
     return "\n".join(lines)
 
 
@@ -104,7 +132,9 @@ def search(args: object) -> dict[str, Any]:
     for entry in entries():
         if namespace and not entry["path"].startswith(f"d.{namespace}."):
             continue
-        words = (entry["path"] + " " + entry["description"]).casefold()
+        words = (
+            entry["path"] + " " + entry["description"] + " " + entry.get("group", "")
+        ).casefold()
         if all(token in words for token in tokens):
             found.append(dict(entry))
     end = offset + limit
@@ -200,3 +230,92 @@ def route_args(method: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
                 value = ",".join(value)
             flags[flag.removeprefix("!")] = value
     return {"pos": positional, "flags": flags}
+
+
+ARTIFACT_TYPES = """
+interface FrostlineArtifact {
+  id: string;
+  kind: "screenshot" | "recording" | "take" | "snapshot" | "report" | "output";
+  bytes: number;
+  created: string;
+  run: string;
+}
+interface FrostlineArtifactRange { offset?: number; length?: number }
+interface FrostlineArtifactPage { ok: true; artifacts: FrostlineArtifact[]; next: string | null }
+interface FrostlineArtifactChunk {
+  ok: true; artifact: FrostlineArtifact; offset: number; bytes: number; data_b64: string; next: number | null;
+}
+interface FrostlineArtifacts {
+  list(options?: { cursor?: string; limit?: number }): FrostlineArtifactPage | FrostlineFailure;
+  read(id: string, options?: { range?: FrostlineArtifactRange }): FrostlineArtifactChunk | FrostlineFailure;
+}
+""".strip()
+
+
+def render_types(manifest: dict[str, Any], capabilities: tuple[str, ...] = ()) -> str:
+    contract = manifest["code_mode"]
+    catalog = contract["surface"]
+    namespaces = catalog["namespaces"]
+    methods = documented_methods(catalog, capabilities)
+    lines = [
+        "// Generated from verbs.json by generate_fl_types.py.",
+        "// Device calls finish synchronously and their replies can also be awaited.",
+        *(
+            f"type {name} = {typescript(shape)};"
+            for name, shape in catalog["types"].items()
+        ),
+        *contract["types"],
+        *ARTIFACT_TYPES.splitlines(),
+        *catalog["replies"],
+        "",
+        "interface FrostlineDevice {",
+    ]
+    for path, method in methods.items():
+        if method["exposure"] == "core":
+            lines.extend(
+                [
+                    f"  /** {method['description']} */",
+                    "  " + declaration(path, method, prefix="") + ";",
+                ]
+            )
+            for overload in method.get("overloads", ()):
+                lines.append(
+                    f"  {path}({overload}): {method['reply']} | {method['failure']};"
+                )
+    lines.extend(
+        f"  readonly {ns}: Frostline{ns.title()}Namespace;" for ns in namespaces
+    )
+    lines.extend(["}", "declare const d: FrostlineDevice;", ""])
+    for ns in namespaces:
+        lines.append(f"interface Frostline{ns.title()}Namespace {{")
+        namespace_methods = [
+            (path.split(".", 1)[1], method)
+            for path, method in methods.items()
+            if path.startswith(ns + ".")
+        ]
+        for group in (None, "advanced"):
+            members = [
+                (name, method)
+                for name, method in namespace_methods
+                if method.get("group") == group
+            ]
+            if members and group == "advanced":
+                lines.append("  // Advanced")
+            for name, method in members:
+                lines.extend(
+                    [
+                        f"  /** {method['description']} */",
+                        "  " + declaration(name, method, prefix="") + ";",
+                    ]
+                )
+        lines.extend(["}", ""])
+    lines += [
+        "type FrostlineNamespace = " + " | ".join(map(json.dumps, namespaces)) + ";",
+        "interface FrostlineSearchOptions { query?: string; namespace?: FrostlineNamespace; limit?: number; offset?: number }",
+        'interface FrostlineSearchItem { path: string; description: string; signature: string; group?: "advanced" }',
+        "interface FrostlineSearchPage { items: FrostlineSearchItem[]; remaining: number; next: number | null }",
+        "declare function search(query?: string | FrostlineSearchOptions): FrostlineSearchPage;",
+        "",
+        *contract["reducers"],
+    ]
+    return "\n".join(lines) + "\n"

@@ -116,6 +116,7 @@ interface FrostlineFrameNamespace {
   step(options?: { count?: number; hz?: number; idleTimeout?: number; save?: boolean; output?: string }): FrostlineFrame | FrostlineFailure;
   /** Resume the device clock. */
   resume(): FrostlineFrame | FrostlineFailure;
+  // Advanced
   /** Check whether the frame clock is frozen. */
   status(): FrostlineFrame | FrostlineFailure;
 }
@@ -136,12 +137,6 @@ interface FrostlineMotionNamespace {
 interface FrostlineNetNamespace {
   /** Probe an HTTP(S) backend from the selected device. */
   probe(options: { url: string; timeout?: number }): FrostlineProbe | FrostlineFailure;
-  /** Record network traffic into a named tape. Requires a kit with the device network tape lifecycle. */
-  record(options: { name: string; policy?: string }): FrostlineTape | FrostlineFailure;
-  /** Replay a named network tape with strict matching. Requires a kit with the device network tape lifecycle. */
-  replay(options: { name: string; timing?: "instant" | "recorded" }): FrostlineTape | FrostlineFailure;
-  /** Read network tape mode and replay counters. Requires a kit with the device network tape lifecycle. */
-  status(): FrostlineTape | FrostlineFailure;
 }
 
 interface FrostlineStateNamespace {
@@ -151,10 +146,11 @@ interface FrostlineStateNamespace {
   restore(options: { name: string; limitMiB?: number }): FrostlineState | FrostlineFailure;
   /** List the caller’s saved app-data snapshots. */
   list(): FrostlineState | FrostlineFailure;
-  /** Remove a named app-data snapshot. */
-  rm(options: { name: string }): FrostlineState | FrostlineFailure;
   /** Copy a caller-owned file or directory into an app container. */
   pushFile(options: { app: string; source: string; destination?: string; to?: "documents" | "files" | "home" }): FrostlineState | FrostlineFailure;
+  // Advanced
+  /** Remove a named app-data snapshot. */
+  rm(options: { name: string }): FrostlineState | FrostlineFailure;
 }
 
 interface FrostlineDeviceNamespace {
@@ -183,7 +179,7 @@ interface FrostlineTestNamespace {
 
 type FrostlineNamespace = "frame" | "motion" | "net" | "state" | "device" | "test";
 interface FrostlineSearchOptions { query?: string; namespace?: FrostlineNamespace; limit?: number; offset?: number }
-interface FrostlineSearchItem { path: string; description: string; signature: string }
+interface FrostlineSearchItem { path: string; description: string; signature: string; group?: "advanced" }
 interface FrostlineSearchPage { items: FrostlineSearchItem[]; remaining: number; next: number | null }
 declare function search(query?: string | FrostlineSearchOptions): FrostlineSearchPage;
 

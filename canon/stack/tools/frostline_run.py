@@ -1497,6 +1497,9 @@ class TypedArgsError(ValueError):
 # ------------------------------------------------------------------------------------------------ guest harness
 
 def typescript_declaration():
+    capabilities = CODE.kit_capabilities()
+    if capabilities:
+        return CODE.render_types(json.loads(CODE.MANIFEST.read_text(encoding='utf-8')), capabilities)
     return Path(__file__).with_name('fl.d.ts').read_text(encoding='utf-8')
 
 
