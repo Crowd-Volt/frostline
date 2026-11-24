@@ -12,6 +12,7 @@ import stat
 from pathlib import Path
 import sys
 import tempfile
+from types import ModuleType
 from types import SimpleNamespace as NS
 import unittest
 from typing import Any
@@ -31,14 +32,16 @@ def execute(nodes: list[ast.stmt], ctx: dict[str, Any]) -> None:
     exec(compile(ast.Module(body=nodes, type_ignores=[]), '<source-boundary>', 'exec'), ctx)
 
 
+def load_runtime(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, ROOT / f'runtime/ui-runtime-inputs/{name}.py')
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 class CacheIdentity(unittest.TestCase):
     def test_installed_inputs_reach_view_and_dyld_keys(self):
-        def load_runtime(name):
-            spec = importlib.util.spec_from_file_location(name, ROOT / f'runtime/ui-runtime-inputs/{name}.py')
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            return module
-
         dyld_cache = load_runtime('dyld_cache')
         view_cache = load_runtime('view_cache')
         view_key = block(RUNNER, lambda n: (isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
@@ -62,7 +65,7 @@ class CacheIdentity(unittest.TestCase):
                 # Legacy composed receipts already carry the manifest digest. Provider and kit metadata are expected to vary.
                 receipt = json.dumps({'manifest_sha256': manifest, 'tool': {'commit': provider}}).encode()
                 (root / 'receipt.json').write_text(json.dumps(dict(tools_receipt, runtime_receipt_sha256=base)))
-                ctx = dict(
+                ctx: dict[str, Any] = dict(
                     Path=Path, SRC=ROOT / 'runtime', view_cache=view_cache, dyld_cache=dyld_cache, sha=sha,
                     args=NS(runtime_receipt=hashlib.sha256(receipt).hexdigest(),
                             runtime_base_layer_receipt=base, dyld_cache_tools=root),
@@ -118,23 +121,50 @@ class CacheDisable(unittest.TestCase):
         execute([node], ctx)
         return ctx['flags']
 
-    def runner(self, root, overlay_doc: dict[str, Any] | None = None):
+    def runner(self, root, overlay_doc: dict[str, Any] | None = None, *, refuse: bool = False, winner: bool = False):
         node = block(RUNNER, lambda n: isinstance(n, ast.If) and ast.unparse(n.test).startswith('args.dyld_cache_root is not None'))
         switch = block(RUNNER, lambda n: isinstance(n, ast.FunctionDef) and n.name == 'fl_switch')
         calls = []
-        cache = NS(HOST_REL=[], GENERATOR='fake', tools=lambda *a: {}, generation=lambda *a: {}, key=lambda g: 'new')
+
+        provider = load_runtime('dyld_cache')
+        protection = load_runtime('verdicts').protected
+
+        class Refusal(ValueError):
+            pass
+
+        if refuse:
+            (root / 'new').mkdir()
+        cache = NS(CacheAbsent=provider.CacheAbsent, RebuildRequired=Refusal, HOST_REL=[], GENERATOR='fake', tools=lambda *a: {}, generation=lambda *a: {}, key=lambda g: 'new')
         def admit(*a, **kw):
             calls.append('admit')
+            if refuse and calls == ['admit']:
+                raise Refusal('cached image content differs')
+            if winner and calls == ['admit']:
+                try:
+                    provider.admit(root, {}, lambda p: 'sha', protection, [], root)
+                except provider.CacheAbsent:
+                    with provider._cache_lock(root):
+                        (root / 'new').mkdir()
+                    raise
+                self.fail('provider admitted an absent key')
             if not (root / 'new').exists():
-                raise FileNotFoundError('synthetic miss')
+                raise provider.CacheAbsent('synthetic miss')
             return {'directory': str(root / 'new')}
+        def withdraw(_root: Path, key: str, reason: Exception) -> dict[str, str]:
+            calls.append('withdraw')
+            self.assertIsInstance(reason, Refusal)
+            (_root / key).rmdir()
+            return {'withdrawn': key}
+
         def carry(*a, **kw):
             calls.append('carry')
+            if (root / 'new').exists():
+                return {'state': 'already-published'}
             (root / 'new').mkdir()
             calls.append('prune')
             (root / 'historical').unlink()
             return {'state': 'carried'}
-        cache.admit, cache.carry = admit, carry
+        cache.admit, cache.carry, cache.withdraw = admit, carry, withdraw
         cache.link_host = cache.link_roots = lambda *a: []
         ctx = dict(os=os, sys=sys, Path=Path, args=NS(dyld_cache_root=root, dyld_cache_tools=root,
                    runtime_base_layer_receipt='base', runtime_receipt='runtime', dyld_admission_verdict='off',
@@ -146,7 +176,7 @@ class CacheDisable(unittest.TestCase):
                    env={'DYLD_ROOT_PATH': '/Volumes/SystemRoot/fake'},
                    verdict_module=NS(protected=True), _VERDICTS=NS(enabled=True),
                    core={'capabilities': ['tpidrro-shared-cache']}, files={'usr/lib/dyld': 'dyld'}, guest_roots=[], prefix=root,
-                   preparation_stage=lambda *a: None, dyld_cache_pending=None, overlay_doc=overlay_doc)
+                   preparation_stage=lambda *a: None, dyld_cache_pending=None, dyld_cache_leases=[], overlay_doc=overlay_doc)
         execute([switch, node], ctx)
         return calls, ctx
 
@@ -201,6 +231,20 @@ class CacheDisable(unittest.TestCase):
             calls, ctx = self.runner(Path(tmp))
             self.assertEqual(calls, ['admit'])
             self.assertIsNotNone(ctx['dyld_cache_pending'])
+
+    def test_runner_schedules_generation_after_permanent_refusal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'FROSTLINE_DYLD_CARRY': '0'}, clear=True):
+            root = Path(tmp)
+            calls, ctx = self.runner(root, refuse=True)
+            self.assertEqual(calls, ['admit', 'withdraw'])
+            self.assertIsNotNone(ctx['dyld_cache_pending'])
+            self.assertFalse((root / 'new').exists())
+
+    def test_runner_admits_winner_published_after_miss(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
+            calls, ctx = self.runner(Path(tmp), winner=True)
+            self.assertEqual(calls, ['admit', 'carry', 'admit'])
+            self.assertEqual(ctx['record']['dyld_cache']['state'], 'admitted')
 
     def test_installed_plan_keeps_disable_when_environment_is_sanitized(self):
         node = block(LAUNCH, lambda n: isinstance(n, ast.FunctionDef) and n.name == 'installed_launch')

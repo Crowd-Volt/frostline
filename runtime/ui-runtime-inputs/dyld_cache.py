@@ -17,6 +17,10 @@ protected directory under the state root, are owner-read-only, and are hashed th
 verifier (identity verdicts after the first full hash). A failure at any step leaves the launch on the
 cache-free path with the reason recorded.
 """
+from contextlib import contextmanager
+import ctypes
+import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -123,13 +127,169 @@ def protected_keys(root):
     return keys
 
 
+LAUNCH_LOCK_WAIT_S = 0.5
+
+
+class CacheBusy(ValueError):
+    """A concurrent cache operation exceeded the launch's lock wait budget."""
+
+
+class CacheAbsent(ValueError):
+    """The generation key was absent while holding the namespace lock."""
+
+
+@contextmanager
+def _cache_lock(root, mode=fcntl.LOCK_EX, *, timeout=None):
+    """One namespace lock for generation admission, publication and retirement."""
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        if timeout is None:
+            fcntl.flock(fd, mode)
+        else:
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise CacheBusy('dyld cache namespace is busy') from None
+                    time.sleep(min(left, 0.02))
+        yield
+    finally:
+        os.close(fd)
+
+
+def _instance(path):
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_ctime_ns) if stat.S_ISDIR(st.st_mode) else None
+
+
+def _generation_lock(path, mode):
+    # The inode is the lease. Every path-changing operation takes the root lock first.
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+@contextmanager
+def _unleased(path):
+    try:
+        fd = _generation_lock(path, fcntl.LOCK_EX)
+    except BlockingIOError:
+        yield False
+    else:
+        try:
+            yield True
+        finally:
+            os.close(fd)
+
+
+def _remove_tree(path):
+    # Fix directory modes before descending, including for unlink failures in 0555 host/.
+    for folder, _, _ in os.walk(path, followlinks=False):
+        folder = Path(folder)
+        mode = folder.lstat().st_mode
+        if not mode & stat.S_IWUSR:
+            folder.chmod(mode | stat.S_IWUSR)
+    shutil.rmtree(path)
+
+
+def _sync(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _exchange(a, b):
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renameat2(-100, os.fsencode(a), -100, os.fsencode(b), 2) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), b)
+
+
+def _publish(staged, final, replace=None):
+    """Called with the root lock held. Retain the old tree until both names are durable."""
+    if replace is None and os.path.lexists(final):
+        return False
+    for folder, _, names in os.walk(staged, topdown=False):
+        for name in names:
+            _sync(Path(folder) / name)
+        _sync(folder)
+    parents = tuple(dict.fromkeys((staged.parent, final.parent)))
+    for parent in parents:
+        _sync(parent)
+    if replace is not None and _instance(final) != replace:
+        raise OSError('cache generation changed before publication')
+    if replace is None:
+        try:
+            os.rename(staged, final)
+        except OSError as error:
+            if error.errno in (errno.EEXIST, errno.ENOTEMPTY) and os.path.lexists(final):
+                return False
+            raise
+    else:
+        with _unleased(final) as available:
+            if not available:
+                raise CacheBusy('dyld cache generation is in use')
+            _exchange(staged, final)
+    try:
+        for parent in parents:
+            _sync(parent)
+    except OSError:
+        if replace is None:
+            os.rename(final, staged)
+        else:
+            _exchange(staged, final)
+        for parent in parents:
+            _sync(parent)
+        raise
+    return True
+
+
+def _retire(path, instance):
+    if instance is None or _instance(path) != instance:
+        return None
+    with _unleased(path) as available:
+        if not available:
+            return None
+    aside = path.with_name(f'{path.name}.retired-{os.getpid()}-{time.monotonic_ns()}')
+    os.rename(path, aside)
+    try:
+        _sync(path.parent)
+    except OSError:
+        os.rename(aside, path)
+        raise
+    try:
+        _remove_tree(aside)
+    except OSError as error:
+        return repr(error)
+    return ''
+
+
 def prune(root, keep_key):
+    root = Path(root)
+    with _cache_lock(root):
+        return _prune(root, keep_key)
+
+
+def _prune(root, keep_key):
     """Derived state: keep this launch's generation (keep_key) and the generation of the kit a rollback goes back to
     (canon 4.37.1, lab 3 v122: a box that installed more than KEEP_GENERATIONS differently-keyed kits lost the previous
     release's cache, so a rollback rebuilt it: 217 s on the main lab), then the newest by directory time up to
     KEEP_GENERATIONS in all; remove the rest. FROSTLINE_DYLD_PRUNE_KEEP_ROLLBACK=0 = newest only (as before)."""
     root = Path(root)
-    gens = sorted((p for p in root.iterdir() if re.fullmatch(r'[0-9a-f]{64}', p.name) and p.is_dir()),
+    gens = sorted((p for p in root.iterdir() if re.fullmatch(r'[0-9a-f]{64}', p.name) and not p.is_symlink() and p.is_dir()),
                   key=lambda p: p.stat().st_mtime, reverse=True)
     pinned = {keep_key}
     if os.environ.get('FROSTLINE_DYLD_PRUNE_KEEP_ROLLBACK', '1') != '0':
@@ -143,20 +303,24 @@ def prune(root, keep_key):
     removed = []
     for p in gens:
         if p.name not in keep:
-            # lab 3 v72 (L3-0376) / v75 (L3-0385): no file is chmod-ed. A carried generation hard-links its cache files and
-            # host copies, and the mode lives on the inode: a chmod here made the other generation's copy writable, so it was
-            # refused at admission (MEASURED lab 3 v74: canon 4.33's prune chmod-ed 0600 every file it removed). Unlinking
-            # needs write permission on the (0700) directories only.
-            shutil.rmtree(p)
-            removed.append(p.name)
+            if _retire(p, _instance(p)) is not None:
+                removed.append(p.name)
     return removed
 
 
 def remove_dead_partials(root):
+    root = Path(root)
+    if not root.is_dir():
+        return []
+    with _cache_lock(root):
+        return _remove_dead_partials(root)
+
+
+def _remove_dead_partials(root):
     """lab 3 v82 (L3-0405): an interrupted build leaves its working directory. `frostline down` (or a timeout) kills the
     builder's process group, and the `except` in generate() never runs: each <key>.staging-<pid> kept the 3-6 GB copy of its
     inputs and output (MEASURED lab 3: 5 of them, 26.5 GB, after five launches on new kits; 37 GB on lab 3 earlier). On
-    start, every <64 hex>.staging-<pid> and .carry-<pid> whose process is gone is removed; a live pid (a build running in
+    start, every <64 hex>.staging-<pid> and .carry-<pid> or .relocate-<pid> whose process is gone is removed; a live pid (a build running in
     another launch, or a reused pid) is left alone. Nothing is chmod-ed: unlinking needs only the 0700 directories.
     Returns [(name, bytes)] of what was removed."""
     removed = []
@@ -166,7 +330,7 @@ def remove_dead_partials(root):
     except OSError:
         return removed
     for p in entries:
-        m = re.fullmatch(r'[0-9a-f]{64}\.(?:staging|carry)-(\d+)', p.name)
+        m = re.fullmatch(r'(?:\.gc-)?[0-9a-f]{64}\.(?:staging|carry|relocate|refused|retired)-(\d+)(?:-\d+)?', p.name)
         if not m or os.path.exists('/proc/%s' % m.group(1)) or p.is_symlink() or not p.is_dir():
             continue
         size = 0
@@ -176,7 +340,10 @@ def remove_dead_partials(root):
                     size += os.lstat(os.path.join(dirpath, n)).st_size
                 except OSError:
                     pass
-        shutil.rmtree(p, ignore_errors=True)
+        try:
+            _remove_tree(p)
+        except OSError:
+            continue
         if not p.exists():
             removed.append((p.name, size))
     return removed
@@ -294,7 +461,7 @@ def _read_only_or_healed(p, healed, *, read_only=False):
     dst = -1
     try:
         if os.fstat(src).st_ino != s.st_ino:
-            return False
+            raise OSError('cache file changed during healing')
         dst = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         try:
             import fcntl
@@ -320,36 +487,32 @@ def _read_only_or_healed(p, healed, *, read_only=False):
             os.unlink(tmp)
         except OSError:
             pass
-        return False
+        raise
     finally:
         os.close(src)
     healed.append(str(p.name if p.parent.name != 'host' else 'host/' + p.name))
     return True
 
 
-# refusals that mean the generation's own files or recorded identities no longer hold: a launch withdraws such a generation
-# (L3-0385) so carry-forward or the background build can publish a good one under the same key. Protection problems (a
-# directory a guest could write) and a receipt changing during admission (a concurrent writer) are not acted on.
-WITHDRAW_REASONS = ('cache output differs', 'host-support copy differs', 'image count differs', 'image identity differs',
-                    'image file changed since generation', 'alias identity differs', 'invalid cache file list',
-                    'cache directory holds other cache files')
+class RebuildRequired(ValueError):
+    """A permanent refusal bound to the generation instance that was inspected."""
+
+    instance = None
 
 
 def withdraw(root, gen_key, reason):
-    """lab 3 v75 (L3-0385): move a refused generation out of its key (renamed, then removed) so the key can be published
-    again. Before, a generation refused once stayed under its key: carry and the background build both skip an existing key,
-    so every later launch of that kit ran uncached (MEASURED lab 3 v74: 'cache output differs' on every setup and up).
-    Returns the record, or None when the reason is not one of WITHDRAW_REASONS or the switch is off."""
-    if os.environ.get(WITHDRAW_ENV, '1') == '0' or not any(str(reason).startswith(r) for r in WITHDRAW_REASONS):
+    if (os.environ.get(WITHDRAW_ENV, '1') == '0' or not isinstance(reason, RebuildRequired)
+            or reason.instance is None or not re.fullmatch(r'[0-9a-f]{64}', gen_key)):
         return None
     root = Path(root)
-    d = root / gen_key
-    if not re.fullmatch(r'[0-9a-f]{64}', gen_key) or d.is_symlink() or not d.is_dir():
+    with _cache_lock(root):
+        cleanup = _retire(root / gen_key, reason.instance)
+    if cleanup is None:
         return None
-    aside = root / ('%s.refused-%d' % (gen_key, os.getpid()))
-    os.rename(d, aside)
-    shutil.rmtree(aside, ignore_errors=True)
-    return {'withdrawn': gen_key, 'reason': str(reason)[:200]}
+    out = {'withdrawn': gen_key, 'reason': str(reason)[:200]}
+    if cleanup:
+        out['cleanup_error'] = cleanup
+    return out
 
 
 ADMISSION_VERDICT_VERSION = 1
@@ -364,16 +527,77 @@ def _verdict_path(verdict_dir, gen_key):
     return Path(verdict_dir) / ('dyld-admission-%s.json' % gen_key)
 
 
-def admit(root, gen, sha, protection, writable_roots, view_root, view_binding=None, verdict_dir=None, *, read_only=False):
-    """Admit a generation and record the kit association when writes are allowed."""
-    out = _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=view_binding, verdict_dir=verdict_dir,
-                 read_only=read_only)
-    if not read_only:
-        out['kit'] = note_kit(root, out['key'])
-    return out
+def admit(root, gen, sha, protection, writable_roots, view_root, view_binding=None, verdict_dir=None, *, read_only=False,
+          lease_fds=None):
+    """Admit a generation. When requested, transfer a lease fd to the launch under the namespace lock."""
+    root = Path(root).resolve(strict=True)
+    def attempt(relocate=False):
+        instance = _instance(root / key(gen))
+        try:
+            out = _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=view_binding,
+                         verdict_dir=verdict_dir, read_only=read_only, relocate=relocate, heal=relocate)
+        except RebuildRequired as refusal:
+            if not read_only:
+                refusal.instance = instance
+            raise
+        if not read_only:
+            out['kit'] = note_kit(root, out['key'])
+        if lease_fds is not None:
+            lease_fds.append(_generation_lock(out['directory'], fcntl.LOCK_SH))
+        return out
+
+    try:
+        with _cache_lock(root, fcntl.LOCK_SH, timeout=LAUNCH_LOCK_WAIT_S):
+            return attempt()
+    except (MovedCache, HealRequired):
+        if read_only:
+            raise
+    with _cache_lock(root, timeout=LAUNCH_LOCK_WAIT_S):
+        return attempt(relocate=True)
 
 
-def _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=None, verdict_dir=None, *, read_only=False):
+class MovedCache(ValueError):
+    pass
+
+
+class HealRequired(ValueError):
+    pass
+
+
+def _verify_cache_files(directory, receipt, sha, protection, writable_roots, read_only, heal=False):
+    def file_ok(path):
+        if not (read_only or heal) and not _owned_read_only(path):
+            st = path.lstat()
+            if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and os.environ.get(HEAL_ENV, '1') != '0':
+                raise HealRequired(str(path))
+        return _read_only_or_healed(path, healed, read_only=read_only or not heal)
+
+    names = [r['name'] for r in receipt['files']]
+    if BASE not in names or len(set(names)) != len(names) or not all(NAME.fullmatch(n) for n in names):
+        raise RebuildRequired('invalid cache file list')
+    present = sorted(p.name for p in directory.iterdir() if NAME.fullmatch(p.name))
+    if present != sorted(names):
+        raise RebuildRequired('cache directory holds other cache files')
+    healed = []
+    for row in receipt['files']:
+        p = directory / row['name']
+        if not file_ok(p) or p.stat().st_size != row['bytes'] or sha(p) != row['sha256']:
+            raise RebuildRequired('cache output differs: ' + row['name'])
+    host = directory / 'host'
+    t_prot = time.monotonic()
+    problem = protection(host, writable_roots)
+    protection_s = time.monotonic() - t_prot
+    if problem:
+        raise ValueError(problem)
+    for n in HOST:
+        p = host / n
+        if not file_ok(p) or sha(p) != receipt['generation']['host'][n]:
+            raise RebuildRequired('host-support copy differs: ' + n)
+    return healed, protection_s
+
+
+def _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=None, verdict_dir=None, *,
+           read_only=False, relocate=False, heal=False):
     """The admitted generation for this launch, or ValueError with the reason. view_root is the Linux path of the
     DYLD_ROOT_PATH this launch gives the app (its resource view).
 
@@ -392,12 +616,18 @@ def _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=N
     t_start = time.monotonic()
     root = Path(root).resolve(strict=True)
     t_prot = time.monotonic()   # lab 4 L4-0093: the protection checks are timed (MEASURED 0.17 s against 2,027 roots)
-    for d in (root, root / key(gen)):
-        problem = protection(d, writable_roots)
-        if problem:
-            raise ValueError(problem)
-    timing['protection_s'] = round(time.monotonic() - t_prot, 4)
     directory = root / key(gen)
+    problem = protection(root, writable_roots)
+    if problem:
+        raise ValueError(problem)
+    try:
+        directory.lstat()
+    except FileNotFoundError:
+        raise CacheAbsent(str(directory)) from None
+    problem = protection(directory, writable_roots)
+    if problem:
+        raise ValueError(problem)
+    timing['protection_s'] = round(time.monotonic() - t_prot, 4)
     receipt_path = directory / 'receipt.json'
     if receipt_path.is_symlink() or not _owned_read_only(receipt_path) or receipt_path.stat().st_size > 1 << 20:
         raise ValueError('unprotected cache receipt')
@@ -405,31 +635,11 @@ def _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=N
     receipt = json.loads(receipt_path.read_text())
     if receipt.get('kind') != 'frostline-derived-dyld-cache' or receipt.get('generation') != gen:
         raise ValueError('cache generation differs')
-    names = [r['name'] for r in receipt['files']]
-    if BASE not in names or len(set(names)) != len(names) or not all(NAME.fullmatch(n) for n in names):
-        raise ValueError('invalid cache file list')
-    present = sorted(p.name for p in directory.iterdir() if NAME.fullmatch(p.name))
-    if present != sorted(names):
-        raise ValueError('cache directory holds other cache files')
-    healed = []
-    for row in receipt['files']:
-        p = directory / row['name']
-        if not _read_only_or_healed(p, healed, read_only=read_only) or p.stat().st_size != row['bytes'] or sha(p) != row['sha256']:
-            raise ValueError('cache output differs: ' + row['name'])
+    healed, host_protection_s = _verify_cache_files(directory, receipt, sha, protection, writable_roots, read_only, heal=heal)
+    timing['protection_s'] = round(timing['protection_s'] + host_protection_s, 4)
     if healed:
         timing['healed'] = healed
     host = directory / 'host'
-    t_prot = time.monotonic()
-    problem = protection(host, writable_roots)
-    timing['protection_s'] = round(timing['protection_s'] + time.monotonic() - t_prot, 4)
-    if problem:
-        raise ValueError(problem)
-    for n in HOST:
-        p = host / n
-        if not _read_only_or_healed(p, healed, read_only=read_only) or sha(p) != gen['host'][n]:
-            raise ValueError('host-support copy differs: ' + n)
-    if healed:
-        timing['healed'] = healed
     timing['receipt_files_s'] = round(time.monotonic() - t_start, 4)
     bound = None
     if view_binding is not None and verdict_dir is not None and view_binding.get('key') and view_binding.get('identity'):
@@ -454,11 +664,19 @@ def _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=N
     rows = image_table(directory / BASE)
     timing['image_table_s'] = round(time.monotonic() - t_start, 4)
     if len(rows) != receipt['images']:
-        raise ValueError('image count differs from the receipt')
+        raise RebuildRequired('image count differs from the receipt')
     problems, matched, absent = identity_problems(rows, view_root, host)
     timing['image_identities_s'] = round(time.monotonic() - t_start, 4)
+    dev = os.stat(Path(view_root) / 'usr/lib/dyld_sim').st_dev
+    identities = receipt.get('identities', {})
+    if (problems or any(ident[0] != dev for ident in identities.values())) and identities:
+        if not relocate:
+            raise MovedCache('cache image identities require verification')
+        relocation = _relocate(directory, receipt, view_root, sha, protection, writable_roots)
+        return dict(_admit(root, gen, sha, protection, writable_roots, view_root, view_binding=view_binding,
+                      verdict_dir=verdict_dir), relocation=relocation)
     if problems:
-        raise ValueError('image identity differs: %s: %s' % problems[0])
+        raise RebuildRequired('image identity differs: %s: %s' % problems[0])
     # lab 3 v75 (L3-0386): a difference in ctime alone is accepted (the carry's rule, _carry_check): another kit's view build
     # hard-links the same runtime inodes, which bumps their ctime only, and the kit rolled back to was refused for good
     # (MEASURED lab 3 v75 R2 step 3: 'image file changed since generation: .../RawCamera' after kit B's view build). Device,
@@ -470,10 +688,14 @@ def _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=N
         try:
             s = os.stat(Path(view_root) / name.lstrip('/'))
         except FileNotFoundError:
-            continue
+            if not relocate:
+                raise MovedCache('tracked cache image missing from view: ' + name) from None
+            relocation = _relocate(directory, receipt, view_root, sha, protection, writable_roots)
+            return dict(_admit(root, gen, sha, protection, writable_roots, view_root, view_binding=view_binding,
+                              verdict_dir=verdict_dir), relocation=relocation)
         if [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns] != ident:
             if strict or [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns] != list(ident[:4]):
-                raise ValueError('image file changed since generation: ' + name)
+                raise RebuildRequired('image file changed since generation: ' + name)
             ctime_only += 1
     if ctime_only:
         timing['ctime_only'] = ctime_only
@@ -487,7 +709,7 @@ def _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=N
         except FileNotFoundError:
             continue
         if name not in recorded or (s.st_dev, s.st_ino, int(s.st_mtime)) != (dev, recorded[name][1], recorded[name][0]):
-            raise ValueError('alias identity differs: ' + alias)
+            raise RebuildRequired('alias identity differs: ' + alias)
     after = receipt_path.stat()
     if (before.st_ino, before.st_mtime_ns, before.st_ctime_ns) != (after.st_ino, after.st_mtime_ns, after.st_ctime_ns):
         raise ValueError('cache receipt changed during admission')
@@ -738,7 +960,7 @@ def _trie_names(directory):
     raise ValueError('cache path trie not found')
 
 
-def _carry_check(directory, receipt, view_root, protection, writable_roots, lineage=None):
+def _carry_check(directory, receipt, view_root, protection, writable_roots, lineage=None, *, relocating=False):
     """None when the generation in directory is exactly what a build for view_root would produce, else the reason.
     A build's bytes depend on the view only through the images it caches (copied by content, identity rebound to the view
     file) and the alias paths it adds to the trie. So: every cached image's view file is the same file (device, inode,
@@ -753,25 +975,65 @@ def _carry_check(directory, receipt, view_root, protection, writable_roots, line
     view_root = Path(view_root)
     ids = receipt.get('identities') or {}
     digests = receipt.get('digests') or {}
-    full, rebind = {}, {}
+    device = (view_root / 'usr/lib/dyld_sim').stat().st_dev if relocating else None
+    if relocating and any((directory / 'host' / name).stat().st_dev != device for name in HOST):
+        return 'cached images, host copies and dyld_sim must share a filesystem'
+    full, rebind, missing = {}, {}, {}
     timing, t0 = {}, time.monotonic()
+    view_instance = _instance(view_root) if relocating else None
     for name, ident in ids.items():
+        path = view_root / name.lstrip('/')
         try:
-            s = os.stat(view_root / name.lstrip('/'))
+            s = path.stat()
         except FileNotFoundError:
-            return 'cached image left the view: ' + name
-        if [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns] != list(ident[:4]):
+            if not relocating:
+                return 'cached image left the view: ' + name
+            missing[path] = _instance(path.parent)
+            continue
+        if relocating and s.st_dev != device:
+            return 'cached images, host copies and dyld_sim must share a filesystem'
+        if relocating or [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns] != list(ident[:4]):
             # another file: acceptable only as a copy of the very bytes the generation cached (then its identity is rebound)
             if s.st_size != ident[2] or name not in digests:
-                return 'cached image file differs: ' + name
-            if _file_sha256(view_root / name.lstrip('/')) != digests[name]:
-                return 'cached image content differs: ' + name
+                raise RebuildRequired('cached image file differs: ' + name)
+            digest = _file_sha256(view_root / name.lstrip('/'))
+            if relocating:
+                current = (view_root / name.lstrip('/')).stat()
+                if (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns, current.st_ctime_ns) != (
+                        s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns):
+                    return 'cached image changed during verification: ' + name
+            if digest != digests[name]:
+                raise RebuildRequired('cached image content differs: ' + name)
             rebind[name] = (s.st_dev, s.st_ino, int(s.st_mtime))
         full[name] = [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns]
+    if missing:
+        problem = protection(view_root, writable_roots)
+        if problem:
+            return problem
+        if view_instance is None or _instance(view_root) != view_instance:
+            return 'view changed during verification'
+        for path, parent_instance in missing.items():
+            try:
+                path.stat()
+            except FileNotFoundError:
+                if _instance(path.parent) == parent_instance:
+                    continue
+            return 'view changed during verification: ' + str(path)
+        raise RebuildRequired('cached image left the view: ' + str(next(iter(missing))))
     timing['images_s'] = round(time.monotonic() - t0, 2)
     rows = image_table(directory / BASE)
     if len(rows) != receipt.get('images'):
         return 'image count differs from the receipt'
+    if relocating:
+        dev = (view_root / 'usr/lib/dyld_sim').stat().st_dev
+        for name, _, _ in rows:
+            rel = name.lstrip('/')
+            if rel in HOST_REL:
+                rebind[name] = _identity(directory / 'host' / Path(rel).name)
+            elif name not in full and (view_root / rel).exists():
+                return 'unverified cached image: ' + name
+        if any(ident[0] != dev for ident in rebind.values()):
+            return 'cached images, host copies and dyld_sim must share a filesystem'
     problems, _, _ = identity_problems([r for r in rows if r[0] not in rebind], view_root, directory / 'host')
     timing['table_s'] = round(time.monotonic() - t0 - timing['images_s'], 2)
     if problems:
@@ -798,8 +1060,69 @@ def _carry_check(directory, receipt, view_root, protection, writable_roots, line
     new = sorted([a, n] for a, n in set(found) if a != n and a not in native and n in entries)
     if new != old:
         extra = [x for x in new if x not in old][:1] or [x for x in old if x not in new][:1]
-        return 'alias paths differ: %s' % (extra,)
+        raise RebuildRequired('alias paths differ: %s' % (extra,))
     return None, full, rebind, timing
+
+
+def _relocate(directory, receipt, view_root, sha, protection, writable_roots, generation=None):
+    """Rebind verified cache bytes to the identities on the new filesystem."""
+    instance = _instance(directory)
+    checked = _carry_check(directory, receipt, view_root, protection, writable_roots, relocating=True)
+    if isinstance(checked, str):
+        raise ValueError(checked)
+    _, identities, rebind, timing = checked
+    gen = receipt['generation'] if generation is None else generation
+    final = directory.parent / key(gen)
+    _remove_dead_partials(directory.parent)
+    work = directory.with_name('%s.relocate-%d' % (directory.name, os.getpid()))
+    work.mkdir(mode=0o700)
+    try:
+        staged = work / final.name
+        staged.mkdir(mode=0o700)
+        (staged / 'host').mkdir(mode=0o700)
+        for name in HOST:
+            os.link(directory / 'host' / name, staged / 'host' / name)
+        files = []
+        for row in receipt['files']:
+            name = row['name']
+            dest = staged / name
+            if name == BASE:
+                shutil.copyfile(directory / name, dest)
+                if _rebind(dest, rebind) != len(rebind):
+                    raise ValueError('incomplete cache relocation')
+                dest.chmod(0o444)
+                row = dict(row, sha256=sha(dest))
+            else:
+                os.link(directory / name, dest)
+            files.append(row)
+        if (directory / 'cache.map').is_file():
+            os.link(directory / 'cache.map', staged / 'cache.map')
+        problems, matched, absent = identity_problems(image_table(staged / BASE), view_root, staged / 'host')
+        if problems:
+            raise ValueError('rebound image identity differs: %s: %s' % problems[0])
+        out = staged / 'receipt.json'
+        out.write_text(json.dumps(dict(receipt, generation=gen, identities=identities, files=files, matched=matched, absent=absent),
+                                  indent=1, sort_keys=True))
+        out.chmod(0o444)
+        _admit(work, gen, sha, protection, writable_roots, view_root, read_only=True)
+        if instance is None or _instance(directory) != instance:
+            raise OSError('cache donor changed before publication')
+        published = _publish(staged, final, replace=instance if final == directory else None)
+        result = {'state': 'relocated' if published else 'already-published', 'from': directory.name,
+                  'rebound': len(rebind), 'timing': timing, 'images': receipt['images'],
+                  'aliases': len(receipt.get('aliases', []))}
+    except BaseException:
+        try:
+            _remove_tree(work)
+        except OSError:
+            pass
+        raise
+    try:
+        _remove_tree(work)
+        result['pruned'] = _prune(directory.parent, final.name)
+    except OSError as error:
+        result['cleanup_error'] = repr(error)
+    return result
 
 
 def carry(root, gen, sha, protection, writable_roots, view_root, log=None, lineage=None):
@@ -810,6 +1133,12 @@ def carry(root, gen, sha, protection, writable_roots, view_root, log=None, linea
     usual fix) gives a new view key and so a new generation key, but caches none of the changed files: before this, the first
     launch after it ran without the cache (MEASURED lab 3 v71: MapTiles56 117 s, Toga failed) and a 2.5-4 min build followed.
     Returns the record; raises ValueError (the caller keeps today's path: launch uncached, build in the background)."""
+    root = Path(root).resolve(strict=True)
+    with _cache_lock(root, timeout=LAUNCH_LOCK_WAIT_S):
+        return _carry(root, gen, sha, protection, writable_roots, view_root, lineage)
+
+
+def _carry(root, gen, sha, protection, writable_roots, view_root, lineage):
     started = time.monotonic()
     if os.environ.get(CARRY_ENV, '1') == '0':
         raise ValueError('carry-forward off (%s=0)' % CARRY_ENV)
@@ -817,27 +1146,47 @@ def carry(root, gen, sha, protection, writable_roots, view_root, log=None, linea
     problem = protection(root, writable_roots)
     if problem:
         raise ValueError(problem)
-    remove_dead_partials(root)   # a carry or build killed mid-way (its process gone) leaves its working directory
+    _remove_dead_partials(root)   # a carry or build killed mid-way (its process gone) leaves its working directory
     final = root / key(gen)
-    if final.exists():
-        raise ValueError('generation already present')
-    same = {k: v for k, v in gen.items() if k != 'view'}
+    if os.path.lexists(final):
+        return {'state': 'already-published'}
+    # A locally sealed receipt changes after import. Candidate selection uses verified runtime/tool
+    # content, and a changed receipt requires full verification of every image and alias below.
+    local_keys = {'view', 'base_receipt'}
+    same = {k: v for k, v in gen.items() if k not in local_keys}
     cands = []
     for p in root.iterdir():
         if not (re.fullmatch(r'[0-9a-f]{64}', p.name) and p.is_dir()):
             continue
         try:
-            r = json.loads((p / 'receipt.json').read_text())
+            receipt_path = p / 'receipt.json'
+            if not _owned_read_only(receipt_path) or receipt_path.stat().st_size > 1 << 20:
+                continue
+            r = json.loads(receipt_path.read_text())
         except (OSError, ValueError):
             continue
         g = r.get('generation') or {}
-        if r.get('kind') == 'frostline-derived-dyld-cache' and 'identities' in r and {k: v for k, v in g.items() if k != 'view'} == same:
+        if r.get('kind') == 'frostline-derived-dyld-cache' and 'identities' in r and {k: v for k, v in g.items() if k not in local_keys} == same:
             cands.append((p.stat().st_mtime, p, r))
     if not cands:
         raise ValueError('no generation of the same runtime, host libraries, tools and generator')
     reasons = []
     for _, p, r in sorted(cands, key=lambda c: c[0], reverse=True)[:KEEP_GENERATIONS]:
+        instance = _instance(p)
         try:
+            for path in (p, p / 'host'):
+                problem = protection(path, writable_roots)
+                if problem:
+                    raise ValueError(problem)
+            if instance is None or not _owned_read_only(p / 'receipt.json') or key(r['generation']) != p.name:
+                raise ValueError('invalid donor receipt')
+            _verify_cache_files(p, r, sha, protection, writable_roots, read_only=True)
+            dev = (Path(view_root) / 'usr/lib/dyld_sim').stat().st_dev
+            if r['generation'].get('base_receipt') != gen.get('base_receipt') or any(
+                    ident[0] != dev for ident in r['identities'].values()):
+                out = _relocate(p, r, view_root, sha, protection, writable_roots, generation=gen)
+                out['seconds'] = round(time.monotonic() - started, 2)
+                return out
             checked = _carry_check(p, r, view_root, protection, writable_roots, lineage)
         except (OSError, ValueError, struct.error) as error:
             checked = repr(error)
@@ -852,7 +1201,7 @@ def carry(root, gen, sha, protection, writable_roots, view_root, log=None, linea
             (staging / 'host').mkdir(mode=0o700)
             names = sorted(f.name for f in p.iterdir() if NAME.fullmatch(f.name))
             if sorted(x['name'] for x in r['files']) != names:
-                raise ValueError('cache directory holds other cache files')
+                raise RebuildRequired('cache directory holds other cache files')
             files = {x['name']: x for x in r['files']}
             for n in names:
                 if rebind and n == BASE:   # the image table lives in the main file: a private copy, rebound
@@ -869,7 +1218,7 @@ def carry(root, gen, sha, protection, writable_roots, view_root, log=None, linea
             for n in HOST:   # hard links: the cache recorded these copies' identities (dyld_sim checks them)
                 os.link(p / 'host' / n, staging / 'host' / n)
                 if sha(staging / 'host' / n) != gen['host'][n]:
-                    raise ValueError('host-support copy differs: ' + n)
+                    raise RebuildRequired('host-support copy differs: ' + n)
             if (p / 'cache.map').is_file():
                 os.link(p / 'cache.map', staging / 'cache.map')
             receipt = dict(r, generation=gen, identities=full, created=time.time(), files=[files[n] for n in sorted(files)],
@@ -879,17 +1228,19 @@ def carry(root, gen, sha, protection, writable_roots, view_root, log=None, linea
                                             'of the same bytes, rebound) and aliases unchanged'})
             (staging / 'receipt.json').write_text(json.dumps(receipt, indent=1, sort_keys=True))
             (staging / 'receipt.json').chmod(0o444)
-            try:
-                os.rename(staging, final)   # atomic publication
-            except OSError:
-                if not final.exists():
-                    raise
-                shutil.rmtree(staging, ignore_errors=True)   # another launch published it first
+            if instance is None or _instance(p) != instance:
+                raise OSError('cache donor changed before publication')
+            if not _publish(staging, final):
+                _remove_tree(staging)
+                return {'state': 'already-published'}
             out = {'state': 'carried', 'from': p.name, 'from_view': receipt['carried']['from_view'], 'check_s': round(t_check, 2),
                    'rebound': len(rebind), 'timing': timing,
                    'seconds': round(time.monotonic() - started, 2), 'images': r.get('images'), 'aliases': len(r.get('aliases', [])),
                    'refused': reasons}
-            out['pruned'] = prune(root, final.name)
+            try:
+                out['pruned'] = _prune(root, final.name)
+            except OSError as error:
+                out['cleanup_error'] = repr(error)
             return out
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
@@ -1396,7 +1747,16 @@ def _capped(cmd, env, out_path, timeout, limits=None):
     return rc, count
 
 
-def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tools_dir, mldr, env, log):
+def _restore_host(prefix, source):
+    for rel in HOST_REL:
+        path = Path(prefix) / rel
+        if path.is_symlink():
+            tmp = path.with_name(path.name + '.restore')
+            shutil.copyfile(source / 'host' / path.name, tmp)
+            os.replace(tmp, path)
+
+
+def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tools_dir, mldr, env, log, *, lease_fds=None):
     """Builds the generation in the live prefix (darlingserver running), verifies and publishes it atomically.
     Returns the record; raises on failure (the caller launches without a cache). The prefix's host-support
     libraries are left linked to the published copies, which are byte-identical to the prefix's own."""
@@ -1407,8 +1767,9 @@ def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tool
     if problem:
         raise ValueError(problem)
     final = root / key(gen)
-    if final.exists():
-        raise ValueError('generation already present')
+    with _cache_lock(root):
+        if os.path.lexists(final):
+            return {'state': 'already-published', 'directory': str(final), 'key': key(gen)}
     remove_dead_partials(root)   # lab 3 v82 (L3-0405)
     staging = root / ('%s.staging-%d' % (key(gen), os.getpid()))
     staging.mkdir(mode=0o700)
@@ -1481,18 +1842,26 @@ def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tool
             os.rename(out / (BASE + '.map'), staging / 'cache.map')
             (staging / 'cache.map').chmod(0o444)
         shutil.rmtree(out)
-        os.rename(staging, final)   # atomic publication; host/ keeps its inodes
-        link_host(prefix, final)
-        receipt['pruned'] = prune(root, final.name)
+        with _cache_lock(root):
+            published = _publish(staging, final)
+            if not published:
+                _restore_host(prefix, staging)
+                result = {'state': 'already-published', 'directory': str(final), 'key': key(gen)}
+                try:
+                    _remove_tree(staging)
+                except OSError as error:
+                    result['cleanup_error'] = repr(error)
+                return result
+            if lease_fds is not None:
+                lease_fds.append(_generation_lock(final, fcntl.LOCK_SH))
+            link_host(prefix, final)
+            try:
+                receipt['pruned'] = _prune(root, final.name)
+            except OSError as error:
+                receipt['cleanup_error'] = repr(error)
         return dict(receipt, key=key(gen), directory=str(final), total_s=round(time.monotonic() - started, 1))
     except BaseException:
-        # never leave the prefix linked to a directory that is about to disappear
-        for rel in HOST_REL:
-            p = Path(prefix) / rel
-            if p.is_symlink():
-                src = staging / 'host' / p.name
-                tmp = p.with_name(p.name + '.restore')
-                shutil.copyfile(src, tmp)
-                os.replace(tmp, p)
+        # Never leave the prefix linked to a directory that is about to disappear.
+        _restore_host(prefix, staging if staging.exists() else final)
         shutil.rmtree(staging, ignore_errors=True)
         raise

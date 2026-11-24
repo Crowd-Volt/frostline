@@ -784,11 +784,12 @@ class CacheAndProvenance(unittest.TestCase):
             "overlay_test_dyld_cache", ROOT / "runtime/ui-runtime-inputs/dyld_cache.py"
         )
         with (
+            tempfile.TemporaryDirectory() as directory,
             patch.object(dyld, "_admit", return_value={"key": "same"}) as admit,
             patch.object(dyld, "note_kit") as note,
         ):
             self.assertEqual(
-                dyld.admit("/cache", {}, sha, None, [], "/view", read_only=True),
+                dyld.admit(directory, {}, sha, None, [], "/view", read_only=True),
                 {"key": "same"},
             )
             self.assertTrue(admit.call_args.kwargs["read_only"])

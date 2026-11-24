@@ -2,6 +2,7 @@
 import hashlib
 import json
 import mmap
+import multiprocessing
 import os
 from pathlib import Path
 import struct
@@ -10,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import dyld_cache as cache
+import verdicts
 
 FIXTURES = Path(__file__).with_name('fixtures') / 'cache-trie'
 
@@ -397,6 +399,368 @@ class TrieAllocation(unittest.TestCase):
             self.assertEqual(self.main.read_bytes(), expected)
             self.assertEqual(self.sub.read_bytes(), sub_before)
             check_signature(self, self.main)
+
+
+class RelocateTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.view = self.root / 'view'
+        self.view.mkdir(mode=0o700)
+        self.image = self.view / 'usr/lib/image'
+        (self.view / 'usr/lib').mkdir(parents=True)
+        (self.view / 'usr/lib/dyld_sim').touch()
+        self.image.write_bytes(b'original')
+        self.view.joinpath('usr/lib/alias').symlink_to('image')
+        self.gen = {'host': {}}
+        for name in cache.HOST:
+            self.gen['host'][name] = cache.hashlib.sha256(name.encode()).hexdigest()
+        self.directory = self.root / cache.key(self.gen)
+        self.directory.mkdir(mode=0o700)
+        (self.directory / 'host').mkdir(mode=0o700)
+        for name in cache.HOST:
+            p = self.directory / 'host' / name
+            p.write_text(name)
+            p.chmod(0o444)
+        self.main = self.directory / cache.BASE
+        names = ['/usr/lib/image'] + ['/' + p for p in cache.HOST_REL]
+        signed_file(self.main, 0x180000000, 16384, cache._trie_build({'/usr/lib/image': 0, '/usr/lib/alias': 0}))
+        with self.main.open('r+b') as f, mmap.mmap(f.fileno(), 0) as mm:
+            mm[:16] = b'dyld_v1   arm64\x00'
+            struct.pack_into('<II', mm, 0xd8, 7, 0x300)
+            struct.pack_into('<QQ', mm, 0x108, 0x180001000, len(cache._trie_build({'/usr/lib/image': 0, '/usr/lib/alias': 0})))
+            struct.pack_into('<II', mm, 0x1c0, 0x800, len(names))
+            offset = 0x900
+            for i, name in enumerate(names):
+                encoded = name.encode() + b'\0'
+                struct.pack_into('<QQQII', mm, 0x800 + i * 32, 0, 2, i + 2, offset, 0)
+                mm[offset:offset + len(encoded)] = encoded
+                offset += len(encoded)
+            cache._refresh_code_directory(mm, {0})
+        self.main.chmod(0o444)
+        self.sub = self.directory / (cache.BASE + '.01')
+        self.sub.write_bytes(b'subcache fixture')
+        self.sub.chmod(0o444)
+        files = [{'name': path.name, 'bytes': path.stat().st_size, 'sha256': cache._file_sha256(path)}
+                 for path in (self.main, self.sub)]
+        s = self.image.stat()
+        self.receipt = self.directory / 'receipt.json'
+        self.receipt.write_text(json.dumps({
+            'kind': 'frostline-derived-dyld-cache', 'generation': self.gen,
+            'files': files,
+            'images': len(names), 'aliases': [['/usr/lib/alias', '/usr/lib/image']],
+            'identities': {'/usr/lib/image': [s.st_dev + 1, 2, s.st_size, s.st_mtime_ns, s.st_ctime_ns]},
+            'digests': {'/usr/lib/image': cache._file_sha256(self.image)},
+        }))
+        self.receipt.chmod(0o444)
+
+    def admit(self, **kw):
+        return cache.admit(self.root, self.gen, cache._file_sha256, verdicts.protected, [], self.view, **kw)
+
+    def test_relocates_and_readmits_under_same_key(self):
+        sub_inode = self.sub.stat().st_ino
+        with self.main.open('rb') as old:
+            inode = self.main.stat().st_ino
+            self.assertEqual(self.admit()['key'], self.directory.name)
+            self.assertNotEqual(self.main.stat().st_ino, inode)
+            self.assertNotEqual(old.read(), self.main.read_bytes())
+        self.assertEqual(self.admit(read_only=True)['matched'], len(cache.HOST) + 1)
+        check_signature(self, self.main)
+        self.assertEqual(self.sub.stat().st_ino, sub_inode)
+
+    def test_missing_tracked_image_after_host_inode_change_requires_rebuild(self):
+        self.admit()
+        self.image.unlink()
+        host = self.directory / 'host' / cache.HOST[0]
+        original = host.stat()
+        replacement = host.with_name('replacement')
+        replacement.write_bytes(host.read_bytes())
+        replacement.chmod(0o444)
+        replacement.replace(host)
+        self.assertNotEqual(original.st_ino, host.stat().st_ino)
+        with self.assertRaisesRegex(cache.RebuildRequired, 'cached image left the view') as refused:
+            self.admit()
+        self.assertIsNotNone(cache.withdraw(self.root, self.directory.name, refused.exception))
+        self.assertFalse(self.directory.exists())
+
+    def test_reseal_retention_keeps_other_devices_admitted_generation(self):
+        self.admit()
+        os.utime(self.directory, (1, 1))
+        for digit in ('1', '2'):
+            (self.root / (digit * 64)).mkdir()
+        ctx = multiprocessing.get_context('fork')
+        admitted, link, linked, teardown = (ctx.Event() for _ in range(4))
+        prefix = self.root / 'device-a'
+        for rel in cache.HOST_REL:
+            target = prefix / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(target.name)
+
+        def device_a():
+            leases = []
+            try:
+                result = self.admit(lease_fds=leases)
+                admitted.set()
+                if not link.wait(10):
+                    raise TimeoutError('reseal did not finish')
+                cache.link_host(prefix, result['directory'])
+                for rel in cache.HOST_REL:
+                    target = os.readlink(prefix / rel).removeprefix(cache.SYSTEM_ROOT)
+                    self.assertEqual(Path(target).read_text(), Path(rel).name)
+                linked.set()
+                if not teardown.wait(10):
+                    raise TimeoutError('device A teardown not signalled')
+            finally:
+                for fd in leases:
+                    os.close(fd)
+
+        def device_b():
+            self.assertEqual(self.carry()[1]['state'], 'relocated')
+
+        first = ctx.Process(target=device_a)
+        second = ctx.Process(target=device_b)
+        try:
+            first.start()
+            self.assertTrue(admitted.wait(10))
+            second.start()
+            second.join(10)
+            self.assertEqual(second.exitcode, 0)
+            link.set()
+            self.assertTrue(linked.wait(10))
+            self.assertTrue(self.directory.is_dir())
+            teardown.set()
+            first.join(10)
+            self.assertEqual(first.exitcode, 0)
+            self.assertIn(self.directory.name, cache.prune(self.root, '1' * 64))
+        finally:
+            link.set()
+            teardown.set()
+            for proc in (first, second):
+                if proc.is_alive():
+                    proc.terminate()
+                    proc.join()
+
+    def test_read_only_hit_bounds_wait_for_slow_carry(self):
+        self.admit()
+        ctx = multiprocessing.get_context('fork')
+        verifying, resume = ctx.Event(), ctx.Event()
+
+        def slow_carry():
+            def pause(*_args, **_kwargs):
+                verifying.set()
+                if not resume.wait(10):
+                    raise TimeoutError('verification did not resume')
+                raise OSError('injected temporary read error')
+
+            with patch.object(cache, '_verify_cache_files', side_effect=pause):
+                with self.assertRaisesRegex(ValueError, 'temporary read error'):
+                    self.carry()
+
+        writer = ctx.Process(target=slow_carry)
+        try:
+            writer.start()
+            self.assertTrue(verifying.wait(10))
+            with self.assertRaisesRegex(cache.CacheBusy, 'namespace is busy'):
+                self.admit(read_only=True)
+            self.assertTrue(writer.is_alive())
+        finally:
+            resume.set()
+            writer.join(10)
+            if writer.is_alive():
+                writer.terminate()
+                writer.join()
+        self.assertEqual(writer.exitcode, 0)
+        self.assertEqual(self.admit(read_only=True)['key'], self.directory.name)
+
+    def test_missing_alias_refuses_relocation(self):
+        alias = self.view / 'usr/lib/alias'
+        alias.unlink()
+        with self.assertRaisesRegex(cache.RebuildRequired, 'alias paths differ'):
+            self.admit()
+        self.assertTrue(self.main.exists())
+
+    def test_changed_image_does_not_modify_cache(self):
+        before = self.main.read_bytes()
+        self.image.write_bytes(b'modified')
+        with self.assertRaisesRegex(ValueError, 'content differs'):
+            self.admit()
+        self.assertEqual(self.main.read_bytes(), before)
+
+    def carry(self):
+        new = dict(self.gen, base_receipt='new-host-seal', view='new-host-view')
+        result = cache.carry(self.root, new, cache._file_sha256, lambda *_: None, [], self.view)
+        return new, result
+
+    def test_reuses_verified_cache_after_a_new_base_seal(self):
+        original = self.main.read_bytes()
+        new, result = self.carry()
+        self.assertEqual(result['state'], 'relocated')
+        self.assertEqual(self.main.read_bytes(), original)
+        admitted = cache.admit(self.root, new, cache._file_sha256, lambda *_: None, [], self.view, read_only=True)
+        self.assertEqual(admitted['matched'], len(cache.HOST) + 1)
+
+    def test_refuses_a_tampered_donor_after_a_new_base_seal(self):
+        original = self.main.read_bytes()
+        self.main.chmod(0o644)
+        self.main.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+        self.main.chmod(0o444)
+        with self.assertRaisesRegex(ValueError, 'cache output differs'):
+            self.carry()
+        self.assertEqual(len(list(self.root.glob('?' * 64))), 1)
+
+    def test_withdraw_only_the_bound_refusal(self):
+        self.image.write_bytes(b'modified')
+        with self.assertRaises(cache.RebuildRequired) as refused:
+            self.admit()
+        saved = self.directory.with_name('original')
+        self.directory.rename(saved)
+        self.directory.mkdir()
+        self.assertIsNone(cache.withdraw(self.root, self.directory.name, refused.exception))
+        self.assertTrue(self.directory.exists())
+        self.directory.rmdir()
+        saved.rename(self.directory)
+        with self.assertRaises(cache.RebuildRequired) as current:
+            self.admit()
+        self.assertIsNotNone(cache.withdraw(self.root, self.directory.name, current.exception))
+        self.assertFalse(self.directory.exists())
+
+    def test_transient_verify_failure_preserves_donor(self):
+        with patch.object(cache, '_file_sha256', side_effect=OSError('temporary read error')):
+            with self.assertRaises(OSError) as error:
+                self.admit()
+        self.assertIsNone(cache.withdraw(self.root, self.directory.name, error.exception))
+        self.assertTrue(self.main.exists())
+
+    def test_sync_failures_preserve_original_generation(self):
+        sync = cache._sync
+        ino = self.directory.stat().st_ino
+        before = self.main.read_bytes()
+        for phase in ('before', 'after'):
+            with self.subTest(phase=phase):
+                failed = False
+
+                def inject(path):
+                    nonlocal failed
+                    exchanged = self.directory.stat().st_ino != ino
+                    if not failed and exchanged == (phase == 'after'):
+                        failed = True
+                        raise OSError('injected sync failure')
+                    sync(path)
+
+                with patch.object(cache, '_sync', side_effect=inject):
+                    with self.assertRaisesRegex(OSError, 'injected sync failure'):
+                        self.admit()
+                self.assertEqual(self.directory.stat().st_ino, ino)
+                self.assertEqual(self.main.read_bytes(), before)
+                self.assertFalse(list(self.root.glob('*.relocate-*')))
+
+    def test_retired_readonly_host_tree_is_removed(self):
+        previous = self.directory / 'host'
+        previous.chmod(0o555)
+        self.addCleanup(lambda: previous.chmod(0o700) if previous.exists() else None)
+        report = self.admit()['relocation']
+        self.assertNotIn('cleanup_error', report)
+        self.assertFalse(list(self.root.glob('*.relocate-*')))
+        self.assertEqual(self.admit(read_only=True)['matched'], len(cache.HOST) + 1)
+
+    def test_interrupted_relocation_is_collected_before_and_after_exchange(self):
+        ctx = multiprocessing.get_context('fork')
+        publish = cache._publish
+        initial = self.directory.stat().st_ino
+        for phase in ('before', 'after'):
+            with self.subTest(phase=phase):
+                def terminate(*args, **kwargs):
+                    if phase == 'after':
+                        publish(*args, **kwargs)
+                    os._exit(17)
+
+                def relocate():
+                    with patch.object(cache, '_publish', side_effect=terminate):
+                        self.admit()
+
+                proc = ctx.Process(target=relocate)
+                proc.start()
+                try:
+                    proc.join(10)
+                    self.assertEqual(proc.exitcode, 17)
+                finally:
+                    if proc.is_alive():
+                        proc.terminate()
+                        proc.join()
+                self.assertTrue(list(self.root.glob('*.relocate-*')))
+                self.assertEqual(self.directory.stat().st_ino == initial, phase == 'before')
+                self.assertEqual(len(cache.remove_dead_partials(self.root)), 1)
+                self.assertFalse(list(self.root.glob('*.relocate-*')))
+
+    def test_cleanup_failure_does_not_fail_committed_exchange(self):
+        with patch.object(cache, '_remove_tree', side_effect=OSError('injected cleanup failure')):
+            report = self.admit()['relocation']
+        self.assertEqual(report['state'], 'relocated')
+        self.assertIn('injected cleanup failure', report['cleanup_error'])
+        self.assertEqual(self.admit(read_only=True)['matched'], len(cache.HOST) + 1)
+
+    def test_reseal_retention_keeps_rollback_generation(self):
+        old_key = self.directory.name
+        with patch.object(cache, 'protected_keys', return_value={old_key}):
+            for index in range(5):
+                gen = dict(self.gen, base_receipt=f'seal-{index}')
+                result = cache.carry(self.root, gen, cache._file_sha256, lambda *_: None, [], self.view)
+                self.assertEqual(result['state'], 'relocated')
+                self.assertTrue((self.root / cache.key(gen)).is_dir())
+        self.assertEqual(len(list(self.root.glob('?' * 64))), cache.KEEP_GENERATIONS)
+        self.assertTrue(self.directory.is_dir())
+
+    def test_staged_admission_pins_donor_against_process_prune(self):
+        ctx = multiprocessing.get_context('fork')
+        staged, resume, pruning, done = (ctx.Event() for _ in range(4))
+        admit = cache._admit
+        for digit in ('1', '2', '3'):
+            (self.root / (digit * 64)).mkdir()
+        os.utime(self.directory, (1, 1))
+
+        def paused(*args, **kwargs):
+            result = admit(*args, **kwargs)
+            if '.relocate-' in Path(args[0]).name:
+                staged.set()
+                if not resume.wait(10):
+                    raise TimeoutError('relocation test did not resume')
+            return result
+
+        def relocate():
+            with patch.object(cache, '_admit', side_effect=paused):
+                self.admit()
+
+        def prune():
+            pruning.set()
+            cache.prune(self.root, '1' * 64)
+            done.set()
+
+        writer = ctx.Process(target=relocate)
+        gc = ctx.Process(target=prune)
+        try:
+            writer.start()
+            self.assertTrue(staged.wait(10))
+            gc.start()
+            self.assertTrue(pruning.wait(10))
+            self.assertFalse(done.wait(.3))
+            self.assertTrue(self.directory.is_dir())
+            resume.set()
+            for proc in (writer, gc):
+                proc.join(10)
+                self.assertEqual(proc.exitcode, 0)
+            self.assertTrue(done.is_set())
+            self.assertEqual(self.admit(read_only=True)['matched'], len(cache.HOST) + 1)
+        finally:
+            resume.set()
+            for proc in (writer, gc):
+                if proc.is_alive():
+                    proc.terminate()
+                    proc.join()
+
+    def test_read_only_never_relocates(self):
+        with self.assertRaises(cache.MovedCache):
+            self.admit(read_only=True)
 
 
 if __name__ == '__main__':

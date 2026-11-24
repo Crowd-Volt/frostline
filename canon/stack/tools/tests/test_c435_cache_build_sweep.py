@@ -50,6 +50,18 @@ class Sweep(unittest.TestCase):
         self.assertTrue(other.exists())
         self.assertEqual(len(out['removed']), 1)
 
+    def test_dead_relocation_and_interrupted_sweep_are_collected(self) -> None:
+        child = subprocess.Popen(['true'])
+        child.wait()
+        for prefix in ('', '.gc-'):
+            retired = self.d / f'{prefix}{"a" * 64}.relocate-{child.pid}'
+            (retired / 'host').mkdir(parents=True)
+            (retired / 'host' / 'kept').write_bytes(b'cache')
+            (retired / 'host').chmod(0o555)
+        report = V.sweep_dead_cache_builds(self.d)
+        self.assertFalse(list(self.d.iterdir()))
+        self.assertEqual(report['errors'], [])
+
     def test_dry_run_keeps(self):
         p = subprocess.Popen(['true']); p.wait()
         dead = self.d / ('k1.staging-%d' % p.pid); dead.mkdir()
