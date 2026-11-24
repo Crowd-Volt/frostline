@@ -142,6 +142,30 @@ class Cli(unittest.TestCase):
         out, calls = self.run_down_all([])
         self.assertEqual((out['ok'], out['count'], calls, out['note']), (True, 0, [], 'nothing of yours was up'))
 
+    def test_ps_distinguishes_empty_launch_failure_and_inspection_timeout(self) -> None:
+        args = F.parser().parse_args(['ps'])
+        with mock.patch.object(F, '_ps_sessions', return_value=[]), \
+                mock.patch.object(F.USERS, 'read_denial', return_value=None), \
+                mock.patch('frostline_ps.scan', return_value=[]) as scan, \
+                mock.patch.object(F, 'read_session', return_value=None) as session:
+            self.assertEqual(F.cmd_ps(args)['status'], 'empty')
+            session.return_value = {'id': 'failed-launch', 'state': 'failed', 'orphaned': False, 'app_exited_before_ui': False}
+            result = F.cmd_ps(args)
+            self.assertEqual(result['status'], 'launch-failed')
+            self.assertEqual(result['launch_failure']['session'], 'failed-launch')
+            session.return_value.update(state='ended', app_exited_before_ui=True)
+            self.assertEqual(F.cmd_ps(args)['status'], 'empty')
+            session.return_value.update(state='failed', orphaned=True)
+            self.assertEqual(F.cmd_ps(args)['status'], 'empty')
+            session.return_value['orphaned'] = False
+            with mock.patch.object(F, '_ps_sessions', return_value=[sess('d1', None, P1)]):
+                self.assertEqual(F.cmd_ps(args)['status'], 'running')
+            scan.side_effect = TimeoutError
+            with self.assertRaises(F.Fail) as failure:
+                F.cmd_ps(args)
+            self.assertEqual(failure.exception.kind, 'timeout')
+            self.assertEqual(failure.exception.extra['phase'], 'process-inspection')
+
     def test_ps_and_mcp(self):
         with mock.patch.object(F, '_ps_sessions', lambda include_internal=True, readable=False: [sess('d1', None, P1)]), \
                 mock.patch('frostline_ps.scan', lambda *a, **k: [{'pid': 7, 'comm': 'mldr', 'prefix': P3, 'age_s': 99.0}]), \

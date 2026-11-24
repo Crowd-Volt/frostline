@@ -18,7 +18,7 @@ MAX_ITEMS = 96
 RESULT_FIELDS = frozenset(
     """
 ok error message cmd state session device profile devices owner app apps name version title bundle_id count
-live running remaining_s ready_by app_alive supervisor_alive runtime_stopped cleanup_verified cleanup stopped
+live running launch_failure remaining_s ready_by app_alive supervisor_alive runtime_stopped cleanup_verified cleanup stopped
 shutdown_resources generation relaunch_s boot phases ui format out files frames summary processes role threads
 pid pids stats fps cpu memory rss elapsed_s wall_ms render_ms w h scale native orientation interface followed
 appearance applied_scenes settled changed effect effect_observed steps results supported present_ns

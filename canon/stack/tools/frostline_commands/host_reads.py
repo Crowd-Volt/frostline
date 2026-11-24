@@ -82,7 +82,23 @@ def ps(a: PsArgs | argparse.Namespace, host: Host) -> Result:
     import frostline_ps as PS
 
     sessions = host._ps_sessions(readable=True)
-    out = PS.table(sessions, PS.scan(), host.CALLER if host.MULTI else None)
+    try:
+        processes = PS.scan(deadline=host.time.monotonic() + 5)
+    except TimeoutError as error:
+        raise host.Fail(
+            "timeout",
+            "process inspection did not finish within 5 seconds",
+            phase="process-inspection",
+            next="retry frostline ps",
+        ) from error
+    except OSError as error:
+        raise host.Fail(
+            "internal",
+            "cannot inspect the host process table",
+            phase="process-inspection",
+            next="frostline doctor",
+        ) from error
+    out = PS.table(sessions, processes, host.CALLER if host.MULTI else None)
     if USERS.multi_user() and not USERS.read_actor()[1]:
         out[
             "leftover"
@@ -119,9 +135,24 @@ def ps(a: PsArgs | argparse.Namespace, host: Host) -> Result:
         "leftover": out["leftover"],
         "clean": not out["leftover"],
     }
+    res["status"] = "running" if res["devices"] or res["leftover"] else "empty"
+    if res["status"] == "empty":
+        last = host.read_session() or {}
+        failed = last.get("state") == "failed" or (
+            last.get("state") in ("launching", "ready")
+            and last.get("app_exited_before_ui")
+        )
+        if (
+            failed
+            and not last.get("orphaned")
+            and not USERS.read_denial(host.AGENT_ROOT, host.DEVICE, last)
+        ):
+            res["status"] = "launch-failed"
+            res["launch_failure"] = {"session": last.get("id"), "device": host.DEVICE}
+            res["next"] = "frostline doctor --last"
     if out["leftover"]:
         res["next"] = PS.leftover_next(out["leftover"])
-    elif out["devices"]:
+    elif out["devices"] and "next" not in res:
         res["next"] = (
             "frostline down --all --wait   (stops your devices and checks nothing is left)"
         )

@@ -24,7 +24,7 @@ def _boot_time():
     return None
 
 
-def scan(uid=None, proc='/proc', now=None):
+def scan(uid=None, proc='/proc', now=None, *, deadline: float | None = None):
     """the device processes of this user: every process whose command line names a device prefix (.../dn-XXXX/p) or whose
     name is mldr / darlingserver. -> [{pid, comm, prefix, age_s}]. Only processes of `uid` (default: this user): on a box
     with other accounts, uid numbers of system daemons are never matched by name."""
@@ -35,8 +35,12 @@ def scan(uid=None, proc='/proc', now=None):
     try:
         pids = [p for p in os.listdir(proc) if p.isdigit()]
     except OSError:
+        if deadline is not None:
+            raise
         return []
     for p in pids:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError('process inspection deadline exceeded')
         d = os.path.join(proc, p)
         try:
             if os.stat(d).st_uid != uid:
@@ -76,6 +80,8 @@ def scan(uid=None, proc='/proc', now=None):
         return None
     out = []
     for pid, (comm, prefix, ppid, age) in seen.items():
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError('process inspection deadline exceeded')
         prefix = prefix or inherited(ppid)
         if prefix or comm in DEVICE_COMMS:
             out.append({'pid': pid, 'comm': comm, 'prefix': prefix, 'age_s': age})
