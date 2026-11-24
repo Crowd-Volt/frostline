@@ -1,0 +1,250 @@
+//go:build linux
+
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+const identityMap = "         0          0 4294967295\n"
+
+func TestFullIdentityMapsRequireBothCompleteKernelMaps(t *testing.T) {
+	for _, name := range []string{"uid_map", "gid_map"} {
+		for _, data := range []string{"", "0 0 65536\n", "0 1 4294967295\n", identityMap + "\n", "0 0 invalid\n"} {
+			t.Run(name+"/"+strconv.Quote(data), func(t *testing.T) {
+				dir := t.TempDir()
+				for _, mapName := range []string{"uid_map", "gid_map"} {
+					must(t, os.WriteFile(filepath.Join(dir, mapName), []byte(identityMap), 0o600))
+				}
+				must(t, os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600))
+				if fullIdentityMaps(dir) {
+					t.Fatal("accepted an incomplete namespace map")
+				}
+				must(t, os.Remove(filepath.Join(dir, name)))
+				if fullIdentityMaps(dir) {
+					t.Fatal("accepted a missing namespace map")
+				}
+			})
+		}
+	}
+}
+
+func TestMaskedPeerDoesNotFallBackWhenNamespaceLinkIsMissing(t *testing.T) {
+	proc := hostProcFixture(t)
+	peer := filepath.Join(proc, "123", "task", "123")
+	must(t, os.MkdirAll(filepath.Join(peer, "ns"), 0o700))
+	must(t, os.Symlink("mnt:[2]", filepath.Join(peer, "ns", "mnt")))
+	must(t, os.WriteFile(filepath.Join(peer, "status"), []byte("Uid:\t1000 1000 1000 1000\n"), 0o600))
+	mounts := "24 1 0:19 / / rw - overlay overlay rw\n" +
+		"25 24 0:20 / /state/core-io ro,nosuid,nodev,noexec - tmpfs frostline-nsguard ro\n"
+	must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte(mounts), 0o600))
+	for _, dir := range []string{peer, filepath.Join(proc, "self")} {
+		for _, name := range []string{"uid_map", "gid_map"} {
+			must(t, os.WriteFile(filepath.Join(dir, name), []byte(identityMap), 0o600))
+		}
+	}
+	if err := checkCoreIONamespaces(proc, "/state/core-io", 1000); !errors.Is(err, errUnmaskedCoreIO) {
+		t.Fatalf("missing namespace link was treated as protected: %v", err)
+	}
+}
+
+func TestPinnedThreadCannotMixReusedNames(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "123")
+	must(t, os.Mkdir(path, 0o700))
+	must(t, os.WriteFile(filepath.Join(path, "status"), []byte("original"), 0o600))
+	must(t, inspectPinnedThread(path, func(pinned string) error {
+		must(t, os.Rename(path, path+".original"))
+		must(t, os.Mkdir(path, 0o700))
+		must(t, os.WriteFile(filepath.Join(path, "status"), []byte("replacement"), 0o600))
+		got, err := os.ReadFile(filepath.Join(pinned, "status")) //nolint:gosec // fixed test file
+		must(t, err)
+		if string(got) != "original" {
+			t.Fatalf("pinned read returned %q", got)
+		}
+		return nil
+	}))
+}
+
+func TestPinnedThreadExitDuringInspectionIsIgnored(t *testing.T) {
+	dir := t.TempDir()
+	status := filepath.Join(dir, "status")
+	must(t, os.WriteFile(status, []byte("original"), 0o600))
+	must(t, inspectPinnedThread(dir, func(string) error {
+		must(t, os.Remove(status))
+		return errUnmaskedCoreIO
+	}))
+}
+
+func TestKernelMaskedResidentNamespaceAdmission(t *testing.T) {
+	if os.Getenv("FROSTLINE_TEST_BUILD_PARTIAL_NAMESPACE") == "1" {
+		runRootBuiltPartialNamespace(t)
+		return
+	}
+	resident := os.Getenv("FROSTLINE_TEST_MASKED_RESIDENT")
+	if resident == "" || os.Geteuid() == 0 {
+		t.Skip("requires a resident binary and a non-root scanner with sudo -n for the mount fixtures")
+	}
+	sandbox, err := os.MkdirTemp("/tmp", "flmask")
+	must(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(sandbox) })
+	state, alias := filepath.Join(sandbox, "state"), filepath.Join(sandbox, "alias")
+	target := filepath.Join(state, "core-io")
+	must(t, os.MkdirAll(target, 0o700))
+	must(t, os.Mkdir(alias, 0o700))
+	must(t, os.Mkdir(filepath.Join(state, "resources"), 0o700))
+	host := "/proc/self"
+	mounts, err := os.ReadFile(filepath.Join(host, "mountinfo"))
+	must(t, err)
+	locations, ok := stateMountAt(mounts, state)
+	if !ok {
+		t.Fatal("missing host state mount")
+	}
+	mountNS, err := os.Readlink(filepath.Join(host, "ns", "mnt"))
+	must(t, err)
+	userNS, err := os.Readlink(filepath.Join(host, "ns", "user"))
+	must(t, err)
+	core := coreIOMountView{mounts: mounts, state: locations, mountNS: mountNS, userNS: userNS, initialMaps: fullIdentityMaps(host)}
+	if !core.initialMaps {
+		t.Skip("host service is not in the initial identity mapping")
+	}
+
+	uid, gid := strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())
+	initial := []string{"sudo", "-n", "unshare", "--mount", "--propagation", "private"}
+	child := []string{"unshare", "--map-root-user", "--mount", "--propagation", "private"}
+	partial := []string{"sudo", "-n", "env", "FROSTLINE_TEST_BUILD_PARTIAL_NAMESPACE=1", os.Args[0],
+		"-test.run=^TestKernelMaskedResidentNamespaceAdmission$", "--", uid, gid,
+		"unshare", "--mount", "--propagation", "private"}
+	for _, tc := range []struct {
+		name              string
+		command           []string
+		init, mask, alias bool
+		allow             bool
+	}{
+		{"initial", initial, true, true, false, true},
+		{"runtime resource sibling", initial, true, true, false, true},
+		{"unmasked", initial, true, false, false, false},
+		{"alternate state mount", initial, true, true, true, false},
+		{"service user namespace", child, false, true, false, false},
+		{"root-created partial map", partial, false, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peerDir, err := os.MkdirTemp(state, "peer")
+			must(t, err)
+			session := filepath.Join(peerDir, "session.json")
+			frames := filepath.Join(peerDir, "frames")
+			must(t, os.Mkdir(frames, 0o700))
+			writeMaskFixtureJSON(t, session, map[string]any{"id": "test", "state": "ready", "t_up": 1.5, "frames": frames})
+			record := filepath.Join(peerDir, "record.json")
+			writeMaskFixtureJSON(t, record, map[string]any{
+				"state": peerDir, "socket_root": peerDir, "key": "[\"test\",null,1.5,1]",
+				"session_file": session, "sid": "test", "t_up": 1.5, "frames": frames,
+				"screen_w": 402, "screen_h": 874, "app_scale": 3, "text_timeout_s": 2,
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			script := "set -eu\n"
+			switch {
+			case tc.name == "runtime resource sibling":
+				script += "mount --bind \"$1/resources\" \"$2\"\nmount -o remount,bind,ro \"$2\"\n"
+			case tc.alias:
+				script += "mount --bind \"$1\" \"$2\"\n"
+			case !tc.mask:
+				// Distinguish a genuinely private unmasked mount table
+				// from the pre-existing identical host table exemption.
+				script += "mount -t tmpfs tmpfs \"$2\"\n"
+			}
+			if tc.mask {
+				script += "mount -t tmpfs -o ro,nosuid,nodev,noexec,size=4k,nr_inodes=2,mode=555 frostline-nsguard \"$3\"\n"
+			}
+			script += "printf '%s\n' \"$$\"\nshift 3\nexec \"$@\""
+			args := append(append([]string{}, tc.command[1:]...), "--", "sh", "-c", script, "fixture", state, alias, target)
+			if tc.init {
+				args = append(args, "setpriv", "--reuid="+uid, "--regid="+gid, "--clear-groups")
+			}
+			args = append(args, resident, "ctrl-serve")
+			cmd := exec.CommandContext(ctx, tc.command[0], args...) //nolint:gosec // privileged, opt-in kernel fixture
+			cmd.Stderr = os.Stderr
+			stdin, err := cmd.StdinPipe()
+			must(t, err)
+			stdout, err := cmd.StdoutPipe()
+			must(t, err)
+			must(t, cmd.Start())
+			defer func() { _ = stdin.Close(); _ = cmd.Wait() }()
+			_, err = fmt.Fprintln(stdin, record)
+			must(t, err)
+			output := bufio.NewReader(stdout)
+			pid, err := output.ReadString('\n')
+			must(t, err)
+			ready, err := output.ReadString('\n')
+			if err != nil || ready != "ready\n" {
+				t.Fatalf("resident readiness: %q %v", ready, err)
+			}
+			id := strings.TrimSpace(pid)
+			dir := filepath.Join(string(os.PathSeparator), "proc", id, "task", id)
+			if _, err = os.Readlink(filepath.Join(dir, "ns", "user")); tc.init && !errors.Is(err, syscall.EACCES) {
+				t.Fatalf("expected nondumpable namespace, got %v", err)
+			}
+			peerMounts, err := os.ReadFile(filepath.Join(dir, "mountinfo")) //nolint:gosec // fixed procfs fixture entry
+			must(t, err)
+			if hasCoreIOMask(peerMounts, target) != tc.mask {
+				t.Fatalf("fixture mask does not match expected state: %t", tc.mask)
+			}
+			if fullIdentityMaps(dir) != tc.init {
+				t.Fatalf("fixture maps do not match the expected namespace: %t", tc.init)
+			}
+			got := checkCoreIOProcess(dir, target, uid, &core)
+			if tc.allow && got != nil || !tc.allow && !errors.Is(got, errUnmaskedCoreIO) {
+				t.Fatalf("allow=%t, got %v", tc.allow, got)
+			}
+			if tc.allow {
+				unknownHost := core
+				unknownHost.initialMaps = false
+				if err := checkCoreIOProcess(dir, target, uid, &unknownHost); !errors.Is(err, errUnmaskedCoreIO) {
+					t.Fatalf("fallback allowed without full core mappings: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func runRootBuiltPartialNamespace(t *testing.T) {
+	t.Helper()
+	separator := slices.Index(os.Args, "--")
+	if os.Geteuid() != 0 || separator < 0 || len(os.Args)-separator < 4 {
+		t.Fatal("invalid privileged kernel fixture")
+	}
+	args := os.Args[separator+1:]
+	uid, err := strconv.Atoi(args[0])
+	must(t, err)
+	gid, err := strconv.Atoi(args[1])
+	must(t, err)
+	cmd := exec.CommandContext(t.Context(), args[2], args[3:]...) //nolint:gosec // opt-in namespace fixture
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags:  syscall.CLONE_NEWUSER,
+		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: uid, Size: 2}},
+		GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: gid, Size: 2}},
+		Credential:  &syscall.Credential{NoSetGroups: true},
+	}
+	must(t, cmd.Run())
+}
+
+func writeMaskFixtureJSON(t *testing.T, path string, value map[string]any) {
+	t.Helper()
+	data, err := json.Marshal(value)
+	must(t, err)
+	must(t, os.WriteFile(path, data, 0o600))
+}

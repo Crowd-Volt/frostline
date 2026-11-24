@@ -48,7 +48,7 @@ func checkCoreIONamespaces(proc, target string, uid int) error {
 	if !ok {
 		return errUnmaskedCoreIO
 	}
-	core := coreIOMountView{mounts: hostMounts, root: hostRoot, state: stateMount, mountNS: hostNS, userNS: userNS}
+	core := coreIOMountView{mounts: hostMounts, root: hostRoot, state: stateMount, mountNS: hostNS, userNS: userNS, initialMaps: fullIdentityMaps(host)}
 	uidText := strconv.Itoa(uid)
 	for _, pid := range pids {
 		if _, parseErr := strconv.ParseUint(pid.Name(), 10, 32); parseErr != nil {
@@ -76,14 +76,43 @@ func checkCoreIONamespaces(proc, target string, uid int) error {
 }
 
 type coreIOMountView struct {
-	root    os.FileInfo
-	mountNS string
-	userNS  string
-	state   mountLocation
-	mounts  []byte
+	root        os.FileInfo
+	mountNS     string
+	userNS      string
+	state       mountLocation
+	mounts      []byte
+	initialMaps bool
 }
 
 func checkCoreIOProcess(dir, target, uid string, core *coreIOMountView) error {
+	return inspectPinnedThread(dir, func(pinned string) error {
+		return inspectCoreIOProcess(pinned, target, uid, core)
+	})
+}
+
+func inspectPinnedThread(dir string, inspect func(string) error) (result error) {
+	peer, err := os.Open(dir) //nolint:gosec // thread directory under procfs
+	if processGone(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("pin process directory: %w", err)
+	}
+	defer func() { _ = peer.Close() }()
+	// Proc entries reached through this directory fd belong to the original
+	// task even if the numeric TID is reused during the inspection.
+	dir = fmt.Sprintf("/proc/self/fd/%d", peer.Fd())
+	defer func() {
+		if result != nil {
+			if _, statErr := os.Stat(filepath.Join(dir, "status")); processGone(statErr) {
+				result = nil
+			}
+		}
+	}()
+	return inspect(dir)
+}
+
+func inspectCoreIOProcess(dir, target, uid string, core *coreIOMountView) error {
 	status, err := os.ReadFile(filepath.Join(dir, "status")) //nolint:gosec // fixed procfs entry in a numeric process directory
 	if processGone(err) {
 		return nil // the process exited while /proc was being enumerated
@@ -136,21 +165,50 @@ func checkCoreIOProcess(dir, target, uid string, core *coreIOMountView) error {
 	if errors.Is(userErr, unix.ESRCH) {
 		return nil
 	}
-	if userErr != nil || userNS != core.userNS {
-		return errUnmaskedCoreIO
-	}
 	state := filepath.Dir(target)
-	if stateHasMountAlias(mounts, state, core.state) {
+	sameUserNS := userErr == nil && userNS == core.userNS
+	if hasCoreIOMask(mounts, target) {
+		// Runtime resources are bind-mounted elsewhere under state. A
+		// sibling bind cannot expose the masked core I/O subtree.
+		private, known := stateMountAt(core.mounts, target)
+		if !known || stateHasMountAlias(mounts, target, private) {
+			return errUnmaskedCoreIO
+		}
+		// A nondumpable resident conceals its namespace symlinks. Without
+		// initial-namespace privileges its descendants cannot install full
+		// identity UID and GID maps in a separate user namespace.
+		if sameUserNS || (errors.Is(userErr, unix.EACCES) && core.initialMaps && fullIdentityMaps(dir)) {
+			return nil
+		}
 		return errUnmaskedCoreIO
 	}
-	if hasCoreIOMask(mounts, target) {
-		return nil
+	if !sameUserNS || stateHasMountAlias(mounts, state, core.state) {
+		return errUnmaskedCoreIO
 	}
 	differentRoot, absent := stateAbsentInProcessRoot(dir, state, core.root, os.OpenRoot)
 	if differentRoot || !absent {
 		return errUnmaskedCoreIO
 	}
 	return nil
+}
+
+func fullIdentityMaps(dir string) bool {
+	for _, name := range []string{"uid_map", "gid_map"} {
+		data, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // fixed procfs entry beneath a pinned task
+		if err != nil || !fullIdentityMap(data) {
+			return false
+		}
+	}
+	return true
+}
+
+func fullIdentityMap(data []byte) bool {
+	line := strings.TrimSuffix(string(data), "\n")
+	if strings.ContainsAny(line, "\r\n") {
+		return false
+	}
+	fields := strings.Fields(line)
+	return len(fields) == 3 && fields[0] == "0" && fields[1] == "0" && fields[2] == "4294967295"
 }
 
 func processGone(err error) bool {

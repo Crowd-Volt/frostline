@@ -41,6 +41,8 @@ func TestCoreIOBackstopChecksSameUIDMountNamespaces(t *testing.T) {
 		{"hidden state", "mnt:[2]", host, "1000", true},
 		{"bind elsewhere", "mnt:[2]", host + `30 24 0:19 /state\040with\040spaces /run/alias rw - overlay overlay rw` + "\n", "1000", false},
 		{"masked bind elsewhere", "mnt:[2]", host + mask + `30 24 0:19 /state\040with\040spaces /run/alias rw - overlay overlay rw` + "\n", "1000", false},
+		{"masked runtime sibling bind", "mnt:[2]", host + mask + "30 24 0:19 /state\\040with\\040spaces/protected/views/resources /state\\040with\\040spaces/instance/runtime-resources ro - overlay overlay rw\n", "1000", true},
+		{"masked private descendant bind", "mnt:[2]", host + mask + "30 24 0:19 /state\\040with\\040spaces/core-io/private /run/alias ro - overlay overlay rw\n", "1000", false},
 		{"different userns", "mnt:[2]", host, "1000", false},
 		{"hide then unmount", "mnt:[2]", host + mask, "1000", false},
 		{"chroot with outside cwd", "mnt:[2]", host, "1000", false},
@@ -277,5 +279,41 @@ func TestBackstopChecksLiveThreadWithExitedLeader(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte("26 1 0:19 / / rw - overlay overlay rw\n"), 0o600))
 	if err := checkCoreIONamespaces(proc, "/state/core-io", 1000); !errors.Is(err, errUnmaskedCoreIO) {
 		t.Fatalf("live thread escaped the backstop: %v", err)
+	}
+}
+
+func TestMaskedParity2RuntimeBindsDoNotExposePrivateIO(t *testing.T) {
+	const target = "/var/lib/frostline/core-io"
+	host := "367 366 8:1 / / rw,relatime master:1 - ext4 /dev/root rw,discard,errors=remount-ro,commit=30\n"
+	// Relevant entries from the mldr mount table collected on parity2.
+	runtime := "394 367 8:1 /var/lib/frostline/protected/views/688c0facac1ff61be0bde39c832ba079ba24c0775723486811df99a7589054b7/runtime-resources /var/lib/frostline/sr-ea70b748/p/runtime-resources ro,nosuid,nodev,relatime master:1 - ext4 /dev/root rw,discard,errors=remount-ro,commit=30\n"
+	mask := "412 367 0:59 / /var/lib/frostline/core-io ro,nosuid,nodev,noexec,relatime - tmpfs frostline-nsguard ro,size=4k,nr_inodes=2,mode=555,inode64\n"
+	for _, tc := range []struct{ name, source string }{
+		{"runtime only", ""},
+		{"alternate ancestor", "/var/lib/frostline"},
+		{"alternate core-io root", target},
+		{"alternate descendant", target + "/archive-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peer := t.TempDir()
+			must(t, os.Mkdir(filepath.Join(peer, "ns"), 0o700))
+			must(t, os.Symlink("mnt:[2]", filepath.Join(peer, "ns", "mnt")))
+			must(t, os.Symlink("user:[1]", filepath.Join(peer, "ns", "user")))
+			must(t, os.WriteFile(filepath.Join(peer, "status"), []byte("Uid:\t999\t999\t999\t999\n"), 0o600))
+			mounts := host + runtime + mask
+			if tc.source != "" {
+				mounts += fmt.Sprintf("450 367 8:1 %s /run/alternate ro - ext4 /dev/root rw\n", tc.source)
+			}
+			must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte(mounts), 0o600))
+			state, ok := stateMountAt([]byte(host), filepath.Dir(target))
+			if !ok {
+				t.Fatal("fixture lacks state mount")
+			}
+			core := coreIOMountView{mounts: []byte(host), mountNS: "mnt:[1]", userNS: "user:[1]", state: state}
+			err := checkCoreIOProcess(peer, target, "999", &core)
+			if tc.source == "" && err != nil || tc.source != "" && !errors.Is(err, errUnmaskedCoreIO) {
+				t.Fatalf("source=%q: %v", tc.source, err)
+			}
+		})
 	}
 }
