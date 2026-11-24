@@ -1,10 +1,12 @@
-"""Founder's agent (11-19): a 95 s take at 3x, time scale 6, --max-mb 40000: the 600 s host cap, the frames' size and the session's
+"""Founder's agent (11-19): a 95 s take at 3x, time scale 6, --max-mb 40000: the host duration cap, the frames' size and the session's
 remaining time were found out one failure at a time. `record` now refuses up front with the arithmetic and says what fits, and
 --fps / --every keep at most one presented frame per interval of APP time.
 Run: python3 -m unittest canon/stack/tools/tests/test_record_fit.py"""
 import json
+import math
 import os
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -60,10 +62,108 @@ class Fit(unittest.TestCase):
                 F.cmd_record(a, session=session)
         return a.max_mb, a.seconds
 
+    def test_20_minute_take_fits_with_the_raw_frame_budget_and_disk_reserve(self) -> None:
+        budget, duration = self.auto_budget_preflight(
+            60_000, '--seconds', '1200', '--fps', '30', '--scale', '1',
+        )
+        self.assertEqual(duration, 1200)
+        self.assertGreaterEqual(budget, math.ceil(1200 * 30 * 402 * 874 * 4 / 1e6))
+        self.assertLessEqual(budget, 60_000 - REC.DISK_RESERVE_MB)
+        with self.assertRaises(F.Fail) as refused:
+            self.auto_budget_preflight(40_000, '--seconds', '1200', '--fps', '30', '--scale', '1')
+        self.assertIn('this take cannot fit --max-mb', refused.exception.message)
+        frames = frames_dir(1)
+        recorder = REC.Recorder(frames, frames, duration)
+        self.assertEqual(recorder.seconds, 1200)
+        self.assertGreaterEqual(recorder.max_frames, 1200 * 60)
+
+    def test_cli_refuses_an_over_cap_background_take_at_invocation(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            out = root / 'take'
+            result = subprocess.run(
+                [sys.executable, '-B', str(HERE / 'frostline.py'), '--json',
+                 'record', str(out), '--background', '--seconds', 'wall:1201s'],
+                env=dict(os.environ, FROSTLINE_STATE=str(root / 'state')),
+                cwd=root, capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            error = json.loads(result.stdout)
+            self.assertEqual(error['error'], 'usage')
+            self.assertIn('1200 host seconds', error['message'])
+            self.assertFalse(out.exists())
+
     def test_auto_budget_uses_the_two_gb_reserve(self) -> None:
         budget, _ = self.auto_budget_preflight(3500, '--seconds', '10', '--fps', '30')
         self.assertGreater(budget, 420)
         self.assertLessEqual(budget, 3500 - 2048)
+
+    def test_native_raw_preflight_accounts_for_both_copies_on_the_same_filesystem(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scratch = root / 'state' / 'tmp'
+            scratch.mkdir(parents=True)
+            out = root / 'take'
+            session = {'id': 'take-session', 'frames': str(frames_dir(1))}
+            real_stat = Path.stat
+
+            class WorkerStarted(Exception):
+                pass
+
+            for same_disk in (True, False):
+                for automatic in (True, False):
+                    with self.subTest(same_disk=same_disk, automatic=automatic):
+                        argv = ['record', str(out), '--native', '--raw', '--scale', '1', '--fps', '30',
+                                '--seconds', str(REC.MAX_SECONDS), '--background']
+                        if not automatic:
+                            argv.extend(['--max-mb', '110000'])
+                        a = F.parser().parse_args(argv)
+
+                        def stat(path: Path, *, follow_symlinks: bool = True,
+                                 shared: bool = same_disk) -> os.stat_result | SimpleNamespace:
+                            result = real_stat(path, follow_symlinks=follow_symlinks)
+                            if path == scratch and not shared:
+                                return SimpleNamespace(st_mode=result.st_mode, st_dev=result.st_dev + 1)
+                            return result
+
+                        with (mock.patch.object(Path, 'stat', stat),
+                              mock.patch.object(F, 'R', scratch.parent),
+                              mock.patch.object(F, 'require_read', return_value=session),
+                              mock.patch.object(F.os, 'statvfs', return_value=SimpleNamespace(f_bavail=160_000, f_frsize=1_000_000)),
+                              mock.patch.object(F.subprocess, 'Popen', side_effect=WorkerStarted) as spawn):
+                            if same_disk:
+                                with self.assertRaises(F.Fail) as refused:
+                                    F.cmd_record(a, session=session)
+                                spawn.assert_not_called()
+                                if automatic:
+                                    self.assertLessEqual(a.max_mb * 2 + REC.DISK_RESERVE_MB, 160_000)
+                                    self.assertIn('native take is estimated to exceed', refused.exception.message)
+                                else:
+                                    self.assertIn('2 × --max-mb + 2 GB', refused.exception.message)
+                            else:
+                                with self.assertRaises(WorkerStarted):
+                                    F.cmd_record(a, session=session)
+                                self.assertGreater(a.max_mb, 100_000)
+
+    def test_member_stage_budgets_the_copy_even_with_separate_service_scratch(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            out, stage = root / 'service-output', root / 'member-stage'
+            stage.mkdir()
+            a = F.parser().parse_args(['record', str(out), '--raw', '--seconds', '1200', '--fps', '30', '--scale', '1'])
+            a.raw_out = str(stage)
+            session = {'id': 'take-session', 'frames': str(frames_dir(1))}
+
+            def statvfs(path: str) -> SimpleNamespace:
+                return SimpleNamespace(f_bavail=80_000 if Path(path) == stage else 120_000, f_frsize=1_000_000)
+
+            with (mock.patch.object(F, 'require_read', return_value=session),
+                  mock.patch.object(F.os, 'statvfs', side_effect=statvfs),
+                  mock.patch.object(F, 'slowmo_check', side_effect=AssertionError('preflight should already refuse')),
+                  self.assertRaises(F.Fail) as refused):
+                F.cmd_record(a, session=session)
+            self.assertIn('this take cannot fit --max-mb', refused.exception.message)
+            self.assertLessEqual(a.max_mb * 2 + REC.DISK_RESERVE_MB, 80_000)
 
     def test_auto_native_budget_uses_device_pacing_even_with_fps(self) -> None:
         budget, _ = self.auto_budget_preflight(100_000, '--native', '--seconds', '30', '--fps', '10')
@@ -106,13 +206,13 @@ class Fit(unittest.TestCase):
     def test_the_host_cap_message_has_the_arithmetic_and_what_fits(self):
         a = args('--seconds', '95')
         with self.assertRaises(F.Fail) as c:
-            F.record_fit(a, {}, 7, frames_dir(), None)
+            F.record_fit(a, {}, 13, frames_dir(), None)
         m = c.exception.message
-        self.assertIn('--seconds 95 x time scale 7 = 665 host seconds', m)
-        self.assertIn('over the 600 s', m)
-        self.assertIn('Fits: --seconds 85.7 at this scale', m)
-        self.assertIn('time scale of at most 6 for 95 s', m)
-        F.record_fit(args('--seconds', '95'), {}, 6, frames_dir(), None)   # 570 host s fits
+        self.assertIn('--seconds 95 x time scale 13 = 1235 host seconds', m)
+        self.assertIn('over the 1200 s', m)
+        self.assertIn('Fits: --seconds 92.3 at this scale', m)
+        self.assertIn('time scale of at most 12 for 95 s', m)
+        F.record_fit(args('--seconds', '95'), {}, 12, frames_dir(), None)   # 1140 host s fits
 
     def test_the_session_must_outlast_the_take(self):
         a = args('--seconds', '60')

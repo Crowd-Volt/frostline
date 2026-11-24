@@ -3,7 +3,6 @@
 import argparse
 import contextlib
 import json
-import math
 import os
 import subprocess
 import sys
@@ -214,11 +213,19 @@ def _record(
             assert len(region) == 4
         except (ValueError, AssertionError):
             raise host.Fail("usage", "--region x,y,w,h (points)") from None
-    # lab 5 r5: --seconds is app time (wall:S = host time); the recorder itself runs at most MAX_SECONDS on the host
+    # Either time unit requested above the wall ceiling is impossible, even
+    # before resolving the device. App seconds can only add more wall time.
     default_duration = a.seconds is None
-    a.seconds = 10.0 if default_duration else host.dur(a.seconds, "--seconds", "s")
-    if not 0 < a.seconds < math.inf:
+    duration = 10.0 if default_duration else a.seconds
+    requested = host.dur(duration, "--seconds", "s", n=1)
+    if requested <= 0:
         raise host.Fail("usage", "--seconds must be more than 0")
+    if requested > REC.MAX_SECONDS:
+        raise host.Fail(
+            "usage",
+            f"--seconds {duration} exceeds the {REC.MAX_SECONDS:d} host seconds a take may last",
+            host_cap_s=REC.MAX_SECONDS,
+        )
     if a.scale not in ("native", "1", "2", "3"):
         raise host.Fail("usage", "--scale native|1|2|3")
     video_format = getattr(a, "video_format", None)
@@ -249,10 +256,10 @@ def _record(
             "usage",
             "--min-frames is 1 or more (1 keeps a take of a still screen; the default 2 fails it)",
         )
-    if not (0 < motion_timeout <= REC.MAX_SECONDS):
+    if not (0 < motion_timeout <= REC.MAX_MOTION_TIMEOUT):
         raise host.Fail(
             "usage",
-            f"--motion-timeout must be in (0, {int(REC.MAX_SECONDS):d}] app seconds",
+            f"--motion-timeout must be in (0, {REC.MAX_MOTION_TIMEOUT:d}] app seconds",
         )
     owner_gone = None
     if getattr(
@@ -269,6 +276,7 @@ def _record(
     s = host.require_read(
         session if session is not None else host.live_session(), host.DEVICE
     )
+    a.seconds = host.dur(duration, "--seconds", "s", n=host.session_time_scale(s))
     if expected := core_session or os.environ.get("FROSTLINE_RECORD_SESSION"):
         if expected != s.get("id"):
             raise host.Fail("permission", "The recording source session changed.")
@@ -290,6 +298,15 @@ def _record(
         )
     interval_ms = host.record_interval_ms(a)
     native_rate = host.native_pacing_rate(s) if getattr(a, "native", False) else None
+    out = Path(a.out).resolve()
+    raw_out = getattr(a, "raw_out", None)
+    stage = Path(raw_out) if raw_out and raw_out != a.out and not core_work else None
+    try:
+        disk_use = REC.take_disk_use(
+            out, host.R / "tmp" if native_rate or crop else None, stage
+        )
+    except OSError as e:
+        raise host.Fail("permission", f"cannot check recording space: {e}") from e
     if core_work and a.max_mb is not None and not 1 <= a.max_mb <= REC.CORE_MAX_MB:
         raise host.Fail(
             "usage",
@@ -300,7 +317,7 @@ def _record(
         interval_ms,
         lambda: host.record_frame_mb(s, a, host.frames(s))[0],
         native_rate=native_rate,
-        native_scratch=host.R / "tmp" if native_rate else None,
+        disk_use=disk_use,
         cap_mb=REC.CORE_MAX_MB
         if core_work
         else (REC.DEFAULT_MAX_MB if native_rate and default_duration else None),
@@ -337,7 +354,6 @@ def _record(
             "frostline record: {}".format(fit["warning"]), file=sys.stderr, flush=True
         )
     host.slowmo_check(a, s)  # lab 4 L4-0197
-    out = Path(a.out).resolve()
     host._stage_umask(out)
     if (
         a.video and not a.raw and not a.stop and not REC.ffmpeg()
@@ -359,13 +375,21 @@ def _record(
             path=str(out),
             next="frostline record /tmp/take ...   (a directory you and Frostline can both write)",
         ) from None
-    st = os.statvfs(str(out))
-    if st.f_bavail * st.f_frsize < (a.max_mb + REC.DISK_RESERVE_MB) * 1e6:
-        raise host.Fail(
-            "disk",
-            f"less than --max-mb + 2 GB free under {out} ({st.f_bavail * st.f_frsize / 1e9:.1f} GB free, {(a.max_mb + REC.DISK_RESERVE_MB) / 1e3:.1f} GB needed)",
-            next="frostline gc --dry-run, or a smaller --max-mb, or another directory",
-        )
+    for path, copies in disk_use.items():
+        try:
+            free = REC._free_mb(path, strict=True)
+        except OSError as e:
+            raise host.Fail(
+                "permission", f"cannot check recording space under {path}: {e}"
+            ) from e
+        needed = copies * a.max_mb + REC.DISK_RESERVE_MB
+        if free < needed:
+            budget = "--max-mb" if copies == 1 else f"{copies} × --max-mb"
+            raise host.Fail(
+                "disk",
+                f"less than {budget} + 2 GB free under {path} ({free / 1e3:.1f} GB free, {needed / 1e3:.1f} GB needed)",
+                next="frostline gc --dry-run, or a smaller --max-mb, or another directory",
+            )
     if any(
         os.path.lexists(out / x)
         for x in (
@@ -505,23 +529,12 @@ def _record(
         )  # DisplayHost's write boundary (Landlock)
         try:
             (host.R / "tmp").mkdir(parents=True, exist_ok=True)
-            hs = os.statvfs(str(host.R / "tmp"))
         except OSError as e:
             raise host.Fail(
                 "permission",
                 f"cannot use the state tmp dir for the native take: {e}",
                 next="frostline doctor --host",
             ) from e
-        if hs.f_bavail * hs.f_frsize < (a.max_mb + REC.DISK_RESERVE_MB) * 1e6:
-            raise host.Fail(
-                "disk",
-                "less than --max-mb + 2 GB free under {} ({:.1f} GB free, {:.1f} GB needed)".format(
-                    host.R / "tmp",
-                    hs.f_bavail * hs.f_frsize / 1e9,
-                    (a.max_mb + REC.DISK_RESERVE_MB) / 1e3,
-                ),
-                next="frostline gc --yes   (raw frames of a killed native take), then a smaller --max-mb or --scale 2",
-            )
         nscale = 0 if a.scale == "native" else int(a.scale)
 
         def first_frame() -> (

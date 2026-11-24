@@ -158,12 +158,12 @@ class Orchestration(unittest.TestCase):
         self.assertTrue((self.t / 'out' / 'take' / 'frames.json').is_file())
 
     def test_refusals_with_the_arithmetic_before_anything_starts(self):
-        with mock.patch.object(F, 'read_session', return_value={'state': 'ready'}), mock.patch.object(F, 'session_time_scale', return_value=7), \
+        with mock.patch.object(F, 'read_session', return_value={'state': 'ready'}), mock.patch.object(F, 'session_time_scale', return_value=13), \
                 mock.patch.object(F, '_capture_child', self.child):
             a = F.parser().parse_args(['take', str(self.t / 'o2'), '--max-s', '95'])
             with self.assertRaises(F.Fail) as e:
                 F.cmd_take(a)
-        self.assertIn('95 x time scale 7 = 665 host seconds', str(e.exception))
+        self.assertIn('95 x time scale 13 = 1235 host seconds', str(e.exception))
         self.assertEqual(self.calls, [])
         for bad in ('up MyApp', 'down', 'record /tmp/x'):
             with mock.patch.object(F, 'read_session', return_value={'state': 'ready'}), mock.patch.object(F, 'session_time_scale', return_value=1):

@@ -314,9 +314,10 @@ Newer tools again on the 4.37.8 runtime: the core, the prebuilt files, the launc
   `session-ended` when the session is over (its `--minutes` ran out, `frostline down`, the app exited), and `record --stop`
   returns the frames captured until then with the reason. Before, the recorder went on saying `recording` over a device
   that was gone, and the stop could end with nothing.
-- **A take that cannot fit is refused before it starts, with the arithmetic**: seconds x time scale against the 600 s a
+- **A take that cannot fit is refused before it starts, with the arithmetic**: seconds x time scale against the 1200 s a
   take may last on the host, against the time the session has left, and (with a frame-rate cap) frames x megabytes
   against `--max-mb`. The message says what does fit. `--fps N` (or `--every MS`) keeps at most N frames per app second.
+  Disk checks account for the native scratch and output on the same filesystem, and reserve room for the team member’s staged take and its copy.
 - **A `--native` take is encoded while it records.** `record --native` writes `video.mkv` as the frames arrive; the
   result's `encode` says how many frames were encoded, how many the encoder could not keep up with, and its CPU time per
   frame. `record --stop` no longer waits for an encode, and a take that ends early for any reason has a finished video.

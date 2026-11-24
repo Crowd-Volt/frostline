@@ -55,8 +55,8 @@ class Capture(unittest.TestCase):
         self.assertEqual([F.capture_next_scale(n) for n in (1, 8, 12, 32)], [2, 16, 16, None])
 
     def test_take_seconds_fit_the_recorder_at_the_scale(self):
-        # lab 5 r8: 120 app s at scale 16 is 1920 host s; the recorder takes 600
-        self.assertEqual(F.capture_take_seconds(120, 16), 37.5)
+        # lab 5 r8: 120 app s at scale 16 is 1920 host s; the recorder takes 1200
+        self.assertEqual(F.capture_take_seconds(120, 16), 75.0)
         self.assertEqual(F.capture_take_seconds(120, 1), 120)
         self.assertEqual(F.capture_take_seconds(20, 16), 20)
 

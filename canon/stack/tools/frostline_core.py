@@ -7402,7 +7402,7 @@ def native_fit(seconds, flag, max_mb, frame_mb, scale, start_on_motion=False, *,
 
 
 def record_fit(a, s, n, frames_dir, interval_ms, now=None, stream=None):
-    """Refuse up front, with the arithmetic, a take that cannot fit; return what it costs. The three limits: the 600 s host cap
+    """Refuse up front, with the arithmetic, a take that cannot fit; return what it costs. The three limits: the host duration cap
     (seconds x time scale), the session's remaining host time, and (with a frame-rate cap, which fixes the frame count) frames x
     bytes against --max-mb. An uncapped screen that moves all the time presents 60 frames a second: that is a warning, not a
     refusal, because most screens are still most of the time."""
@@ -7751,7 +7751,7 @@ def capture_cut_short(summ, max_mb, seconds):
                                               max_mb / max(1, summ.get('frames') or 1), int(max_mb * 2.5)))
     if by in ('seconds', 'time'):
         return ('the take reached its longest length (%g app s) while the flow was still running; give --seconds more, or a '
-                'lower --time-scale (a take is at most 600 s on the host)' % seconds)
+                'lower --time-scale' % seconds)
     return None
 
 
@@ -7904,7 +7904,6 @@ def cmd_capture(a):
     def take_at(n, take):
         reach(n, 'take-ts%d' % n)
         # lab 5 r8: the recorder runs at most REC.MAX_SECONDS on the host, so at scale n the take is at most that / n app seconds.
-        # The default 120 app s was refused at scale 16 ("--seconds must be ... at most 600 s on the host") after a 5 minute setup.
         duration = capture_take_seconds(seconds, n)
         rate = native_pacing_rate(read_session())
         if a.seconds is None:

@@ -47,7 +47,7 @@ class RecordArgs:
         None,
         "--seconds",
         convert=Converter.DURATION,
-        help="maximum app seconds (default up to 10 within the native raw budget; wall:S = host seconds; at most 600 s on the host)",
+        help="maximum app seconds (default up to 10 within the native raw budget; wall:S = host seconds; at most 1200 s on the host)",
     )
     background: bool = flag(
         False,

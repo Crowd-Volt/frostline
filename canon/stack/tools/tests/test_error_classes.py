@@ -274,7 +274,7 @@ class Limits(unittest.TestCase):
     def test_status_says_what_a_take_may_cost_before_it_starts(self):
         import frostline_core as F
         lim = F.status_limits({'bound_end': time.time() + 600, 'state': 'ready', 'time_scale': {'n': 6}})
-        self.assertEqual((lim['take']['max_host_s'], lim['take']['max_app_s'], lim['time_scale']), (600, 100.0, 6))
+        self.assertEqual((lim['take']['max_host_s'], lim['take']['max_app_s'], lim['time_scale']), (1200, 200.0, 6))
         self.assertEqual(lim['take']['frame_mb'], {'presented': 1.41, 'native_2x': 5.6, 'native_3x': 12.6})
         self.assertAlmostEqual(lim['time_left']['host_s'], 600, delta=2)
         self.assertAlmostEqual(lim['time_left']['app_s'], 100, delta=0.5)

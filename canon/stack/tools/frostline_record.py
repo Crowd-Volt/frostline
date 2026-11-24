@@ -22,7 +22,7 @@ Output directory:
 
 Time scale (lab 4 L4-0155): under `frostline up --time-scale N` the times are app time (the device clock DisplayHost stamps),
 labelled "time_base": "app"; each frame also has wall_ms = t_ms * N, and summary.time_scale gives fps_wall, span_wall_s and the
-epoch. --seconds is app seconds (at most 600 s of wall time). The video plays at app speed (the speed the app meant).
+epoch. --seconds is app seconds (at most 1,200 s of wall time). The video plays at app speed (the speed the app meant).
 
 Scale: the device's native pixel scale is the framebuffer's (display.present "scale"; 1 on every kit so far, screen_geometry.h
 phase 1). --scale 2|3 on a 1x device upscales (nearest neighbour) the video only, and says so ("upscaled": true); the frames stay
@@ -51,8 +51,9 @@ from pathlib import Path
 
 MAGIC = 0x52504c46   # 'FLPR'
 HDR = struct.Struct('<IIQQQddIIII')   # magic, version, seq, count, present_ns, render_media, present_media, w, h, scale, reserved
-MAX_SECONDS = 600
-MAX_FRAMES = 36000
+MAX_SECONDS = 1200
+MAX_FRAMES = MAX_SECONDS * 60
+MAX_MOTION_TIMEOUT = 600
 RECENT = 4   # content_new: a frame equal to none of the last RECENT kept frames
 QUEUE_FRAMES = 240   # ~340 MB of 402x874 frames waiting for the PNG writers
 
@@ -320,11 +321,32 @@ def session_ended_note(summ: dict) -> dict:
 
 DEFAULT_MAX_MB = 4096
 CORE_MAX_MB = 3840  # leave space beneath the 4 GiB tar cap for metadata and framing
-DISK_RESERVE_MB = 2048   # cmd_record refuses a take with less than --max-mb + this free
+DISK_RESERVE_MB = 2048   # free space kept on each filesystem used by the take
+
+
+def _existing_parent(path: Path) -> Path:
+    p = path.resolve()
+    while not p.exists() and p != p.parent:
+        p = p.parent
+    return p
+
+
+def take_disk_use(output: Path, scratch: Path | None = None, stage: Path | None = None) -> dict[Path, int]:
+    """Peak copies of the take, by filesystem, across capture and publication."""
+    use = {output: 1}
+    if scratch is not None:
+        if _existing_parent(output).stat().st_dev == _existing_parent(scratch).stat().st_dev:
+            use[output] = 2
+        else:
+            use[scratch] = 1
+    if stage is not None:
+        # The member's client copies out before removing the stage. Budget for a local destination on that filesystem.
+        use[stage] = 2
+    return use
 
 
 def size_take(a: argparse.Namespace, interval_ms: float | None, frame_mb: Callable[[], float], *,
-              native_rate: int | None = None, native_scratch: Path | None = None, cap_mb: int | None = None) -> float | None:
+              native_rate: int | None = None, disk_use: dict[Path, int] | None = None, cap_mb: int | None = None) -> float | None:
     """Supply a budget for an implicit --max-mb, leaving the capture interval unchanged."""
     if getattr(a, 'max_mb', None) is not None:
         return interval_ms
@@ -334,10 +356,8 @@ def size_take(a: argparse.Namespace, interval_ms: float | None, frame_mb: Callab
         need = math.ceil((math.ceil(float(a.seconds) * rate) + reserved) * frame_mb() * 1.05) + 64
     except (TypeError, ValueError, OverflowError, OSError):
         need = DEFAULT_MAX_MB
-    free = _free_mb(Path(getattr(a, 'out', None) or '.'))
-    if native_scratch is not None:
-        free = min(free, _free_mb(native_scratch))
-    free = max(0, free - DISK_RESERVE_MB)
+    use = disk_use or take_disk_use(Path(getattr(a, 'out', None) or '.'))
+    free = min(max(0, _free_mb(path) - DISK_RESERVE_MB) // copies for path, copies in use.items())
     if cap_mb is not None:
         need = min(need, cap_mb)
     a.max_mb = max(64, min(need, free))
@@ -345,13 +365,12 @@ def size_take(a: argparse.Namespace, interval_ms: float | None, frame_mb: Callab
     return interval_ms
 
 
-def _free_mb(path: Path) -> int:
-    p = path.resolve()
-    while not p.exists() and p != p.parent:
-        p = p.parent
+def _free_mb(path: Path, *, strict: bool = False) -> int:
     try:
-        st = os.statvfs(str(p))
+        st = os.statvfs(str(_existing_parent(path)))
     except OSError:
+        if strict:
+            raise
         return DEFAULT_MAX_MB + DISK_RESERVE_MB
     return int(st.f_bavail * st.f_frsize // 1_000_000)
 
@@ -1835,7 +1854,8 @@ class NativeRecorder:
         t_start = time.monotonic()
         first, self.first_note = None, 'no first-frame render available'
         reason = 'seconds'
-        end = None if self.start_on_motion else t_start + self.seconds * self.ts_n
+        wall_seconds = min(self.seconds * self.ts_n, MAX_SECONDS)
+        end = None if self.start_on_motion else t_start + wall_seconds
         self.motion_wait_ms = None
         seen_c, moved = c0, []   # host times at which the present count was seen to have moved
         try:
@@ -1862,7 +1882,7 @@ class NativeRecorder:
                 n = self._idx_frames()
                 if end is None:   # --start-on-motion: the clock starts at the first recorded present
                     if n:
-                        end = now + self.seconds * self.ts_n
+                        end = now + wall_seconds
                         self.motion_wait_ms = round((now - t_start) * 1000.0 / self.ts_n, 3)
                     elif now - t_start >= self.motion_timeout * self.ts_n:
                         reason = 'motion-timeout'
