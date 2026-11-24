@@ -2307,7 +2307,7 @@ def _cmd_test(
             if app_run and not blocked:
                 stop = ft.watch(
                     app_run,
-                    alive,
+                    functools.partial(alive, iname),
                     bound,
                     a.test_hang * tsn,
                     a.stall * tsn if a.stall else a.stall,

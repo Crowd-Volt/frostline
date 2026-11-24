@@ -57,6 +57,37 @@ class WatchCallback(unittest.TestCase):
                 f"watch() calls launch_failed() with no arguments; got {ast.unparse(value)}",
             )
 
+    def test_no_nested_helper_with_required_parameters_goes_to_watch(self) -> None:
+        """#1341 turned _cmd_test's closures into helpers that take iname; watch() calls alive() and launch_failed() bare."""
+        tree = ast.parse((TOOLS / "frostline_commands/lifecycle.py").read_text())
+        bad = []
+        for fn in ast.walk(tree):
+            if not isinstance(fn, ast.FunctionDef):
+                continue
+            nested = {
+                n.name: n
+                for n in ast.walk(fn)
+                if isinstance(n, ast.FunctionDef) and n is not fn
+            }
+            for node in ast.walk(fn):
+                if not (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "watch"
+                ):
+                    continue
+                # watch(app_run, alive, ...) calls alive() and launch_failed() with no arguments (log takes one)
+                zero = [
+                    *node.args[1:2],
+                    *(k.value for k in node.keywords if k.arg == "launch_failed"),
+                ]
+                for arg in zero:
+                    if isinstance(arg, ast.Name) and arg.id in nested:
+                        d = nested[arg.id]
+                        if len(d.args.args) - len(d.args.defaults):
+                            bad.append(f"{fn.name}: {arg.id} (line {node.lineno})")
+        self.assertEqual(bad, [])
+
 
 if __name__ == "__main__":
     unittest.main()
