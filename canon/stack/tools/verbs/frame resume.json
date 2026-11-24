@@ -1,0 +1,34 @@
+{
+  "name": "frame resume",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_human.render:fallback",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 300
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_core.py",
+      "frostline_frame.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py"
+    ],
+    "policy": [
+      "frame",
+      "free"
+    ],
+    "skill": false,
+    "cli_only": "Use the typed d.frame methods in code mode.",
+    "not_in_skill": "Reference surface outside the agent quickstart until the frame-step device proof lands."
+  },
+  "grammar": null,
+  "inherits": "frame"
+}

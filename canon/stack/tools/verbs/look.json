@@ -1,0 +1,291 @@
+{
+  "name": "look",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_human.RENDER.look.r_look",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 300
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_commands/host.py",
+      "frostline_commands/observation.py",
+      "frostline_commands/schema.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_look.py",
+      "frostline_parser.py"
+    ],
+    "policy": [
+      "look",
+      "free"
+    ],
+    "skill": true,
+    "cli_only": "Use code mode for typed device operations."
+  },
+  "grammar": {
+    "prog": "frostline look",
+    "description": null,
+    "epilog": "examples:\n  frostline look --json\n  frostline look --image --json\n  frostline look --zoom \"Continue\" --json\n  frostline look --diff --json\n  frostline screenshot evidence.png --native",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "image",
+        "flags": [
+          "--image"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "include the presented 1x image inline in JSON",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "zoom",
+        "flags": [
+          "--zoom"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "include one small native 3x crop inline in JSON",
+        "metavar": "LABEL|ID|x,y,w,h",
+        "const": null
+      },
+      {
+        "name": "labels",
+        "flags": [
+          "--labels"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": 50,
+        "required": false,
+        "help": "label limit (default %(default)s, prioritizes controls; 0 skips the tree read)",
+        "metavar": "N",
+        "const": null
+      },
+      {
+        "name": "all_labels",
+        "flags": [
+          "--all-labels"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "show every visible label in the tree",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "diff",
+        "flags": [
+          "--diff"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": "?",
+        "default": null,
+        "required": false,
+        "help": "return the changed region since your last look, or compare with a named baseline through the installed command",
+        "metavar": "last|baseline:NAME",
+        "const": "last"
+      },
+      {
+        "name": "mask",
+        "flags": [
+          "--mask"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "with --diff: leave a part of the screen out of the comparison: status-bar, home-indicator, or a rectangle x,y,w,h in points (repeatable). Nothing is masked unless you ask: the whole frame is compared",
+        "metavar": "NAME|x,y,w,h",
+        "const": null
+      },
+      {
+        "name": "save_baseline",
+        "flags": [
+          "--save-baseline"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "keep this look (a 1x picture and its labels) as .frostline/baselines/NAME.png and .json in the project (read it before you commit it: a look can show account data)",
+        "metavar": "NAME",
+        "const": null
+      },
+      {
+        "name": "only",
+        "flags": [
+          "--only"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": [
+          "buttons",
+          "fields",
+          "text",
+          "all"
+        ],
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "short rows instead of labels: generation-pinned ref (@e1~s1), label, role and tap centre of the buttons, fields or text on the screen; an unlabeled control gets a ref and a description. Then `tap @e2~s1`, `type @e3~s1 \"text\"` (an old ref fails closed with the current rows)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "broker_frame",
+        "flags": [
+          "--broker-frame"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "perception_wire",
+        "flags": [
+          "--perception-wire"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "remember_frame",
+        "flags": [
+          "--remember-frame"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "inline_png",
+        "flags": [
+          "--inline-png"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "hard_timeout",
+        "flags": [
+          "--deadline",
+          "--timeout"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop the command after S wall seconds with error \"timeout\" (exit 5); --timeout is the same option (to bound an --expect-* check use --expect-timeout, a label wait --wait). Default: 300 s plus the time the command itself asks for",
+        "metavar": "S",
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": []
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13
+        ]
+      }
+    ],
+    "mutex": []
+  },
+  "inherits": null
+}

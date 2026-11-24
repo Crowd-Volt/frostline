@@ -1,0 +1,126 @@
+{
+  "name": "trust",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_human.render:fallback",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 120
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py",
+      "trust_roots.py"
+    ],
+    "policy": [
+      "trust",
+      "plan"
+    ],
+    "skill": false,
+    "cli_only": "This route has no dedicated tool in the current MCP surface.",
+    "not_in_skill": "Reference surface outside the agent quickstart."
+  },
+  "grammar": {
+    "prog": "frostline trust",
+    "description": null,
+    "epilog": "examples:\n  frostline trust add-root lab-ca.pem   trust a local CA (PEM or DER) on this device's later launches\n  frostline trust list\n  frostline trust remove-root 8ddf7ef4",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "action",
+        "flags": [],
+        "action": "store",
+        "type": "str",
+        "choices": [
+          "add-root",
+          "remove-root",
+          "list"
+        ],
+        "nargs": null,
+        "default": null,
+        "required": true,
+        "help": null,
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "target",
+        "flags": [],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": "?",
+        "default": null,
+        "required": false,
+        "help": "add-root: a certificate file; remove-root: 8+ hex digits of its sha256",
+        "metavar": null,
+        "const": null,
+        "io_kind": "in-file"
+      },
+      {
+        "name": "hard_timeout",
+        "flags": [
+          "--deadline",
+          "--timeout"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop the command after S wall seconds with error \"timeout\" (exit 5); --timeout is the same option (to bound an --expect-* check use --expect-timeout, a label wait --wait). Default: 120 s plus the time the command itself asks for",
+        "metavar": "S",
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": [
+          1,
+          2
+        ]
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          3
+        ]
+      }
+    ],
+    "mutex": []
+  },
+  "inherits": null
+}

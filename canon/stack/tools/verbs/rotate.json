@@ -1,0 +1,125 @@
+{
+  "name": "rotate",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_human.render:fallback",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 60
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_commands/host.py",
+      "frostline_commands/input.py",
+      "frostline_commands/schema.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py"
+    ],
+    "policy": [
+      "rotate",
+      "free"
+    ],
+    "skill": false,
+    "not_in_skill": "See the CLI help for this command.",
+    "cli_only": "Use code mode for typed device operations."
+  },
+  "grammar": {
+    "prog": "frostline rotate",
+    "description": null,
+    "epilog": "examples:\n  frostline rotate landscape-left\n  frostline rotate portrait\n  frostline rotate 4   (UIDeviceOrientation)",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "orientation",
+        "flags": [],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": true,
+        "help": "portrait, landscape-left, landscape-right, upside-down, face-up, face-down, or 1..6",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "wait",
+        "flags": [
+          "--wait"
+        ],
+        "action": "store",
+        "type": "dur_syntax",
+        "choices": null,
+        "nargs": null,
+        "default": 3.0,
+        "required": false,
+        "help": "app seconds to wait for the interface to turn (default 3)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "hard_timeout",
+        "flags": [
+          "--deadline",
+          "--timeout"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop the command after S wall seconds with error \"timeout\" (exit 5); --timeout is the same option (to bound an --expect-* check use --expect-timeout, a label wait --wait). Default: 60 s plus the time the command itself asks for",
+        "metavar": "S",
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": [
+          1
+        ]
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          2,
+          3
+        ]
+      }
+    ],
+    "mutex": []
+  },
+  "inherits": null
+}

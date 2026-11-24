@@ -1,0 +1,127 @@
+{
+  "name": "artifacts",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline_client_main.artifacts_as_caller",
+    "json": "always",
+    "human": "frostline_client_main.artifacts_as_caller",
+    "mcp": {},
+    "guard": {
+      "device_gate": "exempt",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 20
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_client_main.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py"
+    ],
+    "policy": [
+      "artifacts",
+      "help"
+    ],
+    "skill": true,
+    "cli_only": "MCP resources and fl.artifacts use the same bounded store."
+  },
+  "grammar": {
+    "prog": "frostline artifacts",
+    "description": null,
+    "epilog": "examples:\n  frostline artifacts list\n  frostline artifacts read 00000000000000000000000000000000 --length 4096\n  frostline artifacts save 00000000000000000000000000000000 ~/takes/lane1/take.mp4",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "action",
+        "flags": [],
+        "action": "subparsers",
+        "type": "str",
+        "choices": [
+          "list",
+          "read",
+          "save"
+        ],
+        "nargs": "A...",
+        "default": null,
+        "required": true,
+        "help": null,
+        "metavar": null,
+        "const": null,
+        "choice_help": [
+          {
+            "name": "list",
+            "help": "list artifacts from this account across runs",
+            "metavar": "list"
+          },
+          {
+            "name": "read",
+            "help": "read one byte range as base64 JSON",
+            "metavar": "read"
+          },
+          {
+            "name": "save",
+            "help": "copy one whole artifact to a file of yours",
+            "metavar": "save"
+          }
+        ]
+      },
+      {
+        "name": "hard_timeout",
+        "flags": [
+          "--deadline",
+          "--timeout"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop the command after S wall seconds with error \"timeout\" (exit 5); --timeout is the same option (to bound an --expect-* check use --expect-timeout, a label wait --wait). Default: 20 s plus the time the command itself asks for",
+        "metavar": "S",
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": [
+          1
+        ]
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          2
+        ]
+      }
+    ],
+    "mutex": []
+  },
+  "inherits": null
+}

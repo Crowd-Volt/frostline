@@ -1,0 +1,268 @@
+{
+  "name": "strip",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_human.render:fallback",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 300
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py"
+    ],
+    "policy": [
+      "strip",
+      "free"
+    ],
+    "skill": false,
+    "cli_only": "Use code mode for typed device operations.",
+    "not_in_skill": "Reference surface outside the agent quickstart."
+  },
+  "grammar": {
+    "prog": "frostline strip",
+    "description": null,
+    "epilog": "examples:\n  frostline strip /tmp/take\n  frostline strip /tmp/take --every 50 --from 200 --to 900\n  frostline strip /tmp/take --element \"Card\" --count 8",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "recording",
+        "flags": [],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": true,
+        "help": "a frostline record directory",
+        "metavar": null,
+        "const": null,
+        "io_kind": "in-dir"
+      },
+      {
+        "name": "out",
+        "flags": [
+          "--out"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "directory for strip.png (default: the recording)",
+        "metavar": null,
+        "const": null,
+        "io_kind": "out-dir"
+      },
+      {
+        "name": "name",
+        "flags": [
+          "--name"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "every",
+        "flags": [
+          "--every"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "one tile every MS of app time",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "count",
+        "flags": [
+          "--count"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": 12,
+        "required": false,
+        "help": "tiles over the window (default 12)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "from",
+        "flags": [
+          "--from"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "window start, ms from the first frame",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "to",
+        "flags": [
+          "--to"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "window end, ms from the first frame",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "cols",
+        "flags": [
+          "--cols"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": null,
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "crop",
+        "flags": [
+          "--crop"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "x,y,w,h in points",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "element",
+        "flags": [
+          "--element"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "crop to this element's bounds over the window (needs a motion export)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "motion",
+        "flags": [
+          "--motion"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "the motion export (default: RECORDING/motion)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "hard_timeout",
+        "flags": [
+          "--deadline",
+          "--timeout"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop the command after S wall seconds with error \"timeout\" (exit 5); --timeout is the same option (to bound an --expect-* check use --expect-timeout, a label wait --wait). Default: 300 s plus the time the command itself asks for",
+        "metavar": "S",
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": [
+          1
+        ]
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12
+        ]
+      }
+    ],
+    "mutex": []
+  },
+  "inherits": null
+}

@@ -1,0 +1,354 @@
+{
+  "name": "capture",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_human.render:fallback",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": null
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py",
+      "frostline_record.py"
+    ],
+    "policy": [
+      "capture",
+      "busy"
+    ],
+    "skill": false,
+    "cli_only": "This route has no dedicated tool in the current MCP surface.",
+    "not_in_skill": "Reference surface outside the agent quickstart."
+  },
+  "grammar": {
+    "prog": "frostline capture",
+    "description": null,
+    "epilog": "examples:\n  frostline capture /tmp/clip --app SampleApp --flow pan.yaml --scale 3 --fps 60\n  frostline capture /tmp/clip --app SampleApp --setup open-map.yaml --check \"visible:Search\" --flow pan.yaml\n  frostline capture /tmp/clip --app SampleApp --flow pan.yaml --time-scale auto   (a slowed clock for a smooth 60 fps clip)\n  frostline capture /tmp/clip --app SampleApp --flow pan.yaml --time-scale 16 --no-rehearse",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "out",
+        "flags": [],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": true,
+        "help": "a new directory: capture.mp4, capture.json, take-tsN/ (frames + times), flow-tsN/ (the flow report)",
+        "metavar": null,
+        "const": null,
+        "io_kind": "out-dir"
+      },
+      {
+        "name": "app",
+        "flags": [
+          "--app"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": true,
+        "help": "the added app name (frostline apps)",
+        "metavar": null,
+        "const": null,
+        "io_kind": "in-dir"
+      },
+      {
+        "name": "flow",
+        "flags": [
+          "--flow"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": true,
+        "help": "the flow to capture (.yaml Maestro subset, or .json run with --live)",
+        "metavar": null,
+        "const": null,
+        "io_kind": "in-file"
+      },
+      {
+        "name": "setup",
+        "flags": [
+          "--setup"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "a flow that reaches the screen first; it runs before the recorder starts and is not in the clip",
+        "metavar": "FLOW",
+        "const": null
+      },
+      {
+        "name": "check",
+        "flags": [
+          "--check"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "must hold before the recorder starts (after --setup), else nothing is recorded and capture fails with exit 16 and a screenshot: visible:LABEL, gone:LABEL or pixel:X,Y,W,H=RRGGBB@P (frostline expect --help). Repeatable; checked in the rehearsal and in every take",
+        "metavar": "COND",
+        "const": null
+      },
+      {
+        "name": "check_timeout",
+        "flags": [
+          "--check-timeout"
+        ],
+        "action": "store",
+        "type": "dur_syntax",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "app seconds to wait for --check (default 10)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "retries",
+        "flags": [
+          "--retries"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "takes to add at the next time scale when the app's own present rate shows the scale was too low (more than 10 %% of its motion intervals late) or frames were missed (default 1 with --time-scale auto, 0 with N)",
+        "metavar": "K",
+        "const": null
+      },
+      {
+        "name": "scale",
+        "flags": [
+          "--scale"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": [
+          "1",
+          "2",
+          "3"
+        ],
+        "nargs": null,
+        "default": "3",
+        "required": false,
+        "help": "the screen scale the app sees and the clip has (default 3)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "fps",
+        "flags": [
+          "--fps"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": 60,
+        "required": false,
+        "help": "the clip's frame rate (default 60)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "time_scale",
+        "flags": [
+          "--time-scale"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": "1",
+        "required": false,
+        "help": "1 (default): the app's clock runs in real time, as for a user; the clip is what a real run looks like, with the frames this box could present. N, or auto (from a rehearsal's measured frame cost), slows the app's clock for a smooth clip: opt in, because a slowed clock breaks what an app times (undo windows, debounces, toasts)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "rehearse",
+        "flags": [
+          "--rehearse"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "with --time-scale 1 or N: also rehearse the flow once first (auto always does)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "seconds",
+        "flags": [
+          "--seconds"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "the longest take in app seconds (default up to 120 within the raw frame budget)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "max_missed",
+        "flags": [
+          "--max-missed"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "presented frames the take may miss before capture fails (default 0 with --time-scale auto or N; with 1 the missed frames are reported, not failed: the clip shows real time)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "max_mb",
+        "flags": [
+          "--max-mb"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": 24576,
+        "required": false,
+        "help": "the take fails when its frames pass this before the flow ends (default 24576: about 30 s of 3x at 60 fps)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "no_rehearse",
+        "flags": [
+          "--no-rehearse"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "skip the rehearsal of --time-scale auto (needs --time-scale N)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "up_arg",
+        "flags": [
+          "--up-arg"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "an extra argument for both launches, repeatable (--up-arg=--location --up-arg=25.8,-80.2 --up-arg=--variant --up-arg=alertallow)",
+        "metavar": "ARG",
+        "const": null
+      },
+      {
+        "name": "hard_timeout",
+        "flags": [
+          "--deadline",
+          "--timeout"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop the command after S wall seconds with error \"timeout\" (exit 5); --timeout is the same option (to bound an --expect-* check use --expect-timeout, a label wait --wait). Default: no limit",
+        "metavar": "S",
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": [
+          1
+        ]
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17
+        ]
+      }
+    ],
+    "mutex": []
+  },
+  "inherits": null
+}

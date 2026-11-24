@@ -1,0 +1,339 @@
+{
+  "name": "logs",
+  "aliases": [
+    "log"
+  ],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_human.render:fallback",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 60
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_commands/host.py",
+      "frostline_commands/logs.py",
+      "frostline_commands/schema.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py",
+      "frostline_report.py",
+      "frostline_run.py",
+      "frostline_runs.py"
+    ],
+    "policy": [
+      "logs",
+      "free"
+    ],
+    "skill": true,
+    "cli_only": "Use code mode for typed device operations."
+  },
+  "grammar": {
+    "prog": "frostline logs",
+    "description": null,
+    "epilog": "examples:\n  frostline logs --native --tail 40\n  frostline logs --grep Error",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "js",
+        "flags": [
+          "--js"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": null,
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "native",
+        "flags": [
+          "--native"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "the app process stderr: the app's own lines (NSLog, print, crashes); --all adds the runtime's",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "app_stdout",
+        "flags": [
+          "--app-stdout"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "the app process stdout",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "launcher",
+        "flags": [
+          "--launcher"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "what the launcher wrote for the run (run-sh.log)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "service",
+        "flags": [
+          "--service"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "a device service's stderr; `--service list` names the ones this run has",
+        "metavar": "NAME",
+        "const": null
+      },
+      {
+        "name": "run",
+        "flags": [
+          "--run"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "read a run record instead of the live session: last, or a run name (frostline run list). Lines are scrubbed of secrets",
+        "metavar": "NAME",
+        "const": null
+      },
+      {
+        "name": "all",
+        "flags": [
+          "--all"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "--native: also the runtime's own lines (frostline-*, linux-display, darling:, FLIndiumMetal, unimplemented syscalls, the write guard, objc duplicates inside the runtime), hidden by default",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "since",
+        "flags": [
+          "--since"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "js only: the last S seconds",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "cursor",
+        "flags": [
+          "--cursor"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "byte offset from a previous call",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "broker_window",
+        "flags": [
+          "--broker-window"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "tail",
+        "flags": [
+          "--tail"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "the last N lines (N matches with --grep), read back from the end of the whole file",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "head",
+        "flags": [
+          "--head"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "with --run: the first N lines (N matches with --grep) instead of the last",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "grep",
+        "flags": [
+          "--grep"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "a Python regular expression (a|b for \"a or b\"). With --run the whole file is searched and the answer says how many lines matched (matches) and how many it does not show (not_shown)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "level",
+        "flags": [
+          "--level"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": [
+          "trace",
+          "info",
+          "warn",
+          "error",
+          "fatal"
+        ],
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "js only: this level and above",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "hard_timeout",
+        "flags": [
+          "--deadline",
+          "--timeout"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop the command after S wall seconds with error \"timeout\" (exit 5); --timeout is the same option (to bound an --expect-* check use --expect-timeout, a label wait --wait). Default: 60 s plus the time the command itself asks for",
+        "metavar": "S",
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": []
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ]
+      }
+    ],
+    "mutex": [
+      {
+        "required": false,
+        "members": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      }
+    ]
+  },
+  "inherits": null
+}

@@ -1,0 +1,478 @@
+{
+  "name": "key",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_human.RENDER.key.<lambda>",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 60
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_commands/host.py",
+      "frostline_commands/input.py",
+      "frostline_commands/schema.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py"
+    ],
+    "policy": [
+      "key",
+      "free"
+    ],
+    "skill": false,
+    "not_in_skill": "See the CLI help for this command.",
+    "cli_only": "Use code mode for typed device operations."
+  },
+  "grammar": {
+    "prog": "frostline key",
+    "description": null,
+    "epilog": "examples:\n  frostline key return\n  frostline key left --hold 800ms\n  frostline key ctrl+left\n  frostline key --down up   (stays down until: frostline key --up up | --up all)\n  frostline key --timeline 'up@0-3000,left@1000-1800'   (accelerate, steer left for 0.8 s)",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "name",
+        "flags": [],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": "?",
+        "default": null,
+        "required": false,
+        "help": "a key or a chord: return, space, escape, left/right/up/down, shift, ctrl, alt, cmd, f1-f12, home, end, pageup, pagedown, a-z, 0-9; chords join with + (ctrl+left)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "count",
+        "flags": [
+          "--count"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": 1,
+        "required": false,
+        "help": null,
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "hold",
+        "flags": [
+          "--hold"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "keep the key (or chord) down this long: 800ms, 1.5s (app time)",
+        "metavar": "DUR",
+        "const": null
+      },
+      {
+        "name": "gap",
+        "flags": [
+          "--gap"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "between repeats (default 40ms)",
+        "metavar": "DUR",
+        "const": null
+      },
+      {
+        "name": "down",
+        "flags": [
+          "--down"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "press and leave down",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "up",
+        "flags": [
+          "--up"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "release (NAME all = every key held with --down)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "timeline",
+        "flags": [
+          "--timeline"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "KEY@START-END[,...] in ms or s, one schedule (overlapping holds)",
+        "metavar": "SPEC",
+        "const": null
+      },
+      {
+        "name": "expect_visible",
+        "flags": [
+          "--expect-visible"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "this label is on screen afterwards (repeatable)",
+        "metavar": "LABEL",
+        "const": null
+      },
+      {
+        "name": "expect_gone",
+        "flags": [
+          "--expect-gone"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "this label is no longer on screen afterwards (repeatable)",
+        "metavar": "LABEL",
+        "const": null
+      },
+      {
+        "name": "expect_pixel",
+        "flags": [
+          "--expect-pixel"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "X,Y=RRGGBB (that point is that colour) or X,Y,W,H=RRGGBB@P (P %% of the region is); see frostline expect --help",
+        "metavar": "COND",
+        "const": null
+      },
+      {
+        "name": "expect_change",
+        "flags": [
+          "--expect-change"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "the screen changed (pixels) after the action",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "expect_navigated",
+        "flags": [
+          "--expect-navigated"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "another screen: most visible labels are different",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "expect_contains",
+        "flags": [
+          "--expect-contains"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "labels match as substrings",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "expect_timeout",
+        "flags": [
+          "--expect-timeout"
+        ],
+        "action": "store",
+        "type": "dur_syntax",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "app seconds to wait for it (default 10); wall:S = host seconds",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "step",
+        "flags": [
+          "--step"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "a name for this step in the failure (default \"step\")",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "only",
+        "flags": [
+          "--only"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": [
+          "buttons",
+          "fields",
+          "text",
+          "all"
+        ],
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "return compact screen rows of the selected roles and what changed",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "no_wait",
+        "flags": [
+          "--no-wait"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "return as soon as the input is delivered (no effect, no settle_ms)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "settle_timeout",
+        "flags": [
+          "--settle-timeout"
+        ],
+        "action": "store",
+        "type": "dur_syntax",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "app seconds to wait for the screen to be still (default 5); wall:S = host seconds",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "surprise_key",
+        "flags": [
+          "--surprise-key"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "acknowledge repeated results using this project baseline key",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "keep_target",
+        "flags": [
+          "--keep-target"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "keep a fresh pin for this exact label in acknowledgements",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "surprise_config",
+        "flags": [
+          "--surprise-config"
+        ],
+        "action": "store",
+        "type": "surprise_config",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "verify_settle",
+        "flags": [
+          "--verify-settle"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "also watch the upper screen and recheck the tree and compositor before returning",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "strict",
+        "flags": [
+          "--strict"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "exit 18 (no-effect) when neither the screen nor the tree changed",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "hard_timeout",
+        "flags": [
+          "--deadline",
+          "--timeout"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop the command after S wall seconds with error \"timeout\" (exit 5); --timeout is the same option (to bound an --expect-* check use --expect-timeout, a label wait --wait). Default: 60 s plus the time the command itself asks for",
+        "metavar": "S",
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": [
+          1
+        ]
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          24
+        ]
+      },
+      {
+        "title": "expectation (the command fails, exit 16, with a screenshot, unless this happens after it)",
+        "description": null,
+        "members": [
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ]
+      },
+      {
+        "title": "waiting (on by default: return when the screen has changed and is still again)",
+        "description": null,
+        "members": [
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23
+        ]
+      }
+    ],
+    "mutex": []
+  },
+  "inherits": null
+}

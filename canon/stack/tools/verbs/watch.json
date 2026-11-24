@@ -1,0 +1,183 @@
+{
+  "name": "watch",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline_client_main.watch_as_caller",
+    "json": "always",
+    "human": "frostline_client_main.watch_as_caller",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": true,
+      "default_deadline_s": 90
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_client_main.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py"
+    ],
+    "policy": [
+      "watch",
+      "help"
+    ],
+    "skill": false,
+    "cli_only": "Use d.watch in execute.",
+    "not_in_skill": "See the CLI help for this command."
+  },
+  "grammar": {
+    "prog": "frostline watch",
+    "description": null,
+    "epilog": "examples:\n  frostline watch --element Card --during steps.json",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "element",
+        "flags": [
+          "--element"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "accessibility label, identifier or #layer ID",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "rect",
+        "flags": [
+          "--rect"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "fixed x,y,w,h in points",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "during",
+        "flags": [
+          "--during"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": true,
+        "help": "JSON list of {name,args} device calls, or - for stdin",
+        "metavar": "FILE",
+        "const": null
+      },
+      {
+        "name": "frames",
+        "flags": [
+          "--frames"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": 8,
+        "required": false,
+        "help": "2 to 12 evenly spaced samples (default 8)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "scale",
+        "flags": [
+          "--scale"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": [
+          "1",
+          "native"
+        ],
+        "nargs": null,
+        "default": "1",
+        "required": false,
+        "help": "native crops need a smaller region or fewer samples",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "hard_timeout",
+        "flags": [
+          "--deadline",
+          "--timeout"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop the command after S wall seconds with error \"timeout\" (exit 5); --timeout is the same option (to bound an --expect-* check use --expect-timeout, a label wait --wait). Default: 90 s plus the time the command itself asks for",
+        "metavar": "S",
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": []
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ]
+      }
+    ],
+    "mutex": [
+      {
+        "required": true,
+        "members": [
+          1,
+          2
+        ]
+      }
+    ]
+  },
+  "inherits": null
+}

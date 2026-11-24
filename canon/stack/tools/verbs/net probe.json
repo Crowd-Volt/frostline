@@ -1,0 +1,124 @@
+{
+  "name": "net probe",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_human.RENDER.net.r_net",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 300
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_net_probe.py",
+      "frostline_parser.py"
+    ],
+    "policy": [
+      "net",
+      "help"
+    ],
+    "skill": true,
+    "cli_only": "Use frostline net probe to check a declared or observed backend."
+  },
+  "grammar": {
+    "prog": "frostline net probe",
+    "description": null,
+    "epilog": null,
+    "usage": null,
+    "formatter": "HelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "url",
+        "flags": [],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": true,
+        "help": null,
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "method",
+        "flags": [
+          "--method"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": [
+          "GET",
+          "HEAD"
+        ],
+        "nargs": null,
+        "default": "GET",
+        "required": false,
+        "help": null,
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "contains",
+        "flags": [
+          "--contains"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "look for this UTF-8 text in the first 64 KiB of a GET response",
+        "metavar": null,
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": [
+          1
+        ]
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          2,
+          3
+        ]
+      }
+    ],
+    "mutex": []
+  },
+  "inherits": null
+}

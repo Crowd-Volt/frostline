@@ -1,0 +1,660 @@
+{
+  "name": "setup",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline_setup.main",
+    "json": "local",
+    "human": "frostline_setup.main",
+    "mcp": {},
+    "guard": {
+      "device_gate": "exempt",
+      "shared_box": "member inspection only",
+      "stdin": true,
+      "default_deadline_s": 300
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py",
+      "frostline_setup.py"
+    ],
+    "policy": [
+      "setup",
+      "help"
+    ],
+    "skill": false,
+    "cli_only": "Runtime or local installation entry point.",
+    "not_in_skill": "Reference surface outside the agent quickstart."
+  },
+  "grammar": {
+    "prog": "frostline setup",
+    "description": "Get the iOS 26.5 simulator runtime from Apple, check every file, and prepare this machine to run apps.",
+    "epilog": "examples:\n  frostline setup                 download, check and prepare (about 12 min on a 4-CPU VM)\n  frostline setup --status        what is installed\n  frostline setup --verify --deep re-check every file of the installed runtime\n  frostline setup --json          one JSON object on stdout, plain progress on stderr (CI, agents)\n  frostline setup --import-from ~/Downloads/iOS_26.5.dmg   use a runtime you already have\n  frostline setup --export /data/fl-state.zst   one file with this machine's prepared runtime\n  ssh a cat /data/fl-state.zst | frostline setup --import -   set up from it (no download)\n",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "build",
+        "flags": [
+          "--build"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "arch",
+        "flags": [
+          "--arch"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "key",
+        "flags": [
+          "--key"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": [
+          "ios-26.5-23F77-arm64",
+          "ios-27.2-24B8117-arm64"
+        ],
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "cache_dir",
+        "flags": [
+          "--cache-dir"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "where the runtime lives (default $FROSTLINE_STATE/cache on an installed box)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "tools_dir",
+        "flags": [
+          "--tools-dir"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "import_from",
+        "flags": [
+          "--import-from"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "an existing runtime: .simruntime, RuntimeRoot or an Xcode .dmg (no download)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "export_state",
+        "flags": [
+          "--export"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "canon4.24: write this machine's prepared runtime to FILE (zstd; - for stdout) for --import on another machine",
+        "metavar": "FILE",
+        "const": null,
+        "io_kind": "out-file"
+      },
+      {
+        "name": "import_state",
+        "flags": [
+          "--import"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "canon4.24: set up from a --export FILE (- for stdin) instead of downloading; every file is checked against the pinned manifest again",
+        "metavar": "FILE",
+        "const": null,
+        "io_kind": "in-file"
+      },
+      {
+        "name": "keep_archive",
+        "flags": [
+          "--keep-archive"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "keep_work",
+        "flags": [
+          "--keep-work"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "force",
+        "flags": [
+          "--force"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "set the runtime up again even if one is installed",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "export_image",
+        "flags": [
+          "--export-image"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "canon4.26: write this machine's sealed runtime as the kit-pinned read-only squashfs image (needs squashfs-tools) for --import-image on CI hosts",
+        "metavar": "FILE",
+        "const": null
+      },
+      {
+        "name": "import_image",
+        "flags": [
+          "--import-image"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "canon4.26: set up from a runtime image (- for stdin): no unpack, 8.65 GB on disk; mounted read-only; launches run without the shared cache",
+        "metavar": "FILE",
+        "const": null
+      },
+      {
+        "name": "min_free_gb",
+        "flags": [
+          "--min-free-gb"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "never leave less than this free (default 10; 1 with --import-image)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "jobs",
+        "flags": [
+          "--jobs"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "connections",
+        "flags": [
+          "--connections"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": 4,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "base_layer_module",
+        "flags": [
+          "--base-layer-module"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "list",
+        "flags": [
+          "--list"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "iOS builds this kit can set up",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "status",
+        "flags": [
+          "--status"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "what is installed or in progress",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "verify",
+        "flags": [
+          "--verify"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "re-check the installed runtime (file metadata)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "deep",
+        "flags": [
+          "--deep"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "with --verify: re-hash every file (slow)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "fetch_tools",
+        "flags": [
+          "--fetch-tools"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "json",
+        "flags": [
+          "--json"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "print one JSON object on stdout (default when stdout is not a terminal)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "verbose",
+        "flags": [
+          "-v",
+          "--verbose"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "show every step",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "quiet",
+        "flags": [
+          "-q",
+          "--quiet"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "print only the result and errors",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "yes",
+        "flags": [
+          "-y",
+          "--yes"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "never ask (setup asks nothing today; accepted for scripts)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "runtime_tools",
+        "flags": [
+          "--runtime-tools"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "lab 4 L4-0066: extract and verify the runtime's shared-cache builder and order files for an existing layer (from --runtime-tools-dmg, the runtime DMG)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "runtime_tools_dmg",
+        "flags": [
+          "--runtime-tools-dmg"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "with --runtime-tools: the runtime DMG (its files are verified against the pinned manifest)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "runtime_layer",
+        "flags": [
+          "--runtime-layer"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "with --runtime-tools: the published layer (default <cache>/runtimes/<key>)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "no_prewarm",
+        "flags": [
+          "--no-prewarm"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "skip the first launch that does this machine's one-time work",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "prewarm_app",
+        "flags": [
+          "--prewarm-app"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": [],
+        "required": false,
+        "help": "canon4.12 (lab 4 L4-0060): also launch this simulator .app once at the end of setup (its own verdicts and readahead record); repeatable",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "prewarm_variant",
+        "flags": [
+          "--prewarm-variant"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": "",
+        "required": false,
+        "help": "variant for the prewarm launches (the one later launches use)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "log",
+        "flags": [
+          "--log"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "write the full log here (default $FROSTLINE_STATE/logs/setup-TIME.log)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "derive",
+        "flags": [
+          "--derive"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "only (re)build the launch inputs from the installed runtime",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "refresh_custody",
+        "flags": [
+          "--refresh-custody"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "xctest_platform",
+        "flags": [
+          "--xctest-platform"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "your Xcode (26.6 or later), copied from a Mac: Xcode.app, or its iPhoneSimulator.platform (or that platform's Developer folder); only frostline test needs it",
+        "metavar": null,
+        "const": null,
+        "io_kind": "in-dir"
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": []
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36
+        ]
+      }
+    ],
+    "mutex": []
+  },
+  "inherits": null
+}

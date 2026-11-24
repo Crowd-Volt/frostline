@@ -1,0 +1,112 @@
+{
+  "name": "stats",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_human.render:fallback",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 300
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_commands/host.py",
+      "frostline_commands/observation.py",
+      "frostline_commands/schema.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py",
+      "frostline_ps.py",
+      "frostline_stats.py"
+    ],
+    "policy": [
+      "stats",
+      "free"
+    ],
+    "skill": false,
+    "not_in_skill": "See the CLI help for this command.",
+    "cli_only": "Use code mode for typed device operations."
+  },
+  "grammar": {
+    "prog": "frostline stats",
+    "description": null,
+    "epilog": "examples:\n  frostline stats --seconds 5 --json\n  frostline up Game --framestats; frostline stats --seconds 10   (the app's own frame rate)",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "seconds",
+        "flags": [
+          "--seconds"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": 5.0,
+        "required": false,
+        "help": "the window, in wall seconds (default 5; 0.2 to 600)",
+        "metavar": "N",
+        "const": null
+      },
+      {
+        "name": "hard_timeout",
+        "flags": [
+          "--deadline",
+          "--timeout"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop the command after S wall seconds with error \"timeout\" (exit 5); --timeout is the same option (to bound an --expect-* check use --expect-timeout, a label wait --wait). Default: 300 s plus the time the command itself asks for",
+        "metavar": "S",
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": []
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          1,
+          2
+        ]
+      }
+    ],
+    "mutex": []
+  },
+  "inherits": null
+}

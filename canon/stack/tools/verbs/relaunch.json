@@ -1,0 +1,273 @@
+{
+  "name": "relaunch",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_human.RENDER.relaunch.<lambda>",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 300
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_commands/host.py",
+      "frostline_commands/lifecycle.py",
+      "frostline_commands/schema.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py"
+    ],
+    "policy": [
+      "relaunch",
+      "free"
+    ],
+    "skill": false,
+    "not_in_skill": "See the CLI help for this command.",
+    "cli_only": "Use code mode for typed device operations."
+  },
+  "grammar": {
+    "prog": "frostline relaunch",
+    "description": null,
+    "epilog": "examples:\n  frostline relaunch\n  frostline relaunch --clear-state",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "timeout",
+        "flags": [
+          "--timeout"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": 120,
+        "required": false,
+        "help": null,
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "clear_state",
+        "flags": [
+          "--clear-state"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "start from the launch-time app data (Maestro clearState)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "keychain",
+        "flags": [
+          "--keychain"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "with --clear-state: also delete the app's keychain items (the default)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "keep_keychain",
+        "flags": [
+          "--keep-keychain"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "with --clear-state: keep the app's keychain items",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "force",
+        "flags": [
+          "--force"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "with --clear-state: also delete a group container another installed app on this device uses (default: keep it, warn)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "reset",
+        "flags": [
+          "--reset"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "reset this application-home path (relative to /Users/runner) to the launch-time seed; repeatable",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "state_from",
+        "flags": [
+          "--state-from"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "start the next generation from this tree (a directory under the run)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "keep_all_state",
+        "flags": [
+          "--keep-all-state"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "do not apply the default resets",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "app",
+        "flags": [
+          "--app"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "run this .app build instead (restaged and verified; needs a session with the device host: up --dev). The device jobs and LaunchServices stay up",
+        "metavar": null,
+        "const": null,
+        "io_kind": "in-dir"
+      },
+      {
+        "name": "until",
+        "flags": [
+          "--until"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": [
+          "first-ui",
+          "ready"
+        ],
+        "nargs": null,
+        "default": "ready",
+        "required": false,
+        "help": "return at the first UI frame, or when ready (default)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "app_only",
+        "flags": [
+          "--app-only"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "keep the device's display and system services running; restart only the app process (same bundle id, Info.plist and entitlements; refused, with the reason, when the build needs a full relaunch)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "deadline",
+        "flags": [
+          "--deadline"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop the command after S wall seconds with error \"timeout\" (exit 5), whatever it waits for (--timeout here is the limit of the condition). Default: no limit of its own",
+        "metavar": "S",
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": []
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12
+        ]
+      }
+    ],
+    "mutex": []
+  },
+  "inherits": null
+}

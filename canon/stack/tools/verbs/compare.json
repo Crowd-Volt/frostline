@@ -1,0 +1,247 @@
+{
+  "name": "compare",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_client_main.compare_as_caller",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 300,
+      "caller_handler": "compare_as_caller"
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_client_main.py",
+      "frostline_cliux.py",
+      "frostline_compare.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py",
+      "frostline_users.py"
+    ],
+    "policy": [
+      "compare",
+      "help"
+    ],
+    "skill": false,
+    "cli_only": "This route has no dedicated tool in the current MCP surface.",
+    "not_in_skill": "Reference surface outside the agent quickstart."
+  },
+  "grammar": {
+    "prog": "frostline compare",
+    "description": null,
+    "epilog": "examples:\n  frostline compare --base-app build/Base.app --head-app build/Head.app --flow login.yaml",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "base_app",
+        "flags": [
+          "--base-app"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "base simulator .app bundle",
+        "metavar": "PATH.app",
+        "const": null,
+        "io_kind": "in-dir"
+      },
+      {
+        "name": "head_app",
+        "flags": [
+          "--head-app"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "head simulator .app bundle",
+        "metavar": "PATH.app",
+        "const": null,
+        "io_kind": "in-dir"
+      },
+      {
+        "name": "max_stage_mb",
+        "flags": [
+          "--max-stage-mb"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "maximum total staged input size in MiB for --base-app/--head-app/--flow (default 2048)",
+        "metavar": "MB",
+        "const": null
+      },
+      {
+        "name": "flow",
+        "flags": [
+          "--flow"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "Maestro flow file to run on both builds",
+        "metavar": "FILE.yaml",
+        "const": null,
+        "io_kind": "in-file"
+      },
+      {
+        "name": "out",
+        "flags": [
+          "--out"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "where the pictures and the result go (default frostline-compare-NAME-BASE-HEAD)",
+        "metavar": "DIR",
+        "const": null,
+        "io_kind": "out-dir"
+      },
+      {
+        "name": "approve",
+        "flags": [
+          "--approve"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "a JSON or YAML list of {step, region?, labels?} a reviewer accepted: those changes report approved and do not fail",
+        "metavar": "FILE",
+        "const": null
+      },
+      {
+        "name": "report_only",
+        "flags": [
+          "--report-only"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "always exit 0; the report and result say what changed",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "pixels",
+        "flags": [
+          "--pixels"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": [
+          "measured",
+          "off"
+        ],
+        "nargs": null,
+        "default": "measured",
+        "required": false,
+        "help": "measured: pictures compared with the noise between the two base runs left out; off: rows only",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "head_ready",
+        "flags": [
+          "--head-ready"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "the label the head shows when it is ready, before the flow starts on the head build",
+        "metavar": "TEXT",
+        "const": null
+      },
+      {
+        "name": "hard_timeout",
+        "flags": [
+          "--deadline",
+          "--timeout"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop the command after S wall seconds with error \"timeout\" (exit 5); --timeout is the same option (to bound an --expect-* check use --expect-timeout, a label wait --wait). Default: 300 s plus the time the command itself asks for",
+        "metavar": "S",
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": []
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ]
+      }
+    ],
+    "mutex": []
+  },
+  "inherits": null
+}

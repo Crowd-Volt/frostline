@@ -11,17 +11,30 @@ from frostline_commands.schema import code_mode_contracts
 
 
 def render_manifest(template: str) -> str:
+    verb_sources = Path(__file__).resolve().parent / "verbs"
+    verbs = {}
+    for path in sorted(verb_sources.glob("*.json")):
+        if path.stem in ("root", "env_keep"):
+            continue
+        source = json.loads(path.read_text(encoding="utf-8"))
+        name = source["name"]
+        if name != path.stem:
+            raise ValueError(f"Verb name {name!r} does not match {path.name}")
+        verbs[name] = source["manifest"]
+
+    # Keep the migration export in sync with the still-live legacy registry.
+    for command in COMMANDS:
+        for name, entry in command.manifest_verbs.items():
+            if verbs.get(name) != entry:
+                raise ValueError(f"Legacy registry differs from verbs/{name}.json")
+
     sections = {
         "route": {
             key: value
             for command in COMMANDS
             for key, value in command.manifest_routes.items()
         },
-        "verb": {
-            key: value
-            for command in COMMANDS
-            for key, value in command.manifest_verbs.items()
-        },
+        "verb": verbs,
         "call": code_mode_contracts(COMMANDS),
     }
     seen: set[tuple[str, str]] = set()

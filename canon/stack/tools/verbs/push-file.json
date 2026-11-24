@@ -1,0 +1,157 @@
+{
+  "name": "push-file",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_human.RENDER.push-file.r_push",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 600
+    },
+    "kit": [
+      "appdata.py",
+      "frostline.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py"
+    ],
+    "policy": [
+      "push-file",
+      "free"
+    ],
+    "skill": false,
+    "cli_only": "Use code mode for typed device operations.",
+    "not_in_skill": "Reference surface outside the agent quickstart."
+  },
+  "grammar": {
+    "prog": "frostline push-file",
+    "description": null,
+    "epilog": "examples:\n  frostline push-file KeePassium vault.kdbx                Documents/vault.kdbx (On My iPhone > KeePassium)\n  frostline push-file Delta game.nes --to files             On My iPhone (the document picker lists it)\n  frostline push-file MyApp seed.json \"Library/Application Support/seed.json\" --to home",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "app",
+        "flags": [],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": true,
+        "help": "the app (added name, bundle id or .app path)",
+        "metavar": null,
+        "const": null,
+        "io_kind": "in-dir"
+      },
+      {
+        "name": "source",
+        "flags": [],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": true,
+        "help": "a file or folder (- = a tar on stdin)",
+        "metavar": null,
+        "const": null,
+        "io_kind": "in-file"
+      },
+      {
+        "name": "dest",
+        "flags": [],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": "?",
+        "default": null,
+        "required": false,
+        "help": "the name or relative path inside the place (end with / for a folder); default SOURCE's name",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "to",
+        "flags": [
+          "--to"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": [
+          "documents",
+          "files",
+          "home"
+        ],
+        "nargs": null,
+        "default": "documents",
+        "required": false,
+        "help": "documents (default), files (On My iPhone) or home",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "hard_timeout",
+        "flags": [
+          "--deadline",
+          "--timeout"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop the command after S wall seconds with error \"timeout\" (exit 5); --timeout is the same option (to bound an --expect-* check use --expect-timeout, a label wait --wait). Default: 600 s plus the time the command itself asks for",
+        "metavar": "S",
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          4,
+          5
+        ]
+      }
+    ],
+    "mutex": []
+  },
+  "inherits": null
+}

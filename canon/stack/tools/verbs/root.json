@@ -1,0 +1,736 @@
+{
+  "prog": "frostline",
+  "description": "frostline: agent CLI for one iOS simulator app session on ARM64 Linux (setup, up --app, test, mcp, ...).",
+  "epilog": "also: frostline setup [--status|--verify|--derive|--xctest-platform DIR] (the iOS runtime, once); frostline mcp (the tools over MCP stdio); frostline skill (the agent cheat sheet, docs/agent/SKILL.md). See docs/ALPHA-QUICKSTART.md.",
+  "usage": null,
+  "formatter": "HelpFormatter",
+  "allow_abbrev": false,
+  "defaults": {},
+  "arguments": [
+    {
+      "name": "help",
+      "flags": [
+        "-h",
+        "--help"
+      ],
+      "action": "help",
+      "type": "str",
+      "choices": null,
+      "nargs": 0,
+      "default": "==SUPPRESS==",
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "const": null
+    },
+    {
+      "name": "dev_overlay",
+      "flags": [
+        "--dev-overlay"
+      ],
+      "action": "store",
+      "type": "str",
+      "choices": null,
+      "nargs": null,
+      "default": null,
+      "required": false,
+      "help": "local developer host only: provider artifacts for up (docs/DEV-OVERLAY.md)",
+      "metavar": "DIR",
+      "const": null,
+      "io_kind": "in-dir"
+    },
+    {
+      "name": "cmd",
+      "flags": [],
+      "action": "subparsers",
+      "type": "str",
+      "choices": [
+        "prewarm",
+        "add",
+        "apps",
+        "remove",
+        "data",
+        "push-file",
+        "trust",
+        "bench",
+        "help",
+        "_read-run",
+        "up",
+        "net",
+        "test",
+        "artifacts",
+        "watch",
+        "selftest",
+        "snapshot",
+        "down",
+        "ps",
+        "status",
+        "devices",
+        "screenshot",
+        "gc",
+        "forward",
+        "stats",
+        "do",
+        "open-url",
+        "look",
+        "tap",
+        "rotate",
+        "posture",
+        "appearance",
+        "audio",
+        "ocr",
+        "double-tap",
+        "pinch",
+        "multitouch",
+        "swipe",
+        "record",
+        "capture",
+        "take",
+        "frame",
+        "type",
+        "hold",
+        "key",
+        "locate",
+        "wait-stable",
+        "wait-home",
+        "logs",
+        "wait",
+        "run",
+        "ui-tree",
+        "wait-for",
+        "motion",
+        "explore",
+        "strip",
+        "tap-label",
+        "find",
+        "back",
+        "expect",
+        "doctor",
+        "report",
+        "autopsy",
+        "_shot",
+        "_evidence",
+        "relaunch",
+        "flow",
+        "use",
+        "session",
+        "compare",
+        "_scrub",
+        "ls-prep",
+        "_ls-prep",
+        "_cache-build",
+        "_warm-wait",
+        "_views-gc",
+        "_cache-kick",
+        "_order-check",
+        "_supervise"
+      ],
+      "nargs": "A...",
+      "default": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "const": null,
+      "choice_help": [
+        {
+          "name": "prewarm",
+          "help": "==SUPPRESS==",
+          "metavar": "prewarm"
+        },
+        {
+          "name": "add",
+          "help": "install a simulator build (once per build)",
+          "metavar": "add"
+        },
+        {
+          "name": "apps",
+          "help": "list installed apps",
+          "metavar": "apps"
+        },
+        {
+          "name": "remove",
+          "help": "remove an added app (its copy; its saved data stays: frostline data clear)",
+          "metavar": "remove"
+        },
+        {
+          "name": "data",
+          "help": "the apps' saved data (kept across down/up, as on the simulator): list or erase",
+          "metavar": "data"
+        },
+        {
+          "name": "push-file",
+          "help": "put a file or folder into an app's home on this device (its Documents by default)",
+          "metavar": "push-file"
+        },
+        {
+          "name": "trust",
+          "help": "root certificates every later launch of the selected device trusts",
+          "metavar": "trust"
+        },
+        {
+          "name": "bench",
+          "help": "time what an agent cycle pays on this box (launch, start-up, ui-tree, screenshot, tap) and compare with the performance budgets: exit 0 = within budget (tools/frostline_bench.py)",
+          "metavar": "bench"
+        },
+        {
+          "name": "help",
+          "help": "all commands",
+          "metavar": "help"
+        },
+        {
+          "name": "_read-run",
+          "help": "==SUPPRESS==",
+          "metavar": "_read-run"
+        },
+        {
+          "name": "up",
+          "help": "launch an app and wait for its first screen. Each agent passes its own --device NAME: agents that omit it share the device \"default\"",
+          "metavar": "up"
+        },
+        {
+          "name": "net",
+          "help": "inspect the running device's HTTP(S) connection",
+          "metavar": "net"
+        },
+        {
+          "name": "test",
+          "help": "run an XCTest bundle (JUnit XML + summary)",
+          "metavar": "test"
+        },
+        {
+          "name": "artifacts",
+          "help": "list retained files or read one byte range as the caller",
+          "metavar": "artifacts"
+        },
+        {
+          "name": "watch",
+          "help": "observe a changing region and return a timestamped contact strip",
+          "metavar": "watch"
+        },
+        {
+          "name": "selftest",
+          "help": "check the kit, the derived inputs, systemd --user, the CPU set and disk",
+          "metavar": "selftest"
+        },
+        {
+          "name": "snapshot",
+          "help": "capture live threads, or save, restore, list and remove named app-data snapshots",
+          "metavar": "snapshot"
+        },
+        {
+          "name": "ps",
+          "help": "what is up on this box: devices, whose, how old, time left, and processes left over from ended sessions",
+          "metavar": "ps"
+        },
+        {
+          "name": "devices",
+          "help": "the devices on this host in use: session, state, CPU budget; --all adds ended ones; `devices types` lists screen sizes",
+          "metavar": "devices"
+        },
+        {
+          "name": "gc",
+          "help": "what Frostline keeps on disk that can go (old run and launch records), how much it frees, what each record folder holds, free space against the floor; removes only with --yes, never a pinned or live run",
+          "metavar": "gc"
+        },
+        {
+          "name": "forward",
+          "help": "what this device can reach through its owner's laptop: `forward ls`. A forward is added from the laptop client (frostline forward 8081): the device then reaches ADDRESS:PORT and the connection leaves from the laptop, e.g. to a local dev server or backend only the laptop can reach",
+          "metavar": "forward"
+        },
+        {
+          "name": "stats",
+          "help": "is it smooth, is it leaking: one measured window with the app's frame rate (Metal apps started with up --framestats), what the screen showed (labelled: not the app's rate), and memory and CPU of every process of the device",
+          "metavar": "stats"
+        },
+        {
+          "name": "do",
+          "help": "run a JSON sequence of input actions and label checks from stdin",
+          "metavar": "do"
+        },
+        {
+          "name": "open-url",
+          "help": "deliver a registered URL to the running app and capture a fresh presentation",
+          "metavar": "open-url"
+        },
+        {
+          "name": "look",
+          "help": "read labels, roles, frames and the screen verdict. Request an image, detail crop, or change region",
+          "metavar": "look"
+        },
+        {
+          "name": "rotate",
+          "help": "turn the device; the app's interface follows if the app supports it",
+          "metavar": "rotate"
+        },
+        {
+          "name": "posture",
+          "help": "foldable posture of the running device (iOS 27.1+; started with up --posture): half grants the division scene region the app reads with reservedRegions(kind:); no panel switch yet",
+          "metavar": "posture"
+        },
+        {
+          "name": "appearance",
+          "help": "switch the running device to light or dark, like simctl ui appearance; it survives relaunch",
+          "metavar": "appearance"
+        },
+        {
+          "name": "audio",
+          "help": "the device's sound output, captured on the device clock (16-bit WAV): stats, copy, mux with a frame capture",
+          "metavar": "audio"
+        },
+        {
+          "name": "ocr",
+          "help": "visible text on the current frame: OCR lines with boxes in points",
+          "metavar": "ocr"
+        },
+        {
+          "name": "double-tap",
+          "help": "two taps close together, as one gesture",
+          "metavar": "double-tap"
+        },
+        {
+          "name": "pinch",
+          "help": "two-finger pinch at (x, y): scale > 1 zooms in, < 1 out ",
+          "metavar": "pinch"
+        },
+        {
+          "name": "multitouch",
+          "help": "up to 5 fingers from a JSON path list ",
+          "metavar": "multitouch"
+        },
+        {
+          "name": "capture",
+          "help": "one command: run a flow with the recorder on at the native scale and encode at --fps (real time; --time-scale auto picks a slowed clock)",
+          "metavar": "capture"
+        },
+        {
+          "name": "take",
+          "help": "one call: start the recorder, run the steps, wait until the screen is still, return numbers, flags and one strip",
+          "metavar": "take"
+        },
+        {
+          "name": "frame",
+          "help": "freeze the device clock, advance exactly N frames, resume: every frame rendered and kept",
+          "metavar": "frame"
+        },
+        {
+          "name": "locate",
+          "help": "deterministic element locator over current rows (label, role, position, next-to, ordinals); returns up to 5 candidates with scores and resolved/ambiguous",
+          "metavar": "locate"
+        },
+        {
+          "name": "wait",
+          "help": "block until something is true: first-ui, ready, device-gone, cache-ready, background-idle, quiet, run-done NAME, file PATH",
+          "metavar": "wait"
+        },
+        {
+          "name": "run",
+          "help": "run sandboxed JavaScript or TypeScript next to the device (`run -c SCRIPT | -`), or inspect past runs (`run show|list`)",
+          "metavar": "run"
+        },
+        {
+          "name": "ui-tree",
+          "help": "what is on screen: labelled elements with their tap centres (readable rows in a terminal or with --text; JSON in a pipe or with --json)",
+          "metavar": "ui-tree"
+        },
+        {
+          "name": "wait-for",
+          "help": "wait until a label is on screen (or --gone); returns its node",
+          "metavar": "wait-for"
+        },
+        {
+          "name": "motion",
+          "help": "per-element motion: what moved, timelines, curve fits, stutter (the app's per-frame layer export)",
+          "metavar": "motion"
+        },
+        {
+          "name": "explore",
+          "help": "crawl an app within a budget and report what looks wrong on every screen",
+          "metavar": "explore"
+        },
+        {
+          "name": "strip",
+          "help": "contact sheet of a recording at fixed app-time steps (PNG)",
+          "metavar": "strip"
+        },
+        {
+          "name": "expect",
+          "help": "stop a drive here unless the screen is what the next step assumes (exit 16, screenshot + tree)",
+          "metavar": "expect"
+        },
+        {
+          "name": "report",
+          "help": "one scrubbed, audited .tar.gz bug bundle for the last session (never uploads)",
+          "metavar": "report"
+        },
+        {
+          "name": "autopsy",
+          "help": "fast structured JSON forensics bundle for a crashed, hung or failed run",
+          "metavar": "autopsy"
+        },
+        {
+          "name": "flow",
+          "help": "run a flow: a scoreboard flow (.json, the canonical format) or a Maestro subset (.yaml)",
+          "metavar": "flow"
+        },
+        {
+          "name": "use",
+          "help": "set, show or clear the default device of your agent session (needs one: frostline session start); a session starts on its own device a-ID",
+          "metavar": "use"
+        },
+        {
+          "name": "session",
+          "help": "one agent = one session = its own device: start a session (prints the line that makes a shell it), list yours, end one",
+          "metavar": "session"
+        },
+        {
+          "name": "compare",
+          "help": "compare two simulator builds of your app with the same staged flow: the base runs twice (what differs between those runs is noise), the head once; exit 41 when a step changed, 0 when none did or every change is in --approve FILE, 11 when the flow failed, 40 infrastructure",
+          "metavar": "compare"
+        },
+        {
+          "name": "ls-prep",
+          "help": "seed the LaunchServices store and keep an app's registration (one services launch)",
+          "metavar": "ls-prep"
+        }
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "title": "positional arguments",
+      "description": null,
+      "members": [
+        2
+      ]
+    },
+    {
+      "title": "options",
+      "description": null,
+      "members": [
+        0,
+        1
+      ]
+    }
+  ],
+  "mutex": [],
+  "uncatalogued": {
+    "exec": {
+      "prog": "frostline exec",
+      "description": "frostline exec: run a simulator-runtime Mach-O to completion on an up device, headless (lab 3 v48, L3-0273).",
+      "epilog": null,
+      "usage": null,
+      "formatter": "HelpFormatter",
+      "allow_abbrev": true,
+      "defaults": {},
+      "arguments": [
+        {
+          "name": "help",
+          "flags": [
+            "-h",
+            "--help"
+          ],
+          "action": "help",
+          "type": "str",
+          "choices": null,
+          "nargs": 0,
+          "default": "==SUPPRESS==",
+          "required": false,
+          "help": "show this help message and exit",
+          "metavar": null,
+          "const": null
+        },
+        {
+          "name": "map",
+          "flags": [
+            "--map"
+          ],
+          "action": "append",
+          "type": "str",
+          "choices": null,
+          "nargs": null,
+          "default": [],
+          "required": false,
+          "help": "show host directory HOST at /GUEST; without :/GUEST exec picks a unique name (/fl-<hash>)",
+          "metavar": "HOST[:/GUEST]",
+          "const": null,
+          "io_kind": "in-dir"
+        },
+        {
+          "name": "same_path",
+          "flags": [
+            "--same-path"
+          ],
+          "action": "append",
+          "type": "str",
+          "choices": null,
+          "nargs": null,
+          "default": [],
+          "required": false,
+          "help": "lab 3 v58: show host directory HOST at its own absolute path inside the device (an identity map, read-only); HOST=GUEST shows HOST at the absolute path GUEST (a staged copy at its original path)",
+          "metavar": "HOST[=GUEST]",
+          "const": null,
+          "io_kind": "in-dir"
+        },
+        {
+          "name": "same_path_rw",
+          "flags": [
+            "--same-path-rw"
+          ],
+          "action": "storetrue",
+          "type": "str",
+          "choices": null,
+          "nargs": 0,
+          "default": false,
+          "required": false,
+          "help": "the --same-path directories are writable too (Landlock)",
+          "metavar": null,
+          "const": true
+        },
+        {
+          "name": "env",
+          "flags": [
+            "--env"
+          ],
+          "action": "append",
+          "type": "str",
+          "choices": null,
+          "nargs": null,
+          "default": [],
+          "required": false,
+          "help": "extra environment for the tool",
+          "metavar": "K=V",
+          "const": null
+        },
+        {
+          "name": "timeout",
+          "flags": [
+            "--timeout"
+          ],
+          "action": "store",
+          "type": "float",
+          "choices": null,
+          "nargs": null,
+          "default": null,
+          "required": false,
+          "help": "kill the tool after S seconds (exit 124); 0 = none (default 1800, or FROSTLINE_EXEC_TIMEOUT)",
+          "metavar": null,
+          "const": null
+        },
+        {
+          "name": "cwd",
+          "flags": [
+            "--cwd"
+          ],
+          "action": "store",
+          "type": "str",
+          "choices": null,
+          "nargs": null,
+          "default": null,
+          "required": false,
+          "help": "working directory: a mapped guest path (default: the first map, else a scratch dir)",
+          "metavar": null,
+          "const": null
+        },
+        {
+          "name": "up",
+          "flags": [
+            "--up"
+          ],
+          "action": "store",
+          "type": "str",
+          "choices": null,
+          "nargs": "?",
+          "default": null,
+          "required": false,
+          "help": "no device up: start one with this app first (default Settings) and leave it up",
+          "metavar": "APP",
+          "const": "settings",
+          "io_kind": "in-dir"
+        },
+        {
+          "name": "json",
+          "flags": [
+            "--json"
+          ],
+          "action": "storetrue",
+          "type": "str",
+          "choices": null,
+          "nargs": 0,
+          "default": false,
+          "required": false,
+          "help": "one JSON summary line on stderr after the tool ends",
+          "metavar": null,
+          "const": true
+        },
+        {
+          "name": "report",
+          "flags": [
+            "--report"
+          ],
+          "action": "store",
+          "type": "str",
+          "choices": null,
+          "nargs": null,
+          "default": null,
+          "required": false,
+          "help": "write the JSON summary to this file",
+          "metavar": null,
+          "const": null,
+          "io_kind": "out-file"
+        },
+        {
+          "name": "diag",
+          "flags": [
+            "--diag"
+          ],
+          "action": "store",
+          "type": "str",
+          "choices": null,
+          "nargs": null,
+          "default": null,
+          "required": false,
+          "help": "keep Darling's own diagnostics in this file (default: kept only when the tool fails)",
+          "metavar": null,
+          "const": null,
+          "io_kind": "out-file"
+        },
+        {
+          "name": "tls_guard",
+          "flags": [
+            "--tls-guard"
+          ],
+          "action": "storetrue",
+          "type": "str",
+          "choices": null,
+          "nargs": 0,
+          "default": false,
+          "required": false,
+          "help": "insert the launch TLS guard (as apps get; prints one stderr line)",
+          "metavar": null,
+          "const": true
+        },
+        {
+          "name": "no_subst",
+          "flags": [
+            "--no-subst"
+          ],
+          "action": "storetrue",
+          "type": "str",
+          "choices": null,
+          "nargs": 0,
+          "default": false,
+          "required": false,
+          "help": "leave {MAP} / {MAPn} in PROGRAM, ARGS, --cwd and --env as they are",
+          "metavar": null,
+          "const": true
+        },
+        {
+          "name": "umask",
+          "flags": [
+            "--umask"
+          ],
+          "action": "store",
+          "type": "<lambda>",
+          "choices": null,
+          "nargs": null,
+          "default": null,
+          "required": false,
+          "help": "the tool's umask (octal; the installed client passes 000 so the caller can remove what the tool writes)",
+          "metavar": null,
+          "const": null
+        },
+        {
+          "name": "check",
+          "flags": [
+            "--check"
+          ],
+          "action": "storetrue",
+          "type": "str",
+          "choices": null,
+          "nargs": 0,
+          "default": false,
+          "required": false,
+          "help": "exit 0 if a device is up and ready for exec, else 125; runs nothing",
+          "metavar": null,
+          "const": true
+        },
+        {
+          "name": "cleanup",
+          "flags": [
+            "--cleanup"
+          ],
+          "action": "store",
+          "type": "str",
+          "choices": null,
+          "nargs": null,
+          "default": null,
+          "required": false,
+          "help": "==SUPPRESS==",
+          "metavar": "DIR",
+          "const": null,
+          "io_kind": "in-dir"
+        },
+        {
+          "name": "program",
+          "flags": [],
+          "action": "store",
+          "type": "str",
+          "choices": null,
+          "nargs": "?",
+          "default": null,
+          "required": false,
+          "help": null,
+          "metavar": null,
+          "const": null,
+          "io_kind": "in-file"
+        },
+        {
+          "name": "args",
+          "flags": [],
+          "action": "store",
+          "type": "str",
+          "choices": null,
+          "nargs": "...",
+          "default": null,
+          "required": true,
+          "help": null,
+          "metavar": null,
+          "const": null
+        }
+      ],
+      "groups": [
+        {
+          "title": "positional arguments",
+          "description": null,
+          "members": [
+            16,
+            17
+          ]
+        },
+        {
+          "title": "options",
+          "description": null,
+          "members": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ]
+        }
+      ],
+      "mutex": []
+    }
+  }
+}

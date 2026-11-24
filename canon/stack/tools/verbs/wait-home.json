@@ -1,0 +1,109 @@
+{
+  "name": "wait-home",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_human.render:fallback",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 300
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_commands/conditions.py",
+      "frostline_commands/host.py",
+      "frostline_commands/schema.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py"
+    ],
+    "policy": [
+      "wait-home",
+      "free"
+    ],
+    "skill": false,
+    "cli_only": "This route has no dedicated tool in the current MCP surface.",
+    "not_in_skill": "Reference surface outside the agent quickstart."
+  },
+  "grammar": {
+    "prog": "frostline wait-home",
+    "description": null,
+    "epilog": "examples:\n  frostline wait-home --timeout 60",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "timeout",
+        "flags": [
+          "--timeout"
+        ],
+        "action": "store",
+        "type": "dur_syntax",
+        "choices": null,
+        "nargs": null,
+        "default": 60,
+        "required": false,
+        "help": "app seconds (default 60); wall:S = host seconds",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "deadline",
+        "flags": [
+          "--deadline"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop the command after S wall seconds with error \"timeout\" (exit 5), whatever it waits for (--timeout here is the limit of the condition). Default: no limit of its own",
+        "metavar": "S",
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": []
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          1,
+          2
+        ]
+      }
+    ],
+    "mutex": []
+  },
+  "inherits": null
+}

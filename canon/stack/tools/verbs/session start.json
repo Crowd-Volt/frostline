@@ -1,0 +1,35 @@
+{
+  "name": "session start",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_client_main.session_as_caller",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 300,
+      "caller_handler": "session_as_caller"
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_client_main.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py",
+      "frostline_session.py"
+    ],
+    "policy": [
+      "session",
+      "help"
+    ],
+    "skill": true,
+    "cli_only": "This route has no dedicated tool in the current MCP surface."
+  },
+  "grammar": null,
+  "inherits": "session"
+}

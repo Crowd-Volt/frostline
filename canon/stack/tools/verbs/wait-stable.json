@@ -1,0 +1,204 @@
+{
+  "name": "wait-stable",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_human.RENDER.wait-stable.<lambda>",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 300
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_commands/conditions.py",
+      "frostline_commands/host.py",
+      "frostline_commands/schema.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py"
+    ],
+    "policy": [
+      "wait-stable",
+      "free"
+    ],
+    "skill": false,
+    "not_in_skill": "See the CLI help for this command.",
+    "cli_only": "Use code mode for typed device operations."
+  },
+  "grammar": {
+    "prog": "frostline wait-stable",
+    "description": null,
+    "epilog": "examples:\n  frostline wait-stable 500 --timeout 15\n  frostline wait-stable 500 --or-after 5\n  frostline wait-stable 500 --ignore 0,100,402,300",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "ms",
+        "flags": [],
+        "action": "store",
+        "type": "dur_ms",
+        "choices": null,
+        "nargs": "?",
+        "default": 1000,
+        "required": false,
+        "help": "the frame must stay the same this long: ms of app time (default 1000)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "timeout",
+        "flags": [
+          "--timeout"
+        ],
+        "action": "store",
+        "type": "dur_syntax",
+        "choices": null,
+        "nargs": null,
+        "default": 15,
+        "required": false,
+        "help": "app seconds (default 15); wall:S = host seconds",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "whole",
+        "flags": [
+          "--whole"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "require every pixel, including the status bar, to stay unchanged for MS (unless limited by a region or mask)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "or_after",
+        "flags": [
+          "--or-after"
+        ],
+        "action": "store",
+        "type": "dur_syntax",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop waiting after S app seconds and answer ok with still: false and what is moving (where, how much of the screen, which labels), instead of failing at --timeout",
+        "metavar": "S",
+        "const": null
+      },
+      {
+        "name": "region",
+        "flags": [
+          "--region"
+        ],
+        "action": "append",
+        "type": "_rect_arg",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "watch only this rectangle, in points (repeatable; counted in screen tiles of about 67 x 64 points)",
+        "metavar": "X,Y,W,H",
+        "const": null
+      },
+      {
+        "name": "ignore",
+        "flags": [
+          "--ignore"
+        ],
+        "action": "append",
+        "type": "_rect_arg",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "do not watch this rectangle: a video, a map, a looping animation (repeatable)",
+        "metavar": "X,Y,W,H",
+        "const": null
+      },
+      {
+        "name": "allow_moving",
+        "flags": [
+          "--allow-moving"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "this share of the screen may keep moving while the rest is still (default 12)",
+        "metavar": "PCT",
+        "const": null
+      },
+      {
+        "name": "deadline",
+        "flags": [
+          "--deadline"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop the command after S wall seconds with error \"timeout\" (exit 5), whatever it waits for (--timeout here is the limit of the condition). Default: no limit of its own",
+        "metavar": "S",
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": [
+          1
+        ]
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ]
+      }
+    ],
+    "mutex": []
+  },
+  "inherits": null
+}

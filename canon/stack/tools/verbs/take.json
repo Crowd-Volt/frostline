@@ -1,0 +1,451 @@
+{
+  "name": "take",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_human.render:fallback",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 300
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_core.py",
+      "frostline_frame.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py"
+    ],
+    "policy": [
+      "take",
+      "free"
+    ],
+    "skill": false,
+    "cli_only": "Use code mode for typed device operations.",
+    "not_in_skill": "Reference surface outside the agent quickstart."
+  },
+  "grammar": {
+    "prog": "frostline take",
+    "description": null,
+    "epilog": "examples:\n  frostline take /tmp/take1 --step 'tap-label \"General\"'\n  frostline take /tmp/take1 --flow open-card.yaml --motion \"Card\" --video\n  frostline take /tmp/take1 --step 'tap-label \"General\"' --scale 2\n  frostline take /tmp/take1 --frame-step 60 --frames 90 --pause-at 10 --step 'tap-label \"General\"' --motion General",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "out",
+        "flags": [],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": true,
+        "help": "a new directory: take/ (frames, frames.json, summary), strip.png, take.json, video.mkv with --video",
+        "metavar": null,
+        "const": null,
+        "io_kind": "out-dir"
+      },
+      {
+        "name": "step",
+        "flags": [
+          "--step"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "a frostline command to run while recording, without the word frostline (repeatable, in order)",
+        "metavar": "CMD",
+        "const": null
+      },
+      {
+        "name": "flow",
+        "flags": [
+          "--flow"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "a flow file to run while recording (repeatable)",
+        "metavar": "FILE",
+        "const": null,
+        "io_kind": "in-file"
+      },
+      {
+        "name": "until_still",
+        "flags": [
+          "--until-still"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": 800,
+        "required": false,
+        "help": "stop when the screen has been still this long, app ms (default 800)",
+        "metavar": "MS",
+        "const": null
+      },
+      {
+        "name": "max_s",
+        "flags": [
+          "--max-s"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "the longest take in app seconds (default up to 30 within the native raw budget); at time scale N it costs S x N host seconds, at most 600",
+        "metavar": "S",
+        "const": null
+      },
+      {
+        "name": "tail",
+        "flags": [
+          "--tail"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": 400,
+        "required": false,
+        "help": "keep recording this long after the screen is still: a change in it is a late layout shift (default 400 app ms)",
+        "metavar": "MS",
+        "const": null
+      },
+      {
+        "name": "assertion",
+        "flags": [
+          "--assert"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "a check on the take, pass or fail per line, no picture needed (repeatable): still_at<=MS, changes=N, late_frames<=N, no:flicker|gap|late-change|blank|missed|position-jump|never-still, moved:ELEMENT, duration:ELEMENT=LO..HI (ms), curve:ELEMENT=NAME, overshoot:ELEMENT<=PCT; the element ones need --motion. A failed check makes the take fail with error expectation",
+        "metavar": "CHECK",
+        "const": null
+      },
+      {
+        "name": "map",
+        "flags": [
+          "--map"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "also write change-map.png: one frame-sized picture, brightness = how often each part of the screen changed, every changed region boxed and named by the ui-tree element it overlaps (text beside it: element, region, first and last change)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "tiles",
+        "flags": [
+          "--tiles"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": 12,
+        "required": false,
+        "help": "tiles in strip.png, chosen at the change points (default 12)",
+        "metavar": "N",
+        "const": null
+      },
+      {
+        "name": "motion",
+        "flags": [
+          "--motion"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "time this element (needs the app to export layers: duration, curve, overshoot, stutter); repeatable",
+        "metavar": "ELEMENT",
+        "const": null
+      },
+      {
+        "name": "video",
+        "flags": [
+          "--video"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "also write video.mkv (a person will watch it: an agent does not need it)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "fps",
+        "flags": [
+          "--fps"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "keep at most this many frames per app second. Native recording budgets every raw present.",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "scale",
+        "flags": [
+          "--scale"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": [
+          "2",
+          "3"
+        ],
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "frames at this scale instead of the presented 402x874: 2 is the middle option (5.6 MB a frame, 27 ms of render), 3 the app's own scale",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "native",
+        "flags": [
+          "--native"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "frames at the app's own 3x: 12.6 MB and about 43 ms of render each, so a take stops at --max-mb after about 330 frames",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "quality",
+        "flags": [
+          "--quality"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": [
+          "fast",
+          "full"
+        ],
+        "nargs": null,
+        "default": "fast",
+        "required": false,
+        "help": "with --scale/--native: fast (video as the frames arrive) or full (lossless PNG)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "max_mb",
+        "flags": [
+          "--max-mb"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": 4096,
+        "required": false,
+        "help": "a safety stop for the recorder (default 4096)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "frame_step",
+        "flags": [
+          "--frame-step"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "deterministic frames: the device clock stands still at each frame time (1/HZ apart) until the device is idle, one frame is rendered and saved, then the clock moves on. The steps run while the take is paused at --pause-at. Use `frostline up APP --variant framestep --status-bar-time 9:41` to enable frame stepping and pin the display clock across takes.",
+        "metavar": "HZ",
+        "const": null
+      },
+      {
+        "name": "frames",
+        "flags": [
+          "--frames"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "with --frame-step: how many frames (default --max-s x HZ, else 90)",
+        "metavar": "N",
+        "const": null
+      },
+      {
+        "name": "pause_at",
+        "flags": [
+          "--pause-at"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "with --frame-step: the frame the steps start after (default 2 with steps)",
+        "metavar": "K",
+        "const": null
+      },
+      {
+        "name": "save",
+        "flags": [
+          "--save"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": "all",
+        "required": false,
+        "help": "with --frame-step: which frames to keep as PNG (default all; every frame is hashed)",
+        "metavar": "all|none|K,K",
+        "const": null
+      },
+      {
+        "name": "quiet_ms",
+        "flags": [
+          "--quiet-ms"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": "MS",
+        "const": null
+      },
+      {
+        "name": "quiet_core",
+        "flags": [
+          "--quiet-core"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": "C",
+        "const": null
+      },
+      {
+        "name": "hard_timeout",
+        "flags": [
+          "--deadline",
+          "--timeout"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop the command after S wall seconds with error \"timeout\" (exit 5); --timeout is the same option (to bound an --expect-* check use --expect-timeout, a label wait --wait). Default: 300 s plus the time the command itself asks for",
+        "metavar": "S",
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": [
+          1
+        ]
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23
+        ]
+      }
+    ],
+    "mutex": []
+  },
+  "inherits": null
+}

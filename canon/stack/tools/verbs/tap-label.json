@@ -1,0 +1,587 @@
+{
+  "name": "tap-label",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_human.RENDER.tap-label.r_taplabel",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 60
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_cliux.py",
+      "frostline_commands/host.py",
+      "frostline_commands/input.py",
+      "frostline_commands/schema.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_look.py",
+      "frostline_parser.py",
+      "frostline_tapjudge.py"
+    ],
+    "policy": [
+      "tap-label",
+      "free"
+    ],
+    "skill": true,
+    "cli_only": "Use code mode for typed device operations."
+  },
+  "grammar": {
+    "prog": "frostline tap-label",
+    "description": null,
+    "epilog": "examples:\n  frostline tap-label \"Settings\"\n  frostline tap-label \"Sign\" --contains --wait 5",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "label",
+        "flags": [],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": true,
+        "help": null,
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "contains",
+        "flags": [
+          "--contains"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": null,
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "exact",
+        "flags": [
+          "--exact"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "match the whole label (the default; the opposite of --contains)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "index",
+        "flags": [
+          "--index"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": null,
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "unique",
+        "flags": [
+          "--unique"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "require exactly one visible match without scrolling or ranking candidates",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "wait",
+        "flags": [
+          "--wait"
+        ],
+        "action": "store",
+        "type": "dur_syntax",
+        "choices": null,
+        "nargs": null,
+        "default": 0,
+        "required": false,
+        "help": "keep looking up to S app seconds (wall:S = host seconds)",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "hold",
+        "flags": [
+          "--hold"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": 80,
+        "required": false,
+        "help": null,
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "no_settle",
+        "flags": [
+          "--no-settle"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "tap the first read (no wait for the screen to settle)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "drawn",
+        "flags": [
+          "--drawn"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "only matches drawn on screen (ink in the frame, or OCR)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "allow_occluded",
+        "flags": [
+          "--allow-occluded"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "also tap a match the keyboard covers (as before)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "strict_hit",
+        "flags": [
+          "--strict-hit"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "fail (occluded) when every match is covered by another view (hit false), as XCUITest refuses; default: wait, then tap and warn (occluded_tap)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "scroll",
+        "flags": [
+          "--scroll"
+        ],
+        "action": "store",
+        "type": "int",
+        "choices": null,
+        "nargs": null,
+        "default": 0,
+        "required": false,
+        "help": "perf(ax): when no match is on screen, scroll up to N pages (at most 100) and look again after each. A default read lists only the visible part of a long list. The largest visible scroll view moves, the way its own content offset says (right in any orientation); the search ends at the end of that view's content or when a page does not move it, not when labels repeat. The view stays where the search stops, found or not; the result's scroll says where (pages, stopped, offset). Default 0: look at the screen as it is",
+        "metavar": "N",
+        "const": null
+      },
+      {
+        "name": "scroll_dir",
+        "flags": [
+          "--scroll-dir"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": [
+          "down",
+          "up"
+        ],
+        "nargs": null,
+        "default": "down",
+        "required": false,
+        "help": "with --scroll: down = later content (the default), up = earlier content, along the scroll view's own axis",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "expect_visible",
+        "flags": [
+          "--expect-visible"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "this label is on screen afterwards (repeatable)",
+        "metavar": "LABEL",
+        "const": null
+      },
+      {
+        "name": "expect_gone",
+        "flags": [
+          "--expect-gone"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "this label is no longer on screen afterwards (repeatable)",
+        "metavar": "LABEL",
+        "const": null
+      },
+      {
+        "name": "expect_pixel",
+        "flags": [
+          "--expect-pixel"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "X,Y=RRGGBB (that point is that colour) or X,Y,W,H=RRGGBB@P (P %% of the region is); see frostline expect --help",
+        "metavar": "COND",
+        "const": null
+      },
+      {
+        "name": "expect_change",
+        "flags": [
+          "--expect-change"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "the screen changed (pixels) after the action",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "expect_navigated",
+        "flags": [
+          "--expect-navigated"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "another screen: most visible labels are different",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "expect_contains",
+        "flags": [
+          "--expect-contains"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "labels match as substrings",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "expect_timeout",
+        "flags": [
+          "--expect-timeout"
+        ],
+        "action": "store",
+        "type": "dur_syntax",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "app seconds to wait for it (default 10); wall:S = host seconds",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "step",
+        "flags": [
+          "--step"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "a name for this step in the failure (default \"step\")",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "only",
+        "flags": [
+          "--only"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": [
+          "buttons",
+          "fields",
+          "text",
+          "all"
+        ],
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "return compact screen rows of the selected roles and what changed",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "no_wait",
+        "flags": [
+          "--no-wait"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "return as soon as the input is delivered (no effect, no settle_ms)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "settle_timeout",
+        "flags": [
+          "--settle-timeout"
+        ],
+        "action": "store",
+        "type": "dur_syntax",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "app seconds to wait for the screen to be still (default 5); wall:S = host seconds",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "surprise_key",
+        "flags": [
+          "--surprise-key"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "acknowledge repeated results using this project baseline key",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "keep_target",
+        "flags": [
+          "--keep-target"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "keep a fresh pin for this exact label in acknowledgements",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "surprise_config",
+        "flags": [
+          "--surprise-config"
+        ],
+        "action": "store",
+        "type": "surprise_config",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "verify_settle",
+        "flags": [
+          "--verify-settle"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "also watch the upper screen and recheck the tree and compositor before returning",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "strict",
+        "flags": [
+          "--strict"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "exit 18 (no-effect) when neither the screen nor the tree changed",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "hard_timeout",
+        "flags": [
+          "--deadline",
+          "--timeout"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop the command after S wall seconds with error \"timeout\" (exit 5); --timeout is the same option (to bound an --expect-* check use --expect-timeout, a label wait --wait). Default: 60 s plus the time the command itself asks for",
+        "metavar": "S",
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": [
+          1
+        ]
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          30
+        ]
+      },
+      {
+        "title": "expectation (the command fails, exit 16, with a screenshot, unless this happens after it)",
+        "description": null,
+        "members": [
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21
+        ]
+      },
+      {
+        "title": "waiting (on by default: return when the screen has changed and is still again)",
+        "description": null,
+        "members": [
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29
+        ]
+      }
+    ],
+    "mutex": [
+      {
+        "required": false,
+        "members": [
+          4,
+          5
+        ]
+      }
+    ]
+  },
+  "inherits": null
+}

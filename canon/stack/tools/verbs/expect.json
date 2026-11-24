@@ -1,0 +1,221 @@
+{
+  "name": "expect",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_human.render:fallback",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 300
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_commands/conditions.py",
+      "frostline_commands/host.py",
+      "frostline_commands/schema.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py"
+    ],
+    "policy": [
+      "expect",
+      "free"
+    ],
+    "skill": false,
+    "not_in_skill": "See the CLI help for this command.",
+    "cli_only": "Use code mode for typed device operations."
+  },
+  "grammar": {
+    "prog": "frostline expect",
+    "description": null,
+    "epilog": "examples:\n  frostline expect --visible \"24 events nearby\" --timeout 30 --step feed-loaded\n  frostline expect --gone \"Loading\" --timeout 20\n  frostline tap 64 230 --expect-change --step open-result   (the same check on an action)",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "arguments": [
+      {
+        "name": "help",
+        "flags": [
+          "-h",
+          "--help"
+        ],
+        "action": "help",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": "==SUPPRESS==",
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "visible",
+        "flags": [
+          "--visible"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "this label is on screen (repeatable)",
+        "metavar": "LABEL",
+        "const": null
+      },
+      {
+        "name": "gone",
+        "flags": [
+          "--gone"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "this label is not on screen (repeatable)",
+        "metavar": "LABEL",
+        "const": null
+      },
+      {
+        "name": "pixel",
+        "flags": [
+          "--pixel"
+        ],
+        "action": "append",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "a colour test in display points, for screens without labels (a map, a game, a canvas): X,Y=RRGGBB = that point is that colour; X,Y,W,H=RRGGBB@P = at least P %% of the region is (default 50); ~T = per-channel tolerance (default 24); != = is not. Repeatable. Example: --pixel 0,300,402,300=ff3b30~40@1",
+        "metavar": "COND",
+        "const": null
+      },
+      {
+        "name": "change",
+        "flags": [
+          "--change"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "the screen changes (pixels) from now",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "navigated",
+        "flags": [
+          "--navigated"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "another screen than now: most visible labels are different",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "contains",
+        "flags": [
+          "--contains"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "labels match as substrings",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "timeout",
+        "flags": [
+          "--timeout"
+        ],
+        "action": "store",
+        "type": "dur_syntax",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "app seconds (default 10); wall:S = host seconds",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "step",
+        "flags": [
+          "--step"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "a name for this step in the failure",
+        "metavar": null,
+        "const": null
+      },
+      {
+        "name": "deadline",
+        "flags": [
+          "--deadline"
+        ],
+        "action": "store",
+        "type": "float",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "stop the command after S wall seconds with error \"timeout\" (exit 5), whatever it waits for (--timeout here is the limit of the condition). Default: no limit of its own",
+        "metavar": "S",
+        "const": null
+      }
+    ],
+    "groups": [
+      {
+        "title": "positional arguments",
+        "description": null,
+        "members": []
+      },
+      {
+        "title": "options",
+        "description": null,
+        "members": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9
+        ]
+      }
+    ],
+    "mutex": []
+  },
+  "inherits": null
+}

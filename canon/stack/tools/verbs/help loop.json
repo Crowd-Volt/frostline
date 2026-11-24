@@ -1,0 +1,33 @@
+{
+  "name": "help loop",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline_cliux.loop_lines",
+    "json": "global",
+    "human": "frostline_cliux.loop_lines",
+    "mcp": {},
+    "guard": {
+      "device_gate": "exempt",
+      "shared_box": "member",
+      "stdin": false,
+      "default_deadline_s": 300
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_cliux.py",
+      "frostline_core.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_parser.py"
+    ],
+    "policy": [
+      "help",
+      "free"
+    ],
+    "skill": true,
+    "cli_only": "This route has no dedicated tool in the current MCP surface."
+  },
+  "grammar": null,
+  "inherits": "help"
+}

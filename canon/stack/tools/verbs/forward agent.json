@@ -1,0 +1,37 @@
+{
+  "name": "forward agent",
+  "aliases": [],
+  "impl": "legacy",
+  "manifest": {
+    "parser": "frostline.parser",
+    "json": "global",
+    "human": "frostline_human.render:fallback",
+    "mcp": {},
+    "guard": {
+      "device_gate": "owner",
+      "shared_box": "member",
+      "stdin": true,
+      "default_deadline_s": null
+    },
+    "kit": [
+      "frostline.py",
+      "frostline_core.py",
+      "frostline_forward.py",
+      "frostline_guard.py",
+      "frostline_human.py",
+      "frostline_mount.py",
+      "frostline_nsguard.py",
+      "frostline_parser.py",
+      "frostline_users.py"
+    ],
+    "policy": [
+      "forward",
+      "help"
+    ],
+    "skill": false,
+    "cli_only": "This route has no dedicated tool in the current MCP surface.",
+    "not_in_skill": "Reference surface outside the agent quickstart."
+  },
+  "grammar": null,
+  "inherits": "forward"
+}
