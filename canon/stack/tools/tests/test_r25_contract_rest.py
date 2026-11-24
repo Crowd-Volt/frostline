@@ -22,8 +22,6 @@ sys.path.insert(0, str(TOOLS))
 sys.dont_write_bytecode = True
 import frostline_bench as B  # noqa: E402
 import frostline_client as FCL  # noqa: E402
-import frostline_dev as DV  # noqa: E402
-import frostline_errors as ERR  # noqa: E402
 
 _kit = tempfile.TemporaryDirectory()
 os.environ.setdefault('FROSTLINE_HOME', _kit.name)
@@ -33,27 +31,6 @@ _spec = importlib.util.spec_from_file_location('frostline_r25rest', TOOLS / 'fro
 F = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(F)
 sys.argv = _argv
-
-
-class DevMinutes(unittest.TestCase):
-    def run_dev(self, rest):
-        out = io.StringIO()
-        with mock.patch.object(FCL.P if hasattr(FCL, 'P') else __import__('frostline_project'), 'summary', return_value={'project': '/x'}), \
-                mock.patch('frostline_svc.refuse_service_account'), mock.patch.object(DV, 'dev', side_effect=AssertionError('no stage may run')), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            code = FCL.dev_as_caller(['dev'] + rest, True, False)
-        return code, json.loads(out.getvalue().strip().splitlines()[-1])
-
-    def test_minutes_over_the_limit_is_refused_before_any_stage(self):
-        for value in ('2440', '0'):
-            code, row = self.run_dev(['--minutes', value])
-            self.assertEqual((code, row['error']), (2, 'usage'), value)
-            self.assertIn('1..1440', row['message'])
-
-    def test_partial_has_a_class_and_one_exit_status(self):
-        self.assertIn('dev-partial', ERR.ERROR_CLASSES)
-        self.assertEqual(F.EXIT['dev-partial'], DV.DEV_PARTIAL_EXIT)
-        self.assertEqual(len({v for k, v in F.EXIT.items() if k == 'dev-partial'}), 1)
 
 
 class Gesture(unittest.TestCase):

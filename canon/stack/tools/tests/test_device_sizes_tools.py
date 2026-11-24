@@ -24,7 +24,6 @@ os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-ds-tools-'))
 
 import frostline_core as F  # noqa: E402
-import frostline_dev as FD  # noqa: E402
 import frostline_devices as DEV  # noqa: E402
 import frostline_explore as FX  # noqa: E402
 import frostline_human as FH  # noqa: E402
@@ -380,9 +379,6 @@ class CrossToolContracts(unittest.TestCase):
         types_payload = json.dumps({'ok': True, 'types': [{'id': 'iphone-16'}]}).encode()
         self.assertEqual(FS.only_my_devices(types_payload, ['d1']), types_payload)
 
-        launch = []
-        self.assertEqual(FD.take_up_option(['--device-type', 'iphone-air'], 0, launch), 2)
-        self.assertEqual(launch, ['--device-type=iphone-air'])
 
         img = FX.Image(1179, 2556, b'', points_w=393.0)
         self.assertAlmostEqual(img.scale, 3.0)

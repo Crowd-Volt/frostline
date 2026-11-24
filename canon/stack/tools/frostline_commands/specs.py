@@ -3082,13 +3082,6 @@ class DownArgs:
         help="stop every device of yours (on a shared box only your own; never the "
         "runtime's background device) and report what is left",
     )
-    purge: bool = flag(
-        False,
-        "--purge",
-        action="store_true",
-        help="also delete the kept dev source checkout (a plain down keeps it when "
-        "it fits the keep cap and the filesystem has 50 GiB free; the next dev can reuse prepare)",
-    )
     wait: bool = flag(
         False,
         "--wait",

@@ -248,11 +248,7 @@ class Keeper(unittest.TestCase):
         st = ExitStack()
         self.addCleanup(st.close)
         st.enter_context(mock.patch.dict(os.environ, {'XDG_STATE_HOME': td.name}))
-        self.stopped_devices = []
         st.enter_context(mock.patch.object(SES.subprocess, 'run', self.box.run_cli))
-        self.stop_kw = []
-        st.enter_context(mock.patch('frostline_svc.stop_device', lambda device, live=None, **k: (self.stopped_devices.append(device),
-                                                                                                 self.stop_kw.append(k), [])[2]))
         st.enter_context(mock.patch.object(SES, 'connected', lambda rec: False))
 
     def keep(self, sid, publish_at):
@@ -276,7 +272,6 @@ class Keeper(unittest.TestCase):
         why, said = self.keep('t715chk', publish_at=1005.0)   # the chain's next `up settings`, 5 s after the connection left
         self.assertEqual(why, 'left')
         self.box.untouched(self, 'a-t715chk', 'next-up')
-        self.assertEqual(self.stopped_devices, [], 'the keeper stopped the services of a device a newer session runs on')
         self.assertIn('left alone', said[-1])
         refused = self.box.requests('next-up')
         self.assertEqual(refused[0]['action'], 'refused')
@@ -291,7 +286,6 @@ class Keeper(unittest.TestCase):
         self.assertEqual(rec['state'], 'ended')
         self.assertIn('session keeper: agent session k2 left', rec['stop_by']['why'])
         self.assertEqual(rec['stop_by']['addressed'], {'started_before': 1000.0})
-        self.assertEqual(self.stopped_devices, [])
 
 
     def test_F1_an_up_inside_the_keepers_poll_second_is_left_alone(self):
@@ -313,7 +307,6 @@ class Keeper(unittest.TestCase):
             why = SES.keep_loop('f1', '/client', poll=1.0, clock=lambda: now[0], sleep=sleep, say=said.append)
         self.assertEqual(why, 'left')
         box.untouched(self, 'a-f1', 'next-up')
-        self.assertEqual(self.stopped_devices, [])
 
     def test_F1_the_keeper_wakes_when_the_connection_ends_not_on_its_next_poll(self):
         """real time, real pidfd: the connection is killed at +0.3 s and the next `up` begins at +0.8 s; a keeper polling every
@@ -347,7 +340,7 @@ class Keeper(unittest.TestCase):
     def test_F3_session_end_stops_what_runs_on_the_sessions_device_even_with_a_stale_gone_at(self):
         """REVIEW-1286 F3: gone_at from a disconnect earlier in the grace; the agent came back as a CLI caller and started a session
         on its device; `frostline session end` reported success, deleted the record and left that device up"""
-        from test_dev import FCL
+        import frostline_client_main as FCL
         box = self.box
         SES.start('s1', kind='mcp', pid=os.getpid())
         SES.update('s1', gone_at=1000.0)
@@ -356,12 +349,11 @@ class Keeper(unittest.TestCase):
             rc = FCL.session_as_caller(['session', 'end', 's1'], True)
         self.assertEqual(rc, 0, out.getvalue())
         self.assertEqual(box.record('a-s1')['state'], 'ended')
-        self.assertEqual(self.stopped_devices, [])
         self.assertIsNone(SES.read('s1'))
         self.assertTrue(box.record('a-s1')['stop_by']['why'].startswith('session end'))
 
     def test_F3_session_end_whose_down_failed_keeps_the_session_and_says_so(self):
-        from test_dev import FCL
+        import frostline_client_main as FCL
         SES.start('s2', kind='cli')
         failed = subprocess.CompletedProcess([], 1, (json.dumps({'ok': False, 'error': 'timeout', 'message': 'still tearing down'}) + '\n').encode(), b'')
         with mock.patch.object(SES.subprocess, 'run', lambda argv, **kw: failed), redirect_stdout(io.StringIO()) as out, \
@@ -390,7 +382,6 @@ class Keeper(unittest.TestCase):
         why, said = self.keep('s5', publish_at=None)
         self.assertEqual(why, 'left')
         box.untouched(self, 'a-s5', 'B')
-        self.assertEqual(self.stopped_devices, [])
         self.assertEqual(box.others, [], 'the keeper cleared the saved data of the newer session')
 
     def test_F5b_keeper_leaves_host_processes_and_newer_caller_data_alone(self):
@@ -400,8 +391,6 @@ class Keeper(unittest.TestCase):
         SES.update('s6', anon=True)
         why, said = self.keep('s6', publish_at=None)
         self.assertEqual(why, 'left')
-        self.assertEqual(self.stopped_devices, [])
-        self.assertEqual(self.stop_kw, [])
         self.assertEqual(box.others, [], 'saved data a newer up may be staging for was cleared')
 
 
@@ -700,64 +689,6 @@ class Leftovers(unittest.TestCase):
         self.assertIn('nothing was stopped', nc[0])
         self.assertTrue(any('runs a newer session B' in x for x in sup))
         self.assertTrue(any('started meanwhile on a-2' in x for x in allx))
-
-
-class MemberDown(unittest.TestCase):
-    """REVIEW-1286 F5c/F5d and the test gap: the member client's down (run_down_with_jobs) keeps what belongs to a newer session"""
-
-    def setUp(self):
-        from test_dev import FCL
-        self.C = FCL
-        d = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: __import__('shutil').rmtree(d, ignore_errors=True))
-        env = mock.patch.dict(os.environ, {'HOME': str(d / 'home'), 'XDG_STATE_HOME': str(d / 'state')})
-        env.start()
-        self.addCleanup(env.stop)
-
-    def down(self, argv, answer, json_out=True, text=None):
-        jobs = {'web': {'name': 'web', 'state': 'running', 'session': 'a-2', 'created': 1, 'token': 't1'},
-                'db': {'name': 'db', 'state': 'running', 'scope': 'shared', 'created': 1, 'token': 't2'}}
-        seen = {'stopped': [], 'released': [], 'removed': []}
-        stdout = (text if text is not None else json.dumps(answer) + '\n').encode()
-        fake = mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout=stdout, stderr=b''))
-        C = self.C
-        with mock.patch.object(C, 'subprocess', mock.Mock(run=fake)), mock.patch.object(C, 'DEVICE_ARG', 'a-2'), \
-                mock.patch.object(C, 'dev_source_device', return_value='a-2'), mock.patch.object(C, 'live_device_names', lambda: []), \
-                mock.patch('frostline_svc.names', return_value=list(jobs)), mock.patch('frostline_svc.current', side_effect=lambda n: jobs.get(n)), \
-                mock.patch('frostline_svc.read_users', return_value=[{'device': 'a-2', 'since': 1}]), \
-                mock.patch('frostline_svc.stop', side_effect=lambda n, why: seen['stopped'].append(n) or jobs[n]), \
-                mock.patch('frostline_svc.release_shared', side_effect=lambda n, d, live: (seen['released'].append((n, d)), (jobs[n], True))[1]), \
-                mock.patch('frostline_svc.public', side_effect=lambda j: j), \
-                mock.patch('frostline_devsource.snapshot', return_value={}), \
-                mock.patch('frostline_devsource.remove', side_effect=lambda dev, **k: seen['removed'].append(dev) or []):
-            with redirect_stdout(io.StringIO()):
-                C.run_down_with_jobs(list(argv), list(argv), json_out, False)
-        return seen
-
-    def test_a_person_down_still_takes_the_devices_jobs(self):
-        seen = self.down(['down'], {'ok': True, 'session': 's', 'state': 'ended'})
-        self.assertEqual((seen['stopped'], seen['released'], seen['removed']), (['web'], [('db', 'a-2')], ['a-2']))
-
-    def test_not_current_keeps_everything(self):
-        seen = self.down(['down', '--session', 'old'], {'ok': True, 'already': True, 'not_current': True, 'current': 'new'})
-        self.assertEqual(seen, {'stopped': [], 'released': [], 'removed': []})
-
-    def test_F5a_superseded_keeps_everything(self):
-        seen = self.down(['down'], {'ok': True, 'session': 'A', 'superseded_by': 'B'})
-        self.assertEqual(seen, {'stopped': [], 'released': [], 'removed': []})
-
-    def test_F5c_human_down_session_equals_form_keeps_everything(self):
-        seen = self.down(['down', '--session=old'], None, json_out=False,
-                         text='+ session old is not on device a-2 now (it runs session new): nothing was stopped\n')
-        self.assertEqual(seen, {'stopped': [], 'released': [], 'removed': []})
-
-    def test_F5d_down_all_keeps_what_a_device_that_started_meanwhile_has(self):
-        answer = {'ok': True, 'all': True, 'stopped': [{'device': 'a-1', 'ok': True}, {'device': 'a-2', 'ok': True, 'not_current': True}],
-                  'started_meanwhile': ['a-2']}
-        seen = self.down(['down', '--all'], answer)
-        self.assertEqual(seen['stopped'], [])
-        self.assertNotIn(('db', 'a-2'), seen['released'])
-        self.assertEqual(seen['removed'], ['a-1'])
 
 
 REAL_STOP_EXECS = F.stop_execs

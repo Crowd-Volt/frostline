@@ -18,7 +18,7 @@ file), and a `pgrep -f` loop that matched its own text cost two hours. One verb,
 import os
 import time
 
-CONDITIONS = ('first-ui', 'ready', 'device-gone', 'cache-ready', 'background-idle', 'quiet', 'run-done', 'file')   # `job:NAME` is a Frostline run unless NAME is one of the caller's own jobs (the installed client answers that: frostline_svc.py)
+CONDITIONS = ('first-ui', 'ready', 'device-gone', 'cache-ready', 'background-idle', 'quiet', 'run-done', 'file')
 ALIASES = {'home': 'ready', 'up': 'ready', 'down': 'device-gone', 'gone': 'device-gone', 'cache': 'cache-ready',
            'idle': 'background-idle', 'job': 'run-done', 'run': 'run-done', 'first-frame': 'first-ui'}
 NEEDS_ARG = {'run-done': 'NAME', 'file': 'PATH'}

@@ -173,7 +173,7 @@ def removed_box_command(argv: list[str]) -> str | None:
             return RUN_LOCALLY
     if verb == 'recipe':
         return 'Use `frostline flow FILE`.'
-    if verb in ('dev', 'flb', 'project'):
+    if verb in ('dev', 'flb', 'project') or (verb == 'down' and '--purge' in flags):
         return BUILD_LOCALLY
     if verb == 'compare' and flags & {'--base', '--head', '--repo', '--trust-source'}:
         return BUILD_LOCALLY

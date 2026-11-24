@@ -121,12 +121,6 @@
     "digest": "df66896493ca0348455b585ec4e95ed02a80db109504543ee782c8844be6f42c"
    }
   },
-  "canon/stack/tools/frostline_backend_origin.py": {
-   "offset": {
-    "count": 1,
-    "digest": "67fa09b9c5219904366a38d40341ea988888d55d6441f6e226f5aa7d6dbbcb79"
-   }
-  },
   "canon/stack/tools/frostline_client_main.py": {
    "offset": {
     "count": 1,
@@ -201,6 +195,12 @@
    "offset": {
     "count": 1,
     "digest": "448806e891da821978ed4ef80464a57bf9c78650a932882897732c067e8ef1e0"
+   }
+  },
+  "canon/stack/tools/frostline_net_probe.py": {
+   "offset": {
+    "count": 1,
+    "digest": "67fa09b9c5219904366a38d40341ea988888d55d6441f6e226f5aa7d6dbbcb79"
    }
   },
   "canon/stack/tools/frostline_nsguard.py": {

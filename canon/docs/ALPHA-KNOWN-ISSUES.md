@@ -11,8 +11,8 @@ Build in your checkout or on a build service, select your remote context, then u
 the target with the local client’s `forward allow localhost:8081`, then run `frostline forward 8081`. Use a named forward if
 the app expects a hostname. Use the client’s `forward status` to inspect tunnel health.
 
-B11 removes the box's service runner, project checkout and backend injection. Use the local client for trusted build
-hooks, and upload a built app for each side of a comparison. Older release notes below describe the commands available
+B11 retires `svc`, `job`, box-side source staging, and backend injection. Start and stop your own processes where
+the client runs. Use the local client for trusted build hooks, and upload a built app for each side of a comparison. Older release notes below describe the commands available
 in those releases.
 
 ## WebGL in web views

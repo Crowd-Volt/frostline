@@ -14598,30 +14598,8 @@ def cmd_recipe_save(a):
     return dict(RC.save_answer(a.save_name, dest, where, payload, app_id), bytes=size)
 
 
-def cmd_svc(a, verb=None):
-    """agent-loop lane: `svc` and `job` (frostline_svc.py). The installed client runs them as you (your processes, your state folder);
-    this is the same thing for a CLI that is already you. Never as the service user: it would own your backend."""
-    import frostline_project as PJ
-    import frostline_svc as S
-    verb = verb or a.cmd
-    if INSTALLED or os.geteuid() == 0:   # the installed client answers svc and job as you before the service sees them; a call that reaches
-        # here is the service account's (or root's) own: never start a member's command there
-        raise Fail('usage', '%s runs as you, through the installed frostline command, never as the service account or root' % verb,
-                   next='frostline help %s' % verb)
-    sm = PJ.summary()
-    defs = PJ.read_services(sm['project'])[0] if sm and sm.get('project') else {}
-    try:
-        out = S.run(verb, [a.action] + ([a.name] if a.name else []) + list(a.rest or []),
-                    project={'services': defs, 'root': (sm or {}).get('project')}, device=DEVICE or None)
-    except S.SvcError as e:
-        raise Fail(e.kind, e.message, **e.extra) from None
-    out['text'] = S.lines_of(out)
-    return out
-
-
 def cmd_dev(a):
-    """agent-loop lane: `dev` and `project status` read your repository and start your processes, so the installed client does them as you
-    (frostline_dev.py); a call that reaches the service side is the service account's or root's own and is refused"""
+    """Reject caller-owned workflows at the service entry point."""
     raise Fail('usage', '%s runs as you, through the installed frostline command, never as the service account or root' % a.cmd,
                next='frostline help %s' % a.cmd)
 

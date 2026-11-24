@@ -33,6 +33,13 @@ def last_json(out):
     return json.loads(out.strip().splitlines()[-1])
 
 
+class RetiredWorkflows(unittest.TestCase):
+    def test_down_purge_is_removed_at_the_service_entry_point(self) -> None:
+        reply = last_json(run('down', '--purge', '--json')[1])
+        self.assertEqual(reply['error'], 'removed')
+        self.assertEqual(reply['message'], 'Build on your machine or build service, then upload the app with `frostline add PATH`.')
+
+
 class Minutes(unittest.TestCase):
     def test_any_whole_number(self):
         p = F.parser()

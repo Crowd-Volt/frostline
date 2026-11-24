@@ -165,23 +165,19 @@ def summary(start=None, home=None, uid=None):
     if root is None and not rows:
         return None
     settings, problems = read_project_file(root, uid) if root is not None else ({}, [])
-    services, service_problems = read_services(root, uid) if root is not None else ({}, [])
     native, native_problems = read_native(root, uid) if root is not None else ([], [])
     reload_cfg, reload_problems = read_reload(root, uid) if root is not None else (None, [])
     return {'project': str(root) if root is not None else None, 'recipes': rows, 'cut': cut,
-            'settings': settings, 'settings_problems': problems + service_problems + native_problems + reload_problems,
-            'services': services, 'native': native, 'reload': reload_cfg}
+            'settings': settings, 'settings_problems': problems + native_problems + reload_problems,
+            'native': native, 'reload': reload_cfg}
 
 
 PROJECT_FILE = ('.frostline', 'project.yaml')
 MAX_PROJECT_BYTES = 8 * 1024
 FIXTURE_ROUTE_MAX = 120
-PROJECT_KEYS = ('app', 'default_recipe', 'bundle', 'build', 'backend_env', 'backend_arg', 'visual_parity', 'surprise_mask')
+PROJECT_KEYS = ('app', 'default_recipe', 'bundle', 'build', 'visual_parity', 'surprise_mask')
 PROJECT_KEYS += ('fixture_route',)
-_ENV_RE = re.compile(r'^[A-Z_][A-Z0-9_]{0,63}$')
-_ARG_RE = re.compile(r'^--?[A-Za-z][A-Za-z0-9_.-]{0,62}$')
 BUNDLE_SUFFIXES = ('.app', '.zip', '.tar.gz', '.tgz')
-PROJECT_KEYS += ('backend_origin',)
 _APP_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$')
 
 
@@ -191,9 +187,6 @@ def read_project_file(root, uid=None):
         default_recipe: open-dev   # what `frostline recipe` with no name runs
         bundle: build/MyApp.app    # the built app (.app, .zip, .tar.gz) inside the project: `frostline dev` adds it when it changed
         build: ./scripts/build-sim.sh   # the project's own command that makes the bundle: `frostline dev --build` runs it, nothing else does
-        backend_env: PUBLIC_API_URL   # how `frostline dev --backend URL` tells the app: an environment variable of the commands dev starts
-        backend_origin: https://api.example.test/health   # default configured base or health URL (backend_preflight is accepted as the same setting)
-        backend_arg: --api-url             # or a launch argument of the app, given before the URL (either or both)
         fixture_route: myapp://fixture/list  # repeat for each static route; visible in status and look
     Returns ({key: value}, [problems]); an unreadable, oversized or foreign file is a problem and reads as empty. Unknown keys
     are ignored (a later release may read them)."""
@@ -216,6 +209,8 @@ def read_project_file(root, uid=None):
             text = f.read(MAX_PROJECT_BYTES + 1).decode('utf-8', 'replace')
     except OSError as e:
         return {}, ['cannot read %s: %s' % (path, e.strerror or e)]
+    from frostline_cliux import RUN_LOCALLY
+
     out, problems = {}, []
     for n, raw in enumerate(text.splitlines(), 1):
         if raw[:1] in (' ', '\t'):   # a nested line belongs to a section (services:), not to a top-level key
@@ -230,8 +225,10 @@ def read_project_file(root, uid=None):
         if not sep or not key:
             problems.append('line %d is not "key: value"' % n)
             continue
-        backend_alias = key == 'backend_preflight'
-        if key not in PROJECT_KEYS and not backend_alias:
+        if key in ('services', 'backend_env', 'backend_arg', 'backend_origin', 'backend_preflight'):
+            problems.append(f'line {n}: Removed project key {key}. {RUN_LOCALLY}')
+            continue
+        if key not in PROJECT_KEYS:
             continue
         if key == 'visual_parity' and value not in ('true', 'false'):
             problems.append('line %d: visual_parity takes true or false' % n)
@@ -243,24 +240,12 @@ def read_project_file(root, uid=None):
             problems.append('line %d: %s must be a name' % (n, key))
         elif key == 'bundle' and (not value.endswith(BUNDLE_SUFFIXES) or value.startswith(('/', '~')) or '..' in Path(value).parts or len(value) > 200):
             problems.append('line %d: bundle is a built .app, .zip or .tar.gz inside the project (a relative path without ..)' % n)
-        elif key == 'backend_env' and not _ENV_RE.fullmatch(value):
-            problems.append('line %d: backend_env is an environment variable name (CAPITALS, digits, _)' % n)
-        elif key == 'backend_arg' and not _ARG_RE.fullmatch(value):
-            problems.append('line %d: backend_arg is a launch argument such as --api-url' % n)
         elif key == 'fixture_route':
             routes = out.setdefault('fixture_routes', [])
             if len(routes) < 20 and re.fullmatch(r'[A-Za-z][A-Za-z0-9+.-]*:[^\s]+', value) and len(value) <= FIXTURE_ROUTE_MAX and value.isprintable():
                 routes.append(value)
             else:
                 problems.append(f"line {n}: fixture_route is a URL without whitespace (up to 20 routes, {FIXTURE_ROUTE_MAX} characters each)")
-        elif key == 'backend_origin' or backend_alias:
-            if (not value.startswith(('http://', 'https://')) or len(value) > 300 or any(c in value for c in '?#@')
-                    or not value.isprintable() or any(c.isspace() for c in value)):
-                problems.append(f'line {n}: {key} must be a static HTTP(S) URL without credentials, whitespace, queries or fragments' )
-            elif backend_alias:
-                out.setdefault('backend_origin', value)
-            else:
-                out['backend_origin'] = value
         elif key == 'build' and (not value or len(value) > 400 or any(not c.isprintable() for c in value)):
             problems.append('line %d: build is one line, at most 400 characters' % n)
         else:
@@ -268,8 +253,6 @@ def read_project_file(root, uid=None):
     return out, problems
 
 
-SERVICE_KEYS = ('run', 'ready', 'port', 'ttl', 'env_file', 'cwd')
-MAX_SERVICES = 20
 MAX_NATIVE = 20
 
 
@@ -365,91 +348,40 @@ def native_hits(paths, patterns, *, submodules=()):
     return hits
 
 
-def read_services(root, uid=None):
-    """the `services:` section of `.frostline/project.yaml`, as {name: {run, ready, port, ttl, env_file_abs, cwd_abs}}:
-        services:
-          backend:
-            run: ./run-backend.sh --port ${PORT}
-            ready: http://127.0.0.1:${PORT}/health     # or port:N, or log:REGEX
-            port: auto
-            shared: true                               # one for every device of yours that uses this project (a packager); default: one per device
-            env: {FOO: bar}                           # optional: service environment
-            env_file: .env.local                       # KEY=VALUE, mode 600: never printed, never in the log
-    Needs PyYAML (the flow runner needs it too). A file or entry that does not fit is left out; the problems are returned too."""
-    uid = os.getuid() if uid is None else uid
-    path = Path(root).joinpath(*PROJECT_FILE)
-    try:
-        st = os.lstat(path)
-        if not stat.S_ISREG(st.st_mode) or not _owned(st, uid) or st.st_size > MAX_PROJECT_BYTES:
-            return {}, []
-        text = path.read_text(errors='replace')
-    except OSError:
-        return {}, []
-    if 'services:' not in text:
-        return {}, []
-    try:
-        import yaml
-        data = yaml.safe_load(text)
-    except ImportError:
-        return {}, ['services: need PyYAML (sudo apt install python3-yaml)']
-    except Exception as e:   # noqa: BLE001 - a YAML syntax error is the file's problem, not a crash
-        return {}, ['services: %s' % str(e).splitlines()[0][:120]]
-    block = data.get('services') if isinstance(data, dict) else None
-    if not isinstance(block, dict):
-        return {}, ['services: is not a list of named services'] if block is not None else []
-    out, problems = {}, []
-    base = Path(root).resolve()
-
-    def inside(rel, what):
-        target = (base / str(rel)).resolve()
-        if base != target and base not in target.parents:
-            problems.append('%s: %s points outside the project' % (what, rel))
-            return None
-        return str(target)
-    for name, d in list(block.items())[:MAX_SERVICES]:
-        if not isinstance(name, str) or not NAME_RE.match(name) or not isinstance(d, dict) or not isinstance(d.get('run'), str) or not d['run'].strip():
-            problems.append('services: %r needs a name like a word and a `run:` command' % (name,))
-            continue
-        entry = {'run': d['run'].strip()[:1024]}
-        if d.get('kind') not in (None, 'service'):
-            problems.append('services: %s uses an unsupported kind. Set the service environment with env instead.' % name)
-            continue
-        if 'env' in d:
-            env = d['env']
-            if not isinstance(env, dict) or any(not isinstance(k, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', k)
-                                                or not isinstance(v, str) or '\0' in v for k, v in env.items()):
-                problems.append('services: %s env must map environment variable names to strings' % name)
-                continue
-            entry['env'] = env
-        for key in ('ready', 'port'):
-            if d.get(key) is not None:
-                entry[key] = str(d[key])
-        if d.get('ttl') is not None:
-            try:
-                entry['ttl'] = float(d['ttl'])
-            except (TypeError, ValueError):
-                problems.append('services: %s ttl is a number of seconds' % name)
-        if d.get('shared') is not None:
-            if isinstance(d['shared'], bool):
-                if d['shared']:
-                    entry['shared'] = True
-            else:
-                problems.append('services: %s shared is true or false' % name)
-        if d.get('env_file'):
-            entry['env_file_abs'] = inside(d['env_file'], '%s env_file' % name)
-        entry['cwd_abs'] = inside(d.get('cwd') or '.', '%s cwd' % name)
-        if entry['cwd_abs'] is None or ('env_file' in d and d.get('env_file') and entry.get('env_file_abs') is None):
-            continue
-        out[name] = entry
-    return out, problems
-
-
 RELOAD_ADAPTER = re.compile(r'[a-z][a-z0-9-]{0,31}')
 RELOAD_MAX_CMD_BYTES = 400
 RELOAD_MAX_ARGV = 64
 RELOAD_MAX_ARGV_BYTES = 1024
 RELOAD_MAX_READY_BYTES = 200
 _READY_SCHEME_RE = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*:')
+
+
+def _split_ready(spec: str) -> tuple[str, str]:
+    """(kind, argument) of a readiness spec: http://127.0.0.1:PORT/path (or http:http://...), port:N, log:REGEX"""
+    spec = spec or ''
+    if spec.startswith(('http://', 'https://')):
+        return 'http', spec
+    kind, sep, arg = spec.partition(':')
+    return (kind, arg) if sep else ('', '')
+
+
+
+def _parse_process_ready(spec: str) -> str:
+    kind, arg = _split_ready(spec)
+    if kind not in ('http', 'port', 'log') or not arg:
+        raise ValueError('readiness is http://127.0.0.1:PORT/path, port:N or log:REGEX (got %r)' % spec)
+    if kind == 'http':
+        if not re.match(r'^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(/|$)', arg):
+            raise ValueError('an http readiness check looks at this machine only: http://127.0.0.1:PORT/path')
+    elif kind == 'port':
+        if not arg.isdigit() or not 0 < int(arg) < 65536:
+            raise ValueError('port:N takes a port number')
+    else:
+        try:
+            re.compile(arg)
+        except re.error as e:
+            raise ValueError('log:REGEX is not a regular expression: %s' % e) from None
+    return spec
 
 
 def _validate_reload_ready(value):
@@ -460,11 +392,10 @@ def _validate_reload_ready(value):
     if not text or len(text) > RELOAD_MAX_READY_BYTES or any(not c.isprintable() for c in text):
         return None, 'reload: ready must be a printable string of at most %d characters' % RELOAD_MAX_READY_BYTES
     if text.startswith(('http://', 'https://', 'port:', 'log:')):
-        import frostline_svc as S
         try:
-            return S.parse_ready(text), None
-        except S.SvcError as e:
-            return None, 'reload: ' + e.message
+            return _parse_process_ready(text), None
+        except ValueError as e:
+            return None, 'reload: ' + str(e)
     if text.startswith(('label:', 'visible:')):
         label = text.partition(':')[2].strip()
         if not label:
@@ -625,8 +556,6 @@ def public(sm):
         out['project'] = sm['project']
     if sm.get('cut'):
         out['recipes_cut'] = MAX_RECIPES
-    if sm.get('services'):
-        out['services'] = sorted(sm['services'])
     if sm.get('native'):
         out['native_paths'] = list(sm['native'])
     if sm.get('settings'):
@@ -645,14 +574,10 @@ def public(sm):
 
 def line(sm):
     """one sentence for a human or an agent: 'recipes here: open-dj, hide-dev   (run one: frostline recipe open-dj)'"""
-    if sm and sm.get('services') and not sm.get('recipes'):
-        return 'services here: %s   (start one: frostline svc up %s)' % (', '.join(sorted(sm['services'])), sorted(sm['services'])[0])
     if not sm or not sm.get('recipes'):
         return ''
     rows = sm['recipes']
     names = [r['name'] for r in rows]
     shown = ', '.join(names[:8]) + (' and %d more' % (len(names) - 8) if len(names) > 8 else '')
     text = 'recipes here: %s   (run one: frostline recipe %s)' % (shown, rows[0]['name'])
-    if sm.get('services'):
-        text += '\nservices here: %s   (start one: frostline svc up %s)' % (', '.join(sorted(sm['services'])), sorted(sm['services'])[0])
     return text

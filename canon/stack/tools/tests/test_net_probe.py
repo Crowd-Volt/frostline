@@ -1,5 +1,4 @@
 import json
-import os
 import shutil
 import subprocess
 import tempfile
@@ -7,9 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import frostline_backend_origin as origin_policy
-import frostline_dev as dev
-from test_dev import Base
+import frostline_net_probe as origin_policy
 from test_flow_maestro import F
 
 
@@ -89,47 +86,6 @@ class NetProbe(unittest.TestCase):
                     contains="body",
                 )
         send.assert_not_called()
-
-    def test_configured_origin_prefers_launch_and_service_env_over_local_env(
-        self,
-    ) -> None:
-        profile = {
-            "backend_arg": "--api",
-            "backend_env": "API_URL",
-            "backend_origin": "https://profile.example.test",
-            "metro_service": "metro",
-        }
-        services = {"metro": {"env_file_abs": "test-fake"}}
-        with (
-            patch.dict(os.environ, {"API_URL": "https://env.example.test"}),
-            patch.object(
-                dev.S,
-                "read_env_file",
-                return_value=({"API_URL": "https://metro.example.test"}, []),
-            ),
-        ):
-            self.assertEqual(
-                dev.probe_origin(
-                    profile,
-                    services,
-                    backend="https://launch.example.test/base?secret=x",
-                ),
-                "launch-argument|https://launch.example.test/base",
-            )
-            self.assertEqual(
-                dev.probe_origin(profile, services),
-                "service-env-file|https://metro.example.test",
-            )
-            self.assertEqual(
-                dev.probe_origin(profile, {}), "environment|https://env.example.test"
-            )
-        self.assertEqual(
-            dev.launch_backend(
-                "--api",
-                ["--api", "https://old.example.test", "--api=https://new.example.test"],
-            ),
-            "https://new.example.test",
-        )
 
 
 class NetProbePolicy(unittest.TestCase):
@@ -277,27 +233,6 @@ class NetProbePolicy(unittest.TestCase):
                 F._probe().request({"frames": valid}, self.backend, "explicit")["ok"]
             )
 
-    def test_project_declaration_comes_from_file_not_launch_or_cli_hints(self) -> None:
-        with tempfile.TemporaryDirectory() as work:
-            root = Path(work)
-            folder = root / ".frostline"
-            folder.mkdir()
-            (folder / "project.yaml").write_text(
-                "backend_origin: https://API.EXAMPLE.TEST:443/v1\n"
-            )
-            declared = origin_policy.project_backend(os.getuid(), start=root)
-            self.assertEqual(declared, self.backend + "/v1")
-            with (
-                patch.object(F, "text_cmd") as send,
-                self.assertRaisesRegex(F.Fail, "observed on this device"),
-            ):
-                F._probe().request(
-                    {"probe_project_backend": declared},
-                    "https://launch.example.test",
-                    "launch-argument",
-                )
-            send.assert_not_called()
-
     def test_admin_allowlist_refuses_writable_and_linked_files(self) -> None:
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / "probe-origins"
@@ -415,85 +350,3 @@ class NativeProbePolicy(unittest.TestCase):
         policy = (self.runtime / "net_probe_policy.h").read_text()
         for name in origin_policy.METADATA_HOSTS:
             self.assertIn(f'"{name}"', policy)
-
-
-class ProjectSchema(Base):
-    def test_backend_origin_and_backend_preflight_are_one_origin_setting(self) -> None:
-        canonical = "backend_origin: https://api.example.test/health"
-        legacy = "backend_preflight: https://api.example.test/ready"
-        for entries, path in (
-            ([canonical], "health"),
-            ([legacy], "ready"),
-            ([canonical, legacy], "health"),
-            ([legacy, canonical], "health"),
-        ):
-            with self.subTest(entries=entries):
-                self.project("\n".join(entries) + "\n")
-                settings, problems = dev.P.read_project_file(self.repo)
-                url = "https://api.example.test/" + path
-                self.assertEqual((settings, problems), ({"backend_origin": url}, []))
-                self.assertEqual(dev.probe_origin(settings, {}), "project|" + url)
-
-    def test_both_names_reject_the_same_unsafe_values(self) -> None:
-        for key in ("backend_origin", "backend_preflight"):
-            for value in (
-                "file:///etc/passwd",
-                "https://u:p@api.example.test",
-                "https://api.example.test/?token=x",
-                "https://api.example.test/#x",
-                "api.example.test",
-                "https://api.example.test/a b",
-            ):
-                with self.subTest(key=key, value=value):
-                    self.project(f"{key}: {value}\n")
-                    settings, problems = dev.P.read_project_file(self.repo)
-                    self.assertEqual(settings, {})
-                    self.assertTrue(problems and key in problems[0])
-
-
-class DevProbe(Base):
-    def test_cold_launch_reports_preflight_by_up(self) -> None:
-        self.project("app: MyApp\nbackend_origin: https://api.example.test/health\n")
-        self.box.apps["MyApp"] = "com.x.app"
-        failure = {
-            "ok": False,
-            "tls": {"state": "failed"},
-            "message": "Untrusted certificate",
-        }
-        self.box.up_result = (0, {"state": "ready", "backend_probe": failure})
-        rc, result = dev.dev(dev.P.summary(self.repo), self.box)
-        self.assertEqual(rc, 0)
-        self.assertEqual(result["backend_probe"], failure)
-        self.assertIn(
-            "--project-origin=project|https://api.example.test/health",
-            next(call for call in self.box.calls if call[0] == "up"),
-        )
-        self.assertNotIn("net", self.box.verbs())
-
-    def test_running_device_gets_one_probe_without_launch(self) -> None:
-        self.project("app: MyApp\nbackend_preflight: https://api.example.test/health\n")
-        self.box.apps["MyApp"] = "com.x.app"
-        self.box.session = {"app": {"bundle_id": "com.x.app"}}
-        rc, result = dev.dev(dev.P.summary(self.repo), self.box)
-        self.assertEqual(rc, 0)
-        self.assertEqual(result["backend_probe"]["http_status"], 200)
-        self.assertEqual(
-            [call for call in self.box.calls if call[0] == "net"],
-            [
-                [
-                    "net",
-                    "probe",
-                    "--app-origin",
-                    "--project-origin=project|https://api.example.test/health",
-                ]
-            ],
-        )
-        self.assertEqual(
-            [
-                stage["stage"]
-                for stage in result["stages"]
-                if "backend" in stage["stage"]
-            ],
-            ["backend probe"],
-        )
-        self.assertNotIn("up", self.box.verbs())
