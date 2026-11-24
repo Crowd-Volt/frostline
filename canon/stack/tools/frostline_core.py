@@ -5063,7 +5063,7 @@ def _control_session_key(s, pid):
 
 
 def _control_socket_enabled():
-    return INSTALLED and os.environ.get('FROSTLINE_CTRL_SOCKET') != '0' and not USERS.multi_user()
+    return INSTALLED and os.environ.get('FROSTLINE_CTRL_SOCKET') != '0'
 
 
 def _control_socket_call(s, method, *, call_deadline: float | None = None, **params):
@@ -5075,7 +5075,7 @@ def _control_socket_call(s, method, *, call_deadline: float | None = None, **par
         return None
     try:
         connect = {} if call_deadline is None else {'timeout': min(0.5, _remaining_tree_time(call_deadline))}
-        with CTRL.Client(STATE, _control_session_key(s, pid), pid, **connect) as client:
+        with CTRL.Client(R, _control_session_key(s, pid), pid, **connect) as client:   # the state root (nsguard hides it)
             timeout = {} if call_deadline is None else {'timeout': _remaining_tree_time(call_deadline)}
             return client.call(method, **timeout, **params)
     except CTRL.Unavailable:
@@ -5091,136 +5091,22 @@ def _control_socket_call(s, method, *, call_deadline: float | None = None, **par
                    next='frostline status   (check the device before repeating the command)') from exc
 
 
-@contextlib.contextmanager
-def _control_server(s):
-    if not _control_socket_enabled() or os.environ.get('FROSTLINE_CTRL_SOCKET') != '1':
-        yield
-        return
-    import threading
-    import frostline_ctrl_sock as CTRL
-
-    if not CTRL.native_process(os.getpid()):
-        # a supervisor an extension started inherits NoNewPrivs (frostline_ext.py): the CLI refuses such a server, so publishing an
-        # endpoint would only let a native peer discover a listener nothing can use (review of #1135)
-        yield
-        return
-
-    live = frames(s)
-    start_generation = _generation(live)
-    bind_lock = threading.Lock()
-    binding = {'fd': None, 'key': None, 'closed': False}
-
-    def unavailable(why):
-        # raised before anything was executed: the CLI falls back to the file route for this call
-        return CTRL.RemoteError('unavailable', why, {})
-
-    def generation_fd(current):
-        """A descriptor of the frames directory of the generation the session is in now, or a refusal.
-
-        The directory is pinned once per generation. A relaunch (and the runner's early-death retry) renames frames/ to frames.g<N>
-        and creates a fresh one, and resets the plan/text/context counters; a descriptor kept across that would serve the archived
-        directory. So every call validates, with host-owned facts only: the session is the one this supervisor serves, it is
-        `ready` (a relaunch marks it `relaunching` until the new generation is up), the session's generation equals the one the
-        filesystem shows (1 + the frames.g* archives next to frames/), and the directory behind the path is the one pinned;
-        when it is not, the old pin is retired and the new directory pinned for this generation."""
-        if current.get('id') != s['id'] or current.get('t_up') != s.get('t_up'):
-            raise CTRL.RemoteError('no-session', 'the device session changed or ended', {})
-        if current.get('state') == 'relaunching':
-            raise unavailable('the device is relaunching')
-        if current.get('state') != 'ready':
-            raise CTRL.RemoteError('no-session', 'the device session changed or ended', {})
-        if (current.get('generation') or start_generation) != _generation(live):
-            raise unavailable('the device is switching generations')
-        try:
-            with CTRL.directory_fd(live) as fresh:
-                info = os.fstat(fresh)
-                key = (_generation(live), info.st_dev, info.st_ino)
-                with bind_lock:
-                    if binding['closed']:
-                        raise CTRL.RemoteError('no-session', 'the device supervisor is stopping', {})
-                    if binding['key'] != key:
-                        if binding['fd'] is not None:
-                            os.close(binding['fd'])
-                        binding['fd'], binding['key'] = os.dup(fresh), key
-                    return os.dup(binding['fd'])
-        except OSError as exc:
-            raise unavailable('the device frames directory is not available (%s)' % exc.strerror) from exc
-
-    @contextlib.contextmanager
-    def pinned_frames(current):
-        fd = generation_fd(current)
-        try:
-            yield CTRL.fd_path(fd)
-        finally:
-            os.close(fd)
-
-    def sample_present():
-        # a cheap per-poll check: the directory behind the path is still the pinned one (one stat); otherwise no event until the
-        # next call re-pins the new generation
-        try:
-            info = os.stat(live)
-        except OSError:
-            return None
-        with bind_lock:
-            if binding['closed'] or binding['key'] is None or binding['key'][1:] != (info.st_dev, info.st_ino):
-                return None
-            fd = os.dup(binding['fd'])
-        try:
-            return present_count(s, pinned_frames=CTRL.fd_path(fd))
-        finally:
-            os.close(fd)
-
-    def dispatch(method, params, deadline, cancelled):
-        try:
-            current = read_session_raw() or {}
-            with pinned_frames(current) as fr:
-                if method in ('tree', 'look'):
-                    argument = ('all' if params['all_nodes'] else '') + (' hit' if params['hit'] else '')
-                    return text_cmd(current, 'tree', argument, pinned_frames=fr, deadline=deadline, cancelled=cancelled)
-                x, y = params['x'], params['y']
-                point_check(SCREEN_W, SCREEN_H, (x, y))
-                expire_rows(current)
-                n, result = _send_plan(current, plan_tap(x, y, params['hold_ms']), 10.0,
-                                       True, False, pinned_frames=fr, deadline=deadline, cancelled=cancelled)
-                return {'plan': n, 'injector': result.get('status')}
-        except TimeoutError as exc:
-            raise CTRL.RemoteError('busy', str(exc) + '; nothing was sent', {}) from exc
-        except Fail as exc:
-            raise CTRL.RemoteError(exc.kind, exc.message, exc.extra) from exc
-
-    with contextlib.ExitStack() as resources:
-        try:
-            # first pin: the generation this supervisor starts in (a later one is pinned by its first call)
-            with bind_lock:
-                with CTRL.directory_fd(live) as first:
-                    info = os.fstat(first)
-                    binding['fd'], binding['key'] = os.dup(first), (start_generation, info.st_dev, info.st_ino)
-            resources.callback(_control_retire, binding, bind_lock)
-            resources.enter_context(CTRL.Server(STATE, _control_session_key(s, os.getpid()), dispatch,
-                                               sample_present=sample_present))
-        except (OSError, ValueError) as exc:
-            print('control socket unavailable: %s' % exc, file=sys.stderr)
-            yield_active = False
-        else:
-            yield_active = True
-        yield yield_active
-
-
-def _control_retire(binding, lock):
-    """the generation's pinned directory goes after the server has drained its calls (Server.__exit__ runs first)"""
-    with lock:
-        binding['closed'] = True
-        if binding['fd'] is not None:
-            os.close(binding['fd'])
-            binding['fd'] = None
+def _control_record(s):
+    """The device control server the parked Go supervisor publishes for this session (resident-worker ctrlserver.go), or
+    None. Opt-in (FROSTLINE_CTRL_SOCKET=1) until the lab parity gate on tap and look flips the default. Team boxes too:
+    only a native peer of the service user (the CLI, the core's legacy adapter) can connect. The key carries this PID,
+    which the exec keeps."""
+    if not _control_socket_enabled() or os.environ.get('FROSTLINE_CTRL_SOCKET') != '1' or not s.get('frames'):
+        return None
+    return {'key': _control_session_key(s, os.getpid()), 'state': str(STATE), 'socket_root': str(R),
+            'session_file': str(SESSION), 'sid': s['id'],
+            't_up': s.get('t_up'), 'frames': str(s['frames']), 'text_timeout_s': float(text_cmd_timeout()),
+            'screen_w': SCREEN_W, 'screen_h': SCREEN_H}
 
 
 def supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_state=None):
-    release_free_heap()   # the first statement (test_heap_trim): the trim runs as the supervisor settles, before the control socket opens
-    with _control_server(s) as control_active:
-        # Exec parking would drop the Python control listener and its pinned generation.
-        return _supervise_tail(s, proc, stop_file, update, run, watch, park=park and not control_active,
-                               psave_state=psave_state)
+    release_free_heap()   # the first statement (test_heap_trim): the trim runs as the supervisor settles
+    return _supervise_tail(s, proc, stop_file, update, run, watch, park=park, psave_state=psave_state)
 
 
 def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_state=None):
@@ -5549,7 +5435,8 @@ def _park_supervisor(s, proc, stop_file, run, psave, owned):
                      'out': str(Path(run) / 'appdata-periodic.json')},
            'exec_host': ({'idle_s': s['exec_host']['idle_s'], 'base': s.get('ready_at') or s.get('t_up') or time.time(),
                           'activity': str(STATE / EXEC_ACTIVITY), 'slots': str(STATE / 'exec-slots')}
-                         if s.get('exec_host') else None)}
+                         if s.get('exec_host') else None),
+           'ctrl': _control_record(s)}
     if psave.proc is not None and psave.proc.poll() is None:
         why = 'a periodic save is running'
     else:   # OWNED (the loop's pidfds and inotify) are close-on-exec except the app pidfd above: the worker opens its own

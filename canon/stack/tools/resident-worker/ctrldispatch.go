@@ -1,0 +1,943 @@
+package main
+
+// The control server's dispatch (frostline_core._control_server's dispatch, which this replaces): every call validates,
+// with host-owned facts only, that the session is the one this supervisor serves and is ready, and that the frames
+// directory it pins is the live generation's; then it runs the observer command or the tap plan through the device
+// mailbox exactly as the Python file route does (the same locks, counters, names and receipts), so a call over the
+// socket and one through files interleave safely.
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const (
+	planMagic         = 0x4652504c
+	stepDown, stepUp  = 1, 3
+	controlNameProbes = 256
+	textReceiptLimit  = 4 * 1024 * 1024
+	planReceiptLimit  = 64 * 1024
+	planTimeout       = 10 * time.Second
+	actMagic          = 0x43414C46 // 'FLAC'
+	actOffset         = 192
+	actSize           = 4 + 4 + 8 + 8 + 8 + 4*4 + 8 + 4 + 4
+)
+
+// ctrlDevice is one supervised session as the control server sees it (fields from the handoff record's "ctrl").
+type ctrlDevice struct {
+	state       string // STATE: locks and counters
+	socketRoot  string // the state root: its control-socket directory holds every device's endpoint (nsguard hides it)
+	sessionFile string
+	sid         string
+	tUp         json.RawMessage
+	frames      string // the live frames directory path (renamed to frames.g<N> by a relaunch)
+	textTimeout time.Duration
+	screenW     float64
+	screenH     float64
+	startGen    int
+	log         *ridLog // the version-2 request-ID log (CTRL-SPEC.md)
+
+	mu     sync.Mutex
+	pinFd  int
+	pinKey [3]uint64 // generation, dev, ino
+	closed bool
+}
+
+func newCtrlDevice(rec map[string]any) (*ctrlDevice, error) {
+	d := &ctrlDevice{state: rStr(rec, "state"), socketRoot: rStr(rec, "socket_root"), sessionFile: rStr(rec, "session_file"), sid: rStr(rec, "sid"),
+		frames: rStr(rec, "frames"), textTimeout: time.Duration(rNum(rec, "text_timeout_s") * float64(time.Second)),
+		screenW: rNum(rec, "screen_w"), screenH: rNum(rec, "screen_h"), pinFd: -1, log: newRidLog()}
+	if t, ok := rec["t_up"]; ok {
+		d.tUp, _ = json.Marshal(t)
+	}
+	if d.state == "" || d.socketRoot == "" || d.sessionFile == "" || d.sid == "" || d.frames == "" || d.textTimeout <= 0 || d.screenW <= 0 || d.screenH <= 0 {
+		return nil, errors.New("control record incomplete")
+	}
+	d.startGen = generation(d.frames)
+	fd, err := openDirNoFollow(d.frames)
+	if err != nil {
+		return nil, fmt.Errorf("frames directory: %w", err)
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		syscall.Close(fd)
+		return nil, err
+	}
+	d.pinFd, d.pinKey = fd, [3]uint64{uint64(d.startGen), st.Dev, st.Ino}
+	return d, nil
+}
+
+// generation: the runner keeps generation N's frames/ as frames.g<N>, so the live one is 1 + the number of archives.
+func generation(frames string) int {
+	entries, err := os.ReadDir(filepath.Dir(frames))
+	if err != nil {
+		return 1
+	}
+	n := 1
+	for _, e := range entries {
+		if rest, ok := strings.CutPrefix(e.Name(), "frames.g"); ok && rest != "" && isDigits(rest) {
+			n++
+		}
+	}
+	return n
+}
+
+func isDigits(s string) bool {
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return s != ""
+}
+
+func unavailable(why string) *ctrlError { return cfail("unavailable", why, nil) }
+
+func (d *ctrlDevice) readSession() map[string]any {
+	b, err := os.ReadFile(d.sessionFile)
+	if err != nil {
+		return map[string]any{}
+	}
+	var s map[string]any
+	if json.Unmarshal(b, &s) != nil || s == nil {
+		return map[string]any{}
+	}
+	return s
+}
+
+// pin returns a duplicate of the descriptor of the frames directory of the session's current generation, and that
+// generation, or a refusal.
+func (d *ctrlDevice) pin(cur map[string]any) (int, int, error) {
+	tUp, _ := json.Marshal(cur["t_up"])
+	if rStr(cur, "id") != d.sid || !bytes.Equal(tUp, d.tUp) {
+		return -1, 0, cfail("no-session", "the device session changed or ended", nil)
+	}
+	switch rStr(cur, "state") {
+	case "relaunching":
+		return -1, 0, unavailable("the device is relaunching")
+	case "ready":
+	default:
+		return -1, 0, cfail("no-session", "the device session changed or ended", nil)
+	}
+	want := d.startGen
+	if g, ok := cur["generation"].(float64); ok && g > 0 {
+		want = int(g)
+	}
+	// The directory is opened first and its generation counted after; then the path must still name that directory. A
+	// relaunch in between (frames/ archived as frames.gN, a fresh frames/ made) is refused, so a generation number is
+	// never paired with another generation's mailbox (REVIEW-1422 H2).
+	fresh, err := openDirNoFollow(d.frames)
+	if err != nil {
+		return -1, 0, unavailable("the device frames directory is not available (" + err.Error() + ")")
+	}
+	defer syscall.Close(fresh)
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fresh, &st); err != nil {
+		return -1, 0, unavailable("the device frames directory is not available")
+	}
+	if pinHook != nil {
+		pinHook()
+	}
+	live := generation(d.frames)
+	var now syscall.Stat_t
+	if syscall.Stat(d.frames, &now) != nil || now.Dev != st.Dev || now.Ino != st.Ino || live != want {
+		return -1, 0, unavailable("the device is switching generations")
+	}
+	key := [3]uint64{uint64(live), st.Dev, st.Ino}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return -1, 0, cfail("no-session", "the device supervisor is stopping", nil)
+	}
+	if d.pinKey != key {
+		nfd, err := dupFD(fresh) // the replacement first: a failure keeps the old pin intact
+		if err != nil {
+			return -1, 0, unavailable("the device frames directory is not available")
+		}
+		syscall.CloseOnExec(nfd)
+		if d.pinFd >= 0 {
+			syscall.Close(d.pinFd)
+		}
+		d.pinFd, d.pinKey = nfd, key
+	}
+	out, err := dupFD(d.pinFd)
+	if err != nil {
+		return -1, 0, unavailable("the device frames directory is not available")
+	}
+	syscall.CloseOnExec(out)
+	return out, live, nil
+}
+
+// Test hooks: pinHook runs between opening the frames directory and counting its generation; dupFD is syscall.Dup;
+// tapAdmitHook runs right after a version-2 tap is admitted to the log; publishHook right before the last checks of a
+// mailbox publication.
+var (
+	pinHook      func()
+	dupFD        = syscall.Dup
+	tapAdmitHook func()
+	publishHook  func()
+)
+
+// stillLive: the pinned directory fr is still the one at the frames path (checked right before a mailbox publication).
+func (d *ctrlDevice) stillLive(fr string) bool {
+	var a, b syscall.Stat_t
+	return syscall.Stat(fr, &a) == nil && syscall.Stat(d.frames, &b) == nil && a.Dev == b.Dev && a.Ino == b.Ino
+}
+
+// sample is present_wait's probe: the activity count of the pinned directory while the path still names it.
+func (d *ctrlDevice) sample() (uint64, bool) {
+	var st syscall.Stat_t
+	if syscall.Stat(d.frames, &st) != nil {
+		return 0, false
+	}
+	d.mu.Lock()
+	if d.closed || d.pinFd < 0 || d.pinKey[1] != st.Dev || d.pinKey[2] != st.Ino {
+		d.mu.Unlock()
+		return 0, false
+	}
+	fd, err := syscall.Dup(d.pinFd)
+	d.mu.Unlock()
+	if err != nil {
+		return 0, false
+	}
+	defer syscall.Close(fd)
+	return activityCount(fdPath(fd))
+}
+
+func (d *ctrlDevice) close() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.closed = true
+	if d.pinFd >= 0 {
+		syscall.Close(d.pinFd)
+		d.pinFd = -1
+	}
+}
+
+// activityCount is frostline_demand.activity(frames)["count"]: the seqlocked record at offset 192 of display.present.
+func activityCount(frames string) (uint64, bool) {
+	fd, err := openRegular(frames+"/display.present", syscall.O_RDONLY)
+	if err != nil {
+		return 0, false
+	}
+	defer syscall.Close(fd)
+	raw := make([]byte, actSize)
+	again := make([]byte, 16)
+	for range 4 {
+		if n, err := syscall.Pread(fd, raw, actOffset); err != nil || n != actSize {
+			return 0, false
+		}
+		seq := binary.LittleEndian.Uint64(raw[8:16])
+		if seq&1 == 1 {
+			continue
+		}
+		if n, err := syscall.Pread(fd, again, actOffset); err != nil || n != 16 || binary.LittleEndian.Uint64(again[8:16]) != seq {
+			continue
+		}
+		if binary.LittleEndian.Uint32(raw[0:4]) != actMagic || binary.LittleEndian.Uint32(raw[4:8]) != 1 {
+			return 0, false
+		}
+		return binary.LittleEndian.Uint64(raw[16:24]), true
+	}
+	return 0, false
+}
+
+// openRegular opens a guest-writable file without blocking or following a link; anything but a regular file is refused.
+func openRegular(path string, flags int) (int, error) {
+	fd, err := syscall.Open(path, flags|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
+	if err != nil {
+		return -1, err
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		syscall.Close(fd)
+		return -1, errors.New("not a regular file")
+	}
+	return fd, nil
+}
+
+// receipt reads a guest reply (frostline_core._control_receipt): a regular file, no link, at most limit bytes, a JSON object.
+func receipt(path string, limit int) (map[string]any, error) {
+	fd, err := openRegular(path, syscall.O_RDONLY)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	buf := make([]byte, limit+1)
+	n := 0
+	for n < len(buf) {
+		k, err := f.Read(buf[n:])
+		n += k
+		if err != nil || k == 0 {
+			break
+		}
+	}
+	if n > limit {
+		return nil, errors.New("device reply exceeded the read limit")
+	}
+	var out map[string]any
+	if json.Unmarshal(buf[:n], &out) != nil || out == nil {
+		return nil, errors.New("device reply is not a JSON object")
+	}
+	return out, nil
+}
+
+// flock is frostline_core.Flock with a deadline: a busy or abandoned lock is a typed refusal before anything was sent.
+func (d *ctrlDevice) flock(name string, deadline time.Time, cancelled func() bool) (func(), error) {
+	fd, err := syscall.Open(filepath.Join(d.state, name), syscall.O_RDWR|syscall.O_CREAT|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, cfail("internal", "device lock unavailable", nil)
+	}
+	for {
+		if cancelled() { // checked before the lock is granted, available or not (REVIEW-1422 M2)
+			syscall.Close(fd)
+			return nil, cfail("no-session", "the device control server is stopping; nothing was sent", nil)
+		}
+		if !time.Now().Before(deadline) {
+			syscall.Close(fd)
+			return nil, cfail("busy", "the device input is busy; nothing was sent", nil)
+		}
+		if syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+			return func() { syscall.Close(fd) }, nil
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func (d *ctrlDevice) counterPath(name string) string {
+	return filepath.Join(d.state, name+"-"+d.sid+".n")
+}
+
+func (d *ctrlDevice) counterGet(name string) int64 {
+	b, err := os.ReadFile(d.counterPath(name))
+	if err != nil {
+		return 1
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil {
+		return 1
+	}
+	return n
+}
+
+func (d *ctrlDevice) counterSet(name string, v int64) error {
+	p := d.counterPath(name)
+	tmp := strings.TrimSuffix(p, ".n") + ".tmp"
+	if err := os.WriteFile(tmp, []byte(strconv.FormatInt(v, 10)), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+func exists(path string) bool {
+	var st syscall.Stat_t
+	return syscall.Stat(path, &st) == nil
+}
+
+// stopBefore: the call's deadline or the server's cancellation, checked inside bounded scans before anything is
+// sent (VERIFY-1422 M2, M5).
+func stopBefore(deadline time.Time, cancelled func() bool) error {
+	if cancelled() {
+		return cfail("no-session", "the device control server is stopping; nothing was sent", nil)
+	}
+	if !time.Now().Before(deadline) {
+		return cfail("timeout", "the deadline elapsed before the command was sent; nothing was sent", nil)
+	}
+	return nil
+}
+
+// probeFree is frostline_core._probe_free in bounded mode, within the call's deadline.
+func probeFree(fr string, patterns []string, n int64, deadline time.Time, cancelled func() bool) (int64, error) {
+	start := n
+	for {
+		if err := stopBefore(deadline, cancelled); err != nil {
+			return 0, err
+		}
+		taken := false
+		for _, p := range patterns {
+			if exists(fr + "/" + fmt.Sprintf(p, n)) {
+				taken = true
+				break
+			}
+		}
+		if !taken {
+			return n, nil
+		}
+		n++
+		if n-start > controlNameProbes {
+			return 0, cfail("busy", "the device mailbox has too many occupied names; nothing was sent", nil)
+		}
+	}
+}
+
+// stopping refuses once the server stops: before publication nothing was sent; after it the command was (its outcome is
+// unknown to the caller).
+func stopping(cancelled func() bool, sent bool) error {
+	if !cancelled() {
+		return nil
+	}
+	if sent {
+		return cfail("outcome-unknown", "the device control server stopped after the command was sent; its outcome is unknown", nil)
+	}
+	return cfail("no-session", "the device control server is stopping; nothing was sent", nil)
+}
+
+// beforePublish is the last check before a mailbox write: the call's deadline, the server's cancellation and the pinned
+// directory still being the live one. Any failure sends nothing.
+func (d *ctrlDevice) beforePublish(fr string, deadline time.Time, cancelled func() bool) error {
+	if publishHook != nil {
+		publishHook()
+	}
+	switch {
+	case cancelled():
+		return cfail("no-session", "the device control server is stopping; nothing was sent", nil)
+	case !time.Now().Before(deadline):
+		return cfail("timeout", "the deadline elapsed before the command was sent; nothing was sent", nil)
+	case !d.stillLive(fr):
+		return unavailable("the device is switching generations")
+	}
+	return nil
+}
+
+// dispatch runs one tree, look or tap call.
+func (d *ctrlDevice) dispatch(method string, p map[string]json.RawMessage, deadline time.Time, cancelled func() bool) (map[string]any, error) {
+	cur := d.readSession()
+	fd, gen, err := d.pin(cur)
+	if err != nil {
+		return nil, err
+	}
+	defer syscall.Close(fd)
+	fr := fdPath(fd)
+	switch method {
+	case "ping": // version 2: the request-ID log's identities
+		return map[string]any{"epoch": d.log.epoch, "generation": gen}, nil
+	case "seen":
+		rid, _ := isString(p["rid"])
+		return d.log.seen(gen, rid)
+	case "tombstone":
+		want, err := d.fence(p)
+		if err != nil {
+			return nil, err // a replacement server: nothing recorded
+		}
+		rid, _ := isString(p["rid"])
+		return d.log.tombstone(gen, want, rid) // the generation is fenced under the log's lock
+	case "tree", "look":
+		all, _ := isBool(p["all_nodes"])
+		hit, _ := isBool(p["hit"])
+		arg := ""
+		if all {
+			arg = "all"
+		}
+		if hit {
+			arg += " hit"
+		}
+		return d.textCmd(fr, "tree", arg, deadline, cancelled)
+	case "tap":
+		x, _ := isCoord(p["x"])
+		y, _ := isCoord(p["y"])
+		hold, _ := isInt(p["hold_ms"], 0, ctrlMaxHoldMS)
+		if err := pointCheck(d.screenW, d.screenH, x, y); err != nil {
+			return nil, err
+		}
+		// version 2: the request enters the log before its plan can be written; its plan is published at most once
+		rid, logged := isString(p["rid"])
+		attempts := 2 // version 1: frostline_core._send_plan's one retry on an abort (no request ID, no at-most-once)
+		if logged {
+			want, err := d.fence(p)
+			if err != nil {
+				return nil, err
+			}
+			if err := d.log.admit(gen, want, rid); err != nil {
+				return nil, err
+			}
+			attempts = 1 // REVIEW-1422 H3: never a second plan for one ID (the injector cannot prove nothing was sent)
+			var receipt map[string]any
+			defer func() { d.log.finish(gen, rid, receipt) }() // also on a panic or an early return: seen, no receipt
+			if tapAdmitHook != nil {
+				tapAdmitHook()
+			}
+			// the refs expire only once every check before publication passed (REVIEW-1422 L1, VERIFY-1422 L1)
+			n, status, sent, err := d.sendPlan(cur, fr, tapSteps(x, y, hold), attempts, deadline, cancelled,
+				func() error { return expireRows(cur) })
+			if sent {
+				receipt = map[string]any{"plan": int(n), "injector": status} // guest-written: evidence only
+				if status == "" {
+					receipt = nil
+				}
+			}
+			switch {
+			case err != nil && sent:
+				return nil, outcomeUnknown(err, n, status)
+			case err != nil:
+				return nil, err
+			case status != "done":
+				return nil, outcomeUnknown(cfail("device-failed", "the injector did not report the plan done", nil), n, status)
+			}
+			return map[string]any{"plan": int(n), "injector": status}, nil
+		}
+		n, status, _, err := d.sendPlan(cur, fr, tapSteps(x, y, hold), attempts, deadline, cancelled,
+			func() error { return expireRows(cur) })
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"plan": int(n), "injector": status}, nil
+	}
+	return nil, cfail("internal", "unknown method", nil)
+}
+
+// fence refuses a version-2 effect (tap, tombstone) meant for another server epoch, and returns the generation the caller
+// means (the log checks it against its own under its lock).
+func (d *ctrlDevice) fence(p map[string]json.RawMessage) (int, error) {
+	epoch, _ := isString(p["epoch"])
+	want, _ := isInt(p["generation"], 1, 1<<31-1)
+	if epoch != d.log.epoch {
+		return 0, cfail("stale-epoch", "this control server is not the one the request was meant for; nothing was done",
+			map[string]any{"epoch": d.log.epoch})
+	}
+	return int(want), nil
+}
+
+func tapSteps(x, y float64, hold int64) []byte {
+	return append(step(stepDown, x, y, uint32(hold)), step(stepUp, x, y, 0)...)
+}
+
+// outcomeUnknown: a version-2 tap whose plan was published but whose end is not a reported "done" (the injector may have
+// sent part of it). The injector's status is the guest's word, evidence only.
+func outcomeUnknown(cause error, n int64, status string) *ctrlError {
+	data := map[string]any{"plan": n}
+	if status != "" {
+		data["guest_status"] = status
+	}
+	msg := "the plan was published; its outcome is unknown"
+	var ce *ctrlError
+	if errors.As(cause, &ce) {
+		msg += " (" + ce.Message + ")"
+	}
+	return cfail("outcome-unknown", msg, data)
+}
+
+// textCmd is frostline_core.text_cmd on a pinned directory.
+func (d *ctrlDevice) textCmd(fr, verb, arg string, deadline time.Time, cancelled func() bool) (map[string]any, error) {
+	n, err := d.publishText(fr, verb, arg, deadline, cancelled)
+	if err != nil {
+		return nil, err
+	}
+	result := fr + fmt.Sprintf("/frostline-text-result-%d.json", n)
+	return d.awaitText(fr, result, n, verb, deadline, cancelled)
+}
+
+// publishText writes the observer command under text.lock (released by defer, so a recovered panic never keeps it).
+// After the write, a failure says the command was sent.
+func (d *ctrlDevice) publishText(fr, verb, arg string, deadline time.Time, cancelled func() bool) (int64, error) {
+	unlock, err := d.flock("text.lock", deadline, cancelled)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	n, err := probeFree(fr, []string{"frostline-text-cmd-%d.txt", "frostline-text-cmd-%d.taken", "frostline-text-result-%d.json"}, d.counterGet("text"), deadline, cancelled)
+	if err == nil {
+		err = d.beforePublish(fr, deadline, cancelled)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if err := writeReplace(fr, fmt.Sprintf("frostline-text-cmd-%d.txt", n), []byte(verb+"\n"+arg)); err != nil {
+		return 0, cfail("internal", "could not write the observer command; nothing was sent", nil)
+	}
+	if err := d.counterSet("text", n+1); err != nil {
+		return 0, cfail("internal", "the observer command was sent, but its counter could not be advanced", map[string]any{"sent": true, "text_cmd": n})
+	}
+	return n, nil
+}
+
+// awaitText waits for the observer's answer to command n.
+func (d *ctrlDevice) awaitText(fr, result string, n int64, verb string, deadline time.Time, cancelled func() bool) (map[string]any, error) {
+	until := time.Now().Add(d.textTimeout)
+	if deadline.Before(until) {
+		until = deadline
+	}
+	for time.Now().Before(until) {
+		if out, err := receipt(result, textReceiptLimit); err == nil {
+			return out, nil
+		}
+		time.Sleep(min(5*time.Millisecond, max(0, time.Until(until))))
+		if err := stopping(cancelled, true); err != nil {
+			return nil, err
+		}
+	}
+	timeout := strconv.FormatFloat(d.textTimeout.Seconds(), 'g', -1, 64)
+	taken := exists(fr + fmt.Sprintf("/frostline-text-cmd-%d.taken", n))
+	why := "the in-app observer did not pick it up in " + timeout + "s (it is not running)"
+	if taken {
+		why = "the app took it but its main thread did not answer in " + timeout + "s (the app looks stuck)"
+	}
+	return nil, cfail("timeout", fmt.Sprintf("no observer result for text command %d (%s): %s", n, verb, why),
+		map[string]any{"text_cmd": n, "taken": taken,
+			"next": "frostline screenshot (to see the screen), then frostline relaunch (restarts the app, keeps its data)"})
+}
+
+// writeReplace writes a private temporary file in dir and renames it over name (os.replace).
+func writeReplace(dir, name string, body []byte) error {
+	f, err := os.CreateTemp(dir, ".frostline-text-")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err := f.Write(body); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dir+"/"+name)
+}
+
+func step(kind uint32, x, y float64, delay uint32) []byte {
+	b := make([]byte, 32)
+	binary.LittleEndian.PutUint32(b[0:], kind)
+	binary.LittleEndian.PutUint32(b[4:], delay)
+	binary.LittleEndian.PutUint64(b[8:], math.Float64bits(x))
+	binary.LittleEndian.PutUint64(b[16:], math.Float64bits(y))
+	return b // arg, reserved: 0
+}
+
+// sendPlan is frostline_core._send_plan on a pinned directory: up to attempts publications (version 1 retries once with
+// a re-read context id on an abort; version 2 passes 1). sent reports whether any plan was published: after that, a
+// failure leaves the outcome unknown. prePublish (the screen refs' expiry) runs only once every check before the first
+// publication has passed, immediately before it (VERIFY-1422 L1).
+func (d *ctrlDevice) sendPlan(cur map[string]any, fr string, steps []byte, attempts int, deadline time.Time, cancelled func() bool, prePublish func() error) (n int64, status string, sent bool, err error) {
+	for attempt := 1; attempt <= attempts; attempt++ {
+		n, err = d.publishPlan(cur, fr, steps, deadline, cancelled, prePublish)
+		prePublish = nil
+		if n > 0 {
+			sent = true
+		}
+		if err != nil {
+			return n, status, sent, err
+		}
+		result := fr + fmt.Sprintf("/frostline-plan-result-%d.json", n)
+		until := time.Now().Add(planTimeout)
+		var value map[string]any
+		for time.Now().Before(until) && time.Now().Before(deadline) {
+			if v, rerr := receipt(result, planReceiptLimit); rerr == nil {
+				value = v
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+			if serr := stopping(cancelled, true); serr != nil {
+				return n, status, sent, serr
+			}
+		}
+		if value == nil {
+			return n, status, sent, cfail("timeout", fmt.Sprintf("no injector result for plan %d", n), map[string]any{"plan": n})
+		}
+		st, ok := value["status"].(string)
+		if !ok || st == "" || len(st) > 64 {
+			return n, status, sent, cfail("device-failed", fmt.Sprintf("the injector result for plan %d has no usable status", n), map[string]any{"plan": n})
+		}
+		status = st
+		if st == "done" || attempt == attempts {
+			return n, status, sent, nil
+		}
+		if c, cerr := contextFromFrames(fr, deadline, cancelled); cerr == nil && c > 0 {
+			if err := d.withLock("input.lock", deadline, cancelled, func() error { return d.counterSet("context", c) }); err != nil {
+				return n, status, sent, err
+			}
+		}
+	}
+	return n, status, sent, nil
+}
+
+// withLock runs fn holding the named mailbox lock, released by defer (a recovered panic never keeps it: VERIFY-1422 M4).
+func (d *ctrlDevice) withLock(name string, deadline time.Time, cancelled func() bool, fn func() error) error {
+	unlock, err := d.flock(name, deadline, cancelled)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return fn()
+}
+
+// publishPlan writes one plan under input.lock. It returns the plan's number once the plan file exists (n > 0 means
+// sent, even with an error after it), or 0 and why nothing was sent.
+func (d *ctrlDevice) publishPlan(cur map[string]any, fr string, steps []byte, deadline time.Time, cancelled func() bool, prePublish func() error) (int64, error) {
+	var published int64
+	err := d.withLock("input.lock", deadline, cancelled, func() error {
+		n, err := probeFree(fr, []string{"frostline-input-plan-%d.bin"}, d.counterGet("plan"), deadline, cancelled)
+		if err != nil {
+			return err
+		}
+		if n < 1 || n > 2147483646 {
+			return cfail("session", fmt.Sprintf("plan sequence exhausted (the input plan numbers ran out at %d); start a new session", n),
+				map[string]any{"next": "frostline down; frostline up APP"})
+		}
+		ctx, err := d.contextID(cur, fr, deadline, cancelled)
+		if err != nil {
+			return err
+		}
+		if ctx < 0 || ctx > math.MaxUint32 {
+			return cfail("internal", "the CA context id does not fit a plan", nil)
+		}
+		if err := d.beforePublish(fr, deadline, cancelled); err != nil {
+			return err
+		}
+		if prePublish != nil {
+			if err := prePublish(); err != nil {
+				return err
+			}
+		}
+		payload := make([]byte, 16, 16+len(steps))
+		binary.LittleEndian.PutUint32(payload[0:], planMagic)
+		binary.LittleEndian.PutUint32(payload[4:], 2)
+		binary.LittleEndian.PutUint32(payload[8:], uint32(ctx))
+		binary.LittleEndian.PutUint32(payload[12:], uint32(len(steps)/32))
+		payload = append(payload, steps...)
+		if err := writeExclusive(fr+fmt.Sprintf("/frostline-input-plan-%d.bin", n), payload); err != nil {
+			return cfail("internal", "could not write the input plan; nothing was sent", nil)
+		}
+		published = n
+		if err := d.counterSet("plan", n+1); err != nil {
+			return cfail("internal", "the input plan was sent, but its counter could not be advanced", map[string]any{"sent": true, "plan": n})
+		}
+		return nil
+	})
+	return published, err
+}
+
+func writeExclusive(path string, b []byte) error {
+	fd, err := syscall.Open(path, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(fd)
+	for len(b) > 0 {
+		k, err := syscall.Write(fd, b)
+		if err != nil {
+			return err
+		}
+		b = b[k:]
+	}
+	return nil
+}
+
+// contextID: the session's context counter, else the session record's, else the newest uis-initialization row's.
+func (d *ctrlDevice) contextID(cur map[string]any, fr string, deadline time.Time, cancelled func() bool) (int64, error) {
+	if b, err := os.ReadFile(d.counterPath("context")); err == nil {
+		if v, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); err == nil {
+			return v, nil
+		}
+	}
+	if v, ok := cur["context"].(float64); ok && v != 0 {
+		return int64(v), nil
+	}
+	c, err := contextFromFrames(fr, deadline, cancelled)
+	if err != nil {
+		return 0, err
+	}
+	if c > 0 {
+		return c, nil
+	}
+	return 0, cfail("not-found", "no CA context id yet (the app has not logged a uis-initialization row with a level-0 context)",
+		map[string]any{"next": "frostline wait-stable, then repeat the call"})
+}
+
+// contextFromFrames is frostline_framelogs.context_id in its bounded mode: the 512 first uis-initialization rows, newest
+// 200 by mtime, snapshots preferred over scene-layer-set receipts.
+func contextFromFrames(fr string, deadline time.Time, cancelled func() bool) (int64, error) {
+	names := readNamesCapped(fr, ctrlScanNames) // bounded enumeration (REVIEW-1422 M5)
+	type row struct {
+		name  string
+		mtime int64
+	}
+	var rows []row
+	for _, n := range names {
+		if !strings.HasPrefix(n, "uis-initialization-") || !strings.HasSuffix(n, ".json") {
+			continue
+		}
+		if len(rows) >= 512 {
+			break
+		}
+		if err := stopBefore(deadline, cancelled); err != nil {
+			return 0, err
+		}
+		var st syscall.Stat_t
+		if syscall.Lstat(fr+"/"+n, &st) != nil {
+			continue
+		}
+		rows = append(rows, row{n, st.Mtim.Nano()})
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].mtime > rows[j].mtime })
+	if len(rows) > 200 {
+		rows = rows[:200]
+	}
+	var fallback int64
+	for _, r := range rows {
+		if err := stopBefore(deadline, cancelled); err != nil {
+			return 0, err
+		}
+		v, err := receipt(fr+"/"+r.name, 256*1024)
+		if err != nil {
+			continue
+		}
+		for _, h := range []any{v["frame"], v} {
+			holder, ok := h.(map[string]any)
+			if !ok {
+				continue
+			}
+			layers := holder["scene_layers"]
+			if layers == nil || layers == false {
+				if snap, ok := holder["snapshot"].(map[string]any); ok {
+					layers = snap["layers"]
+				}
+			}
+			if c := levelZero(layers, "context_id", true); c != 0 {
+				return c, nil
+			}
+		}
+		if fallback == 0 && v["event"] == "scene-layer-set" {
+			fallback = levelZero(v["layers"], "context", false)
+		}
+	}
+	return fallback, nil
+}
+
+func levelZero(layers any, key string, snapshot bool) int64 {
+	list, ok := layers.([]any)
+	if !ok {
+		return 0
+	}
+	for _, l := range list {
+		layer, ok := l.(map[string]any)
+		if !ok || (snapshot && !truthy(layer["is_ca_context"])) {
+			continue
+		}
+		level, ok1 := intOf(layer["level"], 0)
+		ctx, ok2 := intOf(layer[key], 0)
+		if ok1 && ok2 && level == 0 && ctx != 0 {
+			return ctx
+		}
+	}
+	return 0
+}
+
+func truthy(v any) bool {
+	switch t := v.(type) {
+	case bool:
+		return t
+	case float64:
+		return t != 0
+	case string:
+		return t != ""
+	case []any:
+		return len(t) > 0
+	case map[string]any:
+		return len(t) > 0
+	}
+	return false
+}
+
+// intOf is Python's int(v or default) for the JSON values a layer row holds.
+func intOf(v any, def int64) (int64, bool) {
+	switch t := v.(type) {
+	case nil:
+		return def, true
+	case bool:
+		if t {
+			return 1, true
+		}
+		return def, true
+	case float64:
+		if math.IsInf(t, 0) || math.IsNaN(t) {
+			return 0, false
+		}
+		if t == 0 {
+			return def, true
+		}
+		return int64(t), true
+	case string:
+		if t == "" {
+			return def, true
+		}
+		i, err := strconv.ParseInt(strings.TrimSpace(t), 10, 64)
+		return i, err == nil
+	}
+	return 0, false
+}
+
+// pointCheck is frostline_core.point_check for a tap.
+func pointCheck(w, h, x, y float64) error {
+	if x >= 0 && x < w && y >= 0 && y < h {
+		return nil
+	}
+	msg := fmt.Sprintf("point %s,%s is outside the %dx%d screen (points, not pixels)", pyG(x), pyG(y), int(w), int(h))
+	screen := []int{int(w), int(h)}
+	if x/3 >= 0 && x/3 < w && y/3 >= 0 && y/3 < h {
+		fixed := fmt.Sprintf("%d %d", roundEven(x/3), roundEven(y/3))
+		return cfail("usage", msg+": these look like pixels of a 3x picture; in points they are "+fixed,
+			map[string]any{"next": "frostline tap " + fixed + "   (pixels / 3; ui-tree and look --labels give points)", "screen": screen})
+	}
+	return cfail("usage", msg, map[string]any{"next": "frostline ui-tree --compact   (the frames of what is on screen, in points)", "screen": screen})
+}
+
+// pyG is Python's '%g'.
+func pyG(v float64) string { return strconv.FormatFloat(v, 'g', 6, 64) }
+
+// roundEven is Python's round(): halves to even.
+func roundEven(v float64) int64 { return int64(math.RoundToEven(v)) }
+
+// expireRows is frostline_core.expire_rows: invalidate the session's active ref frame before a mutating input.
+func expireRows(cur map[string]any) error {
+	if rStr(cur, "run") == "" {
+		return nil // a session without a run publishes no ref frame
+	}
+	path := filepath.Join(rStr(cur, "run"), "rows.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(b, &doc) != nil {
+		return nil
+	}
+	var active bool
+	if json.Unmarshal(doc["active"], &active) != nil || !active {
+		return nil
+	}
+	doc["active"] = json.RawMessage("false")
+	out, err := json.Marshal(doc)
+	if err == nil {
+		f, cerr := os.CreateTemp(filepath.Dir(path), ".rows-")
+		if cerr != nil {
+			err = cerr
+		} else {
+			tmp := f.Name()
+			_, err = f.Write(out)
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
+			if err == nil {
+				err = os.Rename(tmp, path)
+			}
+			os.Remove(tmp)
+		}
+	}
+	if err != nil {
+		return cfail("internal", "could not invalidate the screen ref frame", map[string]any{"next": "frostline look --only buttons"})
+	}
+	return nil
+}

@@ -1,0 +1,665 @@
+package main
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// fixture is a supervised session on disk: STATE (locks, counters, control-socket), a frames directory, session.json.
+type fixture struct {
+	state, frames, session, key string
+	textWait                    float64
+	conn                        net.Conn // shared by callV2
+	srv                         *ctrlServer
+	dev                         *ctrlDevice
+}
+
+func newFixture(t *testing.T) *fixture {
+	return newFixtureWait(t, 2.0)
+}
+
+func newFixtureWait(t *testing.T, textWait float64) *fixture {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "flctl") // sun_path: keep it short
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	f := &fixture{textWait: textWait, state: filepath.Join(dir, "s"), frames: filepath.Join(dir, "frames"), key: `["test",null,1.5,1]`}
+	for _, d := range []string{f.state, f.frames} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.session = filepath.Join(f.state, "session.json")
+	f.writeSession(t, map[string]any{"id": "test", "state": "ready", "t_up": 1.5, "frames": f.frames, "context": 12})
+	return f
+}
+
+func (f *fixture) writeSession(t *testing.T, s map[string]any) {
+	b, _ := json.Marshal(s)
+	if err := os.WriteFile(f.session+".tmp", b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(f.session+".tmp", f.session); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *fixture) start(t *testing.T) {
+	t.Helper()
+	dev, err := newCtrlDevice(map[string]any{"state": f.state, "socket_root": f.state, "session_file": f.session, "sid": "test", "t_up": 1.5,
+		"frames": f.frames, "text_timeout_s": f.textWait, "screen_w": 402.0, "screen_h": 874.0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := startCtrlServer(f.state, f.key, f.key, dev.dispatch, dev.sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv, f.dev = srv, dev
+	t.Cleanup(func() { srv.close(); dev.close() })
+}
+
+func (f *fixture) address() string {
+	return filepath.Join(f.state, "control-socket", ctrlEndpointName(f.key))
+}
+
+func (f *fixture) dial(t *testing.T) net.Conn {
+	t.Helper()
+	c, err := net.DialTimeout("unix", f.address(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+func call(t *testing.T, c net.Conn, id int, method string, params any) map[string]any {
+	t.Helper()
+	req := map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}
+	b, err := frame(req, ctrlMaxRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rawCall(t, c, b)
+}
+
+func rawCall(t *testing.T, c net.Conn, b []byte) map[string]any {
+	t.Helper()
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := c.Write(b); err != nil {
+		return nil
+	}
+	var hdr [4]byte
+	if _, err := io.ReadFull(c, hdr[:]); err != nil {
+		return nil
+	}
+	body := make([]byte, binary.BigEndian.Uint32(hdr[:]))
+	if _, err := io.ReadFull(c, body); err != nil {
+		return nil
+	}
+	var out map[string]any
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// answer plays the guest: it waits for request and writes response with body.
+func answer(t *testing.T, dir, request, response string, body any) {
+	t.Helper()
+	end := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(dir, request)); err == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Errorf("the server did not publish %s", request)
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	b, _ := json.Marshal(body)
+	tmp := filepath.Join(dir, response+".tmp")
+	os.WriteFile(tmp, b, 0o600)
+	os.Rename(tmp, filepath.Join(dir, response))
+}
+
+func TestPingTreeAndTapThroughTheMailbox(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	c := f.dial(t)
+	if r := call(t, c, 1, "ping", map[string]any{}); r["result"].(map[string]any)["session"] != f.key {
+		t.Fatalf("%v", r)
+	}
+	go answer(t, f.frames, "frostline-text-cmd-1.txt", "frostline-text-result-1.json", map[string]any{"status": "ok", "nodes": []any{}})
+	r := call(t, c, 2, "tree", map[string]any{"all_nodes": true, "hit": true})
+	if res, ok := r["result"].(map[string]any); !ok || res["status"] != "ok" {
+		t.Fatalf("%v", r)
+	}
+	b, _ := os.ReadFile(filepath.Join(f.frames, "frostline-text-cmd-1.txt"))
+	if string(b) != "tree\nall hit" {
+		t.Fatalf("command %q", b)
+	}
+	go answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": "done"})
+	r = call(t, c, 3, "tap", map[string]any{"x": 10, "y": 20.5, "hold_ms": 80})
+	res, ok := r["result"].(map[string]any)
+	if !ok || res["plan"] != 1.0 || res["injector"] != "done" {
+		t.Fatalf("%v", r)
+	}
+	plan, _ := os.ReadFile(filepath.Join(f.frames, "frostline-input-plan-1.bin"))
+	want := append([]byte{}, planHeader(12, 2)...)
+	want = append(append(want, step(stepDown, 10, 20.5, 80)...), step(stepUp, 10, 20.5, 0)...)
+	if string(plan) != string(want) {
+		t.Fatalf("plan bytes differ from the Python layout")
+	}
+	for name, v := range map[string]string{"text": "2", "plan": "2"} {
+		if b, _ := os.ReadFile(filepath.Join(f.state, name+"-test.n")); string(b) != v {
+			t.Fatalf("%s counter %q", name, b)
+		}
+	}
+}
+
+func planHeader(ctx, n uint32) []byte {
+	b := make([]byte, 16)
+	binary.LittleEndian.PutUint32(b, planMagic)
+	binary.LittleEndian.PutUint32(b[4:], 2)
+	binary.LittleEndian.PutUint32(b[8:], ctx)
+	binary.LittleEndian.PutUint32(b[12:], n)
+	return b
+}
+
+func TestStrictRequestsAndVersions(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	for _, bad := range []string{
+		`{"jsonrpc":"2.0","id":1,"id":2,"method":"ping","params":{}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"ping","params":{},"extra":1}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tap","params":{"x":5000,"y":1,"hold_ms":0}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tap","params":{"x":1,"y":1,"hold_ms":10001}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"exec","params":{}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"ping","params":{},"v":3}`,
+		`{"jsonrpc":"2.0","id":0,"method":"ping","params":{}}`,
+	} {
+		c := f.dial(t)
+		b := binary.BigEndian.AppendUint32(nil, uint32(len(bad)))
+		if r := rawCall(t, c, append(b, bad...)); r != nil {
+			t.Errorf("answered %s: %v", bad, r)
+		}
+	}
+	c := f.dial(t)
+	if r := call(t, c, 1, "ping", map[string]any{}); r == nil {
+		t.Fatal("no answer")
+	}
+	vreq := `{"jsonrpc":"2.0","id":2,"method":"ping","params":{},"v":1}`
+	if r := rawCall(t, c, append(binary.BigEndian.AppendUint32(nil, uint32(len(vreq))), vreq...)); r == nil || r["result"] == nil {
+		t.Fatalf("a v1 request was refused: %v", r)
+	}
+	// an oversized header is refused before its body is read
+	c2 := f.dial(t)
+	c2.Write(binary.BigEndian.AppendUint32(nil, ctrlMaxRequest+1))
+	c2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if n, _ := c2.Read(make([]byte, 1)); n != 0 {
+		t.Fatal("an oversized request was answered")
+	}
+}
+
+func TestTheSessionAndGenerationAreCheckedEveryCall(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	c := f.dial(t)
+	f.writeSession(t, map[string]any{"id": "test", "state": "relaunching", "t_up": 1.5, "frames": f.frames})
+	if r := call(t, c, 1, "tree", map[string]any{"all_nodes": false, "hit": false}); r["error"].(map[string]any)["code"] != "unavailable" {
+		t.Fatalf("%v", r)
+	}
+	f.writeSession(t, map[string]any{"id": "other", "state": "ready", "t_up": 1.5, "frames": f.frames})
+	if r := call(t, c, 2, "tree", map[string]any{"all_nodes": false, "hit": false}); r["error"].(map[string]any)["code"] != "no-session" {
+		t.Fatalf("%v", r)
+	}
+	// a relaunch archives frames/ as frames.g1 and the session has not caught up: unavailable (the file route serves it)
+	f.writeSession(t, map[string]any{"id": "test", "state": "ready", "t_up": 1.5, "frames": f.frames})
+	os.Rename(f.frames, f.frames+".g1")
+	os.Mkdir(f.frames, 0o700)
+	if r := call(t, c, 3, "tree", map[string]any{"all_nodes": false, "hit": false}); r["error"].(map[string]any)["code"] != "unavailable" {
+		t.Fatalf("%v", r)
+	}
+	// it has: the new directory is pinned and served
+	f.writeSession(t, map[string]any{"id": "test", "state": "ready", "t_up": 1.5, "frames": f.frames, "generation": 2})
+	go answer(t, f.frames, "frostline-text-cmd-1.txt", "frostline-text-result-1.json", map[string]any{"status": "ok"})
+	if r := call(t, c, 4, "tree", map[string]any{"all_nodes": false, "hit": false}); r["result"] == nil {
+		t.Fatalf("%v", r)
+	}
+}
+
+func TestGuestRepliesAreCheckedAndBounded(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	c := f.dial(t)
+	// the guest answers with a FIFO in the reply's place: it is never waited on, the call ends at its timeout
+	go func() {
+		end := time.Now().Add(5 * time.Second)
+		for time.Now().Before(end) {
+			if _, err := os.Stat(filepath.Join(f.frames, "frostline-text-cmd-1.txt")); err == nil {
+				syscall.Mkfifo(filepath.Join(f.frames, "frostline-text-result-1.json"), 0o600)
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	start := time.Now()
+	r := call(t, c, 1, "tree", map[string]any{"all_nodes": false, "hit": false})
+	if e, ok := r["error"].(map[string]any); !ok || e["code"] != "timeout" || time.Since(start) > 4*time.Second {
+		t.Fatalf("%v after %v", r, time.Since(start))
+	}
+	if fi, err := os.Lstat(filepath.Join(f.frames, "frostline-text-result-1.json")); err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatal("the FIFO was not in the reply's place")
+	}
+	// occupied names are skipped (2 has a .taken); a guest-shaped observer result (nodes not objects) is refused
+	os.WriteFile(filepath.Join(f.frames, "frostline-text-cmd-2.taken"), nil, 0o600)
+	go answer(t, f.frames, "frostline-text-cmd-3.txt", "frostline-text-result-3.json", map[string]any{"status": "ok", "nodes": []any{1, 2}})
+	r = call(t, c, 2, "tree", map[string]any{"all_nodes": false, "hit": false})
+	if e, ok := r["error"].(map[string]any); !ok || e["code"] != "internal" {
+		t.Fatalf("%v", r)
+	}
+	// an injector result without a usable status is not an outcome
+	go answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": 7})
+	r = call(t, c, 3, "tap", map[string]any{"x": 1, "y": 1, "hold_ms": 0})
+	if e, ok := r["error"].(map[string]any); !ok || e["code"] != "device-failed" {
+		t.Fatalf("%v", r)
+	}
+}
+
+func TestPointsOffTheScreenAreUsageErrors(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	c := f.dial(t)
+	r := call(t, c, 1, "tap", map[string]any{"x": 1200, "y": 2600, "hold_ms": 0})
+	e := r["error"].(map[string]any)
+	if e["code"] != "usage" || !strings.Contains(e["message"].(string), "these look like pixels of a 3x picture; in points they are 400 867") {
+		t.Fatalf("%v", e)
+	}
+}
+
+func TestPresentWaitReturnsANewActivityCount(t *testing.T) {
+	f := newFixture(t)
+	page := make([]byte, 256)
+	binary.LittleEndian.PutUint32(page[192:], actMagic)
+	binary.LittleEndian.PutUint32(page[196:], 1)
+	binary.LittleEndian.PutUint64(page[208:], 11)
+	os.WriteFile(filepath.Join(f.frames, "display.present"), page, 0o600)
+	f.start(t)
+	c := f.dial(t)
+	if r := call(t, c, 1, "present_wait", map[string]any{"after": 10, "timeout_ms": 100}); r["result"].(map[string]any)["count"] != 11.0 {
+		t.Fatalf("%v", r)
+	}
+	if r := call(t, c, 2, "present_wait", map[string]any{"after": 11, "timeout_ms": 50}); r["result"].(map[string]any)["count"] != nil {
+		t.Fatalf("%v", r)
+	}
+}
+
+func TestWorkBeyondTheCapIsBusyBeforeAnythingRan(t *testing.T) {
+	f := newFixtureWait(t, 6) // the observer calls hold their work slots past WORK_WAIT
+	f.start(t)
+	var wg sync.WaitGroup
+	for i := range ctrlMaxWork { // two observer calls wait on replies that never come
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			call(t, f.dial(t), i+1, "tree", map[string]any{"all_nodes": false, "hit": false})
+		}()
+	}
+	time.Sleep(200 * time.Millisecond)
+	start := time.Now()
+	r := call(t, f.dial(t), 9, "tap", map[string]any{"x": 1, "y": 1, "hold_ms": 0})
+	if e, ok := r["error"].(map[string]any); !ok || e["code"] != "busy" || time.Since(start) > ctrlWorkWait+time.Second {
+		t.Fatalf("%v", r)
+	}
+	if _, err := os.Stat(filepath.Join(f.frames, "frostline-input-plan-1.bin")); err == nil {
+		t.Fatal("a refused call wrote a plan")
+	}
+	wg.Wait()
+}
+
+func TestAPeerWithNoNewPrivsIsRefused(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCtrlHelper$")
+	cmd.Env = append(os.Environ(), "FROSTLINE_CTRL_HELPER="+f.address())
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "refused") {
+		t.Fatalf("%v %s", err, out)
+	}
+}
+
+// TestCtrlHelper: in helper mode, set no_new_privs and ping; print whether it was answered.
+func TestCtrlHelper(t *testing.T) {
+	addr := os.Getenv("FROSTLINE_CTRL_HELPER")
+	if addr == "" {
+		t.Skip("helper mode only")
+	}
+	syscall.RawSyscall6(syscall.SYS_PRCTL, 38, 1, 0, 0, 0, 0)
+	c, err := net.Dial("unix", addr)
+	if err != nil {
+		fmt.Println("refused (dial)")
+		return
+	}
+	if r := call(t, c, 1, "ping", map[string]any{}); r != nil {
+		fmt.Println("answered")
+		return
+	}
+	fmt.Println("refused")
+}
+
+func TestStaleEndpointsAreReclaimedAndForeignOnesKept(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(f.state, "control-socket")
+	os.Mkdir(dir, 0o700)
+	stale := filepath.Join(dir, strings.Repeat("a", 24)+".sock")
+	l, _ := net.Listen("unix", stale)
+	l.(*net.UnixListener).SetUnlinkOnClose(false)
+	l.Close()
+	os.Chmod(stale, 0o600)
+	old := time.Now().Add(-time.Minute)
+	os.Chtimes(stale, old, old)
+	defer func(age time.Duration) { ctrlStaleAge = age }(ctrlStaleAge)
+	ctrlStaleAge = 0 // chmod set the ctime to now
+	foreign := filepath.Join(dir, "notes.txt")
+	os.WriteFile(foreign, nil, 0o600)
+	f.start(t)
+	if _, err := os.Lstat(stale); err == nil {
+		t.Fatal("the dead supervisor's endpoint was kept")
+	}
+	if _, err := os.Lstat(foreign); err != nil {
+		t.Fatal("a foreign entry was removed")
+	}
+	f.srv.close()
+	if _, err := os.Lstat(f.address()); err == nil {
+		t.Fatal("the endpoint outlived the server")
+	}
+}
+
+func TestASymlinkedStateDirectoryIsRefused(t *testing.T) {
+	f := newFixture(t)
+	link := f.state + "-link"
+	os.Symlink(f.state, link)
+	if _, err := startCtrlServer(link, f.key, f.key, nil, nil); err == nil {
+		t.Fatal("served through a symlinked state directory")
+	}
+}
+
+// --- ported from the Python server's tests (test_ctrl_sock.py ControlSocket) ------------------------------------------
+
+func serveWith(t *testing.T, f *fixture, dispatch ctrlDispatch, sample func() (uint64, bool)) *ctrlServer {
+	t.Helper()
+	srv, err := startCtrlServer(f.state, f.key, f.key, dispatch, sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv = srv
+	t.Cleanup(srv.close)
+	return srv
+}
+
+func echo(method string, p map[string]json.RawMessage, _ time.Time, _ func() bool) (map[string]any, error) {
+	return map[string]any{"status": "ok", "nodes": []any{}}, nil
+}
+
+func refused(t *testing.T, c net.Conn) {
+	t.Helper()
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if n, err := c.Read(make([]byte, 1)); n != 0 || (err != io.EOF && !errors.Is(err, syscall.ECONNRESET)) {
+		t.Fatalf("not refused: %d %v", n, err)
+	}
+}
+
+func ping(t *testing.T, f *fixture) {
+	t.Helper()
+	if r := call(t, f.dial(t), 99, "ping", map[string]any{}); r == nil || r["result"] == nil {
+		t.Fatalf("ping: %v", r)
+	}
+}
+
+func TestAPeerOfAnotherUIDIsRefused(t *testing.T) {
+	defer func(old func() int) { ctrlPeerUID = old }(ctrlPeerUID)
+	ctrlPeerUID = func() int { return os.Geteuid() + 1 }
+	f := newFixture(t)
+	serveWith(t, f, echo, nil)
+	refused(t, f.dial(t))
+}
+
+func TestStartupKeepsASymlinkOrForeignSocketAtItsName(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(f.state, "control-socket")
+	os.Mkdir(dir, 0o700)
+	target := filepath.Join(f.state, "protected")
+	os.WriteFile(target, []byte("keep"), 0o600)
+	os.Symlink(target, f.address())
+	if _, err := startCtrlServer(f.state, f.key, f.key, echo, nil); err == nil {
+		t.Fatal("replaced a symlink")
+	}
+	if b, _ := os.ReadFile(target); string(b) != "keep" {
+		t.Fatal("the symlink target changed")
+	}
+	os.Remove(f.address())
+	l, err := net.Listen("unix", f.address())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	before, _ := os.Lstat(f.address())
+	if _, err := startCtrlServer(f.state, f.key, f.key, echo, nil); err == nil {
+		t.Fatal("replaced a foreign socket")
+	}
+	if after, _ := os.Lstat(f.address()); !os.SameFile(before, after) {
+		t.Fatal("the foreign socket was replaced")
+	}
+}
+
+func TestTeardownKeepsAForeignReplacement(t *testing.T) {
+	f := newFixture(t)
+	srv := serveWith(t, f, echo, nil)
+	os.Remove(f.address())
+	l, err := net.Listen("unix", f.address())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	l.(*net.UnixListener).SetUnlinkOnClose(false)
+	replacement, _ := os.Lstat(f.address())
+	srv.close()
+	if after, err := os.Lstat(f.address()); err != nil || !os.SameFile(replacement, after) {
+		t.Fatal("teardown removed a foreign replacement")
+	}
+}
+
+func TestConcurrentWaitersSeeOneNewCount(t *testing.T) {
+	f := newFixture(t)
+	var count atomic.Uint64
+	count.Store(9)
+	serveWith(t, f, echo, func() (uint64, bool) { return count.Load(), true })
+	results := make(chan any, 4)
+	for i := range 4 {
+		go func() {
+			r := call(t, f.dial(t), i+1, "present_wait", map[string]any{"after": 9, "timeout_ms": 1000})
+			results <- r["result"].(map[string]any)["count"]
+		}()
+	}
+	time.Sleep(100 * time.Millisecond)
+	ping(t, f)
+	count.Store(10)
+	for range 4 {
+		if got := <-results; got != 10.0 {
+			t.Fatalf("waiter saw %v", got)
+		}
+	}
+}
+
+func TestPartialFramesAndIdlePeersDoNotPoisonOthers(t *testing.T) {
+	defer func(old time.Duration) { ctrlIdleTimeout = old }(ctrlIdleTimeout)
+	ctrlIdleTimeout = 120 * time.Millisecond
+	f := newFixture(t)
+	serveWith(t, f, echo, nil)
+	gone := f.dial(t)
+	gone.Write(append(binary.BigEndian.AppendUint32(nil, 100), '{'))
+	gone.Close()
+	stalled := f.dial(t)
+	stalled.Write([]byte{0})
+	refused(t, stalled)
+	ping(t, f)
+}
+
+func TestRefusedPeersCostNoSlot(t *testing.T) {
+	f := newFixture(t)
+	srv := serveWith(t, f, echo, nil)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCtrlFlood$")
+	cmd.Env = append(os.Environ(), "FROSTLINE_CTRL_FLOOD="+f.address(), "FROSTLINE_CTRL_FLOOD_N="+strconv.Itoa(ctrlMaxClients*3))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	srv.mu.Lock()
+	held := len(srv.conns)
+	srv.mu.Unlock()
+	if held != 0 {
+		t.Fatalf("%d slots held by refused peers", held)
+	}
+	ping(t, f)
+}
+
+// TestCtrlFlood: in helper mode, set no_new_privs and open N connections, each waiting to be closed.
+func TestCtrlFlood(t *testing.T) {
+	addr := os.Getenv("FROSTLINE_CTRL_FLOOD")
+	if addr == "" {
+		t.Skip("helper mode only")
+	}
+	syscall.RawSyscall6(syscall.SYS_PRCTL, 38, 1, 0, 0, 0, 0)
+	n, _ := strconv.Atoi(os.Getenv("FROSTLINE_CTRL_FLOOD_N"))
+	for range n {
+		c, err := net.Dial("unix", addr)
+		if err != nil {
+			continue
+		}
+		c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		c.Read(make([]byte, 1))
+		c.Close()
+	}
+}
+
+func TestOnePeerCannotHoldEverySlot(t *testing.T) {
+	if ctrlMaxPerPeer >= ctrlMaxClients {
+		t.Fatal("the per-peer cap must leave slots for others")
+	}
+	f := newFixture(t)
+	serveWith(t, f, echo, nil)
+	held := make([]net.Conn, ctrlMaxPerPeer)
+	for i := range held {
+		held[i] = f.dial(t)
+		call(t, held[i], i+1, "ping", map[string]any{}) // accepted and counted before the next dial
+	}
+	refused(t, f.dial(t))
+	if r := call(t, held[0], 50, "ping", map[string]any{}); r == nil {
+		t.Fatal("a held connection stopped working")
+	}
+}
+
+func TestCallsGetADeadlineAndCloseWaitsForThem(t *testing.T) {
+	f := newFixture(t)
+	var left atomic.Int64
+	entered, finished := make(chan struct{}), make(chan struct{})
+	srv := serveWith(t, f, func(_ string, _ map[string]json.RawMessage, deadline time.Time, cancelled func() bool) (map[string]any, error) {
+		left.Store(int64(time.Until(deadline)))
+		close(entered)
+		for !cancelled() {
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(200 * time.Millisecond) // winds down after it saw the cancellation
+		close(finished)
+		return map[string]any{"status": "ok", "nodes": []any{}}, nil
+	}, nil)
+	c := f.dial(t)
+	req, err := frame(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tree", "params": map[string]any{"all_nodes": false, "hit": false}}, ctrlMaxRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { c.Write(req); io.Copy(io.Discard, c) }()
+	<-entered
+	srv.close()
+	select {
+	case <-finished:
+	default:
+		t.Fatal("close returned before the call in flight ended")
+	}
+	if l := time.Duration(left.Load()); l <= 0 || l > ctrlCallBudget {
+		t.Fatalf("deadline %v", l)
+	}
+}
+
+func TestGuestShapedResultsAreRefused(t *testing.T) {
+	for _, res := range []map[string]any{
+		{"status": "ok", "nodes": []any{"not-a-node"}},
+		{"status": strings.Repeat("x", 100), "nodes": []any{}},
+		{"status": "ok", "nodes": make([]any, ctrlMaxNodes+1)},
+	} {
+		f := newFixture(t)
+		serveWith(t, f, func(string, map[string]json.RawMessage, time.Time, func() bool) (map[string]any, error) {
+			return res, nil
+		}, nil)
+		r := call(t, f.dial(t), 1, "tree", map[string]any{"all_nodes": false, "hit": false})
+		if e, ok := r["error"].(map[string]any); !ok || e["code"] != "internal" {
+			t.Fatalf("%.60v accepted: %v", res, r)
+		}
+	}
+}
+
+func TestAFreshEndpointIsKeptAndTheReclaimIsBounded(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(f.state, "control-socket")
+	os.Mkdir(dir, 0o700)
+	stale := func(name string) string {
+		p := filepath.Join(dir, name)
+		l, err := net.Listen("unix", p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.(*net.UnixListener).SetUnlinkOnClose(false)
+		l.Close()
+		os.Chmod(p, 0o600)
+		return p
+	}
+	young := stale(strings.Repeat("a", 24) + ".sock")
+	serveWith(t, f, echo, nil).close() // the default age: just bound, too young to judge
+	if _, err := os.Lstat(young); err != nil {
+		t.Fatal("a fresh endpoint was reclaimed")
+	}
+	os.Remove(young)
+	many := []string{}
+	for n := 10; n < 20; n++ {
+		many = append(many, stale(fmt.Sprintf("%024x.sock", n)))
+	}
+	defer func(age time.Duration, rm int) { ctrlStaleAge, ctrlStaleRemove = age, rm }(ctrlStaleAge, ctrlStaleRemove)
+	ctrlStaleAge, ctrlStaleRemove = 0, 3
+	serveWith(t, f, echo, nil)
+	gone := 0
+	for _, p := range many {
+		if _, err := os.Lstat(p); err != nil {
+			gone++
+		}
+	}
+	if gone != 3 {
+		t.Fatalf("%d removed, want the bound 3", gone)
+	}
+}

@@ -100,6 +100,9 @@ type supervisor struct {
 	psNext    float64
 	psPid     int
 	psControl string
+
+	ctrl    *ctrlServer // the device control server, while this process supervises (nil when the record asks none)
+	ctrlDev *ctrlDevice
 }
 
 func superviseMain(args []string) int {
@@ -212,7 +215,40 @@ func newSupervisor(rec map[string]any, resume []string) *supervisor {
 	s.tlScan(true)
 	s.bootNext = wall()
 	s.repinNext = wall()
+	s.startCtrl(rMap(rec, "ctrl"))
 	return s
+}
+
+// startCtrl publishes the device control server the record asks for. A failure leaves the device without it: the CLI then
+// uses the file route, as for a supervisor that does not park.
+func (s *supervisor) startCtrl(rec map[string]any) {
+	if rec == nil {
+		return
+	}
+	dev, err := newCtrlDevice(rec)
+	if err != nil {
+		logf("control socket unavailable: %v", err)
+		return
+	}
+	srv, err := startCtrlServer(dev.socketRoot, rStr(rec, "key"), rStr(rec, "key"), dev.dispatch, dev.sample)
+	if err != nil {
+		dev.close()
+		logf("control socket unavailable: %v", err)
+		return
+	}
+	s.ctrl, s.ctrlDev = srv, dev
+}
+
+// stopCtrl drains the control server and retires its pinned directory (before any exec back to Python).
+func (s *supervisor) stopCtrl() {
+	if s.ctrl != nil {
+		s.ctrl.close()
+		s.ctrl = nil
+	}
+	if s.ctrlDev != nil {
+		s.ctrlDev.close()
+		s.ctrlDev = nil
+	}
 }
 
 // adoptApp takes over the app pidfd Python had bound and verified (#1184 review 5): its death is evidence even when the
@@ -773,6 +809,7 @@ func signalMonitor(want []string) bool {
 }
 
 func (s *supervisor) resumeEnd(event string) int {
+	s.stopCtrl()
 	s.endSteps(2 * time.Second)
 	if s.fl.On {
 		s.fl.sync(true) // tails on disk: the Python follower restores from them for its last copy
@@ -798,6 +835,10 @@ func (s *supervisor) resumeEnd(event string) int {
 // given Python's own 30 s to finish (then handed over), and the Python loop takes the session back ('stay').
 func (s *supervisor) recoverToPython(why string) int {
 	logf("panic: %s; the supervisor goes back to Python", why)
+	func() {
+		defer func() { recover() }()
+		s.stopCtrl()
+	}()
 	s.queue = nil
 	s.killStep(5 * time.Second)
 	for end := time.Now().Add(30 * time.Second); s.psaveRunning() && time.Now().Before(end); {

@@ -7,13 +7,35 @@ before it is built, so the core side (W2-tap) can code to it.
 
 ## Transport
 
-- **Endpoint.** `STATE/control-socket/<sha256(key)[:24]>.sock`. The socket has mode 0600 and sits in a 0700 directory
-  owned by the service user. `key` is `[session id, boot id, t_up, supervisor pid]` as compact JSON (`_control_session_key`).
-  Callers address the socket through `/proc/self/fd/<dirfd>/<name>`, and no path component is followed as a symlink.
-- **Peers.** The server admits a connection only when all three hold:
-  - the peer has the service user's uid;
-  - every thread of the peer has NoNewPrivs 0 (a native process, never a device or extension sandbox);
-  - the peer's pidfd is still live after those checks.
+- **Endpoint.** `STATE_ROOT/control-socket/<sha256(key)[:24]>.sock`, one directory for every device on the box.
+  - `STATE_ROOT` is the state root (`/var/lib/frostline` when installed), not a device's state directory. nsguard
+    creates `control-socket` before a guarded tree starts and hides it from every guarded tree.
+  - The socket has mode 0600 and sits in a 0700 directory owned by the service user.
+  - `key` is `[session id, boot id, t_up, supervisor pid]` as compact JSON (`_control_session_key`).
+  - Callers address the socket through `/proc/self/fd/<dirfd>/<name>`, and no path component is followed as a symlink.
+- **Publication.** The public name can only ever refer to the server's own socket inode, already 0600:
+  1. The server binds under a private random name (`.<16 hex>.tmp`) and opens that name `O_PATH`.
+  2. It listens, and proves the opened inode is its socket: a connection made through the descriptor must arrive at its
+     listener.
+  3. It sets the mode through the descriptor.
+  4. It links the public name to that descriptor's inode (`linkat` of `/proc/self/fd/N`, never a pathname), then removes
+     the private name.
+
+  Teardown removes a name only while it is still that inode. Stale private names count as endpoints for reclaim.
+  Residual: Linux has no unlink by descriptor, so teardown's identity check and unlink are two calls. The directory is
+  0700, owned by the service user, and hidden from guarded trees.
+- **Peers.** The server admits a connection only when all of these hold. Any check it cannot make refuses (fail closed).
+  - The peer has the service user's uid.
+  - Every thread of the peer has NoNewPrivs 0: a native process, never a device or extension sandbox. Each of these
+    refuses the peer:
+    - the task list cannot be read whole, or holds 4,096 threads or more;
+    - a thread's status cannot be read, or its NoNewPrivs line is missing or cut off;
+    - the task list differs between the enumeration before the status reads and the one after.
+  - The peer is not in a device app's cgroup (`ios-linux-app-*`), and its cgroup can be read.
+  - The peer's pidfd is still live after those checks.
+  - **Every frame is the peer's.** The listener sets `SO_PASSCRED`, so each read carries its writer's credentials. A
+    frame written by any process other than the accepted peer (a connection handed to a child, say) closes the
+    connection, as does a frame read after the peer's pidfd reports it exited.
 
   A refused peer gets a close and reserves nothing. The client also checks the server: same uid, the supervisor pid
   recorded in the session, and native.
@@ -21,13 +43,24 @@ before it is built, so the core side (W2-tap) can code to it.
   - duplicate keys, NaN and Infinity, lone surrogates and trailing data are refused;
   - a request is at most 4 KiB, a reply at most 8 MiB;
   - the length is checked before the body is read;
-  - a malformed frame closes the connection, with no reply.
+  - a malformed frame closes the connection, with no reply;
+  - request ids strictly increase per connection: a repeated or smaller id closes it.
 - **Limits.**
   - Connections: 8 per server, at most 5 per peer process.
   - Work: 2 observer or tap calls in flight per device. Further calls wait up to 3 s, then get `busy` with nothing sent.
-  - Each call has one 25 s budget that covers every lock wait and mailbox step.
+    The wait also ends when the server stops (`no-session`, nothing sent).
+  - Each call has one 25 s budget from its arrival. It covers the wait for a work slot, every lock wait and every mailbox
+    step. Directory enumeration is capped at 4,096 names.
   - Idle: 5 s per frame.
-  - Shutdown cancels calls in flight and drains them (at most 3 s) before the endpoint is removed.
+  - **Shutdown.** It cancels the calls in flight and drains them for at most 3 s. It then closes every connection in both
+    directions and removes the endpoint.
+  - **Publication checks.** The deadline and the cancellation are checked inside every bounded scan (mailbox name
+    probes, context rows). A mailbox command or plan is written only after the deadline, the cancellation and "the
+    pinned frames directory is still the live one" are checked once more, right before the write.
+  - **Before and after the write.** Before it, a failure sends nothing. A tap's screen refs expire only after those
+    checks, immediately before the plan is written. After the write, the command was sent: a later failure leaves the
+    outcome unknown, and the reply says so (`outcome-unknown`, or an error whose `data.sent` is true).
+  - **Locks.** Mailbox locks and work slots are released by `defer`, so a recovered fault never keeps one.
 
 ## Messages (version 1)
 
@@ -43,7 +76,8 @@ unique per connection. Each request gets exactly one reply: `{"jsonrpc":"2.0","i
 | `present_wait` | `after` uint64; `timeout_ms` 1..1000 | `{"count": n}` once the activity count differs from `after`, or `{"count": null}` on timeout |
 
 Error codes: `busy`, `timeout`, `unavailable`, `no-session`, `session`, `usage`, `not-found`, `device-failed`,
-`internal`.
+`internal`, and `outcome-unknown` (a command was sent, then the server stopped before its answer). Version 2 adds
+`stale-epoch`, `stale-session`, `duplicate` and `tombstoned`.
 
 - `unavailable` and `no-session` mean nothing was sent. On `unavailable` (a relaunch or generation switch in progress) the
   CLI serves the call through the file route instead.
@@ -60,8 +94,9 @@ Error codes: `busy`, `timeout`, `unavailable`, `no-session`, `session`, `usage`,
 ## Version 2: the request-ID log (root ruling 17)
 
 The core makes one durable write before it injects a tap: the intent R, with the `epoch` and `generation` it is sending to.
-It makes one more durable write after the reply: the receipt and the outcome. After a crash of the core, the device log
-answers whether an intent with no recorded outcome reached the device. No third fsync is needed.
+It makes one more durable write after the reply. After a crash of the core, the device log answers whether an intent with
+no recorded outcome reached the device: never sent (safe to answer ServiceRestarting) or possibly injected
+(OutcomeUnknown). No third fsync is needed.
 
 ### Identities
 
@@ -72,7 +107,12 @@ answers whether an intent with no recorded outcome reached the device. No third 
   - A caller learns the epoch from `ping`.
 - **`generation`**: the device generation the server is pinned to, 1 + the number of `frames.g*` archives. A relaunch starts
   a new one.
-  - The log is per (epoch, generation). Entries of an earlier generation are discarded when the server pins a new one.
+  - The server opens `frames/` first, counts the archives after, and then checks that the path still names the
+    directory it opened. A relaunch in between is refused (`unavailable`), so a generation number is never paired with
+    another generation's mailbox.
+  - The log is per (epoch, generation), and its generation **only moves forward**. A newer generation starts an empty
+    log. An operation carrying an older generation than the log's is refused `stale-session` and changes nothing, so a
+    delayed call can never reset the log back and reopen its IDs.
 
 ### `tap` in version 2
 
@@ -82,62 +122,74 @@ refuses the tap in these cases:
 | Condition | Error code | `data` |
 | --- | --- | --- |
 | `epoch` is not this server's | `stale-epoch` | `{"epoch": current}` |
-| `generation` is not the one pinned now | `stale-session` | `{"generation": current}` |
+| `generation` is not the log's (checked under the log's lock) | `stale-session` | `{"generation": current}` |
 | `rid` is tombstoned | `tombstoned` | — |
-| `rid` is already in the log | `duplicate` | `{"receipt": receipt or null}` |
-| the log cannot take an entry (see Bounds) | `busy` | — |
+| `rid` is already in the log | `duplicate` | `{"guest_receipt": evidence or null}` |
+| the log already holds its maximum of IDs (see Bounds) | `busy` | — |
 
-Otherwise the server enters R in the log as `in_flight` before it writes the input plan. That entry is the device's
-record that R arrived. When the injector answers, the server stores the result as R's receipt (`{"plan", "injector"}`).
-A tap that ends without an injector answer (timeout, cancel, `device-failed`) keeps its entry with receipt `null`, since
-the plan may have been written.
+Otherwise the server enters R in the log, then expires the screen refs, then publishes the plan. **One rid publishes
+at most one plan.** There is no retry, because the injector cannot prove that a failed plan sent no input. After
+publication:
+
+| Injector answer | Reply |
+| --- | --- |
+| `done` | `{"plan", "injector": "done"}` |
+| any other status, no usable answer, a timeout, or cancellation | error `outcome-unknown` with `{"plan": n, "guest_status"?: status}` (the plan was published and may have injected) |
+
+**Receipts are guest evidence.** The injector runs inside the app and writes its answer into the guest-writable mailbox.
+So the log keeps that answer only as `guest_receipt`, which is never proof of delivery.
 
 ### `seen`
 
-Params: `{"rid": R}`. Result: `{"state", "epoch", "generation", "receipt"}`. `receipt` is non-null only when `state` is
-`seen` and the injector answered.
+Params: `{"rid": R}`. Result: `{"state", "epoch", "generation", "guest_receipt"}`. `guest_receipt` is the injector's
+answer as the guest wrote it, or null. It is evidence for diagnostics and never authority.
 
-| state | meaning | the core's resolution (ruling 17) |
+| state | meaning | the core's resolution |
 | --- | --- | --- |
-| `seen` | R arrived in this epoch and generation, and a plan may have been written | receipt present: Delivered. Receipt null: OutcomeUnknown |
+| `seen` | R arrived in this epoch and generation; its plan may have been published | OutcomeUnknown (never Delivered from `guest_receipt`) |
 | `tombstoned` | R was tombstoned before it arrived | ServiceRestarting (it can never run) |
-| `not_seen` | authoritative: R never arrived in this epoch and generation, and the log has evicted nothing in this generation | send `tombstone(R, epoch, generation)`, then ServiceRestarting |
-| `unknown` | R is not in the log, but the log has evicted entries in this generation, so absence proves nothing | OutcomeUnknown |
+| `not_seen` | R never arrived in this epoch and generation (the log never forgets an ID) | send `tombstone(R, epoch, generation)`, then ServiceRestarting |
 
 The core compares `epoch` and `generation` with its intent record:
 - a different `epoch`: the server that might have seen R is gone, so OutcomeUnknown;
 - a different `generation`: StaleSession;
 - the device is unreachable: OutcomeUnknown.
 
+The reference settlement is `ctrlSettle` in `ctrlridlog.go`; the core's recovery follows it. ServiceRestarting needs
+`not_seen` and then a `tombstoned` answer for the same epoch and generation. A lost tombstone reply is OutcomeUnknown. No
+answer settles Delivered. `TestNoDeviceAnswerSettlesDelivered` and `TestRecoverySettlementNeverClaimsNotSentForAnArrival`
+hold this.
+
 ### `tombstone`
 
-Params: `{"rid": R, "epoch": E, "generation": G}`: the epoch and generation the caller's intent was sent to. Like a tap,
-it is fenced before anything is recorded:
+Params: `{"rid": R, "epoch": E, "generation": G}`: the epoch and generation the caller's intent was sent to. It is fenced
+before anything is recorded:
 - `epoch` is not this server's: refused `stale-epoch`, with `{"epoch": current}`.
-- `generation` is not the one pinned now: refused `stale-session`, with `{"generation": current}`.
+- `generation` is not the log's, checked under the log's lock: refused `stale-session`, with `{"generation": current}`.
 
-A tombstone therefore never lands in a replacement server or a later generation, where the same ID could be a valid new
-request. Otherwise this is an atomic check-and-set under the same lock as a tap's log entry. Result:
-`{"state", "epoch", "generation", "receipt"}`.
+So a tombstone never lands in a replacement server or a later generation. Otherwise this is an atomic check-and-set under
+the log's lock. Result: `{"state", "epoch", "generation", "guest_receipt"}`.
 
 - R not in the log: R is recorded as tombstoned, and the state is `tombstoned`. From then on, a tap that carries R is refused
   `tombstoned`. This covers a request the dead core left in a socket buffer.
-- R already arrived: nothing changes, and the state is `seen`, with the receipt if one exists. The core then resolves from the
-  receipt as for `seen`.
+- R already arrived: nothing changes, and the state is `seen`.
 - R already tombstoned: the state is `tombstoned` (idempotent).
 - The tombstone set is full: `busy`, nothing recorded. The core answers OutcomeUnknown.
 
 ### Bounds
 
-- **Arrivals.** The log keeps at most 4096 arrival entries per generation. When it is full, the oldest entry whose tap has
-  ended is evicted, and the generation is marked `evicted`. From then on, `seen` answers `unknown` for any rid not in the
-  log. If every entry is still in flight, a new tap is refused `busy`.
-- **Tombstones.** These are kept apart, at most 1024 per generation, and are never evicted. A full set refuses `tombstone`
-  with `busy`.
-- **Memory.** About (4096 + 1024) × (64 + a receipt of ≤ 100 bytes) ≈ 1 MiB per server at worst.
+- **IDs.** The log never forgets an ID that arrived in its generation. It holds at most 65,536 IDs per generation. A full
+  log refuses a new ID with `busy`, nothing sent; the core retries later or answers OutcomeUnknown. A relaunch (a new
+  generation) or a new epoch starts empty.
+- **Receipts.** Only the 4,096 newest finished arrivals keep their `guest_receipt`. Older ones keep their ID and lose the
+  evidence.
+- **Tombstones.** These are kept apart, at most 1,024 per generation, and are never evicted. A full set refuses
+  `tombstone` with `busy`.
+- **Memory.** At most about 65,536 × 100 bytes of IDs plus 4,096 receipts and 1,024 tombstones, roughly 8 MiB per server.
 
 ### What this does not cover
 
 - **A server restart.** The log does not survive one. That is why `epoch` is part of the answer: `not_seen` is
   authoritative only for the epoch the intent was sent to.
-- **Version-1 taps.** A tap without `rid` is not logged. Only version-2 callers get dedupe and `seen`.
+- **Version-1 taps.** A tap without `rid` is not logged, and it keeps frostline_core's one retry on an abort. Only
+  version-2 callers get at-most-once, dedupe and `seen`.

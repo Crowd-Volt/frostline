@@ -90,7 +90,8 @@ def hide_list(uid, home, state):
         for rel in (('.config', 'frostline-serve'), ('.local', 'share', 'frostline-serve'), ('.ssh',), ('.gnupg',)):
             out.append(('dir', home, rel, uid))
     if state:
-        for rel in (('dispatch',), ('view',)):               # dispatcher socket + audit log (F6), viewer tokens/plans
+        # dispatcher socket + audit log (F6), viewer tokens/plans, every device's control socket (REVIEW-1422 M1)
+        for rel in (('dispatch',), ('view',), ('control-socket',)):
             out.append(('dir', state, rel, uid))
     return out
 
@@ -246,7 +247,7 @@ def check_errno(rc, what):
         raise Refused('%s: %s' % (what, os.strerror(e)))
 
 
-def precreate(state, uid, gid, names=('view',)):
+def precreate(state, uid, gid, names=('view', 'control-socket')):
     """REVIEW-7 N5: STATE/view is made on demand by the first viewer; create it now (0700, the caller's) when STATE is the
     caller's own directory, so a tree started before it is still hidden from it. Through STATE's fd, O_NOFOLLOW; a name
     that exists in any form is left alone (open_target then judges it)."""

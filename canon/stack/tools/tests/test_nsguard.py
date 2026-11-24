@@ -162,8 +162,10 @@ class EnvFile(unittest.TestCase):
 class Precreate(unittest.TestCase):
     def test_view_created_0700_once(self):
         with tempfile.TemporaryDirectory() as st:
-            self.assertEqual(ns.precreate(st, os.getuid(), os.getgid()), ['view'])
+            self.assertEqual(ns.precreate(st, os.getuid(), os.getgid()), ['view', 'control-socket'])
             self.assertEqual(oct(os.stat(os.path.join(st, 'view')).st_mode & 0o777), '0o700')
+            # made before a tree starts, so a device started first is still hidden from it (REVIEW-1422 M1)
+            self.assertEqual(oct(os.stat(os.path.join(st, 'control-socket')).st_mode & 0o777), '0o700')
             self.assertEqual(ns.precreate(st, os.getuid(), os.getgid()), [])
 
     def test_foreign_state_untouched(self):
@@ -195,6 +197,7 @@ class Targets(unittest.TestCase):
         self.assertIn('/run/dbus', paths)
         self.assertIn('/run/frostline', paths)   # the core's socket is never reachable from a guarded tree
         self.assertIn('/var/lib/frostline/dispatch', paths)
+        self.assertIn('/var/lib/frostline/control-socket', paths)   # every device's control socket (REVIEW-1422 M1)
         self.assertTrue(all('..' not in x for x in paths))
 
     def test_hide_makes_the_core_directory_before_masking(self) -> None:

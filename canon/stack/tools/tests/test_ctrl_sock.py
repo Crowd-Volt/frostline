@@ -1,6 +1,12 @@
-"""Exercise the host control transport and its legacy adapter on inert fixtures."""
+"""The CLI side of the device control socket (frostline_ctrl_sock.Client) and its bridge in frostline_core.
+
+The server is the parked Go supervisor's (resident-worker ctrlserver.go; contract in resident-worker/CTRL-SPEC.md). Its
+own guarantees (peers, framing, limits, endpoint reclaim, the request-ID log) are tested in Go: ctrl_test.go and
+ctrlridlog_test.go. Here the client is checked against a stand-in server, and the CLI bridge end to end against the Go
+server (`frostline-resident ctrl-serve`, built for this host; skipped without Go)."""
 import argparse
 import contextlib
+import ctypes
 import hashlib
 import json
 import os
@@ -19,396 +25,156 @@ from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frostline_ctrl_sock as CTRL  # noqa: E402
 from _activity import present_bytes  # noqa: E402
 from frostline_commands.specs import TAP as TAP_SPEC  # noqa: E402
+from test_resident_worker import worker_binary  # noqa: E402
 
 
-class ControlSocket(unittest.TestCase):
+class StandIn:
+    """One-connection-at-a-time stand-in server at the endpoint of (state, session): answers each request with
+    reply(request) -> bytes (a whole frame), or holds it when reply returns None."""
+
+    def __init__(self, state, session, reply) -> None:
+        self.requests = []
+        self.reply = reply
+        directory = Path(state) / 'control-socket'
+        directory.mkdir(mode=0o700, exist_ok=True)
+        name = hashlib.sha256(session.encode()).hexdigest()[:24] + '.sock'
+        self._dir = CTRL.directory_fd(directory)
+        fd = self._dir.__enter__()
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.bind(str(CTRL.fd_path(fd) / name))
+        os.chmod(directory / name, 0o600)
+        self.sock.listen(4)
+        self.sock.settimeout(0.2)
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        while not self.stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except (TimeoutError, OSError):
+                continue
+            with conn:
+                conn.settimeout(3)
+                with contextlib.suppress(OSError, EOFError, CTRL.ProtocolError):
+                    while not self.stop.is_set():
+                        request = CTRL._receive(conn, CTRL.MAX_REQUEST, time.monotonic() + 3)
+                        self.requests.append(request)
+                        out = self.reply(request)
+                        if out is None:
+                            self.stop.wait(3)
+                            break
+                        conn.sendall(out)
+
+    def close(self):
+        self.stop.set()
+        self.thread.join(3)
+        self.sock.close()
+        self._dir.__exit__(None, None, None)
+
+
+def frame(value):
+    body = json.dumps(value, separators=(',', ':')).encode()
+    return struct.pack('!I', len(body)) + body
+
+
+class ClientSide(unittest.TestCase):
     def setUp(self):
         umask = os.umask(0o002)
         self.addCleanup(os.umask, umask)
         self.state = Path(self.enterContext(tempfile.TemporaryDirectory())) / ('device-' + 'd' * 120)
         self.state.mkdir(mode=0o700)
         self.session = 'fixture-session'
-        self.directory = self.state / 'control-socket'
-        self.name = hashlib.sha256(self.session.encode()).hexdigest()[:24] + '.sock'
 
-    def server(self, dispatch=None, **options):
-        return CTRL.Server(self.state, self.session, dispatch or self.dispatch, **options)
+    def stand_in(self, reply):
+        server = StandIn(self.state, self.session, reply)
+        self.addCleanup(server.close)
+        return server
 
-    @staticmethod
-    def dispatch(method, params, deadline=None, cancelled=None):
-        return {'status': 'ok', 'method': method, 'params': params}
+    def client(self, pid=None):
+        return CTRL.Client(self.state, self.session, os.getpid() if pid is None else pid)
 
-    def client(self, **options):
-        return CTRL.Client(self.state, self.session, options.pop('pid', os.getpid()), **options)
-
-    @contextlib.contextmanager
-    def raw(self):
-        with CTRL.directory_fd(self.directory) as fd, socket.socket(socket.AF_UNIX) as conn:
-            conn.settimeout(2)
-            conn.connect(str(CTRL.fd_path(fd) / self.name))
-            yield conn
-
-    def ping(self):
-        with self.client() as peer:
-            return peer.call('ping')
-
-    def assert_refused(self, conn):
-        try:
-            self.assertEqual(conn.recv(1), b'')
-        except ConnectionResetError:
-            pass
-
-    def test_persistent_roundtrips_and_short_address(self):
-        self.assertGreater(len(os.fsencode(self.directory / self.name)), 108)
-        with self.server(), self.client() as peer:
-            self.assertEqual(self.directory.stat().st_mode & 0o7777, 0o700)
-            self.assertEqual((self.directory / self.name).stat().st_mode & 0o7777, 0o600)
-            self.assertEqual(peer.call('ping'), {'session': self.session})
-            self.assertEqual(peer.call('look', all_nodes=False, hit=True),
-                             {'status': 'ok', 'method': 'look', 'params': {'all_nodes': False, 'hit': True}})
-        self.assertFalse((self.directory / self.name).exists())
+    def test_no_endpoint_is_unavailable(self):
         with self.assertRaises(CTRL.Unavailable), self.client():
-            self.fail('connected to a closed socket')
+            self.fail('connected without a server')
 
-    def test_server_refuses_peer_uid_mismatch(self):
-        with self.server(peer_uid=os.geteuid() + 1), self.raw() as conn:
-            self.assert_refused(conn)
+    def test_a_long_state_path_connects_through_the_directory_descriptor(self):
+        self.stand_in(lambda r: frame({'jsonrpc': '2.0', 'id': r['id'], 'result': {'session': self.session}}))
+        self.assertGreater(len(os.fsencode(self.state)), 108)
+        with self.client() as peer:
+            self.assertEqual(peer.call('ping'), {'session': self.session})
 
     def test_client_refuses_peer_pid_mismatch(self):
-        with self.server(), self.assertRaises(PermissionError), self.client(pid=os.getpid() + 1):
+        self.stand_in(lambda r: frame({'jsonrpc': '2.0', 'id': r['id'], 'result': {'session': self.session}}))
+        with self.assertRaises(PermissionError), self.client(pid=os.getpid() + 1):
             self.fail('connected to an unverified server')
 
-    def test_server_refuses_same_uid_no_new_privs_child(self):
-        child = """import ctypes, os, socket, struct, sys
-fd = os.open(sys.argv[1], os.O_PATH | os.O_DIRECTORY)
-assert ctypes.CDLL(None).prctl(38, 1, 0, 0, 0) == 0
-with socket.socket(socket.AF_UNIX) as sock:
-    sock.settimeout(2)
-    sock.connect('/proc/self/fd/%d/%s' % (fd, sys.argv[2]))
-    ping = b'{"jsonrpc":"2.0","id":1,"method":"ping","params":{}}'
-    try:
-        sock.sendall(struct.pack('!I', len(ping)) + ping)
-        assert sock.recv(1) == b''
-    except (BrokenPipeError, ConnectionResetError):
-        pass
-"""
-        with self.server():
-            subprocess.run([sys.executable, '-B', '-c', child, str(self.directory), self.name],
-                           timeout=4, check=True, capture_output=True)
-            self.assertEqual(self.ping(), {'session': self.session})
-
-    def test_oversized_header_rejected_before_reading_body(self):
-        with self.server(), self.raw() as conn:
-            conn.sendall(struct.pack('!I', CTRL.MAX_REQUEST + 1))
-            self.assert_refused(conn)
-            self.assertEqual(self.ping(), {'session': self.session})
-
     def test_client_rejects_oversized_reply_before_reading_body(self):
-        with mock.patch.object(CTRL.Server, '_reply', return_value=struct.pack('!I', CTRL.MAX_RESPONSE + 1)):
-            with self.server(), self.client() as peer, self.assertRaisesRegex(CTRL.ProtocolError, 'size limit'):
-                peer.call('ping', timeout=1)
-
-    def test_wire_rejects_duplicate_fields_and_invalid_parameters(self):
-        bad = [
-            b'{"jsonrpc":"2.0","id":1,"id":2,"method":"ping","params":{}}',
-            b'{"jsonrpc":"2.0","id":true,"method":"ping","params":{}}',
-            b'{"jsonrpc":"2.0","id":1,"method":"tap","params":{"x":1e3000,"y":3,"hold_ms":10}}',
-            b'{"jsonrpc":"2.0","id":1,"method":"tree","params":{"all_nodes":false,"hit":false,"path":"/"}}',
-            b'{"jsonrpc":"2.0","id":1,"method":"tap","params":{"x":false,"y":3,"hold_ms":10}}',
-            b'{"jsonrpc":"2.0","id":1,"method":"exec","params":{}}',
-            b'\xff',
-        ]
-        dispatch = mock.Mock()
-        with self.server(dispatch):
-            for payload in bad:
-                with self.subTest(payload=payload), self.raw() as conn:
-                    conn.sendall(struct.pack('!I', len(payload)) + payload)
-                    self.assert_refused(conn)
-            dispatch.assert_not_called()
+        self.stand_in(lambda r: struct.pack('!I', CTRL.MAX_RESPONSE + 1))
+        with self.client() as peer, self.assertRaisesRegex(CTRL.ProtocolError, 'size limit'):
+            peer.call('ping', timeout=1)
 
     def test_client_rejects_mismatched_response_id(self):
-        response = CTRL._encode({'jsonrpc': '2.0', 'id': 2, 'result': {'session': self.session}}, CTRL.MAX_RESPONSE)
-        with mock.patch.object(CTRL.Server, '_reply', return_value=response):
-            with self.server(), self.client() as peer, self.assertRaisesRegex(CTRL.ProtocolError, 'ID'):
-                peer.call('ping')
+        self.stand_in(lambda r: frame({'jsonrpc': '2.0', 'id': r['id'] + 1, 'result': {'session': self.session}}))
+        with self.client() as peer, self.assertRaisesRegex(CTRL.ProtocolError, 'ID'):
+            peer.call('ping')
 
-    def test_startup_preserves_symlink_and_foreign_socket(self):
-        self.directory.mkdir(mode=0o700)
-        node = self.directory / self.name
+    def test_client_never_follows_a_symlink_at_the_endpoint(self):
+        directory = self.state / 'control-socket'
+        directory.mkdir(mode=0o700)
         target = self.state / 'protected'
         target.write_text('keep')
-        node.symlink_to(target)
-        with self.assertRaises(OSError), self.server():
-            self.fail('server replaced a symlink')
+        (directory / (hashlib.sha256(self.session.encode()).hexdigest()[:24] + '.sock')).symlink_to(target)
         with self.assertRaises(PermissionError), self.client():
             self.fail('client followed a symlink')
-        self.assertTrue(node.is_symlink())
-        self.assertEqual(target.read_text(), 'keep')
-        node.unlink()
-        with CTRL.directory_fd(self.directory) as fd, socket.socket(socket.AF_UNIX) as foreign:
-            foreign.bind(str(CTRL.fd_path(fd) / self.name))
-            old = node.lstat()
-            with self.assertRaises(OSError), self.server():
-                self.fail('server replaced a foreign socket')
-            self.assertTrue(os.path.samestat(old, node.lstat()))
-
-    def test_teardown_preserves_foreign_replacement(self):
-        with socket.socket(socket.AF_UNIX) as foreign, CTRL.directory_fd(self.state) as state_fd:
-            with self.server():
-                node = self.directory / self.name
-                node.unlink()
-                foreign.bind(str(CTRL.fd_path(state_fd) / 'control-socket' / self.name))
-                replacement = node.lstat()
-            self.assertTrue(os.path.samestat(replacement, node.lstat()))
-
-    def test_rejects_symlink_directory(self):
-        target = self.state / 'other'
-        target.mkdir(mode=0o700)
-        self.directory.symlink_to(target, target_is_directory=True)
-        with self.assertRaises(OSError), self.server():
-            self.fail('server followed a symlink directory')
-        self.assertEqual(list(target.iterdir()), [])
-
-    def test_concurrent_clients_can_wait_for_one_present(self):
-        with self.server() as server, ThreadPoolExecutor(max_workers=5) as pool:
-            ready = threading.Barrier(5)
-
-            def subscribe():
-                with self.client() as peer:
-                    ready.wait(timeout=3)
-                    return peer.call('present_wait', after=9, timeout_ms=1000)
-
-            waiters = [pool.submit(subscribe) for _ in range(4)]
-            server.events.publish(9)
-            ready.wait(timeout=3)
-            self.assertEqual(self.ping(), {'session': self.session})
-            server.events.publish(10)
-            self.assertEqual([future.result(timeout=3) for future in waiters], [{'count': 10}] * 4)
-
-    def test_unchanged_present_timeout_and_new_connection(self):
-        with self.server() as server, self.client() as peer:
-            server.events.publish(4)
-            self.assertEqual(peer.call('present_wait', after=4, timeout_ms=20), {'count': None})
-            server.events.publish(1)
-            self.assertEqual(peer.call('present_wait', after=4, timeout_ms=20), {'count': 1})
-
-    def test_partial_frames_and_idle_timeout_do_not_poison_subsequent_peers(self):
-        with self.server(idle_timeout=0.12), self.raw() as stalled:
-            with self.raw() as disconnected:
-                disconnected.sendall(struct.pack('!I', 100) + b'{')
-            stalled.sendall(b'\x00')
-            self.assert_refused(stalled)
-            self.assertEqual(self.ping(), {'session': self.session})
 
     def test_client_timeout_does_not_replay_tap(self):
-        started = threading.Event()
-        release = threading.Event()
-
-        def tap(method, params, deadline, cancelled):
-            started.set()
-            release.wait(2)
-            return {'plan': 1, 'injector': 'done'}
-
-        dispatch = mock.Mock(side_effect=tap)
-        with self.server(dispatch), self.client() as peer:
-            try:
-                with self.assertRaises(TimeoutError):
-                    peer.call('tap', timeout=0.2, x=20, y=30, hold_ms=80)
-                self.assertTrue(started.wait(2))
-                self.assertEqual(self.ping(), {'session': self.session})
-                self.assertEqual(dispatch.call_args.args[:2], ('tap', {'x': 20, 'y': 30, 'hold_ms': 80}))
-                self.assertEqual(dispatch.call_count, 1)
-            finally:
-                release.set()
-
-    def test_paired_fixture_roundtrip_latency(self):
-        start_poll = threading.Event()
-        stop_poll = threading.Event()
-        request = self.state / 'ping.req'
-        reply = self.state / 'ping.done'
-
-        def poll_worker():
-            while not stop_poll.is_set():
-                if request.exists():
-                    request.rename(reply)
-                start_poll.set()
-                stop_poll.wait(0.01)
-
-        def compare(peer):
-            socket_times, poll_times = [], []
-            for _ in range(16):
-                t = time.monotonic()
-                peer.call('ping')
-                socket_times.append(time.monotonic() - t)
-                t = time.monotonic()
-                request.touch()
-                deadline = t + 2
-                while not reply.exists() and time.monotonic() < deadline:
-                    time.sleep(0.005)
-                reply.unlink()
-                poll_times.append(time.monotonic() - t)
-            return tuple(statistics.median(rows) * 1000 for rows in (socket_times, poll_times))
-
-        with self.server(), self.client() as peer, ThreadPoolExecutor(max_workers=1) as pool:
-            worker = pool.submit(poll_worker)
-            try:
-                self.assertTrue(start_poll.wait(2))
-                for run in (1, 2):
-                    socket_ms, poll_ms = compare(peer)
-                    print('MEASURED fixture run %d: socket median %.3f ms, file-drop poll median %.3f ms'
-                          % (run, socket_ms, poll_ms), file=sys.stderr, flush=True)
-                    self.assertLess(socket_ms, poll_ms)
-            finally:
-                stop_poll.set()
-                worker.result(timeout=2)
+        server = self.stand_in(lambda r: None)   # the tap is held: no reply
+        with self.client() as peer, self.assertRaises(TimeoutError):
+            peer.call('tap', timeout=0.2, x=20, y=30, hold_ms=80)
+        time.sleep(0.2)
+        self.assertEqual([r['method'] for r in server.requests], ['tap'])
 
 
-    # --- review of #1135 (security) ---------------------------------------------------------------------------------------
+class GoServer:
+    """`frostline-resident ctrl-serve` for one session: the parked supervisor's control server alone."""
 
-    def refused_child(self, count):
-        """a same-uid NoNewPrivs process (a guest-like peer: it fails the native check) opening `count` connections"""
-        child = """import ctypes, os, socket, sys
-fd = os.open(sys.argv[1], os.O_PATH | os.O_DIRECTORY)
-assert ctypes.CDLL(None).prctl(38, 1, 0, 0, 0) == 0
-for _ in range(int(sys.argv[3])):
-    with socket.socket(socket.AF_UNIX) as sock:
-        sock.settimeout(2)
-        sock.connect('/proc/self/fd/%d/%s' % (fd, sys.argv[2]))
+    def __init__(self, cli, session, *, preexec_fn=None) -> None:
+        binary = worker_binary()
+        if binary is None:
+            raise unittest.SkipTest('no Go toolchain to build the resident worker')
+        self.proc = subprocess.Popen([str(binary), 'ctrl-serve'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True, preexec_fn=preexec_fn)
+        assert self.proc.stdin is not None and self.proc.stdout is not None and self.proc.stderr is not None
+        self.stdin, self.stdout, self.stderr = self.proc.stdin, self.proc.stdout, self.proc.stderr
+        session['supervisor_pid'] = self.proc.pid
+        cli.SESSION.write_text(json.dumps(session))
+        with mock.patch.object(cli, 'SCREEN_W', 402), mock.patch.object(cli, 'SCREEN_H', 874), \
+                mock.patch.dict(os.environ, {'FROSTLINE_CTRL_SOCKET': '1'}), \
+                mock.patch.object(os, 'getpid', return_value=self.proc.pid):
+            record = cli._control_record(session)
+        record['text_timeout_s'] = 3.0
+        path = Path(cli.STATE) / 'ctrl-record.json'
+        path.write_text(json.dumps(record))
+        self.stdin.write(str(path) + '\n')
+        self.stdin.flush()
+        self.ready = self.stdout.readline().strip() == 'ready'
+
+    def close(self):
+        with contextlib.suppress(OSError):
+            self.stdin.close()
         try:
-            sock.recv(1)
-        except OSError:
-            pass
-"""
-        subprocess.run([sys.executable, '-B', '-c', child, str(self.directory), self.name, str(count)],
-                       timeout=20, check=True, capture_output=True)
-
-    def test_refused_peers_reserve_no_slot_and_start_no_thread(self):
-        # the peer is authenticated in the acceptor, before a slot is reserved or a worker started: a flood of refused peers
-        # (more than MAX_CLIENTS) costs the device nothing and a real peer is served at once
-        created = []
-        real = threading.Thread
-
-        def spy(*args, **kwargs):
-            if kwargs.get('name') == 'frostline-control-peer':
-                created.append(kwargs['name'])
-            return real(*args, **kwargs)
-
-        with mock.patch.object(CTRL.threading, 'Thread', spy), self.server() as server:
-            self.refused_child(CTRL.MAX_CLIENTS * 3)
-            self.assertEqual(created, [])
-            self.assertEqual(len(server._connections), 0)
-            self.assertEqual(self.ping(), {'session': self.session})
-
-    def test_one_peer_cannot_hold_every_slot(self):
-        with self.server(), contextlib.ExitStack() as stack:
-            held = [stack.enter_context(self.raw()) for _ in range(CTRL.MAX_PER_PEER)]
-            self.assertLess(CTRL.MAX_PER_PEER, CTRL.MAX_CLIENTS)
-            self.assert_refused(stack.enter_context(self.raw()))     # one more from the same process: closed
-            ping = b'{"jsonrpc":"2.0","id":1,"method":"ping","params":{}}'
-            held[0].sendall(struct.pack('!I', len(ping)) + ping)     # the ones it holds still work
-            self.assertEqual(held[0].recv(4)[:3], b'\x00\x00\x00')
-
-    def test_work_beyond_the_device_cap_is_told_busy_before_anything_ran(self):
-        release = threading.Event()
-        entered = threading.Event()
-
-        def slow(method, params, deadline, cancelled):
-            entered.set()
-            release.wait(5)
-            return {'status': 'ok', 'nodes': []}
-
-        with mock.patch.object(CTRL, 'WORK_WAIT', 0.2), self.server(slow, max_work=1), self.client() as one, self.client() as two:
-            holder = threading.Thread(target=lambda: one.call('tree', all_nodes=False, hit=False))
-            holder.start()
-            try:
-                self.assertTrue(entered.wait(2))
-                with self.assertRaises(CTRL.RemoteError) as caught:
-                    two.call('tree', all_nodes=False, hit=False)
-                self.assertEqual(caught.exception.code, 'busy')
-            finally:
-                release.set()
-                holder.join(3)
-
-    def test_calls_get_a_deadline_and_shutdown_waits_for_them(self):
-        seen = {}
-        entered = threading.Event()
-        finished = threading.Event()
-
-        def long_call(method, params, deadline, cancelled):
-            seen['left'] = deadline - time.monotonic()
-            entered.set()
-            while not cancelled():
-                time.sleep(0.01)
-            time.sleep(0.2)          # the call winds down after it saw the cancellation
-            finished.set()
-            return {'status': 'ok', 'nodes': []}
-
-        errors = []
-        with self.server(long_call, drain_timeout=3) as server:
-            peer = self.client().__enter__()
-            caller = threading.Thread(target=lambda: errors.append(self._call_quietly(peer)))
-            caller.start()
-            self.assertTrue(entered.wait(2))
-        # leaving the server waited for the call in flight (its generation resources are retired only after this)
-        self.assertTrue(finished.is_set())
-        self.assertTrue(0 < seen['left'] <= CTRL.CALL_BUDGET)
-        caller.join(3)
-
-    @staticmethod
-    def _call_quietly(peer):
-        try:
-            peer.call('tree', all_nodes=False, hit=False, timeout=5)
-        except Exception as exc:  # noqa: BLE001 - the connection is shut down under it
-            return exc
-
-    def test_guest_shaped_results_are_refused(self):
-        for result in ({'status': 'ok', 'nodes': ['not-a-node']}, {'status': 'x' * 100, 'nodes': []},
-                       {'status': 'ok', 'nodes': [{}] * (CTRL.MAX_NODES + 1)}):
-            with self.subTest(result=str(result)[:40]), self.server(lambda m, p, d, c, r=result: r), self.client() as peer:
-                with self.assertRaises(CTRL.RemoteError) as caught:
-                    peer.call('tree', all_nodes=False, hit=False)
-                self.assertEqual(caught.exception.code, 'internal')
-
-    def stale_socket(self, name, mode=0o600):
-        node = self.directory / name
-        with socket.socket(socket.AF_UNIX) as old, CTRL.directory_fd(self.directory) as fd:
-            old.bind(str(CTRL.fd_path(fd) / name))
-        os.chmod(node, mode)           # the listener is gone: the node stays, connections are refused
-        return node
-
-    def test_stale_endpoints_of_dead_supervisors_are_reclaimed_and_foreign_ones_kept(self):
-        self.directory.mkdir(mode=0o700)
-        dead = [self.stale_socket(('%024x' % n) + '.sock') for n in range(1, 4)]
-        foreign_mode = self.stale_socket('f' * 24 + '.sock', 0o644)
-        odd_name = self.stale_socket('not-an-endpoint.sock')
-        regular = self.directory / ('e' * 24 + '.sock')
-        regular.write_text('x')
-        link = self.directory / ('d' * 24 + '.sock')
-        link.symlink_to(self.state)
-        with mock.patch.object(CTRL, 'STALE_AGE', 0), \
-                CTRL.directory_fd(self.directory) as fd, socket.socket(socket.AF_UNIX) as live:
-            live_name = 'c' * 24 + '.sock'
-            live.bind(str(CTRL.fd_path(fd) / live_name))
-            live.listen(1)
-            os.chmod(self.directory / live_name, 0o600)
-            with self.server():
-                self.assertEqual(self.ping(), {'session': self.session})
-                for node in dead:
-                    self.assertFalse(node.exists() or node.is_symlink(), node.name)
-                for node in (foreign_mode, odd_name, regular, link, self.directory / live_name):
-                    self.assertTrue(node.exists() or node.is_symlink(), node.name)
-
-    def test_a_fresh_endpoint_is_not_reclaimed_and_the_pass_is_bounded(self):
-        self.directory.mkdir(mode=0o700)
-        young = self.stale_socket('a' * 24 + '.sock')
-        with self.server():            # STALE_AGE is the default: the just-bound node is too young to judge
-            self.assertTrue(young.exists())
-        many = [self.stale_socket(('%024x' % n) + '.sock') for n in range(10, 20)]
-        with mock.patch.object(CTRL, 'STALE_AGE', 0), mock.patch.object(CTRL, 'STALE_REMOVE', 3), self.server():
-            self.assertEqual(sum(1 for node in many if not node.exists()), 3)
+            self.proc.wait(10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+        self.stdout.close()
+        self.stderr.close()
 
 
 class CliBridge(unittest.TestCase):
@@ -424,36 +190,68 @@ class CliBridge(unittest.TestCase):
         self.frames.mkdir(mode=0o700)
         self.session = {'id': 'test', 'state': 'ready', 't_up': time.time(), 'frames': str(self.frames),
                         'supervisor_pid': os.getpid(), 'context': 12}
+        self.root = self.top / 'root'   # the state root: every device's control socket (nsguard hides it)
+        self.root.mkdir(mode=0o700)
         self.enterContext(mock.patch.multiple(self.cli, INSTALLED=True, STATE=self.state, SESSION=self.state / 'session.json',
-                                             MULTI=False, CALLER=None, DEVICE=None))
+                                             R=self.root, MULTI=False, CALLER=None, DEVICE=None))
         self.enterContext(mock.patch.object(self.cli.USERS, 'multi_user', return_value=False))
         self.enterContext(mock.patch.object(self.cli, 'supervisor_alive', return_value=True))
         self.enterContext(mock.patch.dict(os.environ, {'FROSTLINE_CTRL_SOCKET': '1'}))
         self.cli.SESSION.write_text(json.dumps(self.session))
 
-    def test_tree_and_coordinate_tap_through_supervisor_and_absence_fallback(self):
-        def reply():
-            for request, response, body in [
-                ('frostline-text-cmd-1.txt', 'frostline-text-result-1.json', {'status': 'ok', 'nodes': []}),
-                ('frostline-input-plan-1.bin', 'frostline-plan-result-1.json', {'status': 'done'}),
-            ]:
-                deadline = time.monotonic() + 3
-                while not (self.frames / request).is_file():
-                    if time.monotonic() >= deadline:
-                        self.fail('adapter did not publish ' + request)
-                    time.sleep(0.005)
-                tmp = self.frames / (response + '.tmp')
-                tmp.write_text(json.dumps(body))
-                tmp.rename(self.frames / response)
+    def serve(self, **options):
+        server = GoServer(self.cli, self.session, **options)
+        self.addCleanup(server.close)
+        return server
 
-        with self.cli._control_server(self.session), ThreadPoolExecutor(max_workers=1) as pool:
+    def write_session(self, **changes):
+        self.session.update(changes)
+        self.cli.SESSION.write_text(json.dumps(self.session))
+
+    def answer(self, request, response, body, frames=None, timeout=4):
+        """the guest: answers `request` in `frames` with `body` once it shows up"""
+        frames = frames or self.frames
+        deadline = time.monotonic() + timeout
+        while not (frames / request).is_file():
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.005)
+        tmp = frames / (response + '.tmp')
+        tmp.write_text(json.dumps(body))
+        tmp.rename(frames / response)
+        return True
+
+    def answer_tree(self, frames, index=1):
+        return self.answer('frostline-text-cmd-%d.txt' % index, 'frostline-text-result-%d.json' % index,
+                           {'status': 'ok', 'nodes': []}, frames)
+
+    def tree_through_socket(self):
+        with mock.patch.object(self.cli, 'name_tabs'), mock.patch.object(self.cli, 'hosted_trees', return_value=[]):
+            return self.cli.get_tree(self.session)
+
+    def test_the_record_names_this_session_and_is_opt_in(self):
+        record = self.cli._control_record(self.session)
+        self.assertEqual(record['key'], self.cli._control_session_key(self.session, os.getpid()))
+        self.assertEqual((record['sid'], record['frames'], record['t_up']), ('test', str(self.frames), self.session['t_up']))
+        self.assertEqual((record['state'], record['session_file']), (str(self.state), str(self.cli.SESSION)))
+        self.assertEqual(record['socket_root'], str(self.root))
+        with mock.patch.dict(os.environ, {'FROSTLINE_CTRL_SOCKET': ''}):
+            self.assertIsNone(self.cli._control_record(self.session))   # opt-in until the lab parity gate flips it
+
+    def test_tree_and_coordinate_tap_through_the_go_server_and_absence_fallback(self):
+        server = self.serve()
+        self.assertTrue(server.ready, server.stderr.read() if server.proc.poll() is not None else '')
+        with ThreadPoolExecutor(max_workers=1) as pool:
             self.assertIsNotNone(self.cli._control_socket_call(self.session, 'ping'))
-            job = pool.submit(reply)
-            with mock.patch.object(self.cli, 'name_tabs'), mock.patch.object(self.cli, 'hosted_trees', return_value=[]):
-                self.assertEqual(self.cli.get_tree(self.session)['nodes'], [])
+            job = pool.submit(self.answer, 'frostline-text-cmd-1.txt', 'frostline-text-result-1.json',
+                              {'status': 'ok', 'nodes': []})
+            self.assertEqual(self.tree_through_socket()['nodes'], [])
+            self.assertTrue(job.result(timeout=5))
+            job = pool.submit(self.answer, 'frostline-input-plan-1.bin', 'frostline-plan-result-1.json', {'status': 'done'})
             tap = argparse.Namespace(x=10, y=20, text=None, hold=80)
             self.assertEqual(TAP_SPEC.handler(TAP_SPEC.bind(tap), self.cli.CommandHost(vars(self.cli)))['injector'], 'done')
-            job.result(timeout=3)
+            self.assertTrue(job.result(timeout=5))
+        server.close()
         with mock.patch.object(self.cli, 'text_cmd', return_value={'status': 'ok', 'nodes': []}) as legacy, \
                 mock.patch.object(self.cli, 'name_tabs'), mock.patch.object(self.cli, 'hosted_trees', return_value=[]):
             self.cli.get_tree(self.session)
@@ -463,20 +261,17 @@ class CliBridge(unittest.TestCase):
             legacy.assert_called_once()
 
     def test_lost_tap_reply_never_uses_legacy_fallback(self):
+        self.assertTrue(self.serve().ready)
         tap = argparse.Namespace(x=10, y=20, text=None, hold=80)
-        with self.cli._control_server(self.session), mock.patch.object(CTRL.Client, 'call', side_effect=TimeoutError), \
-                mock.patch.object(self.cli, 'send_plan') as legacy:
+        with mock.patch.object(CTRL.Client, 'call', side_effect=TimeoutError), mock.patch.object(self.cli, 'send_plan') as legacy:
             with self.assertRaisesRegex(self.cli.Fail, 'control socket interrupted'):
                 TAP_SPEC.handler(TAP_SPEC.bind(tap), self.cli.CommandHost(vars(self.cli)))
             legacy.assert_not_called()
 
     def test_present_wait_samples_the_bound_frames_directory(self):
-        count = 11
-        present = self.frames / 'display.present'
-        present.write_bytes(present_bytes(count=count))   # r7: present_wait samples the activity count (+192)
-        with self.cli._control_server(self.session):
-            self.assertEqual(self.cli._control_socket_call(self.session, 'present_wait', after=10, timeout_ms=100),
-                             {'count': count})
+        (self.frames / 'display.present').write_bytes(present_bytes(count=11))   # r7: the activity count (+192)
+        self.assertTrue(self.serve().ready)
+        self.assertEqual(self.cli._control_socket_call(self.session, 'present_wait', after=10, timeout_ms=100), {'count': 11})
 
     def test_bridge_receipts_reject_symlink_fifo_and_oversize(self):
         target = self.top / 'target'
@@ -494,41 +289,20 @@ class CliBridge(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'read limit'):
             self.cli._control_receipt(leaf, 256)
 
-    def test_team_policy_keeps_socket_disabled(self):
-        with mock.patch.object(self.cli.USERS, 'multi_user', return_value=True), self.cli._control_server(self.session):
-            self.assertIsNone(self.cli._control_socket_call(self.session, 'ping'))
-            self.assertFalse((self.state / 'control-socket').exists())
-
-    # --- review of #1135 (security) ---------------------------------------------------------------------------------------
-
-    def answer_tree(self, frames, index=1):
-        """the in-app observer: answers text command `index` in `frames` once it shows up"""
-        deadline = time.monotonic() + 4
-        request = frames / ('frostline-text-cmd-%d.txt' % index)
-        while not request.is_file():
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.005)
-        tmp = frames / 'result.tmp'
-        tmp.write_text(json.dumps({'status': 'ok', 'nodes': []}))
-        tmp.rename(frames / ('frostline-text-result-%d.json' % index))
-        return True
-
-    def tree_through_socket(self):
-        with mock.patch.object(self.cli, 'name_tabs'), mock.patch.object(self.cli, 'hosted_trees', return_value=[]):
-            return self.cli.get_tree(self.session)
+    def test_a_team_box_uses_the_socket_too(self):
+        # ruling 6: on by default on team boxes too; only a native peer of the service user can connect
+        with mock.patch.object(self.cli.USERS, 'multi_user', return_value=True):
+            self.assertTrue(self.serve().ready)
+            self.assertIsNotNone(self.cli._control_socket_call(self.session, 'ping'))
 
     def test_a_relaunch_moves_the_server_to_the_new_generation(self):
-        # relaunch renames frames/ to frames.g1 and creates a fresh frames/, and resets the counters. The server used to keep
-        # the descriptor of the archived directory: its commands went where nothing listens (MEASURED in the review fixture:
-        # the direct reader saw the replacement directory, the socket the old one).
-        with self.cli._control_server(self.session), ThreadPoolExecutor(max_workers=1) as pool:
+        # relaunch renames frames/ to frames.g1 and creates a fresh frames/, and resets the counters: the server must follow
+        self.assertTrue(self.serve().ready)
+        with ThreadPoolExecutor(max_workers=1) as pool:
             job = pool.submit(self.answer_tree, self.frames)
             self.assertEqual(self.tree_through_socket()['nodes'], [])
             self.assertTrue(job.result(timeout=5))
-            # the switch, as _relaunch does it: relaunching, archive, fresh directory, counters reset, then ready with the generation
-            self.session.update(state='relaunching')
-            self.cli.SESSION.write_text(json.dumps(self.session))
+            self.write_session(state='relaunching')
             os.rename(self.frames, self.top / 'frames.g1')
             archived = sorted(p.name for p in (self.top / 'frames.g1').iterdir())
             self.frames.mkdir(mode=0o700)
@@ -543,38 +317,75 @@ class CliBridge(unittest.TestCase):
                     self.cli.counter_path(self.session, name).unlink()
             for leftover in self.frames.iterdir():
                 leftover.unlink()
-            self.session.update(state='ready', generation=2)
-            self.cli.SESSION.write_text(json.dumps(self.session))
+            self.write_session(state='ready', generation=2)
             job = pool.submit(self.answer_tree, self.frames)
             self.assertEqual(self.tree_through_socket()['nodes'], [])
             self.assertTrue(job.result(timeout=5))     # the command went to the NEW directory ...
-            self.assertEqual(sorted(p.name for p in (self.top / 'frames.g1').iterdir()), archived)   # ... and nothing to the archive
+            self.assertEqual(sorted(p.name for p in (self.top / 'frames.g1').iterdir()), archived)   # ... nothing to the archive
 
     def test_a_switch_the_session_has_not_caught_up_with_is_served_by_the_file_route(self):
-        # the early-death retry: the directory is replaced (frames.g1 exists) while the session still says generation 1
-        with self.cli._control_server(self.session):
-            os.rename(self.frames, self.top / 'frames.g1')
-            self.frames.mkdir(mode=0o700)
-            archived = sorted(p.name for p in (self.top / 'frames.g1').iterdir())
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                job = pool.submit(self.answer_tree, self.frames)
-                self.assertEqual(self.tree_through_socket()['nodes'], [])   # answered in the live directory: the file route served it
-                self.assertTrue(job.result(timeout=5))
-            self.assertEqual(sorted(p.name for p in (self.top / 'frames.g1').iterdir()), archived)
+        self.assertTrue(self.serve().ready)
+        os.rename(self.frames, self.top / 'frames.g1')
+        self.frames.mkdir(mode=0o700)
+        archived = sorted(p.name for p in (self.top / 'frames.g1').iterdir())
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            job = pool.submit(self.answer_tree, self.frames)
+            self.assertEqual(self.tree_through_socket()['nodes'], [])   # answered in the live directory: the file route
+            self.assertTrue(job.result(timeout=5))
+        self.assertEqual(sorted(p.name for p in (self.top / 'frames.g1').iterdir()), archived)
 
     def test_present_samples_follow_the_pinned_generation_only(self):
-        present = self.frames / 'display.present'
-        present.write_bytes(present_bytes(count=11))   # r7: the activity count (+192)
-        with self.cli._control_server(self.session):
-            self.assertEqual(self.cli._control_socket_call(self.session, 'present_wait', after=10, timeout_ms=100), {'count': 11})
-            os.rename(self.frames, self.top / 'frames.g1')       # the archive keeps its old count; nothing new is published yet
-            self.frames.mkdir(mode=0o700)
-            self.assertEqual(self.cli._control_socket_call(self.session, 'present_wait', after=10, timeout_ms=50), {'count': None})
+        (self.frames / 'display.present').write_bytes(present_bytes(count=11))
+        self.assertTrue(self.serve().ready)
+        self.assertEqual(self.cli._control_socket_call(self.session, 'present_wait', after=10, timeout_ms=100), {'count': 11})
+        os.rename(self.frames, self.top / 'frames.g1')       # the archive keeps its old count; nothing new is published yet
+        self.frames.mkdir(mode=0o700)
+        self.assertEqual(self.cli._control_socket_call(self.session, 'present_wait', after=10, timeout_ms=50), {'count': None})
 
     def test_an_extension_launched_supervisor_publishes_no_endpoint(self):
-        with mock.patch.object(CTRL, 'native_process', return_value=False), self.cli._control_server(self.session):
-            self.assertFalse((self.state / 'control-socket').exists())
-            self.assertIsNone(self.cli._control_socket_call(self.session, 'ping'))
+        def sandboxed():
+            ctypes.CDLL(None).prctl(38, 1, 0, 0, 0)   # NoNewPrivs, as frostline_ext.py's children inherit it
+        server = self.serve(preexec_fn=sandboxed)
+        self.assertFalse(server.ready)
+        self.assertFalse((self.root / 'control-socket').exists())
+        self.assertIsNone(self.cli._control_socket_call(self.session, 'ping'))
+
+    def test_paired_fixture_roundtrip_latency(self):
+        """MEASURED on each run: a ping through the Go server against the file-drop poll it replaces"""
+        self.assertTrue(self.serve().ready)
+        request, reply = self.state / 'ping.req', self.state / 'ping.done'
+        stop = threading.Event()
+
+        def poll_worker():
+            while not stop.is_set():
+                if request.exists():
+                    request.rename(reply)
+                stop.wait(0.01)
+
+        pid = self.session['supervisor_pid']
+        with CTRL.Client(self.root, self.cli._control_session_key(self.session, pid), pid) as peer, \
+                ThreadPoolExecutor(max_workers=1) as pool:
+            worker = pool.submit(poll_worker)
+            try:
+                socket_times, poll_times = [], []
+                for _ in range(16):
+                    t = time.monotonic()
+                    peer.call('ping')
+                    socket_times.append(time.monotonic() - t)
+                    t = time.monotonic()
+                    request.touch()
+                    deadline = t + 2
+                    while not reply.exists() and time.monotonic() < deadline:
+                        time.sleep(0.005)
+                    reply.unlink()
+                    poll_times.append(time.monotonic() - t)
+                socket_ms, poll_ms = (statistics.median(rows) * 1000 for rows in (socket_times, poll_times))
+                print('MEASURED Go ctrl server: socket median %.3f ms, file-drop poll median %.3f ms' % (socket_ms, poll_ms),
+                      file=sys.stderr, flush=True)
+                self.assertLess(socket_ms, poll_ms)
+            finally:
+                stop.set()
+                worker.result(timeout=2)
 
     def test_occupied_mailbox_names_end_in_a_busy_refusal_not_a_long_walk(self):
         for n in range(1, self.cli.CONTROL_NAME_PROBES + 40):
