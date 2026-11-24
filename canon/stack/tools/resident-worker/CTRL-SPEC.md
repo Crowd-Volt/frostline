@@ -101,7 +101,7 @@ Params: `{"rid": R}`. Result: `{"state", "epoch", "generation", "receipt"}`. `re
 | --- | --- | --- |
 | `seen` | R arrived in this epoch and generation, and a plan may have been written | receipt present: Delivered. Receipt null: OutcomeUnknown |
 | `tombstoned` | R was tombstoned before it arrived | ServiceRestarting (it can never run) |
-| `not_seen` | authoritative: R never arrived in this epoch and generation, and the log has evicted nothing in this generation | send `tombstone(R)`, then ServiceRestarting |
+| `not_seen` | authoritative: R never arrived in this epoch and generation, and the log has evicted nothing in this generation | send `tombstone(R, epoch, generation)`, then ServiceRestarting |
 | `unknown` | R is not in the log, but the log has evicted entries in this generation, so absence proves nothing | OutcomeUnknown |
 
 The core compares `epoch` and `generation` with its intent record:
@@ -111,7 +111,13 @@ The core compares `epoch` and `generation` with its intent record:
 
 ### `tombstone`
 
-Params: `{"rid": R}`. This is an atomic check-and-set under the same lock as a tap's log entry. Result:
+Params: `{"rid": R, "epoch": E, "generation": G}`: the epoch and generation the caller's intent was sent to. Like a tap,
+it is fenced before anything is recorded:
+- `epoch` is not this server's: refused `stale-epoch`, with `{"epoch": current}`.
+- `generation` is not the one pinned now: refused `stale-session`, with `{"generation": current}`.
+
+A tombstone therefore never lands in a replacement server or a later generation, where the same ID could be a valid new
+request. Otherwise this is an atomic check-and-set under the same lock as a tap's log entry. Result:
 `{"state", "epoch", "generation", "receipt"}`.
 
 - R not in the log: R is recorded as tombstoned, and the state is `tombstoned`. From then on, a tap that carries R is refused
