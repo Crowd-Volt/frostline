@@ -338,7 +338,7 @@ BOOL_KEYS = {'contains', 'replace', 'gone', 'still', 'diff', 'all', 'compact', '
 APPEARANCES = ('light', 'dark')
 ORIENTATIONS = ('portrait', 'upside-down', 'landscape-left', 'landscape-right', 'face-up', 'face-down')
 DEVICE_REPLY_FIELDS = {
-    'up': ('state', 'session', 'device', 'ready_by', 'ui'),
+    'up': ('state', 'session', 'device', 'ready_by', 'ui', 'already'),
     'down': ('state', 'session', 'stopped', 'cleanup_verified'),
     'relaunch': ('generation', 'relaunch_s', 'home_by'),
     'rotate': ('device', 'interface', 'interface_before', 'followed'),
@@ -1070,6 +1070,14 @@ class Broker:
                                          length=interval.get('length', ART.MAX_RANGE))
         raise ValueError('expected artifacts.list options or artifacts.read ID and range')
 
+    def _motion_reference(self, root: Path) -> Path:
+        # This index is private to the caller area and the selected device.
+        key = hashlib.sha256((self.device or '').encode()).hexdigest()
+        workspace = root / ART.WORKSPACE
+        if workspace.resolve() != workspace:
+            raise ValueError('motion workspace cannot use symlinks')
+        return workspace / f'.motion-last-{key}'
+
     def _generic_call(self, args, seq, started, *, hot=False):
         import frostline_serve as serve
         from frostline_run_verbs import (
@@ -1089,6 +1097,16 @@ class Broker:
         VERBS.checked_route(name, rec, self.device)
         options = VERBS.normalized(name, args.get('args', {}), admin=rec is None or AUTH.is_admin(rec))
         root = artifact_root(rec, state_dir())
+        motion = options['pos'][0] if name == 'motion' and options['pos'] else None
+        if motion in ('analyze', 'stutter', 'timeline') and len(options['pos']) == 1:
+            reference = self._motion_reference(root)
+            try:
+                with os.fdopen(os.open(reference, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), encoding='utf-8') as saved:
+                    capture = saved.read(241)
+            except FileNotFoundError:
+                return self._reject(name, seq, started, 'No motion capture on this device yet. Call d.motion.stop() first.',
+                                    error='not-found', terminal=False)
+            options['pos'].append(capture)
         route, argv = translate(name, options, root, rec, self.device)
         flags = options.get('flags', {})
         screen = route.get('screen')
@@ -1187,6 +1205,17 @@ class Broker:
                     # Some verbs write only when they have new evidence, e.g. optional plots.
                     if source.exists() or name in ('snapshot', 'screenshot', 'record', 'take', 'report'):
                         handles.append(ART.publish(root, source, kind, self.run_id, limit=publish_limit))
+                if motion == 'stop' and handles:
+                    reference = self._motion_reference(root)
+                    reference.parent.mkdir(mode=0o700, exist_ok=True)
+                    fd, staged_name = tempfile.mkstemp(dir=reference.parent)
+                    staged_path = Path(staged_name)
+                    try:
+                        with os.fdopen(fd, 'w', encoding='utf-8') as staged:
+                            staged.write(options['pos'][1])
+                        staged_path.replace(reference)
+                    finally:
+                        staged_path.unlink(missing_ok=True)
         kept = {'artifact': handles[0], 'artifacts': handles} if handles else {}
         self._expect_image(reply)
         if not reply.get('ok'):
@@ -1207,11 +1236,16 @@ class Broker:
         if self.journal:
             append_journal(dict(entry, ts=time.time(), kind='run_call', run_id=self.run_id, seq=seq, device=self.device))
         projected = device_reply('snapshot', reply) if name == 'snapshot' else project(reply)
+        if motion == 'stop':
+            projected.pop('out', None)
+            projected['capture'] = options['pos'][1]
         return projected | kept
 
     def _typed_call(self, path: str, spec: dict[str, Any], args: dict[str, Any], seq: int, started: float) -> dict[str, Any]:
         """Dispatch only catalogued methods. The caller cannot choose a CLI route."""
         if spec.get('route'):
+            if path == 'motion.stop' and 'output' not in args:
+                args = {**args, 'output': f'out/{self.run_id}-{seq}-motion'}
             options = CODE.route_args(spec, args)
             if path == 'state.pushFile' and not AUTH.APPNAME.fullmatch(args['app']):
                 raise ValueError('pushFile needs an added app name or bundle ID')
@@ -1411,8 +1445,11 @@ class Broker:
             error = res.get('error')
             if not isinstance(error, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,39}', error):
                 error = 'device-error'
+            running = res.get('running_app')
             details = teardown_reply(res) if op == 'down' else {}
             res = {'ok': False, 'error': error, 'message': '%s failed (%s)' % (op, error), **details}
+            if op == 'up' and error == 'busy' and isinstance(running, str) and re.fullmatch(r'[\w .()@+&-]{1,128}', running):
+                res.update(running_app=running, message=f'{running} is already running on this device.')
         self._expect_image(res)
         if kind == 'look' and res.get('ok'):
             if issue := self._look_reply(res, args):

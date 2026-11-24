@@ -112,10 +112,52 @@ def _label_lock(label: str | None, host: Host) -> Generator[int | None]:
         os.close(fd)
 
 
+def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
+    session = host.read_session()
+    if (
+        not session
+        or session.get("state") in ("ended", "failed")
+        or not host.supervisor_alive(session)
+        or (session.get("standby") or {}).get("pool")
+        and not session["standby"].get("claimed_at")
+    ):
+        return None
+    host.require_read(session, host.DEVICE)
+    app = session.get("app") or {}
+    running = host._holder(host.SESSION, session)["app"]
+    target = a.target
+    path = host._resolve_caller_app(a, target) if target else None
+    requested = (host.H.app_info(path) or {}).get("bundle_id") if path else None
+    if requested:
+        same_app = requested == app.get("bundle_id")
+    else:
+        names = (running, app.get("display"), app.get("bundle_id"))
+        same_app = bool(
+            target
+            and any(name and host.H.norm(target) == host.H.norm(name) for name in names)
+        )
+    if not same_app:
+        raise host.Fail(
+            "busy", f"{running} is already running on this device.", running_app=running
+        )
+    if session.get("state") != "ready":
+        raise host.Fail("busy", f"{running} is still starting on this device.")
+    return {
+        "ok": True,
+        "already": True,
+        "state": "ready",
+        "session": session.get("id"),
+        "device": host.DEVICE,
+        "ready_by": session.get("ready_by"),
+    }
+
+
 def launch(a: argparse.Namespace, host: Host) -> Result:
     label = getattr(a, "label", None)
     if label is not None:
         _check_label(label, host)
+    if host.IN_RUN is True and (reply := running_app_reply(a, host)):
+        return reply
     intent = configure_launch(a, host)
     if isinstance(intent, dict):
         return intent

@@ -171,6 +171,7 @@ RUN = Command(
     handler=run,
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="run sandboxed JavaScript or TypeScript next to the device (`run -c SCRIPT | -`), or inspect past runs (`run show|list`)",
+    description="In a saved check, the app under test is already running. Leave its lifecycle to the caller and omit d.up, d.down, and d.relaunch.",
     examples=(
         "frostline run show --json            the last run of this device",
         "frostline run list",

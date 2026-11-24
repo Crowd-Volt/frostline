@@ -1,6 +1,7 @@
 """Exercise catalog discovery, named arguments and the broker's existing policy gates."""
 
 import contextlib
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,7 +11,10 @@ import frostline_code_mode as code
 import frostline_mcp as mcp
 import frostline_run as run
 import frostline_serve as serve
+from frostline_commands import capture, up, up_effects
+from frostline_commands.host import Host
 from test_flow_maestro import F
+from test_motion import clamp, export, samples
 
 
 class TypedDiscovery(unittest.TestCase):
@@ -31,6 +35,7 @@ class TypedDiscovery(unittest.TestCase):
                 "d.test (3)",
             ],
         )
+        self.assertIn(code.surface()["saved_check_lifecycle"], execute)
         self.assertLess(len("\n".join(execute)), 3500)
 
     def test_discovery_uses_public_paths_and_stable_pagination(self) -> None:
@@ -137,6 +142,138 @@ class TypedBroker(unittest.TestCase):
             broker.first_failure["remaining_resources"], result["remaining_resources"]
         )
 
+    def test_documented_motion_examples_run_through_broker_and_cli(self) -> None:
+        parser = F.parser()
+        track = samples(lambda t: clamp(t / 0.6), 0.2, 0.6, 60, 340)
+
+        def stop(_session: object, directory: str, _max_mb: int) -> dict:
+            out = Path(directory)
+            out.mkdir(exist_ok=True)
+            export(out, {"EaseInOut": track, "Badge": track})
+            return {"ok": True, "out": str(out)}
+
+        host = Host(
+            {
+                "live_session": lambda: {},
+                "motion_start": lambda *_: {"t_start": 1},
+                "motion_stop": stop,
+                "session_time_scale": lambda _: 1,
+                "_read_copy": contextlib.nullcontext,
+                "_unmask": lambda reply, *_: reply,
+                "Fail": F.Fail,
+            }
+        )
+
+        def cli(argv: list[str], _run_id: str) -> dict:
+            return capture.motion(parser.parse_args(argv[3:]), host)
+
+        self.cli.side_effect = cli
+        no_capture = self.call(self.broker("drive"), "motion.timeline", element="Badge")
+        self.assertEqual(no_capture["error"], "not-found")
+        self.cli.assert_not_called()
+        declarations = Path(code.__file__).with_name("fl.d.ts").read_text()
+        for entry in code.search({"namespace": "motion"})["items"]:
+            path = entry["path"].removeprefix("d.")
+            method = code.methods()[path]
+            examples = method["examples"]
+            self.assertEqual(
+                {key.removesuffix("?") for key in method["args"]},
+                {key for example in examples for key in example},
+            )
+            for options in examples:
+                argument = json.dumps(options) if options else ""
+                example = f"Example: d.{path}({argument})"
+                with self.subTest(example=example):
+                    self.assertIn(example, declarations)
+                    self.assertIn(example, entry["description"])
+                    # A new broker for each call mirrors separate MCP executions.
+                    reply = self.call(self.broker("drive"), path, **options)
+                    self.assertTrue(reply["ok"], reply)
+                    if path == "motion.stop":
+                        self.assertEqual(
+                            reply["capture"],
+                            options.get("output", "out/typed-1-motion"),
+                        )
+                        self.assertIn("artifact", reply)
+                        self.assertNotIn("out", reply)
+                    elif path == "motion.analyze":
+                        self.assertTrue(reply["moves"])
+                        if "plot" in options:
+                            self.assertIn("artifact", reply)
+                    elif path == "motion.timeline":
+                        self.assertTrue(reply["timeline"])
+                        if "fields" in options:
+                            self.assertEqual(set(reply["timeline"][0]), {"t", "x"})
+                    if path in ("motion.analyze", "motion.stutter", "motion.timeline"):
+                        self.assertEqual(
+                            self.cli.call_args.args[0][5],
+                            str(self.root / "out/.code/tap-motion"),
+                        )
+
+    def test_running_up_uses_bundle_identity_and_keeps_the_running_variant(
+        self,
+    ) -> None:
+        session = {
+            "id": "judge-run",
+            "state": "ready",
+            "app": {"app_name": "Pantry Fixed", "bundle_id": "example.Pantry"},
+        }
+        require_read = mock.Mock()
+        start = mock.Mock(return_value={"ok": True, "state": "ready"})
+        parser = F.parser()
+        host = Host(
+            {
+                "IN_RUN": True,
+                "DEVICE": "d2",
+                "SESSION": self.root / "session.json",
+                "read_session": lambda: session,
+                "supervisor_alive": lambda _: True,
+                "require_read": require_read,
+                "_holder": F._holder,
+                "_resolve_caller_app": lambda _, name: name,
+                "up_phase_times": dict,
+                "Fail": F.Fail,
+                "H": mock.Mock(app_info=lambda name: {"bundle_id": f"example.{name}"}),
+            },
+        )
+
+        def cli(argv: list[str], _run_id: str) -> dict:
+            try:
+                return up.COMMAND.handler(
+                    up.COMMAND.bind(parser.parse_args(argv[3:])), host
+                )
+            except F.Fail as error:
+                return {
+                    "ok": False,
+                    "error": error.kind,
+                    "message": error.message,
+                    **error.extra,
+                }
+
+        self.cli.side_effect = cli
+        with mock.patch.object(up_effects, "configure_launch", start):
+            reply = self.call(self.broker("drive"), "up", app="Pantry", minutes=10)
+            self.assertEqual(
+                reply,
+                {
+                    "ok": True,
+                    "state": "ready",
+                    "session": "judge-run",
+                    "device": "d2",
+                    "ready_by": None,
+                    "already": True,
+                },
+            )
+            require_read.assert_called_once_with(session, "d2")
+            refusal = self.call(self.broker("drive"), "up", app="Another")
+            self.assertEqual(refusal["error"], "busy")
+            self.assertEqual(refusal["running_app"], "Pantry Fixed")
+            self.assertIn("Pantry Fixed", refusal["message"])
+            start.assert_not_called()
+            session["state"] = "ended"
+            self.assertTrue(self.call(self.broker("drive"), "up", app="Pantry")["ok"])
+            start.assert_called_once()
+
     def test_every_namespace_method_has_a_bounded_route(self) -> None:
         cases = (
             (
@@ -158,25 +295,41 @@ class TypedBroker(unittest.TestCase):
                 "motion.stop",
                 "drive",
                 {},
-                ["motion", "stop", str(self.root / "out/.code/motion")],
+                ["motion", "stop", str(self.root / "out/.code/typed-1-motion")],
             ),
             (
                 "motion.analyze",
                 "drive",
-                {"element": "Card"},
-                ["motion", "analyze", "--element=Card"],
+                {"element": "Card", "capture": "input/motion"},
+                [
+                    "motion",
+                    "analyze",
+                    str(self.root / "input/motion"),
+                    "--element=Card",
+                ],
             ),
             (
                 "motion.stutter",
                 "drive",
-                {"targetFps": 60},
-                ["motion", "stutter", "--target-fps=60"],
+                {"targetFps": 60, "capture": "input/motion"},
+                [
+                    "motion",
+                    "stutter",
+                    str(self.root / "input/motion"),
+                    "--target-fps=60",
+                ],
             ),
             (
                 "motion.timeline",
                 "drive",
-                {"element": "Card", "every": 2},
-                ["motion", "timeline", "--element=Card", "--every=2"],
+                {"element": "Card", "every": 2, "capture": "input/motion"},
+                [
+                    "motion",
+                    "timeline",
+                    str(self.root / "input/motion"),
+                    "--element=Card",
+                    "--every=2",
+                ],
             ),
             (
                 "net.probe",

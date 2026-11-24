@@ -66,6 +66,14 @@ def declaration(path: str, method: dict[str, Any], *, prefix: str = "d.") -> str
     return f"{prefix}{path}({params}): {method['reply']} | {method['failure']}"
 
 
+def description(path: str, method: dict[str, Any]) -> str:
+    lines = [method["description"]]
+    for options in method.get("examples", ()):
+        argument = json.dumps(options, ensure_ascii=False) if options else ""
+        lines.append(f"Example: d.{path}({argument})")
+    return "\n".join(lines)
+
+
 def entries() -> tuple[dict[str, str], ...]:
     return _entries(kit_capabilities())
 
@@ -75,7 +83,7 @@ def _entries(capabilities: tuple[str, ...]) -> tuple[dict[str, str], ...]:
     return tuple(
         {
             "path": f"d.{path}",
-            "description": method["description"],
+            "description": description(path, method),
             "signature": declaration(path, method),
             **({"group": method["group"]} if "group" in method else {}),
         }
@@ -87,6 +95,7 @@ def execute_description() -> str:
     available = entries()
     lines = [
         "Run a contained JavaScript or TypeScript check. Device calls finish synchronously.",
+        surface()["saved_check_lifecycle"],
         "Core device methods:",
         *(entry["signature"] for entry in available if entry["path"].count(".") == 1),
         'Use search({namespace}) or search("query") in the script or call the MCP search tool:',
@@ -191,12 +200,12 @@ def mismatch(value: object, shape: object) -> str | None:
     assert isinstance(shape, str)
     if shape in surface()["types"]:
         return mismatch(value, surface()["types"][shape])
-    if shape == "string[]":
+    if shape.endswith("[]"):
         return (
             None
             if isinstance(value, list)
             and len(value) <= 32
-            and all(isinstance(item, str) for item in value)
+            and all(mismatch(item, shape[:-2]) is None for item in value)
             else ""
         )
     if shape == "number":
@@ -227,6 +236,8 @@ def route_args(method: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
             if flag.startswith("!"):
                 value = not value
             elif flag == "fields":
+                if not value:
+                    continue
                 value = ",".join(value)
             flags[flag.removeprefix("!")] = value
     return {"pos": positional, "flags": flags}
@@ -302,12 +313,12 @@ def render_types(manifest: dict[str, Any], capabilities: tuple[str, ...] = ()) -
             if members and group == "advanced":
                 lines.append("  // Advanced")
             for name, method in members:
-                lines.extend(
-                    [
-                        f"  /** {method['description']} */",
-                        "  " + declaration(name, method, prefix="") + ";",
-                    ]
-                )
+                doc = description(f"{ns}.{name}", method).splitlines()
+                if len(doc) == 1:
+                    lines.append(f"  /** {doc[0]} */")
+                else:
+                    lines.extend(["  /**", *(f"   * {line}" for line in doc), "   */"])
+                lines.append("  " + declaration(name, method, prefix="") + ";")
         lines.extend(["}", ""])
     lines += [
         "type FrostlineNamespace = " + " | ".join(map(json.dumps, namespaces)) + ";",

@@ -2,6 +2,8 @@
 // Device calls finish synchronously and their replies can also be awaited.
 type Appearance = "light" | "dark";
 type Orientation = "portrait" | "upside-down" | "landscape-left" | "landscape-right" | "face-up" | "face-down";
+type MotionChannel = "cx" | "cy" | "w" | "h" | "opacity" | "eff_opacity" | "sx" | "sy" | "rot";
+type MotionField = "t" | "x" | "y" | "w" | "h" | "cx" | "cy" | "opacity" | "eff_opacity" | "sx" | "sy" | "rot" | "tx" | "ty" | "hidden" | "gone";
 type Point = { x: number; y: number };
 type Rect = { x: number; y: number; w: number; h: number };
 type RegionTarget = string | Rect | { label: string } | { id: string } | { rect: Rect };
@@ -23,6 +25,7 @@ interface FrostlineProbePhase { state: string; ms?: number }
 interface FrostlineAutopsy extends FrostlineResult { verdict: { kind: string; severity: string; summary: string }; redacted: true; truncated: boolean }
 interface FrostlineResult { ok: true; [key: string]: unknown }
 interface FrostlineFailure { ok: false; error?: string; message?: string }
+interface FrostlineUpFailure extends FrostlineFailure { running_app?: string }
 interface FrostlineScopeFailure extends FrostlineFailure { error: "scope"; message: string }
 interface FrostlineRect { x: number; y: number; w: number; h: number }
 interface FrostlineLook extends FrostlineResult { verdict: "ok" | "blank" | "unchanged"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; rows?: FrostlineRow[]; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number; baseline?: { name: string; labels: number }; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
@@ -48,13 +51,14 @@ interface FrostlineArtifacts {
 interface FrostlineTeardownResource { kind: "runtime-processes" | "private-mounts" | "supervisor" | "exec" | "device"; pid?: number; count?: number; device?: string | null }
 interface FrostlineTeardown extends FrostlineLifecycle { teardown: "complete" | "already-stopped"; remaining_resources: FrostlineTeardownResource[] }
 interface FrostlineTeardownFailure extends FrostlineFailure { teardown: "partial" | "unverified"; remaining_resources: FrostlineTeardownResource[] }
-interface FrostlineLifecycle extends FrostlineResult { state?: string; session?: string; device?: string; ready_by?: string; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number }
+interface FrostlineLifecycle extends FrostlineResult { already?: boolean; state?: string; session?: string; device?: string; ready_by?: string; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number }
 interface FrostlineAction extends FrostlineResult { label?: string; x?: number; y?: number; settled?: boolean; effect?: { screen_changed?: boolean } }
 interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }
 interface FrostlineExpectationError extends Error { code: "expectation"; first_unmet?: string; screen?: FrostlineExpectationScreen }
 interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number }
 interface FrostlineFrame extends FrostlineResult { frozen?: boolean | "unknown"; available?: boolean; index?: number; frame?: number; changed?: boolean; presented?: number; expected?: number; artifact?: FrostlineArtifact }
-interface FrostlineMotion extends FrostlineResult { on?: boolean; time_scale?: number; frames?: number; layers?: number; moves?: FrostlineMotionMove[]; samples?: number; timeline?: { t: number; [field: string]: number | null }[]; hitch_count?: number; hitches?: { t_s: number; gap_ms: number; missed: number }[]; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
+interface FrostlineMotion extends FrostlineResult { on?: boolean; time_scale?: number; frames?: number; layers?: number; moves?: FrostlineMotionMove[]; samples?: number; timeline?: { t: number; [field: string]: number | boolean | null }[]; hitch_count?: number; hitches?: { t_s: number; gap_ms: number; missed: number }[]; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
+interface FrostlineMotionCapture extends FrostlineMotion { capture: string }
 interface FrostlineProbe extends FrostlineResult { origin: string; http_status: number; dns: FrostlineProbePhase | null; tcp: FrostlineProbePhase | null; tls: FrostlineProbePhase | null }
 interface FrostlineTape extends FrostlineResult { mode: "record" | "replay" | "off"; entries?: number; served?: number; misses?: number }
 interface FrostlineState extends FrostlineResult { snapshot?: string; snapshots?: { name: string; bundle_id?: string; bytes: number }[]; count?: number; bytes?: number; device?: string; removed?: string }
@@ -64,9 +68,9 @@ interface FrostlineDevices extends FrostlineResult { devices: { device?: string 
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
 
 interface FrostlineDevice {
-  /** Launch an added app on the selected device. */
-  up(options: { app: string; minutes?: number; appearance?: Appearance }): FrostlineLifecycle | FrostlineScopeFailure;
-  up(app: string, options?: { minutes?: number; appearance?: Appearance }): FrostlineLifecycle | FrostlineScopeFailure;
+  /** Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. Omit this call in saved checks. */
+  up(options: { app: string; minutes?: number; appearance?: Appearance }): FrostlineLifecycle | FrostlineUpFailure;
+  up(app: string, options?: { minutes?: number; appearance?: Appearance }): FrostlineLifecycle | FrostlineUpFailure;
   /** Stop the selected device and release its resources. */
   down(): FrostlineTeardown | FrostlineScopeFailure | FrostlineTeardownFailure;
   down(options: Record<string, never>): FrostlineTeardown | FrostlineScopeFailure | FrostlineTeardownFailure;
@@ -127,16 +131,35 @@ interface FrostlineFrameNamespace {
 }
 
 interface FrostlineMotionNamespace {
-  /** Start a bounded animation capture. */
+  /**
+   * Start a bounded animation capture.
+   * Example: d.motion.start({"layers": 400, "frames": 1800, "maxMiB": 64})
+   */
   start(options?: { layers?: number; frames?: number; maxMiB?: number }): FrostlineMotion | FrostlineFailure;
-  /** Stop the capture and retain its evidence. */
-  stop(options?: { output?: string; maxMiB?: number }): FrostlineMotion | FrostlineFailure;
-  /** Fit animation curves to a saved or most recent capture. */
-  analyze(options: { element: string; capture?: string; channel?: string; plot?: string }): FrostlineMotion | FrostlineFailure;
-  /** Measure missed frames in a capture. */
+  /**
+   * Stop the capture and retain its evidence. The reply’s capture can be passed to a motion reader.
+   * Example: d.motion.stop()
+   * Example: d.motion.stop({"output": "out/tap-motion", "maxMiB": 128})
+   */
+  stop(options?: { output?: string; maxMiB?: number }): FrostlineMotionCapture | FrostlineFailure;
+  /**
+   * Fit animation curves for a label or layer ID. Omit capture to use the latest stop on this device. Channel selects one curve, such as cx for horizontal center.
+   * Example: d.motion.analyze({"element": "EaseInOut"})
+   * Example: d.motion.analyze({"element": "EaseInOut", "capture": "out/tap-motion", "channel": "cx", "plot": "out/curve.png"})
+   */
+  analyze(options: { element: string; capture?: string; channel?: MotionChannel; plot?: string }): FrostlineMotion | FrostlineFailure;
+  /**
+   * Measure missed frames. Omit capture to use the latest stop on this device.
+   * Example: d.motion.stutter()
+   * Example: d.motion.stutter({"capture": "out/tap-motion", "targetFps": 59.94, "element": "Badge"})
+   */
   stutter(options?: { capture?: string; targetFps?: number; element?: string }): FrostlineMotion | FrostlineFailure;
-  /** Read sampled animation values from a capture. */
-  timeline(options: { element: string; capture?: string; channel?: string; every?: number; fields?: string[] }): FrostlineMotion | FrostlineFailure;
+  /**
+   * Read sampled values for a label or layer ID. Omit capture to use the latest stop on this device. Every selects every Nth sample and t is always returned.
+   * Example: d.motion.timeline({"element": "Badge", "every": 1, "fields": ["t", "x"]})
+   * Example: d.motion.timeline({"element": "Badge", "capture": "out/tap-motion"})
+   */
+  timeline(options: { element: string; capture?: string; every?: number; fields?: MotionField[] }): FrostlineMotion | FrostlineFailure;
 }
 
 interface FrostlineNetNamespace {

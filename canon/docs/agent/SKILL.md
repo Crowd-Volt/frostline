@@ -13,7 +13,7 @@ Read `ok`, then `error` and `next` on failure.
 
 ## Prefer code mode
 
-Use MCP `execute` or `frostline run checks/example.ts` for multi-step work. Batch related actions and checks into one script per turn.
+Use MCP `execute` or `frostline run checks/example.ts` for multi-step work. In a saved check, the app under test is already running. Leave its lifecycle to the caller and omit `d.up`, `d.down`, and `d.relaunch`.
 Use typed `d.*` methods for lifecycle (`d.up`, `d.status`, `d.relaunch`, `d.down`), screen reads (`d.look`), input (`d.tap`, `d.type`, `d.swipe`, `d.key`), and conditions (`d.wait`, `d.expect`).
 Find signatures through MCP `search`, script `search()`, or `fl.d.ts` (MCP resource `frostline://run/fl.d.ts`).
 Explore `d.frame` for frame stepping, `d.motion` for motion analysis, `d.net` for backend probes, `d.state` for app data, `d.device` for device settings, and `d.test` for test runners.

@@ -111,7 +111,7 @@ TOOLS = (
      obj({'script': {'type': 'string', 'description': 'JavaScript or TypeScript source, up to 64 KiB'},
           'file': {'type': 'string', 'description': 'Instead of script: a check file on your machine (.ts, .js, or a .yaml Maestro '
                                                     'flow). Its text is sent, up to 64 KiB. Save checks this way so the file you ran is '
-                                                    'the check CI runs.'},
+                                                    'the check CI runs. The app under test is already running in a saved check.'},
           'lang': {'type': 'string', 'enum': ['js', 'ts'], 'default': 'js'},
           'device': {'type': 'string', 'description': 'A device you own. Defaults to this session’s device.'},
           'timeout': {'type': 'number', 'minimum': 0.5, 'maximum': RUN.MAX_TIMEOUT_S},

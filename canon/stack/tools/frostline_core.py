@@ -4662,7 +4662,7 @@ def _finish_unready_launch(s, sid, run, proc, stop_file, started, update):
     errors = []
     launcher_root = str(run / 'run')
 
-    def remember_prefix():
+    def remember_prefix() -> None:
         try:
             log = (run / 'run-sh.log').read_text(errors='replace')
         except OSError:
@@ -4772,7 +4772,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     proc = subprocess.Popen(run_argv,
                             stdout=runlog, stderr=runlog, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
     update(runsh_pid=proc.pid)
-    def launch_prefix():
+    def launch_prefix() -> str | None:
         match = re.search(r'prefix=(\S+) build_sha=(\S+)', (run / 'run-sh.log').read_text(errors='replace'))
         return match.group(1) if match else None
 
