@@ -288,11 +288,22 @@ func TestMaskedParity2RuntimeBindsDoNotExposePrivateIO(t *testing.T) {
 	// Relevant entries from the mldr mount table collected on parity2.
 	runtime := "394 367 8:1 /var/lib/frostline/protected/views/688c0facac1ff61be0bde39c832ba079ba24c0775723486811df99a7589054b7/runtime-resources /var/lib/frostline/sr-ea70b748/p/runtime-resources ro,nosuid,nodev,relatime master:1 - ext4 /dev/root rw,discard,errors=remount-ro,commit=30\n"
 	mask := "412 367 0:59 / /var/lib/frostline/core-io ro,nosuid,nodev,noexec,relatime - tmpfs frostline-nsguard ro,size=4k,nr_inodes=2,mode=555,inode64\n"
-	for _, tc := range []struct{ name, source string }{
-		{"runtime only", ""},
-		{"alternate ancestor", "/var/lib/frostline"},
-		{"alternate core-io root", target},
-		{"alternate descendant", target + "/archive-1"},
+	for _, tc := range []struct {
+		name, addedMounts string
+		allow             bool
+	}{
+		{"runtime only", "", true},
+		{"ancestor on parent chain", "366 365 8:1 / / rw - ext4 /dev/root rw\n", true},
+		{"alternate ancestor", "450 367 8:1 /var/lib/frostline /run/alternate ro - ext4 /dev/root rw\n", false},
+		{"alternate core-io root", "450 367 8:1 " + target + " /run/alternate ro - ext4 /dev/root rw\n", false},
+		{"alternate descendant", "450 367 8:1 " + target + "/archive-1 /run/alternate ro - ext4 /dev/root rw\n", false},
+		{"off-chain state mount", "450 367 8:1 /var/lib/frostline /var/lib/frostline ro - ext4 /dev/root rw\n", false},
+		{"off-chain ancestor mount", "450 367 8:1 /var/lib /var/lib ro - ext4 /dev/root rw\n", false},
+		{"off-chain root mount", "450 367 8:1 / / ro - ext4 /dev/root rw\n", false},
+		{"unrelated overlay", "450 367 0:90 / /run/fixture rw - overlay overlay rw,lowerdir=/tmp/local:/var/lib/frostline-adjacent\n", true},
+		{"overlay lower state", "450 367 0:90 / /run/fixture rw - overlay overlay rw,lowerdir=/tmp/local:/var/lib/frostline\n", false},
+		{"overlay upper ancestor", "450 367 0:90 / /run/fixture rw - overlay overlay rw,lowerdir=/tmp/local,upperdir=/var/lib,workdir=/tmp/work\n", false},
+		{"overlay work descendant", "450 367 0:90 / /run/fixture rw - overlay overlay rw,lowerdir=/tmp/local,upperdir=/tmp/upper,workdir=/var/lib/frostline/work\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			peer := t.TempDir()
@@ -300,10 +311,7 @@ func TestMaskedParity2RuntimeBindsDoNotExposePrivateIO(t *testing.T) {
 			must(t, os.Symlink("mnt:[2]", filepath.Join(peer, "ns", "mnt")))
 			must(t, os.Symlink("user:[1]", filepath.Join(peer, "ns", "user")))
 			must(t, os.WriteFile(filepath.Join(peer, "status"), []byte("Uid:\t999\t999\t999\t999\n"), 0o600))
-			mounts := host + runtime + mask
-			if tc.source != "" {
-				mounts += fmt.Sprintf("450 367 8:1 %s /run/alternate ro - ext4 /dev/root rw\n", tc.source)
-			}
+			mounts := host + runtime + mask + tc.addedMounts
 			must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte(mounts), 0o600))
 			state, ok := stateMountAt([]byte(host), filepath.Dir(target))
 			if !ok {
@@ -311,8 +319,88 @@ func TestMaskedParity2RuntimeBindsDoNotExposePrivateIO(t *testing.T) {
 			}
 			core := coreIOMountView{mounts: []byte(host), mountNS: "mnt:[1]", userNS: "user:[1]", state: state}
 			err := checkCoreIOProcess(peer, target, "999", &core)
-			if tc.source == "" && err != nil || tc.source != "" && !errors.Is(err, errUnmaskedCoreIO) {
-				t.Fatalf("source=%q: %v", tc.source, err)
+			if tc.allow && err != nil || !tc.allow && !errors.Is(err, errUnmaskedCoreIO) {
+				t.Fatalf("allow=%t: %v", tc.allow, err)
+			}
+		})
+	}
+}
+
+func TestMaskedPeerWithUnreadableNamespaceLinks(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode-000 fixture directories")
+	}
+	const host = "24 1 8:1 / / rw - ext4 /dev/root rw\n"
+	const target = "/state/core-io"
+	const mask = "25 24 0:20 / " + target + " ro,nosuid,nodev,noexec - tmpfs frostline-nsguard ro\n"
+	const full = "0 0 4294967295\n"
+	const partial = "0 0 65536\n"
+	for _, tc := range []struct {
+		name, mounts, uidMap, gidMap string
+		initial, allow               bool
+	}{
+		{"full maps", host + mask, full, full, true, true},
+		{"partial uid map", host + mask, partial, full, true, false},
+		{"partial gid map", host + mask, full, partial, true, false},
+		{"partial core maps", host + mask, full, full, false, false},
+		{"no mask", host + "26 24 0:21 / /unrelated ro - tmpfs unrelated ro\n", full, full, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peer := t.TempDir()
+			ns := filepath.Join(peer, "ns")
+			must(t, os.Mkdir(ns, 0o700))
+			must(t, os.Symlink("user:[2]", filepath.Join(ns, "user")))
+			must(t, os.Symlink("mnt:[2]", filepath.Join(ns, "mnt")))
+			must(t, os.Chmod(ns, 0))
+			t.Cleanup(func() {
+				must(t, os.Chmod(ns, 0o700)) //nolint:gosec // restore traversal on the test directory
+			})
+			if _, err := os.Readlink(filepath.Join(ns, "user")); !errors.Is(err, os.ErrPermission) {
+				t.Fatalf("namespace fixture did not produce EACCES: %v", err)
+			}
+			for name, content := range map[string]string{
+				"status": "Uid: 999 999 999 999\n", "mountinfo": tc.mounts,
+				"uid_map": tc.uidMap, "gid_map": tc.gidMap,
+			} {
+				must(t, os.WriteFile(filepath.Join(peer, name), []byte(content), 0o600))
+			}
+			state, ok := stateMountAt([]byte(host), filepath.Dir(target))
+			if !ok {
+				t.Fatal("fixture lacks state mount")
+			}
+			core := coreIOMountView{mounts: []byte(host), mountNS: "mnt:[1]", userNS: "user:[1]", state: state, initialMaps: tc.initial}
+			err := checkCoreIOProcess(peer, target, "999", &core)
+			if tc.allow && err != nil || !tc.allow && !errors.Is(err, errUnmaskedCoreIO) {
+				t.Fatalf("allow=%t: %v", tc.allow, err)
+			}
+		})
+	}
+}
+
+func TestOverlayLayerPaths(t *testing.T) {
+	const state = "/var/lib/frostline:space dir"
+	for _, tc := range []struct {
+		name, options string
+		refuse        bool
+	}{
+		{"data-only legacy layer", `lowerdir=/fixture::/var/lib/frostline\134:space\040dir/data`, true},
+		{"new api lower", `lowerdir+=/fixture,lowerdir+=/var/lib/frostline\072space\040dir`, true},
+		{"new api data", `lowerdir+=/fixture,datadir+=/var/lib/frostline\072space\040dir`, true},
+		{"upper with literal colon", `lowerdir=/fixture,upperdir=/var/lib/frostline:space\040dir`, true},
+		{"escaped comma in separate layer", `lowerdir=/var/lib/frostline-copy\054not-state:/tmp/other`, false},
+		{"escaped colon in separate layer", `lowerdir=/var/lib/frostline\134:space\040dir-other:/tmp/other`, false},
+		{"dot components", `lowerdir=/var/empty/../lib`, true},
+		{"relative name", `lowerdir=relative`, true},
+		{"incomplete escape", `lowerdir=/fixture\134`, true},
+		{"incomplete row", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line := "25 24 0:21 / /fixture ro - overlay overlay"
+			if tc.options != "" {
+				line += " ro," + tc.options
+			}
+			if got := overlayUsesState([]byte(line+"\n"), state); got != tc.refuse {
+				t.Fatalf("refuse=%t, got %t", tc.refuse, got)
 			}
 		})
 	}

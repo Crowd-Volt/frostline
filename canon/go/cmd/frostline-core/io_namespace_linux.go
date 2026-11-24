@@ -166,12 +166,19 @@ func inspectCoreIOProcess(dir, target, uid string, core *coreIOMountView) error 
 		return nil
 	}
 	state := filepath.Dir(target)
+	// Overlay layers can expose the host tree without sharing its mount
+	// device number. FUSE, NFS, 9p and virtiofs remain root-only residuals:
+	// nsguard does not create them and mountinfo cannot identify their backing.
+	if overlayUsesState(mounts, state) {
+		return errUnmaskedCoreIO
+	}
 	sameUserNS := userErr == nil && userNS == core.userNS
 	if hasCoreIOMask(mounts, target) {
 		// Runtime resources are bind-mounted elsewhere under state. A
 		// sibling bind cannot expose the masked core I/O subtree.
-		private, known := stateMountAt(core.mounts, target)
-		if !known || stateHasMountAlias(mounts, target, private) {
+		// The caller already proved the enclosing state mount exists.
+		private, _ := stateMountAt(core.mounts, target)
+		if !maskReachesRoot(mounts, target) || stateHasMountAlias(mounts, target, private) {
 			return errUnmaskedCoreIO
 		}
 		// A nondumpable resident conceals its namespace symlinks. Without
@@ -330,4 +337,101 @@ func hasCoreIOMask(mounts []byte, target string) bool {
 		found = true
 	}
 	return found
+}
+
+// maskReachesRoot disqualifies mount stacks with an ancestor of target
+// outside the mask's own parent chain.
+func maskReachesRoot(mounts []byte, target string) bool {
+	parents := make(map[string]string)
+	var maskID string
+	for line := range strings.SplitSeq(string(mounts), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 6 {
+			continue
+		}
+		point := mountinfoUnescape.Replace(fields[4])
+		if _, covers := relativeMountPath(point, target); !covers {
+			continue
+		}
+		parents[fields[0]] = fields[1]
+		if point == target {
+			maskID = fields[0]
+		}
+	}
+	for id := maskID; id != ""; {
+		parent := parents[id]
+		delete(parents, id)
+		id = parent
+	}
+	return len(parents) == 0
+}
+
+var overlayUnescape = strings.NewReplacer(
+	`\134`, `\`, `\040`, " ", `\011`, "\t", `\012`, "\n", `\054`, ",", `\072`, ":",
+)
+
+func overlayUsesState(mounts []byte, state string) bool {
+	for line := range strings.SplitSeq(string(mounts), "\n") {
+		_, tail, ok := strings.Cut(line, " - ")
+		if !ok || !strings.HasPrefix(tail, "overlay ") {
+			continue
+		}
+		fields := strings.Fields(tail)
+		if len(fields) != 3 {
+			return true
+		}
+		for opt := range strings.SplitSeq(fields[2], ",") {
+			key, value, _ := strings.Cut(opt, "=")
+			switch key {
+			case "lowerdir":
+				if lowerLayersUseState(value, state) {
+					return true
+				}
+			case "lowerdir+", "datadir+", "upperdir", "workdir":
+				if overlayLayerUsesState(overlayUnescape.Replace(value), state) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// Legacy lowerdir uses colon separators and backslash escapes within each
+// path. Decode the mount table's outer escapes before honoring the inner ones.
+var legacyOverlayUnescape = strings.NewReplacer(
+	`\134`, `\`, `\040`, " ", `\011`, "\t", `\012`, "\n", `\054`, ",", `\072`, `\:`,
+)
+
+func lowerLayersUseState(value, state string) bool {
+	value = legacyOverlayUnescape.Replace(value)
+	var layer strings.Builder
+	for index := 0; index < len(value); index++ {
+		switch value[index] {
+		case '\\':
+			index++
+			if index == len(value) {
+				return true
+			}
+			layer.WriteByte(value[index])
+		case ':':
+			if layer.Len() > 0 && overlayLayerUsesState(layer.String(), state) {
+				return true
+			}
+			layer.Reset()
+		default:
+			layer.WriteByte(value[index])
+		}
+	}
+	return overlayLayerUsesState(layer.String(), state)
+}
+
+func overlayLayerUsesState(layer, state string) bool {
+	if !filepath.IsAbs(layer) {
+		return true
+	}
+	layer = filepath.Clean(layer)
+	_, containsState := relativeMountPath(layer, state)
+	_, insideState := relativeMountPath(state, layer)
+	return containsState || insideState
 }
