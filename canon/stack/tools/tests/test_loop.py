@@ -92,7 +92,7 @@ class LoopText(unittest.TestCase):
         skill = (DC.AGENT_DOCS / 'SKILL.md').read_text()
         loop = skill.split('## The loop\n', 1)[1].split('## Flows\n', 1)[0]
         for example in ('frostline add PATH', 'frostline up APP', 'frostline flow PATH',
-                        'd.tap("Open", {expect: {visible: "Details"}})', 'frostline look --diff'):
+                        'd.tap("Open", {expect: {visible: "Details"}})', 'frostline look'):
             self.assertIn(example, loop)
         self.assertIn('frostline help loop', skill)
 

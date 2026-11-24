@@ -156,8 +156,6 @@ class Guard(unittest.TestCase):
             all_labels=False,
             zoom=None,
             image=False,
-            diff=None,
-            save_baseline=None,
             only=None,
             inline_png=False,
             broker_frame=False,

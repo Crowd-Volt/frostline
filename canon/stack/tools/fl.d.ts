@@ -28,7 +28,7 @@ interface FrostlineFailure { ok: false; error?: string; message?: string }
 interface FrostlineUpFailure extends FrostlineFailure { running_app?: string }
 interface FrostlineScopeFailure extends FrostlineFailure { error: "scope"; message: string }
 interface FrostlineRect { x: number; y: number; w: number; h: number }
-interface FrostlineLook extends FrostlineResult { verdict: "ok" | "blank" | "unchanged"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; rows?: FrostlineRow[]; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number; baseline?: { name: string; labels: number }; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
+interface FrostlineLook extends FrostlineResult { verdict: "ok" | "blank" | "unchanged"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; rows?: FrostlineRow[]; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number }
 interface FrostlineRow { ref?: string; label?: string; role?: string; c?: [number, number]; [key: string]: unknown }
 interface FrostlineRows extends FrostlineResult { rows: FrostlineRow[]; diff?: { added: FrostlineRow[]; removed: FrostlineRow[] } }
 interface FrostlineTree extends FrostlineResult { nodes: { [key: string]: unknown }[]; truncated?: boolean; ax_skipped?: number; ax_budget_hit?: boolean; screen: [number, number]; run_elapsed_ms: number }
@@ -80,8 +80,8 @@ interface FrostlineDevice {
   relaunch(options: Record<string, never>): FrostlineLifecycle | FrostlineScopeFailure;
   /** Check the selected device and app lifecycle. */
   status(): FrostlineLifecycle | FrostlineScopeFailure;
-  /** Read the screen, attach an image or zoom, and compare or keep baselines. */
-  look(options?: { image?: boolean; labels?: number; allLabels?: boolean; only?: "buttons" | "fields" | "text" | "all"; zoom?: string | Rect; diff?: boolean; compare?: string; saveBaseline?: string }): FrostlineLook | FrostlineFailure;
+  /** Read the screen, attach an image or zoom, or inspect a change since the previous observation. */
+  look(options?: { image?: boolean; labels?: number; allLabels?: boolean; only?: "buttons" | "fields" | "text" | "all"; zoom?: string | Rect; diff?: boolean }): FrostlineLook | FrostlineFailure;
   /** Track a region and its motion while the synchronous callback acts. */
   watch(options: { target: RegionTarget; during: () => void; frames?: number; scale?: 1 | "native"; expectedEnd?: Rect }): FrostlineWatch | FrostlineFailure;
   /** Tap a label, accessibility ID, fresh ref, visible text or screen point. */

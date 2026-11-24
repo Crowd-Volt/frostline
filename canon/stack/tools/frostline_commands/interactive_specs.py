@@ -125,27 +125,6 @@ class LookArgs:
         action="store_true",
         help="show every visible label in the tree",
     )
-    diff: str | None = flag(
-        None,
-        "--diff",
-        nargs="?",
-        const="last",
-        metavar="last|baseline:NAME",
-        help="return the changed region since your last look, or compare with a named baseline through the installed command",
-    )
-    mask: tuple[str, ...] | None = flag(
-        None,
-        "--mask",
-        action="append",
-        metavar="NAME|x,y,w,h",
-        help="with --diff: leave a part of the screen out of the comparison: status-bar, home-indicator, or a rectangle x,y,w,h in points (repeatable). Nothing is masked unless you ask: the whole frame is compared",
-    )
-    save_baseline: str | None = flag(
-        None,
-        "--save-baseline",
-        metavar="NAME",
-        help="keep this look (a 1x picture and its labels) as .frostline/baselines/NAME.png and .json in the project (read it before you commit it: a look can show account data)",
-    )
     only: str | None = flag(
         None,
         "--only",
@@ -171,12 +150,11 @@ LOOK = Command[LookArgs, Host, Result](
     args_type=LookArgs,
     handler=LazyHandler("observation", "look"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
-    summary="read labels, roles, frames and the screen verdict. Request an image, detail crop, or change region",
+    summary="read labels, roles, frames and the screen verdict. Request an image or detail crop",
     examples=(
         "frostline look --json",
         "frostline look --image --json",
         'frostline look --zoom "Continue" --json',
-        "frostline look --diff --json",
         "frostline screenshot evidence.png --native",
     ),
     code_mode=CodeMode(
@@ -202,13 +180,8 @@ LOOK = Command[LookArgs, Host, Result](
                 "--labels": "N:200",
                 "--all-labels": "F",
                 "--only": "W",
-                "--diff": "T",
-                "--mask": "T+",
-                "--save-baseline": "PO",
-                "--compare": "PI",
             },
             "screen": True,
-            "writes_flags": ["--save-baseline"],
         }
     },
     manifest_verbs={

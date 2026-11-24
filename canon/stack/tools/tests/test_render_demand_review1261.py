@@ -769,15 +769,11 @@ class F7Look(unittest.TestCase):
         self.assertIn("--perception-wire", argv)
         self.assertNotIn("--broker-frame", argv)
 
-    def test_a_diff_look_does(self) -> None:
-        self.assertIn("--broker-frame", self.run_look("--diff"))
-        self.assertIn("--broker-frame", self.run_look("--save-baseline", "home"))
-
     def test_the_service_reads_pixels_only_when_the_look_needs_them(self) -> None:
         import frostline_look as LK
 
         text = (TOOLS / "frostline_look.py").read_text()
-        start = text.index("    if (image or diff or zoom")
+        start = text.index("    if (image or zoom")
         cond = text[start : text.index("raw = host.frame_bytes(s)", start)]
         self.assertNotIn("perception_wire", cond)
         self.assertIn("broker_frame", cond)
@@ -811,8 +807,6 @@ class F7Look(unittest.TestCase):
             all_labels=False,
             zoom=None,
             image=False,
-            diff=None,
-            save_baseline=None,
             only=None,
             inline_png=False,
             broker_frame=False,

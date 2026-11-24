@@ -29,7 +29,7 @@ Examples: `frostline status`, `frostline tap 200 400`, `frostline up "Ice Cubes"
 1. Build on your machine or a build service. Select the box with the remote client’s `context use NAME`, upload with `frostline add PATH`, and launch with `frostline up APP`.
 2. Reach the target screen with `frostline flow PATH` using a flow from your checkout.
 3. Act and check in one call, for example `d.tap("Open", {expect: {visible: "Details"}})`.
-4. Inspect what changed with `d.look({diff: true})` or `frostline look --diff`. Repeat from the screen you now see.
+4. Inspect what changed with `d.look({diff: true})` or inspect the current screen with `frostline look`. Repeat from the screen you now see.
 
 ```sh
 frostline tap-label "Open" --expect-visible "Details"

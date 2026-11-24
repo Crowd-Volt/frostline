@@ -144,17 +144,10 @@ class GenericVerbs(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(self.entry(name)[0], name)
 
-    def test_frames_baselines_and_tree(self) -> None:
+    def test_frames_and_tree(self) -> None:
         argv = self.entry("screenshot", pos=["out/shot.png"], scale="2")
         self.assertEqual(argv[:2], ["screenshot", "--scale=2"])
         self.assertEqual(Path(argv[-1]).name, "shot.png")
-        self.assertEqual(
-            self.entry(
-                "look",
-                **{"diff": "last", "mask": ["status-bar"], "save-baseline": "out/b"},
-            ),
-            ["look", "--inline-png", "--broker-frame"],
-        )
         self.assertEqual(self.entry("ui-tree", diff=True), ["ui-tree", "--diff"])
 
     def test_ocr_match_and_gestures(self) -> None:
@@ -242,7 +235,6 @@ class GenericVerbs(unittest.TestCase):
             ("up", {"pos": ["../../Fixture.app"]}, "usage"),
             ("up", {"pos": ["--force"]}, "usage"),
             ("push-file", {"pos": ["Fixture", "../escape"]}, "scope"),
-            ("look", {"flags": {"save-baseline": "/tmp/no"}}, "usage"),
             ("cli", {"pos": ["exec"]}, "usage"),
         ):
             with self.subTest(name=name):

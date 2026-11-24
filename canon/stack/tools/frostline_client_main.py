@@ -2420,66 +2420,6 @@ def recipe_as_caller(argv, json_out, interactive):
     return rc
 
 
-def take_look_options(passthrough, argv):
-    """(passthrough, argv, options) of `look` without --diff [last|baseline:NAME], --save-baseline NAME and --mask NAME, which the client answers"""
-    opts, out_p, out_a = {}, [], []
-    for target, source in ((out_p, passthrough), (out_a, argv)):
-        found = {}
-        k = 0
-        while k < len(source):
-            x = source[k]
-            name, eq, val = x.partition('=')
-            if name == '--diff':
-                if not eq and k + 1 < len(source) and (source[k + 1] == 'last' or source[k + 1].startswith('baseline:')):
-                    k += 1
-                    val = source[k]
-                found['diff'] = val or 'last'
-            elif name == '--save-baseline':
-                if not eq and k + 1 < len(source):
-                    k += 1
-                    val = source[k]
-                found['save_baseline'] = val
-            elif name == '--mask':
-                if not eq and k + 1 < len(source):
-                    k += 1
-                    val = source[k]
-                found.setdefault('mask', []).append(val)
-            else:
-                target.append(x)
-            k += 1
-        opts = opts or found   # the same words are in both lists: read them once
-    return out_p, out_a, opts
-
-
-def look_diff_as_caller(o, opts, keep):
-    """add `diff` / `baseline` to a look's answer, as you; the picture and labels are the service's, the files are yours"""
-    import base64
-
-    import frostline_lookdiff as LD
-    try:
-        import frostline_config as FC
-        kit = FC.kit_release(Path(HOME))
-    except Exception:   # noqa: BLE001 - the kit name is only a label on the comparison
-        kit = None
-    app = None
-    try:   # the app that is up: a look of another app is not a baseline of this one
-        p = subprocess.run(sudo_argv(['status', '--json'], False), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env_for(True), timeout=30,
-                           stdin=subprocess.DEVNULL)
-        st = json.loads(p.stdout.decode(errors='replace').strip().splitlines()[-1])
-        app = (st.get('app') or {}).get('bundle_id')
-    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
-        pass
-    try:
-        png = base64.b64decode(o['png_b64'])
-        LD.apply(o, png, opts, DEVICE_ARG or os.environ.get('FROSTLINE_DEVICE') or 'default', kit=kit, app=app)
-    except (LD.DiffError, OSError, ValueError, MemoryError) as e:
-        o['diff'] = {'against': opts.get('diff'), 'comparable': False, 'reason': str(getattr(e, 'message', e)), 'sentence': str(getattr(e, 'message', e))}
-    if keep is not None and isinstance(o.get('labels'), list) and len(o['labels']) > keep:
-        o['labels'] = o['labels'][:keep]
-        o['labels_note'] = '%d of %d labels shown. Pass --all-labels to see all.' % (keep, o.get('labels_total', keep))
-    return o
-
-
 def _self_cli(args, timeout=1800, *, input_data: bytes | None = None):
     """one frostline command through this same client (as you, with the device you chose), its JSON answer: (exit code, object or None).
     Progress on stderr reaches your terminal."""
@@ -3091,18 +3031,10 @@ def main():
         import base64
 
         import frostline_lookdiff as LD
-        import frostline_record as REC
 
-        passthrough, argv, opts = take_look_options(passthrough, argv)
         image = '--image' in argv
         zoom = any(word.partition('=')[0] == '--zoom' for word in argv[1:])
-        if sum(bool(v) for v in (image, zoom, opts.get('diff'))) > 1:
-            sys.exit(_out_fail('look', json_out, 'choose one of --image, --zoom and --diff', 'frostline help look'))
-        # active-density r7: a text look reads the tree only (DisplayHost draws a frame on demand). The service is asked for pixels
-        # (--broker-frame) only for a look this client must compare or keep; --image and --zoom reach it in `passthrough`, and
-        # it reads pixels itself when the tree cannot describe the screen (not ready, sparse, a system alert)
-        wire = '--broker-frame' if (opts.get('diff') or opts.get('save_baseline')) else '--perception-wire'
-        p = subprocess.run(sudo_argv([*passthrough, wire, '--remember-frame', '--json'], interactive),
+        p = subprocess.run(sudo_argv([*passthrough, '--perception-wire', '--remember-frame', '--json'], interactive),
                            stdout=subprocess.PIPE, env=env_for(True))
         try:
             out = json.loads(p.stdout.decode(errors='replace').strip().splitlines()[-1])
@@ -3115,25 +3047,16 @@ def main():
             previous = LD.presented_history(history)
             current = LD.take_presented(out)
             inline = out.pop('png_b64', None)
-            try:
-                picture = LD.perceive(out, current, previous, picture=image, diff=opts.get('diff') == 'last',
-                                      auto=not (zoom or opts.get('diff')), masks=LD.parse_masks(opts.get('mask')))
-            except LD.DiffError as error:
-                sys.exit(_out_fail('look', json_out, error.message, 'frostline help look'))
+            picture = LD.perceive(out, current, previous, picture=image, auto=not zoom)
             if current:
                 LD.presented_history(history, current)
-                if opts.get('save_baseline') or str(opts.get('diff', '')).startswith('baseline:'):
-                    out['png_b64'] = base64.b64encode(REC.png(current[4], current[1], current[2], 1)).decode()
-                    legacy = dict(opts, diff=None) if opts.get('diff') == 'last' else opts
-                    out = look_diff_as_caller(out, legacy, None)
-                    out.pop('png_b64', None)
             if inline or picture:
                 out['image_b64'] = inline or base64.b64encode(picture).decode()
         if json_out:
             print(json.dumps(out))
         elif out.get('ok'):
             import frostline_ui as U
-            print('\n'.join(H.r_look(U.UI(json_out=False), out, None) + LD.lines(out)))
+            print('\n'.join(H.r_look(U.UI(json_out=False), out, None)))
         else:
             sys.stderr.write('x %s\n  Next:  %s\n' % (out.get('message') or out.get('error'), out.get('next') or 'frostline status'))
         sys.exit(p.returncode or (0 if out.get('ok') else 2))

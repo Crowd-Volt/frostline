@@ -1,18 +1,4 @@
-"""frostline_lookdiff.py (agent-loop lane): what changed between two looks, as text, and baselines that report and never fail.
-
-    frostline look --diff last                  what changed since your last look (this account, this device)
-    frostline look --diff baseline:NAME         ... since the baseline NAME
-    frostline look --save-baseline NAME         keep this look (a 1x PNG and its labels) as .frostline/baselines/NAME.png / .json
-
-The answer is a `diff` object: labels added, removed and moved (the status bar is left out: its clock always differs), the screen
-regions that changed as boxes with the share of the box that differs, and one sentence. It reports; it never fails a run: a
-baseline that is missing, from another screen size, or from another kit is said so in the answer, with ok: true.
-Pixels are compared only when both looks are 1x, the same size and the same kit; labels are compared whenever both exist.
-
-Runs as the caller (the installed `frostline` is the client, which reads and writes your folders). Baselines live in the
-project's .frostline/baselines/ (they travel with the repository: look before you commit one, a look can show account data),
-or ~/.frostline/baselines/ outside a project. The last look is kept under ~/.local/state/frostline/looks/.
-"""
+"""Shared image decoding, screen perception, and comparison helpers."""
 import base64
 import json
 import os
@@ -20,22 +6,17 @@ import re
 import stat
 import struct
 import tempfile
-import time
 import zlib
 from collections import Counter
 from pathlib import Path
-from typing import Any
 
 MASKS = {'status-bar': (0, 0, 402, 59), 'home-indicator': (0, 840, 402, 34)}   # points, 402 x 874; a caller masks by name or by x,y,w,h
 CELL = 16                  # points: the grid regions are found on
 STEP = 2                   # every second pixel is compared
 MAX_REGIONS = 8
-MAX_LABELS_SHOWN = 40
 MOVED_POINTS = 4.0
 MAX_PNG_BYTES = 8 << 20
 MAX_PIXELS = 4_500_000      # a phone at 3x is 3.2 million; a picture above this is refused, not decoded
-NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
-BASELINE_DIR = ('.frostline', 'baselines')
 
 
 class PngTooBig(ValueError):
@@ -250,7 +231,7 @@ def take_presented(result):
     return (session, w, h, action, raw) if len(raw) == w * h * 4 else None
 
 
-def perceive(result, current, previous, *, picture=False, diff=False, after_action=False, masks=(), auto=True, allow_image=True):
+def perceive(result, current, previous, *, picture=False, diff=False, after_action=False, auto=True, allow_image=True):
     """Add the verdict and select one image from a presented frame and its previous observation."""
     import frostline_look as LK
     import frostline_record as REC
@@ -279,7 +260,7 @@ def perceive(result, current, previous, *, picture=False, diff=False, after_acti
         if before is None:
             result['diff'] = {'comparable': False, 'sentence': 'No earlier look to compare with'}
         else:
-            delta = diff_regions(before, raw, w, h, masks, bounds=True)
+            delta = diff_regions(before, raw, w, h, bounds=True)
             box = delta.get('bounds')
             result['diff'] = dict(delta, comparable=True, sentence='Visible change' if box else 'No visible change')
             if box:
@@ -320,73 +301,6 @@ def presented_history(path, current=None):
         pass
 
 
-def sentence(diff):
-    """one line: 'labels: 2 added, 1 removed, 1 moved; 3 regions changed (8.4% of the screen), the largest 402x120 at 0,420'"""
-    lab = diff.get('labels') or {}
-    def count(k):
-        if k == 'moved':
-            return len(lab[k])
-        return sum(int(x.rsplit(' x', 1)[1]) if re.search(r' x\d+$', x) else 1 for x in lab[k]) + lab.get(k + '_more', 0)
-    parts = ['%d %s' % (count(k), k) for k in ('added', 'removed', 'moved') if lab.get(k)]
-    text = 'labels: ' + ', '.join(parts) if parts else 'no label changed'
-    if diff.get('regions') is not None:
-        n = len(diff['regions']) + diff.get('regions_more', 0)
-        if n:
-            g = diff['regions'][0]
-            text += '; %d region%s changed (%s%% of the screen), the largest %dx%d at %d,%d' % (n, '' if n == 1 else 's', diff['changed_pct'], g['w'], g['h'], g['x'], g['y'])
-        else:
-            text += '; no sampled pixel changed'
-    elif diff.get('pixels_skipped'):
-        text += '; pixels not compared (%s)' % diff['pixels_skipped']
-    return text
-
-
-def compare(cur, prev, against, masks=()):
-    """cur, prev = {'png': bytes, 'labels': [...], 'meta': {w, h, scale, kit, app}}. Returns the `diff` object; never raises on a bad prev.
-    The whole frame is compared except the masks the caller named."""
-    out = {'against': against}
-    if not prev:
-        out.update(comparable=False, reason='nothing to compare with yet', sentence='no earlier look to compare with')
-        return out
-    out['labels'] = diff_labels(prev.get('labels'), cur.get('labels'), masks)
-    cm, pm = cur['meta'], prev.get('meta') or {}
-    skip = None
-    if pm.get('app') and cm.get('app') and pm['app'] != cm['app']:
-        skip = 'another app: %s, now %s' % (pm['app'], cm['app'])
-    elif (pm.get('w'), pm.get('h')) != (cm.get('w'), cm.get('h')) or pm.get('scale') != cm.get('scale'):
-        skip = 'another size or scale: %sx%s at %sx, now %sx%s at %sx' % (pm.get('w'), pm.get('h'), pm.get('scale'), cm.get('w'), cm.get('h'), cm.get('scale'))
-    elif pm.get('kit') and cm.get('kit') and pm['kit'] != cm['kit']:
-        skip = 'another kit: %s, now %s (pixels differ a little between kits)' % (pm['kit'], cm['kit'])
-    elif cm.get('scale') != 1:
-        skip = 'only 1x looks are compared'
-    if skip is None:
-        try:
-            a, b = decode_png(prev.get('png')), decode_png(cur.get('png'))
-        except PngTooBig as e:
-            a = b = None
-            skip = 'a picture is too large to compare: %s' % e
-        except MemoryError:
-            a = b = None
-            skip = 'a picture is too large to compare'
-        if skip is None:
-            if not a or not b or a[:2] != b[:2]:
-                skip = 'a picture could not be read'
-            else:
-                out.update(diff_regions(a[2], b[2], b[0], b[1], masks))
-                out['compared'] = {'area': 'the whole %dx%d frame' % (b[0], b[1]) + (' except ' + ', '.join(n for n, _ in masks) if masks else ''),
-                                   'step': STEP, 'masked': [n for n, _ in masks]}
-    if skip:
-        out['pixels_skipped'] = skip
-    out['comparable'] = skip is None
-    out['sentence'] = sentence(out)
-    lab = out['labels']
-    for key in ('added', 'removed'):
-        if len(lab[key]) > MAX_LABELS_SHOWN:
-            lab[key + '_more'] = len(lab[key]) - MAX_LABELS_SHOWN
-            lab[key] = lab[key][:MAX_LABELS_SHOWN]
-    return out
-
-
 # ------------------------------------------------------------------------------------------------ files
 
 def _private_dir(path):
@@ -397,127 +311,3 @@ def _private_dir(path):
 def state_dir(device):
     base = os.environ.get('XDG_STATE_HOME') or os.path.join(os.path.expanduser('~'), '.local', 'state')
     return _private_dir(Path(base) / 'frostline' / 'looks' / (re.sub(r'[^A-Za-z0-9._-]', '_', device or 'default')[:48] or 'default'))
-
-
-def baseline_dir(start=None):
-    """(folder, in_project): the project's .frostline/baselines/ (shared like the repository), else ~/.frostline/baselines/ (yours alone)"""
-    if start is not None:
-        project = Path(start) / BASELINE_DIR[0]
-        try:
-            info = project.lstat()
-        except OSError:
-            pass
-        else:
-            if stat.S_ISDIR(info.st_mode) and info.st_uid in (os.getuid(), 0):
-                return project / BASELINE_DIR[1], True
-    return Path(os.path.expanduser('~')) / BASELINE_DIR[0] / BASELINE_DIR[1], False
-
-
-def _read(png_path, json_path):
-    try:
-        for p in (png_path, json_path):
-            st = os.lstat(p)
-            if not stat.S_ISREG(st.st_mode) or st.st_uid not in (os.getuid(), 0) or st.st_size > MAX_PNG_BYTES:
-                return None
-        meta = json.loads(Path(json_path).read_text())
-        return {'png': Path(png_path).read_bytes(), 'labels': meta.get('labels') or [], 'meta': meta.get('meta') or {}}
-    except (OSError, ValueError):
-        return None
-
-
-def _write(png_path, json_path, png, labels, meta, mode=0o600):
-    for path, data in ((png_path, png), (json_path, json.dumps({'labels': labels, 'meta': meta}, indent=1).encode())):
-        tmp = '%s.%d' % (path, os.getpid())
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
-        with os.fdopen(fd, 'wb') as f:
-            f.write(data)
-        os.replace(tmp, path)
-
-
-def load_last(device):
-    d = state_dir(device)
-    return _read(d / 'last.png', d / 'last.json')
-
-
-def store_last(device, cur):
-    d = state_dir(device)
-    _write(d / 'last.png', d / 'last.json', cur['png'], cur['labels'], cur['meta'])
-
-
-def load_baseline(name: str, start: Path | str | None=None):
-    if not NAME_RE.match(name or ''):
-        raise DiffError('usage', 'a baseline name is letters, digits, . _ - (at most 64)', next='frostline help look')
-    d, _ = baseline_dir(start)
-    got = _read(d / (name + '.png'), d / (name + '.json'))
-    return got, d
-
-
-def save_baseline(name: str, cur: dict[str, Any], start: Path | str | None=None) -> dict[str, Any]:
-    if not NAME_RE.match(name or ''):
-        raise DiffError('usage', 'a baseline name is letters, digits, . _ - (at most 64)', next='frostline help look')
-    d, in_project = baseline_dir(start)
-    # in a project the files are the repository's (readable like the rest of it); in your home they are yours alone
-    os.makedirs(d, mode=0o755 if in_project else 0o700, exist_ok=True)
-    if not in_project:
-        os.chmod(d, 0o700)
-        os.chmod(d.parent, 0o700)
-    meta = dict(cur['meta'], saved_utc=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), note='a look can show account data: read it before you commit it')
-    _write(d / (name + '.png'), d / (name + '.json'), cur['png'], cur['labels'], meta, 0o644 if in_project else 0o600)
-    return {'name': name, 'png': str(d / (name + '.png')), 'json': str(d / (name + '.json')), 'labels': len(cur['labels']),
-            'in_project': in_project, 'warning': 'a look can show account data (names, emails, balances): read the picture before you commit it'}
-
-
-def apply(result: dict[str, Any], png: bytes, args: dict[str, Any], device: str | None, start: Path | str | None=None, kit: str | None=None, app: str | None=None) -> dict[str, Any]:
-    """add `diff` and `baseline` to a look RESULT (a dict with labels) made with PNG bytes. args: {'diff': 'last'|'baseline:NAME'|None,
-    'save_baseline': NAME|None, 'mask': [names or x,y,w,h]}. Always keeps the look's own ok; a problem with the comparison is said inside `diff`."""
-    cur = {'png': png, 'labels': [{'label': r['label'], 'x': r['x'], 'y': r['y']} for r in result.get('labels') or []],
-           'meta': {'w': result.get('w'), 'h': result.get('h'), 'scale': result.get('scale') or 1, 'kit': kit, 'app': app, 'device': device or 'default'}}
-    want = args.get('diff')
-    if want:
-        try:
-            sz = (int(result['w']), int(result['h'])) if result.get('w') and result.get('h') else None
-            masks = parse_masks(args.get('mask'), size=sz)
-            if want == 'last':
-                result['diff'] = compare(cur, load_last(device), 'last', masks)
-            elif want.startswith('baseline:'):
-                prev, d = load_baseline(want[9:], start)
-                diff = compare(cur, prev, want, masks)
-                if prev is None:
-                    diff['sentence'] = 'no baseline %s in %s' % (want[9:], d)
-                    diff['next'] = 'frostline look --save-baseline %s' % want[9:]
-                result['diff'] = diff
-            else:
-                raise DiffError('usage', '--diff takes last or baseline:NAME', next='frostline help look')
-        except DiffError as e:
-            result['diff'] = {'against': want, 'comparable': False, 'reason': e.message, 'sentence': e.message}
-    if args.get('save_baseline'):
-        result['baseline'] = save_baseline(args['save_baseline'], cur, start)
-    if want or args.get('save_baseline') or args.get('remember', True):
-        try:
-            store_last(device, cur)
-        except OSError:
-            pass
-    return result
-
-
-def lines(result: dict[str, Any]) -> list[str]:
-    """the diff and baseline parts of a look as text"""
-    out = []
-    d = result.get('diff')
-    if d:
-        out.append('diff vs %s: %s' % (d['against'], d.get('sentence')))
-        lab = d.get('labels') or {}
-        for key, mark in (('added', '+'), ('removed', '-')):
-            for name in lab.get(key, []):
-                out.append('  %s %s' % (mark, name))
-        for m in lab.get('moved', []):
-            out.append('  ~ %s  %s -> %s' % (m['label'], tuple(m['from']), tuple(m['to'])))
-        for g in d.get('regions') or []:
-            out.append('  region %d,%d %dx%d  %s%% changed' % (g['x'], g['y'], g['w'], g['h'], g['pct']))
-        if d.get('next'):
-            out.append('  Next: %s' % d['next'])
-    b = result.get('baseline')
-    if b:
-        out.append('saved baseline %s: %s (%d labels)' % (b['name'], b['png'], b['labels']))
-        out.append('  ! %s' % b['warning'])
-    return out

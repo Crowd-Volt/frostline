@@ -587,59 +587,6 @@ def artifact_root(rec: dict[str, Any] | None, state: Path) -> Path:
     return area(rec).resolve()
 
 
-def compare_screen(
-    result: dict[str, Any],
-    png: bytes,
-    flags: dict[str, Any],
-    root: Path,
-    previous: dict[str, Any] | None,
-) -> dict[str, Any] | None:
-    from frostline_lookdiff import _read, _write, compare, parse_masks
-
-    if not png:
-        return previous
-    current = {
-        "png": png,
-        "labels": result.get("labels", [])[:MAX_ITEMS],
-        "meta": {key: result.get(key) for key in ("w", "h", "scale")},
-    }
-    if flags.get("diff") or flags.get("compare"):
-        reference = flags.get("compare") or flags.get("diff")
-        if reference in (None, "last"):
-            before = previous
-            label = "last"
-        else:
-            path = Path(artifact_path(root, reference))
-            png_path, metadata = baseline_files(root, path)
-            before = _read(png_path, metadata)
-            label = path.name
-        masks = parse_masks(flags.get("mask"))
-        result["diff"] = compare(current, before, label, masks)
-    if flags.get("save-baseline"):
-        path = Path(artifact_path(root, flags["save-baseline"], output=True))
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        png_path, metadata = baseline_files(root, path, output=True)
-        _write(png_path, metadata, png, current["labels"], current["meta"])
-        result["baseline"] = {
-            "name": path.relative_to(root).as_posix(),
-            "labels": len(current["labels"]),
-        }
-    return current
-
-
-def baseline_files(
-    root: Path, path: Path, *, output: bool = False
-) -> tuple[Path, Path]:
-    rel = path.relative_to(root)
-    if rel.parts[:2] == ("out", artifacts.WORKSPACE):
-        rel = Path("out", *rel.parts[2:])
-    png, metadata = (
-        Path(artifact_path(root, rel.with_suffix(ext).as_posix(), output=output))
-        for ext in (".png", ".json")
-    )
-    return png, metadata
-
-
 def generic_outputs(
     route: dict[str, Any], options: dict[str, Any], root: Path
 ) -> list[Path]:
@@ -673,21 +620,6 @@ def condition_flags(args: dict[str, Any], *, prefix: str = "") -> dict[str, Any]
             value = f"{value}s"
         flags[prefix + key] = value
     return flags
-
-
-def look_args(args: dict[str, Any]) -> dict[str, Any]:
-    args = dict(args)
-    image = args.pop("image", False)
-    if isinstance(zoom := args.get("zoom"), dict):
-        args["zoom"] = ",".join(str(zoom[key]) for key in ("x", "y", "w", "h"))
-    if args.pop("diff", False):
-        args["diff"] = "last"
-    return {
-        "image": image,
-        "flags": rename(
-            args, {"allLabels": "all-labels", "saveBaseline": "save-baseline"}
-        ),
-    }
 
 
 def gesture_args(args: dict[str, Any]) -> tuple[str, dict[str, Any]]:

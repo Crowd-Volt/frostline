@@ -237,7 +237,7 @@ class DynamicFrameAndReadiness(unittest.TestCase):
                     mock.patch.object(F, 'get_tree', return_value={'nodes': []}):
                 lk = F.cmd_look(argparse.Namespace(
                     path=str(root / 'look.png'), native=False, scale=None, labels=20, all_labels=False,
-                    diff=None, save_baseline=None, mask=None, broker_frame=True, inline_png=False))
+                    broker_frame=True, inline_png=False))
             self.assertEqual((lk['w'], lk['h']), (393, 852))
             self.assertEqual(lk['app_scale'], 3)
             self.assertTrue(lk['content_sha256'])

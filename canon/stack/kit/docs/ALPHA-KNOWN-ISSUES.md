@@ -261,10 +261,6 @@ Newer tools again on the 4.37.8 runtime: the core, the prebuilt files, the launc
 4.37.8.3, so an update keeps the shared cache and takes seconds. Most of it is the loop an agent repeats while it works on
 an app: start what the project needs, act, see what changed.
 
-- **`frostline look --diff`** says what changed since your last look, as text: the labels added, removed and moved, and
-  the regions of the screen that changed. `frostline look --save-baseline NAME` keeps a look in the project
-  (`.frostline/baselines/`), and `frostline look --diff baseline:NAME` compares with it. It reports and never fails a
-  run: a missing baseline is said in the answer.
 - **`frostline type "text" --into "Search" --submit`** taps the field, types and presses return in one call; `--replace`
   replaces what the field held. A password field is the label `look` prints for it, `<secure field>`. Over MCP, `type`
   takes `into`, `submit` and `replace`.

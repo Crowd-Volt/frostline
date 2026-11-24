@@ -256,12 +256,6 @@ class Cli(unittest.TestCase):
               mock.patch.dict(os.environ, {'XDG_STATE_HOME': self.tmp.name})):
             ordinary = installed()
             self.assertNotIn('image_b64', ordinary)
-            installed('--image')   # r7: a text look reads no pixels, so the --diff below compares with the last look that did
-            self.raw = frame(boxes=[(100, 400, 300, 500, (0, 0, 255)), (19, 201, 20, 202, (1, 2, 3))])
-            delta = installed('--diff')
-            self.assertEqual(delta['diff']['bounds'], {'x': 19, 'y': 201, 'w': 1, 'h': 1})
-            self.assertIn('image_b64', delta)
-            self.assertNotIn('_presented', delta)
             self.assertIn('image_b64', installed('--image'))
             self.assertEqual(list(Path(self.tmp.name).rglob('*.png')), [])
 
@@ -286,21 +280,7 @@ class Cli(unittest.TestCase):
                 self.look('--zoom', '0,0,402,874')
             self.assertEqual(render.call_count, 3)
 
-    def test_change_region_and_auto_eyes(self):
-        import frostline_lookdiff as LD
-
-        self.look('--image')   # r7: --diff compares with the last look that read pixels (a text look keeps none)
-        still = self.look('--diff')
-        self.assertEqual(still['diff']['sentence'], 'No visible change')
-        self.assertNotIn('image_b64', still)
-        self.raw = frame(boxes=[(100, 400, 300, 500, (0, 0, 255)), (20, 200, 24, 206, (1, 2, 3))])
-        changed = self.look('--diff')
-        bounds = changed['diff']['bounds']
-        self.assertEqual((bounds['x'], bounds['y'], bounds['w'], bounds['h']), (20, 200, 4, 6))
-        self.assertEqual(LD.decode_png(base64.b64decode(changed['image_b64']))[:2], (4, 6))
-        (Path(self.s['run']) / 'last-action.json').write_text('{}')
-        self.assertNotIn('image_reason', self.look())   # r7: a described screen after an action is the tree, not pixels
-        self.assertEqual(self.look('--diff')['diff']['sentence'], 'No visible change')
+    def test_auto_eyes(self) -> None:
         with mock.patch.object(F, 'get_tree', return_value={'nodes': NODES, 'system_alert': {'title': 'Permission'}}):
             self.assertEqual(self.look()['image_reason'], 'system-alert')
         with mock.patch.object(F, 'get_tree', return_value={'nodes': NODES[:1]}):

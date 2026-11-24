@@ -319,7 +319,7 @@ ARG_KEYS = {
     'type': 'target text submit replace via',
     'swipe': 'x1 y1 x2 y2 ms', 'key': 'name count hold', 'back': 'timeout',
     'wait': 'label gone contains still ms timeout or_after',
-    'rows': 'only diff', 'tree': 'all compact', 'look': 'image labels only zoom diff',
+    'rows': 'only diff', 'tree': 'all compact', 'look': 'image labels only zoom diff allLabels',
     'screenshot': 'path native scale',
     'locate': 'query',
     'take': 'action seconds video dir',
@@ -496,7 +496,6 @@ class Broker:
         self.trace = []
         self.limit_hit = False
         self.last_rows = None
-        self.last_screen = None
         self.last_presented = None
         self.after_action = False
         self.log_cursors = {}
@@ -718,6 +717,8 @@ class Broker:
                 if only not in ONLY_CHOICES:
                     raise ValueError('only must be one of %s' % ', '.join(ONLY_CHOICES))
                 argv += ['--only', only]
+            elif args.get('allLabels'):
+                argv.append('--all-labels')
             elif args.get('labels') is not None:
                 argv += ['--labels', str(_int(args['labels'], 'labels', 0, 200))]
             return argv, args.get('only') or 'look', 'look'
@@ -1051,8 +1052,6 @@ class Broker:
         import frostline_serve as serve
         from frostline_run_verbs import (
             artifact_path,
-            baseline_files,
-            compare_screen,
             generic_outputs,
             project,
             read_plan,
@@ -1081,8 +1080,8 @@ class Broker:
         screen = route.get('screen')
         want_image = self.capture_images and screen and options.get('image', False)
         zoom = flags.get('zoom') if screen else None
-        if zoom and (want_image or any(flag in flags for flag in ('diff', 'compare', 'save-baseline'))):
-            raise ValueError('choose one of image, zoom and comparison')
+        if zoom and want_image:
+            raise ValueError('choose one of image and zoom')
         if self.capture_images and (want_image or zoom) and not self._image_room():
             return self._reject(name, seq, started, 'execute may attach at most three images', error='budget', terminal=False)
         sidecar = bool(rec and rec.get('name') and rec.get('hash'))
@@ -1121,13 +1120,10 @@ class Broker:
             limit = serve.list_limit(rec, argv) if argv else None
         else:
             limit = None
-        comparison = screen and any(key in flags for key in ('diff', 'compare', 'save-baseline'))
         if screen:
-            argv = ['look', *(word for word in argv[1:] if word.split('=', 1)[0] not in
-                      {'--diff', '--mask', '--compare', '--save-baseline'})]
-            if want_image or comparison:
+            if want_image:
                 argv.append('--inline-png')
-            if not comparison and self.capture_images:
+            if self.capture_images:
                 argv.append('--remember-frame')
         if name == 'record' and flags.get('status'):
             targets = []
@@ -1145,17 +1141,10 @@ class Broker:
             reply = self._run_cli(argv, input_data=input_data, hot=hot)
             if not isinstance(reply, dict) or result_size(reply) > MAX_CALL_REPLY_BYTES:
                 return self._reject(name, seq, started, 'verb reply exceeds its budget', error='budget', terminal=False)
-            encoded = reply.get('png_b64')
             if screen and reply.get('ok'):
-                if not comparison:
-                    if issue := self._look_reply(reply, {'image': want_image, 'zoom': zoom}):
-                        return self._reject(name, seq, started, issue, error='budget', terminal=False) | {
-                            'image_reason': reply['image_reason']}
-                elif isinstance(encoded, str):
-                    png = base64.b64decode(encoded, validate=True)
-                    self.last_screen = compare_screen(reply, png, flags, root, self.last_screen)
-                    if want_image:
-                        reply['image_attached'] = self._capture_image(encoded)
+                if issue := self._look_reply(reply, {'image': want_image, 'zoom': zoom}):
+                    return self._reject(name, seq, started, issue, error='budget', terminal=False) | {
+                        'image_reason': reply['image_reason']}
             if self.scoped and name in ('devices', 'ps', 'run-list'):
                 bounded = serve.filter_output({**(rec or {}), 'devices': [self.device]}, argv, self.device,
                                               json.dumps(reply).encode(), limit)
@@ -1168,8 +1157,6 @@ class Broker:
                     kind = 'output'
                 if name == 'snapshot':
                     targets = [target / 'snapshot.tar' for target in targets]
-                if name == 'look' and flags.get('save-baseline') and targets:
-                    targets = baseline_files(root, targets[0], output=True)
                 for source in targets:
                     # Some verbs write only when they have new evidence, e.g. optional plots.
                     if source.exists() or name in ('snapshot', 'screenshot', 'record', 'take', 'report'):
@@ -1235,8 +1222,6 @@ class Broker:
             route, options = 'expect', {'flags': VERBS.condition_flags(args)}
         elif custom == 'gesture':
             route, options = VERBS.gesture_args(args)
-        elif custom == 'look':
-            route, options = 'look', VERBS.look_args(args)
         else:
             raise ValueError('operation has no broker route')
         return self._generic_call({'name': route, 'args': options}, seq, started)
@@ -1246,7 +1231,7 @@ class Broker:
         if 'direct' in spec:
             return spec['direct'], args, 1, {}
         custom = spec['custom']
-        if custom == 'look' and not {'compare', 'saveBaseline', 'allLabels'}.intersection(args):
+        if custom == 'look':
             return 'look', args, 1, {}
         if custom == 'wait':
             return 'wait', VERBS.rename(args, {'orAfter': 'or_after'}), 1, {}

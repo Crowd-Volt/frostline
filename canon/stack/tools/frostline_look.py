@@ -443,16 +443,10 @@ def observe(a: argparse.Namespace, host: SimpleNamespace) -> dict[str, Any]:
     if limit is not None and limit < 0:
         raise host.Fail('usage', '--labels takes a nonnegative count')
     zoom, image = getattr(a, 'zoom', None), getattr(a, 'image', False)
-    diff = getattr(a, 'diff', None)
-    if sum(bool(v) for v in (zoom, image, diff)) > 1:
-        raise host.Fail('usage', 'choose one of --image, --zoom and --diff')
-    if getattr(a, 'save_baseline', None) or diff not in (None, 'last'):
-        raise host.Fail('usage', 'named baselines use the installed frostline command')
+    if zoom and image:
+        raise host.Fail('usage', 'choose one of --image and --zoom')
     s = host.live_session(need_ready=False)
-    # active-density r7: a text look reads the accessibility tree only. Pixels (one fresh render of the current tree) are
-    # read when the caller asks for an image, a zoom, a diff or the broker's frame, or when the tree cannot describe the
-    # screen (not ready, or fewer than two labels: a game, a canvas, a blank screen) or a system alert covers it, where the
-    # image is the answer. A text look keeps no pixel history: --diff compares with the last look that read pixels.
+    # A text look reads the tree. Capture pixels for image requests, broker calls and screens the tree cannot describe.
     raw = None
     size = host.screen_size(s)
     orientation = host.scene_orientation(s)
@@ -489,8 +483,7 @@ def observe(a: argparse.Namespace, host: SimpleNamespace) -> dict[str, Any]:
     current = None
     shown = out.get('labels_total', out.get('rows_total', 0))
     # --perception-wire only changes how the answer is handed back (the caller makes the picture); it never asks for pixels.
-    # --broker-frame does ask: the installed frontend sends it for the looks it must compare or keep (--diff, --save-baseline)
-    if (image or diff or zoom or getattr(a, 'inline_png', False) or getattr(a, 'broker_frame', False)
+    if (image or zoom or getattr(a, 'inline_png', False) or getattr(a, 'broker_frame', False)
             or s.get('state') != 'ready' or not isinstance(shown, int) or shown < 2
             or out.get('system_alert')):
         raw = host.frame_bytes(s)
@@ -537,7 +530,7 @@ def observe(a: argparse.Namespace, host: SimpleNamespace) -> dict[str, Any]:
     # The installed frontend keeps history as the caller. Direct CLI runs use their own state.
     history = host.STATE / 'look-perception.rgba'
     previous = LD.presented_history(history)
-    png = LD.perceive(out, current, previous, picture=image, diff=bool(diff), auto=not (zoom or inline))
+    png = LD.perceive(out, current, previous, picture=image, auto=not (zoom or inline))
     if current:
         LD.presented_history(history, current)
     if own := out.pop('png_b64', None):
