@@ -318,7 +318,7 @@ def device_check(cmd, device, devdir, user, live, force, sub=None):
             what = 'device %s (the default device of %s)' % (device, ', '.join(holders))
         elif live:
             what = 'device %s (started before multi-user mode, so it belongs to the admins)' % device
-        elif cmd in ('up', 'forward') and not may_start(user, device, devdir):
+        elif cmd in ('up', 'forward', 'push-file') and not may_start(user, device, devdir):
             # forward (review 8 H1): a forward set up on a name its user has not started yet would serve THAT user's app
             # from the next `up` on; so a forward goes only where the caller may start a session
             # lab 4 DOGFOOD-1 #3 (S1): a member's agent took the shared d1 through --device auto and left it running; members

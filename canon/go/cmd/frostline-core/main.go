@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -96,7 +97,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 	}
 	var archiveLimit int64
 	clean := true
-	if c.Verb == "add" || c.Verb == "test" || c.Verb == "flow" {
+	if c.Verb == "add" || c.Verb == "test" || c.Verb == "flow" || c.Verb == "push-file" {
 		if c.InputFile == nil {
 			return artifactFailure(c, false, errArchiveInput)
 		}
@@ -108,7 +109,24 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 		if c.Verb == "flow" && archiveLimit > maxFlowPlanBytes {
 			return artifactFailure(c, false, errArchiveInput)
 		}
-		if err := b.archives.reserve(ctx, b.r.State, c.Principal.Account, c.Principal.UID, archiveLimit); err != nil {
+		if c.Verb == "push-file" {
+			dest := service.FileArgument(c.Args, "dest")
+			depth := len(strings.FieldsFunc(dest, func(r rune) bool { return r == '/' }))
+			switch service.FileArgument(c.Args, "to") {
+			case "home":
+			case "files":
+				depth += 4
+			default:
+				depth++ // Documents
+			}
+			if dest == "" || strings.HasSuffix(dest, "/") {
+				depth++ // caller's basename is appended
+			}
+			err = b.archives.reservePush(ctx, b.r.State, c.Principal.Account, c.Principal.UID, archiveLimit, depth)
+		} else {
+			err = b.archives.reserve(ctx, b.r.State, c.Principal.Account, c.Principal.UID, archiveLimit)
+		}
+		if err != nil {
 			return artifactFailure(c, false, err)
 		}
 		defer func() {

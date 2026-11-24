@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -45,6 +48,17 @@ func (b *archiveBudget) reserve(ctx context.Context, state, account string, uid 
 	if size < 1 || size > maxArchiveBytes {
 		return errArchiveInput
 	}
+	return b.reserveInput(ctx, state, account, uid, uint64(size), -1)
+}
+
+func (b *archiveBudget) reservePush(ctx context.Context, state, account string, uid uint32, size int64, depth int) error {
+	if size < 0 || size > maxPushBytes || depth < 0 || depth > 37 {
+		return errArchiveInput
+	}
+	return b.reserveInput(ctx, state, account, uid, uint64(size), depth)
+}
+
+func (b *archiveBudget) reserveInput(ctx context.Context, state, account string, uid uint32, size uint64, pushDepth int) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, busy := b.active[uid]; busy {
@@ -56,8 +70,14 @@ func (b *archiveBudget) reserve(ctx context.Context, state, account string, uid 
 	}
 	// The tar needs one block per explicit member. Implicit parents can add
 	// up to 31 more, and the extractor caps explicit and implicit paths together.
-	nodes := min(uint64(size/512)*32, uint64(archiveInodeLimit)) + 16 //nolint:gosec // size is checked against the positive archive range
-	reserve := archiveUsage{bytes: 2*uint64(size) + nodes*block, inodes: nodes}
+	nodes := min((size/512)*32, uint64(archiveInodeLimit)) + 16
+	reserve := archiveUsage{bytes: 2*size + nodes*block, inodes: nodes}
+	if pushDepth >= 0 {
+		// Quarantine plus the saved and live copies, their parents, and
+		// the saved store lock. Each file can consume one partial block.
+		nodes = uint64(2*pushDepth + 8) //nolint:gosec // push depth is bounded above
+		reserve = archiveUsage{bytes: 3*size + nodes*block, inodes: nodes}
+	}
 	if err := b.checkSpace(ctx, state, account, uid, block, reserve); err != nil {
 		return err
 	}
@@ -83,6 +103,13 @@ func (b *archiveBudget) checkSpace(ctx context.Context, state, account string, u
 	if err != nil {
 		return err
 	}
+	dataOwner, err := accountAppDataUsage(ctx, filepath.Join(state, "appdata"), account, block)
+	if err != nil {
+		return err
+	}
+	// Periodic saves do not reserve archive quota. Another account's
+	// saved data contributes only to the sampled free-space floor.
+	owner = owner.plus(dataOwner)
 	if sweepErr := sweepRecordings(ctx, state); sweepErr != nil {
 		return sweepErr
 	}
@@ -136,9 +163,61 @@ func (b *archiveBudget) release(uid uint32) {
 }
 
 func installedUsage(ctx context.Context, root, account string, block uint64) (owner, total archiveUsage, err error) {
-	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+	return walkInstalledUsage(ctx, root, account, block, archiveUsage{bytes: archiveBoxBytes, inodes: archiveBoxInodes}, filepath.WalkDir)
+}
+
+func accountAppDataUsage(ctx context.Context, root, account string, block uint64) (archiveUsage, error) {
+	walk := func(root string, visit fs.WalkDirFunc) error {
+		fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		dir := os.NewFile(uintptr(fd), root) //nolint:gosec // a successful open returns a nonnegative descriptor
+		defer func() { _ = dir.Close() }()
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			entries, err := dir.ReadDir(256)
+			if err != nil && !errors.Is(err, io.EOF) {
+				return err
+			}
+			for _, entry := range entries {
+				name := entry.Name()
+				if !ownsAppDataKey(account, name) {
+					continue
+				}
+				if walkErr := filepath.WalkDir(filepath.Join(root, name), visit); walkErr != nil {
+					return walkErr
+				}
+			}
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+		}
+	}
+	_, usage, err := walkInstalledUsage(ctx, root, "", block, archiveUsage{bytes: archiveUIDBytes, inodes: archiveUIDInodes}, walk)
+	return usage, err
+}
+
+func ownsAppDataKey(account, name string) bool {
+	if account == "" {
+		// Solo-device data uses an unqualified device key.
+		return !strings.HasPrefix(name, "@")
+	}
+	owner := "@" + account
+	return name == owner || strings.HasPrefix(name, owner+"@")
+}
+
+func walkInstalledUsage(ctx context.Context, root, account string, block uint64, limit archiveUsage,
+	walk func(string, fs.WalkDirFunc) error) (owner, total archiveUsage, err error) {
+	err = walk(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			if path == root && errors.Is(walkErr, os.ErrNotExist) {
+			// Periodic saves replace their trees while admission walks them.
+			if errors.Is(walkErr, fs.ErrNotExist) {
 				return nil
 			}
 			return walkErr
@@ -147,6 +226,9 @@ func installedUsage(ctx context.Context, root, account string, block uint64) (ow
 			return ctxErr
 		}
 		info, statErr := entry.Info()
+		if errors.Is(statErr, fs.ErrNotExist) {
+			return nil
+		}
 		if statErr != nil {
 			return statErr
 		}
@@ -165,13 +247,13 @@ func installedUsage(ctx context.Context, root, account string, block uint64) (ow
 		if account == "" || first == account || strings.HasSuffix(first, ".app") || strings.HasPrefix(first, ".") {
 			owner = owner.plus(usage)
 		}
-		if total.bytes > archiveBoxBytes || total.inodes > archiveBoxInodes {
+		if total.bytes > limit.bytes || total.inodes > limit.inodes {
 			return errArchiveSpace
 		}
 		return nil
 	})
 	if err != nil {
-		return owner, total, fmt.Errorf("account for installed apps: %w", err)
+		return owner, total, fmt.Errorf("account for %s: %w", filepath.Base(root), err)
 	}
 	return owner, total, nil
 }

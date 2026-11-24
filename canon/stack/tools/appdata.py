@@ -76,13 +76,26 @@ def _entry(e, s, d, counts):
 
 
 @contextlib.contextmanager
-def store_lock(store, *, shared=False):
+def store_lock(store, *, shared=False, parent_fd: int | None = None):
     """Lock saved data using a file that outlives the store being renamed or removed."""
     store = Path(store)
-    store.parent.mkdir(parents=True, exist_ok=True)
-    with open(store.parent / ('.%s.lock' % store.name), 'a') as lk:
-        fcntl.flock(lk, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+    name = '.%s.lock' % store.name
+    if parent_fd is None:
+        store.parent.mkdir(parents=True, exist_ok=True)
+        with open(store.parent / name, 'a') as lk:
+            fcntl.flock(lk, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+            yield
+        return
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    fd = os.open(name, flags, mode=0o600, dir_fd=parent_fd)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+            raise ValueError('saved app store lock must be a private regular file')
+        fcntl.flock(fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
         yield
+    finally:
+        os.close(fd)
 
 
 class ForkError(Exception):

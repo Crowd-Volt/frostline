@@ -503,6 +503,10 @@ func deviceCheck(c Caller, r *Request, admin bool, v *view) Verdict {
 		if admin && r.Force {
 			return Allowed{ok: true} // every live-state branch ends in the admin --force allowance
 		}
+		if r.Verb == "push-file" && !mayStart(c, admin, r.Device, owner, v) {
+			what = fmt.Sprintf("device %s (outside your assigned device names)", r.Device)
+			break
+		}
 		return LegacyOnly{ok: true} // live pre-multi-user devices, may_start: needs live state
 	case owner == "":
 		what = fmt.Sprintf("device %s (the default device of %s)", r.Device, strings.Join(holders, ", "))

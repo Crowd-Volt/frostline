@@ -19,6 +19,11 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 		t.Fatal(err)
 	}
 	defer func() { _ = input.Close() }()
+	writable, err := os.OpenFile(path, os.O_RDWR, 0) //nolint:gosec // test fixture
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writable.Close() }()
 	pipe, writer, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -51,6 +56,11 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 		{"flow", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "env-file", Kind: wire.FDEnvFile}}, false},
 		{"flow", ImplLegacy, []*os.File{pipe}, []wire.FDSpec{{Name: "file", Kind: wire.FDInFile}}, false},
 		{"flow", ImplLegacy, nil, nil, false},
+		{"push-file", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}, true},
+		{"push-file", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, false},
+		{"push-file", ImplLegacy, []*os.File{writable}, []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}, false},
+		{"push-file", ImplLegacy, []*os.File{pipe}, []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}, false},
+		{"push-file", ImplLegacy, nil, nil, false},
 		{"devices", ImplLegacy, []*os.File{input}, []wire.FDSpec{slot}, false},
 	} {
 		err := checkLegacyInput(&Verb{Name: tc.verb, Impl: tc.impl}, tc.specs, tc.files)
@@ -219,6 +229,38 @@ func TestDeferredRecordDecoderAdmitsOnlyAuditedModes(t *testing.T) {
 		}
 		if _, decodeErr := decode(raw); decodeErr != nil {
 			t.Errorf("real argv for %s rejected: %v", flag, decodeErr)
+		}
+	}
+}
+
+func TestResidentPushFileRequiresBoundFileAndRegisteredAppName(t *testing.T) {
+	decode := SchemaDecoders(catalog(t))["push-file"]
+	if decode == nil {
+		t.Fatal("file upload is not registered")
+	}
+	if _, err := decode([]byte(`{"app":"Demo Café","source":"/caller/é.bin","to":"files","dest":"Folder/" }`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{
+		`{"app":"Demo","source":"-"}`,
+		`{"app":"Demo","source":"file"}`,
+		`{"app":"Demo","source":"/caller/../file"}`,
+		`{"app":"/foreign/Demo.app","source":"/caller/file"}`,
+		`{"app":"~/Demo.app","source":"/caller/file"}`,
+		`{"app":"Demo","source":"/"}`,
+		`{"app":".Demo","source":"/caller/file"}`,
+		`{"app":"","source":"/caller/file"}`,
+		`{"app":"a\\b","source":"/caller/file"}`,
+		`{"app":"Demo","source":"/caller/file","dest":".frostline-x/y"}`,
+		`{"app":"Demo","source":"/caller/file","dest":"."}`,
+		`{"app":"Demo","source":"/caller/file","dest":"../file"}`,
+		`{"app":"Demo","source":"/caller/file","dest":"/file"}`,
+		`{"app":"Demo","source":"/caller/file","dest":"d\u0000"}`,
+		`{"app":"Demo","source":"/caller/file","to":"home"}`,
+		`{"app":"Demo","source":"/caller/file","dest":"x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x"}`,
+	} {
+		if _, err := decode([]byte(raw)); err == nil {
+			t.Errorf("accepted unsupported upload %s", raw)
 		}
 	}
 }

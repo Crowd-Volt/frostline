@@ -16448,7 +16448,7 @@ PUSH_PLACES = {   # canon4.26 goal 2 (wave 5): where `frostline push-file` puts 
 
 
 def _app_bundle_id(a, target):
-    hit = _resolve_caller_app(a, target)
+    hit = H.resolve_registry_app(CFG, target) if getattr(a, '_core_push_name', None) else _resolve_caller_app(a, target)
     if not hit:
         raise Fail('usage', 'no added app %r' % target, next='frostline apps')
     info = H.app_info(hit)
@@ -16457,9 +16457,10 @@ def _app_bundle_id(a, target):
     return str(hit), info['bundle_id']
 
 
-def _safe_rel(rel):
+def _safe_rel(rel: str, max_depth: int = 32) -> Path:
     p = Path(rel)
-    if p.is_absolute() or any(x in ('..', '') for x in p.parts) or (p.parts and p.parts[0].startswith('.frostline')):
+    if (p.is_absolute() or not p.parts or len(p.parts) > max_depth or any(x in ('.', '..') for x in str(rel).split('/'))
+            or '\0' in str(rel) or p.parts[0].startswith('.frostline')):
         raise Fail('usage', 'DEST must be a relative path inside the app\'s home without "..": %s' % rel)
     return p
 
@@ -16467,6 +16468,8 @@ def _safe_rel(rel):
 def _push_sources(a, work):
     """The files to push, as [(path in work or on disk, name)]: a tar on stdin (the client streams the caller's files) or paths."""
     import tarfile
+    if core_name := getattr(a, '_core_push_name', None):
+        return [(Path(a.source), core_name)]
     if a.source == '-':
         out = []
         with tarfile.open(fileobj=sys.stdin.buffer, mode='r|') as t:
@@ -16511,6 +16514,131 @@ def _copy_into(src, dst):
     return 1, dst.stat().st_size
 
 
+def _publish_new_push_file(parent: int, staged: str, name: str) -> None:
+    # Publishing a new file must not replace an entry created during staging.
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    rename = libc.renameat2
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    if rename(parent, os.fsencode(staged), parent, os.fsencode(name), 1) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), name)
+
+
+def _open_push_home(base: Path, home: Path) -> int:
+    directory_flags = os.O_PATH | os.O_DIRECTORY
+    ceiling = os.open(base.resolve(strict=True), directory_flags | os.O_CLOEXEC | os.O_NOFOLLOW)
+    try:
+        return USERS.open_beneath(ceiling, home.relative_to(base), directory_flags)
+    finally:
+        os.close(ceiling)
+
+
+def _push_target_exists(parent: int, name: str) -> bool:
+    try:
+        target = os.lstat(name, dir_fd=parent)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(target.st_mode):
+        raise ValueError('push-file destination must be a regular file')
+    return True
+
+
+def _preflight_push_destination(base: Path, home: Path, relative: Path) -> None:
+    home_fd = _open_push_home(base, home)
+    try:
+        try:
+            parent = USERS.open_beneath(home_fd, relative.parent, os.O_PATH | os.O_DIRECTORY)
+        except FileNotFoundError:
+            return  # its first missing parent will be created during the write
+        try:
+            _push_target_exists(parent, relative.name)
+        finally:
+            os.close(parent)
+    finally:
+        os.close(home_fd)
+
+
+def _reap_push_temps(parent: int) -> None:
+    # The saved store lock excludes other writers throughout this cleanup.
+    directory = os.open('.', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=parent)
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if re.fullmatch(r'\.frostline-push-[0-9a-f]{32}', entry.name) and entry.is_file(follow_symlinks=False):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(entry.name, dir_fd=parent)
+    finally:
+        os.close(directory)
+
+
+def _copy_pushed_file(src: Path, base: Path, home: Path, relative: Path, *, reap: bool = False) -> tuple[int, int]:
+    """Install a regular upload through pinned directories under the app home."""
+    import secrets
+
+    relative = _safe_rel(str(relative), max_depth=37)
+    parent = _open_push_home(base, home)
+    directory_flags = os.O_PATH | os.O_DIRECTORY
+    try:
+        for component in relative.parts[:-1]:
+            try:
+                os.mkdir(component, mode=0o700, dir_fd=parent)
+            except FileExistsError:
+                pass
+            next_parent = USERS.open_beneath(parent, component, directory_flags)
+            os.close(parent)
+            parent = next_parent
+        if reap:
+            _reap_push_temps(parent)
+        temp = '.frostline-push-' + secrets.token_hex(16)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+        fd = USERS.open_beneath(parent, temp, flags, mode=0o600)
+        try:
+            read_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+            with os.fdopen(fd, 'wb') as output, os.fdopen(os.open(src, read_flags), 'rb') as input_file:
+                source = os.fstat(input_file.fileno())
+                if (not stat.S_ISREG(source.st_mode) or source.st_uid != os.getuid()
+                        or source.st_nlink != 1 or source.st_size > 64 << 20):
+                    raise ValueError('invalid quarantined push file')
+                shutil.copyfileobj(input_file, output, 1 << 20)
+                output.flush()
+                size = os.fstat(output.fileno()).st_size
+                os.fchmod(output.fileno(), 0o644)
+            if _push_target_exists(parent, relative.name):
+                os.replace(temp, relative.name, src_dir_fd=parent, dst_dir_fd=parent)
+            else:
+                _publish_new_push_file(parent, temp, relative.name)
+        finally:
+            try:
+                os.unlink(temp, dir_fd=parent)
+            except FileNotFoundError:
+                pass
+        return 1, size
+    finally:
+        os.close(parent)
+
+
+@contextlib.contextmanager
+def _private_push_store_parent(store: Path) -> Generator[int]:
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    parent = os.open(R.resolve(strict=True), flags)
+    try:
+        for component in store.parent.relative_to(R).parts:
+            try:
+                os.mkdir(component, mode=0o700, dir_fd=parent)
+            except FileExistsError:
+                pass
+            child = USERS.open_beneath(parent, component, flags)
+            os.close(parent)
+            parent = child
+            os.fchmod(parent, 0o700)
+        yield parent
+    finally:
+        os.close(parent)
+
+
 def cmd_push_file(a):
     """canon4.26 goal 2 (wave 5 fixtures): `frostline push-file APP SRC [DEST] [--to documents|files|home]`, the
     `xcrun simctl` way of getting a file into an app (simctl's get_app_container + cp): SRC goes into the app's saved data on
@@ -16524,11 +16652,14 @@ def cmd_push_file(a):
     if store is None:
         raise Fail('usage', 'bundle id %r cannot name a data store' % bid)
     place = PUSH_PLACES[a.to]
+    bound = getattr(a, '_core_push_name', None) is not None
     if a.to == 'home' and not a.dest:
         raise Fail('usage', '--to home needs DEST (a path relative to the app\'s home)')
     # lab 4 L4-0233 (#438 second review N5): a fresh mkdtemp, never a pid name in the shared R/tmp
-    (R / 'tmp').mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix='push-', dir=str(R / 'tmp')))
+    work = None
+    if not bound:
+        (R / 'tmp').mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix='push-', dir=str(R / 'tmp')))
     try:
         srcs = _push_sources(a, work)
         if not srcs:
@@ -16544,22 +16675,54 @@ def cmd_push_file(a):
             rel = Path(place) / _safe_rel(a.dest) if a.dest else Path(place) / name
             if a.dest and (a.dest.endswith('/') or len(srcs) > 1):
                 rel = rel / name
-            rel = _safe_rel(str(rel))
+            rel = _safe_rel(str(rel), max_depth=37)
             row = {'name': name, 'path': str(rel)}
+            if bound and live:
+                prefix = Path(s['prefix'])
+                try:
+                    _preflight_push_destination(prefix.parent, prefix / 'Users/runner', rel)
+                except (OSError, ValueError) as error:
+                    raise Fail('usage', f'cannot write push-file destination: {error}') from error
             for kind, home in homes:
                 import appdata
-                with appdata.store_lock(store) if kind == 'saved' else contextlib.nullcontext():   # canon4.36: not under a save
-                    if kind == 'saved' and not home.exists():
-                        store.mkdir(parents=True, exist_ok=True, mode=0o700)
-                        home.mkdir(mode=0o700)
-                    n, b = _copy_into(src, home / rel)
+
+                try:
+                    with contextlib.ExitStack() as stack:
+                        if kind == 'saved':
+                            store_parent = stack.enter_context(_private_push_store_parent(store)) if bound else None
+                            stack.enter_context(appdata.store_lock(store, parent_fd=store_parent))
+                        if kind == 'saved':
+                            if bound:
+                                try:
+                                    info = home.lstat()
+                                except FileNotFoundError:
+                                    store.mkdir(exist_ok=True, mode=0o700)
+                                    if not stat.S_ISDIR(store.lstat().st_mode):
+                                        raise ValueError('saved app store must be a directory')
+                                    home.mkdir(mode=0o700)
+                                else:
+                                    if not stat.S_ISDIR(info.st_mode):
+                                        raise ValueError('saved app home must be a directory')
+                            elif not home.exists():
+                                store.mkdir(parents=True, exist_ok=True, mode=0o700)
+                                home.mkdir(mode=0o700)
+                        if bound:
+                            base = R if kind == 'saved' else Path(s['prefix']).parent
+                            n, b = _copy_pushed_file(src, base, home, rel, reap=kind == 'saved')
+                        else:
+                            n, b = _copy_into(src, home / rel)
+                except (OSError, ValueError) as error:
+                    if not bound:
+                        raise
+                    raise Fail('usage', f'cannot write push-file destination: {error}') from error
                 row.update(files=n, bytes=b)
                 row[kind] = True
             out.append(row)
         return {'ok': True, 'app': Path(app).name, 'bundle_id': bid, 'device': app_data_device(), 'to': a.to, 'pushed': out,
                 'running': bool(live), 'next': None if live else 'frostline up %s (it finds the files in its home)' % shlex_quote(Path(app).stem)}
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        if work is not None:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def shlex_quote(x):
@@ -16771,13 +16934,14 @@ def _member_io(a):
     a._member_app_snapshot = None   # provenance from this invocation, never parsed from argv
     # The core creates a private directory per call. The caller's path
     # survives only in messages. All dispatch and read gates still run.
-    bound_io = a.cmd in ('add', 'multitouch', 'test', 'flow', 'record') or (a.cmd == 'screenshot' and a.path not in (None, '-'))
+    bound_io = a.cmd in ('add', 'multitouch', 'test', 'flow', 'record', 'push-file') or (a.cmd == 'screenshot' and a.path not in (None, '-'))
     if bound_io and (core_io := os.environ.pop('FROSTLINE_CORE_IO_DIR', '')):
         prefix, name = {
             'add': ('archive-', 'source.tar'),
             'test': ('archive-', 'source.tar'),
             'flow': ('archive-', 'plan.yaml'),
             'record': ('take-', 'output'),
+            'push-file': ('archive-', 'source.bin'),
             'screenshot': ('shot-', 'path.png'),
             'multitouch': ('gesture-', 'path.json'),
         }[a.cmd]
@@ -16867,6 +17031,23 @@ def _member_io(a):
                 a.core_record_work = str(work)
             except (OSError, ValueError):
                 _refuse(a.cmd, ('invalid private recording directory', 'retry through the frostline command'))
+            return
+        if a.cmd == 'push-file':
+            requested = Path(a.source)
+            try:
+                if (not requested.is_absolute() or not requested.name or '..' in requested.parts
+                        or '\x00' in a.source or not a.app or a.app.startswith(('.', '~'))
+                        or any(c in a.app for c in ('/', '\\', '\x00'))):
+                    raise ValueError('invalid source or app')
+                if a.dest:
+                    _safe_rel(a.dest)
+                elif a.to == 'home':
+                    raise ValueError('--to home requires a destination')
+            except (ValueError, Fail):
+                _refuse(a.cmd, ('invalid private push-file binding', 'retry through the frostline command'))
+            a._core_push_name = requested.name
+            a.source = str(work / name)
+            OUTS.map[a.source] = str(requested)
             return
         private = str(work / name)
         OUTS.map[private] = a.path

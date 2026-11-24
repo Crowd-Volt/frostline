@@ -34,6 +34,7 @@ class PushFile(unittest.TestCase):
         (self.app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'org.example.demo'}))
         self.p = [mock.patch.object(fl, 'APP_DATA', self.d / 'appdata'), mock.patch.object(fl, 'R', self.d),
                   mock.patch.object(fl.H, 'resolve_app', lambda cfg, name: self.app),
+                  mock.patch.object(fl.H, 'resolve_registry_app', lambda cfg, name: self.app),
                   mock.patch.object(fl, 'read_session', lambda: None)]
         for x in self.p:
             x.start()
@@ -75,6 +76,203 @@ class PushFile(unittest.TestCase):
                 fl.cmd_push_file(self.ns(source=str(src), dest=bad, to='home'))
         with self.assertRaises(fl.Fail):
             fl.cmd_push_file(self.ns(source=str(src), to='home'))   # home needs DEST
+
+    def test_bound_push_uses_original_basename_without_opening_it(self) -> None:
+        src = self.d / 'source.bin'
+        src.write_bytes(b'payload')
+        result = fl.cmd_push_file(self.ns(source=str(src), _core_push_name='Données é.txt'))
+        self.assertEqual(result['pushed'][0]['name'], 'Données é.txt')
+        home = self.d / 'appdata/default/org.example.demo/home'
+        self.assertEqual((home / 'Documents/Données é.txt').read_bytes(), b'payload')
+
+    def test_bound_push_rejects_linked_parent_without_writing_outside(self) -> None:
+        src = self.d / 'source.bin'
+        src.write_bytes(b'payload')
+        outside = self.d / 'outside'
+        outside.mkdir()
+        home = self.d / 'appdata/default/org.example.demo/home'
+        home.mkdir(parents=True)
+        (home / 'Documents').symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(fl.Fail):
+            fl.cmd_push_file(self.ns(source=str(src), _core_push_name='file'))
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue((home / 'Documents').is_symlink())
+
+    def test_core_push_binds_only_private_source(self) -> None:
+        work = self.d / 'core-io' / 'archive-push'
+        work.mkdir(mode=0o700, parents=True)
+        private = work / 'source.bin'
+        private.write_bytes(b'private')
+        private.chmod(0o600)
+        owner = self.d / 'appdata/default'
+        owner.mkdir(parents=True)
+        owner.chmod(0o755)
+        owner.parent.chmod(0o755)
+        caller = self.d / 'caller-only.bin'
+        with mock.patch.object(Path, 'read_text', return_value='fixture-service'), \
+                mock.patch.object(fl.USERS, 'user_uid', return_value=os.getuid()), \
+                mock.patch.object(fl, 'GATED', False), mock.patch.object(fl, 'OUTS', None):
+            for invalid in (
+                {'source': 'relative'}, {'source': '/'}, {'source': '/caller/../other'},
+                {'app': 'other/Demo'}, {'app': '~/Demo'}, {'dest': '.'},
+                {'dest': '../file'}, {'dest': 'a/./file'}, {'dest': '/file'}, {'dest': '/'.join(['x'] * 33)},
+                {'to': 'home'},
+            ):
+                fields = {'cmd': 'push-file', 'source': str(caller)} | invalid
+                with self.subTest(invalid=invalid), \
+                        mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}), \
+                        mock.patch.object(fl, 'emit'), self.assertRaises(SystemExit):
+                    fl._member_io(self.ns(**fields))
+            with mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}):
+                args = self.ns(cmd='push-file', source=str(caller))
+                fl._member_io(args)
+                self.assertEqual(Path(args.source), private)
+                self.assertEqual(args._core_push_name, caller.name)
+                fl.cmd_push_file(args)
+                self.assertFalse(caller.exists())
+                self.assertEqual((self.d / 'appdata/default/org.example.demo/home/Documents' / caller.name).read_bytes(),
+                                 b'private')
+                for path in (self.d / 'appdata', self.d / 'appdata/default'):
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
+
+    def test_bound_push_uses_registry_only(self) -> None:
+        src = self.d / 'source.bin'
+        src.write_bytes(b'fixture')
+        with mock.patch.object(fl.H, 'resolve_registry_app', return_value=None) as registry, \
+                mock.patch.object(fl, '_resolve_caller_app', return_value=self.app) as fallback, \
+                self.assertRaises(fl.Fail):
+            fl.cmd_push_file(self.ns(source=str(src), _core_push_name='file'))
+        registry.assert_called_once()
+        fallback.assert_not_called()
+
+    def test_push_member_cannot_use_unowned_outside_device(self) -> None:
+        with mock.patch.object(fl.USERS, 'read_owner', return_value=None), \
+                mock.patch.object(fl.USERS, 'reserved_by', return_value=[]), \
+                mock.patch.object(fl.USERS, 'is_admin', return_value=False), \
+                mock.patch.object(fl.USERS, 'may_start', return_value=False), \
+                mock.patch.object(fl.USERS, 'own_devices', return_value=['alice', 'alice-2']):
+            self.assertIsNotNone(fl.USERS.device_check('push-file', 'd15', self.d, 'alice', False, False))
+
+    def test_bound_push_checks_quarantined_source_metadata(self) -> None:
+        source = self.d / 'source.bin'
+        source.write_bytes(b'data')
+        home = self.d / 'home'
+        home.mkdir()
+        inode = source.stat().st_ino
+        real_stat = os.fstat
+        for field, bad in (('st_mode', stat.S_IFIFO), ('st_uid', os.getuid() + 1),
+                           ('st_nlink', 2), ('st_size', (64 << 20) + 1)):
+            def fstat(fd: int, field: str = field, bad: int = bad) -> os.stat_result | argparse.Namespace:
+                info = real_stat(fd)
+                if info.st_ino != inode:
+                    return info
+                values = {key: getattr(info, key) for key in ('st_mode', 'st_uid', 'st_nlink', 'st_size')}
+                return argparse.Namespace(**(values | {field: bad}))
+            with self.subTest(field=field), mock.patch.object(os, 'fstat', side_effect=fstat), \
+                    self.assertRaisesRegex(ValueError, 'invalid quarantined push file'):
+                fl._copy_pushed_file(source, self.d, home, Path('upload'))
+            self.assertEqual(list(home.iterdir()), [])
+
+    def test_core_new_file_publish_refuses_concurrent_target(self) -> None:
+        staged = self.d / '.staged'
+        target = self.d / 'target'
+        staged.write_bytes(b'new')
+        target.write_bytes(b'existing')
+        parent = os.open(self.d, os.O_DIRECTORY)
+        try:
+            with self.assertRaises(FileExistsError):
+                fl._publish_new_push_file(parent, staged.name, target.name)
+        finally:
+            os.close(parent)
+        self.assertEqual(target.read_bytes(), b'existing')
+
+    def test_core_temporary_file_is_opened_beneath_pinned_parent(self) -> None:
+        source = self.d / 'source'
+        source.write_bytes(b'fixture')
+        home = self.d / 'home'
+        home.mkdir()
+        with mock.patch.object(fl.USERS, 'open_beneath', wraps=fl.USERS.open_beneath) as opened:
+            fl._copy_pushed_file(source, self.d, home, Path('upload'))
+        self.assertTrue(any(str(item.args[1]).startswith('.frostline-push-') for item in opened.call_args_list))
+
+    def test_bound_push_resolves_only_trusted_anchor(self) -> None:
+        link = self.d / 'alias'
+        real = self.d / 'real'
+        real.mkdir()
+        link.symlink_to(real, target_is_directory=True)
+        (real / 'home').mkdir()
+        source = self.d / 'source.bin'
+        source.write_bytes(b'data')
+        fl._copy_pushed_file(source, link, link / 'home', Path('upload'))
+        self.assertEqual((real / 'home/upload').read_bytes(), b'data')
+
+    def test_bound_live_push_refuses_nonregular_destinations(self) -> None:
+        source = self.d / 'source.bin'
+        source.write_bytes(b'data')
+        prefix = self.d / 'prefix'
+        home = prefix / 'Users/runner'
+        home.mkdir(parents=True)
+        destination = home / 'Documents'
+        destination.mkdir()
+        outside = self.d / 'outside'
+        outside.mkdir()
+        (destination / 'link').symlink_to(outside)
+        os.mkfifo(destination / 'fifo')
+        (home / 'var').symlink_to(outside, target_is_directory=True)
+        store = str(self.d / 'appdata/default/org.example.demo')
+        session = {'state': 'ready', 'prefix': str(prefix), 'app_data': {'store': store}}
+        with mock.patch.object(fl, 'read_session', return_value=session), \
+                mock.patch.object(fl, 'supervisor_alive', return_value=True):
+            for to, dest in (('documents', 'link'), ('documents', 'fifo'), ('home', 'var')):
+                with self.subTest(dest=dest), self.assertRaises(fl.Fail):
+                    fl.cmd_push_file(self.ns(source=str(source), _core_push_name='file', to=to, dest=dest))
+            (destination / 'link').unlink()
+            (destination / 'fifo').unlink()
+            destination.rmdir()
+            destination.symlink_to(outside, target_is_directory=True)
+            with self.assertRaises(fl.Fail):
+                fl.cmd_push_file(self.ns(source=str(source), _core_push_name='file'))
+        self.assertTrue((home / 'var').is_symlink())
+        self.assertTrue(destination.is_symlink())
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertFalse((self.d / 'appdata').exists())
+
+    def test_bound_push_reaps_prior_saved_temp_and_avoids_unused_scratch(self) -> None:
+        source = self.d / 'source.bin'
+        source.write_bytes(b'data')
+        home = self.d / 'appdata/default/org.example.demo/home/Documents'
+        home.mkdir(parents=True)
+        stale = home / ('.frostline-push-' + '2' * 32)
+        unrelated = home / '.frostline-push-stays'
+        stale.write_bytes(b'partial')
+        unrelated.write_bytes(b'user data')
+        fl.cmd_push_file(self.ns(source=str(source), _core_push_name='new'))
+        self.assertFalse(stale.exists())
+        self.assertFalse((self.d / 'tmp').exists())
+        self.assertEqual(unrelated.read_bytes(), b'user data')
+        self.assertEqual((home / 'new').read_bytes(), b'data')
+
+    def test_bound_push_refuses_a_saved_lock_symlink(self) -> None:
+        source = self.d / 'source.bin'
+        source.write_bytes(b'data')
+        owner = self.d / 'appdata/default'
+        owner.mkdir(parents=True)
+        outside = self.d / 'outside'
+        outside.write_bytes(b'unchanged')
+        (owner / '.org.example.demo.lock').symlink_to(outside)
+        with self.assertRaises(fl.Fail):
+            fl.cmd_push_file(self.ns(source=str(source), _core_push_name='file'))
+        self.assertEqual(outside.read_bytes(), b'unchanged')
+        self.assertFalse((owner / 'org.example.demo').exists())
+
+    def test_bound_push_reports_a_non_directory_saved_home(self) -> None:
+        source = self.d / 'source.bin'
+        source.write_bytes(b'data')
+        home = self.d / 'appdata/default/org.example.demo/home'
+        home.parent.mkdir(parents=True)
+        home.touch()
+        with self.assertRaisesRegex(fl.Fail, 'saved app home must be a directory'):
+            fl.cmd_push_file(self.ns(source=str(source), _core_push_name='file'))
 
     def test_tar_on_stdin_skips_links(self):
         buf = io.BytesIO()

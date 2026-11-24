@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -97,6 +98,7 @@ func newBoxWith(t *testing.T, team bool, drain time.Duration, native map[string]
 	}
 	rows := []service.Verb{
 		{Name: "flow", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
+		{Name: "push-file", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "forward", Impl: service.ImplLegacy},
 		{Name: "tap", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "look", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
@@ -438,4 +440,36 @@ func decoders(native map[string]service.Handler) map[string]service.ArgsDecoder 
 		d[name] = service.SchemaDecoder(catalog(), name)
 	}
 	return d
+}
+
+func TestPushRefusesUnauthorizedDevicesAndInvalidDestinationBeforeAccept(t *testing.T) {
+	b := newBox(t, true, time.Second)
+	path := filepath.Join(t.TempDir(), "source")
+	must(t, os.WriteFile(path, []byte("fixture"), 0o600))
+	input, err := os.Open(path) //nolint:gosec // test fixture
+	must(t, err)
+	defer func() { _ = input.Close() }()
+	for _, tc := range []struct {
+		name, device, dest string
+		code               wire.Code
+	}{
+		{"automatic", "auto", "target", wire.CodeUsage},
+		{"invalid destination", "", "../target", wire.CodeUsage},
+		{"owned by another member", "alice", "target", wire.CodeDenied},
+		{"unavailable unowned name", "d15", "target", wire.CodeDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if os.Geteuid() == 0 && tc.code == wire.CodeDenied {
+				t.Skip("root bypasses member device authorization")
+			}
+			c := call("push-file", tc.device, fmt.Sprintf("{\"app\":\"Demo\",\"source\":\"/caller/file\",\"dest\":%q}", tc.dest), nil)
+			c.FDs = []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}
+			w := dial(t, b.sock)
+			must(t, w.Send(c, input))
+			r := collect(t, w)
+			if r.exit == nil || r.exit.Error == nil || r.exit.Error.Code != tc.code || r.accepted {
+				t.Fatalf("unauthorized call crossed admission: %+v", r)
+			}
+		})
+	}
 }

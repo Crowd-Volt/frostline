@@ -554,7 +554,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 		s.refuse(c, string(w.Verb), w.Output, usage(err.Error()), 2)
 		return
 	}
-	allowAuto := verb.Name != "add"
+	allowAuto := verb.Name == "up"
 	if problem := authz.DeviceNameError(string(w.Device), allowAuto); problem != "" {
 		step(CeRefused)
 		s.refuse(c, string(w.Verb), w.Output, usage(problem), 2) // before anything is allocated for the name

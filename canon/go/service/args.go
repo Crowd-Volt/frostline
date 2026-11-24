@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"frostline/schema"
@@ -33,7 +34,7 @@ var ErrArgs = errors.New("invalid arguments")
 // legacyVerified limits dispatch to commands with legacy argv coverage.
 func legacyVerified(name string) bool {
 	switch name {
-	case "add", "back", "devices", "down", "flow", "key", "look", "multitouch", "record", "screenshot",
+	case "add", "back", "devices", "down", "flow", "key", "look", "multitouch", "push-file", "record", "screenshot",
 		"swipe", "tap", "tap-label", "test", "type", "up", "wait", "wait-for", "wait-stable":
 		return true
 	default:
@@ -94,6 +95,8 @@ func SchemaDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
 			decode = testBundleListDecoder(cat.Parser(name), decode)
 		case "flow":
 			decode = flowPlanDecoder(cat.Parser(name), decode)
+		case "push-file":
+			decode = pushFileDecoder(decode)
 		case "record":
 			decode = deferredRecordDecoder(cat.Parser(name), decode)
 		}
@@ -212,6 +215,35 @@ func deferredRecordDecoder(grammar *schema.Grammar, decode ArgsDecoder) ArgsDeco
 				}
 			}
 			return nil, fmt.Errorf("%w: unsupported deferred recording argument %q", ErrArgs, argument.Name)
+		}
+		return args, nil
+	}
+}
+
+func pushFileDecoder(decode ArgsDecoder) ArgsDecoder {
+	return func(raw json.RawMessage) (Args, error) {
+		args, err := decode(raw)
+		if err != nil {
+			return nil, err
+		}
+		source, app := FileArgument(args, "source"), FileArgument(args, "app")
+		if !filepath.IsAbs(source) || filepath.Clean(source) != source || source == "/" || strings.ContainsRune(source, 0) {
+			return nil, fmt.Errorf("%w: push-file requires an absolute file path", ErrArgs)
+		}
+		if app == "" || strings.ContainsAny(app, "/\\\x00") || strings.HasPrefix(app, ".") || strings.HasPrefix(app, "~") {
+			return nil, fmt.Errorf("%w: push-file requires an installed app name", ErrArgs)
+		}
+		dest, place := FileArgument(args, "dest"), FileArgument(args, "to")
+		if dest == "" {
+			if place == "home" {
+				return nil, fmt.Errorf("%w: --to home requires a destination", ErrArgs)
+			}
+		} else {
+			parts := strings.FieldsFunc(dest, func(r rune) bool { return r == '/' })
+			if filepath.IsAbs(dest) || strings.ContainsRune(dest, 0) || len(parts) == 0 || len(parts) > 32 ||
+				strings.HasPrefix(parts[0], ".frostline") || slices.Contains(parts, ".") || slices.Contains(parts, "..") {
+				return nil, fmt.Errorf("%w: push-file destination must be a relative file path of at most 32 components", ErrArgs)
+			}
 		}
 		return args, nil
 	}
