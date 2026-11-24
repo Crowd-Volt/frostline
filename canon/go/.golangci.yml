@@ -1,0 +1,122 @@
+version: "2"
+
+run:
+  relative-path-mode: cfg
+  modules-download-mode: vendor
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - contextcheck
+    - depguard
+    - errcheck
+    - errorlint
+    - exhaustive
+    - forbidigo
+    - forcetypeassert
+    - gochecknoglobals
+    - gochecksumtype
+    - gocritic
+    - gosec
+    - govet
+    - ineffassign
+    - nilerr
+    - nilnil
+    - noctx
+    - revive
+    - staticcheck
+    - unparam
+    - unused
+    - wrapcheck
+  settings:
+    depguard:
+      rules:
+        domain:
+          files: ['${config-path}/domain/**']
+          allow: [$gostd]
+          deny:
+            - pkg: os$
+            - pkg: os/
+            - pkg: net$
+            - pkg: net/
+            - pkg: syscall$
+        ports:
+          files: ['${config-path}/ports/**', '!${config-path}/ports/fake/**']
+          allow: [$gostd, frostline/domain$, frostline/domain/]
+        port-fakes:
+          files: ['${config-path}/ports/fake/**']
+          allow: [$gostd, frostline/domain$, frostline/domain/, frostline/ports$]
+        adapters:
+          files: ['${config-path}/adapters/**']
+          deny:
+            - pkg: frostline/service$
+            - pkg: frostline/service/
+            - pkg: frostline/api$
+            - pkg: frostline/api/
+        composition:
+          files: ['!${config-path}/cmd/**', '!${config-path}/adapters/**']
+          deny:
+            - pkg: frostline/adapters$
+            - pkg: frostline/adapters/
+        commands:
+          deny:
+            - pkg: frostline/cmd$
+            - pkg: frostline/cmd/
+    exhaustive:
+      check: [switch, map]
+      default-signifies-exhaustive: false
+    forbidigo:
+      analyze-types: true
+      exclude-godoc-examples: false
+      forbid:
+        - pattern: '^panic$'
+          msg: 'panic is reserved for main and tests'
+        - pattern: '^fmt\.Print.*$'
+          msg: 'fmt.Print is reserved for cmd'
+        - pattern: '^(time\.Now|(os|net|exec)\..*)$'
+          msg: 'domain obtains time and IO through ports'
+    gocritic:
+      enabled-tags: [diagnostic, performance]
+    govet:
+      enable-all: true
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: early-return
+        - name: error-naming
+        - name: error-return
+        - name: error-strings
+        - name: errorf
+        - name: exported
+        - name: redefines-builtin-id
+        - name: superfluous-else
+        - name: var-naming
+    staticcheck:
+      checks: ["all"]
+  exclusions:
+    generated: disable
+    rules:
+      - path-except: '^adapters/'
+        linters: [wrapcheck]
+      - path-except: '^(service|adapters|render)/'
+        linters: [gochecknoglobals]
+      - path: '_test\.go$'
+        text: 'panic is reserved for main and tests'
+        linters: [forbidigo]
+      - path: '^cmd/'
+        # The architecture test checks the enclosing function.
+        text: 'panic is reserved for main and tests'
+        linters: [forbidigo]
+      - path: '^cmd/'
+        text: 'fmt.Print is reserved for cmd'
+        linters: [forbidigo]
+      - path-except: '^domain/'
+        text: 'domain obtains time and IO through ports'
+        linters: [forbidigo]
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

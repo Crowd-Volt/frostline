@@ -1278,6 +1278,20 @@ def changed_paths(base=None):
     return sorted({p for p in (diff + '\n' + new).splitlines() if p})
 
 
+def go_check(env, *, do_lint, do_tests):
+    root = REPO / 'canon/go'
+    release = bool(env.get('FROSTLINE_KIT_RELEASE'))
+    paths = None if release else changed_paths()
+    if paths is not None and not any(path.startswith('canon/go/') or path == 'canon/ci/pr_check.py' for path in paths):
+        return 0
+    if not root.is_dir():
+        return 0
+    mode = 'all' if do_lint and do_tests else 'lint' if do_lint else 'tests'
+    result = subprocess.run([sys.executable, str(root / 'tools/check.py'), mode], env=env)
+    say('PR-CHECK Go ' + ('PASS' if result.returncode == 0 else 'FAIL'))
+    return int(result.returncode != 0)
+
+
 def affected_tests(changed, suites):
     """{suite: [test file stems]}: the test files that changed, and those that name (as a whole word) a changed file's stem or the stem
     of a non-test Python file that does, to a fixed point. A test file is named by its stem in --only, so an unreadable or unknown
@@ -2447,6 +2461,8 @@ def main(argv=None):
         env.pop('FROSTLINE_PR_CHECK_RUN_DIR', None)   # this run's folder: a nested check a test starts makes its own (inside this budget)
         env.pop(RUNNER_ENV, None)                    # a local fallback must also keep nested fixture checks local
         env.pop('FROSTLINE_PR_CHECK_REQUIRE_RUNNER', None)
+        if (do_lint or do_tests) and not (a.suite or a.only or a.changed or a.affected):
+            rc = max(rc, go_check(env, do_lint=do_lint, do_tests=do_tests))
         if do_lint:
             rc = max(rc, lint(env))
         if do_tests:
