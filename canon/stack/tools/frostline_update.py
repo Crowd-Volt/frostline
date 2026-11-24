@@ -809,14 +809,25 @@ def installed_update(a, home):
         if not (prev / 'stack/KIT-FILES.json').is_file():
             raise UpdateError('nothing to roll back to (%s is missing)' % prev)
         frm, to = _kit_label(home), _kit_label(prev)
-        uid = subprocess.run(['id', '-u', _etc('user', 'frostline')], capture_output=True, text=True).stdout.strip()
-        swap = ('set -e; systemctl stop user@{u}.service; mv "{h}" "{h}.rb.$$"; mv "{p}" "{h}"; mv "{h}.rb.$$" "{p}"; '
-                'systemctl start user@{u}.service').format(u=uid, h=home, p=prev)
-        _stop_bg_job(_etc('user', 'frostline'), interactive)   # canon4.34: before the swap (install.sh does the same on update)
+        service = _etc('user', 'frostline')
+        uid = subprocess.run(['id', '-u', service], capture_output=True, text=True).stdout.strip()
+        marker = Path(_etc('state', '/var/lib/frostline')) / 'protected/readahead/.gen-last.json'
+        swap = ('set -e; if test -f /etc/systemd/system/frostline-readahead.service; then '
+                'systemctl stop frostline-readahead.service; fi; systemctl stop user@{u}.service; '
+                'sudo -u {service} rm -f -- {marker}; '
+                'mv "{h}" "{h}.rb.$$"; mv "{p}" "{h}"; mv "{h}.rb.$$" "{p}"; '
+                'systemctl start user@{u}.service').format(u=uid, h=home, p=prev, service=shlex.quote(service),
+                                                         marker=shlex.quote(str(marker)))
+        _stop_bg_job(service, interactive)   # canon4.34: before the swap (install.sh does the same on update)
         if _root(['sh', '-c', swap], interactive):
             raise UpdateError('the swap of %s and %s failed (see above)' % (home, prev))
         switched_s = round(time.time() - t0, 1)
         rc = _as_service(home, ['setup'], interactive, capture=False)   # derive for the kit now active (+ prewarm on a core change)
+        if Path('/etc/systemd/system/frostline-readahead.service').is_file():
+            replay = home / 'stack/tools/readahead.py'
+            action = 'enable' if replay.is_file() and 'boot-replay' in replay.read_text() else 'disable'
+            if _root(['systemctl', action, 'frostline-readahead.service'], interactive):
+                raise UpdateError('cannot reconcile the runtime prefetch service after rollback')
         units = guard_units_reconcile(home, interactive)   # review 16 (lab 5 r24): the units match the kit now active
         warm = _warm_installed(home, t0, a, interactive)
         return {'ok': rc == 0, 'cmd': 'rollback', 'route': 'installed', 'from': frm, 'to': to, 'switched_s': switched_s,

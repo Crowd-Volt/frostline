@@ -1,11 +1,18 @@
 """lab 4 L4-0140: order-record freshness follows the shared cache the launch mapped (readahead.freshness / cache_identity).
 Run: python3 -m unittest canon/stack/tools/tests/test_readahead_cache_identity.py"""
+import fcntl
 import importlib.util
+import json
 import marshal
 import os
+import shutil
+import signal
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location('readahead', Path(__file__).resolve().parents[1] / 'readahead.py')
 ra = importlib.util.module_from_spec(spec)
@@ -37,6 +44,189 @@ class CacheIdentity(unittest.TestCase):
         p = Path(self.t.name) / 'r.order.marshal'
         p.write_bytes(marshal.dumps({'version': 2, 'order': [entry(x) for x in paths] + [entry(self.app, app_n)]}))
         return str(p)
+
+    def test_working_set_merges_overlapping_ranges_and_inode_aliases(self) -> None:
+        record = Path(self.t.name) / 'ranges.order.marshal'
+        rows = [
+            (0, '/app/new', 1, 2, 8192, 3, [(0, 4096)]),
+            (1, '/app/a', 1, 2, 8192, 3, [(0, 4096), (2048, 6144)]),
+            (2, '/runtime/b', 1, 3, 16384, 4, [(0, 4096)]),
+        ]
+        record.write_bytes(marshal.dumps({'version': 2, 'order': rows}))
+        report = ra.working_set(record, limit=1)
+        self.assertEqual(report['files'], 2)
+        self.assertEqual(report['recorded_bytes'], 12288)
+        self.assertEqual(report['largest'], [
+            {'path': '/app/a', 'recorded_bytes': 8192, 'file_bytes': 8192}
+        ])
+
+    def boot_fixture(self) -> tuple[Path, Path, Path, Path, Path]:
+        state = Path(self.t.name)
+        directory = state / 'protected/readahead'
+        directory.mkdir(parents=True)
+        dyld = directory.parent / 'dyld'
+        self.root.rename(dyld)
+        record = directory / ('o' + 'a' * 31 + '.order.marshal')
+        generation = directory / '.gen-last.json'
+        generation.write_text(json.dumps({'': K1}))
+        lock = state / 'LAUNCH.lock'
+        lock.touch()
+        main = dyld / K1 / ra.CACHE_BASE
+        return state, record, generation, lock, main
+
+    def write_boot_record(self, record: Path, *rows: object, **extras: object) -> None:
+        record.write_bytes(marshal.dumps({'version': 2, 'order': list(rows), **extras}))
+
+    def test_boot_replay_requires_current_generation_and_yields_to_launch(self) -> None:
+        state, record, generation, lock, main = self.boot_fixture()
+        self.write_boot_record(record, entry(main, 4096))
+        generation.write_text(json.dumps({'': K0}))
+        self.assertEqual(ra.boot_replay(state), {'skipped': 'no current order record'})
+        generation.write_text(json.dumps({'': K1}))
+        with lock.open('r') as launch:
+            fcntl.flock(launch, fcntl.LOCK_SH)
+            self.assertEqual(ra.boot_replay(state), {'skipped': 'foreground launch'})
+        self.assertEqual(ra.boot_replay(state)['read_bytes'], 4096)
+        main.unlink()
+        self.assertEqual(ra.boot_replay(state), {'skipped': 'no admitted shared cache'})
+
+    def test_boot_drops_outside_paths_symlinks_and_special_files(self) -> None:
+        state, record, _, _, main = self.boot_fixture()
+        root = state / 'derived'
+        root.mkdir()
+        outside = state / 'outside'
+        outside.mkdir()
+        (outside / 'file').write_bytes(b'x' * 4096)
+        (root / 'leaf').symlink_to(outside / 'file')
+        (root / 'parent').symlink_to('../outside', target_is_directory=True)
+        os.mkfifo(root / 'pipe')
+        pipe = entry(root / 'pipe', 0)
+        self.write_boot_record(record, entry(main, 4096), entry(outside / 'file', 4096),
+                               entry(root / 'leaf', 4096), entry(root / 'parent/file', 4096),
+                               pipe, dirs=[(str(outside), 0)])
+        self.assertEqual(ra.boot_replay(state)['read_bytes'], 4096)
+        anchor = os.open('/', os.O_PATH)
+        try:
+            with self.assertRaises(ValueError):
+                ra._boot_file(anchor, root / 'pipe')
+            mode = (outside / 'file').stat().st_mode
+            with mock.patch.object(ra.os, 'fstat', return_value=mock.Mock(st_mode=mode, st_uid=os.getuid() + 1)):
+                with self.assertRaises(ValueError):
+                    ra._boot_file(anchor, outside / 'file')
+        finally:
+            os.close(anchor)
+
+    def test_boot_rechecks_lock_between_chunks(self) -> None:
+        state, record, _, lock, main = self.boot_fixture()
+        self.write_boot_record(record, entry(main, 4096))
+        pread = os.pread
+        with lock.open('r') as launch:
+            def read(fd: int, size: int, offset: int) -> bytes:
+                fcntl.flock(launch, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                return pread(fd, size, offset)
+
+            with mock.patch.multiple(ra, QD=1, CHUNK=1024), mock.patch.object(ra.os, 'pread', side_effect=read):
+                self.assertEqual(ra.boot_replay(state)['read_bytes'], 1024)
+
+    def test_boot_rechecks_deadline_after_file_open(self) -> None:
+        state, record, _, _, main = self.boot_fixture()
+        self.write_boot_record(record, entry(main, 4096))
+        original = ra._boot_file
+        opened = 0
+        clock = 0
+
+        def open_file(anchor: int, path: Path) -> int:
+            nonlocal opened, clock
+            if path == main:
+                opened += 1
+                if opened == 2:
+                    clock = ra.DEADLINE + 1
+            return original(anchor, path)
+
+        with mock.patch.object(ra.time, 'monotonic', side_effect=lambda: clock), mock.patch.object(
+                ra, '_boot_file', side_effect=open_file), mock.patch.object(ra, 'QD', 1):
+            self.assertEqual(ra.boot_replay(state)['read_bytes'], 0)
+
+    def test_boot_cli_deadline_terminates_blocked_worker(self) -> None:
+        code = """
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location('ra', sys.argv[1])
+ra = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ra)
+ra.DEADLINE = .1
+ra.HARD_GRACE = .1
+ra.boot_replay = lambda *args: time.sleep(1)
+sys.argv = [sys.argv[1], 'boot-replay', '/state', '/kit']
+ra.main()
+"""
+        result = subprocess.run([sys.executable, '-B', '-c', code, str(Path(__file__).resolve().parents[1] / 'readahead.py')], capture_output=True, timeout=3)
+        self.assertEqual(result.returncode, -signal.SIGALRM)
+
+    def test_boot_cli_reports_a_replay_that_stops_at_the_soft_deadline(self) -> None:
+        # REVIEW-1415: the hard alarm must not beat the soft deadline; a replay that runs to DEADLINE still prints its line
+        code = """
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location('ra', sys.argv[1])
+ra = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ra)
+ra.DEADLINE = .2
+ra.HARD_GRACE = 2
+def replay(*args):
+    end = time.monotonic() + ra.DEADLINE
+    while time.monotonic() < end:
+        time.sleep(.01)
+    return {'stopped': 'deadline'}
+ra.boot_replay = replay
+sys.argv = [sys.argv[1], 'boot-replay', '/state', '/kit']
+ra.main()
+"""
+        result = subprocess.run([sys.executable, '-B', '-c', code, str(Path(__file__).resolve().parents[1] / 'readahead.py')], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {'stopped': 'deadline'})
+
+    def test_boot_budget_includes_metadata_and_ranges(self) -> None:
+        state, record, _, _, main = self.boot_fixture()
+        self.write_boot_record(record, entry(main, 4096))
+        with mock.patch.multiple(ra, QD=1, CHUNK=1024):
+            charged = int(str(ra.boot_replay(state)['charged_bytes']))
+            with mock.patch.object(ra, 'BUDGET', charged - 1):
+                result = ra.boot_replay(state)
+                self.assertEqual(result['read_bytes'], 3072)
+                self.assertGreater(result['charged_bytes'], result['read_bytes'])
+
+    def test_installer_draft_passes_visudo_and_prefetch_follows_extraction(self) -> None:
+        script = (Path(__file__).resolve().parents[2] / 'kit' / 'install.sh').read_text()
+        start = script.index('READAHEAD_UNIT="[Unit]')
+        unit = script[start:].split('"', 2)[1]
+        for setting in ('After=frostline-image.service', 'IOSchedulingClass=idle', 'CPUQuota=100%', 'RuntimeMaxSec=90'):
+            self.assertIn(setting, unit)
+        self.assertIn('readahead.py boot-replay', unit)
+        self.assertLess(script.index('doit "Files in $PREFIX"'), start)
+        self.assertLess(script.index('systemctl stop frostline-readahead.service'), script.index('doit "Old kit to'))
+        self.assertLess(script.index('rm -f -- "$STATE/protected/readahead/.gen-last.json"'),
+                        script.index('doit "Old kit to'))
+        draft = script.split('# SUDOERS_DRAFT_BEGIN')[1].split('# SUDOERS_DRAFT_END')[0]
+        path = Path(self.t.name) / 'sudoers'
+        env = dict(os.environ, SVC_USER='frostline', PREFIX='/opt/frostline', SUDOERS_TMP=str(path), ADMIN='root', ADMIN_RULE='1')
+        visudo = shutil.which('visudo')
+        if visudo is None:
+            self.skipTest('visudo is unavailable')
+        for team in ('0', '1'):
+            with self.subTest(team=team):
+                result = subprocess.run(['bash', '-eu', '-c', draft], env=dict(env, TEAM=team), capture_output=True, check=True)
+                self.assertEqual(result.stdout, b'')
+                path.chmod(0o440)
+                subprocess.run([visudo, '-c', '-f', str(path)], capture_output=True, check=True)
+                path.chmod(0o600)
+
+    def test_rollback_stops_replay_before_swapping_kits(self) -> None:
+        source = (Path(__file__).resolve().parents[1] / 'frostline_update.py').read_text()
+        rollback = source.split('def installed_update(', 1)[1].split('if not a.src:', 1)[0]
+        self.assertLess(rollback.index('systemctl stop frostline-readahead.service;'),
+                        rollback.index('mv "{h}"'))
+        self.assertLess(rollback.index('rm -f -- {marker}'), rollback.index('mv "{h}"'))
+        self.assertIn("action = 'enable' if replay.is_file()", rollback)
+        self.assertNotIn('--no-block', rollback)
 
     def test_same_cache_is_current(self):
         r = self.rec(self.root / K1 / ra.CACHE_BASE, self.root / K1 / (ra.CACHE_BASE + '.01'))

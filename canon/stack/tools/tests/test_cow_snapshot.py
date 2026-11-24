@@ -429,6 +429,19 @@ class SnapshotCommand(unittest.TestCase):
     def snapshot(self, *args):
         return F.cmd_snapshot(F.parser().parse_args(['snapshot', *args]))
 
+    def test_solo_restore_retries_a_transient_host_lock(self) -> None:
+        with mock.patch.object(F, 'MULTI', False):
+            source = F.app_data_store(BUNDLE)
+            seed(source)
+            self.snapshot('save', 'login', BUNDLE)
+            source.rename(source.with_name('before-restore'))
+            with F.LAUNCH_LOCK.open('a') as held:
+                F.fcntl.flock(held, F.fcntl.LOCK_EX)
+                with mock.patch.object(F.time, 'sleep', side_effect=lambda _: F.fcntl.flock(held, F.fcntl.LOCK_UN)) as wait:
+                    restored = self.snapshot('restore', 'login')
+        self.assertTrue(restored['ok'])
+        wait.assert_called_once()
+
     def test_snapshot_commands_and_up_source_share_receipts(self):
         saved = self.snapshot('save', 'login', BUNDLE)
         self.assertEqual((saved['action'], saved['snapshot'], saved['bundle_id']), ('save', 'login', BUNDLE))

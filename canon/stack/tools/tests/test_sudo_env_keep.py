@@ -55,9 +55,10 @@ NEVER = {'FROSTLINE_HOME', 'FROSTLINE_STATE', 'FROSTLINE_CACHE', 'FROSTLINE_FFMP
 
 def kept():
     names = []
-    for line in INSTALL.splitlines():
-        m = re.search(r'env_keep \+= \\"([^"\\]+)\\"', line)
-        if m and 'printf' in line:
+    draft = INSTALL.split('# SUDOERS_DRAFT_BEGIN', 1)[1].split('# SUDOERS_DRAFT_END', 1)[0]
+    for line in draft.splitlines():
+        m = re.fullmatch(r'Defaults>\$SVC_USER env_keep \+= "([^"]+)"', line)
+        if m:
             names += m.group(1).split()
     return names
 

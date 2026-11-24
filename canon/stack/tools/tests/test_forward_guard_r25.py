@@ -441,8 +441,8 @@ class SudoersVerbCoverage(unittest.TestCase):
         """the (verb, argument pattern) grants install.sh writes for the mount helper: the service line's
         comma-separated entries and the forward line. Other helpers' grants on the line are ignored."""
         sh = Path(KIT, 'install.sh').read_text()
-        svc = re.search(r'^  svc_rule="([^"]+)"', sh, re.M).group(1)
-        fwd = re.search(r'^  forward_rule="([^"]+)"', sh, re.M).group(1)
+        svc = re.search(r'^svc_rule="([^"]+)"', sh, re.M).group(1)
+        fwd = re.search(r'^forward_rule="([^"]+)"', sh, re.M).group(1)
         out = []
         for entry in [e.strip() for e in svc.split(',')] + [fwd.strip()]:
             toks = entry.split()
@@ -876,9 +876,7 @@ class SudoersEmission(unittest.TestCase):
 
     def _block(self):
         sh = Path(KIT, 'install.sh').read_text()
-        anchor = sh.index('{\n  printf \'%s\\n\' "# Frostline (install.sh)')
-        end = sh.index('} > "$SUDOERS_TMP"', anchor) + len('} > "$SUDOERS_TMP"')
-        return sh[anchor:end]
+        return sh.split('# SUDOERS_DRAFT_BEGIN', 1)[1].split('# SUDOERS_DRAFT_END', 1)[0]
 
     def emitted(self, team, admin='theadmin'):
         tmp = _tmpdir()

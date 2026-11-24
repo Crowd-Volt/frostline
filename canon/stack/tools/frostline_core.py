@@ -3835,7 +3835,8 @@ def cmd_app_data_snapshot(a):
         LAUNCH_LOCK.parent.mkdir(parents=True, exist_ok=True)
         with open(LAUNCH_LOCK, 'a') as lock:
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                # Allow a boot replay lock probe to finish before reporting a busy host.
+                _launch_lock(lock, fcntl.LOCK_EX, timeout=.2)
             except BlockingIOError:
                 raise Fail('busy', 'the target device is in use', next='frostline down') from None
             if _saved_app_data_in_use(store):

@@ -36,6 +36,9 @@ the 3.25 GB shared cache's ranges flood the disk queue while the CLI's own synch
                   pread() outstanding (bounded queue depth; the launch's own reads are never queued behind gigabytes of
                   readahead), FADV_RANDOM on the reader's own descriptors (exactly the recorded ranges are read).
                   Without an order record it runs the v1 `replay`.
+  working-set RECORD  rank the ten largest logical file working sets, after merging overlaps and hard-link aliases.
+                  Byte counts describe recorded ranges, including recording-time fault-around and gap merging.
+
 Advisory as before: nothing reads the record to decide anything but what to prefetch; identity-changed files are skipped.
 
 lab 4 L4-0133 (turn 35): stale records. The order key names the app, the runtime base layer record and the variant, not the
@@ -50,11 +53,14 @@ never maps while the one it does map pages in on demand (+5 s per cold launch). 
                   generation under the same root are not read.
 """
 import ctypes
+import fcntl
 import json
 import marshal
 import os
+import re
 import stat
 import threading
+from collections.abc import Iterator
 from pathlib import Path
 import struct
 import sys
@@ -63,6 +69,9 @@ import time
 PAGE = os.sysconf('SC_PAGE_SIZE')
 BUDGET = int(os.environ.get('FROSTLINE_READAHEAD_BUDGET', 1536 << 20))
 DEADLINE = float(os.environ.get('FROSTLINE_READAHEAD_DEADLINE_S', 60))
+# REVIEW-1415: the boot CLI's hard alarm fires this long after the soft DEADLINE, so a replay that stops at the deadline
+# still prints its result line and exits 0 (an alarm armed at exactly DEADLINE always won and the line was lost)
+HARD_GRACE = float(os.environ.get('FROSTLINE_READAHEAD_HARD_GRACE_S', 5))
 MERGE_GAP = 32 * PAGE
 
 
@@ -662,6 +671,32 @@ def coverage(record, seeds):
     return {'bytes': total, 'uncovered_bytes': unc, 'uncovered_frac': round(unc / total, 3) if total else 1.0}
 
 
+def working_set(record: str | Path, limit: int = 10) -> dict[str, object]:
+    """Rank unique recorded file ranges, kept distinct from physical disk reads."""
+    files = {}
+    for row in _load_any(record):
+        if len(row) == 7:
+            row = row[1:]
+        if len(row) != 6:
+            continue
+        path, dev, inode, size, mtime_ns, ranges = row
+        # Hard links to the same inode use the same page cache. Keep the
+        # shortest name as a label and do not sum overlapping time buckets.
+        names, spans = files.setdefault((dev, inode, size, mtime_ns), (set(), []))
+        names.add(path)
+        spans.extend((start, min(start + length, size))
+                     for start, length in ranges if 0 <= start < size and length > 0)
+    ranked = []
+    for (_, _, size, _), (names, spans) in files.items():
+        covered = sum(end - start for start, end in _merge(spans, gap=0))
+        if covered:
+            ranked.append({'path': min(names, key=lambda name: (len(name), name)),
+                           'recorded_bytes': covered, 'file_bytes': size})
+    ranked.sort(key=lambda item: (-item['recorded_bytes'], item['path']))
+    return {'files': len(ranked), 'recorded_bytes': sum(item['recorded_bytes'] for item in ranked),
+            'largest': ranked[:limit]}
+
+
 FRESH_IDENT_MIN = float(os.environ.get('FROSTLINE_READAHEAD_FRESH_MIN', 0.75))   # L4-0133: share of a record's bytes
 
 
@@ -922,6 +957,222 @@ def _warm_sample(jobs):
     return {'resident_frac': round(res / tot, 3) if tot else 0.0, 'ranges': len(sample), 'limit': limit, 'sampled_bytes': tot}
 
 
+BOOT_METADATA = 4096  # conservatively charge one page per metadata operation
+BOOT_PROFILE_LIMIT = 8 << 20
+BOOT_SCAN_LIMIT = 256
+BootIdentity = tuple[int, int, int, int]
+BOOT_CACHE_DIRS = ('cache/runtimes', 'derived', 'protected/views')
+
+
+class _OpenHow(ctypes.Structure):
+    _fields_ = [('flags', ctypes.c_uint64), ('mode', ctypes.c_uint64), ('resolve', ctypes.c_uint64)]
+
+
+def _beneath(fd: int, path: str, flags: int) -> int:
+    # Linux ARM64 and x86_64 use syscall 437. Fail closed on a kernel without openat2.
+    if os.uname().machine not in ('aarch64', 'x86_64'):
+        raise OSError('openat2 unavailable on this architecture')
+    how = _OpenHow(flags | os.O_NOFOLLOW | os.O_CLOEXEC, 0, 0x08 | 0x04)  # BENEATH | NO_SYMLINKS
+    libc = ctypes.CDLL(None, use_errno=True)
+    result = libc.syscall(437, fd, ctypes.c_char_p(os.fsencode(path)), ctypes.byref(how), ctypes.sizeof(how))
+    if result < 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), path)
+    return result
+
+
+def _boot_file(anchor: int, path: Path) -> int:
+    fd = _beneath(anchor, str(path).lstrip('/'), os.O_PATH)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid not in (0, os.getuid()):
+            raise ValueError('boot replay requires an owned regular file')
+        # Reopen the pinned regular inode. The original path is never resolved again.
+        return os.open(f'/proc/self/fd/{fd}', os.O_RDONLY | os.O_CLOEXEC)
+    finally:
+        os.close(fd)
+
+
+def _boot_entry(row: object, roots: list[Path]) -> tuple[Path, BootIdentity, list | tuple] | None:
+    if not isinstance(row, (list, tuple)) or len(row) != 7:
+        return None
+    _, path, dev, ino, size, mtime, ranges = row
+    if (type(path) is not str or len(path) > 4096 or not path.startswith('/')
+            or '\0' in path or any(part in ('', '.', '..') for part in path[1:].split('/'))
+            or not all(type(n) is int and 0 <= n < 2**64 for n in (dev, ino, size, mtime))
+            or type(ranges) not in (list, tuple)):
+        return None
+    path = Path(path)
+    if any(path != root and path.is_relative_to(root) for root in roots):
+        return path, (dev, ino, size, mtime), ranges
+    return None
+
+
+def boot_replay(state: Path, kit: Path | None = None) -> dict[str, object]:
+    """Replay only the admitted generation against securely opened runtime files."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    end = time.monotonic() + DEADLINE
+    left = BUDGET
+    guard = threading.Lock()
+    directory = state / 'protected/readahead'
+    anchor = os.open('/', os.O_PATH | os.O_DIRECTORY)
+
+    def charge(size: int) -> bool:
+        nonlocal left
+        with guard:
+            if time.monotonic() >= end or size > left:
+                return False
+            left -= size
+            return True
+
+    def metadata(path: Path, cap: int) -> bytes:
+        if not charge(BOOT_METADATA * len(path.parts)):
+            raise ValueError('metadata budget exhausted')
+        with os.fdopen(_boot_file(anchor, path), 'rb') as stream:
+            size = os.fstat(stream.fileno()).st_size
+            if size > cap or not charge(size):
+                raise ValueError('profile exceeds budget')
+            return stream.read(size)
+
+    def identity(fd: int) -> BootIdentity:
+        st = os.fstat(fd)
+        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+    try:
+        try:
+            generations = set(json.loads(metadata(directory / '.gen-last.json', BOOT_METADATA)).values())
+            generation, = generations
+            if not isinstance(generation, str) or not re.fullmatch(r'[a-f0-9]{64}', generation):
+                raise ValueError('invalid generation')
+            cache = state / 'protected/dyld' / generation
+            main = cache / CACHE_BASE
+            if not charge(BOOT_METADATA * len(main.parts)):
+                return {'skipped': 'budget exhausted'}
+            fd = _boot_file(anchor, main)
+            try:
+                cache_ident = identity(fd)
+            finally:
+                os.close(fd)
+            lock_path = state / 'LAUNCH.lock'
+            if not charge(BOOT_METADATA * len(lock_path.parts)):
+                return {'skipped': 'budget exhausted'}
+            lock = _boot_file(anchor, lock_path)
+        except (OSError, ValueError, TypeError, AttributeError):
+            return {'skipped': 'no admitted shared cache'}
+
+        def idle() -> bool:
+            with guard:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                return True
+
+        try:
+            if not idle():
+                return {'skipped': 'foreground launch'}
+            roots = [cache] + [state / path for path in BOOT_CACHE_DIRS]
+            if kit is not None:
+                roots.append(kit)
+            candidates = []
+            dfd = _beneath(anchor, str(directory).lstrip('/'), os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                with os.scandir(dfd) as entries:
+                    for i, candidate in enumerate(entries):
+                        if i >= BOOT_SCAN_LIMIT or not charge(BOOT_METADATA):
+                            break
+                        if re.fullmatch(r'o[a-f0-9]{31}\.order\.marshal', candidate.name):
+                            try:
+                                candidates.append((candidate.stat(follow_symlinks=False).st_mtime_ns, candidate.name))
+                            except OSError:
+                                continue
+            finally:
+                os.close(dfd)
+
+            for _, name in sorted(candidates, reverse=True)[:4]:
+                try:
+                    record = marshal.loads(metadata(directory / name, BOOT_PROFILE_LIMIT))
+                    if type(record) is not dict or record.get('version') != 2 or record.get('provisional'):
+                        continue
+                    rows = record.get('order')
+                    if type(rows) not in (list, tuple):
+                        continue
+                    for row in rows:
+                        if not charge(BOOT_METADATA):
+                            return {'skipped': 'budget exhausted'}
+                        item = _boot_entry(row, roots)
+                        if item is not None and item[:2] == (main, cache_ident):
+                            break
+                    else:
+                        continue
+                except (OSError, ValueError, EOFError, TypeError, RecursionError):
+                    continue
+                break
+            else:
+                return {'skipped': 'no current order record'}
+
+            def jobs() -> Iterator[tuple[Path, BootIdentity, int, int]]:
+                for row in rows:
+                    if not charge(BOOT_METADATA):
+                        return
+                    item = _boot_entry(row, roots)
+                    if item is None:
+                        continue
+                    path, expected, ranges = item
+                    for span in ranges:
+                        if not charge(BOOT_METADATA):
+                            return
+                        if (type(span) not in (list, tuple) or len(span) != 2
+                                or any(type(n) is not int for n in span)):
+                            continue
+                        offset, length = span
+                        if offset < 0 or length <= 0 or offset + length > expected[2]:
+                            continue
+                        while length:
+                            n = min(length, CHUNK)
+                            if not charge(n + BOOT_METADATA * len(path.parts)):
+                                return
+                            yield path, expected, offset, n
+                            offset += n
+                            length -= n
+
+            pending = jobs()
+            dispatch = threading.Lock()
+
+            def worker() -> int:
+                read = 0
+                while True:
+                    with dispatch:
+                        job = next(pending, None)
+                    if job is None or time.monotonic() >= end:
+                        return read
+                    path, expected, offset, n = job
+                    try:
+                        fd = _boot_file(anchor, path)
+                        try:
+                            if identity(fd) != expected:
+                                continue
+                            if time.monotonic() >= end or not idle():
+                                return read
+                            read += len(os.pread(fd, n, offset))
+                        finally:
+                            os.close(fd)
+                    except (OSError, ValueError):
+                        continue
+
+            with ThreadPoolExecutor(max_workers=min(QD, 8)) as pool:
+                reads = list(pool.map(lambda _: worker(), range(min(QD, 8))))
+            return {'mode': 'boot', 'read_bytes': sum(reads), 'charged_bytes': BUDGET - left}
+        finally:
+            os.close(lock)
+    except (OSError, ValueError):
+        return {'skipped': 'unavailable boot replay inputs'}
+    finally:
+        os.close(anchor)
+
+
 def replay_order(directory, key, v1key, gen_dir=None):
     t0 = time.monotonic()
     other_gen = 0
@@ -1098,6 +1349,13 @@ def main():
         print(json.dumps(trace(sys.argv[2], sys.argv[3], sys.argv[4:])), flush=True)
     elif cmd == 'coverage':   # L4-0117
         print(json.dumps(coverage(sys.argv[2], sys.argv[3:])), flush=True)
+    elif cmd == 'boot-replay':
+        import signal
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.setitimer(signal.ITIMER_REAL, DEADLINE + HARD_GRACE)
+        print(json.dumps(boot_replay(Path(sys.argv[2]), Path(sys.argv[3]))), flush=True)
+    elif cmd == 'working-set':
+        print(json.dumps(working_set(sys.argv[2])), flush=True)
     elif cmd == 'fresh':   # L4-0133
         print(json.dumps(freshness(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)), flush=True)
     elif cmd == 'compare':   # L4-0134
