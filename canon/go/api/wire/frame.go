@@ -194,9 +194,6 @@ type Err struct {
 // EventKind identifies an event payload.
 type EventKind string
 
-// EventRWDirDeleted carries paths removed from a writable directory.
-const EventRWDirDeleted EventKind = "rw-dir.deleted"
-
 // Event is a progress or stream event (up, record, wait, MCP and Code Mode).
 type Event struct {
 	Kind EventKind       `json:"kind"`
@@ -364,10 +361,6 @@ func (o Out) check() error   { return chunk(o.B64) }
 func (e Err) check() error   { return chunk(e.B64) }
 func (c Chunk) check() error { return chunk(c.B64) }
 func (e Event) check() error {
-	if e.Kind == EventRWDirDeleted {
-		_, err := DecodeEvent(e)
-		return err
-	}
 	if !reKind.MatchString(string(e.Kind)) || (e.Data != nil && !isObject(e.Data)) {
 		return refuse("invalid event")
 	}

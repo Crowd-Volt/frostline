@@ -68,7 +68,6 @@ IO_KINDS = {
     "trust": {"target": "in-file"},
     "up": {"target": "app-or-path", "app": "app-or-path", "secrets": "env-file"},
     "exec": {
-        "map": "rw-dir",
         "same_path": "in-dir",
         "program": "in-file",
         "report": "out-file",

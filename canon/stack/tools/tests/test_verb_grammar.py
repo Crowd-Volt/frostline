@@ -34,8 +34,18 @@ class VerbGrammar(unittest.TestCase):
     def test_io_kinds_and_env_boundary(self) -> None:
         for path in VERBS.glob("*.json"):
             data = json.loads(path.read_text())
-            grammar = data.get("grammar") if isinstance(data, dict) else None
-            for argument in (grammar or {}).get("arguments", []):
+            if not isinstance(data, dict):
+                continue
+            grammars = [data.get("grammar")] + list(
+                data.get("uncatalogued", {}).values()
+            )
+            if path.name == "root.json":
+                grammars.append(data)
+            for argument in (
+                argument
+                for grammar in grammars
+                for argument in (grammar or {}).get("arguments", [])
+            ):
                 if kind := argument.get("io_kind"):
                     self.assertIn(
                         kind,
@@ -45,7 +55,6 @@ class VerbGrammar(unittest.TestCase):
                             "out-file",
                             "out-dir",
                             "env-file",
-                            "rw-dir",
                             "app-or-path",
                             "test-bundle",
                             "deferred-out-dir",

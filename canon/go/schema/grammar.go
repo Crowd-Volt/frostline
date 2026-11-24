@@ -21,7 +21,6 @@ const (
 	OutFile        IOKind = "out-file"
 	OutDir         IOKind = "out-dir"
 	EnvFile        IOKind = "env-file"
-	RWDir          IOKind = "rw-dir"
 	AppOrPath      IOKind = "app-or-path"
 	TestBundle     IOKind = "test-bundle"
 	DeferredOutDir IOKind = "deferred-out-dir"

@@ -505,8 +505,7 @@
           "required": false,
           "help": "show host directory HOST at /GUEST; without :/GUEST exec picks a unique name (/fl-<hash>)",
           "metavar": "HOST[:/GUEST]",
-          "const": null,
-          "io_kind": "rw-dir"
+          "const": null
         },
         {
           "name": "same_path",
