@@ -3,18 +3,13 @@
 import contextlib
 import json
 import time
-from dataclasses import dataclass
 from pathlib import Path
 
 import frostline_labels as LBL
 
 from .host import Host
-from .schema import Command, Result, Route
-
-
-@dataclass(frozen=True, slots=True)
-class StatusArgs:
-    pass
+from .schema import Result
+from .specs import StatusArgs as StatusArgs
 
 
 def run(a: StatusArgs, host: Host) -> Result:
@@ -254,45 +249,3 @@ def run(a: StatusArgs, host: Host) -> Result:
     except Exception:  # noqa: BLE001 - advisory
         pass
     return out
-
-
-COMMAND = Command[StatusArgs, Host, Result](
-    name="status",
-    args_type=StatusArgs,
-    handler=run,
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    manifest_routes={
-        "status": {"cli": ["status"], "scope": "drive", "pos": [], "flags": {}}
-    },
-    manifest_verbs={
-        "status": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.RENDER.status.r_status",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 30,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/schema.py",
-                "frostline_commands/status.py",
-                "frostline_core.py",
-                "frostline_forward.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_labels.py",
-                "frostline_parser.py",
-                "frostline_record.py",
-                "frostline_runs.py",
-            ],
-            "policy": ["status", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)

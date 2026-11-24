@@ -6,7 +6,10 @@ import argparse
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import Field, dataclass, field, fields
 from enum import Enum
-from typing import TYPE_CHECKING, Generic, Protocol, TypedDict, TypeVar
+from importlib import import_module
+from typing import TYPE_CHECKING, Generic, Protocol, TypedDict, TypeVar, cast
+
+from .host import Host
 
 if TYPE_CHECKING:
     from typing import Unpack
@@ -152,6 +155,23 @@ Result = dict[str, object]
 Args = TypeVar("Args", bound="DataclassInstance")
 Effect = TypeVar("Effect")
 Reply = TypeVar("Reply", bound=Result | None)
+
+
+@dataclass(frozen=True, slots=True)
+class LazyHandler(Generic[Args, Reply]):
+    """Resolve a command implementation on dispatch or explicit inspection."""
+
+    module: str
+    name: str
+
+    def resolve(self) -> Callable[[Args, Host], Reply]:
+        return cast(
+            Callable[[Args, Host], Reply],
+            getattr(import_module(f".{self.module}", __package__), self.name),
+        )
+
+    def __call__(self, args: Args, host: Host) -> Reply:
+        return self.resolve()(args, host)
 
 
 class AddParser(Protocol):

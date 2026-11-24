@@ -3,39 +3,23 @@
 import argparse
 import json
 import math
-from dataclasses import dataclass
 
+from .defaults import EXPECT_TIMEOUT_S as EXPECT_TIMEOUT_S
+from .defaults import LOOP_SHARE as LOOP_SHARE
+from .defaults import WAIT_STILL_S as WAIT_STILL_S
 from .host import Host
-from .schema import Command, Converter, Result, Route, flag
-
-EXPECT_TIMEOUT_S = 10.0
-LOOP_SHARE = 0.12  # a looping region may cover at most this share of the tiles
-WAIT_STILL_S = 0.0  # dj-field B13 (#1313): a still screen is not a failure (a splash, a model turn): the timeout is honoured
-
-
-@dataclass(frozen=True, slots=True)
-class WaitArgs:
-    cond: tuple[str, ...] | None = flag(
-        None,
-        "--for",
-        dest="cond",
-        nargs="+",
-        required=True,
-        metavar="CONDITION",
-        help="first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH",
-    )
-    timeout: float = flag(
-        300.0,
-        "--timeout",
-        convert=float,
-        help="wall seconds (default 300); on timeout: exit 5 and the last thing seen",
-    )
-    hold: float | None = flag(
-        None,
-        "--hold",
-        convert=float,
-        help="with --for quiet: the box must stay quiet this many seconds in a row (the timeout covers the hold)",
-    )
+from .schema import Result
+from .specs import EXPECT as EXPECT
+from .specs import WAIT as WAIT
+from .specs import WAIT_FOR as WAIT_FOR
+from .specs import WAIT_HOME as WAIT_HOME
+from .specs import WAIT_STABLE as WAIT_STABLE
+from .specs import ExpectArgs as ExpectArgs
+from .specs import WaitArgs as WaitArgs
+from .specs import WaitForArgs as WaitForArgs
+from .specs import WaitHomeArgs as WaitHomeArgs
+from .specs import WaitStableArgs as WaitStableArgs
+from .specs import _rect_arg as _rect_arg
 
 
 def wait(a: WaitArgs | argparse.Namespace, host: Host) -> Result:
@@ -253,115 +237,6 @@ def wait(a: WaitArgs | argparse.Namespace, host: Host) -> Result:
             kind, out.pop("message"), **{k: v for k, v in out.items() if k != "ok"}
         )
     return out
-
-
-WAIT = Command(
-    name="wait",
-    args_type=WaitArgs,
-    handler=wait,
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="block until something is true: first-ui, ready, device-gone, cache-ready, background-idle, quiet, run-done NAME, file PATH",
-    examples=(
-        "frostline wait --for ready --timeout 120",
-        "frostline wait --for device-gone",
-        "frostline wait --for cache-ready --timeout 1800",
-        "frostline wait --for quiet --hold 180 --timeout 1200",
-        "frostline wait --for run-done agent-20261117T224057-961439950",
-        "frostline wait --for file /var/tmp/out/done.json --timeout 600",
-    ),
-    manifest_verbs={
-        "wait": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:cache-ready/fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_cliux.py",
-                "frostline_commands/conditions.py",
-                "frostline_commands/host.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_errors.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-                "frostline_wait.py",
-            ],
-            "policy": ["wait", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
-class WaitForArgs:
-    label: str | None = flag(None, "label")
-    gone: bool = flag(
-        False,
-        "--gone",
-        action="store_true",
-        help="wait until no visible node has the label",
-    )
-    contains: bool = flag(False, "--contains", action="store_true")
-    exact: bool = flag(
-        False,
-        "--exact",
-        action="store_true",
-        help="match the whole label (the default; the opposite of --contains)",
-    )
-    timeout: float | str = flag(
-        10.0,
-        "--timeout",
-        convert=Converter.DURATION,
-        help="app seconds (default 10); wall:S = host seconds",
-    )
-    fail_if: tuple[str, ...] | None = flag(
-        None,
-        "--fail-if",
-        action="append",
-        metavar="LABEL",
-        help="stop at once (exit 16) when a visible label contains this, "
-        "e.g. the app's error text; repeat for more",
-    )
-    new: bool = flag(
-        False,
-        "--new",
-        action="store_true",
-        help="match only labels added since the last action, excluding typed text",
-    )
-    include_typed: bool = flag(
-        False,
-        "--include-typed",
-        action="store_true",
-        help="allow the input field to match the text just typed",
-    )
-    appear_within: str | None = flag(
-        None,
-        "--appear-within",
-        help="with --gone, first require the label to appear within this app-time duration",
-    )
-    ignore_alerts: bool = flag(
-        False,
-        "--ignore-alerts",
-        action="store_true",
-        help="keep waiting through alerts and built-in error labels",
-    )
-    still_for: float | str = flag(
-        WAIT_STILL_S,
-        "--still-for",
-        convert=Converter.DURATION,
-        help="opt in: stop after this many app seconds of a still screen with the label absent (default off: wait the timeout)",
-    )
 
 
 def wait_for(a: WaitForArgs | argparse.Namespace, host: Host) -> Result:
@@ -641,116 +516,6 @@ def wait_for(a: WaitForArgs | argparse.Namespace, host: Host) -> Result:
         tw.pause(poll_until - host.time.monotonic())
 
 
-WAIT_FOR = Command(
-    name="wait-for",
-    args_type=WaitForArgs,
-    handler=wait_for,
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="wait until a label is on screen (or --gone); returns its node",
-    examples=(
-        'frostline wait-for "Done" --timeout 10',
-        'frostline wait-for "Loading" --gone',
-    ),
-    manifest_verbs={
-        "wait-for": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/conditions.py",
-                "frostline_commands/host.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_look.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["wait-for", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-
-def _rect_arg(v: str) -> list[int]:
-    """X,Y,W,H in interface points"""
-    try:
-        r = [int(float(x)) for x in str(v).split(",")]
-    except ValueError:
-        r = []
-    if len(r) != 4 or r[2] <= 0 or r[3] <= 0:
-        raise argparse.ArgumentTypeError(
-            f"a rectangle is X,Y,W,H in points, e.g. 0,100,402,300 (got {v!r})"
-        )
-    return r
-
-
-@dataclass(frozen=True, slots=True)
-class WaitStableArgs:
-    ms: float | str = flag(
-        1000,
-        "ms",
-        convert=Converter.MILLISECONDS,
-        nargs="?",
-        help="the frame must stay the same this long: ms of app time (default 1000)",
-    )
-    timeout: float | str = flag(
-        15,
-        "--timeout",
-        convert=Converter.DURATION,
-        help="app seconds (default 15); wall:S = host seconds",
-    )
-    whole: bool = flag(
-        False,
-        "--whole",
-        action="store_true",
-        help="require every pixel, including the status bar, to stay unchanged for MS (unless limited by a region or mask)",
-    )
-    or_after: float | str | None = flag(
-        None,
-        "--or-after",
-        convert=Converter.DURATION,
-        metavar="S",
-        help="stop waiting after S app seconds and answer ok with still: false and what is moving (where, how "
-        "much of the screen, which labels), instead of failing at --timeout",
-    )
-    region: tuple[list[int], ...] | None = flag(
-        None,
-        "--region",
-        convert=_rect_arg,
-        action="append",
-        metavar="X,Y,W,H",
-        help="watch only this rectangle, in points (repeatable; counted in screen tiles of about 67 x 64 points)",
-    )
-    ignore: tuple[list[int], ...] | None = flag(
-        None,
-        "--ignore",
-        convert=_rect_arg,
-        action="append",
-        metavar="X,Y,W,H",
-        help="do not watch this rectangle: a video, a map, a looping animation (repeatable)",
-    )
-    allow_moving: float | None = flag(
-        None,
-        "--allow-moving",
-        convert=float,
-        metavar="PCT",
-        help="this share of the screen may keep moving while the rest is still (default %g)"
-        % (LOOP_SHARE * 100),
-    )
-
-
 def wait_stable(a: WaitStableArgs | argparse.Namespace, host: Host) -> Result:
     s = host.live_session()
     host._raise_if_app_exited(s)
@@ -868,52 +633,6 @@ def wait_stable(a: WaitStableArgs | argparse.Namespace, host: Host) -> Result:
     )
 
 
-WAIT_STABLE = Command(
-    name="wait-stable",
-    args_type=WaitStableArgs,
-    handler=wait_stable,
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    manifest_verbs={
-        "wait-stable": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.RENDER.wait-stable.<lambda>",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/conditions.py",
-                "frostline_commands/host.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["wait-stable", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
-class WaitHomeArgs:
-    timeout: float | str = flag(
-        60,
-        "--timeout",
-        convert=Converter.DURATION,
-        help="app seconds (default 60); wall:S = host seconds",
-    )
-
-
 def wait_home(a: WaitHomeArgs | argparse.Namespace, host: Host) -> Result:
     s = host.live_session()
     timeout = host.dur(a.timeout, "--timeout", "s", n=host.session_time_scale(s))
@@ -925,91 +644,6 @@ def wait_home(a: WaitHomeArgs | argparse.Namespace, host: Host) -> Result:
         "by": getattr(w, "by", None)
         or ("tree" if w.tree and (not w.pixel or w.tree <= w.pixel) else "pixel"),
     }
-
-
-WAIT_HOME = Command(
-    name="wait-home",
-    args_type=WaitHomeArgs,
-    handler=wait_home,
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    manifest_verbs={
-        "wait-home": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/conditions.py",
-                "frostline_commands/host.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["wait-home", "free"],
-            "skill": False,
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
-class ExpectArgs:
-    visible: tuple[str, ...] | None = flag(
-        None,
-        "--visible",
-        action="append",
-        metavar="LABEL",
-        help="this label is on screen (repeatable)",
-    )
-    gone: tuple[str, ...] | None = flag(
-        None,
-        "--gone",
-        action="append",
-        metavar="LABEL",
-        help="this label is not on screen (repeatable)",
-    )
-    pixel: tuple[str, ...] | None = flag(
-        None,
-        "--pixel",
-        action="append",
-        metavar="COND",
-        help="a colour test in display points, for screens without labels (a map, a game, a canvas): X,Y=RRGGBB = that "
-        "point is that colour; X,Y,W,H=RRGGBB@P = at least P %% of the region is (default 50); ~T = per-channel "
-        "tolerance (default 24); != = is not. Repeatable. Example: --pixel 0,300,402,300=ff3b30~40@1",
-    )
-    change: bool = flag(
-        False,
-        "--change",
-        action="store_true",
-        help="the screen changes (pixels) from now",
-    )
-    navigated: bool = flag(
-        False,
-        "--navigated",
-        action="store_true",
-        help="another screen than now: most visible labels are different",
-    )
-    contains: bool = flag(
-        False, "--contains", action="store_true", help="labels match as substrings"
-    )
-    timeout: float | str | None = flag(
-        None,
-        "--timeout",
-        convert=Converter.DURATION,
-        help=f"app seconds (default {EXPECT_TIMEOUT_S:g}); wall:S = host seconds",
-    )
-    step: str | None = flag(None, "--step", help="a name for this step in the failure")
 
 
 def expect(a: ExpectArgs | argparse.Namespace, host: Host) -> Result:
@@ -1038,54 +672,3 @@ def expect(a: ExpectArgs | argparse.Namespace, host: Host) -> Result:
         pixel,
     ).arm()
     return dict(e.check(), ok=True)
-
-
-EXPECT = Command(
-    name="expect",
-    args_type=ExpectArgs,
-    handler=expect,
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="stop a drive here unless the screen is what the next step assumes (exit 16, screenshot + tree)",
-    examples=(
-        'frostline expect --visible "24 events nearby" --timeout 30 --step feed-loaded',
-        'frostline expect --gone "Loading" --timeout 20',
-        "frostline tap 64 230 --expect-change --step open-result   (the same check on an action)",
-    ),
-    manifest_verbs={
-        "expect": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/conditions.py",
-                "frostline_commands/host.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["expect", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-
-COMMANDS = (
-    WAIT,
-    WAIT_FOR,
-    WAIT_STABLE,
-    WAIT_HOME,
-    EXPECT,
-)

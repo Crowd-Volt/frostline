@@ -1973,186 +1973,193 @@ def take(cli: ModuleType | SimpleNamespace, a: argparse.Namespace) -> dict[str, 
 
 # ------------------------------------------------------------------------------------------- motion (lab 4 L4-0196, L4-0197)
 def add_parsers(
-    sub: argparse._SubParsersAction, ex: Callable[..., dict[str, Any]]
+    sub: argparse._SubParsersAction,
+    ex: Callable[..., dict[str, Any]],
+    *,
+    command: str | None = None,
 ) -> None:
-    tk = sub.add_parser(
-        "take",
-        help="one call: start the recorder, run the steps, wait until the screen is still, return numbers, flags and one strip",
-        **ex(
-            "frostline take /tmp/take1 --step 'tap-label \"General\"'",
-            'frostline take /tmp/take1 --flow open-card.yaml --motion "Card" --video',
-            "frostline take /tmp/take1 --step 'tap-label \"General\"' --scale 2",
-            "frostline take /tmp/take1 --frame-step 60 --frames 90 --pause-at 10 --step 'tap-label \"General\"' --motion General",
-        ),
-    )
-    tk.add_argument(
-        "out",
-        help="a new directory: take/ (frames, frames.json, summary), strip.png, take.json, video.mkv with --video",
-    )
-    tk.add_argument(
-        "--step",
-        action="append",
-        metavar="CMD",
-        help="a frostline command to run while recording, without the word frostline (repeatable, in order)",
-    )
-    tk.add_argument(
-        "--flow",
-        action="append",
-        metavar="FILE",
-        help="a flow file to run while recording (repeatable)",
-    )
-    tk.add_argument(
-        "--until-still",
-        type=int,
-        default=800,
-        metavar="MS",
-        help="stop when the screen has been still this long, app ms (default 800)",
-    )
-    tk.add_argument(
-        "--max-s",
-        type=float,
-        metavar="S",
-        help="the longest take in app seconds (default up to 30 within the native raw budget); at time scale N it costs S x N host seconds, at most 600",
-    )
-    tk.add_argument(
-        "--tail",
-        type=int,
-        default=400,
-        metavar="MS",
-        help="keep recording this long after the screen is still: a change in it is a late layout shift (default 400 app ms)",
-    )
-    tk.add_argument(
-        "--assert",
-        dest="assertion",
-        action="append",
-        metavar="CHECK",
-        help="a check on the take, pass or fail per line, no picture needed (repeatable): still_at<=MS, "
-        "changes=N, late_frames<=N, no:flicker|gap|late-change|blank|missed|position-jump|never-still, moved:ELEMENT, duration:ELEMENT=LO..HI (ms), "
-        "curve:ELEMENT=NAME, overshoot:ELEMENT<=PCT; the element ones need --motion. A failed check makes the take fail with error expectation",
-    )
-    tk.add_argument(
-        "--map",
-        action="store_true",
-        help="also write change-map.png: one frame-sized picture, brightness = how often each part of the screen changed, every changed region boxed and named by the ui-tree element it overlaps (text beside it: element, region, first and last change)",
-    )
-    tk.add_argument(
-        "--tiles",
-        type=int,
-        default=TAKE_TILES,
-        metavar="N",
-        help="tiles in strip.png, chosen at the change points (default 12)",
-    )
-    tk.add_argument(
-        "--motion",
-        action="append",
-        metavar="ELEMENT",
-        help="time this element (needs the app to export layers: duration, curve, overshoot, stutter); repeatable",
-    )
-    tk.add_argument(
-        "--video",
-        action="store_true",
-        help="also write video.mkv (a person will watch it: an agent does not need it)",
-    )
-    tk.add_argument(
-        "--fps",
-        type=int,
-        default=None,
-        help="keep at most this many frames per app second. Native recording budgets every raw present.",
-    )
-    tk.add_argument(
-        "--scale",
-        choices=("2", "3"),
-        help="frames at this scale instead of the presented 402x874: 2 is the middle option (5.6 MB a frame, 27 ms of render), 3 the app's own scale",
-    )
-    tk.add_argument(
-        "--native",
-        action="store_true",
-        help="frames at the app's own 3x: 12.6 MB and about 43 ms of render each, so a take stops at --max-mb after about 330 frames",
-    )
-    tk.add_argument(
-        "--quality",
-        choices=("fast", "full"),
-        default="fast",
-        help="with --scale/--native: fast (video as the frames arrive) or full (lossless PNG)",
-    )
-    tk.add_argument(
-        "--max-mb",
-        type=int,
-        default=4096,
-        help="a safety stop for the recorder (default 4096)",
-    )
-    # lab 3 v181 (Wave 2A): deterministic frame stepping on a device started with --variant framestep
-    tk.add_argument(
-        "--frame-step",
-        type=int,
-        metavar="HZ",
-        help="deterministic frames: the device clock stands still at each frame time "
-        "(1/HZ apart) until the device is idle, one frame is rendered and saved, then the clock moves on. The steps run while "
-        "the take is paused at --pause-at. Use `frostline up APP --variant framestep --status-bar-time 9:41` "
-        "to enable frame stepping and pin the display clock across takes.",
-    )
-    tk.add_argument(
-        "--frames",
-        type=int,
-        metavar="N",
-        help="with --frame-step: how many frames (default --max-s x HZ, else 90)",
-    )
-    tk.add_argument(
-        "--pause-at",
-        type=int,
-        metavar="K",
-        help="with --frame-step: the frame the steps start after (default 2 with steps)",
-    )
-    tk.add_argument(
-        "--save",
-        default="all",
-        metavar="all|none|K,K",
-        help="with --frame-step: which frames to keep as PNG (default all; every frame is hashed)",
-    )
-    tk.add_argument("--quiet-ms", type=int, metavar="MS", help=argparse.SUPPRESS)
-    tk.add_argument("--quiet-core", type=float, metavar="C", help=argparse.SUPPRESS)
+    if command is None or command == "take":
+        tk = sub.add_parser(
+            "take",
+            help="one call: start the recorder, run the steps, wait until the screen is still, return numbers, flags and one strip",
+            **ex(
+                "frostline take /tmp/take1 --step 'tap-label \"General\"'",
+                'frostline take /tmp/take1 --flow open-card.yaml --motion "Card" --video',
+                "frostline take /tmp/take1 --step 'tap-label \"General\"' --scale 2",
+                "frostline take /tmp/take1 --frame-step 60 --frames 90 --pause-at 10 --step 'tap-label \"General\"' --motion General",
+            ),
+        )
+        tk.add_argument(
+            "out",
+            help="a new directory: take/ (frames, frames.json, summary), strip.png, take.json, video.mkv with --video",
+        )
+        tk.add_argument(
+            "--step",
+            action="append",
+            metavar="CMD",
+            help="a frostline command to run while recording, without the word frostline (repeatable, in order)",
+        )
+        tk.add_argument(
+            "--flow",
+            action="append",
+            metavar="FILE",
+            help="a flow file to run while recording (repeatable)",
+        )
+        tk.add_argument(
+            "--until-still",
+            type=int,
+            default=800,
+            metavar="MS",
+            help="stop when the screen has been still this long, app ms (default 800)",
+        )
+        tk.add_argument(
+            "--max-s",
+            type=float,
+            metavar="S",
+            help="the longest take in app seconds (default up to 30 within the native raw budget); at time scale N it costs S x N host seconds, at most 600",
+        )
+        tk.add_argument(
+            "--tail",
+            type=int,
+            default=400,
+            metavar="MS",
+            help="keep recording this long after the screen is still: a change in it is a late layout shift (default 400 app ms)",
+        )
+        tk.add_argument(
+            "--assert",
+            dest="assertion",
+            action="append",
+            metavar="CHECK",
+            help="a check on the take, pass or fail per line, no picture needed (repeatable): still_at<=MS, "
+            "changes=N, late_frames<=N, no:flicker|gap|late-change|blank|missed|position-jump|never-still, moved:ELEMENT, duration:ELEMENT=LO..HI (ms), "
+            "curve:ELEMENT=NAME, overshoot:ELEMENT<=PCT; the element ones need --motion. A failed check makes the take fail with error expectation",
+        )
+        tk.add_argument(
+            "--map",
+            action="store_true",
+            help="also write change-map.png: one frame-sized picture, brightness = how often each part of the screen changed, every changed region boxed and named by the ui-tree element it overlaps (text beside it: element, region, first and last change)",
+        )
+        tk.add_argument(
+            "--tiles",
+            type=int,
+            default=TAKE_TILES,
+            metavar="N",
+            help="tiles in strip.png, chosen at the change points (default 12)",
+        )
+        tk.add_argument(
+            "--motion",
+            action="append",
+            metavar="ELEMENT",
+            help="time this element (needs the app to export layers: duration, curve, overshoot, stutter); repeatable",
+        )
+        tk.add_argument(
+            "--video",
+            action="store_true",
+            help="also write video.mkv (a person will watch it: an agent does not need it)",
+        )
+        tk.add_argument(
+            "--fps",
+            type=int,
+            default=None,
+            help="keep at most this many frames per app second. Native recording budgets every raw present.",
+        )
+        tk.add_argument(
+            "--scale",
+            choices=("2", "3"),
+            help="frames at this scale instead of the presented 402x874: 2 is the middle option (5.6 MB a frame, 27 ms of render), 3 the app's own scale",
+        )
+        tk.add_argument(
+            "--native",
+            action="store_true",
+            help="frames at the app's own 3x: 12.6 MB and about 43 ms of render each, so a take stops at --max-mb after about 330 frames",
+        )
+        tk.add_argument(
+            "--quality",
+            choices=("fast", "full"),
+            default="fast",
+            help="with --scale/--native: fast (video as the frames arrive) or full (lossless PNG)",
+        )
+        tk.add_argument(
+            "--max-mb",
+            type=int,
+            default=4096,
+            help="a safety stop for the recorder (default 4096)",
+        )
+        # lab 3 v181 (Wave 2A): deterministic frame stepping on a device started with --variant framestep
+        tk.add_argument(
+            "--frame-step",
+            type=int,
+            metavar="HZ",
+            help="deterministic frames: the device clock stands still at each frame time "
+            "(1/HZ apart) until the device is idle, one frame is rendered and saved, then the clock moves on. The steps run while "
+            "the take is paused at --pause-at. Use `frostline up APP --variant framestep --status-bar-time 9:41` "
+            "to enable frame stepping and pin the display clock across takes.",
+        )
+        tk.add_argument(
+            "--frames",
+            type=int,
+            metavar="N",
+            help="with --frame-step: how many frames (default --max-s x HZ, else 90)",
+        )
+        tk.add_argument(
+            "--pause-at",
+            type=int,
+            metavar="K",
+            help="with --frame-step: the frame the steps start after (default 2 with steps)",
+        )
+        tk.add_argument(
+            "--save",
+            default="all",
+            metavar="all|none|K,K",
+            help="with --frame-step: which frames to keep as PNG (default all; every frame is hashed)",
+        )
+        tk.add_argument("--quiet-ms", type=int, metavar="MS", help=argparse.SUPPRESS)
+        tk.add_argument("--quiet-core", type=float, metavar="C", help=argparse.SUPPRESS)
 
-    fz = sub.add_parser(
-        "frame",
-        help="freeze the device clock, advance exactly N frames, resume: every frame rendered and kept",
-        **ex(
-            "frostline frame freeze",
-            "frostline frame step",
-            "frostline frame step 30 --out /tmp/sheet",
-            "frostline frame resume",
-        ),
-    )
-    fz.add_argument(
-        "action",
-        choices=("freeze", "step", "resume", "status"),
-        help="freeze: hold every device clock (already frozen: "
-        "a no-op); step [N]: advance N frames (default 1; a live device is frozen first) and return the last index, whether "
-        "the frame changed and presented vs expected; resume: let time flow again (already live: a no-op); status: frozen "
-        'or not, and whether frame stepping is available. Code mode: set({time: "frozen" | "live"}) and step(n)',
-    )
-    fz.add_argument(
-        "n",
-        nargs="?",
-        type=int,
-        default=1,
-        help="with step: how many frames (1..600, default 1)",
-    )
-    fz.add_argument(
-        "--hz",
-        type=int,
-        default=60,
-        help="with freeze (or a step that freezes): frames per app second (default 60)",
-    )
-    fz.add_argument(
-        "--idle-timeout",
-        type=int,
-        default=300,
-        metavar="S",
-        help="with freeze (or a step that freezes): resume by itself after S seconds without a command (default 300)",
-    )
-    fz.add_argument(
-        "--out", metavar="DIR", help="with step: copy each frame to DIR/NNNNNN.png"
-    )
-    fz.add_argument(
-        "--no-save", action="store_true", help="with step: hash the frames, keep no PNG"
-    )
+    if command is None or command == "frame":
+        fz = sub.add_parser(
+            "frame",
+            help="freeze the device clock, advance exactly N frames, resume: every frame rendered and kept",
+            **ex(
+                "frostline frame freeze",
+                "frostline frame step",
+                "frostline frame step 30 --out /tmp/sheet",
+                "frostline frame resume",
+            ),
+        )
+        fz.add_argument(
+            "action",
+            choices=("freeze", "step", "resume", "status"),
+            help="freeze: hold every device clock (already frozen: "
+            "a no-op); step [N]: advance N frames (default 1; a live device is frozen first) and return the last index, whether "
+            "the frame changed and presented vs expected; resume: let time flow again (already live: a no-op); status: frozen "
+            'or not, and whether frame stepping is available. Code mode: set({time: "frozen" | "live"}) and step(n)',
+        )
+        fz.add_argument(
+            "n",
+            nargs="?",
+            type=int,
+            default=1,
+            help="with step: how many frames (1..600, default 1)",
+        )
+        fz.add_argument(
+            "--hz",
+            type=int,
+            default=60,
+            help="with freeze (or a step that freezes): frames per app second (default 60)",
+        )
+        fz.add_argument(
+            "--idle-timeout",
+            type=int,
+            default=300,
+            metavar="S",
+            help="with freeze (or a step that freezes): resume by itself after S seconds without a command (default 300)",
+        )
+        fz.add_argument(
+            "--out", metavar="DIR", help="with step: copy each frame to DIR/NNNNNN.png"
+        )
+        fz.add_argument(
+            "--no-save",
+            action="store_true",
+            help="with step: hash the frames, keep no PNG",
+        )

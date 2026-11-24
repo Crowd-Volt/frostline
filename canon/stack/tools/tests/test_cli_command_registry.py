@@ -21,6 +21,74 @@ from generate_fl_types import render  # noqa: E402
 
 
 class RegistryContract(unittest.TestCase):
+    def test_import_and_parser_do_not_load_handlers(self) -> None:
+        script = """
+import sys
+import frostline
+
+def loaded_handlers():
+    declarations = {"defaults", "host", "registry", "schema", "specs"}
+    return sorted(
+        name for name in sys.modules
+        if name.startswith("frostline_commands.")
+        and name.removeprefix("frostline_commands.") not in declarations
+    )
+
+assert not loaded_handlers(), loaded_handlers()
+from frostline_core import parser
+assert parser(command="screenshot").parse_args(["screenshot"]).cmd == "screenshot"
+assert not loaded_handlers(), loaded_handlers()
+assert parser().parse_args(["screenshot"]).cmd == "screenshot"
+assert not loaded_handlers(), loaded_handlers()
+"""
+        with tempfile.TemporaryDirectory() as state:
+            env = dict(os.environ, FROSTLINE_HOME=state, FROSTLINE_STATE=state)
+            result = subprocess.run(
+                [sys.executable, "-B", "-c", script],
+                cwd=TOOLS,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_screenshot_dispatch_builds_only_its_subparser(self) -> None:
+        script = """
+import argparse
+import sys
+
+sys.argv = ["frostline", "screenshot"]
+import frostline
+original = argparse._SubParsersAction.add_parser
+built = []
+
+def add_parser(self, name, **kwargs):
+    built.append(name)
+    return original(self, name, **kwargs)
+
+argparse._SubParsersAction.add_parser = add_parser
+try:
+    frostline.main()
+except SystemExit as error:
+    assert error.code == 3, error.code
+assert built == ["screenshot"], built
+"""
+        with tempfile.TemporaryDirectory() as state:
+            env = dict(
+                os.environ,
+                FROSTLINE_HOME=state,
+                FROSTLINE_STATE=state,
+                FROSTLINE_OUTPUT="json",
+            )
+            result = subprocess.run(
+                [sys.executable, "-B", "-c", script],
+                cwd=TOOLS,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
     def test_advertised_flags_and_defaults(self) -> None:
         env = dict(
             os.environ, FROSTLINE_HOME=str(TOOLS.parent), FROSTLINE_OUTPUT="json"

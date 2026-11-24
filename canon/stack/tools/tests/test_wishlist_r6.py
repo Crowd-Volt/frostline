@@ -17,6 +17,7 @@ sys.dont_write_bytecode = True
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 import frostline_client as C  # noqa: E402
 import frostline_runs as R  # noqa: E402
+from frostline_commands.specs import STATUS as STATUS_SPEC  # noqa: E402
 
 
 class Screenshot(unittest.TestCase):
@@ -225,7 +226,7 @@ class AppGone(unittest.TestCase):
                                  (os.getpid(), ServerDeath.DEATH, ('ended', 'server-died'))):
             d, s = self.session(pid, death=death)
             with mock_session(F, s):
-                st = F.STATUS_SPEC.handler(F.STATUS_SPEC.args_type(), F.CommandHost(vars(F)))
+                st = STATUS_SPEC.handler(STATUS_SPEC.args_type(), F.CommandHost(vars(F)))
                 self.assertEqual((st['state'], st['reason']), want, st)
                 self.assertEqual(st['app_alive'], pid == os.getpid())
                 show = R.show(d, s, 'last', None, 'lab', 'frostline', alive=True)

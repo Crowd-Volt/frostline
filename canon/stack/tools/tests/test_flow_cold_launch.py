@@ -14,6 +14,7 @@ os.environ['FROSTLINE_STATE'] = scratch_dir(prefix='flow-cold-')
 sys.argv = ['frostline']
 import frostline_core as F  # noqa: E402
 from frostline_commands import up_effects  # noqa: E402
+from frostline_commands.specs import UP as UP_SPEC  # noqa: E402
 
 
 class ColdLaunch(unittest.TestCase):
@@ -21,7 +22,7 @@ class ColdLaunch(unittest.TestCase):
         return F.flow_step(None, {'cmd': 'launchApp', 'arg': {}}, Path('/tmp'), state)
 
     def test_defaults_for_missing_ended_failed_and_dead_session(self):
-        expected = F.UP_SPEC.bind(F.parser().parse_args(['up', '--timeout', '240']))
+        expected = UP_SPEC.bind(F.parser().parse_args(['up', '--timeout', '240']))
         for session in (None, {'state': 'ended'}, {'state': 'failed'}, {'state': 'running'}):
             with self.subTest(session=session), patch.object(F, 'read_session', return_value=session), \
                  patch.object(F, 'supervisor_alive', return_value=False), \
@@ -29,13 +30,13 @@ class ColdLaunch(unittest.TestCase):
                  patch.object(F, 'live_session', return_value={'id': 'new'}):
                 state = {}
                 self.launch(state)
-                self.assertEqual(F.UP_SPEC.bind(up.call_args.args[0]), expected)
+                self.assertEqual(UP_SPEC.bind(up.call_args.args[0]), expected)
                 self.assertEqual(state['session']['id'], 'new')
 
     def test_a_code_mode_run_never_cold_launches(self):
         """goru review finding 5: a recipe forwarded by a run must not start a session that outlives the run."""
         with patch.object(F, 'IN_RUN', True), patch.object(F, 'read_session', return_value=None), \
-                patch.object(F.UP_EFFECTS, 'execute') as up:
+                patch.object(up_effects, 'execute') as up:
             with self.assertRaisesRegex(F.StepFailed, 'does not start a session'):
                 self.launch({})
             up.assert_not_called()
@@ -99,7 +100,7 @@ class PublicSelection(unittest.TestCase):
                     self.up.side_effect = up
                     self.assertTrue(self.run_flow('--app', target, '--variant', 'device', '--app-id', 'test.example')['ok'])
                     expected = F.parser().parse_args(['up', '--timeout', '240', '--app', str(self.app), '--variant', 'device'])
-                    self.assertEqual(F.UP_SPEC.bind(self.up.call_args.args[0]), F.UP_SPEC.bind(expected))
+                    self.assertEqual(UP_SPEC.bind(self.up.call_args.args[0]), UP_SPEC.bind(expected))
 
     def test_missing_ambiguous_and_conflicting_identity(self):
         for flags in ((), ('--app', 'missing')):

@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from frostline_commands.specs import STATUS as STATUS_SPEC  # noqa: E402
 from test_wait import F
 
 
@@ -64,7 +65,7 @@ class CacheFailure(unittest.TestCase):
         self.assertEqual(result['exit_status'], 0)
         self.assertIn(str(base) + '.tools', result['message'])
         self.assertEqual(result['next'], F.CACHE_TOOLS_REPAIR)
-        cache = F.STATUS_SPEC.handler(F.STATUS_SPEC.args_type(), F.CommandHost(vars(F)))['shared_cache']
+        cache = STATUS_SPEC.handler(STATUS_SPEC.args_type(), F.CommandHost(vars(F)))['shared_cache']
         assert isinstance(cache, dict)
         self.assertEqual(cache['next'], F.CACHE_TOOLS_REPAIR)
 
@@ -84,7 +85,7 @@ class CacheFailure(unittest.TestCase):
 
     def test_status_doctor_and_mcp_keep_failed_cache_reason(self):
         self.write_failure()
-        status = F.STATUS_SPEC.handler(F.STATUS_SPEC.args_type(), F.CommandHost(vars(F)))
+        status = STATUS_SPEC.handler(STATUS_SPEC.args_type(), F.CommandHost(vars(F)))
         assert isinstance(status["shared_cache"], dict)
         note = 'cache: failed (builder inputs missing), launches are uncached'
         self.assertEqual(status['shared_cache']['note'], note)

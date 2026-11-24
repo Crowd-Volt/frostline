@@ -37,6 +37,9 @@ def ns(**kw: object) -> argparse.Namespace:
     )
 
 
+from frostline_commands import up_effects  # noqa: E402
+
+
 class Replay(unittest.TestCase):
     def test_a_plain_up_gets_the_options_of_the_launch_that_worked(self) -> None:
         a = ns()
@@ -164,14 +167,14 @@ class Store(unittest.TestCase):
                     mock.patch.object(fl, "IN_RUN", True),
                     mock.patch.object(fl, "CU", mock.Mock()),
                     mock.patch.object(
-                        fl.UP_EFFECTS.plan,
+                        up_effects.plan,
                         "readiness",
                         side_effect=RuntimeError("end before launch"),
                     ),
                 ):
                     a = ns(target="alice/DJ", app=None, timeout=None)
                     with self.assertRaisesRegex(RuntimeError, "end before launch"):
-                        fl.UP_EFFECTS.configure_launch(a, fl.CommandHost(vars(fl)))
+                        up_effects.configure_launch(a, fl.CommandHost(vars(fl)))
                     self.assertEqual(a.minutes, 60 if expected else 23)
         with mock.patch.object(H, "CALLER", "alice"):
             self.assertEqual(

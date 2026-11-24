@@ -37,6 +37,9 @@ SOURCE = P.SOURCE
 S = P.S
 
 
+from frostline_commands import lifecycle  # noqa: E402
+
+
 class Frames:
     """a frames folder: the page, the present file with its activity record, and a stand-in DisplayHost on demand"""
 
@@ -124,7 +127,7 @@ class F1XctLease(Base):
     def test_cmd_test_takes_no_lease_before_a_test_device_exists(self) -> None:
         with (
             mock.patch.object(F, "pixel_lease") as lease,
-            mock.patch.object(F.LIFECYCLE, "run_test", return_value="ran"),
+            mock.patch.object(lifecycle, "run_test", return_value="ran"),
         ):
             self.assertEqual(F.cmd_test(argparse.Namespace()), "ran")
         lease.assert_not_called()
@@ -140,7 +143,7 @@ class F1XctLease(Base):
                 read_session=lambda: session, pixel_lease=F.pixel_lease
             ),
         )
-        held = F.LIFECYCLE.TestPixels(host, cfg, iname)
+        held = lifecycle.TestPixels(host, cfg, iname)
         self.addCleanup(held.close)
         return held, session
 

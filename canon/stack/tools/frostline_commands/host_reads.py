@@ -5,7 +5,6 @@ import json
 import os
 import sys
 import time
-from dataclasses import dataclass
 from pathlib import Path
 
 import frostline_config as FC
@@ -15,12 +14,17 @@ import frostline_labels as LBL
 import frostline_users as USERS
 
 from .host import Host
-from .schema import CodeMode, Command, Result, Route, flag
-
-
-@dataclass(frozen=True, slots=True)
-class AppsArgs:
-    """This command has no command-specific options."""
+from .schema import Result
+from .specs import APPS as APPS
+from .specs import DEVICES as DEVICES
+from .specs import DOCTOR as DOCTOR
+from .specs import GC as GC
+from .specs import PS as PS
+from .specs import AppsArgs as AppsArgs
+from .specs import DevicesArgs as DevicesArgs
+from .specs import DoctorArgs as DoctorArgs
+from .specs import GcArgs as GcArgs
+from .specs import PsArgs as PsArgs
 
 
 def apps(a: AppsArgs | argparse.Namespace, host: Host) -> Result:
@@ -29,52 +33,6 @@ def apps(a: AppsArgs | argparse.Namespace, host: Host) -> Result:
         "apps": host.apps_with_up_names(H.list_apps(host.CFG), H.CALLER),
         "dir": str(H.apps_dir(host.CFG)),
     }
-
-
-APPS = Command(
-    name="apps",
-    args_type=AppsArgs,
-    handler=apps,
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="list installed apps",
-    examples=("frostline apps", "frostline apps --json"),
-    manifest_routes={
-        "apps": {"cli": ["apps"], "scope": ["drive", "install"], "pos": [], "flags": {}}
-    },
-    manifest_verbs={
-        "apps": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.RENDER.apps.r_apps",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 30,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["apps", "free"],
-            "skill": False,
-            "cli_only": "Use code mode for typed device operations.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
-class PsArgs:
-    """This command has no command-specific options."""
 
 
 def ps(a: PsArgs | argparse.Namespace, host: Host) -> Result:
@@ -157,68 +115,6 @@ def ps(a: PsArgs | argparse.Namespace, host: Host) -> Result:
             "frostline down --all --wait   (stops your devices and checks nothing is left)"
         )
     return res
-
-
-PS = Command(
-    name="ps",
-    args_type=PsArgs,
-    handler=ps,
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="what is up on this box: devices, whose, how old, time left, and processes left over from ended sessions",
-    examples=(
-        "frostline ps --json",
-        "frostline down --all --wait   (stop your devices and check nothing is left)",
-    ),
-    manifest_routes={"ps": {"cli": ["ps"], "scope": "drive", "pos": [], "flags": {}}},
-    manifest_verbs={
-        "ps": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_forward.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-                "frostline_ps.py",
-                "frostline_users.py",
-            ],
-            "policy": ["ps", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
-class DevicesArgs:
-    action: str | None = flag(
-        None,
-        "action",
-        nargs="?",
-        choices=("types",),
-        help="types: list the supported device types and screen sizes",
-    )
-    all: bool = flag(
-        False,
-        "--all",
-        action="store_true",
-        help="also ended and failed sessions and the runtime's own background device",
-    )
 
 
 def devices(a: DevicesArgs | argparse.Namespace, host: Host) -> Result:
@@ -316,104 +212,6 @@ def devices(a: DevicesArgs | argparse.Namespace, host: Host) -> Result:
             )
         out["devices"] = shown
     return out
-
-
-DEVICES = Command(
-    name="devices",
-    args_type=DevicesArgs,
-    handler=devices,
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
-    summary="the devices on this host in use: session, state, CPU budget (lab 4 L4-0097); --all adds ended ones; `devices types` lists screen sizes",
-    code_mode=CodeMode(
-        ((),),
-        "FrostlineResult & { devices: { device?: string | null; state?: string; app?: string; profile?: string }[]; truncated: boolean }",
-        doc="List up to 64 devices visible to this account.",
-    ),
-    manifest_routes={
-        "devices": {"cli": ["devices"], "scope": "drive", "pos": [], "flags": {}}
-    },
-    manifest_verbs={
-        "devices": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.RENDER.devices.r_devices",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 30,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_devices.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_labels.py",
-                "frostline_parser.py",
-                "frostline_users.py",
-            ],
-            "policy": ["devices", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
-class GcArgs:
-    dry_run: bool = flag(
-        False,
-        "--dry-run",
-        action="store_true",
-        help="list what would go (the default without --yes)",
-    )
-    yes: bool = flag(
-        False,
-        "--yes",
-        action="store_true",
-        help="remove exactly the listed records (and the dead hidden stages of snapshot saves)",
-    )
-    snapshots: bool = flag(
-        False,
-        "--snapshots",
-        action="store_true",
-        help="with --yes: also remove the stale app-data snapshots listed under `snapshots` (members' saved logins; without this flag they are only listed)",
-    )
-    snapshot_days: float = flag(
-        30.0,
-        "--snapshot-days",
-        metavar="DAYS",
-        help="an app-data snapshot older than this is stale (default 30)",
-        convert=float,
-    )
-    older_than: float = flag(
-        72.0,
-        "--older-than",
-        metavar="HOURS",
-        help="only records older than this (default 72; never under 0.25: a record that young may still be written)",
-        convert=float,
-    )
-    keep: int = flag(
-        20,
-        "--keep",
-        metavar="N",
-        help="always keep the newest N of each kind (default 20)",
-        convert=int,
-    )
-    free_to: float | None = flag(
-        None,
-        "--free-to",
-        metavar="GB",
-        help="beyond the age rule, also take the oldest of the remaining records until this many GB would be free (never the newest --keep of a folder, a record under 15 minutes old, a pinned or a live run); `records` in the result says what each folder holds",
-        convert=float,
-    )
 
 
 def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
@@ -564,97 +362,6 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
                 )
             )
     return out
-
-
-GC = Command(
-    name="gc",
-    args_type=GcArgs,
-    handler=gc,
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="what Frostline keeps on disk that can go (old run and launch records), how much it frees, what each record folder holds, free space against the floor; removes only with --yes, never a pinned or live run",
-    examples=(
-        "frostline gc --dry-run",
-        "frostline gc --dry-run --older-than 24 --keep 5",
-        "frostline gc --yes",
-        "frostline gc --dry-run --free-to 60   (the oldest records first until 60 GB are free)",
-        "touch RUN/PINNED   (keep a run for good; names also in STATE/gc-pins.json or FROSTLINE_GC_PIN)",
-    ),
-    manifest_verbs={
-        "gc": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.RENDER.gc.r_gc",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_config.py",
-                "frostline_core.py",
-                "frostline_gc.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-                "frostline_users.py",
-            ],
-            "policy": ["gc", "plan"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
-class DoctorArgs:
-    run: str | None = flag(None, "run", nargs="?")
-    host: bool = flag(
-        False,
-        "--host",
-        action="store_true",
-        help="check this machine even when a launch could be explained",
-    )
-    last: bool = flag(
-        False,
-        "--last",
-        action="store_true",
-        help="explain the last launch even if it ended normally",
-    )
-    bisect: bool = flag(
-        False,
-        "--bisect",
-        action="store_true",
-        help="after a failed launch: find which option it was by launching Settings, the app with default options, then one option at a time (each launch is ended again; needs the device free)",
-    )
-    max_launches: int = flag(
-        8,
-        "--max-launches",
-        help="with --bisect: stop after this many launches (default 8)",
-        convert=int,
-    )
-    bundle: bool = flag(
-        False,
-        "--bundle",
-        action="store_true",
-        help="write one redacted, audited .tar.gz to attach to a bug report: versions, kit sha, this check, the last launch's doctor report and logs (secure text and tokens removed; never uploads)",
-    )
-    out: str | None = flag(
-        None, "--out", help="with --bundle: the folder to write it in (default: .)"
-    )
-    redact: str | None = flag(
-        None,
-        "--redact",
-        help="with --bundle: a JSON file of extra secret values to remove",
-    )
-    stdout: bool = flag(False, "--stdout", action="store_true")
 
 
 def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
@@ -823,59 +530,3 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
     if r.get("report"):
         print("  Report  {}".format(r["report"]))
     sys.exit(rc or 0)
-
-
-DOCTOR = Command(
-    name="doctor",
-    args_type=DoctorArgs,
-    handler=doctor,
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    examples=(
-        "frostline doctor            check this machine (no app running) or explain the last launch",
-        "frostline doctor RUN_DIR",
-    ),
-    manifest_routes={
-        "doctor": {
-            "cli": ["doctor", "--stdout"],
-            "scope": "drive",
-            "pos": ["RUN"],
-            "flags": {"--last": "F", "--out": "PO", "--host": "F", "--bundle": "F"},
-            "writes": False,
-            "admin_flags": {"--bisect": "F", "--max-launches": "N:8"},
-            "writes_flags": ["--bundle"],
-        }
-    },
-    manifest_verbs={
-        "doctor": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_doctor.py",
-                "frostline_guard.py",
-                "frostline_hostcheck.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-                "frostline_runs.py",
-                "frostline_users.py",
-            ],
-            "policy": ["doctor", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-COMMANDS = (APPS, PS, DEVICES, GC, DOCTOR)

@@ -7,7 +7,6 @@ import os
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
@@ -15,34 +14,21 @@ import frostline_errors as ERR
 import frostline_human as H
 import frostline_ui as U
 import frostline_users as USERS
-from frostline_look import DEFAULT_LABEL_LIMIT
 
 from .host import Host
-from .schema import CodeMode, Command, Result, Route, Visibility, flag
-
-
-@dataclass(frozen=True, slots=True)
-class ScreenshotArgs:
-    path: str | None = flag(None, "path", nargs="?")
-    native: bool = flag(
-        False,
-        "--native",
-        action="store_true",
-        help="render the screen at the scale the app sees (3x: 1206x2622, Apple's @3x screenshot size) instead of the presented 402x874 frame; ~0.1-0.5 s",
-    )
-    alpha: bool = flag(
-        False,
-        "--alpha",
-        action="store_true",
-        help="keep the captured alpha channel in the PNG",
-    )
-    scale: int | None = flag(
-        None,
-        "--scale",
-        choices=(1, 2, 3),
-        help="with --native: render at this scale",
-        convert=int,
-    )
+from .schema import Result
+from .specs import EVIDENCE as EVIDENCE
+from .specs import LOOK as LOOK
+from .specs import SCREENSHOT as SCREENSHOT
+from .specs import SHOT as SHOT
+from .specs import STATS as STATS
+from .specs import UI_TREE as UI_TREE
+from .specs import EvidenceArgs as EvidenceArgs
+from .specs import LookArgs as LookArgs
+from .specs import ScreenshotArgs as ScreenshotArgs
+from .specs import ShotArgs as ShotArgs
+from .specs import StatsArgs as StatsArgs
+from .specs import UiTreeArgs as UiTreeArgs
 
 
 def screenshot(
@@ -177,75 +163,6 @@ def screenshot(
     return out
 
 
-SCREENSHOT = Command(
-    name="screenshot",
-    args_type=ScreenshotArgs,
-    handler=screenshot,
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
-    examples=(
-        "frostline screenshot",
-        "frostline screenshot /var/lib/frostline/shots/home.png",
-        "frostline screenshot - > s.png   (PNG on stdout)",
-    ),
-    code_mode=CodeMode(
-        ((("path", "string"), ("native?", "boolean"), ("scale?", "1 | 2 | 3")),),
-        "FrostlineResult & { artifact: FrostlineArtifact }",
-        doc="Save a PNG to out/ in the caller artifact area for sharing or comparison.",
-    ),
-    manifest_routes={
-        "screenshot": {
-            "cli": ["screenshot"],
-            "scope": "drive",
-            "pos": ["PO"],
-            "min_pos": 1,
-            "flags": {"--native": "F", "--scale": "W"},
-            "writes": True,
-        }
-    },
-    manifest_verbs={
-        "screenshot": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.RENDER.screenshot.r_screenshot",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 60,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_errors.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-                "frostline_record.py",
-            ],
-            "policy": ["screenshot", "free"],
-            "skill": False,
-            "cli_only": "Use code mode for typed device operations.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
-class StatsArgs:
-    seconds: float = flag(
-        5.0,
-        "--seconds",
-        metavar="N",
-        help="the window, in wall seconds (default 5; 0.2 to 600)",
-        convert=float,
-    )
-
-
 def stats(a: StatsArgs | argparse.Namespace, host: Host) -> Result:
     """tooling lane (audit row 8): one measured window: the app's frame rate where it can be known (Metal layer frame
     statistics), what the screen and the compositor did (labelled as such), and memory and CPU of every process of the device"""
@@ -272,125 +189,6 @@ def stats(a: StatsArgs | argparse.Namespace, host: Host) -> Result:
         print("\n".join(ST.render(out)))
         sys.exit(0)
     return out
-
-
-STATS = Command(
-    name="stats",
-    args_type=StatsArgs,
-    handler=stats,
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="is it smooth, is it leaking: one measured window with the app's frame rate (Metal apps started with up --framestats), what the screen showed (labelled: not the app's rate), and memory and CPU of every process of the device",
-    examples=(
-        "frostline stats --seconds 5 --json",
-        "frostline up Game --framestats; frostline stats --seconds 10   (the app's own frame rate)",
-    ),
-    manifest_routes={
-        "stats": {
-            "cli": ["stats"],
-            "scope": "drive",
-            "pos": [],
-            "flags": {"--seconds": "N:600"},
-        }
-    },
-    manifest_verbs={
-        "stats": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-                "frostline_ps.py",
-                "frostline_stats.py",
-            ],
-            "policy": ["stats", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
-class LookArgs:
-    image: bool = flag(
-        False,
-        "--image",
-        action="store_true",
-        help="include the presented 1x image inline in JSON",
-    )
-    zoom: str | None = flag(
-        None,
-        "--zoom",
-        metavar="LABEL|ID|x,y,w,h",
-        help="include one small native 3x crop inline in JSON",
-    )
-    labels: int = flag(
-        DEFAULT_LABEL_LIMIT,
-        "--labels",
-        metavar="N",
-        help="label limit (default %(default)s, prioritizes controls; 0 skips the tree read)",
-        convert=int,
-    )
-    all_labels: bool = flag(
-        False,
-        "--all-labels",
-        action="store_true",
-        help="show every visible label in the tree",
-    )
-    diff: str | None = flag(
-        None,
-        "--diff",
-        nargs="?",
-        const="last",
-        metavar="last|baseline:NAME",
-        help="return the changed region since your last look, or compare with a named baseline through the installed command",
-    )
-    mask: tuple[str, ...] | None = flag(
-        None,
-        "--mask",
-        action="append",
-        metavar="NAME|x,y,w,h",
-        help="with --diff: leave a part of the screen out of the comparison: status-bar, home-indicator, or a rectangle x,y,w,h in points (repeatable). Nothing is masked unless you ask: the whole frame is compared",
-    )
-    save_baseline: str | None = flag(
-        None,
-        "--save-baseline",
-        metavar="NAME",
-        help="keep this look (a 1x picture and its labels) as .frostline/baselines/NAME.png and .json in the project (read it before you commit it: a look can show account data)",
-    )
-    only: str | None = flag(
-        None,
-        "--only",
-        choices=("buttons", "fields", "text", "all"),
-        help='short rows instead of labels: generation-pinned ref (@e1~s1), label, role and tap centre of the buttons, fields or text on the screen; an unlabeled control gets a ref and a description. Then `tap @e2~s1`, `type @e3~s1 "text"` (an old ref fails closed with the current rows)',
-    )
-    broker_frame: bool = flag(
-        False, "--broker-frame", action="store_true", visibility=Visibility.HIDDEN
-    )
-    perception_wire: bool = flag(
-        False, "--perception-wire", action="store_true", visibility=Visibility.HIDDEN
-    )
-    remember_frame: bool = flag(
-        False, "--remember-frame", action="store_true", visibility=Visibility.HIDDEN
-    )
-    inline_png: bool = flag(
-        False, "--inline-png", action="store_true", visibility=Visibility.HIDDEN
-    )
 
 
 def look(a: LookArgs | argparse.Namespace, host: Host) -> Result:
@@ -420,116 +218,6 @@ def look(a: LookArgs | argparse.Namespace, host: Host) -> Result:
             STATE=host.STATE,
             Fail=host.Fail,
         ),
-    )
-
-
-LOOK = Command(
-    name="look",
-    args_type=LookArgs,
-    handler=look,
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
-    summary="read labels, roles, frames and the screen verdict. Request an image, detail crop, or change region",
-    examples=(
-        "frostline look --json",
-        "frostline look --image --json",
-        'frostline look --zoom "Continue" --json',
-        "frostline look --diff --json",
-        "frostline screenshot evidence.png --native",
-    ),
-    code_mode=CodeMode(
-        (
-            (
-                ("image?", "boolean"),
-                ("labels?", "number"),
-                ("only?", '"buttons" | "fields" | "text" | "all"'),
-                ("zoom?", "string | FrostlineRect"),
-                ("diff?", "boolean"),
-            ),
-        ),
-        "FrostlineLook",
-        doc="Perceive the screen. Zoom takes an exact label, accessibility id or region in points. Choose one image, zoom or diff mode.",
-    ),
-    manifest_routes={
-        "look": {
-            "cli": ["look"],
-            "scope": "drive",
-            "pos": [],
-            "flags": {
-                "--zoom": "T",
-                "--labels": "N:200",
-                "--all-labels": "F",
-                "--only": "W",
-                "--diff": "T",
-                "--mask": "T+",
-                "--save-baseline": "PO",
-                "--compare": "PI",
-            },
-            "screen": True,
-            "writes_flags": ["--save-baseline"],
-        }
-    },
-    manifest_verbs={
-        "look": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.RENDER.look.r_look",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_look.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["look", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
-class UiTreeArgs:
-    all: bool = flag(
-        False,
-        "--all",
-        action="store_true",
-        help="every view, not only labelled ones, and every element of a long list or table, unbanded (the default reads only the visible rows of a long table). Still bounded: lists over 4000 elements are not read, a slow container is cut, and one read stops after 1.5 s. Slow on a long list (a 3000-row table: about 1 s of the app's main thread)",
-    )
-    compact: bool = flag(
-        False,
-        "--compact",
-        action="store_true",
-        help="JSON: short rows in screen order (label, centre, frame, button)",
-    )
-    text: bool = flag(
-        False,
-        "--text",
-        action="store_true",
-        help="readable rows (label, button, tap centre) even when stdout is not a terminal",
-    )
-    hit: bool = flag(
-        False,
-        "--hit",
-        action="store_true",
-        help="lab 2 t115: every visible node also gets hit (XCUITest isHittable) and hit_by / hit_by_cls (what receives a touch at its centre); costs a hit test per node",
-    )
-    diff: bool = flag(
-        False,
-        "--diff",
-        action="store_true",
-        help="only what changed since the previous ui-tree read: added, removed, moved",
     )
 
 
@@ -644,62 +332,6 @@ def ui_tree(a: UiTreeArgs | argparse.Namespace, host: Host) -> Result:
     return out
 
 
-UI_TREE = Command(
-    name="ui-tree",
-    args_type=UiTreeArgs,
-    handler=ui_tree,
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="what is on screen: labelled elements with their tap centres (readable rows in a terminal or with --text; JSON in a pipe or with --json)",
-    examples=(
-        "frostline ui-tree",
-        "frostline ui-tree --text   (readable rows also in a pipe: an agent's shell)",
-        "frostline ui-tree --json | jq '.nodes[] | .label'",
-    ),
-    manifest_routes={
-        "ui-tree": {
-            "cli": ["ui-tree"],
-            "scope": "drive",
-            "pos": [],
-            "flags": {"--all": "F", "--compact": "F", "--diff": "F"},
-        }
-    },
-    manifest_verbs={
-        "ui-tree": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.RENDER.ui-tree.r_tree",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 60,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-                "frostline_ui.py",
-            ],
-            "policy": ["ui-tree", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
-class ShotArgs:
-    name: str | None = flag(None, "name")
-
-
 def shot(a: ShotArgs | argparse.Namespace, host: Host) -> Result | None:
     """Return the caller's saved first-screen screenshot for copying back after add."""
     member = None
@@ -721,48 +353,6 @@ def shot(a: ShotArgs | argparse.Namespace, host: Host) -> Result | None:
     return None
 
 
-SHOT = Command(
-    name="_shot",
-    args_type=ShotArgs,
-    handler=shot,
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    manifest_verbs={
-        "_shot": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-                "frostline_users.py",
-            ],
-            "policy": None,
-            "skill": False,
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-            "not_in_skill": "Internal entry point.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
-class EvidenceArgs:
-    name: str | None = flag(None, "name")
-
-
 def evidence(a: EvidenceArgs | argparse.Namespace, host: Host) -> Result | None:
     """lab 5 r9: the bytes of one file an unmet expectation saved in RUN/expect of the caller's session. The run directory is
     the service user's, so the path in the failure was one its caller could not open (canon, 4.37.5 r1; DOGFOOD-2 #11): the
@@ -779,41 +369,3 @@ def evidence(a: EvidenceArgs | argparse.Namespace, host: Host) -> Result | None:
     sys.stdout.buffer.write(data)
     sys.stdout.flush()
     return None
-
-
-EVIDENCE = Command(
-    name="_evidence",
-    args_type=EvidenceArgs,
-    handler=evidence,
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    manifest_verbs={
-        "_evidence": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": None,
-            "skill": False,
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-            "not_in_skill": "Internal entry point.",
-        }
-    },
-)
-
-COMMANDS = (SCREENSHOT, STATS, LOOK, UI_TREE, SHOT, EVIDENCE)

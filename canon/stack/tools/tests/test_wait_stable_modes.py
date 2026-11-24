@@ -54,6 +54,9 @@ def feed(frames, limit=6.0, step=0.05, **kw):
     return None, t, w
 
 
+from frostline_commands import conditions  # noqa: E402
+
+
 class Watch(unittest.TestCase):
     def test_a_large_animation_never_settles_and_is_described(self):
         r, t, w = feed(menu)
@@ -198,9 +201,9 @@ class Command(unittest.TestCase):
         self.assertEqual(f.kind, 'usage')
 
     def test_the_parser_and_the_mcp_tool(self):
-        self.assertEqual(F.CONDITIONS._rect_arg('0,100,402,300'), [0, 100, 402, 300])
+        self.assertEqual(conditions._rect_arg('0,100,402,300'), [0, 100, 402, 300])
         with self.assertRaises(argparse.ArgumentTypeError):
-            F.CONDITIONS._rect_arg('0,100,402')
+            conditions._rect_arg('0,100,402')
 
 
 if __name__ == '__main__':

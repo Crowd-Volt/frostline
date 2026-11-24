@@ -23,6 +23,7 @@ import frostline_core as F  # noqa: E402
 import frostline_run as RUN  # noqa: E402
 import frostline_users as member  # noqa: E402
 import frostline_users as users  # noqa: E402
+from frostline_commands.specs import STATUS as STATUS_SPEC  # noqa: E402
 
 
 class OnePolicyDecision(unittest.TestCase):
@@ -138,10 +139,10 @@ class IdleInspect(unittest.TestCase):
               mock.patch.object(F.USERS, 'read_actor', return_value=('bob', False)),
               mock.patch.object(F.USERS, 'may_start', return_value=True),
               mock.patch.object(F, 'read_session', return_value=None)):
-            self.assertEqual(F.STATUS_SPEC.handler(F.STATUS_SPEC.bind(Namespace()), F.CommandHost(vars(F))), {'ok': True, 'state': 'none'})
+            self.assertEqual(STATUS_SPEC.handler(STATUS_SPEC.bind(Namespace()), F.CommandHost(vars(F))), {'ok': True, 'state': 'none'})
             (target / 'owner.json').write_text('{"owner":"alice"}')
             with self.assertRaises(F.Fail) as error:
-                F.STATUS_SPEC.handler(F.STATUS_SPEC.bind(Namespace()), F.CommandHost(vars(F)))
+                STATUS_SPEC.handler(STATUS_SPEC.bind(Namespace()), F.CommandHost(vars(F)))
             self.assertEqual(error.exception.kind, 'permission')
 
 

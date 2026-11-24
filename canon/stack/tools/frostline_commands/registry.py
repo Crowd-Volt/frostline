@@ -1,27 +1,17 @@
 """The declarations that own their CLI handlers and reference metadata."""
 
-from .capture import COMMANDS as CAPTURE
-from .conditions import COMMANDS as CONDITIONS
-from .flows import COMMANDS as FLOWS
-from .host_reads import COMMANDS as HOST_READS
-from .input import COMMANDS as INPUT
-from .lifecycle import COMMANDS as LIFECYCLE
-from .logs import COMMANDS as LOGS
-from .observation import COMMANDS as OBSERVATION
-from .status import COMMAND as STATUS
-from .tap import COMMAND as TAP
-from .up import COMMAND as UP
+from . import specs
 
 COMMANDS = (
-    STATUS,
-    TAP,
-    UP,
-    *HOST_READS,
-    *OBSERVATION,
-    *INPUT,
-    *CONDITIONS,
-    *LOGS,
-    *LIFECYCLE,
-    *CAPTURE,
-    *FLOWS,
+    specs.STATUS,
+    specs.TAP,
+    specs.UP,
+    *specs.HOST_READS_COMMANDS,
+    *specs.OBSERVATION_COMMANDS,
+    *specs.INPUT_COMMANDS,
+    *specs.CONDITIONS_COMMANDS,
+    *specs.LOGS_COMMANDS,
+    *specs.LIFECYCLE_COMMANDS,
+    *specs.CAPTURE_COMMANDS,
+    *specs.FLOWS_COMMANDS,
 )

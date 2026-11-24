@@ -20,7 +20,7 @@ import frostline_labels as LBL
 from . import up_plan as plan
 from .host import Host
 from .schema import Result
-from .up import COMMAND as UP
+from .specs import UP
 
 
 def execute(a: argparse.Namespace, host: Host) -> Result:

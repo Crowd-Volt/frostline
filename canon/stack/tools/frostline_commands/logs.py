@@ -4,91 +4,15 @@ import argparse
 import json
 import re
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from pathlib import Path
 
 from frostline_report import drop_runtime_lines, js_log_matches
 
 from .host import Host
-from .schema import Command, Result, Route, Visibility, flag
-
-
-@dataclass(frozen=True, slots=True)
-class LogsArgs:
-    js: bool = flag(False, "--js", group="source", action="store_true")
-    native: bool = flag(
-        False,
-        "--native",
-        group="source",
-        action="store_true",
-        help="the app process stderr: the app's own lines (NSLog, print, crashes); --all adds the runtime's",
-    )
-    app_stdout: bool = flag(
-        False,
-        "--app-stdout",
-        group="source",
-        action="store_true",
-        help="the app process stdout",
-    )
-    launcher: bool = flag(
-        False,
-        "--launcher",
-        group="source",
-        action="store_true",
-        help="what the launcher wrote for the run (run-sh.log)",
-    )
-    service: str | None = flag(
-        None,
-        "--service",
-        group="source",
-        metavar="NAME",
-        help="a device service's stderr; `--service list` names the ones this run has",
-    )
-    run: str | None = flag(
-        None,
-        "--run",
-        metavar="NAME",
-        help="read a run record instead of the live session: last, or a run name (frostline run list). Lines are scrubbed of secrets",
-    )
-    all: bool = flag(
-        False,
-        "--all",
-        action="store_true",
-        help="--native: also the runtime's own lines (frostline-*, linux-display, darling:, FLIndiumMetal, unimplemented syscalls, the write guard, objc duplicates inside the runtime), hidden by default",
-    )
-    since: float | None = flag(
-        None, "--since", convert=float, help="js only: the last S seconds"
-    )
-    cursor: int | None = flag(
-        None, "--cursor", convert=int, help="byte offset from a previous call"
-    )
-    broker_window: str | None = flag(
-        None, "--broker-window", visibility=Visibility.HIDDEN
-    )
-    tail: int | None = flag(
-        None,
-        "--tail",
-        convert=int,
-        help="the last N lines (N matches with --grep), read back from the end of the whole file",
-    )
-    head: int | None = flag(
-        None,
-        "--head",
-        convert=int,
-        help="with --run: the first N lines (N matches with --grep) instead of the last",
-    )
-    grep: str | None = flag(
-        None,
-        "--grep",
-        help='a Python regular expression (a|b for "a or b"). With --run the whole file is searched and the answer '
-        "says how many lines matched (matches) and how many it does not show (not_shown)",
-    )
-    level: str | None = flag(
-        None,
-        "--level",
-        choices=["trace", "info", "warn", "error", "fatal"],
-        help="js only: this level and above (L4-0170; errors an app error boundary caught are error)",
-    )
+from .schema import Result
+from .specs import LOGS as LOGS
+from .specs import LogsArgs as LogsArgs
 
 
 def logs(a: LogsArgs | argparse.Namespace, host: Host) -> Result:
@@ -233,45 +157,3 @@ def logs(a: LogsArgs | argparse.Namespace, host: Host) -> Result:
                 f"{int(out['runtime_lines_hidden']):d} runtime lines (frostline-*, linux-display, darling: and their dumps) were skipped: --all shows them, --grep RE searches them"
             )
     return out
-
-
-LOGS = Command(
-    name="logs",
-    args_type=LogsArgs,
-    handler=logs,
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    examples=("frostline logs --native --tail 40", "frostline logs --grep Error"),
-    manifest_verbs={
-        "logs": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 60,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/logs.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-                "frostline_report.py",
-                "frostline_run.py",
-                "frostline_runs.py",
-            ],
-            "policy": ["logs", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-
-COMMANDS = (LOGS,)

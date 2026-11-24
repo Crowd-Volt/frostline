@@ -29,6 +29,9 @@ def sess(device, owner, prefix, **k):
                  'prefix': prefix, 't_up': 1000.0, 'bound_end': 1600.0, 'supervisor_pid': 11, 'internal': False}, **k)
 
 
+from frostline_commands import lifecycle  # noqa: E402
+
+
 class Scan(unittest.TestCase):
     def test_finds_own_device_processes_by_prefix(self):
         with tempfile.TemporaryDirectory() as d:
@@ -138,7 +141,7 @@ class Cli(unittest.TestCase):
         from frostline_run import teardown_reply
 
         remaining = {'kind': 'runtime-processes', 'count': 1}
-        single = F.LIFECYCLE._teardown_result({'ok': False, 'leftover': [4242]})
+        single = lifecycle._teardown_result({'ok': False, 'leftover': [4242]})
         self.assertEqual(e.extra['remaining_resources'], [remaining])
         self.assertEqual(single['remaining_resources'], [remaining])
         self.assertEqual(teardown_reply(e.extra), teardown_reply(single))

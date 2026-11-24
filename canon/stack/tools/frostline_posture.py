@@ -84,29 +84,33 @@ def add_display_parsers(
     sub: argparse._SubParsersAction,
     ex: Callable[..., dict[str, Any]],
     dur_syntax: Callable[[str], float | int | str],
+    *,
+    command: str | None = None,
 ) -> None:
-    po = sub.add_parser(
-        "posture",
-        help="foldable posture of the running device (iOS 27.1+; started with up --posture): half grants the "
-        "division scene region the app reads with reservedRegions(kind:); no panel switch yet",
-        **ex("frostline posture half", "frostline posture open"),
-    )
-    po.add_argument("state", help="closed, half or open")
-    po.add_argument(
-        "--wait",
-        type=float,
-        default=3.0,
-        help="wall seconds to wait for the host to send it (default 3)",
-    )
-    ap_ = sub.add_parser(
-        "appearance",
-        help="switch the running device to light or dark, like simctl ui appearance; it survives relaunch",
-        **ex("frostline appearance dark", "frostline appearance light --wait 5"),
-    )
-    ap_.add_argument("style", help="light or dark")
-    ap_.add_argument(
-        "--wait",
-        type=dur_syntax,
-        default=3.0,
-        help="app seconds to wait for the app to apply it and the screen to settle (default 3)",
-    )
+    if command is None or command == "posture":
+        po = sub.add_parser(
+            "posture",
+            help="foldable posture of the running device (iOS 27.1+; started with up --posture): half grants the "
+            "division scene region the app reads with reservedRegions(kind:); no panel switch yet",
+            **ex("frostline posture half", "frostline posture open"),
+        )
+        po.add_argument("state", help="closed, half or open")
+        po.add_argument(
+            "--wait",
+            type=float,
+            default=3.0,
+            help="wall seconds to wait for the host to send it (default 3)",
+        )
+    if command is None or command == "appearance":
+        ap_ = sub.add_parser(
+            "appearance",
+            help="switch the running device to light or dark, like simctl ui appearance; it survives relaunch",
+            **ex("frostline appearance dark", "frostline appearance light --wait 5"),
+        )
+        ap_.add_argument("style", help="light or dark")
+        ap_.add_argument(
+            "--wait",
+            type=dur_syntax,
+            default=3.0,
+            help="app seconds to wait for the app to apply it and the screen to settle (default 3)",
+        )

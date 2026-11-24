@@ -54,6 +54,9 @@ def write_present(frames_dir, w, h, seq=2, count=1, present_ns=123456789):
     (Path(frames_dir) / 'display.present').write_bytes(hdr)
 
 
+from frostline_commands import tap  # noqa: E402
+
+
 class DeviceProfilesCatalog(unittest.TestCase):
     def test_list_types_returns_five_profiles_with_one_default(self):
         types = DEV.list_types(DEVICES)
@@ -249,10 +252,10 @@ class DynamicFrameAndReadiness(unittest.TestCase):
         with mock.patch.object(F, 'live_session', return_value=s393), \
                 mock.patch.object(F, 'scene_orientation', return_value=1), \
                 mock.patch.object(F, 'send_plan', side_effect=lambda s, p: (sent.append(p) or 1, {'status': 'done'})):
-            r = F.TAP_COMMAND.run(F.TAP_COMMAND.TapArgs(x=392.0, y=851.0), F.CommandHost(vars(F)))
+            r = tap.run(tap.TapArgs(x=392.0, y=851.0), F.CommandHost(vars(F)))
             self.assertTrue(r['ok'])
             with self.assertRaises(F.Fail) as cm:
-                F.TAP_COMMAND.run(F.TAP_COMMAND.TapArgs(x=395.0, y=851.0), F.CommandHost(vars(F)))
+                tap.run(tap.TapArgs(x=395.0, y=851.0), F.CommandHost(vars(F)))
             self.assertEqual(cm.exception.kind, 'usage')
             self.assertEqual(cm.exception.extra['screen'], [393, 852])
 
@@ -260,7 +263,7 @@ class DynamicFrameAndReadiness(unittest.TestCase):
         with mock.patch.object(F, 'live_session', return_value=s440), \
                 mock.patch.object(F, 'scene_orientation', return_value=1), \
                 mock.patch.object(F, 'send_plan', return_value=(1, {'status': 'done'})):
-            r = F.TAP_COMMAND.run(F.TAP_COMMAND.TapArgs(x=435.0, y=950.0), F.CommandHost(vars(F)))
+            r = tap.run(tap.TapArgs(x=435.0, y=950.0), F.CommandHost(vars(F)))
             self.assertTrue(r['ok'])
 
         # Round-trip orientation mapping at 393x852

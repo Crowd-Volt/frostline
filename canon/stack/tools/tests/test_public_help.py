@@ -31,7 +31,7 @@ def all_help():
     return out
 
 
-from frostline_parser import _PROV_ANY  # noqa: E402
+from frostline_parser import _PROV_ANY, public_text  # noqa: E402
 
 
 class PublicHelp(unittest.TestCase):
@@ -40,7 +40,7 @@ class PublicHelp(unittest.TestCase):
         self.assertEqual(bad, [])
 
     def test_strip_shapes(self):
-        t = fl.public_text
+        t = public_text
         self.assertEqual(t('lab 3 v62: relaunch up to N times'), 'relaunch up to N times')
         self.assertEqual(t('two taps in one injector plan (lab 2 P111)'), 'two taps in one injector plan')
         self.assertEqual(t('tap this text (lab 4 L4-0109)'), 'tap this text')

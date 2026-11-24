@@ -26,6 +26,9 @@ APPS = [{'name': 'Hello', 'path': STORE + '/Hello.app', 'shared': True, 'bundle_
         {'name': 'alice/Private', 'path': STORE + '/alice/Private.app', 'owner': 'alice', 'bundle_id': 'dev.example.private'}]
 
 
+from frostline_commands.specs import UP as UP_SPEC  # noqa: E402
+
+
 class FlowAppAsMember(unittest.TestCase):
     def setUp(self):
         self.cwd = Path(scratch_dir(prefix='fl-flowapp-cwd-'))
@@ -91,8 +94,8 @@ class FlowAppAsMember(unittest.TestCase):
             (self.cwd / name).mkdir()
             target = str((self.cwd / name).resolve())
             for argv, call in (
-                (['up', name], lambda a: F.UP_SPEC.handler(F.UP_SPEC.bind(a), F.CommandHost(vars(F)))),
-                (['up', '--app', name], lambda a: F.UP_SPEC.handler(F.UP_SPEC.bind(a), F.CommandHost(vars(F)))),
+                (['up', name], lambda a: UP_SPEC.handler(UP_SPEC.bind(a), F.CommandHost(vars(F)))),
+                (['up', '--app', name], lambda a: UP_SPEC.handler(UP_SPEC.bind(a), F.CommandHost(vars(F)))),
                 (['relaunch', '--app', name], lambda a: F._relaunch_stage({}, a)),
                 (['push-file', name, '-'], F.cmd_push_file),
                 (['data', 'clear', name], F.cmd_data),

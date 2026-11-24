@@ -1,6 +1,7 @@
 """tooling lane (TOOLING-GAP-AUDIT row 1): `frostline run show|list` and `frostline logs --run/--service`, readable by the
 caller without sudo, with secrets scrubbed; DOGFOOD-1 #15: logs --native hides the runtime's own lines.
 Run: python3 -m unittest canon/stack/tools/tests/test_runs.py"""
+import inspect
 import json
 import os
 import sys
@@ -145,8 +146,9 @@ class Scrub(unittest.TestCase):
         self.assertNotIn('hunter2-value', FRU._text('cache refused: hunter2-value', self.scrub))
 
     def test_run_show_passes_the_scrubber(self):
-        src = (HERE / 'frostline_commands/flows.py').read_text()
-        body = src[src.index('def run('):src.index('RUN = Command(')]
+        from frostline_commands.flows import run
+
+        body = inspect.getsource(run)
         self.assertIn('scrub=lambda b: FR.scrub_bytes(b, secrets, redact_ip_email=False)', body)
 
 

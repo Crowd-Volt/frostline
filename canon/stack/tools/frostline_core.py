@@ -79,27 +79,12 @@ from typing import Any, TYPE_CHECKING, Protocol
 import frostline_warm_pool as WP
 import frostline_frame as FRAME   # noqa: E402
 import frostline_type_secret as TS   # cv-ci r2: flow secrets into controlled fields
-import frostline_type_ack as ACK   # hid-typing: acknowledged keys into controlled fields
 from frostline_type_secret import _alnum, _subseq
-from frostline_commands import tap as TAP_COMMAND, up_effects as UP_EFFECTS  # noqa: E402
-from frostline_parser import build_parser, public_text as public_text  # noqa: E402
-from frostline_commands import host_reads  # noqa: E402
-from frostline_commands import observation  # noqa: E402
-from frostline_commands import input as INPUT  # noqa: E402
-from frostline_commands.input import KICK_MS, KICK_PT, SCROLL_MAX_PAGES  # noqa: E402
-from frostline_commands import conditions as CONDITIONS, logs as LOGS  # noqa: E402
-from frostline_commands.conditions import EXPECT_TIMEOUT_S, LOOP_SHARE  # noqa: E402
-from frostline_commands import lifecycle as LIFECYCLE  # noqa: E402
-from frostline_commands import flows as FLOWS  # noqa: E402
-from frostline_commands import capture as CAPTURE  # noqa: E402
 from frostline_commands.host import Host as CommandHost  # noqa: E402
-from frostline_commands.registry import COMMANDS  # noqa: E402
-from frostline_commands.schema import Converter as CommandConverter  # noqa: E402
-from frostline_commands.status import COMMAND as STATUS_SPEC  # noqa: E402,F401
-from frostline_commands.tap import COMMAND as TAP_SPEC  # noqa: E402,F401
-from frostline_commands.up import COMMAND as UP_SPEC  # noqa: E402
+from frostline_commands.defaults import EXPECT_TIMEOUT_S, KICK_MS, KICK_PT, LOOP_SHARE, SCROLL_MAX_PAGES  # noqa: E402
 
 if TYPE_CHECKING:
+    import frostline_net_probe as NP
     from frostline_adapters.tap_shadow import LegacySession, LegacyTapShadow
 
 CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
@@ -287,7 +272,6 @@ CALL = {'argv': sys.argv[1:]}
 # devx DX-0004: TTY-aware output. JSON (the agent contract) when stdout is not a terminal or with --json; on a terminal
 # the same objects are rendered as a few plain lines by frostline_human.py. --json/-v/-q are accepted anywhere.
 import frostline_posture as POSTURE  # noqa: E402
-import frostline_net_probe as NP  # noqa: E402
 import frostline_open_url as URL  # noqa: E402
 import frostline_markers as MK  # noqa: E402
 from frostline_report import js_http_endpoint, js_redact  # noqa: E402
@@ -4323,7 +4307,9 @@ warm_pool_file_read = _warm_partial(WP.warm_pool_file_read, _warm_cli)
 
 
 def _launch_up(a):
-    return UP_EFFECTS.execute(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import up_effects
+
+    return up_effects.execute(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def up_poll_verdict(s, sid, supervisor_running):
@@ -4492,7 +4478,9 @@ def cmd_test(a):
     # XCTest UI tests take screenshots and compare pixels inside the device: run_test holds a pixel lease on each test
     # session's own frames once that session is launched (the lease cannot be taken here: no test device exists yet, and
     # another live device's session is not the test's)
-    return LIFECYCLE.run_test(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import lifecycle
+
+    return lifecycle.run_test(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def _test_session_plan(a, ft, xr, cfg, skip, note):
@@ -6107,11 +6095,15 @@ def _forward_rows(devdir, rows):
 
 
 def cmd_ps(a):
+    from frostline_commands import host_reads
+
     return host_reads.ps(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def cmd_down(a):
-    return LIFECYCLE.down(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import lifecycle
+
+    return lifecycle.down(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def shutdown_resources(s, left=None):
@@ -6405,6 +6397,8 @@ def cmd_status_config():
 
 
 def cmd_devices(a):
+    from frostline_commands import host_reads
+
     return host_reads.devices(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
@@ -6582,7 +6576,9 @@ WAIT_GRACE_S = 8.0   # how long `wait --for first-ui|ready` lets an `up` started
 
 
 def cmd_wait(a):
-    return CONDITIONS.wait(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import conditions
+
+    return conditions.wait(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 # render cost of a native frame, ms (typical for an 8-core arm64 box: lab 3 v152 measured 56-57 at 3x and 27 at 2x; tooling measured 41-43 at 3x on
@@ -6609,11 +6605,13 @@ def status_limits(s=None):
     return out
 
 
-def _probe() -> NP.Probe:
+def _probe() -> "NP.Probe":
+    import frostline_net_probe as NP
+
     return NP.Probe(live_session, text_cmd, Fail, DEVICE)
 
 
-def net(a: argparse.Namespace) -> NP.Record:
+def net(a: argparse.Namespace) -> "NP.Record":
     return _probe().run(a)
 
 
@@ -6676,6 +6674,8 @@ def native_raw_orphans(remove=False):
 
 
 def cmd_gc(a):
+    from frostline_commands import host_reads
+
     return host_reads.gc(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
@@ -6931,10 +6931,14 @@ def open_url(a: argparse.Namespace) -> URL.Record:
 
 
 def cmd_look(a):
+    from frostline_commands import observation
+
     return observation.look(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def cmd_screenshot(a, *, on_frame=None):
+    from frostline_commands import observation
+
     return observation.screenshot(a, CommandHost(globals(), entry_file=CLI_FILE), on_frame=on_frame)
 
 
@@ -7319,7 +7323,9 @@ def cmd_multitouch(a):
 
 
 def cmd_swipe(a):
-    return INPUT.swipe(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import input
+
+    return input.swipe(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def _record_time_scale(s):
@@ -7684,7 +7690,9 @@ def pixel_lease(s, fresh=True, fresh_timeout=None):
 
 
 def cmd_record(a, *, session=None, redact=lambda value: value):
-    return CAPTURE.record(a, CommandHost(globals(), entry_file=CLI_FILE), session=session, redact=redact)   # holds its own pixel lease
+    from frostline_commands import capture
+
+    return capture.record(a, CommandHost(globals(), entry_file=CLI_FILE), session=session, redact=redact)   # holds its own pixel lease
 
 
 # ------------------------------------------------------------------------------------------- capture (lab 5 r6, plan part D)
@@ -8266,7 +8274,9 @@ def _unmask(value, copy, original):
 
 
 def cmd_motion(a):
-    return CAPTURE.motion(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import capture
+
+    return capture.motion(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def _read_crawl(path):
@@ -8727,7 +8737,9 @@ def wait_label_hints(nodes, label, contains):
 
 
 def cmd_wait_for(a):
-    return CONDITIONS.wait_for(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import conditions
+
+    return conditions.wait_for(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def tree_diff(prev, cur):
@@ -8793,7 +8805,9 @@ def _type_target(s, a):
         fields = [node]
 
         def tap_it():
-            return TAP_COMMAND.run(TAP_COMMAND.TapArgs(x=cx, y=cy), CommandHost(globals(), entry_file=CLI_FILE))
+            from frostline_commands import tap
+
+            return tap.run(tap.TapArgs(x=cx, y=cy), CommandHost(globals(), entry_file=CLI_FILE))
     else:
         ns = parser().parse_args(['tap-label', a.into, '--wait', str(a.into_wait)] + (['--index', str(a.index)] if a.index is not None else []))
         hits, nodes = find_nodes(s, ns)
@@ -8857,6 +8871,9 @@ def _submit_key(s, key):
 def _classify_focused_field_secure(s, focus=None, info=None, query_if_missing=True):
     """Classify the currently focused text field for the journal: True (secure), False (proved non-secure), or 'unknown'.
     Fail-closed: recipe save emits literal text ONLY when field_secure is False."""
+
+    import frostline_type_ack as ACK
+
     if info:
         if info.get('secure') or str(info.get('label') or '').strip().lower() == SECURE_FIELD_LABEL:
             return True
@@ -8903,7 +8920,9 @@ def _classify_focused_field_secure(s, focus=None, info=None, query_if_missing=Tr
 
 
 def cmd_type(a, *, secret_text=None):
-    return INPUT.type_text(a, CommandHost(globals(), entry_file=CLI_FILE), secret_text=secret_text)
+    from frostline_commands import input
+
+    return input.type_text(a, CommandHost(globals(), entry_file=CLI_FILE), secret_text=secret_text)
 
 
 def _type_text(a, *, secret_text=None):
@@ -9190,6 +9209,8 @@ class _AckQuery:
         self.s, self.before, self.saw_secure = s, '', False
 
     def read(self) -> str | None:
+        import frostline_type_ack as ACK
+
         q = text_cmd(self.s, 'query', forget=True)
         if q.get('status') != 'ok' or not q.get('still_first_responder'):
             return None
@@ -9204,6 +9225,8 @@ class _AckQuery:
         return v
 
     def measure(self, _before: str, value: str, text: str) -> tuple[int, int] | None:
+        import frostline_type_ack as ACK
+
         return ACK.split(self.before, value, text)
 
 
@@ -9227,6 +9250,8 @@ class _AckTree:
         return None if mark is None or mark[1] is None else str(mark[1])
 
     def _values(self) -> dict[tuple, str] | None:
+        import frostline_type_ack as ACK
+
         caps: list = []
         self.labels = {}
         now = _input_values(self.s, self.cls, caps, self.labels)
@@ -9250,6 +9275,8 @@ class _AckTree:
         return self.before
 
     def read(self) -> str | None:
+        import frostline_type_ack as ACK
+
         now = self._values()
         if now is None:
             return None
@@ -9268,6 +9295,8 @@ class _AckTree:
         return now.get(self.field)
 
     def measure(self, _before: str, value: str, text: str) -> tuple[int, int] | None:
+        import frostline_type_ack as ACK
+
         if self.before and not self.empty_known and not value.startswith(self.before) and ACK.split('', value, text):
             self.before = ''   # an older observer's "before" was the placeholder: judged from empty from now on
         return ACK.split(self.before, value, text)
@@ -9328,6 +9357,9 @@ def ack_type(s: dict, text: str, keys: list, *, secret: bool, sensitive: bool = 
     'verify' with what was typed and what the field shows. SECRET (a flow or --secret value) reads the tree with forgotten
     reads and never queries; a secret or a secure field (SENSITIVE, or seen secure while typing) reports lengths and positions
     only."""
+
+    import frostline_type_ack as ACK
+
     cls = (focus or {}).get('responder') or (focus or {}).get('field_class')
     reader = _AckTree(s, text, cls) if secret or TS.FORGET_READS[0] else _AckQuery(s)
     before = reader.start()
@@ -9364,6 +9396,9 @@ def _ack_erase(s: dict, count: int, cls: str | None, sensitive: bool) -> dict:
     """hid-typing: Maestro eraseText into a controlled field, one acknowledged backspace at a time. While a secret's reads are
     forgotten the field is read from the tree (no query): the field the secret went into, the one input of its class, else the
     one a first backspace shortens. A secret or a secure field reports lengths only. Never ok without the field read."""
+
+    import frostline_type_ack as ACK
+
     tree = bool(TS.FORGET_READS[0])
     reader = _AckTree(s, '', cls) if tree else _AckQuery(s)
     if reader.start() is None:
@@ -9782,7 +9817,9 @@ def _held(s):
 
 
 def cmd_key(a):
-    return INPUT.key(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import input
+
+    return input.key(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def still_rectangles(rect, watch, size=None):
@@ -9850,7 +9887,9 @@ def _moving_words(m, part=False):
 
 
 def cmd_wait_stable(a):
-    return CONDITIONS.wait_stable(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import conditions
+
+    return conditions.wait_stable(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def watch_home(s, timeout, tree_period=0.5):
@@ -9865,7 +9904,9 @@ def watch_home(s, timeout, tree_period=0.5):
 
 
 def cmd_wait_home(a):
-    return CONDITIONS.wait_home(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import conditions
+
+    return conditions.wait_home(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 # the runtime's own stderr lines, and the pieces of its multi-line dumps (xpc dictionaries: tab-indented "KEY" => ..., lone braces)
@@ -9944,7 +9985,9 @@ def _readable_runs(limit, internal=False, own=False):
 
 
 def cmd_run(a):
-    return FLOWS.run(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import flows
+
+    return flows.run(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def _log_source(run, session):
@@ -9968,7 +10011,9 @@ def _logs_of_run(a):
 
 
 def cmd_logs(a):
-    return LOGS.logs(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import logs
+
+    return logs.logs(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 # L4-0170: rows carry RCTLogLevel numbers (rctlog) or nothing (older exception rows); `logs` names the level so an agent can
@@ -11282,7 +11327,9 @@ class Expect:
 
 
 def cmd_expect(a):
-    return CONDITIONS.expect(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import conditions
+
+    return conditions.expect(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 EXPECT_ACTIONS = ('tap', 'double-tap', 'swipe', 'hold', 'key', 'type', 'tap-label', 'back', 'pinch')
@@ -11333,6 +11380,8 @@ def scrollers_to_interface(o, scrollers):
 
 
 def cmd_ui_tree(a):
+    from frostline_commands import observation
+
     return observation.ui_tree(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
@@ -11682,7 +11731,9 @@ def _tap_actionable(node):
 
 
 def cmd_tap_label(a):
-    return INPUT.tap_label(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import input
+
+    return input.tap_label(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 BACK_LABELS = ('Go back', 'Back')
@@ -11800,7 +11851,9 @@ def back_edge(o, size=None):
 
 
 def cmd_back(a):
-    return INPUT.back(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import input
+
+    return input.back(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 RELAUNCH_MIN_REMAINING_S = 90.0
@@ -11819,7 +11872,9 @@ RELAUNCH_DEFAULT_RESET = []
 
 
 def cmd_relaunch(a):
-    return LIFECYCLE.relaunch(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import lifecycle
+
+    return lifecycle.relaunch(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def _generation(fr):
@@ -12144,6 +12199,8 @@ def cmd_snapshot(a):
 
 
 def cmd_doctor(a):
+    from frostline_commands import host_reads
+
     return host_reads.doctor(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
@@ -13775,6 +13832,8 @@ def flow_step(s, st, out_dir, state):
 
 
 def _flow_step(s, st, out_dir, state):
+    import frostline_type_ack as ACK
+
     cmd, arg = st['cmd'], st['arg']
     if cmd not in FOCUS_KEEPING_STEPS:
         TS.LAST_FIELD[0] = None   # hid-typing: the field a secret went into is remembered only until focus or screen may move
@@ -14540,7 +14599,9 @@ def cmd_dev(a):
 
 
 def cmd_flow(a, *, inline=None):
-    return FLOWS.flow(a, CommandHost(globals(), entry_file=CLI_FILE), inline=inline)
+    from frostline_commands import flows
+
+    return flows.flow(a, CommandHost(globals(), entry_file=CLI_FILE), inline=inline)
 
 
 def flow_launch_options(session, variant, clock):
@@ -14967,6 +15028,15 @@ class JsonParser(argparse.ArgumentParser):
         sys.exit(EXIT['usage'])
 
 
+class _FullGrammarRequired(Exception):
+    """Retry a failed parse to produce the full CLI's usage and suggestions."""
+
+
+class _DispatchParser(JsonParser):
+    def error(self, message):
+        raise _FullGrammarRequired(message)
+
+
 ADVANCED = '--help-all' in sys.argv
 _ROOT_PARSER = []   # the built root parser, for did-you-mean in JsonParser.error
 
@@ -14994,6 +15064,8 @@ DEVICE_SETTING_FLAGS = (('reducemotion', 'reduce_motion'), ('nonblinkingcursor',
 
 
 def _add_registered_parser(sub, command, *, name=None, examples=None):
+    from frostline_commands.schema import Converter as CommandConverter
+
     return command.add_parser(
         sub.add_parser, advanced=ADVANCED, name=name, examples=examples,
         converters={CommandConverter.COORD_OR_REF: coord_or_ref,
@@ -15001,24 +15073,39 @@ def _add_registered_parser(sub, command, *, name=None, examples=None):
                     CommandConverter.MILLISECONDS: dur_ms,
                     CommandConverter.MINUTES: CU.minutes},
         actions={CommandConverter.ORDERED_ARG: _OrderedArg},
-        help_suffixes={'minutes': _MINUTES_LIMIT_HELP} if command is UP_SPEC else {},
+        help_suffixes={'minutes': _MINUTES_LIMIT_HELP} if command.name == 'up' else {},
     )
 
 
 def _input_options(choices: dict[str, argparse.ArgumentParser]) -> None:
     for name in EXPECT_ACTIONS:
-        add_expect_args(choices[name])
+        if name in choices:
+            add_expect_args(choices[name])
     for name in ROW_ACTIONS:
-        add_settle_args(choices[name], default=name in SETTLE_ACTIONS)
+        if name in choices:
+            add_settle_args(choices[name], default=name in SETTLE_ACTIONS)
 
 
-def parser():
+def parser(*, command=None):
+    from frostline_parser import build_parser
+
     root = build_parser(
-        JsonParser, __doc__.split('\n\n')[0], _add_registered_parser, adv, dur_syntax,
-        _input_options, PUSH_PLACES,
+        JsonParser if command is None else _DispatchParser,
+        __doc__.split('\n\n')[0], _add_registered_parser, adv, dur_syntax,
+        _input_options, PUSH_PLACES, command=command,
     )
-    _ROOT_PARSER[:] = [root]
+    if command is None:
+        _ROOT_PARSER[:] = [root]
     return root
+
+
+def _parse_dispatch(argv):
+    if argv and not argv[0].startswith('-') and not CU.help_requested(argv):
+        try:
+            return parser(command=argv[0]).parse_args(argv)
+        except _FullGrammarRequired:
+            pass
+    return parser().parse_args(argv)
 
 
 def _launch_caches(app_run):
@@ -16186,7 +16273,9 @@ def _ls_prep_once(app, me, env):
 
 
 def cmd_add(a):
-    return LIFECYCLE.add(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import lifecycle
+
+    return lifecycle.add(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 class _Null:
@@ -16203,11 +16292,15 @@ def warm_shots_dir(member=None):
 
 
 def cmd_evidence(a):
+    from frostline_commands import observation
+
     return observation.evidence(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def cmd_data(a):
-    return LIFECYCLE.data(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import lifecycle
+
+    return lifecycle.data(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 PUSH_PLACES = {   # canon4.26 goal 2 (wave 5): where `frostline push-file` puts a file in the app's home (its data container)
@@ -16337,7 +16430,9 @@ def shlex_quote(x):
 
 
 def cmd_remove(a):
-    return LIFECYCLE.remove(a, CommandHost(globals(), entry_file=CLI_FILE))
+    from frostline_commands import lifecycle
+
+    return lifecycle.remove(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def apps_with_up_names(apps, caller):
@@ -16960,7 +17055,7 @@ def main(*, session_limit=None):
                                 (argv[0] in ('up', 'relaunch', 'test') and '--clear-state' not in argv)):   # L4-0228 (#438 review L2): a command's own --force is kept
         argv = [x for x in argv if x != '--force']
     try:
-        a = parser().parse_args(argv)
+        a = _parse_dispatch(argv)
     except SystemExit as e:
         sys.exit(EXIT['usage'] if e.code else 0)
     if a.dev_overlay is not None and a.cmd != 'up':
@@ -17011,7 +17106,9 @@ def main(*, session_limit=None):
     if _DEV_ARG == 'auto' and a.cmd != 'up':   # lab 4 L4-0097
         emit({'ok': False, 'cmd': a.cmd, 'error': 'usage', 'message': '--device auto is for up; name the device'})
         sys.exit(EXIT['usage'])
-    registered = next((entry for entry in COMMANDS if entry.name == a.cmd), None)
+    from frostline_commands import registry
+
+    registered = next((entry for entry in registry.COMMANDS if entry.name == a.cmd), None)
     tap_shadow = None
     disarm = lambda: None   # noqa: E731
     try:
