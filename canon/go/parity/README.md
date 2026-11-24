@@ -41,3 +41,25 @@ replaying caller's home directory.
 Call `parity.Replay` from Go tests with the real dispatch entry point and port
 fakes. The callback receives the request and recorded evidence. The
 comparator retains the expected output separately.
+
+The Wave 2 extension uses the same Hello device and runs after the initial
+live cases. It adds examples for held and repeated input, pan easing,
+compact look rows, native screenshot output, exact disappearance, and
+masked screen settling. Its secret-typing input is synthetic.
+
+The lost-reply proof exercises the sealed Python service directly on a
+dedicated lab device. It blocks the reply pipe, waits for the device input
+receipt, and kills that one service process. A passing run records one
+completed receipt and zero reply bytes. For example, after launching a
+ready device whose session name matches its device name, set `device` to
+that name and run from the repository root.
+
+```sh
+sudo -n -u frostline /usr/bin/python3 - \
+    /opt/frostline/bin/frostline "$device" "/var/lib/frostline/runs/$device/session.json" \
+    tap 20 500 --no-wait < canon/proofs/corpus_lost_reply.py
+```
+
+Use `--stdin-b64` before the service binary for a synthetic stdin fixture.
+Keep the fault probe on its own device so output receipts can be attributed
+to the call.

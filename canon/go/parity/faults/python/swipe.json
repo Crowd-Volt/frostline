@@ -1,0 +1,27 @@
+{
+  "argv": [
+    "/opt/frostline/bin/frostline",
+    "--device",
+    "c-66cc10c8ed6246",
+    "--json",
+    "swipe",
+    "160",
+    "550",
+    "160",
+    "430",
+    "120",
+    "--no-wait"
+  ],
+  "stdin": "",
+  "pid": 14541,
+  "exit": -9,
+  "stdout": "",
+  "stderr": "",
+  "receipts": [
+    {
+      "plan": 4,
+      "status": "done",
+      "errno": 0
+    }
+  ]
+}

@@ -1,0 +1,279 @@
+[
+  {
+    "verb": "tap",
+    "name": "hold",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "tap",
+      "20",
+      "500",
+      "--hold",
+      "100",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "index": 43
+  },
+  {
+    "verb": "tap",
+    "name": "missing-aim",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "tap",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "index": 44
+  },
+  {
+    "verb": "tap-label",
+    "name": "missing-label",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "tap-label",
+      "CorpusMissingLabel",
+      "--exact",
+      "--wait",
+      "0.1",
+      "--no-settle"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "index": 45
+  },
+  {
+    "verb": "type",
+    "name": "secret-unfocused",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "type",
+      "--secret",
+      "--no-verify",
+      "--no-check",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "index": 46,
+    "stdin": "c3ludGhldGljLWNvcnB1cy1pbnB1dAo="
+  },
+  {
+    "verb": "key",
+    "name": "repeat-hold",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "key",
+      "escape",
+      "--count",
+      "2",
+      "--gap",
+      "20ms",
+      "--hold",
+      "30ms",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "index": 47
+  },
+  {
+    "verb": "key",
+    "name": "unknown-key",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "key",
+      "not-a-key",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "index": 48
+  },
+  {
+    "verb": "swipe",
+    "name": "eased-pan",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "swipe",
+      "160",
+      "550",
+      "160",
+      "430",
+      "--duration",
+      "120",
+      "--curve",
+      "pan",
+      "--no-kick",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "index": 49
+  },
+  {
+    "verb": "look",
+    "name": "only-buttons",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "look",
+      "buttons.png",
+      "--only",
+      "buttons"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "index": 50
+  },
+  {
+    "verb": "screenshot",
+    "name": "native-one",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "screenshot",
+      "native.png",
+      "--native",
+      "--scale",
+      "1"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "index": 51
+  },
+  {
+    "verb": "wait-for",
+    "name": "gone-exact",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "wait-for",
+      "CorpusMissingLabel",
+      "--gone",
+      "--exact",
+      "--timeout",
+      "1"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "index": 52
+  },
+  {
+    "verb": "wait-stable",
+    "name": "ignore-status",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "wait-stable",
+      "100",
+      "--whole",
+      "--ignore",
+      "0,0,402,70",
+      "--timeout",
+      "2"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "index": 53
+  },
+  {
+    "verb": "back",
+    "name": "failed-expectation",
+    "argv": [
+      "--device",
+      "{device}",
+      "--json",
+      "back",
+      "--timeout",
+      "1",
+      "--expect-visible",
+      "CorpusMissingLabel",
+      "--expect-timeout",
+      "0.1",
+      "--no-wait"
+    ],
+    "env": {
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME": "{home}",
+      "TERM": "dumb"
+    },
+    "index": 54
+  }
+]

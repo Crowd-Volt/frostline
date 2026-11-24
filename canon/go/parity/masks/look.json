@@ -13,5 +13,15 @@
     "stream": "stdout",
     "pattern": "\"last_look_s_ago\":\\s*[0-9]+(?:\\.[0-9]+)?",
     "reason": "Elapsed time since the previous look varies with caller scheduling."
+  },
+  {
+    "stream": "stdout",
+    "pattern": "\"gen\":\\s*[0-9]+",
+    "reason": "The accessibility snapshot gets a new generation at session start."
+  },
+  {
+    "stream": "stdout",
+    "pattern": "~s[0-9]+\"",
+    "reason": "Compact element references embed the session-local snapshot generation."
   }
 ]

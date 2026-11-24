@@ -13,5 +13,10 @@
     "stream": "stdout",
     "pattern": "\"tap\":\\[201\\.[12],",
     "reason": "The fixture\u2019s hit center rounds to either 201.1 or 201.2 points while its bounds and target stay fixed."
+  },
+  {
+    "stream": "stdout",
+    "pattern": "\"[1-9][0-9]?:[0-5][0-9]\u202f(?:AM|PM)\"",
+    "reason": "The accessibility node for the status-bar clock reports host time."
   }
 ]
