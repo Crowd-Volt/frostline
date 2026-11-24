@@ -93,7 +93,9 @@ def check(mode):
         with tempfile.TemporaryDirectory(prefix='nilaway-') as bin_dir:
             tool_env = dict(env, GOBIN=bin_dir, GOFLAGS='-mod=readonly')
             run('go', '-C', ROOT / 'tools', 'install', 'go.uber.org/nilaway/cmd/nilaway', env=tool_env)
-            run(Path(bin_dir) / 'nilaway', '-include-pkgs=frostline/', './...', env=env)
+            # GOMEMLIMIT keeps nilaway under pr_check's 3 GB cap: MEASURED 2.50 -> 1.90 GiB on main b8a0e0616 and
+            # 2.92 -> 2.02 GiB with net/http linked (PR #1489), +4 s wall (inbox/go-core/w2-serve-nilaway-peak.txt).
+            run(Path(bin_dir) / 'nilaway', '-include-pkgs=frostline/', './...', env={**env, 'GOMEMLIMIT': '1800MiB'})
     if mode in ('all', 'tests'):
         run('bash', ROOT.parent / 'stack/kit/go-pins.sh', env=env)
         run('go', 'vet', './...', env=env)
