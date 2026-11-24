@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Tue, 24 Nov 2026 13:00:28 +0000
+Subject: [PATCH] fix(darling): release unaligned Mach out-of-line mappings (D265)
+
+The self-target Mach deallocate trap passes the byte range directly to
+Linux munmap. DisplayHost receives zero-copy out-of-line data at an
+offset within a mapped page. The release therefore reaches munmap with
+an unaligned start and fails with EINVAL, leaving the backing memfd mapped.
+
+Match the XNU byte-range contract on the ARM64 host. Align the start
+down and carry its offset into the length, whose end Linux rounds up.
+The earlier address-plus-size overflow check also bounds size plus offset.
+---
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -842,41 +842,52 @@
++#if defined(__aarch64__) || defined(__arm64__)
++#define ARM64_MACH_VM_PAGE_MASK 0xfffULL /* measured Linux ARM64 lane: 4 KiB */
++#endif
++
+ kern_return_t _kernelrpc_mach_vm_deallocate_trap_impl(
+ 				mach_port_name_t target,
+ 				mach_vm_address_t address,
+ 				mach_vm_size_t size
+ )
+ {
+ 	int ret;
+ 
+ 	if (target != 0 && target != mach_task_self())
+ 	{
+ 		int code = dserver_rpc_mach_vm_deallocate(target, address, size);
+ 
+ 		if (code < 0) {
+ 			__simple_printf("mach_vm_deallocate failed (internally): %d\n", code);
+ 			__simple_abort();
+ 		}
+ 
+ 		return code;
+ 	}
+ 	else
+ 	{
+ 		// XNU returns KERN_INVALID_ARGUMENT for address overflow, 
+ 		// and allows NULL address if size is 0.
+ 		if (address + size < address)
+ 		{
+ 			return KERN_INVALID_ARGUMENT;
+ 		}
+ 
+ 		if (size == (mach_vm_offset_t)0)
+ 		{
+ 			return KERN_SUCCESS;
+ 		}
+ 
++#if defined(__aarch64__) || defined(__arm64__)
++		// Mach deallocates every page touched by the byte range. Linux
++		// rounds the length up but requires a page-aligned start.
++		mach_vm_size_t offset = address & ARM64_MACH_VM_PAGE_MASK;
++		address -= offset;
++		size += offset;
++#endif
+ 		ret = munmap((void*)address, size);
+ 
+ 		if (ret == -1)
+ 			return KERN_FAILURE;
+ 
+ 		return KERN_SUCCESS;
+ 	}
+ }
+@@ -921,6 +932,5 @@
+ #if defined(__aarch64__) || defined(__arm64__)
+ #define ARM64_MACH_VM_MIN 0x100000000ULL /* 4 GiB */
+ #define ARM64_MACH_VM_LIMIT 0x800000000000ULL /* 2^47 */
+-#define ARM64_MACH_VM_PAGE_MASK 0xfffULL /* measured Linux ARM64 lane: 4 KiB */
+ 
+ /* A 64-bit Darwin heap pointer must fit both objc's 47-bit class-data mask
