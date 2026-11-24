@@ -674,3 +674,42 @@ func check(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+func TestCallOriginAndDirectoryChangeEvent(t *testing.T) {
+	c := sampleCall()
+	c.Origin = OriginCodeMode
+	payload := payloadOf(t, c)
+	frame, err := Decode(FromClient, payload)
+	check(t, err)
+	got, ok := frame.(Call)
+	if !ok || got.Origin != OriginCodeMode || !got.Origin.Restricted() {
+		t.Fatalf("origin lost in transit: %#v", frame)
+	}
+	bad := strings.Replace(string(payload), "code_mode", "root", 1)
+	if _, decodeErr := Decode(FromClient, []byte(bad)); !errors.Is(decodeErr, ErrProtocol) {
+		t.Fatalf("unknown origin: %v", decodeErr)
+	}
+	event := Event{Kind: EventRWDirDeleted, Data: json.RawMessage(`{"name":"map-0","paths":["nested/a","b"]}`)}
+	frame, err = Decode(FromServer, payloadOf(t, event))
+	check(t, err)
+	decoded, ok := frame.(Event)
+	if !ok {
+		t.Fatalf("unexpected event: %#v", frame)
+	}
+	change, err := DecodeEvent(decoded)
+	check(t, err)
+	if change.Name != "map-0" || len(change.Paths) != 2 || change.Paths[0] != "nested/a" {
+		t.Fatalf("directory changes lost in transit: %+v", change)
+	}
+	for _, data := range []string{
+		`{"name":"../map","paths":[]}`,
+		`{"name":"map","paths":["../../a"]}`,
+		`{"name":"map","paths":["/abs"]}`,
+		`{"name":"map","paths":[null]}`,
+		`{"name":"map","paths":[],"paths":[]}`,
+	} {
+		if _, decodeErr := DecodeEvent(Event{Kind: EventRWDirDeleted, Data: json.RawMessage(data)}); !errors.Is(decodeErr, ErrProtocol) {
+			t.Errorf("accepted invalid changes %s: %v", data, decodeErr)
+		}
+	}
+}

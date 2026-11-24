@@ -148,10 +148,13 @@ func argparseNegative(t string) bool {
 // plainTokens refuses a token that stands alone on the command line (a positional, or one value of a multi-value option)
 // and that the CLI could read as something else: one led by "-" (an option to argparse, or to the CLI's global-option
 // scan, which reads the flat argv before the verb's parser does) unless argparse itself takes it as a negative number,
-// and the end-of-options marker.
+// and the end-of-options marker. A lone hyphen is a positional in argparse and names stdin/stdout.
 func plainTokens(a *schema.Argument, tokens []string) error {
 	for _, t := range tokens {
-		if t == "--" || (strings.HasPrefix(t, "-") && !argparseNegative(t)) {
+		if t == "-" && (a.IOKind == schema.InFile || a.IOKind == schema.OutFile) {
+			continue
+		}
+		if strings.HasPrefix(t, "-") && !argparseNegative(t) {
 			return fmt.Errorf("%w: %s value %q could be read as an option", ErrUnencodable, a.Name, t)
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -28,6 +29,11 @@ func TestTheLegacyCLIReadsTheCanonicalArgvAsTheCallMeansIt(t *testing.T) {
 		{argv: []string{"tap", "--text=--run-owner-only"}, device: "d1", wantKey: "text", want: "--run-owner-only"},
 		{argv: []string{"tap", "--text=--force"}, device: "d1", wantKey: "text", want: "--force"},
 		{argv: []string{"tap", "--text=--"}, device: "d1", wantKey: "text", want: "--"},
+		{argv: []string{"screenshot", "-"}, device: "d1", wantKey: "path", want: "-"},
+		{argv: []string{"devices", "--", "types"}, device: "d1", owner: true, wantKey: "action", want: "types"},
+		{argv: []string{"devices", "--all"}, device: "d1", wantKey: "all", want: true},
+		{argv: []string{"multitouch", "--surprise-key=--", "/gesture.json"}, device: "d1", wantKey: "surprise_key", want: "--"},
+		{argv: []string{"multitouch", "--keep-target=--device=evil", "/gesture.json"}, device: "d1", wantKey: "keep_target", want: []any{"--device=evil"}},
 		{argv: []string{"tap", "--text=-x"}, wantKey: "text", want: "-x"},
 		{argv: []string{"tap", "@e2~s1"}, device: "d1", owner: true, wantKey: "x", want: "@e2~s1"},
 		{argv: []string{"tap", "--", "-5", "7"}, device: "d1", wantKey: "y", want: 7.0},
@@ -39,7 +45,7 @@ func TestTheLegacyCLIReadsTheCanonicalArgvAsTheCallMeansIt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%q: %v", c.argv, err)
 		}
-		canon, err := CanonicalArgv(cat, "tap", parsed.Args)
+		canon, err := CanonicalArgv(cat, parsed.Verb, parsed.Args)
 		if err != nil {
 			t.Fatalf("%q: %v", c.argv, err)
 		}
@@ -50,7 +56,7 @@ func TestTheLegacyCLIReadsTheCanonicalArgvAsTheCallMeansIt(t *testing.T) {
 		if c.device != "" {
 			full = append(full, "--device", c.device)
 		}
-		full = append(append(full, "tap"), canon...)
+		full = append(append(full, parsed.Verb), canon...)
 		b, _ := json.Marshal(full) //nolint:errchkjson // strings
 		lines.Write(append(b, '\n'))
 		expect = append(expect, map[string]any{"device": c.device, "owner": c.owner, "key": c.wantKey, "want": c.want, "argv": full})
@@ -80,7 +86,7 @@ func TestTheLegacyCLIReadsTheCanonicalArgvAsTheCallMeansIt(t *testing.T) {
 		if got.Device != nil {
 			dev = *got.Device
 		}
-		if dev != e["device"] || got.RunOwnerOnly != e["owner"] || got.Args[e["key"].(string)] != e["want"] { //nolint:forcetypeassert // test table
+		if dev != e["device"] || got.RunOwnerOnly != e["owner"] || !reflect.DeepEqual(got.Args[e["key"].(string)], e["want"]) { //nolint:forcetypeassert // test table
 			t.Errorf("%v: CLI saw device %q run_owner_only %v %s=%v; want %v", e["argv"], dev, got.RunOwnerOnly,
 				e["key"], got.Args[e["key"].(string)], e) //nolint:forcetypeassert // test table
 		}

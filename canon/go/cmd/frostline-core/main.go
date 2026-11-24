@@ -60,6 +60,13 @@ func switching(lock string) error {
 type legacyBridge struct{ r *legacy.Runner }
 
 func (b legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome {
+	iodir, err := b.privateIO(ctx, c)
+	if err != nil {
+		return artifactFailure(c, false, err)
+	}
+	if iodir != "" {
+		defer func() { _ = os.RemoveAll(iodir) }()
+	}
 	argv := []string{}
 	if c.RunOwnerOnly {
 		argv = append(argv, "--run-owner-only") // the CLI's own Code Mode custody recheck
@@ -78,7 +85,7 @@ func (b legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome 
 		cols = c.TTY.Cols
 	}
 	res, err := b.r.Run(ctx, &legacy.Request{Stdin: c.Stdin, Stdout: c.Stdout, Stderr: c.Stderr, Env: c.Env, Argv: argv,
-		Account: account, Output: string(c.Output), Cols: cols, Commit: c.Commit})
+		Account: account, IODir: iodir, Output: string(c.Output), Cols: cols, Commit: c.Commit})
 	switch {
 	case errors.Is(err, legacy.ErrNotCommitted):
 		// The sender or its authorization changed between admission and the CLI's start: nothing started.
@@ -94,6 +101,11 @@ func (b legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome 
 		// The CLI said success but its output did not all arrive (or did not all leave): not a success.
 		return service.Outcome{Code: 22, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure,
 			Message: "the command's output was cut off: " + err.Error(), Effect: wire.EffectUnknown}}
+	}
+	if err == nil && res.Code == 0 && iodir != "" && c.Verb == "screenshot" {
+		if err := sendScreenshot(c, iodir); err != nil {
+			return artifactFailure(c, true, err)
+		}
 	}
 	return service.Outcome{Code: res.Code, Started: res.Started}
 }
@@ -175,6 +187,10 @@ func serve(args []string) error {
 	l, err := local.SystemdListener()
 	if err != nil {
 		return fmt.Errorf("socket: %w", err)
+	}
+	defer func() { _ = l.Close() }()
+	if err := sweepPrivateIO(*state); err != nil {
+		return err
 	}
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)

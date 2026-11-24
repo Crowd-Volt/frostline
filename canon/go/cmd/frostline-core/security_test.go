@@ -376,3 +376,25 @@ func TestAHandedConnectionIsRefusedBeforeItIsQueued(t *testing.T) {
 		t.Fatalf("a sandboxed writer on a busy device was not refused on arrival: %v", err)
 	}
 }
+
+func TestCodeModeOriginForcesTheLiveCustodyCheck(t *testing.T) {
+	b := newBox(t, true, time.Second)
+	c := call("tap", "free1", `{}`, nil)
+	c.Origin = wire.OriginCodeMode
+	if r := roundTrip(t, b.sock, c); r.exit == nil || r.exit.Code != 2 || r.accepted {
+		t.Fatalf("Code Mode origin reached an unowned device: %+v", r)
+	}
+}
+
+func TestRestrictedOriginRefusesForward(t *testing.T) {
+	b := newBox(t, false, time.Second)
+	for _, origin := range []wire.Origin{wire.OriginServe, wire.OriginCodeMode, wire.OriginMCP,
+		wire.OriginSSHForced, wire.OriginJournal, wire.OriginGated, wire.OriginExtension} {
+		c := call("forward", "", `{}`, nil)
+		c.Origin = origin
+		r := roundTrip(t, b.sock, c)
+		if r.exit == nil || r.exit.Error == nil || r.exit.Error.Code != wire.CodeDenied || r.accepted {
+			t.Fatalf("forward from %q was not denied: %+v", origin, r)
+		}
+	}
+}

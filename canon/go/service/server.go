@@ -68,9 +68,11 @@ type Call struct {
 	Args         Args
 	Stderr       io.Writer
 	Stdin        io.Reader
+	InputFile    *os.File
 	Stdout       io.Writer
 	Env          map[string]string
 	Commit       func() error
+	Artifact     func(wire.Artifact, *os.File) error
 	Device       wire.DeviceID
 	Verb         wire.VerbName
 	Output       wire.OutputMode
@@ -284,13 +286,13 @@ type conn struct {
 	mu sync.Mutex
 }
 
-func (c *conn) send(f wire.Frame) error {
+func (c *conn) send(f wire.Frame, files ...*os.File) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.w.SetWriteDeadline(time.Now().Add(30 * time.Second)); err != nil {
 		return fmt.Errorf("send: %w", err)
 	}
-	return c.w.Send(f)
+	return c.w.Send(f, files...)
 }
 
 // frameWriter turns a stream into out or err frames.
@@ -537,6 +539,15 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 		s.refuse(c, string(w.Verb), w.Output, usage("unknown command "+string(w.Verb)), 2)
 		return
 	}
+	// A declared origin can only narrow a call. Privileged forwarding stays
+	// on the direct sudo path, and Code Mode always gets the live custody check.
+	if w.Origin.Restricted() && verb.Name == "forward" {
+		step(CeRefused)
+		s.deny(c, w, p.Account, &authz.Denial{Message: "forward changes require a direct shell as your Unix account",
+			Next: "frostline forward ls"})
+		return
+	}
+	w.RunOwnerOnly = w.RunOwnerOnly || w.Origin == wire.OriginCodeMode
 	if err := s.cfg.EnvKeep.Check(w.Env); err != nil {
 		step(CeRefused)
 		s.refuse(c, string(w.Verb), w.Output, usage(err.Error()), 2)
@@ -563,10 +574,14 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 		s.refuse(c, string(w.Verb), w.Output, usage(verb.Name+" is not available through the Frostline service yet"), 2)
 		return
 	}
-	if len(files) > 0 {
+	if err := checkLegacyInput(&verb, w.FDs, files); err != nil {
 		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, usage("input files are not accepted by the Frostline service yet"), 2)
+		s.refuse(c, string(w.Verb), w.Output, usage(err.Error()), 2)
 		return
+	}
+	var input *os.File
+	if len(files) > 0 {
+		input = files[0]
 	}
 	args, err := decode(w.Args)
 	if err != nil {
@@ -610,12 +625,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	step(CeAuthorized)
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	var deadline time.Time
-	if w.DeadlineMS > 0 {
-		deadline = started.Add(time.Duration(w.DeadlineMS) * time.Millisecond)
-	} else if verb.Impl == ImplGo && verb.Guard.DefaultDeadlineS != nil {
-		deadline = started.Add(time.Duration(*verb.Guard.DefaultDeadlineS * float64(time.Second)))
-	}
+	deadline := callDeadline(started, w.DeadlineMS, &verb)
 	if !deadline.IsZero() {
 		var stop context.CancelFunc
 		ctx, stop = context.WithDeadline(ctx, deadline)
@@ -671,7 +681,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	// commit is the last admission and authorization check, run by the handler (the legacy adapter: right before it
 	// starts the CLI) immediately before the call's external effect. See api/wire/SPEC.md, "Admission commit".
 	commit := func() error { return s.commitCheck(wc, p, &verb, w, args) }
-	call := &Call{Commit: commit, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env,
+	call := &Call{Commit: commit, Artifact: func(a wire.Artifact, f *os.File) error { return c.send(a, f) }, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, InputFile: input, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env,
 		Principal: p, Deadline: deadline, ID: id, Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
 		TTY: w.TTY, Gen: ticket.Gen}
 	mut := !isRead(verb.Name)
@@ -731,6 +741,25 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	}
 	_ = c.send(wire.Exit{Code: out.Code, Result: out.Result, Error: out.Err,
 		Timing: wire.Timing{DispatchNS: time.Since(started).Nanoseconds() - out.DeviceNS, DeviceNS: out.DeviceNS}})
+}
+
+const maxLegacyWallTime = 600 * time.Second
+
+func callDeadline(start time.Time, requestedMS int64, verb *Verb) time.Time {
+	var length time.Duration
+	switch {
+	case requestedMS > 0:
+		length = time.Duration(requestedMS) * time.Millisecond
+	case verb.Guard.DefaultDeadlineS != nil && *verb.Guard.DefaultDeadlineS > 0:
+		length = time.Duration(*verb.Guard.DefaultDeadlineS * float64(time.Second))
+	}
+	if verb.Impl == ImplLegacy && (length <= 0 || length > maxLegacyWallTime) {
+		length = maxLegacyWallTime
+	}
+	if length <= 0 {
+		return time.Time{}
+	}
+	return start.Add(length)
 }
 
 // settle maps how the context ended onto the outcome: a drain ends a read ServiceRestarting and a started mutation

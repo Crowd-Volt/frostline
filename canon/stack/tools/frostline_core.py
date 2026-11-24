@@ -510,7 +510,9 @@ def emit(obj, stream=None):
     if OUTS is not None and OUTS.map:   # lab 4 L4-0233: the member sees the paths they named, not the service user's scratch
         recovery = obj.get('recovery', []) + getattr(OUTS, 'recovery', [])
         recovery_message = any(r['path'] in obj.get('message', '') for r in recovery)
-        obj = json.loads(OUTS.public(json.dumps({k: v for k, v in obj.items() if k != 'recovery'})))
+        obj = {k: v for k, v in obj.items() if k != 'recovery'}
+        for private, original in sorted(OUTS.map.items(), key=lambda item: -len(item[0])):
+            obj = _unmask(obj, private, original)
         if recovery:
             obj['recovery'] = recovery
             if obj.get('error') == 'publication' or recovery_message:
@@ -16538,6 +16540,28 @@ def _member_io(a):
     single-user boxes are unchanged. Verified admin flow stages use the same private publication boundary."""
     global OUTS
     a._member_app_snapshot = None   # provenance from this invocation, never parsed from argv
+    # The core creates a private directory per call. The caller's path
+    # survives only in messages. All dispatch and read gates still run.
+    bound_io = a.cmd == 'multitouch' or (a.cmd == 'screenshot' and a.path not in (None, '-'))
+    if bound_io and (core_io := os.environ.pop('FROSTLINE_CORE_IO_DIR', '')):
+        prefix, name = ('shot-', 'path.png') if a.cmd == 'screenshot' else ('gesture-', 'path.json')
+        try:
+            service = Path('/etc/frostline/user').read_text().strip()
+            work = Path(core_io)
+            parent = (R / 'core-io').resolve(strict=True)
+            st = work.lstat()
+            if (GATED or os.getuid() != USERS.user_uid(service) or os.geteuid() != os.getuid()
+                    or not work.name.startswith(prefix) or work.parent != parent
+                    or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid()
+                    or stat.S_IMODE(st.st_mode) != 0o700):
+                raise ValueError('invalid private caller I/O directory')
+        except (OSError, ValueError):
+            _refuse(a.cmd, ('invalid private caller I/O directory', 'retry through the frostline command'))
+        OUTS = USERS.Outputs(CALLER, AGENT_ROOT / 'outputs')
+        private = str(work / name)
+        OUTS.map[private] = a.path
+        a.path = private
+        return
     member_route = MULTI and not GATED and not USERS.is_admin(CALLER)
     staged_admin_flow = False
     if MULTI and not GATED and CALLER and not member_route and a.cmd == 'flow' and a.output:

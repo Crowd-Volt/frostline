@@ -1,12 +1,12 @@
 package service
 
 import (
-	"strings"
-
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+
 	"frostline/schema"
 )
 
@@ -29,19 +29,25 @@ type ArgsDecoder func(raw json.RawMessage) (Args, error)
 // ErrArgs is the class of argument refusals.
 var ErrArgs = errors.New("invalid arguments")
 
-// LegacyVerbs are the verbs the service runs through the legacy CLI: the ones with recorded end-to-end parity cases
-// (canon/go/parity/corpus). Every other verb is refused until its cases exist. `forward` is never one of them: a forward
-// keeps its own route (the member's direct sudo rule to the privileged supervisor, root's ruling 4).
-func LegacyVerbs() []string {
-	return []string{"back", "down", "key", "look", "screenshot", "swipe", "tap", "tap-label", "type", "up", "wait",
-		"wait-for", "wait-stable"}
+// legacyVerified limits dispatch to commands with legacy argv coverage.
+func legacyVerified(name string) bool {
+	switch name {
+	case "back", "devices", "down", "key", "look", "multitouch", "screenshot",
+		"swipe", "tap", "tap-label", "type", "up", "wait", "wait-for", "wait-stable":
+		return true
+	default:
+		return false
+	}
 }
 
-// SchemaDecoders decodes the legacy verbs through the generated schema: the generated decoder validates the arguments
-// (types, unknown members), and CanonicalArgv writes them for the legacy CLI.
+// SchemaDecoders builds the dispatch table from public legacy rows in the generated catalog.
+// Require argv coverage before exposing a row to the socket.
 func SchemaDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
 	out := map[string]ArgsDecoder{}
-	for _, name := range LegacyVerbs() {
+	for name, v := range cat.Verbs {
+		if v.Impl != string(ImplLegacy) || strings.HasPrefix(name, "_") || !legacyVerified(name) {
+			continue
+		}
 		if d := SchemaDecoder(cat, name); d != nil {
 			out[name] = d
 		}
@@ -80,6 +86,19 @@ func decodeSchema(cat *schema.Catalog, verb string, raw json.RawMessage) (Args, 
 		return nil, err
 	}
 	return schemaArgs{raw: fields, argv: argv}, nil
+}
+
+// FileArgument returns a typed path value from decoded schema arguments.
+func FileArgument(args Args, field string) string {
+	a, ok := args.(schemaArgs)
+	if !ok {
+		return ""
+	}
+	var value string
+	if json.Unmarshal(a.raw[field], &value) != nil {
+		return ""
+	}
+	return value
 }
 
 func (a schemaArgs) Argv() []string { return a.argv }

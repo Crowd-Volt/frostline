@@ -219,3 +219,37 @@ func TestOptionShapedMultiValuesAreRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestNewLegacyVerbsEncodeThroughTheirSchema(t *testing.T) {
+	decoders := SchemaDecoders(catalog(t))
+	for _, tc := range []struct {
+		verb string
+		args json.RawMessage
+		want []string
+	}{
+		{"devices", json.RawMessage(`{"action":"types","all":true}`), []string{"--all", "types"}},
+		{"multitouch", json.RawMessage(`{"path":"/tmp/gesture.json","surprise_key":"--","keep_target":["--device=foreign"]}`),
+			[]string{"--surprise-key=--", "--keep-target=--device=foreign", "/tmp/gesture.json"}},
+	} {
+		decoder := decoders[tc.verb]
+		if decoder == nil {
+			t.Fatalf("no decoder for %s", tc.verb)
+		}
+		args, err := decoder(tc.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(args.Argv(), tc.want) {
+			t.Errorf("%s argv %q, want %q", tc.verb, args.Argv(), tc.want)
+		}
+		field := "path"
+		if tc.verb == "devices" {
+			field = "action"
+		}
+		for _, value := range []string{"--device=foreign", "--"} {
+			if _, err := decoder(mustArgs(t, schema.RawArgs{field: mustQuote(value)})); err == nil {
+				t.Errorf("%s accepted standalone value %q", tc.verb, value)
+			}
+		}
+	}
+}

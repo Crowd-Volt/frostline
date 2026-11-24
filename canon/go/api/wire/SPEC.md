@@ -54,6 +54,7 @@ Every frame is an object with a string member `t`. The tables list the other mem
 | `t` | Members | Rules |
 | --- | --- | --- |
 | `call` | `v`, `id`, `verb`, `args`, `device?`, `deadline_ms?`, `reply`, `output`, `tty`, `env`, `cwd`, `fds` | first frame only; descriptors attached, one per `fds` entry, in order |
+| `origin` | string, optional | `cli`, `serve`, `code_mode`, `mcp`, `ssh_forced`, `journal`, `gated`, or `extension`. The declaration only restricts authority. |
 | `stdin` | `b64` | ≤ 512 KiB |
 | `stdin_eof` | | |
 | `cancel` | `reason` | ≤ 256 bytes |

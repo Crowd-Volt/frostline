@@ -43,6 +43,7 @@ type Request struct {
 	Env     map[string]string
 	Commit  func() error
 	Account string
+	IODir   string
 	Output  string
 	Argv    []string
 	Cols    int
@@ -81,6 +82,9 @@ func (r *Runner) Environ(req *Request) []string {
 		"FROSTLINE_HOME": r.Home, "FROSTLINE_STATE": r.State, "XDG_RUNTIME_DIR": r.RuntimeDir,
 	} {
 		env[k] = v
+	}
+	if req.IODir != "" {
+		env["FROSTLINE_CORE_IO_DIR"] = req.IODir
 	}
 	if req.Account != "" {
 		env["SUDO_USER"] = req.Account

@@ -470,3 +470,57 @@ class N9N11ClientStaging(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CorePrivateIO(StateCase):
+    def test_only_the_service_account_can_redirect_a_bound_screenshot(self) -> None:
+        from types import SimpleNamespace
+
+        with mock.patch.dict(os.environ, {'FROSTLINE_STATE': str(self.state), 'FROSTLINE_HOME': str(self.state)}), \
+                mock.patch.object(sys, 'argv', ['frostline.py']):
+            import frostline_core as core
+
+        parent = self.state.resolve() / 'core-io'
+        parent.mkdir(mode=0o700)
+        work = parent / 'shot-test'
+        work.mkdir(mode=0o700)
+        original = str(self.state / 'quoted"\\path.png')
+        real_read_text = Path.read_text
+
+        def read_text(path: Path, encoding: str | None = None, errors: str | None = None) -> str:
+            if path == Path('/etc/frostline/user'):
+                return 'fixture-service'
+            return real_read_text(path, encoding=encoding, errors=errors)
+
+        with mock.patch.object(core, 'R', self.state), mock.patch.object(core, 'GATED', False), \
+                mock.patch.object(core, 'OUTS', None), mock.patch.object(Path, 'read_text', read_text), \
+                mock.patch.object(core.USERS, 'user_uid', return_value=os.getuid()):
+            with mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}):
+                a = SimpleNamespace(cmd='screenshot', path=original)
+                core._member_io(a)
+                self.assertEqual(Path(a.path), work / 'path.png')
+                outputs = core.OUTS
+                assert outputs is not None
+                self.assertEqual(core._unmask_all({'path': a.path}, outputs.map), {'path': original})
+                self.assertNotIn('FROSTLINE_CORE_IO_DIR', os.environ)
+                self.assertFalse(Path(original).exists())
+
+            unrelated = self.state / 'shot-unrelated'
+            unrelated.mkdir(mode=0o700)
+            symlink = parent / 'shot-link'
+            symlink.symlink_to(work, target_is_directory=True)
+            shared = parent / 'shot-shared'
+            shared.mkdir(mode=0o700)
+            shared.chmod(0o750)
+            uid = os.getuid()
+            for path, account_uid, gated in (
+                (unrelated, uid, False),
+                (symlink, uid, False),
+                (shared, uid, False),
+                (work, uid + 1, False),
+                (work, uid, True),
+            ):
+                with mock.patch.object(core.USERS, 'user_uid', return_value=account_uid), \
+                        mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(path)}), \
+                        mock.patch.object(core, 'GATED', gated), mock.patch.object(core, 'emit'), self.assertRaises(SystemExit):
+                    core._member_io(SimpleNamespace(cmd='screenshot', path=original))

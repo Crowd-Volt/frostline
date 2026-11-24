@@ -100,8 +100,8 @@ type TTY struct {
 
 // FDSpec declares one descriptor attached to a call, in attachment order.
 type FDSpec struct {
-	Name string `json:"name"`
-	Kind FDKind `json:"kind"`
+	Name SlotName `json:"name"`
+	Kind FDKind   `json:"kind"`
 }
 
 // CallID names a call: chosen by the client in a call frame, by the service in accepted.
@@ -113,11 +113,42 @@ type DeviceID string
 // VerbName names a top-level verb of the public schema.
 type VerbName string
 
+// SlotName identifies a schema argument's transfer slot.
+type SlotName string
+
+// Origin describes restrictions supplied by the front. It never grants authority.
+type Origin string
+
+// Call origins supported by this version of the protocol.
+const (
+	OriginCLI       Origin = "cli"
+	OriginServe     Origin = "serve"
+	OriginCodeMode  Origin = "code_mode"
+	OriginMCP       Origin = "mcp"
+	OriginSSHForced Origin = "ssh_forced"
+	OriginJournal   Origin = "journal"
+	OriginGated     Origin = "gated"
+	OriginExtension Origin = "extension"
+)
+
+func (o Origin) valid() bool {
+	switch o {
+	case "", OriginCLI, OriginServe, OriginCodeMode, OriginMCP, OriginSSHForced, OriginJournal, OriginGated, OriginExtension:
+		return true
+	default:
+		return false
+	}
+}
+
+// Restricted reports whether direct-shell-only operations must be refused.
+func (o Origin) Restricted() bool { return o != "" && o != OriginCLI }
+
 // Call is the request. It carries no identity: the server takes identity from the kernel (design §3).
 type Call struct {
 	Env        map[string]string `json:"env"`
 	ID         CallID            `json:"id"`
 	Verb       VerbName          `json:"verb"`
+	Origin     Origin            `json:"origin,omitempty"`
 	Device     DeviceID          `json:"device,omitempty"`
 	Reply      ReplyMode         `json:"reply"`
 	Output     OutputMode        `json:"output"`
@@ -160,15 +191,21 @@ type Err struct {
 	B64 []byte `json:"b64"`
 }
 
+// EventKind identifies an event payload.
+type EventKind string
+
+// EventRWDirDeleted carries paths removed from a writable directory.
+const EventRWDirDeleted EventKind = "rw-dir.deleted"
+
 // Event is a progress or stream event (up, record, wait, MCP and Code Mode).
 type Event struct {
-	Kind string          `json:"kind"`
+	Kind EventKind       `json:"kind"`
 	Data json.RawMessage `json:"data,omitempty"`
 }
 
 // Artifact announces an output the front writes as the caller; locally its descriptor is attached.
 type Artifact struct {
-	Name string       `json:"name"`
+	Name SlotName     `json:"name"`
 	Kind ArtifactKind `json:"kind"`
 	Size int64        `json:"size"`
 	Mode uint32       `json:"mode"`
@@ -261,6 +298,8 @@ func (c Call) check() error { //nolint:gocritic // a value receiver keeps Call a
 		return refuse("invalid call id")
 	case !reVerb.MatchString(string(c.Verb)):
 		return refuse("invalid verb name")
+	case !c.Origin.valid():
+		return refuse("invalid call origin")
 	case !isObject(c.Args):
 		return refuse("args must be an object")
 	case c.Device != "" && !reDevice.MatchString(string(c.Device)):
@@ -285,9 +324,9 @@ func (c Call) check() error { //nolint:gocritic // a value receiver keeps Call a
 			return refuse("invalid env entry")
 		}
 	}
-	names := map[string]bool{}
+	names := map[SlotName]bool{}
 	for _, f := range c.FDs {
-		if !reName.MatchString(f.Name) || names[f.Name] {
+		if !reName.MatchString(string(f.Name)) || names[f.Name] {
 			return refuse("invalid or duplicate descriptor name")
 		}
 		names[f.Name] = true
@@ -325,14 +364,18 @@ func (o Out) check() error   { return chunk(o.B64) }
 func (e Err) check() error   { return chunk(e.B64) }
 func (c Chunk) check() error { return chunk(c.B64) }
 func (e Event) check() error {
-	if !reKind.MatchString(e.Kind) || (e.Data != nil && !isObject(e.Data)) {
+	if e.Kind == EventRWDirDeleted {
+		_, err := DecodeEvent(e)
+		return err
+	}
+	if !reKind.MatchString(string(e.Kind)) || (e.Data != nil && !isObject(e.Data)) {
 		return refuse("invalid event")
 	}
 	return nil
 }
 func (a Artifact) check() error {
 	switch {
-	case a.Name == "" || a.Name == "." || a.Name == ".." || len(a.Name) > 255 || strings.ContainsAny(a.Name, "/\x00"):
+	case a.Name == "" || a.Name == "." || a.Name == ".." || len(a.Name) > 255 || strings.ContainsAny(string(a.Name), "/\x00"):
 		return refuse("invalid artifact name")
 	case a.Kind != ArtifactFile && a.Kind != ArtifactDir:
 		return refuse("invalid artifact kind")
