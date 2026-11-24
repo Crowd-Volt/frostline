@@ -118,7 +118,7 @@ func startCtrlServer(socketRoot, key, session string, dispatch ctrlDispatch, sam
 	}
 	// A supervisor an extension started inherits NoNewPrivs (frostline_ext.py): every client refuses such a server, so an
 	// endpoint would only tell a native peer about a listener nothing can use (review of #1135).
-	if !nativeProcess(os.Getpid()) {
+	if selfNoNewPrivs() {
 		return nil, errors.New("this supervisor runs with NoNewPrivs")
 	}
 	parent, err := openDirNoFollow(filepath.Clean(socketRoot))
@@ -439,52 +439,92 @@ func (s *ctrlServer) verifyPeer(c *net.UnixConn) (int32, int, bool) {
 var procRoot = "/proc"
 
 // nativeProcess: every thread of pid has NoNewPrivs 0 (a Landlocked device process inherits 1). It fails closed
-// (VERIFY-1422 M1): any enumeration or read error, a task list at the cap (possibly truncated), a status without its
-// NoNewPrivs line, a thread that vanished, or a task list that changed between the first and the second enumeration
-// refuses the peer.
+// (VERIFY-1422 M1, CTRL-SPEC.md "Peers"): an enumeration or read error, a task list at the cap (possibly truncated), or a
+// status that is missing its NoNewPrivs line, cut off or not 0 refuses at once. A thread that ended during the
+// inspection, or a list that changed between the enumerations, makes that inspection unstable: up to 5 inspections, and
+// only a complete, stable, native one admits.
 func nativeProcess(pid int) bool {
+	// A peer that is starting or ending threads can show a changing list: up to 5 whole inspections, and only a complete,
+	// stable, native one admits (an unstable list on every try still refuses).
+	for attempt := range 5 {
+		switch inspectThreads(pid) {
+		case threadsNative:
+			return true
+		case threadsRefused:
+			return false // never inspected again
+		}
+		if retryHook != nil {
+			retryHook(attempt)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	return false
+}
+
+// selfNoNewPrivs: this process carries NoNewPrivs (an extension-started supervisor inherits it on every thread).
+func selfNoNewPrivs() bool {
+	r, _, e := syscall.RawSyscall6(syscall.SYS_PRCTL, 39, 0, 0, 0, 0, 0) // PR_GET_NO_NEW_PRIVS
+	return e != 0 || r != 0
+}
+
+const (
+	threadsNative = iota
+	threadsRefused
+	threadsUnstable
+)
+
+// inspectThreads is one inspection: refused on any read error, a list at the cap, a non-native or cut-off status;
+// unstable when the task list changed between the enumerations around the status reads.
+func inspectThreads(pid int) int {
 	dir := procRoot + "/" + strconv.Itoa(pid) + "/task"
 	before, err := listTasks(dir)
 	if err != nil {
-		return false
+		return threadsRefused
 	}
 	for _, t := range before {
 		b, err := os.ReadFile(dir + "/" + t + "/status")
 		if err != nil {
-			return false
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+				return threadsUnstable // a thread ended meanwhile: inspect again
+			}
+			return threadsRefused
 		}
 		i := bytes.Index(b, []byte("\nNoNewPrivs:"))
 		if i < 0 {
-			return false
+			return threadsRefused
 		}
 		line := b[i+len("\nNoNewPrivs:"):]
 		j := bytes.IndexByte(line, '\n')
 		if j < 0 {
-			return false // a short read: the line is not whole
+			return threadsRefused // a short read: the line is not whole
 		}
 		if string(bytes.TrimSpace(line[:j])) != "0" {
-			return false
+			return threadsRefused
 		}
 	}
 	if taskHook != nil {
 		taskHook()
 	}
 	after, err := listTasks(dir)
-	if err != nil || len(after) != len(before) {
-		return false
+	if err != nil {
+		return threadsRefused
+	}
+	if len(after) != len(before) {
+		return threadsUnstable
 	}
 	for i := range after {
 		if after[i] != before[i] {
-			return false
+			return threadsUnstable
 		}
 	}
-	return true
+	return threadsNative
 }
 
 // ctrlMaxThreads bounds a peer's task list; a peer with more threads is refused (its list could not be read whole).
 var (
 	ctrlMaxThreads = 4096
-	taskHook       func() // tests: runs between the status reads and the second enumeration
+	taskHook       func()            // tests: runs between the status reads and the second enumeration
+	retryHook      func(attempt int) // tests: runs after an unstable inspection, before the next
 )
 
 // listTasks is the complete, sorted task list of dir, or an error (a read error, or a list at the cap).
@@ -610,14 +650,18 @@ func (s *ctrlServer) serve(c *net.UnixConn, pid int32, pfd int) {
 			return
 		}
 		last = req.ID
-		out, err := frame(s.reply(req), ctrlMaxResponse)
+		rep := s.reply(req)
+		out, err := frame(rep, ctrlMaxResponse)
+		if err == nil {
+			err = c.SetWriteDeadline(time.Now().Add(ctrlIdleTimeout))
+		}
+		if err == nil {
+			err = writeReply(c, out, rep.fd)
+		}
+		if rep.fd >= 0 {
+			syscall.Close(rep.fd) // sent (the peer holds its own copy) or not: ours is done
+		}
 		if err != nil {
-			return
-		}
-		if c.SetWriteDeadline(time.Now().Add(ctrlIdleTimeout)) != nil {
-			return
-		}
-		if _, err := c.Write(out); err != nil {
 			return
 		}
 	}
@@ -650,7 +694,21 @@ func (c *senderConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// writeReply writes one framed reply; a descriptor goes with its first byte (SCM_RIGHTS).
+func writeReply(c *net.UnixConn, out []byte, fd int) error {
+	if fd >= 0 {
+		n, _, err := c.WriteMsgUnix(out[:1], syscall.UnixRights(fd), nil)
+		if err != nil || n != 1 {
+			return errors.New("the reply's descriptor was not sent")
+		}
+		out = out[1:]
+	}
+	_, err := c.Write(out)
+	return err
+}
+
 type ctrlReply struct {
+	fd      int            // a descriptor sent with the reply's first byte (SCM_RIGHTS), or -1
 	Result  map[string]any `json:"result,omitempty"`
 	Error   *ctrlError     `json:"error,omitempty"`
 	JSONRPC string         `json:"jsonrpc"`
@@ -658,7 +716,7 @@ type ctrlReply struct {
 }
 
 func (s *ctrlServer) reply(req *ctrlRequest) (out ctrlReply) {
-	out = ctrlReply{JSONRPC: "2.0", ID: req.ID}
+	out = ctrlReply{JSONRPC: "2.0", ID: req.ID, fd: -1}
 	defer func() {
 		if r := recover(); r != nil { // an adapter error never takes the other clients down
 			out.Result, out.Error = nil, cfail("internal", "device dispatcher failed", nil)
@@ -669,6 +727,10 @@ func (s *ctrlServer) reply(req *ctrlRequest) (out ctrlReply) {
 			} else if b, err := frame(out, ctrlMaxResponse); err != nil || len(b) == 0 {
 				out.Result, out.Error = nil, cfail("internal", "device reply exceeded the protocol limits", nil)
 			}
+		}
+		if out.fd >= 0 && out.Result == nil { // a refusal never carries a descriptor
+			syscall.Close(out.fd)
+			out.fd = -1
 		}
 	}()
 	var result map[string]any
@@ -706,6 +768,10 @@ func (s *ctrlServer) reply(req *ctrlRequest) (out ctrlReply) {
 			defer func() { <-s.work }() // released on a dispatcher panic too (REVIEW-1422 M4)
 			return s.dispatch(req.Method, req.Params, deadline, s.cancelled)
 		}()
+	}
+	if a, ok := result["fd"].(attachedFD); ok { // a descriptor for the reply (frame.capture), not a result field
+		delete(result, "fd")
+		out.fd = a.fd
 	}
 	var ce *ctrlError
 	switch {

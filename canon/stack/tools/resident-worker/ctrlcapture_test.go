@@ -1,0 +1,376 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// displayHost simulates DisplayHost's demand side as genuine_ca_output.m does it: display.present is one page updated in
+// place (FLPR at +0, the activity record at +192, the request stats at +256), and each frame is copied into display.rgba
+// in place inside FLPR's seqlock (odd before the copy, even after). It answers each new want in display.demand by drawing
+// a frame whose every byte is the request number's low byte, then publishing served = want - lag.
+type displayHost struct {
+	frames   string
+	size     atomic.Int64
+	lag      atomic.Uint64
+	rendered atomic.Uint64
+	silent   atomic.Bool
+	noDraw   atomic.Bool   // answer without drawing (the frame file is whatever the test put there)
+	tornAct  atomic.Bool   // keep the activity record's seq odd (a writer stuck mid-update)
+	prSeq    atomic.Uint64 // FLPR's seq
+	noPR     atomic.Bool   // publish no FLPR (an older DisplayHost)
+	mu       sync.Mutex    // one writer of display.present at a time
+	stop     chan struct{}
+	wg       sync.WaitGroup
+}
+
+func startDisplayHost(t *testing.T, frames string, size int) *displayHost {
+	t.Helper()
+	d := &displayHost{frames: frames, stop: make(chan struct{})}
+	d.size.Store(int64(size))
+	os.WriteFile(filepath.Join(frames, "display.present"), make([]byte, 4096), 0o600)
+	os.WriteFile(filepath.Join(frames, "display.rgba"), make([]byte, size), 0o600)
+	d.prSeq.Store(2)
+	d.writePR()
+	d.publish(0)
+	d.wg.Add(1)
+	go func() {
+		defer d.wg.Done()
+		var last uint64
+		for {
+			select {
+			case <-d.stop:
+				return
+			case <-time.After(2 * time.Millisecond):
+			}
+			b, err := os.ReadFile(filepath.Join(frames, demandPage))
+			if err != nil || len(b) < 32 || d.silent.Load() {
+				continue
+			}
+			w0, want, beat, chk := binary.LittleEndian.Uint64(b[0:]), binary.LittleEndian.Uint64(b[8:]),
+				binary.LittleEndian.Uint64(b[16:]), binary.LittleEndian.Uint64(b[24:])
+			if chk != demandCheck(w0, want, beat) || want == last {
+				continue
+			}
+			last = want
+			if !d.noDraw.Load() {
+				d.draw(byte(want))
+			}
+			d.publish(want - d.lag.Load())
+		}
+	}()
+	t.Cleanup(func() { close(d.stop); d.wg.Wait() })
+	return d
+}
+
+func (d *displayHost) pwritePresent(b []byte, off int64) {
+	f, err := os.OpenFile(filepath.Join(d.frames, "display.present"), os.O_RDWR, 0)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	f.WriteAt(b, off)
+}
+
+func (d *displayHost) writePR() {
+	if d.noPR.Load() {
+		return
+	}
+	b := make([]byte, 16)
+	binary.LittleEndian.PutUint32(b[0:], presentMagic)
+	binary.LittleEndian.PutUint32(b[4:], 1)
+	binary.LittleEndian.PutUint64(b[8:], d.prSeq.Load())
+	d.pwritePresent(b, 0)
+}
+
+// raster copies a frame into display.rgba in place inside FLPR's seqlock (DisplayHost's withLease copy).
+func (d *displayHost) raster(frame []byte) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.prSeq.Add(1) // odd: a copy is in progress
+	d.writePR()
+	if f, err := os.OpenFile(filepath.Join(d.frames, "display.rgba"), os.O_RDWR, 0); err == nil {
+		f.WriteAt(frame, 0)
+		f.Close()
+	}
+	d.prSeq.Add(1) // even again
+	d.writePR()
+	d.rendered.Add(1)
+}
+
+func (d *displayHost) draw(v byte) { d.raster(bytes.Repeat([]byte{v}, int(d.size.Load()))) }
+
+func (d *displayHost) publish(served uint64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	act := make([]byte, actSize)
+	binary.LittleEndian.PutUint32(act[0:], actMagic)
+	binary.LittleEndian.PutUint32(act[4:], 1)
+	seq := uint64(2)
+	if d.tornAct.Load() {
+		seq = 3
+	}
+	binary.LittleEndian.PutUint64(act[8:], seq)
+	binary.LittleEndian.PutUint64(act[48:], served)
+	d.pwritePresent(act, actOffset)
+	st := make([]byte, 24)
+	binary.LittleEndian.PutUint32(st[0:], statsMagic)
+	binary.LittleEndian.PutUint32(st[4:], 1)
+	binary.LittleEndian.PutUint64(st[8:], 2)
+	binary.LittleEndian.PutUint64(st[16:], d.rendered.Load())
+	d.pwritePresent(st, statsOffset)
+}
+
+// captureCall sends a v2 frame.capture on the fixture's shared connection and returns the reply and any descriptor.
+func captureCall(t *testing.T, f *fixture, id int, params map[string]any) (map[string]any, int) {
+	t.Helper()
+	b, err := frame(map[string]any{"jsonrpc": "2.0", "id": id, "method": "frame.capture", "params": params, "v": 2}, ctrlMaxRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.conn == nil {
+		f.conn = f.dial(t)
+	}
+	c := f.conn.(*net.UnixConn)
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := c.Write(b); err != nil {
+		return nil, -1
+	}
+	hdr := make([]byte, 4)
+	oob := make([]byte, syscall.CmsgSpace(4*4))
+	n, oobn, _, _, err := c.ReadMsgUnix(hdr[:1], oob)
+	if err != nil || n != 1 {
+		return nil, -1
+	}
+	fd := -1
+	if msgs, _ := syscall.ParseSocketControlMessage(oob[:oobn]); len(msgs) == 1 {
+		if fds, _ := syscall.ParseUnixRights(&msgs[0]); len(fds) == 1 {
+			fd = fds[0]
+		}
+	}
+	if _, err := io.ReadFull(c, hdr[1:]); err != nil {
+		return nil, fd
+	}
+	body := make([]byte, binary.BigEndian.Uint32(hdr))
+	if _, err := io.ReadFull(c, body); err != nil {
+		return nil, fd
+	}
+	var out map[string]any
+	json.Unmarshal(body, &out)
+	return out, fd
+}
+
+func capParams(t *testing.T, f *fixture, ms int) map[string]any {
+	t.Helper()
+	r := callV2(t, f, 1, "ping", map[string]any{})["result"].(map[string]any)
+	return map[string]any{"epoch": r["epoch"], "generation": r["generation"], "timeout_ms": ms}
+}
+
+func openFDs(t *testing.T) int {
+	ents, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(ents)
+}
+
+func TestCaptureReturnsAFreshSealedFrameWithItsReceipt(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	size := 402 * 874 * 4
+	startDisplayHost(t, f.frames, size)
+	p := capParams(t, f, 2000)
+	r, fd := captureCall(t, f, 2, p)
+	res, ok := r["result"].(map[string]any)
+	if !ok || fd < 0 {
+		t.Fatalf("%v fd=%d", r, fd)
+	}
+	defer syscall.Close(fd)
+	rc := res["receipt"].(map[string]any)
+	if res["bytes"] != float64(size) || res["format"] != "rgba8" || rc["kind"] != captureKind || rc["epoch"] != p["epoch"] ||
+		rc["generation"] != p["generation"] || rc["device"] != "test" || rc["session"] != f.key {
+		t.Fatalf("%v", res)
+	}
+	if seals, _, e := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), fGetSeals, 0); e != 0 || seals&sealAll != sealAll {
+		t.Fatalf("the frame descriptor is not sealed (%x)", seals)
+	}
+	dup, err := syscall.Dup(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := os.NewFile(uintptr(dup), "frame")
+	defer file.Close()
+	data, err := io.ReadAll(file)
+	if err != nil || len(data) != size {
+		t.Fatalf("%d bytes, %v", len(data), err)
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != rc["sha256"] {
+		t.Fatal("the receipt's hash is not the delivered bytes'")
+	}
+	req := uint64(rc["request"].(float64))
+	if data[0] != byte(req) || !ahead(uint64(rc["served"].(float64)), req) {
+		t.Fatalf("the frame is not the one drawn for request %d (byte %d)", req, data[0])
+	}
+}
+
+// Freshness: an answer to an older request is never taken for this one; no older pixels are returned.
+func TestCaptureNeverReturnsAnOlderFrame(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	dh := startDisplayHost(t, f.frames, 402*874*4)
+	dh.lag.Store(1) // DisplayHost answers, but only the previous request
+	r, fd := captureCall(t, f, 2, capParams(t, f, 300))
+	if fd >= 0 {
+		syscall.Close(fd)
+		t.Fatal("a descriptor came with a refusal")
+	}
+	if e, ok := r["error"].(map[string]any); !ok || e["code"] != "timeout" {
+		t.Fatal(r)
+	}
+}
+
+func TestCaptureWithoutAnActivityRecordIsNotFound(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	start := time.Now()
+	r, fd := captureCall(t, f, 2, capParams(t, f, 3000))
+	if fd >= 0 || time.Since(start) > 2*time.Second {
+		t.Fatalf("fd=%d after %v", fd, time.Since(start))
+	}
+	if e, ok := r["error"].(map[string]any); !ok || e["code"] != "not-found" {
+		t.Fatal(r)
+	}
+}
+
+func TestCaptureIsFencedBeforeAnyRequest(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	p := capParams(t, f, 500)
+	for i, bad := range []map[string]any{
+		{"epoch": "0123456789abcdef0123456789abcdef", "generation": p["generation"], "timeout_ms": 500},
+		{"epoch": p["epoch"], "generation": p["generation"].(float64) + 1, "timeout_ms": 500},
+	} {
+		r, fd := captureCall(t, f, i+2, bad)
+		if fd >= 0 {
+			t.Fatal("a refused capture carried a descriptor")
+		}
+		if e, ok := r["error"].(map[string]any); !ok || (e["code"] != "stale-epoch" && e["code"] != "stale-session") {
+			t.Fatal(r)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.frames, demandPage)); err == nil {
+		t.Fatal("a fenced-off capture requested a frame")
+	}
+	// version 1 has no frame.capture
+	b, _ := frame(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "frame.capture", "params": p}, ctrlMaxRequest)
+	if r := rawCall(t, f.dial(t), b); r != nil {
+		t.Fatalf("v1 frame.capture answered: %v", r)
+	}
+}
+
+func TestCaptureRefusesAFrameOfTheWrongSizeOrKind(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	dh := startDisplayHost(t, f.frames, 402*874*4-4) // one pixel short
+	for i, setup := range []func(){
+		func() {},
+		func() { dh.size.Store(402*874*4 + 4) }, // one pixel long: never truncated into a "valid" frame
+		func() { // a FIFO in the frame's place: never waited on
+			dh.noDraw.Store(true)
+			os.Remove(filepath.Join(f.frames, "display.rgba"))
+			syscall.Mkfifo(filepath.Join(f.frames, "display.rgba"), 0o600)
+		},
+	} {
+		setup()
+		start := time.Now()
+		r, fd := captureCall(t, f, i+2, capParams(t, f, 2000))
+		if fd >= 0 || time.Since(start) > 3*time.Second {
+			t.Fatalf("case %d: fd=%d after %v", i, fd, time.Since(start))
+		}
+		if e, ok := r["error"].(map[string]any); !ok || e["code"] != "device-failed" {
+			t.Fatalf("case %d: %v", i, r)
+		}
+		f.conn = nil // a new connection per case (ids restart)
+	}
+}
+
+func TestATornCopyIsRetriedOnceThenRefused(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	dh := startDisplayHost(t, f.frames, 402*874*4)
+	defer func() { captureHook = nil }()
+	captureHook = func(attempt int) {
+		if attempt == 1 {
+			dh.raster(bytes.Repeat([]byte{0xee}, 402*874*4)) // a lease's raster during the first copy (no request answered)
+		}
+	}
+	p := capParams(t, f, 2000)
+	r, fd := captureCall(t, f, 2, p)
+	if fd < 0 || r["result"] == nil {
+		t.Fatalf("the retry did not deliver: %v", r)
+	}
+	syscall.Close(fd)
+	captureHook = func(int) { dh.raster(bytes.Repeat([]byte{0xee}, 402*874*4)) } // every copy overlapped
+	r, fd = captureCall(t, f, 3, p)
+	if fd >= 0 {
+		t.Fatal("a torn frame was delivered")
+	}
+	if e, ok := r["error"].(map[string]any); !ok || e["code"] != "device-failed" || e["data"].(map[string]any)["why"] != "torn" {
+		t.Fatal(r)
+	}
+}
+
+// A page a guest wrote garbage into is rewritten from served, so the new request is always after served.
+func TestAForeignPageIsRewrittenFromServed(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	dh := startDisplayHost(t, f.frames, 402*874*4)
+	dh.silent.Store(true)
+	dh.publish(41)
+	// a well-formed header with a far-ahead want and a wrong check word: not DisplayHost's page, so never trusted
+	page := make([]byte, 4096)
+	binary.LittleEndian.PutUint64(page[0:], uint64(demandMagic)|1<<32)
+	binary.LittleEndian.PutUint64(page[8:], 1000)
+	binary.LittleEndian.PutUint64(page[24:], 12345)
+	os.WriteFile(filepath.Join(f.frames, demandPage), page, 0o664)
+	dh.silent.Store(false)
+	r, fd := captureCall(t, f, 2, capParams(t, f, 2000))
+	if fd < 0 {
+		t.Fatal(r)
+	}
+	syscall.Close(fd)
+	if req := r["result"].(map[string]any)["receipt"].(map[string]any)["request"].(float64); req != 42 {
+		t.Fatalf("request %v, want served+1 = 42", req)
+	}
+}
+
+func TestCaptureLeaksNoDescriptors(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	startDisplayHost(t, f.frames, 402*874*4)
+	p := capParams(t, f, 2000)
+	before := openFDs(t)
+	for i := range 20 {
+		_, fd := captureCall(t, f, i+2, p)
+		if fd >= 0 {
+			syscall.Close(fd)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if after := openFDs(t); after > before+2 {
+		t.Fatalf("descriptors grew from %d to %d over 20 captures", before, after)
+	}
+}

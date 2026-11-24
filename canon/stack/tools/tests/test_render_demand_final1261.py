@@ -135,6 +135,10 @@ class RecordHoldsItsLease(Base):
         "frostline_commands/lifecycle.py": "names the file in TestPixels' docstring: the UI-test lease it describes is taken there; reads no pixels",
         "resident-worker/monitor.go": "the Go worker parks only after the first UI frame (monitor.py asked for frames until then); "
         "afterwards it hashes what other consumers make DisplayHost draw and never asks, by design (the density saving)",
+        "resident-worker/ctrlcapture.go": "frame.capture: bumps want past served and believes only served >= its own request "
+        "(fresh_frame's semantics) before it copies",
+        "resident-worker/ctrlcapture_test.go": "frame.capture's tests: a DisplayHost simulator (a producer)",
+        "resident-worker/ctrlverify1434_test.go": "frame.capture's regression tests: a DisplayHost simulator (a producer)",
     }
     # the runtime side: producers, and the one guest-side reader
     RUNTIME_READERS = {

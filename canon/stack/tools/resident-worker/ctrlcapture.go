@@ -1,0 +1,418 @@
+package main
+
+// frame.capture (CTRL-SPEC.md, "Version 2 frame.capture"): one frame DisplayHost renders for this request, copied into a
+// sealed memfd, with a host capture receipt. The request-number freshness is render on demand's (#1261,
+// frostline_demand.fresh_frame): only an answer to this call's own request number counts, and every file under frames/
+// is guest-writable, so nothing there can switch the request off or vouch for older pixels.
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+const (
+	demandPage        = "display.demand"
+	demandMagic       = 0x4D444C46 // 'FLDM'
+	demandPageSize    = 4096
+	statsMagic        = 0x53444C46 // 'FLDS'
+	statsOffset       = 256
+	captureMaxBytes   = 64 << 20
+	captureKind       = "frostline.capture/1"
+	mfdCloexecSealing = mfdCloexec | mfdSealing // F_ADD_SEALS, sealAll: handoff.go
+)
+
+// Timings (variables for tests): the page lock wait, the wake-up rewrite period, and how long a missing activity record
+// is waited for before the request is called unanswerable.
+var (
+	captureLockWait = 250 * time.Millisecond
+	capturePoke     = 200 * time.Millisecond
+	captureNoRecord = 250 * time.Millisecond
+	captureHook     func(attempt int) // tests: runs after the copy's first bracket read, before the copy
+)
+
+// demandCheck is the page's check word: the same mix as frostline_demand.check and DisplayHost's fldemand_check.
+func demandCheck(w0, want, beat uint64) uint64 {
+	h := uint64(0xCBF29CE484222325)
+	for _, w := range []uint64{w0, want, beat} {
+		h ^= w
+		h *= 0x9E3779B97F4A7C15
+		h ^= h >> 29
+	}
+	return h
+}
+
+func demandBytes(want, beat uint64) []byte {
+	w0 := uint64(demandMagic) | 1<<32
+	b := make([]byte, 32)
+	binary.LittleEndian.PutUint64(b[0:], w0)
+	binary.LittleEndian.PutUint64(b[8:], want)
+	binary.LittleEndian.PutUint64(b[16:], beat)
+	binary.LittleEndian.PutUint64(b[24:], demandCheck(w0, want, beat))
+	return b
+}
+
+// ahead: a is at or after b on the 64-bit request ring.
+func ahead(a, b uint64) bool { return a-b < 1<<63 }
+
+// servedOf reads the activity record's served field, seq-checked. rec: a coherent record was read; torn: the record is
+// there but a writer was mid-update on every try (ask again; never take it for "no record").
+func servedOf(fr string) (served uint64, rec, torn bool) {
+	fd, err := openRegular(fr+"/display.present", syscall.O_RDONLY)
+	if err != nil {
+		return 0, false, false
+	}
+	defer syscall.Close(fd)
+	for range 4 {
+		raw := make([]byte, actSize)
+		if n, err := preadFull(fd, raw, actOffset); err != nil || n != actSize {
+			return 0, false, false
+		}
+		seq := binary.LittleEndian.Uint64(raw[8:16])
+		if seq&1 != 0 {
+			torn = true
+			continue
+		}
+		again := make([]byte, 16)
+		if n, err := preadFull(fd, again, actOffset); err != nil || n != 16 || binary.LittleEndian.Uint64(again[8:16]) != seq {
+			torn = true
+			continue
+		}
+		if binary.LittleEndian.Uint32(raw[0:4]) != actMagic || binary.LittleEndian.Uint32(raw[4:8]) != 1 {
+			return 0, false, false
+		}
+		return binary.LittleEndian.Uint64(raw[48:56]), true, false
+	}
+	return 0, false, torn
+}
+
+// presentMagic is FLPR, DisplayHost's present record at display.present + 0: u32 magic, u32 version 1, u64 seq. seq is
+// odd while DisplayHost copies a frame into display.rgba (in place) and even after (genuine_ca_output.m cvpres).
+const presentMagic = 0x52504C46
+
+// presentSeq reads FLPR's seq. ok false: no present record (an older DisplayHost, FROSTLINE_PRESENT_RECORD=0, or foreign).
+func presentSeq(fr string) (uint64, bool) {
+	fd, err := openRegular(fr+"/display.present", syscall.O_RDONLY)
+	if err != nil {
+		return 0, false
+	}
+	defer syscall.Close(fd)
+	raw := make([]byte, 16)
+	if n, err := preadFull(fd, raw, 0); err != nil || n != 16 ||
+		binary.LittleEndian.Uint32(raw[0:4]) != presentMagic || binary.LittleEndian.Uint32(raw[4:8]) != 1 {
+		return 0, false
+	}
+	return binary.LittleEndian.Uint64(raw[8:16]), true
+}
+
+// evenPresentSeq waits (2 ms steps, at most captureNoRecord) for FLPR's seq to be even: no copy into display.rgba in
+// progress. ok false: no present record, or a copy that never ended in that time.
+func evenPresentSeq(fr string, cancelled func() bool) (uint64, bool) {
+	end := time.Now().Add(captureNoRecord)
+	for {
+		seq, ok := presentSeq(fr)
+		if !ok {
+			return 0, false
+		}
+		if seq&1 == 0 {
+			return seq, true
+		}
+		if cancelled() || !time.Now().Before(end) {
+			return 0, false
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// preadFull reads len(b) bytes at off, retrying EINTR and short reads; n < len(b) only at end of file.
+func preadFull(fd int, b []byte, off int64) (int, error) {
+	n := 0
+	for n < len(b) {
+		k, err := syscall.Pread(fd, b[n:], off+int64(n))
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if err != nil {
+			return n, err
+		}
+		if k == 0 {
+			break
+		}
+		n += k
+	}
+	return n, nil
+}
+
+// lockPage takes the page's flock without ever blocking past captureLockWait (any process that can open the page can
+// hold its lock).
+func lockPage(fd int, wait time.Duration) bool {
+	end := time.Now().Add(wait)
+	for {
+		if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+			return true
+		} else if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return false
+		}
+		if !time.Now().Before(end) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// bumpWant adds 1 to want and returns it, never at or before served: the coherent activity record's (callers never bump
+// without one). A page found short, torn or foreign is rewritten from served; a missing page is created. ok false: the
+// page cannot be written, so no request was made.
+func bumpWant(fr string, served uint64) (uint64, bool) {
+	fd, err := openRegular(fr+"/"+demandPage, syscall.O_RDWR)
+	if err != nil {
+		want := served + 1
+		nfd, cerr := syscall.Open(fr+"/"+demandPage, syscall.O_RDWR|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0o664)
+		if cerr != nil {
+			return 0, false
+		}
+		defer syscall.Close(nfd)
+		page := make([]byte, demandPageSize)
+		copy(page, demandBytes(want, 0))
+		if n, werr := syscall.Pwrite(nfd, page, 0); werr != nil || n != len(page) {
+			return 0, false
+		}
+		return want, true
+	}
+	defer syscall.Close(fd)
+	if !lockPage(fd, captureLockWait) {
+		return 0, false
+	}
+	raw := make([]byte, 32)
+	w := [4]uint64{uint64(demandMagic) | 1<<32, 0, 0, 0}
+	if n, err := syscall.Pread(fd, raw, 0); err == nil && n == 32 {
+		got := [4]uint64{binary.LittleEndian.Uint64(raw[0:]), binary.LittleEndian.Uint64(raw[8:]),
+			binary.LittleEndian.Uint64(raw[16:]), binary.LittleEndian.Uint64(raw[24:])}
+		if got[0] == w[0] && got[3] == demandCheck(got[0], got[1], got[2]) {
+			w = got
+		}
+	}
+	if !ahead(w[1], served) {
+		w[1] = served
+	}
+	w[1]++
+	if n, err := syscall.Pwrite(fd, demandBytes(w[1], w[2]), 0); err != nil || n != 32 {
+		return 0, false
+	}
+	return w[1], true
+}
+
+// pokePage writes the request again (one more wake for DisplayHost). A page that is gone is recreated; one a guest
+// corrupted (wrong magic or check word, or a want before ours) is rewritten with our request.
+func pokePage(fr string, want uint64) {
+	fd, err := openRegular(fr+"/"+demandPage, syscall.O_RDWR)
+	if err != nil {
+		bumpWant(fr, want-1) // gone or replaced: write the same request again
+		return
+	}
+	defer syscall.Close(fd)
+	if !lockPage(fd, 50*time.Millisecond) {
+		return
+	}
+	raw := make([]byte, 32)
+	page := demandBytes(want, 0)
+	if n, err := preadFull(fd, raw, 0); err == nil && n == 32 {
+		w0, w, beat, chk := binary.LittleEndian.Uint64(raw[0:]), binary.LittleEndian.Uint64(raw[8:]),
+			binary.LittleEndian.Uint64(raw[16:]), binary.LittleEndian.Uint64(raw[24:])
+		if w0 == uint64(demandMagic)|1<<32 && chk == demandCheck(w0, w, beat) {
+			page = demandBytes(want, beat) // a valid page: keep its beat (a lease holder's)
+			if ahead(w, want) {
+				page = raw // already at or after ours: rewrite unchanged
+			}
+		}
+	}
+	_, _ = syscall.Pwrite(fd, page, 0)
+}
+
+// awaitFrame requests one fresh frame and waits for an answer to that request: it returns R and the served value seen.
+func awaitFrame(fr string, wait time.Duration, deadline time.Time, cancelled func() bool) (uint64, uint64, error) {
+	t0 := time.Now()
+	// A coherent baseline first (VERIFY-1434 F1): a torn read is read again; no record, or one never coherent, ends
+	// here. A request is never made from an unknown served: a guest could hide an older answer that would then count.
+	var seen uint64
+	for {
+		s, rec, torn := servedOf(fr)
+		if rec {
+			seen = s
+			break
+		}
+		if cancelled() {
+			return 0, 0, cfail("no-session", "the device control server is stopping; no frame was taken", nil)
+		}
+		if time.Since(t0) >= captureNoRecord {
+			if torn {
+				return 0, 0, unavailable("DisplayHost's activity record never read coherently; no frame was requested")
+			}
+			return 0, 0, cfail("not-found", "DisplayHost has published no activity record (nothing drawn yet)",
+				map[string]any{"why": "no-activity-record"})
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	mine, ok := bumpWant(fr, seen)
+	if !ok {
+		return 0, 0, unavailable("the device's frame request page cannot be written")
+	}
+	until := t0.Add(wait)
+	if deadline.Before(until) {
+		until = deadline
+	}
+	poke := t0.Add(capturePoke)
+	for {
+		if s, ok, _ := servedOf(fr); ok && ahead(s, mine) {
+			return mine, s, nil
+		}
+		now := time.Now()
+		switch {
+		case cancelled():
+			return 0, 0, cfail("no-session", "the device control server is stopping; no frame was taken", nil)
+		case !now.Before(until):
+			return 0, 0, cfail("timeout", "DisplayHost did not draw the requested frame in time; no older frame is returned",
+				map[string]any{"request": mine})
+		}
+		if !now.Before(poke) {
+			pokePage(fr, mine)
+			poke = now.Add(capturePoke)
+		}
+		time.Sleep(4 * time.Millisecond)
+	}
+}
+
+// copyFrame copies exactly size bytes of fr/name (a guest file: openRegular's rules) into a new sealed, rewound memfd and
+// returns it with the bytes' SHA-256. The file must not change while it is read (VERIFY-1436 F2): no byte past size
+// (growth) and the same size, mtime, ctime, owner and link count after the copy as before it.
+func copyFrame(fr, name string, size int) (int, [32]byte, error) {
+	var sum [32]byte
+	src, err := openRegular(fr+"/"+name, syscall.O_RDONLY)
+	if err != nil {
+		return -1, sum, cfail("device-failed", "the frame is not a readable regular file", map[string]any{"why": "frame-file"})
+	}
+	defer syscall.Close(src)
+	var before syscall.Stat_t
+	if syscall.Fstat(src, &before) != nil || before.Size != int64(size) {
+		return -1, sum, cfail("device-failed", "the frame is not the display's size", map[string]any{"want_bytes": size})
+	}
+	if copyHook != nil {
+		copyHook()
+	}
+	label, _ := syscall.BytePtrFromString("frostline-capture")
+	r, _, e := syscall.Syscall(sysMemfdCreate, uintptr(unsafe.Pointer(label)), mfdCloexecSealing, 0)
+	if e != 0 {
+		return -1, sum, cfail("internal", "no memory file for the frame", nil)
+	}
+	mfd := int(r)
+	fail := func(ce *ctrlError) (int, [32]byte, error) {
+		syscall.Close(mfd)
+		return -1, sum, ce
+	}
+	h := sha256.New()
+	buf := make([]byte, 1<<20)
+	for off := 0; off < size; {
+		n, err := preadFull(src, buf[:min(len(buf), size-off)], int64(off))
+		if err != nil || n == 0 {
+			return fail(cfail("device-failed", "the frame changed while it was copied", map[string]any{"why": "changed"}))
+		}
+		if w, err := writeFull(mfd, buf[:n]); err != nil || w != n {
+			return fail(cfail("internal", "could not copy the frame", nil))
+		}
+		h.Write(buf[:n])
+		off += n
+	}
+	var after syscall.Stat_t
+	probe := make([]byte, 1)
+	if n, err := preadFull(src, probe, int64(size)); err != nil || n != 0 || syscall.Fstat(src, &after) != nil ||
+		after.Size != before.Size || after.Mtim != before.Mtim || after.Ctim != before.Ctim || after.Uid != before.Uid ||
+		after.Nlink != before.Nlink {
+		return fail(cfail("device-failed", "the frame changed while it was copied", map[string]any{"why": "changed"}))
+	}
+	if _, _, e := syscall.Syscall(syscall.SYS_FCNTL, uintptr(mfd), fAddSeals, sealAll); e != 0 {
+		return fail(cfail("internal", "could not seal the frame", nil))
+	}
+	if _, err := syscall.Seek(mfd, 0, 0); err != nil { // the caller reads from the start
+		return fail(cfail("internal", "could not rewind the frame", nil))
+	}
+	copy(sum[:], h.Sum(nil))
+	return mfd, sum, nil
+}
+
+// copyHook (tests) runs in copyFrame after the size check, before the copy.
+var copyHook func()
+
+// writeFull writes all of b, retrying EINTR and short writes.
+func writeFull(fd int, b []byte) (int, error) {
+	n := 0
+	for n < len(b) {
+		k, err := syscall.Write(fd, b[n:])
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if err != nil {
+			return n, err
+		}
+		n += k
+	}
+	return n, nil
+}
+
+// attachedFD is a descriptor a dispatcher result carries to the reply (sent with SCM_RIGHTS, then closed).
+type attachedFD struct{ fd int }
+
+// capture is frame.capture on the pinned directory fr of generation gen: a fresh frame, copied while no raster happened
+// (one retry), with the host receipt.
+func (d *ctrlDevice) capture(fr string, gen int, wait time.Duration, deadline time.Time, cancelled func() bool) (map[string]any, error) {
+	w, h := int(d.screenW), int(d.screenH)
+	size := w * h * 4
+	if w <= 0 || h <= 0 || size > captureMaxBytes {
+		return nil, cfail("device-failed", "the display size is out of bounds", map[string]any{"why": "display-size"})
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		req, served, err := awaitFrame(fr, wait, deadline, cancelled)
+		if err != nil {
+			return nil, err
+		}
+		// The bracket is DisplayHost's framebuffer seqlock (FLPR, display.present + 0, VERIFY-1434 F2): every copy into
+		// display.rgba, by a request, a lease or a free-running raster, makes it odd and then even again. An even seq
+		// before the copy and the very same seq after it mean no copy into display.rgba overlapped ours.
+		p0, ok := evenPresentSeq(fr, cancelled)
+		if !ok {
+			return nil, cfail("device-failed", "DisplayHost publishes no present record to bracket the copy with",
+				map[string]any{"why": "no-present-record"})
+		}
+		if captureHook != nil {
+			captureHook(attempt)
+		}
+		mfd, sum, err := copyFrame(fr, "display.rgba", size)
+		if err != nil {
+			return nil, err
+		}
+		p1, ok1 := presentSeq(fr)
+		s1, sok, _ := servedOf(fr)
+		if !d.stillLive(fr) {
+			syscall.Close(mfd)
+			return nil, unavailable("the device is switching generations")
+		}
+		if !ok1 || p1 != p0 || !sok || !ahead(s1, req) { // a copy into display.rgba (or a lost record) during ours
+			syscall.Close(mfd)
+			if attempt == 2 {
+				return nil, cfail("device-failed", "the frame was redrawn while it was copied", map[string]any{"why": "torn"})
+			}
+			continue
+		}
+		var mono syscall.Timespec
+		_, _, _ = syscall.Syscall(syscall.SYS_CLOCK_GETTIME, 1, uintptr(unsafe.Pointer(&mono)), 0) // CLOCK_MONOTONIC
+		return map[string]any{"width": w, "height": h, "format": "rgba8", "bytes": size,
+			"receipt": map[string]any{"kind": captureKind, "device": d.sid, "session": d.key, "epoch": d.log.epoch,
+				"generation": gen, "request": req, "served": served, "host_unix_ns": time.Now().UnixNano(),
+				"host_mono_ns": mono.Nano(), "sha256": hex.EncodeToString(sum[:])},
+			"fd": attachedFD{mfd}}, nil
+	}
+	return nil, cfail("internal", "unreachable", nil)
+}

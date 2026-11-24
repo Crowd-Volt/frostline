@@ -455,3 +455,30 @@ func TestATapRefusedAtTheFinalCheckExpiresNoRefs(t *testing.T) {
 		t.Fatalf("refs expired without a publication: %s", b)
 	}
 }
+
+// A peer that starts a thread during one inspection (a Go client's runtime does) is admitted once a later inspection
+// sees a complete, stable, native list; the server's own check reads its NoNewPrivs bit directly.
+func TestAThreadStartingDuringTheInspectionIsInspectedAgain(t *testing.T) {
+	root := t.TempDir()
+	task := filepath.Join(root, "42", "task")
+	mk := func(tid string) {
+		os.MkdirAll(filepath.Join(task, tid), 0o755)
+		os.WriteFile(filepath.Join(task, tid, "status"), []byte("Name:\tx\nNoNewPrivs:\t0\n"), 0o644)
+	}
+	mk("42")
+	defer func(old string) { procRoot, taskHook = old, nil }(procRoot)
+	procRoot = root
+	once := true
+	taskHook = func() {
+		if once {
+			once = false
+			mk("43") // a native thread starts during the first inspection only
+		}
+	}
+	if !nativeProcess(42) {
+		t.Fatal("a peer whose list settled on a native set was refused")
+	}
+	if selfNoNewPrivs() {
+		t.Fatal("the test process reads as NoNewPrivs")
+	}
+}

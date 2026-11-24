@@ -60,10 +60,13 @@ func (f *fixture) writeSession(t *testing.T, s map[string]any) {
 	}
 }
 
-func (f *fixture) start(t *testing.T) {
+func (f *fixture) start(t *testing.T) { f.startScreen(t, 402, 874) }
+
+// startScreen starts the fixture's server for a display of w x h points.
+func (f *fixture) startScreen(t *testing.T, w, h float64) {
 	t.Helper()
-	dev, err := newCtrlDevice(map[string]any{"state": f.state, "socket_root": f.state, "session_file": f.session, "sid": "test", "t_up": 1.5,
-		"frames": f.frames, "text_timeout_s": f.textWait, "screen_w": 402.0, "screen_h": 874.0})
+	dev, err := newCtrlDevice(map[string]any{"state": f.state, "socket_root": f.state, "key": f.key, "session_file": f.session, "sid": "test", "t_up": 1.5,
+		"frames": f.frames, "text_timeout_s": f.textWait, "screen_w": w, "screen_h": h})
 	if err != nil {
 		t.Fatal(err)
 	}

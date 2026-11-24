@@ -189,6 +189,11 @@ func parseRequest(body []byte) (*ctrlRequest, error) {
 		} else {
 			valid = keys(p, "x", "y", "hold_ms") && x && y && hold
 		}
+	case "frame.capture":
+		epoch, ok := isString(p["epoch"])
+		_, gen := isInt(p["generation"], 1, 1<<31-1)
+		_, to := isInt(p["timeout_ms"], 1, 5000)
+		valid = r.V >= 2 && keys(p, "epoch", "generation", "timeout_ms") && ok && validEpoch(epoch) && gen && to
 	case "seen":
 		rid, ok := isString(p["rid"])
 		valid = r.V >= 2 && keys(p, "rid") && ok && validRID(rid)
@@ -214,6 +219,15 @@ func checkResult(method string, result map[string]any) error {
 	case "ping":
 		if s, ok := result["session"].(string); !ok || s == "" || (len(result) != 1 && len(result) != 4) {
 			return ctrlRefuse("invalid ping result")
+		}
+	case "frame.capture":
+		w, ok1 := result["width"].(int)
+		h, ok2 := result["height"].(int)
+		n, ok3 := result["bytes"].(int)
+		r, ok4 := result["receipt"].(map[string]any)
+		if len(result) != 5 || !ok1 || !ok2 || !ok3 || !ok4 || result["format"] != "rgba8" || w < 1 || h < 1 ||
+			n != w*h*4 || n > captureMaxBytes || len(r) != 10 || r["kind"] != captureKind {
+			return ctrlRefuse("invalid capture result")
 		}
 	case "seen", "tombstone":
 		st, ok := result["state"].(string)

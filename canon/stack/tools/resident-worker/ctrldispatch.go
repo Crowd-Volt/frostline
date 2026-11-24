@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 const (
@@ -38,6 +40,7 @@ const (
 // ctrlDevice is one supervised session as the control server sees it (fields from the handoff record's "ctrl").
 type ctrlDevice struct {
 	state       string // STATE: locks and counters
+	key         string // the session key the server publishes (the capture receipt's "session")
 	socketRoot  string // the state root: its control-socket directory holds every device's endpoint (nsguard hides it)
 	sessionFile string
 	sid         string
@@ -56,13 +59,13 @@ type ctrlDevice struct {
 }
 
 func newCtrlDevice(rec map[string]any) (*ctrlDevice, error) {
-	d := &ctrlDevice{state: rStr(rec, "state"), socketRoot: rStr(rec, "socket_root"), sessionFile: rStr(rec, "session_file"), sid: rStr(rec, "sid"),
+	d := &ctrlDevice{state: rStr(rec, "state"), socketRoot: rStr(rec, "socket_root"), key: rStr(rec, "key"), sessionFile: rStr(rec, "session_file"), sid: rStr(rec, "sid"),
 		frames: rStr(rec, "frames"), textTimeout: time.Duration(rNum(rec, "text_timeout_s") * float64(time.Second)),
 		screenW: rNum(rec, "screen_w"), screenH: rNum(rec, "screen_h"), pinFd: -1, log: newRidLog()}
 	if t, ok := rec["t_up"]; ok {
 		d.tUp, _ = json.Marshal(t)
 	}
-	if d.state == "" || d.socketRoot == "" || d.sessionFile == "" || d.sid == "" || d.frames == "" || d.textTimeout <= 0 || d.screenW <= 0 || d.screenH <= 0 {
+	if d.state == "" || d.socketRoot == "" || d.key == "" || d.sessionFile == "" || d.sid == "" || d.frames == "" || d.textTimeout <= 0 || d.screenW <= 0 || d.screenH <= 0 {
 		return nil, errors.New("control record incomplete")
 	}
 	d.startGen = generation(d.frames)
@@ -254,19 +257,88 @@ func activityCount(frames string) (uint64, bool) {
 	return 0, false
 }
 
-// openRegular opens a guest-writable file without blocking or following a link; anything but a regular file is refused.
+// openRegular opens a guest-written file: the one rule set for every guest read and page write in the control server
+// (VERIFY-1436 F4; the same rules as canon/go/adapters/guest, #1418, GUEST-INPUT.md):
+//   - path is DIR/NAME with NAME one component; DIR is opened as a directory (a pinned /proc/self/fd/N);
+//   - NAME is resolved with openat2 beneath DIR: no symlinks, no magic links, no mount crossings, and opened O_PATH
+//     first, so a FIFO or a device node is never opened for I/O;
+//   - the inode must be a regular file with one link, on DIR's filesystem, owned by the service user (guestUID);
+//   - it is then reopened for flags (O_NONBLOCK, O_NOCTTY, close-on-exec) through the checked descriptor, never by name.
 func openRegular(path string, flags int) (int, error) {
-	fd, err := syscall.Open(path, flags|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
+	dir, name := filepath.Split(path)
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, 0) {
+		return -1, errors.New("not a single path component")
+	}
+	dfd, err := syscall.Open(strings.TrimSuffix(dir, "/"), oPath|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return -1, err
 	}
-	var st syscall.Stat_t
-	if err := syscall.Fstat(fd, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
-		syscall.Close(fd)
-		return -1, errors.New("not a regular file")
+	defer syscall.Close(dfd)
+	var dst syscall.Stat_t
+	if err := syscall.Fstat(dfd, &dst); err != nil {
+		return -1, err
 	}
-	return fd, nil
+	node, err := openat2(dfd, name, oPath|syscall.O_NOFOLLOW|syscall.O_CLOEXEC,
+		resolveBeneath|resolveNoSymlinks|resolveNoMagiclinks|resolveNoXdev)
+	if err != nil {
+		return -1, err
+	}
+	defer syscall.Close(node)
+	var st syscall.Stat_t
+	if err := syscall.Fstat(node, &st); err != nil {
+		return -1, err
+	}
+	switch {
+	case st.Mode&syscall.S_IFMT != syscall.S_IFREG:
+		return -1, errors.New("not a regular file")
+	case st.Nlink != 1:
+		return -1, errors.New("a file with more than one link")
+	case st.Dev != dst.Dev:
+		return -1, errors.New("a file on another filesystem")
+	case int(st.Uid) != guestUID():
+		return -1, errors.New("a file of another owner")
+	}
+	for {
+		fd, err := syscall.Open(fdPath(node), flags|syscall.O_NONBLOCK|syscall.O_NOCTTY|syscall.O_CLOEXEC, 0)
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		return fd, err
+	}
 }
+
+// guestUID is the owner every guest-written file must have: the service user the devices run as (this process's euid).
+var guestUID = os.Geteuid
+
+const (
+	resolveNoXdev       = 0x01
+	resolveNoMagiclinks = 0x02
+	resolveNoSymlinks   = 0x04
+	resolveBeneath      = 0x08
+	sysOpenat2          = 437 // linux/arm64 and linux/amd64
+)
+
+func openat2(dirfd int, name string, flags int, resolve uint64) (int, error) {
+	how := struct{ flags, mode, resolve uint64 }{uint64(flags), 0, resolve}
+	p, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return -1, err
+	}
+	for {
+		r, _, e := syscall.Syscall6(sysOpenat2, uintptr(dirfd), uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&how)),
+			unsafe.Sizeof(how), 0, 0)
+		if e == syscall.EINTR || e == syscall.EAGAIN {
+			continue
+		}
+		if e != 0 {
+			return -1, e
+		}
+		return int(r), nil
+	}
+}
+
+// errMalformedReceipt: a guest reply that is there but not a strict JSON object within its limit.
+var errMalformedReceipt = errors.New("device reply is not a strict JSON object within its limit")
 
 // receipt reads a guest reply (frostline_core._control_receipt): a regular file, no link, at most limit bytes, a JSON object.
 func receipt(path string, limit int) (map[string]any, error) {
@@ -279,18 +351,24 @@ func receipt(path string, limit int) (map[string]any, error) {
 	buf := make([]byte, limit+1)
 	n := 0
 	for n < len(buf) {
-		k, err := f.Read(buf[n:])
+		k, err := f.Read(buf[n:]) // os.File retries EINTR
 		n += k
-		if err != nil || k == 0 {
+		if errors.Is(err, io.EOF) || (err == nil && k == 0) {
 			break
+		}
+		if err != nil {
+			return nil, err // a read error is never a short reply
 		}
 	}
 	if n > limit {
-		return nil, errors.New("device reply exceeded the read limit")
+		return nil, errMalformedReceipt
+	}
+	if ctrlValidate(buf[:n]) != nil { // strict: one value, no duplicate keys, valid UTF-8, bounded depth (F3)
+		return nil, errMalformedReceipt
 	}
 	var out map[string]any
 	if json.Unmarshal(buf[:n], &out) != nil || out == nil {
-		return nil, errors.New("device reply is not a JSON object")
+		return nil, errMalformedReceipt
 	}
 	return out, nil
 }
@@ -427,6 +505,16 @@ func (d *ctrlDevice) dispatch(method string, p map[string]json.RawMessage, deadl
 	case "seen":
 		rid, _ := isString(p["rid"])
 		return d.log.seen(gen, rid)
+	case "frame.capture": // a read, not an effect: fenced, not logged
+		want, err := d.fence(p)
+		if err != nil {
+			return nil, err
+		}
+		if want != gen {
+			return nil, staleGeneration(gen)
+		}
+		ms, _ := isInt(p["timeout_ms"], 1, 5000)
+		return d.capture(fr, gen, time.Duration(ms)*time.Millisecond, deadline, cancelled)
 	case "tombstone":
 		want, err := d.fence(p)
 		if err != nil {

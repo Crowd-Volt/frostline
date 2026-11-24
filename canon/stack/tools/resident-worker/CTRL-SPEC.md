@@ -26,11 +26,17 @@ before it is built, so the core side (W2-tap) can code to it.
   0700, owned by the service user, and hidden from guarded trees.
 - **Peers.** The server admits a connection only when all of these hold. Any check it cannot make refuses (fail closed).
   - The peer has the service user's uid.
-  - Every thread of the peer has NoNewPrivs 0: a native process, never a device or extension sandbox. Each of these
-    refuses the peer:
-    - the task list cannot be read whole, or holds 4,096 threads or more;
-    - a thread's status cannot be read, or its NoNewPrivs line is missing or cut off;
-    - the task list differs between the enumeration before the status reads and the one after.
+  - Every thread of the peer has NoNewPrivs 0: a native process, never a device or extension sandbox. One inspection
+    enumerates the task list, reads every thread's status, and enumerates again:
+    - **refused at once** (never inspected again): the task list cannot be read whole or holds 4,096 threads or more,
+      or a status cannot be read for any reason but the thread having ended, or its NoNewPrivs line is missing, cut off,
+      or not 0;
+    - **unstable** (inspected again): a thread ended during the inspection, or the list changed between the two
+      enumerations (a Go peer's runtime starts threads);
+    - at most 5 inspections: only a complete, stable inspection with every thread native admits, and five unstable ones
+      refuse.
+  - The server's own check that it is not sandboxed reads PR_GET_NO_NEW_PRIVS: an extension-started supervisor inherits
+    the flag on every thread.
   - The peer is not in a device app's cgroup (`ios-linux-app-*`), and its cgroup can be read.
   - The peer's pidfd is still live after those checks.
   - **Every frame is the peer's.** The listener sets `SO_PASSCRED`, so each read carries its writer's credentials. A
@@ -61,6 +67,18 @@ before it is built, so the core side (W2-tap) can code to it.
     checks, immediately before the plan is written. After the write, the command was sent: a later failure leaves the
     outcome unknown, and the reply says so (`outcome-unknown`, or an error whose `data.sent` is true).
   - **Locks.** Mailbox locks and work slots are released by `defer`, so a recovered fault never keeps one.
+
+## Guest files
+
+Every file under a device's frames directory is guest-writable. The server reads and writes them by one rule set
+(`openRegular`; the same rules as `canon/go/adapters/guest`, GUEST-INPUT.md, #1418):
+- The name is a single component, resolved with `openat2` beneath the pinned directory: no symlinks, no magic links, no
+  mount crossings. It is opened `O_PATH` first, so a FIFO or a device node is never opened for I/O.
+- It must be a regular file with exactly one link, on the directory's filesystem, owned by the service user. It is then
+  reopened (`O_NONBLOCK | O_NOCTTY`) through the checked descriptor, never by name.
+- Reads retry EINTR and short reads; any other read error fails the read.
+- A guest JSON file is read up to its limit and must be one strict JSON value: no duplicate keys, valid UTF-8, no lone
+  surrogates, bounded depth.
 
 ## Messages (version 1)
 
@@ -251,3 +269,86 @@ caret operation and takes a work slot. Its direct response contains only the val
 The bit is guest-reported evidence only. Recovery treats a seen rid as OutcomeUnknown regardless of the guest receipt.
 
 These methods must ship in the first kit containing v2. If an earlier v2 server ships first, introduce the methods in v3.
+
+## Version 2 `frame.capture`: a fresh screenshot with a host capture receipt
+
+`frame.capture` returns the device's current screen: one frame DisplayHost renders for this request, never older pixels.
+It also returns a receipt the host wrote. It is v2-only. It takes a work slot and the 25 s call budget, and it is not
+an effect: no `rid`, no request-ID log entry.
+
+**Request.** Params, all required:
+- `epoch`: the server's epoch, as from `ping`;
+- `generation`: the device generation the caller means;
+- `timeout_ms`: 1..5000, how long to wait for DisplayHost's answer.
+
+**Refusals before anything is requested.**
+
+| Condition | Error code | `data` |
+| --- | --- | --- |
+| `epoch` is not this server's | `stale-epoch` | `{"epoch": current}` |
+| `generation` is not the pinned one | `stale-session` | `{"generation": current}` |
+| a relaunch is in progress | `unavailable` | — |
+| no work slot | `busy` | — |
+
+**Freshness.** These are render-on-demand's request-number semantics (#1261, `frostline_demand.fresh_frame`), on the
+pinned frames directory:
+1. Read the activity record (`display.present` + 192, seq-checked: an odd or changing seq is re-read, at most 4 tries).
+   A request is only ever made from a coherent read. A torn record is read again (2 ms steps, at most 250 ms). If it
+   never reads coherently, the call is `unavailable` and nothing is requested. A guest could otherwise hide an older
+   answer that would then count as the reply.
+2. Add 1 to `want` in `display.demand` under its lock, waiting at most 250 ms for the lock. A short, torn or foreign
+   page is rewritten from the record's `served`, and the new `want` is strictly after `served`. A missing page is
+   created. The request number is the new `want`: R.
+3. Wait for the activity record's `served` to reach R, compared on the 64-bit ring. Every 200 ms, rewrite the page
+   unchanged to wake DisplayHost, recreating it if it is gone.
+4. Only an answer to R counts. Every file under `frames/` is guest-writable, so nothing in them can switch the request
+   off or vouch for older pixels.
+
+**Freshness failures.** Each of these returns nothing: no pixels, no fd.
+
+| Condition | Error code |
+| --- | --- |
+| the page cannot be written | `unavailable` |
+| no activity record within 250 ms | `not-found`, with `{"why": "no-activity-record"}` |
+| R not served within `timeout_ms` | `timeout` |
+
+**Copy.**
+- `display.rgba` is opened `O_NOFOLLOW | O_NONBLOCK` through the pinned directory and must be a regular file of exactly
+  `screen_w × screen_h × 4` bytes. That is RGBA8, portrait, in display points, from the record the server was started
+  with; it is bounded at 64 MiB.
+- It is copied into a new memfd, which is then sealed: `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL`.
+- The copy is bracketed by DisplayHost's framebuffer seqlock: FLPR at `display.present` + 0 (u32 magic `FLPR`, u32
+  version 1, u64 seq). Every copy into `display.rgba`, whether for a request, a lease or a free-running raster, makes seq
+  odd before it and even after it.
+  - seq must be even before the copy: waited for in 2 ms steps, at most 250 ms. No present record at all is
+    `device-failed` `{"why": "no-present-record"}`.
+  - After the copy: the very same seq, `served` still at or after R, and the pinned directory still the live one.
+  - Otherwise the copy is taken once more, and a second overlapped copy is `device-failed` `{"why": "torn"}`.
+- The file itself must not change while it is read: no byte past the expected size, and the same size, mtime, ctime,
+  owner and link count after the copy as before. Otherwise the call is `device-failed` `{"why": "changed"}`. A frame
+  file that is not a single-link regular file of the service user is `device-failed` `{"why": "frame-file"}`.
+- Wrong size, not a regular file, or unreadable: `device-failed`.
+
+**Reply.**
+
+```
+{"width": W, "height": H, "format": "rgba8", "bytes": W*H*4,
+ "receipt": {"kind": "frostline.capture/1", "device": SID, "session": KEY, "epoch": E, "generation": G,
+             "request": R, "served": S, "host_unix_ns": N, "host_mono_ns": M, "sha256": HEX}}
+```
+
+The reply frame carries exactly one descriptor, sent with `SCM_RIGHTS` on its first byte: the sealed memfd holding the
+`bytes` pixels, at file offset 0.
+- A caller that does not take the descriptor (a v1 client) is never sent one: this method is v2-only.
+- The caller must check that the descriptor is a sealed memfd of exactly `bytes` bytes, and that its sha256 is the
+  receipt's.
+
+**What the receipt vouches for.** The host wrote the receipt, and its fields are host facts:
+- this server (`epoch`) for this session (`device`, `session`) and generation asked DisplayHost for request R;
+- it read an activity record answering at or after R (`served`);
+- it then copied the bytes whose SHA-256 is `sha256`, at host time `host_unix_ns` (CLOCK_REALTIME) and `host_mono_ns`
+  (CLOCK_MONOTONIC).
+
+It does **not** vouch for the pixels. DisplayHost runs with the device, and `display.rgba` is guest-writable, so the
+content is guest-produced evidence (`guest.Validated[...]` after the caller's format checks). The receipt is custody, not
+authenticity. A recovery or authorization decision never takes the pixels as authority.
