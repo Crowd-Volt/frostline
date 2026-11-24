@@ -603,6 +603,11 @@ def stage_launch(
         host.USERS.claim(
             run, host.CALLER
         )  # L4-0228: the run is the caller's (their _scrub may redact it)
+    elif not host.INSTALLED and host.USERS.multi_user():
+        # A native lab launch runs directly under its owner without going through sudo.
+        actor, service = host.USERS.read_actor()
+        if not service:
+            host.USERS.claim(run, actor)
     a._pending_run = run
     ts_life = int(getattr(a, "time_scale", 1) or 1)
     app_seconds = (

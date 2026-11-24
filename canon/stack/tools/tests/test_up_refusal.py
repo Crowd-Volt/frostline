@@ -40,6 +40,26 @@ class UpRefusal(unittest.TestCase):
                 self.assertTrue(Path(str(stop) + '.abort').exists())
                 self.assertFalse(stop.exists())
 
+    def test_native_lab_run_records_its_direct_owner_on_a_team_host(self):
+        with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+            root = Path(td)
+            values = dict(RUNS=root, INSTALLED=False, MULTI=False, CALLER=None)
+            for key, value in values.items():
+                stack.enter_context(patch.object(F, key, value))
+            stack.enter_context(patch.object(F.USERS, 'multi_user', return_value=True))
+            stack.enter_context(patch.object(F.USERS, 'read_actor', return_value=('lab-user', False)))
+            stack.enter_context(patch.object(F, '_launch_secrets', return_value=(None, None)))
+            stack.enter_context(patch.object(F, 'session_lifetime', side_effect=F.Fail('usage', 'stop after staging')))
+            args = F.parser().parse_args(['up', 'Inert', '--name', 'lab-run'])
+            intent = up_effects.LaunchIntent(None, None, None, 0, 0, None, {}, {})
+            reservation = up_effects.Reservation(-1, None, 0, None, None, None, None)
+            with self.assertRaisesRegex(F.Fail, 'stop after staging'):
+                up_effects.stage_launch(args, F.CommandHost(vars(F)), intent, reservation)
+            session = {'run': str(root / 'lab-run')}
+            self.assertIsNone(F.USERS.read_denial(root, None, session))
+            with patch.object(F.USERS, 'read_actor', return_value=('another-user', False)):
+                self.assertIn('private to its owner', F.USERS.read_denial(root, None, session))
+
     def test_original_refusals_and_evidence(self):
         for case in ('stage', 'live-stage', 'missing-app', 'time-scale', 'capacity'):
             for evidence in (False, True):
