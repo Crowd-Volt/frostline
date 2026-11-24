@@ -1,0 +1,122 @@
+# Frostline wire protocol, version 1
+
+The front (`frostline`) talks to the box service (`frostline-core serve`) over `/run/frostline/core.sock`, a unix stream
+socket. Remote contexts carry the same frames as the body of an HTTP/2 `POST /v2/call` (wave 3). This package is the only
+encoder and decoder. Design: `a private note` §3 and §4.
+
+## Framing
+
+Each frame is a big-endian `u32` length followed by that many bytes of JSON: the `frostline_ctrl_sock.py` framing,
+unchanged.
+
+- The length is checked before the body is read or allocated: `0 < length ≤ cap`. The cap is **64 KiB** for the
+  client's first frame (the call) and **1 MiB** for every other frame in both directions.
+- The payload is one JSON object, strictly decoded:
+  - valid UTF-8 and RFC 8259 grammar, so `NaN`, `Infinity`, single quotes and trailing commas are refused;
+  - no duplicate member names in any object, comparing decoded names (`"a"` and `"a"` are the same name);
+  - no lone surrogate escapes (Python accepts them; Go would silently rewrite them, so the wire refuses them);
+  - no float that overflows a double (`1e400`), nesting at most 32, and nothing after the value except JSON whitespace;
+  - members match the frame's table exactly: every required member present, no other member, no `null` member, and
+    names compared byte for byte (encoding/json alone would match `"Verb"` to `verb`);
+  - every member's JSON type is checked on the raw value before Go decodes it: strings, integer literals (no fraction or
+    exponent), booleans, objects, objects of strings (`env`), and `b64` as a padded standard base64 string spelled
+    without escapes;
+  - an optional member, when present, carries a value its omission does not mean: a non-empty `device`, a positive
+    `deadline_ms`, `run_owner_only` only as `true`, a non-empty error `phase` or `effect`.
+- Encoding is compact, ASCII only (`\uXXXX` escapes outside `' '..'~'`, as Python's `json.dumps(ensure_ascii=True)`),
+  with no HTML escaping. Empty byte chunks encode as `""`, never `null`. The encoder decodes its own output with the
+  receiver's rules before returning it, so a frame the receiver would refuse (raw members included) is never sent.
+- Byte members (`b64`) are standard base64 with padding. A byte chunk is at most 512 KiB before encoding.
+- A refusal of any of these rules closes the connection. Nothing is answered on a malformed frame.
+
+`testdata/ctrl_sock_vectors.json` holds frames that the Python ctrl_sock codec wrote or judged
+(`testdata/gen_ctrl_vectors.py`). The Go codec agrees with every one, except lone surrogates (above).
+
+## Connection
+
+One call per connection. The client sends `call` first, then any of `stdin`, `stdin_eof` and `cancel`. The server sends
+`accepted`, then `out`, `err`, `event` and `artifact` frames in any order, and ends with exactly one `exit`, then closes.
+Closing the connection is a cancel. Concurrency is several connections.
+
+Peer authentication happens before the server reads the first byte (design §3). The server installs an absolute
+admission deadline before its first read (`NewServerConn` requires one): a peer that sends nothing, or part of a frame,
+loses the connection then. A failed `Recv` closes the connection. The service bounds how many connections may be in
+admission at once. A transport timeout keeps its identity (`errors.Is(err, os.ErrDeadlineExceeded)`) beside
+`ErrProtocol`. A refused peer receives one `exit` with
+code 125 and a `denied` error, and the connection closes.
+
+## Frames
+
+Every frame is an object with a string member `t`. The tables list the other members. `?` marks an optional member.
+
+### Client → server
+
+| `t` | Members | Rules |
+| --- | --- | --- |
+| `call` | `v`, `id`, `verb`, `args`, `device?`, `deadline_ms?`, `reply`, `output`, `tty`, `env`, `cwd`, `fds` | first frame only; descriptors attached, one per `fds` entry, in order |
+| `stdin` | `b64` | ≤ 512 KiB |
+| `stdin_eof` | | |
+| `cancel` | `reason` | ≤ 256 bytes |
+
+`call` members:
+
+| Member | Type | Rule |
+| --- | --- | --- |
+| `v` | int | `1` (a server accepts N and N−1 for one release) |
+| `id` | string | `[A-Za-z0-9_-]{1,64}`, chosen by the client; receipts are looked up by it (Go type `CallID`) |
+| `verb` | string | `[a-z_][a-z0-9_-]{0,39}`; the service refuses a verb outside the public schema, internal names included |
+| `args` | object | typed per verb by the generated schema; the wire checks only that it is a strict object |
+| `device` | string | `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` |
+| `deadline_ms` | int | `1..86400000`; absent means the verb's `guard.default_deadline_s` |
+| `run_owner_only` | `true` | optional; narrows the call to the run's own selected device and records (a Code Mode inner call, set by the front's broker). It only removes authority, so the service honours it from any caller |
+| `reply` | `"text"` \| `"typed"` | text: rendered stdout and stderr bytes (CLI); typed: `exit.result` (MCP, Code Mode) |
+| `output` | `"json"` \| `"human"` | |
+| `tty` | `{stdout: bool, stderr: bool, cols: int 0..1000}` | |
+| `env` | object of string → string | ≤ 64 entries, keys `[A-Z_][A-Z0-9_]{0,63}`, values ≤ 4096 bytes without NUL; the service refuses any key outside `env_keep.json` |
+| `cwd` | string | absolute, ≤ 4096 bytes, no NUL; display only |
+| `fds` | array of `{name, kind}` | ≤ 16; `name` `[a-z][a-z0-9_-]{0,31}`, unique; `kind` `in-file` \| `in-dir` \| `env-file` |
+
+There is **no identity member**. Identity is the kernel's peer credential. A `user`, `uid` or any other unknown member is a
+protocol refusal.
+
+### Server → client
+
+| `t` | Members | Rules |
+| --- | --- | --- |
+| `accepted` | `call` | the service's call id, same pattern as `id` |
+| `out` | `b64` | stdout bytes, copied verbatim by the front |
+| `err` | `b64` | stderr bytes |
+| `event` | `kind`, `data?` | `kind` `[a-z][a-z0-9_.-]{0,31}`; `data` an object (progress for `up`, `record`, `wait`; MCP and Code Mode streams) |
+| `artifact` | `name`, `kind`, `size`, `mode` | one descriptor attached (local); `name` one path component; `kind` `out-file` \| `out-dir` (tar stream); `mode` permission bits only (≤ `0o777`) |
+| `chunk` | `b64` | HTTPS only: the artifact body |
+| `exit` | `code`, `result?`, `error?`, `timing` | last frame; `code` 0..255 is the front's exit status; `timing` `{dispatch_ns, device_ns}` |
+
+`exit.error` is `{code, message, phase?, effect?, data?}`:
+
+- `code` is one of `usage`, `denied`, `stale_session`, `busy`, `deadline`, `evidence_unavailable`, `device_failure`,
+  `outcome_unknown` or `service_restarting`.
+- `message` is at most 64 KiB, `phase` matches `[a-z][a-z0-9_]{0,31}`, and `data` is an object.
+- `effect` is `none` (nothing was sent), `unknown` (it may have been, so look up the receipt and never replay) or
+  `applied`.
+
+## Descriptors (`SCM_RIGHTS`)
+
+- Descriptors travel in the same `sendmsg` as the first byte of their frame. The receiver reads that byte alone, and a
+  descriptor that arrives with any later byte of the frame fails the frame. A `call` carries exactly `len(fds)`
+  descriptors, and an `artifact` carries exactly one. Any other frame carries none.
+- A receiver refuses the following and closes every descriptor that arrived with the frame: a count mismatch, more than
+  16 descriptors, a truncated control message (`MSG_CTRUNC`), or a control message other than `SCM_RIGHTS`.
+- Received descriptors are close-on-exec.
+- The service checks each input with `CheckFD`. The descriptor must be read-only (never `O_PATH`, never writable) and a
+  regular file for every kind. An `in-dir` is a regular tar file. A pipe, socket, device or directory is refused, because
+  reading one could wait forever or never end.
+- The type check does not freeze the contents. The service reads an input only through `Quarantine`. It makes one
+  bounded copy into a private file, reads at offsets, and refuses the input if its size or modification time changed
+  during the copy. Validation and extraction use only the copy.
+- The core never writes to a caller's descriptor or path. Outputs come back as `artifact` frames, and the front writes
+  them as the caller.
+
+## Cancellation and deadlines
+
+A `cancel` frame or a closed connection cancels the call. Before injection, the call aborts cleanly with exit 130. After
+injection, the journal decides, and the call can end `outcome_unknown`. A cancel is never a replay.

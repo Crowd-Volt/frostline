@@ -1,0 +1,259 @@
+{
+ "_doc": "Write ctrl_sock_vectors.json: frames encoded and judged by the Python control-socket codec (frostline_ctrl_sock), which",
+ "vectors": [
+  {
+   "name": "encoded ping",
+   "frame": "000000347b226964223a312c226a736f6e727063223a22322e30222c226d6574686f64223a2270696e67222c22706172616d73223a7b7d7d",
+   "python": true,
+   "go": true,
+   "roundtrip": true
+  },
+  {
+   "name": "encoded tap",
+   "frame": "0000004e7b226964223a322c226a736f6e727063223a22322e30222c226d6574686f64223a22746170222c22706172616d73223a7b22686f6c645f6d73223a302c2278223a31302c2279223a32302e357d7d",
+   "python": true,
+   "go": true,
+   "roundtrip": true
+  },
+  {
+   "name": "encoded look",
+   "frame": "000000507b226964223a332c226a736f6e727063223a22322e30222c226d6574686f64223a226c6f6f6b222c22706172616d73223a7b22616c6c5f6e6f646573223a66616c73652c22686974223a747275657d7d",
+   "python": true,
+   "go": true,
+   "roundtrip": true
+  },
+  {
+   "name": "encoded id",
+   "frame": "000000657b226964223a342c226a736f6e727063223a22322e30222c22726573756c74223a7b226e6f646573223a5b7b226c6162656c223a226361665c7530306539205c7532303238205c75643833645c7564653030227d5d2c22737461747573223a226f6b227d7d",
+   "python": true,
+   "go": true,
+   "roundtrip": true
+  },
+  {
+   "name": "encoded error",
+   "frame": "000000827b226572726f72223a7b22636f6465223a2262757379222c2264617461223a7b7d2c226d657373616765223a22746865206465766963652069732073657276696e67206f7468657220636f6e74726f6c2063616c6c733b206e6f7468696e67207761732073656e74227d2c226964223a352c226a736f6e727063223a22322e30227d",
+   "python": true,
+   "go": true,
+   "roundtrip": true
+  },
+  {
+   "name": "encoded id",
+   "frame": "0000003f7b226964223a393030373139393235343734303939312c226a736f6e727063223a22322e30222c22726573756c74223a7b22636f756e74223a6e756c6c7d7d",
+   "python": true,
+   "go": true,
+   "roundtrip": true
+  },
+  {
+   "name": "encoded a",
+   "frame": "0000004f7b2261223a5b312c2d322c302e32352c747275652c66616c73652c6e756c6c2c22222c227461625c746e6c5c6e71756f74655c226261636b5c5c63746c5c753030303164656c5c7530303766225d7d",
+   "python": true,
+   "go": true,
+   "roundtrip": true
+  },
+  {
+   "name": "duplicate key",
+   "frame": "0000000d7b2261223a312c2261223a327d",
+   "python": false,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "duplicate key via escape",
+   "frame": "000000127b2261223a312c225c7530303631223a327d",
+   "python": false,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "nested duplicate key",
+   "frame": "000000137b2270223a7b2278223a312c2278223a317d7d",
+   "python": false,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "NaN",
+   "frame": "000000097b2261223a4e614e7d",
+   "python": false,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "Infinity",
+   "frame": "0000000e7b2261223a496e66696e6974797d",
+   "python": false,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "-Infinity",
+   "frame": "0000000f7b2261223a2d496e66696e6974797d",
+   "python": false,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "float overflow",
+   "frame": "0000000b7b2261223a31653430307d",
+   "python": false,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "float underflow is zero",
+   "frame": "0000000c7b2261223a31652d3430307d",
+   "python": true,
+   "go": true,
+   "roundtrip": false
+  },
+  {
+   "name": "big integer",
+   "frame": "000000247b2261223a3132333435363738393031323334353637383930313233343536373839307d",
+   "python": true,
+   "go": true,
+   "roundtrip": false
+  },
+  {
+   "name": "trailing data",
+   "frame": "000000097b2261223a317d2078",
+   "python": false,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "two values",
+   "frame": "0000000e7b2261223a317d7b2262223a327d",
+   "python": false,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "trailing whitespace",
+   "frame": "000000097b2261223a317d200a",
+   "python": true,
+   "go": true,
+   "roundtrip": false
+  },
+  {
+   "name": "leading whitespace",
+   "frame": "0000000920097b2261223a317d",
+   "python": true,
+   "go": true,
+   "roundtrip": false
+  },
+  {
+   "name": "invalid utf-8",
+   "frame": "000000097b2261223a22ff227d",
+   "python": false,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "overlong utf-8",
+   "frame": "0000000a7b2261223a22c0af227d",
+   "python": false,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "single quotes",
+   "frame": "000000077b2761273a317d",
+   "python": false,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "trailing comma",
+   "frame": "000000087b2261223a312c7d",
+   "python": false,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "leading zero",
+   "frame": "000000087b2261223a30317d",
+   "python": false,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "bare minus",
+   "frame": "000000077b2261223a2d7d",
+   "python": false,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "control char in string",
+   "frame": "000000097b2261223a2201227d",
+   "python": false,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "bad escape",
+   "frame": "0000000c7b2261223a225c783431227d",
+   "python": false,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "surrogate pair",
+   "frame": "000000147b2261223a225c75643833645c7564653030227d",
+   "python": true,
+   "go": true,
+   "roundtrip": false
+  },
+  {
+   "name": "scalar top level",
+   "frame": "0000000131",
+   "python": true,
+   "go": true,
+   "roundtrip": false
+  },
+  {
+   "name": "array top level",
+   "frame": "000000055b312c325d",
+   "python": true,
+   "go": true,
+   "roundtrip": false
+  },
+  {
+   "name": "empty object",
+   "frame": "000000027b7d",
+   "python": true,
+   "go": true,
+   "roundtrip": false
+  },
+  {
+   "name": "lone high surrogate",
+   "frame": "0000000e7b2261223a225c7564383030227d",
+   "python": true,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "lone low surrogate",
+   "frame": "0000000e7b2261223a225c7564633030227d",
+   "python": true,
+   "go": false,
+   "roundtrip": false
+  },
+  {
+   "name": "zero length",
+   "frame": "00000000",
+   "python": false,
+   "go": false,
+   "roundtrip": false,
+   "cap": 4096
+  },
+  {
+   "name": "length over cap",
+   "frame": "00001001",
+   "python": false,
+   "go": false,
+   "roundtrip": false,
+   "cap": 4096
+  }
+ ]
+}
