@@ -58,6 +58,32 @@ class RelaunchControlDir(unittest.TestCase):
         ), mock.patch.object(F, "entitlements_digest", return_value="same"):
             self.assertIsNone(F._app_only_refusal(session, SimpleNamespace(app="alias"), self.r))
 
+    def test_relaunch_stages_a_registered_app_with_frozen_args(self) -> None:
+        from frostline_commands.specs import RelaunchArgs
+
+        app = self.r / "Demo.app"
+        app.mkdir()
+        (app / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleIdentifier": "example.app"})
+        )
+        args = RelaunchArgs(app="registered-demo")
+        slot = self.r / "slot"
+        receipt = {"app_name": app.name}
+        with (
+            mock.patch.object(F, "_device_host", return_value=True),
+            mock.patch.object(F, "_resolve_caller_app", return_value=str(app)),
+            mock.patch.object(
+                F, "_launch_module", side_effect=OSError("no launch receipt")
+            ),
+            mock.patch.object(
+                F, "stage_live", return_value=(slot, "digest", receipt, {})
+            ) as stage,
+        ):
+            result = F._relaunch_stage({}, args)
+        stage.assert_called_once_with(str(app))
+        self.assertEqual(result["app"], str(slot / "expanded" / app.name))
+        self.assertEqual(args.app, "registered-demo")
+
     def test_refusals(self):
         with self.assertRaises(F.Fail):   # missing (a runner from before this change)
             F.control_dir(self.app_run)

@@ -12041,9 +12041,9 @@ def _relaunch_stage(s, a):
         raise Fail('usage', 'relaunch --app needs the device host, and this session runs without it (its darlingserver and device '
                    'jobs restart each generation); start it with `frostline up APP --dev` (or --variant device / services)',
                    variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % a.app)
-    a.app = _resolve_caller_app(a, a.app) or _checked_member_app_path(a, a.app)
-    if not (Path(a.app) / 'Info.plist').is_file():
-        why = unreadable_why(a.app)   # lab 3 v50 (hand-ported onto lab 4 L4-0140's _relaunch_stage)
+    app = _resolve_caller_app(a, a.app) or _checked_member_app_path(a, a.app)
+    if not (Path(app) / 'Info.plist').is_file():
+        why = unreadable_why(app)   # lab 3 v50 (hand-ported onto lab 4 L4-0140's _relaunch_stage)
         if why:
             raise Fail('usage', why)
         raise Fail('usage', '--app must be a .app directory (with Info.plist)')
@@ -12068,7 +12068,7 @@ def _relaunch_stage(s, a):
         probe = Path(tempfile.mkdtemp(prefix='.fl-probe-', dir=str(APPS)))
         try:
             (probe / 'expanded').mkdir()
-            os.symlink(str(Path(a.app).resolve()), probe / 'expanded' / Path(a.app).resolve().name)
+            os.symlink(str(Path(app).resolve()), probe / 'expanded' / Path(app).resolve().name)
             for w, fn in checks:
                 now = fn(L, str(probe))
                 if now and not was.get(w):
@@ -12080,11 +12080,11 @@ def _relaunch_stage(s, a):
     # canon4.33 L4-0184: `relaunch --app` re-checks the Metal auto rule for the new app (decided only at `up`). A Metal app
     # switched into a device that started without Metal would show its own no-Metal alert, so refuse with a `next`, the same
     # shape as the no-device-host answer. The reverse (a Metal device, a non-Metal app) is fine.
-    if L is not None and _metal_mismatch(_session_metal_on(s), _new_app_metal_on(L, a.app, json.loads((CANON / 'core.json').read_text()))):
+    if L is not None and _metal_mismatch(_session_metal_on(s), _new_app_metal_on(L, app, json.loads((CANON / 'core.json').read_text()))):
         raise Fail('metal-mismatch', 'this app needs the Metal renderer (the auto rule would turn it on), but the running '
                    'device started without it; the switch would leave the app with its own no-Metal alert',
-                   variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % a.app)
-    slot, digest, rc, stats = stage_live(a.app)
+                   variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % app)
+    slot, digest, rc, stats = stage_live(app)
     stats['decision_check'] = check_note
     return {'app': str(slot / 'expanded' / rc['app_name']), 'dir': str(slot), 'receipt_sha256': digest, 'receipt': rc, 'stats': stats}
 
