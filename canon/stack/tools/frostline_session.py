@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import select
+import signal
 import subprocess
 import sys
 import time
@@ -214,22 +215,30 @@ def end(session_id):
 
 
 # ------------------------------------------------------------------------------------------------ leaving
-def keeper_name(session_id):
-    return 'keep-' + session_id
-
-
-KEEPER_DEVICE = 'keeper'   # the scope the keeper job lives in: never a device of anyone's, so stopping a device never stops its own keeper
+_KEEPERS: dict[str, subprocess.Popen[bytes]] = {}
 
 
 def ensure_keeper(session_id, client_path):
-    """start the session's keeper (a job of the member, under the member's own supervisor) unless one runs. -> True when one was started"""
-    import frostline_svc as S
-    held = S.current(S.scope_key(keeper_name(session_id), KEEPER_DEVICE))
-    if held and held.get('state') not in S.TERMINAL:
-        return False
-    S.start(keeper_name(session_id), [sys.executable, '-B', os.path.abspath(__file__), '_keep', session_id, client_path], kind='job',
-            device=KEEPER_DEVICE, ttl_s=S.MAX_TTL_S)
-    return True
+    """Start one internal device-session watcher per member session."""
+    if not valid_id(session_id):
+        raise SessionError('invalid session id')
+    _ensure_root()
+    for key, child in list(_KEEPERS.items()):
+        if child.poll() is not None:
+            _KEEPERS.pop(key, None)
+    path = path_of(session_id).with_suffix('.keeper.lock')
+    fd = os.open(path, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        command = [sys.executable, '-B', os.path.abspath(__file__), '_keep', session_id, client_path]
+        _KEEPERS[session_id] = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                                 stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,))
+        return True
+    finally:
+        os.close(fd)
 
 
 def _answer(stdout):
@@ -246,15 +255,7 @@ def left_alone(answer):
 
 
 def teardown(rec, client_path, say=lambda line: None, *, started_before=None, why=None, public_wrapper: bool = False):
-    """the session's device goes down (the member's own `down`: its session-tied jobs, shared services, the source checkout) and
-    every service and job of the device stops. -> (exit code, stopped services, the down's answer)
-
-    down-by-session (release B8's "stop requested" kill): the keeper passes STARTED_BEFORE (when its connection left), so the down
-    is limited to a device session that began before that. A session started on the device after that (a CLI caller of the same
-    FROSTLINE_SESSION, the next check of a script) is not this connection's to end: the service answers not_current (or
-    superseded_by) and the device, its services and its saved data are left alone. `session end` passes none: the person means
-    whatever runs on the session's device (REVIEW-1286 F3)."""
-    import frostline_svc as S
+    """End the device session, preserving any newer session after STARTED_BEFORE."""
     device = rec.get('device') or device_of(rec['id'])
     prefix = [client_path] if public_wrapper else [sys.executable, '-B', client_path]
     argv = [*prefix, '--device', device, 'down', '--json',
@@ -268,17 +269,15 @@ def teardown(rec, client_path, say=lambda line: None, *, started_before=None, wh
         say('session %s left: device %s runs session %s, which began after the connection left: left alone' % (
             rec['id'], device, answer.get('current') or answer.get('superseded_by')))
         return done.returncode, [], answer
-    # REVIEW-1286 F5b: no session (or only the ended one) on the device: a service or job started after the connection left is a
-    # newer caller's, and stays; so does the saved data, which a newer `up` may be staging for right now
+    # A newer launch may already be staging its data.
     newer_caller = started_before is not None and (answer.get('already') or answer.get('error') == 'no-session')
-    stopped = [x['name'] for x in S.stop_device(device, **({'before': started_before} if newer_caller else {}))]
     cleared = bool(rec.get('anon')) and not newer_caller
     if cleared:
         subprocess.run([*prefix, '--device', device, 'data', 'clear', '--all', '--json'], stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300, env=dict(os.environ, FROSTLINE_SESSION=''))
-    say('session %s left: device %s down (exit %d), stopped %s%s' % (rec['id'], device, done.returncode, ', '.join(stopped) or 'no services',
-                                                                  ', saved data cleared' if cleared else ''))
-    return done.returncode, stopped, answer
+    say('session %s left: device %s down (exit %d)%s' % (rec['id'], device, done.returncode,
+                                                       ', saved data cleared' if cleared else ''))
+    return done.returncode, [], answer
 
 
 def wait_exit(rec, timeout):
@@ -337,4 +336,5 @@ def keep_loop(session_id, client_path, *, poll=1.0, clock=time.time, sleep=time.
 
 
 if __name__ == '__main__' and len(sys.argv) == 4 and sys.argv[1] == '_keep':
+    signal.alarm(24 * 3600)
     sys.exit(0 if keep_loop(sys.argv[2], sys.argv[3], say=lambda line: print(line, flush=True)) in ('left', 'ended', 'kept', 'cli') else 1)

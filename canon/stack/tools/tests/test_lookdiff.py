@@ -296,6 +296,10 @@ class Files(unittest.TestCase):
         LD.apply(r2, png_of(frame([(0, 400, 402, 100, (1, 1, 1))])), {'diff': 'baseline:a'}, 'default', start=self.repo, kit='k', app='com.two')
         self.assertEqual(r2['diff']['pixels_skipped'], 'another app: com.one, now com.two')
 
+    def test_box_baseline_ignores_its_working_directory(self) -> None:
+        with mock.patch.object(os, 'getcwd', return_value=str(self.repo)):
+            self.assertEqual(LD.baseline_dir(), (self.home / '.frostline' / 'baselines', False))
+
     def test_outside_a_project_baselines_live_in_your_home(self):
         r = look_result(None, [label('Home')])
         LD.apply(r, png_of(frame()), {'save_baseline': 'x'}, 'default', start=self.home / 'nowhere')

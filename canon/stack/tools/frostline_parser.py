@@ -8,7 +8,6 @@ from typing import TypedDict, cast
 import frostline_cliux as CU
 import frostline_frame as FRAME
 import frostline_guard as G
-import frostline_human as H
 import frostline_net_probe as NP
 import frostline_open_url as URL
 import frostline_posture as POSTURE
@@ -176,7 +175,7 @@ def build_parser(
         help="a command (frostline help up), or time: durations on a --time-scale device",
     )  # canon4.37.5: `help time` parses (main() answers it before the parser)
     register(sub, FLOWS.READ_RUN)
-    u = register(sub, UP_SPEC)
+    register(sub, UP_SPEC)
     NP.add_parser(sub, legacy_examples)
     register(sub, LIFECYCLE.TEST)
     import frostline_artifacts as ART
@@ -575,99 +574,6 @@ def build_parser(
     register(sub, observation.EVIDENCE)
     register(sub, LIFECYCLE.RELAUNCH)
     register(sub, FLOWS.FLOW)
-    dv = sub.add_parser(
-        "dev",
-        help="from a fresh session to app running, services up, on the screen you work on, in one call: the project file's bundle (added when it "
-        "changed), services, app and default recipe; --build runs the project's own build command; leaves what started running when a stage fails",
-        **ex(
-            "frostline dev",
-            "frostline dev --build",
-            "frostline dev --recipe open-dev --minutes 60",
-            "frostline dev --dry-run",
-            "frostline dev --ref 123 --backend https://api.test.example/v1   (pull request 123, fetched; then again with --trust-source COMMIT)",
-        ),
-    )
-    dv.add_argument(
-        "--build",
-        action="store_true",
-        help="run the project file's `build:` command first (never run without this)",
-    )
-    dv.add_argument(
-        "--build-timeout", metavar="S", help="seconds the build may take (default 1800)"
-    )
-    dv.add_argument(
-        "--recipe",
-        metavar="NAME",
-        help="the recipe to end on (default: default_recipe of the project file)",
-    )
-    dv.add_argument(
-        "--no-recipe", action="store_true", help="stop at the app: no recipe"
-    )
-    dv.add_argument(
-        "--minutes", metavar="N", help="session length for the app, like up --minutes"
-    )
-    dv.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="say what each stage would do and do nothing",
-    )
-    from frostline_dev import UP_SWITCH_OPTIONS, UP_VALUE_OPTIONS
-
-    for label in UP_VALUE_OPTIONS + UP_SWITCH_OPTIONS:
-        up_option = u._option_string_actions.get(label)
-        if up_option is not None:
-            help_text = (
-                argparse.SUPPRESS
-                if up_option.help is argparse.SUPPRESS
-                else "passed to up: " + (up_option.help or "")
-            )
-            if label in UP_SWITCH_OPTIONS:
-                dv.add_argument(label, help=help_text, action="store_true")
-            else:
-                dv.add_argument(
-                    label, help=help_text, metavar=up_option.metavar or "VALUE"
-                )
-    dv.add_argument("--source", help="caller-owned worktree on this box")
-    dv.add_argument(
-        "--repo",
-        help="Git repository to fetch as the caller (default: the origin of this folder)",
-    )
-    dv.add_argument(
-        "--ref",
-        help="a branch, a full commit id or a pull request number (N or pull/N: its head through the repository's refs/pull/N/head); "
-        "another ref of the same repository on this device is a switch that keeps what prepare installed; a switch that changes a "
-        "`native:` path of the project file is refused until --build rebuilds the bundle",
-    )
-    dv.add_argument(
-        "--app",
-        metavar="NAME",
-        help="the added app to run, instead of `app:` of the project file",
-    )
-    dv.add_argument(
-        "--backend",
-        metavar="URL",
-        help="tell the app its backend the way the project file declares (backend_env or backend_arg); "
-        "refused when it declares none",
-    )
-    dv.add_argument(
-        "--trust-source",
-        nargs="?",
-        metavar="COMMIT",
-        help="let this exact commit run repo-declared commands (fetched --repo/--ref or reload: {kind: exec}): dev prints the commit; bare, it refuses and prints it",
-    )
-    dv.add_argument(
-        "--source-limit-mib",
-        type=int,
-        help="maximum fetch size in MiB (default 2048); what prepare installs afterwards is reported, not capped",
-    )
-    dv.add_argument(
-        "--reload",
-        action="store_true",
-        help="run the project's configured reload hook (reload: in .frostline/project.yaml) and verify the app screen",
-    )
-    dv.add_argument(
-        "--expect-visible", help="app label used to prove successful loading"
-    )
     us = sub.add_parser(
         "use",
         help="set, show or clear the default device of your agent session (needs one: frostline session start); a session starts on its own device a-ID",
@@ -711,25 +617,22 @@ def build_parser(
     )
     cm = sub.add_parser(
         "compare",
-        help="compare two builds of your app with the same flow or recipe (zero-config --base-app/--head-app, or Git --base/--head): "
+        help="compare two simulator builds of your app with the same staged flow: "
         "the base runs twice (what differs between those runs is noise), the head once; "
-        "exit 41 when a step changed, 0 when none did or every change is in --approve FILE, 11 when the flow or recipe failed, 40 infrastructure",
+        "exit 41 when a step changed, 0 when none did or every change is in --approve FILE, 11 when the flow failed, 40 infrastructure",
         **ex(
             "frostline compare --base-app build/Base.app --head-app build/Head.app --flow login.yaml",
-            "frostline compare --base main --head my-branch --recipe open-feed",
-            "frostline compare --base main --head 123 --recipe open-feed --approve .frostline/approved.json   (changes a reviewer accepted)",
-            "frostline compare --base main --head my-branch --recipe open-feed --report-only   (the page, exit 0)",
         ),
     )
     cm.add_argument(
         "--base-app",
         metavar="PATH.app",
-        help="base simulator .app bundle (zero config; alternative to --base)",
+        help="base simulator .app bundle",
     )
     cm.add_argument(
         "--head-app",
         metavar="PATH.app",
-        help="head simulator .app bundle (zero config; alternative to --head)",
+        help="head simulator .app bundle",
     )
     cm.add_argument(
         "--max-stage-mb",
@@ -740,22 +643,7 @@ def build_parser(
     cm.add_argument(
         "--flow",
         metavar="FILE.yaml",
-        help="Maestro-subset flow file to run on both builds (alternative to --recipe; needs no .frostline/project.yaml)",
-    )
-    cm.add_argument(
-        "--base",
-        help="the Git ref to compare against (a branch, a tag or a commit of this repository)",
-    )
-    cm.add_argument("--head", help="the Git ref under review")
-    cm.add_argument("--recipe", help="a recipe of the project (frostline recipe list)")
-    cm.add_argument(
-        "--app",
-        help="added app name for ref compare (default: app in .frostline/project.yaml)",
-    )
-    cm.add_argument(
-        "--backend",
-        metavar="URL",
-        help="the server both ref-compare runs use (like dev --backend)",
+        help="Maestro flow file to run on both builds",
     )
     cm.add_argument(
         "--out",
@@ -779,142 +667,9 @@ def build_parser(
         help="measured: pictures compared with the noise between the two base runs left out; off: rows only",
     )
     cm.add_argument(
-        "--trust-source",
-        metavar="COMMIT",
-        action="append",
-        help="the commit of a fetched source you trust (as dev --trust-source); give it once for the base and once for the head",
-    )
-    cm.add_argument(
         "--head-ready",
         metavar="TEXT",
-        help="the label the head shows when it is ready, when the change moves the project file's reload.ready (as dev --expect-visible, for the head only)",
-    )
-    pj = sub.add_parser(
-        "project",
-        help="what exists in this project (.frostline/): the app and whether it is added, bundle, build command, recipes, services, baselines, the device; and what to run next",
-        **ex("frostline project status"),
-    )
-    pj.add_argument("action", nargs="?", default="status", help="status")
-    rcp = sub.add_parser(
-        "recipe",
-        help="run a recipe (a flow kept in the app repository, .frostline/recipes/NAME.yaml), or list them",
-        **ex(
-            "frostline recipe list                         the recipes of this project and your own scratch ones",
-            "frostline recipe open-dev                     run one: stops at the first step that no longer matches and says why",
-            "frostline recipe save login --last 8           the session's last 8 recorded actions as .frostline/recipes/login.yaml",
-            "frostline recipe say -e MSG=hello             a ${MSG} value (secrets: --env-file FILE, mode 600)",
-            "frostline recipe                              the project file's default_recipe",
-        ),
-    )
-    rcp.add_argument(
-        "name",
-        nargs="?",
-        help='a recipe name, or "list"; none = default_recipe of .frostline/project.yaml. '
-        '"save NAME --last N" writes the session\'s last N recorded actions as a new recipe',
-    )
-    rcp.add_argument("save_name", nargs="?", help=argparse.SUPPRESS)
-    rcp.add_argument(
-        "-e",
-        "--env",
-        action="append",
-        metavar="KEY=VALUE",
-        help="a ${KEY} value (like flow -e)",
-    )
-    rcp.add_argument(
-        "--env-file",
-        action="append",
-        metavar="FILE",
-        help="KEY=VALUE lines from a mode-600 file of yours (secrets)",
-    )
-    rcp.add_argument(
-        "--app",
-        help="added app name (default: app in .frostline/project.yaml; a session already up is used as it is)",
-    )
-    rcp.add_argument(
-        "--app-id",
-        help="the recipe's appId names this session's app (a dev build with another bundle id)",
-    )
-    rcp.add_argument("--output", help="directory for screenshots and report.json")
-    rcp.add_argument(
-        "--variant", help=advanced_help("launch variant tokens (like flow --variant)")
-    )
-    rcp.add_argument(
-        "--status-bar-time",
-        type=H.status_bar_time,
-        metavar="H:MM",
-        help=H.STATUS_BAR_TIME_HELP,
-    )
-    rcp.add_argument(
-        "--strict",
-        action="store_true",
-        help="an input step that leaves the screen unchanged fails the recipe (like flow --strict)",
-    )
-    rcp.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="check the recipe file against the supported subset only",
-    )
-    rcp.add_argument(
-        "--observe", action="store_true", help=argparse.SUPPRESS
-    )  # r28: compare's per-step picture and rows, in OUTPUT/observe
-    rcp.add_argument(
-        "--last",
-        type=int,
-        metavar="N",
-        help="with `recipe save NAME`: this many of the session's latest recorded actions (default 20)",
-    )
-    rcp.add_argument(
-        "--out",
-        metavar="PATH",
-        help="with `recipe save`: write the recipe to this file instead of .frostline/recipes/NAME.yaml",
-    )
-    rcp.add_argument(
-        "--include-reads",
-        action="store_true",
-        help="with `recipe save`: keep the looks and screenshots between the actions as comments",
-    )
-    rcp.add_argument("--emit-steps", action="store_true", help=argparse.SUPPRESS)
-    sv = sub.add_parser(
-        "svc",
-        help="the things your app needs around it (a backend, a tunnel), started detached with a readiness check and stopped by down. Each belongs to the "
-        'device that started it (--device NAME; agents that omit it share "default"): a project service marked `shared: true` (one shared server for several devices) is '
-        "started once, counted by the devices that use it, and stopped with the last of them; status shows the scope; down stops your device's, --every-device all of yours. Runs as you; "
-        "the command, its children and what they start end together, even a daemon that clears its environment and starts a new session (the supervisor adopts it); "
-        "after a killed supervisor nothing expires until status or down runs; HOST=127.0.0.1 is set; the log hides --env-file values (longest first; "
-        "not values under 4 characters or ones the command transforms, such as base64; two values that overlap can show the tail of one); "
-        "the command line is shown, so keep secrets out of it",
-        **ex(
-            "frostline svc up backend --port auto --ready http://127.0.0.1:${PORT}/health -- ./run-backend.sh",
-            "frostline svc up backend                     a service the project file names (.frostline/project.yaml, services:)",
-            "frostline svc up --all --dry-run                what the project file would start, and nothing started",
-            "frostline svc status",
-            "frostline svc logs backend --tail 40",
-            "frostline svc down backend",
-        ),
-    )
-    sv.add_argument("action", help="up, down, logs or status")
-    sv.add_argument("name", nargs="?", help="the service name")
-    sv.add_argument(
-        "rest",
-        nargs=argparse.REMAINDER,
-        help="--ready SPEC --port auto|N --ttl S --session --env-file F --cwd D --all --tail N --grep RE, then -- COMMAND ARGS",
-    )
-    jb = sub.add_parser(
-        "job",
-        help="run one command detached to its end; frostline wait --for job:NAME returns its exit code and last lines",
-        **ex(
-            "frostline job run build -- make -j4",
-            "frostline wait --for job:build --timeout 900",
-            "frostline job logs build --tail 40",
-            "frostline job status",
-        ),
-    )
-    jb.add_argument("action", help="run, down, logs or status")
-    jb.add_argument("name", nargs="?", help="the job name")
-    jb.add_argument(
-        "rest",
-        nargs=argparse.REMAINDER,
-        help="--ttl S --env-file F --cwd D --tail N --grep RE, then -- COMMAND ARGS",
+        help="the label the head shows when it is ready, before the flow starts on the head build",
     )
     sub.add_parser(
         "_scrub"

@@ -90,12 +90,12 @@ class RunPolicy(unittest.TestCase):
 
     def test_caller_permission_error_shares_the_result_budget(self) -> None:
         import frostline_client_main as client
-        import frostline_svc as svc
+        import frostline_users as member
         import frostline_users as users
 
         output = io.StringIO()
         with (
-            mock.patch.object(svc, "refuse_service_account"),
+            mock.patch.object(member, "member_process_problem", return_value=None),
             mock.patch.object(users, "multi_user", return_value=True),
             mock.patch.object(
                 RUN, "policy_status", return_value=(True, "", "explicit-on")
@@ -190,10 +190,10 @@ class BrokerAllowlistAndJournal(unittest.TestCase):
         b = RUN.Broker(
             fake_cli, run_id="r-test1", device="d1", max_calls=10, journal=True
         )
-        r1 = b.handle({"op": "recipe", "args": {"name": "open-dev"}})
+        r1 = b.handle({"op": "look", "args": {}})
         self.assertTrue(r1["ok"])
         self.assertEqual(
-            seen[-1][0], ["--json", "--device", "d1", "recipe", "open-dev"]
+            seen[-1][0], ["--json", "--device", "d1", "look", "--broker-frame"]
         )
         self.assertEqual(seen[-1][1], "r-test1")
 
@@ -267,7 +267,7 @@ class BrokerAllowlistAndJournal(unittest.TestCase):
         self,
     ) -> None:
         import frostline_client_main as client
-        import frostline_svc as svc
+        import frostline_users as member
         import frostline_users as users
 
         seen = {}
@@ -290,7 +290,7 @@ class BrokerAllowlistAndJournal(unittest.TestCase):
             }
 
         with (
-            mock.patch.object(svc, "refuse_service_account"),
+            mock.patch.object(member, "member_process_problem", return_value=None),
             mock.patch.object(users, "multi_user", return_value=False),
             mock.patch.object(RUN, "run_script", side_effect=fake_run),
             contextlib.redirect_stdout(io.StringIO()),

@@ -458,15 +458,6 @@ class Cli(unittest.TestCase):
             F.cmd_recipe_save(self.ns())
         self.assertEqual(c.exception.kind, 'no-session')
 
-    def test_save_flags_without_save_are_a_usage_error(self):
-        a = F.parser().parse_args(['recipe', 'open-dev', '--last', '3'])
-        with mock.patch.object(F, 'MULTI', False):
-            with self.assertRaises(F.Fail) as c:
-                F.cmd_recipe(a)
-        self.assertEqual(c.exception.kind, 'usage')
-        parsed = F.parser().parse_args(['recipe', 'save', 'login', '--last', '8', '--out', '/tmp/x.yaml', '--include-reads'])
-        self.assertEqual((parsed.name, parsed.save_name, parsed.last, parsed.out, parsed.include_reads),
-                         ('save', 'login', 8, '/tmp/x.yaml', True))
 
 
 class Client(unittest.TestCase):

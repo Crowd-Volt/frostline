@@ -209,9 +209,7 @@ Device reads are private by default: a member's screen, tree, logs and recording
 
 Files you ask for (screenshots, recordings, reports, flow output) are written as your own files. A plain
 `frostline up` goes to your own device, admins included; the whole-box session needs `--solo`. Root or the service user
-itself keeps the old single-session behaviour. From your own account `frostline exec --up` starts its app on your own
-device; as root or the service user it starts a tool device (a free slot that ends when idle), so it no longer blocks
-other launches. Setup and update are for admins.
+itself keeps the old single-session behaviour. Setup and update are for admins.
 
 ## Move to a fixed kit
 

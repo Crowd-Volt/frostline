@@ -185,8 +185,6 @@ class ScopeBroker(unittest.TestCase):
             token_policy={"scopes": ["drive"], "devices": ["d2"]},
         )
         for op, args in [
-            ("recipe", {"name": "safe-looking"}),
-            ("svc", {}),
             ("take", {}),
             ("tap", {"label": "--force"}),
         ]:
@@ -216,9 +214,7 @@ class ScopeBroker(unittest.TestCase):
             journal=False,
             token_policy={"scopes": ["admin"], "devices": ["d2"]},
         )
-        self.assertTrue(
-            broker.handle({"op": "recipe", "args": {"name": "fixture"}})["ok"]
-        )
+        self.assertTrue(broker.handle({"op": "down"})["ok"])
         invoke.assert_called_once()
 
 
@@ -345,7 +341,7 @@ class WorkerPictures(unittest.TestCase):
         import frostline_client_main as client
         import frostline_serve as serve
         import frostline_serve_policy as auth
-        import frostline_svc as svc
+        import frostline_users as member
         import frostline_users as users
 
         actor = pwd.getpwuid(os.getuid()).pw_name
@@ -397,7 +393,7 @@ class WorkerPictures(unittest.TestCase):
             return real_run(*args, goru_bin=str(_worker()), journal=False, **kw)
 
         with (
-            mock.patch.object(svc, "refuse_service_account"),
+            mock.patch.object(member, "member_process_problem", return_value=None),
             mock.patch.object(users, "multi_user", return_value=True),
             mock.patch.object(client.subprocess, "run", side_effect=inventory),
             mock.patch.object(

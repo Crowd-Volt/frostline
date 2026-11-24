@@ -67,19 +67,13 @@ class FakeDevice:
 
 
 class BrokerHasNoHostServices(Base):
-    def test_service_start_and_stop_are_not_in_the_allowlist(self) -> None:
+    def test_host_service_calls_are_not_in_the_allowlist(self) -> None:
         cli = FakeDevice()
-        for act in ("up", "down", "restart"):
+        for act in ("up", "down", "restart", "status", "logs"):
             b = RUN.Broker(cli, run_id="r-t", device="d1", journal=False)
             res = b.handle({"op": "svc", "args": {"action": act, "name": "web"}})
             self.assertEqual((res["ok"], res["error"]), (False, "usage"), act)
         self.assertEqual(cli.calls, [])  # nothing reached the host
-        self.assertEqual(RUN.SVC_ACTIONS, ("status", "logs"))
-        b = RUN.Broker(cli, run_id="r-t", device="d1", journal=False)
-        self.assertTrue(
-            b.handle({"op": "svc", "args": {"action": "status"}})["ok"]
-        )  # read-only verbs stay
-        self.assertEqual(cli.calls[-1][-2:], ["svc", "status"])
 
     def test_a_recording_is_always_bounded_and_at_most_two_run_at_once(self) -> None:
         cli = FakeDevice()

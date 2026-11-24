@@ -87,6 +87,29 @@ def _group(name):
         return None
 
 
+def member_process_problem() -> str | None:
+    uid = os.geteuid()
+    if not uid:
+        return 'run this workflow as your own account without sudo'
+    account_file = Path('/etc/frostline/user')
+    installed = Path('/opt/frostline/bin/frostline').exists()
+    try:
+        name = account_file.read_text().strip()
+        service_uid = pwd.getpwnam(name).pw_uid
+    except (OSError, KeyError):
+        if installed or os.path.lexists(account_file):
+            return 'the installed Frostline service account could not be verified'
+        service_uid = None
+    names = {'frostline', os.environ.get('FROSTLINE_SERVICE_USER')}
+    try:
+        caller = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return 'the caller account could not be verified'
+    if uid == service_uid or caller in names:
+        return 'run this workflow from your own account'
+    return None
+
+
 def multi_user():
     """whether this box runs in multi-user mode (the group frostline-users exists)"""
     return _group(USERS_GROUP) is not None

@@ -95,15 +95,11 @@ class C1ScoreboardFlow(StateCase):
         (evil / 'flows' / 'a.json').write_text('{}')
         rc, out, _ = cli(['flow', str(evil / 'flows' / 'a.json')], state=self.state)
         self.assertFalse(marker.exists(), 'a planted run.py ran as the service user')
-        self.assertEqual(out.get('error'), 'permission')
-        self.assertIn('runs as you', out.get('message', ''))
+        self.assertEqual(out.get('error'), 'removed')
+        self.assertIn('Run it yourself', out.get('message', ''))
         rc, out, _ = cli(['--device', 'flbob', 'flow', str(evil / 'flows' / 'a.json')], state=self.state)
         self.assertFalse(marker.exists())
-        self.assertEqual(out.get('error'), 'permission')
-
-    def test_single_user_runner_drops_gated(self):
-        src = (HERE / 'frostline_core.py').read_text()
-        self.assertIn('env.pop(USERS.GATE_ENV, None)   # L4-0228', src)
+        self.assertEqual(out.get('error'), 'removed')
 
 
 class C2SetupUpdate(StateCase):

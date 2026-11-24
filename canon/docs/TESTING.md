@@ -30,7 +30,7 @@ target is iOS 27 cannot run on this runtime at all (dyld refuses it).
 
 ```bash
 frostline test Products/                     # the folder with the .xctestrun (hosted or logic)
-frostline test --headless Products/          # a logic bundle, through `frostline exec` on an up device (--up starts one)
+frostline test --headless Products/          # a logic bundle on an up device (--up starts one)
 ```
 
 Both read the `.xctestrun`, apply its environment, arguments and skipped tests, and relaunch after a crash or a hang
@@ -72,8 +72,7 @@ and the rest) and anything inside a platform `Developer` directory are never sho
 is always the one `frostline setup --derive` made (v62).
 
 `--no-same-path` turns it off. When the `frostline` command had to stage your products (the service user cannot read
-your home), the staged copy is shown at the **original** path. `frostline exec --same-path HOST[=GUEST]` does the same
-for any tool (`--same-path-rw` makes those directories writable).
+your home), the staged copy is shown at the **original** path. Use `--same-path` on the logic-test command to add a directory the test needs.
 
 ## Which XCTest the runtime holds
 

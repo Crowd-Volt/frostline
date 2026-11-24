@@ -1,4 +1,3 @@
-import argparse
 import json
 import os
 import shutil
@@ -28,9 +27,12 @@ class NetProbe(unittest.TestCase):
         url = "https://api.example.test/health?token=fake"
         session = {
             "id": "device-run",
-            "probe_project_backend": "https://api.example.test",
+            "frames": "device-observation",
         }
-        with patch.object(F, "text_cmd", return_value=response) as send:
+        with (
+            patch.object(F, "text_cmd", return_value=response) as send,
+            patch.object(origin_policy, "observed_origin", return_value=True),
+        ):
             result = F._probe().request(session, url, "explicit", contains="healthy")
         s, verb, payload = send.call_args.args
         self.assertEqual((s, verb), (session, "net-probe-origin-v1"))
@@ -52,7 +54,10 @@ class NetProbe(unittest.TestCase):
 
     def test_tls_failure_keeps_evidence(self) -> None:
         native = {"status": "done", "tls": {"state": "failed"}, "error_code": -1203}
-        with patch.object(F, "text_cmd", return_value=native):
+        with (
+            patch.object(F, "text_cmd", return_value=native),
+            patch.object(origin_policy, "observed_origin", return_value=True),
+        ):
             result = F._probe().request(
                 {"probe_project_backend": "https://api.example.test"},
                 "https://api.example.test",
@@ -83,41 +88,6 @@ class NetProbe(unittest.TestCase):
                     method="HEAD",
                     contains="body",
                 )
-        send.assert_not_called()
-
-    def test_live_device_launch_origin_wins_over_caller_profile(self) -> None:
-        launch = "project|https://api.example.test/v1"
-        origin = argparse.Namespace(
-            app_origin=True,
-            url=None,
-            project_origin="project|https://other.example.test",
-            method="HEAD",
-            contains=None,
-        )
-        with (
-            patch.object(
-                F, "live_session", return_value={"project_origin": launch}
-            ) as live,
-            patch.object(F.NP.Probe, "request", return_value={"ok": True}) as probe,
-        ):
-            F.net(origin)
-        live.assert_called_once_with()
-        probe.assert_called_once_with(
-            {"project_origin": launch},
-            "https://api.example.test/v1",
-            "project",
-            method="HEAD",
-            contains=None,
-        )
-
-    def test_report_pending_and_unresolved_without_sending(self) -> None:
-        with patch.object(F.NP.Probe, "request") as send:
-            pending = F._probe().preflight(
-                {"project_origin": "project|https://api.example.test"}, 2
-            )
-            unresolved = F._probe().preflight({"project_origin": ""}, 20)
-        self.assertEqual(pending["state"], "pending")
-        self.assertFalse(unresolved["ok"])
         send.assert_not_called()
 
     def test_configured_origin_prefers_launch_and_service_env_over_local_env(
@@ -164,7 +134,23 @@ class NetProbe(unittest.TestCase):
 
 class NetProbePolicy(unittest.TestCase):
     backend = "https://api.example.test"
-    session = {"probe_project_backend": backend}
+    session = {"frames": backend}
+
+    def setUp(self) -> None:
+        observed = origin_policy.observed_origin
+        self.enterContext(
+            patch.object(
+                origin_policy,
+                "observed_origin",
+                side_effect=lambda frames, target: (
+                    origin_policy.origin(frames) == target
+                    if isinstance(frames, str)
+                    and frames.startswith(("https://", "http://"))
+                    else observed(frames, target)
+                ),
+            )
+        )
+
     native = {"status": "done", "http_status": 200}
 
     def test_metadata_stays_blocked_even_with_admin_exception(self) -> None:
@@ -227,7 +213,7 @@ class NetProbePolicy(unittest.TestCase):
                 self.subTest(url=url),
                 patch.object(F, "text_cmd", return_value=self.native) as send,
             ):
-                session = {"probe_project_backend": url}
+                session = {"frames": url}
                 with (
                     patch.object(origin_policy, "admin_origins", return_value=set()),
                     self.assertRaisesRegex(F.Fail, "administrator"),
@@ -246,7 +232,7 @@ class NetProbePolicy(unittest.TestCase):
                         json.loads(send.call_args.args[2])["allow_restricted"]
                     )
 
-    def test_project_origin_matches_scheme_and_effective_port(self) -> None:
+    def test_observed_origin_matches_scheme_and_effective_port(self) -> None:
         with patch.object(F, "text_cmd", return_value=self.native) as send:
             for url in (
                 "https://api.example.test:8443/",
@@ -340,17 +326,6 @@ class NetProbePolicy(unittest.TestCase):
                 self.assertEqual(caught.exception.kind, kind)
                 self.assertIn(word, caught.exception.message)
 
-    def test_advisory_preflight_reports_a_refused_origin_without_sending(self) -> None:
-        with (
-            patch.object(F, "text_cmd") as send,
-            patch.object(origin_policy, "admin_origins", return_value=set()),
-        ):
-            for url in ("http://169.254.169.254/latest", "http://10.1.2.3/health"):
-                out = F._probe().preflight({"probe_project_backend": url}, 20)
-                self.assertFalse(out["ok"])
-                self.assertEqual(out["error"], "usage")
-        send.assert_not_called()
-
     def test_redirect_status_does_not_start_a_second_probe_or_expose_location(
         self,
     ) -> None:
@@ -365,16 +340,14 @@ class NetProbePolicy(unittest.TestCase):
         self.assertEqual(result["http_status"], 302)
         self.assertNotIn("location", result)
 
-    def test_cli_accepts_the_contract_both_backend_pull_requests_use(self) -> None:
+    def test_cli_requires_an_explicit_url(self) -> None:
         parser = F.parser()
-        probe = parser.parse_args(["net", "probe", "https://api.example.test/health"])
-        self.assertEqual(
-            (probe.url, probe.app_origin, probe.method),
-            ("https://api.example.test/health", False, "GET"),
+        probe = parser.parse_args(
+            ["net", "probe", "https://api.example.test/health", "--method", "HEAD"]
         )
-        probe = parser.parse_args(["net", "probe", "--app-origin", "--method", "HEAD"])
-        self.assertTrue(probe.app_origin)
-        self.assertEqual(probe.method, "HEAD")
+        self.assertEqual(
+            (probe.url, probe.method), ("https://api.example.test/health", "HEAD")
+        )
 
 
 class NativeProbePolicy(unittest.TestCase):

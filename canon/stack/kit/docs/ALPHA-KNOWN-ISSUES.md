@@ -6,15 +6,14 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
 
 ## Remote device workflows
 
-Build from your checkout or a build service, then select your remote context, then use `frostline add PATH` and
-`frostline up APP` on your machine. Start any backend or Metro process on your machine or CI runner. In an SSH
-context, authorize the target with the client’s `forward allow localhost:8081`, then run `frostline forward 8081`. Substitute the service port.
-`frostline forward address` shows the address the app uses. Use a named forward if the app expects a hostname.
-HTTPS contexts support device control and uploads today. Use an SSH context for forwarding during the transition.
+Build in your checkout or on a build service, select your remote context, then use `frostline add PATH` and
+`frostline up APP` on your machine. Start any backend or Metro process on the same machine as the client. Authorize
+the target with the local client’s `forward allow localhost:8081`, then run `frostline forward 8081`. Use a named forward if
+the app expects a hostname. Use the client’s `forward status` to inspect tunnel health.
 
-B10 deprecates `svc`, `job`, box-side `dev --repo/--ref` and `prepare:`, and `dev --backend` and project
-backend keys. The existing commands still work and emit warnings on stderr. Manage service lifecycles in your
-shell or CI job and configure the app's endpoint there.
+B11 removes the box's service runner, project checkout and backend injection. Use the local client for trusted build
+hooks, and upload a built app for each side of a comparison. Older release notes below describe the commands available
+in those releases.
 
 ## Idle runner memory
 
@@ -162,16 +161,6 @@ each).
 - **`frostline locate "General"`** finds an element from a plain description and answers with where it is and how
   sure it is; `frostline tap --locate "General"` taps it. When the description fits several elements about equally,
   it names up to five candidates and taps nothing.
-- **`frostline dev --repo REPOSITORY --ref REF`** fetches a Git repository as you and starts its project. The commands
-  the project file declares under `prepare:` run only for a commit you name: the first call fetches, runs nothing and
-  prints the commit; `--trust-source COMMIT` with that commit runs them and starts the app. The flag without a commit,
-  or with another commit, is refused, and after a new commit on the ref the old one no longer counts. `frostline
-  down` removes the checkout. (We ran it with repositories on the machine itself.)
-- **Services belong to a device.** Two devices of one account can each have a service of the same name (`frostline
-  --device d2 svc up web --ready port:8080 -- COMMAND`); `svc status NAME` reads this device's, and **`svc down` with no
-  name now stops this device's services only** (`svc down --every-device` stops yours on every device). A project
-  service marked `shared: true` in `.frostline/project.yaml` starts once, the next device that asks for it joins it,
-  and it stops when its last device goes down.
 - **Your default device is remembered.** `up` saves the device it started; commands without `--device` then go to
   it, and `frostline use` shows which one that is. Read "Known in 4.37.9.1" before several agents share an account.
 - **Errors an agent can branch on.** A failure of `screenshot`, `push-file`, `ocr`, `dev`, `multitouch`, `bench` or
@@ -234,9 +223,6 @@ tools and the installer changed. The update builds the shared cache again, once 
 - **The agent skill page is 11.7 KB (before: 26.4 KB) and the MCP tool list 8.4 KB (before: 12.0 KB)**; the reference
   topics moved behind `frostline help TOPIC`.
 - **A member's `--app NAME` and a recipe's `app:` resolve only to apps that member may read**, from any folder.
-- **`frostline recipe NAME --dry-run` answers with the plan** (it crashed), and **`frostline dev` passes launch options
-  on** (`--variant`, `--metro`, `--metro-url`, `--time-scale` and the other options of `up` that choose how the app
-  starts); with the project app already up it says that they need a new session.
 - **With `--devices`, a failed flow no longer fails the flows after it**: the app is relaunched before the next flow,
   and a flow that another device ran after its own device was lost is reported as recovered, not as a failure.
 - The source archive that goes with the kit is rebuilt: its patch headers changed, the source itself is 4.37.8's.
@@ -268,25 +254,10 @@ Newer tools again on the 4.37.8 runtime: the core, the prebuilt files, the launc
 4.37.8.3, so an update keeps the shared cache and takes seconds. Most of it is the loop an agent repeats while it works on
 an app: start what the project needs, act, see what changed.
 
-- **Recipes.** `frostline recipe list` lists the flows a project keeps in `.frostline/recipes/` (found from any folder
-  inside the project) and `frostline recipe NAME` runs one. A recipe that no longer matches the app says which step
-  failed, what it expected and what is on screen instead. `.frostline/project.yaml` names the project's app and its default
-  recipe (`app: MyApp`, `default_recipe: NAME`); `frostline recipe` with no name runs that one. Over MCP, `flow` takes
-  `recipe`.
-- **Services and jobs of your own.** `frostline svc up NAME --ready port:8080 -- COMMAND` starts a background process as
-  you and returns when its readiness check holds; `frostline svc status`, `frostline svc logs NAME` and
-  `frostline svc down NAME` do what they say. `frostline job run NAME -- COMMAND` runs one command detached, and
-  `frostline wait --for job:NAME` returns when it ended, with its exit code and last lines. A service started with
-  `--session` is stopped by `frostline down`; `frostline svc down --all` stops the rest.
-  `frostline ps` lists them beside the devices. They listen on the box's loopback, which other accounts on a shared box
-  can reach: give a service that holds data its own token.
 - **`frostline look --diff`** says what changed since your last look, as text: the labels added, removed and moved, and
   the regions of the screen that changed. `frostline look --save-baseline NAME` keeps a look in the project
   (`.frostline/baselines/`), and `frostline look --diff baseline:NAME` compares with it. It reports and never fails a
   run: a missing baseline is said in the answer.
-- **`frostline dev`** goes from a fresh session to the screen you work on: the project's services, its app, then its
-  default recipe, each through the commands above; a second `frostline dev` skips what is already up.
-  `frostline project status` shows what the project file names and what is running, and changes nothing.
 - **`frostline type "text" --into "Search" --submit`** taps the field, types and presses return in one call; `--replace`
   replaces what the field held. A password field is the label `look` prints for it, `<secure field>`. Over MCP, `type`
   takes `into`, `submit` and `replace`.
@@ -328,13 +299,8 @@ are fixed (above), and the line about swipes is corrected there (it was the pict
   home is refused with a permission error). You can read what it wrote; removing it needs an administrator.
 - **The journal is complete over MCP and not from the command line.** With `FROSTLINE_JOURNAL` set, every MCP call
   leaves its line. From the command line only the verbs that run in your own account do (in our check `look`,
-  `screenshot`, `recipe`, `svc` and `project`); `status`, `tap-label`, `swipe`, `type` and the other verbs that are
+  `screenshot`); `status`, `tap-label`, `swipe`, `type` and the other verbs that are
   handed to the Frostline service leave none.
-- **`frostline dev` refuses a project file that your group or others can write, when the file names services.** The
-  commands under `services:` run as you, so the file and its `.frostline` folder must be yours alone to change. Ubuntu
-  creates files group-writable for an account with a group of its own (umask 002), so on such a box the first
-  `frostline dev` of a project with services stops and prints the fix:
-  `chmod go-w .frostline .frostline/project.yaml`. A project without services is not affected.
 
 ## New in 4.37.8.3
 

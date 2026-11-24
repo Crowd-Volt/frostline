@@ -2299,7 +2299,8 @@ def dev_source_line(checkout):
 def run_with_project(passthrough, sm, json_out, interactive, *, journal=False, default_device=None, show_default=False, checkout=None):
     """run the command through the service user, then add the recipes line / fields, (optionally) default_device and the dev source checkout.
     The command's own output, errors and exit status are unchanged."""
-    import frostline_project as P
+    if sm:
+        import frostline_project as P
     env = env_for(json_out)
     if journal:
         env = journal_service_env(env)
@@ -3013,7 +3014,6 @@ def run_as_caller(argv, json_out, interactive):
     """Run a code-mode script as the calling member."""
     import frostline_human as H
     import frostline_run as RUN
-    import frostline_svc as S
     import frostline_users as USERS
     if argv[1:] == ['--types']:
         sys.stdout.write(RUN.typescript_declaration())
@@ -3080,10 +3080,8 @@ def run_as_caller(argv, json_out, interactive):
         return fail('usage', '--lang is js, ts or flow')
     if source_name is not None and (not source_name or len(source_name) > 120 or '/' in source_name or '\0' in source_name):
         return fail('usage', '--source is the check file\'s name')
-    try:
-        S.refuse_service_account()
-    except S.SvcError as error:
-        return fail(error.kind, error.message, error.extra.get('next', 'frostline help run'))
+    if problem := USERS.member_process_problem():
+        return fail('usage', problem)
     if source_path is not None:
         import frostline_mcp as MCP
         if code_inline is not None or stdin_script or lang is not None or source_name is not None:
@@ -3413,8 +3411,6 @@ def dispatch_extension(raw, env_dev, session):
     if restricted_origin():
         return
     restricted = team_member()
-    if restricted and verb == 'dev':
-        return
     kit = Path(__file__).resolve().parents[2]
     resolved = EXT.resolve_open(verb, kit, os.environ.get('PATH', ''),
                                 restricted=restricted, shipped_only=shipped)
@@ -3448,12 +3444,14 @@ def main():
         sys.stderr.write('frostline: FROSTLINE_SESSION is a session id: letters, digits and hyphens, at most 14 characters (frostline session start makes one)\n')
         sys.exit(2)
     origin = restricted_origin()
-    dispatch_extension(raw, env_dev, session)
-    saved_dev = read_default_device()
     argv, flags = H.strip_global_flags(sys.argv[1:])
     json_out = H.wants_json(flags['json'])
-    import frostline_users as USERS
     cmd = argv[0] if argv else ''
+    if removed := CU.removed_box_command(argv):
+        sys.exit(_out_fail(cmd, json_out, removed, 'frostline help', error='removed'))
+    dispatch_extension(raw, env_dev, session)
+    saved_dev = read_default_device()
+    import frostline_users as USERS
     if cmd == 'up' and CU.argv_exposes_app_url(argv[1:]):
         sys.exit(_out_fail(cmd, json_out, CU.APP_ARG_URL_ERROR, 'frostline help up', code=2, error='usage'))
     if cmd.split('=', 1)[0] == '--dev-overlay':
@@ -3509,10 +3507,6 @@ def main():
     if argv and argv[0] not in ('exec', 'mcp') and CU.help_requested(argv[1:]):
         # --help wins over positionals: `frostline add --help` was staged as a path ("no file or folder at --help")
         handover(passthrough, interactive, env_for(json_out))
-    if any(arg.partition('=')[0] == '--surprise-key' for arg in argv[1:]):
-        from frostline_surprise import configured
-        if configured(argv):
-            sys.exit(surprise_as_caller(passthrough, cmd, json_out, interactive))
     if tuple(argv[:2]) in RESTRICTED_FORWARD_COMMANDS and origin:
         sys.exit(_out_fail(cmd, json_out, 'forward changes require a direct shell as your Unix account',
                            'frostline forward ls', error='permission'))
@@ -3602,51 +3596,11 @@ def main():
     if argv[:1] == ['explore'] and argv[1:2] not in (['diff'], ['board']) and not CU.help_requested(argv[1:]):
         sys.exit(_out_fail('explore', json_out, 'the shipped explore extension is unavailable on this route',
                            'frostline explore --help', code=2, error='usage'))
-    if argv and argv[0] in ('dev', 'project') and not CU.help_requested(argv[1:]):   # agent-loop lane
-        route = origin or ('team member' if team_member() else 'built-in fallback')
-        sys.exit(dev_as_caller(argv, json_out, interactive, restricted_route=route))
     if argv and argv[0] == 'run' and argv[1:2] not in (['show'], ['list']) and not CU.help_requested(argv[1:]):
         sys.exit(run_as_caller(argv, json_out, interactive))
-    if argv and argv[0] in ('svc', 'job') and not CU.help_requested(argv[1:]):   # agent-loop lane: your own background processes
-        sys.exit(svc_as_caller(argv, json_out, interactive))
-    if argv and argv[0] == 'ps' and not CU.help_requested(argv[1:]):   # agent-loop lane: your services and jobs are on the list
-        try:
-            import frostline_svc as _S
-            has_jobs = bool(_S.names())
-        except Exception:   # noqa: BLE001
-            has_jobs = False
-        if has_jobs:
-            sys.exit(run_ps_with_jobs(passthrough, json_out, interactive))
-    if argv and argv[0] == 'down' and not CU.help_requested(argv[1:]):
-        try:
-            import frostline_svc as _S
-            has_jobs = bool(_S.names())
-        except Exception:   # noqa: BLE001
-            has_jobs = False
-        import frostline_devsource as DS
-        if has_jobs or DS.source_root().is_dir() or '--purge' in argv:
-            sys.exit(run_down_with_jobs(passthrough, argv, json_out, interactive,
-                                        explicit_device=explicit_dev or env_dev))
-    if argv and argv[0] == 'wait' and '--for' in argv and not CU.help_requested(argv[1:]):
-        try:
-            got = wait_job_as_caller(argv, json_out)
-        except Exception:   # noqa: BLE001 - a job table that cannot be read leaves the wait to the service
-            got = None
-        if got is not None:
-            sys.exit(got)
-    if argv and argv[0] == 'recipe' and not CU.help_requested(argv[1:]):   # agent-loop lane
-        sys.exit(recipe_as_caller(argv, json_out, interactive))
     if argv and argv[0] == 'flow' and '-h' not in argv and '--help' not in argv:
-        # lab 4 L4-0151: a scoreboard flow (.json) runs as you: its fixtures (local servers) and the runner are yours, its
-        # files are read with your permissions, and each step is one `frostline ...` call handed over like any other
-        dev = DEVICE_ARG
-        sb = H.scoreboard_flow(argv, os.environ.get('FROSTLINE_CLI') or shutil.which('frostline') or BIN, dev)
-        if sb and sb.get('error'):
-            print(json.dumps({'ok': False, 'cmd': 'flow', 'error': sb['error'], 'message': sb['message']})) if json_out else \
-                sys.stderr.write('x %s\n' % sb['message'])
-            sys.exit(12)
-        if sb:
-            os.execv(sb['argv'][0], sb['argv'])
+        if H.scoreboard_file(argv):
+            sys.exit(_out_fail('flow', json_out, CU.RUN_LOCALLY, 'frostline flow PATH.yaml', error='removed'))
         sys.exit(yaml_flow_as_caller(passthrough, argv, json_out, interactive))
     if argv and argv[0] == 'bench' and not CU.help_requested(argv[1:]):
         # tooling lane: the bench runs as you and times the `frostline` command you use, sudo hand-over included
@@ -3655,44 +3609,12 @@ def main():
     if argv and argv[0] == 'skill':   # the agent cheat sheet: read from the kit and installed as you, not the service user
         import frostline_skill
         sys.exit(frostline_skill.run(argv[1:], json_out=json_out))
-    if ((argv[:1] == ['up'] or (argv[:2] == ['net', 'probe'] and '--app-origin' in argv)) and
-            not CU.help_requested(argv[1:]) and not any(x.partition('=')[0] == '--project-origin' for x in argv)):
-        import frostline_dev as DV
-        import frostline_project as P
-        if root := P.find_root():
-            settings, _ = P.read_project_file(root)
-            app_args = []
-            if argv[0] == 'up':
-                for index, word in enumerate(argv[:-1] if argv[-1] == '--app-arg' else argv):
-                    if word == '--':
-                        break
-                    if word.startswith('--app-arg='):
-                        app_args.append(word.split('=', 1)[1])
-                    elif word == '--app-arg':
-                        app_args.append(argv[index + 1])
-            origin = DV.probe_origin(settings, P.read_services(root)[0],
-                                     backend=DV.launch_backend(settings.get('backend_arg'), app_args))
-            if origin is not None:
-                at = passthrough.index('--') if '--' in passthrough else len(passthrough)
-                passthrough[at:at] = ['--project-origin=' + origin]
-    if argv and argv[0] == 'status' and not CU.help_requested(argv[1:]):   # agent-loop lane: recipes + default device + the dev source checkout
-        from frostline_devsource import visible
-        checkout = visible(dev_source_device()) if not os.environ.get('FROSTLINE_DEV_KEEPER') else None
-        sys.exit(run_with_project(passthrough, project_note(), json_out, interactive, journal=True, default_device=saved_dev, show_default=True,
-                                  checkout=checkout))
+    if cmd == 'status':
+        sys.exit(run_with_project(passthrough, None, json_out, interactive, journal=True, default_device=saved_dev, show_default=True))
     if argv and argv[0] == 'gc' and '--yes' in argv[1:] and '--dry-run' not in argv[1:]:
         removed = gc_caller_app_stages()
         if removed:
             sys.stderr.write('frostline gc: removed %d abandoned app stage(s) from your account\n' % removed)
-    if argv and argv[0] == 'exec':   # lab 3 v50: staged for the service user, outputs back as the caller's files
-        sys.exit(exec_staged(passthrough, json_out, interactive))
-    if argv[:1] == ['up'] and not CU.help_requested(argv[1:]) and not os.environ.get('FROSTLINE_RUN_ID'):
-        import frostline_project as P
-        project = P.find_root()
-        if project:
-            settings, _ = P.read_project_file(project)
-            at = passthrough.index('--') if '--' in passthrough else len(passthrough)
-            passthrough[at:at] = ['--fixture-route=' + route for route in settings.get('fixture_routes', [])]
     if argv and argv[0] in ('up', 'relaunch', 'test') and (
             argv[0] == 'test' or not os.environ.get('FROSTLINE_RUN_ID') or any(word.startswith('--app=') for word in argv[1:])):
         passthrough = staged_paths(passthrough, json_out, interactive)   # lab 3 v50: caller paths read as the caller
@@ -3851,13 +3773,9 @@ def main():
             o['screenshot'] = path
             o['mcp'] = H.mcp_line(None)
             print('\n'.join(H.render(ui, 'up', o)))
-            if (sm := project_note()) and (line := __import__('frostline_project').line(sm)):   # agent-loop lane
-                print(line)
         else:
             sys.stderr.write('\n'.join(H.failure(ui, 'up', o.get('error'), o.get('message'), o)) + '\n')
         sys.exit(p.returncode)
-    if cmd == 'up' and json_out:   # agent-loop lane: name project recipes
-        sys.exit(run_with_project(passthrough, project_note(), json_out, interactive))
     handover(passthrough, interactive, env_for(json_out))
 
 

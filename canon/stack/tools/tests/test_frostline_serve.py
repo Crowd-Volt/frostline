@@ -375,8 +375,8 @@ class H1Devices(unittest.TestCase):
     def test_flb_and_build_are_admin(self):
         with Box() as b:
             t = b.token('dr', ['drive', 'install'])
-            self.assertIn(b.cli(t, ['flb', 'run', '--device=d9', 'x'])[0], (400, 403))
-            self.assertEqual(b.cli(t, ['flb', 'build', 'x'])[0], 403)
+            self.assertEqual(b.cli(t, ['flb', 'run', '--device=d9', 'x'])[0], 410)
+            self.assertEqual(b.cli(t, ['flb', 'build', 'x'])[0], 410)
             self.assertFalse(any(a[0] == 'flb' for a in b.argvs()))
             with mock.patch.object(sys, 'argv', ['serve', 'token', 'create', '--name', 'bb', '--scope', 'build']), \
                     self.assertRaises(SystemExit) as e:
@@ -488,6 +488,16 @@ class AppBuildCache(unittest.TestCase):
             self.assertEqual(box.req('GET', second, token)[0], 404)
             self.assertEqual(box.req('GET', first, token)[0], 200)
 
+    def test_b11_rejects_box_source_and_backend_with_exact_guidance(self) -> None:
+        with Box() as box:
+            admin = box.token('admin', ['admin'])
+            status, body, _ = box.req('POST', '/v1/sync', admin)
+            self.assertEqual((status, body['error'], body['message']),
+                             (410, 'removed', 'Build on your machine or build service, then upload the app with `frostline add PATH`.'))
+            status, body, _ = box.cli(admin, ['dev', '--backend', 'http://localhost:8080'])
+            self.assertEqual((status, body['error'], body['message']),
+                             (410, 'removed', 'Run it yourself on your machine and use `frostline forward PORT`.'))
+
     def test_scoped_check_accepts_content_on_stdin_for_the_token_device(self) -> None:
         with Box() as box:
             token = box.token('driver', ['drive'], ['d1'])
@@ -509,12 +519,33 @@ class AppBuildCache(unittest.TestCase):
                 digest = hashlib.sha256(data.getvalue()).hexdigest()
                 self.assertEqual(box.req('PUT', f'/v1/builds/{digest}', admin, data.getvalue())[0], 200)
                 builds[role] = digest
-            status, result, _ = box.cli(admin, ['compare', '--recipe', 'login'], cached_apps=builds)
+            status, result, _ = box.cli(admin, ['compare', '--flow', 'login.yaml'], cached_apps=builds)
             self.assertEqual(status, 200, result)
             self.assertEqual((status, result['rc']), (200, 0))
             argv = box.argvs()[-1]
             self.assertTrue(argv[argv.index('--base-app') + 1].endswith('/base-app.app'))
             self.assertTrue(argv[argv.index('--head-app') + 1].endswith('/head-app.app'))
+
+
+class DeviceOnlyRoutes(unittest.TestCase):
+    def test_drive_token_can_read_a_remote_look_with_its_inline_frame(self) -> None:
+        with Box() as box:
+            token = box.token('driver', ['drive'], ['d1'])
+            self.assertEqual(box.cli(token, ['look', '--inline-png'])[0], 200)
+            self.assertEqual(box.cli(token, ['look', '--inline-png'], device='d2')[0], 403)
+
+    def test_admin_cannot_start_removed_host_workflows(self) -> None:
+        with Box() as box:
+            token = box.token('admin', ['admin'])
+            for argv in (['svc', 'up', 'web'], ['job', 'run', 'prepare']):
+                status, result, _ = box.cli(token, argv)
+                self.assertEqual((status, result['error']), (410, 'removed'))
+                self.assertEqual(result['message'], 'Run it yourself on your machine and use `frostline forward PORT`.')
+            for argv in (['dev', '--repo', 'src'], ['flb', 'build', 'src'], ['compare', '--base', 'main', '--head', 'test']):
+                status, result, _ = box.cli(token, argv)
+                self.assertEqual((status, result['error']), (410, 'removed'))
+                self.assertIn('frostline add PATH', result['message'])
+            self.assertEqual(box.argvs(), [])
 
 
 class ForwardStream(unittest.TestCase):
@@ -686,7 +717,7 @@ class H5Sizes(unittest.TestCase):
                 ti = tarfile.TarInfo('big'); ti.size = 8 << 20; tf.addfile(ti, io.BytesIO(b'\0' * (8 << 20)))
             bomb = gzip.compress(buf.getvalue())
             self.assertLess(len(bomb), 1 << 20)
-            st, r, _ = b.req('POST', '/v1/sync?tree=t', a, bomb)
+            st, r, _ = b.req('POST', '/v1/flows?tree=t', a, bomb)
             self.assertEqual(st, 400)
             self.assertFalse((S.SPOOL / 'ad' / 'src' / 't' / 'big').exists())
 
@@ -700,7 +731,7 @@ class H5Sizes(unittest.TestCase):
                 ti = tarfile.TarInfo('.frostline-manifest.json'); ti.size = len(man); tf.addfile(ti, io.BytesIO(man))
                 ti = tarfile.TarInfo('sp'); ti.type = tarfile.GNUTYPE_SPARSE; ti.size = 0
                 tf.addfile(ti)
-            st, r, _ = b.req('POST', '/v1/sync?tree=t', a, buf.getvalue())
+            st, r, _ = b.req('POST', '/v1/flows?tree=t', a, buf.getvalue())
             self.assertEqual(st, 400)
 
 
@@ -712,7 +743,7 @@ def _tar(manifest_files, members, h='h1'):
         for name, kind, data in members:
             ti = tarfile.TarInfo(name)
             if kind == 'file':
-                ti.size = len(data); ti.mode = 0o4755 if name.endswith('.suid') else 0o644
+                ti.size = len(data); ti.mode = 0o4755 if name == 'run.yaml' else 0o644
                 tf.addfile(ti, io.BytesIO(data))
             else:
                 ti.type = {'sym': tarfile.SYMTYPE, 'hard': tarfile.LNKTYPE, 'dev': tarfile.CHRTYPE, 'fifo': tarfile.FIFOTYPE}[kind]
@@ -727,27 +758,27 @@ class SyncMembers(unittest.TestCase):
             a = b.token('ad', ['admin'])
             top = S.SPOOL / 'ad' / 'src' / 't1'
             def sync(base, body) -> tuple[int, dict[str, Any], dict[str, Any]]:
-                return b.req('POST', '/v1/sync?tree=t1&base=%s' % base, a, body)
-            st, r, _ = sync('', _tar(['a.swift', 'x/b.swift', 'old.txt', 'run.suid'], [('a.swift', 'file', b'A'), ('x/b.swift', 'file', b'B'),
-                                                                                    ('old.txt', 'file', b'O'), ('run.suid', 'file', b'S')]))
+                return b.req('POST', '/v1/flows?tree=t1&base=%s' % base, a, body)
+            st, r, _ = sync('', _tar(['a.yaml', 'x/b.yaml', 'old.yaml', 'run.yaml'], [('a.yaml', 'file', b'A'), ('x/b.yaml', 'file', b'B'),
+                                                                                    ('old.yaml', 'file', b'O'), ('run.yaml', 'file', b'S')]))
             self.assertEqual((st, r['written']), (200, 4))
-            self.assertEqual(stat.S_IMODE(os.stat(top / 'run.suid').st_mode), 0o755)   # no setuid
-            st, r, _ = sync('h1', _tar(['a.swift', 'x/b.swift'], [('a.swift', 'file', b'A2')], 'h2'))
+            self.assertEqual(stat.S_IMODE(os.stat(top / 'run.yaml').st_mode), 0o644)   # staged flow files are data
+            st, r, _ = sync('h1', _tar(['a.yaml', 'x/b.yaml'], [('a.yaml', 'file', b'A2')], 'h2'))
             self.assertEqual((st, r['written'], r['deleted']), (200, 1, 2))
-            self.assertFalse((top / 'old.txt').exists())
+            self.assertFalse((top / 'old.yaml').exists())
             self.assertEqual(sync('stale', _tar([], []))[0], 409)
-            for bad in (_tar(['../e'], [('../e', 'file', b'E')]), _tar(['l'], [('l', 'sym', '/etc')]),
-                        _tar(['h'], [('h', 'hard', '/etc/passwd')]), _tar(['d'], [('d', 'dev', None)]), _tar(['f'], [('f', 'fifo', None)]),
-                        _tar(['a'], [('b', 'file', b'B')]), _tar(['/abs'], [('/abs', 'file', b'X')])):
+            for bad in (_tar(['../e.yaml'], [('../e.yaml', 'file', b'E')]), _tar(['l.yaml'], [('l.yaml', 'sym', '/etc')]),
+                        _tar(['h.yaml'], [('h.yaml', 'hard', '/etc/passwd')]), _tar(['d.yaml'], [('d.yaml', 'dev', None)]), _tar(['f.yaml'], [('f.yaml', 'fifo', None)]),
+                        _tar(['a.yaml'], [('b.yaml', 'file', b'B')]), _tar(['/abs.yaml'], [('/abs.yaml', 'file', b'X')])):
                 self.assertEqual(sync('', bad)[0], 400)
             out = S.SPOOL / 'outside'
             out.mkdir()
             os.symlink(out, top / 'x2')
-            self.assertEqual(sync('', _tar(['x2/c'], [('x2/c', 'file', b'C')]))[0], 200)
+            self.assertEqual(sync('', _tar(['x2/c.yaml'], [('x2/c.yaml', 'file', b'C')]))[0], 200)
             self.assertFalse((out / 'c').exists())
-            (top / 'x3').mkdir()
-            self.assertEqual(sync('', _tar(['x3'], [('x3', 'file', b'file now')]))[0], 200)   # a folder became a file
-            self.assertEqual((top / 'x3').read_bytes(), b'file now')
+            (top / 'x3.yaml').mkdir()
+            self.assertEqual(sync('', _tar(['x3.yaml'], [('x3.yaml', 'file', b'file now')]))[0], 200)   # a folder became a file
+            self.assertEqual((top / 'x3.yaml').read_bytes(), b'file now')
 
 
 class M1Options(unittest.TestCase):
@@ -765,7 +796,7 @@ class M1Options(unittest.TestCase):
             for t, argv in ((d, ['up', 'settings', '--solo']), (d, ['up', 'settings', '--exec-host']), (d, ['up', 'settings', '--sigtrace']),
                             (d, ['up', 'settings', '--variant', 'x']), (d, ['up', 'settings', '--cpus', 'all']),
                             (i, ['remove', 'alice/App', '--force']), (i, ['add', 'x.app', '--shared']), (d, ['strip', '-e/etc/passwd']),
-                            (d, ['test', 'x']), (d, ['flow', 'x']), (d, ['exec', 'x']), (d, ['logs', '--grep=x', '--path-alias', 'A=/etc/shadow'])):
+                            (d, ['test', 'x']), (d, ['flow', 'x']), (d, ['logs', '--grep=x', '--path-alias', 'A=/etc/shadow'])):
                 self.assertEqual(b.cli(t, argv)[0], 403, argv)
             self.assertEqual(b.argvs(), [])
 
@@ -928,7 +959,7 @@ class EndToEndClient(unittest.TestCase):
                 s.shutdown(); s.server_close()
 
     @mock.patch.object(S, 'MIN_FREE', 0)
-    def test_client_sync_over_http(self):
+    def test_client_stages_flow_tree_over_http(self):
         rc_src = Path(__file__).resolve().parents[3] / 'remote' / 'frostline'
         loader = importlib.machinery.SourceFileLoader('frostline_remote_e2e', str(rc_src))
         R = importlib.util.module_from_spec(importlib.util.spec_from_loader('frostline_remote_e2e', loader)); loader.exec_module(R)
@@ -937,14 +968,14 @@ class EndToEndClient(unittest.TestCase):
             (src / 'App').mkdir(parents=True)
             with mock.patch.object(R, 'HOME', home):
                 t = R.HttpTransport('http://127.0.0.1:%d' % b.port, b.token('ad', ['admin']))
-                (src / 'App' / 'A.swift').write_text('a'); (src / 'App' / 'B.swift').write_text('b')
+                (src / 'App' / 'A.yaml').write_text('a'); (src / 'App' / 'B.yaml').write_text('b')
                 os.symlink('/etc/hostname', src / 'App' / 'key')   # review M5: a link is never followed
                 remote = str(S.SPOOL / 'ad' / 'src' / 'App-1234')
                 self.assertEqual(t.sync_tree(src, remote), 2)
                 self.assertEqual(t.sync_tree(src, remote), 0)
-                (src / 'App' / 'B.swift').unlink(); (src / 'App' / 'C.swift').write_text('c')
+                (src / 'App' / 'B.yaml').unlink(); (src / 'App' / 'C.yaml').write_text('c')
                 self.assertEqual(t.sync_tree(src, remote), 1)
-                self.assertEqual(sorted(os.listdir(Path(remote) / 'App')), ['A.swift', 'C.swift'])
+                self.assertEqual(sorted(os.listdir(Path(remote) / 'App')), ['A.yaml', 'C.yaml'])
                 for f in (home / 'sync').iterdir():   # review 3 R5: the file list is private
                     self.assertEqual(stat.S_IMODE(os.stat(f).st_mode), 0o600)
                 self.assertEqual(stat.S_IMODE(os.stat(home).st_mode), 0o700)
@@ -1084,7 +1115,7 @@ class R2SyncCompression(unittest.TestCase):
             a = b.token('ad', ['admin'])
             plain = _tar(['a'], [('a', 'file', b'A')])
             for body in (bz2.compress(plain), lzma.compress(plain), gzip.compress(plain)):
-                self.assertEqual(b.req('POST', '/v1/sync?tree=t', a, body)[0], 400)
+                self.assertEqual(b.req('POST', '/v1/flows?tree=t', a, body)[0], 400)
 
 
 class R2TableKinds(unittest.TestCase):

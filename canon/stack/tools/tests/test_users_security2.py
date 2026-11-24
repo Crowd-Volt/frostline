@@ -63,8 +63,8 @@ class N1Diag(StageCase):
     def test_member_diag_outside_stage_refused(self):
         for target in (self.victim.parent / 'x.log', self.state / 'x.log'):
             rc, out, text = self.run_cli(['exec', '--diag', str(target), '--', '/bin/true'])
-            self.assertEqual(rc, 125, text)
-            self.assertIn('inside your own stage', text)
+            self.assertEqual(rc, 2, text)
+            self.assertEqual(out.get('error'), 'removed', text)
             self.assertFalse(target.exists())
         self.untouched()
 
@@ -84,7 +84,6 @@ class N3Outputs(StageCase):
         rec = self.stage / 'rec'
         rec.mkdir(exist_ok=True)
         return [
-            (['exec', '--report', x, '--', '/bin/true'], 125),
             (['test', '--headless', str(self.stage / 'T.xctest'), '--junit', x], 125),
             (['record', x, '--seconds', '1'], 2),
             (['record', x, '--seconds', '1', '--background'], 2),

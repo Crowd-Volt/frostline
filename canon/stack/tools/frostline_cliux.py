@@ -155,6 +155,31 @@ def canonical(argv):
     return list(argv)
 
 
+RUN_LOCALLY = 'Run it yourself on your machine and use `frostline forward PORT`.'
+BUILD_LOCALLY = 'Build on your machine or build service, then upload the app with `frostline add PATH`.'
+
+
+def removed_box_command(argv: list[str]) -> str | None:
+    if not argv:
+        return None
+    verb = argv[0]
+    flags = {word.partition('=')[0] for word in argv[1:]}
+    if verb in ('svc', 'job', 'exec') or (verb in ('dev', 'compare') and '--backend' in flags):
+        return RUN_LOCALLY
+    if verb == 'wait':
+        condition = next((argv[i + 1] if word == '--for' and i + 1 < len(argv) else word[6:]
+                          for i, word in enumerate(argv[1:], 1) if word == '--for' or word.startswith('--for=')), '')
+        if condition == 'job' or condition.startswith('job:'):
+            return RUN_LOCALLY
+    if verb in ('dev', 'flb', 'project', 'recipe'):
+        return BUILD_LOCALLY
+    if verb == 'compare' and flags & {'--base', '--head', '--repo', '--trust-source', '--recipe'}:
+        return BUILD_LOCALLY
+    if argv[:2] == ['net', 'probe'] and flags & {'--app-origin', '--project-origin'}:
+        return RUN_LOCALLY
+    return None
+
+
 def help_requested(argv):
     """-h / --help / --help-all anywhere before `--`: help wins over positionals (`add --help` was read as a path)"""
     for x in argv:
@@ -249,7 +274,6 @@ def usage_extra(p, argv, message):
 EXTRA_VERBS = {
     'setup': 'the iOS runtime, once: frostline setup [--status|--verify|--derive]   (frostline setup --help)',
     'update': 'move to a fixed kit in one command, or roll back   (frostline update --help)',
-    'exec': 'run a command-line tool headless inside the device   (frostline exec --help)',
     'mcp': 'the tools over MCP stdio   (frostline mcp --connect prints the line for Claude Code)',
     'skill': 'the agent cheat sheet (docs/agent/SKILL.md); --install for Claude Code',
     'client': 'the laptop client in one command: frostline client prints it, --script is the installer   (no repo checkout)',
@@ -280,7 +304,6 @@ EXAMPLES = {
     'ls-prep': ['frostline ls-prep MyApp'],
     'setup': ['frostline setup --status --json', 'frostline setup --derive --xctest-platform /var/tmp/Xcode.app'],
     'update': ['frostline update --list', 'frostline update --from ./frostline-kit.tar --sha256 HEX', 'frostline update --rollback'],
-    'exec': ['frostline exec --check', 'frostline exec /usr/bin/defaults read -g AppleLanguages'],
     'mcp': ['frostline mcp --connect', 'claude mcp add frostline -- ssh USER@BOX frostline mcp'],
     'skill': ['frostline skill', 'frostline skill --install'],
     'client': ['frostline client', 'ssh you@box frostline client --script | sh -s ssh://you@box'],
@@ -387,28 +410,17 @@ def first_hour_lines(limit=None, *, mcp_install='frostline mcp install --client 
 LOOP = [
     {'goal': 'put the build on the device and start it', 'cli': 'frostline up MyApp --minutes 60',
      'note': 'edit loop: frostline up MyApp --dev, then frostline relaunch --app ./MyApp.app for each new build'},
-    {'goal': 'reach the screen you work on in one call, with the recipes this project keeps',
-     'cli': 'frostline recipe NAME',
-     'note': 'frostline recipe list names them (up and status too: "recipes here: ..."). It stops at the first step that no longer matches and says which step, '
-             'what it expected and what is on screen'},
+    {'goal': 'reach the screen you work on', 'cli': 'frostline flow open-dev.yaml',
+     'note': 'the local client sends the flow and its dependencies to the selected device'},
     {'goal': 'act and check in the same call, no wait and no second look',
      'cli': 'frostline tap-label "Open" --expect-visible "Details"',
      'note': 'an input waits until the screen has changed and is still again; exit 16 says what is on screen instead'},
     {'goal': 'see what changed since your last look', 'cli': 'frostline look --diff --json',
      'note': 'the changed region arrives inline at 1x, or the answer says no visible change. Use screenshot for an artifact and --mask status-bar to ignore the clock.'},
-    {'goal': 'keep what you will do again as a recipe: a file in the app repository',
-     'cli': 'frostline recipe NAME --dry-run',
-     'note': 'write the file, check it against the supported steps; its first line "# what it does" is the description the next agent reads'},
-    {'goal': 'or keep what you just did: the session\'s last recorded actions as the recipe',
-     'cli': 'frostline recipe save NAME --last 8',
-     'note': 'writes .frostline/recipes/NAME.yaml (looks are skipped, a typed secret becomes ${SECRET_1}); edit it and end it on an assertVisible, then frostline recipe NAME --dry-run'},
-    {'goal': 'from a fresh session to app running, services up, on the screen you work on: what the project file names, in one call',
-     'cli': 'frostline dev',
-     'note': 'frostline project status first says what exists and what is missing; dev adds the changed bundle, starts the services, the app and the default recipe, skips what is done, '
-             'leaves what started running when a stage fails, and runs the project\'s `build:` only with --build'},
-    {'goal': 'start what the app needs around it (a backend, a tunnel) detached, and wait for a build',
-     'cli': 'frostline svc up backend --port auto --ready http://127.0.0.1:${PORT}/health -- ./run-backend.sh',
-     'note': 'runs as you with its own log; svc status, svc logs, svc down; job run NAME -- COMMAND then wait --for job:NAME gives the exit code. A project file can name services'},
+    {'goal': 'validate the flow from your repository', 'cli': 'frostline flow open-dev.yaml --dry-run',
+     'note': 'check it against the supported steps before driving the device'},
+    {'goal': 'connect your running backend', 'cli': 'frostline forward 8081',
+     'note': 'start the backend in your terminal or CI job and authorize its target with forward allow'},
 ]
 LOOP_FORMS = [{'name': 'say: tap a field, type, send',
   'cli': 'frostline type "hello" --into "Message" --submit',
@@ -426,7 +438,7 @@ LOOP_FORMS = [{'name': 'say: tap a field, type, send',
   'tool': 'execute',
   'arguments': {'script': 'd.tap({ref: "@e1~s42"}); d.tap({label: "Past", wait: 30}); console.log(d.look({only: "buttons"}));'}},
  {'name': 'reach a screen after launch: the dev launcher, a menu, sign-in',
-  'cli': 'frostline up MyApp && frostline recipe open-dev',
+  'cli': 'frostline up MyApp && frostline flow open-dev.yaml',
   'instead_of': 'up, tap-label, wait-for, tap, wait-for and a shell script',
   'tool': 'execute',
   'arguments': {'script': 'd.up({app: "MyApp"}); console.log(d.status());'}}]

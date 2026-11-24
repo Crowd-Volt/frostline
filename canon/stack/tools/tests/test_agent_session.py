@@ -466,17 +466,24 @@ class KeeperProcess(Base):
         self.assertIsNone(SES.connected({'id': 'x'}))
         self.assertFalse(SES.connected({'id': 'x', 'pid': conn.pid, 'pid_start': 1}))   # a later process with the number
 
-    def test_ensure_keeper_starts_one_job_of_the_member_per_session_and_not_two(self):
-        import frostline_svc as S
+    def test_ensure_keeper_starts_one_watcher_per_session(self) -> None:
         conn = self.connection()
+
+        def close_keepers() -> None:
+            for key in ('own1', 'own2'):
+                if child := SES._KEEPERS.pop(key, None):
+                    child.terminate()
+                    child.wait(timeout=5)
+
+        self.addCleanup(close_keepers)
         SES.start('own1', kind='mcp', pid=conn.pid)
-        self.addCleanup(lambda: [S.stop(n) for n in S.names()])
         self.assertTrue(SES.ensure_keeper('own1', str(self.client)))
         self.assertFalse(SES.ensure_keeper('own1', str(self.client)))
-        job = S.current(S.scope_key('keep-own1', 'keeper'))
-        self.assertEqual((job['kind'], job['state'] in ('running', 'ready')), ('job', True))
-        self.assertIn('_keep', job['argv'])
-        self.assertTrue(SES.ensure_keeper('own2', str(self.client)) if SES.start('own2', kind='mcp', pid=conn.pid) else False)
+        argv = SES._KEEPERS['own1'].args
+        assert isinstance(argv, list)
+        self.assertIn('_keep', argv)
+        SES.start('own2', kind='mcp', pid=conn.pid)
+        self.assertTrue(SES.ensure_keeper('own2', str(self.client)))
 
     def test_kill_the_connection_and_the_device_goes_at_the_grace_not_before(self):
         import time

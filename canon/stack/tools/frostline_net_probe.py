@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 import frostline_backend_origin as BO
+from frostline_backend_origin import backend_endpoint as backend_endpoint
 
 Record = dict[str, Any]
 
@@ -17,48 +18,10 @@ class Probe:
     send: Callable[..., Record]
     fail: type[Exception]
     device: str | None
-    caller_uid: int | None
 
     def failure(self, kind: str, message: str, **extra: object) -> Exception:
         make = cast(Callable[..., Exception], self.fail)
         return make(kind, message, **extra)
-
-    def project_backend(self) -> str | None:
-        return (
-            BO.project_backend(self.caller_uid) if self.caller_uid is not None else None
-        )
-
-    def configure_session(self, a: argparse.Namespace, s: Record) -> None:
-        if declared := self.project_backend():
-            s["probe_project_backend"] = declared
-        if getattr(a, "project_origin", None) is not None:
-            try:
-                source, endpoint = self.parse_target(a.project_origin)
-                s["project_origin"] = source + "|" + endpoint
-            except self.fail:
-                s["project_origin"] = ""
-
-    def parse_target(self, setting: str | None) -> tuple[str, str]:
-        source, sep, url = (setting or "").partition("|")
-        if not sep or source not in (
-            "launch-argument",
-            "service-env-file",
-            "dev-backend",
-            "environment",
-            "project",
-        ):
-            raise self.failure(
-                "usage",
-                "No configured backend URL was resolved.",
-                next="Set backend_origin in .frostline/project.yaml or pass an observed URL.",
-            )
-        try:
-            return source, BO.backend_endpoint(url)._replace(query="").geturl()
-        except ValueError:
-            raise self.failure(
-                "usage",
-                "The configured backend must be an HTTP(S) URL without credentials or spaces.",
-            ) from None
 
     def request(
         self,
@@ -70,7 +33,7 @@ class Probe:
         timeout: float = 12,
     ) -> Record:
         try:
-            endpoint = BO.backend_endpoint(url)
+            endpoint = backend_endpoint(url)
             target = BO.origin(url)
         except ValueError:
             raise self.failure(
@@ -93,13 +56,9 @@ class Probe:
                 "usage",
                 "The box administrator must authorize probes to this restricted origin.",
             )
-        declared = s.get("probe_project_backend") or self.project_backend()
-        if (not declared or BO.origin(declared) != target) and not BO.observed_origin(
-            s.get("frames"), target
-        ):
+        if not BO.observed_origin(s.get("frames"), target):
             raise self.failure(
-                "usage",
-                "Probes require a project backend_origin or an origin observed on this device.",
+                "usage", "Probes require an origin observed on this device."
             )
         payload = {
             "url": endpoint.geturl(),
@@ -176,42 +135,10 @@ class Probe:
             ),
         }
 
-    def preflight(self, s: Record, timeout: float) -> Record:
-        try:
-            source, target = self.parse_target(
-                s.get("project_origin")
-                or "project|" + s.get("probe_project_backend", "")
-            )
-            if timeout < 10:
-                return {
-                    "ok": False,
-                    "state": "pending",
-                    "message": "Launch has little time left for a device request.",
-                    "next": "frostline net probe --app-origin",
-                }
-            return self.request(s, target, source, timeout=min(12, timeout))
-        except self.fail as error:
-            return {
-                "ok": False,
-                "error": getattr(error, "kind", "tool-failed"),
-                "message": str(error),
-                **getattr(error, "extra", {}),
-            }
-
     def run(self, a: argparse.Namespace) -> Record:
-        if a.app_origin == (a.url is not None):
-            raise self.failure("usage", "Choose one URL or --app-origin.")
-        s = self.live_session()
-        if a.app_origin:
-            declared = s.get("probe_project_backend") or self.project_backend()
-            source, url = self.parse_target(
-                s.get("project_origin")
-                or a.project_origin
-                or "project|" + (declared or "")
-            )
-        else:
-            source, url = "explicit", a.url
-        return self.request(s, url, source, method=a.method, contains=a.contains)
+        return self.request(
+            self.live_session(), a.url, "explicit", method=a.method, contains=a.contains
+        )
 
 
 def add_parser(sub: argparse._SubParsersAction, ex: Callable[..., Record]) -> None:
@@ -219,22 +146,15 @@ def add_parser(sub: argparse._SubParsersAction, ex: Callable[..., Record]) -> No
         "net",
         help="inspect the running device's HTTP(S) connection",
         **ex(
-            "frostline net probe --app-origin",
             "frostline net probe 'https://api.example.test/health' --method HEAD",
         ),
     )
     probe = net.add_subparsers(dest="action", required=True).add_parser(
         "probe", help="make a read-only HTTP(S) request inside the app"
     )
-    probe.add_argument("url", nargs="?")
-    probe.add_argument(
-        "--app-origin",
-        action="store_true",
-        help="use the configured backend of this launch",
-    )
+    probe.add_argument("url")
     probe.add_argument("--method", choices=("GET", "HEAD"), default="GET")
     probe.add_argument(
         "--contains",
         help="look for this UTF-8 text in the first 64 KiB of a GET response",
     )
-    probe.add_argument("--project-origin", help=argparse.SUPPRESS)

@@ -26,8 +26,6 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-import frostline_project as P
-
 MASKS = {'status-bar': (0, 0, 402, 59), 'home-indicator': (0, 840, 402, 34)}   # points, 402 x 874; a caller masks by name or by x,y,w,h
 CELL = 16                  # points: the grid regions are found on
 STEP = 2                   # every second pixel is compared
@@ -403,9 +401,15 @@ def state_dir(device):
 
 def baseline_dir(start=None):
     """(folder, in_project): the project's .frostline/baselines/ (shared like the repository), else ~/.frostline/baselines/ (yours alone)"""
-    root = P.find_root(start)
-    if root:
-        return Path(root) / BASELINE_DIR[0] / BASELINE_DIR[1], True
+    if start is not None:
+        project = Path(start) / BASELINE_DIR[0]
+        try:
+            info = project.lstat()
+        except OSError:
+            pass
+        else:
+            if stat.S_ISDIR(info.st_mode) and info.st_uid in (os.getuid(), 0):
+                return project / BASELINE_DIR[1], True
     return Path(os.path.expanduser('~')) / BASELINE_DIR[0] / BASELINE_DIR[1], False
 
 

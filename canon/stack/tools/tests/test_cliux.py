@@ -138,9 +138,10 @@ class Help(unittest.TestCase):
         self.assertEqual(code, 0)
         o = json.loads(out)
         names = {v['name'] for v in o['verbs']}
-        for must in ('up', 'down', 'tap', 'screenshot', 'logs', 'doctor', 'setup', 'update', 'mcp', 'exec'):
+        for must in ('up', 'down', 'tap', 'screenshot', 'logs', 'doctor', 'setup', 'update', 'mcp'):
             self.assertIn(must, names)
         self.assertFalse([n for n in names if n.startswith('_')])
+        self.assertNotIn('exec', names)
         self.assertNotIn('prewarm', names)
         up = next(v for v in o['verbs'] if v['name'] == 'up')
         mins = next(a for a in up['args'] if a['name'] == 'minutes')

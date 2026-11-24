@@ -291,7 +291,7 @@ class Keeper(unittest.TestCase):
         self.assertEqual(rec['state'], 'ended')
         self.assertIn('session keeper: agent session k2 left', rec['stop_by']['why'])
         self.assertEqual(rec['stop_by']['addressed'], {'started_before': 1000.0})
-        self.assertEqual(self.stopped_devices, ['a-k2'])
+        self.assertEqual(self.stopped_devices, [])
 
 
     def test_F1_an_up_inside_the_keepers_poll_second_is_left_alone(self):
@@ -356,7 +356,7 @@ class Keeper(unittest.TestCase):
             rc = FCL.session_as_caller(['session', 'end', 's1'], True)
         self.assertEqual(rc, 0, out.getvalue())
         self.assertEqual(box.record('a-s1')['state'], 'ended')
-        self.assertEqual(self.stopped_devices, ['a-s1'])
+        self.assertEqual(self.stopped_devices, [])
         self.assertIsNone(SES.read('s1'))
         self.assertTrue(box.record('a-s1')['stop_by']['why'].startswith('session end'))
 
@@ -393,15 +393,15 @@ class Keeper(unittest.TestCase):
         self.assertEqual(self.stopped_devices, [])
         self.assertEqual(box.others, [], 'the keeper cleared the saved data of the newer session')
 
-    def test_F5b_with_only_its_ended_session_left_the_keeper_stops_only_what_began_before_it_left(self):
+    def test_F5b_keeper_leaves_host_processes_and_newer_caller_data_alone(self):
         box = self.box
         box.publish('a-s6', 'A', state='ended', t_up=900.0, alive=False)
         SES.start('s6', grace=10, kind='mcp', pid=os.getpid())
         SES.update('s6', anon=True)
         why, said = self.keep('s6', publish_at=None)
         self.assertEqual(why, 'left')
-        self.assertEqual(self.stopped_devices, ['a-s6'])
-        self.assertEqual(self.stop_kw, [{'before': 1000.0}])
+        self.assertEqual(self.stopped_devices, [])
+        self.assertEqual(self.stop_kw, [])
         self.assertEqual(box.others, [], 'saved data a newer up may be staging for was cleared')
 
 

@@ -1050,7 +1050,7 @@ class StackAgnosticHelpSurface(unittest.TestCase):
             return p.returncode, p.stdout, p.stderr
 
     def test_default_help_has_zero_rn_metro_jargon_and_no_suppress_leak(self):
-        for argv in (('--help',), ('compare', '--help'), ('dev', '--help'), ('up', '--help'), ('add', '--help')):
+        for argv in (('--help',), ('compare', '--help'), ('up', '--help'), ('add', '--help')):
             with self.subTest(argv=argv):
                 rc, out, err = self._run_cli(*argv)
                 self.assertEqual(rc, 0, err)

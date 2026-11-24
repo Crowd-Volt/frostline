@@ -9,8 +9,6 @@ import stat
 from pathlib import Path
 from urllib.parse import SplitResult, urlsplit
 
-import frostline_project as project
-
 ADMIN_FILE = Path("/etc/frostline/probe-origins")
 MAX_ADMIN_BYTES = 16 * 1024
 OBSERVED_TAIL_BYTES = 256 * 1024
@@ -100,6 +98,8 @@ def project_backend(
     uid: int, *, start: str | os.PathLike[str] | None = None
 ) -> str | None:
     """Read the calling account's project from disk. CLI hints do not authorize a target."""
+    import frostline_project as project
+
     root = project.find_root(start, uid=uid)
     if root is None:
         return None

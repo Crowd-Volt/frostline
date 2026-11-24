@@ -189,21 +189,21 @@ class ReportUsageRuns(unittest.TestCase):
         self.assertEqual([(row['verb'], row['exit'], row['error_class']) for row in rows],
                          [('status', 0, None), ('apps', 0, None), ('apps', 7, 'not-found')])
 
-    def test_project_status_keeps_its_recipes_and_one_caller_journal_row(self):
+    def test_box_status_skips_project_discovery_and_writes_one_caller_journal_row(self):
         import io
         import runpy
         import subprocess
         mine = self.t / 'project-status.jsonl'
-        project = {'project': str(self.t), 'recipes': [], 'cut': False}
         answer = subprocess.CompletedProcess([], 0, stdout=b'{"ok":true}\n')
         with mock.patch.dict(os.environ, dict(self.env, FROSTLINE_JOURNAL=str(mine)), clear=True), \
                 mock.patch.object(sys, 'argv', ['frostline', '--json', 'status']), \
-                mock.patch('frostline_guard.detach_stdin'), mock.patch('frostline_project.summary', return_value=project), \
+                mock.patch('frostline_guard.detach_stdin'), mock.patch('frostline_project.summary') as discovery, \
                 mock.patch('subprocess.run', return_value=answer) as service, mock.patch('sys.stdout', new_callable=io.StringIO) as view:
             with self.assertRaises(SystemExit) as completed:
                 runpy.run_path(str(HERE / 'frostline_client_main.py'), run_name='__main__')
             self.assertEqual(completed.exception.code, 0)
-            self.assertEqual(json.loads(view.getvalue())['recipes'], [])
+            self.assertNotIn('recipes', json.loads(view.getvalue()))
+            discovery.assert_not_called()
             env = service.call_args.kwargs['env']
             self.assertNotIn('FROSTLINE_JOURNAL', env)
             self.assertEqual(env['FROSTLINE_JOURNAL_VIA'], 'client')

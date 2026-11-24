@@ -563,19 +563,20 @@ class ServiceAccount(Base):
 
 class McpArguments(Base):
 
-    def test_a_command_with_arguments_runs_once_through_the_real_client_and_answers_json(self):
+    def test_removed_job_through_the_real_client_refuses_to_execute_arguments(self):
         import subprocess
-        env = dict(os.environ, HOME=str(self.state / 'home'), XDG_STATE_HOME=str(self.state), FROSTLINE_HOME=str(TOOLS_DIR.parent), FROSTLINE_NO_PYCACHE='1')
+
+        env = dict(os.environ, HOME=str(self.state / 'home'), XDG_STATE_HOME=str(self.state),
+                   FROSTLINE_HOME=str(TOOLS_DIR.parent), FROSTLINE_NO_PYCACHE='1')
         argv = [sys.executable, '-B', str(TOOLS_DIR / 'frostline_client.py')]
-        command = ['job', 'run', 'argjob', '--json', '--', 'sh', '-c', 'echo "$0 $1"; sleep 2', 'one', 'two']
-        p = subprocess.run(argv + command, capture_output=True, text=True, env=env, timeout=60)
-        o = json.loads(p.stdout.strip().splitlines()[-1])
-        self.assertEqual((p.returncode, o['ok'], o['jobs'][0]['state']), (0, True, 'running'))
-        self.assertEqual(o['jobs'][0]['argv'], ['sh', '-c', 'echo "$0 $1"; sleep 2', 'one', 'two'])   # no extra --json
-        got = S.wait('argjob', 20)
-        self.assertEqual(got['tail'], ['one two'])
-        p = subprocess.run(argv + ['job', 'run', 'argjob', '--json', '--', 'true'], capture_output=True, text=True, env=env, timeout=60)
-        self.assertEqual(json.loads(p.stdout.strip().splitlines()[-1])['ok'], True)   # a finished job's name can be used again
+        marker = self.state / 'job-ran'
+        command = ['job', 'run', 'argjob', '--json', '--', 'touch', str(marker)]
+        result = subprocess.run(argv + command, capture_output=True, text=True, env=env, timeout=60)
+        reply = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertEqual(reply['error'], 'removed')
+        self.assertIn('frostline forward PORT', reply['message'])
+        self.assertFalse(marker.exists())
+        self.assertEqual(S.names(), [])
 
     def test_a_start_that_fails_after_the_process_started_leaves_nothing_running(self):
         with mock.patch.object(S, 'public', side_effect=RuntimeError('boom')):

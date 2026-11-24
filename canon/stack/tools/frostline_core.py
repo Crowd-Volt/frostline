@@ -6610,7 +6610,7 @@ def status_limits(s=None):
 
 
 def _probe() -> NP.Probe:
-    return NP.Probe(live_session, text_cmd, Fail, DEVICE, USERS.user_uid(CALLER) if CALLER else os.getuid())
+    return NP.Probe(live_session, text_cmd, Fail, DEVICE)
 
 
 def net(a: argparse.Namespace) -> NP.Record:
@@ -16822,6 +16822,9 @@ def main(*, session_limit=None):
     if problem := USERS.device_name_error(_DEV_ARG, allow_auto=argv[:1] != ['add']):
         emit({'ok': False, 'cmd': argv[0] if argv else '', 'error': 'usage', 'message': problem})
         sys.exit(EXIT['usage'])
+    if removed := CU.removed_box_command(argv):
+        emit({'ok': False, 'cmd': argv[0], 'error': 'removed', 'message': removed})
+        sys.exit(EXIT['usage'])
     _member_child_env()   # L4-0240 (review #3 R4): before exec, test and every launch read them
     if argv[:1] == ['run-session']:
         from frostline_run_session import serve
@@ -16844,13 +16847,8 @@ def main(*, session_limit=None):
     if argv[:1] == ['update']:   # lab 4 t65 (L4-0180): move to a fixed kit in one command (frostline_update.py)
         upd = Path(CLI_FILE).resolve().with_name('frostline_update.py')
         os.execv(sys.executable, [sys.executable, '-B', str(upd)] + sys.argv[2:])
-    if argv[:1] == ['exec'] or (argv[:1] == ['test'] and '--headless' in argv):
-        _owner_gate(argv[0], '--force' in argv)   # lab 4 L4-0224: these two run before the parser (their own argv)
-    if argv[:1] == ['exec']:   # lab 3 v48 (L3-0273): headless tool mode; stdio and exit status are the tool's (EXEC.md)
-        import frostline_exec
-        raw = sys.argv[1:]   # unstripped: --json/-v/-q after `exec` belong to exec and to the tool, not to this CLI
-        sys.exit(frostline_exec.main(_exec_own_force(raw[raw.index('exec') + 1:]), sys.modules[__name__]))
-    if argv[:1] == ['test'] and '--headless' in argv:   # lab 3 v48: a logic-test bundle through exec (EXEC.md)
+    if argv[:1] == ['test'] and '--headless' in argv:
+        _owner_gate(argv[0], '--force' in argv)
         import frostline_exec
         raw = sys.argv[1:]
         sys.exit(frostline_exec.test_main(raw[raw.index('test') + 1:], sys.modules[__name__]))
@@ -16954,20 +16952,9 @@ def main(*, session_limit=None):
     elif argv[:1] == ['help'] or (argv[:1] in (['-h'], ['--help']) and len(argv) == 1):
         print('\n'.join(H.help_lines(UIO)))
         sys.exit(0)
-    if argv[:1] == ['flow'] and '-h' not in argv and '--help' not in argv:   # lab 4 L4-0151: a scoreboard flow (.json)
-        if MULTI and H.scoreboard_file(argv):
-            # lab 4 L4-0228 (#438 review C1): on a shared box a scoreboard flow runs as its caller (the client starts the
-            # runner as you and hands each step over); the service user never runs a runner a caller can name or plant
-            _refuse('flow', ('a scoreboard flow (.json) runs as you on a shared box, not as the service user',
-                             'frostline flow %s   (through the frostline command, as yourself)' % H.scoreboard_file(argv)))
-        sb = H.scoreboard_flow(argv, flow_cli(), _DEV_ARG)
-        if sb and sb.get('error'):
-            emit({'ok': False, 'cmd': 'flow', 'error': sb['error'], 'message': sb['message']})
-            sys.exit(EXIT.get(sb['error'], 12))
-        if sb:
-            env = dict(os.environ)
-            env.pop(USERS.GATE_ENV, None)   # L4-0228 (#438 review C1): every step the runner starts is decided again
-            os.execve(sb['argv'][0], sb['argv'], env)
+    if argv[:1] == ['flow'] and not CU.help_requested(argv[1:]) and H.scoreboard_file(argv):
+        emit({'ok': False, 'cmd': 'flow', 'error': 'removed', 'message': CU.RUN_LOCALLY})
+        sys.exit(EXIT['usage'])
     force = MULTI and '--force' in argv   # lab 4 L4-0224: an admin's override of another caller's device or app (any command)
     if force and argv[:1] and (argv[0] not in OWN_FORCE or
                                 (argv[0] in ('up', 'relaunch', 'test') and '--clear-state' not in argv)):   # L4-0228 (#438 review L2): a command's own --force is kept
@@ -17067,7 +17054,7 @@ def main(*, session_limit=None):
             fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'multitouch': cmd_multitouch,
                   'capture': cmd_capture, 'take': cmd_take, 'frame': frame,
                   'locate': cmd_locate, 'find': cmd_find, 'ocr': cmd_ocr, 'explore': cmd_explore, 'strip': cmd_strip, 'audio': cmd_audio,
-                  'recipe': cmd_recipe, 'svc': cmd_svc, 'job': cmd_svc, 'dev': cmd_dev, 'compare': cmd_dev, 'project': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, '_scrub': cmd_scrub,
+                  'compare': cmd_dev, 'forward': cmd_forward, 'use': cmd_dev, 'session': cmd_dev, '_scrub': cmd_scrub,
                   'net': net, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
                   '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check}[a.cmd]
             out = fn(a)

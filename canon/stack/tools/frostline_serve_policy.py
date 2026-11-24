@@ -294,6 +294,7 @@ VERBS = {
         [],
         {
             "--image": "F",
+            "--inline-png": "F",
             "--zoom": "T",
             "--labels": "N:200",
             "--all-labels": "F",

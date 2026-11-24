@@ -19,14 +19,14 @@ import sys
 # Keep in sync with frostline.py's top-level parser. Early verbs, aliases and the
 # separate serve entry point are reserved by the client too.
 PARSER_VERBS = frozenset("""
-    add appearance apps artifacts audio autopsy back bench capture compare data dev devices do
-    doctor double-tap down expect explore find flow forward frame gc help hold job key
-    locate logs look ls-prep motion multitouch net ocr open-url pinch posture prewarm project ps push-file
-    recipe record relaunch remove report rotate run screenshot
-    selftest session snapshot stats status strip svc swipe take tap tap-label test
+    add appearance apps artifacts audio autopsy back bench capture compare data devices do
+    doctor double-tap down expect explore find flow forward frame gc help hold key
+    locate logs look ls-prep motion multitouch net ocr open-url pinch posture prewarm ps push-file
+    record relaunch remove report rotate run screenshot
+    selftest session snapshot stats status strip swipe take tap tap-label test
     trust type ui-tree up use wait wait-for wait-home wait-stable watch
 """.split())
-SHIPPED_WORKFLOWS = frozenset(("compare", "dev", "explore", "project", "session", "use"))
+SHIPPED_WORKFLOWS = frozenset(("compare", "explore", "session", "use"))
 RESTRICTED_SHIPPED_VERBS = SHIPPED_WORKFLOWS
 NAME = re.compile(r'[a-z][a-z0-9-]{0,31}')
 

@@ -136,7 +136,7 @@ class P4Solo(TeamBase):
             self.assertNotIn('solo session', text, args)   # not taken as the CLI's --solo (members are refused that)
 
     def test_the_clis_solo_is_still_taken(self):
-        for args in (['--solo', 'status'], ['status', '--solo'], ['exec', '--solo', '--check'], ['up', 'settings', '--solo']):
+        for args in (['--solo', 'status'], ['status', '--solo'], ['up', 'settings', '--solo']):
             rc, out, text = cli(args, caller='flalice', state=self.state)
             self.assertEqual(out.get('error'), 'permission', args)
             self.assertIn('solo', out.get('message', ''), args)
@@ -144,7 +144,7 @@ class P4Solo(TeamBase):
     def test_quickstart_wording(self):
         q = (HERE.parents[1] / 'docs' / 'ALPHA-QUICKSTART.md').read_text()
         self.assertNotIn('starts a tool device of its own (a free slot', q)
-        self.assertIn('`frostline exec --up` starts its app on your own\ndevice', q)
+        self.assertNotIn('`frostline exec --up`', q)
 
 
 if __name__ == '__main__':

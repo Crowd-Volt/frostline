@@ -16,8 +16,7 @@ through a tunnel).
 Scopes:
   drive    the device verbs in VERBS (up, down, tap, type, screenshot, record, ui-tree, logs ...), each with its own options
   install  add, remove, push-file, data (an app's data)
-  admin    any verb, any option, flb and source sync: a build runs the project's own code (script phases, plugins, macros) as
-           this account, which owns the token store and the audit log, so building is admin (review H3)
+  admin    unrestricted device operation options, subject to the device-only route checks
 A scoped token's command is checked against VERBS: the verb, every option and every positional argument has a kind, paths must be
 inside the token's own area, and the argv the CLI gets is rebuilt from the checked parts (anything not in the table is refused:
 --force, --solo, --shared, --exec-host, --sigtrace, --variant, --device ...). A token naming devices acts on those only: the device
@@ -41,7 +40,7 @@ Routes (Bearer token on all but a bare /v1/health; one request per connection):
   PUT  /v1/builds/SHA256         upload and verify an immutable app archive (install)
   POST /v1/builds/SHA256         install a verified cached archive, with optional ref and commit metadata
   GET  /v1/files?path=P           a file (bytes) or a folder (tar, regular files only) in the token's area
-  POST /v1/sync?tree=NAME&base=H  (admin) a plain tar of changed source files + .frostline-manifest.json -> {tree, written, ...}
+  POST /v1/flows?tree=NAME&base=H (drive) a plain tar of changed YAML files + .frostline-manifest.json -> {tree, written, ...}
   GET  /v1/devices/DEV/screenshot.png   one device's screen as a PNG (runs `screenshot -` like /v1/cli; pinned tokens too)
   POST /mcp                       MCP streamable HTTP (JSON responses; Mcp-Session-Id): one `frostline mcp` per session, bound to
                                   its token; every tools/call needs an id and is checked through VERBS like /v1/cli; DELETE ends it
@@ -60,6 +59,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import frostline_artifacts as ART
+from frostline_cliux import BUILD_LOCALLY, removed_box_command
 import frostline_users as USERS
 from frostline_serve_policy import (APPNAME, DEVICE, GLOBAL_FLAGS, MCP_AUTH_ENV, RUNNAME, SCOPES, WAIT_CONDS, WORD,
                                     Refused, device_for, is_admin, require_verb_scope, scopes_of)
@@ -1157,7 +1157,7 @@ def _prune(dfd, rel, files, counter):
 
 
 def sync_tree(rec, tree, base, stream, limit):
-    """mirror a client's source tree into AREA/src/TREE: STREAM is a plain (uncompressed) tar whose first member is
+    """mirror a client's flow tree into AREA/src/TREE: STREAM is a plain (uncompressed) tar whose first member is
     .frostline-manifest.json ({files: [every path], hash}); the other members are the files that changed since BASE. Regular
     files from the list only; no sparse members; at most LIMIT bytes written in all (the body length)."""
     src = area(rec) / 'src'
@@ -1184,8 +1184,8 @@ def sync_tree(rec, tree, base, stream, limit):
                 if not isinstance(man, dict) or not isinstance(man.get('files'), list):
                     return 400, {'ok': False, 'error': 'usage', 'message': 'bad manifest'}
                 files = set(str(x) for x in man['files'])
-                if len(files) > 200000 or not all(_rel_ok(x) for x in files):
-                    return 400, {'ok': False, 'error': 'usage', 'message': 'bad file list'}
+                if len(files) > 2048 or not all(_rel_ok(x) and Path(x).suffix in ('.yaml', '.yml') for x in files):
+                    return 400, {'ok': False, 'error': 'usage', 'message': 'a flow tree contains only YAML files'}
                 for m in iter(tf.next, None):   # (iterating tf would yield the manifest again)
                     if not m.isreg() or m.issparse() or m.type == tarfile.GNUTYPE_SPARSE or not _rel_ok(m.name) or m.name not in files:
                         return 400, {'ok': False, 'error': 'usage', 'message': 'only regular files from the list: %s' % m.name[:200]}
@@ -1203,7 +1203,7 @@ def sync_tree(rec, tree, base, stream, limit):
                                 os.unlink(leaf, dir_fd=dfd)
                         except FileNotFoundError:
                             pass
-                        ffd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o755 if m.mode & 0o111 else 0o644,
+                        ffd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644,
                                       dir_fd=dfd)
                         with os.fdopen(ffd, 'wb') as f:
                             src_f, left = tf.extractfile(m), m.size
@@ -1451,7 +1451,7 @@ class H(BaseHTTPRequestHandler):
     # -- routes
     def dispatch(self, method):
         u = urlsplit(self.path)
-        upload = u.path in ('/v1/upload', '/v1/sync') or (method == 'PUT' and BUILD_ROUTE.fullmatch(u.path))
+        upload = u.path in ('/v1/upload', '/v1/flows') or (method == 'PUT' and BUILD_ROUTE.fullmatch(u.path))
         n = self.body_length(MAX_UPLOAD if upload else MAX_JSON)
         if method in ('GET', 'DELETE') and n:
             raise Refused(400, 'usage', 'no body on %s' % method)
@@ -1522,6 +1522,8 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/v1/upload' and method == 'POST':
             return self.upload(rec, (parse_qs(u.query).get('name') or [''])[0], n)
         if u.path == '/v1/sync' and method == 'POST':
+            raise Refused(410, 'removed', BUILD_LOCALLY)
+        if u.path == '/v1/flows' and method == 'POST':
             q = parse_qs(u.query)
             return self.sync(rec, (q.get('tree') or [''])[0], (q.get('base') or [''])[0], n)
         if u.path == '/v1/cli' and method == 'POST':
@@ -1941,11 +1943,12 @@ class H(BaseHTTPRequestHandler):
         return self.send_json(200, {'ok': True, 'path': str(d / name), 'bytes': n})
 
     def sync(self, rec, tree, base, n):
-        self._verb = 'sync'
+        self._verb = 'flows'
         if not NAME.fullmatch(tree):
             raise Refused(400, 'usage', 'tree=NAME (a plain name)')
-        if not is_admin(rec):
-            raise Refused(403, 'scope', 'source sync and flb are admin: a build runs the project\'s code as this account')
+        require_verb_scope(rec, 'flow')
+        if n > 12 << 20:
+            raise Refused(413, 'size', 'the flow archive exceeds 12 MiB')
         try:
             with room(rec, n):
                 code, body = sync_tree(rec, tree, base, _Limited(self.rfile, n), n)
@@ -2040,8 +2043,8 @@ class H(BaseHTTPRequestHandler):
         self._verb = (argv[0] if argv else '')[:40]
         device = device_for(rec, req.get('device'))
         self._dev = device
-        if argv and argv[0] == 'flb' and not is_admin(rec):
-            raise Refused(403, 'scope', 'flb is admin: a build runs the project\'s code as this account')
+        if removed := removed_box_command(argv):
+            raise Refused(410, 'removed', removed)
         stdin_run = argv[:2] == ['run', '-']
         if argv in (['forward', 'ls', '--json'], ['forward', 'address', '--json']):
             require_verb_scope(rec, 'status')
@@ -2063,10 +2066,7 @@ class H(BaseHTTPRequestHandler):
                 raise Refused(400, 'usage', 'stdin_b64 is base64')
         if stdin_run and (not stdin or len(stdin) > 64 << 10):
             raise Refused(400, 'usage', 'stdin checks require at most 64 KiB of code')
-        if argv[0] == 'flb':
-            cmd = ['flb'] + argv[1:]
-        else:
-            cmd = ['frostline'] + (['--device', device] if device else []) + argv
+        cmd = ['frostline'] + (['--device', device] if device else []) + argv
         t0 = time.time()
         (area(rec) / 'out').mkdir(mode=0o700, exist_ok=True)
         audit(rec, self._verb, device, None, 0, phase='start')   # review 2 N8: a long call leaves a line before it ends
@@ -2078,8 +2078,6 @@ class H(BaseHTTPRequestHandler):
         if argv[0] in ('add', 'remove') and not is_admin(rec):
             note_app(rec, argv, rc == 0)
         out = filter_output(rec, argv, device, out, want)   # review 2 N12 (devices); ps and run list the same way
-        if argv[0] == 'flb' and rc == 0:
-            note_built(rec['hash'], out)
         return rc, out, err, round((time.time() - t0) * 1000), argv
 
     # -- MCP

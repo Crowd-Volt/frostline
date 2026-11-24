@@ -21,7 +21,7 @@ sys.dont_write_bytecode = True
 import frostline_client_main as client  # noqa: E402
 import frostline_core as F  # noqa: E402
 import frostline_run as RUN  # noqa: E402
-import frostline_svc as svc  # noqa: E402
+import frostline_users as member  # noqa: E402
 import frostline_users as users  # noqa: E402
 
 
@@ -32,7 +32,7 @@ class OnePolicyDecision(unittest.TestCase):
         inventory = {'ok': True, 'devices': [{'device': 'alice-phone', 'owner': 'alice'}]}
         dispatched = []
         output = io.StringIO()
-        with mock.patch.object(svc, 'refuse_service_account'), mock.patch.object(users, 'multi_user', return_value=True), \
+        with mock.patch.object(member, 'member_process_problem', return_value=None), mock.patch.object(users, 'multi_user', return_value=True), \
                 mock.patch.object(RUN, 'policy_status', side_effect=lambda *a, **k: next(reads)), \
                 mock.patch.object(client, 'DEVICE_ARG', 'alice-phone'), \
                 mock.patch.object(client.subprocess, 'run', return_value=mock.Mock(returncode=0, stdout=json.dumps(inventory).encode())), \
@@ -51,7 +51,7 @@ class OnePolicyDecision(unittest.TestCase):
         authority = {'uid': os.getuid(), 'scopes': ['drive'], 'devices': ['other-phone']}
         output = io.StringIO()
         with (mock.patch.dict(os.environ, {MCP_AUTH_ENV: json.dumps(authority)}),
-              mock.patch.object(svc, 'refuse_service_account'), mock.patch.object(users, 'multi_user', return_value=True),
+              mock.patch.object(member, 'member_process_problem', return_value=None), mock.patch.object(users, 'multi_user', return_value=True),
               mock.patch.object(client, 'DEVICE_ARG', 'other-phone'),
               mock.patch.object(client.subprocess, 'run',
                                 return_value=mock.Mock(returncode=0, stdout=json.dumps(inventory).encode())),

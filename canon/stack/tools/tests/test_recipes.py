@@ -20,7 +20,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-rec-'))
 sys.dont_write_bytecode = True
 _argv = sys.argv
 sys.argv = ['frostline']
-import frostline_core as F              # noqa: E402
 import frostline_project as P      # noqa: E402
 import frostline_recipes as RC     # noqa: E402
 sys.argv = _argv
@@ -238,20 +237,6 @@ class Client(unittest.TestCase):
         rc, _, _ = self.run_recipe(['open-add', '--status-bar-time=09:41'])
         self.assertEqual(rc, 0)
         self.assertEqual(self.calls, [['flow', str(self.rec / 'open-add.yaml'), '--status-bar-time=09:41', '--app', 'T3Code']])
-
-    def test_the_cli_recipe_takes_the_status_bar_time_and_hands_it_to_the_flow(self):
-        args = F.parser().parse_args(['recipe', 'open-add', '--status-bar-time', '9:41'])
-        self.assertEqual(args.status_bar_time, '9:41')
-        with self.assertRaises(SystemExit):
-            with redirect_stderr(io.StringIO()):
-                F.parser().parse_args(['recipe', 'open-add', '--status-bar-time', '25:00'])
-        sm = {'app': None, 'project': str(self.repo), 'recipes': [], 'settings': {}}
-        seen = []
-        with mock.patch.object(F, 'MULTI', False), mock.patch.object(P, 'summary', lambda: sm), \
-                mock.patch.object(RC, 'resolve', lambda sm_, name: {'name': 'open-add', 'file': str(self.rec / 'open-add.yaml'), 'where': 'project'}), \
-                mock.patch.object(F, 'cmd_flow', lambda ns: seen.append(ns) or dict(PASSED)):
-            F.cmd_recipe(args)
-        self.assertEqual([getattr(n, 'status_bar_time', None) for n in seen], ['9:41'])
 
     def test_dry_run_through_cli_and_mcp_for_named_default_and_list(self):
         write(self.repo / '.frostline', 'project.yaml', 'app: T3Code\ndefault_recipe: open-add\n')

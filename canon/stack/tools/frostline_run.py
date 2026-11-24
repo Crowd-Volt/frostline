@@ -64,10 +64,8 @@ MAX_OPEN_TAKES = 2             # recordings one run may have going at once (the 
 MAX_AFTER_FAILURE = 50         # frames a guest may still send after its run failed, each answered `run-stopped`, before the stream is closed
 
 NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
-ENV_KEY_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,63}$')
 KEY_NAME_RE = re.compile(r'^[A-Za-z0-9_+.-]{1,40}$')
 ONLY_CHOICES = ('buttons', 'fields', 'text', 'all')
-SVC_ACTIONS = ('status', 'logs')   # read-only: a script never starts or stops a host service (review finding 1)
 TAKE_ACTIONS = ('start', 'stop')
 # inner-call failures that do not say whether the device-side command started (a lost or cut reply)
 AMBIGUOUS_ERRORS = ('timeout', 'cli', 'budget', 'protocol-error')
@@ -323,7 +321,7 @@ ARG_KEYS = {
     'wait': 'label gone contains still ms timeout or_after',
     'rows': 'only diff', 'tree': 'all compact', 'look': 'image labels only zoom diff',
     'screenshot': 'path native scale',
-    'locate': 'query', 'recipe': 'name env', 'svc': 'action name tail',
+    'locate': 'query',
     'take': 'action seconds video dir',
     'open_url': 'url wait', 'logs': 'source tail grep since_last',
     'net_probe': 'url timeout', 'autopsy': '', 'forward_status': '',
@@ -728,38 +726,6 @@ class Broker:
             q = _str(args.get('query'), 'query', 256)
             return ['locate', '--', q], q[:40], 'read'
 
-        if op == 'recipe':
-            name = _str(args.get('name'), 'name', 64)
-            if not NAME_RE.fullmatch(name):
-                raise ValueError('recipe name must be a plain name (no paths or slashes): %r' % name)
-            argv = ['recipe', name]
-            env_map = args.get('env')
-            if env_map is not None:
-                if not isinstance(env_map, dict) or len(env_map) > 20:
-                    raise ValueError('env must be an object with at most 20 entries')
-                for k, v in env_map.items():
-                    if not isinstance(k, str) or not ENV_KEY_RE.fullmatch(k) or not isinstance(v, str) or len(v) > 512:
-                        raise ValueError('invalid env entry %r' % (k,))
-                    argv += ['-e', '%s=%s' % (k, _str(v, 'env value', 512, non_empty=False))]
-            return argv, name, 'action'
-
-        if op == 'svc':
-            act = _str(args.get('action', 'status'), 'action', 16)
-            if act not in SVC_ACTIONS:
-                raise ValueError('svc action must be one of %s' % ', '.join(SVC_ACTIONS))
-            argv = ['svc', act]
-            name = args.get('name')
-            if name is not None:
-                name = _str(name, 'name', 64)
-                if not NAME_RE.fullmatch(name):
-                    raise ValueError('invalid service name %r' % name)
-                argv.append(name)
-            elif act == 'logs':
-                raise ValueError('svc logs requires a service name')
-            if act == 'logs' and args.get('tail') is not None:
-                argv += ['--tail', str(_int(args['tail'], 'tail', 1, 200))]
-            return argv, '%s%s' % (act, (':' + name) if name else ''), 'svc'
-
         if op == 'up':
             app = _str(args.get('app'), 'app', 129)
             names = app.split('/')
@@ -802,7 +768,7 @@ class Broker:
             return ['open-url', url], '', 'action'
 
         if op == 'net_probe':
-            from frostline_backend_origin import backend_endpoint
+            from frostline_net_probe import backend_endpoint
 
             url = _url(args, 300)
             try:
@@ -1514,7 +1480,7 @@ class Broker:
 
         if not ok and terminal and self.first_failure is None:
             fail_rows = res.get('rows')
-            if not self.scoped and fail_rows is None and op not in PRIVATE_FAILURE_OPS | {'rows', 'svc', 'logs', 'autopsy'}:
+            if not self.scoped and fail_rows is None and op not in PRIVATE_FAILURE_OPS | {'rows', 'logs', 'autopsy'}:
                 with self._lock:
                     self.calls += 1   # the diagnostic lookup is backend work: it is charged like a call
                     over = self.calls > self.max_calls

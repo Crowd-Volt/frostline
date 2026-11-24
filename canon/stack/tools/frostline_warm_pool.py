@@ -815,7 +815,6 @@ WARM_PLAIN_ONLY = (
     "deadline",
     "dev_overlay",
     "fixture_route",
-    "project_origin",
 )
 WARM_DEFAULT_ONLY = (
     "variant",

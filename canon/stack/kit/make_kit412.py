@@ -231,7 +231,7 @@ put('libexec/frostline/rn/observer/js_console.m', S.parent / 'extensions/rn/obse
 put('libexec/frostline/workflows.py', S / 'extensions/workflows.py')
 put('libexec/frostline/explore_workflow.py', S / 'extensions/explore_workflow.py')
 workflow_launcher = (S / 'extensions/launch.py').read_text()
-for verb in ('compare', 'dev', 'explore', 'project', 'session', 'use'):
+for verb in ('compare', 'explore', 'session', 'use'):
     put('libexec/frostline/frostline-' + verb, text=workflow_launcher.replace('@WORKFLOW@', verb), mode=0o755)
 
 for t in ('kit_verify.py', 'frostline_derive.py'):

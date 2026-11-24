@@ -35,11 +35,9 @@ Examples: `frostline status`, `frostline tap 200 400`, `frostline up "Ice Cubes"
 frostline tap-label "Open" --expect-visible "Details"
 ```
 
-## Recipes
+## Flows
 
-Write a recipe for any screen you reach more than twice. Save it as a Maestro flow in `.frostline/recipes/NAME.yaml`.
-End it with an assertion for the destination screen. Set `default_recipe` in `.frostline/project.yaml` for the usual entry point.
-Run `frostline help loop` for project and recipe examples.
+Save repeatable paths as Maestro YAML in your checkout and end them with an assertion. Run `frostline flow FILE` from the local client. See `frostline help loop` for an example.
 
 ## State
 
@@ -49,7 +47,7 @@ Use `frostline up APP --from DEVICE` to seed an empty app-data store from anothe
 
 ## Network
 
-Start backends and Metro on your machine or CI runner. In an SSH context, run the client’s `forward allow localhost:8081` once, then `frostline forward 8081`. Substitute your service’s port. Use `frostline forward address` for the device-visible address.
+Start backends and Metro on your machine or CI runner. With your device context selected, run the client’s `forward allow localhost:8081` once, then `frostline forward 8081`. Substitute your service’s port. Use `frostline forward address` for the device-visible address.
 Check reachability from the device with `frostline net probe` or `d.net.probe`.
 Network tape record and replay are unavailable on current kits.
 

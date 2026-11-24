@@ -304,7 +304,7 @@ class WarmPath(Remote):
         self.assertEqual(out['backend'], {'url': 'https://api.test.example/v1', 'env': 'API_URL', 'arg': '--api-url'})
         self.assertEqual(set(out['timings']) >= {'fetch', 'project', 'service metro', 'app', 'total'}, True)
 
-    def test_restricted_fallback_refuses_adapter_without_environment_markers(self) -> None:
+    def test_restricted_fallback_returns_source_removal_without_environment_markers(self) -> None:
         marker = 'FROSTLINE_SERVE_CHILD'
         argv = ['frostline', 'dev', '--repo', str(self.remote), '--ref', '7',
                 '--trust-source', self.pr7, '--json']
@@ -317,9 +317,8 @@ class WarmPath(Remote):
                 self.assertRaises(SystemExit) as denied:
             FCL.main()
         out = json.loads(answer.getvalue())
-        self.assertEqual((denied.exception.code, out['error']), (2, 'scope'))
-        self.assertIn('serve', out['message'])
-        self.assertIn('unrestricted caller', out['message'])
+        self.assertEqual((denied.exception.code, out['error']), (2, 'removed'))
+        self.assertIn('frostline add PATH', out['message'])
         self.assertEqual((S.names(), self.box.requests), ([], []))
 
     def test_an_adapter_launch_refuses_a_secret_launch_argument_before_anything_starts(self) -> None:

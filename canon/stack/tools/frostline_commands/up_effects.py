@@ -707,7 +707,6 @@ def stage_launch(
         s["ls_prep_wait"] = ls_wait  # canon4.20 goal 4
     if host.DEVICE:
         s["device"] = host.DEVICE  # lab 4 L4-0097
-    host._probe().configure_session(a, s)
     if trace_stop:
         s["readahead_trace_stop"] = (
             trace_stop  # lab 4 L4-0081: the supervisor creates it at first UI
@@ -1072,16 +1071,6 @@ def wait_for_launch(
             "cpu_budget": s.get("cpu_budget"),
             "phases": host.up_phase_times(),
             **({"warnings": [cache_warning]} if cache_warning else {}),
-            **(
-                {
-                    "backend_probe": {
-                        "state": "pending",
-                        "next": "frostline net probe --app-origin",
-                    }
-                }
-                if "project_origin" in s or "probe_project_backend" in s
-                else {}
-            ),
         }
     deadline = up_deadline
     stage = None
@@ -1315,10 +1304,6 @@ def wait_for_launch(
                     out["order_record"] = oc
             except Exception as error:  # noqa: BLE001 - advisory, never fails a launch
                 out["order_record"] = {"error": repr(error)[:200]}
-        if "project_origin" in s or "probe_project_backend" in s:
-            out["backend_probe"] = host._probe().preflight(
-                s, max(0, up_deadline - time.monotonic())
-            )
         if host.HUMAN:  # devx: a person gets the first screen as a file at once (agents call screenshot themselves)
             try:
                 raw = host.frame_bytes(s)

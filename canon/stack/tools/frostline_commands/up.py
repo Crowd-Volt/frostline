@@ -316,9 +316,6 @@ class UpArgs:
         "--location",
         help="the simulated location LAT,LON (default: none, as a fresh Mac Simulator reports no location)",
     )
-    project_origin: str | None = flag(
-        None, "--project-origin", visibility=Visibility.HIDDEN
-    )
     sigtrace: bool = flag(
         False,
         "--sigtrace",

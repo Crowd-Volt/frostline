@@ -113,8 +113,8 @@ class R3Inputs(StageCase):
         prog.write_text('#!/bin/sh\n')
         prog.chmod(0o755)
         code, out, text = self.run_cli(['exec', '--', str(prog)])
-        self.assertEqual(code, 125, text)
-        self.assertIn('own stage or readable by you', text)
+        self.assertEqual(code, 2, text)
+        self.assertEqual(out.get('error'), 'removed', text)
         self.assertEqual(list((self.state / 'frostline-agent').glob('outputs/*')), [])
 
     def test_names_are_not_paths(self):
