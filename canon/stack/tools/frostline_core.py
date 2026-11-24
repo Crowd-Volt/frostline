@@ -560,7 +560,9 @@ def transcript(obj):
             with open(run / 'agent-calls.jsonl', 'a') as f:
                 # tap-label and OCR report raw display points. Record the orientation when the CLI wrote them.
                 orientation = scene_orientation(s) if s.get('frames') and obj.get('cmd') in ('tap', 'tap-label', 'double-tap') else None
-                argv = CALL['argv']
+                # Keep the execution result, but never persist a flow's raw
+                # argv. Environment values can appear in several argv forms.
+                argv = ['flow'] if obj.get('cmd') == 'flow' else CALL['argv']
                 result = {k: v for k, v in obj.items() if k != '_surprise'} if '_surprise' in obj else obj
                 if obj.get('cmd') == 'open-url':
                     argv = ['open-url']

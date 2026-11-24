@@ -58,6 +58,21 @@ class FlowRedaction(unittest.TestCase):
     def test_redacts_bytes_in_diagnostics(self) -> None:
         self.assertEqual(M.redact_values(b'known-secret', ['known-secret']), '<redacted>')
 
+    def test_real_flow_transcript_excludes_raw_environment_arguments(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            session = run / 'session.json'
+            session.write_text(json.dumps({'run': str(run)}))
+            args = ['flow', '--env=KEY=inline-fixture', '--env', 'OTHER=separate-fixture',
+                    '-eSHORT=short-fixture', 'plan.yaml']
+            result = {'cmd': 'flow', 'ok': True}
+            with mock.patch.object(F, 'SESSION', session), mock.patch.dict(F.CALL, {'argv': args}):
+                F.transcript(result)
+                self.assertEqual(F.CALL['argv'], args)
+            entry = json.loads((run / 'agent-calls.jsonl').read_text())
+            self.assertEqual(entry['argv'], ['flow'])
+            self.assertEqual(entry['result'], result)
+
     def test_dry_run_does_not_create_session_transcript(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)
