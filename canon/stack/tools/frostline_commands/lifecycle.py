@@ -774,6 +774,44 @@ class DownArgs:
     why: str | None = flag(None, "--why", visibility=Visibility.HIDDEN)
 
 
+def _teardown_result(out: Result) -> Result:
+    resources = out.get("shutdown_resources")
+    if not isinstance(resources, dict):
+        resources = {}
+    remaining = []
+    leftover = out.get("leftover")
+    if leftover or resources.get("runtime_stopped") is False:
+        remaining.append(
+            {
+                "kind": "runtime-processes",
+                "count": len(leftover) if isinstance(leftover, list) else 0,
+            }
+        )
+    if resources.get("private_mounts") == "remaining":
+        remaining.append({"kind": "private-mounts"})
+    execs = out.get("execs_stopped")
+    for row in execs if isinstance(execs, list) else []:
+        if not (row.get("released") or row.get("left_alone")):
+            resource = {"kind": "exec"}
+            if type(row.get("pid")) is int:
+                resource["pid"] = row["pid"]
+            remaining.append(resource)
+    out["remaining_resources"] = remaining
+    if out["ok"]:
+        out["teardown"] = "already-stopped" if out.get("already") else "complete"
+    else:
+        out["teardown"] = "partial" if remaining else "unverified"
+        out["error"] = "cleanup-failed"
+        out["message"] = (
+            "resources remain after teardown: "
+            + ", ".join(str(r["kind"]) for r in remaining)
+            if remaining
+            else "resource cleanup could not be verified"
+        )
+        out["next"] = "frostline down --wait (retry cleanup), or frostline ps"
+    return out
+
+
 def down(a: DownArgs | argparse.Namespace, host: Host) -> Result:
     if getattr(a, "all", False):
         if (
@@ -798,10 +836,10 @@ def down(a: DownArgs | argparse.Namespace, host: Host) -> Result:
         )  # REVIEW-1286 F9
     s, pool_epoch = host._pool_down_cancel(a)
     if (s or {}).get("dev_overlay"):
-        return _cmd_down(host, a, s)
+        return _teardown_result(_cmd_down(host, a, s))
     host._bg_release_if_due()  # canon4.15/4.16
     try:
-        return _cmd_down(host, a, s, pool_epoch)
+        return _teardown_result(_cmd_down(host, a, s, pool_epoch))
     finally:
         host._bg_hold()  # canon4.16: the hold counts from the user's last down
 
@@ -886,6 +924,11 @@ def _down_all(host: Host, a: DownArgs | argparse.Namespace) -> Result:
                 "leftover": res.get("leftover") or [],
                 "reaped": res.get("reaped") or [],
                 **(
+                    {"remaining_resources": res["remaining_resources"]}
+                    if res.get("remaining_resources")
+                    else {}
+                ),
+                **(
                     {"not_current": True, "current": res.get("current")}
                     if res.get("not_current")
                     else {}
@@ -945,7 +988,18 @@ def _down_all(host: Host, a: DownArgs | argparse.Namespace) -> Result:
         )
     if not stopped:
         out["note"] = "nothing of yours was up"
+    out["teardown"] = "complete"
+    out["remaining_resources"] = (
+        [{"kind": "device", "device": dev} for dev in live]
+        + ([{"kind": "runtime-processes", "count": len(left)}] if left else [])
+        + [
+            dict(resource, device=row["device"])
+            for row in stopped
+            for resource in row.get("remaining_resources", [])
+        ]
+    )
     if not out["ok"]:
+        out["teardown"] = "partial" if out["remaining_resources"] else "unverified"
         raise host.Fail(
             "cleanup-failed",
             f"down --all stopped {len(stopped):d} device(s) but {(f'{len(left):d} process(es) are left after {waited:.0f} s' if left else 'still live: {}'.format(', '.join(live)) if live else 'a down failed')!s}",
@@ -997,6 +1051,10 @@ def _cmd_down(
             f"the stop was asked for, but the device is still tearing down after {int(a.timeout):d} s (it goes on by itself)",
             session=s["id"],
             stopping=True,
+            teardown="partial",
+            remaining_resources=[
+                {"kind": "supervisor", "pid": s.get("supervisor_pid")}
+            ],
             next=f"frostline {dv}wait --for device-gone --timeout 120   (returns when it is down); or frostline {dv}down --wait --timeout 120",
         )
     # REVIEW-1263 F4: the record read again after the wait may be a NEWER session (this one ended, an `up` waiting on the device

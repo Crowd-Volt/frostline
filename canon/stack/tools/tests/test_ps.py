@@ -135,6 +135,13 @@ class Cli(unittest.TestCase):
         self.assertEqual(e.kind, 'cleanup-failed')
         self.assertIn('1 process(es) are left after', e.message)
         self.assertEqual(e.extra['left_processes'], [{'pid': 4242, 'comm': 'mldr', 'prefix': P1, 'age_s': 40.0}])
+        from frostline_run import teardown_reply
+
+        remaining = {'kind': 'runtime-processes', 'count': 1}
+        single = F.LIFECYCLE._teardown_result({'ok': False, 'leftover': [4242]})
+        self.assertEqual(e.extra['remaining_resources'], [remaining])
+        self.assertEqual(single['remaining_resources'], [remaining])
+        self.assertEqual(teardown_reply(e.extra), teardown_reply(single))
         self.assertIn('kill 4242', e.extra['next'])
         self.assertFalse(e.extra['cleanup_verified'])
 

@@ -110,6 +110,33 @@ class TypedBroker(unittest.TestCase):
             {"op": "device", "args": {"path": path, "options": options}}
         )
 
+    def test_down_reports_partial_cleanup_through_the_broker(self) -> None:
+        self.cli.return_value = {
+            "ok": False,
+            "error": "cleanup-failed",
+            "teardown": "partial",
+            "remaining_resources": [
+                {"kind": "runtime-processes", "count": 1},
+                {"kind": "private-mounts"},
+            ],
+        }
+        broker = self.broker("drive")
+        result = self.call(broker, "down")
+        self.assertEqual(result["teardown"], "partial")
+        self.assertEqual(
+            result["remaining_resources"],
+            [
+                {"kind": "runtime-processes", "count": 1},
+                {"kind": "private-mounts"},
+            ],
+        )
+
+        assert broker.first_failure is not None
+        self.assertEqual(broker.first_failure["teardown"], "partial")
+        self.assertEqual(
+            broker.first_failure["remaining_resources"], result["remaining_resources"]
+        )
+
     def test_every_namespace_method_has_a_bounded_route(self) -> None:
         cases = (
             (

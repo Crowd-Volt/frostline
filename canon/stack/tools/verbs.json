@@ -14,6 +14,9 @@
         "Conditions": {"visible?": ["string", "string[]"], "gone?": ["string", "string[]"], "change?": "boolean", "navigated?": "boolean", "contains?": "boolean", "timeout?": "number"}
       },
       "replies": [
+        "interface FrostlineTeardownResource { kind: \"runtime-processes\" | \"private-mounts\" | \"supervisor\" | \"exec\" | \"device\"; pid?: number; count?: number; device?: string | null }",
+        "interface FrostlineTeardown extends FrostlineLifecycle { teardown: \"complete\" | \"already-stopped\"; remaining_resources: FrostlineTeardownResource[] }",
+        "interface FrostlineTeardownFailure extends FrostlineFailure { teardown: \"partial\" | \"unverified\"; remaining_resources: FrostlineTeardownResource[] }",
         "interface FrostlineLifecycle extends FrostlineResult { state?: string; session?: string; device?: string; ready_by?: string; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number }",
         "interface FrostlineAction extends FrostlineResult { label?: string; x?: number; y?: number; settled?: boolean; effect?: { screen_changed?: boolean } }",
         "interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number }",
@@ -29,7 +32,7 @@
       ],
       "methods": {
         "up": {"exposure": "core", "description": "Launch an added app on the selected device.", "args": {"app": "string", "minutes?": "integer", "appearance?": "Appearance"}, "reply": "FrostlineLifecycle", "failure": "FrostlineScopeFailure", "direct": "up", "cli_verbs": ["up"], "overloads": ["app: string, options?: { minutes?: number; appearance?: Appearance }"]},
-        "down": {"exposure": "core", "description": "Stop the selected device and release its resources.", "args": {}, "reply": "FrostlineLifecycle", "failure": "FrostlineScopeFailure", "direct": "down", "cli_verbs": ["down"], "overloads": ["options: Record<string, never>"]},
+        "down": {"exposure": "core", "description": "Stop the selected device and release its resources.", "args": {}, "reply": "FrostlineTeardown", "failure": "FrostlineScopeFailure | FrostlineTeardownFailure", "direct": "down", "cli_verbs": ["down"], "overloads": ["options: Record<string, never>"]},
         "relaunch": {"exposure": "core", "description": "Restart the live app.", "args": {}, "reply": "FrostlineLifecycle", "failure": "FrostlineScopeFailure", "direct": "relaunch", "cli_verbs": ["relaunch"], "overloads": ["options: Record<string, never>"]},
         "status": {"exposure": "core", "description": "Check the selected device and app lifecycle.", "args": {}, "reply": "FrostlineLifecycle", "failure": "FrostlineScopeFailure", "direct": "inspect", "cli_verbs": ["status"]},
         "look": {"exposure": "core", "description": "Read the screen, attach an image or zoom, and compare or keep baselines.", "args": {"image?": "boolean", "labels?": "integer", "allLabels?": "boolean", "only?": ["\"buttons\"", "\"fields\"", "\"text\"", "\"all\""], "zoom?": ["string", "Rect"], "diff?": "boolean", "compare?": "string", "saveBaseline?": "string"}, "reply": "FrostlineLook", "failure": "FrostlineFailure", "optional": true, "custom": "look", "cli_verbs": ["look"]},

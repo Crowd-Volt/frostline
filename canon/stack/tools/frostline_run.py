@@ -355,11 +355,33 @@ def project_scalars(row, keys):
              isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9._/-]{1,128}', value))}
 
 
+def teardown_reply(reply: dict[str, Any]) -> dict[str, Any]:
+    teardown = reply.get('teardown')
+    if teardown not in ('complete', 'already-stopped', 'partial', 'unverified'):
+        return {}
+    remaining = []
+    for resource in reply.get('remaining_resources', ()):
+        kind = resource.get('kind') if isinstance(resource, dict) else None
+        if kind not in ('runtime-processes', 'private-mounts', 'supervisor', 'exec', 'device'):
+            continue
+        row = {'kind': kind}
+        if type(resource.get('pid')) is int:
+            row['pid'] = resource['pid']
+        if type(resource.get('count')) is int:
+            row['count'] = resource['count']
+        if 'device' in resource and (resource['device'] is None or isinstance(resource['device'], str)):
+            row['device'] = resource['device']
+        remaining.append(row)
+    return {'teardown': teardown, 'remaining_resources': remaining}
+
+
 def device_reply(op, reply):
     if op in DEVICE_REPLY_FIELDS:
         out = dict(ok=True, **project_scalars(reply, DEVICE_REPLY_FIELDS[op]))
-        if op == 'down' and isinstance(reply.get('shutdown_resources'), dict):
-            out.update(project_scalars(reply['shutdown_resources'], ('cleanup_verified', 'runtime_stopped')))
+        if op == 'down':
+            out.update(teardown_reply(reply))
+            if isinstance(reply.get('shutdown_resources'), dict):
+                out.update(project_scalars(reply['shutdown_resources'], ('cleanup_verified', 'runtime_stopped')))
         return out
     key, fields = ('devices', ('device', 'state', 'app', 'profile')) if op == 'devices' else ('processes', ('role', 'threads'))
     rows = reply.get(key)
@@ -1384,7 +1406,8 @@ class Broker:
             error = res.get('error')
             if not isinstance(error, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,39}', error):
                 error = 'device-error'
-            res = {'ok': False, 'error': error, 'message': '%s failed (%s)' % (op, error)}
+            details = teardown_reply(res) if op == 'down' else {}
+            res = {'ok': False, 'error': error, 'message': '%s failed (%s)' % (op, error), **details}
         self._expect_image(res)
         if kind == 'look' and res.get('ok'):
             if issue := self._look_reply(res, args):
@@ -1460,6 +1483,8 @@ class Broker:
             if fail_rows is not None:
                 res['rows'] = fail_rows
             self.first_failure = {'call': entry, 'error': res.get('error'), 'message': res.get('message'), 'rows': fail_rows}
+            if op == 'down' and 'teardown' in res:
+                self.first_failure.update(teardown=res['teardown'], remaining_resources=res['remaining_resources'])
             self.first_failure.update({key: res[key] for key in ('image_reason', 'image_attached', 'image_error') if key in res})
         return res
 
@@ -1624,7 +1649,7 @@ function invoke(path, args) {
     if (reply.error === "usage") {
         throw usage(path, reply.argument ? "refused " + reply.argument : "refused its options");
     }
-    if (!reply.ok && reply.error !== "scope" && !reply.artifact && !path.includes(".") &&
+    if (!reply.ok && reply.error !== "scope" && !reply.artifact && !reply.teardown && !path.includes(".") &&
         !(path === "look" && reply.error === "budget")) {
         const error = new Error(reply.message || reply.error || "call failed");
         error.code = reply.error;
@@ -1871,6 +1896,8 @@ def cap_result(result, cap):
         result['trace_omitted'] = omitted
     if result_size(result) > cap:
         result.pop('failed_call', None)
+    if result_size(result) > cap and 'remaining_resources' in result:
+        result.pop('remaining_resources')
     if result_size(result) > cap:
         result.pop('line', None)
         result['message'] = 'Details truncated.'
@@ -2363,6 +2390,9 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
                                if key in broker.first_failure})
                 if broker.first_failure.get('rows') is not None:
                     result['rows'] = broker.first_failure['rows']
+                if 'teardown' in broker.first_failure:
+                    result.update(teardown=broker.first_failure['teardown'],
+                                  remaining_resources=broker.first_failure['remaining_resources'])
 
         if broker.image_reasons:
             result['image_reasons'] = list(broker.image_reasons)

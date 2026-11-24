@@ -45,6 +45,9 @@ interface FrostlineArtifacts {
   list(options?: { cursor?: string; limit?: number }): FrostlineArtifactPage | FrostlineFailure;
   read(id: string, options?: { range?: FrostlineArtifactRange }): FrostlineArtifactChunk | FrostlineFailure;
 }
+interface FrostlineTeardownResource { kind: "runtime-processes" | "private-mounts" | "supervisor" | "exec" | "device"; pid?: number; count?: number; device?: string | null }
+interface FrostlineTeardown extends FrostlineLifecycle { teardown: "complete" | "already-stopped"; remaining_resources: FrostlineTeardownResource[] }
+interface FrostlineTeardownFailure extends FrostlineFailure { teardown: "partial" | "unverified"; remaining_resources: FrostlineTeardownResource[] }
 interface FrostlineLifecycle extends FrostlineResult { state?: string; session?: string; device?: string; ready_by?: string; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number }
 interface FrostlineAction extends FrostlineResult { label?: string; x?: number; y?: number; settled?: boolean; effect?: { screen_changed?: boolean } }
 interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number }
@@ -63,8 +66,8 @@ interface FrostlineDevice {
   up(options: { app: string; minutes?: number; appearance?: Appearance }): FrostlineLifecycle | FrostlineScopeFailure;
   up(app: string, options?: { minutes?: number; appearance?: Appearance }): FrostlineLifecycle | FrostlineScopeFailure;
   /** Stop the selected device and release its resources. */
-  down(): FrostlineLifecycle | FrostlineScopeFailure;
-  down(options: Record<string, never>): FrostlineLifecycle | FrostlineScopeFailure;
+  down(): FrostlineTeardown | FrostlineScopeFailure | FrostlineTeardownFailure;
+  down(options: Record<string, never>): FrostlineTeardown | FrostlineScopeFailure | FrostlineTeardownFailure;
   /** Restart the live app. */
   relaunch(): FrostlineLifecycle | FrostlineScopeFailure;
   relaunch(options: Record<string, never>): FrostlineLifecycle | FrostlineScopeFailure;

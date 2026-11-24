@@ -158,6 +158,22 @@ class Box:
 
 
 class AddressedDown(unittest.TestCase):
+    def test_partial_teardown_names_the_resources_that_remain(self) -> None:
+        box = Box(self)
+        box.publish('default', 'partial')
+        with mock.patch.object(F, 'reap_leftovers', return_value=([321], [])), \
+                mock.patch.object(F, 'shutdown_resources', return_value={
+                    'cleanup_verified': False, 'runtime_stopped': False,
+                    'private_mounts': 'remaining',
+                }):
+            result = box.down()
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['teardown'], 'partial')
+        self.assertEqual(result['remaining_resources'], [
+            {'kind': 'runtime-processes', 'count': 1},
+            {'kind': 'private-mounts'},
+        ])
+
     def setUp(self):
         self.box = Box(self)
 
