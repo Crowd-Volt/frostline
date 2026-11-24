@@ -193,3 +193,61 @@ the log's lock. Result: `{"state", "epoch", "generation", "guest_receipt"}`.
   authoritative only for the epoch the intent was sent to.
 - **Version-1 taps.** A tap without `rid` is not logged, and it keeps frostline_core's one retry on an abort. Only
   version-2 callers get at-most-once, dedupe and `seen`.
+
+## Version 2 input methods
+
+The following methods are v2-only. Existing version 1 and version 2 methods retain their shapes.
+Every input method has the same required `rid`, `epoch` and `generation`
+fields and admission outcomes as v2 tap. The v2 request-ID log covers every
+input effect, including a single acknowledged key or caret repair. A parent
+typing operation owns its child effect IDs so it cannot repeat an unknown send.
+
+| Method | Additional params | Result |
+| --- | --- | --- |
+| `hid_plan` | `steps` integer 1..8192 | `{"plan": n, "injector": status}` |
+| `type_secret` | `length` integer 1..65536 | `{"plan": n, "injector": status}` |
+| `caret_end` | none | `{"moved": bool}` |
+
+The control envelope remains strict JSON at 4 KiB. For `hid_plan` and
+`type_secret`, the envelope is followed by exactly one binary body frame with a u32
+big-endian payload length and exactly that many bytes. The body cap is 256 KiB.
+The 5 s per-frame idle deadline and the same SCM_CREDENTIALS and live pidfd checks apply. A body byte from another process closes the connection before the rid is entered. For `hid_plan`, the payload is the existing
+fixed-width injector steps without the plan header. The expected length is the
+declared step count times the existing step width. The server accepts only
+key down/up and single-finger touch down/move/up. It validates opcodes, reserved
+fields, finite display coordinates and delay bounds before writing a plan. The
+initial touch must be inside the display, with the same point, scale and 3×
+pixel-coordinate hint as tap. A swipe may end outside the display as in the
+existing swipe command. Summed step delays must be at most 60,008 app ms, including the final 8 ms sample interval of the longest legacy swipe. A nominal 60,000 ms swipe with 7,500 move steps has 7,501
+nonzero 8 ms delays and one zero-delay up step, for 60,008 app ms and 7,502
+steps. The server preserves those bytes. A plan beyond the duration limit
+returns `usage` before writing anything. The wall budget is the scaled sum plus 25 s for locks and the injector wait.
+The admission ceiling is 600 s for the legacy scaled duration plus injector wait. If the scaled summed delays plus
+10 s exceed 600 s, return `usage` before writing anything. The message asks
+the caller to lower the time scale or split the gesture. This deliberately
+replaces legacy's roughly 60,010 s wall allowance at scale 1000.
+Other methods retain the 25 s budget.
+A long plan interrupted by the 3 s shutdown drain resolves as OutcomeUnknown. For `type_secret`, the payload is typed stdin.
+The header length must equal `length`. The server validates UTF-8, the usable
+HID layout and the resulting step count before admission. These bytes never
+become command arguments, environment, observer requests, diagnostics or
+receipt data. The only disk representation is the sensitive injector plan.
+Remove it after the injector result or at terminal cleanup, including on refusal.
+The request-ID log keeps only the existing bounded guest receipt evidence. It stores no stdin bytes or length. An incomplete or malformed binary frame closes the connection
+with no effect. The declared and actual lengths must match before allocation.
+The server enters the rid only after the whole body is read and validated. Neither binary payload is split into independently executable
+requests.
+
+The fenced write and observer call consume a device work slot and the call
+budget. Before publication, valid payloads that cannot be executed report `usage`, `busy`,
+`timeout`, `unavailable`, `no-session`, `device-failed` or `internal` as
+appropriate, in addition to the shared v2 request-ID errors. After publication, any plan result other than
+`done` and any missing, malformed, cancelled or timed out observer response is `outcome-unknown`,
+including interruption during the 3 s drain. A plan error carries `plan` and optional `guest_status`.
+Each rid publishes at most one plan or observer command. The server never retries an effect. Secret failures
+return constant messages. `caret_end` uses the observer's single-line LTR
+caret operation and takes a work slot. Its direct response contains only the validated boolean
+`moved`. For duplicate or lookup, the optional guest receipt can carry only that bit for a completed caret call.
+The bit is guest-reported evidence only. Recovery treats a seen rid as OutcomeUnknown regardless of the guest receipt.
+
+These methods must ship in the first kit containing v2. If an earlier v2 server ships first, introduce the methods in v3.
