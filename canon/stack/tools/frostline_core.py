@@ -551,6 +551,8 @@ def emit(obj, stream=None):
 
 
 def transcript(obj):
+    if obj.get('cmd') == 'flow' and '--dry-run' in CALL['argv']:
+        return
     try:
         s = json.loads(SESSION.read_text())
         run = Path(s['run'])
@@ -12440,6 +12442,7 @@ COMMAND_KEYS = {
     'twoFingerRotate': {'center', 'degrees', 'radius', 'duration', 'label', 'optional'},   # a Frostline extension (lab 5 r8)
 }
 NO_ARG_OK = {'launchApp', 'back', 'scroll', 'waitForAnimationToEnd', 'stopApp', 'stopRecording'}
+FLOW_CORE_INPUT: Path | None = None
 FLOW_MAX_DEPTH = 32       # runFlow / retry nesting (a cycle is refused before this)
 FLOW_MAX_STEPS = 20000    # lab 4 L4-0253: steps one flow run may execute, nested ones included (a runFlow loop ends here)
 FLOW_WHEN_S = 1.0         # runFlow when visible / notVisible: looked up for this long, as Maestro's condition check
@@ -12455,7 +12458,9 @@ class StepFailed(Exception):
     pass
 
 
-def _selector(cmd, value, where):
+def _selector(cmd, value, where, depth: int = 0):
+    if FLOW_CORE_INPUT is not None and depth >= FLOW_MAX_DEPTH:
+        raise FlowSpecError("resident flow plan exceeds selector nesting limit")
     if isinstance(value, (str, int, float)) and not isinstance(value, bool):
         return {'text': str(value)}
     if not isinstance(value, dict):
@@ -12467,7 +12472,7 @@ def _selector(cmd, value, where):
     out = dict(value)
     for rel in MAE.RELATIONS:   # lab 4 L4-0220: below / above / leftOf / rightOf / childOf take a selector
         if rel in out:
-            out[rel] = _selector(cmd, out[rel], '%s %s' % (where, rel))
+            out[rel] = _selector(cmd, out[rel], '%s %s' % (where, rel), depth + 1)
     if not ({'text', 'id', 'point'} & set(out)) and not (set(MAE.RELATIONS) & set(out)):
         raise FlowSpecError('%s: %s selector needs text, id, point or a relative selector' % (where, cmd))
     return out
@@ -12481,24 +12486,107 @@ def _member_quiet():
     return MULTI and not GATED and not USERS.is_admin(CALLER)
 
 
-def _flow_docs(path):
+def _flow_display_path(path: Path) -> Path:
+    if path == FLOW_CORE_INPUT and OUTS is not None:
+        return Path(OUTS.map.get(str(path), str(path)))
+    return path
+
+
+def _flow_yaml_documents(text: str, path: Path, *, bounded: bool) -> list[object]:
     import yaml
+
+    allowed_tags = {'tag:yaml.org,2002:' + tag for tag in ('str', 'int', 'float', 'bool', 'null', 'seq', 'map')}
+
+    class PlanLoader(yaml.SafeLoader):
+        nodes = depth = 0
+
+        def resolve(self, kind: type[yaml.Node], value: str | None, implicit: tuple[bool, bool] | bool) -> str:
+            tag = super().resolve(kind, value, implicit)
+            prefix = 'tag:yaml.org,2002:'
+            if tag in (prefix + 'timestamp', prefix + 'value') or (
+                    tag in (prefix + 'int', prefix + 'float') and value is not None and ':' in value):
+                return prefix + 'str'
+            return tag
+
+        def compose_node(self, parent: yaml.Node | None, index: yaml.Node | int | None) -> yaml.Node:
+            event = self.peek_event()
+            if isinstance(event, yaml.AliasEvent) or getattr(event, 'anchor', None) is not None:
+                raise FlowInvalid('resident flow plans do not support YAML anchors or aliases')
+            self.nodes += 1
+            if self.nodes > 50_000:
+                raise FlowInvalid('resident flow plan exceeds YAML node limit')
+            self.depth += 1
+            if self.depth > 64:
+                raise FlowInvalid('resident flow plan exceeds YAML nesting limit')
+            try:
+                node = super().compose_node(parent, index)
+            finally:
+                self.depth -= 1
+            if node.tag == 'tag:yaml.org,2002:merge':
+                raise FlowInvalid('resident flow plans do not support YAML merges')
+            if node.tag not in allowed_tags:
+                raise FlowInvalid('resident flow plan uses an unsupported YAML tag')
+            if (node.tag in ('tag:yaml.org,2002:int', 'tag:yaml.org,2002:float')
+                    and isinstance(node, yaml.ScalarNode) and ':' in node.value):
+                raise FlowInvalid('resident flow plan does not accept tagged base-60 numbers')
+            return node
+
+    docs = []
     try:
-        if _member_quiet() and not USERS.in_member_area(AGENT_ROOT, CALLER, path):   # a member's flow (and subflows): their stage
+        loader = PlanLoader if bounded else yaml.SafeLoader
+        for index, doc in enumerate(yaml.load_all(text, Loader=loader)):
+            if bounded and index >= 2:
+                raise FlowInvalid('resident flow plan exceeds two YAML documents')
+            if doc is not None:
+                docs.append(doc)
+    except yaml.YAMLError as error:
+        raise ERR.flow_yaml_error(str(path), error) from error
+    except (ValueError, OverflowError) as error:
+        if not bounded:
+            raise
+        raise FlowInvalid('resident flow plan contains an invalid scalar') from error
+    if not bounded:
+        return docs
+    pending = list(docs)
+    while pending:
+        value = pending.pop()
+        if isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, dict):
+            if any(not isinstance(key, str) or key == '<<' for key in value):
+                raise FlowInvalid('resident flow plan mapping keys must be strings without YAML merges')
+            pending.extend(value.values())
+        elif isinstance(value, float) and not math.isfinite(value):
+            raise FlowInvalid('resident flow plan requires finite numbers')
+        elif value is not None and not isinstance(value, (str, int, float, bool)):
+            raise FlowInvalid('resident flow plan uses an unsupported YAML value type')
+    return docs
+
+
+def _flow_docs(path):
+    bounded = FLOW_CORE_INPUT is not None
+    try:
+        if bounded:
+            if path != FLOW_CORE_INPUT:
+                raise FlowSpecError('resident flow planning reads only its supplied YAML')
+            data, _ = _flow_read_file(path, (4 << 20) + 1, nofollow=True)
+            if len(data) > 4 << 20:
+                raise FlowSpecError('resident flow plan exceeds 4 MiB')
+            text = data.decode('utf-8', 'replace')
+        elif _member_quiet() and not USERS.in_member_area(AGENT_ROOT, CALLER, path):   # a member's flow (and subflows): their stage
             text = USERS.read_stage_file(CALLER, path, limit=4 << 20).decode('utf-8', 'replace')
         else:
             text = Path(path).read_text()
-        docs = [d for d in yaml.safe_load_all(text) if d is not None]
     except OSError as e:   # S2: a path the caller cannot see is not a missing permission to them: say where paths are
-        raise ERR.flow_read_error(path, e)
-    except yaml.YAMLError as e:   # PyYAML's message quotes the offending line: only the place is reported
-        raise ERR.flow_yaml_error(path, e)
+        raise ERR.flow_read_error(str(_flow_display_path(Path(path))), e)
+    display_path = _flow_display_path(Path(path))
+    docs = _flow_yaml_documents(text, display_path, bounded=bounded)
     if len(docs) == 2 and isinstance(docs[0], dict) and isinstance(docs[1], list):
         return docs[0], docs[1]
     if len(docs) == 1 and isinstance(docs[0], list):   # a subflow may be a bare command list
         return {}, docs[0]
     raise FlowSpecError('%s: a flow is a config section (appId: ...), a "---" line, then a list of commands'
-                        % Path(path).name)
+                        % display_path.name)
 
 
 def flow_load(path, app_id=None, selected=None):
@@ -12509,7 +12597,7 @@ def flow_load(path, app_id=None, selected=None):
     try:
         return _flow_load(path, app_id, selected)
     except RecursionError:   # lab 4 L4-0253: a YAML alias that contains itself, or inline commands nested without end
-        raise FlowSpecError('%s: nesting too deep or cyclic (a YAML alias that contains itself?)' % path.name) from None
+        raise FlowSpecError('%s: nesting too deep or cyclic (a YAML alias that contains itself?)' % _flow_display_path(path).name) from None
 
 
 def _flow_load(path, app_id=None, selected=None):
@@ -12525,8 +12613,11 @@ def _flow_load(path, app_id=None, selected=None):
     if selected is not None:
         session_id = selected['bundle_id']
     want = header.get('appId')
+    if FLOW_CORE_INPUT is not None and any(
+            header.get(key) is not None and not isinstance(header[key], str) for key in ('name', 'appId')):
+        raise FlowSpecError('resident flow plan name and appId must be strings')
     if (not isinstance(want, str) or not want) and (selected is not None or session_id is not None):
-        raise FlowHeaderMissing(path.name, session_id)   # where a flow runs on an app, it must say which (Maestro's header)
+        raise FlowHeaderMissing(_flow_display_path(path).name, session_id)   # where a flow runs on an app, it must say which (Maestro's header)
     if selected is not None and app_id and app_id != session_id:
         raise FlowSpecError('YAML --app-id must name the selected bundle')
     alias = None
@@ -12552,6 +12643,8 @@ def _flow_load(path, app_id=None, selected=None):
 
 
 def _flow_file(base, rel, stack, cache, stats, where, inherited_app_id=None):
+    if FLOW_CORE_INPUT is not None:
+        raise FlowSpecError('resident flow planning does not resolve external subflows')
     p = (base.parent / str(rel)).resolve()
     if p in stack:
         raise FlowSpecError('%s: runFlow cycle: %s' % (where, ' -> '.join(x.name for x in stack + [p])))
@@ -12571,10 +12664,12 @@ def _flow_file(base, rel, stack, cache, stats, where, inherited_app_id=None):
     return p, cache[key][0], cache[key][1]
 
 
-def flow_parse(raw, path, stack, cache, stats, header):
+def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
+    if FLOW_CORE_INPUT is not None and inline_depth >= FLOW_MAX_DEPTH:
+        raise FlowSpecError('resident flow plan exceeds inline command nesting limit')
     steps = []
     for n, item in enumerate(raw, 1):
-        where = '%s step %d' % (path.name, n)
+        where = '%s step %d' % (_flow_display_path(path).name, n)
         if isinstance(item, str):
             cmd, arg = item, None
         elif isinstance(item, dict) and len(item) == 1:
@@ -12585,6 +12680,8 @@ def flow_parse(raw, path, stack, cache, stats, header):
             raise FlowSpecError('%s: Maestro command %r is not supported by frostline flow (supported: %s)'
                                 % (where, cmd, ', '.join(sorted(COMMAND_KEYS))))
         stats['commands'][cmd] += 1
+        if FLOW_CORE_INPUT is not None and stats['commands'].total() > FLOW_MAX_STEPS:
+            raise FlowSpecError('resident flow plan exceeds command limit')
         if arg is None and cmd not in NO_ARG_OK:
             raise FlowSpecError('%s: %s needs an argument' % (where, cmd))
         st = {'n': n, 'cmd': cmd, 'arg': arg}
@@ -12670,7 +12767,7 @@ def flow_parse(raw, path, stack, cache, stats, header):
             if 'commands' in a:
                 if not isinstance(a['commands'], list):
                     raise FlowSpecError('%s: %s commands is a list' % (where, cmd))
-                st['sub'] = flow_parse(a['commands'], path, stack, cache, stats, header)
+                st['sub'] = flow_parse(a['commands'], path, stack, cache, stats, header, inline_depth + 1)
                 st['base'] = path
             elif '${' in str(a['file']):
                 st['base'] = path   # resolved and checked when it runs
@@ -13198,6 +13295,14 @@ def _flow_read_file(path, limit, *, nofollow=False):
         if not stat.S_ISREG(identity.st_mode):
             raise OSError('capture source is not a regular file')
         data = os.read(fd, limit)
+        if len(data) < limit:
+            buf = bytearray(data)
+            while len(buf) < limit:
+                block = os.read(fd, limit - len(buf))
+                if not block:
+                    break
+                buf.extend(block)
+            data = bytes(buf)
     finally:
         os.close(fd)
     current = path.lstat() if nofollow else path.stat()
@@ -14722,9 +14827,13 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
     stats = header.pop('_stats')
     alias = header.pop('_alias')
     if a.dry_run:
+        try:
+            variables = sorted(MAE.names_used([st['arg'] for st in steps]))
+        except MAE.ExprError as error:
+            raise Fail('usage', str(error), file=a.file) from None
         return {'ok': True, 'file': a.file, 'name': header.get('name'), 'steps': len(steps), 'dry_run': True,
                 'files': stats['files'], 'commands': dict(stats['commands']), 'app_id_alias': alias,
-                'variables': sorted(MAE.names_used([st['arg'] for st in steps]))}
+                'variables': variables}
     # The executor admits a session only at launchApp and requires it at device
     # actions. Subflows and start hooks may reach that launch before the main body.
     name = re.sub(r'[^0-9A-Za-z._-]', '_', Path(a.file).stem)
@@ -16656,15 +16765,16 @@ def _member_io(a):
     service user's own, then moved into the stage by fd (USERS.Outputs); input files are read through a stage fd; runs must be
     the caller's own; secrets and push-file sources come on stdin (the client reads them as you). Admins, the service user and
     single-user boxes are unchanged. Verified admin flow stages use the same private publication boundary."""
-    global OUTS
+    global FLOW_CORE_INPUT, OUTS
     a._member_app_snapshot = None   # provenance from this invocation, never parsed from argv
     # The core creates a private directory per call. The caller's path
     # survives only in messages. All dispatch and read gates still run.
-    bound_io = a.cmd in ('add', 'multitouch', 'test') or (a.cmd == 'screenshot' and a.path not in (None, '-'))
+    bound_io = a.cmd in ('add', 'multitouch', 'test', 'flow') or (a.cmd == 'screenshot' and a.path not in (None, '-'))
     if bound_io and (core_io := os.environ.pop('FROSTLINE_CORE_IO_DIR', '')):
         prefix, name = {
             'add': ('archive-', 'source.tar'),
             'test': ('archive-', 'source.tar'),
+            'flow': ('archive-', 'plan.yaml'),
             'screenshot': ('shot-', 'path.png'),
             'multitouch': ('gesture-', 'path.json'),
         }[a.cmd]
@@ -16715,6 +16825,19 @@ def _member_io(a):
                 OUTS.map[str(target)] = str(requested)
             except (OSError, ValueError, RuntimeError):
                 _refuse(a.cmd, ('invalid test products archive', 'retry through the frostline command'))
+            return
+        if a.cmd == 'flow':
+            try:
+                original = Path(a.file)
+                if (not a.dry_run or not original.is_absolute() or '..' in original.parts or '\x00' in a.file
+                        or original.suffix.lower() not in ('.yaml', '.yml')
+                        or a.output or a.app or a.secrets or a.env or (a.env_file and a.env_file != ['-'])):
+                    raise ValueError('invalid static flow plan binding')
+                FLOW_CORE_INPUT = work / name
+                a.file = str(FLOW_CORE_INPUT)
+                OUTS.map[a.file] = str(original)
+            except (OSError, ValueError):
+                _refuse(a.cmd, ('invalid flow plan archive', 'retry through the frostline command'))
             return
         private = str(work / name)
         OUTS.map[private] = a.path
@@ -17238,7 +17361,7 @@ def main(*, session_limit=None):
         if settle:
             action_session = settle.s
             action_nodes = settle.nodes if settle.sig is not None else None
-        elif not held and (a.cmd in INPUT_COMMANDS or a.cmd == 'flow'):
+        elif not held and (a.cmd in INPUT_COMMANDS or (a.cmd == 'flow' and not a.dry_run)):
             try:
                 action_session = live_session()
                 if a.cmd in EXPECT_ACTIONS:

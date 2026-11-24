@@ -1,5 +1,7 @@
 import argparse
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -36,3 +38,202 @@ class FlowRedaction(unittest.TestCase):
                 report = F.cmd_flow(a)
             self.assertNotIn('sëcret', (Path(d) / 'report.json').read_text())
             self.assertNotIn('42', json.dumps(report))
+
+    def test_resident_expression_errors_report_positions_without_excerpts(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'plan.yaml'
+            secret = 'SUPER_SECRET_TOKEN_999'
+            args = argparse.Namespace(file=str(path), app_id=None, app=None, dry_run=True,
+                                      env=[], env_file=['-'])
+            for expression in ('A' * 25 + '${' + secret, '${@' + secret + '}'):
+                with self.subTest(expression=expression), mock.patch.object(F, 'FLOW_CORE_INPUT', path), \
+                        mock.patch.object(F, 'flow_env_file', return_value={'TOKEN': secret}), \
+                        mock.patch.object(F, 'read_session', return_value=None):
+                    path.write_text('- tapOn: ' + json.dumps(expression))
+                    with self.assertRaises(F.Fail) as caught:
+                        F.cmd_flow(args)
+                    self.assertIn('at character', caught.exception.message)
+                    self.assertNotIn('SUPER', caught.exception.message)
+
+    def test_redacts_bytes_in_diagnostics(self) -> None:
+        self.assertEqual(M.redact_values(b'known-secret', ['known-secret']), '<redacted>')
+
+    def test_dry_run_does_not_create_session_transcript(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            session = run / 'session.json'
+            session.write_text(json.dumps({'run': str(run)}))
+            args = ['flow', '--dry-run', '--env=KEY=secret-fixture', 'plan.yaml']
+            with mock.patch.object(F, 'SESSION', session), mock.patch.dict(F.CALL, {'argv': args}):
+                F.transcript({'cmd': 'flow', 'dry_run': True})
+            self.assertFalse((run / 'agent-calls.jsonl').exists())
+
+
+class ResidentPlan(unittest.TestCase):
+    def test_yaml_composition_limits_and_tags(self) -> None:
+        for yaml, expected in (
+            ('- &anchor assertTrue', 'anchors'),
+            ('- *alias', 'aliases'),
+            ('- {<<: {key: value}}', 'merges'),
+            ('[' * 65 + 'null' + ']' * 65, 'nesting'),
+            ('[' + 'null,' * 50_000 + ']', 'node limit'),
+            ('--- null\n--- null\n--- null', 'two YAML documents'),
+            ('- .inf', 'finite numbers'),
+            ('- {4: a}', 'keys must be strings'),
+            ('- !!binary U0VDUkVU', 'unsupported YAML tag'),
+            ('- !!timestamp 2026-11-24', 'unsupported YAML tag'),
+            ('- !!set {secret: null}', 'unsupported YAML tag'),
+            ('- !!omap [{secret: value}]', 'unsupported YAML tag'),
+            ('- !!pairs [{secret: value}]', 'unsupported YAML tag'),
+            ('- !!value =', 'unsupported YAML tag'),
+            ('- !!int 1:30', 'tagged base-60'),
+            ('- !!float 1:30.5', 'tagged base-60'),
+        ):
+            with self.subTest(expected=expected), self.assertRaisesRegex(F.FlowSpecError, expected):
+                F._flow_yaml_documents(yaml, Path("/fixture.yml"), bounded=True)
+        self.assertEqual(F._flow_yaml_documents('- assertTrue: true', Path('/fixture.yml'), bounded=True),
+                         [[{'assertTrue': True}]])
+
+    def test_plan_resolves_maestro_plain_scalars_as_strings(self) -> None:
+        for scalar in ('2026-11-24', '=', '1:1:1', '12:30.5'):
+            with self.subTest(scalar=scalar):
+                self.assertEqual(
+                    F._flow_yaml_documents(f'- inputText: {scalar}', Path('/fixture.yml'), bounded=True),
+                    [[{'inputText': scalar}]],
+                )
+
+    def test_regex_literal_has_unambiguous_bracket_parsing(self) -> None:
+        for literal in (r'/[a-z]+/g', r'/a\/b/', r'/[/]/'):
+            with self.subTest(literal=literal):
+                self.assertEqual(M._tokens(literal)[0][0], 're')
+        program = """import frostline_maestro as maestro
+try:
+    maestro._tokens('/' + '[]' * 40)
+except maestro.ExprError:
+    pass
+else:
+    raise AssertionError('unterminated regex accepted')
+"""
+        tools = Path(__file__).resolve().parents[1]
+        subprocess.run([sys.executable, '-B', '-c', program], cwd=tools, check=True, timeout=5)
+
+    def test_inventory_errors_are_usage_errors(self) -> None:
+        args = argparse.Namespace(file='/caller/plan.yaml', app_id=None, app=None, dry_run=True, env=[], env_file=[])
+        header = {'_stats': {'files': 1, 'commands': {}}, '_alias': None}
+        with mock.patch.object(F, 'flow_load', return_value=(header, [])), \
+                mock.patch.object(M, 'names_used', side_effect=M.ExprError('flow variable inventory exceeds traversal limit')), \
+                self.assertRaises(F.Fail) as failed:
+            F.cmd_flow(args)
+        self.assertEqual(failed.exception.kind, 'usage')
+        self.assertIn('inventory exceeds traversal limit', failed.exception.message)
+
+    def test_plan_diagnostics_use_the_callers_filename(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            plan_path = Path(directory) / 'plan.yaml'
+            args = argparse.Namespace(file=str(plan_path), app_id=None, app=None, dry_run=True, env=[], env_file=[])
+            caller_path = '/caller/visual-coverage.yaml'
+            outputs = mock.Mock(map={str(plan_path): caller_path})
+            for contents in ('- [', 'not a flow', '- unknownCommand'):
+                with self.subTest(contents=contents), mock.patch.object(F, 'FLOW_CORE_INPUT', plan_path), \
+                        mock.patch.object(F, 'OUTS', outputs), mock.patch.object(F, 'read_session', return_value=None), \
+                        self.assertRaises(F.Fail) as failed:
+                    plan_path.write_text(contents)
+                    F.cmd_flow(args)
+                self.assertIn('visual-coverage.yaml', failed.exception.message)
+                self.assertNotIn('plan.yaml', failed.exception.message)
+
+    def test_plan_refuses_external_or_executable_steps(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'plan.yaml'
+            outside = path.with_name('sub.yaml')
+            outside.write_text('- assertTrue: true')
+            outside.with_name('link.yaml').symlink_to(outside)
+            args = argparse.Namespace(file=str(path), app_id=None, app=None, dry_run=True,
+                                      env=[], env_file=[])
+            for body in (
+                '- runFlow: sub.yaml',
+                '- runFlow: ../sub.yaml',
+                '- runFlow: link.yaml',
+                '- retry: {file: sub.yaml}',
+                'onFlowStart: [{runFlow: sub.yaml}]\n---\n- assertTrue: true',
+                'onFlowComplete: [{runFlow: sub.yaml}]\n---\n- assertTrue: true',
+                '- runFlow: "${FILE}"',
+                '- runScript: sub.js',
+                '- evalScript: "${CODE}"',
+                'name: 7\n---\n- assertTrue: true',
+                'appId: false\n---\n- assertTrue: true',
+            ):
+                with self.subTest(body=body), mock.patch.object(F, 'FLOW_CORE_INPUT', path), \
+                        mock.patch.object(F, 'read_session', return_value=None):
+                    path.write_text(body)
+                    with self.assertRaises(F.Fail) as caught:
+                        F.cmd_flow(args)
+                    self.assertEqual(caught.exception.kind, 'unsupported')
+                    if 'sub.yaml' in body or 'link.yaml' in body:
+                        self.assertIn('does not resolve external subflows', caught.exception.message)
+
+    def test_parser_limits_inline_and_selector_depth_and_total_commands(self) -> None:
+        with mock.patch.object(F, 'FLOW_CORE_INPUT', Path('/fixture.yml')), \
+                mock.patch.object(F, 'FLOW_MAX_DEPTH', 2), mock.patch.object(F, 'FLOW_MAX_STEPS', 3):
+            from collections import Counter
+
+            def parse(items: list[object]) -> object:
+                return F.flow_parse(items, Path('/fixture.yml'), [], {}, {'commands': Counter()}, {})
+
+            with self.assertRaisesRegex(F.FlowSpecError, 'inline command nesting'):
+                parse([{'runFlow': {'commands': [{'retry': {'commands': [{'assertTrue': True}]}}]}}])
+            with self.assertRaisesRegex(F.FlowSpecError, 'selector nesting'):
+                parse([{'tapOn': {'above': {'below': {'text': 'fixture'}}}}])
+            with self.assertRaisesRegex(F.FlowSpecError, 'command limit'):
+                parse([{'assertTrue': True}] * 4)
+
+    def test_inventory_handles_cycles_and_limits_traversal(self) -> None:
+        value = ['${VAR}']
+        value.append(value)
+        self.assertEqual(M.names_used(value), {'VAR'})
+        nested: object = '${VAR}'
+        for _ in range(66):
+            nested = [nested]
+        with self.assertRaisesRegex(M.ExprError, 'traversal limit'):
+            M.names_used(nested)
+        with self.assertRaisesRegex(M.ExprError, 'traversal limit'):
+            M.names_used([None] * 50_001)
+
+    def test_dry_run_never_collects_or_writes_action_evidence(self) -> None:
+        words = ['flow', '--dry-run', '/fixture.yml']
+        bounds = []
+        with mock.patch.object(F, 'ARGV', words), mock.patch.object(F, 'READ_GATE', False), \
+                mock.patch.object(F, 'RUN_OWNER_ONLY', False), mock.patch.object(F, '_owner_gate'), \
+                mock.patch.object(F, '_member_io'), mock.patch.object(F, 'read_session', return_value={}), \
+                mock.patch.object(F, 'live_session') as live, mock.patch.object(F, 'scene_orientation') as orientation, \
+                mock.patch.object(F, 'remember_action') as remember, mock.patch.object(F, 'emit'), \
+                mock.patch.object(F, 'flow_load', return_value=({'_stats': {'files': 1, 'commands': {}}, '_alias': None}, [])), \
+                mock.patch.object(F.G, 'arm', side_effect=lambda cmd, limit, *unused: bounds.append((cmd, limit)) or (lambda: None)), \
+                self.assertRaises(SystemExit) as finished:
+            F.main()
+        self.assertEqual(finished.exception.code, 0)
+        live.assert_not_called()
+        orientation.assert_not_called()
+        remember.assert_not_called()
+        self.assertEqual(bounds, [('flow', 30.0)])
+
+    def test_yaml_feature_refusals_are_usage_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'plan.yaml'
+            path.write_text('- &sample assertTrue')
+            with mock.patch.object(F, 'FLOW_CORE_INPUT', path), self.assertRaises(F.Fail) as caught:
+                F.cmd_flow(argparse.Namespace(file=str(path), app=None, app_id=None, dry_run=True))
+            self.assertEqual(caught.exception.kind, 'flow-invalid')
+            self.assertIn('anchors', caught.exception.message)
+
+    def test_short_reads_do_not_change_the_plan(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'plan.yaml'
+            path.write_text('---\n- assertTrue: true\n')
+            read = F.os.read
+
+            def short_read(fd: int, size: int) -> bytes:
+                return read(fd, min(size, 5))
+
+            with mock.patch.object(F, 'FLOW_CORE_INPUT', path), mock.patch.object(F.os, 'read', short_read):
+                self.assertEqual(F._flow_docs(path), ({}, [{'assertTrue': True}]))

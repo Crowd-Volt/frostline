@@ -47,6 +47,10 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 		{"test", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, false},
 		{"test", ImplLegacy, []*os.File{pipe}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}}, false},
 		{"test", ImplLegacy, nil, nil, false},
+		{"flow", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "file", Kind: wire.FDInFile}}, true},
+		{"flow", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "env-file", Kind: wire.FDEnvFile}}, false},
+		{"flow", ImplLegacy, []*os.File{pipe}, []wire.FDSpec{{Name: "file", Kind: wire.FDInFile}}, false},
+		{"flow", ImplLegacy, nil, nil, false},
 		{"devices", ImplLegacy, []*os.File{input}, []wire.FDSpec{slot}, false},
 	} {
 		err := checkLegacyInput(&Verb{Name: tc.verb, Impl: tc.impl}, tc.specs, tc.files)
@@ -114,6 +118,62 @@ func TestStaticTestAdmissionAcceptsFrontDefaultsAndRefusesNonDefaults(t *testing
 		}
 		if _, err := decode(raw); (err == nil) != test.allowed {
 			t.Errorf("%v: allowed=%t error=%v", argv, test.allowed, err)
+		}
+	}
+}
+
+func TestResidentFlowPlanUsesRealFrontDefaults(t *testing.T) {
+	cat := catalog(t)
+	decode := SchemaDecoders(cat)["flow"]
+	base := []string{"flow", "--dry-run", "/caller/étapes.yaml"}
+	for _, test := range []struct {
+		argv    []string
+		allowed bool
+	}{
+		{base, true},
+		{[]string{"flow", "/caller/étapes.yaml"}, false},
+		{[]string{"flow", "--dry-run", "relative.yaml"}, false},
+		{[]string{"flow", "--dry-run", "/caller/../étapes.yaml"}, false},
+		{[]string{"flow", "--dry-run", "/caller/étapes.json"}, false},
+		{append(append([]string{}, base...), "--env-file=/host"), false},
+		{append(append([]string{}, base...), "--output=/host"), false},
+		{append(append([]string{}, base...), "--app=/host.app"), false},
+		{append(append([]string{}, base...), "--env=A=--solo"), false},
+		{append(append([]string{}, base...), "--deadline=30"), true},
+		{append(append([]string{}, base...), "--deadline=31"), false},
+		{append(append([]string{}, base...), "--deadline=0"), false},
+	} {
+		parsed, err := argparse.Parse(cat, test.argv, argparse.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := schema.EncodeArgs(parsed.Verb, parsed.Args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, decodeErr := decode(raw); (decodeErr == nil) != test.allowed {
+			t.Errorf("%v: allowed=%t error=%v", test.argv, test.allowed, decodeErr)
+		}
+	}
+}
+
+func TestFlowPlanRefusesNonPlanFields(t *testing.T) {
+	decode := SchemaDecoders(catalog(t))["flow"]
+	for _, raw := range []string{
+		`{"file":"/valid.yml","dry_run":false}`,
+		`{"file":"/invalid\u0000.yml","dry_run":true}`,
+		`{"file":"/valid.yml","dry_run":true,"secrets":"secret"}`,
+		`{"file":"/valid.yml","dry_run":true,"live":true}`,
+		`{"file":"/valid.yml","dry_run":true,"no_fixtures":true}`,
+		`{"file":"/valid.yml","dry_run":true,"strict":true}`,
+		`{"file":"/valid.yml","dry_run":true,"observe":true}`,
+		`{"file":"/valid.yml","dry_run":true,"variant":"preview"}`,
+		`{"file":"/valid.yml","dry_run":true,"status_bar_time":"12:34"}`,
+		`{"file":"/valid.yml","dry_run":true,"failure_as":"fixture"}`,
+		`{"file":"/valid.yml","dry_run":true,"failure_copy":"/fixture"}`,
+	} {
+		if _, err := decode([]byte(raw)); err == nil {
+			t.Errorf("accepted non-plan call %s", raw)
 		}
 	}
 }

@@ -773,3 +773,13 @@ func TestFlowEnvWirePresenceRequiresANonemptyStringObject(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptyFlowEnvEncodesLikeAnOmittedField(t *testing.T) {
+	call := sampleCall()
+	want := payloadOf(t, call)
+	call.FlowEnv = map[string]string{}
+	got := payloadOf(t, call)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("empty flow map changed a non-flow call: %s", got)
+	}
+}

@@ -744,7 +744,10 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 		Timing: wire.Timing{DispatchNS: time.Since(started).Nanoseconds() - out.DeviceNS, DeviceNS: out.DeviceNS}})
 }
 
-const maxLegacyWallTime = 600 * time.Second
+const (
+	maxLegacyWallTime   = 600 * time.Second
+	maxFlowPlanWallTime = 30 * time.Second
+)
 
 func callDeadline(start time.Time, requestedMS int64, verb *Verb) time.Time {
 	var length time.Duration
@@ -754,8 +757,14 @@ func callDeadline(start time.Time, requestedMS int64, verb *Verb) time.Time {
 	case verb.Guard.DefaultDeadlineS != nil && *verb.Guard.DefaultDeadlineS > 0:
 		length = time.Duration(*verb.Guard.DefaultDeadlineS * float64(time.Second))
 	}
-	if verb.Impl == ImplLegacy && (length <= 0 || length > maxLegacyWallTime) {
-		length = maxLegacyWallTime
+	if verb.Impl == ImplLegacy {
+		maximum := maxLegacyWallTime
+		if verb.Name == "flow" {
+			maximum = maxFlowPlanWallTime
+		}
+		if length <= 0 || length > maximum {
+			length = maximum
+		}
 	}
 	if length <= 0 {
 		return time.Time{}

@@ -110,25 +110,34 @@ def _expr_spans(s):
                 depth -= 1
             k += 1
         if depth:
-            raise ExprError('unclosed ${ in %r' % s[:40])
+            raise ExprError(f'unclosed ${{ at character {j + 1:d}')
         spans.append((j, k))
         i = k
 
 
 def names_used(value):
-    """variable names a flow value reads (for the dry run's inventory)"""
-    out = set()
-    if isinstance(value, dict):
-        for v in value.values():
-            out |= names_used(v)
-    elif isinstance(value, list):
-        for v in value:
-            out |= names_used(v)
-    elif isinstance(value, str) and '${' in value:
-        for a, b in _expr_spans(value):
-            for t in _tokens(value[a + 2:b - 1]):
-                if t[0] == 'name':
-                    out.add(t[1])
+    """Variable names a flow value reads for the dry-run inventory."""
+    out, seen = set(), set()
+    nodes = 0
+
+    def visit(item: object, depth: int) -> None:
+        nonlocal nodes
+        nodes += 1
+        if nodes > 50_000 or depth > 64:
+            raise ExprError('flow variable inventory exceeds traversal limit')
+        if isinstance(item, (dict, list)):
+            identity = id(item)
+            if identity in seen:
+                return
+            seen.add(identity)
+            for child in item.values() if isinstance(item, dict) else item:
+                visit(child, depth + 1)
+        elif isinstance(item, str) and '${' in item:
+            for start, end in _expr_spans(item):
+                for token in _tokens(item[start + 2:end - 1]):
+                    if token[0] == 'name':
+                        out.add(token[1])
+    visit(value, 0)
     return out
 
 
@@ -169,7 +178,7 @@ def _tokens(src):
             i += 1
             continue
         if src[i] == '/' and (prev is None or (prev[0] == 'op' and prev[1] not in (')', ']'))):   # a regex literal
-            m = re.compile(r'/((?:\\.|\[(?:\\.|[^\]])*\]|[^/\\\n])+)/([gimsuy]*)').match(src, i)
+            m = re.compile(r'/((?:\\.|\[(?:\\.|[^\]])*\]|[^/\\\n\[])+)/([gimsuy]*)').match(src, i)
             if not m:
                 raise ExprError('bad regex at %d' % i)
             prev = ('re', (m.group(1), m.group(2)))
@@ -178,7 +187,7 @@ def _tokens(src):
             continue
         m = TOKEN.match(src, i)
         if not m or m.end() == i:
-            raise ExprError('unexpected %r' % src[i:i + 10])
+            raise ExprError(f'unexpected token at character {i + 1:d}')
         kind = m.lastgroup
         prev = (kind, m.group(kind))
         out.append(prev)
@@ -553,8 +562,12 @@ def _secret_forms(secrets):
 
 def secret_spans(text, secrets):
     """Union every literal match, including overlaps within and between secret forms."""
-    text, spans = str(text), []
-    for form in sorted(_secret_forms(secrets), key=len, reverse=True):
+    return _secret_spans(str(text), _secret_forms(secrets))
+
+
+def _secret_spans(text: str, forms: set[str]) -> list[tuple[int, int]]:
+    spans = []
+    for form in sorted(forms, key=len, reverse=True):
         start = text.find(form)
         while start >= 0:
             spans.append((start, start + len(form)))
@@ -569,8 +582,12 @@ def secret_spans(text, secrets):
 
 
 def redact(text, secrets):
-    text, pieces, previous = str(text), [], 0
-    for start, end in secret_spans(text, secrets):
+    return _redact(str(text), _secret_forms(secrets))
+
+
+def _redact(text: str, forms: set[str]) -> str:
+    pieces, previous = [], 0
+    for start, end in _secret_spans(text, forms):
         pieces.extend((text[previous:start], '<redacted>'))
         previous = end
     pieces.append(text[previous:])
@@ -581,8 +598,10 @@ def redact_values(value, secrets):
     """Redact keys, strings and exact numeric values, including escaped/Unicode forms."""
     forms = _secret_forms(secrets)
     def visit(value):
+        if isinstance(value, bytes):
+            value = value.decode('utf-8', 'replace')
         if isinstance(value, str):
-            return redact(value, secrets)
+            return _redact(value, forms)
         if isinstance(value, dict):
             out = {}
             for key, item in value.items():

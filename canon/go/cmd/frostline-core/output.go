@@ -17,6 +17,7 @@ import (
 const (
 	maxScreenshotBytes = 64 << 20
 	maxGestureBytes    = 16 << 20
+	maxFlowPlanBytes   = 4 << 20
 	maxArchiveBytes    = 4 << 30
 )
 
@@ -39,7 +40,7 @@ func (b *legacyBridge) privateIO(ctx context.Context, c *service.Call, archiveLi
 			return "", errors.New("gesture file is missing")
 		}
 		pattern = "gesture-"
-	case "add", "test":
+	case "add", "test", "flow":
 		if c.InputFile == nil {
 			return "", errArchiveInput
 		}
@@ -59,6 +60,8 @@ func (b *legacyBridge) privateIO(ctx context.Context, c *service.Call, archiveLi
 		})
 	case "add", "test":
 		stageErr = stageInput(ctx, filepath.Join(work, "source.tar"), c.InputFile, wire.FDInDir, archiveLimit)
+	case "flow":
+		stageErr = stageInput(ctx, filepath.Join(work, "plan.yaml"), c.InputFile, wire.FDInFile, archiveLimit)
 	}
 	if stageErr != nil {
 		return work, stageErr

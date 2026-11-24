@@ -69,12 +69,17 @@ type legacyBridge struct {
 	archives archiveBudget
 }
 
+var errFlowPlanOnly = errors.New("the resident flow route requires --dry-run")
+
 var errArchiveInput = errors.New("archive input missing or caller archive quota is busy")
 
 func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome {
 	stdin := c.Stdin
 	if c.Verb == "flow" {
 		flags := c.Args.Flags()
+		if !slices.Contains(flags, "--dry-run") {
+			return artifactFailure(c, false, errFlowPlanOnly)
+		}
 		if slices.Contains(flags, "--env-file") || slices.Contains(flags, "--env") {
 			return artifactFailure(c, false, errFlowEnv)
 		}
@@ -91,7 +96,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 	}
 	var archiveLimit int64
 	clean := true
-	if c.Verb == "add" || c.Verb == "test" {
+	if c.Verb == "add" || c.Verb == "test" || c.Verb == "flow" {
 		if c.InputFile == nil {
 			return artifactFailure(c, false, errArchiveInput)
 		}
@@ -100,6 +105,9 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 			return artifactFailure(c, false, err)
 		}
 		archiveLimit = st.Size()
+		if c.Verb == "flow" && archiveLimit > maxFlowPlanBytes {
+			return artifactFailure(c, false, errArchiveInput)
+		}
 		if err := b.archives.reserve(ctx, b.r.State, c.Principal.Account, c.Principal.UID, archiveLimit); err != nil {
 			return artifactFailure(c, false, err)
 		}

@@ -610,3 +610,48 @@ class CorePrivateIO(StateCase):
                     else:
                         self.assertEqual(args.xctestrun, args.target)
                         self.assertEqual(Path(args.target).read_bytes(), b'fixture')
+
+    def test_core_flow_plan_reads_only_the_private_yaml(self) -> None:
+        from types import SimpleNamespace
+
+        with mock.patch.dict(os.environ, {'FROSTLINE_STATE': str(self.state), 'FROSTLINE_HOME': str(self.state)}), \
+                mock.patch.object(sys, 'argv', ['frostline.py']):
+            import frostline_core as core
+
+        parent = self.state.resolve() / 'core-io'
+        parent.mkdir(mode=0o700)
+        work = parent / 'archive-plan-test'
+        work.mkdir(mode=0o700)
+        plan = work / 'plan.yaml'
+        plan.write_text('appId: com.example.app\n---\n- assertTrue: true\n')
+        outside = self.state / 'original.yaml'
+        outside.write_text('appId: com.example.other\n---\n- assertTrue: false\n')
+        with mock.patch.object(core, 'R', self.state), mock.patch.object(core, 'GATED', False), \
+                mock.patch.object(core, 'OUTS', None), mock.patch.object(core, 'FLOW_CORE_INPUT', None), \
+                mock.patch.object(Path, 'read_text', return_value='fixture-service'), \
+                mock.patch.object(core.USERS, 'user_uid', return_value=os.getuid()), \
+                mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}):
+            fields = dict(cmd='flow', file=str(outside), dry_run=True, output=None,
+                          app=None, secrets=None, env=None, env_file=['-'])
+            for invalid in (dict(dry_run=False), dict(file='relative.yaml'), dict(file='/x/../plan.yaml'),
+                            dict(file='/plan.json'), dict(file='/plan\x00.yml'), dict(output='/write'), dict(app='/host.app'),
+                            dict(secrets='/read'), dict(env=['S=secret']), dict(env_file=['/read'])):
+                with self.subTest(invalid=invalid), self.assertRaises(SystemExit), \
+                        mock.patch.object(core, 'emit'), mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}):
+                    core._member_io(SimpleNamespace(**(fields | invalid)))
+            args = SimpleNamespace(**fields)
+            core._member_io(args)
+            self.assertEqual(Path(args.file), plan)
+            header, _ = core._flow_docs(plan)
+            self.assertEqual(header['appId'], 'com.example.app')
+            with self.assertRaises(core.FlowSpecError):
+                core._flow_docs(outside)
+            with self.assertRaises(core.FlowSpecError):
+                core._flow_file(plan, str(outside), [], {}, {}, 'fixture')
+            plan.write_bytes(b'- assertTrue: true\n#' + b'x' * (4 << 20) + b'\n')
+            with self.assertRaisesRegex(core.FlowSpecError, '4 MiB'):
+                core._flow_docs(plan)
+            plan.unlink()
+            plan.symlink_to(outside)
+            with self.assertRaises(core.FlowSpecError):
+                core._flow_docs(plan)

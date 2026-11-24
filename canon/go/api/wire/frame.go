@@ -324,7 +324,7 @@ func (c Call) check() error { //nolint:gocritic // a value receiver keeps Call a
 			return refuse("invalid env entry")
 		}
 	}
-	if c.FlowEnv != nil {
+	if len(c.FlowEnv) > 0 {
 		if c.Verb != "flow" {
 			return refuse("flow_env is only valid for flow")
 		}

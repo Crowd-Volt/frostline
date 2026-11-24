@@ -33,7 +33,7 @@ var ErrArgs = errors.New("invalid arguments")
 // legacyVerified limits dispatch to commands with legacy argv coverage.
 func legacyVerified(name string) bool {
 	switch name {
-	case "add", "back", "devices", "down", "key", "look", "multitouch", "screenshot",
+	case "add", "back", "devices", "down", "flow", "key", "look", "multitouch", "screenshot",
 		"swipe", "tap", "tap-label", "test", "type", "up", "wait", "wait-for", "wait-stable":
 		return true
 	default:
@@ -89,8 +89,11 @@ func SchemaDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
 			continue
 		}
 		decode := route.decoder
-		if name == "test" {
+		switch name {
+		case "test":
 			decode = testBundleListDecoder(cat.Parser(name), decode)
+		case "flow":
+			decode = flowPlanDecoder(cat.Parser(name), decode)
 		}
 		out[name] = decode
 	}
@@ -123,6 +126,42 @@ func testBundleListDecoder(grammar *schema.Grammar, decode ArgsDecoder) ArgsDeco
 		path := FileArgument(args, "target")
 		if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" || strings.ContainsRune(path, 0) {
 			return nil, fmt.Errorf("%w: static test listing requires an absolute test products path", ErrArgs)
+		}
+		return args, nil
+	}
+}
+
+func flowPlanDecoder(grammar *schema.Grammar, decode ArgsDecoder) ArgsDecoder {
+	return func(raw json.RawMessage) (Args, error) {
+		args, err := decode(raw)
+		if err != nil {
+			return nil, err
+		}
+		decoded, ok := args.(schemaArgs)
+		if !ok || string(bytes.TrimSpace(decoded.raw["dry_run"])) != "true" {
+			return nil, fmt.Errorf("%w: the resident flow route requires --dry-run", ErrArgs)
+		}
+		for _, argument := range grammar.Arguments {
+			value := decoded.raw[argument.Name]
+			if len(value) == 0 || isNull(value) || sameJSON(value, argument.Default) {
+				continue
+			}
+			switch argument.Name {
+			case "file", "dry_run", "app_id", "hard_timeout":
+			default:
+				return nil, fmt.Errorf("%w: unsupported resident flow plan argument %q", ErrArgs, argument.Name)
+			}
+		}
+		if timeout := decoded.raw["hard_timeout"]; len(timeout) != 0 && !isNull(timeout) {
+			var seconds float64
+			if json.Unmarshal(timeout, &seconds) != nil || seconds <= 0 || seconds > maxFlowPlanWallTime.Seconds() {
+				return nil, fmt.Errorf("%w: resident flow planning deadline must be in (0, 30] seconds", ErrArgs)
+			}
+		}
+		path := FileArgument(args, "file")
+		ext := strings.ToLower(filepath.Ext(path))
+		if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsRune(path, 0) || (ext != ".yaml" && ext != ".yml") {
+			return nil, fmt.Errorf("%w: resident flow planning requires an absolute YAML file path", ErrArgs)
 		}
 		return args, nil
 	}

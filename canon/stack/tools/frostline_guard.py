@@ -114,6 +114,11 @@ def add_timeouts(verbs):
 def limit_s(a, time_scale=1):
     """the wall-second limit of this parsed command, or None: its --timeout, else the verb's default plus twice what the
     command asks for (app time, so times the device's time scale)"""
+    if getattr(a, 'cmd', None) == 'flow' and getattr(a, 'dry_run', False):
+        limit = getattr(a, 'deadline', None)
+        if limit is None:
+            limit = getattr(a, 'hard_timeout', None)
+        return 30.0 if limit is None else min(30.0, max(0.05, float(limit)))
     if getattr(a, 'deadline', None) is not None:
         return max(0.05, float(a.deadline))
     if not hasattr(a, 'hard_timeout'):

@@ -35,6 +35,7 @@ func TestTheLegacyCLIReadsTheCanonicalArgvAsTheCallMeansIt(t *testing.T) {
 		{argv: []string{"push-file", "--to=files", "--", "Demo Café", "/source dir/資料.bin", "dest dir/é.bin"},
 			device: "d1", wantKey: "to", want: "files"},
 		{argv: []string{"push-file", "--to=home", "--", "Demo Café", "-", "Documents/Fichier é"}, device: "d1", wantKey: "source", want: "-"},
+		{argv: []string{"flow", "--dry-run", "--env=ID=--solo", "--", "/flows/étapes.yaml"}, device: "d1", wantKey: "dry_run", want: true},
 		{argv: []string{"flow", "--env=A=--run-owner-only", "--env=B=--solo", "--env=C=--json", "--env=D=-v",
 			"--env-file=/private one/é.env", "--env-file=/private two/資料.env", "--output=/out dir/報告", "--variant=--", "--", "/flow dir/étapes.yaml"},
 			device: "d1", wantKey: "env", want: []any{"A=--run-owner-only", "B=--solo", "C=--json", "D=-v"}},
