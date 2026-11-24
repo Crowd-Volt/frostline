@@ -1,0 +1,535 @@
+// Package authz decides what an admitted principal may do: the frostline_users.py rules, ported unchanged for the cases the
+// service can decide from host facts alone (design §3). It is pure: every fact (owners, group members, uids) comes through
+// Facts, so the rules are tested without a box.
+//
+// Decide returns a sealed Verdict. Allowed: the rules allow the call from host facts alone. Denied: they refuse it, in the
+// CLI's words. LegacyOnly: the answer depends on a device's live session state (an unowned device's "started before
+// multi-user mode", the solo session, numbered slots, run records), which only the legacy Python verb can see; it is
+// never an authorization for a native handler. A fact that cannot be read is a denial (fail closed).
+package authz
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// The groups.
+const (
+	AdminGroup = "frostline-admin"
+	UsersGroup = "frostline-users"
+)
+
+// The command sets of frostline_users.py, unchanged.
+
+// ReadOnly reports READ_ONLY membership.
+func ReadOnly(v string) bool {
+	switch v {
+	case "devices", "wait", "ps", "apps", "help", "selftest", "version", "skill", "_shot":
+		return true
+	}
+	return false
+}
+
+// DeviceReads reports DEVICE_READS membership.
+func DeviceReads(v string) bool {
+	switch v {
+	case "status", "screenshot", "ui-tree", "ocr", "find", "wait-for", "wait-stable", "wait-home", "look", "stats", "logs",
+		"record", "audio", "snapshot", "_evidence", "expect":
+		return true
+	}
+	return false
+}
+
+// ResolvedReads reports RESOLVED_READS membership.
+func ResolvedReads(v string) bool {
+	switch v {
+	case "devices", "ps", "run", "wait", "doctor", "report", "_read-run", "_shot":
+		return true
+	}
+	return false
+}
+
+// IsRead reports a verb of any read set.
+func IsRead(v string) bool { return ReadOnly(v) || DeviceReads(v) || ResolvedReads(v) }
+
+// NoDevice reports NO_DEVICE membership.
+func NoDevice(v string) bool {
+	switch v {
+	case "artifacts", "apps", "add", "remove", "help", "selftest", "version", "skill", "setup", "update", "mcp", "run":
+		return true
+	}
+	return false
+}
+
+// Internal reports INTERNAL membership.
+func Internal(v string) bool { return v == "prewarm" || v == "ls-prep" }
+
+// Reserved reports a RESERVED device name.
+func Reserved(v string) bool {
+	switch v {
+	case "bgcache", "bgls", "auto", "default":
+		return true
+	}
+	return false
+}
+
+// lateReadGate: device reads frostline_core.main checks later, against their own sources.
+func lateReadGate(v string) bool {
+	switch v {
+	case "logs", "record", "audio", "status", "snapshot":
+		return true
+	}
+	return false
+}
+
+// setupLook: MEMBER_SETUP_FLAGS.
+func setupLook(verb, flag string) (isSetupVerb, ok bool) {
+	switch verb {
+	case "setup":
+		switch flag {
+		case "--status", "--list", "--json", "-h", "--help":
+			return true, true
+		}
+		return true, false
+	case "update":
+		switch flag {
+		case "--list", "--json", "-h", "--help":
+			return true, true
+		}
+		return true, false
+	}
+	return false, false
+}
+
+// memberHidden: MEMBER_HIDDEN.
+func memberHidden(v string) bool {
+	switch v {
+	case "_shot", "_scrub", "_evidence", "_read-run":
+		return true
+	}
+	return false
+}
+
+var (
+	deviceRE  = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,15}$`)
+	slotRE    = regexp.MustCompile(`^[dt][0-9]{1,2}$`)
+	sessionRE = regexp.MustCompile(`^a-[0-9A-Za-z][0-9A-Za-z-]{0,13}$`)
+	ownerRE   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
+	nonDev    = regexp.MustCompile(`[^0-9A-Za-z-]+`)
+)
+
+// Facts are the host facts the rules read. Every method reports a read failure as an error: the rules then deny.
+type Facts interface {
+	InGroup(account, group string) (bool, error)         // listed member, or the account's primary group
+	MemberList() ([]string, error)                       // accounts in frostline-users, sorted
+	UID(account string) (uid uint32, ok bool, err error) // passwd uid (ok false: no such account)
+	Owner(device string) (owner string, found bool, err error)
+}
+
+// Caller is the principal as the rules see it. Account empty means the service user or root (single-user behaviour),
+// exactly as frostline_users.caller() returns None for them. Team is the caller policy's team mode (a users group is
+// configured): it never depends on reading the group file, so an unreadable file cannot turn a team box single-user.
+type Caller struct {
+	Account string
+	Team    bool
+}
+
+// Request is the part of a call the rules read.
+type Request struct {
+	Verb         string   // top-level verb, aliases resolved
+	Sub          string   // the verb's action (data list, ...), when it has one
+	Device       string   // the device the call names (empty: the service resolves the caller's default later)
+	Flags        []string // option tokens, for the setup/update look-only rule
+	Force        bool     // --force
+	Read         bool     // the verb is a read (ReadOnly, DeviceReads, ResolvedReads)
+	RunOwnerOnly bool     // a Code Mode inner call: only a device the member owns
+}
+
+// Denial is a refusal in the CLI's own words: one JSON line {ok:false, error:"permission", message, next, ...} and exit 2.
+type Denial struct {
+	Message string
+	Next    string
+	Owner   string // the device's recorded owner, when the rule read one
+}
+
+func (d *Denial) Error() string { return d.Message }
+
+// Verdict is the closed set of answers.
+//
+//sumtype:decl
+type Verdict interface{ verdict() }
+
+// Allowed means the rules allow the call. Only Decide makes one (its field is unexported, and a zero Allowed is not valid).
+type Allowed struct{ ok bool }
+
+// LegacyOnly means only the legacy verb, which sees live session state, may decide. A native handler treats it as a denial.
+type LegacyOnly struct{ ok bool }
+
+// Denied is a refusal, in the CLI's words.
+type Denied struct{ Denial *Denial }
+
+func (Allowed) verdict()    {}
+func (LegacyOnly) verdict() {}
+func (Denied) verdict()     {}
+
+// Valid reports whether the grant came from Decide.
+func (a Allowed) Valid() bool { return a.ok }
+
+// Valid reports whether the deferral came from Decide.
+func (l LegacyOnly) Valid() bool { return l.ok }
+
+func deny(d *Denial) Verdict { return Denied{Denial: d} }
+
+// FactErrorMessage is the denial for a host fact that could not be read.
+const FactErrorMessage = "Frostline could not read the account or device records it needs to check this call; nothing was done"
+
+func factErr() *Denial {
+	return &Denial{Message: FactErrorMessage, Next: "frostline doctor   (or ask an admin)"}
+}
+
+// view reads facts for one decision and remembers the first read failure.
+type view struct {
+	f   Facts
+	err error
+}
+
+func (v *view) inGroup(a, g string) bool {
+	ok, err := v.f.InGroup(a, g)
+	v.fail(err)
+	return ok && err == nil
+}
+func (v *view) members() []string {
+	m, err := v.f.MemberList()
+	v.fail(err)
+	return m
+}
+func (v *view) uid(a string) (uint32, bool) {
+	u, ok, err := v.f.UID(a)
+	v.fail(err)
+	return u, ok && err == nil
+}
+func (v *view) owner(d string) string {
+	o, found, err := v.f.Owner(d)
+	v.fail(err)
+	if !found || err != nil {
+		return ""
+	}
+	return o
+}
+func (v *view) fail(err error) {
+	if err != nil && v.err == nil {
+		v.err = err
+	}
+}
+
+// IsAdmin reports frostline_users.is_admin: the service user or root (no account), or a member of frostline-admin. A
+// group file that cannot be read makes nobody an admin.
+func IsAdmin(c Caller, f Facts) bool {
+	v := &view{f: f}
+	return isAdmin(c, v) && v.err == nil
+}
+
+func isAdmin(c Caller, v *view) bool {
+	return c.Account == "" || c.Account == "root" || v.inGroup(c.Account, AdminGroup)
+}
+
+// Fold folds an account name into a device name (frostline_users.fold).
+func Fold(account string) string {
+	n := strings.Trim(nonDev.ReplaceAllString(account, "-"), "-")
+	if len(n) > 16 {
+		n = n[:16]
+	}
+	n = strings.TrimRight(n, "-")
+	if n == "" {
+		n = "user"
+	}
+	if Reserved(strings.ToLower(n)) || slotRE.MatchString(n) || !deviceRE.MatchString(n) {
+		n = "u-" + n
+		if len(n) > 16 {
+			n = n[:16]
+		}
+		n = strings.TrimRight(n, "-")
+	}
+	return n
+}
+
+// DefaultDevice is the caller's own device name; two members that fold alike each get a -<uid> suffix.
+func DefaultDevice(account string, f Facts) string {
+	return defaultDevice(account, &view{f: f})
+}
+
+func defaultDevice(account string, v *view) string {
+	n := Fold(account)
+	for _, m := range v.members() {
+		if m != account && Fold(m) == n {
+			uid, ok := v.uid(account)
+			if !ok {
+				return n
+			}
+			sfx := fmt.Sprintf("-%d", uid)
+			cut := n
+			if len(cut) > 16-len(sfx) {
+				cut = cut[:16-len(sfx)]
+			}
+			cut = strings.TrimRight(cut, "-")
+			if cut == "" {
+				cut = "u"
+			}
+			return cut + sfx
+		}
+	}
+	return n
+}
+
+func toolDevice(account string, v *view) (string, bool) {
+	uid, ok := v.uid(account)
+	if !ok {
+		return "", false
+	}
+	return fmt.Sprintf("flb-u%d", uid), true
+}
+
+func ownDevices(account string, v *view) []string {
+	base := defaultDevice(account, v)
+	out := []string{base}
+	for k := 2; k <= 16; k++ {
+		sfx := fmt.Sprintf("-%d", k)
+		cut := base
+		if len(cut) > 16-len(sfx) {
+			cut = cut[:16-len(sfx)]
+		}
+		out = append(out, strings.TrimRight(cut, "-")+sfx)
+	}
+	return out
+}
+
+// mayStart is frostline_users.may_start without its live part (the device's current owner is passed in).
+func mayStart(c Caller, admin bool, device, owner string, v *view) bool {
+	if admin || device == "" {
+		return true
+	}
+	for _, d := range ownDevices(c.Account, v) {
+		if d == device {
+			return true
+		}
+	}
+	td, ok := toolDevice(c.Account, v)
+	return (ok && td == device) || owner == c.Account || sessionRE.MatchString(device)
+}
+
+func reservedBy(device string, v *view) []string {
+	var out []string
+	for _, m := range v.members() {
+		td, ok := toolDevice(m, v)
+		if defaultDevice(m, v) == device || (ok && td == device) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// DeviceNameError is frostline_users.device_name_error: "" when the name is acceptable.
+func DeviceNameError(name string, allowAuto bool) string {
+	switch {
+	case name == "":
+		return ""
+	case name == "auto" && allowAuto:
+		return ""
+	case name == "auto":
+		return "--device auto is for up; name the device"
+	case !deviceRE.MatchString(name):
+		return fmt.Sprintf("device must match %s: at most %d characters (got %d), starting with an ASCII letter or digit; "+
+			"the rest may also include hyphens", "[0-9A-Za-z][0-9A-Za-z-]{0,15}", 16, len([]rune(name)))
+	}
+	return ""
+}
+
+// Decide applies the rules in frostline_core.main's order: setup look-only, internal commands, the read gate, the Code
+// Mode run gate, then the owner gate.
+func Decide(c Caller, r *Request, f Facts) Verdict {
+	if c.Account == "" || !c.Team {
+		return Allowed{ok: true}
+	}
+	v := &view{f: f}
+	out := decide(c, r, v)
+	if v.err != nil {
+		return deny(factErr())
+	}
+	return out
+}
+
+func decide(c Caller, r *Request, v *view) Verdict {
+	admin := isAdmin(c, v)
+	if d := setupCheck(r, admin); d != nil {
+		return deny(d)
+	}
+	if d := hidden(c, r.Verb, admin); d != nil {
+		return deny(d)
+	}
+	answer := Verdict(Allowed{ok: true})
+	if r.Read {
+		switch {
+		case !DeviceReads(r.Verb) || lateReadGate(r.Verb) || r.Device == "":
+			answer = LegacyOnly{ok: true} // resolved later by the verb against its own sources
+		default:
+			owner := v.owner(r.Device)
+			switch {
+			case owner == c.Account:
+			case owner == "" && r.Device == defaultDevice(c.Account, v):
+				answer = LegacyOnly{ok: true} // the caller's own unowned device unless a live session's run says otherwise
+			default:
+				return deny(&Denial{Message: fmt.Sprintf("Device %s is private to its owner.", r.Device), Next: "frostline devices", Owner: owner})
+			}
+		}
+	}
+	if r.RunOwnerOnly {
+		switch d := runOwner(c, r, admin, v).(type) {
+		case Denied:
+			return d
+		case LegacyOnly:
+			answer = LegacyOnly{ok: true}
+		case Allowed:
+		}
+	}
+	if r.Read {
+		return answer
+	}
+	switch d := deviceCheck(c, r, admin, v).(type) {
+	case Denied:
+		return d
+	case LegacyOnly:
+		return LegacyOnly{ok: true}
+	case Allowed:
+	}
+	return answer
+}
+
+// runOwner is frostline_core.run_owner_refusal: a Code Mode inner call reaches only a device its member owns.
+func runOwner(c Caller, r *Request, admin bool, v *view) Verdict {
+	denial := &Denial{Message: "a code-mode run reaches only a device its member owns", Next: "frostline devices"}
+	if r.Device == "" || r.Device == "auto" {
+		return deny(denial)
+	}
+	owner := v.owner(r.Device)
+	if owner == c.Account {
+		return LegacyOnly{ok: true} // the run's session record may still name another owner: the verb rechecks
+	}
+	switch r.Verb {
+	case "up", "status", "devices", "add", "apps", "push-file", "help", "skill":
+		if owner == "" && mayStart(c, admin, r.Device, owner, v) {
+			return LegacyOnly{ok: true} // allowed only when the device has no session: live state
+		}
+	}
+	return deny(denial)
+}
+
+// Hidden is frostline_users.hidden_check: the runtime's own commands (_* except MEMBER_HIDDEN, prewarm, ls-prep) are an
+// admin's on a shared box. It runs before arguments are decoded.
+func Hidden(c Caller, verb string, f Facts) *Denial {
+	if c.Account == "" || !c.Team {
+		return nil
+	}
+	v := &view{f: f}
+	d := hidden(c, verb, isAdmin(c, v))
+	if v.err != nil {
+		return factErr()
+	}
+	return d
+}
+
+func hidden(c Caller, verb string, admin bool) *Denial {
+	if admin || c.Account == "" {
+		return nil
+	}
+	if (strings.HasPrefix(verb, "_") && !memberHidden(verb)) || Internal(verb) {
+		return &Denial{Message: verb + " is the runtime's own command: on a shared box only an admin may run it directly",
+			Next: "frostline help   (the commands for your own device)"}
+	}
+	return nil
+}
+
+func setupCheck(r *Request, admin bool) *Denial {
+	if setup, _ := setupLook(r.Verb, ""); admin || !setup {
+		return nil
+	}
+	onlyLook, looks := true, false
+	for _, x := range r.Flags {
+		flag, _, _ := strings.Cut(x, "=")
+		_, ok := setupLook(r.Verb, flag)
+		onlyLook = onlyLook && ok
+		looks = looks || flag != "--json"
+	}
+	if onlyLook && looks {
+		return nil
+	}
+	what := strings.Join(r.Flags, " ")
+	if what == "" {
+		what = "(set up)"
+	}
+	alt := "--list"
+	if r.Verb == "setup" {
+		alt = "--status"
+	}
+	return &Denial{
+		Message: fmt.Sprintf("frostline %s %s changes the whole box: on a shared box only an admin (group %s) may run it", r.Verb, what, AdminGroup),
+		Next:    fmt.Sprintf("frostline %s %s   (look only), or ask an admin", r.Verb, alt),
+	}
+}
+
+// deviceCheck is frostline_users.device_check for every case decidable without a device's live session state.
+func deviceCheck(c Caller, r *Request, admin bool, v *view) Verdict {
+	if ReadOnly(r.Verb) || NoDevice(r.Verb) || (r.Verb == "data" && r.Sub == "list") {
+		return Allowed{ok: true}
+	}
+	if r.Device == "" || r.Device == "auto" {
+		return LegacyOnly{ok: true} // the solo session, or a device the verb resolves from the caller's sessions
+	}
+	owner := v.owner(r.Device)
+	var holders []string
+	for _, m := range reservedBy(r.Device, v) {
+		if m != c.Account {
+			holders = append(holders, m)
+		}
+	}
+	if owner == c.Account && len(holders) == 0 {
+		return Allowed{ok: true}
+	}
+	var what string
+	switch {
+	case owner == "" && Reserved(r.Device):
+		what = fmt.Sprintf("the runtime's device %s", r.Device)
+	case owner == "" && len(holders) == 0:
+		if admin && r.Force {
+			return Allowed{ok: true} // every live-state branch ends in the admin --force allowance
+		}
+		return LegacyOnly{ok: true} // live pre-multi-user devices, may_start: needs live state
+	case owner == "":
+		what = fmt.Sprintf("device %s (the default device of %s)", r.Device, strings.Join(holders, ", "))
+	case owner == c.Account:
+		what = fmt.Sprintf("device %s (it is also the default device of %s)", r.Device, strings.Join(holders, ", "))
+	default:
+		if r.Verb == "up" && slotRE.MatchString(r.Device) && mayStart(c, admin, r.Device, owner, v) {
+			if admin && r.Force {
+				return Allowed{ok: true}
+			}
+			return LegacyOnly{ok: true} // the slot is free to claim only while no session runs on it: live state
+		}
+		what = fmt.Sprintf("device %s (it belongs to %s)", r.Device, owner)
+	}
+	if admin && r.Force {
+		return Allowed{ok: true}
+	}
+	var next, needs string
+	if admin {
+		next = fmt.Sprintf("frostline %s --force   (you are an admin: act on it anyway)", r.Verb)
+		needs = " (or --force)"
+	} else {
+		next = fmt.Sprintf("frostline %s   (on your own device, %s; frostline devices shows who owns what)", r.Verb, defaultDevice(c.Account, v))
+		needs = " or an admin with --force"
+	}
+	return deny(&Denial{Message: fmt.Sprintf("%s is not yours: %s needs its owner%s", what, r.Verb, needs), Next: next, Owner: owner})
+}
+
+// ValidOwner reports whether an owner.json value is a well-formed account name (frostline_users.OWNER_RE).
+func ValidOwner(s string) bool { return ownerRE.MatchString(s) }

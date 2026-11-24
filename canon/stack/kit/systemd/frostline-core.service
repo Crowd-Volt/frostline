@@ -1,0 +1,27 @@
+# Frostline: the box service, the only dispatcher on the box (install.sh fills @SVC_USER@, @SVC_UID@ and @PREFIX@).
+# No mount-namespace options (ProtectSystem=, PrivateTmp=, ...): frostline-core admits a service-user peer only when it
+# shares the service's own mount namespace, so the service must run in the host's.
+# KillMode=process: a stop signals frostline-core alone. It drains (5 s), then ends the calls still running itself.
+[Unit]
+Description=Frostline core
+# Held while install.sh replaces the kit (its CORE_HOLD_SH); frostline-core checks the same lock itself.
+ConditionPathExists=!/etc/frostline/core-switch.lock
+Requires=frostline-core.socket
+Wants=user@@SVC_UID@.service
+After=frostline-core.socket user@@SVC_UID@.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=@SVC_USER@
+Environment=XDG_RUNTIME_DIR=/run/user/@SVC_UID@
+ExecStart=@PREFIX@/libexec/frostline-core serve
+Restart=on-failure
+WatchdogSec=30
+TimeoutStopSec=15
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

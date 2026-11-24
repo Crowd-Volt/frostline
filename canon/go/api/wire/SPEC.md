@@ -120,3 +120,24 @@ protocol refusal.
 
 A `cancel` frame or a closed connection cancels the call. Before injection, the call aborts cleanly with exit 130. After
 injection, the journal decides, and the call can end `outcome_unknown`. A cancel is never a replay.
+
+## Admission commit (the service's contract)
+
+The service checks a call's identity and authority at four points:
+
+1. **Connect.** It reads the connector's kernel credentials and runs the admission table before reading the first byte.
+2. **Submission.** The process that wrote the call frame must pass admission as the same principal. Its identity comes
+   from the kernel's `SCM_CREDENTIALS` and `SCM_PIDFD` on the frame. Every later frame must come from that same process:
+   the same pidfd inode, still alive.
+3. **Dispatch.** The check from point 2 runs again when the call leaves its device queue.
+4. **Commit.** The handler runs the full check once more immediately before the call's first external effect. For the
+   legacy adapter, that is just before it starts the CLI. The check re-reads the sender's real and effective uid and gid,
+   the NoNewPrivs flag of every thread (the thread list is read before and after the per-thread check, and a list that
+   keeps changing is refused), the mount namespace, the cgroup, and the live group membership. It also re-reads the
+   caller policy file and runs authorization again against the host facts as they are now. If any of these fails,
+   nothing starts.
+
+**Residual gap.** The commit check is the last one. A sender that changes state after it (sandboxes itself, execs,
+exits) keeps the call it has already committed. Its later frames are still refused if they come from another process.
+A process whose threads share one file table with a sandboxed thread is one trust domain to the kernel's process-level
+credentials. The per-thread NoNewPrivs check refuses such a process while the sandboxed thread exists at a check.

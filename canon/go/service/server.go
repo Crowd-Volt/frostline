@@ -1,0 +1,862 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"runtime/pprof"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"frostline/api/local"
+	"frostline/api/wire"
+	"frostline/service/authz"
+)
+
+// Limits (design §3, root's rulings 9).
+const (
+	MaxPerUID     = 8                       // connections one uid may hold at once (root is exempt)
+	QueueBound    = 16                      // calls admitted per device, running or waiting
+	CallReadLimit = 5 * time.Second         // time a peer has to send its call frame after it connects
+	DrainCap      = 5 * time.Second         // how long a stop waits for calls in flight before it ends them
+	KillGrace     = 2 * time.Second         // SIGINT to SIGKILL for a cancelled legacy call (the adapter's)
+	exitGrace     = KillGrace + time.Second // how long a drained call has to deliver its exit frame
+)
+
+// exitFor is the exit status of an error the service itself produces (frostline_core.EXIT); render/ owns the table once
+// it lands.
+func exitFor(c wire.Code) int {
+	switch c {
+	case wire.CodeUsage, wire.CodeDenied:
+		return 2
+	case wire.CodeStaleSession:
+		return 3
+	case wire.CodeBusy:
+		return 4
+	case wire.CodeDeadline:
+		return 5
+	case wire.CodeDeviceFailure, wire.CodeOutcomeUnknown:
+		return 20
+	case wire.CodeEvidenceUnavailable:
+		return 21
+	case wire.CodeServiceRestarting:
+		return 22
+	}
+	return 22
+}
+
+// Outcome is what a handler reports when it ends.
+type Outcome struct {
+	Err      *wire.Error
+	Result   json.RawMessage
+	Code     int
+	DeviceNS int64
+	Started  bool
+}
+
+// Call is everything a handler gets. No handler reads package state.
+type Call struct {
+	Deadline     time.Time
+	Args         Args
+	Stderr       io.Writer
+	Stdin        io.Reader
+	Stdout       io.Writer
+	Env          map[string]string
+	Commit       func() error
+	Device       wire.DeviceID
+	Verb         wire.VerbName
+	Output       wire.OutputMode
+	Reply        wire.ReplyMode
+	ID           wire.CallID
+	Principal    local.Principal
+	TTY          wire.TTY
+	Gen          uint64
+	RunOwnerOnly bool
+}
+
+// Handler serves one verb.
+type Handler func(ctx context.Context, c *Call) Outcome
+
+// LegacyRunner runs a verb through the Python CLI (adapters/legacy, wired by cmd/frostline-core).
+type LegacyRunner interface {
+	Run(ctx context.Context, c *Call) Outcome
+}
+
+// Config is the service's fixed configuration.
+type Config struct {
+	Accounts local.Accounts
+	Facts    authz.Facts
+	Legacy   LegacyRunner
+	Verbs    *Manifest
+	Decoders map[string]ArgsDecoder
+	Handlers map[string]Handler
+	Log      *slog.Logger
+	Notify   func(state string)
+	Policies local.PolicySource
+	EnvKeep  EnvKeep
+	DrainCap time.Duration
+}
+
+// MaxConnections bounds the connections served at once, before anything is known about them.
+const MaxConnections = 512
+
+// MaxAdmitting bounds connections between accept and a decoded call frame (peers that connect and send nothing).
+const MaxAdmitting = 64
+
+// semaphore is a counting semaphore.
+type semaphore chan struct{}
+
+// TryAcquire takes a slot if one is free.
+func (s semaphore) TryAcquire() bool {
+	select {
+	case s <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// Release frees a slot.
+func (s semaphore) Release() { <-s }
+
+// Server is the box service.
+type Server struct {
+	perUID     map[uint32]int
+	admitting  semaphore
+	sched      *Scheduler
+	stopped    chan struct{}
+	inflight   map[wire.CallID]*running
+	acceptDone chan struct{}
+	state      State
+	cfg        Config
+	wg         sync.WaitGroup
+	seq        uint64
+	conns      atomic.Int64
+	mu         sync.Mutex
+	serving    bool
+	swept      bool
+}
+
+type running struct {
+	cancel context.CancelCauseFunc
+	call   *Call
+	mut    bool
+}
+
+// Causes a running call can end with besides its own completion.
+var (
+	errCancelled  = errors.New("cancelled by the caller")
+	errRestarting = errors.New("the service is restarting")
+)
+
+// NewServer builds a service in state Starting.
+func NewServer(config *Config) *Server {
+	cfg := *config
+	if cfg.DrainCap == 0 {
+		cfg.DrainCap = DrainCap
+	}
+	if cfg.Log == nil {
+		cfg.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	return &Server{cfg: cfg, sched: NewScheduler(QueueBound), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
+		acceptDone: make(chan struct{}),
+		inflight:   map[wire.CallID]*running{}, perUID: map[uint32]int{}, state: Starting}
+}
+
+// Scheduler exposes the device scheduler (tests).
+func (s *Server) Scheduler() *Scheduler { return s.sched }
+
+// State is the service's lifecycle state.
+func (s *Server) State() State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state
+}
+
+// Step applies a lifecycle event.
+func (s *Server) Step(ev Event) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next, err := Lifecycle().Next(s.state, ev)
+	if err != nil {
+		return err
+	}
+	s.cfg.Log.Info("lifecycle", "from", s.state, "event", ev, "to", next)
+	s.state = next
+	return nil
+}
+
+// Serve accepts connections until Stop. The listener stays open (systemd holds the socket), so connections that arrive
+// while the service drains wait in the kernel backlog for the next instance instead of being refused.
+func (s *Server) Serve(l *net.UnixListener) error {
+	s.mu.Lock()
+	s.serving = true
+	s.mu.Unlock()
+	defer close(s.acceptDone)
+	for {
+		select {
+		case <-s.stopped:
+			return nil
+		default:
+		}
+		if err := l.SetDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+			return fmt.Errorf("listener: %w", err)
+		}
+		c, err := l.AcceptUnix()
+		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				continue
+			}
+			select {
+			case <-s.stopped:
+				return nil
+			default:
+			}
+			return fmt.Errorf("accept: %w", err)
+		}
+		// Every connection costs a goroutine before anything is known about it: bounded box-wide, an excess
+		// connection is closed here, before any work.
+		if s.conns.Add(1) > MaxConnections {
+			s.conns.Add(-1)
+			_ = c.Close()
+			continue
+		}
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			defer s.conns.Add(-1)
+			s.handle(c)
+		}()
+	}
+}
+
+// Stop drains: no new calls are accepted (they queue in the socket's backlog), calls in flight get DrainCap to end, then
+// the rest are cancelled with ServiceRestarting (OutcomeUnknown for a mutation past its effect), and Stop returns once
+// every connection has its exit frame or exitGrace passed.
+func (s *Server) Stop() {
+	if err := s.Step(EvStop); err != nil {
+		s.cfg.Log.Warn("stop", "err", err)
+	}
+	if s.cfg.Notify != nil {
+		s.cfg.Notify("STOPPING=1")
+	}
+	close(s.stopped)
+	// The accept loop ends first: every connection it took is enrolled in wg before Wait starts.
+	s.mu.Lock()
+	serving := s.serving
+	s.mu.Unlock()
+	if serving {
+		<-s.acceptDone
+	}
+	done := make(chan struct{})
+	go func() { s.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(s.cfg.DrainCap):
+		s.mu.Lock()
+		s.swept = true
+		for _, r := range s.inflight {
+			r.cancel(errRestarting)
+		}
+		s.mu.Unlock()
+		select {
+		case <-done:
+		case <-time.After(exitGrace):
+		}
+	}
+	if err := s.Step(EvDrained); err != nil {
+		s.cfg.Log.Warn("stop", "err", err)
+	}
+}
+
+// conn is one connection's sender: frames from the handler's goroutines are serialized.
+type conn struct {
+	w  *wire.Conn
+	mu sync.Mutex
+}
+
+func (c *conn) send(f wire.Frame) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.w.SetWriteDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		return fmt.Errorf("send: %w", err)
+	}
+	return c.w.Send(f)
+}
+
+// frameWriter turns a stream into out or err frames.
+type frameWriter struct {
+	c   *conn
+	err bool
+}
+
+func (w frameWriter) Write(p []byte) (int, error) {
+	n := 0
+	for len(p) > 0 {
+		k := min(len(p), wire.MaxChunk)
+		var f wire.Frame = wire.Out{B64: p[:k]}
+		if w.err {
+			f = wire.Err{B64: p[:k]}
+		}
+		if err := w.c.send(f); err != nil {
+			return n, err
+		}
+		n += k
+		p = p[k:]
+	}
+	return n, nil
+}
+
+func (s *Server) refuse(c *conn, verb string, output wire.OutputMode, e *wire.Error, code int) {
+	var text string
+	if output == wire.OutputJSON {
+		b, err := json.Marshal(map[string]any{"ok": false, "cmd": verb, "error": string(e.Code), "message": e.Message})
+		if err == nil {
+			text = string(b) + "\n"
+		}
+	} else {
+		text = "frostline: " + e.Message + "\n"
+	}
+	if text != "" {
+		_ = c.send(wire.Err{B64: []byte(text)}) // best effort: the exit frame carries the same error
+	}
+	_ = c.send(wire.Exit{Code: code, Error: e})
+}
+
+func (s *Server) handle(raw *net.UnixConn) {
+	// The admission deadline covers peer authentication and the call frame (CallReadLimit from accept).
+	wc, err := wire.NewServerConn(raw, time.Now().Add(CallReadLimit))
+	if err != nil || wc == nil {
+		_ = raw.Close()
+		return
+	}
+	defer func() { _ = wc.Close() }()
+	c := &conn{w: wc}
+	// The kernel's uid (one getsockopt) takes the account's connection slot before any shared admission work: one
+	// account's connections never crowd out another's admission.
+	kuid, kerr := local.PeerUID(raw)
+	if kerr != nil {
+		return
+	}
+	if !s.takeSlot(kuid) {
+		s.refuse(c, "", wire.OutputHuman, busy("connections", fmt.Sprintf("this account already has %d Frostline calls open", MaxPerUID)),
+			exitFor(wire.CodeBusy))
+		return
+	}
+	defer s.dropSlot(kuid)
+	if !s.admitting.TryAcquire() {
+		s.refuse(c, "", wire.OutputHuman, busy("admission", "the Frostline service is admitting too many connections; try again"),
+			exitFor(wire.CodeBusy))
+		return
+	}
+	admitted := false
+	defer func() {
+		if !admitted {
+			s.admitting.Release()
+		}
+	}()
+	state := Received
+	step := func(ev CallEvent) {
+		next, merr := CallMachine().Next(state, ev)
+		if merr != nil {
+			s.cfg.Log.Error("call machine", "err", merr)
+			return
+		}
+		state = next
+	}
+	// 1. Kernel identity, before the first byte is read, against the policy file as it is now.
+	pol, err := s.cfg.Policies.Current()
+	var peer local.Peer
+	var p local.Principal
+	if err == nil {
+		peer, err = local.ReadPeer(raw)
+	}
+	if err == nil {
+		p, err = pol.Admit(peer, s.cfg.Accounts)
+	}
+	if err != nil {
+		step(CeRefused)
+		s.cfg.Log.Warn("refused peer", "pid", peer.PID, "uid", peer.UID, "why", err)
+		s.refuse(c, "", wire.OutputHuman, &wire.Error{Code: wire.CodeDenied, Message: local.RefusedMessage, Effect: wire.EffectNone},
+			local.RefusedExit)
+		return
+	}
+	step(CeAuthenticated)
+	if p.UID != kuid {
+		return // the kernel answered two different uids for one connection: never
+	}
+	// 2. The call frame, strictly decoded, within the admission deadline.
+	f, files, err := c.w.Recv()
+	admitted = true
+	s.admitting.Release()
+	defer func() {
+		for _, file := range files {
+			_ = file.Close()
+		}
+	}()
+	if err != nil {
+		step(CeRefused)
+		s.cfg.Log.Info("bad call frame", "uid", p.UID, "err", err)
+		return // a malformed frame is not answered
+	}
+	call, ok := f.(wire.Call)
+	if !ok {
+		return
+	}
+	// 3. The process that wrote the call must itself pass admission as the same principal: a connection handed to a
+	// sandboxed child, or to anyone else, carries no authority of its own.
+	// The connector itself (the usual case) was inspected moments ago; another process is inspected now. Both are
+	// inspected again right before the call runs.
+	if snd := wc.Sender(); snd == nil || snd.PID != p.PID || snd.UID != p.UID {
+		if err := checkSender(pol, s.cfg.Accounts, wc, p); err != nil {
+			step(CeRefused)
+			s.cfg.Log.Warn("refused call sender", "uid", p.UID, "why", err)
+			s.refuse(c, string(call.Verb), call.Output, &wire.Error{Code: wire.CodeDenied, Message: local.RefusedMessage,
+				Effect: wire.EffectNone}, local.RefusedExit)
+			return
+		}
+	}
+	s.serveCall(c, wc, p, pol.UsersGID != nil, &call, files, step)
+}
+
+// commitCheck is the last admission and authorization check: ONE snapshot of the policy decides both halves, so a
+// change between two reads (a revoked principal, a team flag) can never be split across them.
+func (s *Server) commitCheck(wc *wire.Conn, p local.Principal, verb *Verb, w *wire.Call, args Args) error {
+	pol, err := s.cfg.Policies.Current()
+	if err != nil {
+		return err
+	}
+	if err := checkSender(pol, s.cfg.Accounts, wc, p); err != nil {
+		return err
+	}
+	return s.reauthorize(pol, p, verb, w, args)
+}
+
+// admitSender is checkSender under the policy in force now (one snapshot).
+func (s *Server) admitSender(wc *wire.Conn, p local.Principal) error {
+	pol, err := s.cfg.Policies.Current()
+	if err != nil {
+		return err
+	}
+	return checkSender(pol, s.cfg.Accounts, wc, p)
+}
+
+// checkSender admits the call's sender (kernel credentials and pidfd of the process that wrote it) under pol and requires
+// the same principal as the connection's. It runs when the call arrives, at dispatch and in the commit check.
+func checkSender(pol local.Policy, accounts local.Accounts, wc *wire.Conn, p local.Principal) error {
+	peer, err := local.InspectSender(wc.Sender())
+	if err != nil {
+		return err
+	}
+	q, err := pol.Admit(peer, accounts)
+	if err != nil {
+		return err
+	}
+	if q.UID != p.UID || q.Role != p.Role || q.Account != p.Account {
+		return fmt.Errorf("sender uid %d role %s is not the connection's uid %d role %s", q.UID, q.Role, p.UID, p.Role)
+	}
+	return nil
+}
+
+// reauthorize decides the call again under pol (its team mode) and the host facts as they are: the effect-time half of
+// the commit check. A grant that no longer holds refuses the call; for a native verb only a positive grant holds.
+func (s *Server) reauthorize(pol local.Policy, p local.Principal, verb *Verb, w *wire.Call, args Args) error {
+	caller := authz.Caller{Team: pol.UsersGID != nil}
+	if p.Role == local.RoleAdmin || p.Role == local.RoleMember {
+		caller.Account = p.Account
+	}
+	if d := authz.Hidden(caller, verb.Name, s.cfg.Facts); d != nil {
+		return d
+	}
+	switch v := authz.Decide(caller, &authz.Request{Verb: verb.Name, Sub: args.Sub(), Device: string(w.Device),
+		Force: args.Force(), Flags: args.Flags(), Read: isRead(verb.Name), RunOwnerOnly: w.RunOwnerOnly}, s.cfg.Facts).(type) {
+	case authz.Denied:
+		return v.Denial
+	case authz.LegacyOnly:
+		if verb.Impl == ImplGo || !v.Valid() {
+			return errors.New("the call is no longer authorized")
+		}
+	case authz.Allowed:
+		if !v.Valid() {
+			return errors.New("the call is no longer authorized")
+		}
+	}
+	return nil
+}
+
+func (s *Server) takeSlot(uid uint32) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if uid != 0 && s.perUID[uid] >= MaxPerUID {
+		return false
+	}
+	s.perUID[uid]++
+	return true
+}
+
+// Slots is how many connections uid holds now (tests wait on it instead of on time).
+func (s *Server) Slots(uid uint32) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.perUID[uid]
+}
+
+func (s *Server) dropSlot(uid uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.perUID[uid]--; s.perUID[uid] <= 0 {
+		delete(s.perUID, uid)
+	}
+}
+
+func usage(msg string) *wire.Error {
+	return &wire.Error{Code: wire.CodeUsage, Message: msg, Effect: wire.EffectNone}
+}
+
+func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool, w *wire.Call, files []*os.File,
+	step func(CallEvent)) {
+	started := time.Now()
+	if !s.State().Admits() {
+		step(CeRefused)
+		s.refuse(c, string(w.Verb), w.Output, &wire.Error{Code: wire.CodeServiceRestarting, Message: "the Frostline service is restarting; nothing was sent",
+			Effect: wire.EffectNone}, exitFor(wire.CodeServiceRestarting))
+		return
+	}
+	verb, ok := s.cfg.Verbs.Lookup(string(w.Verb))
+	if !ok {
+		step(CeRefused)
+		s.refuse(c, string(w.Verb), w.Output, usage("unknown command "+string(w.Verb)), 2)
+		return
+	}
+	if err := s.cfg.EnvKeep.Check(w.Env); err != nil {
+		step(CeRefused)
+		s.refuse(c, string(w.Verb), w.Output, usage(err.Error()), 2)
+		return
+	}
+	allowAuto := verb.Name != "add"
+	if problem := authz.DeviceNameError(string(w.Device), allowAuto); problem != "" {
+		step(CeRefused)
+		s.refuse(c, string(w.Verb), w.Output, usage(problem), 2) // before anything is allocated for the name
+		return
+	}
+	caller := authz.Caller{Team: team}
+	if p.Role == local.RoleAdmin || p.Role == local.RoleMember {
+		caller.Account = p.Account
+	}
+	if d := authz.Hidden(caller, verb.Name, s.cfg.Facts); d != nil {
+		step(CeRefused)
+		s.deny(c, w, caller.Account, d)
+		return
+	}
+	decode := s.cfg.Decoders[verb.Name]
+	if decode == nil {
+		step(CeRefused)
+		s.refuse(c, string(w.Verb), w.Output, usage(verb.Name+" is not available through the Frostline service yet"), 2)
+		return
+	}
+	if len(files) > 0 {
+		step(CeRefused)
+		s.refuse(c, string(w.Verb), w.Output, usage("input files are not accepted by the Frostline service yet"), 2)
+		return
+	}
+	args, err := decode(w.Args)
+	if err != nil {
+		step(CeRefused)
+		s.refuse(c, string(w.Verb), w.Output, usage(err.Error()), 2)
+		return
+	}
+	step(CeDecoded)
+	env := map[string]string{}
+	for k, v := range w.Env {
+		env[k] = v
+	}
+	var note string
+	if team && caller.Account != "" && !authz.IsAdmin(caller, s.cfg.Facts) {
+		note = DropMemberChildEnv(env)
+	}
+	verdict := authz.Decide(caller, &authz.Request{Verb: verb.Name, Sub: args.Sub(), Device: string(w.Device),
+		Force: args.Force(), Flags: args.Flags(), Read: isRead(verb.Name), RunOwnerOnly: w.RunOwnerOnly}, s.cfg.Facts)
+	var grant authz.Allowed
+	var deferred authz.LegacyOnly
+	switch v := verdict.(type) {
+	case authz.Denied:
+		step(CeRefused)
+		s.deny(c, w, caller.Account, v.Denial)
+		return
+	case authz.LegacyOnly:
+		deferred = v
+	case authz.Allowed:
+		grant = v
+	}
+	// A native handler runs only on a positive grant; a deferral is the legacy CLI's to decide, never a native allowance.
+	if verb.Impl == ImplGo && !grant.Valid() {
+		step(CeRefused)
+		s.deny(c, w, caller.Account, &authz.Denial{Message: "this call needs a check Frostline cannot make yet; nothing was done",
+			Next: "frostline devices"})
+		return
+	}
+	if !grant.Valid() && !deferred.Valid() {
+		return // unreachable: Decide made the verdict
+	}
+	step(CeAuthorized)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	var deadline time.Time
+	if w.DeadlineMS > 0 {
+		deadline = started.Add(time.Duration(w.DeadlineMS) * time.Millisecond)
+	} else if verb.Impl == ImplGo && verb.Guard.DefaultDeadlineS != nil {
+		deadline = started.Add(time.Duration(*verb.Guard.DefaultDeadlineS * float64(time.Second)))
+	}
+	if !deadline.IsZero() {
+		var stop context.CancelFunc
+		ctx, stop = context.WithDeadline(ctx, deadline)
+		defer stop()
+	}
+	device := w.Device
+	if device == "" {
+		// A call that names no device runs on the caller's default device, which the CLI resolves: each account gets its
+		// own lane, so one member's calls never fill another's queue.
+		device = wire.DeviceID("-" + strconv.FormatUint(uint64(p.UID), 10))
+	}
+	class := Shared
+	if verb.Impl == ImplGo && !isRead(verb.Name) && verb.Guard.DeviceGate == "owner" {
+		class = Exclusive
+	}
+	// Read frames from the caller while the call waits and runs: stdin (for a verb that reads it), stdin_eof, cancel; a
+	// closed connection, or a frame the verb cannot take, cancels. The reader ends with the call.
+	var stdin *stdinQueue
+	if verb.Guard.Stdin {
+		stdin = newStdinQueue()
+	}
+	readerDone := make(chan struct{})
+	go func() { defer close(readerDone); s.readClient(c, stdin, cancel) }()
+	defer func() {
+		if stdin != nil {
+			stdin.close() // the handler's reads end
+		}
+		_ = wc.Unix().CloseRead() // the reader, which never blocks on the handler, returns from Recv
+		<-readerDone
+	}()
+	ticket, berr := s.sched.Admit(ctx, device, p.UID, class)
+	if berr != nil {
+		step(CeRefused)
+		s.refuse(c, string(w.Verb), w.Output, berr, exitFor(berr.Code))
+		return
+	}
+	defer ticket.Release()
+	step(CeQueued)
+	s.mu.Lock()
+	s.seq++
+	id := wire.CallID(fmt.Sprintf("%s-%d", string(w.ID), s.seq))
+	s.mu.Unlock()
+	if err := c.send(wire.Accepted{Call: id}); err != nil {
+		return
+	}
+	if note != "" {
+		_ = c.send(wire.Err{B64: []byte(note)}) // the note the Python CLI printed for the same drop
+	}
+	var callStdin io.Reader
+	if stdin != nil {
+		callStdin = stdin
+	}
+	// commit is the last admission and authorization check, run by the handler (the legacy adapter: right before it
+	// starts the CLI) immediately before the call's external effect. See api/wire/SPEC.md, "Admission commit".
+	commit := func() error { return s.commitCheck(wc, p, &verb, w, args) }
+	call := &Call{Commit: commit, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env,
+		Principal: p, Deadline: deadline, ID: id, Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
+		TTY: w.TTY, Gen: ticket.Gen}
+	mut := !isRead(verb.Name)
+	s.mu.Lock()
+	s.inflight[id] = &running{cancel: cancel, call: call, mut: mut}
+	if s.swept { // registered after the drain's cancellation sweep: it is cancelled here, under the same lock
+		cancel(errRestarting)
+	}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.inflight, id)
+		s.mu.Unlock()
+	}()
+	stopWatch := s.watch(ticket, device, id, deadline)
+	defer stopWatch()
+	// Admission is re-validated at dispatch: the sender may have sandboxed itself, exec'd or exited while queued, or the
+	// policy or its groups changed.
+	if err := s.admitSender(wc, p); err != nil {
+		step(CeRefused)
+		s.cfg.Log.Warn("sender no longer admitted at dispatch", "uid", p.UID, "why", err)
+		s.refuse(c, string(w.Verb), w.Output, &wire.Error{Code: wire.CodeDenied, Message: local.RefusedMessage,
+			Effect: wire.EffectNone}, local.RefusedExit)
+		return
+	}
+	if err := ctx.Err(); err != nil {
+		step(CeCancelled)
+		s.refuse(c, string(w.Verb), w.Output, &wire.Error{Code: wire.CodeDeadline, Message: "the call ended before it ran; nothing was sent",
+			Effect: wire.EffectNone}, exitFor(wire.CodeDeadline))
+		return
+	}
+	step(CeStarted)
+	var out Outcome
+	switch verb.Impl {
+	case ImplGo:
+		h := s.cfg.Handlers[verb.Name]
+		if h == nil {
+			out = Outcome{Code: 22, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: verb.Name + " has no Go handler", Effect: wire.EffectNone}}
+		} else {
+			out = s.runRecovered(ctx, h, call)
+		}
+	case ImplLegacy:
+		out = s.cfg.Legacy.Run(ctx, call)
+	}
+	out = s.settle(ctx, out, mut)
+	switch {
+	case out.Err != nil && out.Err.Code == wire.CodeOutcomeUnknown:
+		step(CeLost)
+	case out.Err != nil && out.Err.Code == wire.CodeServiceRestarting:
+		step(CeDrain)
+	case out.Err != nil && out.Err.Code == wire.CodeDeadline:
+		step(CeDeadline)
+	case errors.Is(context.Cause(ctx), errCancelled):
+		step(CeCancelled)
+	default:
+		step(CeFinished)
+	}
+	_ = c.send(wire.Exit{Code: out.Code, Result: out.Result, Error: out.Err,
+		Timing: wire.Timing{DispatchNS: time.Since(started).Nanoseconds() - out.DeviceNS, DeviceNS: out.DeviceNS}})
+}
+
+// settle maps how the context ended onto the outcome: a drain ends a read ServiceRestarting and a started mutation
+// OutcomeUnknown; a deadline likewise ends a started mutation OutcomeUnknown.
+func (s *Server) settle(ctx context.Context, out Outcome, mut bool) Outcome {
+	cause := context.Cause(ctx)
+	switch {
+	case cause == nil || errors.Is(cause, context.Canceled) && ctx.Err() == nil:
+		return out
+	case errors.Is(cause, errRestarting) && mut && out.Started:
+		return Outcome{Code: exitFor(wire.CodeOutcomeUnknown), Err: &wire.Error{Code: wire.CodeOutcomeUnknown,
+			Message: "the service restarted while the call ran; it may have taken effect: look up its receipt", Effect: wire.EffectUnknown}}
+	case errors.Is(cause, errRestarting):
+		return Outcome{Code: exitFor(wire.CodeServiceRestarting), Err: &wire.Error{Code: wire.CodeServiceRestarting,
+			Message: "the service restarted while the call ran; run it again", Effect: wire.EffectNone}}
+	case errors.Is(cause, context.DeadlineExceeded) && mut && out.Started:
+		return Outcome{Code: exitFor(wire.CodeOutcomeUnknown), Err: &wire.Error{Code: wire.CodeOutcomeUnknown,
+			Message: "the call's deadline passed while it ran; it may have taken effect: look up its receipt", Effect: wire.EffectUnknown}}
+	case errors.Is(cause, context.DeadlineExceeded):
+		return Outcome{Code: exitFor(wire.CodeDeadline), Err: &wire.Error{Code: wire.CodeDeadline,
+			Message: "the call's deadline passed", Effect: wire.EffectNone}}
+	default:
+		return out // cancelled by the caller: the handler's own exit (130 for the legacy CLI)
+	}
+}
+
+func (s *Server) runRecovered(ctx context.Context, h Handler, c *Call) (out Outcome) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.cfg.Log.Error("handler panic", "verb", c.Verb, "call", c.ID, "panic", r)
+			out = Outcome{Code: exitFor(wire.CodeDeviceFailure), Err: &wire.Error{Code: wire.CodeDeviceFailure,
+				Message: "the service failed while it served " + string(c.Verb), Effect: wire.EffectUnknown}}
+		}
+	}()
+	return h(ctx, c)
+}
+
+// watch is the stuck-call watchdog: a call still running WatchdogGrace past its deadline is logged with every goroutine's
+// stack and wedges its device until it ends.
+func (s *Server) watch(t *Ticket, device wire.DeviceID, id wire.CallID, deadline time.Time) func() {
+	if deadline.IsZero() {
+		return func() {}
+	}
+	timer := time.AfterFunc(time.Until(deadline)+WatchdogGrace, func() {
+		if !t.Wedge(id) {
+			return // the call ended meanwhile: nothing to wedge
+		}
+		var dump strings.Builder
+		_ = pprof.Lookup("goroutine").WriteTo(&dump, 2)
+		s.cfg.Log.Error("stuck call", "call", id, "device", device, "past_deadline", WatchdogGrace, "goroutines", dump.String())
+	})
+	return func() { timer.Stop() }
+}
+
+// readClient forwards the caller's frames for one call. It never waits on the handler: stdin is queued (bounded), so a
+// cancel, a disconnect or a frame from another process is always read. stdin is nil for a verb that reads none: a stdin
+// frame then cancels the call, as does data after stdin_eof, a backlog past MaxStdinBacklog, a closed connection or a
+// malformed frame.
+func (s *Server) readClient(c *conn, stdin *stdinQueue, cancel context.CancelCauseFunc) {
+	if err := c.w.SetReadDeadline(time.Time{}); err != nil {
+		cancel(errCancelled)
+		return
+	}
+	for {
+		f, files, err := c.w.Recv()
+		for _, file := range files {
+			_ = file.Close()
+		}
+		if err != nil {
+			cancel(errCancelled)
+			return
+		}
+		switch v := f.(type) {
+		case wire.Stdin:
+			if stdin == nil || stdin.push(v.B64) != nil {
+				cancel(errCancelled)
+				return
+			}
+		case wire.StdinEOF:
+			if stdin != nil {
+				stdin.closeWrite()
+			}
+		case wire.Cancel:
+			cancel(errCancelled)
+		default:
+			cancel(errCancelled)
+			return
+		}
+	}
+}
+
+// deny answers an authz refusal in the CLI's words: the JSON object frostline_core._refuse emits, exit 2.
+func (s *Server) deny(c *conn, w *wire.Call, account string, d *authz.Denial) {
+	obj := map[string]any{"ok": false, "cmd": string(w.Verb), "error": "permission", "message": d.Message, "next": d.Next,
+		"caller": account}
+	if string(w.Device) != "" {
+		obj["device"] = string(w.Device)
+		obj["owner"] = nil
+		if d.Owner != "" {
+			obj["owner"] = d.Owner
+		}
+	}
+	data, err := json.Marshal(obj)
+	if err != nil {
+		data = nil
+	}
+	var text string
+	if w.Output == wire.OutputJSON {
+		text = string(data) + "\n"
+	} else {
+		text = "frostline: " + sentence(d.Message) + "\n  Next:  " + d.Next + "\n"
+	}
+	_ = c.send(wire.Err{B64: []byte(text)})
+	_ = c.send(wire.Exit{Code: 2, Error: &wire.Error{Code: wire.CodeDenied, Message: d.Message, Effect: wire.EffectNone, Data: data}})
+}
+
+func sentence(m string) string {
+	m = strings.TrimSpace(m)
+	if m == "" {
+		return "Something went wrong."
+	}
+	m = strings.ToUpper(m[:1]) + m[1:]
+	if strings.HasSuffix(m, ".") || strings.HasSuffix(m, "?") || strings.HasSuffix(m, "!") || strings.HasSuffix(m, ")") {
+		return m
+	}
+	return m + "."
+}
+
+func isRead(verb string) bool { return authz.IsRead(verb) }

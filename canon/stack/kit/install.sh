@@ -96,6 +96,14 @@ if [ "$MODE" = uninstall ]; then
   fi
   echo "$OUT" | sed -n 's/.*"units_removed": *\[//p' >/dev/null 2>&1 || true
   echo "install.sh: guard units removed ($OUT)"
+  # The box service's units live outside the kit directories too.
+  if [ -e /etc/systemd/system/frostline-core.service ] || [ -e /etc/systemd/system/frostline-core.socket ]; then
+    systemctl disable --now frostline-core.service frostline-core.socket >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/frostline-core.service /etc/systemd/system/frostline-core.socket /etc/frostline/callers.json \
+      /etc/tmpfiles.d/frostline.conf /etc/frostline/core-switch.lock
+    systemctl daemon-reload
+    echo "install.sh: frostline-core units removed"
+  fi
   echo "install.sh: a full uninstall still removes $PREFIX, $STATE and /etc/sudoers.d/frostline."
   exit 0
 fi
@@ -719,6 +727,24 @@ else doit "Sudo rules${ADMIN:+ (incl. $ADMIN runs frostline)}" sh -c 'chmod 0440
 rm -f "$SUDOERS_TMP"   # L4-0240: a plan run (or a refused draft) leaves no file behind
 
 # ---- 6. files ---------------------------------------------------------------------------------------------------------
+# The box service is held for the whole switch by a root-owned lock, then stopped, socket included. Both units carry
+# ConditionPathExists=!/etc/frostline/core-switch.lock and frostline-core refuses to serve while it exists, so no start, by a
+# connection, a dependency or by hand, runs against a half-replaced kit, whether it was running or not. (Runtime masks do
+# not hold: units in /etc/systemd/system take precedence over masks in /run.) The units step below removes the lock only
+# after the new units are written. A failed install leaves the lock, so the core stays down, across reboots too, until the
+# next install (fail closed). Its directories are
+# made first, root's, so they exist before any device of the new kit can start: /etc/frostline (the caller policy) and
+# /run/frostline (the socket; nsguard masks it in every guarded tree, and masks only what exists), recreated at each
+# boot by tmpfiles before any user manager runs.
+CORE_HOLD_SH='set -e
+install -d -o root -g root -m 0755 /etc/frostline
+printf "%s\n" "d /run/frostline 0755 root root -" > /etc/tmpfiles.d/frostline.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/frostline.conf
+install -o root -g root -m 0644 /dev/null /etc/frostline/core-switch.lock
+if [ -e /etc/systemd/system/frostline-core.socket ] || [ -e /etc/systemd/system/frostline-core.service ]; then
+  systemctl stop frostline-core.socket frostline-core.service
+fi'
+doit "Hold the Frostline core for the switch" sh -c "$CORE_HOLD_SH"
 if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's devices and background jobs run in the service user's own systemd manager
   SVC_UID=$(id -u "$SVC_USER")
   # canon4.34: the background shared-cache job setup starts runs outside that manager and outlived it: after an update it kept the
@@ -737,7 +763,7 @@ fi
 if [ "$RESUME" = 0 ]; then
   doit "Files in $PREFIX" sh -c "mkdir -p '$PREFIX' && tar -xf '$KIT' -C '$PREFIX' --no-same-owner && chown -R root:root '$PREFIX' && chmod -R a+rX,go-w '$PREFIX'"
 fi
-doit "State in $STATE" sh -c "mkdir -p /etc/frostline && printf '%s\n' '$STATE' > /etc/frostline/state && printf '%s\n' '$PREFIX' > /etc/frostline/home && printf '%s\n' '$SVC_USER' > /etc/frostline/user && chmod 0644 /etc/frostline/state /etc/frostline/home /etc/frostline/user"
+doit "State in $STATE" sh -c "install -d -o root -g root -m 0755 /etc/frostline && printf '%s\n' '$STATE' > /etc/frostline/state && printf '%s\n' '$PREFIX' > /etc/frostline/home && printf '%s\n' '$SVC_USER' > /etc/frostline/user && chmod 0644 /etc/frostline/state /etc/frostline/home /etc/frostline/user"
 doit "State folders in $STATE" state_dirs "$STATE" "$STATE/home" "$STATE/cache" "$STATE/apps" "$STATE/logs"
 # lab 4 L4-0243 (review #4 F2): the image store, made by root (root-owned 0755 from the start; mkdir never follows a link and
 # an existing entry is left alone: frostline_mount.py checks it on a descriptor before every use)
@@ -759,6 +785,37 @@ fi
 if [ "$PHASE" = preflight ] || [ -f "$PREFIX/install/systemd/frostline-gc.timer" ]; then
   doit "Daily cleanup timer" sh -c "cp '$PREFIX/install/systemd/frostline-gc.service' '$PREFIX/install/systemd/frostline-gc.timer' /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now frostline-gc.timer"
 else warn "systemd" "the kit has no install/systemd units: daily cleanup skipped"; fi
+# ---- 7b. the box service (frostline-core) ----------------------------------------------------------------------------
+# The caller policy as data, from the same variables as the sudoers rules above: the admin who runs frostline (unless
+# --no-admin-rule), the users group on a team box, the service user. frostline-core admits peers on
+# /run/frostline/core.sock by their kernel credentials against it (design §3). Root-owned, 0644, replaced atomically.
+CALLERS=/etc/frostline/callers.json
+CALLERS_SH='set -e
+admin=null; users=null
+if [ "$2" = 1 ] && [ -n "$3" ]; then admin=$(id -u "$3"); fi
+if [ "$4" = 1 ]; then users=$(getent group frostline-users | cut -d: -f3); fi
+tmp=$(mktemp "$(dirname "$1")/.callers.XXXXXXXX")
+printf "{\"admin_uid\":%s,\"users_gid\":%s,\"svc_uid\":%s}\n" "$admin" "$users" "$(id -u "$5")" > "$tmp"
+chmod 0644 "$tmp" && mv -f "$tmp" "$1"'
+# The units are filled in with the service user and prefix. A restart drains frostline-core (5 s) while systemd keeps the
+# socket, so callers wait instead of being refused; devices run in the service user's own manager and are not touched.
+CORE_UNITS_SH='set -e
+u=$(id -u "$1")
+for f in frostline-core.socket frostline-core.service; do
+  sed -e "s|@SVC_USER@|$1|g" -e "s|@SVC_UID@|$u|g" -e "s|@PREFIX@|$2|g" "$2/install/systemd/$f" > "/etc/systemd/system/$f"
+done
+systemctl daemon-reload
+rm -f /etc/frostline/core-switch.lock
+systemctl enable frostline-core.socket frostline-core.service
+systemctl start frostline-core.socket
+systemctl restart frostline-core.service'
+if [ "$PHASE" = preflight ] || [ -f "$PREFIX/install/systemd/frostline-core.service" ]; then
+  doit "Caller policy ($CALLERS)" sh -c "$CALLERS_SH" _ "$CALLERS" "$ADMIN_RULE" "$ADMIN" "$TEAM" "$SVC_USER"
+  doit "Frostline core service (/run/frostline/core.sock)" sh -c "$CORE_UNITS_SH" _ "$SVC_USER" "$PREFIX"
+else
+  doit "Release the Frostline core switch lock" rm -f /etc/frostline/core-switch.lock
+  warn "systemd" "the kit has no frostline-core units: the box service is not installed"
+fi
 # canon4.26: a runtime image (setup --import-image) is mounted again at boot by the kit's mount helper (root, loop, ro)
 if [ "$PHASE" = preflight ] || grep -q "image-boot" "$PREFIX/stack/tools/frostline_mount.py" 2>/dev/null; then
   IMG_UNIT="[Unit]

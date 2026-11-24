@@ -1,0 +1,424 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"net"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"frostline/adapters/hostfacts"
+	"frostline/adapters/legacy"
+	"frostline/api/local"
+	"frostline/api/wire"
+	"frostline/schema"
+	"frostline/service"
+)
+
+// box is a service on a temp socket, composed from the real adapters, with a shell script standing in for the Python CLI.
+type box struct {
+	reads  *countingPolicy // every read of the caller policy
+	srv    *service.Server
+	served chan error
+	sock   string
+	state  string
+}
+
+// countingPolicy counts the reads of a policy source.
+type countingPolicy struct {
+	p local.PolicySource
+	n atomic.Int64
+}
+
+func (c *countingPolicy) Current() (local.Policy, error) {
+	c.n.Add(1)
+	return c.p.Current()
+}
+
+const fakeCLI = `#!/bin/sh
+case "$*" in
+  *sleep*) trap 'exit 130' INT; sleep 30 & wait ;;
+esac
+echo "argv:$*"
+echo "user:${SUDO_USER:-none}"
+exit 3
+`
+
+func u32(v uint32) *uint32 { return &v }
+
+func me(t *testing.T) (uint32, uint32, string) {
+	u, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid, _ := strconv.ParseUint(u.Uid, 10, 32)
+	gid, _ := strconv.ParseUint(u.Gid, 10, 32)
+	return uint32(uid), uint32(gid), u.Username //nolint:gosec // parsed as 32-bit
+}
+
+// newBox: team mode puts the test's own account in frostline-users (by its primary group, which the live database and
+// the kernel both report) beside alice, who owns device "alice"; otherwise the test's account is the service user.
+func newBox(t *testing.T, team bool, drain time.Duration) *box {
+	t.Helper()
+	return newBoxWith(t, team, drain, nil)
+}
+
+// newBoxWith makes the verbs in native Go verbs served by the given handlers.
+func newBoxWith(t *testing.T, team bool, drain time.Duration, native map[string]service.Handler) *box {
+	t.Helper()
+	dir := t.TempDir()
+	uid, gid, name := me(t)
+	cli := filepath.Join(dir, "frostline")
+	must(t, os.WriteFile(cli, []byte(fakeCLI), 0o700)) //nolint:gosec // test script
+	state := filepath.Join(dir, "state")
+	must(t, os.MkdirAll(filepath.Join(state, "devices", "alice"), 0o700))
+	must(t, os.WriteFile(filepath.Join(state, "devices", "alice", "owner.json"), []byte(`{"owner":"alice"}`), 0o600))
+	group := filepath.Join(dir, "group")
+	passwd := filepath.Join(dir, "passwd")
+	g := ""
+	if team {
+		g = "frostline-users:x:" + strconv.Itoa(int(gid)) + ":alice," + name + "\nfrostline-admin:x:4999:\n"
+	}
+	must(t, os.WriteFile(group, []byte(g), 0o600))
+	must(t, os.WriteFile(passwd, []byte(name+":x:"+strconv.Itoa(int(uid))+":"+strconv.Itoa(int(gid))+"::/:/bin/sh\nalice:x:5001:5001::/:/bin/sh\n"), 0o600))
+	pol := local.Policy{SvcUID: uid}
+	if team {
+		pol = local.Policy{SvcUID: 4242, UsersGID: u32(gid)}
+	}
+	rows := []service.Verb{
+		{Name: "tap", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
+		{Name: "look", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
+		{Name: "_supervise", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "runtime/admin"}},
+		{Name: "mcp", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member", Stdin: true}},
+	}
+	for i := range rows {
+		if native[rows[i].Name] != nil {
+			rows[i].Impl = service.ImplGo
+		}
+	}
+	verbs := service.NewManifest(rows, nil)
+	keep, err := service.ParseEnvKeep([]byte(`["FROSTLINE_DEVICE","FROSTLINE_CHILD_ENV_*","NO_COLOR"]`))
+	must(t, err)
+	runner := &legacy.Runner{Wrapper: cli, Home: dir, State: state, SvcName: name, SvcHome: dir, RuntimeDir: "/run/user/0"}
+	reads := &countingPolicy{p: local.StaticPolicy(pol)}
+	srv := service.NewServer(&service.Config{Policies: reads, Accounts: local.SystemAccounts(), Verbs: verbs,
+		Decoders: decoders(native), Facts: hostfacts.Host{State: state, GroupFile: group, PasswdFile: passwd},
+		Legacy: legacyBridge{r: runner}, EnvKeep: keep, DrainCap: drain, Handlers: native})
+	sock := shortSocket(t)
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	must(t, err)
+	must(t, local.PassSenders(l))
+	must(t, os.Chmod(sock, 0o666)) //nolint:gosec // the socket unit's SocketMode
+	must(t, srv.Step(service.EvOpened))
+	must(t, srv.Step(service.EvProbed))
+	b := &box{reads: reads, srv: srv, sock: sock, state: state, served: make(chan error, 1)}
+	go func() { b.served <- srv.Serve(l) }()
+	t.Cleanup(func() {
+		if srv.State() != service.Stopped {
+			srv.Stop()
+		}
+		_ = l.Close()
+	})
+	return b
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+type reply struct {
+	exit     *wire.Exit
+	out      string
+	errText  string
+	accepted bool
+}
+
+func dial(t *testing.T, sock string) *wire.Conn {
+	t.Helper()
+	c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: sock, Net: "unix"})
+	must(t, err)
+	w := wire.NewClientConn(c)
+	t.Cleanup(func() { _ = w.Close() })
+	must(t, w.SetReadDeadline(time.Now().Add(20*time.Second)))
+	return w
+}
+
+func call(verb, device, args string, env map[string]string) wire.Call {
+	return wire.Call{V: 1, ID: "t1", Verb: wire.VerbName(verb), Args: json.RawMessage(args), Device: wire.DeviceID(device), Reply: wire.ReplyText,
+		Output: wire.OutputJSON, Env: env, Cwd: "/"}
+}
+
+func collect(t *testing.T, w *wire.Conn) reply {
+	t.Helper()
+	var r reply
+	for {
+		f, files, err := w.Recv()
+		for _, f := range files {
+			_ = f.Close()
+		}
+		if err != nil {
+			return r
+		}
+		switch v := f.(type) {
+		case wire.Accepted:
+			r.accepted = true
+		case wire.Out:
+			r.out += string(v.B64)
+		case wire.Err:
+			r.errText += string(v.B64)
+		case wire.Exit:
+			r.exit = &v
+		default:
+		}
+	}
+}
+
+func roundTrip(t *testing.T, sock string, c wire.Call) reply { //nolint:gocritic // a test helper
+	t.Helper()
+	w := dial(t, sock)
+	must(t, w.Send(c))
+	return collect(t, w)
+}
+
+func TestLegacyTapThroughTheService(t *testing.T) {
+	b := newBox(t, false, time.Second)
+	r := roundTrip(t, b.sock, call("tap", "d1", `{"x":10,"y":20.5,"hold":600}`, map[string]string{"NO_COLOR": "1"}))
+	if r.exit == nil || r.exit.Code != 3 || !r.accepted {
+		t.Fatalf("%+v", r)
+	}
+	if r.out != "argv:--device d1 tap --hold=600 10 20.5\nuser:none\n" {
+		t.Fatalf("%q", r.out)
+	}
+	if r.exit.Timing.DispatchNS <= 0 {
+		t.Fatalf("%+v", r.exit.Timing)
+	}
+}
+
+func TestThreatModel(t *testing.T) {
+	b := newBox(t, true, time.Second)
+	_, _, name := me(t)
+	t.Run("a member's call carries the member's identity to the CLI", func(t *testing.T) {
+		r := roundTrip(t, b.sock, call("tap", "", `{}`, nil))
+		if r.exit == nil || !strings.Contains(r.out, "user:"+name+"\n") {
+			t.Fatalf("%+v", r)
+		}
+	})
+	t.Run("another member's device is refused", func(t *testing.T) {
+		r := roundTrip(t, b.sock, call("tap", "alice", `{"x":1,"y":2}`, nil))
+		if r.exit == nil || r.exit.Code != 2 || r.exit.Error.Code != wire.CodeDenied || r.accepted {
+			t.Fatalf("%+v", r)
+		}
+		if !strings.Contains(r.errText, `"error":"permission"`) || !strings.Contains(r.errText, "device alice (it belongs to alice) is not yours") {
+			t.Fatalf("%q", r.errText)
+		}
+	})
+	t.Run("another member's screen is refused", func(t *testing.T) {
+		r := roundTrip(t, b.sock, call("look", "alice", `{}`, nil))
+		if r.exit == nil || r.exit.Code != 2 || r.accepted {
+			t.Fatalf("%+v", r)
+		}
+	})
+	t.Run("an env key outside the allowlist is refused", func(t *testing.T) {
+		for _, k := range []string{"SUDO_USER", "FROSTLINE_GATED", "LD_PRELOAD", "FROSTLINE_HOME"} {
+			r := roundTrip(t, b.sock, call("tap", "", `{}`, map[string]string{k: "x"}))
+			if r.exit == nil || r.exit.Code != 2 || r.exit.Error.Code != wire.CodeUsage || r.accepted {
+				t.Fatalf("%s: %+v", k, r)
+			}
+		}
+	})
+	t.Run("a member's child-env path is dropped with the CLI's note", func(t *testing.T) {
+		r := roundTrip(t, b.sock, call("tap", "", `{}`, map[string]string{"FROSTLINE_CHILD_ENV_X": "/home/alice"}))
+		if r.exit == nil || !strings.Contains(r.errText, "dropped: FROSTLINE_CHILD_ENV_X") {
+			t.Fatalf("%+v", r)
+		}
+	})
+	t.Run("an internal verb is refused", func(t *testing.T) {
+		r := roundTrip(t, b.sock, call("_supervise", "", `{}`, nil))
+		if r.exit == nil || r.exit.Code != 2 || !strings.Contains(r.errText, "runtime's own command") {
+			t.Fatalf("%+v", r)
+		}
+	})
+	t.Run("an unknown verb is refused", func(t *testing.T) {
+		r := roundTrip(t, b.sock, call("prewarm", "", `{}`, nil))
+		if r.exit == nil || r.exit.Code != 2 || r.accepted {
+			t.Fatalf("%+v", r)
+		}
+	})
+	t.Run("unknown args are refused", func(t *testing.T) {
+		r := roundTrip(t, b.sock, call("tap", "", `{"x":1,"bogus":true}`, nil))
+		if r.exit == nil || r.exit.Error.Code != wire.CodeUsage || r.accepted {
+			t.Fatalf("%+v", r)
+		}
+	})
+	raw := func(t *testing.T, payload string) reply {
+		w := dial(t, b.sock)
+		hdr := []byte{byte(len(payload) >> 24), byte(len(payload) >> 16), byte(len(payload) >> 8), byte(len(payload))}
+		_, err := w.Unix().Write(append(hdr, payload...))
+		must(t, err)
+		return collect(t, w)
+	}
+	good, err := wire.Encode(call("tap", "", `{}`, nil))
+	must(t, err)
+	t.Run("a duplicate JSON key closes the connection unanswered", func(t *testing.T) {
+		dup := strings.Replace(string(good), `"verb":"tap"`, `"verb":"look","verb":"tap"`, 1)
+		if r := raw(t, dup); r.exit != nil || r.accepted {
+			t.Fatalf("%+v", r)
+		}
+	})
+	t.Run("an identity field closes the connection unanswered", func(t *testing.T) {
+		if r := raw(t, strings.Replace(string(good), `"cwd"`, `"user":"root","cwd"`, 1)); r.exit != nil {
+			t.Fatalf("%+v", r)
+		}
+	})
+	t.Run("an oversized frame is refused before its body", func(t *testing.T) {
+		w := dial(t, b.sock)
+		_, err := w.Unix().Write([]byte{0, 1, 0, 1}) // 65537 bytes announced, none sent
+		must(t, err)
+		if r := collect(t, w); r.exit != nil {
+			t.Fatalf("%+v", r)
+		}
+	})
+}
+
+func TestNoNewPrivsPeerGetsTheRefusal(t *testing.T) {
+	b := newBox(t, false, time.Second)
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$") //nolint:gosec // the test binary itself
+	cmd.Env = append(os.Environ(), "FROSTLINE_TEST_NNP_DIAL="+b.sock)
+	out, err := cmd.CombinedOutput()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 125 {
+		t.Fatalf("%v %s", err, out)
+	}
+}
+
+// TestMain doubles as an NNP peer: it sets no_new_privs, calls, and exits with the service's exit code.
+func TestMain(m *testing.M) {
+	helperMain()
+	if sock := os.Getenv("FROSTLINE_TEST_NNP_DIAL"); sock != "" {
+		if _, _, e := syscall.RawSyscall6(syscall.SYS_PRCTL, 38, 1, 0, 0, 0, 0); e != 0 {
+			os.Exit(3)
+		}
+		c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: sock, Net: "unix"})
+		if err != nil {
+			os.Exit(4)
+		}
+		w := wire.NewClientConn(c)
+		_ = w.Send(call("tap", "", `{}`, nil))
+		for {
+			f, _, err := w.Recv()
+			if err != nil {
+				os.Exit(5)
+			}
+			if e, ok := f.(wire.Exit); ok {
+				if e.Error == nil || e.Error.Code != wire.CodeDenied {
+					os.Exit(6)
+				}
+				os.Exit(e.Code)
+			}
+		}
+	}
+	os.Exit(m.Run())
+}
+
+func TestPerUIDConnectionCap(t *testing.T) {
+	b := newBox(t, false, time.Second)
+	var conns []*wire.Conn
+	for range service.MaxPerUID {
+		w := dial(t, b.sock) // each holds a slot while it has not sent its call
+		conns = append(conns, w)
+	}
+	// Wait until the service holds all eight (not a fixed time: under load the handlers start late).
+	uid, _, _ := me(t)
+	for end := time.Now().Add(10 * time.Second); b.srv.Slots(uid) < service.MaxPerUID; {
+		if time.Now().After(end) {
+			t.Fatalf("the service holds %d of %d slots", b.srv.Slots(uid), service.MaxPerUID)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	w := dial(t, b.sock)
+	r := collect(t, w)
+	if r.exit == nil || r.exit.Error.Code != wire.CodeBusy {
+		t.Fatalf("%+v", r)
+	}
+	_ = conns
+}
+
+func TestDrainEndsCallsInFlight(t *testing.T) {
+	b := newBox(t, false, 300*time.Millisecond)
+	var wg sync.WaitGroup
+	replies := make([]reply, 2)
+	for i, verb := range []string{"tap", "look"} {
+		args := `{"text":"sleep"}`
+		if verb == "look" {
+			args = `{}`
+		}
+		c := call(verb, "d"+strconv.Itoa(i), args, nil)
+		if verb == "look" {
+			c.Device = wire.DeviceID("sleep") // the fake CLI sleeps when "sleep" is in its argv
+		}
+		w := dial(t, b.sock)
+		must(t, w.Send(c))
+		if f, _, err := w.Recv(); err != nil || f.Type() != wire.TAccepted {
+			t.Fatalf("%s not accepted: %v %v", verb, f, err) // both calls run before the stop
+		}
+		wg.Add(1)
+		go func() { defer wg.Done(); replies[i] = collect(t, w) }()
+	}
+	time.Sleep(300 * time.Millisecond)
+	start := time.Now()
+	b.srv.Stop()
+	wg.Wait()
+	if took := time.Since(start); took > 4*time.Second {
+		t.Fatalf("drain took %v", took)
+	}
+	tap, look := replies[0], replies[1]
+	if tap.exit == nil || tap.exit.Error == nil || tap.exit.Error.Code != wire.CodeOutcomeUnknown || tap.exit.Error.Effect != wire.EffectUnknown {
+		t.Fatalf("tap: %+v %+v", tap, tap.exit)
+	}
+	if look.exit == nil || look.exit.Error == nil || look.exit.Error.Code != wire.CodeServiceRestarting {
+		t.Fatalf("look: %+v", look)
+	}
+	if b.srv.State() != service.Stopped {
+		t.Fatal(b.srv.State())
+	}
+}
+
+// shortSocket is a socket path under /tmp: a test TMPDIR can exceed sun_path's 107 bytes.
+func shortSocket(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "flc") //nolint:usetesting // t.TempDir may be longer than sun_path allows
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return filepath.Join(dir, "s")
+}
+
+func catalog() *schema.Catalog {
+	c, err := schema.Commands()
+	if err != nil {
+		return &schema.Catalog{}
+	}
+	return &c
+}
+
+// decoders: the legacy verbs', and the schema decoder of every native verb a test registers.
+func decoders(native map[string]service.Handler) map[string]service.ArgsDecoder {
+	d := service.SchemaDecoders(catalog())
+	for name := range native {
+		d[name] = service.SchemaDecoder(catalog(), name)
+	}
+	return d
+}

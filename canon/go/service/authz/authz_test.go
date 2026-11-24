@@ -1,0 +1,243 @@
+package authz
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type fixture struct {
+	UIDs         map[string]uint32 `json:"uids"`
+	Admins       []string          `json:"admins"`
+	MembersField []string          `json:"members"`
+	Owners       map[string]string `json:"owners"`
+	Cases        []struct {
+		Denial     any       `json:"denial"`
+		Idle       *[]string `json:"idle"`
+		Live       *[]string `json:"live"`
+		Kind       string    `json:"kind"`
+		Caller     string    `json:"caller"`
+		Verb       string    `json:"verb"`
+		Sub        string    `json:"sub"`
+		Device     string    `json:"device"`
+		DeviceName string    `json:"device_name"`
+		Flags      []string  `json:"flags"`
+		Force      bool      `json:"force"`
+	} `json:"cases"`
+}
+
+func (x *fixture) InGroup(a, g string) (bool, error) {
+	for _, m := range x.Admins {
+		if g == AdminGroup && m == a {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+func (x *fixture) MemberList() ([]string, error) {
+	return append([]string(nil), x.MembersField...), nil
+}
+func (x *fixture) UID(a string) (uint32, bool, error) {
+	u, ok := x.UIDs[a]
+	return u, ok, nil
+}
+func (x *fixture) Owner(d string) (string, bool, error) {
+	o, ok := x.Owners[d]
+	return o, ok, nil
+}
+
+func load(t *testing.T) *fixture {
+	raw, err := os.ReadFile(filepath.Join("testdata", "users_cases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f fixture
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	return &f
+}
+
+// TestParityWithFrostlineUsers replays frostline_users.py's answers (testdata/gen_users_cases.py) through Decide. Allowed
+// and Denied must match Python's answer for both an idle and a live device, with the same words. LegacyOnly is allowed only
+// where Python's answer differs between an idle and a live device: everything decidable statically is decided.
+func TestParityWithFrostlineUsers(t *testing.T) {
+	fx := load(t)
+	counts := map[string]int{}
+	for _, c := range fx.Cases {
+		caller := Caller{Account: c.Caller, Team: true}
+		switch c.Kind {
+		case "device":
+			if c.Verb == "devices" || c.Verb == "look" || c.Verb == "screenshot" || c.Verb == "logs" {
+				continue // reads take the read gate in main(), not device_check; covered by the "read" cases
+			}
+			if strings.HasPrefix(c.Verb, "_") && !IsAdmin(caller, fx) {
+				continue // the hidden check refuses first; covered by the "hidden" cases
+			}
+			v := Decide(caller, &Request{Verb: c.Verb, Sub: c.Sub, Device: c.Device, Force: c.Force}, fx)
+			static := (c.Idle == nil) == (c.Live == nil) && (c.Idle == nil || (*c.Idle)[0] == (*c.Live)[0] && (*c.Idle)[1] == (*c.Live)[1])
+			switch d := v.(type) {
+			case LegacyOnly:
+				counts["legacy"]++
+				if static {
+					t.Errorf("%+v: Python answers the same idle and live (%v), Go defers", c, c.Idle)
+				}
+			case Allowed:
+				counts["allow"]++
+				if c.Idle != nil || c.Live != nil {
+					t.Errorf("%+v: Go allows, Python refuses (idle %v live %v)", c, c.Idle, c.Live)
+				}
+			case Denied:
+				counts["deny"]++
+				if !static || c.Idle == nil {
+					t.Errorf("%+v: Go denies (%s), Python idle %v live %v", c, d.Denial.Message, c.Idle, c.Live)
+				} else if d.Denial.Message != (*c.Idle)[0] || d.Denial.Next != (*c.Idle)[1] {
+					t.Errorf("%+v: words differ\n go %q %q\n py %q", c, d.Denial.Message, d.Denial.Next, *c.Idle)
+				}
+			}
+		case "read":
+			v := Decide(caller, &Request{Verb: "look", Device: c.Device, Read: true}, fx)
+			want, _ := c.Denial.(string)
+			d, denied := v.(Denied)
+			_, deferred := v.(LegacyOnly)
+			switch {
+			case denied && (want == "" || d.Denial.Message != want):
+				t.Errorf("read %s %s: go denies %q, python %q", c.Caller, c.Device, d.Denial.Message, want)
+			case !denied && !deferred && want != "":
+				t.Errorf("read %s %s: go allows, python %q", c.Caller, c.Device, want)
+			}
+			counts["read"]++
+		case "setup":
+			v := Decide(caller, &Request{Verb: c.Verb, Flags: c.Flags}, fx)
+			want, _ := c.Denial.([]any)
+			d, denied := v.(Denied)
+			if denied != (want != nil) || (denied && (d.Denial.Message != want[0] || d.Denial.Next != want[1])) {
+				t.Errorf("setup %s %s %v: go %T, python %v", c.Caller, c.Verb, c.Flags, v, want)
+			}
+			counts["setup"]++
+		case "hidden":
+			v := Decide(caller, &Request{Verb: c.Verb, Device: "x", Read: true}, fx)
+			want, _ := c.Denial.([]any)
+			d, denied := v.(Denied)
+			if denied != (want != nil) || (denied && (d.Denial.Message != want[0] || d.Denial.Next != want[1])) {
+				t.Errorf("hidden %s %s: go %T, python %v", c.Caller, c.Verb, v, want)
+			}
+			counts["hidden"]++
+		case "default":
+			if got := DefaultDevice(c.Caller, fx); got != c.DeviceName {
+				t.Errorf("default_device(%s) = %s, python %s", c.Caller, got, c.DeviceName)
+			}
+		case "fold":
+			if got := Fold(c.Caller); got != c.DeviceName {
+				t.Errorf("fold(%q) = %q, python %q", c.Caller, got, c.DeviceName)
+			}
+		}
+	}
+	t.Logf("%v", counts)
+	if counts["deny"] < 600 || counts["allow"] < 500 {
+		t.Fatalf("fixture too thin: %v", counts)
+	}
+}
+
+func TestSingleUserBoxAndServiceAllowEverything(t *testing.T) {
+	fx := load(t)
+	if _, ok := Decide(Caller{Team: true}, &Request{Verb: "down", Device: "alice"}, fx).(Allowed); !ok {
+		t.Fatal("service user refused")
+	}
+	if _, ok := Decide(Caller{Account: "bob"}, &Request{Verb: "down", Device: "alice"}, fx).(Allowed); !ok {
+		t.Fatal("single-user box refused")
+	}
+}
+
+func TestAnotherMembersDeviceIsRefusedAndAdminForceAllowed(t *testing.T) {
+	fx := load(t)
+	bob, carol := Caller{Account: "bob", Team: true}, Caller{Account: "carol", Team: true}
+	d, ok := Decide(bob, &Request{Verb: "tap", Device: "alice"}, fx).(Denied)
+	if !ok || d.Denial.Owner != "alice" {
+		t.Fatal("bob tapped alice's device")
+	}
+	if _, ok := Decide(bob, &Request{Verb: "tap", Device: "alice", Force: true}, fx).(Denied); !ok {
+		t.Fatal("a member's --force passed")
+	}
+	if a, ok := Decide(carol, &Request{Verb: "tap", Device: "alice", Force: true}, fx).(Allowed); !ok || !a.Valid() {
+		t.Fatal("an admin's --force refused")
+	}
+	if _, ok := Decide(bob, &Request{Verb: "look", Device: "alice", Read: true}, fx).(Denied); !ok {
+		t.Fatal("a member read another member's screen")
+	}
+	if (Allowed{}).Valid() || (LegacyOnly{}).Valid() {
+		t.Fatal("a verdict made outside Decide is valid")
+	}
+}
+
+// brokenFacts fails one kind of read.
+type brokenFacts struct {
+	*fixture
+	which string
+}
+
+var errRead = errors.New("unreadable")
+
+func (b brokenFacts) InGroup(a, g string) (bool, error) {
+	if b.which == "group" {
+		return false, errRead
+	}
+	return b.fixture.InGroup(a, g)
+}
+func (b brokenFacts) Owner(d string) (string, bool, error) {
+	if b.which == "owner" {
+		return "", false, errRead
+	}
+	return b.fixture.Owner(d)
+}
+
+func TestAnUnreadableFactDenies(t *testing.T) {
+	fx := load(t)
+	for _, which := range []string{"group", "owner"} {
+		f := brokenFacts{fixture: fx, which: which}
+		for _, r := range []*Request{{Verb: "tap", Device: "bob"}, {Verb: "look", Device: "bob", Read: true}} {
+			if d, ok := Decide(Caller{Account: "bob", Team: true}, r, f).(Denied); !ok || d.Denial.Message != FactErrorMessage {
+				t.Errorf("%s unreadable, %s: %T", which, r.Verb, Decide(Caller{Account: "bob", Team: true}, r, f))
+			}
+		}
+	}
+}
+
+func TestRunOwnerOnly(t *testing.T) {
+	fx := load(t)
+	alice := Caller{Account: "alice", Team: true}
+	cases := []struct {
+		want string
+		r    Request
+	}{
+		{r: Request{Verb: "tap", RunOwnerOnly: true}, want: "Denied"},                      // no device selected
+		{r: Request{Verb: "tap", Device: "auto", RunOwnerOnly: true}, want: "Denied"},      // auto
+		{r: Request{Verb: "tap", Device: "shared1", RunOwnerOnly: true}, want: "Denied"},   // carol's
+		{r: Request{Verb: "tap", Device: "free1", RunOwnerOnly: true}, want: "Denied"},     // unowned: a run never claims it
+		{r: Request{Verb: "tap", Device: "alice", RunOwnerOnly: true}, want: "LegacyOnly"}, // hers; the session record decides
+		{r: Request{Verb: "up", Device: "a-new", RunOwnerOnly: true}, want: "LegacyOnly"},  // may start while no session runs
+		{r: Request{Verb: "look", Device: "shared1", Read: true, RunOwnerOnly: true}, want: "Denied"},
+	}
+	for _, c := range cases {
+		got := Decide(alice, &c.r, fx)
+		if name := strings.TrimPrefix(fmt.Sprintf("%T", got), "authz."); name != c.want {
+			t.Errorf("%+v: %s, want %s", c.r, name, c.want)
+		}
+	}
+}
+
+func TestDeviceNameError(t *testing.T) {
+	for name, ok := range map[string]bool{"": true, "alice": true, "a-1": true, "auto": true, "abcdefghijklmnop": true,
+		"abcdefghijklmnopq": false, "-x": false, "../x": false, "a_b": false, "a.b": false} {
+		if (DeviceNameError(name, true) == "") != ok {
+			t.Errorf("%q", name)
+		}
+	}
+	if DeviceNameError("auto", false) == "" {
+		t.Fatal("auto allowed where it is not")
+	}
+}

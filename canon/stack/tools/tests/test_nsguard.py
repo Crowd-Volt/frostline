@@ -193,8 +193,20 @@ class Targets(unittest.TestCase):
         paths = [os.path.join(b, *p) for _, b, p, _ in h]
         self.assertIn('/run/user/999', paths)
         self.assertIn('/run/dbus', paths)
+        self.assertIn('/run/frostline', paths)   # the core's socket is never reachable from a guarded tree
         self.assertIn('/var/lib/frostline/dispatch', paths)
         self.assertTrue(all('..' not in x for x in paths))
+
+    def test_hide_makes_the_core_directory_before_masking(self) -> None:
+        calls = []
+        lc = mock.Mock()
+        lc.unshare.return_value = 0
+        lc.mount.return_value = 0
+        with mock.patch.object(ns.os, 'mkdir', side_effect=lambda p, m: calls.append(('mkdir', p))), \
+                mock.patch.object(ns, 'open_target', side_effect=lambda b, p, o, d: calls.append(('open', os.path.join(b, *p))) or None):
+            ns.hide(lc, 999, None, None)
+        self.assertEqual(calls[0], ('mkdir', '/run/frostline'))
+        self.assertIn(('open', '/run/frostline'), calls)
 
     def test_open_target_refuses_links_and_foreign_owner(self):
         with tempfile.TemporaryDirectory() as d:

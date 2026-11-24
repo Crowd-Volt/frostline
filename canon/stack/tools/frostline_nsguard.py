@@ -75,11 +75,15 @@ class Refused(Exception):
     pass
 
 
+CORE_RUN_DIR = '/run/frostline'   # frostline-core.socket's directory (tmpfiles and install.sh make it, root 0755)
+
+
 def hide_list(uid, home, state):
     """(kind, base, relative parts, owner) for every target. owner None = a system path (root-owned parents, not checked
     per component beyond O_NOFOLLOW); otherwise the caller must own the target."""
     out = [('dir', '/run/user', (str(uid),), uid),            # user manager private socket, session bus, gpg/ssh agents
            ('dir', '/run', ('dbus',), None),                  # the system bus (nothing of ours uses it)
+           ('dir', '/run', ('frostline',), None),             # the core's socket (frostline-core.socket makes it, root-owned)
            ('sock', '/run', ('snapd.socket',), None),
            ('sock', '/run', ('snapd-snap.socket',), None)]
     if home:
@@ -272,6 +276,12 @@ def hide(lc, uid, home, state):
     # namespace) arrive here; nothing mounted here (the hiding mounts) goes back out.
     check_errno(lc.mount(b'none', b'/', None, MS_REC | MS_SLAVE, None), 'mount --make-rslave /')
     hidden = []
+    # The core's socket directory is masked in every guarded tree: made here (root's, empty) when it does not exist yet,
+    # so a tree started before the core's socket unit created it can never see the socket appear later.
+    try:
+        os.mkdir(CORE_RUN_DIR, 0o755)
+    except FileExistsError:
+        pass
     for kind, base, parts, owner in hide_list(uid, home, state):
         fd = open_target(base, parts, owner, kind == 'dir')
         if fd is None:

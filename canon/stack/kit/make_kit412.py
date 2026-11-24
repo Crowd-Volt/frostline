@@ -219,6 +219,24 @@ def put_resident_worker():
         put('stack/tools/frostline-resident.sha256', pin)
 
 
+def put_core():
+    """The box service (libexec/frostline-core), built from canon/go with the pinned Go toolchain and checked against its
+    linux/arm64 pin, and its systemd units (install.sh fills in the service user and prefix)."""
+    source = S.parent / 'go/cmd/frostline-core'
+    with tempfile.TemporaryDirectory(prefix='frostline-core-kit-') as scratch:
+        binary = Path(scratch) / 'frostline-core'
+        env = dict(os.environ, GOOS='linux', GOARCH='arm64', GOARM64='v8.0', GOTOOLCHAIN='go1.25.5', GOFLAGS='', CGO_ENABLED='0')
+        subprocess.run(['bash', str(source / 'build.sh'), str(binary)], env=env, check=True)
+        pin = source / 'linux-arm64.sha256'
+        if sha(binary) != pin.read_text().split()[0].strip():
+            raise RuntimeError('frostline-core linux/arm64 digest differs from the kit pin')
+        put('libexec/frostline-core', binary, mode=0o755)
+        put('libexec/frostline-core.sha256', pin)
+    for unit in ('frostline-core.socket', 'frostline-core.service'):
+        put('install/systemd/' + unit, S / 'kit/systemd' / unit)
+
+
+put_core()
 for t in TOOLS:
     if t == 'frostline-goru':
         put_goru_worker()
@@ -615,6 +633,9 @@ content = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 kit['kit'] = {'recipe_content_sha256': content, 'frostline_overlay_version': content, 'files': len(files)}
 put('stack/core.json', text=json.dumps(kit, indent=1, sort_keys=True) + '\n')
 put('stack/KIT-FILES.json', text=json.dumps({'version': VERSION, 'release': RELEASE or None, 'content_sha256': content, 'files': files}, indent=0, sort_keys=True) + '\n')
+# W1-front: the kit's identity in a few bytes (the front's `version` read the 218 KB file list for these three values). Written
+# after the list, like core.json and KIT-FILES.json; the same values, so nothing new to verify.
+put('stack/KIT-VERSION.json', text=json.dumps({'format': VERSION, 'release': RELEASE or None, 'content_sha256': content}, sort_keys=True) + '\n')
 # 9. hygiene: modes, no byte code
 for p in STAGE.rglob('__pycache__'):
     shutil.rmtree(p)

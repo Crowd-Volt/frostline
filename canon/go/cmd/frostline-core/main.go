@@ -1,0 +1,218 @@
+// Command frostline-core is the box service. `frostline-core serve` is the only dispatcher on the box: it admits callers
+// on /run/frostline/core.sock by their kernel credentials and runs each verb (through the legacy Python CLI until the verb
+// is ported).
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
+
+	"frostline/adapters/hostfacts"
+	"frostline/adapters/legacy"
+	"frostline/api/local"
+	"frostline/api/wire"
+	"frostline/schema"
+	"frostline/service"
+)
+
+func main() {
+	if len(os.Args) < 2 || os.Args[1] != "serve" {
+		fmt.Fprintln(os.Stderr, "usage: frostline-core serve [--home DIR] [--state DIR] [--callers FILE]")
+		os.Exit(2)
+	}
+	if err := serve(os.Args[2:]); err != nil {
+		fmt.Fprintln(os.Stderr, "frostline-core:", err)
+		os.Exit(1)
+	}
+}
+
+// SwitchLock exists while install.sh replaces the kit (created before the units are stopped, removed after the new units
+// are written). Its parent is root's /etc/frostline.
+var SwitchLock = "/etc/frostline/core-switch.lock"
+
+// errSwitching: the kit is being replaced.
+var errSwitching = errors.New("a kit switch is in progress (" + SwitchLock + "): the core starts when install.sh finishes")
+
+// switching refuses while the lock exists, and when its presence cannot be decided.
+func switching(lock string) error {
+	_, err := os.Lstat(lock)
+	switch {
+	case err == nil:
+		return fmt.Errorf("%w: %s", errSwitching, lock)
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	default:
+		return fmt.Errorf("%w: %s: %w", errSwitching, lock, err)
+	}
+}
+
+// legacyBridge turns a service call into the adapter's request.
+type legacyBridge struct{ r *legacy.Runner }
+
+func (b legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome {
+	argv := []string{}
+	if c.RunOwnerOnly {
+		argv = append(argv, "--run-owner-only") // the CLI's own Code Mode custody recheck
+	}
+	if c.Device != "" {
+		argv = append(argv, "--device", string(c.Device))
+	}
+	argv = append(argv, string(c.Verb))
+	argv = append(argv, c.Args.Argv()...)
+	account := c.Principal.Account
+	if c.Principal.Role == local.RoleService {
+		account = ""
+	}
+	cols := 0
+	if c.TTY.Stdout {
+		cols = c.TTY.Cols
+	}
+	res, err := b.r.Run(ctx, &legacy.Request{Stdin: c.Stdin, Stdout: c.Stdout, Stderr: c.Stderr, Env: c.Env, Argv: argv,
+		Account: account, Output: string(c.Output), Cols: cols, Commit: c.Commit})
+	switch {
+	case errors.Is(err, legacy.ErrNotCommitted):
+		// The sender or its authorization changed between admission and the CLI's start: nothing started.
+		return service.Outcome{Code: local.RefusedExit, Err: &wire.Error{Code: wire.CodeDenied, Message: local.RefusedMessage,
+			Effect: wire.EffectNone}}
+	case err != nil && !res.Started:
+		if ctx.Err() != nil {
+			return service.Outcome{Code: 130} // the call ended before the CLI started: settle reports it
+		}
+		_, _ = fmt.Fprintf(c.Stderr, "frostline: could not start the command: %v\n", err)
+		return service.Outcome{Code: 22}
+	case err != nil && res.Code == 0:
+		// The CLI said success but its output did not all arrive (or did not all leave): not a success.
+		return service.Outcome{Code: 22, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure,
+			Message: "the command's output was cut off: " + err.Error(), Effect: wire.EffectUnknown}}
+	}
+	return service.Outcome{Code: res.Code, Started: res.Started}
+}
+
+func notifier() func(string) {
+	addr := os.Getenv("NOTIFY_SOCKET")
+	if addr == "" {
+		return nil
+	}
+	return func(state string) {
+		c, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: addr, Net: "unixgram"})
+		if err != nil {
+			return
+		}
+		_, _ = c.Write([]byte(state))
+		_ = c.Close()
+	}
+}
+
+func readFirstLine(path, fallback string) string {
+	b, err := os.ReadFile(path) //nolint:gosec // installer-written configuration
+	if err != nil {
+		return fallback
+	}
+	for i, c := range b {
+		if c == '\n' {
+			return string(b[:i])
+		}
+	}
+	return string(b)
+}
+
+func serve(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	home := fs.String("home", readFirstLine("/etc/frostline/home", "/opt/frostline"), "the kit (FROSTLINE_HOME)")
+	state := fs.String("state", readFirstLine("/etc/frostline/state", "/var/lib/frostline"), "FROSTLINE_STATE")
+	callers := fs.String("callers", local.PolicyPath, "the caller policy")
+	wrapper := fs.String("wrapper", "", "the service-side CLI (default HOME/bin/frostline)")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
+	// The installer holds the core for the whole kit switch with this root-owned lock (install.sh CORE_HOLD_SH); the units
+	// carry the same condition. A start during the switch, by any route, ends here before the socket or the kit is used.
+	if err := switching(SwitchLock); err != nil {
+		return err
+	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	policies := local.NewPolicyFile(*callers)
+	if _, err := policies.Current(); err != nil {
+		return fmt.Errorf("caller policy: %w", err)
+	}
+	cat, err := schema.Commands()
+	if err != nil {
+		return fmt.Errorf("schema: %w", err)
+	}
+	verbs, err := service.ManifestFromSchema(&cat)
+	if err != nil {
+		return err
+	}
+	keep, err := service.EnvKeepFromSchema(cat.EnvKeep)
+	if err != nil {
+		return err
+	}
+	if *wrapper == "" {
+		*wrapper = filepath.Join(*home, "bin", "frostline")
+	}
+	svcName, err := hostfacts.Lookup(uint32(os.Getuid())) //nolint:gosec // a uid
+	if err != nil {
+		return fmt.Errorf("service account: %w", err)
+	}
+	svcHome, _ := os.UserHomeDir()
+	runner := &legacy.Runner{Wrapper: *wrapper, Home: *home, State: *state, SvcName: svcName, SvcHome: svcHome,
+		RuntimeDir: "/run/user/" + strconv.Itoa(os.Getuid())}
+	srv := service.NewServer(&service.Config{
+		Policies: policies, Accounts: local.SystemAccounts(), Verbs: verbs, Decoders: service.SchemaDecoders(&cat),
+		Facts:  hostfacts.Host{State: *state, GroupFile: "/etc/group", PasswdFile: "/etc/passwd"},
+		Legacy: legacyBridge{r: runner}, EnvKeep: keep, Log: log, Notify: notifier(),
+	})
+	l, err := local.SystemdListener()
+	if err != nil {
+		return fmt.Errorf("socket: %w", err)
+	}
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
+	if err := srv.Step(service.EvOpened); err != nil {
+		return err
+	}
+	ev := service.EvProbed
+	if n, err := service.Reconcile(*state, 10*time.Second); err != nil {
+		log.Warn("reconcile", "err", err)
+		ev = service.EvProbeDeadline
+	} else {
+		log.Info("reconcile", "live_devices", n)
+	}
+	if err := srv.Step(ev); err != nil {
+		return err
+	}
+	notify := notifier()
+	if notify != nil {
+		notify("READY=1")
+	}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(l) }()
+	watchdog := time.NewTicker(10 * time.Second)
+	defer watchdog.Stop()
+	for {
+		select {
+		case <-sigs:
+			srv.Stop()
+			return nil
+		case err := <-served:
+			if err != nil && !errors.Is(err, net.ErrClosed) {
+				return err
+			}
+			return nil
+		case <-watchdog.C:
+			if notify != nil {
+				notify("WATCHDOG=1") // the main loop only: one stuck call never restarts the box
+			}
+		}
+	}
+}

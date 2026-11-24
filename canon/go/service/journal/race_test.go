@@ -213,12 +213,13 @@ func (s *crashStore) CompareAndSwapOperation(ctx context.Context, expected, repl
 
 // service is the journal a worker calls; a crash swaps in a fresh journal that reconciles first.
 type service struct {
-	clock   ports.Clock
-	store   *crashStore
-	journal *journal.Journal
-	stale   atomic.Int64
-	mu      sync.Mutex
-	recheck bool
+	clock     ports.Clock
+	store     *crashStore
+	journal   *journal.Journal
+	beforeRun func() // runs between the snapshot load and the journal run (the deterministic stale trial)
+	stale     atomic.Int64
+	mu        sync.Mutex
+	recheck   bool
 }
 
 func (s *service) current(t *testing.T) *journal.Journal {
@@ -242,6 +243,9 @@ func (s *service) send(t *testing.T, device *fake.Device, id model.RequestID) {
 	plan := domaintest.Plan()
 	plan.Session, plan.AppEpoch = snap.Session, snap.AppEpoch
 	op := request.Operation{Owner: "owner", RequestID: id, Plan: plan}
+	if s.beforeRun != nil {
+		s.beforeRun()
+	}
 	_, err = s.current(t).Run(context.Background(), &journal.Mutation{
 		Op: op, Budget: domaintest.Budget(),
 		Recheck: func(ctx context.Context) error {
@@ -344,6 +348,23 @@ func TestNoDoubleInjectionUnderConcurrentResetsAndCrashes(t *testing.T) {
 		sent += len(device.Injections())
 		fenced += device.Fenced()
 		stale += int(svc.stale.Load())
+	}
+	// One trial in a fixed order: a reset lands between a caller's snapshot and its run, so the recheck refuses it. The
+	// random trials above may or may not hit that window; this one always does, so the coverage check is deterministic.
+	{
+		clock := fake.NewClock(100)
+		store := &crashStore{Store: fake.NewStore(0), crashAt: -1}
+		seed(t, store.Store)
+		device := fake.NewDevice(clock, nil, nil)
+		device.SetLive(domaintest.Session(), 2)
+		svc := &service{store: store, clock: clock, journal: journal.New(store, clock), recheck: true}
+		var once sync.Once
+		svc.beforeRun = func() { once.Do(func() { resetSession(t, store.Store) }) }
+		svc.send(t, device, "fixed")
+		stale += int(svc.stale.Load())
+		if svc.stale.Load() != 1 || device.Duplicates() != 0 || len(device.Injections()) != 0 {
+			t.Fatalf("the fixed trial: %d stale refusals, %d plans sent", svc.stale.Load(), len(device.Injections()))
+		}
 	}
 	// The trials must actually exercise sends and receiver fences, not only early crashes.
 	if sent == 0 || stale == 0 {

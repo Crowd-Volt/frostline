@@ -17,10 +17,31 @@ import (
 // Descriptors travel with the first byte of the frame they belong to. Only a call (its declared fds, in order) and an artifact
 // (exactly one) may carry them; descriptors on any other frame, a truncated control message, or a control message other than
 // SCM_RIGHTS fail the connection, and every descriptor received with the failing frame is closed.
+//
+// On the server side every client frame also carries its sender, attached by the kernel (SO_PASSCRED, SO_PASSPIDFD):
+// the process that wrote the call's bytes is the call's sender, every byte of the call must come from it, and every later
+// frame must too. A connection handed to another process after it was opened cannot submit or feed a call as the opener.
 type Conn struct {
-	c     *net.UnixConn
-	dir   Direction // direction of the frames this side receives
-	first bool      // the next received client frame is the first
+	c      *net.UnixConn
+	sender *Sender // the call's sender (server side, after the call frame)
+	dir    Direction
+	first  bool // the next received client frame is the first
+}
+
+// Sender is the process that wrote a frame, from the kernel: its pid, uid and gid (SCM_CREDENTIALS) and a pidfd that
+// names that process and no other (SCM_PIDFD).
+type Sender struct {
+	Pidfd *os.File
+	PID   int32
+	UID   uint32
+	GID   uint32
+}
+
+// frameSender accumulates the sender of one frame's reads.
+type frameSender struct {
+	pidfd *os.File
+	creds *Sender
+	reads int
 }
 
 // NewServerConn wraps the server end: it receives client frames, the first of which must be the call. admit is the
@@ -34,8 +55,14 @@ func NewServerConn(c *net.UnixConn, admit time.Time) (*Conn, error) {
 	if err := c.SetReadDeadline(admit); err != nil {
 		return nil, fmt.Errorf("wire: admission deadline: %w", err)
 	}
+	if err := passSender(c); err != nil {
+		return nil, err
+	}
 	return &Conn{c: c, dir: FromClient, first: true}, nil
 }
+
+// Sender is the call's sender, known after the call frame was received. The Conn owns its pidfd.
+func (c *Conn) Sender() *Sender { return c.sender }
 
 // NewClientConn wraps the client end: it receives server frames.
 func NewClientConn(c *net.UnixConn) *Conn { return &Conn{c: c, dir: FromServer} }
@@ -43,8 +70,14 @@ func NewClientConn(c *net.UnixConn) *Conn { return &Conn{c: c, dir: FromServer} 
 // Unix returns the underlying connection.
 func (c *Conn) Unix() *net.UnixConn { return c.c }
 
-// Close closes the connection; for the service that cancels the call.
-func (c *Conn) Close() error { return c.c.Close() }
+// Close closes the connection (for the service that cancels the call) and the sender's pidfd.
+func (c *Conn) Close() error {
+	if c.sender != nil && c.sender.Pidfd != nil {
+		_ = c.sender.Pidfd.Close()
+		c.sender.Pidfd = nil
+	}
+	return c.c.Close()
+}
 
 // SetReadDeadline bounds the next Recv.
 func (c *Conn) SetReadDeadline(t time.Time) error { return c.c.SetReadDeadline(t) }
@@ -85,18 +118,22 @@ func (c *Conn) Send(f Frame, files ...*os.File) error {
 // against the cap before the payload is read.
 func (c *Conn) Recv() (Frame, []*os.File, error) {
 	var files []*os.File
+	var from frameSender
 	fail := func(err error) (Frame, []*os.File, error) {
 		for _, f := range files {
 			_ = f.Close() // refused descriptors: nothing to report
+		}
+		if from.pidfd != nil {
+			_ = from.pidfd.Close()
 		}
 		return nil, nil, err
 	}
 	var hdr [4]byte
 	// The first byte alone: descriptors travel with it and with no later byte of the frame.
-	if err := c.read(hdr[:1], &files, true, true); err != nil {
+	if err := c.read(hdr[:1], &files, &from, true, true); err != nil {
 		return fail(err)
 	}
-	if err := c.read(hdr[1:], &files, false, false); err != nil {
+	if err := c.read(hdr[1:], &files, &from, false, false); err != nil {
 		return fail(err)
 	}
 	n := binary.BigEndian.Uint32(hdr[:])
@@ -104,7 +141,7 @@ func (c *Conn) Recv() (Frame, []*os.File, error) {
 		return fail(err)
 	}
 	payload := make([]byte, n)
-	if err := c.read(payload, &files, false, false); err != nil {
+	if err := c.read(payload, &files, &from, false, false); err != nil {
 		return fail(err)
 	}
 	f, err := Decode(c.dir, payload)
@@ -116,6 +153,11 @@ func (c *Conn) Recv() (Frame, []*os.File, error) {
 	}
 	if err := attached(f, len(files)); err != nil {
 		return fail(err)
+	}
+	if c.dir == FromClient {
+		if err := c.bindSender(&from); err != nil {
+			return fail(err)
+		}
 	}
 	c.first = false
 	return f, files, nil
@@ -140,18 +182,43 @@ func attached(f Frame, n int) error {
 	return nil
 }
 
-var oobSpace = syscall.CmsgSpace(MaxFDs * 4)
+// oobSpace holds a call's descriptors and a sender's credentials and pidfd.
+var oobSpace = syscall.CmsgSpace(MaxFDs*4) + syscall.CmsgSpace(12) + syscall.CmsgSpace(4)
 
-func (c *Conn) read(buf []byte, files *[]*os.File, header, fdsAllowed bool) error {
+// bindSender checks a received client frame's sender: the call frame's becomes the call's sender (its pidfd kept), and
+// every later frame must come from the same process.
+func (c *Conn) bindSender(from *frameSender) error {
+	if from.creds == nil || from.pidfd == nil {
+		return refuse("frame without its sender's credentials")
+	}
+	if c.first {
+		c.sender = &Sender{Pidfd: from.pidfd, PID: from.creds.PID, UID: from.creds.UID, GID: from.creds.GID}
+		from.pidfd = nil
+		return nil
+	}
+	defer func() { _ = from.pidfd.Close(); from.pidfd = nil }()
+	if c.sender == nil || *from.creds != (Sender{PID: c.sender.PID, UID: c.sender.UID, GID: c.sender.GID}) {
+		return refuse("a frame from another process than the call's sender")
+	}
+	// The same numbers are not enough (a pid can be reused): the frame's pidfd must name the very process the call's
+	// pidfd names, and that process must still be alive.
+	if !sameProcess(c.sender.Pidfd, from.pidfd) {
+		return refuse("a frame from another process than the call's sender")
+	}
+	return nil
+}
+
+func (c *Conn) read(buf []byte, files *[]*os.File, from *frameSender, header, fdsAllowed bool) error {
 	got := 0
 	oob := make([]byte, oobSpace)
 	for got < len(buf) {
 		n, oobn, flags, _, err := c.c.ReadMsgUnix(buf[got:], oob)
-		if oobn > 0 {
-			if e := collect(oob[:oobn], files); e != nil {
+		if oobn > 0 || (c.dir == FromClient && n > 0) {
+			before := len(*files)
+			if e := collect(oob[:oobn], files, from, c.dir == FromClient); e != nil {
 				return e
 			}
-			if !fdsAllowed {
+			if !fdsAllowed && len(*files) > before {
 				return refuse("descriptors attached after a frame's first byte")
 			}
 		}
@@ -196,13 +263,28 @@ var errEOF = errors.New("EOF")
 // IsEOF reports whether Recv ended because the peer closed between frames.
 func IsEOF(err error) bool { return errors.Is(err, errEOF) }
 
-func collect(oob []byte, files *[]*os.File) error {
+// collect takes every control message of one read. Descriptors go to files (the caller closes them on refusal). On the
+// server side each read must carry its sender's credentials, equal across the reads of one frame; the first pidfd is kept
+// and later ones are closed.
+func collect(oob []byte, files *[]*os.File, from *frameSender, server bool) error {
 	msgs, err := syscall.ParseSocketControlMessage(oob)
 	if err != nil {
 		return refuse("invalid control message")
 	}
 	var bad error
+	creds := false
 	for _, m := range msgs {
+		if m.Header.Level == syscall.SOL_SOCKET && server {
+			if handled, err := senderMessage(&m, from); handled {
+				if err != nil {
+					bad = err
+				}
+				if err == nil && m.Header.Type != syscall.SCM_RIGHTS {
+					creds = creds || isCreds(&m)
+				}
+				continue
+			}
+		}
 		if m.Header.Level != syscall.SOL_SOCKET || m.Header.Type != syscall.SCM_RIGHTS {
 			bad = refuse("unexpected control message")
 			continue
@@ -217,5 +299,9 @@ func collect(oob []byte, files *[]*os.File) error {
 			*files = append(*files, os.NewFile(uintptr(fd), "wire-fd"))
 		}
 	}
+	if server && bad == nil && !creds {
+		return refuse("frame without its sender's credentials")
+	}
+	from.reads++
 	return bad
 }
