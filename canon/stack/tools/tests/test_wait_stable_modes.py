@@ -159,6 +159,13 @@ class Command(unittest.TestCase):
         line = H.render(U.UI(json_out=False), 'wait-stable', out)[0]
         self.assertIn('Still animating', line)
 
+    def test_app_exit_during_observation_is_distinct_from_stability_timeout(self) -> None:
+        with mock.patch.object(F, 'app_pid', side_effect=[123, None]):
+            result, _ = self.run_cmd(self.args(or_after=5), self.MOVING)
+        self.assertIsInstance(result, F.Fail)
+        self.assertEqual(result.kind, 'gone')
+        self.assertEqual(result.extra['why'], 'app-exited')
+
     def test_a_still_screen_says_still(self):
         w = {'settled': True, 'changed': True, 'changes': 3, 'app_ms': 800, 'wall_ms': 800, 'animating': None}
         out, _ = self.run_cmd(self.args(or_after=5), w)

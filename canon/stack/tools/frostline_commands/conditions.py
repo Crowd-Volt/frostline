@@ -742,6 +742,8 @@ class WaitStableArgs:
 
 def wait_stable(a: WaitStableArgs | argparse.Namespace, host: Host) -> Result:
     s = host.live_session()
+    host._raise_if_app_exited(s)
+    observed_pid = host.app_pid(s)
     n = host.session_time_scale(
         s
     )  # lab 3 v61 L3-0331: MS and --timeout are app time; on the host they last N times longer
@@ -791,6 +793,14 @@ def wait_stable(a: WaitStableArgs | argparse.Namespace, host: Host) -> Result:
         early_regions=not whole and getattr(a, "allow_moving", None) is None,
         full_frame=whole and watch is None,
     )
+    host._raise_if_app_exited(s)
+    if observed_pid is not None and host.app_pid(s) is None:
+        raise host.Fail(
+            "gone",
+            "the app exited while waiting for the screen to settle",
+            why="app-exited",
+            next="frostline doctor --last",
+        )
     if w["settled"] or w.get("regional"):
         stable_ms = ms
         if w.get("regional"):
@@ -838,6 +848,7 @@ def wait_stable(a: WaitStableArgs | argparse.Namespace, host: Host) -> Result:
         "timeout",
         f"the screen did not settle for {int(ms):d} ms within {timeout:.1f} s of app time ({int(w['changes']):d} changes): {host._moving_words(m, watch is not None)!s}",
         changes=w["changes"],
+        why="stability-timeout",
         next=nxt + ", or frostline wait-for LABEL --timeout 20",
         **m,
     )
