@@ -215,7 +215,10 @@ class BoundedRecorder(unittest.TestCase):
                 if checks == 2:
                     replacement.replace(current)
 
-            recorder = REC.Recorder(frames, Path(scratch) / 'out', 0.05, size=(W, H),
+            # The recording is cut short by the exception on the loop's first pass, so its length is only a ceiling. It was 0.05 s,
+            # and a recorder that stalled 50 ms before that pass (a loaded box: 1 run in 100) ended the loop before the check that
+            # swaps the frame in, and raised nothing. A regression that stopped re-authorizing would run the whole 30 s and fail.
+            recorder = REC.Recorder(frames, Path(scratch) / 'out', 30.0, size=(W, H),
                                     authorize=authorize, byte_limit=1024 * 1024)
             with self.assertRaisesRegex(RuntimeError, 'replacement permission revoked'):
                 recorder.run()
